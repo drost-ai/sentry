@@ -419,6 +419,7 @@ func (s *Store) CommitRecord(b ProducerBinding, rec *contract.ProducerRecord, pr
 			epoch.LastSequence = rec.Identity.Sequence
 		}
 		epoch.CommittedCount++
+		epoch.LastCommitAt = &now
 		if err := tx.Put(bucketEpochs, epochKey(b, rec.Identity.Epoch), epoch); err != nil {
 			return err
 		}
@@ -736,6 +737,22 @@ func (s *Store) BodyPrefix(evidenceID, part string, max int) (out []byte, err er
 	err = s.View(func(tx *Tx) error {
 		out, err = tx.BlobPrefix(evidenceID, part, max)
 		return err
+	})
+	return out, err
+}
+
+// AllProducerEpochs lists every registered producer epoch.
+func (s *Store) AllProducerEpochs() ([]contract.ProducerEpoch, error) {
+	var out []contract.ProducerEpoch
+	err := s.View(func(tx *Tx) error {
+		return tx.ForEach(bucketEpochs, "", "", func(_ string, raw []byte) error {
+			var e contract.ProducerEpoch
+			if err := json.Unmarshal(raw, &e); err != nil {
+				return err
+			}
+			out = append(out, e)
+			return nil
+		})
 	})
 	return out, err
 }

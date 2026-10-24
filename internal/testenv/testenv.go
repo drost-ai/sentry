@@ -67,6 +67,7 @@ type Options struct {
 	UpstreamOverride  string // use this upstream instead of the fixture
 	TLS               *gateway.TLSConfig
 	NoGateway         bool
+	JournalRetention  uint64
 	// SetupPlatform runs after the platform is assembled and before it serves.
 	SetupPlatform func(p *platform.Platform)
 	// SetupGateway runs after the gateway is assembled and before it serves.
@@ -99,6 +100,9 @@ type Env struct {
 	AdminToken string
 	Tokens     map[string]string
 	Principals map[string]contract.Principal
+
+	// Contract validates every platform response served during the test.
+	Contract *ContractChecker
 }
 
 // PlatformURL returns the platform base URL.
@@ -122,7 +126,7 @@ func Start(t testing.TB, opts Options) *Env {
 		opts.FailurePolicy = contract.CaptureAvailabilityPreferred
 	}
 	dir := t.TempDir()
-	e := &Env{T: t, Dir: dir, Opts: opts, Tokens: map[string]string{}, Principals: map[string]contract.Principal{}}
+	e := &Env{T: t, Dir: dir, Opts: opts, Tokens: map[string]string{}, Principals: map[string]contract.Principal{}, Contract: newContractChecker()}
 	secrets := filepath.Join(dir, "secrets")
 	for _, d := range []string{secrets, filepath.Join(dir, "platform-state"), filepath.Join(dir, "gateway-state")} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
@@ -140,6 +144,7 @@ func Start(t testing.TB, opts Options) *Env {
 	e.PlatformCfg = &platform.Config{
 		Format: platform.ConfigFormat, Installation: Installation, StateDir: "platform-state", KeyFile: "secrets/platform.key",
 		Listen: "127.0.0.1:0", AdminTokenDigestFile: "secrets/admin.token.sha256", ProbeKeyFile: "secrets/probe.key",
+		JournalRetention: opts.JournalRetention,
 	}
 	e.PlatformCfg.SetDir(dir)
 	e.StartPlatform()
@@ -186,6 +191,7 @@ func (e *Env) StartPlatform() {
 	if err != nil {
 		e.T.Fatal(err)
 	}
+	p.WrapHandler = e.Contract.Wrap
 	if e.Opts.SetupPlatform != nil {
 		e.Opts.SetupPlatform(p)
 	}
@@ -307,13 +313,16 @@ func (e *Env) StopGateway() {
 	}
 }
 
-// Close stops everything.
+// Close stops everything and reports contract violations.
 func (e *Env) Close() {
 	e.StopGateway()
 	e.StopPlatform()
 	if e.stopFixture != nil {
 		e.stopFixture()
 		e.stopFixture = nil
+	}
+	for _, v := range e.Contract.Violations() {
+		e.T.Errorf("contract violation: %s", v)
 	}
 }
 

@@ -2958,7 +2958,7 @@
             "type": "integer"
           },
           "next": {
-            "maxLength": 64,
+            "maxLength": 512,
             "type": "string"
           },
           "observations": {
@@ -2983,7 +2983,7 @@
         "additionalProperties": false,
         "properties": {
           "after": {
-            "maxLength": 64,
+            "maxLength": 512,
             "type": "string"
           },
           "disposition": {
@@ -3512,6 +3512,10 @@
           },
           "epoch": {
             "pattern": "^[0-9a-z]{16,32}$",
+            "type": "string"
+          },
+          "last_commit_at": {
+            "format": "date-time",
             "type": "string"
           },
           "last_committed_sequence": {
@@ -4575,6 +4579,19 @@
             },
             "description": "OK"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
+          },
           "401": {
             "content": {
               "application/json": {
@@ -4664,6 +4681,7 @@
             "description": "Bad Request",
             "x-error-codes": [
               "citation_invalid",
+              "invalid_request",
               "policy_invalid",
               "schema_violation"
             ]
@@ -4722,6 +4740,32 @@
               "idempotency_conflict",
               "preview_invalid",
               "stale_revision"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
             ]
           },
           "422": {
@@ -4813,6 +4857,7 @@
             },
             "description": "Bad Request",
             "x-error-codes": [
+              "invalid_request",
               "policy_invalid",
               "schema_violation"
             ]
@@ -4843,6 +4888,32 @@
               "capability_not_granted",
               "forbidden_role",
               "target_out_of_scope"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
             ]
           },
           "422": {
@@ -4910,6 +4981,19 @@
               }
             },
             "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
           },
           "401": {
             "content": {
@@ -5003,6 +5087,19 @@
               }
             },
             "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
           },
           "401": {
             "content": {
@@ -5107,6 +5204,20 @@
             },
             "description": "OK"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request",
+              "schema_violation"
+            ]
+          },
           "401": {
             "content": {
               "application/json": {
@@ -5161,6 +5272,32 @@
               "action_state_conflict"
             ]
           },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
+            ]
+          },
           "500": {
             "content": {
               "application/json": {
@@ -5213,6 +5350,19 @@
               }
             },
             "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
           },
           "401": {
             "content": {
@@ -5327,6 +5477,19 @@
               }
             },
             "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
           },
           "401": {
             "content": {
@@ -5482,6 +5645,7 @@
             },
             "description": "Bad Request",
             "x-error-codes": [
+              "invalid_request",
               "schema_violation"
             ]
           },
@@ -5522,6 +5686,32 @@
             "description": "Not Found",
             "x-error-codes": [
               "not_found"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
             ]
           },
           "500": {
@@ -5597,6 +5787,7 @@
             },
             "description": "Bad Request",
             "x-error-codes": [
+              "invalid_request",
               "schema_violation"
             ]
           },
@@ -5650,6 +5841,32 @@
             "description": "Conflict",
             "x-error-codes": [
               "conflict"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
             ]
           },
           "500": {
@@ -5715,6 +5932,20 @@
             },
             "description": "OK"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request",
+              "schema_violation"
+            ]
+          },
           "401": {
             "content": {
               "application/json": {
@@ -5765,6 +5996,32 @@
             "description": "Conflict",
             "x-error-codes": [
               "conflict"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
             ]
           },
           "500": {
@@ -5895,6 +6152,7 @@
             },
             "description": "Bad Request",
             "x-error-codes": [
+              "invalid_request",
               "schema_violation"
             ]
           },
@@ -5935,6 +6193,32 @@
             "description": "Conflict",
             "x-error-codes": [
               "conflict"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
             ]
           },
           "500": {
@@ -6000,6 +6284,20 @@
             },
             "description": "OK"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request",
+              "schema_violation"
+            ]
+          },
           "401": {
             "content": {
               "application/json": {
@@ -6050,6 +6348,32 @@
             "description": "Conflict",
             "x-error-codes": [
               "conflict"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
             ]
           },
           "500": {
@@ -6104,6 +6428,19 @@
               }
             },
             "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
           },
           "401": {
             "content": {
@@ -6219,6 +6556,7 @@
             },
             "description": "Bad Request",
             "x-error-codes": [
+              "invalid_request",
               "schema_violation"
             ]
           },
@@ -6259,6 +6597,32 @@
             "description": "Not Found",
             "x-error-codes": [
               "not_found"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
             ]
           },
           "500": {
@@ -6323,6 +6687,7 @@
             },
             "description": "Bad Request",
             "x-error-codes": [
+              "invalid_request",
               "schema_violation"
             ]
           },
@@ -6350,6 +6715,32 @@
             "description": "Forbidden",
             "x-error-codes": [
               "forbidden_role"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
             ]
           },
           "500": {
@@ -6414,6 +6805,7 @@
             },
             "description": "Bad Request",
             "x-error-codes": [
+              "invalid_request",
               "schema_violation"
             ]
           },
@@ -6441,6 +6833,32 @@
             "description": "Forbidden",
             "x-error-codes": [
               "forbidden_role"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
             ]
           },
           "500": {
@@ -6505,6 +6923,7 @@
             },
             "description": "Bad Request",
             "x-error-codes": [
+              "invalid_request",
               "schema_violation"
             ]
           },
@@ -6532,6 +6951,32 @@
             "description": "Forbidden",
             "x-error-codes": [
               "forbidden_role"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
             ]
           },
           "500": {
@@ -6586,6 +7031,19 @@
               }
             },
             "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
           },
           "401": {
             "content": {
@@ -6697,6 +7155,7 @@
             },
             "description": "Bad Request",
             "x-error-codes": [
+              "invalid_request",
               "schema_violation"
             ]
           },
@@ -6726,6 +7185,19 @@
               "forbidden_role"
             ]
           },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
           "409": {
             "content": {
               "application/json": {
@@ -6737,6 +7209,32 @@
             "description": "Conflict",
             "x-error-codes": [
               "conflict"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
             ]
           },
           "500": {
@@ -6802,6 +7300,7 @@
             "description": "Bad Request",
             "x-error-codes": [
               "citation_invalid",
+              "invalid_request",
               "schema_violation"
             ]
           },
@@ -6845,6 +7344,32 @@
             "x-error-codes": [
               "idempotency_conflict",
               "stale_revision"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
             ]
           },
           "500": {
@@ -6899,6 +7424,19 @@
               }
             },
             "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
           },
           "401": {
             "content": {
@@ -7111,7 +7649,8 @@
             },
             "description": "Bad Request",
             "x-error-codes": [
-              "cursor_invalid"
+              "cursor_invalid",
+              "invalid_request"
             ]
           },
           "401": {
@@ -7232,6 +7771,20 @@
             },
             "description": "OK"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request",
+              "schema_violation"
+            ]
+          },
           "401": {
             "content": {
               "application/json": {
@@ -7270,6 +7823,32 @@
             "description": "Not Found",
             "x-error-codes": [
               "not_found"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
             ]
           },
           "500": {
@@ -7340,6 +7919,19 @@
               }
             },
             "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
           },
           "401": {
             "content": {
@@ -7437,6 +8029,7 @@
             },
             "description": "Bad Request",
             "x-error-codes": [
+              "invalid_request",
               "schema_violation"
             ]
           },
@@ -7477,6 +8070,32 @@
             "description": "Conflict",
             "x-error-codes": [
               "conflict"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
             ]
           },
           "500": {
@@ -7540,6 +8159,19 @@
               }
             },
             "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
           },
           "401": {
             "content": {
@@ -7770,6 +8402,19 @@
             },
             "description": "OK"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
+          },
           "401": {
             "content": {
               "application/json": {
@@ -7863,6 +8508,19 @@
               }
             },
             "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
           },
           "401": {
             "content": {
@@ -7966,6 +8624,19 @@
             },
             "description": "OK"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
+          },
           "401": {
             "content": {
               "application/json": {
@@ -8068,6 +8739,7 @@
             },
             "description": "Bad Request",
             "x-error-codes": [
+              "invalid_request",
               "schema_violation"
             ]
           },
@@ -8109,7 +8781,21 @@
             },
             "description": "Request Entity Too Large",
             "x-error-codes": [
+              "payload_too_large",
               "query_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
             ]
           },
           "500": {
@@ -8355,6 +9041,19 @@
               "forbidden_role"
             ]
           },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
           "409": {
             "content": {
               "application/json": {
@@ -8431,6 +9130,7 @@
             },
             "description": "Bad Request",
             "x-error-codes": [
+              "invalid_request",
               "schema_violation"
             ]
           },
@@ -8471,6 +9171,32 @@
             "description": "Conflict",
             "x-error-codes": [
               "conflict"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
             ]
           },
           "500": {
@@ -8535,6 +9261,7 @@
             },
             "description": "Bad Request",
             "x-error-codes": [
+              "invalid_request",
               "schema_violation"
             ]
           },
@@ -8561,7 +9288,8 @@
             },
             "description": "Forbidden",
             "x-error-codes": [
-              "forbidden_role"
+              "forbidden_role",
+              "target_out_of_scope"
             ]
           },
           "409": {
@@ -8576,6 +9304,32 @@
             "x-error-codes": [
               "conflict",
               "identity_conflict"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
             ]
           },
           "500": {
@@ -8708,6 +9462,7 @@
             },
             "description": "Bad Request",
             "x-error-codes": [
+              "invalid_request",
               "schema_violation"
             ]
           },
@@ -8761,7 +9516,21 @@
             },
             "description": "Request Entity Too Large",
             "x-error-codes": [
+              "payload_too_large",
               "query_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
             ]
           },
           "500": {

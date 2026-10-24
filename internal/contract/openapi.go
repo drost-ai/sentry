@@ -133,7 +133,7 @@ func OpenAPI(version string) schema.Schema {
 			responses[fmt.Sprint(route.Status)] = success
 		}
 		byStatus := map[int][]string{}
-		for _, code := range route.Errors {
+		for _, code := range DocumentedErrors(route) {
 			status := StatusFor(code)
 			byStatus[status] = append(byStatus[status], string(code))
 		}

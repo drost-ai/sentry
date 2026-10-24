@@ -33,7 +33,7 @@ type ObservationQuery struct {
 	Disposition   string     `json:"disposition,omitempty" schema:"enum=forwarded|denied|verification_probe|capture_unavailable_rejected|upstream_error"`
 	IncludeProbes bool       `json:"include_probes,omitempty"`
 	Limit         int        `json:"limit,omitempty" schema:"min=1"`
-	After         string     `json:"after,omitempty" schema:"maxLength=64"`
+	After         string     `json:"after,omitempty" schema:"maxLength=512"`
 }
 
 // Validate applies window and limit bounds. now is the server clock.
@@ -58,7 +58,7 @@ func (q *ObservationQuery) Validate() error {
 // ObservationPage is one page of projected observations, newest last.
 type ObservationPage struct {
 	Observations []Observation `json:"observations" schema:"maxItems=200"`
-	Next         string        `json:"next,omitempty" schema:"maxLength=64"`
+	Next         string        `json:"next,omitempty" schema:"maxLength=512"`
 	Scanned      int           `json:"scanned"`
 	Limit        int           `json:"limit"`
 }
@@ -145,14 +145,15 @@ type ProducerEpochRequest struct {
 
 // ProducerEpoch is the platform's record of an epoch.
 type ProducerEpoch struct {
-	Producer       string    `json:"producer" schema:"maxLength=64"`
-	Target         string    `json:"target" schema:"maxLength=64"`
-	Epoch          string    `json:"epoch" schema:"pattern=^[0-9a-z]{16,32}$"`
-	Ordinal        int       `json:"ordinal" schema:"min=1"`
-	RegisteredAt   time.Time `json:"registered_at"`
-	LastSequence   uint64    `json:"last_committed_sequence"`
-	CommittedCount uint64    `json:"committed_records"`
-	Current        bool      `json:"current"`
+	Producer       string     `json:"producer" schema:"maxLength=64"`
+	Target         string     `json:"target" schema:"maxLength=64"`
+	Epoch          string     `json:"epoch" schema:"pattern=^[0-9a-z]{16,32}$"`
+	Ordinal        int        `json:"ordinal" schema:"min=1"`
+	RegisteredAt   time.Time  `json:"registered_at"`
+	LastSequence   uint64     `json:"last_committed_sequence"`
+	CommittedCount uint64     `json:"committed_records"`
+	LastCommitAt   *time.Time `json:"last_commit_at,omitempty"`
+	Current        bool       `json:"current"`
 }
 
 // ProducerState lists a producer's epochs for outbox reconciliation.

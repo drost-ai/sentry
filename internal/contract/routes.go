@@ -87,7 +87,7 @@ var Routes = []Route{
 	{ID: "registerEpoch", Method: "POST", Path: "/v1/producer/epochs", Roles: []string{RoleProducer}, Summary: "Register a new producer epoch", Request: ProducerEpochRequest{}, Response: ProducerEpoch{}, Status: 200, Errors: errs(ErrSchemaViolation, ErrConflict)},
 	{ID: "producerState", Method: "GET", Path: "/v1/producer/state", Roles: []string{RoleProducer}, Summary: "Committed sequences per epoch for outbox reconciliation", Response: ProducerState{}, Status: 200, Errors: errs()},
 	{ID: "uploadBlob", Method: "PUT", Path: "/v1/producer/blobs/{epoch}/{sequence}/{part}", Roles: []string{RoleProducer}, Summary: "Stream one body blob; verified against Sentry-Content-SHA256 before staging", Response: BlobReceipt{}, Status: 200, RawBody: "application/octet-stream", Errors: errs(ErrInvalidRequest, ErrIdentityConflict, ErrConflict)},
-	{ID: "commitRecord", Method: "POST", Path: "/v1/producer/records", Roles: []string{RoleProducer}, Summary: "Atomically commit a sealed record (idempotent per identity)", Request: ProducerRecord{}, Response: RecordReceipt{}, Status: 200, Errors: errs(ErrSchemaViolation, ErrIdentityConflict, ErrConflict)},
+	{ID: "commitRecord", Method: "POST", Path: "/v1/producer/records", Roles: []string{RoleProducer}, Summary: "Atomically commit a sealed record (idempotent per identity)", Request: ProducerRecord{}, Response: RecordReceipt{}, Status: 200, Errors: errs(ErrSchemaViolation, ErrIdentityConflict, ErrConflict, ErrTargetOutOfScope)},
 
 	// Executor plane.
 	{ID: "getPolicySet", Method: "GET", Path: "/v1/executor/policy-set", Roles: []string{RoleExecutor}, Summary: "Desired policy set for the executor's target (long-poll)", Response: PolicySet{}, Status: 200,
@@ -112,6 +112,35 @@ var Routes = []Route{
 	{ID: "resumeActions", Method: "POST", Path: "/v1/admin/recovery/resume-actions", Roles: adminRoles, Summary: "Resume authorizing new actions on a target", Request: RecoveryRequest{}, Response: RecoveryResult{}, Status: 200, Errors: errs(ErrSchemaViolation)},
 	{ID: "revokeControls", Method: "POST", Path: "/v1/admin/recovery/revoke-controls", Roles: adminRoles, Summary: "Revoke every active Sentry-owned control on a target", Request: RecoveryRequest{}, Response: RecoveryResult{}, Status: 200, Errors: errs(ErrSchemaViolation)},
 	{ID: "restorePolicySet", Method: "POST", Path: "/v1/admin/recovery/restore-policy-set", Roles: adminRoles, Summary: "Restore the policies active at a prior set revision (never past their original expiry)", Request: RecoveryRequest{}, Response: RecoveryResult{}, Status: 200, Errors: errs(ErrSchemaViolation, ErrNotFound)},
+}
+
+// DocumentedErrors returns every error code a route may return: its explicit
+// list, the common authentication/role/internal codes, request-decoding codes
+// for routes with a JSON body, and identifier codes for routes with path
+// parameters. The OpenAPI document and the live contract tests both use it.
+func DocumentedErrors(r Route) []ErrorCode {
+	seen := map[ErrorCode]bool{}
+	var out []ErrorCode
+	add := func(codes ...ErrorCode) {
+		for _, c := range codes {
+			if !seen[c] {
+				seen[c] = true
+				out = append(out, c)
+			}
+		}
+	}
+	add(r.Errors...)
+	add(commonErrors...)
+	if r.Request != nil {
+		add(ErrInvalidRequest, ErrSchemaViolation, ErrPayloadTooLarge, ErrUnsupportedMediaType)
+	}
+	if len(PathParams(r.Path)) > 0 {
+		add(ErrInvalidRequest, ErrNotFound)
+	}
+	if len(r.Query) > 0 {
+		add(ErrInvalidRequest)
+	}
+	return out
 }
 
 // RouteByID returns the route with id.

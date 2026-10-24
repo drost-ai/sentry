@@ -20,7 +20,7 @@ same facts at `GET /v1/capabilities` once PF-02/PF-07 land.
 | Capture | Decrypted protocol stream / transport capture | unavailable | E02 |
 | Detection | Generic deterministic HTTP findings, stable incident revisions, durable escalation, safe request features | implemented | PF-06 ([detection](detection.md)) |
 | Telemetry | Kernel/process/flow/audit sensors | unavailable | E05 |
-| API | Observation/evidence/feature/event queries, assessments | planned | PF-07 |
+| API | Observation/evidence/feature/event queries, raw access (audited), incidents, assessments, independent cursors | implemented | PF-07 ([api](api.md)); Python client in `clients/python` |
 | API | MCP transport | unavailable | Out of E01 |
 | Actions | Typed expiring metadata gateway deny, impact limits, ledger | planned | PF-08/PF-09 |
 | Actions | Body-content virtual patches | unavailable | E02 |

@@ -55,7 +55,15 @@ func (s *Server) registerIdentity() {
 		now := s.opts.Store.Now()
 		h.Components = append(h.Components, contract.ComponentHealth{Component: "platform", Status: "ok", LastSeen: &now, Detail: "catalog open; archive unavailable (local_only)"})
 		if s.health != nil {
-			h.Components = append(h.Components, s.health()...)
+			scope, err := c.Scope()
+			if err != nil {
+				return nil, err
+			}
+			targets := scope.Targets()
+			if c.Principal.Target != "" {
+				targets = append(targets, c.Principal.Target)
+			}
+			h.Components = append(h.Components, s.health(targets, c.Principal.Role == contract.RoleAdmin)...)
 		}
 		for _, comp := range h.Components {
 			if comp.Status != "ok" {

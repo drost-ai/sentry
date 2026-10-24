@@ -13,6 +13,7 @@ import (
 
 	"github.com/drost-ai/sentry/internal/api"
 	"github.com/drost-ai/sentry/internal/auth"
+	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/detect"
 	"github.com/drost-ai/sentry/internal/features"
 	"github.com/drost-ai/sentry/internal/ingest"
@@ -30,7 +31,11 @@ type Platform struct {
 	Detector *detect.Detector
 	Log      *slog.Logger
 
-	background []func(ctx context.Context)
+	background  []func(ctx context.Context)
+	extraHealth func(targets []string, all bool) []contract.ComponentHealth
+	// WrapHandler, when set, wraps the API handler (tests use it to check
+	// every live response against the published contract).
+	WrapHandler func(http.Handler) http.Handler
 }
 
 // Open assembles the platform from cfg: it opens the catalog, bootstraps the
@@ -62,6 +67,8 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 	p.Ingest.Register(p.API)
 	p.Detector = detect.New(st, logger)
 	p.AddBackground(p.Detector.Run)
+	p.API.RegisterEvidence(p.Detector)
+	p.API.SetHealthSource(p.health)
 	return p, nil
 }
 
@@ -77,6 +84,41 @@ func readDigest(path string) (string, error) {
 	return digest, nil
 }
 
+// health reports detector backlog, producer delivery recency and the absent
+// archive. A producer that has not committed recently is "unknown" (it may
+// simply have no traffic), never "ok" by assumption.
+func (p *Platform) health(targets []string, all bool) []contract.ComponentHealth {
+	now := p.Store.Now()
+	out := []contract.ComponentHealth{}
+	lag := p.Detector.Lag()
+	det := contract.ComponentHealth{Component: "detector", Status: "ok", LastSeen: &now, Detail: fmt.Sprintf("%d journal events not yet processed", lag)}
+	if lag > 1000 {
+		det.Status = "degraded"
+	}
+	out = append(out, det)
+	out = append(out, contract.ComponentHealth{Component: "archive", Status: "unavailable", Detail: "no remote archive in this profile; evidence is local_only"})
+	inScope := map[string]bool{}
+	for _, t := range targets {
+		inScope[t] = true
+	}
+	epochs, _ := p.Store.AllProducerEpochs()
+	for _, e := range epochs {
+		if !e.Current || !(all || inScope[e.Target]) {
+			continue
+		}
+		c := contract.ComponentHealth{Component: "producer:" + e.Target + "/" + e.Producer, Status: "unknown", LastSeen: e.LastCommitAt,
+			Detail: fmt.Sprintf("epoch ordinal %d, %d records committed", e.Ordinal, e.CommittedCount)}
+		if e.LastCommitAt != nil && now.Sub(*e.LastCommitAt) < 5*time.Minute {
+			c.Status = "ok"
+		}
+		out = append(out, c)
+	}
+	if p.extraHealth != nil {
+		out = append(out, p.extraHealth(targets, all)...)
+	}
+	return out
+}
+
 // AddBackground registers a goroutine started by Serve.
 func (p *Platform) AddBackground(fn func(ctx context.Context)) {
 	p.background = append(p.background, fn)
@@ -87,8 +129,12 @@ func (p *Platform) Close() error { return p.Store.Close() }
 
 // Serve listens until ctx is cancelled, then shuts down gracefully.
 func (p *Platform) Serve(ctx context.Context, ln net.Listener) error {
+	handler := p.API.Handler()
+	if p.WrapHandler != nil {
+		handler = p.WrapHandler(handler)
+	}
 	srv := &http.Server{
-		Handler:           p.API.Handler(),
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    64 << 10,

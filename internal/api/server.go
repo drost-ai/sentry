@@ -12,11 +12,13 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"path"
 	"strings"
 	"time"
 
 	"github.com/drost-ai/sentry/internal/auth"
 	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/detect"
 	"github.com/drost-ai/sentry/internal/store"
 )
 
@@ -54,6 +56,7 @@ type Server struct {
 	health   HealthSource
 
 	grantRevoked GrantRevokedHook
+	detector     *detect.Detector
 }
 
 // SetGrantRevokedHook installs the hook run inside grant revocation.
@@ -61,8 +64,9 @@ func (s *Server) SetGrantRevokedHook(h GrantRevokedHook) { s.grantRevoked = h }
 
 func jsonUnmarshal(data []byte, v any) error { return json.Unmarshal(data, v) }
 
-// HealthSource reports component health (set by the platform assembly).
-type HealthSource func() []contract.ComponentHealth
+// HealthSource reports component health (set by the platform assembly). It
+// receives the caller's target scope; all is true for admins.
+type HealthSource func(targets []string, all bool) []contract.ComponentHealth
 
 // New creates a server with the identity and admin handlers registered.
 func New(opts Options) *Server {
@@ -108,7 +112,18 @@ func (s *Server) Handler() http.Handler {
 		})
 	}
 	mux.HandleFunc("/", s.notFound)
-	return mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Reject non-canonical paths (dot segments, repeated or encoded
+		// slashes) instead of letting the mux redirect them: route
+		// parameters are opaque IDs, never filesystem paths.
+		if r.URL.RawPath != "" || r.URL.Path != path.Clean(r.URL.Path) || strings.Contains(r.URL.Path, "//") {
+			c := &Call{RequestID: contract.NewID("rq"), Request: r, Writer: w, server: s}
+			w.Header().Set("X-Request-Id", c.RequestID)
+			s.writeError(c, contract.Errorf(contract.ErrNotFound, "no such route"))
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) serve(route contract.Route, h Handler, w http.ResponseWriter, r *http.Request) {

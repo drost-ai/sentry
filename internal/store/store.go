@@ -451,13 +451,19 @@ func (t *Tx) SetCheckpoint(name string, seq uint64) error {
 
 // Audit appends an audit entry.
 func (t *Tx) Audit(entry contract.AuditEntry) error {
+	_, err := t.AuditSeq(entry)
+	return err
+}
+
+// AuditSeq appends an audit entry and returns its sequence.
+func (t *Tx) AuditSeq(entry contract.AuditEntry) (uint64, error) {
 	seq, err := t.NextSequence(bucketAudit)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	entry.Sequence = seq
 	entry.RecordedAt = t.s.clock()
-	return t.Put(bucketAudit, seqKey(seq), entry)
+	return seq, t.Put(bucketAudit, seqKey(seq), entry)
 }
 
 // SealValue seals a small sensitive value with a fresh data key.

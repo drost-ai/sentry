@@ -143,3 +143,39 @@ func TestPlatformProcessBootstrapAndRestart(t *testing.T) {
 		}
 	})
 }
+
+// pendingRoutes are published routes whose handlers land in later tickets
+// (PF-08 actions, PF-09 executor and recovery). The set must shrink to empty;
+// a route in it must not be served, and every other route must be.
+var pendingRoutes = map[string]bool{
+	"previewAction": true, "createAction": true, "listActions": true, "getAction": true, "getActionEvents": true,
+	"revokeAction": true, "verifyAction": true, "getPolicySet": true, "ackPolicySet": true,
+	"stopNewActions": true, "resumeActions": true, "revokeControls": true, "restorePolicySet": true,
+}
+
+func TestRouteTableParity(t *testing.T) {
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "secrets"), 0o700)
+	os.MkdirAll(filepath.Join(dir, "state"), 0o700)
+	seal.GenerateKeyFile(filepath.Join(dir, "secrets", "platform.key"), "test")
+	_, digest := auth.NewToken(contract.RoleAdmin)
+	os.WriteFile(filepath.Join(dir, "secrets", "admin.token.sha256"), []byte(digest), 0o600)
+	cfg, err := LoadConfig(writeConfig(t, dir, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := Open(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	for _, r := range contract.Routes {
+		served := p.API.Registered(r.ID) || r.Unavailable
+		if pendingRoutes[r.ID] && served && !r.Unavailable {
+			t.Errorf("%s is served; remove it from pendingRoutes", r.ID)
+		}
+		if !pendingRoutes[r.ID] && !served {
+			t.Errorf("published route %s has no handler and is not marked unavailable", r.ID)
+		}
+	}
+}
