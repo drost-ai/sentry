@@ -1,0 +1,77 @@
+{
+  "$defs": {
+    "AssessmentRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "agent_name": {
+          "pattern": "^[A-Za-z0-9._ -]{1,64}$",
+          "type": "string"
+        },
+        "agent_version": {
+          "pattern": "^[A-Za-z0-9._+-]{1,32}$",
+          "type": "string"
+        },
+        "citations": {
+          "items": {
+            "pattern": "^ev1_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "type": "array"
+        },
+        "confidence": {
+          "enum": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "type": "string"
+        },
+        "idempotency_key": {
+          "pattern": "^[A-Za-z0-9._:-]{8,128}$",
+          "type": "string"
+        },
+        "incident_id": {
+          "pattern": "^in_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "incident_revision": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "summary": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        },
+        "target": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        },
+        "verdict": {
+          "enum": [
+            "malicious",
+            "benign",
+            "uncertain"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent_name",
+        "agent_version",
+        "citations",
+        "confidence",
+        "idempotency_key",
+        "summary",
+        "target",
+        "verdict"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:drost:sentry:schema:assessment-request.v1",
+  "$ref": "#/$defs/AssessmentRequest",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

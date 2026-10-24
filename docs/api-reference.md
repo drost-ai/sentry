@@ -1,0 +1,160 @@
+# API v1 reference (generated)
+
+Generated from `internal/contract`; do not edit by hand. Semantics are described in [api.md](api.md); the machine-readable contract is [`api/openapi.json`](../api/openapi.json).
+
+## Routes
+
+| Method | Path | Roles | Success | Summary |
+| --- | --- | --- | --- | --- |
+| GET | `/v1/capabilities` | admin, producer, executor, reader, defender | 200 | Discover implemented capabilities, limits and the caller's grants |
+| GET | `/v1/health` | admin, producer, executor, reader, defender | 200 | Component health and coverage as observed by the platform |
+| GET | `/v1/whoami` | admin, producer, executor, reader, defender | 200 | The authenticated principal and its active grants |
+| POST | `/v1/observations/query` | reader, defender | 200 | Bounded projected observation query (independent of incidents) |
+| GET | `/v1/observations/{evidence_id}` | reader, defender | 200 | One projected observation |
+| POST | `/v1/evidence/{evidence_id}/access` | reader, defender | 200 | Audited raw evidence envelope (requires evidence.raw_read) |
+| GET | `/v1/evidence/{evidence_id}/body/{part}` | reader, defender | 200 | Audited decrypted body stream (requires evidence.raw_read) |
+| POST | `/v1/request-features/query` | reader, defender | 200 | Projected request match features with opaque handles |
+| GET | `/v1/events` | reader, defender | 200 | Resumable durable event journal (long-poll with wait) |
+| GET | `/v1/incidents` | reader, defender | 200 | Current incident pointers for a target |
+| GET | `/v1/incidents/{incident_id}` | reader, defender | 200 | Current revision of an incident |
+| GET | `/v1/incidents/{incident_id}/revisions/{revision}` | reader, defender | 200 | Exact immutable incident revision |
+| POST | `/v1/assessments` | defender | 201 | Submit an attributed assessment citing platform evidence |
+| GET | `/v1/assessments/{assessment_id}` | reader, defender | 200 | One recorded assessment |
+| GET | `/v1/grants` | reader, defender | 200 | The caller's own grants |
+| POST | `/v1/work/claims` | reader, defender | 501 (unavailable) | Leased work claims (unavailable in this build) |
+| POST | `/v1/actions/preview` | defender | 200 | Platform-computed impact preview; no side effects |
+| POST | `/v1/actions` | defender | 201 | Request a typed action under a standing grant |
+| GET | `/v1/actions` | reader, defender | 200 | Actions on a target in scope |
+| GET | `/v1/actions/{action_id}` | reader, defender | 200 | Action record: request claim, authorization, applied and verified states |
+| GET | `/v1/actions/{action_id}/events` | reader, defender | 200 | Append-only ledger of an action |
+| POST | `/v1/actions/{action_id}/revoke` | defender | 200 | Release an owned control (or another owner's with action.release_others) |
+| POST | `/v1/actions/{action_id}/verify` | defender | 200 | Run a fresh independent verification probe for an applied action |
+| POST | `/v1/producer/epochs` | producer | 200 | Register a new producer epoch |
+| GET | `/v1/producer/state` | producer | 200 | Committed sequences per epoch for outbox reconciliation |
+| PUT | `/v1/producer/blobs/{epoch}/{sequence}/{part}` | producer | 200 | Stream one body blob; verified against Sentry-Content-SHA256 before staging |
+| POST | `/v1/producer/records` | producer | 200 | Atomically commit a sealed record (idempotent per identity) |
+| GET | `/v1/executor/policy-set` | executor | 200 | Desired policy set for the executor's target (long-poll) |
+| POST | `/v1/executor/acks` | executor | 204 | Report the installed policy set and per-policy results |
+| POST | `/v1/admin/principals` | admin | 201 | Create a machine principal and issue its token once |
+| GET | `/v1/admin/principals` | admin | 200 | List principals (no token material) |
+| POST | `/v1/admin/principals/{principal_id}/rotate` | admin | 200 | Issue a new token and invalidate the previous one |
+| POST | `/v1/admin/principals/{principal_id}/revoke` | admin | 200 | Revoke a principal |
+| POST | `/v1/admin/grants` | admin | 201 | Create a standing delegated grant |
+| GET | `/v1/admin/grants` | admin | 200 | List all grant revisions |
+| POST | `/v1/admin/grants/{grant_id}/revisions` | admin | 201 | Replace a grant with a new revision |
+| POST | `/v1/admin/grants/{grant_id}/revoke` | admin | 200 | Revoke a grant; active controls under it are released |
+| PUT | `/v1/admin/targets/{target}` | admin | 200 | Set routes, protected targets, limits and labeled samples |
+| GET | `/v1/admin/targets/{target}` | admin | 200 | Current target configuration |
+| GET | `/v1/admin/audit` | admin | 200 | Audited privileged operations and denials |
+| POST | `/v1/admin/recovery/stop-new-actions` | admin | 200 | Stop authorizing new actions on a target |
+| POST | `/v1/admin/recovery/resume-actions` | admin | 200 | Resume authorizing new actions on a target |
+| POST | `/v1/admin/recovery/revoke-controls` | admin | 200 | Revoke every active Sentry-owned control on a target |
+| POST | `/v1/admin/recovery/restore-policy-set` | admin | 200 | Restore the policies active at a prior set revision (never past their original expiry) |
+
+## Error codes
+
+Every error response is `{"error": {"code", "message", "request_id", "violations"?, "details"?}}`.
+
+| Code | HTTP status |
+| --- | --- |
+| `action_rate_exceeded` | 429 |
+| `action_state_conflict` | 409 |
+| `actions_suspended` | 403 |
+| `capability_not_granted` | 403 |
+| `capability_unavailable` | 501 |
+| `citation_invalid` | 400 |
+| `concurrent_action_budget_exceeded` | 429 |
+| `conflict` | 409 |
+| `cursor_expired` | 410 |
+| `cursor_invalid` | 400 |
+| `duration_exceeded` | 403 |
+| `evidence_durability_insufficient` | 403 |
+| `evidence_stale` | 403 |
+| `forbidden_role` | 403 |
+| `grant_expired` | 403 |
+| `grant_mismatch` | 403 |
+| `grant_revoked` | 403 |
+| `grant_scope_violation` | 403 |
+| `idempotency_conflict` | 409 |
+| `identity_conflict` | 409 |
+| `impact_baseline_insufficient` | 403 |
+| `impact_limit_exceeded` | 403 |
+| `internal_error` | 500 |
+| `invalid_request` | 400 |
+| `method_not_allowed` | 405 |
+| `mode_not_granted` | 403 |
+| `no_grant` | 403 |
+| `not_found` | 404 |
+| `ownership_conflict` | 403 |
+| `payload_too_large` | 413 |
+| `policy_invalid` | 400 |
+| `predicate_unsupported` | 422 |
+| `preview_invalid` | 409 |
+| `protected_target` | 403 |
+| `query_too_large` | 413 |
+| `raw_read_not_granted` | 403 |
+| `schema_violation` | 400 |
+| `service_unavailable` | 503 |
+| `stale_revision` | 409 |
+| `target_out_of_scope` | 403 |
+| `unauthenticated` | 401 |
+| `unsupported_media_type` | 415 |
+
+## Capabilities reported by `GET /v1/capabilities`
+
+| ID | Area | Status | Note |
+| --- | --- | --- | --- |
+| `evidence.semantic_http` | evidence | implemented | Semantic HTTP/1.1 request/response/trailer/upgrade capture through the local gateway; header order/casing and transfer framing are not reproduced. |
+| `evidence.encryption_at_rest` | evidence | implemented | AES-256-GCM streaming segments with per-blob data keys wrapped by an external local key file (spool and platform keys are separate). |
+| `evidence.local_durable` | evidence | implemented | Records are local_durable after fsync of blob files and the catalog commit on the single platform host; no survival of host or disk loss is claimed. |
+| `evidence.remote_archive` | evidence | unavailable | No S3/GCS/object archive in E01; archive state is always local_only and remote_committed is never reported. |
+| `evidence.incremental_stream_segments` | evidence | unavailable | Open long-lived transactions are published when they end, not as incrementally sealed live segments. |
+| `evidence.protocol_stream` | evidence | unavailable | Decrypted protocol-stream (pre-parser) capture is not implemented. |
+| `evidence.transport_capture` | evidence | unavailable | Packet/handshake capture is not implemented; failed TLS handshakes and pre-parser rejections produce no record. |
+| `evidence.kernel_process_flow_audit` | evidence | unavailable | No kernel, process, flow, log or Kubernetes audit sensors exist in E01. |
+| `capture.http1_direct_edge` | capture | implemented | HTTP/1.1 direct-edge profile: actual socket peer is the client identity; forwarded headers are recorded as untrusted claims. |
+| `capture.tls_local_test` | capture | implemented | Optional TLS listener with operator-supplied certificate for local testing; no ACME or certificate management. |
+| `capture.websocket_upgrade` | capture | implemented | Upgraded (101) connections are relayed and both directions recorded until close. |
+| `capture.http2` | capture | unavailable | HTTP/2 is not offered by the gateway listener in E01 (E02). |
+| `capture.http3` | capture | unavailable | HTTP/3/QUIC is not offered. |
+| `capture.trusted_proxy` | capture | unavailable | PROXY protocol and trusted forwarded-header resolution are rejected at configuration time (E02). |
+| `detection.generic_http_rules` | detection | implemented | Deterministic generic HTTP rules with stable incident revisions and durable escalation events. |
+| `api.events_cursor` | api | implemented | Durable journal with independent resumable cursors and long-poll; at-least-once delivery with stable event IDs. |
+| `api.request_features` | api | implemented | Projected metadata features with approved route IDs and opaque target-scoped value handles. |
+| `api.raw_evidence` | api | implemented | Raw envelope and body retrieval require evidence.raw_read and are audited. |
+| `api.work_claims` | api | unavailable | Leased work claims are not implemented; clients consume the event journal. |
+| `api.mcp` | api | unavailable | No MCP transport in E01. |
+| `identity.machine_tokens` | identity | implemented | Random 256-bit bearer tokens per principal, stored as SHA-256 digests; rotation and revocation persist across restart. |
+| `identity.oidc` | identity | unavailable | No browser/OIDC login in E01. |
+| `actions.gateway_request_deny` | actions | implemented | Expiring metadata-level deny (method, approved exact/prefix route or path handle, header/query presence/equality). |
+| `actions.gateway_policy_exemption` | actions | implemented | Owned exception to one specific Sentry deny policy; never bypasses downstream controls. |
+| `actions.impact_preview` | actions | implemented | Platform-computed impact over recent observations and operator-labeled samples with insufficient/stale states. |
+| `actions.http_probe_verification` | actions | implemented | Independent signed HTTP probes through the gateway listener verify applied policies; probes are never forwarded upstream. |
+| `actions.body_content_patch` | actions | unavailable | Body-content virtual patches are not implemented (E02). |
+| `actions.workload_containment` | actions | unavailable | Workload/network containment is not implemented (E06). |
+| `actions.interim_hold` | actions | unavailable | No automatic interim hold is created while escalations are pending. |
+| `deployment.native_local` | deployment | implemented | drostctl local profile lifecycle for native processes on loopback high ports. |
+| `deployment.compose_dev` | deployment | unqualified | Linux Compose development packaging; see the qualification report for whether it was executed. |
+| `deployment.kubernetes` | deployment | unavailable | No Kubernetes or cloud deployment in E01. |
+| `agents.ai_reasoning` | agents | unavailable | Sentry contains no model, prompt or reasoning code; agents are external principals. |
+
+## Schema formats
+
+- `drost.sentry.producer-record.v1`
+- `drost.sentry.observation.v1`
+- `drost.sentry.raw-evidence.v1`
+- `drost.sentry.event.v1`
+- `drost.sentry.incident-revision.v1`
+- `drost.sentry.request-features.v1`
+- `drost.sentry.assessment.v1`
+- `drost.sentry.target-config.v1`
+- `drost.sentry.action-request.v1`
+- `drost.sentry.action.v1`
+- `drost.sentry.impact-preview.v1`
+- `drost.sentry.gateway-policy.v1`
+- `drost.sentry.policy-set.v1`
+- `drost.sentry.executor-ack.v1`
+- `drost.sentry.verification.v1`
+- `drost.sentry.capabilities.v1`
+- `drost.sentry.metadata-predicate.v1`
+- `drost.sentry.http-canon.v1`

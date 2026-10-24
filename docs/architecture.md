@@ -57,7 +57,7 @@ flowchart TD
     localctl[internal/localctl<br/>drostctl lifecycle]
     fixture[internal/fixture]
 
-    schema --> contract
+    contract --> schema
     store --> contract
     store --> seal
     auth --> store

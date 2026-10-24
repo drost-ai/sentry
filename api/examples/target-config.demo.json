@@ -1,0 +1,33 @@
+{
+  "format": "drost.sentry.target-config.v1",
+  "target": "demo-web",
+  "revision": 0,
+  "routes": [
+    {"id": "root", "match": "exact", "path": "/"},
+    {"id": "api", "match": "prefix", "path": "/api/"},
+    {"id": "search", "match": "exact", "path": "/api/search"},
+    {"id": "items", "match": "prefix", "path": "/api/items/"},
+    {"id": "upload", "match": "exact", "path": "/upload"}
+  ],
+  "protected_routes": [
+    {"id": "health", "match": "exact", "path": "/healthz"}
+  ],
+  "protected_methods": ["OPTIONS"],
+  "safe_value_headers": ["content-type", "accept"],
+  "limits": {
+    "max_active_controls": 8,
+    "max_actions_per_hour": 60,
+    "max_total_impact_fraction": 0.5,
+    "min_baseline_samples": 5,
+    "max_baseline_age_seconds": 3600,
+    "baseline_window_seconds": 3600,
+    "max_baseline_samples": 5000
+  },
+  "samples": [
+    {"id": "benign-search", "label": "benign", "method": "GET", "path": "/api/search", "query": "q=synthetic", "headers": {"User-Agent": ["synthetic-browser/1.0"]}, "probe_after_apply": true},
+    {"id": "health-canary", "label": "canary", "method": "GET", "path": "/healthz", "probe_after_apply": false}
+  ],
+  "probe_base_url": "http://127.0.0.1:18443",
+  "capture_failure_policy": "availability_preferred",
+  "updated_at": "2026-10-24T20:00:00Z"
+}

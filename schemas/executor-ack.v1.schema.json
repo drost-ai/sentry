@@ -1,0 +1,86 @@
+{
+  "$defs": {
+    "ExecutorAck": {
+      "additionalProperties": false,
+      "properties": {
+        "applied_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "format": {
+          "enum": [
+            "drost.sentry.executor-ack.v1"
+          ],
+          "type": "string"
+        },
+        "gateway_clock": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "results": {
+          "items": {
+            "$ref": "#/$defs/PolicyApplyResult"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
+        "set_revision": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "target": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "applied_at",
+        "format",
+        "gateway_clock",
+        "results",
+        "set_revision",
+        "target"
+      ],
+      "type": "object"
+    },
+    "PolicyApplyResult": {
+      "additionalProperties": false,
+      "properties": {
+        "action_id": {
+          "pattern": "^ac_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "error": {
+          "maxLength": 256,
+          "type": "string"
+        },
+        "policy_id": {
+          "pattern": "^po_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "result": {
+          "enum": [
+            "applied",
+            "rejected",
+            "expired_locally"
+          ],
+          "type": "string"
+        },
+        "revision": {
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "action_id",
+        "policy_id",
+        "result",
+        "revision"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:drost:sentry:schema:executor-ack.v1",
+  "$ref": "#/$defs/ExecutorAck",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

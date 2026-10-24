@@ -1,0 +1,125 @@
+package contract
+
+// Route is one public HTTP route of API v1. The server registers handlers
+// from this table and the OpenAPI document is generated from it, so the
+// published contract and the running routes are the same list.
+type Route struct {
+	ID          string
+	Method      string
+	Path        string // with {param} placeholders
+	Roles       []string
+	Summary     string
+	Request     any // nil when the route takes no JSON body
+	Response    any // nil for streaming or empty responses
+	Status      int
+	Query       []QueryParamDoc
+	Errors      []ErrorCode
+	Unavailable bool   // documented route that fails with capability_unavailable
+	RawBody     string // media type of a streamed (non-JSON) body, request or response
+	RawResponse bool   // response is a raw byte stream
+}
+
+// QueryParamDoc documents a query string parameter.
+type QueryParamDoc struct {
+	Name        string
+	Description string
+	Type        string // string | integer
+	Required    bool
+}
+
+var (
+	publicRoles   = []string{RoleReader, RoleDefender}
+	defenderRoles = []string{RoleDefender}
+	anyRole       = []string{RoleAdmin, RoleProducer, RoleExecutor, RoleReader, RoleDefender}
+	adminRoles    = []string{RoleAdmin}
+	commonErrors  = []ErrorCode{ErrUnauthenticated, ErrForbiddenRole, ErrInternal}
+)
+
+func errs(codes ...ErrorCode) []ErrorCode {
+	return append(append([]ErrorCode{}, commonErrors...), codes...)
+}
+
+// Routes is the v1 route table.
+var Routes = []Route{
+	// Discovery and identity.
+	{ID: "getCapabilities", Method: "GET", Path: "/v1/capabilities", Roles: anyRole, Summary: "Discover implemented capabilities, limits and the caller's grants", Response: Capabilities{}, Status: 200, Errors: errs()},
+	{ID: "getHealth", Method: "GET", Path: "/v1/health", Roles: anyRole, Summary: "Component health and coverage as observed by the platform", Response: Health{}, Status: 200, Errors: errs()},
+	{ID: "whoami", Method: "GET", Path: "/v1/whoami", Roles: anyRole, Summary: "The authenticated principal and its active grants", Response: Whoami{}, Status: 200, Errors: errs()},
+
+	// Public evidence plane.
+	{ID: "queryObservations", Method: "POST", Path: "/v1/observations/query", Roles: publicRoles, Summary: "Bounded projected observation query (independent of incidents)", Request: ObservationQuery{}, Response: ObservationPage{}, Status: 200, Errors: errs(ErrSchemaViolation, ErrNoGrant, ErrTargetOutOfScope, ErrQueryTooLarge)},
+	{ID: "getObservation", Method: "GET", Path: "/v1/observations/{evidence_id}", Roles: publicRoles, Summary: "One projected observation", Response: Observation{}, Status: 200, Errors: errs(ErrNotFound, ErrInvalidRequest)},
+	{ID: "accessRawEvidence", Method: "POST", Path: "/v1/evidence/{evidence_id}/access", Roles: publicRoles, Summary: "Audited raw evidence envelope (requires evidence.raw_read)", Request: RawAccessRequest{}, Response: RawEvidence{}, Status: 200, Errors: errs(ErrRawReadNotGranted, ErrNotFound)},
+	{ID: "readRawBody", Method: "GET", Path: "/v1/evidence/{evidence_id}/body/{part}", Roles: publicRoles, Summary: "Audited decrypted body stream (requires evidence.raw_read)", Status: 200, RawResponse: true, RawBody: "application/octet-stream", Errors: errs(ErrRawReadNotGranted, ErrNotFound)},
+	{ID: "queryRequestFeatures", Method: "POST", Path: "/v1/request-features/query", Roles: publicRoles, Summary: "Projected request match features with opaque handles", Request: FeatureQuery{}, Response: FeaturePage{}, Status: 200, Errors: errs(ErrSchemaViolation, ErrNotFound, ErrQueryTooLarge, ErrTargetOutOfScope)},
+	{ID: "readEvents", Method: "GET", Path: "/v1/events", Roles: publicRoles, Summary: "Resumable durable event journal (long-poll with wait)", Response: EventPage{}, Status: 200,
+		Query: []QueryParamDoc{
+			{Name: "cursor", Description: "Cursor returned by a previous read; empty starts at the beginning of retained history", Type: "string"},
+			{Name: "limit", Description: "Maximum events (1-500, default 100)", Type: "integer"},
+			{Name: "wait", Description: "Seconds to wait for new events when none are available (0-30)", Type: "integer"},
+			{Name: "types", Description: "Comma-separated event types to include", Type: "string"},
+			{Name: "target", Description: "Restrict to one target in scope", Type: "string"},
+		},
+		Errors: errs(ErrCursorInvalid, ErrCursorExpired, ErrQueryTooLarge, ErrNoGrant, ErrTargetOutOfScope)},
+	{ID: "listIncidents", Method: "GET", Path: "/v1/incidents", Roles: publicRoles, Summary: "Current incident pointers for a target", Response: IncidentList{}, Status: 200,
+		Query:  []QueryParamDoc{{Name: "target", Description: "Target in scope", Type: "string", Required: true}, {Name: "limit", Description: "1-200", Type: "integer"}},
+		Errors: errs(ErrTargetOutOfScope, ErrQueryTooLarge)},
+	{ID: "getIncident", Method: "GET", Path: "/v1/incidents/{incident_id}", Roles: publicRoles, Summary: "Current revision of an incident", Response: IncidentRevision{}, Status: 200, Errors: errs(ErrNotFound)},
+	{ID: "getIncidentRevision", Method: "GET", Path: "/v1/incidents/{incident_id}/revisions/{revision}", Roles: publicRoles, Summary: "Exact immutable incident revision", Response: IncidentRevision{}, Status: 200, Errors: errs(ErrNotFound)},
+	{ID: "submitAssessment", Method: "POST", Path: "/v1/assessments", Roles: defenderRoles, Summary: "Submit an attributed assessment citing platform evidence", Request: AssessmentRequest{}, Response: Assessment{}, Status: 201, Errors: errs(ErrSchemaViolation, ErrCapabilityNotGranted, ErrCitationInvalid, ErrStaleRevision, ErrIdempotencyConflict, ErrTargetOutOfScope)},
+	{ID: "getAssessment", Method: "GET", Path: "/v1/assessments/{assessment_id}", Roles: publicRoles, Summary: "One recorded assessment", Response: Assessment{}, Status: 200, Errors: errs(ErrNotFound)},
+	{ID: "listGrants", Method: "GET", Path: "/v1/grants", Roles: publicRoles, Summary: "The caller's own grants", Response: GrantList{}, Status: 200, Errors: errs()},
+	{ID: "claimWork", Method: "POST", Path: "/v1/work/claims", Roles: publicRoles, Summary: "Leased work claims (unavailable in this build)", Status: 501, Unavailable: true, Errors: errs(ErrCapabilityUnavailable)},
+
+	// Actions.
+	{ID: "previewAction", Method: "POST", Path: "/v1/actions/preview", Roles: defenderRoles, Summary: "Platform-computed impact preview; no side effects", Request: PreviewRequest{}, Response: ImpactPreview{}, Status: 200, Errors: errs(ErrSchemaViolation, ErrCapabilityNotGranted, ErrTargetOutOfScope, ErrPolicyInvalid, ErrPredicateUnsupported)},
+	{ID: "createAction", Method: "POST", Path: "/v1/actions", Roles: defenderRoles, Summary: "Request a typed action under a standing grant", Request: ActionRequest{}, Response: Action{}, Status: 201,
+		Errors: errs(ErrSchemaViolation, ErrNoGrant, ErrGrantMismatch, ErrGrantRevoked, ErrGrantExpired, ErrCapabilityNotGranted, ErrModeNotGranted, ErrTargetOutOfScope, ErrCitationInvalid, ErrStaleRevision, ErrEvidenceStale, ErrEvidenceDurability, ErrPolicyInvalid, ErrPredicateUnsupported, ErrDurationExceeded, ErrProtectedTarget, ErrImpactExceeded, ErrImpactInsufficient, ErrPreviewInvalid, ErrConcurrencyExceeded, ErrRateExceeded, ErrOwnershipConflict, ErrIdempotencyConflict, ErrActionsSuspended)},
+	{ID: "listActions", Method: "GET", Path: "/v1/actions", Roles: publicRoles, Summary: "Actions on a target in scope", Response: ActionList{}, Status: 200,
+		Query:  []QueryParamDoc{{Name: "target", Description: "Target in scope", Type: "string", Required: true}, {Name: "state", Description: "Filter by state", Type: "string"}, {Name: "limit", Description: "1-200", Type: "integer"}},
+		Errors: errs(ErrTargetOutOfScope)},
+	{ID: "getAction", Method: "GET", Path: "/v1/actions/{action_id}", Roles: publicRoles, Summary: "Action record: request claim, authorization, applied and verified states", Response: Action{}, Status: 200, Errors: errs(ErrNotFound)},
+	{ID: "getActionEvents", Method: "GET", Path: "/v1/actions/{action_id}/events", Roles: publicRoles, Summary: "Append-only ledger of an action", Response: ActionEventList{}, Status: 200, Errors: errs(ErrNotFound)},
+	{ID: "revokeAction", Method: "POST", Path: "/v1/actions/{action_id}/revoke", Roles: defenderRoles, Summary: "Release an owned control (or another owner's with action.release_others)", Request: RevokeRequest{}, Response: Action{}, Status: 200, Errors: errs(ErrNotFound, ErrOwnershipConflict, ErrActionState, ErrNoGrant)},
+	{ID: "verifyAction", Method: "POST", Path: "/v1/actions/{action_id}/verify", Roles: defenderRoles, Summary: "Run a fresh independent verification probe for an applied action", Response: Action{}, Status: 200, Errors: errs(ErrNotFound, ErrActionState)},
+
+	// Producer plane.
+	{ID: "registerEpoch", Method: "POST", Path: "/v1/producer/epochs", Roles: []string{RoleProducer}, Summary: "Register a new producer epoch", Request: ProducerEpochRequest{}, Response: ProducerEpoch{}, Status: 200, Errors: errs(ErrSchemaViolation, ErrConflict)},
+	{ID: "producerState", Method: "GET", Path: "/v1/producer/state", Roles: []string{RoleProducer}, Summary: "Committed sequences per epoch for outbox reconciliation", Response: ProducerState{}, Status: 200, Errors: errs()},
+	{ID: "uploadBlob", Method: "PUT", Path: "/v1/producer/blobs/{epoch}/{sequence}/{part}", Roles: []string{RoleProducer}, Summary: "Stream one body blob; verified against Sentry-Content-SHA256 before staging", Response: BlobReceipt{}, Status: 200, RawBody: "application/octet-stream", Errors: errs(ErrInvalidRequest, ErrIdentityConflict, ErrConflict)},
+	{ID: "commitRecord", Method: "POST", Path: "/v1/producer/records", Roles: []string{RoleProducer}, Summary: "Atomically commit a sealed record (idempotent per identity)", Request: ProducerRecord{}, Response: RecordReceipt{}, Status: 200, Errors: errs(ErrSchemaViolation, ErrIdentityConflict, ErrConflict)},
+
+	// Executor plane.
+	{ID: "getPolicySet", Method: "GET", Path: "/v1/executor/policy-set", Roles: []string{RoleExecutor}, Summary: "Desired policy set for the executor's target (long-poll)", Response: PolicySet{}, Status: 200,
+		Query:  []QueryParamDoc{{Name: "after", Description: "Return when the set revision exceeds this value", Type: "integer"}, {Name: "wait", Description: "Seconds to wait (0-30)", Type: "integer"}},
+		Errors: errs()},
+	{ID: "ackPolicySet", Method: "POST", Path: "/v1/executor/acks", Roles: []string{RoleExecutor}, Summary: "Report the installed policy set and per-policy results", Request: ExecutorAck{}, Status: 204, Errors: errs(ErrSchemaViolation, ErrConflict)},
+
+	// Admin plane.
+	{ID: "createPrincipal", Method: "POST", Path: "/v1/admin/principals", Roles: adminRoles, Summary: "Create a machine principal and issue its token once", Request: CreatePrincipalRequest{}, Response: IssuedCredential{}, Status: 201, Errors: errs(ErrSchemaViolation, ErrConflict)},
+	{ID: "listPrincipals", Method: "GET", Path: "/v1/admin/principals", Roles: adminRoles, Summary: "List principals (no token material)", Response: PrincipalList{}, Status: 200, Errors: errs()},
+	{ID: "rotatePrincipal", Method: "POST", Path: "/v1/admin/principals/{principal_id}/rotate", Roles: adminRoles, Summary: "Issue a new token and invalidate the previous one", Response: IssuedCredential{}, Status: 200, Errors: errs(ErrNotFound, ErrConflict)},
+	{ID: "revokePrincipal", Method: "POST", Path: "/v1/admin/principals/{principal_id}/revoke", Roles: adminRoles, Summary: "Revoke a principal", Request: RevokeRequest{}, Response: Principal{}, Status: 200, Errors: errs(ErrNotFound, ErrConflict)},
+	{ID: "createGrant", Method: "POST", Path: "/v1/admin/grants", Roles: adminRoles, Summary: "Create a standing delegated grant", Request: GrantSpec{}, Response: Grant{}, Status: 201, Errors: errs(ErrSchemaViolation, ErrNotFound)},
+	{ID: "listAdminGrants", Method: "GET", Path: "/v1/admin/grants", Roles: adminRoles, Summary: "List all grant revisions", Response: GrantList{}, Status: 200, Errors: errs()},
+	{ID: "reviseGrant", Method: "POST", Path: "/v1/admin/grants/{grant_id}/revisions", Roles: adminRoles, Summary: "Replace a grant with a new revision", Request: GrantSpec{}, Response: Grant{}, Status: 201, Errors: errs(ErrSchemaViolation, ErrNotFound, ErrConflict)},
+	{ID: "revokeGrant", Method: "POST", Path: "/v1/admin/grants/{grant_id}/revoke", Roles: adminRoles, Summary: "Revoke a grant; active controls under it are released", Request: RevokeRequest{}, Response: Grant{}, Status: 200, Errors: errs(ErrNotFound, ErrConflict)},
+	{ID: "putTargetConfig", Method: "PUT", Path: "/v1/admin/targets/{target}", Roles: adminRoles, Summary: "Set routes, protected targets, limits and labeled samples", Request: TargetConfig{}, Response: TargetConfig{}, Status: 200, Errors: errs(ErrSchemaViolation, ErrConflict)},
+	{ID: "getTargetConfig", Method: "GET", Path: "/v1/admin/targets/{target}", Roles: adminRoles, Summary: "Current target configuration", Response: TargetConfig{}, Status: 200, Errors: errs(ErrNotFound)},
+	{ID: "readAudit", Method: "GET", Path: "/v1/admin/audit", Roles: adminRoles, Summary: "Audited privileged operations and denials", Response: AuditPage{}, Status: 200,
+		Query: []QueryParamDoc{{Name: "after", Description: "Sequence to continue after", Type: "integer"}, {Name: "limit", Description: "1-500", Type: "integer"}}, Errors: errs()},
+	{ID: "stopNewActions", Method: "POST", Path: "/v1/admin/recovery/stop-new-actions", Roles: adminRoles, Summary: "Stop authorizing new actions on a target", Request: RecoveryRequest{}, Response: RecoveryResult{}, Status: 200, Errors: errs(ErrSchemaViolation)},
+	{ID: "resumeActions", Method: "POST", Path: "/v1/admin/recovery/resume-actions", Roles: adminRoles, Summary: "Resume authorizing new actions on a target", Request: RecoveryRequest{}, Response: RecoveryResult{}, Status: 200, Errors: errs(ErrSchemaViolation)},
+	{ID: "revokeControls", Method: "POST", Path: "/v1/admin/recovery/revoke-controls", Roles: adminRoles, Summary: "Revoke every active Sentry-owned control on a target", Request: RecoveryRequest{}, Response: RecoveryResult{}, Status: 200, Errors: errs(ErrSchemaViolation)},
+	{ID: "restorePolicySet", Method: "POST", Path: "/v1/admin/recovery/restore-policy-set", Roles: adminRoles, Summary: "Restore the policies active at a prior set revision (never past their original expiry)", Request: RecoveryRequest{}, Response: RecoveryResult{}, Status: 200, Errors: errs(ErrSchemaViolation, ErrNotFound)},
+}
+
+// RouteByID returns the route with id.
+func RouteByID(id string) (Route, bool) {
+	for _, r := range Routes {
+		if r.ID == id {
+			return r, true
+		}
+	}
+	return Route{}, false
+}

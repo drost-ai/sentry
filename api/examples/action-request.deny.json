@@ -1,0 +1,25 @@
+{
+  "format": "drost.sentry.action-request.v1",
+  "type": "gateway.request_deny",
+  "target": "demo-web",
+  "mode": "enforce",
+  "duration_seconds": 900,
+  "grant_id": "gr_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "grant_revision": 1,
+  "preview_id": "ip_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "citations": {
+    "incident_id": "in_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "incident_revision": 1,
+    "evidence_ids": ["ev1_6bd7b54c686e61cb4fadfcfe68b6e4a7"]
+  },
+  "reason": "Synthetic example: deny requests to the search route that carry the scanner marker header.",
+  "idempotency_key": "example-deny-0001",
+  "agent_name": "example-client",
+  "agent_version": "1.0.0",
+  "deny": {
+    "methods": ["GET", "POST"],
+    "route": {"route_id": "search"},
+    "headers": [{"name": "x-synthetic-scanner", "op": "present"}],
+    "query": [{"name": "q", "op": "equals", "value_handle": "mh_aaaaaaaaaaaaaaaaaaaaaaaaaa"}]
+  }
+}

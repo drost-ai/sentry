@@ -1,0 +1,75 @@
+{
+  "$defs": {
+    "Principal": {
+      "additionalProperties": false,
+      "properties": {
+        "created_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "credential_generation": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "name": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        },
+        "principal_id": {
+          "pattern": "^pr_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "producer": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        },
+        "revoked_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "admin",
+            "producer",
+            "executor",
+            "reader",
+            "defender"
+          ],
+          "type": "string"
+        },
+        "rotated_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "active",
+            "revoked"
+          ],
+          "type": "string"
+        },
+        "target": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        },
+        "token_hint": {
+          "pattern": "^sst_[a-z]{2,10}_[A-Za-z0-9_-]{4}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "created_at",
+        "credential_generation",
+        "name",
+        "principal_id",
+        "role",
+        "status",
+        "token_hint"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:drost:sentry:schema:principal.v1",
+  "$ref": "#/$defs/Principal",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

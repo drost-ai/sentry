@@ -1,0 +1,591 @@
+package contract
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// Formats for action documents.
+const (
+	FormatActionRequest   = "drost.sentry.action-request.v1"
+	FormatAction          = "drost.sentry.action.v1"
+	FormatImpactPreview   = "drost.sentry.impact-preview.v1"
+	FormatGatewayPolicy   = "drost.sentry.gateway-policy.v1"
+	FormatPolicySet       = "drost.sentry.policy-set.v1"
+	FormatExecutorAck     = "drost.sentry.executor-ack.v1"
+	FormatVerification    = "drost.sentry.verification.v1"
+	PolicyLanguageVersion = "drost.sentry.metadata-predicate.v1"
+)
+
+// Action types implemented in E01. Any other type is rejected; body-content
+// patches and workload containment are reported unavailable.
+const (
+	ActionRequestDeny     = "gateway.request_deny"
+	ActionPolicyExemption = "gateway.policy_exemption"
+)
+
+// ActionTypes lists implemented action types.
+var ActionTypes = []string{ActionRequestDeny, ActionPolicyExemption}
+
+// Modes.
+const (
+	ModeSimulate = "simulate"
+	ModeEnforce  = "enforce"
+)
+
+// Action states. Transitions are append-only events; not every state is
+// reached by every action.
+const (
+	StateRequested          = "requested"
+	StateDenied             = "denied"
+	StateAuthorized         = "authorized"
+	StateDispatched         = "dispatched"
+	StateApplied            = "applied"
+	StateVerified           = "verified"
+	StateVerificationFailed = "verification_failed"
+	StateFailed             = "failed"
+	StateOutcomeUnknown     = "outcome_unknown"
+	StateExpired            = "expired"
+	StateRevoking           = "revoking"
+	StateReverted           = "reverted"
+	StateSuperseded         = "superseded"
+)
+
+// transitions is the action state machine.
+var transitions = map[string][]string{
+	StateRequested:          {StateDenied, StateAuthorized},
+	StateAuthorized:         {StateDispatched, StateRevoking, StateExpired, StateSuperseded},
+	StateDispatched:         {StateApplied, StateFailed, StateOutcomeUnknown, StateRevoking, StateExpired, StateSuperseded},
+	StateOutcomeUnknown:     {StateApplied, StateFailed, StateRevoking, StateExpired},
+	StateApplied:            {StateVerified, StateVerificationFailed, StateRevoking, StateExpired, StateSuperseded},
+	StateVerified:           {StateVerificationFailed, StateRevoking, StateExpired, StateSuperseded},
+	StateVerificationFailed: {StateVerified, StateRevoking, StateExpired, StateSuperseded},
+	StateRevoking:           {StateReverted, StateExpired},
+	StateFailed:             {},
+	StateDenied:             {},
+	StateExpired:            {},
+	StateReverted:           {},
+	StateSuperseded:         {},
+}
+
+// CanTransition reports whether from -> to is a legal action transition.
+func CanTransition(from, to string) bool {
+	for _, next := range transitions[from] {
+		if next == to {
+			return true
+		}
+	}
+	return false
+}
+
+// ActiveStates are states whose policy is part of the desired policy set.
+var ActiveStates = []string{StateAuthorized, StateDispatched, StateOutcomeUnknown, StateApplied, StateVerified, StateVerificationFailed}
+
+// IsActiveState reports whether an action in state s holds an installed or
+// installable control.
+func IsActiveState(s string) bool { return contains(ActiveStates, s) }
+
+// IsTerminalState reports whether s has no outgoing transitions.
+func IsTerminalState(s string) bool { return len(transitions[s]) == 0 && s != "" }
+
+// Predicate vocabulary bounds.
+const (
+	MaxMethods        = 8
+	MaxFieldConds     = 8
+	MaxLiteralLength  = 256
+	MaxReasonLength   = 1024
+	MaxCitations      = 32
+	MinDurationSecond = 10
+)
+
+var (
+	methodRE       = regexp.MustCompile(`^[A-Z]{1,16}$`)
+	headerNameRE   = regexp.MustCompile(`^[a-z0-9!#$%&'*+.^_|~-]{1,64}$`)
+	queryNameRE    = regexp.MustCompile(`^[A-Za-z0-9._~\[\]-]{1,64}$`)
+	printableASCII = regexp.MustCompile(`^[\x20-\x7e]*$`)
+)
+
+// RouteSelector picks the path scope of a predicate: an approved route ID
+// from target configuration, or the exact canonical path behind an opaque
+// path handle from request features. Exactly one must be set, or neither for
+// a method/header/query-only predicate.
+type RouteSelector struct {
+	RouteID    string `json:"route_id,omitempty" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	PathHandle string `json:"path_handle,omitempty" schema:"pattern=^mh_[a-z2-7]{26}$"`
+}
+
+// FieldCondition matches a header or query parameter. "present" needs only
+// the name; "equals" needs exactly one of a literal value or an opaque value
+// handle obtained from request features.
+type FieldCondition struct {
+	Name        string `json:"name" schema:"pattern=^[A-Za-z0-9!#$%&'*+.^_|~\\[\\]-]{1,64}$"`
+	Op          string `json:"op" schema:"enum=present|equals"`
+	Value       string `json:"value,omitempty" schema:"maxLength=256"`
+	ValueHandle string `json:"value_handle,omitempty" schema:"pattern=^mh_[a-z2-7]{26}$"`
+}
+
+// RequestPredicate is the bounded metadata-level match language
+// (drost.sentry.metadata-predicate.v1). All present clauses must match (AND).
+// Methods match if the request method is any listed method. A header or query
+// "equals" clause matches if any occurrence of that name equals the value.
+// Body content, regular expressions, code and remote lookups are not part of
+// the language.
+type RequestPredicate struct {
+	Methods []string         `json:"methods,omitempty" schema:"maxItems=8;itemPattern=^[A-Z]{1,16}$"`
+	Route   *RouteSelector   `json:"route,omitempty"`
+	Headers []FieldCondition `json:"headers,omitempty" schema:"maxItems=8"`
+	Query   []FieldCondition `json:"query,omitempty" schema:"maxItems=8"`
+}
+
+// Conditions counts predicate clauses for grant limits.
+func (p *RequestPredicate) Conditions() int {
+	n := len(p.Headers) + len(p.Query)
+	if len(p.Methods) > 0 {
+		n++
+	}
+	if p.Route != nil {
+		n++
+	}
+	return n
+}
+
+// Validate checks predicate structure. A predicate must constrain at least
+// one dimension; an empty predicate (match everything) is rejected.
+func (p *RequestPredicate) Validate() error {
+	if p.Conditions() == 0 {
+		return errors.New("predicate must contain at least one clause")
+	}
+	if err := uniqueStrings("methods", p.Methods); err != nil {
+		return err
+	}
+	for _, m := range p.Methods {
+		if !methodRE.MatchString(m) {
+			return fmt.Errorf("method %q is not an uppercase token", m)
+		}
+	}
+	if p.Route != nil && (p.Route.RouteID == "") == (p.Route.PathHandle == "") {
+		return errors.New("route selector needs exactly one of route_id or path_handle")
+	}
+	if err := validateConditions("header", p.Headers, func(n string) bool { return headerNameRE.MatchString(n) }); err != nil {
+		return err
+	}
+	return validateConditions("query", p.Query, func(n string) bool { return queryNameRE.MatchString(n) })
+}
+
+func validateConditions(kind string, conds []FieldCondition, validName func(string) bool) error {
+	seen := map[string]bool{}
+	for _, c := range conds {
+		name := c.Name
+		if kind == "header" {
+			name = strings.ToLower(name)
+			if c.Name != name {
+				return fmt.Errorf("header name %q must be lowercase", c.Name)
+			}
+		}
+		if !validName(name) {
+			return fmt.Errorf("%s name %q is not permitted", kind, c.Name)
+		}
+		key := name + "\x00" + c.Op + "\x00" + c.Value + "\x00" + c.ValueHandle
+		if seen[key] {
+			return fmt.Errorf("duplicate %s condition on %q", kind, c.Name)
+		}
+		seen[key] = true
+		switch c.Op {
+		case "present":
+			if c.Value != "" || c.ValueHandle != "" {
+				return fmt.Errorf("%s present condition on %q takes no value", kind, c.Name)
+			}
+		case "equals":
+			if (c.Value == "") == (c.ValueHandle == "") {
+				return fmt.Errorf("%s equals condition on %q needs exactly one of value or value_handle", kind, c.Name)
+			}
+			if len(c.Value) > MaxLiteralLength || !printableASCII.MatchString(c.Value) {
+				return fmt.Errorf("%s literal for %q must be printable ASCII up to %d bytes", kind, c.Name, MaxLiteralLength)
+			}
+		default:
+			return fmt.Errorf("unknown %s operator %q", kind, c.Op)
+		}
+	}
+	return nil
+}
+
+// Citations bind an action or assessment to platform evidence.
+type Citations struct {
+	IncidentID       string   `json:"incident_id,omitempty" schema:"pattern=^in_[a-z2-7]{26}$"`
+	IncidentRevision int      `json:"incident_revision,omitempty" schema:"min=1"`
+	EvidenceIDs      []string `json:"evidence_ids" schema:"minItems=1;maxItems=32;itemPattern=^ev1_[0-9a-f]{32}$"`
+}
+
+// ExemptionSpec carves an owned exception out of one specific Sentry deny
+// action's policy. It never affects any other policy or downstream control.
+type ExemptionSpec struct {
+	DenyActionID string           `json:"deny_action_id" schema:"pattern=^ac_[a-z2-7]{26}$"`
+	Predicate    RequestPredicate `json:"predicate"`
+}
+
+// ActionRequest is a typed defender decision submitted under a standing
+// grant. The reason is the client's claim and is recorded verbatim; it never
+// authorizes anything by itself.
+type ActionRequest struct {
+	Format          string            `json:"format" schema:"enum=drost.sentry.action-request.v1"`
+	Type            string            `json:"type" schema:"enum=gateway.request_deny|gateway.policy_exemption"`
+	Target          string            `json:"target" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	Mode            string            `json:"mode" schema:"enum=simulate|enforce"`
+	DurationSeconds int               `json:"duration_seconds" schema:"min=10;max=86400"`
+	GrantID         string            `json:"grant_id" schema:"pattern=^gr_[a-z2-7]{26}$"`
+	GrantRevision   int               `json:"grant_revision" schema:"min=1"`
+	PreviewID       string            `json:"preview_id" schema:"pattern=^ip_[a-z2-7]{26}$"`
+	Citations       Citations         `json:"citations"`
+	Reason          string            `json:"reason" schema:"minLength=1;maxLength=1024"`
+	IdempotencyKey  string            `json:"idempotency_key" schema:"pattern=^[A-Za-z0-9._:-]{8,128}$"`
+	Renews          string            `json:"renews,omitempty" schema:"pattern=^ac_[a-z2-7]{26}$"`
+	Deny            *RequestPredicate `json:"deny,omitempty"`
+	Exemption       *ExemptionSpec    `json:"exemption,omitempty"`
+	AgentName       string            `json:"agent_name" schema:"pattern=^[A-Za-z0-9._ -]{1,64}$"`
+	AgentVersion    string            `json:"agent_version" schema:"pattern=^[A-Za-z0-9._+-]{1,32}$"`
+}
+
+// Validate performs cross-field checks of the variant structure.
+func (r *ActionRequest) Validate() error {
+	switch r.Type {
+	case ActionRequestDeny:
+		if r.Deny == nil || r.Exemption != nil {
+			return errors.New("gateway.request_deny carries exactly the deny predicate")
+		}
+		if err := r.Deny.Validate(); err != nil {
+			return err
+		}
+	case ActionPolicyExemption:
+		if r.Exemption == nil || r.Deny != nil {
+			return errors.New("gateway.policy_exemption carries exactly the exemption section")
+		}
+		if err := r.Exemption.Predicate.Validate(); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("unknown action type %q", r.Type)
+	}
+	if (r.Citations.IncidentID == "") != (r.Citations.IncidentRevision == 0) {
+		return errors.New("citations.incident_id and incident_revision must be given together")
+	}
+	return uniqueStrings("citations.evidence_ids", r.Citations.EvidenceIDs)
+}
+
+// Predicate returns the predicate the request carries.
+func (r *ActionRequest) Predicate() *RequestPredicate {
+	if r.Deny != nil {
+		return r.Deny
+	}
+	if r.Exemption != nil {
+		return &r.Exemption.Predicate
+	}
+	return nil
+}
+
+// PreviewRequest asks the platform to compute impact for a proposed
+// predicate. It has no side effects on traffic.
+type PreviewRequest struct {
+	Type      string            `json:"type" schema:"enum=gateway.request_deny|gateway.policy_exemption"`
+	Target    string            `json:"target" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	Deny      *RequestPredicate `json:"deny,omitempty"`
+	Exemption *ExemptionSpec    `json:"exemption,omitempty"`
+}
+
+// Validate mirrors ActionRequest variant checks.
+func (r *PreviewRequest) Validate() error {
+	a := ActionRequest{Type: r.Type, Deny: r.Deny, Exemption: r.Exemption, Citations: Citations{EvidenceIDs: []string{"x"}}}
+	return a.Validate()
+}
+
+// RouteImpact is per-route matched traffic.
+type RouteImpact struct {
+	RouteID string `json:"route_id" schema:"maxLength=64"`
+	Total   int    `json:"total"`
+	Matched int    `json:"matched"`
+}
+
+// BaselineImpact is computed over recent observed traffic. Recent traffic is
+// not assumed benign; this is an estimate of how much traffic the predicate
+// would affect, not a prediction of harm.
+type BaselineImpact struct {
+	WindowStart      time.Time     `json:"window_start"`
+	WindowEnd        time.Time     `json:"window_end"`
+	Considered       int           `json:"observations_considered"`
+	Matched          int           `json:"observations_matched"`
+	Indeterminate    int           `json:"observations_indeterminate"`
+	ExcludedProbes   int           `json:"excluded_probes"`
+	DistinctSources  int           `json:"distinct_sources_matched"`
+	MatchedFraction  float64       `json:"matched_fraction"`
+	NewestSampleAgeS int64         `json:"newest_sample_age_seconds"`
+	Truncated        bool          `json:"truncated"`
+	Routes           []RouteImpact `json:"routes" schema:"maxItems=64"`
+}
+
+// LabeledImpact is computed over platform-owned labeled samples.
+type LabeledImpact struct {
+	ConfigRevision int      `json:"target_config_revision"`
+	BenignSamples  int      `json:"benign_samples"`
+	BenignMatched  []string `json:"benign_matched" schema:"maxItems=64"`
+	CanarySamples  int      `json:"canary_samples"`
+	CanaryMatched  []string `json:"canary_matched" schema:"maxItems=64"`
+}
+
+// ProtectedViolation names a protected element a predicate would affect.
+type ProtectedViolation struct {
+	Kind string `json:"kind" schema:"enum=route|method|sample"`
+	ID   string `json:"id" schema:"maxLength=64"`
+}
+
+// ImpactPreview is a platform-computed preview. The client cannot supply or
+// alter any of these numbers.
+type ImpactPreview struct {
+	Format          string               `json:"format" schema:"enum=drost.sentry.impact-preview.v1"`
+	PreviewID       string               `json:"preview_id" schema:"pattern=^ip_[a-z2-7]{26}$"`
+	Target          string               `json:"target" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	Type            string               `json:"type" schema:"enum=gateway.request_deny|gateway.policy_exemption"`
+	PredicateDigest string               `json:"predicate_digest" schema:"pattern=^[0-9a-f]{64}$"`
+	ComputedAt      time.Time            `json:"computed_at"`
+	ValidUntil      time.Time            `json:"valid_until"`
+	State           string               `json:"state" schema:"enum=sufficient|insufficient|stale"`
+	Reasons         []string             `json:"reasons" schema:"maxItems=16;itemMaxLength=128"`
+	Baseline        BaselineImpact       `json:"baseline"`
+	Labeled         LabeledImpact        `json:"labeled"`
+	Protected       []ProtectedViolation `json:"protected_violations" schema:"maxItems=64"`
+	Inspection      string               `json:"inspection" schema:"enum=metadata_only"`
+	Method          string               `json:"method" schema:"maxLength=128"`
+}
+
+// AppliedState is the executor's acknowledgment: the policy revision was
+// installed in the gateway's policy table. It is not effect verification.
+type AppliedState struct {
+	Executor     string    `json:"executor" schema:"pattern=^pr_[a-z2-7]{26}$"`
+	SetRevision  uint64    `json:"set_revision"`
+	AppliedAt    time.Time `json:"applied_at"`
+	AckedAt      time.Time `json:"acked_at"`
+	GatewayClock time.Time `json:"gateway_clock"`
+}
+
+// ProbeObservation is what an independent HTTP probe saw on the network.
+type ProbeObservation struct {
+	ProbeID        string `json:"probe_id" schema:"pattern=^pb_[a-z2-7]{26}$"`
+	Kind           string `json:"kind" schema:"enum=match|control"`
+	Expected       string `json:"expected" schema:"enum=deny|pass"`
+	Status         int    `json:"status" schema:"min=0;max=999"`
+	SentryDecision string `json:"sentry_decision" schema:"maxLength=128"`
+	PolicyID       string `json:"policy_id,omitempty" schema:"maxLength=64"`
+	Error          string `json:"error,omitempty" schema:"maxLength=256"`
+	Passed         bool   `json:"passed"`
+}
+
+// Verification is the independently observed outcome.
+type Verification struct {
+	Format     string             `json:"format" schema:"enum=drost.sentry.verification.v1"`
+	State      string             `json:"state" schema:"enum=pending|verified|failed|not_applicable"`
+	Method     string             `json:"method" schema:"enum=gateway_http_probe|simulate_no_traffic_effect"`
+	Probes     []ProbeObservation `json:"probes" schema:"maxItems=8"`
+	VerifiedAt *time.Time         `json:"verified_at,omitempty"`
+	Note       string             `json:"note,omitempty" schema:"maxLength=256"`
+}
+
+// Denial explains why an action was not authorized.
+type Denial struct {
+	Code    ErrorCode `json:"code" schema:"pattern=^[a-z_]{3,64}$"`
+	Message string    `json:"message" schema:"maxLength=512"`
+}
+
+// Action is the platform's authoritative action record. The request (the
+// client's claim), the authorization decision, the executor's applied state
+// and the independent verification are kept as distinct fields.
+type Action struct {
+	Format         string         `json:"format" schema:"enum=drost.sentry.action.v1"`
+	ActionID       string         `json:"action_id" schema:"pattern=^ac_[a-z2-7]{26}$"`
+	Type           string         `json:"type" schema:"enum=gateway.request_deny|gateway.policy_exemption"`
+	Target         string         `json:"target" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	Mode           string         `json:"mode" schema:"enum=simulate|enforce"`
+	State          string         `json:"state" schema:"maxLength=32"`
+	Owner          string         `json:"owner" schema:"pattern=^pr_[a-z2-7]{26}$"`
+	Request        ActionRequest  `json:"request"`
+	RequestDigest  string         `json:"request_digest" schema:"pattern=^[0-9a-f]{64}$"`
+	Denial         *Denial        `json:"denial,omitempty"`
+	GrantID        string         `json:"grant_id" schema:"pattern=^gr_[a-z2-7]{26}$"`
+	GrantRevision  int            `json:"grant_revision" schema:"min=1"`
+	Impact         *ImpactPreview `json:"impact,omitempty"`
+	PolicyID       string         `json:"policy_id,omitempty" schema:"pattern=^po_[a-z2-7]{26}$"`
+	PolicyRevision int            `json:"policy_revision,omitempty" schema:"min=1"`
+	CreatedAt      time.Time      `json:"created_at"`
+	AuthorizedAt   *time.Time     `json:"authorized_at,omitempty"`
+	ExpiresAt      *time.Time     `json:"expires_at,omitempty"`
+	EndedAt        *time.Time     `json:"ended_at,omitempty"`
+	Applied        *AppliedState  `json:"applied,omitempty"`
+	Verification   *Verification  `json:"verification,omitempty"`
+	RevokedBy      string         `json:"revoked_by,omitempty" schema:"pattern=^pr_[a-z2-7]{26}$"`
+	EndReason      string         `json:"end_reason,omitempty" schema:"maxLength=256"`
+	SupersededBy   string         `json:"superseded_by,omitempty" schema:"pattern=^ac_[a-z2-7]{26}$"`
+	ClaimNotice    string         `json:"claim_notice" schema:"maxLength=256"`
+}
+
+// ActionClaimNotice is attached to every action record.
+const ActionClaimNotice = "request.reason and citations are the client's claim; authorization checks delegated authority only; applied is the executor's acknowledgment; only verification records an independently observed effect."
+
+// ActionEvent is one append-only transition in the action ledger.
+type ActionEvent struct {
+	ActionID   string    `json:"action_id" schema:"pattern=^ac_[a-z2-7]{26}$"`
+	Sequence   int       `json:"sequence" schema:"min=1"`
+	From       string    `json:"from" schema:"maxLength=32"`
+	To         string    `json:"to" schema:"maxLength=32"`
+	Actor      string    `json:"actor" schema:"maxLength=64"`
+	Reason     string    `json:"reason,omitempty" schema:"maxLength=512"`
+	RecordedAt time.Time `json:"recorded_at"`
+}
+
+// CompiledCondition is the gateway-side form of a field condition. Equality
+// values are compiled to salted SHA-256 digests so policy sets and gateway
+// policy caches never contain literal values.
+type CompiledCondition struct {
+	Name   string `json:"name" schema:"maxLength=64"`
+	Op     string `json:"op" schema:"enum=present|equals_digest"`
+	Salt   string `json:"salt,omitempty" schema:"pattern=^[0-9a-f]{32}$"`
+	Digest string `json:"digest,omitempty" schema:"pattern=^[0-9a-f]{64}$"`
+}
+
+// PathMatch is a compiled path selector over canonical paths.
+type PathMatch struct {
+	Op    string `json:"op" schema:"enum=exact|prefix"`
+	Value string `json:"value" schema:"maxLength=1024"`
+}
+
+// CompiledMatch is the gateway-evaluable predicate.
+type CompiledMatch struct {
+	Language        string              `json:"language" schema:"enum=drost.sentry.metadata-predicate.v1"`
+	Methods         []string            `json:"methods,omitempty" schema:"maxItems=8"`
+	Path            *PathMatch          `json:"path,omitempty"`
+	Headers         []CompiledCondition `json:"headers,omitempty" schema:"maxItems=8"`
+	Query           []CompiledCondition `json:"query,omitempty" schema:"maxItems=8"`
+	OnIndeterminate string              `json:"on_indeterminate" schema:"enum=match|no_match"`
+}
+
+// Validate checks the compiled form the gateway is about to install.
+func (m *CompiledMatch) Validate() error {
+	if m.Language != PolicyLanguageVersion {
+		return fmt.Errorf("unsupported policy language %q", m.Language)
+	}
+	if len(m.Methods) == 0 && m.Path == nil && len(m.Headers) == 0 && len(m.Query) == 0 {
+		return errors.New("compiled match has no clauses")
+	}
+	for _, method := range m.Methods {
+		if !methodRE.MatchString(method) {
+			return fmt.Errorf("invalid method %q", method)
+		}
+	}
+	if m.Path != nil {
+		r := CanonicalPath(m.Path.Value)
+		if !r.Determinate || r.Canonical != m.Path.Value {
+			return errors.New("compiled path is not canonical")
+		}
+		if m.Path.Op != "exact" && m.Path.Op != "prefix" {
+			return fmt.Errorf("invalid path op %q", m.Path.Op)
+		}
+	}
+	for _, list := range [][]CompiledCondition{m.Headers, m.Query} {
+		for _, c := range list {
+			switch c.Op {
+			case "present":
+				if c.Salt != "" || c.Digest != "" {
+					return errors.New("present condition has digest material")
+				}
+			case "equals_digest":
+				if len(c.Salt) != 32 || len(c.Digest) != 64 {
+					return errors.New("equals_digest condition lacks salt or digest")
+				}
+			default:
+				return fmt.Errorf("unsupported compiled op %q", c.Op)
+			}
+		}
+	}
+	for _, c := range m.Headers {
+		if c.Name != strings.ToLower(http.CanonicalHeaderKey(c.Name)) {
+			return fmt.Errorf("compiled header name %q is not lowercase", c.Name)
+		}
+	}
+	if m.OnIndeterminate != "match" && m.OnIndeterminate != "no_match" {
+		return errors.New("on_indeterminate must be match or no_match")
+	}
+	return nil
+}
+
+// GatewayPolicy is one compiled, owned, expiring policy revision.
+type GatewayPolicy struct {
+	Format        string        `json:"format" schema:"enum=drost.sentry.gateway-policy.v1"`
+	PolicyID      string        `json:"policy_id" schema:"pattern=^po_[a-z2-7]{26}$"`
+	Revision      int           `json:"revision" schema:"min=1"`
+	ActionID      string        `json:"action_id" schema:"pattern=^ac_[a-z2-7]{26}$"`
+	Owner         string        `json:"owner" schema:"pattern=^pr_[a-z2-7]{26}$"`
+	Target        string        `json:"target" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	Kind          string        `json:"kind" schema:"enum=deny|exemption"`
+	ExemptsPolicy string        `json:"exempts_policy,omitempty" schema:"pattern=^po_[a-z2-7]{26}$"`
+	Mode          string        `json:"mode" schema:"enum=simulate|enforce"`
+	Match         CompiledMatch `json:"match"`
+	NotBefore     time.Time     `json:"not_before"`
+	ExpiresAt     time.Time     `json:"expires_at"`
+	DenyStatus    int           `json:"deny_status" schema:"min=400;max=499"`
+}
+
+// Validate checks policy invariants the executor relies on.
+func (p *GatewayPolicy) Validate() error {
+	if !p.ExpiresAt.After(p.NotBefore) {
+		return errors.New("policy expires before it starts")
+	}
+	if p.Kind == "exemption" && p.ExemptsPolicy == "" {
+		return errors.New("exemption policy must name the deny policy it exempts")
+	}
+	if p.Kind == "deny" && p.ExemptsPolicy != "" {
+		return errors.New("deny policy cannot name an exempted policy")
+	}
+	return p.Match.Validate()
+}
+
+// PolicySet is the complete desired policy state for one target. Executors
+// replace their installed set atomically; a set never extends a policy beyond
+// its own expires_at.
+type PolicySet struct {
+	Format      string          `json:"format" schema:"enum=drost.sentry.policy-set.v1"`
+	Target      string          `json:"target" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	SetRevision uint64          `json:"set_revision"`
+	GeneratedAt time.Time       `json:"generated_at"`
+	ServerTime  time.Time       `json:"server_time"`
+	Policies    []GatewayPolicy `json:"policies" schema:"maxItems=256"`
+	Suspended   bool            `json:"new_actions_suspended"`
+}
+
+// PolicyApplyResult is the executor's per-policy installation result.
+type PolicyApplyResult struct {
+	PolicyID string `json:"policy_id" schema:"pattern=^po_[a-z2-7]{26}$"`
+	Revision int    `json:"revision" schema:"min=1"`
+	ActionID string `json:"action_id" schema:"pattern=^ac_[a-z2-7]{26}$"`
+	Result   string `json:"result" schema:"enum=applied|rejected|expired_locally"`
+	Error    string `json:"error,omitempty" schema:"maxLength=256"`
+}
+
+// ExecutorAck reports what the gateway actually installed.
+type ExecutorAck struct {
+	Format       string              `json:"format" schema:"enum=drost.sentry.executor-ack.v1"`
+	Target       string              `json:"target" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	SetRevision  uint64              `json:"set_revision"`
+	AppliedAt    time.Time           `json:"applied_at"`
+	GatewayClock time.Time           `json:"gateway_clock"`
+	Results      []PolicyApplyResult `json:"results" schema:"maxItems=256"`
+}
+
+// ActionList is a bounded list of actions.
+type ActionList struct {
+	Actions []Action `json:"actions" schema:"maxItems=200"`
+}
+
+// ActionEventList is the ledger of one action.
+type ActionEventList struct {
+	Events []ActionEvent `json:"events" schema:"maxItems=256"`
+}

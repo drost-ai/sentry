@@ -1,0 +1,33 @@
+{
+  "format": "drost.sentry.producer-record.v1",
+  "identity": {"installation": "local-demo", "target": "demo-web", "producer": "gw-1", "epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaa", "sequence": 42},
+  "kind": "http_transaction",
+  "capture_policy": {"profile": "semantic_full", "failure_policy": "availability_preferred", "digest": "0000000000000000000000000000000000000000000000000000000000000000"},
+  "observed_at": "2026-10-24T20:00:00.000Z",
+  "completed_at": "2026-10-24T20:00:00.012Z",
+  "sealed_at": "2026-10-24T20:00:00.015Z",
+  "completeness": {"status": "complete"},
+  "http": {
+    "connection": {"connection_id": "aaaaaaaaaaaaaaaaaaaaaaaaaa", "peer_address": "192.0.2.10:51000", "peer_ip": "192.0.2.10", "peer_port": "51000", "local_address": "127.0.0.1:18443"},
+    "client_identity": {"method": "direct", "trust_rule": "direct-edge-v1", "ip": "192.0.2.10"},
+    "forwarded_claims": {"X-Forwarded-For": ["203.0.113.99"]},
+    "request": {
+      "method": "POST", "scheme": "http", "host": "demo-web.example", "request_uri": "/upload", "proto": "HTTP/1.1",
+      "headers": {"Content-Type": ["application/octet-stream"], "Content-Length": ["5"]},
+      "expect_continue": false,
+      "body": {"declared_length": 5, "received_bytes": 5, "forwarded_bytes": 5, "retained_bytes": 5, "sha256": "1111111111111111111111111111111111111111111111111111111111111111", "complete": true, "termination": "eof", "part": "request_body"}
+    },
+    "response": {
+      "status": 200, "origin": "upstream", "header_sent": true,
+      "headers": {"Content-Type": ["application/json"]},
+      "first_byte_at": "2026-10-24T20:00:00.010Z",
+      "body": {"declared_length": -1, "received_bytes": 2, "forwarded_bytes": 2, "retained_bytes": 2, "sha256": "2222222222222222222222222222222222222222222222222222222222222222", "complete": true, "termination": "eof", "part": "response_body"}
+    },
+    "upstream": {"attempted": true, "address": "127.0.0.1:18081"},
+    "decision": {"policy_set_revision": 0, "evaluated": true, "disposition": "forwarded", "canonicalization": "drost.sentry.http-canon.v1", "path_determinate": true, "query_determinate": true}
+  },
+  "blobs": [
+    {"part": "request_body", "sha256": "1111111111111111111111111111111111111111111111111111111111111111", "size": 5},
+    {"part": "response_body", "sha256": "2222222222222222222222222222222222222222222222222222222222222222", "size": 2}
+  ]
+}
