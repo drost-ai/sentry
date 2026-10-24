@@ -26,4 +26,5 @@ It is a local developer/evaluation profile, not a production release.
 - [Capabilities](docs/capabilities.md): what is implemented, planned or unavailable.
 - [Dependencies](docs/dependencies.md) and [provenance](docs/provenance.md).
 - [Decisions](docs/decisions.md): implementation choices and items for lead review.
+- [E01 qualification](docs/qualification/e01-platform-foundation.md): integrated scenario, acceptance mapping, measured limits.
 - [Licensing status](LICENSING.md).

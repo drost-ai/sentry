@@ -53,3 +53,32 @@ func TestProbeAuthentication(t *testing.T) {
 		}
 	}
 }
+
+// FuzzVerifyRejectsForgedHeaders feeds arbitrary Sentry-Probe headers to a
+// checker. Seeds are well-formed probes signed with a different key, so any
+// acceptance would be a forgery; Verify must also never panic.
+func FuzzVerifyRejectsForgedHeaders(f *testing.F) {
+	dir := f.TempDir()
+	load := func(name string) *seal.Key {
+		path := filepath.Join(dir, name)
+		seal.GenerateKeyFile(path, "probe")
+		k, err := seal.LoadKeyFile(path)
+		if err != nil {
+			f.Fatal(err)
+		}
+		return k
+	}
+	trusted, attacker := load("trusted.key"), load("attacker.key")
+	c := NewChecker(trusted, "demo-web")
+	now := time.Now()
+	for _, exp := range []string{"deny", "pass"} {
+		f.Add(Sign(attacker, contract.NewID("pb"), exp, "GET", "/api/search?q=1", "demo-web", now), "GET", "/api/search?q=1")
+	}
+	f.Add("v1.pb_aaaaaaaaaaaaaaaaaaaaaaaaaa.deny.0.00", "GET", "/")
+	f.Add("v1....", "POST", "/upload")
+	f.Fuzz(func(t *testing.T, header, method, uri string) {
+		if p, err := c.Verify(header, method, uri); err == nil {
+			t.Fatalf("forged probe header accepted: %q -> %+v", header, p)
+		}
+	})
+}

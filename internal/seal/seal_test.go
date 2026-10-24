@@ -305,3 +305,35 @@ func TestLargeStreamBoundedMemory(t *testing.T) {
 		t.Fatalf("heap grew %d bytes for a %d byte stream", growth, size)
 	}
 }
+
+// FuzzOpenAcceptsOnlyAuthenticCiphertext mutates a sealed value. Opening
+// must never panic, and the only input that may open is the authentic
+// ciphertext itself, yielding its exact plaintext.
+func FuzzOpenAcceptsOnlyAuthenticCiphertext(f *testing.F) {
+	path := filepath.Join(f.TempDir(), "k.key")
+	if _, err := GenerateKeyFile(path, "test"); err != nil {
+		f.Fatal(err)
+	}
+	k, err := LoadKeyFile(path)
+	if err != nil {
+		f.Fatal(err)
+	}
+	plain := bytes.Repeat([]byte("synthetic evidence "), 9000) // spans several frames
+	authentic, err := SealBytes(k, "fuzz-context", plain)
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(authentic)
+	f.Add(authentic[:len(authentic)/2])
+	f.Add(append(append([]byte{}, authentic...), 0))
+	f.Add([]byte("SSB1"))
+	f.Fuzz(func(t *testing.T, sealed []byte) {
+		out, err := OpenBytes(k, "fuzz-context", sealed, int64(len(plain)))
+		if err != nil {
+			return
+		}
+		if !bytes.Equal(sealed, authentic) || !bytes.Equal(out, plain) {
+			t.Fatalf("non-authentic input opened (%d bytes in, %d out)", len(sealed), len(out))
+		}
+	})
+}
