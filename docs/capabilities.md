@@ -18,7 +18,7 @@ same facts at `GET /v1/capabilities` once PF-02/PF-07 land.
 | Capture | Semantic HTTP/1.1 capture through a real gateway, streams, upgrades, local TLS, capture-failure policies | implemented | PF-05 ([gateway-capture](gateway-capture.md)) |
 | Capture | HTTP/2, HTTP/3, PROXY protocol, trusted proxies | unavailable | E02 |
 | Capture | Decrypted protocol stream / transport capture | unavailable | E02 |
-| Detection | Generic deterministic HTTP findings and escalation | planned | PF-06 |
+| Detection | Generic deterministic HTTP findings, stable incident revisions, durable escalation, safe request features | implemented | PF-06 ([detection](detection.md)) |
 | Telemetry | Kernel/process/flow/audit sensors | unavailable | E05 |
 | API | Observation/evidence/feature/event queries, assessments | planned | PF-07 |
 | API | MCP transport | unavailable | Out of E01 |

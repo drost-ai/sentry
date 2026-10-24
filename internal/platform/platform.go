@@ -13,6 +13,8 @@ import (
 
 	"github.com/drost-ai/sentry/internal/api"
 	"github.com/drost-ai/sentry/internal/auth"
+	"github.com/drost-ai/sentry/internal/detect"
+	"github.com/drost-ai/sentry/internal/features"
 	"github.com/drost-ai/sentry/internal/ingest"
 	"github.com/drost-ai/sentry/internal/store"
 	"github.com/drost-ai/sentry/internal/version"
@@ -20,12 +22,13 @@ import (
 
 // Platform is an assembled platform instance.
 type Platform struct {
-	Config *Config
-	Store  *store.Store
-	Auth   *auth.Service
-	API    *api.Server
-	Ingest *ingest.Service
-	Log    *slog.Logger
+	Config   *Config
+	Store    *store.Store
+	Auth     *auth.Service
+	API      *api.Server
+	Ingest   *ingest.Service
+	Detector *detect.Detector
+	Log      *slog.Logger
 
 	background []func(ctx context.Context)
 }
@@ -55,7 +58,10 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 	p := &Platform{Config: cfg, Store: st, Auth: a, Log: logger}
 	p.API = api.New(api.Options{Store: st, Auth: a, Logger: logger, AdminAllowNonLoopback: cfg.AdminAllowNonLoopback, Build: version.Get("sentry-platform").String()})
 	p.Ingest = ingest.New(st, logger)
+	p.Ingest.AddExtender(features.Extender)
 	p.Ingest.Register(p.API)
+	p.Detector = detect.New(st, logger)
+	p.AddBackground(p.Detector.Run)
 	return p, nil
 }
 

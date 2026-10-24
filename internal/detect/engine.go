@@ -1,0 +1,571 @@
+package detect
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/features"
+	"github.com/drost-ai/sentry/internal/store"
+)
+
+const (
+	checkpointName    = "detector"
+	bucketHead        = "incident_head"
+	bucketRevisions   = "incident_revisions"
+	bucketBySource    = "incident_by_source"
+	bucketByTarget    = "incident_by_target"
+	bucketSourceState = "detector_source_state"
+	incidentIdle      = 30 * time.Minute
+	scanWindow        = 60 * time.Second
+	scanThreshold     = 10
+	maxIncidentEvents = 64
+	maxSignalEvidence = 32
+	maxRecentFailures = 64
+	batchSize         = 64
+)
+
+// Uncertainties stated on every incident.
+var baseUncertainties = []string{
+	"source_identity_is_direct_peer_only_nat_or_shared_addresses_possible",
+	"no_process_flow_kernel_or_audit_evidence_in_this_profile",
+	"rules_are_deterministic_signals_not_conclusions",
+}
+
+// UnavailablePlanes lists evidence planes this profile does not collect.
+var UnavailablePlanes = []string{"process", "network_flow", "kernel", "kubernetes_audit"}
+
+type signalState struct {
+	RuleID      string          `json:"rule_id"`
+	RuleVersion int             `json:"rule_version"`
+	Class       string          `json:"class"`
+	Severity    string          `json:"severity"`
+	Facts       []contract.Fact `json:"facts"`
+	Evidence    []string        `json:"evidence"`
+	Count       int             `json:"count"`
+	FirstSeen   time.Time       `json:"first_seen"`
+	LastSeen    time.Time       `json:"last_seen"`
+}
+
+type incidentState struct {
+	IncidentID    string                  `json:"incident_id"`
+	Target        string                  `json:"target"`
+	SourceKey     string                  `json:"source_key"`
+	Revision      int                     `json:"revision"`
+	Envelope      int                     `json:"envelope"`
+	Severity      string                  `json:"severity"`
+	Classes       []string                `json:"classes"`
+	Signals       map[string]*signalState `json:"signals"`
+	Evidence      []string                `json:"evidence"`
+	EvidenceCount int                     `json:"evidence_count"`
+	FirstObserved time.Time               `json:"first_observed"`
+	LastObserved  time.Time               `json:"last_observed"`
+	LocalDurable  time.Time               `json:"local_durable"`
+	ResponseGaps  bool                    `json:"response_gaps"`
+}
+
+type failure struct {
+	PathHandle string    `json:"path_handle"`
+	At         time.Time `json:"at"`
+}
+
+type sourceState struct {
+	Recent []failure `json:"recent_failures"`
+}
+
+// Detector is the journal consumer.
+type Detector struct {
+	store *store.Store
+	log   *slog.Logger
+	now   func() time.Time
+	// OnEscalation observes escalations (tests, metrics).
+	OnEscalation func(contract.EscalationEventData)
+}
+
+// New creates a detector.
+func New(st *store.Store, log *slog.Logger) *Detector {
+	if log == nil {
+		log = slog.Default()
+	}
+	return &Detector{store: st, log: log, now: st.Now}
+}
+
+// Run processes observations until ctx ends.
+func (d *Detector) Run(ctx context.Context) {
+	for ctx.Err() == nil {
+		changed := d.store.Changed()
+		n, err := d.ProcessAvailable()
+		if err != nil {
+			d.log.Error("detector batch failed", "error_class", fmt.Sprintf("%T", err))
+		}
+		if n > 0 && err == nil {
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-changed:
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+// Lag returns how many journal events are not yet processed.
+func (d *Detector) Lag() uint64 {
+	var cp uint64
+	d.store.View(func(tx *store.Tx) error { cp = tx.Checkpoint(checkpointName); return nil })
+	head := d.store.JournalHead()
+	if head < cp {
+		return 0
+	}
+	return head - cp
+}
+
+// ProcessAvailable processes one batch; it returns the number of journal
+// events consumed (including ones that needed no work).
+func (d *Detector) ProcessAvailable() (int, error) {
+	var checkpoint uint64
+	d.store.View(func(tx *store.Tx) error { checkpoint = tx.Checkpoint(checkpointName); return nil })
+	events, last, _, floor, err := d.store.ReadEvents(checkpoint, batchSize, 4096, func(e *contract.Event) bool {
+		return e.Type == contract.EventObservationRecorded
+	})
+	if err == store.ErrCursorExpired {
+		// Retention pruned past the checkpoint: resume at the floor and say so.
+		d.log.Warn("detector checkpoint below journal floor; resuming at floor", "checkpoint", checkpoint, "floor", floor)
+		return 1, d.store.Update(func(tx *store.Tx) error { return tx.SetCheckpoint(checkpointName, floor) })
+	}
+	if err != nil {
+		return 0, err
+	}
+	if last == checkpoint {
+		return 0, nil
+	}
+	inputs := make([]*Input, 0, len(events))
+	for _, ev := range events {
+		in, err := d.load(ev.Subject.ID)
+		if err != nil {
+			return 0, err
+		}
+		if in != nil {
+			inputs = append(inputs, in)
+		}
+	}
+	var escalations []contract.EscalationEventData
+	err = d.store.Update(func(tx *store.Tx) error {
+		if tx.Checkpoint(checkpointName) != checkpoint {
+			return fmt.Errorf("detector checkpoint moved concurrently")
+		}
+		for _, in := range inputs {
+			esc, err := d.apply(tx, in)
+			if err != nil {
+				return err
+			}
+			if esc != nil {
+				escalations = append(escalations, *esc)
+			}
+		}
+		return tx.SetCheckpoint(checkpointName, last)
+	})
+	if err != nil {
+		return 0, err
+	}
+	if d.OnEscalation != nil {
+		for _, e := range escalations {
+			d.OnEscalation(e)
+		}
+	}
+	return int(last - checkpoint), nil
+}
+
+// load decrypts what rules need outside the write transaction. Probes and
+// non-HTTP records produce no input.
+func (d *Detector) load(evidenceID string) (*Input, error) {
+	rec, meta, err := d.store.RawRecord(evidenceID)
+	if err != nil {
+		return nil, err
+	}
+	if rec.HTTP == nil || rec.HTTP.Probe != nil {
+		return nil, nil
+	}
+	h := rec.HTTP
+	rawPath, rawQuery, _ := contract.RequestTargetPath(h.Request.RequestURI)
+	path := contract.CanonicalPath(rawPath)
+	in := &Input{
+		EvidenceID: evidenceID, Target: rec.Identity.Target, SourceKey: "peer:" + h.ClientIdentity.IP,
+		ObservedAt: rec.ObservedAt, LocalDurableAt: meta.LocalDurableAt, Method: h.Request.Method,
+		RawPath: rawPath, DecodedPath: decodeOnce(rawPath), Canonical: path.Canonical, PathOK: path.Determinate,
+		RequestURI: h.Request.RequestURI, Status: h.Response.Status, Origin: h.Response.Origin,
+		Disposition: h.Decision.Disposition, ResponseIncomplete: !h.Response.Body.Complete,
+		Query: LenientQuery(rawQuery), QueryHandles: map[string]string{},
+	}
+	var feats contract.RequestFeatures
+	var found bool
+	d.store.View(func(tx *store.Tx) error {
+		feats, found, err = features.Get(tx, evidenceID)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if found {
+		in.PathHandle = feats.Path.Handle
+		for _, q := range feats.Query {
+			if q.Name != "" && q.Repeated == 1 {
+				in.QueryHandles[q.Name] = q.ValueHandle
+			}
+		}
+	}
+	if h.Request.Body.Retained > 0 {
+		if in.RequestBody, err = d.store.BodyPrefix(evidenceID, contract.PartRequestBody, features.BodyInspectBytes); err != nil {
+			return nil, err
+		}
+	}
+	if h.Response.Body.Retained > 0 {
+		if in.ResponseBody, err = d.store.BodyPrefix(evidenceID, contract.PartResponseBody, features.BodyInspectBytes); err != nil {
+			return nil, err
+		}
+	}
+	return in, nil
+}
+
+func decodeOnce(raw string) string {
+	var b strings.Builder
+	for i := 0; i < len(raw); i++ {
+		if raw[i] == '%' && i+2 < len(raw) && isHex(raw[i+1]) && isHex(raw[i+2]) {
+			b.WriteByte(unhex(raw[i+1])<<4 | unhex(raw[i+2]))
+			i += 2
+			continue
+		}
+		b.WriteByte(raw[i])
+	}
+	return b.String()
+}
+
+func isHex(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
+}
+
+func unhex(c byte) byte {
+	switch {
+	case c >= '0' && c <= '9':
+		return c - '0'
+	case c >= 'a' && c <= 'f':
+		return c - 'a' + 10
+	}
+	return c - 'A' + 10
+}
+
+// apply folds one observation into incident state.
+func (d *Detector) apply(tx *store.Tx, in *Input) (*contract.EscalationEventData, error) {
+	findings := Evaluate(in)
+	if burst, ok, err := d.scannerBurst(tx, in); err != nil {
+		return nil, err
+	} else if ok {
+		findings = append(findings, burst)
+	}
+	if len(findings) == 0 {
+		return nil, nil
+	}
+	sourceKey := in.Target + "\x00" + in.SourceKey
+	var inc *incidentState
+	if id := tx.GetRaw(bucketBySource, sourceKey); id != nil {
+		var existing incidentState
+		if _, err := tx.Get(bucketHead, string(id), &existing); err != nil {
+			return nil, err
+		}
+		if in.ObservedAt.Sub(existing.LastObserved) <= incidentIdle {
+			inc = &existing
+		}
+	}
+	reason := ""
+	if inc == nil && onlyReflection(findings) {
+		// Reflected input is a false-positive control: it annotates an
+		// existing incident but never opens one by itself.
+		return nil, nil
+	}
+	if inc == nil {
+		inc = &incidentState{
+			IncidentID: contract.DerivedID("in", "drost.sentry.incident.v1", in.Target, in.SourceKey, RuleSetVersion, in.EvidenceID),
+			Target:     in.Target, SourceKey: in.SourceKey, Signals: map[string]*signalState{}, FirstObserved: in.ObservedAt,
+			LocalDurable: in.LocalDurableAt,
+		}
+		reason = "new_incident"
+	}
+	prevSeverity := inc.Severity
+	for _, f := range findings {
+		sig, exists := inc.Signals[f.RuleID]
+		if !exists {
+			sig = &signalState{RuleID: f.RuleID, RuleVersion: f.Version, Class: f.Class, Severity: f.Severity, FirstSeen: in.ObservedAt}
+			inc.Signals[f.RuleID] = sig
+			if reason == "" {
+				reason = "new_rule"
+				if f.Class == contract.ClassConsequence {
+					reason = "new_consequence"
+				}
+			} else if reason == "new_rule" && f.Class == contract.ClassConsequence {
+				reason = "new_consequence"
+			}
+		}
+		if contract.SeverityRank(f.Severity) > contract.SeverityRank(sig.Severity) {
+			sig.Severity = f.Severity
+			sig.Class = f.Class
+		}
+		sig.Count++
+		sig.LastSeen = in.ObservedAt
+		sig.Facts = mergeFacts(sig.Facts, f.Facts)
+		if len(sig.Evidence) < maxSignalEvidence && !contains(sig.Evidence, in.EvidenceID) {
+			sig.Evidence = append(sig.Evidence, in.EvidenceID)
+		}
+	}
+	if !contains(inc.Evidence, in.EvidenceID) {
+		inc.EvidenceCount++
+		if len(inc.Evidence) < maxIncidentEvents {
+			inc.Evidence = append(inc.Evidence, in.EvidenceID)
+		}
+	}
+	if in.ObservedAt.After(inc.LastObserved) {
+		inc.LastObserved = in.ObservedAt
+	}
+	if in.ResponseIncomplete {
+		inc.ResponseGaps = true
+	}
+	inc.Severity, inc.Classes = summarize(inc.Signals)
+	if reason == "" && contract.SeverityRank(inc.Severity) > contract.SeverityRank(prevSeverity) {
+		reason = "severity_increase"
+	}
+	inc.Envelope++
+	material := reason != ""
+	if material {
+		inc.Revision++
+	}
+	rev := d.revision(inc)
+	if err := tx.Put(bucketHead, inc.IncidentID, inc); err != nil {
+		return nil, err
+	}
+	if err := tx.PutRaw(bucketBySource, sourceKey, []byte(inc.IncidentID)); err != nil {
+		return nil, err
+	}
+	if err := tx.PutRaw(bucketByTarget, in.Target+"\x00"+inc.IncidentID, nil); err != nil {
+		return nil, err
+	}
+	data, _ := json.Marshal(map[string]any{"incident_id": inc.IncidentID, "revision": inc.Revision, "envelope_revision": inc.Envelope, "material": material, "severity": inc.Severity})
+	if _, err := tx.AppendEvent(contract.Event{Type: contract.EventIncidentRevised, Target: in.Target, Subject: contract.Subject{Kind: "incident", ID: inc.IncidentID, Revision: inc.Revision}, Data: data}); err != nil {
+		return nil, err
+	}
+	if !material {
+		return nil, nil
+	}
+	if err := tx.Put(bucketRevisions, revisionKey(inc.IncidentID, inc.Revision), rev); err != nil {
+		return nil, err
+	}
+	now := d.now()
+	esc := contract.EscalationEventData{
+		IncidentID: inc.IncidentID, Revision: inc.Revision, Reason: reason, Severity: inc.Severity,
+		SourceObservedAt: in.ObservedAt, LocalDurableAt: in.LocalDurableAt, EscalatedAt: now,
+		ObservedToEscMS: nonNegative(now.Sub(in.ObservedAt).Milliseconds()), DurableToEscMS: nonNegative(now.Sub(in.LocalDurableAt).Milliseconds()),
+		Archive: contract.ArchiveLocalOnly,
+	}
+	edata, _ := json.Marshal(esc)
+	if _, err := tx.AppendEvent(contract.Event{Type: contract.EventEscalationRaised, Target: in.Target, Subject: contract.Subject{Kind: "incident", ID: inc.IncidentID, Revision: inc.Revision}, Data: edata}); err != nil {
+		return nil, err
+	}
+	return &esc, nil
+}
+
+func onlyReflection(findings []Finding) bool {
+	for _, f := range findings {
+		if f.Class != contract.ClassReflection {
+			return false
+		}
+	}
+	return true
+}
+
+func nonNegative(n int64) int64 {
+	if n < 0 {
+		return 0
+	}
+	return n
+}
+
+// scannerBurst tracks distinct not-found/forbidden upstream answers per
+// source and fires once a source reaches the threshold within the window.
+func (d *Detector) scannerBurst(tx *store.Tx, in *Input) (Finding, bool, error) {
+	if in.Origin != contract.OriginUpstream || (in.Status != 404 && in.Status != 403 && in.Status != 405) {
+		return Finding{}, false, nil
+	}
+	key := in.Target + "\x00" + in.SourceKey
+	var st sourceState
+	if _, err := tx.Get(bucketSourceState, key, &st); err != nil {
+		return Finding{}, false, err
+	}
+	kept := st.Recent[:0]
+	for _, f := range st.Recent {
+		if in.ObservedAt.Sub(f.At) <= scanWindow {
+			kept = append(kept, f)
+		}
+	}
+	st.Recent = append(kept, failure{PathHandle: in.PathHandle, At: in.ObservedAt})
+	if len(st.Recent) > maxRecentFailures {
+		st.Recent = st.Recent[len(st.Recent)-maxRecentFailures:]
+	}
+	if err := tx.Put(bucketSourceState, key, st); err != nil {
+		return Finding{}, false, err
+	}
+	distinct := map[string]bool{}
+	for _, f := range st.Recent {
+		distinct[f.PathHandle] = true
+	}
+	if len(distinct) < scanThreshold {
+		return Finding{}, false, nil
+	}
+	return Finding{RuleID: "http.scanner_burst", Version: 1, Class: contract.ClassReconnaissance, Severity: "low",
+		Facts: []contract.Fact{{Name: "distinct_failed_paths", Value: itoa(len(distinct))}, {Name: "window_seconds", Value: itoa(int(scanWindow.Seconds()))}}}, true, nil
+}
+
+func summarize(signals map[string]*signalState) (string, []string) {
+	severity := "info"
+	classes := map[string]bool{}
+	for _, s := range signals {
+		if contract.SeverityRank(s.Severity) > contract.SeverityRank(severity) {
+			severity = s.Severity
+		}
+		classes[s.Class] = true
+	}
+	var out []string
+	for _, c := range []string{contract.ClassAttempt, contract.ClassReconnaissance, contract.ClassConsequence, contract.ClassReflection} {
+		if classes[c] {
+			out = append(out, c)
+		}
+	}
+	return severity, out
+}
+
+// revision renders the incident as an immutable revision document. Its
+// digest covers semantic content only (not processing time), so the same
+// input and rule set always produce the same digest.
+func (d *Detector) revision(inc *incidentState) contract.IncidentRevision {
+	ids := make([]string, 0, len(inc.Signals))
+	for id := range inc.Signals {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	signals := make([]contract.Signal, 0, len(ids))
+	for _, id := range ids {
+		s := inc.Signals[id]
+		signals = append(signals, contract.Signal{RuleID: s.RuleID, RuleVersion: s.RuleVersion, Class: s.Class, Severity: s.Severity, Facts: s.Facts, Evidence: s.Evidence, Count: s.Count, FirstSeen: s.FirstSeen, LastSeen: s.LastSeen})
+	}
+	uncertainties := append([]string{}, baseUncertainties...)
+	if inc.ResponseGaps {
+		uncertainties = append(uncertainties, "some_response_bodies_incomplete")
+	}
+	for _, c := range inc.Classes {
+		if c == contract.ClassConsequence {
+			uncertainties = append(uncertainties, "consequence_inferred_from_response_content_not_proof_of_execution")
+		}
+	}
+	rev := contract.IncidentRevision{
+		Format: contract.FormatIncidentRevision, IncidentID: inc.IncidentID, Target: inc.Target, Revision: inc.Revision,
+		EnvelopeRevision: inc.Envelope, RuleSetVersion: RuleSetVersion, SourceKey: inc.SourceKey, Severity: inc.Severity,
+		Classes: inc.Classes, Signals: signals, Evidence: append([]string{}, inc.Evidence...), EvidenceCount: inc.EvidenceCount,
+		Uncertainties: uncertainties, UnavailablePlane: UnavailablePlanes,
+		Timing:  contract.IncidentTiming{FirstObservedAt: inc.FirstObserved, LastObservedAt: inc.LastObserved, LocalDurableAt: inc.LocalDurable, RevisedAt: d.now()},
+		Archive: contract.ArchiveLocalOnly,
+	}
+	semantic := rev
+	semantic.Timing.RevisedAt = time.Time{}
+	data, _ := json.Marshal(semantic)
+	sum := sha256.Sum256(data)
+	rev.Digest = hex.EncodeToString(sum[:])
+	return rev
+}
+
+func revisionKey(id string, revision int) string { return fmt.Sprintf("%s\x00%08d", id, revision) }
+
+func mergeFacts(existing, add []contract.Fact) []contract.Fact {
+	for _, f := range add {
+		if len(existing) >= 16 {
+			break
+		}
+		dup := false
+		for _, e := range existing {
+			if e == f {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			existing = append(existing, f)
+		}
+	}
+	return existing
+}
+
+func contains(list []string, v string) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+// Current returns the head revision of an incident (including envelope
+// updates since the last material revision).
+func Current(tx *store.Tx, d *Detector, incidentID string) (contract.IncidentRevision, bool, error) {
+	var inc incidentState
+	found, err := tx.Get(bucketHead, incidentID, &inc)
+	if err != nil || !found {
+		return contract.IncidentRevision{}, false, err
+	}
+	return d.revision(&inc), true, nil
+}
+
+// Revision returns an exact stored material revision.
+func Revision(tx *store.Tx, incidentID string, revision int) (contract.IncidentRevision, bool, error) {
+	var rev contract.IncidentRevision
+	found, err := tx.Get(bucketRevisions, revisionKey(incidentID, revision), &rev)
+	return rev, found, err
+}
+
+// CurrentRevision returns the current material revision number.
+func CurrentRevision(tx *store.Tx, incidentID string) (int, string, bool, error) {
+	var inc incidentState
+	found, err := tx.Get(bucketHead, incidentID, &inc)
+	return inc.Revision, inc.Target, found, err
+}
+
+// List returns current incident pointers for target, most recently updated
+// first, bounded by limit.
+func List(tx *store.Tx, target string, limit int) ([]contract.IncidentSummary, error) {
+	var all []contract.IncidentSummary
+	err := tx.ForEach(bucketByTarget, target+"\x00", "", func(k string, _ []byte) error {
+		var inc incidentState
+		if _, err := tx.Get(bucketHead, k[len(target)+1:], &inc); err != nil {
+			return err
+		}
+		all = append(all, contract.IncidentSummary{IncidentID: inc.IncidentID, Target: inc.Target, CurrentRevision: inc.Revision, EnvelopeRevision: inc.Envelope, Severity: inc.Severity, Classes: inc.Classes, SourceKey: inc.SourceKey, UpdatedAt: inc.LastObserved})
+		return nil
+	})
+	sort.Slice(all, func(i, j int) bool { return all[i].UpdatedAt.After(all[j].UpdatedAt) })
+	if len(all) > limit {
+		all = all[:limit]
+	}
+	if all == nil {
+		all = []contract.IncidentSummary{}
+	}
+	return all, err
+}
+
+// EvidenceInIncident reports whether evidenceID belongs to the incident's
+// recorded evidence.
+func EvidenceInIncident(rev contract.IncidentRevision, evidenceID string) bool {
+	return contains(rev.Evidence, evidenceID)
+}

@@ -98,3 +98,20 @@ func TestGatewayConfigRejectsUnsupportedProfiles(t *testing.T) {
 		}
 	}
 }
+
+func TestGatewayForwardsQueryExactly(t *testing.T) {
+	env := testenv.Start(t, testenv.Options{})
+	for _, raw := range []string{"host=127.0.0.1;id", "a=%zz&b=1", "q=x+y&q=%41"} {
+		req, _ := http.NewRequest("GET", env.GatewayURL()+"/api/search?"+raw, nil)
+		req.Header.Set("X-Fixture-Marker", "q-"+raw)
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		got := env.Received("q-" + raw)
+		if len(got) != 1 || got[0].RawQuery != raw {
+			t.Fatalf("upstream received query %+v, client sent %q", got, raw)
+		}
+	}
+}

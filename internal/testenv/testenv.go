@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sync"
@@ -355,7 +356,7 @@ func (e *Env) WaitObservations(n int, timeout time.Duration) []string {
 
 // Received reads the fixture's introspection endpoint over HTTP.
 func (e *Env) Received(marker string) []fixture.Received {
-	resp, err := http.Get("http://" + e.FixtureIntrospect + "/__fixture/received?marker=" + marker)
+	resp, err := http.Get("http://" + e.FixtureIntrospect + "/__fixture/received?marker=" + url.QueryEscape(marker))
 	if err != nil {
 		e.T.Fatal(err)
 	}

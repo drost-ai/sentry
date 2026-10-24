@@ -114,7 +114,7 @@ type ValueShape struct {
 // for allowlisted fields whose value matches a strict grammar. Every other
 // value is an opaque, target-scoped handle plus its shape.
 type FieldFeature struct {
-	Name        string     `json:"name,omitempty" schema:"pattern=^[a-z0-9!#$%&'*+.^_|~-]{1,64}$"`
+	Name        string     `json:"name,omitempty" schema:"pattern=^[A-Za-z0-9!#$%&'*+.^_|~\\[\\]-]{1,64}$"`
 	NameHandle  string     `json:"name_handle,omitempty" schema:"pattern=^mh_[a-z2-7]{26}$"`
 	Value       string     `json:"value,omitempty" schema:"pattern=^[A-Za-z0-9 ._/+:;=,()*-]{0,128}$"`
 	ValueHandle string     `json:"value_handle" schema:"pattern=^mh_[a-z2-7]{26}$"`

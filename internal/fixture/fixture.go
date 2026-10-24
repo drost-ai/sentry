@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,6 +29,7 @@ type Received struct {
 	At           time.Time `json:"at"`
 	Method       string    `json:"method"`
 	Path         string    `json:"path"`
+	RawQuery     string    `json:"raw_query,omitempty"`
 	Marker       string    `json:"marker,omitempty"`
 	BodyBytes    int64     `json:"body_bytes"`
 	RemoteAddr   string    `json:"remote_addr"`
@@ -49,7 +51,7 @@ func (a *App) record(r *http.Request, bodyBytes int64) {
 	defer a.mu.Unlock()
 	a.seq++
 	a.received = append(a.received, Received{
-		Seq: a.seq, At: time.Now().UTC(), Method: r.Method, Path: r.URL.Path, Marker: r.Header.Get("X-Fixture-Marker"),
+		Seq: a.seq, At: time.Now().UTC(), Method: r.Method, Path: r.URL.Path, RawQuery: r.URL.RawQuery, Marker: r.Header.Get("X-Fixture-Marker"),
 		BodyBytes: bodyBytes, RemoteAddr: r.RemoteAddr, ForwardedFor: r.Header.Get("X-Forwarded-For"),
 	})
 	if len(a.received) > 10000 {
@@ -88,7 +90,7 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("GET /api/diag", func(w http.ResponseWriter, r *http.Request) {
 		a.record(r, 0)
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		host := r.URL.Query().Get("host")
+		host := rawParam(r.URL.RawQuery, "host")
 		io.WriteString(w, "PING "+sanitize(host)+": synthetic diagnostics disabled\n")
 		if strings.Contains(host, ";id") || strings.Contains(host, "|id") {
 			// Simulated consequence text; no command runs.
@@ -237,6 +239,22 @@ func (p *Pattern) Read(b []byte) (int, error) {
 	p.offset += int64(len(b))
 	p.Remaining -= int64(len(b))
 	return len(b), nil
+}
+
+// rawParam reads a query parameter splitting only on '&', the way a naive
+// application might, so values containing ';' are kept (url.ParseQuery would
+// drop them).
+func rawParam(rawQuery, name string) string {
+	for _, piece := range strings.Split(rawQuery, "&") {
+		k, v, _ := strings.Cut(piece, "=")
+		if k == name {
+			if decoded, err := url.QueryUnescape(v); err == nil {
+				return decoded
+			}
+			return v
+		}
+	}
+	return ""
 }
 
 func sanitize(s string) string {

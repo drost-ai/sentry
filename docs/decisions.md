@@ -64,3 +64,18 @@ deleted. Times are Pacific Time (PT).
   decoding (unknown fields rejected).
 - Reason: avoids a YAML dependency and its review; strict decoding lets
   unsupported configuration fail before any mutation.
+
+## IMP-007 — The gateway forwards the request query exactly
+
+- Date: 2026-10-24.
+- Choice: the reverse proxy restores the client's raw query after
+  `httputil.ReverseProxy` re-encodes queries that contain `;` or invalid
+  percent-escapes.
+- Reason: a capture gateway must not silently change application input; the
+  stdlib behavior would drop parameters (for example `host=127.0.0.1;id`) so
+  the application and the evidence would disagree. Sentry's own policy matching
+  canonicalizes queries strictly and treats `;` and invalid escapes as
+  indeterminate (deny policies match, exemptions do not), so enforcement stays
+  conservative. Detection parses such queries leniently, as an application
+  might.
+- Test: `internal/gateway` `TestGatewayForwardsQueryExactly`.

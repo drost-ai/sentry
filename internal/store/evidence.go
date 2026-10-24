@@ -687,3 +687,55 @@ func syncDir(dir string) error {
 	defer d.Close()
 	return d.Sync()
 }
+
+// BlobPrefix returns up to max decrypted bytes of a staged or committed blob
+// for evidenceID/part using only this transaction (no nested read
+// transaction), so projections can inspect bodies inside the commit. The
+// prefix is authenticated frame by frame; a short read of a longer blob is
+// not a digest verification of the whole body.
+func (t *Tx) BlobPrefix(evidenceID, part string, max int) ([]byte, error) {
+	blobID := ""
+	var staged stagedBlob
+	if found, err := t.Get(bucketStaged, stagedKey(evidenceID, part), &staged); err != nil {
+		return nil, err
+	} else if found {
+		blobID = staged.BlobID
+	} else {
+		var entry recordEntry
+		if found, err := t.Get(bucketRecords, evidenceID, &entry); err != nil {
+			return nil, err
+		} else if found {
+			for _, b := range entry.Blobs {
+				if b.Part == part {
+					blobID = b.BlobID
+				}
+			}
+		}
+	}
+	if blobID == "" {
+		return nil, os.ErrNotExist
+	}
+	f, err := os.Open(t.s.blobPath(blobID))
+	if err != nil {
+		return nil, fmt.Errorf("%w: blob file: %v", ErrIntegrity, err)
+	}
+	defer f.Close()
+	r, err := seal.Open(f, t.s.key, blobContext(evidenceID, part))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrIntegrity, err)
+	}
+	buf, err := io.ReadAll(io.LimitReader(r, int64(max)))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrIntegrity, err)
+	}
+	return buf, nil
+}
+
+// BodyPrefix is BlobPrefix outside a transaction.
+func (s *Store) BodyPrefix(evidenceID, part string, max int) (out []byte, err error) {
+	err = s.View(func(tx *Tx) error {
+		out, err = tx.BlobPrefix(evidenceID, part, max)
+		return err
+	})
+	return out, err
+}

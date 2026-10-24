@@ -278,6 +278,11 @@ func Open(cfg *Config, opts Options) (*Gateway, error) {
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(upstream)
+			// ReverseProxy re-encodes queries containing ';' or invalid
+			// escapes before Rewrite runs. The gateway forwards exactly what
+			// the client sent; policy matching treats such queries as
+			// indeterminate instead (docs/decisions.md IMP-007).
+			pr.Out.URL.RawQuery = pr.In.URL.RawQuery
 			pr.Out.Host = pr.In.Host
 			// Inbound forwarding headers were removed by Rewrite; assert only
 			// what this gateway observed.
