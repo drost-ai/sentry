@@ -460,3 +460,25 @@ func TestCompiledMatchValidation(t *testing.T) {
 		}
 	}
 }
+
+// FuzzDecodeActionRequest feeds arbitrary bytes through schema validation,
+// strict decoding and semantic validation: it must never panic, and anything
+// accepted must re-validate cleanly.
+func FuzzDecodeActionRequest(f *testing.F) {
+	seed, _ := json.Marshal(validDenyRequest())
+	f.Add(seed)
+	f.Add([]byte(`{"format":"drost.sentry.action-request.v1","deny":{"headers":[{"name":"x","op":"equals","value":"\u0000"}]}}`))
+	f.Add([]byte(`[{"a":`))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		var req ActionRequest
+		if err := DecodeBytes(data, &req); err != nil {
+			return
+		}
+		if v := ValidateDocument(req); len(v) > 0 {
+			t.Fatalf("accepted request fails its own schema: %v", v)
+		}
+		if err := req.Validate(); err != nil {
+			t.Fatalf("accepted request fails semantic validation: %v", err)
+		}
+	})
+}

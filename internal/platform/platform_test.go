@@ -148,9 +148,7 @@ func TestPlatformProcessBootstrapAndRestart(t *testing.T) {
 // (PF-08 actions, PF-09 executor and recovery). The set must shrink to empty;
 // a route in it must not be served, and every other route must be.
 var pendingRoutes = map[string]bool{
-	"previewAction": true, "createAction": true, "listActions": true, "getAction": true, "getActionEvents": true,
-	"revokeAction": true, "verifyAction": true, "getPolicySet": true, "ackPolicySet": true,
-	"stopNewActions": true, "resumeActions": true, "revokeControls": true, "restorePolicySet": true,
+	"verifyAction": true, "getPolicySet": true, "ackPolicySet": true,
 }
 
 func TestRouteTableParity(t *testing.T) {

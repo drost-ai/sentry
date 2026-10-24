@@ -95,6 +95,9 @@ type IssuedCredential struct {
 const CredentialNotice = "This token is shown once. Store it in an owner-only file; the platform keeps only its SHA-256 digest."
 
 // GrantConstraints bound what a grant's holder may do.
+// MinEvidenceDurability "remote_committed" requires remotely archived
+// evidence; E01 has no archive, so such a grant can never act (it is the
+// honest denial path for archive-requiring delegation).
 type GrantConstraints struct {
 	MaxDurationSeconds     int     `json:"max_duration_seconds" schema:"min=1;max=86400"`
 	MaxConcurrentActions   int     `json:"max_concurrent_actions" schema:"min=0;max=64"`
@@ -102,7 +105,7 @@ type GrantConstraints struct {
 	MaxImpactFraction      float64 `json:"max_impact_fraction"`
 	MaxBenignLabelMatches  int     `json:"max_benign_label_matches" schema:"min=0;max=1000"`
 	OnInsufficientBaseline string  `json:"on_insufficient_baseline" schema:"enum=deny|allow"`
-	MinEvidenceDurability  string  `json:"min_evidence_durability" schema:"enum=local_durable"`
+	MinEvidenceDurability  string  `json:"min_evidence_durability" schema:"enum=local_durable|remote_committed"`
 	MaxEvidenceAgeSeconds  int     `json:"max_evidence_age_seconds" schema:"min=1;max=604800"`
 	MaxPredicateConditions int     `json:"max_predicate_conditions" schema:"min=1;max=16"`
 }

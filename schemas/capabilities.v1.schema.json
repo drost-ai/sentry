@@ -328,7 +328,8 @@
         },
         "min_evidence_durability": {
           "enum": [
-            "local_durable"
+            "local_durable",
+            "remote_committed"
           ],
           "type": "string"
         },

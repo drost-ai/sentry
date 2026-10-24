@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/drost-ai/sentry/internal/action"
 	"github.com/drost-ai/sentry/internal/auth"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/detect"
@@ -57,6 +58,7 @@ type Server struct {
 
 	grantRevoked GrantRevokedHook
 	detector     *detect.Detector
+	actions      *action.Service
 }
 
 // SetGrantRevokedHook installs the hook run inside grant revocation.

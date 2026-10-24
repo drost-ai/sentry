@@ -1,0 +1,177 @@
+// Package policy evaluates compiled metadata predicates
+// (drost.sentry.metadata-predicate.v1) against a request. The same code runs
+// in the gateway request path and in the platform's impact preview, so a
+// preview and the enforcing gateway can never disagree about what matches.
+//
+// Evaluation is bounded and linear: no regular expressions, no code, no
+// network or storage access.
+package policy
+
+import (
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"net/http"
+	"strings"
+
+	"github.com/drost-ai/sentry/internal/contract"
+)
+
+// Request is the canonical view of a request that predicates see.
+type Request struct {
+	Method  string
+	Path    contract.PathResult
+	Query   contract.QueryResult
+	Headers http.Header
+}
+
+// FromHTTP builds the canonical view from a parsed request.
+func FromHTTP(method, requestURI string, headers http.Header) Request {
+	rawPath, rawQuery, _ := contract.RequestTargetPath(requestURI)
+	return Request{Method: method, Path: contract.CanonicalPath(rawPath), Query: contract.CanonicalQuery(rawQuery), Headers: headers}
+}
+
+// Outcome of evaluating one compiled match.
+type Outcome int
+
+const (
+	NoMatch Outcome = iota
+	Match
+	Indeterminate
+)
+
+// Evaluate returns the raw outcome; ApplyIndeterminate turns Indeterminate
+// into a decision using the policy's declared on_indeterminate.
+func Evaluate(m *contract.CompiledMatch, r *Request) Outcome {
+	indeterminate := false
+	if len(m.Methods) > 0 {
+		found := false
+		for _, method := range m.Methods {
+			if method == r.Method {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return NoMatch
+		}
+	}
+	if m.Path != nil {
+		if !r.Path.Determinate {
+			indeterminate = true
+		} else if !contract.PathMatches(m.Path.Op, m.Path.Value, r.Path.Canonical) {
+			return NoMatch
+		}
+	}
+	for i := range m.Headers {
+		if !headerMatches(&m.Headers[i], r.Headers) {
+			return NoMatch
+		}
+	}
+	if len(m.Query) > 0 {
+		if !r.Query.Determinate {
+			indeterminate = true
+		} else {
+			for i := range m.Query {
+				if !queryMatches(&m.Query[i], r.Query.Params) {
+					return NoMatch
+				}
+			}
+		}
+	}
+	if indeterminate {
+		return Indeterminate
+	}
+	return Match
+}
+
+// Matches applies on_indeterminate and reports whether the policy applies.
+func Matches(m *contract.CompiledMatch, r *Request) (matched, indeterminate bool) {
+	switch Evaluate(m, r) {
+	case Match:
+		return true, false
+	case Indeterminate:
+		return m.OnIndeterminate == "match", true
+	}
+	return false, false
+}
+
+func headerMatches(c *contract.CompiledCondition, h http.Header) bool {
+	values := h.Values(c.Name)
+	if len(values) == 0 {
+		return false
+	}
+	if c.Op == "present" {
+		return true
+	}
+	for _, v := range values {
+		if digestEquals(c, v) {
+			return true
+		}
+	}
+	return false
+}
+
+func queryMatches(c *contract.CompiledCondition, params []contract.QueryParam) bool {
+	for _, p := range params {
+		if p.Name != c.Name {
+			continue
+		}
+		if c.Op == "present" || digestEquals(c, p.Value) {
+			return true
+		}
+	}
+	return false
+}
+
+// Digest is the compiled form of an equality literal: SHA-256 over the
+// decoded salt followed by the value.
+func Digest(saltHex, value string) string {
+	salt, _ := hex.DecodeString(saltHex)
+	sum := sha256.Sum256(append(salt, value...))
+	return hex.EncodeToString(sum[:])
+}
+
+func digestEquals(c *contract.CompiledCondition, value string) bool {
+	return subtle.ConstantTimeCompare([]byte(Digest(c.Salt, value)), []byte(c.Digest)) == 1
+}
+
+// Protected is the platform-owned scope no agent deny policy applies to.
+type Protected struct {
+	Routes  []contract.PathMatch
+	Methods []string
+}
+
+// Covers reports whether a request falls in the protected scope. An
+// indeterminate path is not treated as protected: deny policies keep their
+// fail-closed behavior for ambiguous input.
+func (p Protected) Covers(r *Request) bool {
+	for _, m := range p.Methods {
+		if strings.EqualFold(m, r.Method) {
+			return true
+		}
+	}
+	if !r.Path.Determinate {
+		return false
+	}
+	for _, route := range p.Routes {
+		if contract.PathMatches(route.Op, route.Value, r.Path.Canonical) {
+			return true
+		}
+	}
+	return false
+}
+
+// SelectorOverlaps reports whether an exact/prefix path selector can match
+// any path of another selector.
+func SelectorOverlaps(a, b contract.PathMatch) bool {
+	switch {
+	case a.Op == "exact" && b.Op == "exact":
+		return a.Value == b.Value
+	case a.Op == "exact":
+		return contract.PathMatches(b.Op, b.Value, a.Value)
+	case b.Op == "exact":
+		return contract.PathMatches(a.Op, a.Value, b.Value)
+	}
+	return strings.HasPrefix(a.Value, b.Value) || strings.HasPrefix(b.Value, a.Value)
+}

@@ -61,6 +61,13 @@
           ],
           "type": "string"
         },
+        "origin": {
+          "enum": [
+            "agent_request",
+            "operator_restore"
+          ],
+          "type": "string"
+        },
         "owner": {
           "pattern": "^pr_[a-z2-7]{26}$",
           "type": "string"
@@ -78,6 +85,10 @@
         },
         "request_digest": {
           "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "restored_from": {
+          "pattern": "^ac_[a-z2-7]{26}$",
           "type": "string"
         },
         "revoked_by": {
@@ -112,12 +123,9 @@
         "claim_notice",
         "created_at",
         "format",
-        "grant_id",
-        "grant_revision",
         "mode",
+        "origin",
         "owner",
-        "request",
-        "request_digest",
         "state",
         "target",
         "type"

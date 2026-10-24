@@ -1,0 +1,136 @@
+# Actions, standing grants and safety limits
+
+Implemented in `internal/action` (authorization, ledger, preview, policy
+sets, recovery), `internal/policy` (the matcher shared with the gateway) and
+`internal/api` (routes). Gateway enforcement and verification are described in
+[gateway-policies](gateway-policies.md).
+
+An external agent decides what to do; Sentry checks delegated authority and
+executes. Authorization is mechanical: it never judges whether an incident is
+real, and the agent's `reason` and citations are recorded verbatim as its
+claim. Nothing the agent says can label its own predicate as low impact.
+
+## Flow
+
+1. `POST /v1/actions/preview` — the platform compiles the proposed predicate
+   and computes impact (below). No side effects. Returns `preview_id`, valid
+   for 5 minutes.
+2. `POST /v1/actions` — typed request citing the grant revision, evidence,
+   optionally an exact incident revision, and the preview. One catalog
+   transaction performs every check below, then compiles the policy, installs
+   it in the target's desired policy set and appends ledger events. A valid
+   request under a standing grant is authorized immediately; there is no
+   per-action human approval.
+3. Executors fetch the desired set; the gateway enforces locally
+   ([gateway-policies](gateway-policies.md)).
+
+## Checks (in order)
+
+| Check | Denial code |
+| --- | --- |
+| Operator suspended new actions on the target | `actions_suspended` |
+| Grant is the caller's, current revision, active, within its validity window | `no_grant`, `grant_mismatch`, `grant_revoked`, `grant_expired` |
+| Grant covers the target, holds the action capability, allows the mode | `target_out_of_scope`, `capability_not_granted`, `mode_not_granted` |
+| Duration ≤ grant maximum (≥ 10 s) | `duration_exceeded` / schema |
+| Predicate clauses ≤ grant maximum; routes and handles resolve exactly on this target and field | `policy_invalid`, `predicate_unsupported` |
+| Citations are evidence of this target, meet the grant's durability class, newest within the grant's freshness window; a cited incident revision is current and contains a citation | `citation_invalid`, `evidence_durability_insufficient`, `evidence_stale`, `stale_revision` |
+| Cited preview matches type, target and predicate digest and is unexpired | `preview_invalid` |
+| Impact is **recomputed now** (the stored preview is only a reference) | — |
+| Renewing or exempting another owner's control requires `action.release_others` | `ownership_conflict` |
+| Enforce deny: explicit protected route/method or a canary sample match | `protected_target` |
+| Enforce deny: insufficient/stale baseline under `on_insufficient_baseline: deny` | `impact_baseline_insufficient` |
+| Enforce deny: matched fraction > grant maximum (sufficient baseline), or labeled benign matches > grant maximum | `impact_limit_exceeded` |
+| Concurrent active controls: per grant, and target-wide across all clients | `concurrent_action_budget_exceeded` |
+| Combined matched fraction of active enforce denies on the target | `impact_limit_exceeded` |
+| Actions per hour: per grant, and target-wide (renewals count) | `action_rate_exceeded` |
+| Same idempotency key: same request → same action; different request → conflict | `idempotency_conflict` |
+
+Denied requests are preserved as actions in state `denied` with the code
+(the error's `details.action_id`) and audited. A denied attempt does not bind
+its idempotency key.
+
+Because every check and budget reservation runs in one transaction of the
+single-owner catalog, concurrent clients serialize: six parallel requests from
+two agents against a target cap of three yield exactly three active controls
+(`TestConcurrentClientsCannotEvadeCombinedBudgets`).
+
+## Impact preview
+
+Computed by the platform from two inputs only:
+
+- **Recent observations** of the target (window and sample cap from target
+  limits, probes excluded), evaluated with the same matcher and protected
+  carve-out the gateway uses. Result: considered/matched/indeterminate counts,
+  matched fraction, distinct matched sources, per-route totals and newest
+  sample age. Indeterminate requests count as matched for denies.
+- **Operator-labeled samples** in target configuration: `benign` (matches are
+  counted against the grant's `max_benign_label_matches`, default 0) and
+  `canary` (any match is a protected violation).
+
+States: `sufficient`, `insufficient` (fewer than `min_baseline_samples`),
+`stale` (newest older than `max_baseline_age_seconds`). Recent traffic is not
+assumed benign and the estimate is not a prediction; an attacker flooding
+matching traffic raises the fraction rather than hiding impact, and sparse
+baselines never count as zero impact. Under `on_insufficient_baseline: allow`
+the fraction limit is not applied (the fraction is meaningless), but protected
+targets and labeled samples still are, and the action records the baseline
+state.
+
+## Protected scope
+
+Administered in target configuration, never by agents. A deny that explicitly
+targets a protected route (exact path inside it, or a prefix inside a
+protected prefix) or a protected method is refused. Broader selectors that
+merely contain protected routes are allowed, because the gateway carves the
+protected scope out of every agent deny policy at evaluation time; previews
+report the carved-out routes. Ambiguous (indeterminate) paths are not treated
+as protected, so denies stay fail-closed for ambiguous input.
+
+## Modes, exemptions, renewals and ownership
+
+- `simulate`: the policy is installed and the gateway records `would_deny`,
+  changing no traffic. Impact limits are not applied (there is no traffic
+  effect); budgets are. Verification is `not_applicable`.
+- `gateway.policy_exemption`: an owned exception to one specific active deny,
+  compiled with `on_indeterminate: no_match`. It never touches any other
+  policy or downstream control. Exempting another owner's deny requires
+  `action.release_others`.
+- Renewal (`renews`): a new action citing fresh evidence and a new preview,
+  producing the next revision of the same policy; the old action becomes
+  `superseded`. It consumes the same budgets.
+- Revoking another owner's control requires `action.release_others`; there
+  is no last-writer-wins. Literal predicate values are redacted when anyone
+  other than the owner (or an admin) reads an action.
+- No interim hold exists: escalations never create controls
+  (`TestSimulateModeAndNoInterimHold`).
+
+## Ledger and lifecycle
+
+State machine: `requested → denied | authorized → dispatched → applied →
+verified | verification_failed`, with `failed`, `outcome_unknown`,
+`revoking → reverted`, `expired` and `superseded`. Every transition is an
+append-only event (`GET /v1/actions/{id}/events`) and a journal
+`action.transitioned` event. The action record keeps four things apart:
+`request` (claim), `state`/`denial` (authorization), `applied` (executor
+acknowledgment) and `verification` (independent probe).
+
+Intent is durable before dispatch: the action, its compiled policy revision,
+its desired-set revision and ledger events commit together. Action and policy
+identity survive restarts (`TestIdempotencyAndIntentSurviveRestart`).
+
+Authority is re-checked when the desired set is built for an executor: if the
+owner was revoked, or the grant's current revision no longer covers the
+target, capability or mode, the control moves to `revoking` and is not
+distributed (`TestGrantRevocationAndRevalidationReleaseControls`). Revoking a
+grant releases its controls in the same transaction.
+
+## Operator recovery (admin)
+
+| Route | Effect |
+| --- | --- |
+| `POST /v1/admin/recovery/stop-new-actions` | New actions fail with `actions_suspended`; existing controls continue under their leases |
+| `POST /v1/admin/recovery/resume-actions` | Lifts the suspension |
+| `POST /v1/admin/recovery/revoke-controls` | Every active Sentry-owned control on the target moves to `revoking` |
+| `POST /v1/admin/recovery/restore-policy-set` | Returns to the policies active at a prior set revision: controls absent then are revoked; policies present then are reinstated as operator-owned revisions (`origin: operator_restore`) with their original expiry, never extended |
+
+None of these need an agent or model; `drostctl` exposes them (PF-10).

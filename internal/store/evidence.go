@@ -756,3 +756,21 @@ func (s *Store) AllProducerEpochs() ([]contract.ProducerEpoch, error) {
 	})
 	return out, err
 }
+
+// RecentObservations calls fn for a target's observations, newest first,
+// observed at or after since, up to max entries.
+func (t *Tx) RecentObservations(target string, since time.Time, max int, fn func(contract.Observation) error) error {
+	n := 0
+	floor := target + "\x00" + TimeKey(since)
+	return t.ForEachReverse(bucketObsTime, target+"\x00", func(k string, _ []byte) error {
+		if k < floor || n >= max {
+			return ErrStop
+		}
+		n++
+		obs, found, err := t.Observation(k[strings.LastIndexByte(k, 0)+1:])
+		if err != nil || !found {
+			return err
+		}
+		return fn(obs)
+	})
+}

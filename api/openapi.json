@@ -62,6 +62,13 @@
             ],
             "type": "string"
           },
+          "origin": {
+            "enum": [
+              "agent_request",
+              "operator_restore"
+            ],
+            "type": "string"
+          },
           "owner": {
             "pattern": "^pr_[a-z2-7]{26}$",
             "type": "string"
@@ -79,6 +86,10 @@
           },
           "request_digest": {
             "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "restored_from": {
+            "pattern": "^ac_[a-z2-7]{26}$",
             "type": "string"
           },
           "revoked_by": {
@@ -113,12 +124,9 @@
           "claim_notice",
           "created_at",
           "format",
-          "grant_id",
-          "grant_revision",
           "mode",
+          "origin",
           "owner",
-          "request",
-          "request_digest",
           "state",
           "target",
           "type"
@@ -2065,7 +2073,8 @@
           },
           "min_evidence_durability": {
             "enum": [
-              "local_durable"
+              "local_durable",
+              "remote_committed"
             ],
             "type": "string"
           },
@@ -3292,6 +3301,9 @@
             "maxItems": 256,
             "type": "array"
           },
+          "protected": {
+            "$ref": "#/components/schemas/ProtectedScope"
+          },
           "server_time": {
             "format": "date-time",
             "type": "string"
@@ -3310,6 +3322,7 @@
           "generated_at",
           "new_actions_suspended",
           "policies",
+          "protected",
           "server_time",
           "set_revision",
           "target"
@@ -3651,6 +3664,30 @@
           "epochs",
           "producer",
           "target"
+        ],
+        "type": "object"
+      },
+      "ProtectedScope": {
+        "additionalProperties": false,
+        "properties": {
+          "methods": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
+          "routes": {
+            "items": {
+              "$ref": "#/components/schemas/PathMatch"
+            },
+            "maxItems": 64,
+            "type": "array"
+          }
+        },
+        "required": [
+          "methods",
+          "routes"
         ],
         "type": "object"
       },

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/drost-ai/sentry/internal/action"
 	"github.com/drost-ai/sentry/internal/api"
 	"github.com/drost-ai/sentry/internal/auth"
 	"github.com/drost-ai/sentry/internal/contract"
@@ -29,6 +30,7 @@ type Platform struct {
 	API      *api.Server
 	Ingest   *ingest.Service
 	Detector *detect.Detector
+	Actions  *action.Service
 	Log      *slog.Logger
 
 	background  []func(ctx context.Context)
@@ -68,6 +70,9 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 	p.Detector = detect.New(st, logger)
 	p.AddBackground(p.Detector.Run)
 	p.API.RegisterEvidence(p.Detector)
+	p.Actions = action.New(st, logger)
+	p.API.RegisterActions(p.Actions)
+	p.AddBackground(func(ctx context.Context) { p.Actions.RunExpiry(ctx, time.Second) })
 	p.API.SetHealthSource(p.health)
 	return p, nil
 }

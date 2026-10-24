@@ -5,6 +5,7 @@
   "generated_at": "2026-10-24T20:01:00Z",
   "server_time": "2026-10-24T20:01:00Z",
   "new_actions_suspended": false,
+  "protected": {"routes": [{"op": "exact", "value": "/healthz"}], "methods": ["OPTIONS"]},
   "policies": [
     {
       "format": "drost.sentry.gateway-policy.v1",

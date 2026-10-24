@@ -200,6 +200,9 @@
           "maxItems": 256,
           "type": "array"
         },
+        "protected": {
+          "$ref": "#/$defs/ProtectedScope"
+        },
         "server_time": {
           "format": "date-time",
           "type": "string"
@@ -218,9 +221,34 @@
         "generated_at",
         "new_actions_suspended",
         "policies",
+        "protected",
         "server_time",
         "set_revision",
         "target"
+      ],
+      "type": "object"
+    },
+    "ProtectedScope": {
+      "additionalProperties": false,
+      "properties": {
+        "methods": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
+        "routes": {
+          "items": {
+            "$ref": "#/$defs/PathMatch"
+          },
+          "maxItems": 64,
+          "type": "array"
+        }
+      },
+      "required": [
+        "methods",
+        "routes"
       ],
       "type": "object"
     }
