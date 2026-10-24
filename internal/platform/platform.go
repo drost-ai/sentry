@@ -1,0 +1,130 @@
+package platform
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/drost-ai/sentry/internal/api"
+	"github.com/drost-ai/sentry/internal/auth"
+	"github.com/drost-ai/sentry/internal/store"
+	"github.com/drost-ai/sentry/internal/version"
+)
+
+// Platform is an assembled platform instance.
+type Platform struct {
+	Config *Config
+	Store  *store.Store
+	Auth   *auth.Service
+	API    *api.Server
+	Log    *slog.Logger
+
+	background []func(ctx context.Context)
+}
+
+// Open assembles the platform from cfg: it opens the catalog, bootstraps the
+// admin principal from the out-of-band token digest and builds the API.
+func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
+	if logger == nil {
+		logger = slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	}
+	st, err := store.Open(store.Options{Dir: cfg.Path(cfg.StateDir), KeyFile: cfg.Path(cfg.KeyFile), Installation: cfg.Installation, JournalRetention: cfg.JournalRetention})
+	if err != nil {
+		return nil, err
+	}
+	rep := st.Recovery()
+	logger.Info("catalog opened", "installation", cfg.Installation, "records", rep.Records, "journal_head", rep.JournalHead, "removed_temp_files", rep.RemovedTempFiles, "removed_orphan_blobs", rep.RemovedOrphanBlobs, "pending_staged_blobs", rep.PendingStaged)
+	a := auth.New(st)
+	digest, err := readDigest(cfg.Path(cfg.AdminTokenDigestFile))
+	if err != nil {
+		st.Close()
+		return nil, err
+	}
+	if _, err := a.BootstrapAdmin(digest, false); err != nil {
+		st.Close()
+		return nil, err
+	}
+	p := &Platform{Config: cfg, Store: st, Auth: a, Log: logger}
+	p.API = api.New(api.Options{Store: st, Auth: a, Logger: logger, AdminAllowNonLoopback: cfg.AdminAllowNonLoopback, Build: version.Get("sentry-platform").String()})
+	return p, nil
+}
+
+func readDigest(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("admin token digest: %w", err)
+	}
+	digest := strings.TrimSpace(string(data))
+	if len(digest) != 64 {
+		return "", errors.New("admin token digest file must contain 64 hex characters")
+	}
+	return digest, nil
+}
+
+// AddBackground registers a goroutine started by Serve.
+func (p *Platform) AddBackground(fn func(ctx context.Context)) {
+	p.background = append(p.background, fn)
+}
+
+// Close releases the catalog.
+func (p *Platform) Close() error { return p.Store.Close() }
+
+// Serve listens until ctx is cancelled, then shuts down gracefully.
+func (p *Platform) Serve(ctx context.Context, ln net.Listener) error {
+	srv := &http.Server{
+		Handler:           p.API.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    64 << 10,
+		ErrorLog:          slog.NewLogLogger(p.Log.Handler(), slog.LevelWarn),
+	}
+	bgCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	for _, fn := range p.background {
+		go fn(bgCtx)
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		if p.Config.TLS != nil {
+			errCh <- srv.ServeTLS(ln, p.Config.Path(p.Config.TLS.CertFile), p.Config.Path(p.Config.TLS.KeyFile))
+		} else {
+			errCh <- srv.Serve(ln)
+		}
+	}()
+	p.Log.Info("platform listening", "addr", ln.Addr().String(), "tls", p.Config.TLS != nil)
+	select {
+	case <-ctx.Done():
+		shutdownCtx, done := context.WithTimeout(context.Background(), 10*time.Second)
+		defer done()
+		err := srv.Shutdown(shutdownCtx)
+		cancel()
+		return err
+	case err := <-errCh:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	}
+}
+
+// RecoverAdmin replaces the admin credential digest. It requires exclusive
+// access to the catalog, so the platform must be stopped.
+func RecoverAdmin(cfg *Config, digestFile string) error {
+	st, err := store.Open(store.Options{Dir: cfg.Path(cfg.StateDir), KeyFile: cfg.Path(cfg.KeyFile), Installation: cfg.Installation})
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	digest, err := readDigest(digestFile)
+	if err != nil {
+		return err
+	}
+	_, err = auth.New(st).BootstrapAdmin(digest, true)
+	return err
+}

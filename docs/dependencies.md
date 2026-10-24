@@ -21,13 +21,15 @@ binaries" below. Regenerate the linked list with `make deps`.
 | Module | Version | SPDX | Linked packages | Review |
 | --- | --- | --- | --- | --- |
 | `github.com/drost-ai/sentry` | this repository | Not yet licensed (see [LICENSING](../LICENSING.md)) | `cmd/...`, `internal/...` | Drost-owned code |
-
-Planned additions selected in PF-01 and recorded here before they are linked:
-
-| Module | Version | SPDX | Expected linked packages | Review |
-| --- | --- | --- | --- | --- |
-| `go.etcd.io/bbolt` | v1.5.0 (2026-06-03) | MIT | `go.etcd.io/bbolt` | MIT text verified in the module archive (Copyright 2013 Ben Johnson). The library package imports only the standard library and `golang.org/x/sys`. Its `go.mod` also lists cobra, testify, gofail, x/perf and x/tools for its own CLI/tests/tools; those are not linked into Sentry binaries. |
+| `go.etcd.io/bbolt` | v1.5.0 (2026-06-03) | MIT | `go.etcd.io/bbolt`, `bbolt/errors`, `bbolt/internal/common`, `bbolt/internal/freelist` | MIT text verified in the module archive (Copyright 2013 Ben Johnson). The library package imports only the standard library and `golang.org/x/sys`. Its `go.mod` also lists cobra, testify, gofail, x/perf and x/tools for its own CLI/tests/tools; those are not linked into Sentry binaries. |
 | `golang.org/x/sys` | v0.45.0 (required by bbolt v1.5.0) | BSD-3-Clause | `golang.org/x/sys/unix` (and `windows` on Windows builds) | BSD-3-Clause text verified in the module archive (Copyright 2009 The Go Authors). |
+
+bbolt and x/sys are linked into `sentry-platform` (catalog) and, from PF-05,
+`sentry-gateway` (producer spool index); `drostctl` and `sentry-fixture` must
+not link them. `go.sum` also lists modules that bbolt's own `go.mod` requires
+for its CLI, tests and tools (cobra, pflag, testify, gofail, x/perf, x/tools,
+yaml.v3, go-spew, go-difflib, mousetrap, go-moremath); they are part of the
+module graph only and are not compiled into any Sentry binary.
 
 ## Not used
 

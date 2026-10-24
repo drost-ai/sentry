@@ -119,8 +119,8 @@ func (c GrantConstraints) Validate() error {
 type GrantSpec struct {
 	Principal    string           `json:"principal" schema:"pattern=^pr_[a-z2-7]{26}$"`
 	Targets      []string         `json:"targets" schema:"minItems=1;maxItems=16;itemPattern=^[a-z0-9][a-z0-9-]{0,62}$"`
-	Capabilities []string         `json:"capabilities" schema:"maxItems=8;itemPattern=^[a-z][a-z._]{2,63}$"`
-	Modes        []string         `json:"modes" schema:"maxItems=2;itemPattern=^(simulate|enforce)$"`
+	Capabilities []string         `json:"capabilities,omitempty" schema:"maxItems=8;itemPattern=^[a-z][a-z._]{2,63}$"`
+	Modes        []string         `json:"modes,omitempty" schema:"maxItems=2;itemPattern=^(simulate|enforce)$"`
 	Constraints  GrantConstraints `json:"constraints"`
 	ValidFrom    *time.Time       `json:"valid_from,omitempty"`
 	ValidUntil   *time.Time       `json:"valid_until,omitempty"`

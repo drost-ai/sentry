@@ -279,12 +279,10 @@
         }
       },
       "required": [
-        "capabilities",
         "constraints",
         "grant_id",
         "issued_at",
         "issued_by",
-        "modes",
         "principal",
         "revision",
         "status",

@@ -112,9 +112,7 @@
         }
       },
       "required": [
-        "capabilities",
         "constraints",
-        "modes",
         "principal",
         "targets"
       ],
