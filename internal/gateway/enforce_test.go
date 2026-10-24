@@ -20,6 +20,9 @@ import (
 	"github.com/drost-ai/sentry/internal/testenv"
 )
 
+// keySeq makes idempotency keys unique even for concurrent attempts.
+var keySeq atomic.Int64
+
 // enforcement is a configured target with a granted defender.
 type enforcement struct {
 	env   *testenv.Env
@@ -112,7 +115,7 @@ func (e *enforcement) act(t *testing.T, typ, mode string, duration int, deny *co
 	}
 	req := contract.ActionRequest{Format: contract.FormatActionRequest, Type: typ, Target: "demo-web", Mode: mode, DurationSeconds: duration,
 		GrantID: e.grant.GrantID, GrantRevision: e.grant.Revision, PreviewID: preview.PreviewID, Citations: contract.Citations{EvidenceIDs: []string{e.cite}},
-		Reason: "deterministic enforcement test", IdempotencyKey: fmt.Sprintf("enf-%d", time.Now().UnixNano()), Deny: deny, Exemption: ex, AgentName: "enforce-test", AgentVersion: "1"}
+		Reason: "deterministic enforcement test", IdempotencyKey: fmt.Sprintf("enforce-key-%08d", keySeq.Add(1)), Deny: deny, Exemption: ex, AgentName: "enforce-test", AgentVersion: "1"}
 	var a contract.Action
 	if code := e.defender(t, "POST", "/v1/actions", req, &a); code != 201 {
 		t.Fatalf("create action %d", code)

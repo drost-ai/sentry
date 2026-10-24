@@ -113,7 +113,7 @@ var LocalFoundationCapabilities = []CapabilityEntry{
 	{ID: "actions.workload_containment", Area: "actions", Status: StatusUnavailable, Note: "Workload/network containment is not implemented (E06)."},
 	{ID: "actions.interim_hold", Area: "actions", Status: StatusUnavailable, Note: "No automatic interim hold is created while escalations are pending."},
 	{ID: "deployment.native_local", Area: "deployment", Status: StatusImplemented, Note: "drostctl local profile lifecycle for native processes on loopback high ports."},
-	{ID: "deployment.compose_dev", Area: "deployment", Status: StatusUnqualified, Note: "Linux Compose development packaging; see the qualification report for whether it was executed."},
+	{ID: "deployment.compose_dev", Area: "deployment", Status: StatusImplemented, Note: "Linux Compose development packaging (scratch runtime image, per-service secret mounts, loopback-published ports); executed with Docker 20.10.14 / compose v2.5.0 on the development host; not a release or production qualification."},
 	{ID: "deployment.kubernetes", Area: "deployment", Status: StatusUnavailable, Note: "No Kubernetes or cloud deployment in E01."},
 	{ID: "agents.ai_reasoning", Area: "agents", Status: StatusUnavailable, Note: "Sentry contains no model, prompt or reasoning code; agents are external principals."},
 }

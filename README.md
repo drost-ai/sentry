@@ -21,6 +21,7 @@ The local foundation is being built on branch `claude/e01-platform-foundation`.
 It is a local developer/evaluation profile, not a production release.
 
 - [Development](docs/development.md): build and test commands.
+- [Local deployment](docs/local-deployment.md): `drostctl local` lifecycle, native demo (`scripts/demo-native.sh`) and Linux Compose.
 - [Architecture](docs/architecture.md): components, authority and package boundaries.
 - [Capabilities](docs/capabilities.md): what is implemented, planned or unavailable.
 - [Dependencies](docs/dependencies.md) and [provenance](docs/provenance.md).

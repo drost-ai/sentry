@@ -1,8 +1,165 @@
 // Command drostctl manages the local Sentry foundation lifecycle.
 package main
 
-import "github.com/drost-ai/sentry/internal/cli"
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+
+	"github.com/drost-ai/sentry/internal/cli"
+	"github.com/drost-ai/sentry/internal/localctl"
+)
 
 func main() {
-	cli.Main("drostctl", nil)
+	cli.Main("drostctl", []cli.Command{{Name: "local", Summary: "manage a local foundation from a profile (validate|plan|apply|start|stop|restart|status|verify|recover)", Run: local}})
+}
+
+const usage = `usage: drostctl local <command> -profile <profile.json> [flags]
+
+commands:
+  validate   check the profile without changing anything
+  plan       print the reviewable plan (-out plan.json to save it)
+  apply      create local keys, credentials and configs (-plan plan.json, or -auto-approve)
+  start      start owned components and reconcile principals, grants and target config
+  stop       stop owned components; evidence, keys and credentials are kept
+  restart    stop then start
+  status     processes, drift and platform health (JSON)
+  verify     send a marked synthetic request and confirm capture end to end (JSON)
+  recover    operator recovery: -op stop-new-actions|resume-actions|revoke-controls|restore-policy-set -reason text [-set-revision N]
+`
+
+func local(args []string, stdout, stderr io.Writer) error {
+	if len(args) == 0 || args[0] == "-h" || args[0] == "help" {
+		fmt.Fprint(stderr, usage)
+		return cli.ErrUsage
+	}
+	sub := args[0]
+	flags := flag.NewFlagSet("local "+sub, flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	profilePath := flags.String("profile", "", "local profile file")
+	planIn := flags.String("plan", "", "reviewed plan file (apply)")
+	planOut := flags.String("out", "", "write the plan to this file (plan)")
+	autoApprove := flags.Bool("auto-approve", false, "apply the freshly computed plan without a saved review (apply)")
+	reader := flags.String("reader", "reader", "client principal used by verify")
+	op := flags.String("op", "", "recovery operation (recover)")
+	reason := flags.String("reason", "", "audited reason (recover)")
+	setRev := flags.Uint64("set-revision", 0, "policy set revision to restore (recover restore-policy-set)")
+	if err := flags.Parse(args[1:]); err != nil {
+		return fmt.Errorf("%w: %v", cli.ErrUsage, err)
+	}
+	if *profilePath == "" {
+		fmt.Fprint(stderr, usage)
+		return fmt.Errorf("%w: -profile is required", cli.ErrUsage)
+	}
+	p, err := localctl.LoadProfile(*profilePath)
+	if err != nil {
+		return err
+	}
+	switch sub {
+	case "validate":
+		if err := p.Validate(); err != nil {
+			return err
+		}
+		fmt.Fprintln(stdout, "profile is valid")
+		return nil
+	case "plan":
+		plan, err := localctl.BuildPlan(p)
+		if err != nil {
+			return err
+		}
+		printPlan(stdout, plan)
+		if *planOut != "" {
+			data, _ := json.MarshalIndent(plan, "", "  ")
+			return os.WriteFile(*planOut, append(data, '\n'), 0o600)
+		}
+		return nil
+	case "apply":
+		var reviewed *localctl.Plan
+		switch {
+		case *planIn != "":
+			data, err := os.ReadFile(*planIn)
+			if err != nil {
+				return err
+			}
+			reviewed = &localctl.Plan{}
+			if err := json.Unmarshal(data, reviewed); err != nil {
+				return err
+			}
+		case !*autoApprove:
+			return fmt.Errorf("%w: apply needs -plan <reviewed plan> or -auto-approve", cli.ErrUsage)
+		}
+		plan, err := localctl.Apply(p, reviewed, stdout)
+		if errors.Is(err, localctl.ErrPlanDrift) {
+			return fmt.Errorf("%w; nothing was changed", err)
+		}
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "applied plan %s\n", plan.Digest[:16])
+		return nil
+	case "start":
+		return localctl.Start(p, stdout)
+	case "stop":
+		return localctl.Stop(p, stdout)
+	case "restart":
+		if err := localctl.Stop(p, stdout); err != nil {
+			return err
+		}
+		return localctl.Start(p, stdout)
+	case "status":
+		rep, err := localctl.Status(p)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(stdout).Encode(rep)
+	case "verify":
+		rep, err := localctl.Verify(p, *reader)
+		if err != nil {
+			return err
+		}
+		if err := json.NewEncoder(stdout).Encode(rep); err != nil {
+			return err
+		}
+		if !rep.Passed {
+			return errors.New("verification failed")
+		}
+		return nil
+	case "recover":
+		if *op == "" || *reason == "" {
+			return fmt.Errorf("%w: recover needs -op and -reason", cli.ErrUsage)
+		}
+		res, err := localctl.Recover(p, *op, *reason, *setRev)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(stdout).Encode(res)
+	}
+	fmt.Fprint(stderr, usage)
+	return fmt.Errorf("%w: unknown local command %q", cli.ErrUsage, sub)
+}
+
+func printPlan(w io.Writer, plan *localctl.Plan) {
+	fmt.Fprintf(w, "plan %s for installation %s (%s mode)\n", plan.Digest[:16], plan.Installation, plan.Mode)
+	fmt.Fprintf(w, "state directory: %s\n", plan.StateDir)
+	counts := map[string]int{}
+	for _, r := range plan.Resources {
+		counts[r.Action]++
+		if r.Action != "keep" {
+			fmt.Fprintf(w, "  %-6s %-7s %s\n", r.Action, r.Kind, r.Path)
+		}
+	}
+	fmt.Fprintf(w, "resources: %d create, %d update, %d keep\n", counts["create"], counts["update"], counts["keep"])
+	for _, pp := range plan.Processes {
+		fmt.Fprintf(w, "process %s: %s %s (listen %s)\n", pp.Name, pp.Binary, strings.Join(pp.Args, " "), strings.Join(pp.Listen, ","))
+	}
+	for _, r := range plan.Reconcile {
+		fmt.Fprintf(w, "reconcile at start: %s\n", r)
+	}
+	for _, r := range plan.Unsupported {
+		fmt.Fprintf(w, "not performed: %s\n", r)
+	}
 }

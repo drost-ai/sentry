@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime/pprof"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -214,9 +215,30 @@ func (e *Env) StartPlatform() {
 // StopPlatform stops the platform (its address stays reserved for restart).
 func (e *Env) StopPlatform() {
 	if e.stopPlatform != nil {
-		e.stopPlatform()
+		e.watchStop("platform", e.stopPlatform)
 		e.stopPlatform = nil
 	}
+}
+
+// stopDeadline bounds a component stop. Shutdown is itself bounded, so a
+// stop that outlives this is a hang: the goroutine stacks are written out
+// so it is diagnosable instead of surfacing only as the package timeout.
+const stopDeadline = 60 * time.Second
+
+func (e *Env) watchStop(name string, stop func()) {
+	done := make(chan struct{})
+	timer := time.AfterFunc(stopDeadline, func() {
+		select {
+		case <-done:
+			return
+		default:
+		}
+		fmt.Fprintf(os.Stderr, "testenv: stopping %s took longer than %s; goroutines:\n", name, stopDeadline)
+		pprof.Lookup("goroutine").WriteTo(os.Stderr, 2)
+	})
+	stop()
+	close(done)
+	timer.Stop()
 }
 
 func (e *Env) startFixture() {
@@ -308,7 +330,7 @@ func (e *Env) StartGateway() {
 // StopGateway stops the gateway gracefully.
 func (e *Env) StopGateway() {
 	if e.stopGateway != nil {
-		e.stopGateway()
+		e.watchStop("gateway", e.stopGateway)
 		e.stopGateway = nil
 	}
 }
@@ -363,9 +385,11 @@ func (e *Env) WaitObservations(n int, timeout time.Duration) []string {
 	return ids
 }
 
+var introspectClient = &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}}
+
 // Received reads the fixture's introspection endpoint over HTTP.
 func (e *Env) Received(marker string) []fixture.Received {
-	resp, err := http.Get("http://" + e.FixtureIntrospect + "/__fixture/received?marker=" + url.QueryEscape(marker))
+	resp, err := introspectClient.Get("http://" + e.FixtureIntrospect + "/__fixture/received?marker=" + url.QueryEscape(marker))
 	if err != nil {
 		e.T.Fatal(err)
 	}

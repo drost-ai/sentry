@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/drost-ai/sentry/internal/action"
@@ -204,9 +205,25 @@ func (p *Platform) Serve(ctx context.Context, ln net.Listener) error {
 	}
 	bgCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	var bg sync.WaitGroup
 	for _, fn := range p.background {
-		go fn(bgCtx)
+		fn := fn
+		bg.Add(1)
+		go func() { defer bg.Done(); fn(bgCtx) }()
 	}
+	// Background work (verifier, expiry, detection) ends before Serve
+	// returns, so Close never races it; a stuck worker is reported, not
+	// waited on forever.
+	defer func() {
+		cancel()
+		stopped := make(chan struct{})
+		go func() { bg.Wait(); close(stopped) }()
+		select {
+		case <-stopped:
+		case <-time.After(15 * time.Second):
+			p.Log.Error("background work did not stop within 15s of shutdown")
+		}
+	}()
 	errCh := make(chan error, 1)
 	go func() {
 		if p.Config.TLS != nil {
@@ -221,9 +238,7 @@ func (p *Platform) Serve(ctx context.Context, ln net.Listener) error {
 		p.API.BeginShutdown()
 		shutdownCtx, done := context.WithTimeout(context.Background(), 10*time.Second)
 		defer done()
-		err := srv.Shutdown(shutdownCtx)
-		cancel()
-		return err
+		return srv.Shutdown(shutdownCtx)
 	case err := <-errCh:
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil

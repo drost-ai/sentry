@@ -136,7 +136,7 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `actions.workload_containment` | actions | unavailable | Workload/network containment is not implemented (E06). |
 | `actions.interim_hold` | actions | unavailable | No automatic interim hold is created while escalations are pending. |
 | `deployment.native_local` | deployment | implemented | drostctl local profile lifecycle for native processes on loopback high ports. |
-| `deployment.compose_dev` | deployment | unqualified | Linux Compose development packaging; see the qualification report for whether it was executed. |
+| `deployment.compose_dev` | deployment | implemented | Linux Compose development packaging (scratch runtime image, per-service secret mounts, loopback-published ports); executed with Docker 20.10.14 / compose v2.5.0 on the development host; not a release or production qualification. |
 | `deployment.kubernetes` | deployment | unavailable | No Kubernetes or cloud deployment in E01. |
 | `agents.ai_reasoning` | agents | unavailable | Sentry contains no model, prompt or reasoning code; agents are external principals. |
 

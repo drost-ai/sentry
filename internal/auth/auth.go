@@ -5,10 +5,7 @@
 package auth
 
 import (
-	"crypto/rand"
-	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -17,6 +14,7 @@ import (
 	"time"
 
 	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/credential"
 	"github.com/drost-ai/sentry/internal/store"
 )
 
@@ -28,14 +26,6 @@ const (
 	bucketGrantHead   = "grant_head"
 	bucketGrantsByPri = "grants_by_principal"
 )
-
-var rolePrefix = map[string]string{
-	contract.RoleAdmin:    "adm",
-	contract.RoleProducer: "prd",
-	contract.RoleExecutor: "exe",
-	contract.RoleReader:   "rdr",
-	contract.RoleDefender: "dfn",
-}
 
 type principalRecord struct {
 	contract.Principal
@@ -51,20 +41,10 @@ type Service struct {
 func New(s *store.Store) *Service { return &Service{s: s} }
 
 // NewToken returns a fresh token for role and its SHA-256 hex digest.
-func NewToken(role string) (token, digest string) {
-	var raw [32]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		panic("auth: crypto/rand failed: " + err.Error())
-	}
-	token = "sst_" + rolePrefix[role] + "_" + base64.RawURLEncoding.EncodeToString(raw[:])
-	return token, TokenDigest(token)
-}
+func NewToken(role string) (token, digest string) { return credential.NewToken(role) }
 
 // TokenDigest is the stored form of a token.
-func TokenDigest(token string) string {
-	sum := sha256.Sum256([]byte(token))
-	return hex.EncodeToString(sum[:])
-}
+func TokenDigest(token string) string { return credential.Digest(token) }
 
 func hint(token string) string {
 	// "sst_<prefix>_" plus the first 4 characters: enough to tell tokens

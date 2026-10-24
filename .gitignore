@@ -9,6 +9,8 @@ product-planning
 # Never commit these; drostctl writes them with owner-only permissions.
 /.sentry-local/
 /deploy/compose/.state/
+/deploy/native/.state/
+/deploy/native/.state.plan.json
 *.token
 *.key
 *.pem
@@ -20,3 +22,6 @@ product-planning
 # Python
 __pycache__/
 *.pyc
+
+# Go test binaries (go test -c)
+*.test

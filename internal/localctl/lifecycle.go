@@ -1,0 +1,404 @@
+package localctl
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/drost-ai/sentry/internal/apiclient"
+	"github.com/drost-ai/sentry/internal/contract"
+)
+
+// ComposeProject is the only Compose project drostctl manages.
+const ComposeProject = "drost-sentry-dev"
+
+func (p *Profile) adminClient() (*apiclient.Client, error) {
+	token, err := apiclient.ReadTokenFile(filepath.Join(p.Layout().SecretsClients, "admin.token"))
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.New(p.Addresses().HostPlatformURL, token, nil), nil
+}
+
+func waitHealthy(c *apiclient.Client, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		var h contract.Health
+		err := c.Do(context.Background(), "GET", "/v1/health", nil, &h)
+		if err == nil {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("platform not healthy: %w", err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// ensurePrincipal makes sure an active principal exists and its token file
+// authenticates as it; a missing or stale token is replaced by rotation.
+func (p *Profile) ensurePrincipal(ctx context.Context, admin *apiclient.Client, req contract.CreatePrincipalRequest, tokenPath string, out io.Writer) (contract.Principal, error) {
+	var list contract.PrincipalList
+	if err := admin.Do(ctx, "GET", "/v1/admin/principals", nil, &list); err != nil {
+		return contract.Principal{}, err
+	}
+	var existing *contract.Principal
+	for i := range list.Principals {
+		if list.Principals[i].Name == req.Name && list.Principals[i].Status == "active" {
+			existing = &list.Principals[i]
+		}
+	}
+	if existing != nil {
+		if token, err := apiclient.ReadTokenFile(tokenPath); err == nil {
+			var who contract.Whoami
+			if err := apiclient.New(p.Addresses().HostPlatformURL, token, nil).Do(ctx, "GET", "/v1/whoami", nil, &who); err == nil && who.Principal.PrincipalID == existing.PrincipalID {
+				return *existing, nil
+			}
+		}
+		var issued contract.IssuedCredential
+		if err := admin.Do(ctx, "POST", "/v1/admin/principals/"+existing.PrincipalID+"/rotate", nil, &issued); err != nil {
+			return contract.Principal{}, err
+		}
+		fmt.Fprintf(out, "  rotated credential for %s (token file was missing or stale)\n", req.Name)
+		return issued.Principal, writeFile(tokenPath, []byte(issued.Token+"\n"), 0o600, true)
+	}
+	var issued contract.IssuedCredential
+	if err := admin.Do(ctx, "POST", "/v1/admin/principals", req, &issued); err != nil {
+		return contract.Principal{}, err
+	}
+	fmt.Fprintf(out, "  created principal %s (%s)\n", req.Name, req.Role)
+	return issued.Principal, writeFile(tokenPath, []byte(issued.Token+"\n"), 0o600, true)
+}
+
+// Reconcile makes platform-side state match the profile through the admin
+// API: producer/executor principals, target configuration, client
+// principals and their standing grants. It is idempotent.
+func Reconcile(p *Profile, out io.Writer) error {
+	ctx := context.Background()
+	admin, err := p.adminClient()
+	if err != nil {
+		return err
+	}
+	if err := waitHealthy(admin, 20*time.Second); err != nil {
+		return err
+	}
+	l := p.Layout()
+	owned, err := LoadOwned(p)
+	if err != nil {
+		return err
+	}
+	if owned.Principals == nil {
+		owned.Principals, owned.Grants = map[string]string{}, map[string]string{}
+	}
+	prod := p.Gateway.Producer
+	for _, item := range []struct {
+		req  contract.CreatePrincipalRequest
+		path string
+	}{
+		{contract.CreatePrincipalRequest{Name: prod + "-producer", Role: contract.RoleProducer, Target: p.Target.ID, Producer: prod}, filepath.Join(l.SecretsGateway, "producer.token")},
+		{contract.CreatePrincipalRequest{Name: prod + "-executor", Role: contract.RoleExecutor, Target: p.Target.ID}, filepath.Join(l.SecretsGateway, "executor.token")},
+	} {
+		pr, err := p.ensurePrincipal(ctx, admin, item.req, item.path, out)
+		if err != nil {
+			return fmt.Errorf("principal %s: %w", item.req.Name, err)
+		}
+		owned.Principals[item.req.Name] = pr.PrincipalID
+	}
+	var current contract.TargetConfig
+	if err := admin.Do(ctx, "GET", "/v1/admin/targets/"+p.Target.ID, nil, &current); err != nil {
+		return err
+	}
+	desired := p.TargetConfig(p.Addresses().ProbeURL)
+	desired.Revision = current.Revision
+	if !sameTarget(current, desired) {
+		if err := admin.Do(ctx, "PUT", "/v1/admin/targets/"+p.Target.ID, desired, &current); err != nil {
+			return fmt.Errorf("target configuration: %w", err)
+		}
+		fmt.Fprintf(out, "  target configuration %s at revision %d\n", p.Target.ID, current.Revision)
+	}
+	var grants contract.GrantList
+	if err := admin.Do(ctx, "GET", "/v1/admin/grants", nil, &grants); err != nil {
+		return err
+	}
+	for _, c := range p.Clients {
+		pr, err := p.ensurePrincipal(ctx, admin, contract.CreatePrincipalRequest{Name: c.Name, Role: c.Role}, filepath.Join(l.SecretsClients, c.Name+".token"), out)
+		if err != nil {
+			return fmt.Errorf("principal %s: %w", c.Name, err)
+		}
+		owned.Principals[c.Name] = pr.PrincipalID
+		if c.Grant == nil {
+			continue
+		}
+		spec := p.GrantSpec(c, pr.PrincipalID)
+		var have *contract.Grant
+		for i := range grants.Grants {
+			g := grants.Grants[i]
+			if g.Principal == pr.PrincipalID && g.Status == "active" && g.Note == spec.Note {
+				have = &g
+			}
+		}
+		var g contract.Grant
+		switch {
+		case have == nil:
+			if err := admin.Do(ctx, "POST", "/v1/admin/grants", spec, &g); err != nil {
+				return fmt.Errorf("grant for %s: %w", c.Name, err)
+			}
+			fmt.Fprintf(out, "  issued standing grant %s to %s\n", g.GrantID, c.Name)
+		case !sameGrant(have.GrantSpec, spec):
+			if err := admin.Do(ctx, "POST", "/v1/admin/grants/"+have.GrantID+"/revisions", spec, &g); err != nil {
+				return fmt.Errorf("grant revision for %s: %w", c.Name, err)
+			}
+			fmt.Fprintf(out, "  revised grant %s for %s to revision %d\n", g.GrantID, c.Name, g.Revision)
+		default:
+			g = *have
+		}
+		owned.Grants[c.Name] = g.GrantID
+		ref, _ := json.Marshal(map[string]any{"grant_id": g.GrantID, "revision": g.Revision, "target": p.Target.ID, "principal": pr.PrincipalID})
+		if err := writeFile(filepath.Join(l.SecretsClients, c.Name+".grant.json"), append(ref, '\n'), 0o600, true); err != nil {
+			return err
+		}
+	}
+	return saveOwned(p, owned)
+}
+
+func sameTarget(a, b contract.TargetConfig) bool {
+	a.UpdatedAt = b.UpdatedAt
+	a.UpdatedBy, b.UpdatedBy, a.Revision, b.Revision = "", "", 0, 0
+	x, _ := json.Marshal(a)
+	y, _ := json.Marshal(b)
+	return string(x) == string(y)
+}
+
+func sameGrant(a, b contract.GrantSpec) bool {
+	x, _ := json.Marshal(a)
+	y, _ := json.Marshal(b)
+	return string(x) == string(y)
+}
+
+// Start brings up the foundation and reconciles platform-side state.
+func Start(p *Profile, out io.Writer) error {
+	start := time.Now()
+	owned, err := LoadOwned(p)
+	if err != nil {
+		return err
+	}
+	if owned.ProfileDigest != p.Digest() {
+		return errors.New("profile changed since apply; run drostctl local plan and apply first")
+	}
+	plan, err := BuildPlan(p)
+	if err != nil {
+		return err
+	}
+	if p.Mode == ModeCompose {
+		return composeStart(p, out, start)
+	}
+	for b, want := range owned.Binaries {
+		if got := plan.Binaries[b]; got != want {
+			fmt.Fprintf(out, "  warning: %s changed since apply (artifact drift); re-run plan/apply to record it\n", b)
+		}
+	}
+	byName := map[string]PlannedProcess{}
+	for _, pp := range plan.Processes {
+		byName[pp.Name] = pp
+	}
+	if _, err := startProcess(p, byName["platform"], out); err != nil {
+		return err
+	}
+	if err := Reconcile(p, out); err != nil {
+		return err
+	}
+	for _, name := range []string{"fixture", "gateway"} {
+		if _, err := startProcess(p, byName[name], out); err != nil {
+			return err
+		}
+	}
+	fmt.Fprintf(out, "foundation running (%s elapsed)\n", time.Since(start).Round(time.Millisecond))
+	return nil
+}
+
+// Stop stops owned processes (gateway first) and keeps all state.
+func Stop(p *Profile, out io.Writer) error {
+	if p.Mode == ModeCompose {
+		return composeRun(p, out, "down")
+	}
+	l := p.Layout()
+	for _, name := range []string{"gateway", "fixture", "platform"} {
+		if err := stopProcess(l, name, out); err != nil {
+			return err
+		}
+	}
+	fmt.Fprintf(out, "stopped; evidence, keys and credentials kept in %s\n", l.Root)
+	return nil
+}
+
+// StatusReport is drostctl's view of the installation.
+type StatusReport struct {
+	Installation string           `json:"installation"`
+	Mode         string           `json:"mode"`
+	ProfileDrift bool             `json:"profile_drift"`
+	BinaryDrift  []string         `json:"binary_drift"`
+	Processes    []ProcessStatus  `json:"processes,omitempty"`
+	Health       *contract.Health `json:"platform_health,omitempty"`
+	HealthError  string           `json:"platform_health_error,omitempty"`
+	Limits       []string         `json:"limits"`
+}
+
+// Status reports processes, drift and platform health.
+func Status(p *Profile) (StatusReport, error) {
+	r := StatusReport{Installation: p.Installation, Mode: p.Mode, BinaryDrift: []string{},
+		Limits: []string{"local profile only: loopback listeners, local_only evidence (no archive), no HTTP/2 or HTTP/3, no kernel/workload sensors"}}
+	owned, err := LoadOwned(p)
+	if err != nil {
+		return r, err
+	}
+	r.ProfileDrift = owned.ProfileDigest != p.Digest()
+	if p.Mode == ModeNative {
+		for b, want := range owned.Binaries {
+			if got, err := fileDigest(filepath.Join(p.Bins(), b)); err != nil || got != want {
+				r.BinaryDrift = append(r.BinaryDrift, b)
+			}
+		}
+		r.Processes = nativeStatus(p, owned)
+	}
+	admin, err := p.adminClient()
+	if err == nil {
+		var h contract.Health
+		if err = admin.Do(context.Background(), "GET", "/v1/health", nil, &h); err == nil {
+			r.Health = &h
+		}
+	}
+	if err != nil {
+		r.HealthError = err.Error()
+	}
+	return r, nil
+}
+
+// VerifyReport is the result of an end-to-end smoke check.
+type VerifyReport struct {
+	Passed  bool              `json:"passed"`
+	Checks  map[string]bool   `json:"checks"`
+	Details map[string]string `json:"details"`
+}
+
+// Verify sends a uniquely marked synthetic request through the gateway and
+// confirms the upstream received it and the platform committed its evidence,
+// using only HTTP (fixture introspection and the reader's public API).
+func Verify(p *Profile, reader string) (VerifyReport, error) {
+	rep := VerifyReport{Checks: map[string]bool{}, Details: map[string]string{}}
+	a := p.Addresses()
+	marker := fmt.Sprintf("drostctl-verify-%d", time.Now().UnixNano())
+	since := time.Now().UTC().Add(-time.Second)
+	req, _ := http.NewRequest("GET", a.HostGatewayURL+"/api/search?q=drostctl-verify", nil)
+	req.Header.Set("X-Fixture-Marker", marker)
+	hc := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}}
+	resp, err := hc.Do(req)
+	rep.Checks["gateway_forwarded"] = err == nil && resp.StatusCode < 500
+	if err == nil {
+		io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		rep.Details["gateway_status"] = fmt.Sprint(resp.StatusCode)
+	}
+	if r, err := hc.Get(a.HostIntrospectURL + "/__fixture/received?marker=" + marker); err == nil {
+		var got struct {
+			Received []json.RawMessage `json:"received"`
+		}
+		json.NewDecoder(r.Body).Decode(&got)
+		r.Body.Close()
+		rep.Checks["upstream_received"] = len(got.Received) == 1
+	}
+	token, err := apiclient.ReadTokenFile(filepath.Join(p.Layout().SecretsClients, reader+".token"))
+	if err != nil {
+		return rep, err
+	}
+	c := apiclient.New(a.HostPlatformURL, token, nil)
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) && !rep.Checks["evidence_committed"] {
+		var page contract.ObservationPage
+		if err := c.Do(context.Background(), "POST", "/v1/observations/query", contract.ObservationQuery{Target: p.Target.ID, Since: &since}, &page); err == nil {
+			for _, o := range page.Observations {
+				if o.Durability.State == contract.DurabilityLocalDurable && o.HTTP != nil {
+					rep.Checks["evidence_committed"] = true
+					rep.Details["evidence_id"] = o.EvidenceID
+					rep.Details["archive"] = o.Durability.Archive
+				}
+			}
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	rep.Passed = true
+	for _, ok := range rep.Checks {
+		rep.Passed = rep.Passed && ok
+	}
+	if len(rep.Checks) < 3 {
+		rep.Passed = false
+	}
+	return rep, nil
+}
+
+// Recover runs an operator recovery command through the admin API.
+func Recover(p *Profile, op, reason string, setRevision uint64) (contract.RecoveryResult, error) {
+	var res contract.RecoveryResult
+	admin, err := p.adminClient()
+	if err != nil {
+		return res, err
+	}
+	paths := map[string]string{"stop-new-actions": "stop-new-actions", "resume-actions": "resume-actions", "revoke-controls": "revoke-controls", "restore-policy-set": "restore-policy-set"}
+	route, ok := paths[op]
+	if !ok {
+		return res, fmt.Errorf("unknown recovery operation %q", op)
+	}
+	err = admin.Do(context.Background(), "POST", "/v1/admin/recovery/"+route, contract.RecoveryRequest{Target: p.Target.ID, Reason: reason, SetRevision: setRevision}, &res)
+	return res, err
+}
+
+func composeFile(p *Profile) string {
+	return filepath.Join(p.Dir(), "compose.yaml")
+}
+
+func composeRun(p *Profile, out io.Writer, args ...string) error {
+	full := append([]string{"compose", "--project-name", ComposeProject, "-f", composeFile(p), "--env-file", filepath.Join(p.Layout().Root, "compose.env")}, args...)
+	cmd := exec.Command("docker", full...)
+	cmd.Stdout, cmd.Stderr = out, out
+	cmd.Env = append(os.Environ(), "COMPOSE_PROJECT_NAME="+ComposeProject)
+	return cmd.Run()
+}
+
+func composeStart(p *Profile, out io.Writer, start time.Time) error {
+	if err := exec.Command("docker", "compose", "version").Run(); err != nil {
+		return fmt.Errorf("docker compose is not available: %w", err)
+	}
+	if err := composeRun(p, out, "up", "-d", "--build", "platform", "fixture"); err != nil {
+		return err
+	}
+	if err := Reconcile(p, out); err != nil {
+		return err
+	}
+	if err := composeRun(p, out, "up", "-d", "gateway"); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		resp, err := (&http.Client{Timeout: time.Second, Transport: &http.Transport{Proxy: nil}}).Get(p.Addresses().HostGatewayURL + "/healthz")
+		if err == nil {
+			resp.Body.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("gateway container not reachable: %w", err)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	fmt.Fprintf(out, "compose foundation running (%s elapsed)\n", time.Since(start).Round(time.Millisecond))
+	return nil
+}
+
+// Compose returns whether the profile is compose mode (for the CLI).
+func (p *Profile) Compose() bool { return strings.EqualFold(p.Mode, ModeCompose) }

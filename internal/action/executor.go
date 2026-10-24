@@ -25,6 +25,17 @@ type ExecutorStatus struct {
 	SkewMillis   int64     `json:"skew_millis"`
 }
 
+// NotePoll records that an executor is polling (before any long-poll wait),
+// so health reflects a connected executor even while nothing changes.
+func (s *Service) NotePoll(exec contract.Principal) {
+	s.store.Update(func(tx *store.Tx) error {
+		var st ExecutorStatus
+		tx.Get(bucketExecutors, exec.PrincipalID, &st)
+		st.Principal, st.Target, st.LastPoll = exec.PrincipalID, exec.Target, s.now()
+		return tx.Put(bucketExecutors, exec.PrincipalID, st)
+	})
+}
+
 // Dispatch builds the executor's desired set and records which controls
 // were handed to it (authorized -> dispatched).
 func (s *Service) Dispatch(exec contract.Principal) (contract.PolicySet, error) {

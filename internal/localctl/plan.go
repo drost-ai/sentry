@@ -1,0 +1,461 @@
+package localctl
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/drost-ai/sentry/internal/credential"
+	"github.com/drost-ai/sentry/internal/seal"
+)
+
+// Formats of drostctl documents.
+const (
+	PlanFormat  = "drost.sentry.local-plan.v1"
+	OwnedFormat = "drost.sentry.local-owned.v1"
+)
+
+// Binaries drostctl runs.
+var Binaries = []string{"sentry-platform", "sentry-gateway", "sentry-fixture"}
+
+// Layout is the state directory structure. Each component's secrets live in
+// their own directory so container mounts give a component only its own.
+type Layout struct {
+	Root, SecretsPlatform, SecretsGateway, SecretsClients, Config, PlatformState, GatewayState, Logs, Run string
+}
+
+// Layout returns the profile's state layout.
+func (p *Profile) Layout() Layout {
+	root := p.Resolve(p.StateDir)
+	return Layout{
+		Root: root, SecretsPlatform: filepath.Join(root, "secrets", "platform"), SecretsGateway: filepath.Join(root, "secrets", "gateway"),
+		SecretsClients: filepath.Join(root, "secrets", "clients"), Config: filepath.Join(root, "config"),
+		PlatformState: filepath.Join(root, "platform-state"), GatewayState: filepath.Join(root, "gateway-state"),
+		Logs: filepath.Join(root, "logs"), Run: filepath.Join(root, "run"),
+	}
+}
+
+// BinDir returns the directory holding the Sentry binaries.
+func (p *Profile) Bins() string {
+	if p.BinDirPath == "" {
+		return p.Resolve("bin")
+	}
+	return p.Resolve(p.BinDirPath)
+}
+
+// Addresses returns how components reach each other in the profile's mode.
+type Addresses struct {
+	PlatformListen, GatewayListen, FixtureListen, IntrospectListen string // as bound by the process
+	PlatformURL, UpstreamURL, ProbeURL                             string // as seen by other components
+	HostPlatformURL, HostGatewayURL, HostIntrospectURL             string // as seen from the host
+}
+
+// Addresses computes the addresses for the profile's mode.
+func (p *Profile) Addresses() Addresses {
+	a := Addresses{HostPlatformURL: "http://" + p.Platform.Listen, HostGatewayURL: "http://" + p.Gateway.Listen, HostIntrospectURL: "http://" + p.Fixture.IntrospectionListen}
+	if p.Mode == ModeCompose {
+		a.PlatformListen, a.GatewayListen, a.FixtureListen, a.IntrospectListen = "0.0.0.0:18080", "0.0.0.0:18443", "0.0.0.0:18081", "0.0.0.0:18082"
+		a.PlatformURL, a.UpstreamURL, a.ProbeURL = "http://platform:18080", "http://fixture:18081", "http://gateway:18443"
+		return a
+	}
+	a.PlatformListen, a.GatewayListen, a.FixtureListen, a.IntrospectListen = p.Platform.Listen, p.Gateway.Listen, p.Fixture.Listen, p.Fixture.IntrospectionListen
+	a.PlatformURL, a.UpstreamURL, a.ProbeURL = "http://"+p.Platform.Listen, "http://"+p.Fixture.Listen, "http://"+p.Gateway.Listen
+	return a
+}
+
+// PlatformConfig renders the platform configuration (paths relative to the
+// config directory, valid both natively and inside containers).
+func (p *Profile) PlatformConfig() map[string]any {
+	a := p.Addresses()
+	cfg := map[string]any{
+		"format": "drost.sentry.platform-config.v1", "installation": p.Installation, "state_dir": "../platform-state",
+		"key_file": "../secrets/platform/platform.key", "listen": a.PlatformListen,
+		"admin_token_sha256_file": "../secrets/platform/admin.token.sha256", "probe_key_file": "../secrets/platform/probe.key",
+	}
+	if p.Mode == ModeCompose {
+		// Containers listen on the isolated compose network; the host only
+		// publishes loopback ports, and admin requests arrive from the
+		// network gateway address.
+		cfg["allow_non_loopback_listen"] = true
+		cfg["admin_allow_non_loopback"] = true
+	}
+	return cfg
+}
+
+// GatewayConfig renders the gateway configuration.
+func (p *Profile) GatewayConfig() map[string]any {
+	a := p.Addresses()
+	cfg := map[string]any{
+		"format": "drost.sentry.gateway-config.v1", "installation": p.Installation, "target": p.Target.ID, "producer": p.Gateway.Producer,
+		"listen": a.GatewayListen, "upstream": a.UpstreamURL, "platform_url": a.PlatformURL, "state_dir": "../gateway-state",
+		"spool_key_file": "../secrets/gateway/spool.key", "producer_token_file": "../secrets/gateway/producer.token",
+		"executor_token_file": "../secrets/gateway/executor.token", "probe_key_file": "../secrets/gateway/probe.key",
+		"capture_failure_policy": p.Gateway.CaptureFailurePolicy, "limits": json.RawMessage("{}"),
+	}
+	if len(p.Gateway.Limits) > 0 {
+		cfg["limits"] = p.Gateway.Limits
+	}
+	if p.Mode == ModeCompose {
+		cfg["allow_non_loopback_listen"] = true
+		cfg["allow_non_loopback_upstream"] = true
+	}
+	return cfg
+}
+
+func renderJSON(v any) []byte {
+	data, _ := json.MarshalIndent(v, "", "  ")
+	return append(data, '\n')
+}
+
+// PlannedResource is one local resource the plan creates, keeps or updates.
+type PlannedResource struct {
+	Kind   string `json:"kind"`
+	Path   string `json:"path"`
+	Action string `json:"action"` // create | keep | update
+}
+
+// PlannedProcess is a component drostctl will run.
+type PlannedProcess struct {
+	Name   string   `json:"name"`
+	Binary string   `json:"binary"`
+	Args   []string `json:"args"`
+	Listen []string `json:"listen"`
+}
+
+// Plan is the reviewable change set. Server-side state (principals, grants,
+// target configuration) is reconciled through the admin API at start and is
+// listed for review.
+type Plan struct {
+	Format        string            `json:"format"`
+	Installation  string            `json:"installation"`
+	Mode          string            `json:"mode"`
+	Profile       string            `json:"profile"`
+	ProfileDigest string            `json:"profile_digest"`
+	Binaries      map[string]string `json:"binaries"`
+	StateDir      string            `json:"state_dir"`
+	Resources     []PlannedResource `json:"resources"`
+	Processes     []PlannedProcess  `json:"processes"`
+	Reconcile     []string          `json:"reconcile_at_start"`
+	Unsupported   []string          `json:"not_performed"`
+	Digest        string            `json:"digest"`
+}
+
+func fileDigest(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func (l Layout) dirs() []string {
+	return []string{l.Root, filepath.Join(l.Root, "secrets"), l.SecretsPlatform, l.SecretsGateway, l.SecretsClients, l.Config, l.PlatformState, l.GatewayState, l.Logs, l.Run}
+}
+
+// files maps planned files to their desired content (nil = generated secret,
+// created only if absent and never shown).
+func (p *Profile) files() map[string][]byte {
+	l := p.Layout()
+	return map[string][]byte{
+		filepath.Join(l.SecretsPlatform, "platform.key"):       nil,
+		filepath.Join(l.SecretsPlatform, "probe.key"):          nil,
+		filepath.Join(l.SecretsPlatform, "admin.token.sha256"): nil,
+		filepath.Join(l.SecretsGateway, "spool.key"):           nil,
+		filepath.Join(l.SecretsGateway, "probe.key"):           nil,
+		filepath.Join(l.SecretsClients, "admin.token"):         nil,
+		filepath.Join(l.Config, "platform.json"):               renderJSON(p.PlatformConfig()),
+		filepath.Join(l.Config, "gateway.json"):                renderJSON(p.GatewayConfig()),
+	}
+}
+
+// BuildPlan validates the profile and computes the plan against the current
+// state, without changing anything.
+func BuildPlan(p *Profile) (*Plan, error) {
+	if err := p.Validate(); err != nil {
+		return nil, err
+	}
+	plan := &Plan{Format: PlanFormat, Installation: p.Installation, Mode: p.Mode, Profile: p.Path(), ProfileDigest: p.Digest(),
+		Binaries: map[string]string{}, StateDir: p.Layout().Root}
+	if p.Mode == ModeNative {
+		for _, b := range Binaries {
+			d, err := fileDigest(filepath.Join(p.Bins(), b))
+			if err != nil {
+				return nil, fmt.Errorf("binary %s: %w (run make build)", b, err)
+			}
+			plan.Binaries[b] = d
+		}
+	}
+	for _, d := range p.Layout().dirs() {
+		action := "create"
+		if info, err := os.Stat(d); err == nil {
+			if !info.IsDir() {
+				return nil, fmt.Errorf("%s exists and is not a directory", d)
+			}
+			action = "keep"
+		}
+		plan.Resources = append(plan.Resources, PlannedResource{Kind: "dir", Path: d, Action: action})
+	}
+	files := p.files()
+	paths := make([]string, 0, len(files))
+	for path := range files {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	for _, path := range paths {
+		want := files[path]
+		kind := "secret"
+		if want != nil {
+			kind = "config"
+		}
+		action := "create"
+		if have, err := os.ReadFile(path); err == nil {
+			action = "keep"
+			if want != nil && !bytes.Equal(have, want) {
+				action = "update"
+			}
+		}
+		plan.Resources = append(plan.Resources, PlannedResource{Kind: kind, Path: path, Action: action})
+	}
+	a := p.Addresses()
+	if p.Mode == ModeNative {
+		l := p.Layout()
+		plan.Processes = []PlannedProcess{
+			{Name: "platform", Binary: filepath.Join(p.Bins(), "sentry-platform"), Args: []string{"serve", "-config", filepath.Join(l.Config, "platform.json")}, Listen: []string{a.PlatformListen}},
+			{Name: "fixture", Binary: filepath.Join(p.Bins(), "sentry-fixture"), Args: []string{"serve", "-listen", a.FixtureListen, "-introspection-listen", a.IntrospectListen}, Listen: []string{a.FixtureListen, a.IntrospectListen}},
+			{Name: "gateway", Binary: filepath.Join(p.Bins(), "sentry-gateway"), Args: []string{"serve", "-config", filepath.Join(l.Config, "gateway.json")}, Listen: []string{a.GatewayListen}},
+		}
+	} else {
+		plan.Processes = []PlannedProcess{{Name: "compose", Binary: "docker", Args: []string{"compose", "--project-name", ComposeProject, "up", "-d"}, Listen: []string{p.Platform.Listen, p.Gateway.Listen, p.Fixture.IntrospectionListen}}}
+	}
+	plan.Reconcile = []string{
+		"principal " + p.Gateway.Producer + "-producer (producer, target " + p.Target.ID + ")",
+		"principal " + p.Gateway.Producer + "-executor (executor, target " + p.Target.ID + ")",
+		"target configuration " + p.Target.ID,
+	}
+	for _, c := range p.Clients {
+		item := "principal " + c.Name + " (" + c.Role + ")"
+		if c.Grant != nil {
+			item += " with standing grant [" + strings.Join(c.Grant.Capabilities, ",") + "]"
+		}
+		plan.Reconcile = append(plan.Reconcile, item)
+	}
+	plan.Unsupported = []string{"no host firewall, systemd, DNS, certificate or cloud changes", "no changes to other Docker networks or containers", "no Kubernetes resources"}
+	plan.Digest = planDigest(plan)
+	return plan, nil
+}
+
+func planDigest(p *Plan) string {
+	c := *p
+	c.Digest = ""
+	data, _ := json.Marshal(c)
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// Owned is the ownership manifest: what drostctl created and may manage.
+type Owned struct {
+	Format        string            `json:"format"`
+	Installation  string            `json:"installation"`
+	Mode          string            `json:"mode"`
+	ProfileDigest string            `json:"profile_digest"`
+	PlanDigest    string            `json:"plan_digest"`
+	AppliedAt     time.Time         `json:"applied_at"`
+	Binaries      map[string]string `json:"binaries"`
+	Created       []PlannedResource `json:"created"`
+	Principals    map[string]string `json:"principals,omitempty"`
+	Grants        map[string]string `json:"grants,omitempty"`
+}
+
+func ownedPath(l Layout) string { return filepath.Join(l.Root, "owned.json") }
+
+// LoadOwned reads the ownership manifest.
+func LoadOwned(p *Profile) (*Owned, error) {
+	data, err := os.ReadFile(ownedPath(p.Layout()))
+	if err != nil {
+		return nil, fmt.Errorf("no ownership manifest (run drostctl local apply first): %w", err)
+	}
+	var o Owned
+	return &o, json.Unmarshal(data, &o)
+}
+
+func saveOwned(p *Profile, o *Owned) error {
+	return writeFile(ownedPath(p.Layout()), renderJSON(o), 0o600, true)
+}
+
+func writeFile(path string, data []byte, mode os.FileMode, overwrite bool) error {
+	flags := os.O_CREATE | os.O_WRONLY | os.O_TRUNC
+	if !overwrite {
+		flags = os.O_CREATE | os.O_WRONLY | os.O_EXCL
+	}
+	tmp := path
+	if overwrite {
+		tmp = path + ".tmp"
+	}
+	f, err := os.OpenFile(tmp, flags, mode)
+	if err != nil {
+		return err
+	}
+	_, werr := f.Write(data)
+	serr := f.Sync()
+	cerr := f.Close()
+	if err := errors.Join(werr, serr, cerr); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if overwrite {
+		return os.Rename(tmp, path)
+	}
+	return nil
+}
+
+// ErrPlanDrift means the state changed since the plan was reviewed.
+var ErrPlanDrift = errors.New("plan does not match the current profile, binaries or state; review a fresh plan")
+
+// Apply creates the planned local resources. It refuses a plan whose digest
+// no longer matches, never overwrites keys or tokens, and records everything
+// it creates in the ownership manifest.
+func Apply(p *Profile, reviewed *Plan, out io.Writer) (*Plan, error) {
+	plan, err := BuildPlan(p)
+	if err != nil {
+		return nil, err
+	}
+	if reviewed != nil && reviewed.Digest != plan.Digest {
+		return nil, ErrPlanDrift
+	}
+	if p.Mode == ModeNative {
+		for _, check := range []struct{ bin, cfg string }{{"sentry-platform", "platform"}, {"sentry-gateway", "gateway"}} {
+			tmp, err := os.CreateTemp("", "drostctl-check-*.json")
+			if err != nil {
+				return nil, err
+			}
+			cfg := p.PlatformConfig()
+			if check.cfg == "gateway" {
+				cfg = p.GatewayConfig()
+			}
+			tmp.Write(renderJSON(cfg))
+			tmp.Close()
+			cmd := exec.Command(filepath.Join(p.Bins(), check.bin), "check-config", "-config", tmp.Name())
+			msg, err := cmd.CombinedOutput()
+			os.Remove(tmp.Name())
+			if err != nil {
+				return nil, fmt.Errorf("%s rejected its generated configuration (nothing was changed): %s", check.bin, strings.TrimSpace(string(msg)))
+			}
+		}
+	}
+	owned, err := LoadOwned(p)
+	if err != nil {
+		owned = &Owned{Format: OwnedFormat, Installation: p.Installation, Mode: p.Mode, Principals: map[string]string{}, Grants: map[string]string{}}
+	}
+	l := p.Layout()
+	created := func(kind, path string) {
+		owned.Created = append(owned.Created, PlannedResource{Kind: kind, Path: path, Action: "create"})
+		fmt.Fprintf(out, "  created %s %s\n", kind, path)
+	}
+	for _, d := range l.dirs() {
+		if _, err := os.Stat(d); errors.Is(err, os.ErrNotExist) {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				return nil, err
+			}
+			created("dir", d)
+		}
+		if err := os.Chmod(d, 0o700); err != nil {
+			return nil, err
+		}
+	}
+	for _, k := range []struct{ path, purpose string }{
+		{filepath.Join(l.SecretsPlatform, "platform.key"), "platform-evidence"},
+		{filepath.Join(l.SecretsGateway, "spool.key"), "gateway-spool"},
+		{filepath.Join(l.SecretsPlatform, "probe.key"), "verification-probe"},
+	} {
+		if _, err := os.Stat(k.path); errors.Is(err, os.ErrNotExist) {
+			if _, err := seal.GenerateKeyFile(k.path, k.purpose); err != nil {
+				return nil, err
+			}
+			created("key", k.path)
+		}
+	}
+	probeSrc, probeDst := filepath.Join(l.SecretsPlatform, "probe.key"), filepath.Join(l.SecretsGateway, "probe.key")
+	srcData, err := os.ReadFile(probeSrc)
+	if err != nil {
+		return nil, err
+	}
+	if dstData, err := os.ReadFile(probeDst); err == nil {
+		if !bytes.Equal(srcData, dstData) {
+			return nil, errors.New("platform and gateway probe keys differ; refusing to overwrite either")
+		}
+	} else {
+		if err := writeFile(probeDst, srcData, 0o600, false); err != nil {
+			return nil, err
+		}
+		created("key", probeDst)
+	}
+	adminToken := filepath.Join(l.SecretsClients, "admin.token")
+	adminDigest := filepath.Join(l.SecretsPlatform, "admin.token.sha256")
+	if _, err := os.Stat(adminToken); errors.Is(err, os.ErrNotExist) {
+		token, digest := credential.NewToken("admin")
+		if err := writeFile(adminToken, []byte(token+"\n"), 0o600, false); err != nil {
+			return nil, err
+		}
+		created("credential", adminToken)
+		if err := writeFile(adminDigest, []byte(digest+"\n"), 0o600, true); err != nil {
+			return nil, err
+		}
+		created("credential-digest", adminDigest)
+	} else if _, err := os.Stat(adminDigest); errors.Is(err, os.ErrNotExist) {
+		data, _ := os.ReadFile(adminToken)
+		if err := writeFile(adminDigest, []byte(credential.Digest(strings.TrimSpace(string(data)))+"\n"), 0o600, false); err != nil {
+			return nil, err
+		}
+		created("credential-digest", adminDigest)
+	}
+	for path, want := range p.files() {
+		if want == nil {
+			continue
+		}
+		have, err := os.ReadFile(path)
+		if err == nil && bytes.Equal(have, want) {
+			continue
+		}
+		if err := writeFile(path, want, 0o600, true); err != nil {
+			return nil, err
+		}
+		if err != nil {
+			created("config", path)
+		} else {
+			fmt.Fprintf(out, "  updated config %s\n", path)
+		}
+	}
+	if p.Mode == ModeCompose {
+		env := fmt.Sprintf("SENTRY_UID=%d\nSENTRY_GID=%d\nSENTRY_STATE=%s\nSENTRY_PLATFORM_PORT=%s\nSENTRY_GATEWAY_PORT=%s\nSENTRY_INTROSPECT_PORT=%s\n",
+			os.Getuid(), os.Getgid(), l.Root, port(p.Platform.Listen), port(p.Gateway.Listen), port(p.Fixture.IntrospectionListen))
+		if err := writeFile(filepath.Join(l.Root, "compose.env"), []byte(env), 0o600, true); err != nil {
+			return nil, err
+		}
+	}
+	owned.ProfileDigest, owned.PlanDigest, owned.AppliedAt, owned.Binaries, owned.Mode = p.Digest(), plan.Digest, time.Now().UTC(), plan.Binaries, p.Mode
+	if err := writeFile(filepath.Join(l.Root, "plan.json"), renderJSON(plan), 0o600, true); err != nil {
+		return nil, err
+	}
+	return plan, saveOwned(p, owned)
+}
+
+func port(addr string) string {
+	_, p, _ := net.SplitHostPort(addr)
+	return p
+}

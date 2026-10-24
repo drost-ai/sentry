@@ -31,7 +31,13 @@ for its CLI, tests and tools (cobra, pflag, testify, gofail, x/perf, x/tools,
 yaml.v3, go-spew, go-difflib, mousetrap, go-moremath); they are part of the
 module graph only and are not compiled into any Sentry binary.
 
-## Not used
+## Container images (Compose development path)
 
-No container base images are shipped by PF-01. Compose development images are
-inventoried in PF-10 when they are introduced.
+| Image | Pin | Role | Shipped in runtime image | Review |
+| --- | --- | --- | --- | --- |
+| `golang:1.27.3-bookworm` | `sha256:972b4110ba0f47539a975c31e52c64765e1ff19f2d74469ae4a595c6676e80a5` | Build stage only (compiles the binaries) | No | Build tool; its Debian packages are not copied into the runtime stage |
+| `scratch` | — | Runtime base | Yes (empty) | Contains no packages; the runtime image holds only the three static Sentry binaries |
+
+The runtime image therefore contains only this repository's code plus the Go
+standard library, bbolt and x/sys as linked above. These images are local
+development artifacts and are not published.

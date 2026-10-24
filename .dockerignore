@@ -1,0 +1,6 @@
+# Only source needed to build the binaries enters the build context.
+*
+!go.mod
+!go.sum
+!cmd/
+!internal/

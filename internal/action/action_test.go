@@ -9,12 +9,16 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/testenv"
 )
+
+// keySeq makes idempotency keys unique even for concurrent attempts.
+var keySeq atomic.Int64
 
 var httpClient = &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{Proxy: nil}}
 
@@ -168,7 +172,7 @@ func (w *world) attempt(t *testing.T, a attempt) (reply, contract.Action) {
 		a.citations = []string{w.attackID}
 	}
 	if a.key == "" {
-		a.key = fmt.Sprintf("key-%d", time.Now().UnixNano())
+		a.key = fmt.Sprintf("attempt-key-%08d", keySeq.Add(1))
 	}
 	pr := call(t, w.env, a.token, "POST", "/v1/actions/preview", contract.PreviewRequest{Type: a.actionTyp, Target: a.target, Deny: a.deny, Exemption: a.exemption})
 	var preview contract.ImpactPreview

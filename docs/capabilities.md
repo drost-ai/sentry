@@ -26,6 +26,6 @@ same facts at `GET /v1/capabilities` once PF-02/PF-07 land.
 | Actions | Executor dispatch/ack, local gateway enforcement with skew-safe leases, policy cache, probe verification, release verification, rollback | implemented | PF-09 ([gateway-policies](gateway-policies.md)) |
 | Actions | Body-content virtual patches | unavailable | E02 |
 | Actions | Workload network containment | unavailable | E06 |
-| Deployment | Native local demo, drostctl lifecycle, Linux Compose dev | planned | PF-10 |
+| Deployment | drostctl local lifecycle (validate/plan/apply/start/stop/status/verify/recover), native processes, Linux Compose dev packaging | implemented | PF-10 ([local-deployment](local-deployment.md)); Compose executed on this host |
 | Deployment | Kubernetes, cloud infrastructure | unavailable | E06 |
 | AI | Model/provider integration, reasoning, autonomous agent | unavailable | Never in this repository; agents are external |

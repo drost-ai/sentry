@@ -71,6 +71,7 @@ func (s *Server) RegisterExecutor(svc *action.Service, verifier Verifier) {
 			}
 			wait = n
 		}
+		svc.NotePoll(exec)
 		changed := b.wait(exec.Target)
 		if wait > 0 && svc.SetRevision(exec.Target) <= after {
 			select {
