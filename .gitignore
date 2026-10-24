@@ -1,2 +1,22 @@
 .DS_Store
 product-planning
+
+# Build outputs
+/bin/
+/dist/
+
+# Local runtime state, generated credentials, keys and captured evidence.
+# Never commit these; drostctl writes them with owner-only permissions.
+/.sentry-local/
+/deploy/compose/.state/
+*.token
+*.key
+*.pem
+
+# Qualification runs contain synthetic but raw evidence; only the sanitized
+# tracked report under docs/qualification/ is committed.
+/qualification-runs/
+
+# Python
+__pycache__/
+*.pyc

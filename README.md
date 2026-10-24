@@ -14,3 +14,15 @@ These are design milestones, not currently available features. This repository i
 The intended platform license is Business Source License 1.1, with Apache-2.0 API definitions and SDKs, subject to final terms and rights review. Third-party dependencies may use Apache-2.0, MIT, permissive BSD or PostgreSQL-style terms, provided their actual integration and distribution obligations preserve Drost's chosen licensing and proprietary-code boundary.
 
 Product planning is maintained locally in the ignored product-planning directory and is not included in this repository. No proprietary agent code, customer evidence, private operational configuration or prior repository history is included.
+
+## Local platform foundation (in development)
+
+The local foundation is being built on branch `claude/e01-platform-foundation`.
+It is a local developer/evaluation profile, not a production release.
+
+- [Development](docs/development.md): build and test commands.
+- [Architecture](docs/architecture.md): components, authority and package boundaries.
+- [Capabilities](docs/capabilities.md): what is implemented, planned or unavailable.
+- [Dependencies](docs/dependencies.md) and [provenance](docs/provenance.md).
+- [Decisions](docs/decisions.md): implementation choices and items for lead review.
+- [Licensing status](LICENSING.md).

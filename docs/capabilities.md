@@ -1,0 +1,30 @@
+# Capability matrix — local platform foundation
+
+Status values: `implemented` (built and tested in this repository),
+`planned` (scheduled within E01, not yet built), `unavailable` (outside E01;
+the platform reports it as unavailable and never fakes success).
+
+This table is updated as each ticket lands. The running platform reports the
+same facts at `GET /v1/capabilities` once PF-02/PF-07 land.
+
+| Area | Capability | Status | Ticket / note |
+| --- | --- | --- | --- |
+| Build | Clean public build, reviewed dependencies, boundary tests | implemented | PF-01 |
+| Contracts | Versioned schemas, OpenAPI, capability discovery | planned | PF-02 |
+| Evidence | Encrypted local-durable evidence, journal, recovery | planned | PF-03 |
+| Evidence | Remote archive commit (S3/GCS) | unavailable | E03 |
+| Identity | Admin/producer/reader/defender/executor principals, standing grants | planned | PF-04 |
+| Identity | OIDC console login | unavailable | Later |
+| Capture | Semantic HTTP/1.1 capture through a real gateway | planned | PF-05 |
+| Capture | HTTP/2, HTTP/3, PROXY protocol, trusted proxies | unavailable | E02 |
+| Capture | Decrypted protocol stream / transport capture | unavailable | E02 |
+| Detection | Generic deterministic HTTP findings and escalation | planned | PF-06 |
+| Telemetry | Kernel/process/flow/audit sensors | unavailable | E05 |
+| API | Observation/evidence/feature/event queries, assessments | planned | PF-07 |
+| API | MCP transport | unavailable | Out of E01 |
+| Actions | Typed expiring metadata gateway deny, impact limits, ledger | planned | PF-08/PF-09 |
+| Actions | Body-content virtual patches | unavailable | E02 |
+| Actions | Workload network containment | unavailable | E06 |
+| Deployment | Native local demo, drostctl lifecycle, Linux Compose dev | planned | PF-10 |
+| Deployment | Kubernetes, cloud infrastructure | unavailable | E06 |
+| AI | Model/provider integration, reasoning, autonomous agent | unavailable | Never in this repository; agents are external |
