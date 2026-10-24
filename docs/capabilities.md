@@ -15,7 +15,7 @@ same facts at `GET /v1/capabilities` once PF-02/PF-07 land.
 | Evidence | Remote archive commit (S3/GCS) | unavailable | E03 |
 | Identity | Admin/producer/reader/defender/executor principals, tokens, standing grants | implemented | PF-04 ([identity-and-grants](identity-and-grants.md)) |
 | Identity | OIDC console login | unavailable | Later |
-| Capture | Semantic HTTP/1.1 capture through a real gateway | planned | PF-05 |
+| Capture | Semantic HTTP/1.1 capture through a real gateway, streams, upgrades, local TLS, capture-failure policies | implemented | PF-05 ([gateway-capture](gateway-capture.md)) |
 | Capture | HTTP/2, HTTP/3, PROXY protocol, trusted proxies | unavailable | E02 |
 | Capture | Decrypted protocol stream / transport capture | unavailable | E02 |
 | Detection | Generic deterministic HTTP findings and escalation | planned | PF-06 |

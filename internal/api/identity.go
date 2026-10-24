@@ -6,6 +6,7 @@ import (
 	"github.com/drost-ai/sentry/internal/auth"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/store"
+	"github.com/drost-ai/sentry/internal/targets"
 )
 
 // Scope loads the caller's effective grants.
@@ -121,6 +122,34 @@ func (s *Server) registerAdmin() {
 			return nil, err
 		}
 		return a.RevokeGrant(c.Principal, c.Param("grant_id"), req.Reason, s.onGrantRevoked)
+	})
+	s.Handle("putTargetConfig", func(c *Call) (any, error) {
+		var cfg contract.TargetConfig
+		if err := c.DecodeJSON(&cfg); err != nil {
+			return nil, err
+		}
+		if cfg.Target != c.Param("target") {
+			return nil, contract.Errorf(contract.ErrInvalidRequest, "body target does not match the path")
+		}
+		var out contract.TargetConfig
+		err := s.opts.Store.Update(func(tx *store.Tx) error {
+			var err error
+			out, err = targets.Put(tx, c.Principal, cfg)
+			return err
+		})
+		return out, err
+	})
+	s.Handle("getTargetConfig", func(c *Call) (any, error) {
+		if !contract.ValidName(c.Param("target")) {
+			return nil, contract.Errorf(contract.ErrInvalidRequest, "invalid target")
+		}
+		var out contract.TargetConfig
+		err := s.opts.Store.View(func(tx *store.Tx) error {
+			var err error
+			out, err = targets.Get(tx, c.Param("target"))
+			return err
+		})
+		return out, err
 	})
 	s.Handle("readAudit", func(c *Call) (any, error) {
 		after, _ := strconv.ParseUint(c.Request.URL.Query().Get("after"), 10, 64)

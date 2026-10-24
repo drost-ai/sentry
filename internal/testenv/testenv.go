@@ -1,0 +1,383 @@
+// Package testenv is test infrastructure: it runs a real platform, fixture
+// and gateway on loopback listeners in one process, with credentials issued
+// through the admin API exactly as drostctl does. Components talk over real
+// HTTP; nothing here bypasses an authority boundary except that tests may
+// inspect the platform store directly to assert durable state.
+package testenv
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/drost-ai/sentry/internal/apiclient"
+	"github.com/drost-ai/sentry/internal/auth"
+	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/fixture"
+	"github.com/drost-ai/sentry/internal/gateway"
+	"github.com/drost-ai/sentry/internal/platform"
+	"github.com/drost-ai/sentry/internal/seal"
+	"github.com/drost-ai/sentry/internal/store"
+)
+
+// Installation and target names used by tests.
+const (
+	Installation = "local-test"
+	Target       = "demo-web"
+	Producer     = "gw-1"
+)
+
+// SyncBuffer is a goroutine-safe log sink.
+type SyncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *SyncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+// String returns everything written.
+func (b *SyncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// Options customize the environment.
+type Options struct {
+	FailurePolicy     string
+	GatewayLimits     gateway.Limits
+	FailWrites        *atomic.Bool
+	PlatformTransport http.RoundTripper
+	UpstreamOverride  string // use this upstream instead of the fixture
+	TLS               *gateway.TLSConfig
+	NoGateway         bool
+	// SetupPlatform runs after the platform is assembled and before it serves.
+	SetupPlatform func(p *platform.Platform)
+	// SetupGateway runs after the gateway is assembled and before it serves.
+	SetupGateway func(g *gateway.Gateway)
+}
+
+// Env is a running environment.
+type Env struct {
+	T    testing.TB
+	Dir  string
+	Opts Options
+
+	PlatformCfg  *platform.Config
+	Platform     *platform.Platform
+	PlatformAddr string
+	PlatformLogs *SyncBuffer
+	stopPlatform func()
+
+	Fixture           *fixture.App
+	FixtureAddr       string
+	FixtureIntrospect string
+	stopFixture       func()
+
+	GatewayCfg  *gateway.Config
+	Gateway     *gateway.Gateway
+	GatewayAddr string
+	GatewayLogs *SyncBuffer
+	stopGateway func()
+
+	AdminToken string
+	Tokens     map[string]string
+	Principals map[string]contract.Principal
+}
+
+// PlatformURL returns the platform base URL.
+func (e *Env) PlatformURL() string { return "http://" + e.PlatformAddr }
+
+// GatewayURL returns the gateway base URL.
+func (e *Env) GatewayURL() string {
+	if e.Opts.TLS != nil {
+		return "https://" + e.GatewayAddr
+	}
+	return "http://" + e.GatewayAddr
+}
+
+// Store returns the platform catalog (for durable-state assertions).
+func (e *Env) Store() *store.Store { return e.Platform.Store }
+
+// Start launches platform, fixture and gateway.
+func Start(t testing.TB, opts Options) *Env {
+	t.Helper()
+	if opts.FailurePolicy == "" {
+		opts.FailurePolicy = contract.CaptureAvailabilityPreferred
+	}
+	dir := t.TempDir()
+	e := &Env{T: t, Dir: dir, Opts: opts, Tokens: map[string]string{}, Principals: map[string]contract.Principal{}}
+	secrets := filepath.Join(dir, "secrets")
+	for _, d := range []string{secrets, filepath.Join(dir, "platform-state"), filepath.Join(dir, "gateway-state")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, k := range []string{"platform.key", "spool.key", "probe.key"} {
+		if _, err := seal.GenerateKeyFile(filepath.Join(secrets, k), k); err != nil {
+			t.Fatal(err)
+		}
+	}
+	token, digest := auth.NewToken(contract.RoleAdmin)
+	e.AdminToken = token
+	writeSecret(t, filepath.Join(secrets, "admin.token.sha256"), digest)
+	e.PlatformCfg = &platform.Config{
+		Format: platform.ConfigFormat, Installation: Installation, StateDir: "platform-state", KeyFile: "secrets/platform.key",
+		Listen: "127.0.0.1:0", AdminTokenDigestFile: "secrets/admin.token.sha256", ProbeKeyFile: "secrets/probe.key",
+	}
+	e.PlatformCfg.SetDir(dir)
+	e.StartPlatform()
+	e.startFixture()
+	e.provision()
+	if !opts.NoGateway {
+		e.StartGateway()
+	}
+	t.Cleanup(e.Close)
+	return e
+}
+
+func writeSecret(t testing.TB, path, value string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(value), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// listenStable binds addr, or a fresh loopback port when addr is empty.
+func listenStable(t testing.TB, addr string) net.Listener {
+	t.Helper()
+	if addr == "" {
+		addr = "127.0.0.1:0"
+	}
+	var ln net.Listener
+	var err error
+	for i := 0; i < 50; i++ {
+		ln, err = net.Listen("tcp", addr)
+		if err == nil {
+			return ln
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("listen %s: %v", addr, err)
+	return nil
+}
+
+// StartPlatform (re)starts the platform on its previous address.
+func (e *Env) StartPlatform() {
+	e.T.Helper()
+	e.PlatformLogs = &SyncBuffer{}
+	p, err := platform.Open(e.PlatformCfg, slog.New(slog.NewJSONHandler(e.PlatformLogs, nil)))
+	if err != nil {
+		e.T.Fatal(err)
+	}
+	if e.Opts.SetupPlatform != nil {
+		e.Opts.SetupPlatform(p)
+	}
+	ln := listenStable(e.T, e.PlatformAddr)
+	e.PlatformAddr = ln.Addr().String()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		p.Serve(ctx, ln)
+		close(done)
+	}()
+	e.Platform = p
+	e.stopPlatform = func() {
+		cancel()
+		<-done
+		p.Close()
+	}
+}
+
+// StopPlatform stops the platform (its address stays reserved for restart).
+func (e *Env) StopPlatform() {
+	if e.stopPlatform != nil {
+		e.stopPlatform()
+		e.stopPlatform = nil
+	}
+}
+
+func (e *Env) startFixture() {
+	e.Fixture = fixture.New()
+	app := listenStable(e.T, "")
+	intro := listenStable(e.T, "")
+	e.FixtureAddr, e.FixtureIntrospect = app.Addr().String(), intro.Addr().String()
+	s1 := &http.Server{Handler: e.Fixture.Handler(), ReadHeaderTimeout: 5 * time.Second}
+	s2 := &http.Server{Handler: e.Fixture.IntrospectionHandler()}
+	go s1.Serve(app)
+	go s2.Serve(intro)
+	e.stopFixture = func() { s1.Close(); s2.Close() }
+}
+
+// AdminClient returns an API client authenticated as admin.
+func (e *Env) AdminClient() *apiclient.Client {
+	return apiclient.New(e.PlatformURL(), e.AdminToken, nil)
+}
+
+// Client returns an API client for a provisioned principal name.
+func (e *Env) Client(name string) *apiclient.Client {
+	return apiclient.New(e.PlatformURL(), e.Tokens[name], nil)
+}
+
+func (e *Env) provision() {
+	e.T.Helper()
+	admin := e.AdminClient()
+	for _, p := range []contract.CreatePrincipalRequest{
+		{Name: "gw-1-producer", Role: contract.RoleProducer, Target: Target, Producer: Producer},
+		{Name: "gw-1-executor", Role: contract.RoleExecutor, Target: Target},
+		{Name: "reader", Role: contract.RoleReader},
+		{Name: "defender", Role: contract.RoleDefender},
+		{Name: "defender-2", Role: contract.RoleDefender},
+	} {
+		var issued contract.IssuedCredential
+		if err := admin.Do(context.Background(), "POST", "/v1/admin/principals", p, &issued); err != nil {
+			e.T.Fatalf("provision %s: %v", p.Name, err)
+		}
+		e.Tokens[p.Name] = issued.Token
+		e.Principals[p.Name] = issued.Principal
+		writeSecret(e.T, filepath.Join(e.Dir, "secrets", p.Name+".token"), issued.Token)
+	}
+}
+
+// StartGateway (re)starts the gateway on its previous address.
+func (e *Env) StartGateway() {
+	e.T.Helper()
+	upstream := "http://" + e.FixtureAddr
+	if e.Opts.UpstreamOverride != "" {
+		upstream = e.Opts.UpstreamOverride
+	}
+	if e.GatewayCfg == nil {
+		e.GatewayCfg = &gateway.Config{
+			Format: gateway.ConfigFormat, Installation: Installation, Target: Target, Producer: Producer,
+			Listen: "127.0.0.1:18000", Upstream: upstream, PlatformURL: e.PlatformURL(), StateDir: "gateway-state",
+			SpoolKeyFile: "secrets/spool.key", ProducerTokenFile: "secrets/gw-1-producer.token",
+			ExecutorTokenFile: "secrets/gw-1-executor.token", ProbeKeyFile: "secrets/probe.key",
+			CaptureFailurePolicy: e.Opts.FailurePolicy, Limits: e.Opts.GatewayLimits, TLS: e.Opts.TLS,
+		}
+		e.GatewayCfg.SetDir(e.Dir)
+		if err := e.GatewayCfg.Validate(); err != nil {
+			e.T.Fatal(err)
+		}
+	}
+	e.GatewayLogs = &SyncBuffer{}
+	g, err := gateway.Open(e.GatewayCfg, gateway.Options{Logger: slog.New(slog.NewJSONHandler(e.GatewayLogs, nil)), FailWrites: e.Opts.FailWrites, PlatformTransport: e.Opts.PlatformTransport})
+	if err != nil {
+		e.T.Fatal(err)
+	}
+	if e.Opts.SetupGateway != nil {
+		e.Opts.SetupGateway(g)
+	}
+	ln := listenStable(e.T, e.GatewayAddr)
+	e.GatewayAddr = ln.Addr().String()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		g.Serve(ctx, ln)
+		close(done)
+	}()
+	e.Gateway = g
+	e.stopGateway = func() {
+		cancel()
+		<-done
+		g.Close()
+	}
+}
+
+// StopGateway stops the gateway gracefully.
+func (e *Env) StopGateway() {
+	if e.stopGateway != nil {
+		e.stopGateway()
+		e.stopGateway = nil
+	}
+}
+
+// Close stops everything.
+func (e *Env) Close() {
+	e.StopGateway()
+	e.StopPlatform()
+	if e.stopFixture != nil {
+		e.stopFixture()
+		e.stopFixture = nil
+	}
+}
+
+// WaitFor polls cond until it is true or the timeout expires.
+func (e *Env) WaitFor(what string, timeout time.Duration, cond func() bool) {
+	e.T.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	e.T.Fatalf("timed out after %s waiting for %s", timeout, what)
+}
+
+// Events returns every journal event of the given type.
+func (e *Env) Events(eventType string) []contract.Event {
+	events, _, _, _, err := e.Store().ReadEvents(0, 1<<20, 1<<20, func(ev *contract.Event) bool { return eventType == "" || ev.Type == eventType })
+	if err != nil {
+		e.T.Fatal(err)
+	}
+	return events
+}
+
+// WaitObservations waits until at least n observation events exist and
+// returns their evidence IDs in journal order.
+func (e *Env) WaitObservations(n int, timeout time.Duration) []string {
+	e.T.Helper()
+	var ids []string
+	e.WaitFor(fmt.Sprintf("%d observations", n), timeout, func() bool {
+		ids = ids[:0]
+		for _, ev := range e.Events(contract.EventObservationRecorded) {
+			ids = append(ids, ev.Subject.ID)
+		}
+		return len(ids) >= n
+	})
+	return ids
+}
+
+// Received reads the fixture's introspection endpoint over HTTP.
+func (e *Env) Received(marker string) []fixture.Received {
+	resp, err := http.Get("http://" + e.FixtureIntrospect + "/__fixture/received?marker=" + marker)
+	if err != nil {
+		e.T.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Received []fixture.Received `json:"received"`
+	}
+	json.NewDecoder(resp.Body).Decode(&out)
+	return out.Received
+}
+
+// Body reads a decrypted, verified body part from the platform store.
+func (e *Env) Body(evidenceID, part string) []byte {
+	e.T.Helper()
+	r, err := e.Store().OpenBody(evidenceID, part)
+	if err != nil {
+		e.T.Fatalf("open body %s/%s: %v", evidenceID, part, err)
+	}
+	defer r.Close()
+	data, err := io.ReadAll(r)
+	if err != nil {
+		e.T.Fatalf("read body %s/%s: %v", evidenceID, part, err)
+	}
+	return data
+}

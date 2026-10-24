@@ -45,6 +45,7 @@ const (
 	TermClientAborted    = "client_aborted"
 	TermPrefixDrained    = "upstream_prefix_then_drained"
 	TermDrainTimeLimit   = "drain_time_limit"
+	TermClientIdle       = "client_idle_timeout"
 	TermDrainByteLimit   = "drain_byte_limit"
 	TermNotReceived      = "not_received_early_block"
 	TermEarlyBlockDrain  = "early_block_bounded_drain"
@@ -110,7 +111,7 @@ type BodyAccounting struct {
 	Retained    int64  `json:"retained_bytes" schema:"min=0"`
 	SHA256      string `json:"sha256,omitempty" schema:"pattern=^[0-9a-f]{64}$"`
 	Complete    bool   `json:"complete"`
-	Termination string `json:"termination" schema:"enum=eof|no_body|client_aborted|upstream_prefix_then_drained|drain_time_limit|drain_byte_limit|not_received_early_block|early_block_bounded_drain|upstream_error|client_write_error|capture_write_failed|connection_upgraded"`
+	Termination string `json:"termination" schema:"enum=eof|no_body|client_aborted|client_idle_timeout|upstream_prefix_then_drained|drain_time_limit|drain_byte_limit|not_received_early_block|early_block_bounded_drain|upstream_error|client_write_error|capture_write_failed|connection_upgraded"`
 	Part        string `json:"part,omitempty" schema:"enum=request_body|response_body|upgrade_client_to_server|upgrade_server_to_client"`
 }
 
@@ -144,15 +145,18 @@ type ClientIdentity struct {
 	IP        string `json:"ip" schema:"maxLength=45"`
 }
 
-// HTTPRequest is the semantic request as parsed by the gateway.
+// HTTPRequest is the semantic request as parsed by the gateway. Bounds are
+// set above what the gateway listener can accept (64 KiB of request line and
+// headers), so attacker-shaped requests cannot make their own evidence
+// fail validation.
 type HTTPRequest struct {
-	Method           string              `json:"method" schema:"maxLength=32"`
+	Method           string              `json:"method" schema:"maxLength=65536"`
 	Scheme           string              `json:"scheme" schema:"enum=http|https"`
-	Host             string              `json:"host" schema:"maxLength=255"`
-	RequestURI       string              `json:"request_uri" schema:"maxLength=16384"`
+	Host             string              `json:"host" schema:"maxLength=65536"`
+	RequestURI       string              `json:"request_uri" schema:"maxLength=65536"`
 	Proto            string              `json:"proto" schema:"maxLength=16"`
-	Headers          map[string][]string `json:"headers" schema:"maxProperties=256"`
-	Trailers         map[string][]string `json:"trailers,omitempty" schema:"maxProperties=64"`
+	Headers          map[string][]string `json:"headers" schema:"maxProperties=20000"`
+	Trailers         map[string][]string `json:"trailers,omitempty" schema:"maxProperties=20000"`
 	TransferEncoding []string            `json:"transfer_encoding,omitempty" schema:"maxItems=8"`
 	ExpectContinue   bool                `json:"expect_continue"`
 	Body             BodyAccounting      `json:"body"`
@@ -164,8 +168,8 @@ type HTTPResponse struct {
 	Origin       string              `json:"origin" schema:"enum=upstream|sentry"`
 	SentryReason string              `json:"sentry_reason,omitempty" schema:"maxLength=64"`
 	HeaderSent   bool                `json:"header_sent"`
-	Headers      map[string][]string `json:"headers" schema:"maxProperties=256"`
-	Trailers     map[string][]string `json:"trailers,omitempty" schema:"maxProperties=64"`
+	Headers      map[string][]string `json:"headers" schema:"maxProperties=70000"`
+	Trailers     map[string][]string `json:"trailers,omitempty" schema:"maxProperties=70000"`
 	FirstByteAt  *time.Time          `json:"first_byte_at,omitempty"`
 	Body         BodyAccounting      `json:"body"`
 }
@@ -227,10 +231,12 @@ type HTTPTransaction struct {
 	Probe           *Probe              `json:"probe,omitempty"`
 }
 
-// CaptureGap records traffic the gateway handled without durable capture
-// under the availability-preferred policy, or records it could not persist.
+// CaptureGap records traffic the gateway handled without durable capture:
+// requests forwarded or rejected while the spool was full or failing, and
+// transactions that were open when a gateway process stopped
+// (abandoned_in_flight). Their content is lost; the gap makes that explicit.
 type CaptureGap struct {
-	Reason            string    `json:"reason" schema:"enum=spool_capacity|spool_write_error|capture_disabled"`
+	Reason            string    `json:"reason" schema:"enum=spool_capacity|spool_write_error|abandoned_in_flight"`
 	FirstAt           time.Time `json:"first_at"`
 	LastAt            time.Time `json:"last_at"`
 	Requests          int64     `json:"requests" schema:"min=0"`
@@ -363,7 +369,7 @@ type SourceSummary struct {
 // paths, query values, header values and bodies stay in the raw plane;
 // approved route IDs and opaque handles let clients reason about them.
 type HTTPSummary struct {
-	Method          string        `json:"method" schema:"maxLength=32"`
+	Method          string        `json:"method" schema:"pattern=^([A-Z]{1,16}|NONSTANDARD)$"`
 	Proto           string        `json:"proto" schema:"maxLength=16"`
 	Scheme          string        `json:"scheme" schema:"enum=http|https"`
 	RouteIDs        []string      `json:"route_ids" schema:"maxItems=32;itemPattern=^[a-z0-9][a-z0-9-]{0,62}$"`

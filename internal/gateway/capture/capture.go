@@ -1,0 +1,628 @@
+// Package capture is the gateway's HTTP capture and enforcement middleware.
+// It is an ordinary http.Handler wrapper (so a Caddy middleware adapter can
+// host it later): it records the semantic request and response into the
+// encrypted producer spool while the transaction happens, evaluates
+// installed policies before anything is forwarded, and keeps the actual
+// socket peer separate from untrusted forwarded claims.
+//
+// Design adapted (not copied) from the predecessor security-gateway
+// caddycapture middleware: tee capture of bodies, deferred close of
+// prefix-consumed request bodies, Flusher/Hijacker preservation and separate
+// forwarded-IP claims. Unlike the predecessor, bytes are sealed at write time
+// and draining is bounded.
+package capture
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/base32"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/gateway/spool"
+)
+
+// ClaimHeaders are request headers that assert client identity on behalf of
+// an earlier hop. In the direct-edge profile they are recorded verbatim as
+// untrusted claims and never change the resolved client.
+var ClaimHeaders = []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-Ip", "Cf-Connecting-Ip", "True-Client-Ip", "X-Client-Ip", "X-Original-Forwarded-For", "Fastly-Client-Ip", "X-Cluster-Client-Ip"}
+
+// Decision is the local policy evaluation for one request.
+type Decision struct {
+	Evaluated   bool
+	SetRevision uint64
+	Matches     []contract.PolicyMatch
+	Deny        *Deny
+}
+
+// Deny describes a Sentry-generated denial.
+type Deny struct {
+	Status   int
+	PolicyID string
+	Revision int
+	ActionID string
+}
+
+// Decider evaluates installed policies. It must not block on the network.
+type Decider interface {
+	Decide(r *http.Request, path contract.PathResult, query contract.QueryResult) Decision
+}
+
+// ProbeChecker authenticates platform verification probes.
+type ProbeChecker interface {
+	Check(r *http.Request) (*contract.Probe, bool)
+}
+
+// Config configures capture.
+type Config struct {
+	Upstream         string
+	FailurePolicy    string
+	CapturePolicy    contract.CapturePolicyRef
+	DrainTimeout     time.Duration
+	DrainMaxBytes    int64 // 0: no byte limit, only the time limit
+	DenyDrainBytes   int64
+	DenyDrainTimeout time.Duration
+	UpgradeIdle      time.Duration
+	BodyIdle         time.Duration // longest pause between request body reads
+}
+
+// Stats are capture counters.
+type Stats struct {
+	Requests      atomic.Int64
+	Captured      atomic.Int64
+	Uncaptured    atomic.Int64
+	Rejected      atomic.Int64
+	Denied        atomic.Int64
+	Probes        atomic.Int64
+	SealFailures  atomic.Int64
+	LastSealNanos atomic.Int64
+}
+
+// Middleware wraps the upstream proxy.
+type Middleware struct {
+	cfg     Config
+	spool   *spool.Spool
+	next    http.Handler
+	decider atomic.Pointer[deciderBox]
+	probes  ProbeChecker
+	log     *slog.Logger
+	Stats   Stats
+	sealing sync.WaitGroup
+	// OnSealed is called with the sequence of each sealed record (tests).
+	OnSealed func(seq uint64, rec *contract.ProducerRecord)
+}
+
+type deciderBox struct{ d Decider }
+
+// New builds the middleware around next (normally the reverse proxy).
+func New(cfg Config, sp *spool.Spool, next http.Handler, log *slog.Logger) *Middleware {
+	if log == nil {
+		log = slog.New(slog.NewJSONHandler(discard{}, nil))
+	}
+	return &Middleware{cfg: cfg, spool: sp, next: next, log: log}
+}
+
+type discard struct{}
+
+func (discard) Write(p []byte) (int, error) { return len(p), nil }
+
+// SetDecider installs the policy evaluator (PF-09 executor).
+func (m *Middleware) SetDecider(d Decider) { m.decider.Store(&deciderBox{d: d}) }
+
+// SetProbeChecker installs the verification probe authenticator.
+func (m *Middleware) SetProbeChecker(p ProbeChecker) { m.probes = p }
+
+// Wait blocks until in-flight seals finish (graceful shutdown).
+func (m *Middleware) Wait() { m.sealing.Wait() }
+
+type ctxKey int
+
+const (
+	connKey ctxKey = iota
+	txKey
+)
+
+type connInfo struct {
+	id    string
+	local string
+}
+
+var lowerB32 = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
+
+// ConnContext attaches a connection identity; install as http.Server.ConnContext.
+func ConnContext(ctx context.Context, c net.Conn) context.Context {
+	var b [16]byte
+	rand.Read(b[:])
+	return context.WithValue(ctx, connKey, &connInfo{id: lowerB32.EncodeToString(b[:]), local: c.LocalAddr().String()})
+}
+
+// txState is shared with the upstream transport through the request context.
+type txState struct {
+	mu        sync.Mutex
+	attempted bool
+	address   string
+	upErr     string
+	origin    string
+	reason    string
+}
+
+// UpstreamTransport records upstream attempts made for captured requests.
+type UpstreamTransport struct{ Base http.RoundTripper }
+
+// RoundTrip marks the attempt before dialing.
+func (t UpstreamTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if st, ok := r.Context().Value(txKey).(*txState); ok {
+		st.mu.Lock()
+		st.attempted = true
+		st.address = r.URL.Host
+		st.mu.Unlock()
+	}
+	return t.Base.RoundTrip(r)
+}
+
+// ErrorHandler is the reverse proxy's error handler: the upstream could not
+// be reached or failed, so Sentry generates the response.
+func ErrorHandler(log *slog.Logger) func(http.ResponseWriter, *http.Request, error) {
+	return func(w http.ResponseWriter, r *http.Request, err error) {
+		if st, ok := r.Context().Value(txKey).(*txState); ok {
+			st.mu.Lock()
+			st.origin = contract.OriginSentry
+			st.reason = "upstream_unavailable"
+			msg := err.Error()
+			if len(msg) > 200 {
+				msg = msg[:200]
+			}
+			st.upErr = msg
+			st.mu.Unlock()
+		}
+		writeSentry(w, http.StatusBadGateway, "upstream_unavailable", "", 0)
+	}
+}
+
+func writeSentry(w http.ResponseWriter, status int, reason, policy string, revision int) {
+	h := w.Header()
+	for k := range h {
+		delete(h, k)
+	}
+	h.Set("Content-Type", "application/json")
+	h.Set("Sentry-Origin", "sentry")
+	h.Set("Cache-Control", "no-store")
+	decision := reason
+	if policy != "" {
+		decision = fmt.Sprintf("deny; policy=%s; revision=%d", policy, revision)
+	}
+	h.Set("Sentry-Decision", decision)
+	w.WriteHeader(status)
+	body, _ := json.Marshal(map[string]string{"error": reason, "origin": "sentry"})
+	w.Write(append(body, '\n'))
+}
+
+// ServeHTTP captures one transaction.
+func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	observed := time.Now().UTC()
+	m.Stats.Requests.Add(1)
+	rawPath, rawQuery, _ := contract.RequestTargetPath(r.RequestURI)
+	pathRes := contract.CanonicalPath(rawPath)
+	queryRes := contract.CanonicalQuery(rawQuery)
+	decision := Decision{}
+	if box := m.decider.Load(); box != nil && box.d != nil {
+		decision = box.d.Decide(r, pathRes, queryRes)
+	}
+	var probe *contract.Probe
+	if m.probes != nil {
+		if p, ok := m.probes.Check(r); ok {
+			probe = p
+		}
+	}
+
+	if ok, reason := m.spool.Admit(); !ok {
+		m.serveUncaptured(w, r, reason, decision, probe)
+		return
+	}
+	m.Stats.Captured.Add(1)
+	capture := m.spool.NewCapture()
+	st := &txState{origin: contract.OriginUpstream}
+	r = r.WithContext(context.WithValue(r.Context(), txKey, st))
+	headers := r.Header.Clone()
+	declared := r.ContentLength
+	expectContinue := strings.EqualFold(r.Header.Get("Expect"), "100-continue")
+	rc := http.NewResponseController(w)
+	// Full duplex lets the gateway keep receiving (and capturing) a request
+	// body after a response has started, as happens when an upstream or a
+	// Sentry policy answers early. Without it the server would silently
+	// discard or close the remaining body.
+	rc.EnableFullDuplex()
+	var tap *bodyTap
+	if r.Body != nil && r.Body != http.NoBody {
+		tap = newBodyTap(r.Body, capture.Writer(contract.PartRequestBody), declared, rc, m.cfg.BodyIdle)
+		r.Body = tap
+	} else {
+		tap = newBodyTap(http.NoBody, capture.Writer(contract.PartRequestBody), 0, nil, 0)
+	}
+	resp := newResponseTap(w, capture.Writer(contract.PartResponseBody), func(c net.Conn, br *bufio.Reader) *upgradeConn {
+		return &upgradeConn{Conn: c, buffered: br, c2s: capture.Writer(contract.PartUpgradeClient), s2c: capture.Writer(contract.PartUpgradeServer), idle: m.cfg.UpgradeIdle}
+	})
+	disposition := contract.DispositionForwarded
+	earlyBlock := false
+	aborted := false
+	func() {
+		defer func() {
+			if v := recover(); v != nil {
+				if v != http.ErrAbortHandler {
+					m.log.Error("capture handler panic", "error_class", fmt.Sprintf("%T", v))
+				}
+				aborted = true
+			}
+		}()
+		switch {
+		case probe != nil:
+			m.Stats.Probes.Add(1)
+			disposition = contract.DispositionProbe
+			earlyBlock = true
+			st.origin, st.reason = contract.OriginSentry, "verification_probe"
+			if decision.Deny != nil {
+				writeSentry(resp, decision.Deny.Status, "denied", decision.Deny.PolicyID, decision.Deny.Revision)
+			} else {
+				writeSentry(resp, http.StatusNoContent, "probe_pass_not_forwarded", "", 0)
+			}
+			rc.Flush()
+		case decision.Deny != nil:
+			m.Stats.Denied.Add(1)
+			disposition = contract.DispositionDenied
+			earlyBlock = true
+			st.origin, st.reason = contract.OriginSentry, "policy_deny"
+			writeSentry(resp, decision.Deny.Status, "denied", decision.Deny.PolicyID, decision.Deny.Revision)
+			// Deliver the denial before any bounded drain of the body.
+			rc.Flush()
+		default:
+			m.next.ServeHTTP(resp, r)
+		}
+	}()
+
+	var end string
+	if earlyBlock {
+		end = tap.finish(rc, m.cfg.DenyDrainTimeout, m.cfg.DenyDrainBytes, expectContinue || m.cfg.DenyDrainBytes == 0)
+	} else if !resp.hijacked {
+		end = tap.finish(rc, m.cfg.DrainTimeout, m.cfg.DrainMaxBytes, false)
+	} else {
+		end = tap.finish(nil, time.Millisecond, 0, true)
+	}
+	rec := m.buildRecord(r, headers, observed, declared, expectContinue, tap, end, earlyBlock, resp, st, decision, probe, pathRes, queryRes, aborted, disposition)
+	trailersAfter := responseTrailers(resp)
+	if len(trailersAfter) > 0 {
+		rec.HTTP.Response.Trailers = trailersAfter
+	}
+	m.sealing.Add(1)
+	go func() {
+		defer m.sealing.Done()
+		m.seal(capture, rec)
+	}()
+	if aborted {
+		panic(http.ErrAbortHandler)
+	}
+}
+
+func (m *Middleware) seal(capture *spool.Capture, rec contract.ProducerRecord) {
+	parts := capture.Finish()
+	if failed := capture.Failed(); failed != "" {
+		rec.Completeness.Status = contract.CompletenessIncomplete
+		rec.Completeness.Reasons = appendReason(rec.Completeness.Reasons, "capture_write_failed")
+	}
+	bind := func(acct *contract.BodyAccounting, part string) {
+		info, ok := parts[part]
+		if !ok || info.Size == 0 {
+			acct.Retained = 0
+			acct.SHA256 = ""
+			acct.Part = ""
+			return
+		}
+		acct.Retained = info.Size
+		acct.SHA256 = info.SHA256
+		acct.Part = part
+		if acct.Retained > acct.Received {
+			acct.Received = acct.Retained
+		}
+		rec.Blobs = append(rec.Blobs, contract.BlobRef{Part: part, SHA256: info.SHA256, Size: info.Size})
+	}
+	rec.Blobs = []contract.BlobRef{}
+	bind(&rec.HTTP.Request.Body, contract.PartRequestBody)
+	bind(&rec.HTTP.Response.Body, contract.PartResponseBody)
+	if rec.HTTP.Upgrade != nil {
+		bind(&rec.HTTP.Upgrade.ClientToServer, contract.PartUpgradeClient)
+		bind(&rec.HTTP.Upgrade.ServerToClient, contract.PartUpgradeServer)
+	}
+	if capture.Failed() != "" {
+		for _, acct := range []*contract.BodyAccounting{&rec.HTTP.Request.Body, &rec.HTTP.Response.Body} {
+			if acct.Retained < acct.Received {
+				acct.Complete = false
+				acct.Termination = contract.TermCaptureFailed
+			}
+		}
+	}
+	start := time.Now()
+	seq, err := m.spool.Seal(capture, rec)
+	m.Stats.LastSealNanos.Store(int64(time.Since(start)))
+	if err != nil {
+		m.Stats.SealFailures.Add(1)
+		m.log.Error("seal failed", "error_class", fmt.Sprintf("%T", err))
+		return
+	}
+	if m.OnSealed != nil {
+		rec.Identity.Sequence = seq
+		m.OnSealed(seq, &rec)
+	}
+}
+
+func (m *Middleware) serveUncaptured(w http.ResponseWriter, r *http.Request, reason string, decision Decision, probe *contract.Probe) {
+	// Capture failure never disables enforcement: installed denies still apply.
+	if probe != nil {
+		if decision.Deny != nil {
+			writeSentry(w, decision.Deny.Status, "denied", decision.Deny.PolicyID, decision.Deny.Revision)
+		} else {
+			writeSentry(w, http.StatusNoContent, "probe_pass_not_forwarded", "", 0)
+		}
+		return
+	}
+	if decision.Deny != nil {
+		m.Stats.Denied.Add(1)
+		m.spool.RecordGap(reason, false)
+		writeSentry(w, decision.Deny.Status, "denied", decision.Deny.PolicyID, decision.Deny.Revision)
+		return
+	}
+	if m.cfg.FailurePolicy == contract.CaptureEvidenceRequired {
+		m.Stats.Rejected.Add(1)
+		m.spool.RecordGap(reason, false)
+		writeSentry(w, http.StatusServiceUnavailable, "capture_unavailable", "", 0)
+		return
+	}
+	m.Stats.Uncaptured.Add(1)
+	m.spool.RecordGap(reason, true)
+	m.next.ServeHTTP(w, r)
+}
+
+func (m *Middleware) buildRecord(r *http.Request, headers http.Header, observed time.Time, declared int64, expectContinue bool, tap *bodyTap, end string, earlyBlock bool, resp *responseTap, st *txState, decision Decision, probe *contract.Probe, pathRes contract.PathResult, queryRes contract.QueryResult, aborted bool, disposition string) contract.ProducerRecord {
+	completed := time.Now().UTC()
+	var reasons []string
+	conn := connInfo{}
+	if ci, ok := r.Context().Value(connKey).(*connInfo); ok {
+		conn = *ci
+	}
+	peerIP, peerPort, _ := net.SplitHostPort(r.RemoteAddr)
+	claims := map[string][]string{}
+	for _, name := range ClaimHeaders {
+		if v := headers.Values(name); len(v) > 0 {
+			claims[name] = append([]string(nil), v...)
+		}
+	}
+	scheme := "http"
+	var tlsInfo *contract.TLSInfo
+	if r.TLS != nil {
+		scheme = "https"
+		tlsInfo = &contract.TLSInfo{Version: tls.VersionName(r.TLS.Version), CipherSuite: tls.CipherSuiteName(r.TLS.CipherSuite), ServerName: r.TLS.ServerName, NegotiatedALPN: r.TLS.NegotiatedProtocol, ClientCertPresent: len(r.TLS.PeerCertificates) > 0, Observed: "local"}
+	}
+
+	// Request body accounting.
+	reqBody := contract.BodyAccounting{Declared: declared, Received: tap.received.Load(), Forwarded: tap.forwarded.Load()}
+	if declared < 0 {
+		reqBody.Declared = -1
+	}
+	switch end {
+	case endNoBody:
+		reqBody.Termination, reqBody.Complete = contract.TermNoBody, true
+	case endNotReceived:
+		reqBody.Termination = contract.TermNotReceived
+		reasons = append(reasons, "request_body_not_received_early_block")
+	case endEOF:
+		reqBody.Complete = true
+		switch {
+		case earlyBlock:
+			reqBody.Termination = contract.TermEarlyBlockDrain
+		case reqBody.Forwarded < reqBody.Received:
+			reqBody.Termination = contract.TermPrefixDrained
+		default:
+			reqBody.Termination = contract.TermEOF
+		}
+	case endTimeLimit, endByteLimit:
+		if earlyBlock {
+			reqBody.Termination = contract.TermEarlyBlockDrain
+		} else if end == endTimeLimit {
+			reqBody.Termination = contract.TermDrainTimeLimit
+		} else {
+			reqBody.Termination = contract.TermDrainByteLimit
+		}
+		reasons = append(reasons, "request_body_"+end)
+	case endIdle:
+		reqBody.Termination = contract.TermClientIdle
+		reasons = append(reasons, "request_body_client_idle_timeout")
+	default:
+		reqBody.Termination = contract.TermClientAborted
+		reasons = append(reasons, "request_body_client_aborted")
+	}
+	if declared > 0 && reqBody.Complete && reqBody.Received != declared {
+		reqBody.Complete = false
+		reasons = append(reasons, "request_body_length_mismatch")
+	}
+
+	// Response accounting.
+	resp.mu.Lock()
+	status := resp.status
+	respHeaders := resp.header
+	firstByte := resp.firstByteAt
+	respBody := contract.BodyAccounting{Declared: -1, Received: resp.received, Forwarded: resp.forwarded, Complete: true, Termination: contract.TermEOF}
+	writeErr := resp.writeErr
+	headerSent := resp.wroteHeader || resp.hijacked
+	hijacked := resp.hijacked
+	upgrade := resp.upgrade
+	resp.mu.Unlock()
+	if respHeaders == nil {
+		respHeaders = http.Header{}
+	}
+	if cl := respHeaders.Get("Content-Length"); cl != "" {
+		fmt.Sscan(cl, &respBody.Declared)
+	}
+	if resp.received == 0 {
+		respBody.Termination = contract.TermNoBody
+	}
+	st.mu.Lock()
+	origin, sentryReason, upstream := st.origin, st.reason, contract.UpstreamAttempt{Attempted: st.attempted, Address: st.address, Error: st.upErr}
+	st.mu.Unlock()
+	switch {
+	case aborted && writeErr != nil:
+		respBody.Complete, respBody.Termination = false, contract.TermClientWriteError
+		reasons = append(reasons, "response_client_write_error")
+	case aborted:
+		respBody.Complete, respBody.Termination = false, contract.TermUpstreamError
+		reasons = append(reasons, "response_upstream_aborted")
+	case writeErr != nil:
+		respBody.Complete, respBody.Termination = false, contract.TermClientWriteError
+		reasons = append(reasons, "response_client_write_error")
+	}
+	if origin == contract.OriginSentry && sentryReason == "upstream_unavailable" {
+		disposition = contract.DispositionUpstreamError
+	}
+	var upg *contract.Upgrade
+	if hijacked {
+		status = http.StatusSwitchingProtocols
+		respBody.Termination = contract.TermHijacked
+		c2s := upgrade.clientBytes.Load()
+		s2c := upgrade.serverBytes.Load()
+		upg = &contract.Upgrade{
+			Protocol:       truncate(headers.Get("Upgrade"), 64),
+			ClientToServer: contract.BodyAccounting{Declared: -1, Received: c2s, Forwarded: c2s, Complete: upgrade.readErr.Load() == nil, Termination: contract.TermEOF},
+			ServerToClient: contract.BodyAccounting{Declared: -1, Received: s2c, Forwarded: s2c, Complete: upgrade.writeErr.Load() == nil, Termination: contract.TermEOF},
+		}
+		if !upg.ClientToServer.Complete {
+			upg.ClientToServer.Termination = contract.TermClientAborted
+			reasons = append(reasons, "upgrade_client_stream_error")
+		}
+		if !upg.ServerToClient.Complete {
+			upg.ServerToClient.Termination = contract.TermClientWriteError
+			reasons = append(reasons, "upgrade_server_stream_error")
+		}
+	}
+	if status == 0 {
+		status = http.StatusOK
+	}
+
+	trailers := map[string][]string(nil)
+	if len(r.Trailer) > 0 {
+		trailers = map[string][]string(r.Trailer.Clone())
+	}
+	completeness := contract.Completeness{Status: contract.CompletenessComplete}
+	if len(reasons) > 0 || !reqBody.Complete || !respBody.Complete {
+		completeness.Status = contract.CompletenessIncomplete
+		if len(reasons) == 0 {
+			reasons = append(reasons, "body_incomplete")
+		}
+		completeness.Reasons = reasons
+	}
+	return contract.ProducerRecord{
+		Format:        contract.FormatProducerRecord,
+		Kind:          contract.KindHTTPTransaction,
+		CapturePolicy: m.cfg.CapturePolicy,
+		ObservedAt:    observed,
+		CompletedAt:   completed,
+		Completeness:  completeness,
+		HTTP: &contract.HTTPTransaction{
+			Connection:      contract.Connection{ConnectionID: conn.id, PeerAddress: r.RemoteAddr, PeerIP: peerIP, PeerPort: peerPort, LocalAddress: conn.local, TLS: tlsInfo},
+			ClientIdentity:  contract.ClientIdentity{Method: "direct", TrustRule: "direct-edge-v1", IP: peerIP},
+			ForwardedClaims: nilIfEmpty(claims),
+			Request: contract.HTTPRequest{
+				Method: r.Method, Scheme: scheme, Host: r.Host, RequestURI: r.RequestURI, Proto: r.Proto,
+				Headers: map[string][]string(headers), Trailers: trailers, TransferEncoding: r.TransferEncoding,
+				ExpectContinue: expectContinue, Body: reqBody,
+			},
+			Response: contract.HTTPResponse{
+				Status: status, Origin: origin, SentryReason: sentryReason, HeaderSent: headerSent,
+				Headers: map[string][]string(respHeaders), FirstByteAt: timePtr(firstByte), Body: respBody,
+			},
+			Upgrade:  upg,
+			Upstream: upstream,
+			Decision: contract.PolicyDecision{
+				PolicySetRevision: decision.SetRevision, Evaluated: decision.Evaluated, Matches: decision.Matches,
+				Disposition: disposition, Canonicalization: contract.CanonicalizationVersion,
+				PathDeterminate: pathRes.Determinate, QueryDeterminate: queryRes.Determinate,
+			},
+			Probe: probe,
+		},
+	}
+}
+
+func responseTrailers(t *responseTap) map[string][]string {
+	h := t.w.Header()
+	out := map[string][]string{}
+	for _, list := range h.Values("Trailer") {
+		for _, name := range strings.Split(list, ",") {
+			name = http.CanonicalHeaderKey(strings.TrimSpace(name))
+			if v := h.Values(name); name != "" && len(v) > 0 {
+				out[name] = append([]string(nil), v...)
+			}
+		}
+	}
+	for k, v := range h {
+		if strings.HasPrefix(k, http.TrailerPrefix) {
+			out[http.CanonicalHeaderKey(strings.TrimPrefix(k, http.TrailerPrefix))] = append([]string(nil), v...)
+		}
+	}
+	return out
+}
+
+func nilIfEmpty(m map[string][]string) map[string][]string {
+	if len(m) == 0 {
+		return nil
+	}
+	return m
+}
+
+func timePtr(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	return &t
+}
+
+func truncate(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
+}
+
+func appendReason(reasons []string, r string) []string {
+	for _, x := range reasons {
+		if x == r {
+			return reasons
+		}
+	}
+	return append(reasons, r)
+}
+
+// PolicyDigest returns a stable digest of capture configuration.
+func PolicyDigest(cfg Config) string {
+	keys := []string{
+		"profile=semantic_full",
+		"failure_policy=" + cfg.FailurePolicy,
+		fmt.Sprintf("drain_timeout=%s", cfg.DrainTimeout),
+		fmt.Sprintf("drain_max_bytes=%d", cfg.DrainMaxBytes),
+		fmt.Sprintf("deny_drain_bytes=%d", cfg.DenyDrainBytes),
+		fmt.Sprintf("deny_drain_timeout=%s", cfg.DenyDrainTimeout),
+		fmt.Sprintf("upgrade_idle=%s", cfg.UpgradeIdle),
+		fmt.Sprintf("body_idle=%s", cfg.BodyIdle),
+	}
+	sort.Strings(keys)
+	sum := sha256.Sum256([]byte(strings.Join(keys, "\n")))
+	return hex.EncodeToString(sum[:])
+}

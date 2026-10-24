@@ -155,7 +155,7 @@ type RequestFeatures struct {
 	ObservedAt       time.Time      `json:"observed_at"`
 	Canonicalization string         `json:"canonicalization" schema:"enum=drost.sentry.http-canon.v1"`
 	FeatureVersion   int            `json:"feature_version" schema:"min=1"`
-	Method           string         `json:"method" schema:"pattern=^[A-Z]{1,16}$"`
+	Method           string         `json:"method" schema:"pattern=^([A-Z]{1,16}|NONSTANDARD)$"`
 	Path             PathFeature    `json:"path"`
 	QueryDeterminate bool           `json:"query_determinate"`
 	Query            []FieldFeature `json:"query" schema:"maxItems=64"`

@@ -68,6 +68,7 @@
             "eof",
             "no_body",
             "client_aborted",
+            "client_idle_timeout",
             "upstream_prefix_then_drained",
             "drain_time_limit",
             "drain_byte_limit",
@@ -133,7 +134,7 @@
           "enum": [
             "spool_capacity",
             "spool_write_error",
-            "capture_disabled"
+            "abandoned_in_flight"
           ],
           "type": "string"
         },
@@ -352,15 +353,15 @@
             },
             "type": "array"
           },
-          "maxProperties": 256,
+          "maxProperties": 20000,
           "type": "object"
         },
         "host": {
-          "maxLength": 255,
+          "maxLength": 65536,
           "type": "string"
         },
         "method": {
-          "maxLength": 32,
+          "maxLength": 65536,
           "type": "string"
         },
         "proto": {
@@ -368,7 +369,7 @@
           "type": "string"
         },
         "request_uri": {
-          "maxLength": 16384,
+          "maxLength": 65536,
           "type": "string"
         },
         "scheme": {
@@ -385,7 +386,7 @@
             },
             "type": "array"
           },
-          "maxProperties": 64,
+          "maxProperties": 20000,
           "type": "object"
         },
         "transfer_encoding": {
@@ -428,7 +429,7 @@
             },
             "type": "array"
           },
-          "maxProperties": 256,
+          "maxProperties": 70000,
           "type": "object"
         },
         "origin": {
@@ -454,7 +455,7 @@
             },
             "type": "array"
           },
-          "maxProperties": 64,
+          "maxProperties": 70000,
           "type": "object"
         }
       },

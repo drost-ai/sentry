@@ -115,7 +115,8 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `evidence.kernel_process_flow_audit` | evidence | unavailable | No kernel, process, flow, log or Kubernetes audit sensors exist in E01. |
 | `capture.http1_direct_edge` | capture | implemented | HTTP/1.1 direct-edge profile: actual socket peer is the client identity; forwarded headers are recorded as untrusted claims. |
 | `capture.tls_local_test` | capture | implemented | Optional TLS listener with operator-supplied certificate for local testing; no ACME or certificate management. |
-| `capture.websocket_upgrade` | capture | implemented | Upgraded (101) connections are relayed and both directions recorded until close. |
+| `capture.http_upgrade` | capture | implemented | HTTP/1.1 Upgrade (101) connections are relayed and both byte directions recorded until close; tested with a synthetic echo protocol. WebSocket frames would be relayed and recorded opaquely, not parsed. |
+| `capture.pre_parser_failures` | capture | unavailable | Requests rejected by the HTTP parser and failed TLS handshakes are not recorded. |
 | `capture.http2` | capture | unavailable | HTTP/2 is not offered by the gateway listener in E01 (E02). |
 | `capture.http3` | capture | unavailable | HTTP/3/QUIC is not offered. |
 | `capture.trusted_proxy` | capture | unavailable | PROXY protocol and trusted forwarded-header resolution are rejected at configuration time (E02). |

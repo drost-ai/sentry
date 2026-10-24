@@ -173,7 +173,7 @@
           "type": "boolean"
         },
         "method": {
-          "pattern": "^[A-Z]{1,16}$",
+          "pattern": "^([A-Z]{1,16}|NONSTANDARD)$",
           "type": "string"
         },
         "observed_at": {

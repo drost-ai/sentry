@@ -1,0 +1,146 @@
+// Package producer uploads sealed spool records to the platform through the
+// producer API. Records go in sequence order; a record leaves the spool only
+// after the platform returns a local-durable receipt. Retries are safe: the
+// platform deduplicates identical content and rejects conflicting content.
+package producer
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"sync/atomic"
+	"time"
+
+	"github.com/drost-ai/sentry/internal/apiclient"
+	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/gateway/spool"
+)
+
+// Stats are producer counters.
+type Stats struct {
+	Delivered      atomic.Int64
+	Duplicates     atomic.Int64
+	Rejected       atomic.Int64
+	Retries        atomic.Int64
+	LastDelivered  atomic.Uint64
+	LastDurableLag atomic.Int64 // sealed -> local_durable, nanoseconds
+	Connected      atomic.Bool
+}
+
+// Producer delivers spool records.
+type Producer struct {
+	spool  *spool.Spool
+	client *apiclient.Client
+	log    *slog.Logger
+	Stats  Stats
+	// OnDelivered observes receipts (tests and metrics).
+	OnDelivered func(rec *contract.ProducerRecord, receipt contract.RecordReceipt)
+}
+
+// New creates a producer.
+func New(sp *spool.Spool, client *apiclient.Client, log *slog.Logger) *Producer {
+	return &Producer{spool: sp, client: client, log: log}
+}
+
+// Run delivers until ctx ends.
+func (p *Producer) Run(ctx context.Context) {
+	backoff := 100 * time.Millisecond
+	registered := false
+	var after uint64
+	for ctx.Err() == nil {
+		if !registered {
+			if _, err := p.client.RegisterEpoch(ctx, p.spool.Epoch()); err != nil {
+				p.Stats.Connected.Store(false)
+				p.log.Warn("producer epoch registration failed; retrying", "error", errClass(err))
+				sleep(ctx, &backoff)
+				continue
+			}
+			registered = true
+		}
+		changed := p.spool.Changed()
+		pending, err := p.spool.NextPending(after)
+		if err != nil {
+			p.log.Error("spool read failed", "error", err.Error())
+			sleep(ctx, &backoff)
+			continue
+		}
+		if pending == nil {
+			after = 0
+			select {
+			case <-ctx.Done():
+				return
+			case <-changed:
+			case <-time.After(2 * time.Second):
+			}
+			continue
+		}
+		err = p.deliver(ctx, pending)
+		switch {
+		case err == nil:
+			backoff = 100 * time.Millisecond
+			p.Stats.Connected.Store(true)
+		case apiclient.Retryable(err):
+			p.Stats.Connected.Store(false)
+			p.Stats.Retries.Add(1)
+			p.log.Warn("delivery failed; will retry", "sequence", pending.Seq, "error", errClass(err))
+			sleep(ctx, &backoff)
+		default:
+			// Permanent refusal (for example identity_conflict): keep the
+			// record visible in the spool and move on.
+			p.Stats.Rejected.Add(1)
+			p.log.Error("platform rejected record", "sequence", pending.Seq, "code", string(apiclient.Code(err)))
+			p.spool.MarkRejected(pending.Seq, string(apiclient.Code(err)))
+			after = pending.Seq
+		}
+	}
+}
+
+func (p *Producer) deliver(ctx context.Context, pending *spool.Pending) error {
+	rec := &pending.Record
+	for _, b := range rec.Blobs {
+		body, size, err := pending.OpenPart(b.Part)
+		if err != nil {
+			return fmt.Errorf("open spool part: %w", err)
+		}
+		_, err = p.client.UploadBlob(ctx, rec.Identity.Epoch, rec.Identity.Sequence, b.Part, b.SHA256, size, body)
+		body.Close()
+		if err != nil {
+			return err
+		}
+	}
+	receipt, err := p.client.CommitRecord(ctx, rec)
+	if err != nil {
+		return err
+	}
+	if receipt.Duplicate {
+		p.Stats.Duplicates.Add(1)
+	}
+	if err := p.spool.MarkDelivered(pending.Seq); err != nil {
+		return err
+	}
+	p.Stats.Delivered.Add(1)
+	p.Stats.LastDelivered.Store(pending.Seq)
+	p.Stats.LastDurableLag.Store(int64(receipt.LocalDurableAt.Sub(rec.SealedAt)))
+	if p.OnDelivered != nil {
+		p.OnDelivered(rec, receipt)
+	}
+	return nil
+}
+
+func sleep(ctx context.Context, backoff *time.Duration) {
+	select {
+	case <-ctx.Done():
+	case <-time.After(*backoff):
+	}
+	*backoff *= 2
+	if *backoff > 5*time.Second {
+		*backoff = 5 * time.Second
+	}
+}
+
+func errClass(err error) string {
+	if code := apiclient.Code(err); code != "" {
+		return string(code)
+	}
+	return fmt.Sprintf("%T", err)
+}
