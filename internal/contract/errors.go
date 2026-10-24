@@ -53,6 +53,7 @@ const (
 	ErrActionsSuspended      ErrorCode = "actions_suspended"
 	ErrCapabilityUnavailable ErrorCode = "capability_unavailable"
 	ErrUnavailable           ErrorCode = "service_unavailable"
+	ErrEvidenceIntegrity     ErrorCode = "evidence_integrity_failed"
 	ErrInternal              ErrorCode = "internal_error"
 )
 
@@ -88,6 +89,10 @@ func StatusFor(code ErrorCode) int {
 		return http.StatusNotImplemented
 	case ErrUnavailable:
 		return http.StatusServiceUnavailable
+	case ErrEvidenceIntegrity:
+		// Stored evidence failed authentication or digest verification; the
+		// platform refuses to serve it rather than return unverified bytes.
+		return http.StatusInternalServerError
 	}
 	return http.StatusInternalServerError
 }
@@ -104,7 +109,7 @@ func AllErrorCodes() []ErrorCode {
 		ErrPolicyInvalid, ErrPredicateUnsupported, ErrDurationExceeded, ErrProtectedTarget,
 		ErrImpactExceeded, ErrImpactInsufficient, ErrPreviewInvalid, ErrConcurrencyExceeded,
 		ErrRateExceeded, ErrModeNotGranted, ErrOwnershipConflict, ErrActionState,
-		ErrActionsSuspended, ErrCapabilityUnavailable, ErrUnavailable, ErrInternal,
+		ErrActionsSuspended, ErrCapabilityUnavailable, ErrUnavailable, ErrEvidenceIntegrity, ErrInternal,
 	}
 }
 

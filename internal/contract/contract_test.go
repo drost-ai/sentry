@@ -109,7 +109,7 @@ func TestErrorCodesMapToStatuses(t *testing.T) {
 		}
 		seen[code] = true
 		status := StatusFor(code)
-		if status == http.StatusInternalServerError && code != ErrInternal {
+		if status == http.StatusInternalServerError && code != ErrInternal && code != ErrEvidenceIntegrity {
 			t.Errorf("%s has no explicit status", code)
 		}
 		if !regexp.MustCompile(`^[a-z_]{3,64}$`).MatchString(string(code)) {

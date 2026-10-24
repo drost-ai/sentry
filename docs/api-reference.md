@@ -69,6 +69,7 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `cursor_invalid` | 400 |
 | `duration_exceeded` | 403 |
 | `evidence_durability_insufficient` | 403 |
+| `evidence_integrity_failed` | 500 |
 | `evidence_stale` | 403 |
 | `forbidden_role` | 403 |
 | `grant_expired` | 403 |

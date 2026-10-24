@@ -11,7 +11,7 @@ same facts at `GET /v1/capabilities` once PF-02/PF-07 land.
 | --- | --- | --- | --- |
 | Build | Clean public build, reviewed dependencies, boundary tests | implemented | PF-01 |
 | Contracts | Versioned schemas, OpenAPI, examples, canonical identity and canonicalization | implemented | PF-02 (`api/`, `schemas/`, [api.md](api.md)); served by the platform from PF-07 |
-| Evidence | Encrypted local-durable evidence, journal, recovery | planned | PF-03 |
+| Evidence | Encrypted local-durable evidence, journal, checkpoints, crash recovery | implemented (library) | PF-03 ([evidence-storage](evidence-storage.md)); served through the API from PF-05/PF-07 |
 | Evidence | Remote archive commit (S3/GCS) | unavailable | E03 |
 | Identity | Admin/producer/reader/defender/executor principals, standing grants | planned | PF-04 |
 | Identity | OIDC console login | unavailable | Later |

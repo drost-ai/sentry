@@ -1,0 +1,125 @@
+# Encrypted local evidence and catalog
+
+Implemented in `internal/seal` (format and keys) and `internal/store`
+(catalog, staged blobs, journal, checkpoints, recovery). This is the explicit
+local profile: one platform process on one host. It is not a production
+custody design and makes no remote-archive, replication or erasure claim.
+
+## Keys
+
+- Each component that stores evidence has its own key file
+  (`drost.sentry.local-key.v1`): the platform's evidence key and, separately,
+  each gateway's spool key. Keys are 256 random bits from `crypto/rand`,
+  written once with mode `0600` (never overwritten) by `drostctl` outside Git.
+- Loading refuses a key file with any group/other permission bit, a malformed
+  document, or a `key_id` that does not match the key. The state directory
+  must be `0700`.
+- The master key is never used directly. HKDF-SHA-256 derives independent
+  subkeys per purpose: data-key wrapping, catalog MACs, match-handle HMACs and
+  probe MACs.
+- The store records the key ID at creation and refuses to open with another
+  key or for another installation.
+- Key rotation, KMS integration and selective erasure are not implemented.
+  Losing the key file makes all evidence unreadable; there is no recovery.
+
+## Sealed blob format (SSB1)
+
+Every sensitive payload — request/response bodies, upgraded-stream bytes and
+the record envelope (URI, headers, trailers, forwarded claims, peer details) —
+is sealed at write time:
+
+- A fresh random 256-bit **data key per blob**, wrapped with AES-256-GCM under
+  the HKDF wrap subkey. The wrap AAD binds the key ID, a random per-blob salt
+  and the blob's **context** string.
+- The payload is split into 64 KiB frames, each sealed with AES-256-GCM under
+  the data key. Nonce = 7-byte random prefix ‖ 32-bit frame counter ‖
+  last-frame flag; AAD = SHA-256 of the header. This is the STREAM
+  construction (Hoang–Reyhanitabar–Rogaway–Vizár 2015) also used by age and
+  Tink; no new primitive is introduced.
+- The context binds a blob to its evidence identity and part, for example
+  `platform/ev1_…/request_body`, and is checked on open. A blob moved to
+  another record, a reordered/duplicated/spliced frame, a flipped bit,
+  truncation (including exactly at a frame boundary) and appended bytes all
+  fail authentication.
+- Memory is bounded to two frame buffers in each direction regardless of
+  payload size. Measured: 256 MiB sealed and verified with 2.8 MiB peak heap
+  growth (`internal/seal` `TestLargeStreamBoundedMemory`); a 192 MiB body
+  staged, committed and read back through the store with 1.0 MiB peak heap
+  growth, ~200 ms stage and ~120 ms verified read on the development Mac
+  (`internal/store` `TestLargeBodyStreamsWithBoundedMemory`).
+- The plaintext SHA-256 of every body is computed before encryption and kept
+  only inside the sealed envelope. Verified reads recompute it and fail
+  instead of returning unverified bytes as complete.
+
+## Catalog and publication
+
+`catalog.db` (bbolt v1.5.0, mode `0600`, exclusive file lock so a second
+process cannot open it) plus `blobs/<shard>/<blob_id>.ssb`.
+
+1. **Stage** (`PUT /v1/producer/blobs/{epoch}/{sequence}/{part}`): the body is
+   streamed into `blobs/staging/<id>.tmp` through the sealing writer, its
+   digest checked against `Sentry-Content-SHA256`, the file fsync'd, renamed
+   into its shard and the directory fsync'd. Only then does a catalog
+   transaction record it as *staged*. Staged blobs are invisible to readers.
+2. **Commit** (`POST /v1/producer/records`): one transaction checks the
+   producer binding and registered epoch, binds every referenced staged blob
+   (digest MAC and size must match; unreferenced staged parts are rejected),
+   seals the envelope, stores the safe projection, appends the
+   `observation.recorded` journal event and updates producer statistics. The
+   record is **local_durable** when this transaction's fsync completes
+   (bbolt: `fdatasync` on Linux, `F_FULLFSYNC` via `File.Sync` on macOS).
+3. **Idempotency**: the same identity with byte-identical content returns the
+   original receipt (`duplicate: true`) and appends nothing; different content
+   is `identity_conflict`. Comparisons use keyed MACs, so no plaintext digest
+   is written to the catalog even transiently.
+
+The catalog stores no URI, header, query or body content and no plaintext
+body digest. `TestSeededSecretsStayOutOfStateFiles` seeds markers in the
+URI, an `Authorization` header and bodies, then scans every file in the state
+directory for the markers and their SHA-256 digests.
+
+## Journal and checkpoints
+
+- The journal is an append-only bucket keyed by sequence. Every state change
+  that is visible to clients appends its event in the same transaction, so the
+  live stream never shows uncommitted state and never misses committed state.
+- Waiters (long-poll readers, the detector) are woken after commit.
+- Consumers store their checkpoint in the same transaction as their durable
+  consequences (`Tx.SetCheckpoint`); a failed consumer transaction changes
+  neither (`TestCheckpointCommitsWithConsequences`).
+- Optional retention (`JournalRetention`) prunes the oldest events and raises
+  the floor; reading below the floor is `cursor_expired`. The native profile
+  keeps all events by default.
+
+## Producer epochs
+
+A producer registers a random 128-bit epoch whenever its spool sequence space
+is created (for example a wiped spool). Records for unregistered epochs are
+rejected. Sequences start at 1 within an epoch; the platform tracks the
+highest committed sequence and the committed count per epoch so a gap (count
+lower than the highest sequence) is visible in `GET /v1/producer/state`.
+
+## Crash recovery
+
+On open the store deletes `blobs/staging/*.tmp` (incomplete writes) and blob
+files no catalog row references (a crash between rename and the staging
+transaction; the producer never received a receipt for them). Staged blobs
+whose record was never committed remain pending for the producer's retry.
+
+`TestProcessCrashAtDurabilityBoundaries` SIGKILLs a real process after the
+blob fsync, after the rename, inside the commit transaction and after the
+commit, then reopens and retries: in every case exactly one record and one
+journal event exist, and the record verifies. Commit-only-after-crash is
+reported as a duplicate, not a second observation.
+
+## Limits
+
+- Local disk only: survives process crash and restart; does not survive host
+  or disk loss. No backup is taken automatically.
+- No remote archive: every record reports `archive: local_only`.
+- No retention/expiry of evidence and no erasure guarantee.
+- Open long-lived transactions are published when they end; incremental live
+  segments are not implemented.
+- A compromised producer can still submit fabricated records within its
+  binding; integrity protects stored evidence, not the truth of what a
+  producer reports.
