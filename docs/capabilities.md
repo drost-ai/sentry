@@ -22,7 +22,8 @@ same facts at `GET /v1/capabilities` once PF-02/PF-07 land.
 | Telemetry | Kernel/process/flow/audit sensors | unavailable | E05 |
 | API | Observation/evidence/feature/event queries, raw access (audited), incidents, assessments, independent cursors | implemented | PF-07 ([api](api.md)); Python client in `clients/python` |
 | API | MCP transport | unavailable | Out of E01 |
-| Actions | Typed expiring metadata deny/exemption, standing-grant authorization, impact preview, protected targets, combined budgets, ledger, recovery | implemented | PF-08 ([actions](actions.md)); gateway enforcement PF-09 |
+| Actions | Typed expiring metadata deny/exemption, standing-grant authorization, impact preview, protected targets, combined budgets, ledger, recovery | implemented | PF-08 ([actions](actions.md)) |
+| Actions | Executor dispatch/ack, local gateway enforcement with skew-safe leases, policy cache, probe verification, release verification, rollback | implemented | PF-09 ([gateway-policies](gateway-policies.md)) |
 | Actions | Body-content virtual patches | unavailable | E02 |
 | Actions | Workload network containment | unavailable | E06 |
 | Deployment | Native local demo, drostctl lifecycle, Linux Compose dev | planned | PF-10 |

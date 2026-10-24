@@ -18,7 +18,9 @@ import (
 	"github.com/drost-ai/sentry/internal/detect"
 	"github.com/drost-ai/sentry/internal/features"
 	"github.com/drost-ai/sentry/internal/ingest"
+	"github.com/drost-ai/sentry/internal/seal"
 	"github.com/drost-ai/sentry/internal/store"
+	"github.com/drost-ai/sentry/internal/verify"
 	"github.com/drost-ai/sentry/internal/version"
 )
 
@@ -31,6 +33,7 @@ type Platform struct {
 	Ingest   *ingest.Service
 	Detector *detect.Detector
 	Actions  *action.Service
+	Verifier *verify.Verifier
 	Log      *slog.Logger
 
 	background  []func(ctx context.Context)
@@ -73,6 +76,31 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 	p.Actions = action.New(st, logger)
 	p.API.RegisterActions(p.Actions)
 	p.AddBackground(func(ctx context.Context) { p.Actions.RunExpiry(ctx, time.Second) })
+	var verifier api.Verifier
+	if cfg.ProbeKeyFile != "" {
+		probeKey, err := seal.LoadKeyFile(cfg.Path(cfg.ProbeKeyFile))
+		if err != nil {
+			st.Close()
+			return nil, err
+		}
+		p.Verifier = verify.New(st, p.Actions, probeKey, nil, logger)
+		p.AddBackground(p.Verifier.Run)
+		verifier = p.Verifier
+	}
+	p.API.RegisterExecutor(p.Actions, verifier)
+	p.AddBackground(func(ctx context.Context) {
+		t := time.NewTicker(5 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				p.Actions.MarkUnacknowledged()
+			}
+		}
+	})
+	p.extraHealth = p.executorHealth
 	p.API.SetHealthSource(p.health)
 	return p, nil
 }
@@ -124,6 +152,35 @@ func (p *Platform) health(targets []string, all bool) []contract.ComponentHealth
 	return out
 }
 
+// executorHealth reports each executor's last poll and whether it has
+// acknowledged the current desired set.
+func (p *Platform) executorHealth(targets []string, all bool) []contract.ComponentHealth {
+	now := p.Store.Now()
+	inScope := map[string]bool{}
+	for _, t := range targets {
+		inScope[t] = true
+	}
+	var out []contract.ComponentHealth
+	for _, st := range p.Actions.Executors() {
+		if !(all || inScope[st.Target]) {
+			continue
+		}
+		desired := p.Actions.SetRevision(st.Target)
+		last := st.LastPoll
+		c := contract.ComponentHealth{Component: "executor:" + st.Target, Status: "ok", LastSeen: &last,
+			Detail: fmt.Sprintf("acknowledged set %d of %d; gateway clock skew %d ms", st.AckedSet, desired, st.SkewMillis)}
+		switch {
+		case now.Sub(st.LastPoll) > 60*time.Second:
+			c.Status = "degraded"
+			c.Detail = "executor has not polled for over 60s; installed controls continue only until their leases end"
+		case st.AckedSet < desired:
+			c.Status = "degraded"
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
 // AddBackground registers a goroutine started by Serve.
 func (p *Platform) AddBackground(fn func(ctx context.Context)) {
 	p.background = append(p.background, fn)
@@ -161,6 +218,7 @@ func (p *Platform) Serve(ctx context.Context, ln net.Listener) error {
 	p.Log.Info("platform listening", "addr", ln.Addr().String(), "tls", p.Config.TLS != nil)
 	select {
 	case <-ctx.Done():
+		p.API.BeginShutdown()
 		shutdownCtx, done := context.WithTimeout(context.Background(), 10*time.Second)
 		defer done()
 		err := srv.Shutdown(shutdownCtx)

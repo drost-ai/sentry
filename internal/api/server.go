@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/drost-ai/sentry/internal/action"
@@ -59,7 +60,18 @@ type Server struct {
 	grantRevoked GrantRevokedHook
 	detector     *detect.Detector
 	actions      *action.Service
+	closing      chan struct{}
+	closeOnce    sync.Once
 }
+
+// BeginShutdown releases long-polling requests so a graceful shutdown does
+// not wait for their full wait period.
+func (s *Server) BeginShutdown() {
+	s.closeOnce.Do(func() { close(s.closing) })
+}
+
+// Closing is closed when shutdown begins.
+func (s *Server) Closing() <-chan struct{} { return s.closing }
 
 // SetGrantRevokedHook installs the hook run inside grant revocation.
 func (s *Server) SetGrantRevokedHook(h GrantRevokedHook) { s.grantRevoked = h }
@@ -76,7 +88,7 @@ func New(opts Options) *Server {
 	if logger == nil {
 		logger = slog.New(slog.NewJSONHandler(discard{}, nil))
 	}
-	s := &Server{opts: opts, mux: http.NewServeMux(), handlers: map[string]Handler{}, log: logger, started: time.Now()}
+	s := &Server{opts: opts, mux: http.NewServeMux(), handlers: map[string]Handler{}, log: logger, started: time.Now(), closing: make(chan struct{})}
 	s.registerIdentity()
 	s.registerAdmin()
 	return s

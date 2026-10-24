@@ -80,6 +80,9 @@
           "minimum": 1,
           "type": "integer"
         },
+        "release_verification": {
+          "$ref": "#/$defs/Verification"
+        },
         "request": {
           "$ref": "#/$defs/ActionRequest"
         },

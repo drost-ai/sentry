@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -166,8 +167,23 @@ func TestPublicReadPathEndToEnd(t *testing.T) {
 		}
 		after = p.Next
 	}
-	if strings.Join(all, ",") != strings.Join(ids, ",") {
+	// Queries are ordered by observed_at; the journal is in commit order,
+	// which can differ when a larger transaction commits later.
+	sortedIDs := append([]string(nil), ids...)
+	sortedAll := append([]string(nil), all...)
+	sort.Strings(sortedIDs)
+	sort.Strings(sortedAll)
+	if strings.Join(sortedAll, ",") != strings.Join(sortedIDs, ",") || len(all) != len(ids) {
 		t.Fatalf("paged %v want %v", all, ids)
+	}
+	var prev time.Time
+	for _, id := range all {
+		var o contract.Observation
+		reader.do("GET", "/v1/observations/"+id, nil).into(t, &o)
+		if o.ObservedAt.Before(prev) {
+			t.Fatalf("query not ordered by observed_at at %s", id)
+		}
+		prev = o.ObservedAt
 	}
 
 	var obs contract.Observation

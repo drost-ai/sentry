@@ -403,33 +403,34 @@ type Denial struct {
 // operator reinstated during recovery have origin operator_restore, no
 // request and no grant.
 type Action struct {
-	Format         string         `json:"format" schema:"enum=drost.sentry.action.v1"`
-	ActionID       string         `json:"action_id" schema:"pattern=^ac_[a-z2-7]{26}$"`
-	Type           string         `json:"type" schema:"enum=gateway.request_deny|gateway.policy_exemption"`
-	Target         string         `json:"target" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
-	Mode           string         `json:"mode" schema:"enum=simulate|enforce"`
-	State          string         `json:"state" schema:"maxLength=32"`
-	Owner          string         `json:"owner" schema:"pattern=^pr_[a-z2-7]{26}$"`
-	Origin         string         `json:"origin" schema:"enum=agent_request|operator_restore"`
-	Request        *ActionRequest `json:"request,omitempty"`
-	RequestDigest  string         `json:"request_digest,omitempty" schema:"pattern=^[0-9a-f]{64}$"`
-	RestoredFrom   string         `json:"restored_from,omitempty" schema:"pattern=^ac_[a-z2-7]{26}$"`
-	Denial         *Denial        `json:"denial,omitempty"`
-	GrantID        string         `json:"grant_id,omitempty" schema:"pattern=^gr_[a-z2-7]{26}$"`
-	GrantRevision  int            `json:"grant_revision,omitempty" schema:"min=1"`
-	Impact         *ImpactPreview `json:"impact,omitempty"`
-	PolicyID       string         `json:"policy_id,omitempty" schema:"pattern=^po_[a-z2-7]{26}$"`
-	PolicyRevision int            `json:"policy_revision,omitempty" schema:"min=1"`
-	CreatedAt      time.Time      `json:"created_at"`
-	AuthorizedAt   *time.Time     `json:"authorized_at,omitempty"`
-	ExpiresAt      *time.Time     `json:"expires_at,omitempty"`
-	EndedAt        *time.Time     `json:"ended_at,omitempty"`
-	Applied        *AppliedState  `json:"applied,omitempty"`
-	Verification   *Verification  `json:"verification,omitempty"`
-	RevokedBy      string         `json:"revoked_by,omitempty" schema:"pattern=^pr_[a-z2-7]{26}$"`
-	EndReason      string         `json:"end_reason,omitempty" schema:"maxLength=256"`
-	SupersededBy   string         `json:"superseded_by,omitempty" schema:"pattern=^ac_[a-z2-7]{26}$"`
-	ClaimNotice    string         `json:"claim_notice" schema:"maxLength=256"`
+	Format              string         `json:"format" schema:"enum=drost.sentry.action.v1"`
+	ActionID            string         `json:"action_id" schema:"pattern=^ac_[a-z2-7]{26}$"`
+	Type                string         `json:"type" schema:"enum=gateway.request_deny|gateway.policy_exemption"`
+	Target              string         `json:"target" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	Mode                string         `json:"mode" schema:"enum=simulate|enforce"`
+	State               string         `json:"state" schema:"maxLength=32"`
+	Owner               string         `json:"owner" schema:"pattern=^pr_[a-z2-7]{26}$"`
+	Origin              string         `json:"origin" schema:"enum=agent_request|operator_restore"`
+	Request             *ActionRequest `json:"request,omitempty"`
+	RequestDigest       string         `json:"request_digest,omitempty" schema:"pattern=^[0-9a-f]{64}$"`
+	RestoredFrom        string         `json:"restored_from,omitempty" schema:"pattern=^ac_[a-z2-7]{26}$"`
+	Denial              *Denial        `json:"denial,omitempty"`
+	GrantID             string         `json:"grant_id,omitempty" schema:"pattern=^gr_[a-z2-7]{26}$"`
+	GrantRevision       int            `json:"grant_revision,omitempty" schema:"min=1"`
+	Impact              *ImpactPreview `json:"impact,omitempty"`
+	PolicyID            string         `json:"policy_id,omitempty" schema:"pattern=^po_[a-z2-7]{26}$"`
+	PolicyRevision      int            `json:"policy_revision,omitempty" schema:"min=1"`
+	CreatedAt           time.Time      `json:"created_at"`
+	AuthorizedAt        *time.Time     `json:"authorized_at,omitempty"`
+	ExpiresAt           *time.Time     `json:"expires_at,omitempty"`
+	EndedAt             *time.Time     `json:"ended_at,omitempty"`
+	Applied             *AppliedState  `json:"applied,omitempty"`
+	Verification        *Verification  `json:"verification,omitempty"`
+	ReleaseVerification *Verification  `json:"release_verification,omitempty"`
+	RevokedBy           string         `json:"revoked_by,omitempty" schema:"pattern=^pr_[a-z2-7]{26}$"`
+	EndReason           string         `json:"end_reason,omitempty" schema:"maxLength=256"`
+	SupersededBy        string         `json:"superseded_by,omitempty" schema:"pattern=^ac_[a-z2-7]{26}$"`
+	ClaimNotice         string         `json:"claim_notice" schema:"maxLength=256"`
 }
 
 // ActionClaimNotice is attached to every action record.

@@ -243,11 +243,13 @@ func TestStandingGrantAuthorizesRepeatedActionsWithoutApproval(t *testing.T) {
 	for _, e := range events.Events {
 		path = append(path, e.To)
 	}
-	if strings.Join(path, ">") != "requested>authorized" {
+	// The ledger starts requested>authorized; a live executor may already
+	// have moved it on, but never out of order.
+	if got := strings.Join(path, ">"); !strings.HasPrefix(got, "requested>authorized") || strings.Contains(got, "applied") && !strings.Contains(got, "dispatched>applied") {
 		t.Fatalf("ledger %v", path)
 	}
 	if a1.Applied != nil || (a1.Verification != nil && a1.Verification.State == "verified") {
-		t.Fatal("authorization must not claim application or verification")
+		t.Fatal("the authorization response must not claim application or verification")
 	}
 }
 
@@ -523,8 +525,13 @@ func TestIdempotencyAndIntentSurviveRestart(t *testing.T) {
 	}
 	var events contract.ActionEventList
 	json.Unmarshal(call(t, w.env, w.tok("defender"), "GET", "/v1/actions/"+a1.ActionID+"/events", nil).body, &events)
-	if len(events.Events) != 2 {
+	if len(events.Events) < 2 || events.Events[0].To != contract.StateRequested || events.Events[1].To != contract.StateAuthorized {
 		t.Fatalf("ledger after restart %+v", events)
+	}
+	for i, e := range events.Events {
+		if e.Sequence != i+1 {
+			t.Fatalf("ledger sequence gap at %d: %+v", i, e)
+		}
 	}
 }
 

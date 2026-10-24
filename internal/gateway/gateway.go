@@ -27,8 +27,11 @@ import (
 	"github.com/drost-ai/sentry/internal/apiclient"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/gateway/capture"
+	"github.com/drost-ai/sentry/internal/gateway/executor"
 	"github.com/drost-ai/sentry/internal/gateway/producer"
 	"github.com/drost-ai/sentry/internal/gateway/spool"
+	"github.com/drost-ai/sentry/internal/probe"
+	"github.com/drost-ai/sentry/internal/seal"
 )
 
 // ConfigFormat identifies a gateway configuration file.
@@ -210,6 +213,7 @@ type Gateway struct {
 	Spool    *spool.Spool
 	Capture  *capture.Middleware
 	Producer *producer.Producer
+	Executor *executor.Executor
 	Log      *slog.Logger
 	handler  http.Handler
 
@@ -296,11 +300,54 @@ func Open(cfg *Config, opts Options) (*Gateway, error) {
 	mw := capture.New(ccfg, sp, proxy, logger)
 	g := &Gateway{Config: cfg, Spool: sp, Capture: mw, Log: logger, handler: mw, stopSealer: make(chan struct{}), sealerDone: make(chan struct{})}
 	g.Producer = producer.New(sp, apiclient.New(cfg.PlatformURL, producerToken, opts.PlatformTransport), logger)
+	if cfg.ExecutorTokenFile != "" {
+		token, err := apiclient.ReadTokenFile(cfg.Path(cfg.ExecutorTokenFile))
+		if err != nil {
+			sp.Close()
+			return nil, err
+		}
+		spoolKey, err := seal.LoadKeyFile(cfg.Path(cfg.SpoolKeyFile))
+		if err != nil {
+			sp.Close()
+			return nil, err
+		}
+		g.Executor = executor.New(cfg.Target, apiclient.New(cfg.PlatformURL, token, opts.PlatformTransport), cfg.Path(cfg.StateDir), spoolKey, logger)
+		if err := g.Executor.LoadCache(); err != nil {
+			sp.Close()
+			return nil, err
+		}
+		mw.SetDecider(g.Executor)
+		g.AddBackground(g.Executor.Run)
+	}
+	if cfg.ProbeKeyFile != "" {
+		probeKey, err := seal.LoadKeyFile(cfg.Path(cfg.ProbeKeyFile))
+		if err != nil {
+			sp.Close()
+			return nil, err
+		}
+		mw.SetProbeChecker(probeChecker{probe.NewChecker(probeKey, cfg.Target)})
+	}
 	go func() {
 		sp.Run(g.stopSealer)
 		close(g.sealerDone)
 	}()
 	return g, nil
+}
+
+type probeChecker struct{ c *probe.Checker }
+
+// Check authenticates a probe header. A missing or invalid header means the
+// request is ordinary traffic; it is never trusted as a probe.
+func (p probeChecker) Check(r *http.Request) (*contract.Probe, bool) {
+	h := r.Header.Get(probe.Header)
+	if h == "" {
+		return nil, false
+	}
+	pr, err := p.c.Verify(h, r.Method, r.RequestURI)
+	if err != nil {
+		return nil, false
+	}
+	return pr, true
 }
 
 // Handler returns the capture handler (for in-process tests).

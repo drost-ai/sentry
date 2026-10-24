@@ -194,6 +194,14 @@ if the platform or the client is unreachable. Renewal is a new action citing
 the old one (`renews`); it consumes the same budgets. No automatic interim hold
 is ever created.
 
+## Ordering
+
+Observation queries return records in `observed_at` order (request start at
+the gateway). The event journal is in commit order: a transaction that takes
+longer to complete or upload (for example one with large bodies) can commit
+after a later, smaller one. Clients that need both should key on evidence IDs,
+not positions.
+
 ## Events
 
 `GET /v1/events?cursor=&limit=&wait=&types=&target=` reads the durable journal

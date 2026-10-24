@@ -322,7 +322,7 @@ func (s *Server) readEvents(c *Call) (any, error) {
 	events, last, head, floor, err := read()
 	waited := false
 	if err == nil && len(events) == 0 && last == head && wait > 0 {
-		ctx, cancel := contextWithTimeout(c.Request, wait)
+		ctx, cancel := s.waitContext(c.Request, wait)
 		waited = s.opts.Store.WaitForEvents(ctx, head)
 		cancel()
 		cursor.Sequence = last
@@ -530,6 +530,20 @@ func (s *Server) getAssessment(c *Call) (any, error) {
 
 func contextWithTimeout(r *http.Request, d time.Duration) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(r.Context(), d)
+}
+
+// waitContext ends a long-poll at its timeout, client disconnect or server
+// shutdown, whichever is first.
+func (s *Server) waitContext(r *http.Request, d time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel := contextWithTimeout(r, d)
+	go func() {
+		select {
+		case <-s.closing:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, cancel
 }
 
 func has(list []string, v string) bool {

@@ -167,6 +167,8 @@ func (s *Service) transition(tx *store.Tx, rec *actionRecord, to, actor, reason 
 	return err
 }
 
+func jsonUnmarshal(data []byte, v any) error { return json.Unmarshal(data, v) }
+
 func truncate(s string, n int) string {
 	if len(s) > n {
 		return s[:n]
@@ -870,7 +872,12 @@ func (s *Service) ExpireDue() (int, error) {
 			return err
 		}
 		touched := map[string]bool{}
+		seen := map[string]bool{}
 		for _, rec := range due {
+			if seen[rec.ActionID] {
+				continue
+			}
+			seen[rec.ActionID] = true
 			if err := s.transition(tx, rec, contract.StateExpired, "platform", "lease expired"); err != nil {
 				return err
 			}

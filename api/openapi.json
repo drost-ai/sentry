@@ -81,6 +81,9 @@
             "minimum": 1,
             "type": "integer"
           },
+          "release_verification": {
+            "$ref": "#/components/schemas/Verification"
+          },
           "request": {
             "$ref": "#/components/schemas/ActionRequest"
           },

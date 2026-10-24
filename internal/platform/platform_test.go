@@ -147,9 +147,7 @@ func TestPlatformProcessBootstrapAndRestart(t *testing.T) {
 // pendingRoutes are published routes whose handlers land in later tickets
 // (PF-08 actions, PF-09 executor and recovery). The set must shrink to empty;
 // a route in it must not be served, and every other route must be.
-var pendingRoutes = map[string]bool{
-	"verifyAction": true, "getPolicySet": true, "ackPolicySet": true,
-}
+var pendingRoutes = map[string]bool{}
 
 func TestRouteTableParity(t *testing.T) {
 	dir := t.TempDir()
