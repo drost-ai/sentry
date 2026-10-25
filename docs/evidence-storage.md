@@ -100,10 +100,45 @@ audit metadata kept in plaintext; they must not carry evidence values.
 
 On the gateway, the installed policy set is cached in `policy-cache.sealed`,
 sealed under the spool key and bound to the target; the v1 MAC-only plaintext
-`policy-cache.json` is never read and is removed at start-up. Records written
-by earlier builds remain as written (they are still readable) until they are
-rewritten; a state directory created before this change can hold plaintext
-from that period.
+`policy-cache.json` is never read and is removed at start-up.
+
+### Upgrading a catalog from an earlier build (PF-12 R2-02)
+
+Readers accept only the sealed, keyed forms above. A catalog written by an
+earlier build is converted once, at platform start and before anything is
+served, in a single transaction (`action.UpgradeCatalog`, marker
+`action_migrations/sealed-records`):
+
+| Earlier form | After the upgrade |
+| --- | --- |
+| Policy revision stored as JSON | Sealed in place under its policy ID and revision |
+| Action request in plaintext in the action record | Sealed (`sealed_request`) |
+| Unkeyed SHA-256 `request_digest`, and idempotency entries bound to it | Keyed HMAC of the same request; the same request under the same key replays to the same action |
+| Authorized action without `impact_basis` | Classified (`measured`, `not_charged`, or `unknown_waived` for an enforce deny without a sufficient baseline, charged 0 and counted against the target's waiver) |
+| Probe error carrying the request URL | URL prefix removed, cause kept |
+| Labeled target samples in plaintext | Sealed under the target and its unchanged revision |
+| Stored previews (unkeyed digests, five-minute validity) | Dropped; an action needs a new preview |
+
+Records are classified by structure, not by error handling: a sealed value
+starts with the seal header, a legacy one is JSON of the expected shape whose
+identity matches its key. Nothing ever falls back to plaintext after an
+authentication failure, and once the marker is set a planted plaintext
+record is refused. If any record is neither form, the upgrade is discarded,
+the catalog stays exactly as it was and the platform does not start; the
+directory can then be kept for inspection and the foundation started on a
+fresh state directory. After converting, the upgrade revalidates every
+active control under the current contract (it is not grandfathered); for
+example, a control admitted with unknown impact before the waiver existed is
+revoked unless the target now waives it. Denied attempts recorded by
+earlier builds never bound their idempotency keys, so those keys are not
+bound after the upgrade either.
+
+The upgrade rewrites records in place. bbolt reuses freed pages but does not
+promise to overwrite them, so superseded plaintext can remain in unused
+database pages until they are reused; only a fresh state directory guarantees
+none is left. (`TestLegacyCatalogIsUpgradedBeforeServing`,
+`TestUpgradeDoesNotGrandfatherUnknownImpact`,
+`TestUnrecognizedCatalogRecordStopsTheUpgrade`.)
 
 `TestActionAndPolicyValuesStayEncryptedAtRest` seeds a predicate literal, a
 private path used only through its opaque handle, an operator sample value

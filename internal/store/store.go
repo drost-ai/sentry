@@ -531,6 +531,10 @@ func (t *Tx) SealValue(context string, plaintext []byte) ([]byte, error) {
 	return seal.SealBytes(t.s.key, "platform/value/"+context, plaintext)
 }
 
+// IsSealedValue reports whether b has the sealed-value header, without
+// authenticating it (see seal.HasHeader).
+func IsSealedValue(b []byte) bool { return seal.HasHeader(b) }
+
 // OpenValue opens a value sealed by SealValue.
 func (t *Tx) OpenValue(context string, sealed []byte, max int64) ([]byte, error) {
 	return seal.OpenBytes(t.s.key, "platform/value/"+context, sealed, max)

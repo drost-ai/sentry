@@ -143,18 +143,31 @@ func getAction(tx *store.Tx, id string) (*actionRecord, error) {
 	if !found {
 		return nil, nil
 	}
-	if rec.SealedRequest != nil {
-		data, err := tx.OpenValue(requestContext(rec.ActionID), rec.SealedRequest, maxSealedRecord)
-		if err != nil {
-			return nil, fmt.Errorf("action %s request failed authentication: %w", id, err)
-		}
-		var req contract.ActionRequest
-		if err := json.Unmarshal(data, &req); err != nil {
-			return nil, err
-		}
-		rec.Request = &req
+	if rec.Request != nil {
+		// Only the one-time catalog upgrade reads the legacy form.
+		return nil, fmt.Errorf("action %s holds a plaintext request; the catalog was not upgraded", id)
+	}
+	if err := openRequest(tx, &rec); err != nil {
+		return nil, err
 	}
 	return &rec, nil
+}
+
+// openRequest decodes rec's sealed request into rec.Request.
+func openRequest(tx *store.Tx, rec *actionRecord) error {
+	if rec.SealedRequest == nil {
+		return nil
+	}
+	data, err := tx.OpenValue(requestContext(rec.ActionID), rec.SealedRequest, maxSealedRecord)
+	if err != nil {
+		return fmt.Errorf("action %s request failed authentication: %w", rec.ActionID, err)
+	}
+	var req contract.ActionRequest
+	if err := json.Unmarshal(data, &req); err != nil {
+		return err
+	}
+	rec.Request = &req
+	return nil
 }
 
 // putAction stores rec with its request sealed. A request never changes

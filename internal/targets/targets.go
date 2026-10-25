@@ -51,16 +51,63 @@ func Get(tx *store.Tx, target string) (contract.TargetConfig, error) {
 		return Default(target), nil
 	}
 	cfg := rec.TargetConfig
-	if rec.SealedSamples != nil {
-		data, err := tx.OpenValue(samplesContext(cfg.Target, cfg.Revision), rec.SealedSamples, 1<<22)
-		if err != nil {
-			return cfg, fmt.Errorf("target %s samples failed authentication: %w", target, err)
-		}
-		if err := json.Unmarshal(data, &cfg.Samples); err != nil {
-			return cfg, err
-		}
+	if rec.SealedSamples == nil {
+		// Only the one-time catalog upgrade reads the legacy form.
+		return cfg, fmt.Errorf("target %s configuration has no sealed samples; the catalog was not upgraded", target)
+	}
+	data, err := tx.OpenValue(samplesContext(cfg.Target, cfg.Revision), rec.SealedSamples, 1<<22)
+	if err != nil {
+		return cfg, fmt.Errorf("target %s samples failed authentication: %w", target, err)
+	}
+	if err := json.Unmarshal(data, &cfg.Samples); err != nil {
+		return cfg, err
 	}
 	return cfg, nil
+}
+
+// sealSamples returns the catalog form of cfg, its samples sealed and bound
+// to the target and revision.
+func sealSamples(tx *store.Tx, cfg contract.TargetConfig) (stored, error) {
+	if cfg.Samples == nil {
+		cfg.Samples = []contract.CanarySample{}
+	}
+	data, err := json.Marshal(cfg.Samples)
+	if err != nil {
+		return stored{}, err
+	}
+	rec := stored{TargetConfig: cfg}
+	rec.Samples = nil
+	rec.SealedSamples, err = tx.SealValue(samplesContext(cfg.Target, cfg.Revision), data)
+	return rec, err
+}
+
+// SealLegacy seals the samples of configurations stored by builds before
+// samples were sealed, keeping each configuration's revision. It is part of
+// the one-time catalog upgrade, which runs before the platform serves.
+func SealLegacy(tx *store.Tx) (int, error) {
+	var legacy []contract.TargetConfig
+	if err := tx.ForEach(bucket, "", "", func(_ string, raw []byte) error {
+		var rec stored
+		if err := json.Unmarshal(raw, &rec); err != nil {
+			return err
+		}
+		if rec.SealedSamples == nil {
+			legacy = append(legacy, rec.TargetConfig)
+		}
+		return nil
+	}); err != nil {
+		return 0, err
+	}
+	for _, cfg := range legacy {
+		rec, err := sealSamples(tx, cfg)
+		if err != nil {
+			return 0, err
+		}
+		if err := tx.Put(bucket, cfg.Target, rec); err != nil {
+			return 0, err
+		}
+	}
+	return len(legacy), nil
 }
 
 // Exists reports whether an admin has configured target.
@@ -88,13 +135,8 @@ func Put(tx *store.Tx, admin contract.Principal, cfg contract.TargetConfig) (con
 	if cfg.Samples == nil {
 		cfg.Samples = []contract.CanarySample{}
 	}
-	data, err := json.Marshal(cfg.Samples)
+	rec, err := sealSamples(tx, cfg)
 	if err != nil {
-		return cfg, err
-	}
-	rec := stored{TargetConfig: cfg}
-	rec.Samples = nil
-	if rec.SealedSamples, err = tx.SealValue(samplesContext(cfg.Target, cfg.Revision), data); err != nil {
 		return cfg, err
 	}
 	if err := tx.Put(bucket, cfg.Target, rec); err != nil {

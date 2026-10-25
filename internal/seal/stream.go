@@ -356,6 +356,11 @@ func VerifyAll(r *Reader, w io.Writer, expectedSHA256 string, expectedSize int64
 	return nil
 }
 
+// HasHeader reports whether b begins with the sealed-blob magic. It does not
+// authenticate anything; format upgrades use it to tell sealed values from
+// legacy plaintext by structure.
+func HasHeader(b []byte) bool { return len(b) >= len(magic) && string(b[:len(magic)]) == magic }
+
 // SealBytes seals a small in-memory value in the SSB1 format.
 func SealBytes(key *Key, context string, plaintext []byte) ([]byte, error) {
 	var buf bytes.Buffer

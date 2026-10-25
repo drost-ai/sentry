@@ -75,6 +75,16 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 	p.AddBackground(p.Detector.Run)
 	p.API.RegisterEvidence(p.Detector)
 	p.Actions = action.New(st, logger)
+	// Catalogs written by earlier builds are converted once, before anything
+	// reads them; a catalog that cannot be converted is refused unchanged.
+	upgrade, err := p.Actions.UpgradeCatalog()
+	if err != nil {
+		st.Close()
+		return nil, err
+	}
+	if upgrade.Ran {
+		logger.Info("catalog upgraded", "upgrade", upgrade)
+	}
 	p.API.RegisterActions(p.Actions)
 	p.AddBackground(func(ctx context.Context) { p.Actions.RunExpiry(ctx, time.Second) })
 	var verifier api.Verifier
