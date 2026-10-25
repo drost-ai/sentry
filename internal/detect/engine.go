@@ -82,6 +82,8 @@ type incidentState struct {
 	LastObserved  time.Time               `json:"last_observed"`
 	LocalDurable  time.Time               `json:"local_durable"`
 	ResponseGaps  bool                    `json:"response_gaps"`
+	// PartialEvidence: some findings came from transactions still open.
+	PartialEvidence bool `json:"partial_evidence,omitempty"`
 }
 
 type failure struct {
@@ -218,7 +220,7 @@ func (d *Detector) load(evidenceID string) (*Input, error) {
 		if err != nil || in == nil {
 			return in, err
 		}
-		in.EvidenceID, in.LocalDurableAt = evidenceID, meta.LocalDurableAt
+		in.EvidenceID, in.LocalDurableAt, in.Partial = evidenceID, meta.LocalDurableAt, true
 		return in, nil
 	}
 	if rec.HTTP == nil || rec.HTTP.Probe != nil {
@@ -232,7 +234,7 @@ func (d *Detector) load(evidenceID string) (*Input, error) {
 		ObservedAt: rec.ObservedAt, LocalDurableAt: meta.LocalDurableAt, Method: h.Request.Method,
 		RawPath: rawPath, DecodedPath: decodeOnce(rawPath), Canonical: path.Canonical, PathOK: path.Determinate,
 		RequestURI: h.Request.RequestURI, Status: h.Response.Status, Origin: h.Response.Origin,
-		Disposition: h.Decision.Disposition, ResponseIncomplete: !h.Response.Body.Complete,
+		Disposition: h.Decision.Disposition, ResponseIncomplete: !h.Response.Body.Complete, Partial: rec.Stage() == contract.StageOpen,
 		Query: LenientQuery(rawQuery), QueryHandles: map[string]string{},
 	}
 	var feats contract.RequestFeatures
@@ -385,6 +387,9 @@ func (d *Detector) apply(tx *store.Tx, in *Input) (*contract.EscalationEventData
 	if in.ResponseIncomplete {
 		inc.ResponseGaps = true
 	}
+	if in.Partial {
+		inc.PartialEvidence = true
+	}
 	inc.Severity, inc.Classes = summarize(inc.Signals)
 	if reason == "" && contract.SeverityRank(inc.Severity) > contract.SeverityRank(prevSeverity) {
 		reason = "severity_increase"
@@ -514,6 +519,11 @@ func (d *Detector) revision(inc *incidentState) contract.IncidentRevision {
 	uncertainties := append([]string{sourceUncertainty(inc.SourceKey)}, baseUncertainties...)
 	if inc.ResponseGaps {
 		uncertainties = append(uncertainties, "some_response_bodies_incomplete")
+	}
+	if inc.PartialEvidence {
+		// Signals evaluated while a transaction was open saw only the
+		// request head and the body bytes that had arrived.
+		uncertainties = append(uncertainties, "some_signals_from_transactions_still_open_partial_bodies")
 	}
 	for _, c := range inc.Classes {
 		if c == contract.ClassConsequence {

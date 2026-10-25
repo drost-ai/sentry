@@ -172,6 +172,9 @@ func TestOpenStreamEvidenceIsPublishedWhileOpen(t *testing.T) {
 			t.Fatalf("rule counted %d times for one transaction", s.Count)
 		}
 	}
+	if !strings.Contains(strings.Join(rev.Uncertainties, ","), "transactions_still_open") {
+		t.Fatalf("incident does not state it used open evidence: %v", rev.Uncertainties)
+	}
 	t.Logf("SSE: open-stage record escalated after %s (source observed -> escalation %d ms, local durable -> escalation %d ms); prefix of %d bytes read %s after start while open; stream lasted %s",
 		escalatedAfter, esc.ObservedToEscMS, esc.DurableToEscMS, part.ContiguousBytes, streamOpenAt, time.Since(start))
 }

@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"io"
 	"strings"
 	"testing"
 	"time"
@@ -169,5 +168,4 @@ func TestLiveTransactionCommitRules(t *testing.T) {
 	if segs != 2 {
 		t.Fatalf("%d segment observations", segs)
 	}
-	_ = io.EOF
 }
