@@ -242,8 +242,10 @@ func (a *Service) RotatePrincipal(admin contract.Principal, principalID string) 
 	return issued, err
 }
 
-// RevokePrincipal revokes a principal and removes its token.
-func (a *Service) RevokePrincipal(admin contract.Principal, principalID, reason string) (contract.Principal, error) {
+// RevokePrincipal revokes a principal and removes its token. onRevoke, when
+// set, runs in the same transaction (the action service revalidates the
+// principal's active controls there).
+func (a *Service) RevokePrincipal(admin contract.Principal, principalID, reason string, onRevoke func(tx *store.Tx, p contract.Principal) error) (contract.Principal, error) {
 	var out contract.Principal
 	err := a.s.Update(func(tx *store.Tx) error {
 		var rec principalRecord
@@ -271,7 +273,13 @@ func (a *Service) RevokePrincipal(admin contract.Principal, principalID, reason 
 			return err
 		}
 		out = rec.Principal
-		return tx.Audit(contract.AuditEntry{Principal: admin.PrincipalID, Operation: "principal.revoke", Subject: rec.PrincipalID, Outcome: "allowed", Reason: reason})
+		if err := tx.Audit(contract.AuditEntry{Principal: admin.PrincipalID, Operation: "principal.revoke", Subject: rec.PrincipalID, Outcome: "allowed", Reason: reason}); err != nil {
+			return err
+		}
+		if onRevoke != nil {
+			return onRevoke(tx, rec.Principal)
+		}
+		return nil
 	})
 	return out, err
 }
@@ -329,7 +337,9 @@ func (a *Service) CreateGrant(admin contract.Principal, spec contract.GrantSpec)
 
 // ReviseGrant replaces the current revision with a new one. The previous
 // revision becomes superseded; actions citing it are rejected as stale.
-func (a *Service) ReviseGrant(admin contract.Principal, grantID string, spec contract.GrantSpec) (contract.Grant, error) {
+// onChange, when set, runs in the same transaction with both revisions (the
+// action service revalidates controls issued under the grant there).
+func (a *Service) ReviseGrant(admin contract.Principal, grantID string, spec contract.GrantSpec, onChange func(tx *store.Tx, prev, next contract.Grant) error) (contract.Grant, error) {
 	var out contract.Grant
 	err := a.s.Update(func(tx *store.Tx) error {
 		current, found, err := CurrentGrant(tx, grantID)
@@ -360,7 +370,13 @@ func (a *Service) ReviseGrant(admin contract.Principal, grantID string, spec con
 		if err := putGrant(tx, out); err != nil {
 			return err
 		}
-		return grantChanged(tx, admin, out, "grant.revise", "")
+		if err := grantChanged(tx, admin, out, "grant.revise", ""); err != nil {
+			return err
+		}
+		if onChange != nil {
+			return onChange(tx, current, out)
+		}
+		return nil
 	})
 	return out, err
 }

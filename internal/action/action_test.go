@@ -594,11 +594,13 @@ func TestGrantRevocationAndRevalidationReleaseControls(t *testing.T) {
 
 func TestSimulateModeAndNoInterimHold(t *testing.T) {
 	w := newWorld(t, nil, nil)
-	// Escalations alone never create controls.
+	// Escalations alone never create controls. (Configuring the target's
+	// protected scope already produced a set revision.)
+	configured := w.set(t).SetRevision
 	get(t, w.env, "/api/diag?host=1.1.1.1;id")
 	w.env.WaitFor("escalation", 10*time.Second, func() bool { return len(w.env.Events(contract.EventEscalationRaised)) > 0 })
 	time.Sleep(200 * time.Millisecond)
-	if set := w.set(t); len(set.Policies) != 0 || set.SetRevision != 0 {
+	if set := w.set(t); len(set.Policies) != 0 || set.SetRevision != configured {
 		t.Fatalf("escalation created a hold: %+v", set)
 	}
 	if n := len(w.env.Events(contract.EventActionTransitioned)); n != 0 {

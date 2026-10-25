@@ -118,11 +118,45 @@ Intent is durable before dispatch: the action, its compiled policy revision,
 its desired-set revision and ledger events commit together. Action and policy
 identity survive restarts (`TestIdempotencyAndIntentSurviveRestart`).
 
-Authority is re-checked when the desired set is built for an executor: if the
-owner was revoked, or the grant's current revision no longer covers the
-target, capability or mode, the control moves to `revoking` and is not
-distributed (`TestGrantRevocationAndRevalidationReleaseControls`). Revoking a
-grant releases its controls in the same transaction.
+### Revalidation against current authority (PF-12 LEAD-03, LEAD-04)
+
+Authority is not grandfathered. Every active control is revalidated against
+the authority and limits in force now, in two places: inside every authority
+change (grant revision or revocation, principal revocation, target
+configuration), so the change and its consequences commit together and
+executors are woken after commit; and whenever a desired set is built for an
+executor. A control that fails moves to `revoking` with an `end_reason`
+beginning `authority changed:` and is never distributed again.
+
+| Re-evaluated per control | Source |
+| --- | --- |
+| Owner principal active; grant current, active and within its validity window | principal, current grant revision |
+| Grant covers the target, holds the capability, allows the mode | current grant revision |
+| Requested duration ≤ `max_duration_seconds`; predicate clauses ≤ `max_predicate_conditions` | current grant revision |
+| Cited evidence meets `min_evidence_durability` and was within `max_evidence_age_seconds` at the original decision instant | current grant revision |
+| Enforce deny: no explicit protected route/method or canary match; labeled benign matches ≤ grant maximum | **current** target configuration |
+| Enforce deny: baseline state allowed by `on_insufficient_baseline`; matched fraction (as measured at admission) ≤ `max_impact_fraction` | current grant revision |
+| Shared budgets: the grant's concurrent actions, the target's active controls and combined impact | re-added in authorization order; the newest controls beyond a reduced budget are revoked |
+
+Two admission checks are deliberately not repeated, and that is the product
+contract: the hourly action rate bounds how often controls are *created*,
+not how long they stay; and a cited incident revision must be current only
+at admission (an incident's later revisions do not invalidate a control
+authorized against the then-current one). Operator-restored controls carry
+operator authority and are not revalidated against grants; the gateway's
+protected-scope carve-out still applies to them.
+
+A change to the target's protected scope is distributed content, so it always
+produces a new set revision, even when no control is revoked; a running
+gateway installs it and stops denying the newly protected routes. A control
+that explicitly targets a newly protected route is revoked; a broader control
+that merely overlaps it keeps applying everywhere else
+(`TestGrantTighteningRevalidatesActiveControls`,
+`TestReducedConcurrencyBudgetRevokesNewestControls`,
+`TestTargetConfigurationChangesRevalidateControls`,
+`TestNewlyProtectedRouteIsRestoredAtTheRunningGateway`,
+`TestGrantTighteningRemovesInstalledControl`,
+`TestGrantRevocationAndRevalidationReleaseControls`).
 
 ## Operator recovery (admin)
 

@@ -100,33 +100,10 @@ func computeImpact(tx *store.Tx, cfg contract.TargetConfig, in impactInput, now 
 		prev.Baseline.Routes = append(prev.Baseline.Routes, *routeTotals[id])
 	}
 
-	for _, sample := range cfg.Samples {
-		uri := sample.Path
-		if sample.Query != "" {
-			uri += "?" + sample.Query
-		}
-		req := policy.FromHTTP(sample.Method, uri, http.Header(sample.Headers))
-		matched, _ := applies(in, &req, protected)
-		switch sample.Label {
-		case "benign":
-			prev.Labeled.BenignSamples++
-			if matched {
-				prev.Labeled.BenignMatched = append(prev.Labeled.BenignMatched, sample.ID)
-			}
-		case "canary":
-			prev.Labeled.CanarySamples++
-			if matched {
-				prev.Labeled.CanaryMatched = append(prev.Labeled.CanaryMatched, sample.ID)
-				prev.Protected = append(prev.Protected, contract.ProtectedViolation{Kind: "sample", ID: sample.ID})
-			}
-		}
-	}
-	if in.actionType == contract.ActionRequestDeny {
-		violations, carved := protectedViolations(cfg, in.match)
-		prev.Protected = append(prev.Protected, violations...)
-		if len(carved) > 0 {
-			prev.Reasons = append(prev.Reasons, "protected routes carved out at the gateway: "+joinIDs(carved))
-		}
+	var carved []string
+	prev.Labeled, prev.Protected, carved = labeledAndProtected(cfg, in)
+	if len(carved) > 0 {
+		prev.Reasons = append(prev.Reasons, "protected routes carved out at the gateway: "+joinIDs(carved))
 	}
 
 	prev.State = "sufficient"
@@ -145,6 +122,41 @@ func computeImpact(tx *store.Tx, cfg contract.TargetConfig, in impactInput, now 
 		prev.Reasons = append(prev.Reasons, "baseline truncated at max_baseline_samples")
 	}
 	return prev, nil
+}
+
+// labeledAndProtected evaluates a proposal against the target's labeled
+// samples and protected scope. It reads no traffic, so revalidation repeats
+// it against the configuration in force now.
+func labeledAndProtected(cfg contract.TargetConfig, in impactInput) (labeled contract.LabeledImpact, violations []contract.ProtectedViolation, carved []string) {
+	labeled = contract.LabeledImpact{ConfigRevision: cfg.Revision, BenignMatched: []string{}, CanaryMatched: []string{}}
+	violations = []contract.ProtectedViolation{}
+	protected := protectedOf(cfg)
+	for _, sample := range cfg.Samples {
+		uri := sample.Path
+		if sample.Query != "" {
+			uri += "?" + sample.Query
+		}
+		req := policy.FromHTTP(sample.Method, uri, http.Header(sample.Headers))
+		matched, _ := applies(in, &req, protected)
+		switch sample.Label {
+		case "benign":
+			labeled.BenignSamples++
+			if matched {
+				labeled.BenignMatched = append(labeled.BenignMatched, sample.ID)
+			}
+		case "canary":
+			labeled.CanarySamples++
+			if matched {
+				labeled.CanaryMatched = append(labeled.CanaryMatched, sample.ID)
+				violations = append(violations, contract.ProtectedViolation{Kind: "sample", ID: sample.ID})
+			}
+		}
+	}
+	if in.actionType == contract.ActionRequestDeny {
+		v, c := protectedViolations(cfg, in.match)
+		violations, carved = append(violations, v...), c
+	}
+	return labeled, violations, carved
 }
 
 // applies reports whether the proposal would affect req at the gateway.

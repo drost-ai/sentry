@@ -520,21 +520,8 @@ func (s *Service) authorize(tx *store.Tx, p contract.Principal, rec *actionRecor
 	}
 
 	if req.Type == contract.ActionRequestDeny && req.Mode == contract.ModeEnforce {
-		if len(impact.Protected) > 0 {
-			return contract.Errorf(contract.ErrProtectedTarget, "predicate targets protected %s %s", impact.Protected[0].Kind, impact.Protected[0].ID)
-		}
-		if impact.State != "sufficient" && grant.Constraints.OnInsufficientBaseline != "allow" {
-			return contract.Errorf(contract.ErrImpactInsufficient, "impact baseline is %s and the grant requires a sufficient baseline", impact.State)
-		}
-		// A traffic fraction from an insufficient or stale baseline is not
-		// meaningful; when the grant allows acting without one, the fraction
-		// limit is not applied (protected targets and labeled samples still
-		// are, and the decision records the baseline state).
-		if impact.State == "sufficient" && impact.Baseline.MatchedFraction > grant.Constraints.MaxImpactFraction {
-			return contract.Errorf(contract.ErrImpactExceeded, "predicate matches %.3f of recent traffic; the grant allows %.3f", impact.Baseline.MatchedFraction, grant.Constraints.MaxImpactFraction)
-		}
-		if len(impact.Labeled.BenignMatched) > grant.Constraints.MaxBenignLabelMatches {
-			return contract.Errorf(contract.ErrImpactExceeded, "predicate matches %d labeled benign samples; the grant allows %d", len(impact.Labeled.BenignMatched), grant.Constraints.MaxBenignLabelMatches)
+		if apiErr := impactBounds(grant, &impact); apiErr != nil {
+			return apiErr
 		}
 	}
 
@@ -635,6 +622,30 @@ func (s *Service) authorize(tx *store.Tx, p contract.Principal, rec *actionRecor
 	return nil
 }
 
+// impactBounds applies the target's protected scope and labeled samples and
+// the grant's impact limits to an enforce-mode deny. Admission applies it to
+// the computed impact; revalidation applies it again with the protected scope
+// and labeled samples in force now.
+func impactBounds(grant contract.Grant, impact *contract.ImpactPreview) *contract.APIError {
+	if len(impact.Protected) > 0 {
+		return contract.Errorf(contract.ErrProtectedTarget, "predicate targets protected %s %s", impact.Protected[0].Kind, impact.Protected[0].ID)
+	}
+	if impact.State != "sufficient" && grant.Constraints.OnInsufficientBaseline != "allow" {
+		return contract.Errorf(contract.ErrImpactInsufficient, "impact baseline is %s and the grant requires a sufficient baseline", impact.State)
+	}
+	// A traffic fraction from an insufficient or stale baseline is not
+	// meaningful; when the grant allows acting without one, the fraction
+	// limit is not applied (protected targets and labeled samples still
+	// are, and the decision records the baseline state).
+	if impact.State == "sufficient" && impact.Baseline.MatchedFraction > grant.Constraints.MaxImpactFraction {
+		return contract.Errorf(contract.ErrImpactExceeded, "predicate matches %.3f of recent traffic; the grant allows %.3f", impact.Baseline.MatchedFraction, grant.Constraints.MaxImpactFraction)
+	}
+	if len(impact.Labeled.BenignMatched) > grant.Constraints.MaxBenignLabelMatches {
+		return contract.Errorf(contract.ErrImpactExceeded, "predicate matches %d labeled benign samples; the grant allows %d", len(impact.Labeled.BenignMatched), grant.Constraints.MaxBenignLabelMatches)
+	}
+	return nil
+}
+
 func hasReleaseOthers(tx *store.Tx, p contract.Principal, target string, now time.Time) bool {
 	scope, err := auth.LoadScope(tx, p, now)
 	if err != nil {
@@ -644,10 +655,22 @@ func hasReleaseOthers(tx *store.Tx, p contract.Principal, target string, now tim
 	return err == nil
 }
 
-// checkCitations validates cited evidence: same target, the grant's
-// durability class, freshness, and an exact current incident revision when
-// one is cited.
+// checkCitations validates cited evidence (checkEvidence) and, when an
+// incident is cited, that its exact revision is current and contains a cited
+// observation.
 func (s *Service) checkCitations(tx *store.Tx, grant contract.Grant, req *contract.ActionRequest, now time.Time) *contract.APIError {
+	if apiErr := checkEvidence(tx, grant, req, now); apiErr != nil {
+		return apiErr
+	}
+	return checkIncident(tx, req)
+}
+
+// checkEvidence validates cited evidence against the grant: same target,
+// the grant's durability class, and freshness at the decision instant at.
+// Revalidation repeats it with the original decision instant, so a grant
+// that now demands fresher or more durable evidence constrains controls
+// already authorized.
+func checkEvidence(tx *store.Tx, grant contract.Grant, req *contract.ActionRequest, at time.Time) *contract.APIError {
 	var newest time.Time
 	for _, id := range req.Citations.EvidenceIDs {
 		obs, found, err := tx.Observation(id)
@@ -671,9 +694,15 @@ func (s *Service) checkCitations(tx *store.Tx, grant contract.Grant, req *contra
 			newest = obs.ObservedAt
 		}
 	}
-	if now.Sub(newest) > time.Duration(grant.Constraints.MaxEvidenceAgeSeconds)*time.Second {
+	if at.Sub(newest) > time.Duration(grant.Constraints.MaxEvidenceAgeSeconds)*time.Second {
 		return contract.Errorf(contract.ErrEvidenceStale, "newest cited evidence is older than the grant's %ds", grant.Constraints.MaxEvidenceAgeSeconds)
 	}
+	return nil
+}
+
+// checkIncident is an admission-time check: a control authorized against the
+// then-current incident revision stays valid as the incident evolves.
+func checkIncident(tx *store.Tx, req *contract.ActionRequest) *contract.APIError {
 	if req.Citations.IncidentID != "" {
 		current, target, found, err := detect.CurrentRevision(tx, req.Citations.IncidentID)
 		if err != nil {
@@ -870,6 +899,7 @@ func (s *Service) ReleaseForGrant(tx *store.Tx, g contract.Grant) error {
 			}
 		}
 	}
+	tx.OnCommit(func() { s.notify(ch) })
 	return nil
 }
 

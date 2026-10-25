@@ -1,8 +1,10 @@
 package api
 
 import (
+	"reflect"
 	"strconv"
 
+	"github.com/drost-ai/sentry/internal/action"
 	"github.com/drost-ai/sentry/internal/auth"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/store"
@@ -104,7 +106,13 @@ func (s *Server) registerAdmin() {
 		if err := c.DecodeJSON(&req); err != nil {
 			return nil, err
 		}
-		return a.RevokePrincipal(c.Principal, c.Param("principal_id"), req.Reason)
+		return a.RevokePrincipal(c.Principal, c.Param("principal_id"), req.Reason, func(tx *store.Tx, p contract.Principal) error {
+			targets, err := action.TargetsWithControlsBy(tx, p.PrincipalID)
+			if err != nil {
+				return err
+			}
+			return s.authorityChanged(tx, targets, false)
+		})
 	})
 	s.Handle("createGrant", func(c *Call) (any, error) {
 		var spec contract.GrantSpec
@@ -122,7 +130,9 @@ func (s *Server) registerAdmin() {
 		if err := c.DecodeJSON(&spec); err != nil {
 			return nil, err
 		}
-		return a.ReviseGrant(c.Principal, c.Param("grant_id"), spec)
+		return a.ReviseGrant(c.Principal, c.Param("grant_id"), spec, func(tx *store.Tx, prev, next contract.Grant) error {
+			return s.authorityChanged(tx, append(append([]string{}, prev.Targets...), next.Targets...), false)
+		})
 	})
 	s.Handle("revokeGrant", func(c *Call) (any, error) {
 		var req contract.RevokeRequest
@@ -141,9 +151,17 @@ func (s *Server) registerAdmin() {
 		}
 		var out contract.TargetConfig
 		err := s.opts.Store.Update(func(tx *store.Tx) error {
-			var err error
-			out, err = targets.Put(tx, c.Principal, cfg)
-			return err
+			before, err := targets.Get(tx, cfg.Target)
+			if err != nil {
+				return err
+			}
+			if out, err = targets.Put(tx, c.Principal, cfg); err != nil {
+				return err
+			}
+			// A changed protected scope is distributed content: executors
+			// must receive a new set revision even if no control is revoked.
+			scopeChanged := !reflect.DeepEqual(action.ProtectedScope(before), action.ProtectedScope(out))
+			return s.authorityChanged(tx, []string{cfg.Target}, scopeChanged)
 		})
 		return out, err
 	})
@@ -187,6 +205,15 @@ func (s *Server) registerAdmin() {
 // GrantRevokedHook releases controls owned under a revoked grant. It is set
 // by the action service (PF-08); until then revocation only changes the grant.
 type GrantRevokedHook func(tx *store.Tx, g contract.Grant) error
+
+// authorityChanged revalidates active controls on targets inside an
+// authority change, so the change and its consequences commit together.
+func (s *Server) authorityChanged(tx *store.Tx, targets []string, force bool) error {
+	if s.actions == nil {
+		return nil
+	}
+	return s.actions.Reconcile(tx, targets, force)
+}
 
 func (s *Server) onGrantRevoked(tx *store.Tx, g contract.Grant) error {
 	if s.grantRevoked != nil {

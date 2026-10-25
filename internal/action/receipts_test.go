@@ -140,9 +140,13 @@ func TestAckResultsAreBoundToTheAcknowledgedSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Set revision 0 never contained the action: an "applied" claim for it
-	// proves nothing.
-	if err := w.ack(t, 0, applied(w.act)); err != nil {
+	// The last revision the gateway acknowledged before it stopped never
+	// contained the action: an "applied" claim for it proves nothing.
+	prior := w.ackedSet()
+	if prior >= set.SetRevision {
+		t.Fatalf("setup: acknowledged %d, action set %d", prior, set.SetRevision)
+	}
+	if err := w.ack(t, prior, applied(w.act)); err != nil {
 		t.Fatal(err)
 	}
 	if got := w.state(t, w.act.ActionID); got != contract.StateDispatched {
@@ -171,8 +175,8 @@ func TestAckResultsAreBoundToTheAcknowledgedSnapshot(t *testing.T) {
 	if w.events(t, w.act.ActionID) != n {
 		t.Fatal("duplicate receipts appended ledger events")
 	}
-	// Set revision 0 is now older than the accepted receipt.
-	if err := w.ack(t, 0); !isStale(err) {
+	// The prior revision is now older than the accepted receipt.
+	if err := w.ack(t, prior); !isStale(err) {
 		t.Fatalf("receipt moved backward: %v", err)
 	}
 	if w.ackedSet() != set.SetRevision {

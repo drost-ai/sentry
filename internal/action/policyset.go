@@ -3,6 +3,7 @@ package action
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/drost-ai/sentry/internal/auth"
@@ -18,63 +19,185 @@ func (s *Service) SetRevision(target string) uint64 {
 	return st.Revision
 }
 
-// revalidate re-checks the authority behind an active control at the moment
-// it is distributed: the owner must still be an active principal and the
-// grant's current revision must still cover the target, capability and mode.
-func revalidate(tx *store.Tx, rec *actionRecord, now time.Time) string {
+// revalidate re-checks one active control against the authority and limits
+// in force now. It returns the reason the control may no longer stay in the
+// desired set, or "", and the current grant revision for agent-owned
+// controls (nil for operator-restored ones, which carry operator authority).
+//
+// Everything bounded per control is re-evaluated: the owner and grant must
+// still be active and effective; the current grant revision must still cover
+// the target, capability and mode; the requested duration and predicate size
+// must fit the current constraints; the cited evidence must meet the current
+// durability and age bounds at the original decision instant; and an
+// enforce-mode deny must pass the current impact limits with the protected
+// scope and labeled samples in force now (its baseline fraction is the one
+// measured at admission). The hourly action rate and the cited incident's
+// currency are admission-time checks only.
+func revalidate(tx *store.Tx, rec *actionRecord, cfg contract.TargetConfig, now time.Time) (string, *contract.Grant) {
 	owner, found, err := auth.Principal(tx, rec.Owner)
 	if err != nil {
-		return "owner lookup failed"
+		return "owner lookup failed", nil
 	}
 	if !found || owner.Status != "active" {
-		return "owner principal revoked"
+		return "owner principal revoked", nil
 	}
 	if owner.Role == contract.RoleAdmin {
-		return "" // operator-restored control
+		return "", nil // operator-restored control
 	}
 	g, found, err := auth.CurrentGrant(tx, rec.GrantID)
 	if err != nil || !found {
-		return "grant missing"
+		return "grant missing", nil
 	}
 	if g.EffectiveAt(now) != nil {
-		return "grant no longer effective"
+		return "grant no longer effective", nil
 	}
 	if !g.CoversTarget(rec.Target) || !g.Has(capabilityFor(rec.Type)) || !g.AllowsMode(rec.Mode) {
-		return "current grant revision no longer authorizes this control"
+		return "current grant revision no longer authorizes this control", nil
 	}
-	return ""
+	req := rec.Request
+	if req == nil {
+		return "agent control has no recorded request", nil
+	}
+	if req.DurationSeconds > g.Constraints.MaxDurationSeconds {
+		return fmt.Sprintf("duration %ds exceeds the current grant revision's %ds", req.DurationSeconds, g.Constraints.MaxDurationSeconds), nil
+	}
+	if n := req.Predicate().Conditions(); n > g.Constraints.MaxPredicateConditions {
+		return fmt.Sprintf("predicate has %d clauses; the current grant revision allows %d", n, g.Constraints.MaxPredicateConditions), nil
+	}
+	decided := now
+	if rec.AuthorizedAt != nil {
+		decided = *rec.AuthorizedAt
+	}
+	if apiErr := checkEvidence(tx, g, req, decided); apiErr != nil {
+		return "cited evidence no longer satisfies the current grant revision: " + apiErr.Message, nil
+	}
+	if rec.Type == contract.ActionRequestDeny && rec.Mode == contract.ModeEnforce && rec.Impact != nil {
+		pol, found, err := policyRevision(tx, rec.PolicyID, rec.PolicyRevision)
+		if err != nil || !found {
+			return "policy revision missing", nil
+		}
+		current := *rec.Impact
+		current.Labeled, current.Protected, _ = labeledAndProtected(cfg, impactInput{actionType: rec.Type, match: pol.Match})
+		if apiErr := impactBounds(g, &current); apiErr != nil {
+			return "no longer within current limits: " + apiErr.Message, nil
+		}
+	}
+	return "", &g
 }
 
-// PolicySet builds the desired set for target. Controls whose authority no
-// longer holds are moved to revoking here (delayed revalidation), so an
-// executor never receives a policy the platform would not authorize now.
+// impactEpsilon absorbs float summation order when budgets are re-added.
+const impactEpsilon = 1e-9
+
+// reconcile moves every active control on target whose authority no longer
+// holds to revoking (delayed revalidation), so an executor never receives a
+// policy the platform would not authorize now. Per-control bounds come from
+// revalidate; shared budgets (the grant's concurrent actions, the target's
+// active controls and combined impact) are re-added in authorization order,
+// and the newest controls beyond a reduced budget are revoked. The set
+// revision is bumped when anything was revoked or force is set (the
+// distributed protected scope changed). It returns the controls that stay.
+func (s *Service) reconcile(tx *store.Tx, target string, force bool, ch changed) ([]*actionRecord, error) {
+	now := s.now()
+	cfg, err := targets.Get(tx, target)
+	if err != nil {
+		return nil, err
+	}
+	var active []*actionRecord
+	if err := s.forActive(tx, target, func(rec *actionRecord) error { active = append(active, rec); return nil }); err != nil {
+		return nil, err
+	}
+	sort.SliceStable(active, func(i, j int) bool {
+		a, b := active[i].AuthorizedAt, active[j].AuthorizedAt
+		if a != nil && b != nil && !a.Equal(*b) {
+			return a.Before(*b)
+		}
+		return active[i].ActionID < active[j].ActionID
+	})
+	perGrant := map[string]int{}
+	total, impact := 0, 0.0
+	var keep, invalid []*actionRecord
+	for _, rec := range active {
+		reason, g := revalidate(tx, rec, cfg, now)
+		key := rec.Owner + "\x00" + rec.GrantID
+		if reason == "" && g != nil {
+			switch {
+			case perGrant[key] >= g.Constraints.MaxConcurrentActions:
+				reason = fmt.Sprintf("current grant revision allows %d concurrent actions", g.Constraints.MaxConcurrentActions)
+			case total >= cfg.Limits.MaxActiveControls:
+				reason = fmt.Sprintf("target now allows %d active controls", cfg.Limits.MaxActiveControls)
+			case impact+rec.ImpactCharged > cfg.Limits.MaxTotalImpactFraction+impactEpsilon:
+				reason = fmt.Sprintf("combined impact would exceed the target's %.3f", cfg.Limits.MaxTotalImpactFraction)
+			}
+		}
+		if reason != "" {
+			rec.EndReason = "authority changed: " + reason
+			invalid = append(invalid, rec)
+			continue
+		}
+		perGrant[key]++
+		total++
+		impact += rec.ImpactCharged
+		keep = append(keep, rec)
+	}
+	for _, rec := range invalid {
+		if err := s.transition(tx, rec, contract.StateRevoking, "platform", rec.EndReason); err != nil {
+			return nil, err
+		}
+	}
+	if len(invalid) > 0 || force {
+		if _, err := s.bumpSet(tx, target, ch); err != nil {
+			return nil, err
+		}
+	}
+	return keep, nil
+}
+
+// Reconcile revalidates the active controls on targets inside an authority
+// change (grant revision or revocation, principal revocation, target
+// configuration) so the change and its consequences commit together.
+// force bumps the set revision even if nothing was revoked, for changes to
+// distributed content such as the protected scope. Executors are woken
+// after the transaction commits.
+func (s *Service) Reconcile(tx *store.Tx, targets []string, force bool) error {
+	ch := changed{}
+	for _, target := range targets {
+		if _, err := s.reconcile(tx, target, force, ch); err != nil {
+			return err
+		}
+	}
+	tx.OnCommit(func() { s.notify(ch) })
+	return nil
+}
+
+// TargetsWithControlsBy lists targets on which owner has active controls.
+func TargetsWithControlsBy(tx *store.Tx, owner string) ([]string, error) {
+	seen := map[string]bool{}
+	var out []string
+	err := tx.ForEach(bucketActive, "", "", func(k string, _ []byte) error {
+		target := k[:strings.IndexByte(k, 0)]
+		if seen[target] {
+			return nil
+		}
+		rec, err := getAction(tx, k[len(target)+1:])
+		if err == nil && rec != nil && rec.Owner == owner {
+			seen[target] = true
+			out = append(out, target)
+		}
+		return err
+	})
+	return out, err
+}
+
+// PolicySet builds the desired set for target, revalidating every active
+// control first (see reconcile).
 func (s *Service) PolicySet(target string) (contract.PolicySet, error) {
 	var out contract.PolicySet
 	ch := changed{}
 	err := s.store.Update(func(tx *store.Tx) error {
 		now := s.now()
-		var invalid []*actionRecord
-		var keep []*actionRecord
-		if err := s.forActive(tx, target, func(rec *actionRecord) error {
-			if reason := revalidate(tx, rec, now); reason != "" {
-				rec.EndReason = reason
-				invalid = append(invalid, rec)
-				return nil
-			}
-			keep = append(keep, rec)
-			return nil
-		}); err != nil {
+		keep, err := s.reconcile(tx, target, false, ch)
+		if err != nil {
 			return err
-		}
-		for _, rec := range invalid {
-			if err := s.transition(tx, rec, contract.StateRevoking, "platform", rec.EndReason); err != nil {
-				return err
-			}
-		}
-		if len(invalid) > 0 {
-			if _, err := s.bumpSet(tx, target, ch); err != nil {
-				return err
-			}
 		}
 		var st setState
 		if _, err := tx.Get(bucketSets, target, &st); err != nil {
