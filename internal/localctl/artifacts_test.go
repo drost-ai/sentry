@@ -127,6 +127,29 @@ func TestComposePlanRefusesUnbindableInputs(t *testing.T) {
 	if _, err := BuildPlan(p); err == nil || !strings.Contains(err.Error(), "build.dockerfile") {
 		t.Fatalf("manifest without a declared Dockerfile: %v", err)
 	}
+	// PF-12 R2-03: BuildKit prefers <Dockerfile>.dockerignore over the
+	// context's file, so even a well-formed allowlist there is refused.
+	root, p = composeRepo(t)
+	copyFile(t, filepath.Join(root, ".dockerignore"), filepath.Join(root, "deploy", "compose", "Dockerfile.dockerignore"))
+	if _, err := BuildPlan(p); err == nil || !strings.Contains(err.Error(), "Dockerfile.dockerignore") {
+		t.Fatalf("Dockerfile-specific ignore file: %v", err)
+	}
+	for _, key := range []string{"env_file: extra.env", "additional_contexts:", "dockerfile_inline: FROM scratch"} {
+		root, p = composeRepo(t)
+		edit(t, filepath.Join(root, "deploy", "compose", "compose.yaml"), "  image: drost-sentry-dev:local\n", "  image: drost-sentry-dev:local\n  "+key+"\n")
+		if _, err := BuildPlan(p); err == nil || !strings.Contains(err.Error(), strings.Split(key, ":")[0]) {
+			t.Fatalf("manifest using %s: %v", key, err)
+		}
+	}
+}
+
+// Shell variables would override the applied compose.env (Compose prefers
+// them) or redirect Compose; the start environment drops them.
+func TestComposeEnvironmentIgnoresShellOverrides(t *testing.T) {
+	got := composeEnviron([]string{"PATH=/bin", "SENTRY_UID=0", "SENTRY_STATE=/", "COMPOSE_FILE=other.yaml", "DOCKER_HOST=unix:///var/run/docker.sock"})
+	if strings.Join(got, " ") != "PATH=/bin DOCKER_HOST=unix:///var/run/docker.sock" {
+		t.Fatalf("compose environment %v", got)
+	}
 }
 
 // Start refuses inputs that differ from the applied plan, in both modes,
@@ -151,6 +174,32 @@ func TestStartRefusesArtifactDrift(t *testing.T) {
 			t.Fatal(err)
 		}
 		if len(status.ArtifactDrift) != 1 || status.ArtifactDrift[0] != "compose-manifest" {
+			t.Fatalf("status drift %v", status.ArtifactDrift)
+		}
+	})
+	t.Run("compose_ignore_override", func(t *testing.T) {
+		// An override that appears after apply is refused at start and
+		// reported as drift (absent to present).
+		root, p := composeRepo(t)
+		plan, err := BuildPlan(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.MkdirAll(p.Layout().Root, 0o700)
+		if err := saveOwned(p, &Owned{Format: OwnedFormat, Installation: p.Installation, Mode: p.Mode, ProfileDigest: p.Digest(), Binaries: plan.Binaries, Artifacts: plan.Artifacts}); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "deploy", "compose", "Dockerfile.dockerignore"), []byte("internal/y/y.go\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := Start(p, io.Discard); err == nil || !strings.Contains(err.Error(), "Dockerfile.dockerignore") {
+			t.Fatalf("compose start with a Dockerfile-specific ignore file: %v", err)
+		}
+		status, err := Status(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(status.ArtifactDrift) != len(plan.Artifacts) {
 			t.Fatalf("status drift %v", status.ArtifactDrift)
 		}
 	})

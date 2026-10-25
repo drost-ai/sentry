@@ -17,7 +17,8 @@ import (
 // manifest (services, privileges, mounts, ports), the Dockerfile and the
 // build context the Dockerfile copies from. A reviewed plan binds these, so
 // changing any of them changes the plan digest, and start refuses to run
-// inputs that differ from the applied plan.
+// inputs that differ from the applied plan. Inputs the plan cannot bind are
+// refused, at plan and again at start, rather than left unbound.
 func composeArtifacts(p *Profile) (map[string]string, error) {
 	manifest := composeFile(p)
 	m, err := fileDigest(manifest)
@@ -34,6 +35,16 @@ func composeArtifacts(p *Profile) (map[string]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("compose Dockerfile: %w", err)
 	}
+	// BuildKit reads <Dockerfile>.dockerignore, next to the Dockerfile,
+	// instead of the context's .dockerignore when it exists; the legacy
+	// builder does not. The effective context would depend on the builder,
+	// so the plan binds only the context's allowlist and refuses the
+	// override.
+	if _, err := os.Lstat(dockerfile + ".dockerignore"); err == nil {
+		return nil, fmt.Errorf("%s overrides the build context's .dockerignore; the plan binds only the context's allowlist .dockerignore, so this override is not supported", filepath.Base(dockerfile)+".dockerignore")
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("compose Dockerfile ignore file: %w", err)
+	}
 	tree, err := contextDigest(ctxDir)
 	if err != nil {
 		return nil, err
@@ -45,9 +56,17 @@ func composeArtifacts(p *Profile) (map[string]string, error) {
 	}, nil
 }
 
+// unboundManifestKeys make Compose or the builder read inputs beyond the
+// manifest, the Dockerfile and its context (other files, inline or extra
+// build contexts, host secrets and agents). The manifest scanner does not
+// interpret them, so a manifest that uses one is refused.
+var unboundManifestKeys = []string{"dockerfile_inline", "additional_contexts", "include", "extends", "env_file", "secrets", "configs", "ssh"}
+
 // composeBuild reads build.context and build.dockerfile from the manifest.
 // Every service must build from the same declared context and Dockerfile;
-// anything else is not bindable and is refused.
+// anything else is not bindable and is refused. This is a line scanner for
+// the shipped manifest's shape, not a Compose interpreter: the manifest's
+// bytes are bound whole, and keys that pull in other inputs are refused.
 func composeBuild(manifest string) (context, dockerfile string, err error) {
 	f, err := os.Open(manifest)
 	if err != nil {
@@ -56,7 +75,15 @@ func composeBuild(manifest string) (context, dockerfile string, err error) {
 	defer f.Close()
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
+		line := strings.TrimPrefix(strings.TrimSpace(sc.Text()), "- ")
+		if strings.HasPrefix(line, "#") {
+			continue
+		}
+		for _, key := range unboundManifestKeys {
+			if strings.HasPrefix(line, key+":") {
+				return "", "", fmt.Errorf("compose manifest uses %s, which reads inputs the plan cannot bind; it is not supported", key)
+			}
+		}
 		for key, dst := range map[string]*string{"context:": &context, "dockerfile:": &dockerfile} {
 			if v, ok := strings.CutPrefix(line, key); ok {
 				v = strings.Trim(strings.TrimSpace(v), `"'`)

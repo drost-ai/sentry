@@ -376,8 +376,23 @@ func composeRun(p *Profile, out io.Writer, args ...string) error {
 	full := append([]string{"compose", "--project-name", ComposeProject, "-f", composeFile(p), "--env-file", filepath.Join(p.Layout().Root, "compose.env")}, args...)
 	cmd := exec.Command("docker", full...)
 	cmd.Stdout, cmd.Stderr = out, out
-	cmd.Env = append(os.Environ(), "COMPOSE_PROJECT_NAME="+ComposeProject)
+	cmd.Env = append(composeEnviron(os.Environ()), "COMPOSE_PROJECT_NAME="+ComposeProject)
 	return cmd.Run()
+}
+
+// composeEnviron drops inherited variables that would change what the
+// reviewed plan runs: a shell SENTRY_* value takes precedence over the
+// applied compose.env in manifest interpolation (user, mounts, ports), and
+// COMPOSE_* variables change which files and profiles Compose reads.
+func composeEnviron(env []string) []string {
+	var out []string
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "SENTRY_") || strings.HasPrefix(kv, "COMPOSE_") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
 }
 
 func composeStart(p *Profile, out io.Writer, start time.Time) error {
