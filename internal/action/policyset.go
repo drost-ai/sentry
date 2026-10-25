@@ -114,7 +114,7 @@ func (s *Service) reconcile(tx *store.Tx, target string, force bool, ch changed)
 		return active[i].ActionID < active[j].ActionID
 	})
 	perGrant := map[string]int{}
-	total, impact := 0, 0.0
+	total, impact, unknown := 0, 0.0, 0
 	var keep, invalid []*actionRecord
 	for _, rec := range active {
 		reason, g := revalidate(tx, rec, cfg, now)
@@ -127,6 +127,8 @@ func (s *Service) reconcile(tx *store.Tx, target string, force bool, ch changed)
 				reason = fmt.Sprintf("target now allows %d active controls", cfg.Limits.MaxActiveControls)
 			case impact+rec.ImpactCharged > cfg.Limits.MaxTotalImpactFraction+impactEpsilon:
 				reason = fmt.Sprintf("combined impact would exceed the target's %.3f", cfg.Limits.MaxTotalImpactFraction)
+			case rec.ImpactBasis == "unknown_waived" && unknown >= cfg.Limits.MaxUnknownImpactControls:
+				reason = fmt.Sprintf("target now admits %d controls with unknown impact", cfg.Limits.MaxUnknownImpactControls)
 			}
 		}
 		if reason != "" {
@@ -137,6 +139,9 @@ func (s *Service) reconcile(tx *store.Tx, target string, force bool, ch changed)
 		perGrant[key]++
 		total++
 		impact += rec.ImpactCharged
+		if rec.ImpactBasis == "unknown_waived" {
+			unknown++
+		}
 		keep = append(keep, rec)
 	}
 	for _, rec := range invalid {

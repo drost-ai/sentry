@@ -355,8 +355,22 @@ type ImpactPreview struct {
 	Baseline        BaselineImpact       `json:"baseline"`
 	Labeled         LabeledImpact        `json:"labeled"`
 	Protected       []ProtectedViolation `json:"protected_violations" schema:"maxItems=64"`
+	Budget          TargetBudget         `json:"target_budget"`
 	Inspection      string               `json:"inspection" schema:"enum=metadata_only"`
 	Method          string               `json:"method" schema:"maxLength=128"`
+}
+
+// TargetBudget is the target-wide budget in use, across every owner, when a
+// preview or decision was computed (excluding the control being decided).
+// Controls admitted with unknown impact are counted separately: their
+// exposure is unmeasured, not zero.
+type TargetBudget struct {
+	ActiveControls           int     `json:"active_controls" schema:"min=0"`
+	MaxActiveControls        int     `json:"max_active_controls" schema:"min=0"`
+	ChargedImpactFraction    float64 `json:"charged_impact_fraction"`
+	MaxTotalImpactFraction   float64 `json:"max_total_impact_fraction"`
+	UnknownImpactControls    int     `json:"unknown_impact_controls" schema:"min=0"`
+	MaxUnknownImpactControls int     `json:"max_unknown_impact_controls" schema:"min=0"`
 }
 
 // AppliedState is the executor's acknowledgment: the policy revision was
@@ -418,6 +432,7 @@ type Action struct {
 	GrantID             string         `json:"grant_id,omitempty" schema:"pattern=^gr_[a-z2-7]{26}$"`
 	GrantRevision       int            `json:"grant_revision,omitempty" schema:"min=1"`
 	Impact              *ImpactPreview `json:"impact,omitempty"`
+	ImpactBasis         string         `json:"impact_basis,omitempty" schema:"enum=measured|unknown_waived|not_charged"`
 	PolicyID            string         `json:"policy_id,omitempty" schema:"pattern=^po_[a-z2-7]{26}$"`
 	PolicyRevision      int            `json:"policy_revision,omitempty" schema:"min=1"`
 	CreatedAt           time.Time      `json:"created_at"`

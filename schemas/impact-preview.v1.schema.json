@@ -122,6 +122,9 @@
           "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
           "type": "string"
         },
+        "target_budget": {
+          "$ref": "#/$defs/TargetBudget"
+        },
         "type": {
           "enum": [
             "gateway.request_deny",
@@ -147,6 +150,7 @@
         "reasons",
         "state",
         "target",
+        "target_budget",
         "type",
         "valid_until"
       ],
@@ -228,6 +232,42 @@
         "matched",
         "route_id",
         "total"
+      ],
+      "type": "object"
+    },
+    "TargetBudget": {
+      "additionalProperties": false,
+      "properties": {
+        "active_controls": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "charged_impact_fraction": {
+          "type": "number"
+        },
+        "max_active_controls": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_total_impact_fraction": {
+          "type": "number"
+        },
+        "max_unknown_impact_controls": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unknown_impact_controls": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "active_controls",
+        "charged_impact_fraction",
+        "max_active_controls",
+        "max_total_impact_fraction",
+        "max_unknown_impact_controls",
+        "unknown_impact_controls"
       ],
       "type": "object"
     }

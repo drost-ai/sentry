@@ -362,7 +362,7 @@ func TestIncidentCitationMustBeCurrent(t *testing.T) {
 	}
 }
 
-func TestInsufficientBaselineFollowsGrantPolicy(t *testing.T) {
+func TestUnknownImpactNeedsGrantAllowAndTargetWaiver(t *testing.T) {
 	env := testenv.Start(t, testenv.Options{})
 	configure(t, env, targetConfig("demo-web"))
 	g1 := grant(t, env, "defender", nil)
@@ -374,9 +374,40 @@ func TestInsufficientBaselineFollowsGrantPolicy(t *testing.T) {
 	if r.code() != contract.ErrImpactInsufficient {
 		t.Fatalf("insufficient baseline with deny policy: %d %s", r.status, r.body)
 	}
+	// PF-12 lead decision: unknown impact is not zero impact. A grant-level
+	// allow is not enough; the target must explicitly waive its impact
+	// budget for a bounded number of unknown-impact controls.
+	r, _ = w.attempt(t, attempt{token: w.tok("defender-2"), grant: g2, deny: denyPredicate()})
+	if r.code() != contract.ErrImpactInsufficient || !strings.Contains(string(r.body), "target admits 0") {
+		t.Fatalf("insufficient baseline with a grant allow but no target waiver: %d %s", r.status, r.body)
+	}
+	cfg := targetConfig("demo-web")
+	cfg.Revision = 1
+	cfg.Limits.MaxUnknownImpactControls = 1
+	configure(t, env, cfg)
 	r, a := w.attempt(t, attempt{token: w.tok("defender-2"), grant: g2, deny: denyPredicate()})
-	if r.status != 201 || a.Impact.State != "insufficient" {
-		t.Fatalf("insufficient baseline with allow policy: %d %s", r.status, r.body)
+	if r.status != 201 || a.Impact.State != "insufficient" || a.ImpactBasis != "unknown_waived" || a.Impact.Budget.MaxUnknownImpactControls != 1 {
+		t.Fatalf("insufficient baseline with grant allow and target waiver: %d %s", r.status, r.body)
+	}
+	// The waiver is a bound, and unknown exposure is reported, not zeroed.
+	other := &contract.RequestPredicate{Route: &contract.RouteSelector{RouteID: "root"}, Headers: []contract.FieldCondition{{Name: "x-other", Op: "present"}}}
+	r, _ = w.attempt(t, attempt{token: w.tok("defender-2"), grant: g2, deny: other})
+	if r.code() != contract.ErrImpactInsufficient || !strings.Contains(string(r.body), "admits 1 active controls with unknown impact and has 1") {
+		t.Fatalf("second unknown-impact control: %d %s", r.status, r.body)
+	}
+	var preview contract.ImpactPreview
+	pr := call(t, env, w.tok("defender-2"), "POST", "/v1/actions/preview", contract.PreviewRequest{Type: contract.ActionRequestDeny, Target: "demo-web", Deny: other})
+	json.Unmarshal(pr.body, &preview)
+	if preview.Budget.UnknownImpactControls != 1 || preview.Budget.ChargedImpactFraction != 0 || preview.Budget.ActiveControls != 1 {
+		t.Fatalf("preview budget %+v", preview.Budget)
+	}
+	// Withdrawing the waiver revokes the control it admitted.
+	cfg.Revision = 2
+	cfg.Limits.MaxUnknownImpactControls = 0
+	configure(t, env, cfg)
+	got, err := env.Platform.Actions.Get(env.Principals["defender-2"], a.ActionID)
+	if err != nil || got.State != contract.StateRevoking || !strings.Contains(got.EndReason, "unknown impact") {
+		t.Fatalf("after the waiver was withdrawn: %s %q %v", got.State, got.EndReason, err)
 	}
 }
 

@@ -18,6 +18,7 @@
     "max_active_controls": 8,
     "max_actions_per_hour": 60,
     "max_total_impact_fraction": 0.5,
+    "max_unknown_impact_controls": 0,
     "min_baseline_samples": 5,
     "max_baseline_age_seconds": 3600,
     "baseline_window_seconds": 3600,

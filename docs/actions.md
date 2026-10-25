@@ -38,10 +38,10 @@ claim. Nothing the agent says can label its own predicate as low impact.
 | Impact is **recomputed now** (the stored preview is only a reference) | — |
 | Renewing or exempting another owner's control requires `action.release_others` | `ownership_conflict` |
 | Enforce deny: explicit protected route/method or a canary sample match | `protected_target` |
-| Enforce deny: insufficient/stale baseline under `on_insufficient_baseline: deny` | `impact_baseline_insufficient` |
+| Enforce deny: insufficient/stale baseline (unknown impact) under `on_insufficient_baseline: deny`, or without room in the target's explicit `max_unknown_impact_controls` waiver | `impact_baseline_insufficient` |
 | Enforce deny: matched fraction > grant maximum (sufficient baseline), or labeled benign matches > grant maximum | `impact_limit_exceeded` |
 | Concurrent active controls: per grant, and target-wide across all clients | `concurrent_action_budget_exceeded` |
-| Combined matched fraction of active enforce denies on the target | `impact_limit_exceeded` |
+| Combined matched fraction of active enforce denies on the target (measured controls only; unknown-impact controls are counted separately, never as zero) | `impact_limit_exceeded` |
 | Actions per hour: per grant, and target-wide (renewals count) | `action_rate_exceeded` |
 | Same idempotency key: same request → same action; different request → conflict | `idempotency_conflict` |
 
@@ -71,10 +71,28 @@ States: `sufficient`, `insufficient` (fewer than `min_baseline_samples`),
 `stale` (newest older than `max_baseline_age_seconds`). Recent traffic is not
 assumed benign and the estimate is not a prediction; an attacker flooding
 matching traffic raises the fraction rather than hiding impact, and sparse
-baselines never count as zero impact. Under `on_insufficient_baseline: allow`
-the fraction limit is not applied (the fraction is meaningless), but protected
-targets and labeled samples still are, and the action records the baseline
-state.
+baselines never count as zero impact.
+
+### Unknown impact (PF-12 lead decision)
+
+An enforce deny whose baseline is `insufficient` or `stale` has **unknown**
+impact. Unknown impact is not zero impact, so it is never charged as 0 against
+the target's `max_total_impact_fraction`. Such a control needs two independent
+authorizations:
+
+1. the grant's `on_insufficient_baseline: allow` (the agent's delegation), and
+2. an explicit operator waiver in target policy:
+   `limits.max_unknown_impact_controls` bounds how many active controls with
+   unknown impact the target admits across all clients. The default is 0 (no
+   waiver).
+
+The grant's traffic-fraction limit is not applied to an unknown fraction;
+protected targets and labeled samples still are. The action records
+`impact_basis: unknown_waived` (otherwise `measured`, or `not_charged` for
+simulate and exemptions), and every preview and decision reports the target
+budget in use, including `unknown_impact_controls`, as unknown exposure.
+Lowering the waiver revokes the newest unknown-impact controls beyond it
+(`TestUnknownImpactNeedsGrantAllowAndTargetWaiver`).
 
 ## Protected scope
 
@@ -136,7 +154,7 @@ beginning `authority changed:` and is never distributed again.
 | Cited evidence meets `min_evidence_durability` and was within `max_evidence_age_seconds` at the original decision instant | current grant revision |
 | Enforce deny: no explicit protected route/method or canary match; labeled benign matches ≤ grant maximum | **current** target configuration |
 | Enforce deny: baseline state allowed by `on_insufficient_baseline`; matched fraction (as measured at admission) ≤ `max_impact_fraction` | current grant revision |
-| Shared budgets: the grant's concurrent actions, the target's active controls and combined impact | re-added in authorization order; the newest controls beyond a reduced budget are revoked |
+| Shared budgets: the grant's concurrent actions, the target's active controls, combined measured impact and unknown-impact waiver | re-added in authorization order; the newest controls beyond a reduced budget are revoked |
 
 Two admission checks are deliberately not repeated, and that is the product
 contract: the hourly action rate bounds how often controls are *created*,

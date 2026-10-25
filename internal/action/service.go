@@ -332,6 +332,9 @@ func (s *Service) Preview(p contract.Principal, req contract.PreviewRequest) (co
 		if err != nil {
 			return err
 		}
+		if out.Budget, err = s.targetBudget(tx, cfg, ""); err != nil {
+			return err
+		}
 		out.PreviewID = contract.NewID("ip")
 		return tx.Put(bucketPreviews, out.PreviewID, storedPreview{ImpactPreview: out, Principal: p.PrincipalID})
 	})
@@ -589,17 +592,21 @@ func (s *Service) authorize(tx *store.Tx, p contract.Principal, rec *actionRecor
 	}
 
 	// Budgets, computed over every owner's active actions on the target.
-	activeTarget, activeGrant := 0, 0
-	totalImpact := 0.0
+	exclude := ""
+	if renewed != nil {
+		exclude = renewed.ActionID
+	}
+	budget, err := s.targetBudget(tx, cfg, exclude)
+	if err != nil {
+		return deny(err)
+	}
+	impact.Budget = budget
+	activeTarget, totalImpact := budget.ActiveControls, budget.ChargedImpactFraction
+	activeGrant := 0
 	err = s.forActive(tx, req.Target, func(a *actionRecord) error {
-		if renewed != nil && a.ActionID == renewed.ActionID {
-			return nil
-		}
-		activeTarget++
-		if a.Owner == p.PrincipalID && a.GrantID == grant.GrantID {
+		if a.ActionID != exclude && a.Owner == p.PrincipalID && a.GrantID == grant.GrantID {
 			activeGrant++
 		}
-		totalImpact += a.ImpactCharged
 		return nil
 	})
 	if err != nil {
@@ -611,10 +618,18 @@ func (s *Service) authorize(tx *store.Tx, p contract.Principal, rec *actionRecor
 	if activeTarget >= cfg.Limits.MaxActiveControls {
 		return contract.Errorf(contract.ErrConcurrencyExceeded, "target allows %d active controls across all clients", cfg.Limits.MaxActiveControls)
 	}
-	charge := 0.0
+	charge, basis := 0.0, "not_charged"
 	if req.Type == contract.ActionRequestDeny && req.Mode == contract.ModeEnforce {
 		if impact.State == "sufficient" {
-			charge = impact.Baseline.MatchedFraction
+			charge, basis = impact.Baseline.MatchedFraction, "measured"
+		} else {
+			// Unknown impact is not zero impact. The grant allowed acting
+			// without a sufficient baseline; the target must also waive its
+			// impact budget for such controls, explicitly and boundedly.
+			if budget.UnknownImpactControls >= cfg.Limits.MaxUnknownImpactControls {
+				return contract.Errorf(contract.ErrImpactInsufficient, "impact is unknown (baseline %s); the target admits %d active controls with unknown impact and has %d", impact.State, cfg.Limits.MaxUnknownImpactControls, budget.UnknownImpactControls)
+			}
+			basis = "unknown_waived"
 		}
 		if totalImpact+charge > cfg.Limits.MaxTotalImpactFraction {
 			return contract.Errorf(contract.ErrImpactExceeded, "combined impact of active controls would be %.3f; the target allows %.3f", totalImpact+charge, cfg.Limits.MaxTotalImpactFraction)
@@ -666,7 +681,7 @@ func (s *Service) authorize(tx *store.Tx, p contract.Principal, rec *actionRecor
 	rec.ExpiresAt = &expires
 	rec.AuthorizedAt = &now
 	rec.GrantID, rec.GrantRevision = grant.GrantID, grant.Revision
-	rec.ImpactCharged = charge
+	rec.ImpactCharged, rec.ImpactBasis = charge, basis
 	if req.Mode == contract.ModeSimulate {
 		rec.Verification = &contract.Verification{Format: contract.FormatVerification, State: "not_applicable", Method: "simulate_no_traffic_effect", Probes: []contract.ProbeObservation{}, Note: "simulate mode records would_deny decisions and changes no traffic"}
 	}
@@ -707,6 +722,24 @@ func impactBounds(grant contract.Grant, impact *contract.ImpactPreview) *contrac
 		return contract.Errorf(contract.ErrImpactExceeded, "predicate matches %d labeled benign samples; the grant allows %d", len(impact.Labeled.BenignMatched), grant.Constraints.MaxBenignLabelMatches)
 	}
 	return nil
+}
+
+// targetBudget sums the target-wide budget over every owner's active
+// controls, except exclude (a control being renewed).
+func (s *Service) targetBudget(tx *store.Tx, cfg contract.TargetConfig, exclude string) (contract.TargetBudget, error) {
+	b := contract.TargetBudget{MaxActiveControls: cfg.Limits.MaxActiveControls, MaxTotalImpactFraction: cfg.Limits.MaxTotalImpactFraction, MaxUnknownImpactControls: cfg.Limits.MaxUnknownImpactControls}
+	err := s.forActive(tx, cfg.Target, func(a *actionRecord) error {
+		if a.ActionID == exclude {
+			return nil
+		}
+		b.ActiveControls++
+		b.ChargedImpactFraction += a.ImpactCharged
+		if a.ImpactBasis == "unknown_waived" {
+			b.UnknownImpactControls++
+		}
+		return nil
+	})
+	return b, err
 }
 
 func hasReleaseOthers(tx *store.Tx, p contract.Principal, target string, now time.Time) bool {

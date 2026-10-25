@@ -33,14 +33,22 @@ func (r RouteDef) Validate() error {
 
 // TargetLimits are platform-owned, target-wide budgets shared by every
 // client. They bound combined effect across concurrent agents.
+//
+// An enforce deny whose impact baseline is insufficient or stale has unknown
+// impact, which is not zero impact: it cannot be charged against
+// max_total_impact_fraction. Such a control is admitted only under an
+// explicit target waiver, MaxUnknownImpactControls (default 0: none), in
+// addition to the grant's on_insufficient_baseline: allow, and it is counted
+// and reported separately as unknown exposure.
 type TargetLimits struct {
-	MaxActiveControls      int     `json:"max_active_controls" schema:"min=0;max=256"`
-	MaxActionsPerHour      int     `json:"max_actions_per_hour" schema:"min=0;max=10000"`
-	MaxTotalImpactFraction float64 `json:"max_total_impact_fraction"`
-	MinBaselineSamples     int     `json:"min_baseline_samples" schema:"min=0;max=100000"`
-	MaxBaselineAgeSeconds  int     `json:"max_baseline_age_seconds" schema:"min=1;max=604800"`
-	BaselineWindowSeconds  int     `json:"baseline_window_seconds" schema:"min=1;max=604800"`
-	MaxBaselineSamples     int     `json:"max_baseline_samples" schema:"min=1;max=20000"`
+	MaxActiveControls        int     `json:"max_active_controls" schema:"min=0;max=256"`
+	MaxActionsPerHour        int     `json:"max_actions_per_hour" schema:"min=0;max=10000"`
+	MaxTotalImpactFraction   float64 `json:"max_total_impact_fraction"`
+	MaxUnknownImpactControls int     `json:"max_unknown_impact_controls" schema:"min=0;max=256"`
+	MinBaselineSamples       int     `json:"min_baseline_samples" schema:"min=0;max=100000"`
+	MaxBaselineAgeSeconds    int     `json:"max_baseline_age_seconds" schema:"min=1;max=604800"`
+	BaselineWindowSeconds    int     `json:"baseline_window_seconds" schema:"min=1;max=604800"`
+	MaxBaselineSamples       int     `json:"max_baseline_samples" schema:"min=1;max=20000"`
 }
 
 // CanarySample is a platform-owned labeled request shape that must keep
