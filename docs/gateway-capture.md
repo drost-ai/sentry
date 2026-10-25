@@ -116,3 +116,59 @@ It holds a producer token, an executor token and the probe key. It cannot read
 evidence through the API, create actions, administer the platform or open the
 platform catalog; `internal/architecture` fails the build if its binary links
 those packages.
+
+## Listeners and client identity (E02)
+
+An E02 gateway configuration (`drost.sentry.gateway-config.v2`) lists typed
+listeners instead of one `listen` address. Every record an E02 gateway writes
+is `drost.sentry.producer-record.v2`; the contract is in
+[e02-edge-contract.md](e02-edge-contract.md#32-connection-and-client-identity-provenance-v2).
+
+| Listener `kind` | Accepts | Client identity |
+| --- | --- | --- |
+| `direct` | Any peer (loopback unless `allow_non_loopback_listen`) | The socket peer |
+| `proxy_v2` | Only peers in `allowed_senders`; each connection must start with a PROXY protocol v2 header (at most `max_proxy_header_bytes`, default 512, within `proxy_header_timeout_ms`, default 3000) | The asserted TCP source; `LOCAL`, `UNSPEC` and `UNIX` headers are unresolved |
+| `l7_trusted` | Any peer; requests from `trusted_proxies` that carry the proxy's origin token (`Sentry-Origin-Auth`, compared by SHA-256 digest) are evaluated | The rightmost element of exactly one `X-Forwarded-For` line; missing, multiple, obfuscated or invalid elements are unresolved |
+
+The gateway performs the TLS handshake (when a listener has `tls`) before
+`net/http` sees the connection, and hands the resulting `*tls.Conn` to the
+HTTP server, so HTTP/2 negotiation and TLS state behave exactly as with
+`net/http` alone. The actual socket peer is recorded before any PROXY or
+header processing and is never replaced.
+
+A peer that is not a trusted proxy, or a trusted address without the origin
+token, never resolves a client from forwarding headers: those headers stay
+encrypted claims. A known proxy that does not supply a valid assertion
+yields an **unresolved** identity with its reason; the proxy's own address is
+never used as the client. Unresolved requests group per connection
+(`unresolved:<connection_id>`), never as one source.
+
+The origin token is a Sentry credential: the gateway removes the header
+before policy evaluation, recording and forwarding, and records only
+`origin_auth: verified|missing|invalid`. The token file must be owner-only
+and at least 32 characters.
+
+### Connection records
+
+Connections that produce no HTTP transaction are recorded as `connection`
+records (metadata only, no payload bytes): refused PROXY senders, invalid or
+oversized PROXY headers, failed TLS handshakes (with an error class such as
+`not_tls`, `client_offered_unsupported_versions`, `handshake_timeout`),
+connections that sent nothing after setup (`no_request`) and connections
+whose bytes never became a request (`no_request_parsed`: parser rejection,
+incomplete request or header timeout). At most 50 per second (burst 200) are
+sealed; the rest are counted in a `connection_records_suppressed` capture
+gap.
+
+The fixtures that exercise these listeners (`internal/fixture/edge.go`: a
+PROXY v2 sender and an authenticated L7 proxy) are local simulations. They
+qualify no cloud load balancer, CDN or ingress.
+
+### Upgrades
+
+Upgrade the platform before its gateways. An E02 gateway checks that the
+platform accepts `producer-record.v2` before delivering; against an older
+platform its records wait in the spool instead of being rejected. Records an
+E01 gateway sealed (v1) and that are still pending deliver after the gateway
+upgrade with their v1 format and meaning.
+

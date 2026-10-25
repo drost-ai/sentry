@@ -15,10 +15,8 @@ package capture
 import (
 	"bufio"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
-	"encoding/base32"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -32,6 +30,7 @@ import (
 	"time"
 
 	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/gateway/listener"
 	"github.com/drost-ai/sentry/internal/gateway/spool"
 )
 
@@ -130,23 +129,31 @@ func (m *Middleware) Wait() { m.sealing.Wait() }
 
 type ctxKey int
 
-const (
-	connKey ctxKey = iota
-	txKey
-)
+const txKey ctxKey = iota
 
-type connInfo struct {
-	id    string
-	local string
+// peer describes the connection and client of one request: from the
+// connection layer when the gateway's listeners accepted it, otherwise (a
+// handler used directly) the socket peer as a direct identity.
+type peer struct {
+	conn      contract.Connection
+	identity  contract.ClientIdentity
+	streamSeq int
 }
 
-var lowerB32 = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
-
-// ConnContext attaches a connection identity; install as http.Server.ConnContext.
-func ConnContext(ctx context.Context, c net.Conn) context.Context {
-	var b [16]byte
-	rand.Read(b[:])
-	return context.WithValue(ctx, connKey, &connInfo{id: lowerB32.EncodeToString(b[:]), local: c.LocalAddr().String()})
+// peerOf resolves the request's connection and client identity. For a
+// trusted L7 listener it also removes the proxy's origin token from r.
+func peerOf(r *http.Request) peer {
+	if m := listener.FromContext(r.Context()); m != nil {
+		identity, originAuth := listener.Resolve(m, r.Header)
+		conn := m.Connection()
+		conn.OriginAuth = originAuth
+		return peer{conn: conn, identity: identity, streamSeq: m.NextStream()}
+	}
+	ip, port, _ := net.SplitHostPort(r.RemoteAddr)
+	return peer{
+		conn:     contract.Connection{ConnectionID: listener.NewConnID(), PeerAddress: r.RemoteAddr, PeerIP: ip, PeerPort: port},
+		identity: contract.ClientIdentity{Method: contract.MethodDirect, TrustRule: contract.DirectTrustRule, IP: ip, Resolution: contract.ResolutionResolved},
+	}
 }
 
 // txState is shared with the upstream transport through the request context.
@@ -214,6 +221,7 @@ func writeSentry(w http.ResponseWriter, status int, reason, policy string, revis
 func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	observed := time.Now().UTC()
 	m.Stats.Requests.Add(1)
+	pr := peerOf(r)
 	rawPath, rawQuery, _ := contract.RequestTargetPath(r.RequestURI)
 	pathRes := contract.CanonicalPath(rawPath)
 	queryRes := contract.CanonicalQuery(rawQuery)
@@ -300,7 +308,7 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	} else {
 		end = tap.finish(nil, time.Millisecond, 0, true)
 	}
-	rec := m.buildRecord(r, headers, observed, declared, expectContinue, tap, end, earlyBlock, resp, st, decision, probe, pathRes, queryRes, aborted, disposition)
+	rec := m.buildRecord(r, pr, headers, observed, declared, expectContinue, tap, end, earlyBlock, resp, st, decision, probe, pathRes, queryRes, aborted, disposition)
 	trailersAfter := responseTrailers(resp)
 	if len(trailersAfter) > 0 {
 		rec.HTTP.Response.Trailers = trailersAfter
@@ -393,14 +401,9 @@ func (m *Middleware) serveUncaptured(w http.ResponseWriter, r *http.Request, rea
 	m.next.ServeHTTP(w, r)
 }
 
-func (m *Middleware) buildRecord(r *http.Request, headers http.Header, observed time.Time, declared int64, expectContinue bool, tap *bodyTap, end string, earlyBlock bool, resp *responseTap, st *txState, decision Decision, probe *contract.Probe, pathRes contract.PathResult, queryRes contract.QueryResult, aborted bool, disposition string) contract.ProducerRecord {
+func (m *Middleware) buildRecord(r *http.Request, pr peer, headers http.Header, observed time.Time, declared int64, expectContinue bool, tap *bodyTap, end string, earlyBlock bool, resp *responseTap, st *txState, decision Decision, probe *contract.Probe, pathRes contract.PathResult, queryRes contract.QueryResult, aborted bool, disposition string) contract.ProducerRecord {
 	completed := time.Now().UTC()
 	var reasons []string
-	conn := connInfo{}
-	if ci, ok := r.Context().Value(connKey).(*connInfo); ok {
-		conn = *ci
-	}
-	peerIP, peerPort, _ := net.SplitHostPort(r.RemoteAddr)
 	claims := map[string][]string{}
 	for _, name := range ClaimHeaders {
 		if v := headers.Values(name); len(v) > 0 {
@@ -408,10 +411,15 @@ func (m *Middleware) buildRecord(r *http.Request, headers http.Header, observed 
 		}
 	}
 	scheme := "http"
-	var tlsInfo *contract.TLSInfo
+	conn := pr.conn
 	if r.TLS != nil {
 		scheme = "https"
-		tlsInfo = &contract.TLSInfo{Version: tls.VersionName(r.TLS.Version), CipherSuite: tls.CipherSuiteName(r.TLS.CipherSuite), ServerName: r.TLS.ServerName, NegotiatedALPN: r.TLS.NegotiatedProtocol, ClientCertPresent: len(r.TLS.PeerCertificates) > 0, Observed: "local"}
+		conn.TLS = &contract.TLSInfo{Version: tls.VersionName(r.TLS.Version), CipherSuite: tls.CipherSuiteName(r.TLS.CipherSuite), ServerName: r.TLS.ServerName,
+			NegotiatedALPN: r.TLS.NegotiatedProtocol, ClientCertPresent: len(r.TLS.PeerCertificates) > 0, ClientCertVerified: len(r.TLS.VerifiedChains) > 0, Observed: "local"}
+		if len(r.TLS.PeerCertificates) > 0 {
+			sum := sha256.Sum256(r.TLS.PeerCertificates[0].Raw)
+			conn.TLS.ClientCertSHA256 = hex.EncodeToString(sum[:])
+		}
 	}
 
 	// Request body accounting.
@@ -530,16 +538,17 @@ func (m *Middleware) buildRecord(r *http.Request, headers http.Header, observed 
 		completeness.Reasons = reasons
 	}
 	return contract.ProducerRecord{
-		Format:        contract.FormatProducerRecord,
+		Format:        contract.FormatProducerRecordV2,
 		Kind:          contract.KindHTTPTransaction,
 		CapturePolicy: m.cfg.CapturePolicy,
 		ObservedAt:    observed,
 		CompletedAt:   completed,
 		Completeness:  completeness,
 		HTTP: &contract.HTTPTransaction{
-			Connection:      contract.Connection{ConnectionID: conn.id, PeerAddress: r.RemoteAddr, PeerIP: peerIP, PeerPort: peerPort, LocalAddress: conn.local, TLS: tlsInfo},
-			ClientIdentity:  contract.ClientIdentity{Method: "direct", TrustRule: "direct-edge-v1", IP: peerIP},
+			Connection:      conn,
+			ClientIdentity:  pr.identity,
 			ForwardedClaims: nilIfEmpty(claims),
+			StreamSeq:       pr.streamSeq,
 			Request: contract.HTTPRequest{
 				Method: r.Method, Scheme: scheme, Host: r.Host, RequestURI: r.RequestURI, Proto: r.Proto,
 				Headers: map[string][]string(headers), Trailers: trailers, TransferEncoding: r.TransferEncoding,

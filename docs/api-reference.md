@@ -111,15 +111,15 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `evidence.remote_archive` | evidence | unavailable | No S3/GCS/object archive in E01; archive state is always local_only and remote_committed is never reported. |
 | `evidence.incremental_stream_segments` | evidence | unavailable | Open long-lived transactions are published when they end, not as incrementally sealed live segments. |
 | `evidence.protocol_stream` | evidence | unavailable | Decrypted protocol-stream (pre-parser) capture is not implemented. |
-| `evidence.transport_capture` | evidence | unavailable | Packet/handshake capture is not implemented; failed TLS handshakes and pre-parser rejections produce no record. |
+| `evidence.transport_capture` | evidence | unavailable | Packet capture is not implemented; handshake outcomes are recorded as connection metadata only (evidence.connection_records). |
 | `evidence.kernel_process_flow_audit` | evidence | unavailable | No kernel, process, flow, log or Kubernetes audit sensors exist in E01. |
 | `capture.http1_direct_edge` | capture | implemented | HTTP/1.1 direct-edge profile: actual socket peer is the client identity; forwarded headers are recorded as untrusted claims. |
 | `capture.tls_local_test` | capture | implemented | Optional TLS listener with operator-supplied certificate for local testing; no ACME or certificate management. |
 | `capture.http_upgrade` | capture | implemented | HTTP/1.1 Upgrade (101) connections are relayed and both byte directions recorded until close; tested with a synthetic echo protocol. WebSocket frames would be relayed and recorded opaquely, not parsed. |
-| `capture.pre_parser_failures` | capture | unavailable | Requests rejected by the HTTP parser and failed TLS handshakes are not recorded. |
+| `capture.pre_parser_failures` | capture | implemented | Failed TLS handshakes, refused PROXY senders and invalid headers, and connections where no request reached a handler are recorded as connection metadata (evidence.connection_records); the rejected bytes themselves are not captured (evidence.protocol_stream is unavailable). |
 | `capture.http2` | capture | unavailable | HTTP/2 is not offered by the gateway listener in E01 (E02). |
 | `capture.http3` | capture | unavailable | HTTP/3/QUIC is not offered. |
-| `capture.trusted_proxy` | capture | unavailable | PROXY protocol and trusted forwarded-header resolution are rejected at configuration time (E02). |
+| `capture.trusted_proxy` | capture | implemented | Superseded by capture.proxy_protocol_v2 and capture.trusted_l7_header; untrusted forwarding headers remain claims. |
 | `detection.generic_http_rules` | detection | implemented | Deterministic generic HTTP rules with stable incident revisions and durable escalation events. |
 | `api.events_cursor` | api | implemented | Durable journal with independent resumable cursors and long-poll; at-least-once delivery with stable event IDs. |
 | `api.request_features` | api | implemented | Projected metadata features with approved route IDs and opaque target-scoped value handles. |
@@ -140,15 +140,15 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `deployment.kubernetes` | deployment | unavailable | No Kubernetes or cloud deployment in E01. |
 | `agents.ai_reasoning` | agents | unavailable | Sentry contains no model, prompt or reasoning code; agents are external principals. |
 | `capture.tls_direct_edge` | capture | unavailable | E02 EC-05: direct TLS edge with operator-supplied certificate, reload, client-certificate policy and verified upstream TLS. |
-| `capture.proxy_protocol_v2` | capture | unavailable | E02 EC-03: restricted PROXY protocol v2 listener with an allow-listed sender (local fixture; no provider NLB qualified). |
-| `capture.trusted_l7_header` | capture | unavailable | E02 EC-03: one authenticated trusted L7 proxy, single X-Forwarded-For line append convention (local fixture; no ALB/CDN qualified). |
+| `capture.proxy_protocol_v2` | capture | implemented | Restricted PROXY protocol v2 listener: only allow-listed senders, bounded header size and time, actual peer kept, asserted source resolves the client; LOCAL/UNSPEC/UNIX are unresolved. Exercised with a local sender fixture (simulation); no provider NLB is qualified. |
+| `capture.trusted_l7_header` | capture | implemented | One trusted L7 proxy, authenticated by an origin token as well as its address; the rightmost element of a single X-Forwarded-For line resolves the client; missing, invalid or contradictory assertions are unresolved. Exercised with a local L7 proxy fixture (simulation); no ALB/CDN is qualified. |
 | `capture.h2c` | capture | unavailable | Cleartext HTTP/2 is not offered by any listener. |
 | `capture.websocket_over_http2` | capture | unavailable | RFC 8441 extended CONNECT is not advertised; WebSocket upgrades use HTTP/1.1. |
 | `capture.ipv6` | capture | unqualified | Parsers normalize IPv6 and IPv4-mapped addresses; no IPv6 end-to-end qualification. |
 | `capture.upstream_attempts` | capture | unavailable | E02 EC-06: generated request IDs and every observed upstream attempt and retry. |
 | `capture.endpoint_snapshots` | capture | unavailable | E02 EC-06: immutable static endpoint snapshots with asserted metadata; no Kubernetes discovery. |
 | `capture.ingress_receipts` | capture | unavailable | E02 EC-06: authenticated attempt receipts from a retained ingress (local fixture). |
-| `evidence.connection_records` | evidence | unavailable | E02 EC-02/EC-03: metadata records for connections without HTTP transactions (failed TLS handshakes, refused senders, invalid PROXY headers, parser rejections); no payload bytes. |
+| `evidence.connection_records` | evidence | implemented | Metadata records for connections without HTTP transactions: failed TLS handshakes, refused PROXY senders, invalid PROXY headers, and connections where no request reached a handler. No payload bytes; rate-limited (50/s, burst 200) with the excess counted in a capture gap. |
 | `detection.qualified_source_grouping` | detection | unavailable | E02 EC-04: incidents group by qualified client identity; unresolved sources group per connection. |
 | `api.transactions` | api | unavailable | E02 EC-07: live transaction manifests and verified range reads of committed segments. |
 | `api.body_features` | api | unavailable | E02 EC-08: bounded body traits, form field handles and body fragment handles. |
@@ -162,6 +162,7 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 ## Schema formats
 
 - `drost.sentry.producer-record.v1`
+- `drost.sentry.producer-record.v2`
 - `drost.sentry.observation.v1`
 - `drost.sentry.raw-evidence.v1`
 - `drost.sentry.event.v1`
@@ -179,3 +180,8 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 - `drost.sentry.capabilities.v1`
 - `drost.sentry.metadata-predicate.v1`
 - `drost.sentry.http-canon.v1`
+- `drost.sentry.action-request.v2`
+- `drost.sentry.target-config.v2`
+- `drost.sentry.executor-ack.v2`
+- `drost.sentry.gateway-membership.v1`
+- `drost.sentry.request-predicate.v2`

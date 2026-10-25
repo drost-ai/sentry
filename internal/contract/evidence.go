@@ -379,7 +379,7 @@ type HTTPTransaction struct {
 // transactions that were open when a gateway process stopped
 // (abandoned_in_flight). Their content is lost; the gap makes that explicit.
 type CaptureGap struct {
-	Reason            string    `json:"reason" schema:"enum=spool_capacity|spool_write_error|abandoned_in_flight"`
+	Reason            string    `json:"reason" schema:"enum=spool_capacity|spool_write_error|abandoned_in_flight|connection_records_suppressed"`
 	FirstAt           time.Time `json:"first_at"`
 	LastAt            time.Time `json:"last_at"`
 	Requests          int64     `json:"requests" schema:"min=0"`

@@ -72,13 +72,19 @@ func TestUnimplementedEdgeFeaturesFailExplicitly(t *testing.T) {
 	var cfg contract.TargetConfig
 	env.AdminClient().Do(context.Background(), "GET", "/v1/admin/targets/demo-web", nil, &cfg)
 	cfg.Format = contract.FormatTargetConfigV2
-	cfg.ClientIdentity = &contract.TrustPolicy{RuleID: "edge-proxy", Revision: 1, Profile: contract.TrustProxyV2, TrustedSenders: []string{"192.0.2.0/24"}}
+	cfg.BodyInspection = &contract.BodyInspectionPolicy{MaxInspectBytes: 4096}
 	if r := admin.do("PUT", "/v1/admin/targets/demo-web", cfg); r.code() != contract.ErrCapabilityUnavailable {
+		t.Errorf("target config with body inspection: %d %s", r.Status, r.Body)
+	}
+	// A proxy trust rule is implemented (EC-03) and accepted.
+	cfg.BodyInspection = nil
+	cfg.ClientIdentity = &contract.TrustPolicy{RuleID: "edge-proxy", Revision: 1, Profile: contract.TrustProxyV2, TrustedSenders: []string{"192.0.2.0/24"}}
+	if r := admin.do("PUT", "/v1/admin/targets/demo-web", cfg); r.Status != 200 {
 		t.Errorf("target config with proxy_v2 identity: %d %s", r.Status, r.Body)
 	}
 
-	// A producer cannot commit an open-stage or connection record before
-	// the platform processes those kinds.
+	// A producer cannot commit an open-stage record before the platform
+	// processes live transactions.
 	producer := apiclient.New(env.PlatformURL(), env.Tokens["gw-1-producer"], nil)
 	epoch := contract.NewEpoch()
 	if _, err := producer.RegisterEpoch(context.Background(), epoch); err != nil {
@@ -101,9 +107,11 @@ func TestUnimplementedEdgeFeaturesFailExplicitly(t *testing.T) {
 	conn.Conn = &contract.ConnectionRecord{ConnectionID: "aaaaaaaaaaaaaaaaaaaaaaaaaa", Listener: contract.ListenerInfo{ID: "edge", Kind: contract.ListenerDirect}, PeerAddress: "127.0.0.1:1", PeerIP: "127.0.0.1", LocalAddress: "127.0.0.1:2",
 		ClientIdentity: contract.ClientIdentity{Method: contract.MethodDirect, TrustRule: contract.DirectTrustRule, IP: "127.0.0.1"}, Outcome: contract.ConnHandshakeFailed, AcceptedAt: now, ClosedAt: now}
 	conn.Completeness = contract.Completeness{Status: contract.CompletenessIncomplete, Reasons: []string{"no_http_transaction"}}
-	for name, rec := range map[string]contract.ProducerRecord{"open stage": open, "connection": conn} {
-		if _, err := producer.CommitRecord(context.Background(), &rec); apiclient.Code(err) != contract.ErrCapabilityUnavailable {
-			t.Errorf("%s record: %v", name, err)
-		}
+	if _, err := producer.CommitRecord(context.Background(), &open); apiclient.Code(err) != contract.ErrCapabilityUnavailable {
+		t.Errorf("open-stage record: %v", err)
+	}
+	// Connection records are implemented (EC-03) and commit.
+	if _, err := producer.CommitRecord(context.Background(), &conn); err != nil {
+		t.Errorf("connection record: %v", err)
 	}
 }

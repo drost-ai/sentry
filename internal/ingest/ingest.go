@@ -148,12 +148,19 @@ func (s *Service) Project(tx *store.Tx, rec *contract.ProducerRecord, evidenceID
 	if err != nil {
 		return obs, err
 	}
+	if c := rec.Conn; c != nil {
+		obs.Source = sourceSummary(c.ClientIdentity, c.PeerIP, c.ConnectionID, &c.Listener, nil)
+		obs.Connection = &contract.ConnectionSummary{Outcome: c.Outcome, ListenerKind: c.Listener.Kind, BytesRead: c.BytesRead}
+		if c.TLS != nil {
+			obs.Connection.TLSOutcome, obs.Connection.TLSError = c.TLS.Outcome, c.TLS.Error
+		}
+		if c.Proxy != nil {
+			obs.Connection.ProxyOutcome = c.Proxy.Outcome
+		}
+	}
 	if h := rec.HTTP; h != nil {
 		obs.Probe = h.Probe != nil
-		obs.Source = &contract.SourceSummary{
-			Key: "peer:" + h.ClientIdentity.IP, PeerIP: h.ClientIdentity.IP, Resolution: h.ClientIdentity.Method,
-			ForwardedClaimsPresent: len(h.ForwardedClaims) > 0, ForwardedClaimHeaders: len(h.ForwardedClaims),
-		}
+		obs.Source = sourceSummary(h.ClientIdentity, h.Connection.PeerIP, h.Connection.ConnectionID, h.Connection.Listener, h.ForwardedClaims)
 		rawPath, _, _ := contract.RequestTargetPath(h.Request.RequestURI)
 		path := contract.CanonicalPath(rawPath)
 		routes := []string{}
@@ -178,6 +185,26 @@ func (s *Service) Project(tx *store.Tx, rec *contract.ProducerRecord, evidenceID
 		}
 	}
 	return obs, nil
+}
+
+// sourceSummary projects a client identity. peer_ip is always the transport
+// peer; client_ip is the qualified client address (empty when unresolved).
+func sourceSummary(id contract.ClientIdentity, peerIP, connectionID string, l *contract.ListenerInfo, claims map[string][]string) *contract.SourceSummary {
+	resolution := id.Method
+	if !id.Resolved() {
+		resolution = contract.ResolutionUnresolved
+	}
+	sum := &contract.SourceSummary{
+		Key: contract.SourceKey(id, connectionID), PeerIP: peerIP, Resolution: resolution, ClientIP: id.IP,
+		ForwardedClaimsPresent: len(claims) > 0, ForwardedClaimHeaders: len(claims), UnresolvedReason: id.Reason,
+	}
+	if id.TrustRule != contract.DirectTrustRule || id.TrustRevision > 1 {
+		sum.TrustRule, sum.TrustRevision = id.TrustRule, id.TrustRevision
+	}
+	if l != nil {
+		sum.ListenerKind = l.Kind
+	}
+	return sum
 }
 
 func truncate(s string, n int) string {

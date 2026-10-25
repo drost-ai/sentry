@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -28,14 +29,20 @@ import (
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/gateway/capture"
 	"github.com/drost-ai/sentry/internal/gateway/executor"
+	"github.com/drost-ai/sentry/internal/gateway/listener"
 	"github.com/drost-ai/sentry/internal/gateway/producer"
 	"github.com/drost-ai/sentry/internal/gateway/spool"
 	"github.com/drost-ai/sentry/internal/probe"
 	"github.com/drost-ai/sentry/internal/seal"
 )
 
-// ConfigFormat identifies a gateway configuration file.
-const ConfigFormat = "drost.sentry.gateway-config.v1"
+// Gateway configuration formats. v1 (E01) has one direct listener given by
+// listen/tls. v2 (E02) lists typed listeners (direct, restricted PROXY v2,
+// trusted L7) and the gateway's client-identity trust rule.
+const (
+	ConfigFormat   = "drost.sentry.gateway-config.v1"
+	ConfigFormatV2 = "drost.sentry.gateway-config.v2"
+)
 
 // Config is the gateway configuration. Relative paths resolve against the
 // configuration file's directory.
@@ -58,8 +65,34 @@ type Config struct {
 	AllowNonLoopback     bool       `json:"allow_non_loopback_listen,omitempty"`
 	AllowNonLoopbackUp   bool       `json:"allow_non_loopback_upstream,omitempty"`
 	Limits               Limits     `json:"limits"`
+	// v2 only.
+	Listeners []ListenerConfig `json:"listeners,omitempty"`
+	Trust     *TrustConfig     `json:"trust,omitempty"`
 
 	dir string
+}
+
+// ListenerConfig is one v2 listener. allowed_senders (proxy_v2) and
+// trusted_proxies (l7_trusted) are CIDR prefixes; an l7_trusted listener
+// also authenticates the proxy with the token in origin_auth_token_file.
+type ListenerConfig struct {
+	ID                   string     `json:"id"`
+	Kind                 string     `json:"kind"`
+	Listen               string     `json:"listen"`
+	TLS                  *TLSConfig `json:"tls,omitempty"`
+	AllowedSenders       []string   `json:"allowed_senders,omitempty"`
+	TrustedProxies       []string   `json:"trusted_proxies,omitempty"`
+	OriginAuthTokenFile  string     `json:"origin_auth_token_file,omitempty"`
+	ProxyHeaderTimeoutMS int        `json:"proxy_header_timeout_ms,omitempty"`
+	MaxProxyHeaderBytes  int        `json:"max_proxy_header_bytes,omitempty"`
+	HandshakeTimeoutMS   int        `json:"handshake_timeout_ms,omitempty"`
+}
+
+// TrustConfig names the client-identity trust rule the gateway applies. It
+// must equal the target configuration's client_identity rule and revision.
+type TrustConfig struct {
+	RuleID   string `json:"rule_id"`
+	Revision int    `json:"revision"`
 }
 
 // TLSConfig enables a TLS listener with an operator-supplied certificate.
@@ -146,8 +179,8 @@ func (c *Config) Path(p string) string {
 // Validate checks the configuration. Unsupported trusted-proxy
 // configuration is rejected rather than approximated.
 func (c *Config) Validate() error {
-	if c.Format != ConfigFormat {
-		return fmt.Errorf("gateway config format must be %s", ConfigFormat)
+	if c.Format != ConfigFormat && c.Format != ConfigFormatV2 {
+		return fmt.Errorf("gateway config format must be %s or %s", ConfigFormat, ConfigFormatV2)
 	}
 	for name, v := range map[string]string{"installation": c.Installation, "target": c.Target, "producer": c.Producer} {
 		if !contract.ValidName(v) {
@@ -155,15 +188,15 @@ func (c *Config) Validate() error {
 		}
 	}
 	if len(c.TrustedProxies) > 0 {
-		return errors.New("trusted_proxies is unsupported in the E01 direct-edge profile: forwarded headers are recorded as untrusted claims and never resolve client identity")
+		return errors.New("top-level trusted_proxies is not supported: forwarded headers are untrusted claims unless a v2 l7_trusted listener authenticates the proxy")
+	}
+	if err := c.validateListeners(); err != nil {
+		return err
 	}
 	switch c.CaptureFailurePolicy {
 	case contract.CaptureAvailabilityPreferred, contract.CaptureEvidenceRequired:
 	default:
 		return errors.New("capture_failure_policy must be availability_preferred or evidence_required")
-	}
-	if err := validateListen(c.Listen, c.AllowNonLoopback); err != nil {
-		return err
 	}
 	up, err := url.Parse(c.Upstream)
 	if err != nil || (up.Scheme != "http" && up.Scheme != "https") || up.Host == "" || up.Path != "" && up.Path != "/" || up.User != nil {
@@ -183,6 +216,67 @@ func (c *Config) Validate() error {
 		return errors.New("limits must not be negative")
 	}
 	return nil
+}
+
+// validateListeners checks the listener set of either format: v1 is one
+// direct listener (listen, tls); v2 lists typed listeners.
+func (c *Config) validateListeners() error {
+	if c.Format == ConfigFormat {
+		if len(c.Listeners) > 0 || c.Trust != nil {
+			return errors.New("listeners and trust require gateway-config v2")
+		}
+		return validateListen(c.Listen, c.AllowNonLoopback)
+	}
+	if c.Listen != "" || c.TLS != nil {
+		return errors.New("gateway-config v2 lists listeners instead of listen/tls")
+	}
+	if len(c.Listeners) == 0 || len(c.Listeners) > 8 {
+		return errors.New("gateway-config v2 needs 1 to 8 listeners")
+	}
+	ids, addrs, proxied := map[string]bool{}, map[string]bool{}, false
+	for _, l := range c.Listeners {
+		if ids[l.ID] || addrs[l.Listen] {
+			return fmt.Errorf("listener %s or its address is duplicated", l.ID)
+		}
+		ids[l.ID], addrs[l.Listen] = true, true
+		if err := validateListen(l.Listen, c.AllowNonLoopback); err != nil {
+			return fmt.Errorf("listener %s: %w", l.ID, err)
+		}
+		for _, cidr := range append(append([]string{}, l.AllowedSenders...), l.TrustedProxies...) {
+			if _, err := netip.ParsePrefix(cidr); err != nil {
+				return fmt.Errorf("listener %s: %q is not a CIDR prefix", l.ID, cidr)
+			}
+		}
+		if l.Kind == contract.ListenerL7Trusted && l.OriginAuthTokenFile == "" {
+			return fmt.Errorf("listener %s: an l7_trusted listener needs origin_auth_token_file", l.ID)
+		}
+		proxied = proxied || l.Kind != contract.ListenerDirect
+	}
+	if proxied && c.Trust == nil {
+		return errors.New("proxy listeners need a trust rule (trust.rule_id, trust.revision) matching the target configuration")
+	}
+	if c.Trust != nil && (!contract.ValidName(c.Trust.RuleID) || c.Trust.Revision < 1) {
+		return errors.New("trust needs a rule_id matching the name grammar and a revision of at least 1")
+	}
+	return nil
+}
+
+// TrustRule returns the configured trust rule and revision (direct-edge-v1
+// revision 1 when none is configured).
+func (c *Config) TrustRule() (string, int) {
+	if c.Trust == nil {
+		return contract.DirectTrustRule, 1
+	}
+	return c.Trust.RuleID, c.Trust.Revision
+}
+
+// ListenerConfigs returns the listeners of either format (v1: one direct
+// listener named "edge").
+func (c *Config) ListenerConfigs() []ListenerConfig {
+	if c.Format == ConfigFormat {
+		return []ListenerConfig{{ID: "edge", Kind: contract.ListenerDirect, Listen: c.Listen, TLS: c.TLS}}
+	}
+	return c.Listeners
 }
 
 func isLoopbackHost(h string) bool {
@@ -221,6 +315,13 @@ type Gateway struct {
 	stopSealer chan struct{}
 	sealerDone chan struct{}
 	closeOnce  sync.Once
+
+	// Connection layer (E02): one spec per configured listener, and the
+	// registry that links accepted connections to their metadata.
+	specs    []listener.Spec
+	registry *listener.Registry
+	// Listeners are the wrapped listeners of the running Serve (tests).
+	Listeners []*listener.Listener
 }
 
 // Options are in-process overrides (tests).
@@ -299,6 +400,11 @@ func Open(cfg *Config, opts Options) (*Gateway, error) {
 	}
 	mw := capture.New(ccfg, sp, proxy, logger)
 	g := &Gateway{Config: cfg, Spool: sp, Capture: mw, Log: logger, handler: mw, stopSealer: make(chan struct{}), sealerDone: make(chan struct{})}
+	if g.specs, err = buildSpecs(cfg); err != nil {
+		sp.Close()
+		return nil, err
+	}
+	g.registry = listener.NewRegistry(sp.RecordConnection)
 	g.Producer = producer.New(sp, apiclient.New(cfg.PlatformURL, producerToken, opts.PlatformTransport), logger)
 	if cfg.ExecutorTokenFile != "" {
 		token, err := apiclient.ReadTokenFile(cfg.Path(cfg.ExecutorTokenFile))
@@ -334,6 +440,55 @@ func Open(cfg *Config, opts Options) (*Gateway, error) {
 	return g, nil
 }
 
+// buildSpecs turns configured listeners into connection-layer specs: CIDR
+// rules, the origin token digest and the TLS configuration.
+func buildSpecs(cfg *Config) ([]listener.Spec, error) {
+	rule, rev := cfg.TrustRule()
+	var out []listener.Spec
+	for _, lc := range cfg.ListenerConfigs() {
+		s := listener.Spec{ID: lc.ID, Kind: lc.Kind, TrustRule: rule, TrustRevision: rev,
+			ProxyHeaderTimeout: time.Duration(lc.ProxyHeaderTimeoutMS) * time.Millisecond, MaxProxyHeaderBytes: lc.MaxProxyHeaderBytes,
+			HandshakeTimeout: time.Duration(lc.HandshakeTimeoutMS) * time.Millisecond}
+		for _, c := range lc.AllowedSenders {
+			s.AllowedSenders = append(s.AllowedSenders, netip.MustParsePrefix(c).Masked())
+		}
+		for _, c := range lc.TrustedProxies {
+			s.TrustedProxies = append(s.TrustedProxies, netip.MustParsePrefix(c).Masked())
+		}
+		if lc.OriginAuthTokenFile != "" {
+			token, err := apiclient.ReadTokenFile(cfg.Path(lc.OriginAuthTokenFile))
+			if err != nil {
+				return nil, fmt.Errorf("listener %s origin token: %w", lc.ID, err)
+			}
+			if len(token) < 32 {
+				return nil, fmt.Errorf("listener %s origin token must be at least 32 characters", lc.ID)
+			}
+			s.OriginAuthDigest = listener.DigestToken(token)
+		}
+		if lc.TLS != nil {
+			tc, err := loadTLS(cfg, lc.TLS)
+			if err != nil {
+				return nil, fmt.Errorf("listener %s: %w", lc.ID, err)
+			}
+			s.TLS = tc
+		}
+		if err := s.Validate(); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, nil
+}
+
+// loadTLS loads an operator-supplied certificate for a listener.
+func loadTLS(cfg *Config, t *TLSConfig) (*tls.Config, error) {
+	cert, err := tls.LoadX509KeyPair(cfg.Path(t.CertFile), cfg.Path(t.KeyFile))
+	if err != nil {
+		return nil, fmt.Errorf("load certificate: %w", err)
+	}
+	return &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"}}, nil
+}
+
 type probeChecker struct{ c *probe.Checker }
 
 // Check authenticates a probe header. A missing or invalid header means the
@@ -361,24 +516,42 @@ func (g *Gateway) AddBackground(fn func(ctx context.Context)) {
 // Server builds the HTTP server for the gateway listener. HTTP/2 is not
 // offered: TLSNextProto is empty, so TLS clients negotiate HTTP/1.1.
 func (g *Gateway) Server() *http.Server {
-	srv := &http.Server{
+	return &http.Server{
 		Handler:           g.handler,
 		ReadHeaderTimeout: time.Duration(g.Config.Limits.ReadHeaderTimeoutMS) * time.Millisecond,
 		IdleTimeout:       time.Duration(g.Config.Limits.IdleTimeoutSeconds) * time.Second,
 		MaxHeaderBytes:    g.Config.Limits.MaxHeaderBytes,
-		ConnContext:       capture.ConnContext,
+		ConnContext:       g.registry.ConnContext,
+		ConnState:         g.registry.ConnState,
 		TLSNextProto:      map[string]func(*http.Server, *tls.Conn, http.Handler){},
 		ErrorLog:          slog.NewLogLogger(g.Log.Handler(), slog.LevelWarn),
 	}
-	if g.Config.TLS != nil {
-		srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"}}
-	}
-	return srv
 }
 
-// Serve runs the listener, producer and background work until ctx ends,
-// then drains in-flight captures and seals before returning.
-func (g *Gateway) Serve(ctx context.Context, ln net.Listener) error {
+// Listen binds every configured listener address, in configuration order.
+func (g *Gateway) Listen() ([]net.Listener, error) {
+	var out []net.Listener
+	for _, lc := range g.Config.ListenerConfigs() {
+		ln, err := net.Listen("tcp", lc.Listen)
+		if err != nil {
+			for _, l := range out {
+				l.Close()
+			}
+			return nil, fmt.Errorf("listener %s: %w", lc.ID, err)
+		}
+		out = append(out, ln)
+	}
+	return out, nil
+}
+
+// Serve runs the listeners (raw TCP listeners in configuration order, from
+// Listen), producer and background work until ctx ends, then drains
+// in-flight captures and seals before returning. TLS, PROXY v2 and trusted
+// proxy handling happen in the connection layer (internal/gateway/listener).
+func (g *Gateway) Serve(ctx context.Context, raws ...net.Listener) error {
+	if len(raws) != len(g.specs) {
+		return fmt.Errorf("gateway has %d listeners configured, %d given", len(g.specs), len(raws))
+	}
 	srv := g.Server()
 	bg, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
@@ -389,15 +562,14 @@ func (g *Gateway) Serve(ctx context.Context, ln net.Listener) error {
 		wg.Add(1)
 		go func() { defer wg.Done(); fn(bg) }()
 	}
-	errCh := make(chan error, 1)
-	go func() {
-		if g.Config.TLS != nil {
-			errCh <- srv.ServeTLS(ln, g.Config.Path(g.Config.TLS.CertFile), g.Config.Path(g.Config.TLS.KeyFile))
-		} else {
-			errCh <- srv.Serve(ln)
-		}
-	}()
-	g.Log.Info("gateway listening", "addr", ln.Addr().String(), "target", g.Config.Target, "tls", g.Config.TLS != nil)
+	errCh := make(chan error, len(raws))
+	g.Listeners = nil
+	for i, raw := range raws {
+		ln := listener.New(raw, g.specs[i], g.registry, g.Spool.RecordConnection)
+		g.Listeners = append(g.Listeners, ln)
+		go func() { errCh <- srv.Serve(ln) }()
+		g.Log.Info("gateway listening", "listener", g.specs[i].ID, "kind", g.specs[i].Kind, "addr", ln.Addr().String(), "target", g.Config.Target, "tls", g.specs[i].TLS != nil)
+	}
 	var serveErr error
 	select {
 	case <-ctx.Done():

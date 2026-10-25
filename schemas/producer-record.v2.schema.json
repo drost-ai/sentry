@@ -323,7 +323,8 @@
           "enum": [
             "spool_capacity",
             "spool_write_error",
-            "abandoned_in_flight"
+            "abandoned_in_flight",
+            "connection_records_suppressed"
           ],
           "type": "string"
         },
@@ -556,7 +557,7 @@
             "proxy_header_invalid",
             "sender_not_allowed",
             "no_request",
-            "parser_rejected",
+            "no_request_parsed",
             "protocol_refused"
           ],
           "type": "string"

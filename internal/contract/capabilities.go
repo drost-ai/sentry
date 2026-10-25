@@ -71,11 +71,12 @@ type Capabilities struct {
 
 // SchemaFormats lists every format identifier the platform reads or writes.
 var SchemaFormats = []string{
-	FormatProducerRecord, FormatObservation, FormatRawEvidence, FormatEvent,
+	FormatProducerRecord, FormatProducerRecordV2, FormatObservation, FormatRawEvidence, FormatEvent,
 	FormatIncidentRevision, FormatRequestFeatures, FormatAssessment, FormatTargetConfig,
 	FormatActionRequest, FormatAction, FormatImpactPreview, FormatGatewayPolicy,
 	FormatPolicySet, FormatExecutorAck, FormatVerification, FormatCapabilities,
 	PolicyLanguageVersion, CanonicalizationVersion,
+	FormatActionRequestV2, FormatTargetConfigV2, FormatExecutorAckV2, FormatGatewayMembership, PolicyLanguageV2,
 }
 
 // LocalFoundationCapabilities is the truthful capability table of the E01
@@ -88,15 +89,15 @@ var LocalFoundationCapabilities = []CapabilityEntry{
 	{ID: "evidence.remote_archive", Area: "evidence", Status: StatusUnavailable, Note: "No S3/GCS/object archive in E01; archive state is always local_only and remote_committed is never reported."},
 	{ID: "evidence.incremental_stream_segments", Area: "evidence", Status: StatusUnavailable, Note: "Open long-lived transactions are published when they end, not as incrementally sealed live segments."},
 	{ID: "evidence.protocol_stream", Area: "evidence", Status: StatusUnavailable, Note: "Decrypted protocol-stream (pre-parser) capture is not implemented."},
-	{ID: "evidence.transport_capture", Area: "evidence", Status: StatusUnavailable, Note: "Packet/handshake capture is not implemented; failed TLS handshakes and pre-parser rejections produce no record."},
+	{ID: "evidence.transport_capture", Area: "evidence", Status: StatusUnavailable, Note: "Packet capture is not implemented; handshake outcomes are recorded as connection metadata only (evidence.connection_records)."},
 	{ID: "evidence.kernel_process_flow_audit", Area: "evidence", Status: StatusUnavailable, Note: "No kernel, process, flow, log or Kubernetes audit sensors exist in E01."},
 	{ID: "capture.http1_direct_edge", Area: "capture", Status: StatusImplemented, Note: "HTTP/1.1 direct-edge profile: actual socket peer is the client identity; forwarded headers are recorded as untrusted claims."},
 	{ID: "capture.tls_local_test", Area: "capture", Status: StatusImplemented, Note: "Optional TLS listener with operator-supplied certificate for local testing; no ACME or certificate management."},
 	{ID: "capture.http_upgrade", Area: "capture", Status: StatusImplemented, Note: "HTTP/1.1 Upgrade (101) connections are relayed and both byte directions recorded until close; tested with a synthetic echo protocol. WebSocket frames would be relayed and recorded opaquely, not parsed."},
-	{ID: "capture.pre_parser_failures", Area: "capture", Status: StatusUnavailable, Note: "Requests rejected by the HTTP parser and failed TLS handshakes are not recorded."},
+	{ID: "capture.pre_parser_failures", Area: "capture", Status: StatusImplemented, Note: "Failed TLS handshakes, refused PROXY senders and invalid headers, and connections where no request reached a handler are recorded as connection metadata (evidence.connection_records); the rejected bytes themselves are not captured (evidence.protocol_stream is unavailable)."},
 	{ID: "capture.http2", Area: "capture", Status: StatusUnavailable, Note: "HTTP/2 is not offered by the gateway listener in E01 (E02)."},
 	{ID: "capture.http3", Area: "capture", Status: StatusUnavailable, Note: "HTTP/3/QUIC is not offered."},
-	{ID: "capture.trusted_proxy", Area: "capture", Status: StatusUnavailable, Note: "PROXY protocol and trusted forwarded-header resolution are rejected at configuration time (E02)."},
+	{ID: "capture.trusted_proxy", Area: "capture", Status: StatusImplemented, Note: "Superseded by capture.proxy_protocol_v2 and capture.trusted_l7_header; untrusted forwarding headers remain claims."},
 	{ID: "detection.generic_http_rules", Area: "detection", Status: StatusImplemented, Note: "Deterministic generic HTTP rules with stable incident revisions and durable escalation events."},
 	{ID: "api.events_cursor", Area: "api", Status: StatusImplemented, Note: "Durable journal with independent resumable cursors and long-poll; at-least-once delivery with stable event IDs."},
 	{ID: "api.request_features", Area: "api", Status: StatusImplemented, Note: "Projected metadata features with approved route IDs and opaque target-scoped value handles."},
@@ -120,15 +121,15 @@ var LocalFoundationCapabilities = []CapabilityEntry{
 	// E02 edge capabilities (docs/e02-edge-contract.md). Each moves to
 	// implemented only when its ticket's tests exercise it.
 	{ID: "capture.tls_direct_edge", Area: "capture", Status: StatusUnavailable, Note: "E02 EC-05: direct TLS edge with operator-supplied certificate, reload, client-certificate policy and verified upstream TLS."},
-	{ID: "capture.proxy_protocol_v2", Area: "capture", Status: StatusUnavailable, Note: "E02 EC-03: restricted PROXY protocol v2 listener with an allow-listed sender (local fixture; no provider NLB qualified)."},
-	{ID: "capture.trusted_l7_header", Area: "capture", Status: StatusUnavailable, Note: "E02 EC-03: one authenticated trusted L7 proxy, single X-Forwarded-For line append convention (local fixture; no ALB/CDN qualified)."},
+	{ID: "capture.proxy_protocol_v2", Area: "capture", Status: StatusImplemented, Note: "Restricted PROXY protocol v2 listener: only allow-listed senders, bounded header size and time, actual peer kept, asserted source resolves the client; LOCAL/UNSPEC/UNIX are unresolved. Exercised with a local sender fixture (simulation); no provider NLB is qualified."},
+	{ID: "capture.trusted_l7_header", Area: "capture", Status: StatusImplemented, Note: "One trusted L7 proxy, authenticated by an origin token as well as its address; the rightmost element of a single X-Forwarded-For line resolves the client; missing, invalid or contradictory assertions are unresolved. Exercised with a local L7 proxy fixture (simulation); no ALB/CDN is qualified."},
 	{ID: "capture.h2c", Area: "capture", Status: StatusUnavailable, Note: "Cleartext HTTP/2 is not offered by any listener."},
 	{ID: "capture.websocket_over_http2", Area: "capture", Status: StatusUnavailable, Note: "RFC 8441 extended CONNECT is not advertised; WebSocket upgrades use HTTP/1.1."},
 	{ID: "capture.ipv6", Area: "capture", Status: StatusUnqualified, Note: "Parsers normalize IPv6 and IPv4-mapped addresses; no IPv6 end-to-end qualification."},
 	{ID: "capture.upstream_attempts", Area: "capture", Status: StatusUnavailable, Note: "E02 EC-06: generated request IDs and every observed upstream attempt and retry."},
 	{ID: "capture.endpoint_snapshots", Area: "capture", Status: StatusUnavailable, Note: "E02 EC-06: immutable static endpoint snapshots with asserted metadata; no Kubernetes discovery."},
 	{ID: "capture.ingress_receipts", Area: "capture", Status: StatusUnavailable, Note: "E02 EC-06: authenticated attempt receipts from a retained ingress (local fixture)."},
-	{ID: "evidence.connection_records", Area: "evidence", Status: StatusUnavailable, Note: "E02 EC-02/EC-03: metadata records for connections without HTTP transactions (failed TLS handshakes, refused senders, invalid PROXY headers, parser rejections); no payload bytes."},
+	{ID: "evidence.connection_records", Area: "evidence", Status: StatusImplemented, Note: "Metadata records for connections without HTTP transactions: failed TLS handshakes, refused PROXY senders, invalid PROXY headers, and connections where no request reached a handler. No payload bytes; rate-limited (50/s, burst 200) with the excess counted in a capture gap."},
 	{ID: "detection.qualified_source_grouping", Area: "detection", Status: StatusUnavailable, Note: "E02 EC-04: incidents group by qualified client identity; unresolved sources group per connection."},
 	{ID: "api.transactions", Area: "api", Status: StatusUnavailable, Note: "E02 EC-07: live transaction manifests and verified range reads of committed segments."},
 	{ID: "api.body_features", Area: "api", Status: StatusUnavailable, Note: "E02 EC-08: bounded body traits, form field handles and body fragment handles."},

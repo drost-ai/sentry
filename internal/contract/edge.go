@@ -184,9 +184,12 @@ const (
 	ConnNotTLS           = "not_tls"
 	ConnProxyInvalid     = "proxy_header_invalid"
 	ConnSenderNotAllowed = "sender_not_allowed"
-	ConnNoRequest        = "no_request"
-	ConnParserRejected   = "parser_rejected"
-	ConnProtocolRefused  = "protocol_refused"
+	// ConnNoRequest: nothing was sent after connection setup.
+	ConnNoRequest = "no_request"
+	// ConnNoRequestParsed: application bytes arrived but no request reached
+	// a handler (rejected by the parser, incomplete, or timed out).
+	ConnNoRequestParsed = "no_request_parsed"
+	ConnProtocolRefused = "protocol_refused"
 )
 
 // TLSHandshake is the outcome of a TLS handshake as the listener saw it.
@@ -215,7 +218,7 @@ type ConnectionRecord struct {
 	Proxy          *ProxyHeader   `json:"proxy,omitempty"`
 	ClientIdentity ClientIdentity `json:"client_identity"`
 	TLS            *TLSHandshake  `json:"tls,omitempty"`
-	Outcome        string         `json:"outcome" schema:"enum=tls_handshake_failed|not_tls|proxy_header_invalid|sender_not_allowed|no_request|parser_rejected|protocol_refused"`
+	Outcome        string         `json:"outcome" schema:"enum=tls_handshake_failed|not_tls|proxy_header_invalid|sender_not_allowed|no_request|no_request_parsed|protocol_refused"`
 	BytesRead      int64          `json:"bytes_read" schema:"min=0"`
 	BytesWritten   int64          `json:"bytes_written" schema:"min=0"`
 	Requests       int            `json:"http_requests" schema:"min=0"`

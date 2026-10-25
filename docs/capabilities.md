@@ -42,14 +42,14 @@ instead of being accepted and ignored.
 | --- | --- | --- | --- |
 | Capture | `capture.tls_direct_edge` | unavailable | EC-05: direct TLS with supplied certificate, reload, client certificates, verified upstream TLS |
 | Capture | `capture.http2` | unavailable | EC-05: semantic HTTP/2 over TLS (standard library) |
-| Capture | `capture.proxy_protocol_v2` | unavailable | EC-03: restricted PROXY v2 listener (local sender fixture) |
-| Capture | `capture.trusted_l7_header` | unavailable | EC-03: one authenticated L7 proxy, single-line `X-Forwarded-For` append (local fixture) |
+| Capture | `capture.proxy_protocol_v2` | implemented | EC-03: restricted PROXY v2 listener (local sender fixture; no NLB qualified) |
+| Capture | `capture.trusted_l7_header` | implemented | EC-03: one authenticated L7 proxy, single-line `X-Forwarded-For` append (local fixture; no ALB/CDN qualified) |
 | Capture | `capture.upstream_attempts` | unavailable | EC-06: request IDs and every upstream attempt |
 | Capture | `capture.endpoint_snapshots` | unavailable | EC-06: immutable static endpoint snapshots |
 | Capture | `capture.ingress_receipts` | unavailable | EC-06: authenticated retained-ingress receipts (local fixture) |
 | Capture | `capture.h2c`, `capture.http3`, `capture.websocket_over_http2` | unavailable | Not offered; see the contract |
 | Capture | `capture.ipv6` | unqualified | Parsing only; no end-to-end qualification |
-| Evidence | `evidence.connection_records` | unavailable | EC-02/EC-03: metadata for connections without HTTP transactions |
+| Evidence | `evidence.connection_records` | implemented | EC-03: metadata for connections without HTTP transactions ([gateway-capture](gateway-capture.md#connection-records)) |
 | Evidence | `evidence.incremental_stream_segments` | unavailable | EC-07: live open-stage records and sealed segments |
 | Evidence | `evidence.protocol_stream`, `evidence.transport_capture` | unavailable | Decrypted pre-parser streams and packets are not captured |
 | Detection | `detection.qualified_source_grouping` | unavailable | EC-04 |

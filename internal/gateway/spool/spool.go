@@ -33,10 +33,20 @@ const (
 )
 
 // Gap reasons recorded when traffic is handled without durable capture.
+// GapConnSuppressed counts connection records dropped by the rate limit
+// (its requests field counts connections, not HTTP requests).
 const (
-	GapCapacity  = "spool_capacity"
-	GapWriteErr  = "spool_write_error"
-	GapAbandoned = "abandoned_in_flight"
+	GapCapacity       = "spool_capacity"
+	GapWriteErr       = "spool_write_error"
+	GapAbandoned      = "abandoned_in_flight"
+	GapConnSuppressed = "connection_records_suppressed"
+)
+
+// Connection record rate limit: a sustained rate and a burst, so a flood of
+// failed handshakes cannot fill the spool with metadata.
+const (
+	connRecordRate  = 50
+	connRecordBurst = 200
 )
 
 // Options configure Open.
@@ -93,6 +103,10 @@ type Spool struct {
 
 	abandoned int
 	orphans   int
+
+	connMu     sync.Mutex
+	connTokens float64
+	connLast   time.Time
 }
 
 type record struct {
@@ -252,6 +266,48 @@ func (s *Spool) recover() error {
 		g.Requests += int64(s.orphans)
 	}
 	return nil
+}
+
+// RecordConnection seals a connection record (metadata of a connection that
+// produced no HTTP transaction). Beyond the rate limit, or when the spool
+// cannot admit durable capture, the connection is counted in a capture gap
+// instead. It does not block the caller.
+func (s *Spool) RecordConnection(c contract.ConnectionRecord) {
+	if !s.allowConnRecord() {
+		s.RecordGap(GapConnSuppressed, false)
+		return
+	}
+	if ok, reason := s.Admit(); !ok {
+		s.RecordGap(reason, false)
+		return
+	}
+	rec := contract.ProducerRecord{
+		Format: contract.FormatProducerRecordV2, Kind: contract.KindConnection, CapturePolicy: s.policy,
+		ObservedAt: c.AcceptedAt, CompletedAt: c.ClosedAt,
+		Completeness: contract.Completeness{Status: contract.CompletenessIncomplete, Reasons: []string{"no_http_transaction"}},
+		Conn:         &c, Blobs: []contract.BlobRef{},
+	}
+	if rec.CompletedAt.Before(rec.ObservedAt) {
+		rec.CompletedAt = rec.ObservedAt
+	}
+	go s.Seal(s.NewCapture(), rec)
+}
+
+func (s *Spool) allowConnRecord() bool {
+	s.connMu.Lock()
+	defer s.connMu.Unlock()
+	now := s.clock()
+	if s.connLast.IsZero() {
+		s.connTokens = connRecordBurst
+	} else {
+		s.connTokens = min(connRecordBurst, s.connTokens+now.Sub(s.connLast).Seconds()*connRecordRate)
+	}
+	s.connLast = now
+	if s.connTokens < 1 {
+		return false
+	}
+	s.connTokens--
+	return true
 }
 
 // Epoch returns the spool epoch.
@@ -580,7 +636,7 @@ func (s *Spool) flushGaps() {
 	var batch []*sealJob
 	for reason, g := range gaps {
 		rec := contract.ProducerRecord{
-			Format: contract.FormatProducerRecord, Kind: contract.KindCaptureGap,
+			Format: contract.FormatProducerRecordV2, Kind: contract.KindCaptureGap,
 			CapturePolicy: s.policy,
 			ObservedAt:    g.FirstAt, CompletedAt: g.LastAt,
 			Completeness: contract.Completeness{Status: contract.CompletenessIncomplete, Reasons: []string{"capture_gap:" + reason}},

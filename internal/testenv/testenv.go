@@ -73,6 +73,11 @@ type Options struct {
 	SetupPlatform func(p *platform.Platform)
 	// SetupGateway runs after the gateway is assembled and before it serves.
 	SetupGateway func(g *gateway.Gateway)
+	// Listeners, when set, make the gateway configuration v2 with these
+	// listeners (their listen addresses are placeholders; the environment
+	// binds a loopback port per listener and keeps it across restarts).
+	Listeners []gateway.ListenerConfig
+	Trust     *gateway.TrustConfig
 }
 
 // Env is a running environment.
@@ -97,6 +102,8 @@ type Env struct {
 	GatewayAddr string
 	GatewayLogs *SyncBuffer
 	stopGateway func()
+	// ListenerAddrs are the bound addresses per listener ID (v2).
+	ListenerAddrs map[string]string
 
 	AdminToken string
 	Tokens     map[string]string
@@ -112,13 +119,20 @@ type Env struct {
 // PlatformURL returns the platform base URL.
 func (e *Env) PlatformURL() string { return "http://" + e.PlatformAddr }
 
-// GatewayURL returns the gateway base URL.
+// GatewayURL returns the gateway base URL (the first listener).
 func (e *Env) GatewayURL() string {
-	if e.Opts.TLS != nil {
+	tls := e.Opts.TLS != nil
+	if len(e.Opts.Listeners) > 0 {
+		tls = e.Opts.Listeners[0].TLS != nil
+	}
+	if tls {
 		return "https://" + e.GatewayAddr
 	}
 	return "http://" + e.GatewayAddr
 }
+
+// ListenerAddr returns the bound address of a v2 listener.
+func (e *Env) ListenerAddr(id string) string { return e.ListenerAddrs[id] }
 
 // Store returns the platform catalog (for durable-state assertions).
 func (e *Env) Store() *store.Store { return e.Platform.Store }
@@ -306,6 +320,10 @@ func (e *Env) StartGateway() {
 			ExecutorTokenFile: "secrets/gw-1-executor.token", ProbeKeyFile: "secrets/probe.key",
 			CaptureFailurePolicy: e.Opts.FailurePolicy, Limits: e.Opts.GatewayLimits, TLS: e.Opts.TLS,
 		}
+		if len(e.Opts.Listeners) > 0 {
+			e.GatewayCfg.Format, e.GatewayCfg.Listen, e.GatewayCfg.TLS = gateway.ConfigFormatV2, "", nil
+			e.GatewayCfg.Listeners, e.GatewayCfg.Trust = e.Opts.Listeners, e.Opts.Trust
+		}
 		e.GatewayCfg.SetDir(e.Dir)
 		if err := e.GatewayCfg.Validate(); err != nil {
 			e.T.Fatal(err)
@@ -319,12 +337,22 @@ func (e *Env) StartGateway() {
 	if e.Opts.SetupGateway != nil {
 		e.Opts.SetupGateway(g)
 	}
-	ln := listenStable(e.T, e.GatewayAddr)
-	e.GatewayAddr = ln.Addr().String()
+	if e.ListenerAddrs == nil {
+		e.ListenerAddrs = map[string]string{}
+	}
+	var lns []net.Listener
+	for i, lc := range e.GatewayCfg.ListenerConfigs() {
+		ln := listenStable(e.T, e.ListenerAddrs[lc.ID])
+		e.ListenerAddrs[lc.ID] = ln.Addr().String()
+		if i == 0 {
+			e.GatewayAddr = ln.Addr().String()
+		}
+		lns = append(lns, ln)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		g.Serve(ctx, ln)
+		g.Serve(ctx, lns...)
 		close(done)
 	}()
 	e.Gateway = g
