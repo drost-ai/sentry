@@ -90,9 +90,16 @@ another record fails authentication:
 | Action request (predicate literals, reason, citations) | `action-request/<action_id>` | Equality literals can be secrets |
 | Compiled policy revision | `gateway-policy/<policy_id>/<revision>` | A path handle resolves to the private path; literal digests are salted but brute-forceable for low-entropy values |
 | Target labeled samples | `target-samples/<target>/<revision>` | Operator samples can carry real header and query values |
+| Assessment summary, agent name and version (PF-12 R3-01) | `assessment/<target>/<assessment_id>` | Agents quote evidence when they explain a conclusion |
 
 Only safe metadata stays in plaintext: IDs, states, owners, timestamps, set
-revisions, impact counts and keyed digests. `request_digest` and
+revisions, impact counts, keyed digests and, for assessments, the target,
+principal, grant, incident reference, citations, verdict and confidence. The
+`assessment.recorded` journal event carries metadata only. Assessment reads
+and idempotent replays open the sealed content; content that does not
+authenticate for its assessment and target is an error, never served as
+another record's text (`TestAssessmentContentStaysEncryptedAtRest`,
+`TestAssessmentContentIsBoundToItsRecord`). `request_digest` and
 `predicate_digest` are HMACs under an installation subkey (64 hex
 characters), not unkeyed hashes of the request. Verification probe errors are
 stored without the request URL. Free-text revocation and recovery reasons are
@@ -106,8 +113,11 @@ sealed under the spool key and bound to the target; the v1 MAC-only plaintext
 
 Readers accept only the sealed, keyed forms above. A catalog written by an
 earlier build is converted once, at platform start and before anything is
-served, in a single transaction (`action.UpgradeCatalog`, marker
-`action_migrations/sealed-records`):
+served, in a single transaction (`action.UpgradeCatalog`). Each step has its
+own marker in `action_migrations` and runs once: `sealed-records` (target
+configurations, policy revisions, actions and their idempotency entries) and
+`sealed-assessments` (assessments and their idempotency entries, PF-12
+R3-01):
 
 | Earlier form | After the upgrade |
 | --- | --- |
@@ -118,25 +128,39 @@ served, in a single transaction (`action.UpgradeCatalog`, marker
 | Probe error carrying the request URL | URL prefix removed, cause kept |
 | Labeled target samples in plaintext | Sealed under the target and its unchanged revision |
 | Stored previews (unkeyed digests, five-minute validity) | Dropped; an action needs a new preview |
+| Assessment summary, agent name and version in plaintext | Sealed under the assessment and its target |
 
+Every record a step reads is validated before the step converts anything
+(PF-12 R3-02): it is decoded strictly (unknown fields refused), checked
+against the contract schema it is served under, and its identity is compared
+with its storage key (action ID, target, policy ID and revision, assessment
+ID). References must hold: an idempotency entry names an action or
+assessment of the principal in its key (and, for actions, under that key);
+an authorized action names an existing policy revision that names it back.
 Records are classified by structure, not by error handling: a sealed value
-starts with the seal header, a legacy one is JSON of the expected shape whose
-identity matches its key. Nothing ever falls back to plaintext after an
-authentication failure, and once the marker is set a planted plaintext
-record is refused. If any record is neither form, the upgrade is discarded,
-the catalog stays exactly as it was and the platform does not start; the
-directory can then be kept for inspection and the foundation started on a
-fresh state directory. After converting, the upgrade revalidates every
+starts with the seal header and must authenticate, a legacy one is JSON of
+the expected shape. Nothing ever falls back to plaintext after an
+authentication failure, and once a step's marker is set a planted plaintext
+record is refused. If any record fails, the whole upgrade is discarded with
+that record named: no marker is written, the catalog stays exactly as it was
+and the platform does not start; the directory can then be kept for
+inspection and the foundation started on a fresh state directory
+(`TestUpgradeRefusesInvalidRecordsUnchanged`: eleven invalid-record cases
+across actions, idempotency entries, target configurations and
+assessments). After converting, the upgrade revalidates every
 active control under the current contract (it is not grandfathered); for
 example, a control admitted with unknown impact before the waiver existed is
 revoked unless the target now waives it. Denied attempts recorded by
 earlier builds never bound their idempotency keys, so those keys are not
 bound after the upgrade either.
 
-The upgrade rewrites records in place. bbolt reuses freed pages but does not
-promise to overwrite them, so superseded plaintext can remain in unused
-database pages until they are reused; only a fresh state directory guarantees
-none is left. (`TestLegacyCatalogIsUpgradedBeforeServing`,
+The upgrade rewrites records in place; it is not secure erasure. bbolt
+reuses freed pages but does not promise to overwrite them, so superseded
+plaintext can remain in unused database pages until they are reused. A
+catalog created in a fresh state directory never held it, but the old
+directory, filesystem snapshots and backups keep whatever was written there.
+(`TestLegacyAssessmentsAreSealedByTheUpgrade`,
+`TestLegacyCatalogIsUpgradedBeforeServing`,
 `TestUpgradeDoesNotGrandfatherUnknownImpact`,
 `TestUnrecognizedCatalogRecordStopsTheUpgrade`.)
 

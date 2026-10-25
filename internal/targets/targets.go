@@ -4,6 +4,7 @@
 package targets
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -81,18 +82,41 @@ func sealSamples(tx *store.Tx, cfg contract.TargetConfig) (stored, error) {
 	return rec, err
 }
 
-// SealLegacy seals the samples of configurations stored by builds before
-// samples were sealed, keeping each configuration's revision. It is part of
-// the one-time catalog upgrade, which runs before the platform serves.
+// SealLegacy is the target step of the one-time catalog upgrade, run before
+// the platform serves. Every stored configuration is validated against its
+// storage key and the target configuration contract; samples stored in
+// plaintext by earlier builds are sealed in place, keeping the revision, and
+// sealed ones must authenticate. Any record that is neither form, or is
+// inconsistent with its key, fails the step, and the caller discards the
+// whole transaction.
 func SealLegacy(tx *store.Tx) (int, error) {
 	var legacy []contract.TargetConfig
-	if err := tx.ForEach(bucket, "", "", func(_ string, raw []byte) error {
+	if err := tx.ForEach(bucket, "", "", func(key string, raw []byte) error {
 		var rec stored
-		if err := json.Unmarshal(raw, &rec); err != nil {
-			return err
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&rec); err != nil {
+			return fmt.Errorf("target configuration %s is not a configuration record: %v", key, err)
+		}
+		cfg := rec.TargetConfig
+		if cfg.Target != key {
+			return fmt.Errorf("target configuration stored under %s names target %q", key, cfg.Target)
 		}
 		if rec.SealedSamples == nil {
-			legacy = append(legacy, rec.TargetConfig)
+			if cfg.Samples == nil {
+				cfg.Samples = []contract.CanarySample{}
+			}
+			legacy = append(legacy, cfg)
+		} else {
+			opened, err := Get(tx, key)
+			if err != nil {
+				return err
+			}
+			cfg = opened
+		}
+		data, _ := json.Marshal(cfg)
+		if err := contract.DecodeBytes(data, &contract.TargetConfig{}); err != nil || cfg.Revision < 1 {
+			return fmt.Errorf("target configuration %s does not match the target configuration contract: %v", key, err)
 		}
 		return nil
 	}); err != nil {

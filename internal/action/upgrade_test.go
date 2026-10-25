@@ -300,3 +300,125 @@ func TestUnrecognizedCatalogRecordStopsTheUpgrade(t *testing.T) {
 		return nil
 	})
 }
+
+// dumpCatalog copies every record of the buckets the upgrade reads or
+// writes.
+func dumpCatalog(t *testing.T, env *testenv.Env) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	env.Store().View(func(tx *store.Tx) error {
+		for _, b := range []string{"actions", "policy_revisions", "target_configs", "action_idempotency", "impact_previews", "assessments", "assessment_idempotency", "action_migrations", "action_active"} {
+			tx.ForEach(b, "", "", func(k string, raw []byte) error {
+				out[b+"/"+k] = string(raw)
+				return nil
+			})
+		}
+		return nil
+	})
+	return out
+}
+
+// PF-12 R3-02: every record type the upgrade migrates is validated against
+// its storage key and its contract before anything changes. A record of the
+// wrong shape, under the wrong key, or with a dangling or foreign reference
+// stops the upgrade with that record named; no marker is written and the
+// catalog, including the legacy records it would have converted, is
+// unchanged. Removing the bad record lets the same upgrade succeed.
+func TestUpgradeRefusesInvalidRecordsUnchanged(t *testing.T) {
+	w := newWorld(t, nil, nil)
+	w.env.StopGateway()
+	r, a := w.attempt(t, attempt{token: w.tok("defender"), grant: w.g1, deny: denyPredicate()})
+	if r.status != 201 {
+		t.Fatalf("control: %d %s", r.status, r.body)
+	}
+	ar := call(t, w.env, w.tok("defender"), "POST", "/v1/assessments", contract.AssessmentRequest{Target: "demo-web", Citations: []string{w.attackID},
+		Verdict: contract.VerdictMalicious, Confidence: "high", Summary: "legacy assessment", AgentName: "upgrade-test", AgentVersion: "1", IdempotencyKey: "upgrade-assessment-1"})
+	var assessment contract.Assessment
+	if json.Unmarshal(ar.body, &assessment); ar.status != 201 {
+		t.Fatalf("assessment: %d %s", ar.status, ar.body)
+	}
+	legacyCatalog(t, w.env, "demo-web", nil, a.ActionID)
+	// The b106c26 form of an assessment: the contract record in plaintext.
+	if err := w.env.Store().Update(func(tx *store.Tx) error { return tx.Put("assessments", assessment.AssessmentID, assessment) }); err != nil {
+		t.Fatal(err)
+	}
+	var actionRaw, assessmentRaw []byte
+	w.env.Store().View(func(tx *store.Tx) error {
+		actionRaw = append(actionRaw, tx.GetRaw("actions", a.ActionID)...)
+		assessmentRaw = append(assessmentRaw, tx.GetRaw("assessments", assessment.AssessmentID)...)
+		return nil
+	})
+	other := contract.NewID("ac")
+	withField := func(raw []byte, key string, value any) []byte {
+		var m map[string]any
+		json.Unmarshal(raw, &m)
+		m[key] = value
+		data, _ := json.Marshal(m)
+		return data
+	}
+	cases := []struct {
+		name, bucket, key string
+		value             []byte
+		names             string
+	}{
+		{"empty action", "actions", other, []byte("{}"), other},
+		{"action under another key", "actions", other, actionRaw, other},
+		{"action with an unknown field", "actions", other, withField(withField(actionRaw, "action_id", other), "extra", 1), other},
+		{"action naming a missing policy revision", "actions", other, withField(withField(actionRaw, "action_id", other), "policy_revision", 99), other},
+		{"idempotency entry of another principal", "action_idempotency", contract.NewID("pr") + "\x00" + a.Request.IdempotencyKey, []byte(`{"action_id":"` + a.ActionID + `","digest":"` + strings.Repeat("0", 64) + `"}`), "idempotency entry"},
+		{"idempotency entry naming a missing action", "action_idempotency", a.Owner + "\x00other-key-0001", []byte(`{"action_id":"` + other + `","digest":"` + strings.Repeat("0", 64) + `"}`), "idempotency entry"},
+		{"empty target configuration", "target_configs", "other-web", []byte("{}"), "other-web"},
+		{"target configuration under another key", "target_configs", "different-target", mustJSON(targetConfig("demo-web")), "different-target"},
+		{"empty assessment", "assessments", contract.NewID("as"), []byte("{}"), "assessment"},
+		{"assessment under another key", "assessments", contract.NewID("as"), assessmentRaw, "assessment"},
+		{"assessment idempotency entry naming a missing assessment", "assessment_idempotency", a.Owner + "\x00other-key-0001", []byte(`{"assessment_id":"` + contract.NewID("as") + `","digest":"` + strings.Repeat("0", 64) + `"}`), "assessment idempotency entry"},
+	}
+	clearMarkers := func(tx *store.Tx) error {
+		if err := tx.Delete("action_migrations", "sealed-records"); err != nil {
+			return err
+		}
+		return tx.Delete("action_migrations", "sealed-assessments")
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := w.env.Store().Update(func(tx *store.Tx) error {
+				if err := clearMarkers(tx); err != nil {
+					return err
+				}
+				return tx.PutRaw(tc.bucket, tc.key, tc.value)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			before := dumpCatalog(t, w.env)
+			rep, err := w.env.Platform.Actions.UpgradeCatalog()
+			if err == nil || !strings.Contains(err.Error(), tc.names) || !strings.Contains(err.Error(), "nothing was changed") {
+				t.Fatalf("upgrade with %s: %+v %v", tc.name, rep, err)
+			}
+			after := dumpCatalog(t, w.env)
+			if len(after) != len(before) {
+				t.Fatalf("record count changed: %d -> %d", len(before), len(after))
+			}
+			for k, v := range before {
+				if after[k] != v {
+					t.Fatalf("refused upgrade changed %q", k)
+				}
+			}
+			if err := w.env.Store().Update(func(tx *store.Tx) error { return tx.Delete(tc.bucket, tc.key) }); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	// Without the bad records the same catalog upgrades.
+	if err := w.env.Store().Update(clearMarkers); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := w.env.Platform.Actions.UpgradeCatalog()
+	if err != nil || rep.ActionRequests != 1 || rep.Assessments != 1 || rep.TargetConfigs != 1 {
+		t.Fatalf("upgrade of the valid catalog: %+v %v", rep, err)
+	}
+}
+
+func mustJSON(v any) []byte {
+	data, _ := json.Marshal(v)
+	return data
+}

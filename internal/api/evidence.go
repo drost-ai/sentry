@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/drost-ai/sentry/internal/assessments"
 	"github.com/drost-ai/sentry/internal/auth"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/detect"
@@ -419,14 +420,6 @@ func (s *Server) getIncidentRevision(c *Call) (any, error) {
 	return out, err
 }
 
-const bucketAssessments = "assessments"
-const bucketAssessmentIdem = "assessment_idempotency"
-
-type assessmentIdem struct {
-	AssessmentID string `json:"assessment_id"`
-	Digest       string `json:"digest"`
-}
-
 func (s *Server) submitAssessment(c *Call) (any, error) {
 	var req contract.AssessmentRequest
 	if err := c.DecodeJSON(&req); err != nil {
@@ -445,14 +438,14 @@ func (s *Server) submitAssessment(c *Call) (any, error) {
 			return err
 		}
 		idemKey := c.Principal.PrincipalID + "\x00" + req.IdempotencyKey
-		var prior assessmentIdem
-		if found, err := tx.Get(bucketAssessmentIdem, idemKey, &prior); err != nil {
+		var prior assessments.IdemEntry
+		if found, err := tx.Get(assessments.IdemBucket, idemKey, &prior); err != nil {
 			return err
 		} else if found {
 			if prior.Digest != digest {
 				return contract.Errorf(contract.ErrIdempotencyConflict, "idempotency key was used with a different assessment")
 			}
-			_, err := tx.Get(bucketAssessments, prior.AssessmentID, &out)
+			out, _, err = assessments.Get(tx, prior.AssessmentID)
 			return err
 		}
 		for _, id := range req.Citations {
@@ -496,10 +489,10 @@ func (s *Server) submitAssessment(c *Call) (any, error) {
 			AgentName: req.AgentName, AgentVersion: req.AgentVersion, ArchiveAtSubmit: contract.ArchiveLocalOnly,
 			RecordedAt: s.opts.Store.Now(), ClaimNotice: contract.AssessmentClaimNotice,
 		}
-		if err := tx.Put(bucketAssessments, out.AssessmentID, out); err != nil {
+		if err := assessments.Put(tx, out); err != nil {
 			return err
 		}
-		if err := tx.Put(bucketAssessmentIdem, idemKey, assessmentIdem{AssessmentID: out.AssessmentID, Digest: digest}); err != nil {
+		if err := tx.Put(assessments.IdemBucket, idemKey, assessments.IdemEntry{AssessmentID: out.AssessmentID, Digest: digest}); err != nil {
 			return err
 		}
 		data, _ := json.Marshal(map[string]any{"assessment_id": out.AssessmentID, "incident_id": out.IncidentID, "incident_revision": out.IncidentRevision, "verdict": out.Verdict, "principal": out.Principal})
@@ -516,10 +509,11 @@ func (s *Server) getAssessment(c *Call) (any, error) {
 	}
 	var out contract.Assessment
 	err := s.view(c, func(tx *store.Tx, scope auth.Scope) error {
-		found, err := tx.Get(bucketAssessments, id, &out)
+		a, found, err := assessments.Get(tx, id)
 		if err != nil {
 			return err
 		}
+		out = a
 		if !found || !scope.CoversTarget(out.Target) {
 			return notFound()
 		}

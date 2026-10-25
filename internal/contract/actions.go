@@ -89,6 +89,12 @@ var ActiveStates = []string{StateAuthorized, StateDispatched, StateOutcomeUnknow
 // installable control.
 func IsActiveState(s string) bool { return contains(ActiveStates, s) }
 
+// KnownState reports whether s is a state of the action state machine.
+func KnownState(s string) bool {
+	_, ok := transitions[s]
+	return ok
+}
+
 // IsTerminalState reports whether s has no outgoing transitions.
 func IsTerminalState(s string) bool { return len(transitions[s]) == 0 && s != "" }
 
