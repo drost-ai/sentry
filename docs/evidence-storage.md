@@ -145,9 +145,10 @@ record is refused. If any record fails, the whole upgrade is discarded with
 that record named: no marker is written, the catalog stays exactly as it was
 and the platform does not start; the directory can then be kept for
 inspection and the foundation started on a fresh state directory
-(`TestUpgradeRefusesInvalidRecordsUnchanged`: eleven invalid-record cases
+(`TestUpgradeRefusesInvalidRecordsUnchanged`: thirteen invalid-record cases
 across actions, idempotency entries, target configurations and
-assessments). After converting, the upgrade revalidates every
+assessments). Request variants are validated too: a request carries exactly
+its type's section, and incident references are complete. After converting, the upgrade revalidates every
 active control under the current contract (it is not grandfathered); for
 example, a control admitted with unknown impact before the waiver existed is
 revoked unless the target now waives it. Denied attempts recorded by
