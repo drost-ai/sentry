@@ -1,6 +1,7 @@
 package localctl
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -270,6 +271,9 @@ func Status(p *Profile) (StatusReport, error) {
 		r.Processes = nativeStatus(p, owned)
 	} else {
 		current, err := composeArtifacts(p)
+		if have, rerr := os.ReadFile(composeFile(p)); err == nil && (rerr != nil || !bytes.Equal(have, renderComposeManifest(p))) {
+			current["compose-manifest"] = "" // the applied file differs from the reviewed one
+		}
 		for name, want := range owned.Artifacts {
 			if err != nil || current[name] != want {
 				r.ArtifactDrift = append(r.ArtifactDrift, name)
@@ -368,12 +372,10 @@ func Recover(p *Profile, op, reason string, setRevision uint64) (contract.Recove
 	return res, err
 }
 
-func composeFile(p *Profile) string {
-	return filepath.Join(p.Dir(), "compose.yaml")
-}
-
 func composeRun(p *Profile, out io.Writer, args ...string) error {
-	full := append([]string{"compose", "--project-name", ComposeProject, "-f", composeFile(p), "--env-file", filepath.Join(p.Layout().Root, "compose.env")}, args...)
+	// The manifest has no interpolation; an empty env file keeps Compose
+	// from reading a .env file in the project directory.
+	full := append([]string{"compose", "--project-name", ComposeProject, "-f", composeFile(p), "--env-file", os.DevNull}, args...)
 	cmd := exec.Command("docker", full...)
 	cmd.Stdout, cmd.Stderr = out, out
 	cmd.Env = append(composeEnviron(os.Environ()), "COMPOSE_PROJECT_NAME="+ComposeProject)
@@ -381,9 +383,8 @@ func composeRun(p *Profile, out io.Writer, args ...string) error {
 }
 
 // composeEnviron drops inherited variables that would change what the
-// reviewed plan runs: a shell SENTRY_* value takes precedence over the
-// applied compose.env in manifest interpolation (user, mounts, ports), and
-// COMPOSE_* variables change which files and profiles Compose reads.
+// reviewed plan runs: COMPOSE_* variables change which files and profiles
+// Compose reads, and SENTRY_* variables are never Compose inputs.
 func composeEnviron(env []string) []string {
 	var out []string
 	for _, kv := range env {
@@ -396,6 +397,11 @@ func composeEnviron(env []string) []string {
 }
 
 func composeStart(p *Profile, out io.Writer, start time.Time) error {
+	// Only the manifest the reviewed plan bound may run: the file apply
+	// wrote must still be exactly the one generated from the profile.
+	if have, err := os.ReadFile(composeFile(p)); err != nil || !bytes.Equal(have, renderComposeManifest(p)) {
+		return fmt.Errorf("%w: compose manifest %s is missing or differs from the reviewed one; nothing was started. Run drostctl local plan, review it, and apply it", ErrArtifactDrift, composeFile(p))
+	}
 	if err := exec.Command("docker", "compose", "version").Run(); err != nil {
 		return fmt.Errorf("docker compose is not available: %w", err)
 	}

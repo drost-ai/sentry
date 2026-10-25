@@ -144,12 +144,15 @@ type Plan struct {
 	ProfileDigest string            `json:"profile_digest"`
 	Binaries      map[string]string `json:"binaries"`
 	Artifacts     map[string]string `json:"artifacts,omitempty"`
-	StateDir      string            `json:"state_dir"`
-	Resources     []PlannedResource `json:"resources"`
-	Processes     []PlannedProcess  `json:"processes"`
-	Reconcile     []string          `json:"reconcile_at_start"`
-	Unsupported   []string          `json:"not_performed"`
-	Digest        string            `json:"digest"`
+	// ComposeManifest is the generated manifest start runs, verbatim, so
+	// the reviewed plan shows every service, privilege, mount and port.
+	ComposeManifest json.RawMessage   `json:"compose_manifest,omitempty"`
+	StateDir        string            `json:"state_dir"`
+	Resources       []PlannedResource `json:"resources"`
+	Processes       []PlannedProcess  `json:"processes"`
+	Reconcile       []string          `json:"reconcile_at_start"`
+	Unsupported     []string          `json:"not_performed"`
+	Digest          string            `json:"digest"`
 }
 
 func fileDigest(path string) (string, error) {
@@ -173,7 +176,7 @@ func (l Layout) dirs() []string {
 // created only if absent and never shown).
 func (p *Profile) files() map[string][]byte {
 	l := p.Layout()
-	return map[string][]byte{
+	files := map[string][]byte{
 		filepath.Join(l.SecretsPlatform, "platform.key"):       nil,
 		filepath.Join(l.SecretsPlatform, "probe.key"):          nil,
 		filepath.Join(l.SecretsPlatform, "admin.token.sha256"): nil,
@@ -183,6 +186,10 @@ func (p *Profile) files() map[string][]byte {
 		filepath.Join(l.Config, "platform.json"):               renderJSON(p.PlatformConfig()),
 		filepath.Join(l.Config, "gateway.json"):                renderJSON(p.GatewayConfig()),
 	}
+	if p.Mode == ModeCompose {
+		files[composeFile(p)] = renderComposeManifest(p)
+	}
+	return files
 }
 
 // BuildPlan validates the profile and computes the plan against the current
@@ -207,6 +214,7 @@ func BuildPlan(p *Profile) (*Plan, error) {
 			return nil, err
 		}
 		plan.Artifacts = artifacts
+		plan.ComposeManifest = renderComposeManifest(p)
 	}
 	for _, d := range p.Layout().dirs() {
 		action := "create"
@@ -248,7 +256,7 @@ func BuildPlan(p *Profile) (*Plan, error) {
 			{Name: "gateway", Binary: filepath.Join(p.Bins(), "sentry-gateway"), Args: []string{"serve", "-config", filepath.Join(l.Config, "gateway.json")}, Listen: []string{a.GatewayListen}},
 		}
 	} else {
-		plan.Processes = []PlannedProcess{{Name: "compose", Binary: "docker", Args: []string{"compose", "--project-name", ComposeProject, "up", "-d"}, Listen: []string{p.Platform.Listen, p.Gateway.Listen, p.Fixture.IntrospectionListen}}}
+		plan.Processes = []PlannedProcess{{Name: "compose", Binary: "docker", Args: []string{"compose", "--project-name", ComposeProject, "-f", composeFile(p), "--env-file", os.DevNull, "up", "-d", "--build"}, Listen: []string{p.Platform.Listen, p.Gateway.Listen, p.Fixture.IntrospectionListen}}}
 	}
 	plan.Reconcile = []string{
 		"principal " + p.Gateway.Producer + "-producer (producer, target " + p.Target.ID + ")",
@@ -447,13 +455,6 @@ func Apply(p *Profile, reviewed *Plan, out io.Writer) (*Plan, error) {
 			created("config", path)
 		} else {
 			fmt.Fprintf(out, "  updated config %s\n", path)
-		}
-	}
-	if p.Mode == ModeCompose {
-		env := fmt.Sprintf("SENTRY_UID=%d\nSENTRY_GID=%d\nSENTRY_STATE=%s\nSENTRY_PLATFORM_PORT=%s\nSENTRY_GATEWAY_PORT=%s\nSENTRY_INTROSPECT_PORT=%s\n",
-			os.Getuid(), os.Getgid(), l.Root, port(p.Platform.Listen), port(p.Gateway.Listen), port(p.Fixture.IntrospectionListen))
-		if err := writeFile(filepath.Join(l.Root, "compose.env"), []byte(env), 0o600, true); err != nil {
-			return nil, err
 		}
 	}
 	owned.ProfileDigest, owned.PlanDigest, owned.AppliedAt, owned.Binaries, owned.Artifacts, owned.Mode = p.Digest(), plan.Digest, time.Now().UTC(), plan.Binaries, plan.Artifacts, p.Mode

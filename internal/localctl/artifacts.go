@@ -1,7 +1,6 @@
 package localctl
 
 import (
-	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -14,23 +13,15 @@ import (
 )
 
 // composeArtifacts digests everything a Compose start executes: the
-// manifest (services, privileges, mounts, ports), the Dockerfile and the
-// build context the Dockerfile copies from. A reviewed plan binds these, so
-// changing any of them changes the plan digest, and start refuses to run
-// inputs that differ from the applied plan. Inputs the plan cannot bind are
-// refused, at plan and again at start, rather than left unbound.
+// generated manifest (services, privileges, mounts, ports; see compose.go),
+// the Dockerfile and the build context the Dockerfile copies from. A
+// reviewed plan binds these, so changing any of them changes the plan
+// digest, and start refuses to run inputs that differ from the applied
+// plan. Inputs the plan cannot bind are refused, at plan and again at
+// start, rather than left unbound.
 func composeArtifacts(p *Profile) (map[string]string, error) {
-	manifest := composeFile(p)
-	m, err := fileDigest(manifest)
-	if err != nil {
-		return nil, fmt.Errorf("compose manifest: %w", err)
-	}
-	ctxRel, dockerfileRel, err := composeBuild(manifest)
-	if err != nil {
-		return nil, err
-	}
-	ctxDir := filepath.Join(filepath.Dir(manifest), ctxRel)
-	dockerfile := filepath.Join(ctxDir, dockerfileRel)
+	sum := sha256.Sum256(renderComposeManifest(p))
+	dockerfile := composeDockerfile(p)
 	d, err := fileDigest(dockerfile)
 	if err != nil {
 		return nil, fmt.Errorf("compose Dockerfile: %w", err)
@@ -45,62 +36,15 @@ func composeArtifacts(p *Profile) (map[string]string, error) {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("compose Dockerfile ignore file: %w", err)
 	}
-	tree, err := contextDigest(ctxDir)
+	tree, err := contextDigest(composeContext(p))
 	if err != nil {
 		return nil, err
 	}
 	return map[string]string{
-		"compose-manifest": m,
+		"compose-manifest": hex.EncodeToString(sum[:]),
 		"dockerfile":       d,
 		"build-context":    tree,
 	}, nil
-}
-
-// unboundManifestKeys make Compose or the builder read inputs beyond the
-// manifest, the Dockerfile and its context (other files, inline or extra
-// build contexts, host secrets and agents). The manifest scanner does not
-// interpret them, so a manifest that uses one is refused.
-var unboundManifestKeys = []string{"dockerfile_inline", "additional_contexts", "include", "extends", "env_file", "secrets", "configs", "ssh"}
-
-// composeBuild reads build.context and build.dockerfile from the manifest.
-// Every service must build from the same declared context and Dockerfile;
-// anything else is not bindable and is refused. This is a line scanner for
-// the shipped manifest's shape, not a Compose interpreter: the manifest's
-// bytes are bound whole, and keys that pull in other inputs are refused.
-func composeBuild(manifest string) (context, dockerfile string, err error) {
-	f, err := os.Open(manifest)
-	if err != nil {
-		return "", "", err
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimPrefix(strings.TrimSpace(sc.Text()), "- ")
-		if strings.HasPrefix(line, "#") {
-			continue
-		}
-		for _, key := range unboundManifestKeys {
-			if strings.HasPrefix(line, key+":") {
-				return "", "", fmt.Errorf("compose manifest uses %s, which reads inputs the plan cannot bind; it is not supported", key)
-			}
-		}
-		for key, dst := range map[string]*string{"context:": &context, "dockerfile:": &dockerfile} {
-			if v, ok := strings.CutPrefix(line, key); ok {
-				v = strings.Trim(strings.TrimSpace(v), `"'`)
-				if *dst != "" && *dst != v {
-					return "", "", fmt.Errorf("compose manifest declares more than one build %s; the plan cannot bind it", strings.TrimSuffix(key, ":"))
-				}
-				*dst = v
-			}
-		}
-	}
-	if err := sc.Err(); err != nil {
-		return "", "", err
-	}
-	if context == "" || dockerfile == "" {
-		return "", "", errors.New("compose manifest must declare build.context and build.dockerfile so the plan can bind the build inputs")
-	}
-	return context, dockerfile, nil
 }
 
 // contextDigest digests the files a build can read from the context. The
