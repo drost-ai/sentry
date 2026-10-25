@@ -1,0 +1,51 @@
+{
+  "format": "drost.sentry.policy-set.v1",
+  "target": "demo-web",
+  "set_revision": 2,
+  "generated_at": "2026-10-25T20:56:30.073877Z",
+  "server_time": "2026-10-25T20:56:30.169194Z",
+  "policies": [
+    {
+      "format": "drost.sentry.gateway-policy.v1",
+      "policy_id": "po_jcxymdmvxmj72c5rihk7fxun5e",
+      "revision": 1,
+      "action_id": "ac_ker6lhgbc7z3cgvv6lranwfjsm",
+      "owner": "pr_xklfbncyeldmqau2xd55s72xta",
+      "target": "demo-web",
+      "kind": "deny",
+      "mode": "enforce",
+      "match": {
+        "language": "drost.sentry.metadata-predicate.v1",
+        "methods": [
+          "POST"
+        ],
+        "path": {
+          "op": "exact",
+          "value": "/api/search"
+        },
+        "headers": [
+          {
+            "name": "x-probe-kind",
+            "op": "equals_digest",
+            "salt": "349eb3489029fa2f8bdd06f27c9dfb5f",
+            "digest": "8dc9dec73057cfeb30a16f6581eb8a6bbea6cb9c3a9884bf7ed13189a32ad4f8"
+          }
+        ],
+        "on_indeterminate": "match"
+      },
+      "not_before": "2026-10-25T20:56:30.073195Z",
+      "expires_at": "2026-10-25T21:06:30.073195Z",
+      "deny_status": 403
+    }
+  ],
+  "protected": {
+    "routes": [
+      {
+        "op": "exact",
+        "value": "/healthz"
+      }
+    ],
+    "methods": []
+  },
+  "new_actions_suspended": false
+}

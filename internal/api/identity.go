@@ -119,6 +119,9 @@ func (s *Server) registerAdmin() {
 		if err := c.DecodeJSON(&spec); err != nil {
 			return nil, err
 		}
+		if err := requireGrantCapabilities(spec); err != nil {
+			return nil, err
+		}
 		return a.CreateGrant(c.Principal, spec)
 	})
 	s.Handle("listAdminGrants", func(c *Call) (any, error) {
@@ -128,6 +131,9 @@ func (s *Server) registerAdmin() {
 	s.Handle("reviseGrant", func(c *Call) (any, error) {
 		var spec contract.GrantSpec
 		if err := c.DecodeJSON(&spec); err != nil {
+			return nil, err
+		}
+		if err := requireGrantCapabilities(spec); err != nil {
 			return nil, err
 		}
 		return a.ReviseGrant(c.Principal, c.Param("grant_id"), spec, func(tx *store.Tx, prev, next contract.Grant) error {
@@ -148,6 +154,9 @@ func (s *Server) registerAdmin() {
 		}
 		if cfg.Target != c.Param("target") {
 			return nil, contract.Errorf(contract.ErrInvalidRequest, "body target does not match the path")
+		}
+		if err := requireTargetCapabilities(cfg); err != nil {
+			return nil, err
 		}
 		var out contract.TargetConfig
 		err := s.opts.Store.Update(func(tx *store.Tx) error {
@@ -218,6 +227,45 @@ func (s *Server) authorityChanged(tx *store.Tx, targets []string, force bool) er
 func (s *Server) onGrantRevoked(tx *store.Tx, g contract.Grant) error {
 	if s.grantRevoked != nil {
 		return s.grantRevoked(tx, g)
+	}
+	return nil
+}
+
+// requireGrantCapabilities refuses capabilities whose enforcement is not
+// implemented in this build.
+func requireGrantCapabilities(spec contract.GrantSpec) error {
+	for _, c := range spec.Capabilities {
+		switch c {
+		case contract.CapSourcePredicate:
+			if err := contract.RequireCapability("actions.source_predicate"); err != nil {
+				return err
+			}
+		case contract.CapBodyPredicate:
+			if err := contract.RequireCapability("actions.body_content_patch"); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// requireTargetCapabilities refuses target configuration the platform could
+// not honor in this build.
+func requireTargetCapabilities(cfg contract.TargetConfig) error {
+	if ci := cfg.ClientIdentity; ci != nil {
+		switch ci.Profile {
+		case contract.TrustProxyV2:
+			if err := contract.RequireCapability("capture.proxy_protocol_v2"); err != nil {
+				return err
+			}
+		case contract.TrustL7Append:
+			if err := contract.RequireCapability("capture.trusted_l7_header"); err != nil {
+				return err
+			}
+		}
+	}
+	if cfg.BodyInspection != nil {
+		return contract.RequireCapability("actions.body_content_patch")
 	}
 	return nil
 }

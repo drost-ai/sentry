@@ -107,6 +107,9 @@
             "pattern": "^pr_[a-z2-7]{26}$",
             "type": "string"
           },
+          "rollout": {
+            "$ref": "#/components/schemas/Rollout"
+          },
           "state": {
             "maxLength": 32,
             "type": "string"
@@ -319,7 +322,8 @@
           },
           "format": {
             "enum": [
-              "drost.sentry.action-request.v1"
+              "drost.sentry.action-request.v1",
+              "drost.sentry.action-request.v2"
             ],
             "type": "string"
           },
@@ -593,6 +597,82 @@
         ],
         "type": "object"
       },
+      "AttemptRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "maxLength": 255,
+            "type": "string"
+          },
+          "attempt": {
+            "maximum": 16,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "connection": {
+            "enum": [
+              "dialed",
+              "reused",
+              "dial_failed"
+            ],
+            "type": "string"
+          },
+          "endpoint_assertions": {
+            "additionalProperties": {
+              "maxLength": 128,
+              "type": "string"
+            },
+            "maxProperties": 8,
+            "type": "object"
+          },
+          "endpoint_id": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "error": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "ingress_receipt": {
+            "$ref": "#/components/schemas/IngressReceipt"
+          },
+          "remote_address": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "request_written": {
+            "type": "boolean"
+          },
+          "response_status": {
+            "maximum": 999,
+            "minimum": 100,
+            "type": "integer"
+          },
+          "retry_reason": {
+            "enum": [
+              "dial_failed",
+              "transport_retry"
+            ],
+            "type": "string"
+          },
+          "snapshot_revision": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "address",
+          "attempt",
+          "connection",
+          "request_written",
+          "started_at"
+        ],
+        "type": "object"
+      },
       "AuditEntry": {
         "additionalProperties": false,
         "properties": {
@@ -847,6 +927,48 @@
         ],
         "type": "object"
       },
+      "BodyClause": {
+        "additionalProperties": false,
+        "properties": {
+          "literals": {
+            "items": {
+              "$ref": "#/components/schemas/BodyLiteral"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
+          "max_inspect_bytes": {
+            "maximum": 1048576,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "on_indeterminate": {
+            "enum": [
+              "deny",
+              "pass"
+            ],
+            "type": "string"
+          },
+          "pattern": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "pattern_case_insensitive": {
+            "type": "boolean"
+          },
+          "representation": {
+            "enum": [
+              "payload_bytes.v1"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "max_inspect_bytes",
+          "representation"
+        ],
+        "type": "object"
+      },
       "BodyFeature": {
         "additionalProperties": false,
         "properties": {
@@ -866,13 +988,37 @@
           "complete": {
             "type": "boolean"
           },
+          "content_encoding": {
+            "maxLength": 64,
+            "type": "string"
+          },
           "content_type": {
             "pattern": "^[a-z0-9.+-]{1,64}/[a-z0-9.+-]{1,64}$",
             "type": "string"
           },
+          "form_fields": {
+            "items": {
+              "$ref": "#/components/schemas/FieldFeature"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "form_fields_truncated": {
+            "type": "boolean"
+          },
+          "fragments": {
+            "items": {
+              "$ref": "#/components/schemas/BodyFragment"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
           "inspected_bytes": {
             "minimum": 0,
             "type": "integer"
+          },
+          "partial": {
+            "type": "boolean"
           },
           "path_traversal": {
             "type": "boolean"
@@ -880,6 +1026,12 @@
           "received_bytes": {
             "minimum": 0,
             "type": "integer"
+          },
+          "representation": {
+            "enum": [
+              "payload_bytes.v1"
+            ],
+            "type": "string"
           },
           "shell_metacharacters": {
             "type": "boolean"
@@ -897,6 +1049,207 @@
           "shell_metacharacters",
           "sql_metacharacters"
         ],
+        "type": "object"
+      },
+      "BodyFragment": {
+        "additionalProperties": false,
+        "properties": {
+          "handle": {
+            "pattern": "^mh_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "length": {
+            "maximum": 256,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "trait": {
+            "enum": [
+              "shell_metacharacters",
+              "sql_metacharacters",
+              "path_traversal",
+              "markup_metacharacters"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "handle",
+          "length",
+          "offset",
+          "trait"
+        ],
+        "type": "object"
+      },
+      "BodyInspection": {
+        "additionalProperties": false,
+        "properties": {
+          "body_complete_within_limit": {
+            "type": "boolean"
+          },
+          "decided_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "inspected_bytes": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "limit_bytes": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "mode": {
+            "enum": [
+              "pre_forward"
+            ],
+            "type": "string"
+          },
+          "representation": {
+            "enum": [
+              "payload_bytes.v1"
+            ],
+            "type": "string"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/BodyInspectionMatch"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "stop_reason": {
+            "enum": [
+              "end_of_body",
+              "limit_reached",
+              "deadline",
+              "client_aborted",
+              "resources_exhausted",
+              "not_read"
+            ],
+            "type": "string"
+          },
+          "wait_ms": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "body_complete_within_limit",
+          "decided_at",
+          "inspected_bytes",
+          "limit_bytes",
+          "mode",
+          "representation",
+          "results",
+          "stop_reason",
+          "wait_ms"
+        ],
+        "type": "object"
+      },
+      "BodyInspectionMatch": {
+        "additionalProperties": false,
+        "properties": {
+          "applied": {
+            "enum": [
+              "denied",
+              "would_deny",
+              "passed",
+              "indeterminate_denied",
+              "indeterminate_passed",
+              "exempted",
+              "would_exempt",
+              "not_exempted"
+            ],
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "match",
+              "no_match",
+              "indeterminate"
+            ],
+            "type": "string"
+          },
+          "policy_id": {
+            "pattern": "^po_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "over_budget",
+              "body_incomplete",
+              "encoding_unsupported",
+              "invalid_utf8",
+              "inspection_resources_exhausted",
+              "not_inspected"
+            ],
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "applied",
+          "outcome",
+          "policy_id",
+          "revision"
+        ],
+        "type": "object"
+      },
+      "BodyInspectionPolicy": {
+        "additionalProperties": false,
+        "properties": {
+          "allow_body_probes": {
+            "type": "boolean"
+          },
+          "allow_indeterminate_pass": {
+            "type": "boolean"
+          },
+          "max_body_previews_per_hour": {
+            "maximum": 10000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max_inspect_bytes": {
+            "maximum": 1048576,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "allow_body_probes",
+          "allow_indeterminate_pass",
+          "max_body_previews_per_hour",
+          "max_inspect_bytes"
+        ],
+        "type": "object"
+      },
+      "BodyLiteral": {
+        "additionalProperties": false,
+        "properties": {
+          "ascii_case_insensitive": {
+            "type": "boolean"
+          },
+          "base64": {
+            "maxLength": 344,
+            "type": "string"
+          },
+          "fragment_handle": {
+            "pattern": "^mh_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 256,
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "BodySummary": {
@@ -959,9 +1312,35 @@
         ],
         "type": "object"
       },
+      "ByteRange": {
+        "additionalProperties": false,
+        "properties": {
+          "length": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "length",
+          "offset"
+        ],
+        "type": "object"
+      },
       "CanarySample": {
         "additionalProperties": false,
         "properties": {
+          "body_base64": {
+            "maxLength": 87384,
+            "type": "string"
+          },
+          "client_ip": {
+            "maxLength": 45,
+            "type": "string"
+          },
           "headers": {
             "additionalProperties": {
               "items": {
@@ -1040,7 +1419,7 @@
             "items": {
               "$ref": "#/components/schemas/CapabilityEntry"
             },
-            "maxItems": 64,
+            "maxItems": 128,
             "type": "array"
           },
           "event_types": {
@@ -1232,20 +1611,57 @@
       "ClientIdentity": {
         "additionalProperties": false,
         "properties": {
+          "assertion": {
+            "enum": [
+              "proxy_v2_source",
+              "xff_rightmost"
+            ],
+            "type": "string"
+          },
           "ip": {
             "maxLength": 45,
             "type": "string"
           },
           "method": {
             "enum": [
-              "direct"
+              "direct",
+              "proxy_protocol_v2",
+              "trusted_l7_header",
+              "none"
             ],
             "type": "string"
           },
-          "trust_rule": {
+          "port": {
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reason": {
             "enum": [
-              "direct-edge-v1"
+              "sender_not_allowed",
+              "proxy_header_invalid",
+              "proxy_local_command",
+              "proxy_unsupported_family",
+              "origin_not_authenticated",
+              "assertion_missing",
+              "assertion_invalid",
+              "assertion_contract_violation"
             ],
+            "type": "string"
+          },
+          "resolution": {
+            "enum": [
+              "resolved",
+              "unresolved"
+            ],
+            "type": "string"
+          },
+          "trust_revision": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "trust_rule": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
             "type": "string"
           }
         },
@@ -1253,6 +1669,56 @@
           "ip",
           "method",
           "trust_rule"
+        ],
+        "type": "object"
+      },
+      "CompiledBody": {
+        "additionalProperties": false,
+        "properties": {
+          "literals": {
+            "items": {
+              "$ref": "#/components/schemas/CompiledLiteral"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
+          "max_inspect_bytes": {
+            "maximum": 1048576,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "mode": {
+            "enum": [
+              "pre_forward"
+            ],
+            "type": "string"
+          },
+          "on_indeterminate": {
+            "enum": [
+              "deny",
+              "pass"
+            ],
+            "type": "string"
+          },
+          "pattern": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "pattern_case_insensitive": {
+            "type": "boolean"
+          },
+          "representation": {
+            "enum": [
+              "payload_bytes.v1"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "max_inspect_bytes",
+          "mode",
+          "on_indeterminate",
+          "representation"
         ],
         "type": "object"
       },
@@ -1285,9 +1751,28 @@
         ],
         "type": "object"
       },
+      "CompiledLiteral": {
+        "additionalProperties": false,
+        "properties": {
+          "ascii_case_insensitive": {
+            "type": "boolean"
+          },
+          "base64": {
+            "maxLength": 344,
+            "type": "string"
+          }
+        },
+        "required": [
+          "base64"
+        ],
+        "type": "object"
+      },
       "CompiledMatch": {
         "additionalProperties": false,
         "properties": {
+          "body": {
+            "$ref": "#/components/schemas/CompiledBody"
+          },
           "headers": {
             "items": {
               "$ref": "#/components/schemas/CompiledCondition"
@@ -1297,7 +1782,8 @@
           },
           "language": {
             "enum": [
-              "drost.sentry.metadata-predicate.v1"
+              "drost.sentry.metadata-predicate.v1",
+              "drost.sentry.request-predicate.v2"
             ],
             "type": "string"
           },
@@ -1324,11 +1810,42 @@
             },
             "maxItems": 8,
             "type": "array"
+          },
+          "source": {
+            "$ref": "#/components/schemas/CompiledSource"
           }
         },
         "required": [
           "language",
           "on_indeterminate"
+        ],
+        "type": "object"
+      },
+      "CompiledSource": {
+        "additionalProperties": false,
+        "properties": {
+          "prefixes": {
+            "items": {
+              "maxLength": 18,
+              "type": "string"
+            },
+            "maxItems": 8,
+            "minItems": 1,
+            "type": "array"
+          },
+          "trust_revision": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "trust_rule": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "prefixes",
+          "trust_revision",
+          "trust_rule"
         ],
         "type": "object"
       },
@@ -1394,8 +1911,19 @@
             "pattern": "^[a-z2-7]{26}$",
             "type": "string"
           },
+          "listener": {
+            "$ref": "#/components/schemas/ListenerInfo"
+          },
           "local_address": {
             "maxLength": 64,
+            "type": "string"
+          },
+          "origin_auth": {
+            "enum": [
+              "verified",
+              "missing",
+              "invalid"
+            ],
             "type": "string"
           },
           "peer_address": {
@@ -1410,6 +1938,9 @@
             "maxLength": 5,
             "type": "string"
           },
+          "proxy": {
+            "$ref": "#/components/schemas/ProxyHeader"
+          },
           "tls": {
             "$ref": "#/components/schemas/TLSInfo"
           }
@@ -1420,6 +1951,129 @@
           "peer_address",
           "peer_ip",
           "peer_port"
+        ],
+        "type": "object"
+      },
+      "ConnectionRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "accepted_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "bytes_read": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "bytes_written": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "client_identity": {
+            "$ref": "#/components/schemas/ClientIdentity"
+          },
+          "closed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "connection_id": {
+            "pattern": "^[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "http_requests": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "listener": {
+            "$ref": "#/components/schemas/ListenerInfo"
+          },
+          "local_address": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "tls_handshake_failed",
+              "not_tls",
+              "proxy_header_invalid",
+              "sender_not_allowed",
+              "no_request",
+              "parser_rejected",
+              "protocol_refused"
+            ],
+            "type": "string"
+          },
+          "peer_address": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "peer_ip": {
+            "maxLength": 45,
+            "type": "string"
+          },
+          "proxy": {
+            "$ref": "#/components/schemas/ProxyHeader"
+          },
+          "tls": {
+            "$ref": "#/components/schemas/TLSHandshake"
+          }
+        },
+        "required": [
+          "accepted_at",
+          "bytes_read",
+          "bytes_written",
+          "client_identity",
+          "closed_at",
+          "connection_id",
+          "http_requests",
+          "listener",
+          "local_address",
+          "outcome",
+          "peer_address",
+          "peer_ip"
+        ],
+        "type": "object"
+      },
+      "ConnectionSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "bytes_read": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "listener_kind": {
+            "enum": [
+              "direct",
+              "proxy_v2",
+              "l7_trusted"
+            ],
+            "type": "string"
+          },
+          "outcome": {
+            "maxLength": 32,
+            "type": "string"
+          },
+          "proxy_outcome": {
+            "maxLength": 32,
+            "type": "string"
+          },
+          "tls_error": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "tls_outcome": {
+            "enum": [
+              "completed",
+              "failed",
+              "not_attempted"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "bytes_read",
+          "listener_kind",
+          "outcome"
         ],
         "type": "object"
       },
@@ -1686,13 +2340,21 @@
           },
           "format": {
             "enum": [
-              "drost.sentry.executor-ack.v1"
+              "drost.sentry.executor-ack.v1",
+              "drost.sentry.executor-ack.v2"
             ],
             "type": "string"
           },
           "gateway_clock": {
             "format": "date-time",
             "type": "string"
+          },
+          "instance": {
+            "$ref": "#/components/schemas/ExecutorInstance"
+          },
+          "membership_generation": {
+            "minimum": 0,
+            "type": "integer"
           },
           "results": {
             "items": {
@@ -1708,6 +2370,14 @@
           "target": {
             "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
             "type": "string"
+          },
+          "trust_revision": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "trust_rule": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
           }
         },
         "required": [
@@ -1717,6 +2387,70 @@
           "results",
           "set_revision",
           "target"
+        ],
+        "type": "object"
+      },
+      "ExecutorInstance": {
+        "additionalProperties": false,
+        "properties": {
+          "counter": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "lineage": {
+            "pattern": "^[a-z2-7]{26}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "counter",
+          "lineage"
+        ],
+        "type": "object"
+      },
+      "ExecutorRollout": {
+        "additionalProperties": false,
+        "properties": {
+          "acked_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "error": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "executor": {
+            "pattern": "^pr_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "gateway": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "instance": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "set_revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "enum": [
+              "pending",
+              "applied",
+              "rejected",
+              "unknown",
+              "removal_pending",
+              "removed"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "executor",
+          "gateway",
+          "state"
         ],
         "type": "object"
       },
@@ -2059,6 +2793,11 @@
             "minimum": 0,
             "type": "integer"
           },
+          "max_body_inspect_bytes": {
+            "maximum": 1048576,
+            "minimum": 0,
+            "type": "integer"
+          },
           "max_concurrent_actions": {
             "maximum": 64,
             "minimum": 0,
@@ -2086,6 +2825,13 @@
             "enum": [
               "local_durable",
               "remote_committed"
+            ],
+            "type": "string"
+          },
+          "min_evidence_finality": {
+            "enum": [
+              "final",
+              "open"
             ],
             "type": "string"
           },
@@ -2297,6 +3043,14 @@
             ],
             "type": "string"
           },
+          "sentry_modifications": {
+            "items": {
+              "maxLength": 64,
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
           "sentry_reason": {
             "maxLength": 64,
             "type": "string"
@@ -2329,6 +3083,13 @@
       "HTTPSummary": {
         "additionalProperties": false,
         "properties": {
+          "alpn": {
+            "maxLength": 32,
+            "type": "string"
+          },
+          "body_inspection": {
+            "$ref": "#/components/schemas/BodyInspection"
+          },
           "disposition": {
             "maxLength": 64,
             "type": "string"
@@ -2362,6 +3123,10 @@
           "request_body": {
             "$ref": "#/components/schemas/BodySummary"
           },
+          "request_id": {
+            "pattern": "^rq_[a-z2-7]{26}$",
+            "type": "string"
+          },
           "response_body": {
             "$ref": "#/components/schemas/BodySummary"
           },
@@ -2387,6 +3152,14 @@
             ],
             "type": "string"
           },
+          "sentry_modifications": {
+            "items": {
+              "maxLength": 64,
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
           "status": {
             "maximum": 999,
             "minimum": 0,
@@ -2400,6 +3173,11 @@
           },
           "upstream_attempted": {
             "type": "boolean"
+          },
+          "upstream_attempts": {
+            "maximum": 16,
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [
@@ -2449,8 +3227,39 @@
           "request": {
             "$ref": "#/components/schemas/HTTPRequest"
           },
+          "request_id": {
+            "pattern": "^rq_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "request_id_claims": {
+            "items": {
+              "maxLength": 1024,
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
           "response": {
             "$ref": "#/components/schemas/HTTPResponse"
+          },
+          "segments": {
+            "items": {
+              "$ref": "#/components/schemas/PartManifest"
+            },
+            "maxItems": 4,
+            "type": "array"
+          },
+          "stage": {
+            "enum": [
+              "open",
+              "final",
+              "abandoned"
+            ],
+            "type": "string"
+          },
+          "stream_seq": {
+            "minimum": 1,
+            "type": "integer"
           },
           "upgrade": {
             "$ref": "#/components/schemas/Upgrade"
@@ -2516,7 +3325,8 @@
           },
           "inspection": {
             "enum": [
-              "metadata_only"
+              "metadata_only",
+              "payload_bytes.v1"
             ],
             "type": "string"
           },
@@ -2818,6 +3628,45 @@
         ],
         "type": "object"
       },
+      "IngressReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "assertions": {
+            "additionalProperties": {
+              "maxLength": 128,
+              "type": "string"
+            },
+            "maxProperties": 8,
+            "type": "object"
+          },
+          "backend": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "receipt_id": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "verified",
+              "invalid",
+              "replayed",
+              "missing",
+              "not_expected"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
       "IssuedCredential": {
         "additionalProperties": false,
         "properties": {
@@ -2912,6 +3761,28 @@
         ],
         "type": "object"
       },
+      "ListenerInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "direct",
+              "proxy_v2",
+              "l7_trusted"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind"
+        ],
+        "type": "object"
+      },
       "Observation": {
         "additionalProperties": false,
         "properties": {
@@ -2924,6 +3795,9 @@
           },
           "completeness": {
             "$ref": "#/components/schemas/Completeness"
+          },
+          "connection": {
+            "$ref": "#/components/schemas/ConnectionSummary"
           },
           "durability": {
             "$ref": "#/components/schemas/Durability"
@@ -2954,7 +3828,9 @@
           "kind": {
             "enum": [
               "http_transaction",
-              "capture_gap"
+              "capture_gap",
+              "stream_segment",
+              "connection"
             ],
             "type": "string"
           },
@@ -2962,8 +3838,19 @@
             "format": "date-time",
             "type": "string"
           },
+          "segment": {
+            "$ref": "#/components/schemas/SegmentSummary"
+          },
           "source": {
             "$ref": "#/components/schemas/SourceSummary"
+          },
+          "stage": {
+            "enum": [
+              "open",
+              "final",
+              "abandoned"
+            ],
+            "type": "string"
           },
           "target": {
             "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
@@ -3129,6 +4016,44 @@
         ],
         "type": "object"
       },
+      "PartManifest": {
+        "additionalProperties": false,
+        "properties": {
+          "gaps": {
+            "items": {
+              "$ref": "#/components/schemas/ByteRange"
+            },
+            "maxItems": 1024,
+            "type": "array"
+          },
+          "part": {
+            "enum": [
+              "request_body",
+              "response_body",
+              "upgrade_client_to_server",
+              "upgrade_server_to_client"
+            ],
+            "type": "string"
+          },
+          "segments": {
+            "items": {
+              "$ref": "#/components/schemas/SegmentRef"
+            },
+            "maxItems": 100000,
+            "type": "array"
+          },
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "part",
+          "segments",
+          "sha256"
+        ],
+        "type": "object"
+      },
       "PathFeature": {
         "additionalProperties": false,
         "properties": {
@@ -3239,6 +4164,9 @@
       "PolicyDecision": {
         "additionalProperties": false,
         "properties": {
+          "body_inspection": {
+            "$ref": "#/components/schemas/BodyInspection"
+          },
           "canonicalization": {
             "enum": [
               "drost.sentry.http-canon.v1"
@@ -3351,6 +4279,10 @@
           "generated_at": {
             "format": "date-time",
             "type": "string"
+          },
+          "membership_generation": {
+            "minimum": 0,
+            "type": "integer"
           },
           "new_actions_suspended": {
             "type": "boolean"
@@ -3536,6 +4468,10 @@
             ],
             "type": "string"
           },
+          "gateway": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
           "kind": {
             "enum": [
               "match",
@@ -3658,9 +4594,13 @@
           "completeness": {
             "$ref": "#/components/schemas/Completeness"
           },
+          "connection_record": {
+            "$ref": "#/components/schemas/ConnectionRecord"
+          },
           "format": {
             "enum": [
-              "drost.sentry.producer-record.v1"
+              "drost.sentry.producer-record.v1",
+              "drost.sentry.producer-record.v2"
             ],
             "type": "string"
           },
@@ -3676,7 +4616,9 @@
           "kind": {
             "enum": [
               "http_transaction",
-              "capture_gap"
+              "capture_gap",
+              "stream_segment",
+              "connection"
             ],
             "type": "string"
           },
@@ -3687,6 +4629,9 @@
           "sealed_at": {
             "format": "date-time",
             "type": "string"
+          },
+          "segment": {
+            "$ref": "#/components/schemas/StreamSegment"
           }
         },
         "required": [
@@ -3771,6 +4716,90 @@
         "required": [
           "id",
           "kind"
+        ],
+        "type": "object"
+      },
+      "ProxyHeader": {
+        "additionalProperties": false,
+        "properties": {
+          "command": {
+            "enum": [
+              "proxy",
+              "local"
+            ],
+            "type": "string"
+          },
+          "destination_ip": {
+            "maxLength": 45,
+            "type": "string"
+          },
+          "destination_port": {
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "family": {
+            "enum": [
+              "tcp4",
+              "tcp6",
+              "unix",
+              "unspec",
+              "udp4",
+              "udp6"
+            ],
+            "type": "string"
+          },
+          "header_bytes": {
+            "maximum": 65551,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "notes": {
+            "items": {
+              "maxLength": 64,
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
+          "outcome": {
+            "enum": [
+              "accepted",
+              "local_command",
+              "unsupported_family",
+              "invalid",
+              "timeout",
+              "oversized",
+              "sender_not_allowed"
+            ],
+            "type": "string"
+          },
+          "source_ip": {
+            "maxLength": 45,
+            "type": "string"
+          },
+          "source_port": {
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tlv_types": {
+            "items": {
+              "type": "integer"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "version": {
+            "maximum": 2,
+            "minimum": 2,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "header_bytes",
+          "outcome",
+          "version"
         ],
         "type": "object"
       },
@@ -3998,6 +5027,10 @@
           "query_truncated": {
             "type": "boolean"
           },
+          "request_id": {
+            "pattern": "^rq_[a-z2-7]{26}$",
+            "type": "string"
+          },
           "response_origin": {
             "enum": [
               "upstream",
@@ -4005,8 +5038,19 @@
             ],
             "type": "string"
           },
+          "source": {
+            "$ref": "#/components/schemas/SourceFeature"
+          },
           "source_key": {
             "maxLength": 64,
+            "type": "string"
+          },
+          "stage": {
+            "enum": [
+              "open",
+              "final",
+              "abandoned"
+            ],
             "type": "string"
           },
           "status": {
@@ -4047,6 +5091,9 @@
       "RequestPredicate": {
         "additionalProperties": false,
         "properties": {
+          "body": {
+            "$ref": "#/components/schemas/BodyClause"
+          },
           "headers": {
             "items": {
               "$ref": "#/components/schemas/FieldCondition"
@@ -4071,6 +5118,9 @@
           },
           "route": {
             "$ref": "#/components/schemas/RouteSelector"
+          },
+          "source": {
+            "$ref": "#/components/schemas/SourceClause"
           }
         },
         "type": "object"
@@ -4086,6 +5136,48 @@
         },
         "required": [
           "reason"
+        ],
+        "type": "object"
+      },
+      "Rollout": {
+        "additionalProperties": false,
+        "properties": {
+          "applied_executors": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "eligible_executors": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "executors": {
+            "items": {
+              "$ref": "#/components/schemas/ExecutorRollout"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
+          "membership_generation": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "mode": {
+            "enum": [
+              "legacy",
+              "membership"
+            ],
+            "type": "string"
+          },
+          "removed_executors": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "applied_executors",
+          "eligible_executors",
+          "executors",
+          "mode"
         ],
         "type": "object"
       },
@@ -4148,6 +5240,77 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "SegmentRef": {
+        "additionalProperties": false,
+        "properties": {
+          "index": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "length": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sequence": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "index",
+          "length",
+          "offset",
+          "sequence",
+          "sha256"
+        ],
+        "type": "object"
+      },
+      "SegmentSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "index": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "length": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "part": {
+            "enum": [
+              "request_body",
+              "response_body",
+              "upgrade_client_to_server",
+              "upgrade_server_to_client"
+            ],
+            "type": "string"
+          },
+          "request_id": {
+            "pattern": "^rq_[a-z2-7]{26}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "index",
+          "length",
+          "offset",
+          "part",
+          "request_id"
+        ],
         "type": "object"
       },
       "Signal": {
@@ -4221,9 +5384,75 @@
         ],
         "type": "object"
       },
+      "SourceClause": {
+        "additionalProperties": false,
+        "properties": {
+          "cidrs": {
+            "items": {
+              "maxLength": 18,
+              "type": "string"
+            },
+            "maxItems": 8,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "cidrs"
+        ],
+        "type": "object"
+      },
+      "SourceFeature": {
+        "additionalProperties": false,
+        "properties": {
+          "client_ip": {
+            "maxLength": 45,
+            "type": "string"
+          },
+          "method": {
+            "enum": [
+              "direct",
+              "proxy_protocol_v2",
+              "trusted_l7_header",
+              "none"
+            ],
+            "type": "string"
+          },
+          "resolution": {
+            "enum": [
+              "resolved",
+              "unresolved"
+            ],
+            "type": "string"
+          },
+          "trust_revision": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "trust_rule": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "unresolved_reason": {
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "required": [
+          "method",
+          "resolution",
+          "trust_revision",
+          "trust_rule"
+        ],
+        "type": "object"
+      },
       "SourceSummary": {
         "additionalProperties": false,
         "properties": {
+          "client_ip": {
+            "maxLength": 45,
+            "type": "string"
+          },
           "forwarded_claim_headers": {
             "minimum": 0,
             "type": "integer"
@@ -4235,14 +5464,37 @@
             "maxLength": 64,
             "type": "string"
           },
+          "listener_kind": {
+            "enum": [
+              "direct",
+              "proxy_v2",
+              "l7_trusted"
+            ],
+            "type": "string"
+          },
           "peer_ip": {
             "maxLength": 45,
             "type": "string"
           },
           "resolution": {
             "enum": [
-              "direct"
+              "direct",
+              "proxy_protocol_v2",
+              "trusted_l7_header",
+              "unresolved"
             ],
+            "type": "string"
+          },
+          "trust_revision": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "trust_rule": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "unresolved_reason": {
+            "maxLength": 64,
             "type": "string"
           }
         },
@@ -4252,6 +5504,59 @@
           "key",
           "peer_ip",
           "resolution"
+        ],
+        "type": "object"
+      },
+      "StreamSegment": {
+        "additionalProperties": false,
+        "properties": {
+          "first_byte_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "index": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "length": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "open_record_sequence": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "part": {
+            "enum": [
+              "request_body",
+              "response_body",
+              "upgrade_client_to_server",
+              "upgrade_server_to_client"
+            ],
+            "type": "string"
+          },
+          "request_id": {
+            "pattern": "^rq_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "first_byte_at",
+          "index",
+          "length",
+          "offset",
+          "open_record_sequence",
+          "part",
+          "request_id",
+          "sha256"
         ],
         "type": "object"
       },
@@ -4285,6 +5590,59 @@
         ],
         "type": "object"
       },
+      "TLSHandshake": {
+        "additionalProperties": false,
+        "properties": {
+          "cipher_suite": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "client_certificate_present": {
+            "type": "boolean"
+          },
+          "client_certificate_verified": {
+            "type": "boolean"
+          },
+          "error": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "negotiated_alpn": {
+            "maxLength": 32,
+            "type": "string"
+          },
+          "offered_alpn": {
+            "items": {
+              "maxLength": 32,
+              "type": "string"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
+          "outcome": {
+            "enum": [
+              "completed",
+              "failed",
+              "not_attempted"
+            ],
+            "type": "string"
+          },
+          "server_name": {
+            "maxLength": 255,
+            "type": "string"
+          },
+          "version": {
+            "maxLength": 16,
+            "type": "string"
+          }
+        },
+        "required": [
+          "client_certificate_present",
+          "client_certificate_verified",
+          "outcome"
+        ],
+        "type": "object"
+      },
       "TLSInfo": {
         "additionalProperties": false,
         "properties": {
@@ -4293,6 +5651,13 @@
             "type": "string"
           },
           "client_certificate_present": {
+            "type": "boolean"
+          },
+          "client_certificate_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "client_certificate_verified": {
             "type": "boolean"
           },
           "negotiated_alpn": {
@@ -4361,6 +5726,9 @@
       "TargetConfig": {
         "additionalProperties": false,
         "properties": {
+          "body_inspection": {
+            "$ref": "#/components/schemas/BodyInspectionPolicy"
+          },
           "capture_failure_policy": {
             "enum": [
               "availability_preferred",
@@ -4368,9 +5736,13 @@
             ],
             "type": "string"
           },
+          "client_identity": {
+            "$ref": "#/components/schemas/TrustPolicy"
+          },
           "format": {
             "enum": [
-              "drost.sentry.target-config.v1"
+              "drost.sentry.target-config.v1",
+              "drost.sentry.target-config.v2"
             ],
             "type": "string"
           },
@@ -4502,6 +5874,45 @@
         ],
         "type": "object"
       },
+      "TrustPolicy": {
+        "additionalProperties": false,
+        "properties": {
+          "note": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "profile": {
+            "enum": [
+              "direct",
+              "proxy_v2",
+              "l7_append"
+            ],
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "rule_id": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "trusted_senders": {
+            "items": {
+              "maxLength": 43,
+              "type": "string"
+            },
+            "maxItems": 16,
+            "type": "array"
+          }
+        },
+        "required": [
+          "profile",
+          "revision",
+          "rule_id"
+        ],
+        "type": "object"
+      },
       "Upgrade": {
         "additionalProperties": false,
         "properties": {
@@ -4532,6 +5943,13 @@
           },
           "attempted": {
             "type": "boolean"
+          },
+          "attempts": {
+            "items": {
+              "$ref": "#/components/schemas/AttemptRecord"
+            },
+            "maxItems": 16,
+            "type": "array"
           },
           "error": {
             "maxLength": 256,
@@ -4947,6 +6365,19 @@
             "x-error-codes": [
               "internal_error"
             ]
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Implemented",
+            "x-error-codes": [
+              "capability_unavailable"
+            ]
           }
         },
         "security": [
@@ -5080,6 +6511,19 @@
             "description": "Internal Server Error",
             "x-error-codes": [
               "internal_error"
+            ]
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Implemented",
+            "x-error-codes": [
+              "capability_unavailable"
             ]
           }
         },
@@ -5866,6 +7310,19 @@
             "x-error-codes": [
               "internal_error"
             ]
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Implemented",
+            "x-error-codes": [
+              "capability_unavailable"
+            ]
           }
         },
         "security": [
@@ -6020,6 +7477,19 @@
             "description": "Internal Server Error",
             "x-error-codes": [
               "internal_error"
+            ]
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Implemented",
+            "x-error-codes": [
+              "capability_unavailable"
             ]
           }
         },
@@ -7389,6 +8859,19 @@
             "x-error-codes": [
               "internal_error"
             ]
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Implemented",
+            "x-error-codes": [
+              "capability_unavailable"
+            ]
           }
         },
         "security": [
@@ -8250,6 +9733,19 @@
             "description": "Internal Server Error",
             "x-error-codes": [
               "internal_error"
+            ]
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Implemented",
+            "x-error-codes": [
+              "capability_unavailable"
             ]
           }
         },
@@ -9484,6 +10980,19 @@
             "description": "Internal Server Error",
             "x-error-codes": [
               "internal_error"
+            ]
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Implemented",
+            "x-error-codes": [
+              "capability_unavailable"
             ]
           }
         },

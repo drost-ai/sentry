@@ -1,0 +1,19 @@
+{
+  "format": "drost.sentry.producer-record.v2",
+  "identity": {"installation": "local-demo", "target": "demo-web", "producer": "gw-1", "epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaa", "sequence": 46},
+  "kind": "connection",
+  "capture_policy": {"profile": "semantic_full", "failure_policy": "availability_preferred", "digest": "0000000000000000000000000000000000000000000000000000000000000000"},
+  "observed_at": "2026-10-25T20:00:02.000Z",
+  "completed_at": "2026-10-25T20:00:02.003Z",
+  "sealed_at": "2026-10-25T20:00:02.010Z",
+  "completeness": {"status": "incomplete", "reasons": ["no_http_transaction"]},
+  "connection_record": {
+    "connection_id": "cccccccccccccccccccccccccc", "listener": {"id": "edge", "kind": "direct"},
+    "peer_address": "192.0.2.3:40200", "peer_ip": "192.0.2.3", "local_address": "192.0.2.20:18443",
+    "client_identity": {"method": "direct", "trust_rule": "direct-edge-v1", "ip": "192.0.2.3", "resolution": "resolved"},
+    "tls": {"outcome": "failed", "error": "client_offered_unsupported_versions", "client_certificate_present": false, "client_certificate_verified": false},
+    "outcome": "tls_handshake_failed", "bytes_read": 211, "bytes_written": 7, "http_requests": 0,
+    "accepted_at": "2026-10-25T20:00:02.000Z", "closed_at": "2026-10-25T20:00:02.003Z"
+  },
+  "blobs": []
+}

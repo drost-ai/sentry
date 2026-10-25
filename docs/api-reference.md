@@ -139,6 +139,25 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `deployment.compose_dev` | deployment | implemented | Linux Compose development packaging (scratch runtime image, per-service secret mounts, loopback-published ports); executed with Docker 20.10.14 / compose v2.5.0 on the development host; not a release or production qualification. |
 | `deployment.kubernetes` | deployment | unavailable | No Kubernetes or cloud deployment in E01. |
 | `agents.ai_reasoning` | agents | unavailable | Sentry contains no model, prompt or reasoning code; agents are external principals. |
+| `capture.tls_direct_edge` | capture | unavailable | E02 EC-05: direct TLS edge with operator-supplied certificate, reload, client-certificate policy and verified upstream TLS. |
+| `capture.proxy_protocol_v2` | capture | unavailable | E02 EC-03: restricted PROXY protocol v2 listener with an allow-listed sender (local fixture; no provider NLB qualified). |
+| `capture.trusted_l7_header` | capture | unavailable | E02 EC-03: one authenticated trusted L7 proxy, single X-Forwarded-For line append convention (local fixture; no ALB/CDN qualified). |
+| `capture.h2c` | capture | unavailable | Cleartext HTTP/2 is not offered by any listener. |
+| `capture.websocket_over_http2` | capture | unavailable | RFC 8441 extended CONNECT is not advertised; WebSocket upgrades use HTTP/1.1. |
+| `capture.ipv6` | capture | unqualified | Parsers normalize IPv6 and IPv4-mapped addresses; no IPv6 end-to-end qualification. |
+| `capture.upstream_attempts` | capture | unavailable | E02 EC-06: generated request IDs and every observed upstream attempt and retry. |
+| `capture.endpoint_snapshots` | capture | unavailable | E02 EC-06: immutable static endpoint snapshots with asserted metadata; no Kubernetes discovery. |
+| `capture.ingress_receipts` | capture | unavailable | E02 EC-06: authenticated attempt receipts from a retained ingress (local fixture). |
+| `evidence.connection_records` | evidence | unavailable | E02 EC-02/EC-03: metadata records for connections without HTTP transactions (failed TLS handshakes, refused senders, invalid PROXY headers, parser rejections); no payload bytes. |
+| `detection.qualified_source_grouping` | detection | unavailable | E02 EC-04: incidents group by qualified client identity; unresolved sources group per connection. |
+| `api.transactions` | api | unavailable | E02 EC-07: live transaction manifests and verified range reads of committed segments. |
+| `api.body_features` | api | unavailable | E02 EC-08: bounded body traits, form field handles and body fragment handles. |
+| `actions.source_predicate` | actions | unavailable | E02 EC-04: source clause over qualified client identities (action.predicate.source). |
+| `actions.body_streaming_termination` | actions | unavailable | Streaming/late-termination body inspection is not implemented; only pre_forward inspection is planned. |
+| `actions.body_content_decoding` | actions | unavailable | No content decoder: a non-identity Content-Encoding is indeterminate for payload_bytes.v1. |
+| `actions.multi_gateway_rollout` | actions | unavailable | E02 EC-11: per-executor rollout under gateway membership, instance fencing. |
+| `deployment.edge_profiles` | deployment | unavailable | E02 EC-12: direct-tls, proxy-v2 and l7-append profiles through drostctl. |
+| `deployment.emergency_restoration` | deployment | unavailable | E02 EC-11: operator-authorized pre-staged fixture restoration path with coverage-loss records. |
 
 ## Schema formats
 

@@ -1,0 +1,120 @@
+{
+  "$defs": {
+    "ExecutorAck": {
+      "additionalProperties": false,
+      "properties": {
+        "applied_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "format": {
+          "enum": [
+            "drost.sentry.executor-ack.v1",
+            "drost.sentry.executor-ack.v2"
+          ],
+          "type": "string"
+        },
+        "gateway_clock": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "instance": {
+          "$ref": "#/$defs/ExecutorInstance"
+        },
+        "membership_generation": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "results": {
+          "items": {
+            "$ref": "#/$defs/PolicyApplyResult"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
+        "set_revision": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "target": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        },
+        "trust_revision": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "trust_rule": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "applied_at",
+        "format",
+        "gateway_clock",
+        "results",
+        "set_revision",
+        "target"
+      ],
+      "type": "object"
+    },
+    "ExecutorInstance": {
+      "additionalProperties": false,
+      "properties": {
+        "counter": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "lineage": {
+          "pattern": "^[a-z2-7]{26}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "counter",
+        "lineage"
+      ],
+      "type": "object"
+    },
+    "PolicyApplyResult": {
+      "additionalProperties": false,
+      "properties": {
+        "action_id": {
+          "pattern": "^ac_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "error": {
+          "maxLength": 256,
+          "type": "string"
+        },
+        "policy_id": {
+          "pattern": "^po_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "result": {
+          "enum": [
+            "applied",
+            "rejected",
+            "expired_locally"
+          ],
+          "type": "string"
+        },
+        "revision": {
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "action_id",
+        "policy_id",
+        "result",
+        "revision"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:drost:sentry:schema:executor-ack.v2",
+  "$ref": "#/$defs/ExecutorAck",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

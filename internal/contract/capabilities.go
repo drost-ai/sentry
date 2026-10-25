@@ -61,7 +61,7 @@ type Capabilities struct {
 	Profile       string             `json:"profile" schema:"enum=local-foundation"`
 	Build         string             `json:"build" schema:"maxLength=128"`
 	SchemaFormats []string           `json:"schema_formats" schema:"maxItems=32"`
-	Capabilities  []CapabilityEntry  `json:"capabilities" schema:"maxItems=64"`
+	Capabilities  []CapabilityEntry  `json:"capabilities" schema:"maxItems=128"`
 	Actions       []ActionCapability `json:"actions" schema:"maxItems=8"`
 	EventTypes    []string           `json:"event_types" schema:"maxItems=16"`
 	Limits        Limits             `json:"limits"`
@@ -116,6 +116,28 @@ var LocalFoundationCapabilities = []CapabilityEntry{
 	{ID: "deployment.compose_dev", Area: "deployment", Status: StatusImplemented, Note: "Linux Compose development packaging (scratch runtime image, per-service secret mounts, loopback-published ports); executed with Docker 20.10.14 / compose v2.5.0 on the development host; not a release or production qualification."},
 	{ID: "deployment.kubernetes", Area: "deployment", Status: StatusUnavailable, Note: "No Kubernetes or cloud deployment in E01."},
 	{ID: "agents.ai_reasoning", Area: "agents", Status: StatusUnavailable, Note: "Sentry contains no model, prompt or reasoning code; agents are external principals."},
+
+	// E02 edge capabilities (docs/e02-edge-contract.md). Each moves to
+	// implemented only when its ticket's tests exercise it.
+	{ID: "capture.tls_direct_edge", Area: "capture", Status: StatusUnavailable, Note: "E02 EC-05: direct TLS edge with operator-supplied certificate, reload, client-certificate policy and verified upstream TLS."},
+	{ID: "capture.proxy_protocol_v2", Area: "capture", Status: StatusUnavailable, Note: "E02 EC-03: restricted PROXY protocol v2 listener with an allow-listed sender (local fixture; no provider NLB qualified)."},
+	{ID: "capture.trusted_l7_header", Area: "capture", Status: StatusUnavailable, Note: "E02 EC-03: one authenticated trusted L7 proxy, single X-Forwarded-For line append convention (local fixture; no ALB/CDN qualified)."},
+	{ID: "capture.h2c", Area: "capture", Status: StatusUnavailable, Note: "Cleartext HTTP/2 is not offered by any listener."},
+	{ID: "capture.websocket_over_http2", Area: "capture", Status: StatusUnavailable, Note: "RFC 8441 extended CONNECT is not advertised; WebSocket upgrades use HTTP/1.1."},
+	{ID: "capture.ipv6", Area: "capture", Status: StatusUnqualified, Note: "Parsers normalize IPv6 and IPv4-mapped addresses; no IPv6 end-to-end qualification."},
+	{ID: "capture.upstream_attempts", Area: "capture", Status: StatusUnavailable, Note: "E02 EC-06: generated request IDs and every observed upstream attempt and retry."},
+	{ID: "capture.endpoint_snapshots", Area: "capture", Status: StatusUnavailable, Note: "E02 EC-06: immutable static endpoint snapshots with asserted metadata; no Kubernetes discovery."},
+	{ID: "capture.ingress_receipts", Area: "capture", Status: StatusUnavailable, Note: "E02 EC-06: authenticated attempt receipts from a retained ingress (local fixture)."},
+	{ID: "evidence.connection_records", Area: "evidence", Status: StatusUnavailable, Note: "E02 EC-02/EC-03: metadata records for connections without HTTP transactions (failed TLS handshakes, refused senders, invalid PROXY headers, parser rejections); no payload bytes."},
+	{ID: "detection.qualified_source_grouping", Area: "detection", Status: StatusUnavailable, Note: "E02 EC-04: incidents group by qualified client identity; unresolved sources group per connection."},
+	{ID: "api.transactions", Area: "api", Status: StatusUnavailable, Note: "E02 EC-07: live transaction manifests and verified range reads of committed segments."},
+	{ID: "api.body_features", Area: "api", Status: StatusUnavailable, Note: "E02 EC-08: bounded body traits, form field handles and body fragment handles."},
+	{ID: "actions.source_predicate", Area: "actions", Status: StatusUnavailable, Note: "E02 EC-04: source clause over qualified client identities (action.predicate.source)."},
+	{ID: "actions.body_streaming_termination", Area: "actions", Status: StatusUnavailable, Note: "Streaming/late-termination body inspection is not implemented; only pre_forward inspection is planned."},
+	{ID: "actions.body_content_decoding", Area: "actions", Status: StatusUnavailable, Note: "No content decoder: a non-identity Content-Encoding is indeterminate for payload_bytes.v1."},
+	{ID: "actions.multi_gateway_rollout", Area: "actions", Status: StatusUnavailable, Note: "E02 EC-11: per-executor rollout under gateway membership, instance fencing."},
+	{ID: "deployment.edge_profiles", Area: "deployment", Status: StatusUnavailable, Note: "E02 EC-12: direct-tls, proxy-v2 and l7-append profiles through drostctl."},
+	{ID: "deployment.emergency_restoration", Area: "deployment", Status: StatusUnavailable, Note: "E02 EC-11: operator-authorized pre-staged fixture restoration path with coverage-loss records."},
 }
 
 // ImplementedActions describes action types the platform executes.
@@ -152,4 +174,27 @@ func DefaultLimits() Limits {
 		MaxJSONRequestBytes: MaxJSONRequestBytes,
 		MaxCitations:        MaxCitations,
 	}
+}
+
+// CapabilityStatus returns the status of a capability in this build's table
+// (unavailable for an unknown ID).
+func CapabilityStatus(id string) string {
+	for _, c := range LocalFoundationCapabilities {
+		if c.ID == id {
+			return c.Status
+		}
+	}
+	return StatusUnavailable
+}
+
+// RequireCapability fails with capability_unavailable unless the capability
+// is implemented in this build. Code paths for capabilities that are not yet
+// implemented call it, so the capability table and the behavior cannot
+// disagree: a request for an unimplemented feature fails explicitly instead
+// of being accepted and silently ignored.
+func RequireCapability(id string) error {
+	if CapabilityStatus(id) == StatusImplemented {
+		return nil
+	}
+	return Errorf(ErrCapabilityUnavailable, "%s is not implemented in this build", id).WithDetail("capability", id)
 }

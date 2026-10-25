@@ -19,13 +19,37 @@
         "complete": {
           "type": "boolean"
         },
+        "content_encoding": {
+          "maxLength": 64,
+          "type": "string"
+        },
         "content_type": {
           "pattern": "^[a-z0-9.+-]{1,64}/[a-z0-9.+-]{1,64}$",
           "type": "string"
         },
+        "form_fields": {
+          "items": {
+            "$ref": "#/$defs/FieldFeature"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "form_fields_truncated": {
+          "type": "boolean"
+        },
+        "fragments": {
+          "items": {
+            "$ref": "#/$defs/BodyFragment"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
         "inspected_bytes": {
           "minimum": 0,
           "type": "integer"
+        },
+        "partial": {
+          "type": "boolean"
         },
         "path_traversal": {
           "type": "boolean"
@@ -33,6 +57,12 @@
         "received_bytes": {
           "minimum": 0,
           "type": "integer"
+        },
+        "representation": {
+          "enum": [
+            "payload_bytes.v1"
+          ],
+          "type": "string"
         },
         "shell_metacharacters": {
           "type": "boolean"
@@ -49,6 +79,40 @@
         "received_bytes",
         "shell_metacharacters",
         "sql_metacharacters"
+      ],
+      "type": "object"
+    },
+    "BodyFragment": {
+      "additionalProperties": false,
+      "properties": {
+        "handle": {
+          "pattern": "^mh_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "length": {
+          "maximum": 256,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "trait": {
+          "enum": [
+            "shell_metacharacters",
+            "sql_metacharacters",
+            "path_traversal",
+            "markup_metacharacters"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "handle",
+        "length",
+        "offset",
+        "trait"
       ],
       "type": "object"
     },
@@ -196,6 +260,10 @@
         "query_truncated": {
           "type": "boolean"
         },
+        "request_id": {
+          "pattern": "^rq_[a-z2-7]{26}$",
+          "type": "string"
+        },
         "response_origin": {
           "enum": [
             "upstream",
@@ -203,8 +271,19 @@
           ],
           "type": "string"
         },
+        "source": {
+          "$ref": "#/$defs/SourceFeature"
+        },
         "source_key": {
           "maxLength": 64,
+          "type": "string"
+        },
+        "stage": {
+          "enum": [
+            "open",
+            "final",
+            "abandoned"
+          ],
           "type": "string"
         },
         "status": {
@@ -239,6 +318,50 @@
         "status",
         "target",
         "verification_probe"
+      ],
+      "type": "object"
+    },
+    "SourceFeature": {
+      "additionalProperties": false,
+      "properties": {
+        "client_ip": {
+          "maxLength": 45,
+          "type": "string"
+        },
+        "method": {
+          "enum": [
+            "direct",
+            "proxy_protocol_v2",
+            "trusted_l7_header",
+            "none"
+          ],
+          "type": "string"
+        },
+        "resolution": {
+          "enum": [
+            "resolved",
+            "unresolved"
+          ],
+          "type": "string"
+        },
+        "trust_revision": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "trust_rule": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        },
+        "unresolved_reason": {
+          "maxLength": 64,
+          "type": "string"
+        }
+      },
+      "required": [
+        "method",
+        "resolution",
+        "trust_revision",
+        "trust_rule"
       ],
       "type": "object"
     },

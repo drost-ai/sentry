@@ -76,7 +76,8 @@
         },
         "inspection": {
           "enum": [
-            "metadata_only"
+            "metadata_only",
+            "payload_bytes.v1"
           ],
           "type": "string"
         },

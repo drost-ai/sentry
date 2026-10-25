@@ -1,0 +1,26 @@
+{
+  "format": "drost.sentry.action-request.v2",
+  "type": "gateway.request_deny",
+  "target": "demo-web",
+  "mode": "enforce",
+  "duration_seconds": 600,
+  "grant_id": "gr_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "grant_revision": 1,
+  "preview_id": "ip_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "citations": {"evidence_ids": ["ev1_6bd7b54c686e61cb4fadfcfe68b6e4a7"]},
+  "reason": "Upload body carries a shell command fragment from one client network source.",
+  "idempotency_key": "agent-run-77-action-2",
+  "deny": {
+    "methods": ["POST"],
+    "route": {"route_id": "upload"},
+    "source": {"cidrs": ["198.51.100.7/32"]},
+    "body": {
+      "representation": "payload_bytes.v1",
+      "literals": [{"fragment_handle": "mh_aaaaaaaaaaaaaaaaaaaaaaaaaa"}, {"text": "; cat /etc/passwd", "ascii_case_insensitive": true}],
+      "max_inspect_bytes": 65536,
+      "on_indeterminate": "deny"
+    }
+  },
+  "agent_name": "example-agent",
+  "agent_version": "0.1.0"
+}

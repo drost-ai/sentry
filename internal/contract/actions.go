@@ -12,13 +12,18 @@ import (
 // Formats for action documents.
 const (
 	FormatActionRequest   = "drost.sentry.action-request.v1"
+	FormatActionRequestV2 = "drost.sentry.action-request.v2"
 	FormatAction          = "drost.sentry.action.v1"
 	FormatImpactPreview   = "drost.sentry.impact-preview.v1"
 	FormatGatewayPolicy   = "drost.sentry.gateway-policy.v1"
 	FormatPolicySet       = "drost.sentry.policy-set.v1"
 	FormatExecutorAck     = "drost.sentry.executor-ack.v1"
+	FormatExecutorAckV2   = "drost.sentry.executor-ack.v2"
 	FormatVerification    = "drost.sentry.verification.v1"
 	PolicyLanguageVersion = "drost.sentry.metadata-predicate.v1"
+	// PolicyLanguageV2 adds source and body clauses. Policies without them
+	// keep PolicyLanguageVersion so E01 gateways still install them.
+	PolicyLanguageV2 = "drost.sentry.request-predicate.v2"
 )
 
 // Action types implemented in E01. Any other type is rejected; body-content
@@ -134,17 +139,21 @@ type FieldCondition struct {
 	ValueHandle string `json:"value_handle,omitempty" schema:"pattern=^mh_[a-z2-7]{26}$"`
 }
 
-// RequestPredicate is the bounded metadata-level match language
-// (drost.sentry.metadata-predicate.v1). All present clauses must match (AND).
-// Methods match if the request method is any listed method. A header or query
-// "equals" clause matches if any occurrence of that name equals the value.
-// Body content, regular expressions, code and remote lookups are not part of
-// the language.
+// RequestPredicate is the bounded match language. With only methods, route,
+// headers and query it is drost.sentry.metadata-predicate.v1: all present
+// clauses must match (AND); methods match if the request method is any listed
+// method; a header or query "equals" clause matches if any occurrence of that
+// name equals the value. Request-predicate v2 (action-request v2 only) adds
+// the source clause (qualified client network sources) and the body clause
+// (bounded payload inspection), each behind its own capability. Code, remote
+// lookups and backtracking patterns are not part of either language.
 type RequestPredicate struct {
 	Methods []string         `json:"methods,omitempty" schema:"maxItems=8;itemPattern=^[A-Z]{1,16}$"`
 	Route   *RouteSelector   `json:"route,omitempty"`
 	Headers []FieldCondition `json:"headers,omitempty" schema:"maxItems=8"`
 	Query   []FieldCondition `json:"query,omitempty" schema:"maxItems=8"`
+	Source  *SourceClause    `json:"source,omitempty"`
+	Body    *BodyClause      `json:"body,omitempty"`
 }
 
 // Conditions counts predicate clauses for grant limits.
@@ -156,8 +165,20 @@ func (p *RequestPredicate) Conditions() int {
 	if p.Route != nil {
 		n++
 	}
+	if p.Source != nil {
+		n++
+	}
+	if p.Body != nil {
+		n += len(p.Body.Literals)
+		if p.Body.Pattern != "" {
+			n++
+		}
+	}
 	return n
 }
+
+// UsesV2 reports whether the predicate needs request-predicate v2.
+func (p *RequestPredicate) UsesV2() bool { return p.Source != nil || p.Body != nil }
 
 // Validate checks predicate structure. A predicate must constrain at least
 // one dimension; an empty predicate (match everything) is rejected.
@@ -179,7 +200,20 @@ func (p *RequestPredicate) Validate() error {
 	if err := validateConditions("header", p.Headers, func(n string) bool { return headerNameRE.MatchString(n) }); err != nil {
 		return err
 	}
-	return validateConditions("query", p.Query, func(n string) bool { return queryNameRE.MatchString(n) })
+	if err := validateConditions("query", p.Query, func(n string) bool { return queryNameRE.MatchString(n) }); err != nil {
+		return err
+	}
+	if p.Source != nil {
+		if err := p.Source.Validate(); err != nil {
+			return err
+		}
+	}
+	if p.Body != nil {
+		if err := p.Body.Validate(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func validateConditions(kind string, conds []FieldCondition, validName func(string) bool) error {
@@ -236,8 +270,12 @@ type ExemptionSpec struct {
 // ActionRequest is a typed defender decision submitted under a standing
 // grant. The reason is the client's claim and is recorded verbatim; it never
 // authorizes anything by itself.
+//
+// This unified type carries both formats. v1 is validated against the frozen
+// E01 schema (internal/contract/v1) and admits metadata predicates only; v2
+// admits the request-predicate v2 source and body clauses.
 type ActionRequest struct {
-	Format          string            `json:"format" schema:"enum=drost.sentry.action-request.v1"`
+	Format          string            `json:"format" schema:"enum=drost.sentry.action-request.v1|drost.sentry.action-request.v2"`
 	Type            string            `json:"type" schema:"enum=gateway.request_deny|gateway.policy_exemption"`
 	Target          string            `json:"target" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
 	Mode            string            `json:"mode" schema:"enum=simulate|enforce"`
@@ -257,6 +295,11 @@ type ActionRequest struct {
 
 // Validate performs cross-field checks of the variant structure.
 func (r *ActionRequest) Validate() error {
+	if r.Format != FormatActionRequestV2 {
+		if p := r.Predicate(); p != nil && p.UsesV2() {
+			return errors.New("source and body clauses require action-request v2")
+		}
+	}
 	switch r.Type {
 	case ActionRequestDeny:
 		if r.Deny == nil || r.Exemption != nil {
@@ -293,7 +336,8 @@ func (r *ActionRequest) Predicate() *RequestPredicate {
 }
 
 // PreviewRequest asks the platform to compute impact for a proposed
-// predicate. It has no side effects on traffic.
+// predicate. It has no side effects on traffic. Source and body clauses need
+// the same capabilities to preview as to act.
 type PreviewRequest struct {
 	Type      string            `json:"type" schema:"enum=gateway.request_deny|gateway.policy_exemption"`
 	Target    string            `json:"target" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
@@ -303,7 +347,7 @@ type PreviewRequest struct {
 
 // Validate mirrors ActionRequest variant checks.
 func (r *PreviewRequest) Validate() error {
-	a := ActionRequest{Type: r.Type, Deny: r.Deny, Exemption: r.Exemption, Citations: Citations{EvidenceIDs: []string{"x"}}}
+	a := ActionRequest{Format: FormatActionRequestV2, Type: r.Type, Deny: r.Deny, Exemption: r.Exemption, Citations: Citations{EvidenceIDs: []string{"x"}}}
 	return a.Validate()
 }
 
@@ -362,7 +406,7 @@ type ImpactPreview struct {
 	Labeled         LabeledImpact        `json:"labeled"`
 	Protected       []ProtectedViolation `json:"protected_violations" schema:"maxItems=64"`
 	Budget          TargetBudget         `json:"target_budget"`
-	Inspection      string               `json:"inspection" schema:"enum=metadata_only"`
+	Inspection      string               `json:"inspection" schema:"enum=metadata_only|payload_bytes.v1"`
 	Method          string               `json:"method" schema:"maxLength=128"`
 }
 
@@ -399,6 +443,7 @@ type ProbeObservation struct {
 	PolicyID       string `json:"policy_id,omitempty" schema:"maxLength=64"`
 	Error          string `json:"error,omitempty" schema:"maxLength=256"`
 	Passed         bool   `json:"passed"`
+	Gateway        string `json:"gateway,omitempty" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
 }
 
 // Verification is the independently observed outcome.
@@ -452,6 +497,7 @@ type Action struct {
 	EndReason           string         `json:"end_reason,omitempty" schema:"maxLength=256"`
 	SupersededBy        string         `json:"superseded_by,omitempty" schema:"pattern=^ac_[a-z2-7]{26}$"`
 	ClaimNotice         string         `json:"claim_notice" schema:"maxLength=256"`
+	Rollout             *Rollout       `json:"rollout,omitempty"`
 }
 
 // ActionClaimNotice is attached to every action record.
@@ -484,22 +530,45 @@ type PathMatch struct {
 	Value string `json:"value" schema:"maxLength=1024"`
 }
 
-// CompiledMatch is the gateway-evaluable predicate.
+// CompiledMatch is the gateway-evaluable predicate. Source and body clauses
+// exist only in language drost.sentry.request-predicate.v2; a gateway that
+// does not know a policy's language rejects the policy.
 type CompiledMatch struct {
-	Language        string              `json:"language" schema:"enum=drost.sentry.metadata-predicate.v1"`
+	Language        string              `json:"language" schema:"enum=drost.sentry.metadata-predicate.v1|drost.sentry.request-predicate.v2"`
 	Methods         []string            `json:"methods,omitempty" schema:"maxItems=8"`
 	Path            *PathMatch          `json:"path,omitempty"`
 	Headers         []CompiledCondition `json:"headers,omitempty" schema:"maxItems=8"`
 	Query           []CompiledCondition `json:"query,omitempty" schema:"maxItems=8"`
+	Source          *CompiledSource     `json:"source,omitempty"`
+	Body            *CompiledBody       `json:"body,omitempty"`
 	OnIndeterminate string              `json:"on_indeterminate" schema:"enum=match|no_match"`
 }
 
 // Validate checks the compiled form the gateway is about to install.
 func (m *CompiledMatch) Validate() error {
-	if m.Language != PolicyLanguageVersion {
+	switch m.Language {
+	case PolicyLanguageVersion:
+		if m.Source != nil || m.Body != nil {
+			return errors.New("metadata-predicate v1 carries no source or body clause")
+		}
+	case PolicyLanguageV2:
+		if m.Source == nil && m.Body == nil {
+			return errors.New("request-predicate v2 is used only with a source or body clause")
+		}
+		if m.Source != nil {
+			if err := m.Source.validate(); err != nil {
+				return err
+			}
+		}
+		if m.Body != nil {
+			if err := m.Body.Validate(); err != nil {
+				return err
+			}
+		}
+	default:
 		return fmt.Errorf("unsupported policy language %q", m.Language)
 	}
-	if len(m.Methods) == 0 && m.Path == nil && len(m.Headers) == 0 && len(m.Query) == 0 {
+	if len(m.Methods) == 0 && m.Path == nil && len(m.Headers) == 0 && len(m.Query) == 0 && m.Source == nil && m.Body == nil {
 		return errors.New("compiled match has no clauses")
 	}
 	for _, method := range m.Methods {
@@ -593,6 +662,9 @@ type PolicySet struct {
 	Policies    []GatewayPolicy `json:"policies" schema:"maxItems=256"`
 	Protected   ProtectedScope  `json:"protected"`
 	Suspended   bool            `json:"new_actions_suspended"`
+	// MembershipGeneration (v2 executors) is the gateway membership the set
+	// was built under; acknowledgments must name it.
+	MembershipGeneration uint64 `json:"membership_generation,omitempty"`
 }
 
 // PolicyApplyResult is the executor's per-policy installation result.
@@ -604,14 +676,33 @@ type PolicyApplyResult struct {
 	Error    string `json:"error,omitempty" schema:"maxLength=256"`
 }
 
-// ExecutorAck reports what the gateway actually installed.
+// ExecutorAck reports what the gateway actually installed. v2 adds the
+// executor instance, the membership generation it polled under and the
+// trust rule the gateway enforces; v1 (frozen in internal/contract/v1) is
+// accepted only for targets without gateway membership.
 type ExecutorAck struct {
-	Format       string              `json:"format" schema:"enum=drost.sentry.executor-ack.v1"`
-	Target       string              `json:"target" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
-	SetRevision  uint64              `json:"set_revision"`
-	AppliedAt    time.Time           `json:"applied_at"`
-	GatewayClock time.Time           `json:"gateway_clock"`
-	Results      []PolicyApplyResult `json:"results" schema:"maxItems=256"`
+	Format               string              `json:"format" schema:"enum=drost.sentry.executor-ack.v1|drost.sentry.executor-ack.v2"`
+	Target               string              `json:"target" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	SetRevision          uint64              `json:"set_revision"`
+	AppliedAt            time.Time           `json:"applied_at"`
+	GatewayClock         time.Time           `json:"gateway_clock"`
+	Results              []PolicyApplyResult `json:"results" schema:"maxItems=256"`
+	Instance             *ExecutorInstance   `json:"instance,omitempty"`
+	MembershipGeneration uint64              `json:"membership_generation,omitempty"`
+	TrustRule            string              `json:"trust_rule,omitempty" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	TrustRevision        int                 `json:"trust_revision,omitempty" schema:"min=1"`
+}
+
+// Validate requires the v2 fields in v2 and forbids them in v1.
+func (a *ExecutorAck) Validate() error {
+	v2 := a.Instance != nil || a.MembershipGeneration != 0 || a.TrustRule != "" || a.TrustRevision != 0
+	switch {
+	case a.Format == FormatExecutorAckV2 && (a.Instance == nil || a.TrustRule == "" || a.TrustRevision == 0):
+		return errors.New("executor-ack v2 names the executor instance and its trust rule and revision")
+	case a.Format != FormatExecutorAckV2 && v2:
+		return errors.New("executor-ack v1 carries none of the v2 fields")
+	}
+	return nil
 }
 
 // ActionList is a bounded list of actions.

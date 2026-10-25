@@ -13,6 +13,11 @@
           "minimum": 0,
           "type": "integer"
         },
+        "max_body_inspect_bytes": {
+          "maximum": 1048576,
+          "minimum": 0,
+          "type": "integer"
+        },
         "max_concurrent_actions": {
           "maximum": 64,
           "minimum": 0,
@@ -40,6 +45,13 @@
           "enum": [
             "local_durable",
             "remote_committed"
+          ],
+          "type": "string"
+        },
+        "min_evidence_finality": {
+          "enum": [
+            "final",
+            "open"
           ],
           "type": "string"
         },

@@ -41,6 +41,16 @@ func newSalt() string {
 // salted SHA-256 digest. Anything that cannot be resolved exactly fails
 // closed with policy_invalid.
 func Compile(tx *store.Tx, cfg contract.TargetConfig, p *contract.RequestPredicate, kind string) (contract.CompiledMatch, error) {
+	if p.Source != nil {
+		if err := contract.RequireCapability("actions.source_predicate"); err != nil {
+			return contract.CompiledMatch{}, err
+		}
+	}
+	if p.Body != nil {
+		if err := contract.RequireCapability("actions.body_content_patch"); err != nil {
+			return contract.CompiledMatch{}, err
+		}
+	}
 	m := contract.CompiledMatch{Language: contract.PolicyLanguageVersion, Methods: append([]string(nil), p.Methods...), OnIndeterminate: "match"}
 	if kind == "exemption" {
 		// An exception never widens access on ambiguous input.

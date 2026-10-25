@@ -29,3 +29,33 @@ same facts at `GET /v1/capabilities` once PF-02/PF-07 land.
 | Deployment | drostctl local lifecycle (validate/plan/apply/start/stop/status/verify/recover), native processes, Linux Compose dev packaging | implemented | PF-10 ([local-deployment](local-deployment.md)); Compose executed on this host |
 | Deployment | Kubernetes, cloud infrastructure | unavailable | E06 |
 | AI | Model/provider integration, reasoning, autonomous agent | unavailable | Never in this repository; agents are external |
+
+## E02 edge capabilities
+
+E02 extends the foundation with the contracts in
+[e02-edge-contract.md](e02-edge-contract.md). Each row below is reported by
+`GET /v1/capabilities` with its current status; a request that needs a
+capability that is not `implemented` fails with `capability_unavailable`
+instead of being accepted and ignored.
+
+| Area | Capability ID | Status | Ticket / note |
+| --- | --- | --- | --- |
+| Capture | `capture.tls_direct_edge` | unavailable | EC-05: direct TLS with supplied certificate, reload, client certificates, verified upstream TLS |
+| Capture | `capture.http2` | unavailable | EC-05: semantic HTTP/2 over TLS (standard library) |
+| Capture | `capture.proxy_protocol_v2` | unavailable | EC-03: restricted PROXY v2 listener (local sender fixture) |
+| Capture | `capture.trusted_l7_header` | unavailable | EC-03: one authenticated L7 proxy, single-line `X-Forwarded-For` append (local fixture) |
+| Capture | `capture.upstream_attempts` | unavailable | EC-06: request IDs and every upstream attempt |
+| Capture | `capture.endpoint_snapshots` | unavailable | EC-06: immutable static endpoint snapshots |
+| Capture | `capture.ingress_receipts` | unavailable | EC-06: authenticated retained-ingress receipts (local fixture) |
+| Capture | `capture.h2c`, `capture.http3`, `capture.websocket_over_http2` | unavailable | Not offered; see the contract |
+| Capture | `capture.ipv6` | unqualified | Parsing only; no end-to-end qualification |
+| Evidence | `evidence.connection_records` | unavailable | EC-02/EC-03: metadata for connections without HTTP transactions |
+| Evidence | `evidence.incremental_stream_segments` | unavailable | EC-07: live open-stage records and sealed segments |
+| Evidence | `evidence.protocol_stream`, `evidence.transport_capture` | unavailable | Decrypted pre-parser streams and packets are not captured |
+| Detection | `detection.qualified_source_grouping` | unavailable | EC-04 |
+| API | `api.transactions`, `api.body_features` | unavailable | EC-07, EC-08 |
+| Actions | `actions.source_predicate`, `actions.body_content_patch` | unavailable | EC-04, EC-09 (request-predicate v2) |
+| Actions | `actions.multi_gateway_rollout` | unavailable | EC-11 |
+| Actions | `actions.body_streaming_termination`, `actions.body_content_decoding` | unavailable | Not in E02 |
+| Deployment | `deployment.edge_profiles`, `deployment.emergency_restoration` | unavailable | EC-12, EC-11 |
+

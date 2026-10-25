@@ -1,0 +1,114 @@
+{
+  "format": "drost.sentry.action.v1",
+  "action_id": "ac_ker6lhgbc7z3cgvv6lranwfjsm",
+  "type": "gateway.request_deny",
+  "target": "demo-web",
+  "mode": "enforce",
+  "state": "applied",
+  "owner": "pr_xklfbncyeldmqau2xd55s72xta",
+  "origin": "agent_request",
+  "request": {
+    "format": "drost.sentry.action-request.v1",
+    "type": "gateway.request_deny",
+    "target": "demo-web",
+    "mode": "enforce",
+    "duration_seconds": 600,
+    "grant_id": "gr_5kfu2qadqjqjidmtvp34e33fyy",
+    "grant_revision": 1,
+    "preview_id": "ip_7yyynq6pggdzbqcigrc2z53ppi",
+    "citations": {
+      "evidence_ids": [
+        "ev1_14a550ec3c899c352452d43eece2c105"
+      ]
+    },
+    "reason": "e01 fixture",
+    "idempotency_key": "e01-fixture-deny-1",
+    "deny": {
+      "methods": [
+        "POST"
+      ],
+      "route": {
+        "route_id": "search"
+      },
+      "headers": [
+        {
+          "name": "x-probe-kind",
+          "op": "equals",
+          "value": "scanner"
+        }
+      ]
+    },
+    "agent_name": "fixture",
+    "agent_version": "1"
+  },
+  "request_digest": "49826c979507b0f408ea3abeadfbf0afee7d93c9fd9846425cbd3ede331bca2f",
+  "grant_id": "gr_5kfu2qadqjqjidmtvp34e33fyy",
+  "grant_revision": 1,
+  "impact": {
+    "format": "drost.sentry.impact-preview.v1",
+    "preview_id": "ip_7yyynq6pggdzbqcigrc2z53ppi",
+    "target": "demo-web",
+    "type": "gateway.request_deny",
+    "predicate_digest": "4035e3836333999f809fb630207a4afb1585d787eb52dc2329dcebb2d0ece2b9",
+    "computed_at": "2026-10-25T20:56:30.073195Z",
+    "valid_until": "2026-10-25T21:01:30.073195Z",
+    "state": "sufficient",
+    "reasons": [],
+    "baseline": {
+      "window_start": "2026-10-25T19:56:30.073195Z",
+      "window_end": "2026-10-25T20:56:30.073195Z",
+      "observations_considered": 4,
+      "observations_matched": 1,
+      "observations_indeterminate": 0,
+      "excluded_probes": 0,
+      "distinct_sources_matched": 1,
+      "matched_fraction": 0.25,
+      "newest_sample_age_seconds": 0,
+      "truncated": false,
+      "routes": [
+        {
+          "route_id": "api",
+          "total": 4,
+          "matched": 1
+        },
+        {
+          "route_id": "search",
+          "total": 2,
+          "matched": 1
+        }
+      ]
+    },
+    "labeled": {
+      "target_config_revision": 1,
+      "benign_samples": 0,
+      "benign_matched": [],
+      "canary_samples": 0,
+      "canary_matched": []
+    },
+    "protected_violations": [],
+    "target_budget": {
+      "active_controls": 0,
+      "max_active_controls": 8,
+      "charged_impact_fraction": 0,
+      "max_total_impact_fraction": 0.5,
+      "unknown_impact_controls": 0,
+      "max_unknown_impact_controls": 0
+    },
+    "inspection": "metadata_only",
+    "method": "recent_observations+labeled_samples"
+  },
+  "impact_basis": "measured",
+  "policy_id": "po_jcxymdmvxmj72c5rihk7fxun5e",
+  "policy_revision": 1,
+  "created_at": "2026-10-25T20:56:30.073195Z",
+  "authorized_at": "2026-10-25T20:56:30.073195Z",
+  "expires_at": "2026-10-25T21:06:30.073195Z",
+  "applied": {
+    "executor": "pr_aqrzsayzejqvavhu3yo2hoppyy",
+    "set_revision": 2,
+    "applied_at": "2026-10-25T13:56:30.127365-07:00",
+    "acked_at": "2026-10-25T20:56:30.127521Z",
+    "gateway_clock": "2026-10-25T13:56:30.127365-07:00"
+  },
+  "claim_notice": "request.reason and citations are the client's claim; authorization checks delegated authority only; applied is the executor's acknowledgment; only verification records an independently observed effect."
+}

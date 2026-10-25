@@ -1,0 +1,10 @@
+{
+  "format": "drost.sentry.gateway-membership.v1",
+  "target": "demo-web",
+  "generation": 2,
+  "gateways": [
+    {"name": "gw-a", "executor": "pr_aaaaaaaaaaaaaaaaaaaaaaaaaa", "probe_base_url": "https://127.0.0.1:18443"},
+    {"name": "gw-b", "executor": "pr_bbbbbbbbbbbbbbbbbbbbbbbbbb", "probe_base_url": "https://127.0.0.1:18444"}
+  ],
+  "updated_at": "2026-10-25T20:00:00Z"
+}

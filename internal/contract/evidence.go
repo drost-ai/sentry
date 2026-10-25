@@ -10,15 +10,27 @@ import (
 // schema version; readers reject formats they do not know instead of
 // guessing.
 const (
-	FormatProducerRecord = "drost.sentry.producer-record.v1"
-	FormatObservation    = "drost.sentry.observation.v1"
-	FormatRawEvidence    = "drost.sentry.raw-evidence.v1"
+	FormatProducerRecord   = "drost.sentry.producer-record.v1"
+	FormatProducerRecordV2 = "drost.sentry.producer-record.v2"
+	FormatObservation      = "drost.sentry.observation.v1"
+	FormatRawEvidence      = "drost.sentry.raw-evidence.v1"
 )
 
-// Record kinds.
+// Record kinds. stream_segment and connection exist only in producer-record
+// v2 (docs/e02-edge-contract.md section 3).
 const (
 	KindHTTPTransaction = "http_transaction"
 	KindCaptureGap      = "capture_gap"
+	KindStreamSegment   = "stream_segment"
+	KindConnection      = "connection"
+)
+
+// Transaction stages of a v2 http_transaction record. An absent stage means
+// final (every v1 record is final).
+const (
+	StageOpen      = "open"
+	StageFinal     = "final"
+	StageAbandoned = "abandoned"
 )
 
 // Durability states. E01 has no remote archive: every committed record is
@@ -116,33 +128,145 @@ type BodyAccounting struct {
 }
 
 // TLSInfo is the locally observed TLS state of the client connection.
+// ClientCertVerified and ClientCertSHA256 (the leaf certificate's SHA-256
+// fingerprint) are recorded by v2 gateways; the certificate itself is not.
 type TLSInfo struct {
-	Version           string `json:"version" schema:"maxLength=16"`
-	CipherSuite       string `json:"cipher_suite" schema:"maxLength=64"`
-	ServerName        string `json:"server_name,omitempty" schema:"maxLength=255"`
-	NegotiatedALPN    string `json:"negotiated_alpn,omitempty" schema:"maxLength=32"`
-	ClientCertPresent bool   `json:"client_certificate_present"`
-	Observed          string `json:"observed" schema:"enum=local"`
+	Version            string `json:"version" schema:"maxLength=16"`
+	CipherSuite        string `json:"cipher_suite" schema:"maxLength=64"`
+	ServerName         string `json:"server_name,omitempty" schema:"maxLength=255"`
+	NegotiatedALPN     string `json:"negotiated_alpn,omitempty" schema:"maxLength=32"`
+	ClientCertPresent  bool   `json:"client_certificate_present"`
+	ClientCertVerified bool   `json:"client_certificate_verified,omitempty"`
+	ClientCertSHA256   string `json:"client_certificate_sha256,omitempty" schema:"pattern=^[0-9a-f]{64}$"`
+	Observed           string `json:"observed" schema:"enum=local"`
 }
+
+// Listener kinds (v2).
+const (
+	ListenerDirect    = "direct"
+	ListenerProxyV2   = "proxy_v2"
+	ListenerL7Trusted = "l7_trusted"
+)
+
+// ListenerInfo names the gateway listener that accepted a connection.
+type ListenerInfo struct {
+	ID   string `json:"id" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	Kind string `json:"kind" schema:"enum=direct|proxy_v2|l7_trusted"`
+}
+
+// PROXY header outcomes.
+const (
+	ProxyAccepted          = "accepted"
+	ProxyLocal             = "local_command"
+	ProxyUnsupportedFamily = "unsupported_family"
+	ProxyInvalid           = "invalid"
+	ProxyTimeout           = "timeout"
+	ProxyOversized         = "oversized"
+	ProxySenderNotAllowed  = "sender_not_allowed"
+)
+
+// ProxyHeader is what a PROXY protocol v2 sender asserted on a restricted
+// listener. The asserted addresses are claims of the sender; the socket peer
+// stays in Connection.
+type ProxyHeader struct {
+	Version     int      `json:"version" schema:"min=2;max=2"`
+	Command     string   `json:"command,omitempty" schema:"enum=proxy|local"`
+	Family      string   `json:"family,omitempty" schema:"enum=tcp4|tcp6|unix|unspec|udp4|udp6"`
+	SourceIP    string   `json:"source_ip,omitempty" schema:"maxLength=45"`
+	SourcePort  int      `json:"source_port,omitempty" schema:"min=0;max=65535"`
+	DestIP      string   `json:"destination_ip,omitempty" schema:"maxLength=45"`
+	DestPort    int      `json:"destination_port,omitempty" schema:"min=0;max=65535"`
+	HeaderBytes int      `json:"header_bytes" schema:"min=0;max=65551"`
+	TLVTypes    []int    `json:"tlv_types,omitempty" schema:"maxItems=64"`
+	Outcome     string   `json:"outcome" schema:"enum=accepted|local_command|unsupported_family|invalid|timeout|oversized|sender_not_allowed"`
+	Notes       []string `json:"notes,omitempty" schema:"maxItems=8;itemMaxLength=64"`
+}
+
+// Origin authentication outcomes for a trusted L7 proxy.
+const (
+	OriginAuthVerified = "verified"
+	OriginAuthMissing  = "missing"
+	OriginAuthInvalid  = "invalid"
+)
 
 // Connection is the actual transport peer and listener. The peer is what the
-// socket reported; it is never replaced by a forwarded claim.
+// socket reported; it is never replaced by a forwarded claim or a PROXY
+// header.
 type Connection struct {
-	ConnectionID string   `json:"connection_id" schema:"pattern=^[a-z2-7]{26}$"`
-	PeerAddress  string   `json:"peer_address" schema:"maxLength=64"`
-	PeerIP       string   `json:"peer_ip" schema:"maxLength=45"`
-	PeerPort     string   `json:"peer_port" schema:"maxLength=5"`
-	LocalAddress string   `json:"local_address" schema:"maxLength=64"`
-	TLS          *TLSInfo `json:"tls,omitempty"`
+	ConnectionID string        `json:"connection_id" schema:"pattern=^[a-z2-7]{26}$"`
+	PeerAddress  string        `json:"peer_address" schema:"maxLength=64"`
+	PeerIP       string        `json:"peer_ip" schema:"maxLength=45"`
+	PeerPort     string        `json:"peer_port" schema:"maxLength=5"`
+	LocalAddress string        `json:"local_address" schema:"maxLength=64"`
+	TLS          *TLSInfo      `json:"tls,omitempty"`
+	Listener     *ListenerInfo `json:"listener,omitempty"`
+	Proxy        *ProxyHeader  `json:"proxy,omitempty"`
+	OriginAuth   string        `json:"origin_auth,omitempty" schema:"enum=verified|missing|invalid"`
 }
 
-// ClientIdentity is the resolved network client. In the E01 direct-edge
-// profile the only method is "direct": the socket peer. Forwarded headers are
-// recorded as untrusted claims and never change this resolution.
+// Client identity resolution (v2).
+const (
+	ResolutionResolved   = "resolved"
+	ResolutionUnresolved = "unresolved"
+
+	MethodDirect          = "direct"
+	MethodProxyProtocolV2 = "proxy_protocol_v2"
+	MethodTrustedL7Header = "trusted_l7_header"
+	MethodNone            = "none"
+
+	// DirectTrustRule is the implicit rule of the E01 direct-edge profile.
+	DirectTrustRule = "direct-edge-v1"
+)
+
+// Unresolved identity reasons.
+const (
+	UnresolvedSenderNotAllowed   = "sender_not_allowed"
+	UnresolvedProxyInvalid       = "proxy_header_invalid"
+	UnresolvedProxyLocal         = "proxy_local_command"
+	UnresolvedProxyFamily        = "proxy_unsupported_family"
+	UnresolvedOriginAuth         = "origin_not_authenticated"
+	UnresolvedAssertionMissing   = "assertion_missing"
+	UnresolvedAssertionInvalid   = "assertion_invalid"
+	UnresolvedAssertionViolation = "assertion_contract_violation"
+)
+
+// ClientIdentity is the resolved network client: a network source, never a
+// person or actor. In the E01 direct-edge profile (and every v1 record) the
+// only method is "direct": the socket peer. A v2 gateway can also resolve the
+// client through a restricted PROXY v2 sender or one authenticated trusted L7
+// proxy; when a known proxy does not supply a valid assertion, the identity
+// is unresolved, with its reason, and never falls back to the proxy address.
+// Forwarded headers from anyone else stay untrusted claims.
 type ClientIdentity struct {
-	Method    string `json:"method" schema:"enum=direct"`
-	TrustRule string `json:"trust_rule" schema:"enum=direct-edge-v1"`
-	IP        string `json:"ip" schema:"maxLength=45"`
+	Method        string `json:"method" schema:"enum=direct|proxy_protocol_v2|trusted_l7_header|none"`
+	TrustRule     string `json:"trust_rule" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	IP            string `json:"ip" schema:"maxLength=45"`
+	Resolution    string `json:"resolution,omitempty" schema:"enum=resolved|unresolved"`
+	TrustRevision int    `json:"trust_revision,omitempty" schema:"min=1"`
+	Port          int    `json:"port,omitempty" schema:"min=0;max=65535"`
+	Assertion     string `json:"assertion,omitempty" schema:"enum=proxy_v2_source|xff_rightmost"`
+	Reason        string `json:"reason,omitempty" schema:"enum=sender_not_allowed|proxy_header_invalid|proxy_local_command|proxy_unsupported_family|origin_not_authenticated|assertion_missing|assertion_invalid|assertion_contract_violation"`
+}
+
+// Resolved reports whether the identity names a qualified client address.
+// Records without a resolution field (v1, direct) are resolved.
+func (c ClientIdentity) Resolved() bool {
+	return c.Resolution != ResolutionUnresolved && c.IP != ""
+}
+
+// SourceKey is the grouping key for a transaction: peer:<ip> for direct
+// identity (unchanged from E01), client:<ip> for identity resolved through a
+// trusted proxy, and unresolved:<connection_id> otherwise, so unresolved
+// clients are triaged per connection and never merged into one source.
+func SourceKey(c ClientIdentity, connectionID string) string {
+	switch {
+	case !c.Resolved():
+		return "unresolved:" + connectionID
+	case c.Method == MethodDirect || c.Method == "":
+		return "peer:" + c.IP
+	default:
+		return "client:" + c.IP
+	}
 }
 
 // HTTPRequest is the semantic request as parsed by the gateway. Bounds are
@@ -174,13 +298,18 @@ type HTTPResponse struct {
 	FirstByteAt  *time.Time          `json:"first_byte_at,omitempty"`
 	Body         BodyAccounting      `json:"body"`
 	Opaque       []OpaqueValue       `json:"opaque_values,omitempty" schema:"maxItems=140000"`
+	// Modifications lists changes Sentry made to the upstream response
+	// before delivering it (v2), for example a removed Alt-Svc header.
+	Modifications []string `json:"sentry_modifications,omitempty" schema:"maxItems=8;itemMaxLength=64"`
 }
 
 // UpstreamAttempt records whether and how the gateway contacted the upstream.
+// Attempts (v2) lists every observed attempt, including retries.
 type UpstreamAttempt struct {
-	Attempted bool   `json:"attempted"`
-	Address   string `json:"address,omitempty" schema:"maxLength=255"`
-	Error     string `json:"error,omitempty" schema:"maxLength=256"`
+	Attempted bool            `json:"attempted"`
+	Address   string          `json:"address,omitempty" schema:"maxLength=255"`
+	Error     string          `json:"error,omitempty" schema:"maxLength=256"`
+	Attempts  []AttemptRecord `json:"attempts,omitempty" schema:"maxItems=16"`
 }
 
 // Upgrade records bytes relayed after a protocol switch (101).
@@ -199,6 +328,9 @@ type PolicyDecision struct {
 	Canonicalization  string        `json:"canonicalization" schema:"enum=drost.sentry.http-canon.v1"`
 	PathDeterminate   bool          `json:"path_determinate"`
 	QueryDeterminate  bool          `json:"query_determinate"`
+	// Inspection (v2) records pre-forward body inspection, when a body
+	// policy required it.
+	Inspection *BodyInspection `json:"body_inspection,omitempty"`
 }
 
 // PolicyMatch is one policy that matched (or would have matched in simulate
@@ -221,10 +353,19 @@ type Probe struct {
 }
 
 // HTTPTransaction is the semantic HTTP evidence for one request/response.
+// The v2 fields identify the request (request_id, stream_seq), keep
+// client-supplied request IDs as claims, and describe live publication: an
+// open-stage record precedes stream segments, and the final (or abandoned)
+// record lists every segment of every part.
 type HTTPTransaction struct {
 	Connection      Connection          `json:"connection"`
 	ClientIdentity  ClientIdentity      `json:"client_identity"`
 	ForwardedClaims map[string][]string `json:"forwarded_claims,omitempty" schema:"maxProperties=16"`
+	RequestID       string              `json:"request_id,omitempty" schema:"pattern=^rq_[a-z2-7]{26}$"`
+	StreamSeq       int                 `json:"stream_seq,omitempty" schema:"min=1"`
+	RequestIDClaims []string            `json:"request_id_claims,omitempty" schema:"maxItems=8;itemMaxLength=1024"`
+	Stage           string              `json:"stage,omitempty" schema:"enum=open|final|abandoned"`
+	Segments        []PartManifest      `json:"segments,omitempty" schema:"maxItems=4"`
 	Request         HTTPRequest         `json:"request"`
 	Response        HTTPResponse        `json:"response"`
 	Upgrade         *Upgrade            `json:"upgrade,omitempty"`
@@ -262,18 +403,38 @@ type Completeness struct {
 // ProducerRecord is what a producer submits after sealing a record in its
 // local spool. Bodies are uploaded separately as blobs and bound here by
 // digest; the record commit makes them visible atomically.
+//
+// This unified type carries both formats. A v1 record (E01 gateways) is
+// validated against the frozen v1 schema (ProducerRecordV1) and keeps exactly
+// its E01 meaning; every v2 addition is an optional field, so a v1 record
+// re-marshals byte for byte. v2 adds the stream_segment and connection kinds,
+// live stages and the provenance in docs/e02-edge-contract.md.
 type ProducerRecord struct {
-	Format        string           `json:"format" schema:"enum=drost.sentry.producer-record.v1"`
-	Identity      EvidenceIdentity `json:"identity"`
-	Kind          string           `json:"kind" schema:"enum=http_transaction|capture_gap"`
-	CapturePolicy CapturePolicyRef `json:"capture_policy"`
-	ObservedAt    time.Time        `json:"observed_at"`
-	CompletedAt   time.Time        `json:"completed_at"`
-	SealedAt      time.Time        `json:"sealed_at"`
-	Completeness  Completeness     `json:"completeness"`
-	HTTP          *HTTPTransaction `json:"http,omitempty"`
-	Gap           *CaptureGap      `json:"gap,omitempty"`
-	Blobs         []BlobRef        `json:"blobs" schema:"maxItems=4"`
+	Format        string            `json:"format" schema:"enum=drost.sentry.producer-record.v1|drost.sentry.producer-record.v2"`
+	Identity      EvidenceIdentity  `json:"identity"`
+	Kind          string            `json:"kind" schema:"enum=http_transaction|capture_gap|stream_segment|connection"`
+	CapturePolicy CapturePolicyRef  `json:"capture_policy"`
+	ObservedAt    time.Time         `json:"observed_at"`
+	CompletedAt   time.Time         `json:"completed_at"`
+	SealedAt      time.Time         `json:"sealed_at"`
+	Completeness  Completeness      `json:"completeness"`
+	HTTP          *HTTPTransaction  `json:"http,omitempty"`
+	Gap           *CaptureGap       `json:"gap,omitempty"`
+	Segment       *StreamSegment    `json:"segment,omitempty"`
+	Conn          *ConnectionRecord `json:"connection_record,omitempty"`
+	Blobs         []BlobRef         `json:"blobs" schema:"maxItems=4"`
+}
+
+// V2 reports whether the record uses producer-record v2.
+func (r *ProducerRecord) V2() bool { return r.Format == FormatProducerRecordV2 }
+
+// Stage returns the transaction stage of an http_transaction record (final
+// when absent).
+func (r *ProducerRecord) Stage() string {
+	if r.HTTP == nil || r.HTTP.Stage == "" {
+		return StageFinal
+	}
+	return r.HTTP.Stage
 }
 
 // Validate performs semantic checks beyond the schema.
@@ -284,14 +445,42 @@ func (r *ProducerRecord) Validate() error {
 	if r.CompletedAt.Before(r.ObservedAt) || r.SealedAt.Before(r.CompletedAt) {
 		return errors.New("timestamps must satisfy observed_at <= completed_at <= sealed_at")
 	}
+	if !r.V2() {
+		if err := r.validateV1(); err != nil {
+			return err
+		}
+	}
+	sections := 0
+	for _, present := range []bool{r.HTTP != nil, r.Gap != nil, r.Segment != nil, r.Conn != nil} {
+		if present {
+			sections++
+		}
+	}
+	if sections != 1 {
+		return errors.New("a record carries exactly one of the http, gap, segment and connection_record sections")
+	}
 	switch r.Kind {
 	case KindHTTPTransaction:
-		if r.HTTP == nil || r.Gap != nil {
+		if r.HTTP == nil {
 			return errors.New("http_transaction records carry exactly the http section")
 		}
 	case KindCaptureGap:
-		if r.Gap == nil || r.HTTP != nil || len(r.Blobs) != 0 {
+		if r.Gap == nil || len(r.Blobs) != 0 {
 			return errors.New("capture_gap records carry only the gap section and no blobs")
+		}
+	case KindStreamSegment:
+		if r.Segment == nil {
+			return errors.New("stream_segment records carry exactly the segment section")
+		}
+		if err := r.Segment.validate(r.Blobs); err != nil {
+			return err
+		}
+	case KindConnection:
+		if r.Conn == nil || len(r.Blobs) != 0 {
+			return errors.New("connection records carry only the connection_record section and no blobs")
+		}
+		if err := r.Conn.validate(); err != nil {
+			return err
 		}
 	}
 	seen := map[string]bool{}
@@ -302,31 +491,105 @@ func (r *ProducerRecord) Validate() error {
 		seen[b.Part] = true
 	}
 	if r.HTTP != nil {
-		bodies := []BodyAccounting{r.HTTP.Request.Body, r.HTTP.Response.Body}
-		if r.HTTP.Upgrade != nil {
-			bodies = append(bodies, r.HTTP.Upgrade.ClientToServer, r.HTTP.Upgrade.ServerToClient)
-		}
-		for _, body := range bodies {
-			if body.Retained > body.Received {
-				return errors.New("retained bytes cannot exceed received bytes")
-			}
-			if body.Retained > 0 {
-				if body.Part == "" || !seen[body.Part] {
-					return fmt.Errorf("retained body bytes require an uploaded %q blob", body.Part)
-				}
-			}
-		}
-		for _, b := range r.Blobs {
-			if !bodyHasPart(bodies, b) {
-				return fmt.Errorf("blob %s does not match any body accounting", b.Part)
-			}
-		}
-		if r.HTTP.ClientIdentity.IP != r.HTTP.Connection.PeerIP {
-			return errors.New("direct-edge client identity must equal the observed peer")
+		if err := r.validateHTTP(seen); err != nil {
+			return err
 		}
 	}
 	if (r.Completeness.Status == CompletenessComplete) != (len(r.Completeness.Reasons) == 0) {
 		return errors.New("complete records have no incompleteness reasons and incomplete records have at least one")
+	}
+	return nil
+}
+
+// validateV1 holds the E01 record to its E01 meaning: direct identity, one
+// record per transaction, no v2 sections.
+func (r *ProducerRecord) validateV1() error {
+	if r.Kind != KindHTTPTransaction && r.Kind != KindCaptureGap {
+		return fmt.Errorf("record kind %s requires producer-record v2", r.Kind)
+	}
+	if r.Segment != nil || r.Conn != nil {
+		return errors.New("producer-record v1 carries no segment or connection_record section")
+	}
+	if h := r.HTTP; h != nil {
+		if h.RequestID != "" || h.StreamSeq != 0 || len(h.RequestIDClaims) > 0 || h.Stage != "" || len(h.Segments) > 0 ||
+			h.Connection.Listener != nil || h.Connection.Proxy != nil || h.Connection.OriginAuth != "" ||
+			h.ClientIdentity.Resolution != "" || h.ClientIdentity.TrustRevision != 0 || h.ClientIdentity.Port != 0 ||
+			h.ClientIdentity.Assertion != "" || h.ClientIdentity.Reason != "" || len(h.Upstream.Attempts) > 0 ||
+			h.Decision.Inspection != nil || len(h.Response.Modifications) > 0 {
+			return errors.New("producer-record v1 carries none of the v2 fields")
+		}
+		if h.ClientIdentity.Method != MethodDirect || h.ClientIdentity.TrustRule != DirectTrustRule {
+			return errors.New("producer-record v1 client identity is direct-edge-v1")
+		}
+	}
+	return nil
+}
+
+func (r *ProducerRecord) validateHTTP(blobParts map[string]bool) error {
+	h := r.HTTP
+	bodies := []BodyAccounting{h.Request.Body, h.Response.Body}
+	if h.Upgrade != nil {
+		bodies = append(bodies, h.Upgrade.ClientToServer, h.Upgrade.ServerToClient)
+	}
+	segmented := map[string]PartManifest{}
+	for _, m := range h.Segments {
+		if !ValidPart(m.Part) {
+			return fmt.Errorf("segment manifest names unknown part %q", m.Part)
+		}
+		if _, dup := segmented[m.Part]; dup {
+			return fmt.Errorf("segment manifest for %s appears twice", m.Part)
+		}
+		if err := m.validate(); err != nil {
+			return err
+		}
+		segmented[m.Part] = m
+	}
+	stage := r.Stage()
+	if stage == StageOpen && (len(r.Blobs) > 0 || len(h.Segments) > 0) {
+		return errors.New("an open-stage record carries no blobs or segment manifests; its bytes arrive as stream segments")
+	}
+	if len(h.Segments) > 0 && len(r.Blobs) > 0 {
+		return errors.New("a segmented transaction carries its bytes in stream segments, not blobs")
+	}
+	for _, body := range bodies {
+		if body.Retained > body.Received {
+			return errors.New("retained bytes cannot exceed received bytes")
+		}
+		if body.Retained == 0 || stage == StageOpen {
+			continue
+		}
+		if m, ok := segmented[body.Part]; ok {
+			if m.Retained() != body.Retained || m.SHA256 != body.SHA256 {
+				return fmt.Errorf("segment manifest for %s does not account for its retained bytes", body.Part)
+			}
+			continue
+		}
+		if body.Part == "" || !blobParts[body.Part] {
+			return fmt.Errorf("retained body bytes require an uploaded %q blob or a segment manifest", body.Part)
+		}
+	}
+	for _, b := range r.Blobs {
+		if !bodyHasPart(bodies, b) {
+			return fmt.Errorf("blob %s does not match any body accounting", b.Part)
+		}
+	}
+	ci := h.ClientIdentity
+	switch ci.Method {
+	case MethodDirect:
+		if ci.IP != h.Connection.PeerIP {
+			return errors.New("direct-edge client identity must equal the observed peer")
+		}
+	case MethodProxyProtocolV2, MethodTrustedL7Header:
+		if !ci.Resolved() || ci.Assertion == "" || ci.Reason != "" {
+			return errors.New("a proxy-resolved identity is resolved, names its assertion and has no unresolved reason")
+		}
+	case MethodNone:
+		if ci.Resolution != ResolutionUnresolved || ci.IP != "" || ci.Reason == "" {
+			return errors.New("an unresolved identity has no address and states its reason")
+		}
+	}
+	if (ci.Resolution == ResolutionUnresolved) != (ci.Method == MethodNone) {
+		return errors.New("only method none is unresolved")
 	}
 	return nil
 }
@@ -359,12 +622,22 @@ type BodySummary struct {
 }
 
 // SourceSummary describes the network source without disclosing claims.
+// peer_ip is always the actual transport peer. client_ip (E02) is the
+// qualified client network address, empty when unresolved; for direct
+// identity (every E01 record) the two are equal. resolution is direct,
+// proxy_protocol_v2, trusted_l7_header or unresolved; clients must treat an
+// unknown resolution as unresolved.
 type SourceSummary struct {
 	Key                    string `json:"key" schema:"maxLength=64"`
 	PeerIP                 string `json:"peer_ip" schema:"maxLength=45"`
-	Resolution             string `json:"resolution" schema:"enum=direct"`
+	Resolution             string `json:"resolution" schema:"enum=direct|proxy_protocol_v2|trusted_l7_header|unresolved"`
 	ForwardedClaimsPresent bool   `json:"forwarded_claims_present"`
 	ForwardedClaimHeaders  int    `json:"forwarded_claim_headers" schema:"min=0"`
+	ClientIP               string `json:"client_ip,omitempty" schema:"maxLength=45"`
+	TrustRule              string `json:"trust_rule,omitempty" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	TrustRevision          int    `json:"trust_revision,omitempty" schema:"min=1"`
+	UnresolvedReason       string `json:"unresolved_reason,omitempty" schema:"maxLength=64"`
+	ListenerKind           string `json:"listener_kind,omitempty" schema:"enum=direct|proxy_v2|l7_trusted"`
 }
 
 // HTTPSummary is the projected, secret-free summary of a transaction. Exact
@@ -387,6 +660,31 @@ type HTTPSummary struct {
 	Upgraded        bool          `json:"upgraded"`
 	TLS             bool          `json:"tls"`
 	DurationMS      int64         `json:"duration_ms" schema:"min=0"`
+	// E02 additions.
+	RequestID      string          `json:"request_id,omitempty" schema:"pattern=^rq_[a-z2-7]{26}$"`
+	ALPN           string          `json:"alpn,omitempty" schema:"maxLength=32"`
+	Attempts       int             `json:"upstream_attempts,omitempty" schema:"min=0;max=16"`
+	BodyInspection *BodyInspection `json:"body_inspection,omitempty"`
+	Modifications  []string        `json:"sentry_modifications,omitempty" schema:"maxItems=8;itemMaxLength=64"`
+}
+
+// SegmentSummary is the projection of a stream_segment record (no bytes).
+type SegmentSummary struct {
+	RequestID string `json:"request_id" schema:"pattern=^rq_[a-z2-7]{26}$"`
+	Part      string `json:"part" schema:"enum=request_body|response_body|upgrade_client_to_server|upgrade_server_to_client"`
+	Index     int    `json:"index" schema:"min=0"`
+	Offset    int64  `json:"offset" schema:"min=0"`
+	Length    int64  `json:"length" schema:"min=1"`
+}
+
+// ConnectionSummary is the projection of a connection record.
+type ConnectionSummary struct {
+	Outcome      string `json:"outcome" schema:"maxLength=32"`
+	ListenerKind string `json:"listener_kind" schema:"enum=direct|proxy_v2|l7_trusted"`
+	TLSOutcome   string `json:"tls_outcome,omitempty" schema:"enum=completed|failed|not_attempted"`
+	TLSError     string `json:"tls_error,omitempty" schema:"maxLength=128"`
+	ProxyOutcome string `json:"proxy_outcome,omitempty" schema:"maxLength=32"`
+	BytesRead    int64  `json:"bytes_read" schema:"min=0"`
 }
 
 // Observation is the platform's projected view of one committed record. It
@@ -395,7 +693,7 @@ type Observation struct {
 	Format        string           `json:"format" schema:"enum=drost.sentry.observation.v1"`
 	EvidenceID    string           `json:"evidence_id" schema:"pattern=^ev1_[0-9a-f]{32}$"`
 	Identity      EvidenceIdentity `json:"identity"`
-	Kind          string           `json:"kind" schema:"enum=http_transaction|capture_gap"`
+	Kind          string           `json:"kind" schema:"enum=http_transaction|capture_gap|stream_segment|connection"`
 	Target        string           `json:"target" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
 	ObservedAt    time.Time        `json:"observed_at"`
 	CompletedAt   time.Time        `json:"completed_at"`
@@ -407,6 +705,11 @@ type Observation struct {
 	Gap           *CaptureGap      `json:"gap,omitempty"`
 	Probe         bool             `json:"verification_probe"`
 	JournalSeq    uint64           `json:"journal_sequence"`
+	// E02 additions: the transaction stage (absent means final), the
+	// segment or connection projection, and the record's producer format.
+	Stage      string             `json:"stage,omitempty" schema:"enum=open|final|abandoned"`
+	Segment    *SegmentSummary    `json:"segment,omitempty"`
+	Connection *ConnectionSummary `json:"connection,omitempty"`
 }
 
 // RawEvidence is the full decrypted record returned only to principals with

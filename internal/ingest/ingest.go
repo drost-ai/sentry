@@ -90,8 +90,24 @@ func (s *Service) Register(srv *api.Server) {
 		if err := contract.Decode(c.Request.Body, MaxRecordBytes, &rec); err != nil {
 			return nil, err
 		}
+		if err := requireRecordCapabilities(&rec); err != nil {
+			return nil, err
+		}
 		return s.store.CommitRecord(b, &rec, s.Project)
 	})
+}
+
+// requireRecordCapabilities refuses record kinds and stages whose
+// processing is not implemented in this build, instead of committing
+// evidence the platform would misread.
+func requireRecordCapabilities(rec *contract.ProducerRecord) error {
+	switch {
+	case rec.Kind == contract.KindStreamSegment || rec.Stage() != contract.StageFinal:
+		return contract.RequireCapability("evidence.incremental_stream_segments")
+	case rec.Kind == contract.KindConnection:
+		return contract.RequireCapability("evidence.connection_records")
+	}
+	return nil
 }
 
 func parseUint(s string, out *uint64) (bool, error) {

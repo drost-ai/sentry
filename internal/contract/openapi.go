@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	v1 "github.com/drost-ai/sentry/internal/contract/v1"
 	"github.com/drost-ai/sentry/internal/schema"
 )
 
@@ -15,8 +16,12 @@ import (
 const SchemaBaseURI = "urn:drost:sentry:schema:"
 
 // PublishedSchemas maps file names under schemas/ to the type they describe.
+// Formats that gained a v2 in E02 keep their v1 schema generated from the
+// frozen E01 shapes in internal/contract/v1, so it stays exactly as E01
+// published it.
 var PublishedSchemas = map[string]any{
-	"producer-record.v1.schema.json":    ProducerRecord{},
+	"producer-record.v1.schema.json":    v1.ProducerRecord{},
+	"producer-record.v2.schema.json":    ProducerRecord{},
 	"observation.v1.schema.json":        Observation{},
 	"raw-evidence.v1.schema.json":       RawEvidence{},
 	"event.v1.schema.json":              Event{},
@@ -25,16 +30,19 @@ var PublishedSchemas = map[string]any{
 	"request-features.v1.schema.json":   RequestFeatures{},
 	"assessment-request.v1.schema.json": AssessmentRequest{},
 	"assessment.v1.schema.json":         Assessment{},
-	"target-config.v1.schema.json":      TargetConfig{},
+	"target-config.v1.schema.json":      v1.TargetConfig{},
+	"target-config.v2.schema.json":      TargetConfig{},
 	"grant-spec.v1.schema.json":         GrantSpec{},
 	"grant.v1.schema.json":              Grant{},
 	"principal.v1.schema.json":          Principal{},
-	"action-request.v1.schema.json":     ActionRequest{},
+	"action-request.v1.schema.json":     v1.ActionRequest{},
+	"action-request.v2.schema.json":     ActionRequest{},
 	"action.v1.schema.json":             Action{},
 	"impact-preview.v1.schema.json":     ImpactPreview{},
 	"gateway-policy.v1.schema.json":     GatewayPolicy{},
 	"policy-set.v1.schema.json":         PolicySet{},
-	"executor-ack.v1.schema.json":       ExecutorAck{},
+	"executor-ack.v1.schema.json":       v1.ExecutorAck{},
+	"executor-ack.v2.schema.json":       ExecutorAck{},
 	"capabilities.v1.schema.json":       Capabilities{},
 	"error.v1.schema.json":              ErrorBody{},
 }

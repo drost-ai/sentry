@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"sync"
 
+	v1 "github.com/drost-ai/sentry/internal/contract/v1"
 	"github.com/drost-ai/sentry/internal/schema"
 )
 
@@ -48,13 +49,45 @@ func Decode(r io.Reader, limit int64, out any) error {
 	return DecodeBytes(data, out)
 }
 
-// DecodeBytes is Decode for an in-memory document.
+// frozenFormats maps a unified contract type to its earlier format versions
+// whose schemas are frozen in internal/contract/v1. A document declaring
+// such a format is validated against the frozen schema, so an E01 document
+// is accepted exactly as E01 published it and cannot carry v2 fields.
+var frozenFormats = map[reflect.Type]map[string]any{
+	reflect.TypeOf(ProducerRecord{}): {FormatProducerRecord: v1.ProducerRecord{}},
+	reflect.TypeOf(ActionRequest{}):  {FormatActionRequest: v1.ActionRequest{}},
+	reflect.TypeOf(TargetConfig{}):   {FormatTargetConfig: v1.TargetConfig{}},
+	reflect.TypeOf(ExecutorAck{}):    {FormatExecutorAck: v1.ExecutorAck{}},
+}
+
+// schemaFor returns the value whose schema validates generic as out: the
+// frozen earlier version when generic declares one, otherwise out itself.
+func schemaFor(out any, generic any) any {
+	t := reflect.TypeOf(out)
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if formats, ok := frozenFormats[t]; ok {
+		if obj, ok := generic.(map[string]any); ok {
+			if f, ok := obj["format"].(string); ok {
+				if frozen, ok := formats[f]; ok {
+					return frozen
+				}
+			}
+		}
+	}
+	return out
+}
+
+// DecodeBytes is Decode for an in-memory document. Documents of a format
+// with a frozen earlier version are validated against that version's schema
+// (see frozenFormats) and decoded into the unified type.
 func DecodeBytes(data []byte, out any) error {
 	generic, err := decodeGeneric(data)
 	if err != nil {
 		return Errorf(ErrInvalidRequest, "request body is not a single valid JSON document")
 	}
-	if violations := ValidatorFor(out).Validate(generic); len(violations) > 0 {
+	if violations := ValidatorFor(schemaFor(out, generic)).Validate(generic); len(violations) > 0 {
 		apiErr := Errorf(ErrSchemaViolation, "request does not match the %s schema", typeName(out))
 		for _, v := range violations {
 			apiErr.Violations = append(apiErr.Violations, FieldViolation{Path: v.Path, Message: v.Message})

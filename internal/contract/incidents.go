@@ -144,6 +144,36 @@ type BodyFeature struct {
 	ShellMeta   bool   `json:"shell_metacharacters"`
 	SQLMeta     bool   `json:"sql_metacharacters"`
 	Traversal   bool   `json:"path_traversal"`
+	// E02 additions: the representation the traits describe, the declared
+	// content encoding (only identity is inspected), opaque handles of the
+	// substrings that triggered trait detectors and of form field values,
+	// and whether the body was still arriving (open evidence).
+	Representation string         `json:"representation,omitempty" schema:"enum=payload_bytes.v1"`
+	Encoding       string         `json:"content_encoding,omitempty" schema:"maxLength=64"`
+	Fragments      []BodyFragment `json:"fragments,omitempty" schema:"maxItems=16"`
+	FormFields     []FieldFeature `json:"form_fields,omitempty" schema:"maxItems=64"`
+	FormTruncated  bool           `json:"form_fields_truncated,omitempty"`
+	Partial        bool           `json:"partial,omitempty"`
+}
+
+// BodyFragment is an opaque, target-scoped handle for a body substring a
+// trait detector matched, usable as a body predicate literal without raw
+// access. Offset is within the inspected prefix.
+type BodyFragment struct {
+	Handle string `json:"handle" schema:"pattern=^mh_[a-z2-7]{26}$"`
+	Trait  string `json:"trait" schema:"enum=shell_metacharacters|sql_metacharacters|path_traversal|markup_metacharacters"`
+	Offset int64  `json:"offset" schema:"min=0"`
+	Length int    `json:"length" schema:"min=1;max=256"`
+}
+
+// SourceFeature is the projected client identity of a request (E02).
+type SourceFeature struct {
+	Resolution    string `json:"resolution" schema:"enum=resolved|unresolved"`
+	Method        string `json:"method" schema:"enum=direct|proxy_protocol_v2|trusted_l7_header|none"`
+	ClientIP      string `json:"client_ip,omitempty" schema:"maxLength=45"`
+	TrustRule     string `json:"trust_rule" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	TrustRevision int    `json:"trust_revision" schema:"min=1"`
+	Reason        string `json:"unresolved_reason,omitempty" schema:"maxLength=64"`
 }
 
 // RequestFeatures is the projected match-feature view of one request. It is
@@ -167,6 +197,9 @@ type RequestFeatures struct {
 	ResponseOrigin   string         `json:"response_origin" schema:"enum=upstream|sentry"`
 	SourceKey        string         `json:"source_key" schema:"maxLength=64"`
 	Probe            bool           `json:"verification_probe"`
+	Source           *SourceFeature `json:"source,omitempty"`
+	RequestID        string         `json:"request_id,omitempty" schema:"pattern=^rq_[a-z2-7]{26}$"`
+	Stage            string         `json:"stage,omitempty" schema:"enum=open|final|abandoned"`
 }
 
 // Assessment verdicts. A verdict is the submitting agent's claim; the

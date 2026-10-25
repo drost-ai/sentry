@@ -106,6 +106,9 @@
           "pattern": "^pr_[a-z2-7]{26}$",
           "type": "string"
         },
+        "rollout": {
+          "$ref": "#/$defs/Rollout"
+        },
         "state": {
           "maxLength": 32,
           "type": "string"
@@ -170,7 +173,8 @@
         },
         "format": {
           "enum": [
-            "drost.sentry.action-request.v1"
+            "drost.sentry.action-request.v1",
+            "drost.sentry.action-request.v2"
           ],
           "type": "string"
         },
@@ -326,6 +330,69 @@
       ],
       "type": "object"
     },
+    "BodyClause": {
+      "additionalProperties": false,
+      "properties": {
+        "literals": {
+          "items": {
+            "$ref": "#/$defs/BodyLiteral"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
+        "max_inspect_bytes": {
+          "maximum": 1048576,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "on_indeterminate": {
+          "enum": [
+            "deny",
+            "pass"
+          ],
+          "type": "string"
+        },
+        "pattern": {
+          "maxLength": 256,
+          "type": "string"
+        },
+        "pattern_case_insensitive": {
+          "type": "boolean"
+        },
+        "representation": {
+          "enum": [
+            "payload_bytes.v1"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "max_inspect_bytes",
+        "representation"
+      ],
+      "type": "object"
+    },
+    "BodyLiteral": {
+      "additionalProperties": false,
+      "properties": {
+        "ascii_case_insensitive": {
+          "type": "boolean"
+        },
+        "base64": {
+          "maxLength": 344,
+          "type": "string"
+        },
+        "fragment_handle": {
+          "pattern": "^mh_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 256,
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "Citations": {
       "additionalProperties": false,
       "properties": {
@@ -367,6 +434,52 @@
       "required": [
         "code",
         "message"
+      ],
+      "type": "object"
+    },
+    "ExecutorRollout": {
+      "additionalProperties": false,
+      "properties": {
+        "acked_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "error": {
+          "maxLength": 256,
+          "type": "string"
+        },
+        "executor": {
+          "pattern": "^pr_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "gateway": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        },
+        "instance": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "set_revision": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "enum": [
+            "pending",
+            "applied",
+            "rejected",
+            "unknown",
+            "removal_pending",
+            "removed"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "executor",
+        "gateway",
+        "state"
       ],
       "type": "object"
     },
@@ -434,7 +547,8 @@
         },
         "inspection": {
           "enum": [
-            "metadata_only"
+            "metadata_only",
+            "payload_bytes.v1"
           ],
           "type": "string"
         },
@@ -564,6 +678,10 @@
           ],
           "type": "string"
         },
+        "gateway": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        },
         "kind": {
           "enum": [
             "match",
@@ -627,6 +745,9 @@
     "RequestPredicate": {
       "additionalProperties": false,
       "properties": {
+        "body": {
+          "$ref": "#/$defs/BodyClause"
+        },
         "headers": {
           "items": {
             "$ref": "#/$defs/FieldCondition"
@@ -651,8 +772,53 @@
         },
         "route": {
           "$ref": "#/$defs/RouteSelector"
+        },
+        "source": {
+          "$ref": "#/$defs/SourceClause"
         }
       },
+      "type": "object"
+    },
+    "Rollout": {
+      "additionalProperties": false,
+      "properties": {
+        "applied_executors": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "eligible_executors": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "executors": {
+          "items": {
+            "$ref": "#/$defs/ExecutorRollout"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "membership_generation": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mode": {
+          "enum": [
+            "legacy",
+            "membership"
+          ],
+          "type": "string"
+        },
+        "removed_executors": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "applied_executors",
+        "eligible_executors",
+        "executors",
+        "mode"
+      ],
       "type": "object"
     },
     "RouteImpact": {
@@ -688,6 +854,24 @@
           "type": "string"
         }
       },
+      "type": "object"
+    },
+    "SourceClause": {
+      "additionalProperties": false,
+      "properties": {
+        "cidrs": {
+          "items": {
+            "maxLength": 18,
+            "type": "string"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "cidrs"
+      ],
       "type": "object"
     },
     "TargetBudget": {

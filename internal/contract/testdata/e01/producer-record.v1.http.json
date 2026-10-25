@@ -1,0 +1,130 @@
+{
+  "format": "drost.sentry.producer-record.v1",
+  "identity": {
+    "installation": "local-test",
+    "target": "demo-web",
+    "producer": "gw-1",
+    "epoch": "bro7krnzh5g2pmbufwlfihye3u",
+    "sequence": 1
+  },
+  "kind": "http_transaction",
+  "capture_policy": {
+    "profile": "semantic_full",
+    "failure_policy": "availability_preferred",
+    "digest": "69865b25bca3832b444dada71ebdac613edc9e216b9c111b1c2b6f140eb03f64"
+  },
+  "observed_at": "2026-10-25T20:56:29.804788Z",
+  "completed_at": "2026-10-25T20:56:29.812336Z",
+  "sealed_at": "2026-10-25T20:56:29.824619Z",
+  "completeness": {
+    "status": "complete"
+  },
+  "http": {
+    "connection": {
+      "connection_id": "pb37qpu7kriactgx2d4duehotu",
+      "peer_address": "127.0.0.1:58296",
+      "peer_ip": "127.0.0.1",
+      "peer_port": "58296",
+      "local_address": "127.0.0.1:58289"
+    },
+    "client_identity": {
+      "method": "direct",
+      "trust_rule": "direct-edge-v1",
+      "ip": "127.0.0.1"
+    },
+    "forwarded_claims": {
+      "X-Forwarded-For": [
+        "203.0.113.9"
+      ]
+    },
+    "request": {
+      "method": "POST",
+      "scheme": "http",
+      "host": "127.0.0.1:58289",
+      "request_uri": "/api/search?q=fixture-e01\u0026x=1",
+      "proto": "HTTP/1.1",
+      "headers": {
+        "Accept-Encoding": [
+          "gzip"
+        ],
+        "Content-Length": [
+          "16"
+        ],
+        "Content-Type": [
+          "text/plain"
+        ],
+        "User-Agent": [
+          "Go-http-client/1.1"
+        ],
+        "X-Forwarded-For": [
+          "203.0.113.9"
+        ],
+        "X-Probe-Kind": [
+          "scanner"
+        ]
+      },
+      "expect_continue": false,
+      "body": {
+        "declared_length": 16,
+        "received_bytes": 16,
+        "forwarded_bytes": 16,
+        "retained_bytes": 16,
+        "sha256": "118ccec2d997139eff4cf7afc53be72f8056555fcecf3d2e8b3e4be83b6d0d27",
+        "complete": true,
+        "termination": "eof",
+        "part": "request_body"
+      }
+    },
+    "response": {
+      "status": 200,
+      "origin": "upstream",
+      "header_sent": true,
+      "headers": {
+        "Content-Length": [
+          "31"
+        ],
+        "Content-Type": [
+          "application/json"
+        ],
+        "Date": [
+          "Sun, 25 Oct 2026 20:56:29 GMT"
+        ]
+      },
+      "first_byte_at": "2026-10-25T20:56:29.808976Z",
+      "body": {
+        "declared_length": 31,
+        "received_bytes": 31,
+        "forwarded_bytes": 31,
+        "retained_bytes": 31,
+        "sha256": "8c470d4ad251e60294b84ab64f0daba9dcbe7b92344e05bc7ffbb7573702c280",
+        "complete": true,
+        "termination": "eof",
+        "part": "response_body"
+      }
+    },
+    "upstream": {
+      "attempted": true,
+      "address": "127.0.0.1:58286"
+    },
+    "decision": {
+      "policy_set_revision": 1,
+      "evaluated": true,
+      "disposition": "forwarded",
+      "canonicalization": "drost.sentry.http-canon.v1",
+      "path_determinate": true,
+      "query_determinate": true
+    }
+  },
+  "blobs": [
+    {
+      "part": "request_body",
+      "sha256": "118ccec2d997139eff4cf7afc53be72f8056555fcecf3d2e8b3e4be83b6d0d27",
+      "size": 16
+    },
+    {
+      "part": "response_body",
+      "sha256": "8c470d4ad251e60294b84ab64f0daba9dcbe7b92344e05bc7ffbb7573702c280",
+      "size": 31
+    }
+  ]
+}

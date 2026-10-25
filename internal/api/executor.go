@@ -88,6 +88,11 @@ func (s *Server) RegisterExecutor(svc *action.Service, verifier Verifier) {
 		if err := c.DecodeJSON(&ack); err != nil {
 			return nil, err
 		}
+		if ack.Format == contract.FormatExecutorAckV2 {
+			if err := contract.RequireCapability("actions.multi_gateway_rollout"); err != nil {
+				return nil, err
+			}
+		}
 		out, err := svc.Ack(c.Principal, ack)
 		if err != nil {
 			return nil, err
