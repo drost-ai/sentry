@@ -92,11 +92,11 @@ var LocalFoundationCapabilities = []CapabilityEntry{
 	{ID: "evidence.transport_capture", Area: "evidence", Status: StatusUnavailable, Note: "Packet capture is not implemented; handshake outcomes are recorded as connection metadata only (evidence.connection_records)."},
 	{ID: "evidence.kernel_process_flow_audit", Area: "evidence", Status: StatusUnavailable, Note: "No kernel, process, flow, log or Kubernetes audit sensors exist in E01."},
 	{ID: "capture.http1_direct_edge", Area: "capture", Status: StatusImplemented, Note: "HTTP/1.1 direct-edge profile: actual socket peer is the client identity; forwarded headers are recorded as untrusted claims."},
-	{ID: "capture.tls_local_test", Area: "capture", Status: StatusImplemented, Note: "Optional TLS listener with operator-supplied certificate for local testing; no ACME or certificate management."},
+	{ID: "capture.tls_local_test", Area: "capture", Status: StatusImplemented, Note: "gateway-config v1 TLS listener (HTTP/1.1 only, as in E01); see capture.tls_direct_edge for v2 listeners."},
 	{ID: "capture.http_upgrade", Area: "capture", Status: StatusImplemented, Note: "HTTP/1.1 Upgrade (101) connections are relayed and both byte directions recorded until close; tested with a synthetic echo protocol. WebSocket frames would be relayed and recorded opaquely, not parsed."},
 	{ID: "capture.pre_parser_failures", Area: "capture", Status: StatusImplemented, Note: "Failed TLS handshakes, refused PROXY senders and invalid headers, and connections where no request reached a handler are recorded as connection metadata (evidence.connection_records); the rejected bytes themselves are not captured (evidence.protocol_stream is unavailable)."},
-	{ID: "capture.http2", Area: "capture", Status: StatusUnavailable, Note: "HTTP/2 is not offered by the gateway listener in E01 (E02)."},
-	{ID: "capture.http3", Area: "capture", Status: StatusUnavailable, Note: "HTTP/3/QUIC is not offered."},
+	{ID: "capture.http2", Area: "capture", Status: StatusImplemented, Note: "Semantic HTTP/2 over TLS (ALPN h2) through the standard library on gateway-config v2 listeners: per-stream requests, bodies, trailers and policy decisions; logical stream sequence, not the wire stream ID; frames and HPACK representation are not recorded."},
+	{ID: "capture.http3", Area: "capture", Status: StatusUnavailable, Note: "HTTP/3/QUIC is not offered: no UDP listener, no Alt-Svc from the gateway, and an upstream Alt-Svc is removed by default (upstream_alt_svc: strip) and the removal recorded."},
 	{ID: "capture.trusted_proxy", Area: "capture", Status: StatusImplemented, Note: "Superseded by capture.proxy_protocol_v2 and capture.trusted_l7_header; untrusted forwarding headers remain claims."},
 	{ID: "detection.generic_http_rules", Area: "detection", Status: StatusImplemented, Note: "Deterministic generic HTTP rules with stable incident revisions and durable escalation events."},
 	{ID: "api.events_cursor", Area: "api", Status: StatusImplemented, Note: "Durable journal with independent resumable cursors and long-poll; at-least-once delivery with stable event IDs."},
@@ -120,10 +120,10 @@ var LocalFoundationCapabilities = []CapabilityEntry{
 
 	// E02 edge capabilities (docs/e02-edge-contract.md). Each moves to
 	// implemented only when its ticket's tests exercise it.
-	{ID: "capture.tls_direct_edge", Area: "capture", Status: StatusUnavailable, Note: "E02 EC-05: direct TLS edge with operator-supplied certificate, reload, client-certificate policy and verified upstream TLS."},
+	{ID: "capture.tls_direct_edge", Area: "capture", Status: StatusImplemented, Note: "Direct TLS edge: operator-supplied certificate reloaded on change (a broken replacement is refused), client certificates none/request/require with a CA file (fingerprint recorded), TLS 1.2+ (or 1.3 only), verified upstream TLS and mTLS (verification cannot be disabled). No ACME or certificate management."},
 	{ID: "capture.proxy_protocol_v2", Area: "capture", Status: StatusImplemented, Note: "Restricted PROXY protocol v2 listener: only allow-listed senders, bounded header size and time, actual peer kept, asserted source resolves the client; LOCAL/UNSPEC/UNIX are unresolved. Exercised with a local sender fixture (simulation); no provider NLB is qualified."},
 	{ID: "capture.trusted_l7_header", Area: "capture", Status: StatusImplemented, Note: "One trusted L7 proxy, authenticated by an origin token as well as its address; the rightmost element of a single X-Forwarded-For line resolves the client; missing, invalid or contradictory assertions are unresolved. Exercised with a local L7 proxy fixture (simulation); no ALB/CDN is qualified."},
-	{ID: "capture.h2c", Area: "capture", Status: StatusUnavailable, Note: "Cleartext HTTP/2 is not offered by any listener."},
+	{ID: "capture.h2c", Area: "capture", Status: StatusUnavailable, Note: "Cleartext HTTP/2 is not offered by any listener; an h2c upgrade offer is removed before forwarding (recorded as a request modification) so an upstream cannot switch a relayed connection to unobserved HTTP/2."},
 	{ID: "capture.websocket_over_http2", Area: "capture", Status: StatusUnavailable, Note: "RFC 8441 extended CONNECT is not advertised; WebSocket upgrades use HTTP/1.1."},
 	{ID: "capture.ipv6", Area: "capture", Status: StatusUnqualified, Note: "Parsers normalize IPv6 and IPv4-mapped addresses; no IPv6 end-to-end qualification."},
 	{ID: "capture.upstream_attempts", Area: "capture", Status: StatusUnavailable, Note: "E02 EC-06: generated request IDs and every observed upstream attempt and retry."},

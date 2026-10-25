@@ -675,6 +675,14 @@
           ],
           "type": "string"
         },
+        "sentry_modifications": {
+          "items": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
         "trailers": {
           "additionalProperties": {
             "items": {
@@ -1007,7 +1015,8 @@
             "denied",
             "verification_probe",
             "capture_unavailable_rejected",
-            "upstream_error"
+            "upstream_error",
+            "protocol_refused"
           ],
           "type": "string"
         },

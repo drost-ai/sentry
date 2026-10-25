@@ -8,7 +8,6 @@ package gateway
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -68,6 +68,12 @@ type Config struct {
 	// v2 only.
 	Listeners []ListenerConfig `json:"listeners,omitempty"`
 	Trust     *TrustConfig     `json:"trust,omitempty"`
+	// UpstreamTLS verifies an https upstream (never disabled).
+	UpstreamTLS *UpstreamTLS `json:"upstream_tls,omitempty"`
+	// UpstreamAltSvc is strip (default: an upstream Alt-Svc header is
+	// removed and the removal recorded, so the upstream cannot advertise a
+	// path around the gateway) or pass.
+	UpstreamAltSvc string `json:"upstream_alt_svc,omitempty"`
 
 	dir string
 }
@@ -95,12 +101,6 @@ type TrustConfig struct {
 	Revision int    `json:"revision"`
 }
 
-// TLSConfig enables a TLS listener with an operator-supplied certificate.
-type TLSConfig struct {
-	CertFile string `json:"cert_file"`
-	KeyFile  string `json:"key_file"`
-}
-
 // Limits bound gateway resources. Zero values select documented defaults.
 type Limits struct {
 	MaxSpoolBytes       int64 `json:"max_spool_bytes"`
@@ -113,6 +113,9 @@ type Limits struct {
 	MaxHeaderBytes      int   `json:"max_header_bytes"`
 	IdleTimeoutSeconds  int   `json:"idle_timeout_seconds"`
 	ReadHeaderTimeoutMS int   `json:"read_header_timeout_ms"`
+	// H2MaxConcurrentStreams bounds concurrent HTTP/2 streams per
+	// connection (default 250).
+	H2MaxConcurrentStreams int `json:"h2_max_concurrent_streams,omitempty"`
 }
 
 func (l *Limits) defaults() {
@@ -142,6 +145,9 @@ func (l *Limits) defaults() {
 	}
 	if l.ReadHeaderTimeoutMS == 0 {
 		l.ReadHeaderTimeoutMS = 10000
+	}
+	if l.H2MaxConcurrentStreams == 0 {
+		l.H2MaxConcurrentStreams = 250
 	}
 }
 
@@ -212,8 +218,26 @@ func (c *Config) Validate() error {
 	if c.StateDir == "" || c.SpoolKeyFile == "" || c.ProducerTokenFile == "" {
 		return errors.New("state_dir, spool_key_file and producer_token_file are required")
 	}
-	if c.Limits.MaxSpoolBytes < 0 || c.Limits.DrainMaxBytes < 0 || c.Limits.DenyDrainBytes < 0 {
+	if c.Limits.MaxSpoolBytes < 0 || c.Limits.DrainMaxBytes < 0 || c.Limits.DenyDrainBytes < 0 || c.Limits.H2MaxConcurrentStreams < 0 {
 		return errors.New("limits must not be negative")
+	}
+	if c.UpstreamTLS != nil && up.Scheme != "https" {
+		return errors.New("upstream_tls requires an https upstream")
+	}
+	switch c.UpstreamAltSvc {
+	case "", "strip", "pass":
+	default:
+		return errors.New("upstream_alt_svc must be strip or pass")
+	}
+	for _, lc := range c.ListenerConfigs() {
+		if lc.TLS != nil {
+			if err := lc.TLS.validate(); err != nil {
+				return fmt.Errorf("listener %s: %w", lc.ID, err)
+			}
+			if c.Format == ConfigFormat && (lc.TLS.ClientAuth != "" || lc.TLS.HTTP2 != nil || lc.TLS.MinVersion != "" || lc.TLS.ClientCAFile != "") {
+				return errors.New("tls client_auth, min_version and http2 require gateway-config v2")
+			}
+		}
 	}
 	return nil
 }
@@ -322,6 +346,8 @@ type Gateway struct {
 	registry *listener.Registry
 	// Listeners are the wrapped listeners of the running Serve (tests).
 	Listeners []*listener.Listener
+	// CertStats counts listener certificate reloads.
+	CertStats CertStats
 }
 
 // Options are in-process overrides (tests).
@@ -336,6 +362,12 @@ type Options struct {
 
 // Open assembles the gateway.
 func Open(cfg *Config, opts Options) (*Gateway, error) {
+	// The standard library advertises RFC 8441 extended CONNECT (WebSocket
+	// over HTTP/2) only when GODEBUG opts in. The gateway refuses CONNECT and
+	// relays upgrades over HTTP/1.1, so it does not run with that opt-in.
+	if strings.Contains(os.Getenv("GODEBUG"), "http2xconnect=1") {
+		return nil, errors.New("GODEBUG http2xconnect=1 is not supported: the gateway does not offer extended CONNECT")
+	}
 	cfg.Limits.defaults()
 	logger := opts.Logger
 	if logger == nil {
@@ -368,9 +400,15 @@ func Open(cfg *Config, opts Options) (*Gateway, error) {
 		return nil, err
 	}
 	upstream, _ := url.Parse(cfg.Upstream)
+	upTLS, err := upstreamTLS(cfg)
+	if err != nil {
+		sp.Close()
+		return nil, err
+	}
 	base := opts.Transport
 	if base == nil {
 		base = &http.Transport{
+			TLSClientConfig:        upTLS,
 			Proxy:                  nil, // never route upstream traffic through environment proxies
 			DisableCompression:     true,
 			ForceAttemptHTTP2:      false,
@@ -392,15 +430,20 @@ func Open(cfg *Config, opts Options) (*Gateway, error) {
 			// Inbound forwarding headers were removed by Rewrite; assert only
 			// what this gateway observed.
 			pr.SetXForwarded()
+			// Request trailer values arrive after the body; the outgoing
+			// request was cloned before that, so share the incoming map so
+			// the values present at body EOF are forwarded.
+			pr.Out.Trailer = pr.In.Trailer
 		},
-		Transport:     capture.UpstreamTransport{Base: base},
-		ErrorHandler:  capture.ErrorHandler(logger),
-		FlushInterval: -1,
-		ErrorLog:      slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
+		Transport:      capture.UpstreamTransport{Base: base},
+		ModifyResponse: capture.ModifyResponse(cfg.UpstreamAltSvc == "pass"),
+		ErrorHandler:   capture.ErrorHandler(logger),
+		FlushInterval:  -1,
+		ErrorLog:       slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
 	}
 	mw := capture.New(ccfg, sp, proxy, logger)
 	g := &Gateway{Config: cfg, Spool: sp, Capture: mw, Log: logger, handler: mw, stopSealer: make(chan struct{}), sealerDone: make(chan struct{})}
-	if g.specs, err = buildSpecs(cfg); err != nil {
+	if g.specs, err = buildSpecs(cfg, logger, &g.CertStats); err != nil {
 		sp.Close()
 		return nil, err
 	}
@@ -442,7 +485,7 @@ func Open(cfg *Config, opts Options) (*Gateway, error) {
 
 // buildSpecs turns configured listeners into connection-layer specs: CIDR
 // rules, the origin token digest and the TLS configuration.
-func buildSpecs(cfg *Config) ([]listener.Spec, error) {
+func buildSpecs(cfg *Config, log *slog.Logger, stats *CertStats) ([]listener.Spec, error) {
 	rule, rev := cfg.TrustRule()
 	var out []listener.Spec
 	for _, lc := range cfg.ListenerConfigs() {
@@ -466,7 +509,7 @@ func buildSpecs(cfg *Config) ([]listener.Spec, error) {
 			s.OriginAuthDigest = listener.DigestToken(token)
 		}
 		if lc.TLS != nil {
-			tc, err := loadTLS(cfg, lc.TLS)
+			tc, err := listenerTLS(cfg, lc.TLS, log.With("listener", lc.ID), stats)
 			if err != nil {
 				return nil, fmt.Errorf("listener %s: %w", lc.ID, err)
 			}
@@ -478,15 +521,6 @@ func buildSpecs(cfg *Config) ([]listener.Spec, error) {
 		out = append(out, s)
 	}
 	return out, nil
-}
-
-// loadTLS loads an operator-supplied certificate for a listener.
-func loadTLS(cfg *Config, t *TLSConfig) (*tls.Config, error) {
-	cert, err := tls.LoadX509KeyPair(cfg.Path(t.CertFile), cfg.Path(t.KeyFile))
-	if err != nil {
-		return nil, fmt.Errorf("load certificate: %w", err)
-	}
-	return &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"}}, nil
 }
 
 type probeChecker struct{ c *probe.Checker }
@@ -515,7 +549,13 @@ func (g *Gateway) AddBackground(fn func(ctx context.Context)) {
 
 // Server builds the HTTP server for the gateway listener. HTTP/2 is not
 // offered: TLSNextProto is empty, so TLS clients negotiate HTTP/1.1.
+// HTTP/2 is served by the standard library to TLS connections whose
+// listener offered and negotiated h2 (ALPN); cleartext HTTP/2 (h2c) is never
+// enabled.
 func (g *Gateway) Server() *http.Server {
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	protocols.SetHTTP2(true)
 	return &http.Server{
 		Handler:           g.handler,
 		ReadHeaderTimeout: time.Duration(g.Config.Limits.ReadHeaderTimeoutMS) * time.Millisecond,
@@ -523,7 +563,8 @@ func (g *Gateway) Server() *http.Server {
 		MaxHeaderBytes:    g.Config.Limits.MaxHeaderBytes,
 		ConnContext:       g.registry.ConnContext,
 		ConnState:         g.registry.ConnState,
-		TLSNextProto:      map[string]func(*http.Server, *tls.Conn, http.Handler){},
+		Protocols:         protocols,
+		HTTP2:             &http.HTTP2Config{MaxConcurrentStreams: g.Config.Limits.H2MaxConcurrentStreams},
 		ErrorLog:          slog.NewLogLogger(g.Log.Handler(), slog.LevelWarn),
 	}
 }

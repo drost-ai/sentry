@@ -114,11 +114,11 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `evidence.transport_capture` | evidence | unavailable | Packet capture is not implemented; handshake outcomes are recorded as connection metadata only (evidence.connection_records). |
 | `evidence.kernel_process_flow_audit` | evidence | unavailable | No kernel, process, flow, log or Kubernetes audit sensors exist in E01. |
 | `capture.http1_direct_edge` | capture | implemented | HTTP/1.1 direct-edge profile: actual socket peer is the client identity; forwarded headers are recorded as untrusted claims. |
-| `capture.tls_local_test` | capture | implemented | Optional TLS listener with operator-supplied certificate for local testing; no ACME or certificate management. |
+| `capture.tls_local_test` | capture | implemented | gateway-config v1 TLS listener (HTTP/1.1 only, as in E01); see capture.tls_direct_edge for v2 listeners. |
 | `capture.http_upgrade` | capture | implemented | HTTP/1.1 Upgrade (101) connections are relayed and both byte directions recorded until close; tested with a synthetic echo protocol. WebSocket frames would be relayed and recorded opaquely, not parsed. |
 | `capture.pre_parser_failures` | capture | implemented | Failed TLS handshakes, refused PROXY senders and invalid headers, and connections where no request reached a handler are recorded as connection metadata (evidence.connection_records); the rejected bytes themselves are not captured (evidence.protocol_stream is unavailable). |
-| `capture.http2` | capture | unavailable | HTTP/2 is not offered by the gateway listener in E01 (E02). |
-| `capture.http3` | capture | unavailable | HTTP/3/QUIC is not offered. |
+| `capture.http2` | capture | implemented | Semantic HTTP/2 over TLS (ALPN h2) through the standard library on gateway-config v2 listeners: per-stream requests, bodies, trailers and policy decisions; logical stream sequence, not the wire stream ID; frames and HPACK representation are not recorded. |
+| `capture.http3` | capture | unavailable | HTTP/3/QUIC is not offered: no UDP listener, no Alt-Svc from the gateway, and an upstream Alt-Svc is removed by default (upstream_alt_svc: strip) and the removal recorded. |
 | `capture.trusted_proxy` | capture | implemented | Superseded by capture.proxy_protocol_v2 and capture.trusted_l7_header; untrusted forwarding headers remain claims. |
 | `detection.generic_http_rules` | detection | implemented | Deterministic generic HTTP rules with stable incident revisions and durable escalation events. |
 | `api.events_cursor` | api | implemented | Durable journal with independent resumable cursors and long-poll; at-least-once delivery with stable event IDs. |
@@ -139,10 +139,10 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `deployment.compose_dev` | deployment | implemented | Linux Compose development packaging (scratch runtime image, per-service secret mounts, loopback-published ports); executed with Docker 20.10.14 / compose v2.5.0 on the development host; not a release or production qualification. |
 | `deployment.kubernetes` | deployment | unavailable | No Kubernetes or cloud deployment in E01. |
 | `agents.ai_reasoning` | agents | unavailable | Sentry contains no model, prompt or reasoning code; agents are external principals. |
-| `capture.tls_direct_edge` | capture | unavailable | E02 EC-05: direct TLS edge with operator-supplied certificate, reload, client-certificate policy and verified upstream TLS. |
+| `capture.tls_direct_edge` | capture | implemented | Direct TLS edge: operator-supplied certificate reloaded on change (a broken replacement is refused), client certificates none/request/require with a CA file (fingerprint recorded), TLS 1.2+ (or 1.3 only), verified upstream TLS and mTLS (verification cannot be disabled). No ACME or certificate management. |
 | `capture.proxy_protocol_v2` | capture | implemented | Restricted PROXY protocol v2 listener: only allow-listed senders, bounded header size and time, actual peer kept, asserted source resolves the client; LOCAL/UNSPEC/UNIX are unresolved. Exercised with a local sender fixture (simulation); no provider NLB is qualified. |
 | `capture.trusted_l7_header` | capture | implemented | One trusted L7 proxy, authenticated by an origin token as well as its address; the rightmost element of a single X-Forwarded-For line resolves the client; missing, invalid or contradictory assertions are unresolved. Exercised with a local L7 proxy fixture (simulation); no ALB/CDN is qualified. |
-| `capture.h2c` | capture | unavailable | Cleartext HTTP/2 is not offered by any listener. |
+| `capture.h2c` | capture | unavailable | Cleartext HTTP/2 is not offered by any listener; an h2c upgrade offer is removed before forwarding (recorded as a request modification) so an upstream cannot switch a relayed connection to unobserved HTTP/2. |
 | `capture.websocket_over_http2` | capture | unavailable | RFC 8441 extended CONNECT is not advertised; WebSocket upgrades use HTTP/1.1. |
 | `capture.ipv6` | capture | unqualified | Parsers normalize IPv6 and IPv4-mapped addresses; no IPv6 end-to-end qualification. |
 | `capture.upstream_attempts` | capture | unavailable | E02 EC-06: generated request IDs and every observed upstream attempt and retry. |

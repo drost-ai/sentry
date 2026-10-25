@@ -2,6 +2,8 @@ package platform
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -94,7 +96,17 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 			st.Close()
 			return nil, err
 		}
-		p.Verifier = verify.New(st, p.Actions, probeKey, nil, logger)
+		var probeClient *http.Client
+		if cfg.ProbeCAFile != "" {
+			data, err := os.ReadFile(cfg.Path(cfg.ProbeCAFile))
+			pool := x509.NewCertPool()
+			if err != nil || !pool.AppendCertsFromPEM(data) {
+				st.Close()
+				return nil, fmt.Errorf("probe_ca_file: no usable PEM certificates")
+			}
+			probeClient = &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true, TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}}
+		}
+		p.Verifier = verify.New(st, p.Actions, probeKey, probeClient, logger)
 		p.AddBackground(p.Verifier.Run)
 		verifier = p.Verifier
 	}

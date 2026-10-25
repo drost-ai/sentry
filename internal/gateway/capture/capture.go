@@ -164,6 +164,73 @@ type txState struct {
 	upErr     string
 	origin    string
 	reason    string
+	respMods  []string
+}
+
+// ModifyResponse is the reverse proxy's response hook: unless passAltSvc,
+// an upstream Alt-Svc header is removed (and the removal recorded), so the
+// upstream cannot advertise an HTTP/3 or alternative path around the
+// gateway. The gateway itself never offers HTTP/3.
+func ModifyResponse(passAltSvc bool) func(*http.Response) error {
+	return func(resp *http.Response) error {
+		if passAltSvc || len(resp.Header.Values("Alt-Svc")) == 0 {
+			return nil
+		}
+		resp.Header.Del("Alt-Svc")
+		if st, ok := resp.Request.Context().Value(txKey).(*txState); ok {
+			st.mu.Lock()
+			st.respMods = append(st.respMods, "removed_alt_svc")
+			st.mu.Unlock()
+		}
+		return nil
+	}
+}
+
+// stripH2CUpgrade removes an h2c upgrade offer from a request before it is
+// forwarded: an upstream that switched to cleartext HTTP/2 inside the
+// relayed connection would carry requests the gateway cannot see or police.
+// It reports whether anything was removed.
+func stripH2CUpgrade(h http.Header) bool {
+	tokens := h.Values("Upgrade")
+	if len(tokens) == 0 {
+		return false
+	}
+	var keep []string
+	removed := false
+	for _, line := range tokens {
+		for _, t := range strings.Split(line, ",") {
+			t = strings.TrimSpace(t)
+			if strings.EqualFold(t, "h2c") {
+				removed = true
+				continue
+			}
+			if t != "" {
+				keep = append(keep, t)
+			}
+		}
+	}
+	if !removed {
+		return false
+	}
+	h.Del("HTTP2-Settings")
+	if len(keep) == 0 {
+		h.Del("Upgrade")
+		var conn []string
+		for _, line := range h.Values("Connection") {
+			for _, t := range strings.Split(line, ",") {
+				if t = strings.TrimSpace(t); t != "" && !strings.EqualFold(t, "upgrade") && !strings.EqualFold(t, "http2-settings") {
+					conn = append(conn, t)
+				}
+			}
+		}
+		h.Del("Connection")
+		if len(conn) > 0 {
+			h.Set("Connection", strings.Join(conn, ", "))
+		}
+	} else {
+		h.Set("Upgrade", strings.Join(keep, ", "))
+	}
+	return true
 }
 
 // UpstreamTransport records upstream attempts made for captured requests.
@@ -222,6 +289,13 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	observed := time.Now().UTC()
 	m.Stats.Requests.Add(1)
 	pr := peerOf(r)
+	// Record what the client sent, then remove an h2c upgrade offer before
+	// anything (policy, upstream) sees the request, on every path.
+	headers := r.Header.Clone()
+	var reqMods []string
+	if stripH2CUpgrade(r.Header) {
+		reqMods = append(reqMods, "removed_h2c_upgrade")
+	}
 	rawPath, rawQuery, _ := contract.RequestTargetPath(r.RequestURI)
 	pathRes := contract.CanonicalPath(rawPath)
 	queryRes := contract.CanonicalQuery(rawQuery)
@@ -244,7 +318,6 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	capture := m.spool.NewCapture()
 	st := &txState{origin: contract.OriginUpstream}
 	r = r.WithContext(context.WithValue(r.Context(), txKey, st))
-	headers := r.Header.Clone()
 	declared := r.ContentLength
 	expectContinue := strings.EqualFold(r.Header.Get("Expect"), "100-continue")
 	rc := http.NewResponseController(w)
@@ -276,6 +349,14 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}()
 		switch {
+		case r.Method == http.MethodConnect:
+			// The gateway is a reverse proxy for one application; CONNECT
+			// (including RFC 8441 extended CONNECT) is never forwarded.
+			disposition = contract.DispositionProtocolRefused
+			earlyBlock = true
+			st.origin, st.reason = contract.OriginSentry, "connect_not_supported"
+			writeSentry(resp, http.StatusMethodNotAllowed, "connect_not_supported", "", 0)
+			rc.Flush()
 		case probe != nil:
 			m.Stats.Probes.Add(1)
 			disposition = contract.DispositionProbe
@@ -309,6 +390,7 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		end = tap.finish(nil, time.Millisecond, 0, true)
 	}
 	rec := m.buildRecord(r, pr, headers, observed, declared, expectContinue, tap, end, earlyBlock, resp, st, decision, probe, pathRes, queryRes, aborted, disposition)
+	rec.HTTP.Request.Modifications = reqMods
 	trailersAfter := responseTrailers(resp)
 	if len(trailersAfter) > 0 {
 		rec.HTTP.Response.Trailers = trailersAfter
@@ -375,6 +457,11 @@ func (m *Middleware) seal(capture *spool.Capture, rec contract.ProducerRecord) {
 }
 
 func (m *Middleware) serveUncaptured(w http.ResponseWriter, r *http.Request, reason string, decision Decision, probe *contract.Probe) {
+	if r.Method == http.MethodConnect {
+		m.spool.RecordGap(reason, false)
+		writeSentry(w, http.StatusMethodNotAllowed, "connect_not_supported", "", 0)
+		return
+	}
 	// Capture failure never disables enforcement: installed denies still apply.
 	if probe != nil {
 		if decision.Deny != nil {
@@ -486,6 +573,7 @@ func (m *Middleware) buildRecord(r *http.Request, pr peer, headers http.Header, 
 	}
 	st.mu.Lock()
 	origin, sentryReason, upstream := st.origin, st.reason, contract.UpstreamAttempt{Attempted: st.attempted, Address: st.address, Error: st.upErr}
+	respMods := append([]string(nil), st.respMods...)
 	st.mu.Unlock()
 	switch {
 	case aborted && writeErr != nil:
@@ -556,7 +644,7 @@ func (m *Middleware) buildRecord(r *http.Request, pr peer, headers http.Header, 
 			},
 			Response: contract.HTTPResponse{
 				Status: status, Origin: origin, SentryReason: sentryReason, HeaderSent: headerSent,
-				Headers: map[string][]string(respHeaders), FirstByteAt: timePtr(firstByte), Body: respBody,
+				Headers: map[string][]string(respHeaders), FirstByteAt: timePtr(firstByte), Body: respBody, Modifications: respMods,
 			},
 			Upgrade:  upg,
 			Upstream: upstream,

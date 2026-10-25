@@ -22,13 +22,16 @@ const ConfigFormat = "drost.sentry.platform-config.v1"
 // Config is the platform process configuration. Relative paths resolve
 // against the configuration file's directory.
 type Config struct {
-	Format                 string     `json:"format"`
-	Installation           string     `json:"installation"`
-	StateDir               string     `json:"state_dir"`
-	KeyFile                string     `json:"key_file"`
-	Listen                 string     `json:"listen"`
-	AdminTokenDigestFile   string     `json:"admin_token_sha256_file"`
-	ProbeKeyFile           string     `json:"probe_key_file,omitempty"`
+	Format               string `json:"format"`
+	Installation         string `json:"installation"`
+	StateDir             string `json:"state_dir"`
+	KeyFile              string `json:"key_file"`
+	Listen               string `json:"listen"`
+	AdminTokenDigestFile string `json:"admin_token_sha256_file"`
+	ProbeKeyFile         string `json:"probe_key_file,omitempty"`
+	// ProbeCAFile replaces the system roots for verification probes to
+	// https gateway listeners (verification is never disabled).
+	ProbeCAFile            string     `json:"probe_ca_file,omitempty"`
 	TLS                    *TLSConfig `json:"tls,omitempty"`
 	AllowNonLoopbackListen bool       `json:"allow_non_loopback_listen,omitempty"`
 	AdminAllowNonLoopback  bool       `json:"admin_allow_non_loopback,omitempty"`

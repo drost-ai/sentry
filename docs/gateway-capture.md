@@ -172,3 +172,25 @@ platform its records wait in the spool instead of being rejected. Records an
 E01 gateway sealed (v1) and that are still pending deliver after the gateway
 upgrade with their v1 format and meaning.
 
+## TLS and HTTP/2 (E02)
+
+On a gateway-config v2 listener with `tls`, the gateway offers HTTP/2 and
+HTTP/1.1 through ALPN (`http2: false` offers HTTP/1.1 only) and serves both
+with the Go standard library. Each HTTP/2 stream is its own transaction with
+its own body, trailers and policy decision; `stream_seq` numbers requests on
+a connection in arrival order and is not the HTTP/2 wire stream ID. HTTP/2
+frames, HPACK state and header order are not recorded.
+
+| Behavior | Gateway |
+| --- | --- |
+| Certificates | `cert_file`/`key_file` (key owner-only), re-read when the files change (checked every `reload_check_ms`); a replacement that fails to load or has expired is refused and logged, and the previous certificate keeps serving |
+| Client certificates | `client_auth: none` (default), `request` (verified when presented) or `require`, against `client_ca_file`; the leaf's SHA-256 fingerprint and verification result are recorded, never the certificate |
+| Versions | TLS 1.2 and 1.3 (`min_version: "1.3"` for 1.3 only) |
+| Upstream TLS | `https` upstreams are verified: `upstream_tls.ca_file` replaces the system roots, `server_name` sets the checked name and SNI, `client_cert_file`/`client_key_file` present a client certificate. There is no option to skip verification; a failure is a Sentry 502 with the error recorded |
+| Host, scheme, SNI | `Host` is forwarded unchanged, `X-Forwarded-Proto` states the scheme the gateway terminated, the client SNI is recorded; the gateway does not require SNI to equal `Host` |
+| Request trailers | Forwarded with their values (the outgoing request shares the incoming trailer map) |
+| HTTP/3 | Not offered. The gateway never sends `Alt-Svc`; an upstream `Alt-Svc` is removed (`upstream_alt_svc: strip`, the default; `pass` keeps it) and the removal is recorded |
+| h2c | Never served. An `Upgrade: h2c` offer is removed before forwarding (recorded as `removed_h2c_upgrade`); prior-knowledge cleartext HTTP/2 is not spoken |
+| CONNECT | Refused with a Sentry 405 (`protocol_refused`), never forwarded; extended CONNECT (WebSocket over HTTP/2) is not advertised, so WebSocket clients use HTTP/1.1 upgrades, which the gateway relays and records |
+| Half-close | A client that half-closes after a complete request cancels the request in `net/http`; the record shows the client-side termination |
+

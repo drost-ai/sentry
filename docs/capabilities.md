@@ -40,8 +40,8 @@ instead of being accepted and ignored.
 
 | Area | Capability ID | Status | Ticket / note |
 | --- | --- | --- | --- |
-| Capture | `capture.tls_direct_edge` | unavailable | EC-05: direct TLS with supplied certificate, reload, client certificates, verified upstream TLS |
-| Capture | `capture.http2` | unavailable | EC-05: semantic HTTP/2 over TLS (standard library) |
+| Capture | `capture.tls_direct_edge` | implemented | EC-05: direct TLS with supplied certificate, reload, client certificates, verified upstream TLS |
+| Capture | `capture.http2` | implemented | EC-05: semantic HTTP/2 over TLS (standard library) |
 | Capture | `capture.proxy_protocol_v2` | implemented | EC-03: restricted PROXY v2 listener (local sender fixture; no NLB qualified) |
 | Capture | `capture.trusted_l7_header` | implemented | EC-03: one authenticated L7 proxy, single-line `X-Forwarded-For` append (local fixture; no ALB/CDN qualified) |
 | Capture | `capture.upstream_attempts` | unavailable | EC-06: request IDs and every upstream attempt |

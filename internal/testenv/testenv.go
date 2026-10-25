@@ -78,6 +78,11 @@ type Options struct {
 	// binds a loopback port per listener and keeps it across restarts).
 	Listeners []gateway.ListenerConfig
 	Trust     *gateway.TrustConfig
+	// ProbeCAFile lets the platform's verification prober trust an https
+	// gateway listener's test CA.
+	ProbeCAFile string
+	// UpstreamTLS configures verified TLS to an https upstream.
+	UpstreamTLS *gateway.UpstreamTLS
 }
 
 // Env is a running environment.
@@ -162,7 +167,7 @@ func Start(t testing.TB, opts Options) *Env {
 	e.PlatformCfg = &platform.Config{
 		Format: platform.ConfigFormat, Installation: Installation, StateDir: "platform-state", KeyFile: "secrets/platform.key",
 		Listen: "127.0.0.1:0", AdminTokenDigestFile: "secrets/admin.token.sha256", ProbeKeyFile: "secrets/probe.key",
-		JournalRetention: opts.JournalRetention,
+		JournalRetention: opts.JournalRetention, ProbeCAFile: opts.ProbeCAFile,
 	}
 	e.PlatformCfg.SetDir(dir)
 	e.StartPlatform()
@@ -324,6 +329,7 @@ func (e *Env) StartGateway() {
 			e.GatewayCfg.Format, e.GatewayCfg.Listen, e.GatewayCfg.TLS = gateway.ConfigFormatV2, "", nil
 			e.GatewayCfg.Listeners, e.GatewayCfg.Trust = e.Opts.Listeners, e.Opts.Trust
 		}
+		e.GatewayCfg.UpstreamTLS = e.Opts.UpstreamTLS
 		e.GatewayCfg.SetDir(e.Dir)
 		if err := e.GatewayCfg.Validate(); err != nil {
 			e.T.Fatal(err)
