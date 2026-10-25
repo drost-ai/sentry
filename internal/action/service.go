@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/drost-ai/sentry/internal/auth"
@@ -30,6 +31,7 @@ const (
 	bucketFlags       = "target_action_flags"
 	bucketPreviews    = "impact_previews"
 	bucketRemovals    = "action_removals"
+	bucketMigrations  = "action_migrations"
 	defaultDenyStatus = 403
 )
 
@@ -90,8 +92,9 @@ type idemEntry struct {
 
 // Service is the action ledger and authorization service.
 type Service struct {
-	store *store.Store
-	log   *slog.Logger
+	store      *store.Store
+	log        *slog.Logger
+	backfilled atomic.Bool
 	// SetChanged is called (outside transactions) when a target's desired
 	// policy set changed, to wake executors.
 	SetChanged func(target string)
@@ -1037,8 +1040,13 @@ func (s *Service) ExpireDue() (int, error) {
 		}); err != nil {
 			return err
 		}
-		// Revoking actions that pass their expiry also end as expired.
-		if err := tx.ForEach(bucketByTarget, "", "", func(k string, _ []byte) error {
+		// Revoking actions that pass their expiry also end as expired. They
+		// are all in the removal index (backfilled once for state written
+		// before the index existed), so the sweep never scans history.
+		if err := s.backfillRemovals(tx); err != nil {
+			return err
+		}
+		if err := tx.ForEach(bucketRemovals, "", "", func(k string, _ []byte) error {
 			rec, err := getAction(tx, k[strings.IndexByte(k, 0)+1:])
 			if err != nil || rec == nil {
 				return err
@@ -1074,6 +1082,31 @@ func (s *Service) ExpireDue() (int, error) {
 		s.notify(ch)
 	}
 	return n, err
+}
+
+// backfillRemovals indexes revoking actions recorded before the removal
+// index existed. They carry no removal revision, so no receipt can confirm
+// their removal; they end at lease expiry. It runs once per process.
+func (s *Service) backfillRemovals(tx *store.Tx) error {
+	if s.backfilled.Load() {
+		return nil
+	}
+	if tx.GetRaw(bucketMigrations, "removal-index") == nil {
+		if err := tx.ForEach(bucketByTarget, "", "", func(k string, _ []byte) error {
+			rec, err := getAction(tx, k[strings.IndexByte(k, 0)+1:])
+			if err != nil || rec == nil || rec.State != contract.StateRevoking {
+				return err
+			}
+			return tx.PutRaw(bucketRemovals, k, nil)
+		}); err != nil {
+			return err
+		}
+		if err := tx.PutRaw(bucketMigrations, "removal-index", []byte("1")); err != nil {
+			return err
+		}
+	}
+	tx.OnCommit(func() { s.backfilled.Store(true) })
+	return nil
 }
 
 // RunExpiry runs ExpireDue periodically until ctx ends.
