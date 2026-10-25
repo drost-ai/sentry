@@ -62,6 +62,10 @@ func TestOpaqueValuesMustMatchTheirProjection(t *testing.T) {
 		"missing value": strings.Replace(string(good), `"name":"X"`, `"name":"Y"`, 1),
 		"valid text":    strings.Replace(string(good), `"base64":"Yf9i"`, `"base64":"YWI="`, 1),
 		"duplicate":     strings.Replace(string(good), `"opaque_values":[`, `"opaque_values":[{"field":"header","name":"X","index":0,"base64":"Yf9i"},`, 1),
+		// PF-12 R2-04: Go readers call the decoder directly, without the
+		// API's schema check, so the decoder bounds indexes itself.
+		"negative index": strings.Replace(string(good), `"index":0`, `"index":-1`, 1),
+		"index past end": strings.Replace(string(good), `"index":0`, `"index":1`, 1),
 	} {
 		if bad == string(good) {
 			t.Fatalf("%s: test document unchanged: %s", name, good)
@@ -94,6 +98,35 @@ func FuzzOpaqueRoundTrip(f *testing.F) {
 		}
 		if out.RequestURI != uri || out.Headers["X"][0] != header || out.Headers["X"][1] != "plain" || out.Trailers["T"][0] != trailer {
 			t.Fatalf("bytes changed: %q %q %q", out.RequestURI, out.Headers, out.Trailers)
+		}
+	})
+}
+
+// FuzzOpaqueDecode: the decoder never panics on malformed input, and
+// whatever it accepts re-encodes to a document it decodes identically.
+func FuzzOpaqueDecode(f *testing.F) {
+	good, _ := json.Marshal(HTTPRequest{RequestURI: "/\xff", Headers: map[string][]string{"X": {"a\xffb"}}, Trailers: map[string][]string{"T": {"\xfe"}}})
+	f.Add(good)
+	f.Add([]byte(`{"headers":{"X":["�"]},"opaque_values":[{"field":"header","name":"X","index":-1,"base64":"/w=="}]}`))
+	f.Add([]byte(`{"headers":{"X":["�"]},"opaque_values":[{"field":"header","name":"X","index":9,"base64":"/w=="}]}`))
+	f.Add([]byte(`{"request_uri":"�","opaque_values":[{"field":"request_uri","index":0,"base64":"/w=="}]}`))
+	f.Add([]byte(`{"opaque_values":[{"field":"trailer","name":"","index":0,"base64":"!"}]}`))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		for _, pair := range [][2]any{{&HTTPRequest{}, &HTTPRequest{}}, {&HTTPResponse{}, &HTTPResponse{}}} {
+			v, back := pair[0], pair[1]
+			if err := json.Unmarshal(data, v); err != nil {
+				continue
+			}
+			again, err := json.Marshal(v)
+			if err != nil {
+				t.Fatalf("accepted %q but cannot re-encode: %v", data, err)
+			}
+			if err := json.Unmarshal(again, back); err != nil {
+				t.Fatalf("re-encoded %q does not decode: %v", again, err)
+			}
+			if third, _ := json.Marshal(back); string(third) != string(again) {
+				t.Fatalf("decode is not stable: %s vs %s", again, third)
+			}
 		}
 	})
 }

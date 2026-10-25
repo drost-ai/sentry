@@ -91,7 +91,7 @@ func restoreOpaque(entries []OpaqueValue, uri *string, fields map[string]map[str
 		switch {
 		case e.Field == "request_uri" && uri != nil && e.Name == "" && e.Index == 0:
 			slot = uri
-		case fields[e.Field] != nil && e.Index < len(fields[e.Field][e.Name]):
+		case fields[e.Field] != nil && e.Index >= 0 && e.Index < len(fields[e.Field][e.Name]):
 			slot = &fields[e.Field][e.Name][e.Index]
 		default:
 			return fmt.Errorf("opaque %s value names no captured value", e.Field)
