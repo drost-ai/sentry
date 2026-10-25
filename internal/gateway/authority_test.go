@@ -83,3 +83,39 @@ func TestGrantTighteningRemovesInstalledControl(t *testing.T) {
 		t.Fatalf("control outside the tightened grant still enforced: %d", r.StatusCode)
 	}
 }
+
+// PF-12 R2-01: an installed exemption to another owner's deny depends on
+// action.release_others as well as its own grant. When that supplemental
+// authority is withdrawn, the running gateway removes the exemption and the
+// original deny applies to the exempted subset again.
+func TestCrossOwnerExemptionEndsWhenReleaseOthersIsWithdrawn(t *testing.T) {
+	e := enforcementEnv(t, testenv.Options{})
+	deny := e.act(t, contract.ActionRequestDeny, contract.ModeEnforce, 600, markerDeny(), nil)
+	e.waitState(t, deny.ActionID, contract.StateVerified)
+	spec := e.grant.GrantSpec
+	spec.Principal = e.env.Principals["defender-2"].PrincipalID
+	spec.Targets = []string{"demo-web"}
+	spec.Capabilities = []string{contract.CapActionPreview, contract.CapPolicyExemption, contract.CapReleaseOthers}
+	var g2 contract.Grant
+	if err := e.env.AdminClient().Do(context.Background(), "POST", "/v1/admin/grants", spec, &g2); err != nil {
+		t.Fatal(err)
+	}
+	ex := e.actAs(t, "defender-2", g2, contract.ActionPolicyExemption, contract.ModeEnforce, 600, nil,
+		&contract.ExemptionSpec{DenyActionID: deny.ActionID, Predicate: contract.RequestPredicate{Headers: []contract.FieldCondition{{Name: "x-synthetic-allow", Op: "equals", Value: "canary"}}}})
+	e.waitState(t, ex.ActionID, contract.StateVerified)
+	if r := send(t, e.env, "GET", "/api/search?q=x", "xo-before", "X-Synthetic-Scanner", "1", "X-Synthetic-Allow", "canary"); r.StatusCode != 200 || len(e.env.Received("xo-before")) != 1 {
+		t.Fatalf("setup: exempted request %d", r.StatusCode)
+	}
+
+	spec.Capabilities = []string{contract.CapActionPreview, contract.CapPolicyExemption}
+	if err := e.env.AdminClient().Do(context.Background(), "POST", "/v1/admin/grants/"+g2.GrantID+"/revisions", spec, nil); err != nil {
+		t.Fatal(err)
+	}
+	e.waitState(t, ex.ActionID, contract.StateReverted)
+	if r := send(t, e.env, "GET", "/api/search?q=x", "xo-after", "X-Synthetic-Scanner", "1", "X-Synthetic-Allow", "canary"); r.StatusCode != 403 || len(e.env.Received("xo-after")) != 0 {
+		t.Fatalf("exemption without supplemental authority still lets traffic through: %d", r.StatusCode)
+	}
+	if a := e.action(t, deny.ActionID); !contract.IsActiveState(a.State) {
+		t.Fatalf("original deny ended: %s %q", a.State, a.EndReason)
+	}
+}

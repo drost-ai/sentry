@@ -148,11 +148,11 @@ identity survive restarts (`TestIdempotencyAndIntentSurviveRestart`).
 ### Revalidation against current authority (PF-12 LEAD-03, LEAD-04)
 
 Authority is not grandfathered. Every active control is revalidated against
-the authority and limits in force now, in two places: inside every authority
-change (grant revision or revocation, principal revocation, target
-configuration), so the change and its consequences commit together and
-executors are woken after commit; and whenever a desired set is built for an
-executor. A control that fails moves to `revoking` with an `end_reason`
+the authority and limits in force now: inside every authority change (grant
+revision or revocation, principal revocation, target configuration), so the
+change and its consequences commit together and executors are woken after
+commit; at the once-per-second expiry sweep after a grant's validity window
+ends; and whenever a desired set is built for an executor. A control that fails moves to `revoking` with an `end_reason`
 beginning `authority changed:` and is never distributed again.
 
 | Re-evaluated per control | Source |
@@ -163,6 +163,7 @@ beginning `authority changed:` and is never distributed again.
 | Cited evidence meets `min_evidence_durability` and was within `max_evidence_age_seconds` at the original decision instant | current grant revision |
 | Enforce deny: no explicit protected route/method or canary match; labeled benign matches ≤ grant maximum | **current** target configuration |
 | Enforce deny: baseline state allowed by `on_insufficient_baseline`; matched fraction (as measured at admission) ≤ `max_impact_fraction` | current grant revision |
+| Exemption to another owner's deny: the exemption's owner still holds `action.release_others` on the target (PF-12 R2-01) | any of the owner's effective grants, as at admission; the deny's current owner |
 | Shared budgets: the grant's concurrent actions, the target's active controls, combined measured impact and unknown-impact waiver | re-added in authorization order; the newest controls beyond a reduced budget are revoked |
 
 Two admission checks are deliberately not repeated, and that is the product
@@ -172,6 +173,18 @@ at admission (an incident's later revisions do not invalidate a control
 authorized against the then-current one). Operator-restored controls carry
 operator authority and are not revalidated against grants; the gateway's
 protected-scope carve-out still applies to them.
+
+Supplemental authority is reconstructed rather than recorded: an exemption
+to another owner's deny keeps needing `action.release_others`, from
+whichever of its owner's grants supplies it. Revising, revoking or the end of
+that grant removes the exemption, and the original deny applies to the
+exempted traffic again; a same-owner exemption needs no such authority. If
+another agent takes a deny over by renewal, existing exemptions to it become
+cross-owner and need `action.release_others` from then on. A cross-owner
+renewal itself transfers ownership: the renewed control belongs to the
+renewer, whose own grant authorizes it from then on
+(`TestCrossOwnerExemptionNeedsContinuingReleaseOthers`,
+`TestCrossOwnerExemptionEndsWhenReleaseOthersIsWithdrawn`).
 
 A change to the target's protected scope is distributed content, so it always
 produces a new set revision, even when no control is revoked; a running

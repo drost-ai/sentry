@@ -31,8 +31,10 @@ func (s *Service) SetRevision(target string) uint64 {
 // durability and age bounds at the original decision instant; and an
 // enforce-mode deny must pass the current impact limits with the protected
 // scope and labeled samples in force now (its baseline fraction is the one
-// measured at admission). The hourly action rate and the cited incident's
-// currency are admission-time checks only.
+// measured at admission); and an exemption to another owner's deny needs the
+// supplemental authority it was admitted with (see exemptionAuthority). The
+// hourly action rate and the cited incident's currency are admission-time
+// checks only.
 func revalidate(tx *store.Tx, rec *actionRecord, cfg contract.TargetConfig, now time.Time) (string, *contract.Grant) {
 	owner, found, err := auth.Principal(tx, rec.Owner)
 	if err != nil {
@@ -71,6 +73,11 @@ func revalidate(tx *store.Tx, rec *actionRecord, cfg contract.TargetConfig, now 
 	if apiErr := checkEvidence(tx, g, req, decided); apiErr != nil {
 		return "cited evidence no longer satisfies the current grant revision: " + apiErr.Message, nil
 	}
+	if rec.Type == contract.ActionPolicyExemption {
+		if reason := exemptionAuthority(tx, rec, owner, now); reason != "" {
+			return reason, nil
+		}
+	}
 	if rec.Type == contract.ActionRequestDeny && rec.Mode == contract.ModeEnforce && rec.Impact != nil {
 		pol, found, err := policyRevision(tx, rec.PolicyID, rec.PolicyRevision)
 		if err != nil || !found {
@@ -83,6 +90,27 @@ func revalidate(tx *store.Tx, rec *actionRecord, cfg contract.TargetConfig, now 
 		}
 	}
 	return "", &g
+}
+
+// exemptionAuthority checks the continuing authority behind an exemption
+// beyond its own grant: exempting another owner's deny was admitted with
+// action.release_others, so the owner must still hold it on the target. It
+// may come from any of the owner's effective grants, as at admission. The
+// deny's owner is its current one, so an exemption becomes cross-owner if
+// another agent takes the deny over by renewal.
+func exemptionAuthority(tx *store.Tx, rec *actionRecord, owner contract.Principal, now time.Time) string {
+	pol, found, err := policyRevision(tx, rec.PolicyID, rec.PolicyRevision)
+	if err != nil || !found {
+		return "policy revision missing"
+	}
+	var head policyHead
+	if found, err := tx.Get(bucketPolicies, pol.ExemptsPolicy, &head); err != nil || !found {
+		return "exempted policy missing"
+	}
+	if head.Owner != rec.Owner && !hasReleaseOthers(tx, owner, rec.Target, now) {
+		return "an exemption to another owner's deny requires action.release_others, which the owner no longer holds on this target"
+	}
+	return ""
 }
 
 // impactEpsilon absorbs float summation order when budgets are re-added.

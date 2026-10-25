@@ -95,6 +95,7 @@ type Service struct {
 	store      *store.Store
 	log        *slog.Logger
 	backfilled atomic.Bool
+	grantSweep atomic.Int64 // unix nanos of the last committed expiry sweep
 	// SetChanged is called (outside transactions) when a target's desired
 	// policy set changed, to wake executors.
 	SetChanged func(target string)
@@ -992,7 +993,9 @@ func (s *Service) Revoke(p contract.Principal, id, reason string) (contract.Acti
 }
 
 // ReleaseForGrant runs inside grant revocation: every active control issued
-// under the grant moves to revoking.
+// under the grant moves to revoking, and the grant's targets are reconciled,
+// because the grant may also have supplied supplemental authority (such as
+// action.release_others) to controls issued under another grant.
 func (s *Service) ReleaseForGrant(tx *store.Tx, g contract.Grant) error {
 	ch := changed{}
 	for _, target := range g.Targets {
@@ -1015,6 +1018,9 @@ func (s *Service) ReleaseForGrant(tx *store.Tx, g contract.Grant) error {
 				return err
 			}
 		}
+		if _, err := s.reconcile(tx, target, false, ch); err != nil {
+			return err
+		}
 	}
 	tx.OnCommit(func() { s.notify(ch) })
 	return nil
@@ -1028,6 +1034,7 @@ func (s *Service) ExpireDue() (int, error) {
 	err := s.store.Update(func(tx *store.Tx) error {
 		now := s.now()
 		var due []*actionRecord
+		owners := map[string]map[string]bool{} // owner -> targets with its active controls
 		if err := tx.ForEach(bucketActive, "", "", func(k string, _ []byte) error {
 			rec, err := getAction(tx, k[strings.IndexByte(k, 0)+1:])
 			if err != nil || rec == nil {
@@ -1036,6 +1043,10 @@ func (s *Service) ExpireDue() (int, error) {
 			if rec.ExpiresAt != nil && !now.Before(*rec.ExpiresAt) {
 				due = append(due, rec)
 			}
+			if owners[rec.Owner] == nil {
+				owners[rec.Owner] = map[string]bool{}
+			}
+			owners[rec.Owner][rec.Target] = true
 			return nil
 		}); err != nil {
 			return err
@@ -1076,6 +1087,34 @@ func (s *Service) ExpireDue() (int, error) {
 				return err
 			}
 		}
+		// A grant whose validity window ended since the last sweep may have
+		// authorized active controls, directly or as supplemental authority;
+		// their targets are reconciled now rather than at the next executor
+		// poll. The first sweep after start covers every ended grant.
+		since := time.Unix(0, s.grantSweep.Load())
+		ended := map[string]bool{}
+		for owner, onTargets := range owners {
+			grants, err := auth.GrantsFor(tx, owner)
+			if err != nil {
+				return err
+			}
+			for _, g := range grants {
+				if g.ValidUntil == nil || now.Before(*g.ValidUntil) || !g.ValidUntil.After(since) {
+					continue
+				}
+				for target := range onTargets {
+					if g.CoversTarget(target) {
+						ended[target] = true
+					}
+				}
+			}
+		}
+		for target := range ended {
+			if _, err := s.reconcile(tx, target, false, ch); err != nil {
+				return err
+			}
+		}
+		tx.OnCommit(func() { s.grantSweep.Store(now.UnixNano()) })
 		return nil
 	})
 	if err == nil {

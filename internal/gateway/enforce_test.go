@@ -82,13 +82,18 @@ func send(t *testing.T, env *testenv.Env, method, path, marker string, headers .
 
 func (e *enforcement) defender(t *testing.T, method, path string, body any, out any) int {
 	t.Helper()
+	return e.callAs(t, "defender", method, path, body, out)
+}
+
+func (e *enforcement) callAs(t *testing.T, name, method, path string, body any, out any) int {
+	t.Helper()
 	var rd io.Reader
 	if body != nil {
 		data, _ := json.Marshal(body)
 		rd = bytes.NewReader(data)
 	}
 	req, _ := http.NewRequest(method, e.env.PlatformURL()+path, rd)
-	req.Header.Set("Authorization", "Bearer "+e.env.Tokens["defender"])
+	req.Header.Set("Authorization", "Bearer "+e.env.Tokens[name])
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -102,22 +107,27 @@ func (e *enforcement) defender(t *testing.T, method, path string, body any, out 
 		json.Unmarshal(data, out)
 	}
 	if resp.StatusCode >= 300 {
-		t.Logf("defender %s %s -> %d %s", method, path, resp.StatusCode, data)
+		t.Logf("%s %s %s -> %d %s", name, method, path, resp.StatusCode, data)
 	}
 	return resp.StatusCode
 }
 
 func (e *enforcement) act(t *testing.T, typ, mode string, duration int, deny *contract.RequestPredicate, ex *contract.ExemptionSpec) contract.Action {
 	t.Helper()
+	return e.actAs(t, "defender", e.grant, typ, mode, duration, deny, ex)
+}
+
+func (e *enforcement) actAs(t *testing.T, name string, g contract.Grant, typ, mode string, duration int, deny *contract.RequestPredicate, ex *contract.ExemptionSpec) contract.Action {
+	t.Helper()
 	var preview contract.ImpactPreview
-	if code := e.defender(t, "POST", "/v1/actions/preview", contract.PreviewRequest{Type: typ, Target: "demo-web", Deny: deny, Exemption: ex}, &preview); code != 200 {
+	if code := e.callAs(t, name, "POST", "/v1/actions/preview", contract.PreviewRequest{Type: typ, Target: "demo-web", Deny: deny, Exemption: ex}, &preview); code != 200 {
 		t.Fatalf("preview %d", code)
 	}
 	req := contract.ActionRequest{Format: contract.FormatActionRequest, Type: typ, Target: "demo-web", Mode: mode, DurationSeconds: duration,
-		GrantID: e.grant.GrantID, GrantRevision: e.grant.Revision, PreviewID: preview.PreviewID, Citations: contract.Citations{EvidenceIDs: []string{e.cite}},
+		GrantID: g.GrantID, GrantRevision: g.Revision, PreviewID: preview.PreviewID, Citations: contract.Citations{EvidenceIDs: []string{e.cite}},
 		Reason: "deterministic enforcement test", IdempotencyKey: fmt.Sprintf("enforce-key-%08d", keySeq.Add(1)), Deny: deny, Exemption: ex, AgentName: "enforce-test", AgentVersion: "1"}
 	var a contract.Action
-	if code := e.defender(t, "POST", "/v1/actions", req, &a); code != 201 {
+	if code := e.callAs(t, name, "POST", "/v1/actions", req, &a); code != 201 {
 		t.Fatalf("create action %d", code)
 	}
 	return a

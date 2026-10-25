@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/drost-ai/sentry/internal/contract"
 )
@@ -179,6 +180,110 @@ func TestTargetConfigurationChangesRevalidateControls(t *testing.T) {
 		})
 		if got := w.action(t, act.ActionID); got.State != contract.StateRevoking || !strings.Contains(got.EndReason, "labeled benign") {
 			t.Fatalf("control matching a new benign sample: %s %q", got.State, got.EndReason)
+		}
+	})
+}
+
+// PF-12 R2-01: an exemption to another owner's deny was admitted with
+// action.release_others as supplemental authority, and revalidation keeps
+// requiring it. The capability may come from any of the owner's grants, so
+// revising, revoking or the end of whichever grant supplies it removes the
+// pending exemption; the deny stays. A same-owner exemption needs no such
+// authority.
+func TestCrossOwnerExemptionNeedsContinuingReleaseOthers(t *testing.T) {
+	exemption := func(denyID string) *contract.ExemptionSpec {
+		return &contract.ExemptionSpec{DenyActionID: denyID, Predicate: contract.RequestPredicate{Headers: []contract.FieldCondition{{Name: "x-allow", Op: "present"}}}}
+	}
+	withoutReleaseOthers := func(s *contract.GrantSpec) {
+		caps := []string{}
+		for _, c := range s.Capabilities {
+			if c != contract.CapReleaseOthers {
+				caps = append(caps, c)
+			}
+		}
+		s.Capabilities = caps
+	}
+	setup := func(t *testing.T, w *world, g contract.Grant) (deny, ex contract.Action) {
+		t.Helper()
+		w.env.StopGateway()
+		r, deny := w.attempt(t, attempt{token: w.tok("defender"), grant: w.g1, deny: denyPredicate()})
+		if r.status != 201 {
+			t.Fatalf("deny: %d %s", r.status, r.body)
+		}
+		r, ex = w.attempt(t, attempt{token: w.tok("defender-2"), grant: g, actionTyp: contract.ActionPolicyExemption, exemption: exemption(deny.ActionID)})
+		if r.status != 201 {
+			t.Fatalf("cross-owner exemption: %d %s", r.status, r.body)
+		}
+		return deny, ex
+	}
+	removed := func(t *testing.T, w *world, deny, ex contract.Action) {
+		t.Helper()
+		// Reconciled inside the authority change, before any executor poll.
+		if got := w.action(t, ex.ActionID); got.State != contract.StateRevoking || !strings.Contains(got.EndReason, "action.release_others") {
+			t.Fatalf("exemption after losing release_others: %s %q", got.State, got.EndReason)
+		}
+		set := w.set(t)
+		if inSet(set, ex.ActionID) || !inSet(set, deny.ActionID) {
+			t.Fatalf("set: exemption %v, deny %v", inSet(set, ex.ActionID), inSet(set, deny.ActionID))
+		}
+	}
+	supplemental := func(t *testing.T, w *world, mutate func(*contract.GrantSpec)) contract.Grant {
+		return grant(t, w.env, "defender-2", func(s *contract.GrantSpec) {
+			s.Capabilities, s.Modes = []string{contract.CapReleaseOthers}, nil
+			if mutate != nil {
+				mutate(s)
+			}
+		})
+	}
+
+	t.Run("same_grant_revised", func(t *testing.T) {
+		w := newWorld(t, nil, func(s *contract.GrantSpec) { s.Capabilities = append(s.Capabilities, contract.CapReleaseOthers) })
+		deny, ex := setup(t, w, w.g2)
+		w.revise(t, w.g2, withoutReleaseOthers)
+		removed(t, w, deny, ex)
+	})
+	t.Run("other_grant_revised", func(t *testing.T) {
+		w := newWorld(t, nil, nil)
+		g3 := supplemental(t, w, nil)
+		deny, ex := setup(t, w, w.g2)
+		w.revise(t, g3, func(s *contract.GrantSpec) { s.Capabilities = []string{contract.CapActionPreview} })
+		removed(t, w, deny, ex)
+	})
+	t.Run("other_grant_revoked", func(t *testing.T) {
+		w := newWorld(t, nil, nil)
+		g3 := supplemental(t, w, nil)
+		deny, ex := setup(t, w, w.g2)
+		if err := w.env.AdminClient().Do(context.Background(), "POST", "/v1/admin/grants/"+g3.GrantID+"/revoke", contract.RevokeRequest{Reason: "withdraw release_others"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		removed(t, w, deny, ex)
+	})
+	t.Run("other_grant_expires", func(t *testing.T) {
+		w := newWorld(t, nil, nil)
+		until := time.Now().Add(4 * time.Second)
+		supplemental(t, w, func(s *contract.GrantSpec) { s.ValidUntil = &until })
+		deny, ex := setup(t, w, w.g2)
+		if got := w.action(t, ex.ActionID); !contract.IsActiveState(got.State) {
+			t.Fatalf("exemption ended before the supplemental grant did: %s %q", got.State, got.EndReason)
+		}
+		// The expiry sweep notices the end of the validity window; no set
+		// build or grant change is involved.
+		w.env.WaitFor("exemption removed at grant expiry", 10*time.Second, func() bool {
+			return w.action(t, ex.ActionID).State == contract.StateRevoking
+		})
+		removed(t, w, deny, ex)
+	})
+	t.Run("same_owner_unaffected", func(t *testing.T) {
+		w := newWorld(t, nil, nil)
+		w.env.StopGateway()
+		_, deny := w.attempt(t, attempt{token: w.tok("defender"), grant: w.g1, deny: denyPredicate()})
+		r, ex := w.attempt(t, attempt{token: w.tok("defender"), grant: w.g1, actionTyp: contract.ActionPolicyExemption, exemption: exemption(deny.ActionID)})
+		if r.status != 201 {
+			t.Fatalf("own exemption: %d %s", r.status, r.body)
+		}
+		w.revise(t, w.g1, func(s *contract.GrantSpec) { s.Note = "unrelated revision" })
+		if got := w.action(t, ex.ActionID); !contract.IsActiveState(got.State) || !inSet(w.set(t), ex.ActionID) {
+			t.Fatalf("same-owner exemption removed: %s %q", got.State, got.EndReason)
 		}
 	})
 }
