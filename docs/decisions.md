@@ -79,3 +79,13 @@ deleted. Times are Pacific Time (PT).
   conservative. Detection parses such queries leniently, as an application
   might.
 - Test: `internal/gateway` `TestGatewayForwardsQueryExactly`.
+
+## IMP-003 disposition — accepted for E01
+
+- Date: 2026-10-25.
+- Lead disposition: accepted at `11c93c7` for the local HTTP/1.1 foundation.
+  The native and Compose development profiles use the same public contracts.
+  No Caddy, HTTP/2, HTTP/3 or pre-parser capture qualification is inferred.
+- E02 must qualify its pinned adapter/protocol choices with real traffic and
+  record coverage explicitly; a wholesale proxy rewrite is not a prerequisite
+  unless the required behavior cannot be implemented and verified otherwise.

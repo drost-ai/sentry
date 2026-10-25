@@ -15,10 +15,11 @@ The intended platform license is Business Source License 1.1, with Apache-2.0 AP
 
 Product planning is maintained locally in the ignored product-planning directory and is not included in this repository. No proprietary agent code, customer evidence, private operational configuration or prior repository history is included.
 
-## Local platform foundation (in development)
+## Local platform foundation (accepted)
 
-The local foundation is being built on branch `claude/e01-platform-foundation`.
-It is a local developer/evaluation profile, not a production release.
+E01 was accepted on 2026-10-25 at implementation commit `11c93c7` after
+independent lead review. It provides a runnable local developer/evaluation
+profile; production and Kubernetes qualification remain later work.
 
 - [Development](docs/development.md): build and test commands.
 - [Local deployment](docs/local-deployment.md): `drostctl local` lifecycle, native demo (`scripts/demo-native.sh`) and Linux Compose.
