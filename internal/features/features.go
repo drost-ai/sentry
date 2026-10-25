@@ -239,7 +239,7 @@ func Derive(tx *store.Tx, rec *contract.ProducerRecord, evidenceID string, cfg c
 		}
 	}
 	if body.Retained > 0 {
-		prefix, err := tx.BlobPrefix(evidenceID, contract.PartRequestBody, BodyInspectBytes)
+		prefix, err := tx.RecordBodyPrefix(evidenceID, rec, contract.PartRequestBody, BodyInspectBytes)
 		if err != nil {
 			return f, err
 		}

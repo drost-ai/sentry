@@ -154,6 +154,9 @@ const (
 	endByteLimit   = "drain_byte_limit"
 	endAborted     = "client_aborted"
 	endIdle        = "client_idle_timeout"
+	// endInProgress marks an open-stage record built while the body may
+	// still arrive.
+	endInProgress = "in_progress"
 )
 
 // finish ends forwarding and, unless the client body already reached EOF,

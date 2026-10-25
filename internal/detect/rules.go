@@ -29,6 +29,7 @@ type Input struct {
 	EvidenceID         string
 	Target             string
 	SourceKey          string
+	RequestID          string // Sentry request ID (v2); stages of one transaction share it
 	ObservedAt         time.Time
 	LocalDurableAt     time.Time
 	Method             string

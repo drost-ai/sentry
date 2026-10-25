@@ -93,7 +93,7 @@ func edgeRecordByMarker(t *testing.T, env *testenv.Env, marker string) *contract
 	env.WaitFor("record "+marker, 10*time.Second, func() bool {
 		for _, ev := range env.Events(contract.EventObservationRecorded) {
 			rec, _, err := env.Store().RawRecord(ev.Subject.ID)
-			if err == nil && rec.HTTP != nil && rec.HTTP.Request.Headers[markerHeader] != nil && rec.HTTP.Request.Headers[markerHeader][0] == marker {
+			if err == nil && rec.HTTP != nil && rec.Stage() != contract.StageOpen && rec.HTTP.Request.Headers[markerHeader] != nil && rec.HTTP.Request.Headers[markerHeader][0] == marker {
 				found = rec
 				return true
 			}

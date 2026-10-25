@@ -166,7 +166,9 @@ func recordByMarker(t *testing.T, env *testenv.Env, marker string) *contract.Pro
 	env.WaitFor("record with marker "+marker, 15*time.Second, func() bool {
 		for _, ev := range env.Events(contract.EventObservationRecorded) {
 			rec := record(t, env, ev.Subject.ID)
-			if rec.HTTP != nil && len(rec.HTTP.Request.Headers["X-Fixture-Marker"]) > 0 && rec.HTTP.Request.Headers["X-Fixture-Marker"][0] == marker {
+			// The transaction's final record (a live transaction also has
+			// an open-stage record with the same request head).
+			if rec.HTTP != nil && rec.Stage() != contract.StageOpen && len(rec.HTTP.Request.Headers["X-Fixture-Marker"]) > 0 && rec.HTTP.Request.Headers["X-Fixture-Marker"][0] == marker {
 				found = rec
 				return true
 			}

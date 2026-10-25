@@ -178,8 +178,10 @@ incrementally:
    identity and the counters so far (no blobs).
 2. `stream_segment` records, each with one blob: an immutable range of one
    part (`request_body`, `response_body`, `upgrade_client_to_server`,
-   `upgrade_server_to_client`), cut every `segment_bytes` or `segment_interval`
-   (default 500 ms) when bytes are pending.
+   `upgrade_server_to_client`). The first segment is `segment_bytes`
+   (64 KiB); each following one doubles up to `max_segment_bytes` (1 MiB);
+   a segment is also cut after `segment_interval` (500 ms) with bytes
+   pending (ED-14).
 3. A final `http_transaction` record with `stage: final` (or `abandoned` after
    a gateway restart) carrying the complete accounting and a manifest of every
    segment of every part, the part's whole-content SHA-256 and termination.
@@ -384,3 +386,5 @@ Provisional semantic-evidence permission: acting on open evidence requires
 | ED-11 | Upstream `Alt-Svc` is removed by default and the change recorded | HTTP/3 is unavailable; an upstream must not advertise a path around the gateway |
 | ED-12 (EC-04) | Unresolved requests on a trusted L7 listener group per request, not per connection | The L7 proxy fixture (like any pooling proxy) reused one upstream connection for different clients; per-connection grouping merged them |
 | ED-13 (EC-04) | A source clause evaluated against evidence resolved under another trust rule or revision is indeterminate and counts as matched in impact | The platform cannot tell how an earlier rule's identities resolve now; unknown is not zero |
+| ED-14 (EC-07) | Segments double from 64 KiB to 1 MiB, and live state commits in each segment's own spool transaction | Fixed 64 KiB segments with a separate state write ran a 64 MiB upload at about 1.2 MB/s; doubling keeps first evidence small and large streams at tens of records |
+| ED-15 (EC-07) | Live publication is on by default only for gateway-config v2 | v1 configurations keep E01's one-record-per-transaction behavior exactly |

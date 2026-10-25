@@ -148,6 +148,9 @@ func (s *Service) Project(tx *store.Tx, rec *contract.ProducerRecord, evidenceID
 	if err != nil {
 		return obs, err
 	}
+	if sg := rec.Segment; sg != nil {
+		obs.Segment = &contract.SegmentSummary{RequestID: sg.RequestID, Part: sg.Part, Index: sg.Index, Offset: sg.Offset, Length: sg.Length}
+	}
 	if c := rec.Conn; c != nil {
 		obs.Source = sourceSummary(c.ClientIdentity, c.PeerIP, c.ConnectionID, &c.Listener, nil)
 		obs.Connection = &contract.ConnectionSummary{Outcome: c.Outcome, ListenerKind: c.Listener.Kind, BytesRead: c.BytesRead}

@@ -934,7 +934,9 @@
               "upstream_error",
               "client_write_error",
               "capture_write_failed",
-              "connection_upgraded"
+              "connection_upgraded",
+              "in_progress",
+              "gateway_restart"
             ],
             "type": "string"
           }
@@ -5910,6 +5912,147 @@
         ],
         "type": "object"
       },
+      "TransactionPart": {
+        "additionalProperties": false,
+        "properties": {
+          "committed_bytes": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "contiguous_bytes": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "gaps": {
+            "items": {
+              "$ref": "#/components/schemas/ByteRange"
+            },
+            "maxItems": 1024,
+            "type": "array"
+          },
+          "part": {
+            "enum": [
+              "request_body",
+              "response_body",
+              "upgrade_client_to_server",
+              "upgrade_server_to_client"
+            ],
+            "type": "string"
+          },
+          "segments": {
+            "items": {
+              "$ref": "#/components/schemas/TransactionSegment"
+            },
+            "maxItems": 100000,
+            "type": "array"
+          }
+        },
+        "required": [
+          "committed_bytes",
+          "contiguous_bytes",
+          "part",
+          "segments"
+        ],
+        "type": "object"
+      },
+      "TransactionSegment": {
+        "additionalProperties": false,
+        "properties": {
+          "evidence_id": {
+            "pattern": "^ev1_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "index": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "length": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "evidence_id",
+          "index",
+          "length",
+          "offset"
+        ],
+        "type": "object"
+      },
+      "TransactionView": {
+        "additionalProperties": false,
+        "properties": {
+          "archive": {
+            "enum": [
+              "local_only"
+            ],
+            "type": "string"
+          },
+          "final_evidence_id": {
+            "pattern": "^ev1_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "finalized_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "drost.sentry.transaction.v1"
+            ],
+            "type": "string"
+          },
+          "observed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "open_durable_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "open_evidence_id": {
+            "pattern": "^ev1_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "parts": {
+            "items": {
+              "$ref": "#/components/schemas/TransactionPart"
+            },
+            "maxItems": 4,
+            "type": "array"
+          },
+          "request_id": {
+            "pattern": "^rq_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "open",
+              "final",
+              "abandoned"
+            ],
+            "type": "string"
+          },
+          "target": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "archive",
+          "format",
+          "observed_at",
+          "parts",
+          "request_id",
+          "state",
+          "target"
+        ],
+        "type": "object"
+      },
       "TrustPolicy": {
         "additionalProperties": false,
         "properties": {
@@ -6307,6 +6450,7 @@
               "capability_not_granted",
               "duration_exceeded",
               "evidence_durability_insufficient",
+              "evidence_not_final",
               "evidence_stale",
               "forbidden_role",
               "grant_expired",
@@ -11239,6 +11383,285 @@
           }
         ],
         "summary": "Projected request match features with opaque handles",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "reader",
+          "defender"
+        ]
+      }
+    },
+    "/v1/transactions/{request_id}": {
+      "get": {
+        "operationId": "getTransaction",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "pattern": "^rq_[a-z2-7]{26}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Target in scope",
+            "in": "query",
+            "name": "target",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransactionView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role",
+              "target_out_of_scope"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Projected manifest of a transaction: state, committed segments and gaps (open transactions included)",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "reader",
+          "defender"
+        ]
+      }
+    },
+    "/v1/transactions/{request_id}/body/{part}": {
+      "get": {
+        "operationId": "readTransactionBody",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "pattern": "^rq_[a-z2-7]{26}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "part",
+            "required": true,
+            "schema": {
+              "enum": [
+                "request_body",
+                "response_body",
+                "upgrade_client_to_server",
+                "upgrade_server_to_client"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Target in scope",
+            "in": "query",
+            "name": "target",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "First byte (default 0)",
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Bytes to read (default: to the end of the contiguous committed prefix)",
+            "in": "query",
+            "name": "length",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role",
+              "raw_read_not_granted",
+              "target_out_of_scope"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
+          "416": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Requested Range Not Satisfiable",
+            "x-error-codes": [
+              "range_not_committed"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Audited verified bytes of a transaction part, readable while the transaction is open (requires evidence.raw_read)",
         "tags": [
           "public"
         ],

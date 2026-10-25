@@ -82,6 +82,12 @@ type Config struct {
 	EndpointsFile   string                `json:"endpoints_file,omitempty"`
 	MaxAttempts     int                   `json:"max_attempts,omitempty"`
 	IngressReceipts *IngressReceiptConfig `json:"ingress_receipts,omitempty"`
+	// Live (v2) publishes open transactions incrementally: an open-stage
+	// record after after_ms (default 250), then sealed segments of
+	// segment_bytes (default 65536, at most 1 MiB) or every
+	// segment_interval_ms (default 500), then the final record. Enabled by
+	// default on v2; disabled: true keeps one record per transaction.
+	Live *LiveSettings `json:"live,omitempty"`
 
 	dir string
 }
@@ -100,6 +106,31 @@ type ListenerConfig struct {
 	ProxyHeaderTimeoutMS int        `json:"proxy_header_timeout_ms,omitempty"`
 	MaxProxyHeaderBytes  int        `json:"max_proxy_header_bytes,omitempty"`
 	HandshakeTimeoutMS   int        `json:"handshake_timeout_ms,omitempty"`
+}
+
+// LiveSettings configures live publication. Segments start at
+// segment_bytes and double with each cut up to max_segment_bytes (default
+// and ceiling 1 MiB).
+type LiveSettings struct {
+	Disabled          bool  `json:"disabled,omitempty"`
+	AfterMS           int   `json:"after_ms,omitempty"`
+	SegmentBytes      int64 `json:"segment_bytes,omitempty"`
+	MaxSegmentBytes   int64 `json:"max_segment_bytes,omitempty"`
+	SegmentIntervalMS int   `json:"segment_interval_ms,omitempty"`
+}
+
+// liveConfig returns the spool live configuration, or nil when disabled.
+func (c *Config) liveConfig() *spool.LiveConfig {
+	if c.Format != ConfigFormatV2 || (c.Live != nil && c.Live.Disabled) {
+		return nil
+	}
+	lc := &spool.LiveConfig{}
+	if l := c.Live; l != nil {
+		lc.After = time.Duration(l.AfterMS) * time.Millisecond
+		lc.SegmentBytes, lc.MaxSegmentBytes = l.SegmentBytes, l.MaxSegmentBytes
+		lc.SegmentInterval = time.Duration(l.SegmentIntervalMS) * time.Millisecond
+	}
+	return lc
 }
 
 // TrustConfig names the client-identity trust rule the gateway applies. It
@@ -239,6 +270,10 @@ func (c *Config) Validate() error {
 	}
 	if c.Format == ConfigFormat && (c.EndpointsFile != "" || c.MaxAttempts != 0 || c.IngressReceipts != nil) {
 		return errors.New("endpoints_file, max_attempts and ingress_receipts require gateway-config v2")
+	}
+	if c.Live != nil && (c.Format == ConfigFormat || c.Live.AfterMS < 0 || c.Live.SegmentBytes < 0 || c.Live.SegmentBytes > contract.MaxSegmentBytes ||
+		c.Live.MaxSegmentBytes < 0 || c.Live.MaxSegmentBytes > contract.MaxSegmentBytes || c.Live.SegmentIntervalMS < 0) {
+		return fmt.Errorf("live requires gateway-config v2 with non-negative settings and segment_bytes at most %d", contract.MaxSegmentBytes)
 	}
 	if c.MaxAttempts < 0 || c.MaxAttempts > 8 {
 		return errors.New("max_attempts must be within 1-8")
@@ -403,6 +438,7 @@ func Open(cfg *Config, opts Options) (*Gateway, error) {
 		BodyIdle:         time.Duration(cfg.Limits.BodyIdleTimeoutMS) * time.Millisecond,
 	}
 	ccfg.TrustRule, ccfg.TrustRevision = cfg.TrustRule()
+	ccfg.Live = cfg.liveConfig()
 	ccfg.CapturePolicy = contract.CapturePolicyRef{Profile: "semantic_full", FailurePolicy: cfg.CaptureFailurePolicy, Digest: capture.PolicyDigest(ccfg)}
 	sp, err := spool.Open(spool.Options{
 		Dir: cfg.Path(cfg.StateDir), KeyFile: cfg.Path(cfg.SpoolKeyFile), Installation: cfg.Installation,

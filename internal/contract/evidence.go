@@ -66,6 +66,12 @@ const (
 	TermClientWriteError = "client_write_error"
 	TermCaptureFailed    = "capture_write_failed"
 	TermHijacked         = "connection_upgraded"
+	// TermInProgress (v2): the stream is still open (open-stage records).
+	TermInProgress = "in_progress"
+	// TermGatewayRestart (v2): the gateway stopped while the stream was
+	// open (abandoned records); bytes after the last sealed segment were
+	// not retained.
+	TermGatewayRestart = "gateway_restart"
 )
 
 // Response origins.
@@ -127,7 +133,7 @@ type BodyAccounting struct {
 	Retained    int64  `json:"retained_bytes" schema:"min=0"`
 	SHA256      string `json:"sha256,omitempty" schema:"pattern=^[0-9a-f]{64}$"`
 	Complete    bool   `json:"complete"`
-	Termination string `json:"termination" schema:"enum=eof|no_body|client_aborted|client_idle_timeout|upstream_prefix_then_drained|drain_time_limit|drain_byte_limit|not_received_early_block|early_block_bounded_drain|upstream_error|client_write_error|capture_write_failed|connection_upgraded"`
+	Termination string `json:"termination" schema:"enum=eof|no_body|client_aborted|client_idle_timeout|upstream_prefix_then_drained|drain_time_limit|drain_byte_limit|not_received_early_block|early_block_bounded_drain|upstream_error|client_write_error|capture_write_failed|connection_upgraded|in_progress|gateway_restart"`
 	Part        string `json:"part,omitempty" schema:"enum=request_body|response_body|upgrade_client_to_server|upgrade_server_to_client"`
 }
 

@@ -217,3 +217,63 @@ reported as a duplicate, not a second observation.
 - A compromised producer can still submit fabricated records within its
   binding; integrity protects stored evidence, not the truth of what a
   producer reports.
+
+## Live transactions (E02)
+
+On gateway-config v2 (unless `live.disabled`), a transaction still open
+250 ms after it began, or whose part grows past the first segment size,
+is published while it is open:
+
+1. An **open-stage** `http_transaction` record (`stage: open`) with the
+   request head, identity, decision and counters so far; no bytes.
+2. **Stream segments** (`stream_segment`), each its own record with one
+   sealed blob: an immutable byte range of one part. The first segment is
+   64 KiB (`segment_bytes`); each following one doubles up to 1 MiB
+   (`max_segment_bytes`), and a segment is also cut once it has waited
+   500 ms (`segment_interval_ms`), so sparse streams publish promptly and
+   large ones are not thousands of records.
+3. A **final** record (`stage: final`) with full accounting and, per part,
+   a manifest of every segment (`segments[]`) and the SHA-256 of the
+   retained bytes. A live final record has no blobs.
+
+One publisher per transaction seals these in order. The live state (open
+record sequence, sealed segments, running digest) commits in each record's
+own spool transaction, so after a gateway restart the transaction is closed
+by an **abandoned** record (`stage: abandoned`, termination
+`gateway_restart`) listing exactly the sealed segments; bytes after the
+last sealed segment were not retained and are not claimed.
+
+The platform keeps a transaction entry per request ID and enforces:
+segments in index order; a segment beginning beyond the expected offset is
+accepted and its missing range recorded as a gap; a segment overlapping
+committed bytes is refused (`range_conflict`); the final manifest must equal
+the committed segments, gaps and the platform's own running digest
+(`manifest_mismatch`, `manifest_digest_mismatch`); nothing commits after the
+end (`transaction_closed`); no segment without its open-stage record
+(`segment_without_open_record`). Identical retries are duplicates.
+
+Each committed record is local_durable and immediately visible to the
+journal, detection and the API; the archive stays `local_only`. Detection
+evaluates the open-stage record (request head) and each segment within the
+first 64 KiB (head plus committed body prefix), counting a rule once per
+transaction; the final record adds what needed the end (status, response).
+
+`GET /v1/transactions/{request_id}?target=` returns the manifest (state,
+segments, gaps, contiguous bytes) to any principal with a grant on the
+target; `GET /v1/transactions/{request_id}/body/{part}?target=&offset=&length=`
+streams verified committed bytes with `evidence.raw_read` (audited),
+including while the transaction is open. A range beyond the contiguous
+committed prefix is `range_not_committed` (416).
+
+Open evidence is semantically partial, independent of archival assurance:
+citing an open-stage record or a segment of an unfinished transaction in an
+action needs a grant with `constraints.min_evidence_finality: open`
+(otherwise `evidence_not_final`).
+
+Measured on the development Mac (in-process gateway and platform): an
+SSE request with a suspicious query escalated while open about 0.3 s after
+the source observation (live publication after 250 ms); a 64 MiB live upload
+completed in 4.5 s as 68 request-body segments with 8.6 MiB of peak heap
+growth. Delivery to the platform is still one record at a time (E03 owns
+batched delivery).
+

@@ -13,6 +13,8 @@ Generated from `internal/contract`; do not edit by hand. Semantics are described
 | GET | `/v1/observations/{evidence_id}` | reader, defender | 200 | One projected observation |
 | POST | `/v1/evidence/{evidence_id}/access` | reader, defender | 200 | Audited raw evidence envelope (requires evidence.raw_read) |
 | GET | `/v1/evidence/{evidence_id}/body/{part}` | reader, defender | 200 | Audited decrypted body stream (requires evidence.raw_read) |
+| GET | `/v1/transactions/{request_id}` | reader, defender | 200 | Projected manifest of a transaction: state, committed segments and gaps (open transactions included) |
+| GET | `/v1/transactions/{request_id}/body/{part}` | reader, defender | 200 | Audited verified bytes of a transaction part, readable while the transaction is open (requires evidence.raw_read) |
 | POST | `/v1/request-features/query` | reader, defender | 200 | Projected request match features with opaque handles |
 | GET | `/v1/events` | reader, defender | 200 | Resumable durable event journal (long-poll with wait) |
 | GET | `/v1/incidents` | reader, defender | 200 | Current incident pointers for a target |
@@ -70,6 +72,7 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `duration_exceeded` | 403 |
 | `evidence_durability_insufficient` | 403 |
 | `evidence_integrity_failed` | 500 |
+| `evidence_not_final` | 403 |
 | `evidence_stale` | 403 |
 | `forbidden_role` | 403 |
 | `grant_expired` | 403 |
@@ -93,6 +96,7 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `preview_invalid` | 409 |
 | `protected_target` | 403 |
 | `query_too_large` | 413 |
+| `range_not_committed` | 416 |
 | `raw_read_not_granted` | 403 |
 | `schema_violation` | 400 |
 | `service_unavailable` | 503 |
@@ -109,7 +113,7 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `evidence.encryption_at_rest` | evidence | implemented | AES-256-GCM streaming segments with per-blob data keys wrapped by an external local key file (spool and platform keys are separate). |
 | `evidence.local_durable` | evidence | implemented | Records are local_durable after fsync of blob files and the catalog commit on the single platform host; no survival of host or disk loss is claimed. |
 | `evidence.remote_archive` | evidence | unavailable | No S3/GCS/object archive in E01; archive state is always local_only and remote_committed is never reported. |
-| `evidence.incremental_stream_segments` | evidence | unavailable | Open long-lived transactions are published when they end, not as incrementally sealed live segments. |
+| `evidence.incremental_stream_segments` | evidence | implemented | gateway-config v2: transactions open after 250 ms (or larger than one segment) publish an open-stage record, then immutable sealed segments (64 KiB or 500 ms), then a final record whose manifest the platform checks against the committed segments and its own running digest; a gateway restart closes them as abandoned. Readable through the transaction API while open; archive stays local_only. |
 | `evidence.protocol_stream` | evidence | unavailable | Decrypted protocol-stream (pre-parser) capture is not implemented. |
 | `evidence.transport_capture` | evidence | unavailable | Packet capture is not implemented; handshake outcomes are recorded as connection metadata only (evidence.connection_records). |
 | `evidence.kernel_process_flow_audit` | evidence | unavailable | No kernel, process, flow, log or Kubernetes audit sensors exist in E01. |
@@ -150,7 +154,7 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `capture.ingress_receipts` | capture | implemented | HMAC-authenticated retained-ingress attempt receipts bound to target, request ID and attempt; forged, cross-target, stale, repeated and missing receipts are recorded as such; the receipt header is removed from the client response. Exercised with a local ingress fixture (simulation). |
 | `evidence.connection_records` | evidence | implemented | Metadata records for connections without HTTP transactions: failed TLS handshakes, refused PROXY senders, invalid PROXY headers, and connections where no request reached a handler. No payload bytes; rate-limited (50/s, burst 200) with the excess counted in a capture gap. |
 | `detection.qualified_source_grouping` | detection | implemented | Incidents and features group by the qualified client identity (peer:<ip> direct, client:<ip> through a trusted proxy); unresolved sources group per connection (unresolved:<connection_id>), never as one source. |
-| `api.transactions` | api | unavailable | E02 EC-07: live transaction manifests and verified range reads of committed segments. |
+| `api.transactions` | api | implemented | GET /v1/transactions/{request_id} (manifest: state, segments, gaps) for any grant on the target; verified, audited range reads of committed bytes with evidence.raw_read, including while the transaction is open. |
 | `api.body_features` | api | unavailable | E02 EC-08: bounded body traits, form field handles and body fragment handles. |
 | `actions.source_predicate` | actions | implemented | Request-predicate v2 source clause (IPv4 /16-/32, up to 8) over resolved client identities, bound to the target's trust rule and revision; needs action.predicate.source. Unresolved requests never match; verified with signed probes that assume a source. |
 | `actions.body_streaming_termination` | actions | unavailable | Streaming/late-termination body inspection is not implemented; only pre_forward inspection is planned. |

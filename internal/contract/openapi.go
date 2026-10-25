@@ -46,6 +46,7 @@ var PublishedSchemas = map[string]any{
 	"capabilities.v1.schema.json":       Capabilities{},
 	"error.v1.schema.json":              ErrorBody{},
 	"endpoint-snapshot.v1.schema.json":  EndpointSnapshot{},
+	"transaction.v1.schema.json":        TransactionView{},
 	"gateway-membership.v1.schema.json": GatewayMembership{},
 }
 
@@ -66,6 +67,7 @@ var pathParamSchemas = map[string]schema.Schema{
 	"epoch":         {"type": "string", "pattern": EpochPattern},
 	"sequence":      {"type": "integer", "minimum": 1},
 	"part":          {"type": "string", "enum": []any{PartRequestBody, PartResponseBody, PartUpgradeClient, PartUpgradeServer}},
+	"request_id":    {"type": "string", "pattern": RequestIDPattern},
 }
 
 // PathParams returns the {param} names of a route path in order.

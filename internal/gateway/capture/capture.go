@@ -83,6 +83,9 @@ type Config struct {
 	// (for probes that assume a source).
 	TrustRule     string
 	TrustRevision int
+	// Live enables live publication of open transactions (nil: every
+	// transaction is one record at its end, as in E01).
+	Live *spool.LiveConfig
 }
 
 // Stats are capture counters.
@@ -121,7 +124,11 @@ func New(cfg Config, sp *spool.Spool, next http.Handler, log *slog.Logger) *Midd
 	if log == nil {
 		log = slog.New(slog.NewJSONHandler(discard{}, nil))
 	}
-	return &Middleware{cfg: cfg, spool: sp, next: next, log: log}
+	m := &Middleware{cfg: cfg, spool: sp, next: next, log: log}
+	if sp != nil {
+		sp.SelfCheck = m.selfCheck
+	}
+	return m
 }
 
 type discard struct{}
@@ -367,6 +374,15 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	resp := newResponseTap(w, capture.Writer(contract.PartResponseBody), func(c net.Conn, br *bufio.Reader) *upgradeConn {
 		return &upgradeConn{Conn: c, buffered: br, c2s: capture.Writer(contract.PartUpgradeClient), s2c: capture.Writer(contract.PartUpgradeServer), idle: m.cfg.UpgradeIdle}
 	})
+	if m.cfg.Live != nil && probe == nil && r.Method != http.MethodConnect && decision.Deny == nil {
+		capture.EnableLive(requestID, *m.cfg.Live, func() contract.ProducerRecord {
+			rec := m.buildRecord(r, pr, headers, observed, declared, expectContinue, tap, endInProgress, false, resp, st, decision, nil, pathRes, queryRes, false, contract.DispositionForwarded)
+			openStage(&rec)
+			rec.HTTP.Request.Modifications = reqMods
+			rec.HTTP.RequestID, rec.HTTP.RequestIDClaims = requestID, idClaims
+			return rec
+		})
+	}
 	disposition := contract.DispositionForwarded
 	earlyBlock := false
 	aborted := false
@@ -474,7 +490,6 @@ func (m *Middleware) seal(capture *spool.Capture, rec contract.ProducerRecord) {
 			}
 		}
 	}
-	m.selfCheck(&rec)
 	start := time.Now()
 	seq, err := m.spool.Seal(capture, rec)
 	m.Stats.LastSealNanos.Store(int64(time.Since(start)))
@@ -494,11 +509,8 @@ func (m *Middleware) seal(capture *spool.Capture, rec contract.ProducerRecord) {
 // field paths only, no values) so it does not surface only as a permanent
 // platform refusal. The record is still sealed and kept visible.
 func (m *Middleware) selfCheck(rec *contract.ProducerRecord) {
-	check := *rec
-	check.Identity = contract.EvidenceIdentity{Installation: "self-check", Target: "self-check", Producer: "self-check", Epoch: "aaaaaaaaaaaaaaaaaaaaaaaaaa", Sequence: 1}
-	check.SealedAt = check.CompletedAt
-	violations := contract.ValidateDocument(check)
-	err := check.Validate()
+	violations := contract.ValidateDocument(*rec)
+	err := rec.Validate()
 	if len(violations) == 0 && err == nil {
 		return
 	}
@@ -602,6 +614,8 @@ func (m *Middleware) buildRecord(r *http.Request, pr peer, headers http.Header, 
 	case endIdle:
 		reqBody.Termination = contract.TermClientIdle
 		reasons = append(reasons, "request_body_client_idle_timeout")
+	case endInProgress:
+		reqBody.Termination = contract.TermInProgress
 	default:
 		reqBody.Termination = contract.TermClientAborted
 		reasons = append(reasons, "request_body_client_aborted")
@@ -675,7 +689,9 @@ func (m *Middleware) buildRecord(r *http.Request, pr peer, headers http.Header, 
 	}
 
 	trailers := map[string][]string(nil)
-	if len(r.Trailer) > 0 {
+	if len(r.Trailer) > 0 && end != endInProgress {
+		// Request trailers are complete only once the body ended; an
+		// open-stage record (built while the body may still arrive) has none.
 		trailers = map[string][]string(r.Trailer.Clone())
 	}
 	completeness := contract.Completeness{Status: contract.CompletenessComplete}
@@ -717,6 +733,30 @@ func (m *Middleware) buildRecord(r *http.Request, pr peer, headers http.Header, 
 			Probe: probe,
 		},
 	}
+}
+
+// openStage turns a record built while the transaction is still open into
+// its open-stage form: counters so far, no bytes (they arrive as stream
+// segments), nothing called complete.
+func openStage(rec *contract.ProducerRecord) {
+	h := rec.HTTP
+	h.Stage = contract.StageOpen
+	rec.Blobs = []contract.BlobRef{}
+	rec.Completeness = contract.Completeness{Status: contract.CompletenessIncomplete, Reasons: []string{"transaction_open"}}
+	bodies := []*contract.BodyAccounting{&h.Request.Body, &h.Response.Body}
+	if h.Upgrade != nil {
+		bodies = append(bodies, &h.Upgrade.ClientToServer, &h.Upgrade.ServerToClient)
+	}
+	for _, b := range bodies {
+		b.Retained, b.SHA256, b.Part, b.Complete, b.Termination = 0, "", "", false, contract.TermInProgress
+	}
+	if rb := &h.Request.Body; rb.Declared == 0 && rb.Received == 0 {
+		rb.Complete, rb.Termination = true, contract.TermNoBody
+	}
+	if !h.Response.HeaderSent {
+		h.Response.Status, h.Response.Headers = 0, map[string][]string{}
+	}
+	h.Response.Trailers = nil
 }
 
 func responseTrailers(t *responseTap) map[string][]string {

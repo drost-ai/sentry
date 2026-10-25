@@ -125,6 +125,9 @@ func (s *StreamSegment) validate(blobs []BlobRef) error {
 	return nil
 }
 
+// MaxSegmentBytes bounds one stream segment.
+const MaxSegmentBytes = 1 << 20
+
 // SegmentRef binds one committed segment into a final manifest. Sequence is
 // the segment record's sequence in the same producer epoch.
 type SegmentRef struct {
@@ -301,4 +304,42 @@ func splitHostPort(a string) (string, string, error) {
 		return "", "", errors.New("must be host:port")
 	}
 	return host, port, nil
+}
+
+// FormatTransaction identifies the projected transaction manifest.
+const FormatTransaction = "drost.sentry.transaction.v1"
+
+// TransactionSegment is one committed segment in a transaction view.
+type TransactionSegment struct {
+	EvidenceID string `json:"evidence_id" schema:"pattern=^ev1_[0-9a-f]{32}$"`
+	Index      int    `json:"index" schema:"min=0"`
+	Offset     int64  `json:"offset" schema:"min=0"`
+	Length     int64  `json:"length" schema:"min=1"`
+}
+
+// TransactionPart is one part's committed bytes. contiguous_bytes is the
+// prefix readable without a gap.
+type TransactionPart struct {
+	Part            string               `json:"part" schema:"enum=request_body|response_body|upgrade_client_to_server|upgrade_server_to_client"`
+	CommittedBytes  int64                `json:"committed_bytes" schema:"min=0"`
+	ContiguousBytes int64                `json:"contiguous_bytes" schema:"min=0"`
+	Segments        []TransactionSegment `json:"segments" schema:"maxItems=100000"`
+	Gaps            []ByteRange          `json:"gaps,omitempty" schema:"maxItems=1024"`
+}
+
+// TransactionView is the projected manifest of one transaction (no bytes).
+// state is open, final or abandoned; a final record of an E01-style short
+// transaction has no segments (its bytes are the final record's blobs).
+type TransactionView struct {
+	Format          string            `json:"format" schema:"enum=drost.sentry.transaction.v1"`
+	RequestID       string            `json:"request_id" schema:"pattern=^rq_[a-z2-7]{26}$"`
+	Target          string            `json:"target" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	State           string            `json:"state" schema:"enum=open|final|abandoned"`
+	OpenEvidenceID  string            `json:"open_evidence_id,omitempty" schema:"pattern=^ev1_[0-9a-f]{32}$"`
+	FinalEvidenceID string            `json:"final_evidence_id,omitempty" schema:"pattern=^ev1_[0-9a-f]{32}$"`
+	ObservedAt      time.Time         `json:"observed_at"`
+	OpenDurableAt   *time.Time        `json:"open_durable_at,omitempty"`
+	FinalizedAt     *time.Time        `json:"finalized_at,omitempty"`
+	Parts           []TransactionPart `json:"parts" schema:"maxItems=4"`
+	Archive         string            `json:"archive" schema:"enum=local_only"`
 }

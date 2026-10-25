@@ -86,8 +86,7 @@ func TestUnimplementedEdgeFeaturesFailExplicitly(t *testing.T) {
 		t.Errorf("target config with proxy_v2 identity: %d %s", r.Status, r.Body)
 	}
 
-	// A producer cannot commit an open-stage record before the platform
-	// processes live transactions.
+	// Records of every implemented kind commit.
 	producer := apiclient.New(env.PlatformURL(), env.Tokens["gw-1-producer"], nil)
 	epoch := contract.NewEpoch()
 	if _, err := producer.RegisterEpoch(context.Background(), epoch); err != nil {
@@ -110,10 +109,12 @@ func TestUnimplementedEdgeFeaturesFailExplicitly(t *testing.T) {
 	conn.Conn = &contract.ConnectionRecord{ConnectionID: "aaaaaaaaaaaaaaaaaaaaaaaaaa", Listener: contract.ListenerInfo{ID: "edge", Kind: contract.ListenerDirect}, PeerAddress: "127.0.0.1:1", PeerIP: "127.0.0.1", LocalAddress: "127.0.0.1:2",
 		ClientIdentity: contract.ClientIdentity{Method: contract.MethodDirect, TrustRule: contract.DirectTrustRule, IP: "127.0.0.1"}, Outcome: contract.ConnHandshakeFailed, AcceptedAt: now, ClosedAt: now}
 	conn.Completeness = contract.Completeness{Status: contract.CompletenessIncomplete, Reasons: []string{"no_http_transaction"}}
-	if _, err := producer.CommitRecord(context.Background(), &open); apiclient.Code(err) != contract.ErrCapabilityUnavailable {
+	// Open-stage (EC-07) and connection (EC-03) records are implemented
+	// and commit.
+	if _, err := producer.CommitRecord(context.Background(), &open); err != nil {
 		t.Errorf("open-stage record: %v", err)
 	}
-	// Connection records are implemented (EC-03) and commit.
+	conn.Identity.Sequence = 2
 	if _, err := producer.CommitRecord(context.Background(), &conn); err != nil {
 		t.Errorf("connection record: %v", err)
 	}

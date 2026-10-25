@@ -872,6 +872,9 @@ func checkEvidence(tx *store.Tx, grant contract.Grant, req *contract.ActionReque
 		if !found || obs.Target != req.Target {
 			return contract.Errorf(contract.ErrCitationInvalid, "citation is not evidence of this target").WithDetail("evidence_id", id)
 		}
+		if openEvidence(tx, obs) && grant.Constraints.Finality() != "open" {
+			return contract.Errorf(contract.ErrEvidenceNotFinal, "cited evidence belongs to a transaction that is still open; the grant requires final evidence (min_evidence_finality: open allows it)").WithDetail("evidence_id", id)
+		}
 		switch grant.Constraints.MinEvidenceDurability {
 		case "remote_committed":
 			if obs.Durability.Archive != "remote_committed" {
@@ -890,6 +893,19 @@ func checkEvidence(tx *store.Tx, grant contract.Grant, req *contract.ActionReque
 		return contract.Errorf(contract.ErrEvidenceStale, "newest cited evidence is older than the grant's %ds", grant.Constraints.MaxEvidenceAgeSeconds)
 	}
 	return nil
+}
+
+// openEvidence reports whether an observation is semantically partial: an
+// open-stage record, or a segment of a transaction that has not ended.
+func openEvidence(tx *store.Tx, obs contract.Observation) bool {
+	switch {
+	case obs.Stage == contract.StageOpen:
+		return true
+	case obs.Kind == contract.KindStreamSegment && obs.Segment != nil:
+		e, err := tx.Transaction(obs.Target, obs.Segment.RequestID)
+		return err != nil || e == nil || e.State == store.TxOpen
+	}
+	return false
 }
 
 // checkIncident is an admission-time check: a control authorized against the

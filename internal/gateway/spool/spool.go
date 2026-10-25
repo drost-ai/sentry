@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"path/filepath"
@@ -77,6 +78,7 @@ type Stats struct {
 	GapRequests     int64  `json:"gap_requests_pending"`
 	AbandonedOnOpen int    `json:"abandoned_in_flight_on_open"`
 	OrphansOnOpen   int    `json:"orphan_files_on_open"`
+	AbandonedLive   int    `json:"abandoned_live_transactions"`
 }
 
 // Spool is an open producer spool.
@@ -107,6 +109,13 @@ type Spool struct {
 	connMu     sync.Mutex
 	connTokens float64
 	connLast   time.Time
+
+	// Live transactions open when the previous process stopped, closed
+	// with abandoned records once the sealer runs.
+	pendingAbandoned []*liveEntry
+	abandonedLive    atomic.Int64
+	// SelfCheck, when set, sees every record just before it is sealed.
+	SelfCheck func(*contract.ProducerRecord)
 }
 
 type record struct {
@@ -167,6 +176,10 @@ func Open(opts Options) (*Spool, error) {
 		return nil, err
 	}
 	if err := s.recover(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := s.recoverLive(); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -368,6 +381,15 @@ type Capture struct {
 	mu     sync.Mutex
 	parts  map[string]*partWriter
 	failed string
+
+	// Live publication (live.go).
+	liveCfg     *LiveConfig
+	liveReq     string
+	openBuilder OpenBuilder
+	liveTimer   *time.Timer
+	live        *liveState
+	finished    bool
+	written     int64
 }
 
 type partWriter struct {
@@ -376,6 +398,8 @@ type partWriter struct {
 	path   string
 	err    error
 	closed bool
+	hash   hash.Hash
+	opened time.Time
 }
 
 // PartInfo is the sealed size and plaintext digest of one part.
@@ -422,28 +446,30 @@ func (c *Capture) write(part string, p []byte) {
 		c.failed = GapWriteErr
 		return
 	}
+	if c.live != nil {
+		c.writeLiveLocked(part, p)
+		return
+	}
 	pw := c.parts[part]
 	if pw == nil {
-		path := filepath.Join(c.s.dir, "open", c.id+"."+part+".ssb")
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if err != nil {
+		if err := c.openPartLocked(part); err != nil {
 			c.failed = GapWriteErr
 			return
 		}
-		w, err := seal.NewWriter(f, c.s.key, "spool/"+c.id+"/"+part)
-		if err != nil {
-			f.Close()
-			c.failed = GapWriteErr
-			return
-		}
-		pw = &partWriter{f: f, w: w, path: path}
-		c.parts[part] = pw
+		pw = c.parts[part]
 	}
 	if _, err := pw.w.Write(p); err != nil {
 		c.failed = GapWriteErr
 		return
 	}
+	pw.hash.Write(p)
 	c.s.used.Add(int64(len(p)))
+	c.written += int64(len(p))
+	// A large transaction goes live before its timer, so its bytes are
+	// published in segments rather than held to the end.
+	if c.liveCfg != nil && !c.finished && pw.w.Size() >= c.liveCfg.SegmentBytes {
+		c.goLiveLocked()
+	}
 }
 
 // Failed returns the capture failure reason, if any.
@@ -458,6 +484,13 @@ func (c *Capture) Failed() string {
 func (c *Capture) Finish() map[string]PartInfo {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.finished = true
+	if c.liveTimer != nil {
+		c.liveTimer.Stop()
+	}
+	if c.live != nil {
+		return c.finishLiveLocked()
+	}
 	out := map[string]PartInfo{}
 	for part, pw := range c.parts {
 		if !pw.closed {
@@ -487,6 +520,9 @@ type sealJob struct {
 	capture *Capture
 	rec     contract.ProducerRecord
 	done    chan sealResult
+	// onSealed runs inside the sealing transaction (live state updates
+	// ride on the record's own commit).
+	onSealed func(tx *bbolt.Tx, seq uint64) error
 }
 
 type sealResult struct {
@@ -501,7 +537,17 @@ var ErrClosed = errors.New("spool sealer stopped")
 // assigned by the sealer. It returns once the record is durable in the spool
 // (fsync of the part files and the spool transaction).
 func (s *Spool) Seal(c *Capture, rec contract.ProducerRecord) (uint64, error) {
-	job := &sealJob{capture: c, rec: rec, done: make(chan sealResult, 1)}
+	c.mu.Lock()
+	live := c.live != nil && c.finished
+	c.mu.Unlock()
+	if live {
+		return c.sealFinal(rec)
+	}
+	return s.sealWith(c, rec, nil)
+}
+
+func (s *Spool) sealWith(c *Capture, rec contract.ProducerRecord, onSealed func(*bbolt.Tx, uint64) error) (uint64, error) {
+	job := &sealJob{capture: c, rec: rec, done: make(chan sealResult, 1), onSealed: onSealed}
 	select {
 	case s.sealQ <- job:
 	case <-time.After(30 * time.Second):
@@ -516,6 +562,9 @@ func (s *Spool) Seal(c *Capture, rec contract.ProducerRecord) (uint64, error) {
 func (s *Spool) Run(stop <-chan struct{}) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
+	if len(s.pendingAbandoned) > 0 {
+		go s.sealAbandoned()
+	}
 	for {
 		var batch []*sealJob
 		select {
@@ -592,6 +641,9 @@ func (s *Spool) sealBatch(batch []*sealJob) {
 			if rec.SealedAt.Before(rec.CompletedAt) {
 				rec.SealedAt = rec.CompletedAt
 			}
+			if s.SelfCheck != nil {
+				s.SelfCheck(&rec)
+			}
 			plain, err := json.Marshal(rec)
 			if err != nil {
 				return err
@@ -603,6 +655,11 @@ func (s *Spool) sealBatch(batch []*sealJob) {
 			data, _ := json.Marshal(record{Seq: seq, CaptureID: p.job.capture.id, Envelope: env, Parts: p.parts, State: "sealed", SealedAt: rec.SealedAt})
 			if err := b.Put(seqKey(seq), data); err != nil {
 				return err
+			}
+			if p.job.onSealed != nil {
+				if err := p.job.onSealed(tx, seq); err != nil {
+					return err
+				}
 			}
 			results[i].seq = seq
 		}
@@ -772,7 +829,7 @@ func (s *Spool) removeParts(r record) {
 
 // Stats returns current counters.
 func (s *Spool) Stats() Stats {
-	st := Stats{Epoch: s.epoch, UsedBytes: s.used.Load(), MaxBytes: s.maxBytes, AbandonedOnOpen: s.abandoned, OrphansOnOpen: s.orphans}
+	st := Stats{Epoch: s.epoch, UsedBytes: s.used.Load(), MaxBytes: s.maxBytes, AbandonedOnOpen: s.abandoned, OrphansOnOpen: s.orphans, AbandonedLive: int(s.abandonedLive.Load())}
 	s.db.View(func(tx *bbolt.Tx) error {
 		b := tx.Bucket([]byte(bucketRecords))
 		st.LastSequence = b.Sequence()

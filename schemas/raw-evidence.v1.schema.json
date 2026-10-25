@@ -158,7 +158,9 @@
             "upstream_error",
             "client_write_error",
             "capture_write_failed",
-            "connection_upgraded"
+            "connection_upgraded",
+            "in_progress",
+            "gateway_restart"
           ],
           "type": "string"
         }

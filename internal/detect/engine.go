@@ -23,6 +23,7 @@ const (
 	bucketBySource    = "incident_by_source"
 	bucketByTarget    = "incident_by_target"
 	bucketSourceState = "detector_source_state"
+	bucketTxRules     = "detector_transaction_rules"
 	incidentIdle      = 30 * time.Minute
 	scanWindow        = 60 * time.Second
 	scanThreshold     = 10
@@ -197,11 +198,28 @@ func (d *Detector) ProcessAvailable() (int, error) {
 }
 
 // load decrypts what rules need outside the write transaction. Probes and
-// non-HTTP records produce no input.
+// non-HTTP records produce no input. A stream segment within the inspected
+// prefix is evaluated as its transaction's request head plus the committed
+// body prefix, so body rules fire while the stream is still open.
 func (d *Detector) load(evidenceID string) (*Input, error) {
 	rec, meta, err := d.store.RawRecord(evidenceID)
 	if err != nil {
 		return nil, err
+	}
+	if rec.Kind == contract.KindStreamSegment {
+		if rec.Segment.Offset >= features.BodyInspectBytes {
+			return nil, nil
+		}
+		e, err := d.store.Transaction(rec.Identity.Target, rec.Segment.RequestID)
+		if err != nil || e == nil || e.OpenEvidenceID == "" {
+			return nil, err
+		}
+		in, err := d.load(e.OpenEvidenceID)
+		if err != nil || in == nil {
+			return in, err
+		}
+		in.EvidenceID, in.LocalDurableAt = evidenceID, meta.LocalDurableAt
+		return in, nil
 	}
 	if rec.HTTP == nil || rec.HTTP.Probe != nil {
 		return nil, nil
@@ -210,7 +228,7 @@ func (d *Detector) load(evidenceID string) (*Input, error) {
 	rawPath, rawQuery, _ := contract.RequestTargetPath(h.Request.RequestURI)
 	path := contract.CanonicalPath(rawPath)
 	in := &Input{
-		EvidenceID: evidenceID, Target: rec.Identity.Target, SourceKey: contract.HTTPSourceKey(h),
+		EvidenceID: evidenceID, Target: rec.Identity.Target, SourceKey: contract.HTTPSourceKey(h), RequestID: h.RequestID,
 		ObservedAt: rec.ObservedAt, LocalDurableAt: meta.LocalDurableAt, Method: h.Request.Method,
 		RawPath: rawPath, DecodedPath: decodeOnce(rawPath), Canonical: path.Canonical, PathOK: path.Determinate,
 		RequestURI: h.Request.RequestURI, Status: h.Response.Status, Origin: h.Response.Origin,
@@ -234,15 +252,13 @@ func (d *Detector) load(evidenceID string) (*Input, error) {
 			}
 		}
 	}
-	if h.Request.Body.Retained > 0 {
-		if in.RequestBody, err = d.store.BodyPrefix(evidenceID, contract.PartRequestBody, features.BodyInspectBytes); err != nil {
-			return nil, err
-		}
+	// Bodies: the record's blobs, or a live transaction's committed
+	// segments (the open-stage record reads what has arrived so far).
+	if in.RequestBody, err = d.store.RecordBodyPrefix(evidenceID, rec, contract.PartRequestBody, features.BodyInspectBytes); err != nil {
+		return nil, err
 	}
-	if h.Response.Body.Retained > 0 {
-		if in.ResponseBody, err = d.store.BodyPrefix(evidenceID, contract.PartResponseBody, features.BodyInspectBytes); err != nil {
-			return nil, err
-		}
+	if in.ResponseBody, err = d.store.RecordBodyPrefix(evidenceID, rec, contract.PartResponseBody, features.BodyInspectBytes); err != nil {
+		return nil, err
 	}
 	return in, nil
 }
@@ -281,6 +297,27 @@ func (d *Detector) apply(tx *store.Tx, in *Input) (*contract.EscalationEventData
 		return nil, err
 	} else if ok {
 		findings = append(findings, burst)
+	}
+	// A transaction's stages (open, segments, final) each see the same
+	// request: a rule counts once per transaction, so later stages revise
+	// an incident instead of duplicating its findings.
+	if in.RequestID != "" && len(findings) > 0 {
+		key := in.Target + "\x00" + in.RequestID
+		fired := map[string]bool{}
+		if _, err := tx.Get(bucketTxRules, key, &fired); err != nil {
+			return nil, err
+		}
+		kept := findings[:0]
+		for _, f := range findings {
+			if !fired[f.RuleID] {
+				kept = append(kept, f)
+				fired[f.RuleID] = true
+			}
+		}
+		findings = kept
+		if err := tx.Put(bucketTxRules, key, fired); err != nil {
+			return nil, err
+		}
 	}
 	if len(findings) == 0 {
 		return nil, nil

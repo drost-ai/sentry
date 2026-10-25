@@ -197,7 +197,7 @@ func TestCapabilityTableIsTruthful(t *testing.T) {
 		"evidence.remote_archive", "evidence.kernel_process_flow_audit", "actions.body_content_patch",
 		"actions.workload_containment", "agents.ai_reasoning", "capture.http3",
 		"deployment.kubernetes", "api.mcp", "api.work_claims", "actions.interim_hold",
-		"evidence.incremental_stream_segments", "evidence.protocol_stream", "evidence.transport_capture", "capture.h2c",
+		"evidence.protocol_stream", "evidence.transport_capture", "capture.h2c",
 	}
 	for _, id := range mustBeUnavailable {
 		if ids[id] != StatusUnavailable {

@@ -459,9 +459,28 @@ func (e *Env) Received(marker string) []fixture.Received {
 	return out.Received
 }
 
-// Body reads a decrypted, verified body part from the platform store.
+// Body reads a decrypted, verified body part from the platform store: the
+// record's blob, or for a live transaction's final record its committed
+// segments in order.
 func (e *Env) Body(evidenceID, part string) []byte {
 	e.T.Helper()
+	if rec, _, err := e.Store().RawRecord(evidenceID); err == nil && rec.HTTP != nil && len(rec.HTTP.Segments) > 0 {
+		for _, m := range rec.HTTP.Segments {
+			if m.Part != part {
+				continue
+			}
+			r, _, err := e.Store().TransactionBody(rec.Identity.Target, rec.HTTP.RequestID, part, 0, 0)
+			if err != nil {
+				e.T.Fatalf("transaction body %s/%s: %v", evidenceID, part, err)
+			}
+			defer r.Close()
+			data, err := io.ReadAll(r)
+			if err != nil {
+				e.T.Fatalf("read transaction body %s/%s: %v", evidenceID, part, err)
+			}
+			return data
+		}
+	}
 	r, err := e.Store().OpenBody(evidenceID, part)
 	if err != nil {
 		e.T.Fatalf("open body %s/%s: %v", evidenceID, part, err)

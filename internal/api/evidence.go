@@ -33,6 +33,7 @@ func (s *Server) RegisterEvidence(det *detect.Detector) {
 	s.Handle("getObservation", s.getObservation)
 	s.Handle("accessRawEvidence", s.accessRaw)
 	s.Handle("readRawBody", s.readRawBody)
+	s.registerTransactions()
 	s.Handle("queryRequestFeatures", s.queryFeatures)
 	s.Handle("readEvents", s.readEvents)
 	s.Handle("listIncidents", s.listIncidents)
