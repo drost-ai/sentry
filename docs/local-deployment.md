@@ -65,12 +65,12 @@ Compose layout:
 | Command | Effect |
 | --- | --- |
 | `validate` | Strict profile check (unknown fields, loopback binds, ports ≥ 1024 and distinct, state directory inside the profile directory, target configuration, grant specs). Nothing is created. |
-| `plan [-out f]` | Reviewable plan: every directory, key, credential and config to create/keep/update, processes, server-side reconciliation, and what is never performed. Includes binary digests and a plan digest. |
+| `plan [-out f]` | Reviewable plan: every directory, key, credential and config to create/keep/update, processes, server-side reconciliation, and what is never performed. Binds every executable input in the plan digest: native binary digests, or for Compose the manifest (services, privileges, mounts, ports), the Dockerfile and a digest of the build context (the `.dockerignore` allowlist and every allowed file's path, mode and content). A manifest without a declared `build.context`/`build.dockerfile`, or a context without an allowlist `.dockerignore`, is refused rather than left unbound. |
 | `apply -plan f` / `-auto-approve` | Recomputes the plan and refuses if its digest differs from the reviewed one (drift). Generated configs are checked by the real binaries' `check-config` first. Creates missing directories (0700), keys and credentials (0600, never overwritten) and configs; records everything in `owned.json`. |
-| `start` | Starts owned processes (or the Compose project), reconciles principals/tokens, target configuration and standing grants through the admin API, then starts fixture and gateway. Refuses to start if a profile port is held by a process drostctl does not own. |
+| `start` | Refuses to start anything if a binary or Compose input differs from the one recorded when the reviewed plan was applied (`artifact drift`; generate, review and apply a new plan). Then starts owned processes (or the Compose project), reconciles principals/tokens, target configuration and standing grants through the admin API, then starts fixture and gateway. Refuses to start if a profile port is held by a process drostctl does not own. |
 | `stop` | Stops owned processes (verified by PID and command line before any signal), or `docker compose down` for this project. Evidence, keys, credentials and logs are kept. |
 | `restart` | `stop` then `start`. |
-| `status` | JSON: processes, profile drift, binary drift (digest at apply vs on disk), platform health. |
+| `status` | JSON: processes, profile drift, binary drift and Compose artifact drift (digest at apply vs now), platform health. |
 | `verify` | Sends a uniquely marked synthetic request through the gateway and checks the upstream received it and the platform committed `local_durable` evidence, using only HTTP. |
 | `recover -op …` | `stop-new-actions`, `resume-actions`, `revoke-controls`, `restore-policy-set -set-revision N` through the admin API. |
 

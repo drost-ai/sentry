@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strings"
 
 	"github.com/drost-ai/sentry/internal/cli"
@@ -153,6 +154,16 @@ func printPlan(w io.Writer, plan *localctl.Plan) {
 		}
 	}
 	fmt.Fprintf(w, "resources: %d create, %d update, %d keep\n", counts["create"], counts["update"], counts["keep"])
+	for _, set := range []map[string]string{plan.Binaries, plan.Artifacts} {
+		names := make([]string, 0, len(set))
+		for name := range set {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			fmt.Fprintf(w, "executes %s sha256:%s\n", name, set[name][:16])
+		}
+	}
 	for _, pp := range plan.Processes {
 		fmt.Fprintf(w, "process %s: %s %s (listen %s)\n", pp.Name, pp.Binary, strings.Join(pp.Args, " "), strings.Join(pp.Listen, ","))
 	}

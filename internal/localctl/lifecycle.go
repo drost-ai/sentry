@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -197,13 +198,12 @@ func Start(p *Profile, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// Only the executable inputs the reviewed plan recorded may run.
+	if err := checkArtifacts(owned, plan); err != nil {
+		return err
+	}
 	if p.Mode == ModeCompose {
 		return composeStart(p, out, start)
-	}
-	for b, want := range owned.Binaries {
-		if got := plan.Binaries[b]; got != want {
-			fmt.Fprintf(out, "  warning: %s changed since apply (artifact drift); re-run plan/apply to record it\n", b)
-		}
 	}
 	byName := map[string]PlannedProcess{}
 	for _, pp := range plan.Processes {
@@ -241,19 +241,20 @@ func Stop(p *Profile, out io.Writer) error {
 
 // StatusReport is drostctl's view of the installation.
 type StatusReport struct {
-	Installation string           `json:"installation"`
-	Mode         string           `json:"mode"`
-	ProfileDrift bool             `json:"profile_drift"`
-	BinaryDrift  []string         `json:"binary_drift"`
-	Processes    []ProcessStatus  `json:"processes,omitempty"`
-	Health       *contract.Health `json:"platform_health,omitempty"`
-	HealthError  string           `json:"platform_health_error,omitempty"`
-	Limits       []string         `json:"limits"`
+	Installation  string           `json:"installation"`
+	Mode          string           `json:"mode"`
+	ProfileDrift  bool             `json:"profile_drift"`
+	BinaryDrift   []string         `json:"binary_drift"`
+	ArtifactDrift []string         `json:"artifact_drift"`
+	Processes     []ProcessStatus  `json:"processes,omitempty"`
+	Health        *contract.Health `json:"platform_health,omitempty"`
+	HealthError   string           `json:"platform_health_error,omitempty"`
+	Limits        []string         `json:"limits"`
 }
 
 // Status reports processes, drift and platform health.
 func Status(p *Profile) (StatusReport, error) {
-	r := StatusReport{Installation: p.Installation, Mode: p.Mode, BinaryDrift: []string{},
+	r := StatusReport{Installation: p.Installation, Mode: p.Mode, BinaryDrift: []string{}, ArtifactDrift: []string{},
 		Limits: []string{"local profile only: loopback listeners, local_only evidence (no archive), no HTTP/2 or HTTP/3, no kernel/workload sensors"}}
 	owned, err := LoadOwned(p)
 	if err != nil {
@@ -267,6 +268,14 @@ func Status(p *Profile) (StatusReport, error) {
 			}
 		}
 		r.Processes = nativeStatus(p, owned)
+	} else {
+		current, err := composeArtifacts(p)
+		for name, want := range owned.Artifacts {
+			if err != nil || current[name] != want {
+				r.ArtifactDrift = append(r.ArtifactDrift, name)
+			}
+		}
+		sort.Strings(r.ArtifactDrift)
 	}
 	admin, err := p.adminClient()
 	if err == nil {

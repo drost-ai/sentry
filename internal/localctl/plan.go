@@ -143,6 +143,7 @@ type Plan struct {
 	Profile       string            `json:"profile"`
 	ProfileDigest string            `json:"profile_digest"`
 	Binaries      map[string]string `json:"binaries"`
+	Artifacts     map[string]string `json:"artifacts,omitempty"`
 	StateDir      string            `json:"state_dir"`
 	Resources     []PlannedResource `json:"resources"`
 	Processes     []PlannedProcess  `json:"processes"`
@@ -200,6 +201,12 @@ func BuildPlan(p *Profile) (*Plan, error) {
 			}
 			plan.Binaries[b] = d
 		}
+	} else {
+		artifacts, err := composeArtifacts(p)
+		if err != nil {
+			return nil, err
+		}
+		plan.Artifacts = artifacts
 	}
 	for _, d := range p.Layout().dirs() {
 		action := "create"
@@ -277,6 +284,7 @@ type Owned struct {
 	PlanDigest    string            `json:"plan_digest"`
 	AppliedAt     time.Time         `json:"applied_at"`
 	Binaries      map[string]string `json:"binaries"`
+	Artifacts     map[string]string `json:"artifacts,omitempty"`
 	Created       []PlannedResource `json:"created"`
 	Principals    map[string]string `json:"principals,omitempty"`
 	Grants        map[string]string `json:"grants,omitempty"`
@@ -325,7 +333,7 @@ func writeFile(path string, data []byte, mode os.FileMode, overwrite bool) error
 }
 
 // ErrPlanDrift means the state changed since the plan was reviewed.
-var ErrPlanDrift = errors.New("plan does not match the current profile, binaries or state; review a fresh plan")
+var ErrPlanDrift = errors.New("plan does not match the current profile, executable artifacts or state; review a fresh plan")
 
 // Apply creates the planned local resources. It refuses a plan whose digest
 // no longer matches, never overwrites keys or tokens, and records everything
@@ -448,7 +456,7 @@ func Apply(p *Profile, reviewed *Plan, out io.Writer) (*Plan, error) {
 			return nil, err
 		}
 	}
-	owned.ProfileDigest, owned.PlanDigest, owned.AppliedAt, owned.Binaries, owned.Mode = p.Digest(), plan.Digest, time.Now().UTC(), plan.Binaries, p.Mode
+	owned.ProfileDigest, owned.PlanDigest, owned.AppliedAt, owned.Binaries, owned.Artifacts, owned.Mode = p.Digest(), plan.Digest, time.Now().UTC(), plan.Binaries, plan.Artifacts, p.Mode
 	if err := writeFile(filepath.Join(l.Root, "plan.json"), renderJSON(plan), 0o600, true); err != nil {
 		return nil, err
 	}
