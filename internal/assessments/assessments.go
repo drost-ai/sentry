@@ -116,7 +116,8 @@ func valid(key string, a contract.Assessment) error {
 	if err := contract.DecodeBytes(data, &contract.Assessment{}); err != nil {
 		return fmt.Errorf("assessment %s does not match the assessment contract: %v", key, err)
 	}
-	if a.AssessmentID != key || a.Format != contract.FormatAssessment || !contract.ValidName(a.Target) || a.RecordedAt.IsZero() || len(a.Citations) == 0 || a.Summary == "" {
+	if a.AssessmentID != key || a.Format != contract.FormatAssessment || !contract.ValidName(a.Target) || a.RecordedAt.IsZero() || len(a.Citations) == 0 || a.Summary == "" ||
+		(a.IncidentID == "") != (a.IncidentRevision == 0) {
 		return fmt.Errorf("assessment %s is not a complete assessment for its key", key)
 	}
 	return nil

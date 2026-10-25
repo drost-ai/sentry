@@ -216,6 +216,8 @@ func validAction(key string, rec *actionRecord) error {
 		return fmt.Errorf("action %s has no creation time or an unknown state %q", key, rec.State)
 	case rec.Origin == "agent_request" && (rec.Request == nil || rec.Request.Target != rec.Target || rec.Request.Type != rec.Type || rec.Request.Mode != rec.Mode):
 		return fmt.Errorf("action %s does not carry the request it was created from", key)
+	case rec.Request != nil && rec.Request.Validate() != nil:
+		return fmt.Errorf("action %s carries an invalid %s request: %v", key, rec.Type, rec.Request.Validate())
 	case rec.Origin == "operator_restore" && (rec.Request != nil || rec.RestoredFrom == ""):
 		return fmt.Errorf("operator-restored action %s is malformed", key)
 	case rec.State == contract.StateDenied && rec.Denial == nil:

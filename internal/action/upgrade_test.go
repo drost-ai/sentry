@@ -348,11 +348,22 @@ func TestUpgradeRefusesInvalidRecordsUnchanged(t *testing.T) {
 		assessmentRaw = append(assessmentRaw, tx.GetRaw("assessments", assessment.AssessmentID)...)
 		return nil
 	})
-	other := contract.NewID("ac")
+	other, halfID := contract.NewID("ac"), contract.NewID("as")
 	withField := func(raw []byte, key string, value any) []byte {
 		var m map[string]any
 		json.Unmarshal(raw, &m)
 		m[key] = value
+		data, _ := json.Marshal(m)
+		return data
+	}
+	// denied makes a copied record a denied attempt, which names no policy.
+	denied := func(raw []byte) []byte {
+		raw = withField(withField(raw, "state", contract.StateDenied), "denial", contract.Denial{Code: contract.ErrDurationExceeded, Message: "fixture"})
+		var m map[string]any
+		json.Unmarshal(raw, &m)
+		for _, k := range []string{"policy_id", "policy_revision", "authorized_at", "expires_at", "impact_basis"} {
+			delete(m, k)
+		}
 		data, _ := json.Marshal(m)
 		return data
 	}
@@ -365,6 +376,8 @@ func TestUpgradeRefusesInvalidRecordsUnchanged(t *testing.T) {
 		{"action under another key", "actions", other, actionRaw, other},
 		{"action with an unknown field", "actions", other, withField(withField(actionRaw, "action_id", other), "extra", 1), other},
 		{"action naming a missing policy revision", "actions", other, withField(withField(actionRaw, "action_id", other), "policy_revision", 99), other},
+		{"action whose request carries the wrong variant", "actions", other, denied(withField(withField(actionRaw, "action_id", other), "request", withVariant(a.Request))), other},
+		{"assessment with half an incident reference", "assessments", halfID, withField(withField(assessmentRaw, "assessment_id", halfID), "incident_id", contract.NewID("in")), halfID},
 		{"idempotency entry of another principal", "action_idempotency", contract.NewID("pr") + "\x00" + a.Request.IdempotencyKey, []byte(`{"action_id":"` + a.ActionID + `","digest":"` + strings.Repeat("0", 64) + `"}`), "idempotency entry"},
 		{"idempotency entry naming a missing action", "action_idempotency", a.Owner + "\x00other-key-0001", []byte(`{"action_id":"` + other + `","digest":"` + strings.Repeat("0", 64) + `"}`), "idempotency entry"},
 		{"empty target configuration", "target_configs", "other-web", []byte("{}"), "other-web"},
@@ -416,6 +429,14 @@ func TestUpgradeRefusesInvalidRecordsUnchanged(t *testing.T) {
 	if err != nil || rep.ActionRequests != 1 || rep.Assessments != 1 || rep.TargetConfigs != 1 {
 		t.Fatalf("upgrade of the valid catalog: %+v %v", rep, err)
 	}
+}
+
+// withVariant returns r carrying an exemption section as well as its deny
+// predicate, which no request type allows.
+func withVariant(r *contract.ActionRequest) *contract.ActionRequest {
+	c := *r
+	c.Exemption = &contract.ExemptionSpec{DenyActionID: contract.NewID("ac"), Predicate: *r.Deny}
+	return &c
 }
 
 func mustJSON(v any) []byte {
