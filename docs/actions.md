@@ -43,11 +43,20 @@ claim. Nothing the agent says can label its own predicate as low impact.
 | Concurrent active controls: per grant, and target-wide across all clients | `concurrent_action_budget_exceeded` |
 | Combined matched fraction of active enforce denies on the target (measured controls only; unknown-impact controls are counted separately, never as zero) | `impact_limit_exceeded` |
 | Actions per hour: per grant, and target-wide (renewals count) | `action_rate_exceeded` |
-| Same idempotency key: same request → same action; different request → conflict | `idempotency_conflict` |
+| Same idempotency key: same request → same action, or the same persisted denial; different request → conflict | `idempotency_conflict` |
 
 Denied requests are preserved as actions in state `denied` with the code
-(the error's `details.action_id`) and audited. A denied attempt does not bind
-its idempotency key.
+(the error's `details.action_id`) and audited.
+
+An idempotency key names one attempt, authorized or denied, and binds to its
+request digest (PF-12 lead decision). Replaying the same request under the
+key returns the same action, or the same persisted denial with the same
+`details.action_id`, without recording anything new, also across restarts.
+Reusing the key for a changed request is `idempotency_conflict` naming the
+original attempt. A new attempt, including a retry after a transient denial
+such as `action_rate_exceeded` or `concurrent_action_budget_exceeded`, needs
+a new key (`TestDeniedAttemptKeepsItsIdempotencyIdentity`,
+`TestIdempotencyAndIntentSurviveRestart`).
 
 Because every check and budget reservation runs in one transaction of the
 single-owner catalog, concurrent clients serialize: six parallel requests from

@@ -526,6 +526,64 @@ func TestOwnershipReleaseAndRedaction(t *testing.T) {
 	}
 }
 
+// PF-12 lead decision: a denied attempt has stable identity. Its key binds
+// to its request digest like an authorized one: replaying the same request
+// returns the same persisted denial and action_id (across restart), reusing
+// the key for a changed request is idempotency_conflict, and a new attempt
+// uses a new key.
+func TestDeniedAttemptKeepsItsIdempotencyIdentity(t *testing.T) {
+	w := newWorld(t, nil, nil)
+	denialOf := func(r reply) (contract.ErrorCode, string) {
+		var e contract.ErrorBody
+		json.Unmarshal(r.body, &e)
+		return e.Error.Code, e.Error.Details["action_id"]
+	}
+	r, _ := w.attempt(t, attempt{token: w.tok("defender"), grant: w.g1, deny: denyPredicate(), duration: 2000, key: "denied-key-0001"})
+	code, id := denialOf(r)
+	if r.status != 403 || code != contract.ErrDurationExceeded || id == "" {
+		t.Fatalf("setup denial: %d %s", r.status, r.body)
+	}
+	denied, err := w.env.Platform.Actions.Get(w.env.Principals["defender"], id)
+	if err != nil || denied.State != contract.StateDenied || denied.Request == nil {
+		t.Fatalf("denied attempt not persisted: %+v %v", denied, err)
+	}
+	actions := func() int {
+		list, err := w.env.Platform.Actions.List(w.env.Principals["defender"], "demo-web", "", 200)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(list)
+	}
+	n := actions()
+	events, _ := w.env.Platform.Actions.Events(w.env.Principals["defender"], id)
+	replay := func(stage string) {
+		t.Helper()
+		r := call(t, w.env, w.tok("defender"), "POST", "/v1/actions", denied.Request)
+		if code, got := denialOf(r); r.status != 403 || code != contract.ErrDurationExceeded || got != id {
+			t.Fatalf("%s: replay of the denied request: %d %s", stage, r.status, r.body)
+		}
+		again, _ := w.env.Platform.Actions.Events(w.env.Principals["defender"], id)
+		if actions() != n || len(again) != len(events) {
+			t.Fatalf("%s: replay recorded a new attempt (%d actions, %d events)", stage, actions(), len(again))
+		}
+	}
+	replay("live")
+	changed := *denied.Request
+	changed.DurationSeconds = 300
+	if r := call(t, w.env, w.tok("defender"), "POST", "/v1/actions", changed); r.code() != contract.ErrIdempotencyConflict {
+		t.Fatalf("changed request under a denied attempt's key: %d %s", r.status, r.body)
+	} else if _, got := denialOf(r); got != id {
+		t.Fatalf("conflict names %s, not the denied attempt %s", got, id)
+	}
+	w.env.StopPlatform()
+	w.env.StartPlatform()
+	replay("after restart")
+	// A new attempt with a new key is decided afresh.
+	if r, a := w.attempt(t, attempt{token: w.tok("defender"), grant: w.g1, deny: denyPredicate(), duration: 300}); r.status != 201 || a.ActionID == id {
+		t.Fatalf("new attempt: %d %s", r.status, r.body)
+	}
+}
+
 func TestIdempotencyAndIntentSurviveRestart(t *testing.T) {
 	w := newWorld(t, nil, nil)
 	r1, a1 := w.attempt(t, attempt{token: w.tok("defender"), grant: w.g1, deny: denyPredicate(), key: "stable-key-0001"})

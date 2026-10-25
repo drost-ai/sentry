@@ -429,6 +429,13 @@ type Denied struct{ *contract.APIError }
 // one catalog transaction, so concurrent requests serialize against shared
 // budgets. A denial is persisted as a denied action (and audited) before the
 // error is returned.
+//
+// An idempotency key names one attempt, authorized or denied, and binds to
+// its request digest. Replaying the same request returns the same action,
+// or the same persisted denial with the same action_id; reusing the key for
+// a different request is idempotency_conflict. A new attempt (including a
+// retry after a transient denial such as a rate or concurrency limit) needs
+// a new key.
 func (s *Service) Create(p contract.Principal, req contract.ActionRequest) (contract.Action, error) {
 	var out contract.Action
 	var denial *contract.APIError
@@ -448,7 +455,15 @@ func (s *Service) Create(p contract.Principal, req contract.ActionRequest) (cont
 			if err != nil {
 				return err
 			}
+			if rec == nil {
+				return fmt.Errorf("idempotency entry names missing action %s", prior.ActionID)
+			}
 			out = rec.Action
+			// A key names one attempt, and its outcome is final: replaying a
+			// denied attempt returns the same persisted denial.
+			if rec.State == contract.StateDenied && rec.Denial != nil {
+				denial = contract.Errorf(rec.Denial.Code, "%s", rec.Denial.Message).WithDetail("action_id", rec.ActionID)
+			}
 			return nil
 		}
 		reqCopy := req
@@ -467,6 +482,9 @@ func (s *Service) Create(p contract.Principal, req contract.ActionRequest) (cont
 				return err
 			}
 			if err := tx.PutRaw(bucketByTarget, rec.Target+"\x00"+rec.ActionID, nil); err != nil {
+				return err
+			}
+			if err := tx.Put(bucketIdem, idemKey, idemEntry{ActionID: rec.ActionID, Digest: digest}); err != nil {
 				return err
 			}
 			if err := tx.Audit(contract.AuditEntry{Principal: p.PrincipalID, Operation: "action.create", Target: req.Target, Subject: rec.ActionID, Outcome: "denied", Code: string(apiErr.Code)}); err != nil {

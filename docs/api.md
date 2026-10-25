@@ -179,7 +179,8 @@ impact limits, insufficient-baseline policy, per-grant and target-wide
 concurrency/rate budgets (one transaction, so concurrent clients cannot evade a
 combined limit), ownership (exemptions and revocations of another owner's
 control need `action.release_others`) and idempotency (same key + same request
-→ same action; same key + different request → `idempotency_conflict`).
+→ same action, or the same persisted denial; same key + different request →
+`idempotency_conflict`).
 
 The action record separates four things: `request` (the client's claim,
 including its prose reason), the authorization outcome (`state`, `denial`),
