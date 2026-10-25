@@ -31,6 +31,7 @@ const (
 	bucketSetHistory  = "policy_set_history"
 	bucketFlags       = "target_action_flags"
 	bucketPreviews    = "impact_previews"
+	bucketRemovals    = "action_removals"
 	defaultDenyStatus = 403
 )
 
@@ -38,6 +39,10 @@ type actionRecord struct {
 	contract.Action
 	EventSeq      int     `json:"event_seq"`
 	ImpactCharged float64 `json:"impact_charged"`
+	// RemovalSet is the first desired-set revision that excludes this
+	// control after it moved to revoking. Only an executor acknowledgment
+	// of that revision or a later one can confirm the removal.
+	RemovalSet uint64 `json:"removal_set_revision,omitempty"`
 }
 
 type policyHead struct {
@@ -162,6 +167,18 @@ func (s *Service) transition(tx *store.Tx, rec *actionRecord, to, actor, reason 
 	if err := putAction(tx, rec); err != nil {
 		return err
 	}
+	// Controls awaiting confirmed removal are indexed per target; bumpSet
+	// stamps their removal revision and Ack consumes the index.
+	removal := rec.Target + "\x00" + rec.ActionID
+	if to == contract.StateRevoking {
+		if err := tx.PutRaw(bucketRemovals, removal, nil); err != nil {
+			return err
+		}
+	} else if from == contract.StateRevoking {
+		if err := tx.Delete(bucketRemovals, removal); err != nil {
+			return err
+		}
+	}
 	data, _ := json.Marshal(contract.ActionEventData{ActionID: rec.ActionID, From: from, To: to, Owner: rec.Owner, Reason: truncate(reason, 256)})
 	_, err := tx.AppendEvent(contract.Event{Type: contract.EventActionTransitioned, Target: rec.Target, Subject: contract.Subject{Kind: "action", ID: rec.ActionID}, Data: data})
 	return err
@@ -199,6 +216,24 @@ func (s *Service) bumpSet(tx *store.Tx, target string, ch changed) (uint64, erro
 	}
 	if err := tx.Put(bucketSetHistory, fmt.Sprintf("%s\x00%016x", target, st.Revision), snap); err != nil {
 		return 0, err
+	}
+	// Every control that moved to revoking since the last revision is
+	// absent from this one for the first time.
+	var unstamped []*actionRecord
+	if err := tx.ForEach(bucketRemovals, target+"\x00", "", func(k string, _ []byte) error {
+		rec, err := getAction(tx, k[len(target)+1:])
+		if err == nil && rec != nil && rec.RemovalSet == 0 {
+			unstamped = append(unstamped, rec)
+		}
+		return err
+	}); err != nil {
+		return 0, err
+	}
+	for _, rec := range unstamped {
+		rec.RemovalSet = st.Revision
+		if err := putAction(tx, rec); err != nil {
+			return 0, err
+		}
 	}
 	data, _ := json.Marshal(map[string]any{"set_revision": st.Revision, "active_policies": len(snap.Policies)})
 	if _, err := tx.AppendEvent(contract.Event{Type: contract.EventPolicySetChanged, Target: target, Subject: contract.Subject{Kind: "policy_set", ID: target, Revision: int(st.Revision)}, Data: data}); err != nil {

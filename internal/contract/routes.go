@@ -93,7 +93,7 @@ var Routes = []Route{
 	{ID: "getPolicySet", Method: "GET", Path: "/v1/executor/policy-set", Roles: []string{RoleExecutor}, Summary: "Desired policy set for the executor's target (long-poll)", Response: PolicySet{}, Status: 200,
 		Query:  []QueryParamDoc{{Name: "after", Description: "Return when the set revision exceeds this value", Type: "integer"}, {Name: "wait", Description: "Seconds to wait (0-30)", Type: "integer"}},
 		Errors: errs()},
-	{ID: "ackPolicySet", Method: "POST", Path: "/v1/executor/acks", Roles: []string{RoleExecutor}, Summary: "Report the installed policy set and per-policy results", Request: ExecutorAck{}, Status: 204, Errors: errs(ErrSchemaViolation, ErrConflict)},
+	{ID: "ackPolicySet", Method: "POST", Path: "/v1/executor/acks", Roles: []string{RoleExecutor}, Summary: "Report the installed policy set and per-policy results", Request: ExecutorAck{}, Status: 204, Errors: errs(ErrSchemaViolation, ErrConflict, ErrStaleRevision)},
 
 	// Admin plane.
 	{ID: "createPrincipal", Method: "POST", Path: "/v1/admin/principals", Roles: adminRoles, Summary: "Create a machine principal and issue its token once", Request: CreatePrincipalRequest{}, Response: IssuedCredential{}, Status: 201, Errors: errs(ErrSchemaViolation, ErrConflict)},

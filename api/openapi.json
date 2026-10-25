@@ -8109,7 +8109,8 @@
             },
             "description": "Conflict",
             "x-error-codes": [
-              "conflict"
+              "conflict",
+              "stale_revision"
             ]
           },
           "413": {

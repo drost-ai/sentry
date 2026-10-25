@@ -74,9 +74,15 @@ type AckOutcome struct {
 }
 
 // Ack records what an executor installed. Applied is the executor's claim
-// that the policy revision is in its table; it is not verification. A
-// control being revoked becomes reverted only when an acknowledged set
-// revision provably excludes it.
+// that the policy revision is in its table; it is not verification.
+//
+// Receipts are fenced by set revision. An executor's acknowledged revision
+// never moves backward: an acknowledgment older than the last one accepted
+// is refused with stale_revision and changes nothing. A per-policy result
+// counts only if the acknowledged revision's recorded snapshot contains that
+// exact action and policy revision. A control being revoked becomes reverted
+// only when the executor acknowledges its removal revision (the first set
+// revision without it) or a later one.
 func (s *Service) Ack(exec contract.Principal, ack contract.ExecutorAck) (AckOutcome, error) {
 	var out AckOutcome
 	if ack.Target != exec.Target {
@@ -91,16 +97,27 @@ func (s *Service) Ack(exec contract.Principal, ack contract.ExecutorAck) (AckOut
 		if ack.SetRevision > current.Revision {
 			return contract.Errorf(contract.ErrConflict, "acknowledged set revision %d does not exist", ack.SetRevision)
 		}
+		var st ExecutorStatus
+		if _, err := tx.Get(bucketExecutors, exec.PrincipalID, &st); err != nil {
+			return err
+		}
+		if !st.LastAck.IsZero() && ack.SetRevision < st.AckedSet {
+			return contract.Errorf(contract.ErrStaleRevision, "acknowledged set revision %d is older than the last acknowledged revision %d", ack.SetRevision, st.AckedSet)
+		}
 		var snap setSnapshot
 		hasSnap, err := tx.Get(bucketSetHistory, fmt.Sprintf("%s\x00%016x", exec.Target, ack.SetRevision), &snap)
 		if err != nil {
 			return err
 		}
-		inSnap := map[string]bool{}
+		inSnap := map[string]int{}
 		for _, p := range snap.Policies {
-			inSnap[p.ActionID] = true
+			inSnap[p.ActionID] = p.Revision
 		}
 		for _, r := range ack.Results {
+			rev, listed := inSnap[r.ActionID]
+			if !hasSnap || !listed || rev != r.Revision {
+				continue // not part of the acknowledged revision; proves nothing
+			}
 			rec, err := getAction(tx, r.ActionID)
 			if err != nil {
 				return err
@@ -132,24 +149,26 @@ func (s *Service) Ack(exec contract.Principal, ack contract.ExecutorAck) (AckOut
 			}
 		}
 		if hasSnap {
-			if err := tx.ForEach(bucketByTarget, exec.Target+"\x00", "", func(k string, _ []byte) error {
+			var removed []*actionRecord
+			if err := tx.ForEach(bucketRemovals, exec.Target+"\x00", "", func(k string, _ []byte) error {
 				rec, err := getAction(tx, k[len(exec.Target)+1:])
 				if err != nil || rec == nil {
 					return err
 				}
-				if rec.State == contract.StateRevoking && !inSnap[rec.ActionID] {
-					if err := s.transition(tx, rec, contract.StateReverted, exec.PrincipalID, fmt.Sprintf("executor installed set revision %d without this policy", ack.SetRevision)); err != nil {
-						return err
-					}
-					out.Reverted = append(out.Reverted, rec.ActionID)
+				if _, listed := inSnap[rec.ActionID]; rec.State == contract.StateRevoking && rec.RemovalSet != 0 && ack.SetRevision >= rec.RemovalSet && !listed {
+					removed = append(removed, rec)
 				}
 				return nil
 			}); err != nil {
 				return err
 			}
+			for _, rec := range removed {
+				if err := s.transition(tx, rec, contract.StateReverted, exec.PrincipalID, fmt.Sprintf("executor installed set revision %d, which excludes this policy from revision %d on", ack.SetRevision, rec.RemovalSet)); err != nil {
+					return err
+				}
+				out.Reverted = append(out.Reverted, rec.ActionID)
+			}
 		}
-		var st ExecutorStatus
-		tx.Get(bucketExecutors, exec.PrincipalID, &st)
 		st.Principal, st.Target, st.LastAck, st.AckedSet, st.GatewayClock = exec.PrincipalID, exec.Target, now, ack.SetRevision, ack.GatewayClock
 		st.SkewMillis = ack.GatewayClock.Sub(now).Milliseconds()
 		return tx.Put(bucketExecutors, exec.PrincipalID, st)

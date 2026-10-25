@@ -73,9 +73,21 @@ and only a new authorized action (renewal) can extend protection.
   denied by that exact policy revision and the control passes. Probes are
   evaluated against the installed policies but never forwarded upstream, and
   their evidence is excluded from detection and impact previews.
-- After revocation (`revoking → reverted`, recorded only when an acknowledged
-  set revision provably excludes the policy) or expiry, a release verification
-  checks that the matching probe is no longer denied.
+- After revocation (`revoking → reverted`) or expiry, a release verification
+  checks that the matching probe is no longer denied. `reverted` is recorded
+  only when the executor acknowledges the control's removal revision (the
+  first set revision without it, stamped when that revision is built) or a
+  later one.
+
+Receipts are fenced by set revision (PF-12 LEAD-02). An executor's
+acknowledged revision never moves backward: an acknowledgment older than the
+last accepted one is refused with `409 stale_revision` and changes nothing,
+and the gateway drops such an obsolete pending receipt and resynchronizes. A
+per-policy result counts only if the acknowledged revision's recorded
+snapshot contains that exact action and policy revision; duplicate receipts
+are idempotent (`TestStaleAckCannotConfirmRevocation`,
+`TestAckResultsAreBoundToTheAcknowledgedSnapshot`,
+`TestGatewayDropsObsoleteReceiptAndResyncs`).
 - Simulate-mode controls report verification `not_applicable`.
 
 Measured in `TestDenyBlocksMatchingTrafficBeforeUpstreamAndIsIndependentlyVerified`

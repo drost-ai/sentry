@@ -318,7 +318,9 @@ func (e *Executor) Run(ctx context.Context) {
 		if e.pendingAck.Load() {
 			if set := e.lastSet.Load(); set != nil {
 				_, results := e.build(*set, nil)
-				if err := e.ack(ctx, *set, results); err == nil {
+				// A stale_revision refusal means the platform already holds
+				// a newer receipt; this one is obsolete.
+				if err := e.ack(ctx, *set, results); err == nil || apiclient.Code(err) == contract.ErrStaleRevision {
 					e.pendingAck.Store(false)
 				}
 			}
@@ -350,9 +352,7 @@ func (e *Executor) Run(ctx context.Context) {
 			e.log.Error("policy set rejected", "error", err.Error())
 			continue
 		}
-		if err := e.ack(ctx, set, results); err != nil {
-			e.pendingAck.Store(true)
-		}
+		e.pendingAck.Store(e.ack(ctx, set, results) != nil)
 	}
 }
 
