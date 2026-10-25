@@ -72,3 +72,28 @@ func TestOpaqueValuesMustMatchTheirProjection(t *testing.T) {
 		}
 	}
 }
+
+// FuzzOpaqueRoundTrip: any captured bytes survive the JSON representation
+// exactly, and the JSON is always valid UTF-8.
+func FuzzOpaqueRoundTrip(f *testing.F) {
+	f.Add("/a?q=1", "value", "trailer")
+	f.Add("/\xff", "a\xfeb", "\xc3")
+	f.Add("/\xed\xa0\x80", "\xef\xbf\xbd", "\x80\x80")
+	f.Fuzz(func(t *testing.T, uri, header, trailer string) {
+		in := HTTPRequest{RequestURI: uri, Headers: map[string][]string{"X": {header, "plain"}}, Trailers: map[string][]string{"T": {trailer}}}
+		data, err := json.Marshal(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !utf8.Valid(data) {
+			t.Fatalf("JSON is not UTF-8: %q", data)
+		}
+		var out HTTPRequest
+		if err := json.Unmarshal(data, &out); err != nil {
+			t.Fatalf("%v: %s", err, data)
+		}
+		if out.RequestURI != uri || out.Headers["X"][0] != header || out.Headers["X"][1] != "plain" || out.Trailers["T"][0] != trailer {
+			t.Fatalf("bytes changed: %q %q %q", out.RequestURI, out.Headers, out.Trailers)
+		}
+	})
+}

@@ -18,9 +18,11 @@ no tokens, request values or bodies.
 """
 
 import argparse
+import base64
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import time
@@ -176,6 +178,15 @@ class Scenario:
             req["deny"] = deny
         return preview, req
 
+    @staticmethod
+    def denial(fn):
+        """The APIError fn raised, or None if it succeeded."""
+        try:
+            fn()
+        except APIError as err:
+            return err
+        return None
+
     def expect_denied(self, cid, fn, code, acceptance):
         try:
             fn()
@@ -252,6 +263,19 @@ class Scenario:
         names = {h.get("name") for h in feats["headers"]}
         self.check("features.marker_header_visible_by_name", "x-synthetic-scanner" in names and "search" in feats["path"]["route_ids"], "", ["E01-A05"])
         self.expect_denied("authz.raw_read_requires_capability", lambda: self.defender_b.raw_access(scan_obs["evidence_id"], "not granted"), "raw_read_not_granted", ["E01-A05", "E01-A07"])
+        # Accepted obs-text header bytes are stored exactly (PF-12 LEAD-07),
+        # sent over a raw socket because HTTP libraries normalize them.
+        marker = f"opaque-{self.run_id}"
+        host, port = self.profile["gateway"]["listen"].rsplit(":", 1)
+        with socket.create_connection((host, int(port)), timeout=10) as conn:
+            conn.sendall(b"GET /api/search?q=opaque HTTP/1.1\r\nHost: demo.example\r\nX-Fixture-Marker: " + marker.encode() + b"\r\nX-Opaque: a\xfeb\r\nConnection: close\r\n\r\n")
+            while conn.recv(65536):
+                pass
+        opaque_obs, opaque_raw = self.wait("opaque observation", lambda: self.find_observation(marker), 20)
+        oreq = opaque_raw["record"]["http"]["request"]
+        exact = {(o["field"], o.get("name")): base64.b64decode(o["base64"]) for o in oreq.get("opaque_values", [])}
+        self.check("capture.opaque_header_bytes_exact", exact.get(("header", "X-Opaque")) == b"a\xfeb" and oreq["headers"]["X-Opaque"] == ["a\ufffdb"] and opaque_obs["completeness"]["status"] == "complete",
+                   f"opaque_values={sorted(k[1] for k in exact)} completeness={opaque_obs['completeness']['status']}", ["E01-A02"])
 
         # 4. Standing grant (issued once by the admin through drostctl).
         grants = self.defender.grants()
@@ -296,7 +320,15 @@ class Scenario:
 
         # 6. Negative authority and harmful in-grant cases (grant unchanged).
         _, too_long = self.action_request(deny, 901, cite, key_label="long")
-        self.expect_denied("authz.duration_out_of_grant", lambda: self.defender.create_action(too_long), "duration_exceeded", ["E01-A07"])
+        first = self.denial(lambda: self.defender.create_action(too_long))
+        self.check("authz.duration_out_of_grant", first is not None and first.code == "duration_exceeded", f"{first.status} {first.code}" if first else "accepted", ["E01-A07"])
+        # A denied attempt keeps its identity (PF-12 lead decision): the same
+        # request under its key replays the same denial and action_id.
+        denied_id = (first.body.get("details") or {}).get("action_id") if first else None
+        again = self.denial(lambda: self.defender.create_action(too_long))
+        self.check("idempotency.denied_attempt_replays_same_denial", denied_id is not None and again is not None and again.code == "duration_exceeded" and (again.body.get("details") or {}).get("action_id") == denied_id,
+                   f"action_id {denied_id}", ["E01-A11"])
+        self.expect_denied("idempotency.denied_key_rejects_changed_request", lambda: self.defender.create_action(dict(too_long, duration_seconds=300)), "idempotency_conflict", ["E01-A11"])
         _, forged = self.action_request(deny, 300, cite, key_label="forged")
         forged["grant_id"] = "gr_" + "a" * 26
         self.expect_denied("authz.forged_grant", lambda: self.defender.create_action(forged), "no_grant", ["E01-A07"])
