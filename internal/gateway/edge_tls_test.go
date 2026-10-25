@@ -667,3 +667,43 @@ func TestGracefulShutdownFinishesHTTP2Stream(t *testing.T) {
 	}
 	_ = x509.NewCertPool
 }
+
+// Pipelined HTTP/1.1 requests on one keep-alive TLS connection stay separate
+// transactions, answered in order, with consecutive stream sequences.
+func TestHTTP1PipeliningKeepsRequestBoundaries(t *testing.T) {
+	e := newTLSEdge(t)
+	c, err := tls.Dial("tcp", e.env.ListenerAddr("edge-tls"), e.pki.ClientConfig("http/1.1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	var batch bytes.Buffer
+	for i := 0; i < 3; i++ {
+		body := strings.Repeat(fmt.Sprint(i), 10+i)
+		fmt.Fprintf(&batch, "POST /upload HTTP/1.1\r\nHost: localhost\r\n%s: pipe-%d\r\nContent-Length: %d\r\n\r\n%s", markerHeader, i, len(body), body)
+	}
+	c.Write(batch.Bytes())
+	br := bufio.NewReader(c)
+	for i := 0; i < 3; i++ {
+		resp, err := http.ReadResponse(br, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out struct {
+			Bytes int `json:"bytes"`
+		}
+		json.NewDecoder(resp.Body).Decode(&out)
+		resp.Body.Close()
+		if out.Bytes != 10+i {
+			t.Fatalf("response %d answered %d bytes", i, out.Bytes)
+		}
+	}
+	conn := ""
+	for i := 0; i < 3; i++ {
+		rec := recordByMarker(t, e.env, fmt.Sprintf("pipe-%d", i))
+		if rec.HTTP.StreamSeq != i+1 || rec.HTTP.Request.Body.Received != int64(10+i) || (conn != "" && rec.HTTP.Connection.ConnectionID != conn) {
+			t.Fatalf("pipelined %d: seq %d body %+v conn %s", i, rec.HTTP.StreamSeq, rec.HTTP.Request.Body, rec.HTTP.Connection.ConnectionID)
+		}
+		conn = rec.HTTP.Connection.ConnectionID
+	}
+}
