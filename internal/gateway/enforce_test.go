@@ -373,10 +373,13 @@ func TestGatewayRestartWithPlatformDownKeepsBoundedEnforcement(t *testing.T) {
 	}
 	// A tampered cache is discarded rather than trusted.
 	e.env.StopGateway()
-	cache := filepath.Join(e.env.Dir, "gateway-state", "policy-cache.json")
-	data, _ := os.ReadFile(cache)
-	tampered := bytes.Replace(data, []byte(`"expires_at":"`), []byte(`"expires_at":"2`), 1)
-	os.WriteFile(cache, tampered, 0o600)
+	cache := filepath.Join(e.env.Dir, "gateway-state", "policy-cache.sealed")
+	data, err := os.ReadFile(cache)
+	if err != nil || len(data) < 64 {
+		t.Fatalf("sealed cache: %v (%d bytes)", err, len(data))
+	}
+	data[len(data)/2] ^= 0x01
+	os.WriteFile(cache, data, 0o600)
 	e.env.StartGateway()
 	if !e.env.Gateway.Executor.Stats.CacheRejected.Load() {
 		t.Fatal("tampered cache accepted")

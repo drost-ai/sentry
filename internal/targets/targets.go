@@ -4,11 +4,27 @@
 package targets
 
 import (
+	"encoding/json"
+	"fmt"
+	"strconv"
+
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/store"
 )
 
 const bucket = "target_configs"
+
+// stored is the catalog form of a configuration. Labeled samples can carry
+// real header and query values (a benign client's credentials, for
+// example), so they are sealed and bound to the target and revision.
+type stored struct {
+	contract.TargetConfig
+	SealedSamples []byte `json:"sealed_samples,omitempty"`
+}
+
+func samplesContext(target string, revision int) string {
+	return "target-samples/" + target + "/" + strconv.Itoa(revision)
+}
 
 // Default returns the configuration used before an admin sets one: no
 // approved routes, nothing protected and conservative limits.
@@ -26,13 +42,23 @@ func Default(target string) contract.TargetConfig {
 
 // Get returns the current configuration (or the default) inside tx.
 func Get(tx *store.Tx, target string) (contract.TargetConfig, error) {
-	var cfg contract.TargetConfig
-	found, err := tx.Get(bucket, target, &cfg)
+	var rec stored
+	found, err := tx.Get(bucket, target, &rec)
 	if err != nil {
-		return cfg, err
+		return rec.TargetConfig, err
 	}
 	if !found {
 		return Default(target), nil
+	}
+	cfg := rec.TargetConfig
+	if rec.SealedSamples != nil {
+		data, err := tx.OpenValue(samplesContext(cfg.Target, cfg.Revision), rec.SealedSamples, 1<<22)
+		if err != nil {
+			return cfg, fmt.Errorf("target %s samples failed authentication: %w", target, err)
+		}
+		if err := json.Unmarshal(data, &cfg.Samples); err != nil {
+			return cfg, err
+		}
 	}
 	return cfg, nil
 }
@@ -62,7 +88,16 @@ func Put(tx *store.Tx, admin contract.Principal, cfg contract.TargetConfig) (con
 	if cfg.Samples == nil {
 		cfg.Samples = []contract.CanarySample{}
 	}
-	if err := tx.Put(bucket, cfg.Target, cfg); err != nil {
+	data, err := json.Marshal(cfg.Samples)
+	if err != nil {
+		return cfg, err
+	}
+	rec := stored{TargetConfig: cfg}
+	rec.Samples = nil
+	if rec.SealedSamples, err = tx.SealValue(samplesContext(cfg.Target, cfg.Revision), data); err != nil {
+		return cfg, err
+	}
+	if err := tx.Put(bucket, cfg.Target, rec); err != nil {
 		return cfg, err
 	}
 	return cfg, tx.Audit(contract.AuditEntry{Principal: admin.PrincipalID, Operation: "target.configure", Target: cfg.Target, Outcome: "allowed"})

@@ -51,8 +51,8 @@ The platform's expiry sweep records `expired` in the ledger separately.
 | Situation | Behavior |
 | --- | --- |
 | Platform unreachable | Installed controls stay enforced until their leases end; new controls, revocations and rollbacks take effect when the executor reconnects |
-| Gateway restart, platform down | The integrity-protected policy cache (MAC under the spool key) is reloaded with its pinned local deadlines; nothing is extended (`TestGatewayRestartWithPlatformDownKeepsBoundedEnforcement`) |
-| Cache fails its MAC | Discarded and reported; no controls are enforced until the platform is reachable again |
+| Gateway restart, platform down | The sealed policy cache (authenticated encryption under the spool key, bound to the target) is reloaded with its pinned local deadlines; nothing is extended (`TestGatewayRestartWithPlatformDownKeepsBoundedEnforcement`) |
+| Cache fails authentication | Discarded and reported; no controls are enforced until the platform is reachable again |
 | Platform restart | Desired sets, action states and policy revisions are durable; executors reconnect and resync |
 | Gateway applied a set but its acknowledgment was lost | The cached set is acknowledged after restart or on the next set change; the action is applied exactly once (`TestApplyBeforeReceiptReconcilesWithoutDuplicates`) |
 | No acknowledgment within 30 s | The action becomes `outcome_unknown`; a later acknowledgment moves it to `applied` (`TestLostAcknowledgmentsBecomeOutcomeUnknownThenReconcile`) |

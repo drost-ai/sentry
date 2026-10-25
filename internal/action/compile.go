@@ -12,7 +12,6 @@ package action
 
 import (
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"strings"
@@ -24,11 +23,11 @@ import (
 )
 
 // PredicateDigest identifies a (type, target, predicate) proposal so a cited
-// preview can be matched to the action request.
-func PredicateDigest(actionType, target string, deny *contract.RequestPredicate, exemption *contract.ExemptionSpec) string {
+// preview can be matched to the action request. It is keyed by the
+// installation, so a stored digest cannot confirm a guessed literal.
+func PredicateDigest(st *store.Store, actionType, target string, deny *contract.RequestPredicate, exemption *contract.ExemptionSpec) string {
 	data, _ := json.Marshal(map[string]any{"type": actionType, "target": target, "deny": deny, "exemption": exemption})
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
+	return st.MAC([]byte("action-predicate"), data)
 }
 
 func newSalt() string {

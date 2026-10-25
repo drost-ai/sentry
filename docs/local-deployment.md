@@ -82,7 +82,7 @@ secrets/gateway/   spool.key, probe.key, producer.token, executor.token (gateway
 secrets/clients/   admin.token, <client>.token, <client>.grant.json (operator and clients)
 config/            platform.json, gateway.json
 platform-state/    catalog.db, blobs/          (encrypted evidence)
-gateway-state/     spool.db, open/, sealed/, policy-cache.json
+gateway-state/     spool.db, open/, sealed/, policy-cache.sealed
 logs/, run/        process logs (no secrets), pid records
 owned.json         ownership manifest; plan.json  last applied plan
 ```

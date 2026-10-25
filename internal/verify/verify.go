@@ -13,6 +13,7 @@ package verify
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -312,14 +313,14 @@ func (v *Verifier) send(ctx context.Context, cfg contract.TargetConfig, p probeR
 	}
 	req, err := http.NewRequestWithContext(ctx, p.method, strings.TrimRight(cfg.ProbeBaseURL, "/")+uri, nil)
 	if err != nil {
-		obs.Error = truncate(err.Error(), 200)
+		obs.Error = "probe request could not be built"
 		return obs
 	}
 	req.Header = p.headers.Clone()
 	req.Header.Set(probe.Header, probe.Sign(v.key, id, p.expected, p.method, uri, cfg.Target, time.Now()))
 	resp, err := v.client.Do(req)
 	if err != nil {
-		obs.Error = truncate(err.Error(), 200)
+		obs.Error = probeError(err)
 		return obs
 	}
 	io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
@@ -336,6 +337,17 @@ func (v *Verifier) send(ctx context.Context, cfg contract.TargetConfig, p probeR
 		obs.Passed = resp.StatusCode == http.StatusNoContent && obs.SentryDecision == "probe_pass_not_forwarded"
 	}
 	return obs
+}
+
+// probeError describes a transport failure without the request URL, which
+// carries the probe's path and query: values resolved from evidence or
+// predicate literals that must not be stored in the action record.
+func probeError(err error) string {
+	var uerr *url.Error
+	if errors.As(err, &uerr) {
+		err = uerr.Err
+	}
+	return truncate(err.Error(), 200)
 }
 
 func truncate(s string, n int) string {

@@ -2,8 +2,6 @@ package action
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -43,6 +41,10 @@ type actionRecord struct {
 	// control after it moved to revoking. Only an executor acknowledgment
 	// of that revision or a later one can confirm the removal.
 	RemovalSet uint64 `json:"removal_set_revision,omitempty"`
+	// SealedRequest holds the client's request (predicate literals, reason,
+	// citations) under authenticated encryption bound to the action ID. The
+	// stored record carries no plaintext request.
+	SealedRequest []byte `json:"sealed_request,omitempty"`
 }
 
 type policyHead struct {
@@ -117,6 +119,17 @@ func (s *Service) notify(c changed) {
 	}
 }
 
+// Sealing contexts bind ciphertext to the record it belongs to, so a value
+// moved to another record fails authentication.
+func requestContext(actionID string) string { return "action-request/" + actionID }
+
+func policyContext(policyID string, revision int) string {
+	return fmt.Sprintf("gateway-policy/%s/%d", policyID, revision)
+}
+
+// maxSealedRecord bounds a sealed request or policy when opened.
+const maxSealedRecord = 1 << 20
+
 func getAction(tx *store.Tx, id string) (*actionRecord, error) {
 	var rec actionRecord
 	found, err := tx.Get(bucketActions, id, &rec)
@@ -126,11 +139,37 @@ func getAction(tx *store.Tx, id string) (*actionRecord, error) {
 	if !found {
 		return nil, nil
 	}
+	if rec.SealedRequest != nil {
+		data, err := tx.OpenValue(requestContext(rec.ActionID), rec.SealedRequest, maxSealedRecord)
+		if err != nil {
+			return nil, fmt.Errorf("action %s request failed authentication: %w", id, err)
+		}
+		var req contract.ActionRequest
+		if err := json.Unmarshal(data, &req); err != nil {
+			return nil, err
+		}
+		rec.Request = &req
+	}
 	return &rec, nil
 }
 
+// putAction stores rec with its request sealed. A request never changes
+// after creation, so it is sealed once and the ciphertext reused.
 func putAction(tx *store.Tx, rec *actionRecord) error {
-	if err := tx.Put(bucketActions, rec.ActionID, rec); err != nil {
+	stored := *rec
+	if rec.Request != nil {
+		if rec.SealedRequest == nil {
+			data, err := json.Marshal(rec.Request)
+			if err != nil {
+				return err
+			}
+			if rec.SealedRequest, err = tx.SealValue(requestContext(rec.ActionID), data); err != nil {
+				return err
+			}
+		}
+		stored.SealedRequest, stored.Request = rec.SealedRequest, nil
+	}
+	if err := tx.Put(bucketActions, rec.ActionID, &stored); err != nil {
 		return err
 	}
 	key := rec.Target + "\x00" + rec.ActionID
@@ -259,11 +298,12 @@ func flagsFor(tx *store.Tx, target string) (targetFlags, error) {
 	return f, err
 }
 
-// requestDigest is the idempotency digest of an action request.
-func requestDigest(r *contract.ActionRequest) string {
+// requestDigest is the idempotency digest of an action request: a keyed
+// digest, so the catalog never holds an unkeyed hash of predicate literals
+// that a low-entropy guess could confirm.
+func requestDigest(st *store.Store, r *contract.ActionRequest) string {
 	data, _ := json.Marshal(r)
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
+	return st.MAC([]byte("action-request"), data)
 }
 
 // Preview computes and stores an impact preview. It has no traffic effect.
@@ -308,7 +348,7 @@ func capabilityFor(actionType string) string {
 // compileProposal compiles a deny or exemption. For exemptions it also
 // returns the deny action being carved from.
 func (s *Service) compileProposal(tx *store.Tx, cfg contract.TargetConfig, actionType string, deny *contract.RequestPredicate, ex *contract.ExemptionSpec) (impactInput, *actionRecord, error) {
-	in := impactInput{actionType: actionType, digest: PredicateDigest(actionType, cfg.Target, deny, ex)}
+	in := impactInput{actionType: actionType, digest: PredicateDigest(tx.Store(), actionType, cfg.Target, deny, ex)}
 	var err error
 	switch actionType {
 	case contract.ActionRequestDeny:
@@ -344,15 +384,38 @@ func currentPolicy(tx *store.Tx, policyID string) (contract.GatewayPolicy, error
 		}
 		return contract.GatewayPolicy{}, err
 	}
-	var pol contract.GatewayPolicy
-	_, err := tx.Get(bucketPolicyRevs, fmt.Sprintf("%s\x00%08d", policyID, head.Revision), &pol)
+	pol, _, err := policyRevision(tx, policyID, head.Revision)
 	return pol, err
 }
 
+// policyRevision opens a stored policy revision. Compiled predicates can
+// carry evidence-derived values (the path behind an opaque handle, salted
+// digests of literals), so revisions are stored sealed.
 func policyRevision(tx *store.Tx, policyID string, revision int) (contract.GatewayPolicy, bool, error) {
 	var pol contract.GatewayPolicy
-	found, err := tx.Get(bucketPolicyRevs, fmt.Sprintf("%s\x00%08d", policyID, revision), &pol)
-	return pol, found, err
+	raw := tx.GetRaw(bucketPolicyRevs, fmt.Sprintf("%s\x00%08d", policyID, revision))
+	if raw == nil {
+		return pol, false, nil
+	}
+	data, err := tx.OpenValue(policyContext(policyID, revision), raw, maxSealedRecord)
+	if err != nil {
+		return pol, false, fmt.Errorf("policy %s revision %d failed authentication: %w", policyID, revision, err)
+	}
+	return pol, true, json.Unmarshal(data, &pol)
+}
+
+// SavePolicyRevision stores a compiled policy revision sealed and bound to
+// its policy ID and revision.
+func SavePolicyRevision(tx *store.Tx, pol contract.GatewayPolicy) error {
+	data, err := json.Marshal(pol)
+	if err != nil {
+		return err
+	}
+	sealed, err := tx.SealValue(policyContext(pol.PolicyID, pol.Revision), data)
+	if err != nil {
+		return err
+	}
+	return tx.PutRaw(bucketPolicyRevs, fmt.Sprintf("%s\x00%08d", pol.PolicyID, pol.Revision), sealed)
 }
 
 // Denied is returned with a denial; the denied attempt is persisted and its
@@ -369,7 +432,7 @@ func (s *Service) Create(p contract.Principal, req contract.ActionRequest) (cont
 	ch := changed{}
 	err := s.store.Update(func(tx *store.Tx) error {
 		now := s.now()
-		digest := requestDigest(&req)
+		digest := requestDigest(s.store, &req)
 		idemKey := p.PrincipalID + "\x00" + req.IdempotencyKey
 		var prior idemEntry
 		if found, err := tx.Get(bucketIdem, idemKey, &prior); err != nil {
@@ -593,7 +656,7 @@ func (s *Service) authorize(tx *store.Tx, p contract.Principal, rec *actionRecor
 	if err := pol.Validate(); err != nil {
 		return contract.Errorf(contract.ErrPolicyInvalid, "%s", err.Error())
 	}
-	if err := tx.Put(bucketPolicyRevs, fmt.Sprintf("%s\x00%08d", policyID, revision), pol); err != nil {
+	if err := SavePolicyRevision(tx, pol); err != nil {
 		return deny(err)
 	}
 	if err := tx.Put(bucketPolicies, policyID, policyHead{PolicyID: policyID, Revision: revision, ActionID: rec.ActionID, Owner: p.PrincipalID, Target: req.Target}); err != nil {

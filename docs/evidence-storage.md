@@ -78,6 +78,40 @@ body digest. `TestSeededSecretsStayOutOfStateFiles` seeds markers in the
 URI, an `Authorization` header and bodies, then scans every file in the state
 directory for the markers and their SHA-256 digests.
 
+### Actions, policies and target configuration (PF-12 LEAD-05)
+
+Values that enter through actions and configuration get the same custody as
+evidence. Each is sealed with `Tx.SealValue` (a fresh data key under the
+master key, AES-256-GCM) and bound to its record, so ciphertext moved to
+another record fails authentication:
+
+| Stored value | Sealing context | Why it is sensitive |
+| --- | --- | --- |
+| Action request (predicate literals, reason, citations) | `action-request/<action_id>` | Equality literals can be secrets |
+| Compiled policy revision | `gateway-policy/<policy_id>/<revision>` | A path handle resolves to the private path; literal digests are salted but brute-forceable for low-entropy values |
+| Target labeled samples | `target-samples/<target>/<revision>` | Operator samples can carry real header and query values |
+
+Only safe metadata stays in plaintext: IDs, states, owners, timestamps, set
+revisions, impact counts and keyed digests. `request_digest` and
+`predicate_digest` are HMACs under an installation subkey (64 hex
+characters), not unkeyed hashes of the request. Verification probe errors are
+stored without the request URL. Free-text revocation and recovery reasons are
+audit metadata kept in plaintext; they must not carry evidence values.
+
+On the gateway, the installed policy set is cached in `policy-cache.sealed`,
+sealed under the spool key and bound to the target; the v1 MAC-only plaintext
+`policy-cache.json` is never read and is removed at start-up. Records written
+by earlier builds remain as written (they are still readable) until they are
+rewritten; a state directory created before this change can hold plaintext
+from that period.
+
+`TestActionAndPolicyValuesStayEncryptedAtRest` seeds a predicate literal, a
+private path used only through its opaque handle, an operator sample value
+and an action reason, drives authorization, compilation, gateway
+installation, verification probes, release and a restart of both processes,
+and scans every state file and log for the markers. Against the previous
+build it finds all four in `catalog.db` and the path in the gateway cache.
+
 ## Journal and checkpoints
 
 - The journal is an append-only bucket keyed by sequence. Every state change

@@ -37,7 +37,7 @@ func TestPlanUsesCallerTransactionDuringCatalogGrowth(t *testing.T) {
 	polID := contract.NewID("po")
 	act := contract.Action{Type: contract.ActionRequestDeny, PolicyID: polID, PolicyRevision: 1, Request: &contract.ActionRequest{Deny: &contract.RequestPredicate{Methods: []string{"GET"}}}}
 	if err = st.Update(func(tx *store.Tx) error {
-		return tx.Put("policy_revisions", fmt.Sprintf("%s\x00%08d", polID, 1), contract.GatewayPolicy{PolicyID: polID, Revision: 1})
+		return action.SavePolicyRevision(tx, contract.GatewayPolicy{PolicyID: polID, Revision: 1})
 	}); err != nil {
 		t.Fatal(err)
 	}

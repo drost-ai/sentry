@@ -10,16 +10,15 @@
 // unreachable. The local deadline is the earlier of the absolute expiry and
 // the remaining lease measured from the platform's clock at fetch time, so
 // clock skew can shorten but never extend a control. The installed set is
-// cached (with an integrity MAC) so enforcement survives a gateway restart
-// while the platform is down; a cache that fails its MAC is discarded and
-// reported, never trusted.
+// cached so enforcement survives a gateway restart while the platform is
+// down. Policies can carry evidence-derived values (the path behind an
+// opaque handle), so the cache is sealed with authenticated encryption under
+// the spool key and bound to the target; a cache that fails authentication
+// is discarded and reported, never trusted.
 package executor
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,7 +37,7 @@ import (
 	"github.com/drost-ai/sentry/internal/seal"
 )
 
-const cacheFormat = "drost.sentry.policy-cache.v1"
+const cacheFormat = "drost.sentry.policy-cache.v2"
 
 type activePolicy struct {
 	pol         contract.GatewayPolicy
@@ -70,7 +69,7 @@ type Executor struct {
 	target     string
 	client     *apiclient.Client
 	cachePath  string
-	macKey     []byte
+	key        *seal.Key
 	log        *slog.Logger
 	now        func() time.Time
 	current    atomic.Pointer[table]
@@ -79,10 +78,10 @@ type Executor struct {
 	Stats      Stats
 }
 
-// New creates an executor. key is the gateway spool key (used only for the
-// cache MAC subkey).
+// New creates an executor. key is the gateway spool key (it seals the
+// policy cache).
 func New(target string, client *apiclient.Client, stateDir string, key *seal.Key, log *slog.Logger) *Executor {
-	e := &Executor{target: target, client: client, cachePath: filepath.Join(stateDir, "policy-cache.json"), macKey: key.Subkey(seal.PurposeMAC), log: log, now: time.Now}
+	e := &Executor{target: target, client: client, cachePath: filepath.Join(stateDir, "policy-cache.sealed"), key: key, log: log, now: time.Now}
 	e.current.Store(&table{})
 	return e
 }
@@ -92,21 +91,22 @@ type cacheFile struct {
 	Target    string                  `json:"target"`
 	Set       contract.PolicySet      `json:"set"`
 	Deadlines map[string][2]time.Time `json:"deadlines"`
-	MAC       string                  `json:"mac"`
 }
 
-func (e *Executor) cacheMAC(c cacheFile) string {
-	c.MAC = ""
-	data, _ := json.Marshal(c)
-	m := hmac.New(sha256.New, e.macKey)
-	m.Write(data)
-	return hex.EncodeToString(m.Sum(nil))
-}
+func (e *Executor) cacheContext() string { return cacheFormat + "/" + e.target }
+
+// maxCache bounds the opened cache (256 policies of bounded size).
+const maxCache = 8 << 20
 
 // LoadCache installs the cached set from a previous run, minus anything
 // already expired, so enforcement continues while the platform is
 // unreachable. The cached set is acknowledged on the next connection.
 func (e *Executor) LoadCache() error {
+	// The v1 cache (policy-cache.json) was MAC-protected plaintext. It is
+	// never read; it is removed so the policies it held do not stay on disk.
+	if err := os.Remove(filepath.Join(filepath.Dir(e.cachePath), "policy-cache.json")); err == nil {
+		e.log.Warn("removed the legacy plaintext policy cache; the sealed cache replaces it")
+	}
 	data, err := os.ReadFile(e.cachePath)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -115,9 +115,13 @@ func (e *Executor) LoadCache() error {
 		return err
 	}
 	var c cacheFile
-	if err := json.Unmarshal(data, &c); err != nil || c.Format != cacheFormat || c.Target != e.target || !hmac.Equal([]byte(c.MAC), []byte(e.cacheMAC(c))) {
+	plain, err := seal.OpenBytes(e.key, e.cacheContext(), data, maxCache)
+	if err == nil {
+		err = json.Unmarshal(plain, &c)
+	}
+	if err != nil || c.Format != cacheFormat || c.Target != e.target {
 		e.Stats.CacheRejected.Store(true)
-		e.log.Error("policy cache failed integrity check; discarded until the platform is reachable")
+		e.log.Error("policy cache failed authentication; discarded until the platform is reachable")
 		return nil
 	}
 	t, _ := e.build(c.Set, c.Deadlines)
@@ -206,9 +210,7 @@ func (e *Executor) Apply(set contract.PolicySet) ([]contract.PolicyApplyResult, 
 	for _, ap := range append(append([]activePolicy{}, t.denies...), t.exempts...) {
 		deadlines[ap.pol.PolicyID] = [2]time.Time{ap.notBefore, ap.localExpiry}
 	}
-	c := cacheFile{Format: cacheFormat, Target: e.target, Set: set, Deadlines: deadlines}
-	c.MAC = e.cacheMAC(c)
-	if err := writeAtomic(e.cachePath, c); err != nil {
+	if err := e.writeCache(cacheFile{Format: cacheFormat, Target: e.target, Set: set, Deadlines: deadlines}); err != nil {
 		// Enforce anyway; a missing cache only matters after a restart
 		// while the platform is down.
 		e.log.Error("policy cache write failed", "error_class", fmt.Sprintf("%T", err))
@@ -225,11 +227,19 @@ func (e *Executor) Apply(set contract.PolicySet) ([]contract.PolicyApplyResult, 
 	return results, nil
 }
 
-func writeAtomic(path string, v any) error {
-	data, err := json.Marshal(v)
+func (e *Executor) writeCache(c cacheFile) error {
+	plain, err := json.Marshal(c)
 	if err != nil {
 		return err
 	}
+	sealed, err := seal.SealBytes(e.key, e.cacheContext(), plain)
+	if err != nil {
+		return err
+	}
+	return writeAtomic(e.cachePath, sealed)
+}
+
+func writeAtomic(path string, data []byte) error {
 	tmp := path + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {

@@ -365,7 +365,7 @@ func (s *Service) RestorePolicySet(admin contract.Principal, target string, revi
 				Owner: admin.PrincipalID, Origin: "operator_restore", RestoredFrom: w.ActionID, CreatedAt: now, ClaimNotice: contract.ActionClaimNotice,
 			}}
 			restored.ActionID = rec.ActionID
-			if err := tx.Put(bucketPolicyRevs, fmt.Sprintf("%s\x00%08d", policyID, restored.Revision), restored); err != nil {
+			if err := SavePolicyRevision(tx, restored); err != nil {
 				return err
 			}
 			if err := tx.Put(bucketPolicies, policyID, policyHead{PolicyID: policyID, Revision: restored.Revision, ActionID: rec.ActionID, Owner: admin.PrincipalID, Target: target}); err != nil {
