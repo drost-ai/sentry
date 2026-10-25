@@ -1127,6 +1127,12 @@
             "minimum": 0,
             "type": "integer"
           },
+          "matcher": {
+            "enum": [
+              "drost.sentry.body-matcher.v1"
+            ],
+            "type": "string"
+          },
           "mode": {
             "enum": [
               "pre_forward"
@@ -1167,6 +1173,7 @@
           "decided_at",
           "inspected_bytes",
           "limit_bytes",
+          "matcher",
           "mode",
           "representation",
           "results",
@@ -1707,6 +1714,12 @@
             "maxItems": 8,
             "type": "array"
           },
+          "matcher": {
+            "enum": [
+              "drost.sentry.body-matcher.v1"
+            ],
+            "type": "string"
+          },
           "max_inspect_bytes": {
             "maximum": 1048576,
             "minimum": 1,
@@ -1740,6 +1753,7 @@
           }
         },
         "required": [
+          "matcher",
           "max_inspect_bytes",
           "mode",
           "on_indeterminate",

@@ -18,6 +18,12 @@
           "minimum": 0,
           "type": "integer"
         },
+        "matcher": {
+          "enum": [
+            "drost.sentry.body-matcher.v1"
+          ],
+          "type": "string"
+        },
         "mode": {
           "enum": [
             "pre_forward"
@@ -58,6 +64,7 @@
         "decided_at",
         "inspected_bytes",
         "limit_bytes",
+        "matcher",
         "mode",
         "representation",
         "results",

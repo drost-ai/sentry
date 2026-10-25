@@ -54,7 +54,7 @@ instead of being accepted and ignored.
 | Evidence | `evidence.protocol_stream`, `evidence.transport_capture` | unavailable | Decrypted pre-parser streams and packets are not captured |
 | Detection | `detection.qualified_source_grouping` | implemented | EC-04 ([detection](detection.md#source-grouping-e02)) |
 | API | `api.transactions` | implemented | EC-07 |
-| API | `api.body_features` | unavailable | EC-08 |
+| API | `api.body_features` | implemented | EC-08: body traits, fragment and form-field handles ([actions](actions.md#body-features-e02)) |
 | Actions | `actions.source_predicate` | implemented | EC-04 ([actions](actions.md#source-controls-e02)) |
 | Actions | `actions.body_content_patch` | unavailable | EC-09 (request-predicate v2) |
 | Actions | `actions.multi_gateway_rollout` | unavailable | EC-11 |

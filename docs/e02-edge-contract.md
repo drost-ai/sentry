@@ -255,12 +255,22 @@ fails visibly; nothing installs a partial predicate.
   case-sensitive or ASCII case-insensitive. The clause matches if any literal
   occurs in the inspected bytes.
 - `pattern`: optionally one RE2 expression (Go `regexp/syntax`, at most 256
-  bytes, at most 2,000 compiled instructions, no repetition count above 100)
-  evaluated over the inspected bytes as UTF-8 text; invalid UTF-8 makes the
-  pattern indeterminate. RE2 has no backreferences or lookaround and runs in
-  linear time; anything it cannot compile is rejected before installation.
+  bytes, at most 2,000 compiled instructions, no repetition count above 100,
+  and compiled instructions × `max_inspect_bytes` at most 2^24) evaluated
+  over the inspected bytes as UTF-8 text; invalid UTF-8 makes the pattern
+  indeterminate (a multi-byte character cut by the end of an incomplete
+  prefix is not invalid). RE2 has no backreferences or lookaround and runs in
+  time linear in both the program and the input, about 5 ns per
+  instruction-byte on the development host, so the product bound keeps one
+  pattern's worst case near 90 ms there (ED-16). Anything outside these bounds
+  is rejected before installation. A pattern that asserts on the following
+  byte (`$`, `\z`, `\b`, `\B`) and matches only at the end of an incomplete
+  prefix is indeterminate.
 - Matching runs over the contiguous inspected prefix, so a literal split
-  across network reads or segments matches.
+  across network reads or segments matches. The semantics are versioned as
+  matcher `drost.sentry.body-matcher.v1` (package `bodymatch`), carried in
+  every compiled body clause and inspection record; a gateway rejects a
+  matcher version it does not implement.
 - `max_inspect_bytes`: at most the target's limit (default 64 KiB, ceiling
   1 MiB) and the grant's `max_body_inspect_bytes`.
 - Outcomes: `match`, `no_match`, `indeterminate` with a reason:
@@ -292,15 +302,20 @@ hidden holds.
 
 ### 4.4 Body features
 
-`request-features` gains `body`: representation, content type, received and
-inspected sizes, completeness, class and traits (as in E01), `encoding`,
-`form_fields` (name + value handle for `application/x-www-form-urlencoded`
-bodies within the inspection bound, using the form adapter only for
-features), and `fragments`: opaque `body_fragment` handles for substrings
-that triggered trait detectors, so an agent can build a body predicate
-without raw access. Handles are target-scoped and resolve only at compile time
-inside the platform; their values, compiled patterns and literals are sealed
-at rest.
+`request-features` (feature_version 2) gains `body`: representation, content
+type, received and inspected sizes, completeness, class and traits (as in
+E01), `content_encoding`, `form_fields` (name + value handle for
+`application/x-www-form-urlencoded` bodies within the inspection bound,
+using the form adapter only for features), and `fragments`: opaque
+`body_fragment` handles for substrings that triggered trait detectors, so an
+agent can build a body predicate without raw access. A body with a content
+coding other than identity gets no traits, fragments or form fields. A
+fragment is the detector's match extended right to a delimiter (ASCII space
+or control, `&`) and, if shorter than 4 bytes, left; at most 64 bytes, 4 per
+trait, 16 in all. A form value handle compiles to the field's `name=value`
+bytes as sent (ED-17). Handles are target-scoped and resolve only at compile
+time inside the platform, only as body literals; their values, compiled
+patterns and literals are sealed at rest.
 
 ## 5. Executor rollout
 
@@ -388,3 +403,5 @@ Provisional semantic-evidence permission: acting on open evidence requires
 | ED-13 (EC-04) | A source clause evaluated against evidence resolved under another trust rule or revision is indeterminate and counts as matched in impact | The platform cannot tell how an earlier rule's identities resolve now; unknown is not zero |
 | ED-14 (EC-07) | Segments double from 64 KiB to 1 MiB, and live state commits in each segment's own spool transaction | Fixed 64 KiB segments with a separate state write ran a 64 MiB upload at about 1.2 MB/s; doubling keeps first evidence small and large streams at tens of records |
 | ED-15 (EC-07) | Live publication is on by default only for gateway-config v2 | v1 configurations keep E01's one-record-per-transaction behavior exactly |
+| ED-16 (EC-08) | Body patterns are bounded by compiled instructions × `max_inspect_bytes` ≤ 2^24, besides the 2,000-instruction cap | A 2,000-instruction pattern over 1 MiB took 11 s on the development host; the product bound keeps the worst accepted case near 50–90 ms |
+| ED-17 (EC-08) | A form value handle compiles to the field's `name=value` bytes as sent, not the decoded value | Body clauses match payload bytes; a decoded value would not occur in them |

@@ -76,6 +76,18 @@ const (
 	InspectResourcesExhausted  = "inspection_resources_exhausted"
 	InspectNotInspected        = "not_inspected"
 
+	// Why inspection stopped reading the body.
+	InspectStopEnd       = "end_of_body"
+	InspectStopLimit     = "limit_reached"
+	InspectStopDeadline  = "deadline"
+	InspectStopAborted   = "client_aborted"
+	InspectStopResources = "resources_exhausted"
+	InspectStopNotRead   = "not_read"
+
+	// BodyMatcherVersion names the matching semantics of compiled body
+	// clauses (package bodymatch). A gateway rejects other versions.
+	BodyMatcherVersion = "drost.sentry.body-matcher.v1"
+
 	// RepresentationPayloadBytes is the only body representation in E02.
 	RepresentationPayloadBytes = "payload_bytes.v1"
 	// InspectModePreForward is the only inspection mode in E02.
@@ -87,6 +99,7 @@ const (
 type BodyInspection struct {
 	Mode           string                `json:"mode" schema:"enum=pre_forward"`
 	Representation string                `json:"representation" schema:"enum=payload_bytes.v1"`
+	Matcher        string                `json:"matcher" schema:"enum=drost.sentry.body-matcher.v1"`
 	InspectedBytes int64                 `json:"inspected_bytes" schema:"min=0"`
 	LimitBytes     int64                 `json:"limit_bytes" schema:"min=0"`
 	BodyComplete   bool                  `json:"body_complete_within_limit"`

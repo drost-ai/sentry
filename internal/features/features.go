@@ -14,6 +14,7 @@ import (
 	"crypto/sha256"
 	"encoding/base32"
 	"mime"
+	"net/url"
 	"regexp"
 	"sort"
 	"strings"
@@ -24,8 +25,9 @@ import (
 	"github.com/drost-ai/sentry/internal/store"
 )
 
-// Version of the feature derivation.
-const Version = 1
+// Version of the feature derivation. Version 2 (E02) adds the body
+// representation, content encoding, fragment handles and form fields.
+const Version = 2
 
 // BodyInspectBytes bounds body trait inspection. It limits decision and
 // projection work only; capture always retains the full body.
@@ -34,6 +36,11 @@ const BodyInspectBytes = 64 << 10
 // Bounds on projected fields per request.
 const (
 	maxFields = 64
+	// Body fragments: at most maxFragments in all and fragmentsPerTrait per
+	// trait, each at most maxFragmentBytes.
+	maxFragments      = 16
+	fragmentsPerTrait = 4
+	maxFragmentBytes  = 64
 )
 
 const (
@@ -49,6 +56,11 @@ const (
 	KindQueryValue  = "query_value"
 	KindHeaderName  = "header_name"
 	KindQueryName   = "query_name"
+	// Body handles (E02) resolve only as body clause literals: a fragment to
+	// its bytes, a form value to the field's name=value bytes as sent.
+	KindBodyFragment  = contract.BodyFragmentHandleKind
+	KindBodyFormValue = contract.BodyFormValueHandleKind
+	KindBodyFormName  = "body_form_name"
 )
 
 var lowerB32 = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
@@ -232,12 +244,15 @@ func Derive(tx *store.Tx, rec *contract.ProducerRecord, evidenceID string, cfg c
 	}
 
 	body := h.Request.Body
-	f.Body = contract.BodyFeature{Received: body.Received, Complete: body.Complete, Class: "empty"}
+	f.Body = contract.BodyFeature{Received: body.Received, Complete: body.Complete, Class: "empty",
+		Representation: contract.RepresentationPayloadBytes, Partial: h.Stage == contract.StageOpen}
 	if ct := firstHeader(h.Request.Headers, "Content-Type"); ct != "" {
 		if mt, _, err := mime.ParseMediaType(ct); err == nil && mediaTypeRE.MatchString(mt) {
 			f.Body.ContentType = mt
 		}
 	}
+	encoding := contentEncoding(h.Request.Headers["Content-Encoding"])
+	f.Body.Encoding = encoding
 	if body.Retained > 0 {
 		prefix, err := tx.RecordBodyPrefix(evidenceID, rec, contract.PartRequestBody, BodyInspectBytes)
 		if err != nil {
@@ -246,9 +261,163 @@ func Derive(tx *store.Tx, rec *contract.ProducerRecord, evidenceID string, cfg c
 		s := Shape(string(prefix))
 		f.Body.Inspected = int64(len(prefix))
 		f.Body.Class = s.Class
-		f.Body.ShellMeta, f.Body.SQLMeta, f.Body.Traversal = s.ShellMeta, s.SQLMeta, s.PathTraversal
+		// Encoded bytes have no meaningful traits for payload_bytes.v1.
+		if encoding == "" || encoding == "identity" {
+			f.Body.ShellMeta, f.Body.SQLMeta, f.Body.Traversal = s.ShellMeta, s.SQLMeta, s.PathTraversal
+			if f.Body.Fragments, err = fragments(tx, target, prefix); err != nil {
+				return f, err
+			}
+			if f.Body.ContentType == "application/x-www-form-urlencoded" {
+				whole := body.Complete && body.Retained == body.Received && int64(len(prefix)) == body.Retained
+				if f.Body.FormFields, f.Body.FormTruncated, err = formFields(tx, target, prefix, whole); err != nil {
+					return f, err
+				}
+			}
+		}
 	}
 	return f, nil
+}
+
+// contentEncoding normalizes Content-Encoding values to a lower-case comma
+// list ("unrecognized" when it exceeds the projected length).
+func contentEncoding(values []string) string {
+	var codings []string
+	for _, v := range values {
+		for _, c := range strings.Split(v, ",") {
+			if c = strings.ToLower(strings.TrimSpace(c)); c != "" {
+				codings = append(codings, c)
+			}
+		}
+	}
+	out := strings.Join(codings, ",")
+	if len(out) > 64 || !codingsRE.MatchString(out) && out != "" {
+		return "unrecognized"
+	}
+	return out
+}
+
+var codingsRE = regexp.MustCompile(`^[a-z0-9!#$%&'*+.^_|~,-]+$`)
+
+// fragmentTraits are the trait detectors whose matched substrings become
+// body fragment handles.
+var fragmentTraits = []struct {
+	trait string
+	re    *regexp.Regexp
+}{
+	{"shell_metacharacters", shellRE},
+	{"sql_metacharacters", sqlRE},
+	{"path_traversal", traversalRE},
+	{"markup_metacharacters", markupRE},
+}
+
+// fragments registers handles for substrings of the inspected prefix that
+// triggered a trait detector. A fragment is the matched bytes extended to
+// the right up to a delimiter (ASCII space or control, '&') and, if still
+// shorter than a body literal's minimum, to the left; at most
+// maxFragmentBytes. The bytes stay sealed behind the handle.
+func fragments(tx *store.Tx, target string, prefix []byte) ([]contract.BodyFragment, error) {
+	var out []contract.BodyFragment
+	seen := map[string]bool{}
+	for _, t := range fragmentTraits {
+		n := 0
+		for _, loc := range t.re.FindAllIndex(prefix, 64) {
+			if n == fragmentsPerTrait || len(out) == maxFragments {
+				break
+			}
+			start, end := extendFragment(prefix, loc[0], loc[1])
+			if end-start < contract.MinBodyLiteralBytes || seen[t.trait+"\x00"+string(prefix[start:end])] {
+				continue
+			}
+			seen[t.trait+"\x00"+string(prefix[start:end])] = true
+			h, err := register(tx, target, KindBodyFragment, "", string(prefix[start:end]))
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, contract.BodyFragment{Handle: h, Trait: t.trait, Offset: int64(start), Length: end - start})
+			n++
+		}
+	}
+	return out, nil
+}
+
+func extendFragment(b []byte, start, end int) (int, int) {
+	delim := func(c byte) bool { return c <= ' ' || c == '&' || c == 0x7f }
+	for end < len(b) && end-start < maxFragmentBytes && !delim(b[end]) {
+		end++
+	}
+	for end-start < contract.MinBodyLiteralBytes && start > 0 && !delim(b[start-1]) {
+		start--
+	}
+	return start, min(end, start+maxFragmentBytes)
+}
+
+// formFields projects application/x-www-form-urlencoded fields within the
+// inspected prefix (the form adapter is used for features only; body
+// clauses match payload bytes). When the prefix is not the whole body, the
+// last, possibly cut, field is dropped and the list is marked truncated.
+// Names are shown when safe, otherwise as handles; each value is a handle
+// whose literal is the field's name=value bytes as sent, and its shape
+// describes the decoded value (or the raw value when its percent-encoding
+// is invalid).
+func formFields(tx *store.Tx, target string, prefix []byte, whole bool) ([]contract.FieldFeature, bool, error) {
+	pairs, truncated := splitForm(string(prefix), whole)
+	out := []contract.FieldFeature{}
+	occurrence := map[string]int{}
+	for _, p := range pairs {
+		occurrence[p.name]++
+		ff := contract.FieldFeature{Repeated: occurrence[p.name], Shape: Shape(p.value)}
+		var err error
+		if p.nameDecoded && queryNameRE.MatchString(p.name) {
+			ff.Name = p.name
+		} else if ff.NameHandle, err = register(tx, target, KindBodyFormName, "", p.name); err != nil {
+			return nil, false, err
+		}
+		if ff.ValueHandle, err = register(tx, target, KindBodyFormValue, p.name, p.raw); err != nil {
+			return nil, false, err
+		}
+		out = append(out, ff)
+	}
+	return out, truncated, nil
+}
+
+// formPair is one application/x-www-form-urlencoded field.
+type formPair struct {
+	raw         string // name=value as sent
+	name, value string // decoded, or raw where the percent-encoding is invalid
+	nameDecoded bool
+}
+
+// splitForm splits form data into at most maxFields fields. When data is
+// not the whole body, the last field may be cut and is dropped.
+func splitForm(data string, whole bool) ([]formPair, bool) {
+	truncated := false
+	if !whole {
+		truncated = true
+		if i := strings.LastIndexByte(data, '&'); i >= 0 {
+			data = data[:i]
+		} else {
+			data = ""
+		}
+	}
+	var out []formPair
+	for _, raw := range strings.Split(data, "&") {
+		if raw == "" {
+			continue
+		}
+		if len(out) == maxFields {
+			return out, true
+		}
+		rawName, rawValue, _ := strings.Cut(raw, "=")
+		p := formPair{raw: raw, name: rawName, value: rawValue}
+		if name, err := url.QueryUnescape(rawName); err == nil {
+			p.name, p.nameDecoded = name, true
+		}
+		if value, err := url.QueryUnescape(rawValue); err == nil {
+			p.value = value
+		}
+		out = append(out, p)
+	}
+	return out, truncated
 }
 
 // sourceFeature projects the client identity (E02).

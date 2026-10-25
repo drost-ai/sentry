@@ -238,3 +238,33 @@ of qualified client network sources, ANDed with the other clauses.
 - A qualified IP is a network source, not a person: NAT and shared addresses
   are possible, and incidents state it.
 
+
+## Body features (E02)
+
+Request features (`feature_version` 2) describe the first 64 KiB of each
+request body as `payload_bytes.v1` (bytes after transfer decoding, before any
+content decoding) for every agent with a grant on the target. No body byte is
+disclosed; reading the bytes still needs `evidence.raw_read` and is audited.
+
+- `body.class` and the trait flags, as in E01, plus `content_encoding`. A body
+  with a content coding other than identity gets no traits, fragments or form
+  fields: its bytes are not the payload.
+- `body.fragments`: for each trait detector (shell, SQL, path traversal,
+  markup), up to 4 substrings that tripped it, at most 16 in all. A fragment
+  is the matched bytes extended to the right up to a delimiter (ASCII space or
+  control byte, `&`) and, when still shorter than 4 bytes, to the left; at most
+  64 bytes. Each is an opaque handle with its trait, offset and length.
+- `body.form_fields`, for `application/x-www-form-urlencoded`: at most 64
+  fields in order, each with its occurrence number (duplicates are separate
+  entries), the name when it is a safe token (otherwise a name handle), a
+  value handle and the shape of the decoded value (of the raw value when its
+  percent-encoding is invalid). When the body is longer than the projected
+  prefix the last, possibly cut, field is dropped and `form_fields_truncated`
+  is set. The form adapter is used for features only; body clauses match
+  payload bytes.
+- Handles are HMACs under a platform key, scoped to the target: the same bytes
+  on the same target give the same handle, so agents can correlate requests,
+  but a handle neither reveals its bytes nor resolves for another target. A
+  handle is usable only as a body clause literal, where a fragment handle
+  stands for its bytes and a form value handle for the field's `name=value`
+  bytes as sent. The values behind handles are sealed at rest.

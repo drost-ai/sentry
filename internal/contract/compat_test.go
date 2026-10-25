@@ -200,6 +200,11 @@ func TestSourceAndBodyClauseBounds(t *testing.T) {
 	if err := ok.Validate(); err != nil {
 		t.Fatal(err)
 	}
+	small := ok
+	small.Pattern = `[a-z]{1,100}[0-9]{1,100}zz`
+	if err := small.Validate(); err != nil {
+		t.Fatalf("pattern within the cost bound at 1 KiB: %v", err)
+	}
 	for name, mutate := range map[string]func(b *BodyClause){
 		"short literal":     func(b *BodyClause) { b.Literals[0].Text = "abc" },
 		"long literal":      func(b *BodyClause) { b.Literals[0].Text = strings.Repeat("a", 257) },
@@ -218,6 +223,9 @@ func TestSourceAndBodyClauseBounds(t *testing.T) {
 		"nested blowup":     func(b *BodyClause) { b.Pattern = `((a{100}){100}){100}` },
 		"pattern length":    func(b *BodyClause) { b.Pattern = strings.Repeat("a", 257) },
 		"program size":      func(b *BodyClause) { b.Pattern = `(?:[a-z]{100}){30}` },
+		"matching cost": func(b *BodyClause) {
+			b.Pattern, b.MaxInspectBytes = `[a-z]{1,100}[0-9]{1,100}zz`, CeilingMaxInspectBytes
+		},
 	} {
 		b := ok
 		b.Literals = append([]BodyLiteral(nil), ok.Literals...)
@@ -229,7 +237,7 @@ func TestSourceAndBodyClauseBounds(t *testing.T) {
 }
 
 func TestCompiledLanguageGating(t *testing.T) {
-	body := &CompiledBody{Representation: RepresentationPayloadBytes, Mode: InspectModePreForward, Literals: []CompiledLiteral{{Base64: "YWJjZA=="}}, MaxInspectBytes: 1024, OnIndeterminate: BodyIndeterminateDeny}
+	body := &CompiledBody{Representation: RepresentationPayloadBytes, Matcher: BodyMatcherVersion, Mode: InspectModePreForward, Literals: []CompiledLiteral{{Base64: "YWJjZA=="}}, MaxInspectBytes: 1024, OnIndeterminate: BodyIndeterminateDeny}
 	if err := (&CompiledMatch{Language: PolicyLanguageVersion, Methods: []string{"POST"}, Body: body, OnIndeterminate: "match"}).Validate(); err == nil {
 		t.Error("v1 language with a body clause accepted")
 	}
@@ -238,6 +246,11 @@ func TestCompiledLanguageGating(t *testing.T) {
 	}
 	if err := (&CompiledMatch{Language: PolicyLanguageV2, Body: body, OnIndeterminate: "match"}).Validate(); err != nil {
 		t.Fatal(err)
+	}
+	unknown := *body
+	unknown.Matcher = "drost.sentry.body-matcher.v2"
+	if err := (&CompiledMatch{Language: PolicyLanguageV2, Body: &unknown, OnIndeterminate: "match"}).Validate(); err == nil {
+		t.Error("unknown body matcher version accepted")
 	}
 	src := &CompiledSource{Prefixes: []string{"192.0.2.0/24"}, TrustRule: "edge-l7", TrustRevision: 2}
 	if err := (&CompiledMatch{Language: PolicyLanguageV2, Source: src, OnIndeterminate: "match"}).Validate(); err != nil {

@@ -1,10 +1,12 @@
-// Package policy evaluates compiled metadata predicates
-// (drost.sentry.metadata-predicate.v1) against a request. The same code runs
-// in the gateway request path and in the platform's impact preview, so a
-// preview and the enforcing gateway can never disagree about what matches.
+// Package policy evaluates compiled predicates
+// (drost.sentry.metadata-predicate.v1 and request-predicate.v2) against a
+// request. The same code runs in the gateway request path and in the
+// platform's impact preview, so a preview and the enforcing gateway can never
+// disagree about what matches.
 //
-// Evaluation is bounded and linear: no regular expressions, no code, no
-// network or storage access.
+// Metadata evaluation is bounded and linear: no regular expressions, no
+// code, no network or storage access. A body clause is evaluated by package
+// bodymatch over the inspected body prefix the caller supplies.
 package policy
 
 import (
@@ -15,6 +17,7 @@ import (
 	"net/netip"
 	"strings"
 
+	"github.com/drost-ai/sentry/internal/bodymatch"
 	"github.com/drost-ai/sentry/internal/contract"
 )
 
@@ -25,6 +28,9 @@ type Request struct {
 	Query   contract.QueryResult
 	Headers http.Header
 	Client  Client
+	// Body is the inspected request body; nil when it was not inspected,
+	// which makes a body clause indeterminate (not_inspected).
+	Body *bodymatch.Body
 }
 
 // Client is the qualified client network source of a request, as resolved
@@ -71,9 +77,54 @@ const (
 	Indeterminate
 )
 
-// Evaluate returns the raw outcome; ApplyIndeterminate turns Indeterminate
-// into a decision using the policy's declared on_indeterminate.
+// Detail is an evaluation together with the body clause's own result.
+type Detail struct {
+	Outcome Outcome
+	// Body is the body clause's result; nil when the policy has no body
+	// clause or its metadata clauses already ruled the request out.
+	Body *bodymatch.Result
+	// BodyPassed: the body was indeterminate and the clause's
+	// on_indeterminate is pass, so the policy does not apply.
+	BodyPassed bool
+}
+
+// Evaluate returns the raw outcome; Matches turns Indeterminate into a
+// decision using the policy's declared on_indeterminate.
 func Evaluate(m *contract.CompiledMatch, r *Request) Outcome {
+	return EvaluateDetail(m, r).Outcome
+}
+
+// EvaluateDetail evaluates the metadata clauses and then, unless they ruled
+// the request out, the body clause. A body clause that is indeterminate
+// makes the policy indeterminate, except that on_indeterminate pass makes it
+// not apply.
+func EvaluateDetail(m *contract.CompiledMatch, r *Request) Detail {
+	out := MetadataOutcome(m, r)
+	if out == NoMatch || m.Body == nil {
+		return Detail{Outcome: out}
+	}
+	res := bodymatch.Result{Outcome: contract.InspectIndeterminate, Reason: contract.InspectNotInspected}
+	if r.Body != nil {
+		if bm, err := bodymatch.For(m.Body); err == nil {
+			res = bm.Match(r.Body)
+		}
+	}
+	d := Detail{Outcome: out, Body: &res}
+	switch res.Outcome {
+	case contract.InspectNoMatch:
+		d.Outcome = NoMatch
+	case contract.InspectIndeterminate:
+		if m.Body.OnIndeterminate == contract.BodyIndeterminatePass {
+			d.Outcome, d.BodyPassed = NoMatch, true
+		} else {
+			d.Outcome = Indeterminate
+		}
+	}
+	return d
+}
+
+// MetadataOutcome evaluates every clause except the body clause.
+func MetadataOutcome(m *contract.CompiledMatch, r *Request) Outcome {
 	indeterminate := false
 	if len(m.Methods) > 0 {
 		found := false

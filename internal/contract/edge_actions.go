@@ -66,12 +66,17 @@ func ParseSourcePrefix(s string) (netip.Prefix, error) {
 
 // Body clause bounds.
 const (
-	MaxBodyLiterals         = 8
-	MinBodyLiteralBytes     = 4
-	MaxBodyLiteralBytes     = 256
-	MaxBodyPatternBytes     = 256
-	MaxBodyPatternInsts     = 2000
-	MaxBodyPatternRepeat    = 100
+	MaxBodyLiterals      = 8
+	MinBodyLiteralBytes  = 4
+	MaxBodyLiteralBytes  = 256
+	MaxBodyPatternBytes  = 256
+	MaxBodyPatternInsts  = 2000
+	MaxBodyPatternRepeat = 100
+	// MaxBodyPatternCost bounds compiled instructions times inspected
+	// bytes: RE2 runs in time linear in both (about 5 ns per
+	// instruction-byte measured on the development host), so this keeps
+	// one pattern's worst case near 90 ms there.
+	MaxBodyPatternCost      = 1 << 24
 	DefaultMaxInspectBytes  = 64 << 10
 	CeilingMaxInspectBytes  = 1 << 20
 	BodyIndeterminateDeny   = "deny"
@@ -163,13 +168,13 @@ func (b *BodyClause) Validate() error {
 			return fmt.Errorf("body literal %d text must be printable ASCII; use base64 for other bytes", i)
 		}
 	}
-	if b.Pattern != "" {
-		if err := CheckBodyPattern(b.Pattern, b.PatternCaseInsensitive); err != nil {
-			return err
-		}
-	}
 	if b.MaxInspectBytes < 1 || b.MaxInspectBytes > CeilingMaxInspectBytes {
 		return fmt.Errorf("max_inspect_bytes must be within 1-%d", CeilingMaxInspectBytes)
+	}
+	if b.Pattern != "" {
+		if err := CheckBodyPattern(b.Pattern, b.PatternCaseInsensitive, b.MaxInspectBytes); err != nil {
+			return err
+		}
 	}
 	switch b.OnIndeterminate {
 	case "", BodyIndeterminateDeny, BodyIndeterminatePass:
@@ -181,9 +186,10 @@ func (b *BodyClause) Validate() error {
 
 // CheckBodyPattern accepts only RE2 expressions within the body pattern
 // bounds: at most MaxBodyPatternBytes, no repetition count above
-// MaxBodyPatternRepeat and at most MaxBodyPatternInsts compiled instructions.
-// RE2 has no backreferences or lookaround and matches in linear time.
-func CheckBodyPattern(pattern string, caseInsensitive bool) error {
+// MaxBodyPatternRepeat, at most MaxBodyPatternInsts compiled instructions,
+// and instructions times maxInspect at most MaxBodyPatternCost. RE2 has no
+// backreferences or lookaround and matches in linear time.
+func CheckBodyPattern(pattern string, caseInsensitive bool, maxInspect int64) error {
 	if len(pattern) > MaxBodyPatternBytes {
 		return fmt.Errorf("body pattern exceeds %d bytes", MaxBodyPatternBytes)
 	}
@@ -204,6 +210,10 @@ func CheckBodyPattern(pattern string, caseInsensitive bool) error {
 	}
 	if len(prog.Inst) > MaxBodyPatternInsts {
 		return fmt.Errorf("body pattern compiles to %d instructions; at most %d", len(prog.Inst), MaxBodyPatternInsts)
+	}
+	if cost := int64(len(prog.Inst)) * maxInspect; cost > MaxBodyPatternCost {
+		return fmt.Errorf("body pattern compiles to %d instructions; with max_inspect_bytes %d that exceeds the matching cost bound (at most %d instructions)",
+			len(prog.Inst), maxInspect, MaxBodyPatternCost/maxInspect)
 	}
 	return nil
 }
@@ -246,6 +256,7 @@ type CompiledLiteral struct {
 // CompiledBody is the gateway form of a body clause.
 type CompiledBody struct {
 	Representation         string            `json:"representation" schema:"enum=payload_bytes.v1"`
+	Matcher                string            `json:"matcher" schema:"enum=drost.sentry.body-matcher.v1"`
 	Mode                   string            `json:"mode" schema:"enum=pre_forward"`
 	Literals               []CompiledLiteral `json:"literals,omitempty" schema:"maxItems=8"`
 	Pattern                string            `json:"pattern,omitempty" schema:"maxLength=256"`
@@ -259,6 +270,9 @@ func (b *CompiledBody) Validate() error {
 	if b.Representation != RepresentationPayloadBytes || b.Mode != InspectModePreForward {
 		return errors.New("unsupported body representation or inspection mode")
 	}
+	if b.Matcher != BodyMatcherVersion {
+		return fmt.Errorf("unsupported body matcher %q", b.Matcher)
+	}
 	if len(b.Literals) == 0 && b.Pattern == "" {
 		return errors.New("compiled body clause has no literal or pattern")
 	}
@@ -268,13 +282,13 @@ func (b *CompiledBody) Validate() error {
 			return errors.New("compiled body literal is malformed or out of bounds")
 		}
 	}
-	if b.Pattern != "" {
-		if err := CheckBodyPattern(b.Pattern, b.PatternCaseInsensitive); err != nil {
-			return err
-		}
-	}
 	if b.MaxInspectBytes < 1 || b.MaxInspectBytes > CeilingMaxInspectBytes {
 		return errors.New("compiled max_inspect_bytes is out of bounds")
+	}
+	if b.Pattern != "" {
+		if err := CheckBodyPattern(b.Pattern, b.PatternCaseInsensitive, b.MaxInspectBytes); err != nil {
+			return err
+		}
 	}
 	if b.OnIndeterminate != BodyIndeterminateDeny && b.OnIndeterminate != BodyIndeterminatePass {
 		return errors.New("compiled on_indeterminate must be deny or pass")
