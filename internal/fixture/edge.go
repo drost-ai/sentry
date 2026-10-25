@@ -2,14 +2,19 @@ package fixture
 
 import (
 	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/binary"
+	"encoding/hex"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -216,3 +221,105 @@ func (p *L7Proxy) Addr() string { return p.ln.Addr().String() }
 
 // Close stops the proxy.
 func (p *L7Proxy) Close() error { return p.srv.Close() }
+
+// Ingress receipt modes.
+const (
+	ReceiptNormal      = "normal"
+	ReceiptForge       = "forge"        // sign with a wrong secret
+	ReceiptMissing     = "missing"      // send no receipt
+	ReceiptRepeatID    = "repeat_id"    // reuse the previous receipt ID (correctly signed)
+	ReceiptOtherTarget = "other_target" // sign for another target
+)
+
+// Ingress is an HTTP reverse proxy that selects one of its named backends
+// per request and returns an authenticated attempt receipt naming it (a
+// simulation of a retained ingress controller that cooperates with the
+// gateway). The receipt binds the target, the gateway's request ID and
+// attempt, the receipt ID, backend and asserted pod UID.
+type Ingress struct {
+	target   string
+	secret   []byte
+	backends []IngressBackend
+	mode     atomic.Value
+	next     atomic.Uint64
+	lastID   atomic.Value
+	srv      *http.Server
+	ln       net.Listener
+}
+
+// IngressBackend is one backend behind the ingress.
+type IngressBackend struct {
+	Name   string
+	Addr   string
+	PodUID string
+}
+
+// NewIngress listens on listen.
+func NewIngress(listen, target string, secret []byte, backends []IngressBackend) (*Ingress, error) {
+	ln, err := net.Listen("tcp", listen)
+	if err != nil {
+		return nil, err
+	}
+	in := &Ingress{target: target, secret: secret, backends: backends, ln: ln}
+	in.mode.Store(ReceiptNormal)
+	in.lastID.Store("")
+	tr := &http.Transport{Proxy: nil, DisableCompression: true}
+	in.srv = &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b := in.backends[int(in.next.Add(1)-1)%len(in.backends)]
+		u := &url.URL{Scheme: "http", Host: b.Addr}
+		rp := &httputil.ReverseProxy{Rewrite: func(pr *httputil.ProxyRequest) { pr.SetURL(u); pr.Out.Host = pr.In.Host }, Transport: tr,
+			ModifyResponse: func(resp *http.Response) error {
+				in.receipt(resp.Header, r, b)
+				return nil
+			}}
+		rp.ServeHTTP(w, r)
+	})}
+	go in.srv.Serve(ln)
+	return in, nil
+}
+
+func (in *Ingress) receipt(h http.Header, r *http.Request, b IngressBackend) {
+	mode := in.mode.Load().(string)
+	if mode == ReceiptMissing {
+		return
+	}
+	id := fmt.Sprintf("rc-%d-%d", time.Now().UnixNano(), in.next.Load())
+	if mode == ReceiptRepeatID {
+		if prev := in.lastID.Load().(string); prev != "" {
+			id = prev
+		}
+	}
+	if mode == ReceiptNormal || mode == ReceiptRepeatID {
+		in.lastID.Store(id)
+	}
+	secret, target := in.secret, in.target
+	switch mode {
+	case ReceiptForge:
+		secret = []byte("not-the-shared-ingress-receipt-secret")
+	case ReceiptOtherTarget:
+		target = "other-web"
+	}
+	attempt, _ := strconv.Atoi(r.Header.Get("Sentry-Attempt"))
+	ts := time.Now().Unix()
+	mac := receiptMAC(secret, target, r.Header.Get("Sentry-Request-Id"), attempt, id, b.Name, b.PodUID, ts)
+	h.Set("Sentry-Ingress-Receipt", fmt.Sprintf("v1;id=%s;backend=%s;pod_uid=%s;ts=%d;mac=%s", id, b.Name, b.PodUID, ts, mac))
+}
+
+// receiptMAC is the ingress side of the receipt protocol (the gateway's
+// verifier computes the same).
+func receiptMAC(secret []byte, target, requestID string, attempt int, id, backend, podUID string, ts int64) string {
+	m := hmac.New(sha256.New, secret)
+	for _, part := range []string{"drost.sentry.ingress-receipt.v1", target, requestID, strconv.Itoa(attempt), id, backend, podUID, strconv.FormatInt(ts, 10)} {
+		fmt.Fprintf(m, "%d:%s", len(part), part)
+	}
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+// SetMode changes how later receipts are produced.
+func (in *Ingress) SetMode(mode string) { in.mode.Store(mode) }
+
+// Addr is the ingress listening address.
+func (in *Ingress) Addr() string { return in.ln.Addr().String() }
+
+// Close stops the ingress.
+func (in *Ingress) Close() error { return in.srv.Close() }

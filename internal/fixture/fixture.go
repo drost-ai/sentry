@@ -39,6 +39,8 @@ type Received struct {
 	Host         string    `json:"host"`
 	Upgrade      string    `json:"upgrade,omitempty"`
 	Trailers     int       `json:"trailers,omitempty"`
+	RequestID    string    `json:"sentry_request_id,omitempty"`
+	Attempt      string    `json:"sentry_attempt,omitempty"`
 }
 
 // App is the fixture application.
@@ -59,6 +61,7 @@ func (a *App) record(r *http.Request, bodyBytes int64) {
 		Seq: a.seq, At: time.Now().UTC(), Method: r.Method, Path: r.URL.Path, RawQuery: r.URL.RawQuery, Marker: r.Header.Get("X-Fixture-Marker"),
 		BodyBytes: bodyBytes, RemoteAddr: r.RemoteAddr, ForwardedFor: r.Header.Get("X-Forwarded-For"),
 		Proto: r.Proto, Host: r.Host, Upgrade: r.Header.Get("Upgrade"), Trailers: len(r.Trailer),
+		RequestID: r.Header.Get("Sentry-Request-Id"), Attempt: r.Header.Get("Sentry-Attempt"),
 	})
 	if len(a.received) > 10000 {
 		a.received = a.received[len(a.received)-10000:]

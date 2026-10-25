@@ -95,6 +95,9 @@ type Stats struct {
 	Probes        atomic.Int64
 	SealFailures  atomic.Int64
 	LastSealNanos atomic.Int64
+	// InvalidRecords counts records that failed the gateway's own contract
+	// check before sealing (the platform would refuse them).
+	InvalidRecords atomic.Int64
 }
 
 // Middleware wraps the upstream proxy.
@@ -172,6 +175,10 @@ type txState struct {
 	origin    string
 	reason    string
 	respMods  []string
+	// attempts is the highest attempt number used; attemptLog holds every
+	// observed attempt (at most 16).
+	attempts   int
+	attemptLog []contract.AttemptRecord
 }
 
 // ModifyResponse is the reverse proxy's response hook: unless passAltSvc,
@@ -180,6 +187,9 @@ type txState struct {
 // gateway. The gateway itself never offers HTTP/3.
 func ModifyResponse(passAltSvc bool) func(*http.Response) error {
 	return func(resp *http.Response) error {
+		// The client's response carries the gateway's request ID (set by
+		// ServeHTTP); an upstream cannot supply or replace it.
+		resp.Header.Del(RequestIDHeader)
 		if passAltSvc || len(resp.Header.Values("Alt-Svc")) == 0 {
 			return nil
 		}
@@ -240,20 +250,6 @@ func stripH2CUpgrade(h http.Header) bool {
 	return true
 }
 
-// UpstreamTransport records upstream attempts made for captured requests.
-type UpstreamTransport struct{ Base http.RoundTripper }
-
-// RoundTrip marks the attempt before dialing.
-func (t UpstreamTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	if st, ok := r.Context().Value(txKey).(*txState); ok {
-		st.mu.Lock()
-		st.attempted = true
-		st.address = r.URL.Host
-		st.mu.Unlock()
-	}
-	return t.Base.RoundTrip(r)
-}
-
 // ErrorHandler is the reverse proxy's error handler: the upstream could not
 // be reached or failed, so Sentry generates the response.
 func ErrorHandler(log *slog.Logger) func(http.ResponseWriter, *http.Request, error) {
@@ -275,8 +271,12 @@ func ErrorHandler(log *slog.Logger) func(http.ResponseWriter, *http.Request, err
 
 func writeSentry(w http.ResponseWriter, status int, reason, policy string, revision int) {
 	h := w.Header()
+	id := h.Get(RequestIDHeader)
 	for k := range h {
 		delete(h, k)
+	}
+	if id != "" {
+		h.Set(RequestIDHeader, id)
 	}
 	h.Set("Content-Type", "application/json")
 	h.Set("Sentry-Origin", "sentry")
@@ -303,6 +303,21 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if stripH2CUpgrade(r.Header) {
 		reqMods = append(reqMods, "removed_h2c_upgrade")
 	}
+	// The gateway's own request ID, generated after the client's claims are
+	// preserved (in headers); reserved downstream fields are overwritten.
+	requestID := contract.NewID("rq")
+	var idClaims []string
+	for _, name := range requestIDClaimHeaders {
+		for _, v := range headers.Values(name) {
+			if len(idClaims) < 8 {
+				idClaims = append(idClaims, truncate(v, 1024))
+			}
+		}
+	}
+	r.Header.Set(RequestIDHeader, requestID)
+	r.Header.Del(AttemptHeader)
+	r.Header.Del(IngressReceiptHeader)
+	w.Header().Set(RequestIDHeader, requestID)
 	rawPath, rawQuery, _ := contract.RequestTargetPath(r.RequestURI)
 	pathRes := contract.CanonicalPath(rawPath)
 	queryRes := contract.CanonicalQuery(rawQuery)
@@ -407,6 +422,7 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	rec := m.buildRecord(r, pr, headers, observed, declared, expectContinue, tap, end, earlyBlock, resp, st, decision, probe, pathRes, queryRes, aborted, disposition)
 	rec.HTTP.Request.Modifications = reqMods
+	rec.HTTP.RequestID, rec.HTTP.RequestIDClaims = requestID, idClaims
 	trailersAfter := responseTrailers(resp)
 	if len(trailersAfter) > 0 {
 		rec.HTTP.Response.Trailers = trailersAfter
@@ -458,6 +474,7 @@ func (m *Middleware) seal(capture *spool.Capture, rec contract.ProducerRecord) {
 			}
 		}
 	}
+	m.selfCheck(&rec)
 	start := time.Now()
 	seq, err := m.spool.Seal(capture, rec)
 	m.Stats.LastSealNanos.Store(int64(time.Since(start)))
@@ -470,6 +487,33 @@ func (m *Middleware) seal(capture *spool.Capture, rec contract.ProducerRecord) {
 		rec.Identity.Sequence = seq
 		m.OnSealed(seq, &rec)
 	}
+}
+
+// selfCheck validates a record against its own schema and semantic rules
+// before sealing. A failure is a gateway bug: it is counted and logged (with
+// field paths only, no values) so it does not surface only as a permanent
+// platform refusal. The record is still sealed and kept visible.
+func (m *Middleware) selfCheck(rec *contract.ProducerRecord) {
+	check := *rec
+	check.Identity = contract.EvidenceIdentity{Installation: "self-check", Target: "self-check", Producer: "self-check", Epoch: "aaaaaaaaaaaaaaaaaaaaaaaaaa", Sequence: 1}
+	check.SealedAt = check.CompletedAt
+	violations := contract.ValidateDocument(check)
+	err := check.Validate()
+	if len(violations) == 0 && err == nil {
+		return
+	}
+	m.Stats.InvalidRecords.Add(1)
+	paths := make([]string, 0, len(violations))
+	for _, v := range violations {
+		if len(paths) < 8 {
+			paths = append(paths, v.Path)
+		}
+	}
+	msg := ""
+	if err != nil {
+		msg = err.Error()
+	}
+	m.log.Error("record failed the contract self-check before sealing", "violations", paths, "semantic", msg)
 }
 
 func (m *Middleware) serveUncaptured(w http.ResponseWriter, r *http.Request, reason string, decision Decision, probe *contract.Probe) {
@@ -589,6 +633,7 @@ func (m *Middleware) buildRecord(r *http.Request, pr peer, headers http.Header, 
 	}
 	st.mu.Lock()
 	origin, sentryReason, upstream := st.origin, st.reason, contract.UpstreamAttempt{Attempted: st.attempted, Address: st.address, Error: st.upErr}
+	upstream.Attempts = append([]contract.AttemptRecord(nil), st.attemptLog...)
 	respMods := append([]string(nil), st.respMods...)
 	st.mu.Unlock()
 	switch {

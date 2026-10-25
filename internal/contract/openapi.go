@@ -45,6 +45,8 @@ var PublishedSchemas = map[string]any{
 	"executor-ack.v2.schema.json":       ExecutorAck{},
 	"capabilities.v1.schema.json":       Capabilities{},
 	"error.v1.schema.json":              ErrorBody{},
+	"endpoint-snapshot.v1.schema.json":  EndpointSnapshot{},
+	"gateway-membership.v1.schema.json": GatewayMembership{},
 }
 
 // StandaloneSchema returns the published schema document for a file name.

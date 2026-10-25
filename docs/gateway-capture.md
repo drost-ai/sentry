@@ -194,3 +194,43 @@ frames, HPACK state and header order are not recorded.
 | CONNECT | Refused with a Sentry 405 (`protocol_refused`), never forwarded; extended CONNECT (WebSocket over HTTP/2) is not advertised, so WebSocket clients use HTTP/1.1 upgrades, which the gateway relays and records |
 | Half-close | A client that half-closes after a complete request cancels the request in `net/http`; the record shows the client-side termination |
 
+## Request IDs, upstream attempts and backends (E02)
+
+Every request gets a Sentry request ID (`rq_…`) after the client's own
+`Sentry-Request-Id`, `X-Request-Id`, `X-Correlation-Id` and `Request-Id`
+values are kept as encrypted claims. The gateway overwrites
+`Sentry-Request-Id` and `Sentry-Attempt` toward the upstream and returns
+`Sentry-Request-Id` to the client (an upstream cannot set it). A client value
+never attaches evidence to anything.
+
+Each record lists every observed upstream attempt (`upstream.attempts`):
+endpoint and snapshot revision, dial address, `dialed`/`reused`/
+`dial_failed`, the actual remote address, whether request bytes were written,
+the response status or error class, and why another attempt followed.
+
+- With `endpoints_file` (a `drost.sentry.endpoint-snapshot.v1` document),
+  requests rotate across ready endpoints. Only an attempt that failed to
+  dial, with no request byte written, moves to the next endpoint (up to
+  `max_attempts`); a request whose bytes were written is never replayed.
+- The standard transport retries an idempotent request on a fresh
+  connection when a reused one fails; connection tracing records both.
+- The snapshot is re-read when the file changes; its revision must increase,
+  otherwise the replacement is refused and the previous snapshot stays.
+  Records keep the revision and asserted metadata (for example `pod_uid`)
+  they used, so address reuse in a later revision never rewrites history;
+  a snapshot older than its `max_age_seconds` marks attempts
+  `snapshot_stale`.
+- A dial, a response from an address, an endpoint assertion and an ingress
+  receipt are separate facts. None of them proves an application or process
+  handled the request, and a Service address alone is never a pod.
+
+With `ingress_receipts`, a retained ingress returns
+`Sentry-Ingress-Receipt: v1;id=…;backend=…;pod_uid=…;ts=…;mac=…`, an
+HMAC-SHA-256 under a shared secret over target, request ID, attempt, receipt
+ID, backend, pod UID and timestamp. The gateway records `verified` (with the
+asserted backend), `invalid` (forged, other target, other request or
+attempt, stale), `replayed` (a receipt ID seen before), `missing` or
+`not_expected`, and removes the header from the client response
+(`removed_ingress_receipt`). The ingress fixture in `internal/fixture/edge.go`
+is a simulation; no ingress controller is qualified.
+

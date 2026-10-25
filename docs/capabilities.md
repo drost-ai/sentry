@@ -44,9 +44,9 @@ instead of being accepted and ignored.
 | Capture | `capture.http2` | implemented | EC-05: semantic HTTP/2 over TLS (standard library) |
 | Capture | `capture.proxy_protocol_v2` | implemented | EC-03: restricted PROXY v2 listener (local sender fixture; no NLB qualified) |
 | Capture | `capture.trusted_l7_header` | implemented | EC-03: one authenticated L7 proxy, single-line `X-Forwarded-For` append (local fixture; no ALB/CDN qualified) |
-| Capture | `capture.upstream_attempts` | unavailable | EC-06: request IDs and every upstream attempt |
-| Capture | `capture.endpoint_snapshots` | unavailable | EC-06: immutable static endpoint snapshots |
-| Capture | `capture.ingress_receipts` | unavailable | EC-06: authenticated retained-ingress receipts (local fixture) |
+| Capture | `capture.upstream_attempts` | implemented | EC-06: request IDs and every upstream attempt |
+| Capture | `capture.endpoint_snapshots` | implemented | EC-06: immutable static endpoint snapshots |
+| Capture | `capture.ingress_receipts` | implemented | EC-06: authenticated retained-ingress receipts (local fixture) |
 | Capture | `capture.h2c`, `capture.http3`, `capture.websocket_over_http2` | unavailable | Not offered; see the contract |
 | Capture | `capture.ipv6` | unqualified | Parsing only; no end-to-end qualification |
 | Evidence | `evidence.connection_records` | implemented | EC-03: metadata for connections without HTTP transactions ([gateway-capture](gateway-capture.md#connection-records)) |

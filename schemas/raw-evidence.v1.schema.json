@@ -16,7 +16,9 @@
           "enum": [
             "dialed",
             "reused",
-            "dial_failed"
+            "dial_failed",
+            "tls_failed",
+            "not_connected"
           ],
           "type": "string"
         },
@@ -61,6 +63,9 @@
         "snapshot_revision": {
           "minimum": 1,
           "type": "integer"
+        },
+        "snapshot_stale": {
+          "type": "boolean"
         },
         "started_at": {
           "format": "date-time",

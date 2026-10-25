@@ -83,6 +83,11 @@ type Options struct {
 	ProbeCAFile string
 	// UpstreamTLS configures verified TLS to an https upstream.
 	UpstreamTLS *gateway.UpstreamTLS
+	// EndpointsFile, MaxAttempts and IngressReceipts configure endpoint
+	// snapshots, attempts and ingress receipts (v2 configurations).
+	EndpointsFile   string
+	MaxAttempts     int
+	IngressReceipts *gateway.IngressReceiptConfig
 }
 
 // Env is a running environment.
@@ -330,6 +335,7 @@ func (e *Env) StartGateway() {
 			e.GatewayCfg.Listeners, e.GatewayCfg.Trust = e.Opts.Listeners, e.Opts.Trust
 		}
 		e.GatewayCfg.UpstreamTLS = e.Opts.UpstreamTLS
+		e.GatewayCfg.EndpointsFile, e.GatewayCfg.MaxAttempts, e.GatewayCfg.IngressReceipts = e.Opts.EndpointsFile, e.Opts.MaxAttempts, e.Opts.IngressReceipts
 		e.GatewayCfg.SetDir(e.Dir)
 		if err := e.GatewayCfg.Validate(); err != nil {
 			e.T.Fatal(err)
@@ -371,6 +377,11 @@ func (e *Env) StartGateway() {
 
 // StopGateway stops the gateway gracefully.
 func (e *Env) StopGateway() {
+	if e.Gateway != nil {
+		if n := e.Gateway.Capture.Stats.InvalidRecords.Load(); n > 0 {
+			e.T.Errorf("gateway sealed %d records that failed its contract self-check:\n%s", n, e.GatewayLogs.String())
+		}
+	}
 	if e.stopGateway != nil {
 		e.watchStop("gateway", e.stopGateway)
 		e.stopGateway = nil

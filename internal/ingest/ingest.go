@@ -178,7 +178,13 @@ func (s *Service) Project(tx *store.Tx, rec *contract.ProducerRecord, evidenceID
 			Disposition: h.Decision.Disposition, UpstreamReached: h.Upstream.Attempted, PolicyMatches: matches,
 			Request: summary(h.Request.Body), Response: summary(h.Response.Body), Upgraded: h.Upgrade != nil,
 			TLS: h.Connection.TLS != nil, DurationMS: rec.CompletedAt.Sub(rec.ObservedAt).Milliseconds(),
+			RequestID: h.RequestID, Attempts: len(h.Upstream.Attempts), BodyInspection: h.Decision.Inspection,
+			Modifications: h.Response.Modifications,
 		}
+		if h.Connection.TLS != nil {
+			obs.HTTP.ALPN = h.Connection.TLS.NegotiatedALPN
+		}
+		obs.Stage = h.Stage
 	}
 	for _, e := range s.extenders {
 		if err := e(tx, rec, evidenceID, cfg, &obs); err != nil {

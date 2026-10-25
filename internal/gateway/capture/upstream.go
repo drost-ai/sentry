@@ -1,0 +1,390 @@
+package capture
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptrace"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/drost-ai/sentry/internal/contract"
+)
+
+// Reserved request headers the gateway sets toward the upstream, always
+// overwriting any client value (the client's value is kept as a claim).
+const (
+	RequestIDHeader      = "Sentry-Request-Id"
+	AttemptHeader        = "Sentry-Attempt"
+	IngressReceiptHeader = "Sentry-Ingress-Receipt"
+)
+
+// requestIDClaimHeaders are client-supplied correlation IDs, recorded as
+// claims and never used to attach evidence.
+var requestIDClaimHeaders = []string{RequestIDHeader, "X-Request-Id", "X-Correlation-Id", "Request-Id"}
+
+// EndpointSource provides the current immutable endpoint snapshot.
+type EndpointSource interface {
+	Current() *contract.EndpointSnapshot
+}
+
+// UpstreamTransport forwards to the upstream and records every observed
+// attempt. With an endpoint snapshot it selects endpoints in rotation and
+// moves to the next one only when the previous attempt failed to dial (no
+// request byte written), up to MaxAttempts; a request whose bytes were
+// written is never replayed. Retries the standard transport makes on its
+// own (a reused idle connection that failed) are observed through
+// connection tracing and recorded as separate attempts.
+type UpstreamTransport struct {
+	Base        http.RoundTripper
+	Endpoints   EndpointSource
+	MaxAttempts int
+	Receipts    *ReceiptVerifier
+	Target      string
+	rr          *atomic.Uint64
+}
+
+// NewUpstreamTransport builds the transport.
+func NewUpstreamTransport(base http.RoundTripper, eps EndpointSource, maxAttempts int, receipts *ReceiptVerifier, target string) UpstreamTransport {
+	if maxAttempts < 1 {
+		maxAttempts = 1
+	}
+	return UpstreamTransport{Base: base, Endpoints: eps, MaxAttempts: maxAttempts, Receipts: receipts, Target: target, rr: &atomic.Uint64{}}
+}
+
+type candidate struct {
+	ep       *contract.Endpoint
+	revision int
+	stale    bool
+}
+
+func (t UpstreamTransport) candidates(r *http.Request) []candidate {
+	if t.Endpoints == nil {
+		return []candidate{{}}
+	}
+	snap := t.Endpoints.Current()
+	var ready []candidate
+	stale := snap.MaxAgeSec > 0 && time.Since(snap.GeneratedAt) > time.Duration(snap.MaxAgeSec)*time.Second
+	for i := range snap.Endpoints {
+		if snap.Endpoints[i].Ready {
+			ready = append(ready, candidate{ep: &snap.Endpoints[i], revision: snap.Revision, stale: stale})
+		}
+	}
+	if t.rr != nil && len(ready) > 1 {
+		start := int(t.rr.Add(1) % uint64(len(ready)))
+		ready = append(ready[start:], ready[:start]...)
+	}
+	return ready
+}
+
+// attemptTrace observes one RoundTrip call, which may contain hidden
+// transport retries (several GetConn/GotConn rounds).
+type attemptTrace struct {
+	mu       sync.Mutex
+	base     contract.AttemptRecord
+	attempts []contract.AttemptRecord
+	next     int
+}
+
+func (a *attemptTrace) current() *contract.AttemptRecord {
+	if len(a.attempts) == 0 {
+		a.open()
+	}
+	return &a.attempts[len(a.attempts)-1]
+}
+
+func (a *attemptTrace) open() {
+	rec := a.base
+	rec.Attempt, rec.StartedAt = a.next, time.Now().UTC()
+	a.next++
+	a.attempts = append(a.attempts, rec)
+}
+
+func (a *attemptTrace) trace() *httptrace.ClientTrace {
+	return &httptrace.ClientTrace{
+		GetConn: func(string) {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			if len(a.attempts) > 0 {
+				// A second connection inside one RoundTrip is the transport
+				// retrying on its own.
+				prev := &a.attempts[len(a.attempts)-1]
+				if prev.RetryReason == "" {
+					prev.RetryReason = "transport_retry"
+				}
+				a.open()
+				return
+			}
+			a.open()
+		},
+		ConnectDone: func(_, addr string, err error) {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			cur := a.current()
+			if err != nil {
+				cur.Connection, cur.Error = contract.AttemptDialFailed, dialClass(err)
+			}
+		},
+		TLSHandshakeDone: func(_ tls.ConnectionState, err error) {
+			if err == nil {
+				return
+			}
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			cur := a.current()
+			cur.Connection, cur.Error = contract.AttemptTLSFailed, truncate(err.Error(), 200)
+		},
+		GotConn: func(info httptrace.GotConnInfo) {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			cur := a.current()
+			cur.Connection = contract.AttemptDialed
+			if info.Reused {
+				cur.Connection = contract.AttemptReused
+			}
+			cur.Error = ""
+			if info.Conn != nil {
+				cur.RemoteAddress = info.Conn.RemoteAddr().String()
+			}
+		},
+		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			cur := a.current()
+			cur.RequestWritten = info.Err == nil || cur.RequestWritten
+		},
+	}
+}
+
+func (a *attemptTrace) result() []contract.AttemptRecord {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]contract.AttemptRecord(nil), a.attempts...)
+}
+
+// RoundTrip performs the attempts.
+func (t UpstreamTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	st, _ := r.Context().Value(txKey).(*txState)
+	requestID := r.Header.Get(RequestIDHeader)
+	cands := t.candidates(r)
+	if len(cands) == 0 {
+		return nil, errors.New("no ready endpoint in the endpoint snapshot")
+	}
+	var lastErr error
+	for i, c := range cands {
+		if i >= t.MaxAttempts {
+			break
+		}
+		attemptNo := 1
+		if st != nil {
+			attemptNo = st.nextAttempt()
+		}
+		at := &attemptTrace{next: attemptNo, base: contract.AttemptRecord{Address: r.URL.Host}}
+		out := r
+		if c.ep != nil {
+			out = r.Clone(r.Context())
+			out.Body = r.Body
+			out.URL.Host = c.ep.Address
+			at.base.Address, at.base.EndpointID, at.base.SnapshotRevision = c.ep.Address, c.ep.ID, c.revision
+			at.base.Assertions = c.ep.Assertions
+			at.base.SnapshotStale = c.stale
+		}
+		out.Header.Set(AttemptHeader, strconv.Itoa(attemptNo))
+		out = out.WithContext(httptrace.WithClientTrace(out.Context(), at.trace()))
+		if st != nil {
+			st.mu.Lock()
+			st.attempted, st.address = true, at.base.Address
+			st.mu.Unlock()
+		}
+		resp, err := t.Base.RoundTrip(out)
+		records := at.result()
+		if len(records) == 0 {
+			at.open()
+			records = at.result()
+		}
+		for i := range records {
+			if records[i].Connection == "" {
+				records[i].Connection = contract.AttemptNotConnected
+			}
+		}
+		last := &records[len(records)-1]
+		if err == nil {
+			last.ResponseStatus = resp.StatusCode
+			if t.Receipts != nil {
+				last.IngressReceipt = t.Receipts.Verify(t.Target, requestID, last.Attempt, resp.Header)
+				if resp.Header.Get(IngressReceiptHeader) != "" {
+					resp.Header.Del(IngressReceiptHeader)
+					if st != nil {
+						st.addRespMod("removed_ingress_receipt")
+					}
+				}
+			}
+			if st != nil {
+				st.addAttempts(records)
+			}
+			return resp, nil
+		}
+		if last.Error == "" {
+			last.Error = truncate(err.Error(), 200)
+		}
+		lastErr = err
+		retry := !last.RequestWritten && last.Connection == contract.AttemptDialFailed && i+1 < len(cands) && i+1 < t.MaxAttempts && r.Context().Err() == nil
+		if retry {
+			last.RetryReason = "dial_failed"
+		}
+		if st != nil {
+			st.addAttempts(records)
+			if st.attempts >= 16 {
+				return nil, err
+			}
+		}
+		if !retry {
+			return nil, err
+		}
+	}
+	return nil, lastErr
+}
+
+func dialClass(err error) string {
+	switch {
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "connection_refused"
+	case errors.Is(err, syscall.EHOSTUNREACH), errors.Is(err, syscall.ENETUNREACH):
+		return "unreachable"
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return "dial_timeout"
+	}
+	return truncate(err.Error(), 200)
+}
+
+func (st *txState) nextAttempt() int {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.attempts + 1
+}
+
+func (st *txState) addAttempts(recs []contract.AttemptRecord) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	for _, r := range recs {
+		if len(st.attemptLog) < 16 {
+			st.attemptLog = append(st.attemptLog, r)
+		}
+		if r.Attempt > st.attempts {
+			st.attempts = r.Attempt
+		}
+	}
+}
+
+func (st *txState) addRespMod(m string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	for _, x := range st.respMods {
+		if x == m {
+			return
+		}
+	}
+	st.respMods = append(st.respMods, m)
+}
+
+// ReceiptVerifier authenticates retained-ingress attempt receipts:
+//
+//	Sentry-Ingress-Receipt: v1;id=<id>;backend=<name>;pod_uid=<uid>;ts=<unix>;mac=<hex>
+//
+// with the MAC (HMAC-SHA-256 under a secret shared by the gateway and the
+// ingress) over target, request ID, attempt, receipt ID, backend, pod UID
+// and timestamp. A receipt is an authenticated assertion of the ingress,
+// never an observation that the backend processed the request.
+type ReceiptVerifier struct {
+	secret   []byte
+	required bool
+	now      func() time.Time
+	mu       sync.Mutex
+	seen     map[string]time.Time
+}
+
+// NewReceiptVerifier creates a verifier. When required, a missing receipt
+// is recorded as missing; otherwise as not_expected.
+func NewReceiptVerifier(secret []byte, required bool) *ReceiptVerifier {
+	return &ReceiptVerifier{secret: secret, required: required, now: time.Now, seen: map[string]time.Time{}}
+}
+
+// ReceiptMaxAge bounds a receipt's timestamp skew.
+const ReceiptMaxAge = 60 * time.Second
+
+// ReceiptMAC computes a receipt MAC (the ingress fixture uses the same).
+func ReceiptMAC(secret []byte, target, requestID string, attempt int, id, backend, podUID string, ts int64) string {
+	m := hmac.New(sha256.New, secret)
+	for _, part := range []string{"drost.sentry.ingress-receipt.v1", target, requestID, strconv.Itoa(attempt), id, backend, podUID, strconv.FormatInt(ts, 10)} {
+		fmt.Fprintf(m, "%d:%s", len(part), part)
+	}
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+// Verify checks the receipt in h for this request attempt.
+func (v *ReceiptVerifier) Verify(target, requestID string, attempt int, h http.Header) *contract.IngressReceipt {
+	values := h.Values(IngressReceiptHeader)
+	if len(values) == 0 {
+		if v.required {
+			return &contract.IngressReceipt{State: contract.ReceiptMissing}
+		}
+		return &contract.IngressReceipt{State: contract.ReceiptNotExpected}
+	}
+	if len(values) > 1 {
+		return &contract.IngressReceipt{State: contract.ReceiptInvalid, Reason: "multiple_receipts"}
+	}
+	fields := map[string]string{}
+	parts := strings.Split(values[0], ";")
+	if len(parts) == 0 || parts[0] != "v1" || len(values[0]) > 512 {
+		return &contract.IngressReceipt{State: contract.ReceiptInvalid, Reason: "malformed"}
+	}
+	for _, p := range parts[1:] {
+		k, val, ok := strings.Cut(p, "=")
+		if !ok || fields[k] != "" {
+			return &contract.IngressReceipt{State: contract.ReceiptInvalid, Reason: "malformed"}
+		}
+		fields[k] = val
+	}
+	ts, err := strconv.ParseInt(fields["ts"], 10, 64)
+	if err != nil || fields["id"] == "" || len(fields["id"]) > 64 || fields["backend"] == "" || len(fields["backend"]) > 128 || len(fields["pod_uid"]) > 128 {
+		return &contract.IngressReceipt{State: contract.ReceiptInvalid, Reason: "malformed"}
+	}
+	want := ReceiptMAC(v.secret, target, requestID, attempt, fields["id"], fields["backend"], fields["pod_uid"], ts)
+	if !hmac.Equal([]byte(want), []byte(fields["mac"])) {
+		// A forged receipt, or one minted for another target, request or
+		// attempt (a replay across requests).
+		return &contract.IngressReceipt{State: contract.ReceiptInvalid, Reason: "authentication_failed"}
+	}
+	now := v.now()
+	at := time.Unix(ts, 0)
+	if now.Sub(at) > ReceiptMaxAge || at.Sub(now) > ReceiptMaxAge {
+		return &contract.IngressReceipt{State: contract.ReceiptInvalid, Reason: "stale"}
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	for id, t := range v.seen {
+		if now.Sub(t) > 2*ReceiptMaxAge {
+			delete(v.seen, id)
+		}
+	}
+	if _, dup := v.seen[fields["id"]]; dup {
+		return &contract.IngressReceipt{State: contract.ReceiptReplayed, ReceiptID: fields["id"]}
+	}
+	v.seen[fields["id"]] = now
+	r := &contract.IngressReceipt{State: contract.ReceiptVerified, ReceiptID: fields["id"], Backend: fields["backend"]}
+	if fields["pod_uid"] != "" {
+		r.Assertions = map[string]string{"pod_uid": fields["pod_uid"]}
+	}
+	return r
+}

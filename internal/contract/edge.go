@@ -3,6 +3,8 @@ package contract
 import (
 	"errors"
 	"fmt"
+	"net"
+	"strings"
 	"time"
 )
 
@@ -13,9 +15,11 @@ import (
 
 // Attempt connection outcomes.
 const (
-	AttemptDialed     = "dialed"
-	AttemptReused     = "reused"
-	AttemptDialFailed = "dial_failed"
+	AttemptDialed       = "dialed"
+	AttemptReused       = "reused"
+	AttemptDialFailed   = "dial_failed"
+	AttemptTLSFailed    = "tls_failed"
+	AttemptNotConnected = "not_connected"
 )
 
 // Ingress receipt states.
@@ -35,13 +39,14 @@ type AttemptRecord struct {
 	EndpointID       string            `json:"endpoint_id,omitempty" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
 	SnapshotRevision int               `json:"snapshot_revision,omitempty" schema:"min=1"`
 	Address          string            `json:"address" schema:"maxLength=255"`
-	Connection       string            `json:"connection" schema:"enum=dialed|reused|dial_failed"`
+	Connection       string            `json:"connection" schema:"enum=dialed|reused|dial_failed|tls_failed|not_connected"`
 	RemoteAddress    string            `json:"remote_address,omitempty" schema:"maxLength=64"`
 	RequestWritten   bool              `json:"request_written"`
 	ResponseStatus   int               `json:"response_status,omitempty" schema:"min=100;max=999"`
 	Error            string            `json:"error,omitempty" schema:"maxLength=256"`
 	RetryReason      string            `json:"retry_reason,omitempty" schema:"enum=dial_failed|transport_retry"`
 	Assertions       map[string]string `json:"endpoint_assertions,omitempty" schema:"maxProperties=8;itemMaxLength=128"`
+	SnapshotStale    bool              `json:"snapshot_stale,omitempty"`
 	IngressReceipt   *IngressReceipt   `json:"ingress_receipt,omitempty"`
 	StartedAt        time.Time         `json:"started_at"`
 }
@@ -234,4 +239,66 @@ func (c *ConnectionRecord) validate() error {
 		return errors.New("connection records describe connections without HTTP transactions")
 	}
 	return nil
+}
+
+// FormatEndpointSnapshot identifies an immutable upstream endpoint snapshot
+// (E02 EC-06). Today a static file supplies it; a later Kubernetes adapter
+// (EndpointSlice) would supply the same document. A snapshot is a set of
+// addresses with asserted metadata: it is routing intent, not an
+// observation that any pod or process handled a request.
+const FormatEndpointSnapshot = "drost.sentry.endpoint-snapshot.v1"
+
+// EndpointSnapshot is one revision of a target's upstream endpoints.
+type EndpointSnapshot struct {
+	Format      string     `json:"format" schema:"enum=drost.sentry.endpoint-snapshot.v1"`
+	Target      string     `json:"target" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	Revision    int        `json:"revision" schema:"min=1"`
+	Source      string     `json:"source" schema:"enum=static"`
+	GeneratedAt time.Time  `json:"generated_at"`
+	MaxAgeSec   int        `json:"max_age_seconds,omitempty" schema:"min=0;max=604800"`
+	Endpoints   []Endpoint `json:"endpoints" schema:"minItems=1;maxItems=64"`
+}
+
+// Endpoint is one upstream address. Assertions are the snapshot source's
+// claims (for example pod_uid, node, zone).
+type Endpoint struct {
+	ID         string            `json:"id" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	Address    string            `json:"address" schema:"maxLength=255"`
+	Ready      bool              `json:"ready"`
+	Assertions map[string]string `json:"assertions,omitempty" schema:"maxProperties=8;itemMaxLength=128"`
+}
+
+// Validate checks identifiers, addresses and assertions.
+func (s *EndpointSnapshot) Validate() error {
+	ids, addrs := map[string]bool{}, map[string]bool{}
+	ready := 0
+	for _, e := range s.Endpoints {
+		if ids[e.ID] || addrs[e.Address] {
+			return fmt.Errorf("endpoint %s or its address is listed twice", e.ID)
+		}
+		ids[e.ID], addrs[e.Address] = true, true
+		if _, _, err := splitHostPort(e.Address); err != nil {
+			return fmt.Errorf("endpoint %s address: %v", e.ID, err)
+		}
+		for k := range e.Assertions {
+			if !ValidName(strings.ReplaceAll(k, "_", "-")) {
+				return fmt.Errorf("endpoint %s assertion name %q is not permitted", e.ID, k)
+			}
+		}
+		if e.Ready {
+			ready++
+		}
+	}
+	if ready == 0 {
+		return errors.New("an endpoint snapshot needs at least one ready endpoint")
+	}
+	return nil
+}
+
+func splitHostPort(a string) (string, string, error) {
+	host, port, err := net.SplitHostPort(a)
+	if err != nil || host == "" || port == "" {
+		return "", "", errors.New("must be host:port")
+	}
+	return host, port, nil
 }

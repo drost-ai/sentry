@@ -74,6 +74,14 @@ type Config struct {
 	// removed and the removal recorded, so the upstream cannot advertise a
 	// path around the gateway) or pass.
 	UpstreamAltSvc string `json:"upstream_alt_svc,omitempty"`
+	// EndpointsFile (v2) is an endpoint snapshot (drost.sentry.endpoint-
+	// snapshot.v1): the gateway sends each request to its ready endpoints
+	// in rotation, keeping the upstream URL's scheme. MaxAttempts bounds
+	// attempts per request (default 2 with a snapshot, else 1); only an
+	// attempt that failed to dial, with no request byte written, is retried.
+	EndpointsFile   string                `json:"endpoints_file,omitempty"`
+	MaxAttempts     int                   `json:"max_attempts,omitempty"`
+	IngressReceipts *IngressReceiptConfig `json:"ingress_receipts,omitempty"`
 
 	dir string
 }
@@ -229,6 +237,15 @@ func (c *Config) Validate() error {
 	default:
 		return errors.New("upstream_alt_svc must be strip or pass")
 	}
+	if c.Format == ConfigFormat && (c.EndpointsFile != "" || c.MaxAttempts != 0 || c.IngressReceipts != nil) {
+		return errors.New("endpoints_file, max_attempts and ingress_receipts require gateway-config v2")
+	}
+	if c.MaxAttempts < 0 || c.MaxAttempts > 8 {
+		return errors.New("max_attempts must be within 1-8")
+	}
+	if c.IngressReceipts != nil && c.IngressReceipts.SecretFile == "" {
+		return errors.New("ingress_receipts needs secret_file")
+	}
 	for _, lc := range c.ListenerConfigs() {
 		if lc.TLS != nil {
 			if err := lc.TLS.validate(); err != nil {
@@ -348,6 +365,8 @@ type Gateway struct {
 	Listeners []*listener.Listener
 	// CertStats counts listener certificate reloads.
 	CertStats CertStats
+	// EndpointStats counts endpoint snapshot reloads.
+	EndpointStats *EndpointStats
 }
 
 // Options are in-process overrides (tests).
@@ -419,6 +438,29 @@ func Open(cfg *Config, opts Options) (*Gateway, error) {
 			DialContext:            (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
 		}
 	}
+	var eps capture.EndpointSource
+	maxAttempts := cfg.MaxAttempts
+	endpointStats := &EndpointStats{}
+	if cfg.EndpointsFile != "" {
+		ef, err := loadEndpointFile(cfg.Path(cfg.EndpointsFile), cfg.Target, cfg.AllowNonLoopbackUp, logger, endpointStats)
+		if err != nil {
+			sp.Close()
+			return nil, err
+		}
+		eps = ef
+		if maxAttempts == 0 {
+			maxAttempts = 2
+		}
+	}
+	var receipts *capture.ReceiptVerifier
+	if cfg.IngressReceipts != nil {
+		secret, err := readSecret(cfg.Path(cfg.IngressReceipts.SecretFile))
+		if err != nil {
+			sp.Close()
+			return nil, fmt.Errorf("ingress receipt secret: %w", err)
+		}
+		receipts = capture.NewReceiptVerifier(secret, cfg.IngressReceipts.Required)
+	}
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(upstream)
@@ -436,7 +478,7 @@ func Open(cfg *Config, opts Options) (*Gateway, error) {
 			// the values present at body EOF are forwarded.
 			pr.Out.Trailer = pr.In.Trailer
 		},
-		Transport:      capture.UpstreamTransport{Base: base},
+		Transport:      capture.NewUpstreamTransport(base, eps, maxAttempts, receipts, cfg.Target),
 		ModifyResponse: capture.ModifyResponse(cfg.UpstreamAltSvc == "pass"),
 		ErrorHandler:   capture.ErrorHandler(logger),
 		FlushInterval:  -1,
@@ -444,6 +486,7 @@ func Open(cfg *Config, opts Options) (*Gateway, error) {
 	}
 	mw := capture.New(ccfg, sp, proxy, logger)
 	g := &Gateway{Config: cfg, Spool: sp, Capture: mw, Log: logger, handler: mw, stopSealer: make(chan struct{}), sealerDone: make(chan struct{})}
+	g.EndpointStats = endpointStats
 	if g.specs, err = buildSpecs(cfg, logger, &g.CertStats); err != nil {
 		sp.Close()
 		return nil, err
