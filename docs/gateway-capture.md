@@ -11,6 +11,7 @@ transaction as encrypted semantic evidence. Implemented in
 | Capability | Status | Evidence |
 | --- | --- | --- |
 | HTTP/1.1 request/response, headers, trailers, binary bodies | implemented | `TestRealTrafficProducesVerifiedEncryptedEvidence`, `TestStreamingResponseAndTrailers` |
+| Non-UTF-8 (obs-text) bytes in header and trailer values and the request target | implemented; stored exactly. JSON evidence carries a U+FFFD text projection plus the exact bytes in `opaque_values` (`field`, `name`, `index`, `base64`); Go clients get the exact bytes back in the text fields | `TestOpaqueHeaderBytesRemainExact`, `TestOpaqueBytesRoundTripExactly` |
 | Streaming (chunked, flushed) responses | implemented; forwarded incrementally, published when the transaction ends | `TestStreamingResponseAndTrailers` |
 | Large uploads/downloads with bounded memory | implemented | `TestLargeTransfersStreamWithBoundedMemory` |
 | Prefix-consumed request bodies (upstream answers early) | implemented; remainder drained for evidence, never forwarded | `TestPrefixConsumedBodyIsDrainedAndAccounted` |

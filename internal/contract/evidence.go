@@ -160,6 +160,7 @@ type HTTPRequest struct {
 	TransferEncoding []string            `json:"transfer_encoding,omitempty" schema:"maxItems=8"`
 	ExpectContinue   bool                `json:"expect_continue"`
 	Body             BodyAccounting      `json:"body"`
+	Opaque           []OpaqueValue       `json:"opaque_values,omitempty" schema:"maxItems=40001"`
 }
 
 // HTTPResponse is the response delivered to the client.
@@ -172,6 +173,7 @@ type HTTPResponse struct {
 	Trailers     map[string][]string `json:"trailers,omitempty" schema:"maxProperties=70000"`
 	FirstByteAt  *time.Time          `json:"first_byte_at,omitempty"`
 	Body         BodyAccounting      `json:"body"`
+	Opaque       []OpaqueValue       `json:"opaque_values,omitempty" schema:"maxItems=140000"`
 }
 
 // UpstreamAttempt records whether and how the gateway contacted the upstream.

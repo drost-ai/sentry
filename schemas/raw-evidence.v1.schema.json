@@ -364,6 +364,13 @@
           "maxLength": 65536,
           "type": "string"
         },
+        "opaque_values": {
+          "items": {
+            "$ref": "#/$defs/OpaqueValue"
+          },
+          "maxItems": 40001,
+          "type": "array"
+        },
         "proto": {
           "maxLength": 16,
           "type": "string"
@@ -431,6 +438,13 @@
           },
           "maxProperties": 70000,
           "type": "object"
+        },
+        "opaque_values": {
+          "items": {
+            "$ref": "#/$defs/OpaqueValue"
+          },
+          "maxItems": 140000,
+          "type": "array"
         },
         "origin": {
           "enum": [
@@ -513,6 +527,38 @@
         "request",
         "response",
         "upstream"
+      ],
+      "type": "object"
+    },
+    "OpaqueValue": {
+      "additionalProperties": false,
+      "properties": {
+        "base64": {
+          "maxLength": 2097152,
+          "type": "string"
+        },
+        "field": {
+          "enum": [
+            "request_uri",
+            "header",
+            "trailer"
+          ],
+          "type": "string"
+        },
+        "index": {
+          "maximum": 140000,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "maxLength": 262144,
+          "type": "string"
+        }
+      },
+      "required": [
+        "base64",
+        "field",
+        "index"
       ],
       "type": "object"
     },
