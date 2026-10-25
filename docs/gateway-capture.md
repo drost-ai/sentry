@@ -1,0 +1,118 @@
+# Capture gateway
+
+`sentry-gateway` forwards HTTP to one configured upstream and records each
+transaction as encrypted semantic evidence. Implemented in
+`internal/gateway` (assembly), `internal/gateway/capture` (middleware),
+`internal/gateway/spool` (encrypted outbox) and `internal/gateway/producer`
+(uploader). The platform side is `internal/ingest`.
+
+## Protocol capability matrix (E01 local direct-edge profile)
+
+| Capability | Status | Evidence |
+| --- | --- | --- |
+| HTTP/1.1 request/response, headers, trailers, binary bodies | implemented | `TestRealTrafficProducesVerifiedEncryptedEvidence`, `TestStreamingResponseAndTrailers` |
+| Non-UTF-8 (obs-text) bytes in header and trailer values and the request target | implemented; stored exactly. JSON evidence carries a U+FFFD text projection plus the exact bytes in `opaque_values` (`field`, `name`, `index`, `base64`); Go clients get the exact bytes back in the text fields | `TestOpaqueHeaderBytesRemainExact`, `TestOpaqueBytesRoundTripExactly` |
+| Streaming (chunked, flushed) responses | implemented; forwarded incrementally, published when the transaction ends | `TestStreamingResponseAndTrailers` |
+| Large uploads/downloads with bounded memory | implemented | `TestLargeTransfersStreamWithBoundedMemory` |
+| Prefix-consumed request bodies (upstream answers early) | implemented; remainder drained for evidence, never forwarded | `TestPrefixConsumedBodyIsDrainedAndAccounted` |
+| Client abort, stalled body, drain limits | implemented; incomplete with explicit termination | `TestClientAbortIsRecordedIncomplete`, `TestStalledBodyIsBoundedByIdleTimeout`, `TestDrainTimeLimitIsExplicit`, `TestGoClientStoppingUploadIsRecordedAsAbort` |
+| HTTP/1.1 Upgrade (101) relay | implemented; both directions recorded; tested with a synthetic echo protocol | `TestUpgradedConnectionIsRelayedAndCaptured` |
+| Local TLS with an operator certificate | implemented; locally observed TLS recorded | `TestLocalTLSListenerRecordsObservedTLSAndOffersOnlyHTTP1` |
+| Upstream failure | implemented; Sentry-originated 502 | `TestUpstreamFailureIsSentryOriginated` |
+| HTTP/2 | **not offered** (`TLSNextProto` empty; h2 is never negotiated) | same TLS test |
+| HTTP/3 / QUIC | **unavailable** | — |
+| PROXY protocol, trusted forwarded headers | **unavailable**; `trusted_proxies` is rejected at configuration | `TestGatewayConfigRejectsUnsupportedProfiles` |
+| Pre-parser failures, failed TLS handshakes | **unavailable**; no record is produced | — |
+| Incrementally sealed live segments for open transactions | **unavailable**; records publish when the transaction ends | — |
+
+## Identity and claims
+
+The resolved client is always the socket peer (`client_identity.method:
+direct`, trust rule `direct-edge-v1`). Headers that assert an earlier hop
+(`Forwarded`, `X-Forwarded-*`, `X-Real-IP`, `CF-Connecting-IP`,
+`True-Client-IP`, …) are recorded verbatim under `forwarded_claims` in the
+sealed record and never change the resolution. The projected observation only
+says whether claims were present and how many headers carried them. Toward
+the upstream, inbound forwarding headers are removed and replaced with what the
+gateway observed (`X-Forwarded-For: <peer>`), so a spoofed value never reaches
+the application as if Sentry vouched for it.
+
+## Body accounting
+
+Every body carries `declared_length`, `received_bytes` (read from the sender),
+`forwarded_bytes` (handed to the next hop), `retained_bytes` (sealed in
+evidence), the plaintext SHA-256 and a termination:
+
+| Termination | Meaning | Complete |
+| --- | --- | --- |
+| `eof`, `no_body` | Sender finished normally | yes |
+| `upstream_prefix_then_drained` | Upstream answered after a prefix; the gateway read the rest for evidence without forwarding it | yes |
+| `early_block_bounded_drain` | Sentry denied the request; the body was read within the deny drain budget and not forwarded | yes if EOF was reached |
+| `not_received_early_block` | Sentry denied before the client sent its body (for example it waited for `100 Continue`, which is never sent) | no |
+| `client_aborted`, `client_idle_timeout` | Sender closed or stopped sending (idle limit, default 30 s) | no |
+| `drain_time_limit`, `drain_byte_limit` | Remainder not received within the drain budget (default 10 s, no byte cap) | no |
+| `upstream_error`, `client_write_error` | Response stream broke on either side | no |
+| `capture_write_failed` | Spool write failed mid-transaction | no |
+
+There is no capture size cap: a full body is retained however large. Drain
+and idle limits bound how long a hostile client can hold a connection; when
+they trigger, the record is incomplete and says why. Already-forwarded bytes
+are never claimed undone.
+
+Two `net/http` behaviors are handled explicitly: the gateway enables HTTP/1
+full duplex so it may keep receiving a body after a response has started, and
+it leaves an expired read deadline when a body ends incomplete so the server's
+post-handler discard cannot wait on a stalled client. The upstream transport
+buffers up to 4 KiB of request body before writing, so a trickling client is
+forwarded in bursts; the idle limit bounds the case where it stalls entirely.
+
+## Capture failure policy
+
+`capture_failure_policy` is required configuration:
+
+- `availability_preferred`: when the spool is full or failing, traffic is
+  forwarded uncaptured and counted into a `capture_gap` record
+  (`forwarded_requests`). `TestCaptureFailureAvailabilityPreferredForwardsAndRecordsGap`,
+  `TestSpoolCapacityLimitIsAGapNotSilentLoss`.
+- `evidence_required`: new requests are rejected with a Sentry-originated 503
+  before reaching the upstream and counted as `rejected_requests`.
+  `TestCaptureFailureEvidenceRequiredRejectsBeforeUpstream`.
+
+Neither policy disables enforcement: installed deny policies still apply to
+uncaptured requests. Transactions that were in flight when a gateway process
+stopped, and sealed files whose spool transaction never committed, are
+reported on the next start as an `abandoned_in_flight` gap
+(`TestAbandonedAndOrphanedCapturesBecomeGaps`).
+
+## Spool and producer
+
+Captured bytes are sealed with the gateway's own spool key while the request
+is in flight. When the transaction ends, a sealer goroutine fsyncs the part
+files, moves them to `sealed/` and assigns the next sequence of the spool's
+epoch in a group-committed bbolt transaction (`producer_sealed`). The
+producer registers the epoch, uploads each part (decrypting the spool stream
+and re-sealing on the platform under the platform key), commits the record
+and deletes it from the spool only after a local-durable receipt. Retries are
+idempotent; a lost receipt yields `duplicate: true`, not a second
+observation (`TestProducerOutageAndLostReceiptDoNotDuplicate`). Records the
+platform permanently refuses stay in the spool marked rejected and are
+counted, not silently dropped.
+
+Transit between gateway and platform is plain HTTP on loopback in the native
+profile unless the platform listener is configured with TLS.
+
+## Measured resources (development Mac, all components in one test process)
+
+- 256 MiB upload and 256 MiB download through the gateway: ~0.3 s each,
+  peak heap growth 3.1 MiB.
+- First chunk of a flushed stream reaches the client in ~1 ms while the
+  6-chunk stream takes ~600 ms (incremental forwarding).
+
+These are developer observations, not performance claims.
+
+## What the gateway cannot do
+
+It holds a producer token, an executor token and the probe key. It cannot read
+evidence through the API, create actions, administer the platform or open the
+platform catalog; `internal/architecture` fails the build if its binary links
+those packages.

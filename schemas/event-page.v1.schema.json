@@ -1,0 +1,127 @@
+{
+  "$defs": {
+    "Event": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {},
+        "event_id": {
+          "pattern": "^je_[0-9a-f]{16}$",
+          "type": "string"
+        },
+        "format": {
+          "enum": [
+            "drost.sentry.event.v1"
+          ],
+          "type": "string"
+        },
+        "recorded_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "sequence": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "subject": {
+          "$ref": "#/$defs/Subject"
+        },
+        "target": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "observation.recorded",
+            "capture.gap",
+            "incident.revised",
+            "escalation.raised",
+            "assessment.recorded",
+            "action.transitioned",
+            "policy_set.changed",
+            "grant.changed",
+            "coverage.changed"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "event_id",
+        "format",
+        "recorded_at",
+        "sequence",
+        "subject",
+        "target",
+        "type"
+      ],
+      "type": "object"
+    },
+    "EventPage": {
+      "additionalProperties": false,
+      "properties": {
+        "events": {
+          "items": {
+            "$ref": "#/$defs/Event"
+          },
+          "maxItems": 500,
+          "type": "array"
+        },
+        "floor_sequence": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "head_sequence": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "next_cursor": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "waited": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "events",
+        "floor_sequence",
+        "head_sequence",
+        "next_cursor",
+        "waited"
+      ],
+      "type": "object"
+    },
+    "Subject": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "observation",
+            "incident",
+            "assessment",
+            "action",
+            "policy_set",
+            "grant",
+            "coverage"
+          ],
+          "type": "string"
+        },
+        "revision": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "kind"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:drost:sentry:schema:event-page.v1",
+  "$ref": "#/$defs/EventPage",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

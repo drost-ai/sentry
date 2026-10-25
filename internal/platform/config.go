@@ -1,0 +1,114 @@
+// Package platform assembles the sentry-platform process: configuration,
+// the catalog, authentication, the API, ingestion, detection, actions and
+// verification.
+package platform
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+
+	"github.com/drost-ai/sentry/internal/contract"
+)
+
+// ConfigFormat identifies a platform configuration file.
+const ConfigFormat = "drost.sentry.platform-config.v1"
+
+// Config is the platform process configuration. Relative paths resolve
+// against the configuration file's directory.
+type Config struct {
+	Format                 string     `json:"format"`
+	Installation           string     `json:"installation"`
+	StateDir               string     `json:"state_dir"`
+	KeyFile                string     `json:"key_file"`
+	Listen                 string     `json:"listen"`
+	AdminTokenDigestFile   string     `json:"admin_token_sha256_file"`
+	ProbeKeyFile           string     `json:"probe_key_file,omitempty"`
+	TLS                    *TLSConfig `json:"tls,omitempty"`
+	AllowNonLoopbackListen bool       `json:"allow_non_loopback_listen,omitempty"`
+	AdminAllowNonLoopback  bool       `json:"admin_allow_non_loopback,omitempty"`
+	JournalRetention       uint64     `json:"journal_retention_events,omitempty"`
+
+	dir string
+}
+
+// TLSConfig enables TLS on the platform listener.
+type TLSConfig struct {
+	CertFile string `json:"cert_file"`
+	KeyFile  string `json:"key_file"`
+}
+
+// LoadConfig reads and validates a configuration file. Unknown fields are
+// rejected so unsupported configuration fails before any state changes.
+func LoadConfig(path string) (*Config, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	var cfg Config
+	if err := dec.Decode(&cfg); err != nil {
+		return nil, fmt.Errorf("platform config: %w", err)
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	cfg.dir = filepath.Dir(abs)
+	return &cfg, cfg.Validate()
+}
+
+// Validate checks the configuration.
+func (c *Config) Validate() error {
+	if c.Format != ConfigFormat {
+		return fmt.Errorf("platform config format must be %s", ConfigFormat)
+	}
+	if !contract.ValidName(c.Installation) {
+		return errors.New("installation must match the name grammar")
+	}
+	if c.StateDir == "" || c.KeyFile == "" || c.AdminTokenDigestFile == "" {
+		return errors.New("state_dir, key_file and admin_token_sha256_file are required")
+	}
+	return ValidateListen(c.Listen, c.AllowNonLoopbackListen)
+}
+
+// ValidateListen requires host:port with a port of at least 1024 and, unless
+// allowed, a loopback host.
+func ValidateListen(addr string, allowNonLoopback bool) error {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("listen address %q: %w", addr, err)
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 1024 || n > 65535 {
+		return fmt.Errorf("listen port must be within 1024-65535")
+	}
+	if allowNonLoopback {
+		return nil
+	}
+	if host == "localhost" {
+		return nil
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() {
+		return fmt.Errorf("listen host %q is not loopback; set allow_non_loopback_listen only for an isolated container network", host)
+	}
+	return nil
+}
+
+// Path resolves p against the configuration directory.
+func (c *Config) Path(p string) string {
+	if p == "" || filepath.IsAbs(p) {
+		return p
+	}
+	return filepath.Join(c.dir, p)
+}
+
+// SetDir sets the base directory for relative paths (for in-process use).
+func (c *Config) SetDir(dir string) { c.dir = dir }

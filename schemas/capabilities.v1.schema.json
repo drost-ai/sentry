@@ -1,0 +1,485 @@
+{
+  "$defs": {
+    "ActionCapability": {
+      "additionalProperties": false,
+      "properties": {
+        "match_fields": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "max_duration_seconds": {
+          "type": "integer"
+        },
+        "max_header_conditions": {
+          "type": "integer"
+        },
+        "max_literal_length": {
+          "type": "integer"
+        },
+        "max_methods": {
+          "type": "integer"
+        },
+        "max_query_conditions": {
+          "type": "integer"
+        },
+        "min_duration_seconds": {
+          "type": "integer"
+        },
+        "modes": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 2,
+          "type": "array"
+        },
+        "operators": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
+        "predicate_language": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "requires_capabilities": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 4,
+          "type": "array"
+        },
+        "type": {
+          "maxLength": 64,
+          "type": "string"
+        }
+      },
+      "required": [
+        "match_fields",
+        "max_duration_seconds",
+        "max_header_conditions",
+        "max_literal_length",
+        "max_methods",
+        "max_query_conditions",
+        "min_duration_seconds",
+        "modes",
+        "operators",
+        "predicate_language",
+        "requires_capabilities",
+        "type"
+      ],
+      "type": "object"
+    },
+    "Capabilities": {
+      "additionalProperties": false,
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionCapability"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
+        "api_version": {
+          "enum": [
+            "v1"
+          ],
+          "type": "string"
+        },
+        "build": {
+          "maxLength": 128,
+          "type": "string"
+        },
+        "caller": {
+          "$ref": "#/$defs/Whoami"
+        },
+        "canonicalization": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "capabilities": {
+          "items": {
+            "$ref": "#/$defs/CapabilityEntry"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "event_types": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "format": {
+          "enum": [
+            "drost.sentry.capabilities.v1"
+          ],
+          "type": "string"
+        },
+        "installation": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "limits": {
+          "$ref": "#/$defs/Limits"
+        },
+        "profile": {
+          "enum": [
+            "local-foundation"
+          ],
+          "type": "string"
+        },
+        "schema_formats": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": "array"
+        }
+      },
+      "required": [
+        "actions",
+        "api_version",
+        "build",
+        "canonicalization",
+        "capabilities",
+        "event_types",
+        "format",
+        "installation",
+        "limits",
+        "profile",
+        "schema_formats"
+      ],
+      "type": "object"
+    },
+    "CapabilityEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "area": {
+          "enum": [
+            "evidence",
+            "capture",
+            "detection",
+            "api",
+            "identity",
+            "actions",
+            "deployment",
+            "agents"
+          ],
+          "type": "string"
+        },
+        "id": {
+          "pattern": "^[a-z][a-z0-9_.-]{2,63}$",
+          "type": "string"
+        },
+        "note": {
+          "maxLength": 512,
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "implemented",
+            "unqualified",
+            "unavailable"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "area",
+        "id",
+        "note",
+        "status"
+      ],
+      "type": "object"
+    },
+    "Grant": {
+      "additionalProperties": false,
+      "properties": {
+        "capabilities": {
+          "items": {
+            "pattern": "^[a-z][a-z._]{2,63}$",
+            "type": "string"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
+        "constraints": {
+          "$ref": "#/$defs/GrantConstraints"
+        },
+        "grant_id": {
+          "pattern": "^gr_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "issued_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "issued_by": {
+          "pattern": "^pr_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "modes": {
+          "items": {
+            "pattern": "^(simulate|enforce)$",
+            "type": "string"
+          },
+          "maxItems": 2,
+          "type": "array"
+        },
+        "note": {
+          "maxLength": 256,
+          "type": "string"
+        },
+        "principal": {
+          "pattern": "^pr_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "reason": {
+          "maxLength": 256,
+          "type": "string"
+        },
+        "revision": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "revoked_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "active",
+            "revoked",
+            "superseded"
+          ],
+          "type": "string"
+        },
+        "targets": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "type": "array"
+        },
+        "valid_from": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "valid_until": {
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      "required": [
+        "constraints",
+        "grant_id",
+        "issued_at",
+        "issued_by",
+        "principal",
+        "revision",
+        "status",
+        "targets"
+      ],
+      "type": "object"
+    },
+    "GrantConstraints": {
+      "additionalProperties": false,
+      "properties": {
+        "max_actions_per_hour": {
+          "maximum": 1000,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_benign_label_matches": {
+          "maximum": 1000,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_concurrent_actions": {
+          "maximum": 64,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_duration_seconds": {
+          "maximum": 86400,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_evidence_age_seconds": {
+          "maximum": 604800,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_impact_fraction": {
+          "type": "number"
+        },
+        "max_predicate_conditions": {
+          "maximum": 16,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "min_evidence_durability": {
+          "enum": [
+            "local_durable",
+            "remote_committed"
+          ],
+          "type": "string"
+        },
+        "on_insufficient_baseline": {
+          "enum": [
+            "deny",
+            "allow"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "max_actions_per_hour",
+        "max_benign_label_matches",
+        "max_concurrent_actions",
+        "max_duration_seconds",
+        "max_evidence_age_seconds",
+        "max_impact_fraction",
+        "max_predicate_conditions",
+        "min_evidence_durability",
+        "on_insufficient_baseline"
+      ],
+      "type": "object"
+    },
+    "Limits": {
+      "additionalProperties": false,
+      "properties": {
+        "max_citations": {
+          "type": "integer"
+        },
+        "max_event_batch": {
+          "type": "integer"
+        },
+        "max_event_wait_seconds": {
+          "type": "integer"
+        },
+        "max_feature_evidence": {
+          "type": "integer"
+        },
+        "max_json_request_bytes": {
+          "type": "integer"
+        },
+        "max_query_limit": {
+          "type": "integer"
+        },
+        "max_query_window_hours": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max_citations",
+        "max_event_batch",
+        "max_event_wait_seconds",
+        "max_feature_evidence",
+        "max_json_request_bytes",
+        "max_query_limit",
+        "max_query_window_hours"
+      ],
+      "type": "object"
+    },
+    "Principal": {
+      "additionalProperties": false,
+      "properties": {
+        "created_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "credential_generation": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "name": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        },
+        "principal_id": {
+          "pattern": "^pr_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "producer": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        },
+        "revoked_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "admin",
+            "producer",
+            "executor",
+            "reader",
+            "defender"
+          ],
+          "type": "string"
+        },
+        "rotated_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "active",
+            "revoked"
+          ],
+          "type": "string"
+        },
+        "target": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        },
+        "token_hint": {
+          "pattern": "^sst_[a-z]{2,10}_[A-Za-z0-9_-]{4}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "created_at",
+        "credential_generation",
+        "name",
+        "principal_id",
+        "role",
+        "status",
+        "token_hint"
+      ],
+      "type": "object"
+    },
+    "Whoami": {
+      "additionalProperties": false,
+      "properties": {
+        "grants": {
+          "items": {
+            "$ref": "#/$defs/Grant"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "principal": {
+          "$ref": "#/$defs/Principal"
+        }
+      },
+      "required": [
+        "grants",
+        "principal"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:drost:sentry:schema:capabilities.v1",
+  "$ref": "#/$defs/Capabilities",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

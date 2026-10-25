@@ -1,0 +1,75 @@
+{
+  "$defs": {
+    "ErrorBody": {
+      "additionalProperties": false,
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/ErrorDetail"
+        }
+      },
+      "required": [
+        "error"
+      ],
+      "type": "object"
+    },
+    "ErrorDetail": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "pattern": "^[a-z_]{3,64}$",
+          "type": "string"
+        },
+        "details": {
+          "additionalProperties": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "maxProperties": 16,
+          "type": "object"
+        },
+        "message": {
+          "maxLength": 512,
+          "type": "string"
+        },
+        "request_id": {
+          "pattern": "^rq_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "violations": {
+          "items": {
+            "$ref": "#/$defs/FieldViolation"
+          },
+          "maxItems": 16,
+          "type": "array"
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "request_id"
+      ],
+      "type": "object"
+    },
+    "FieldViolation": {
+      "additionalProperties": false,
+      "properties": {
+        "message": {
+          "maxLength": 256,
+          "type": "string"
+        },
+        "path": {
+          "maxLength": 256,
+          "type": "string"
+        }
+      },
+      "required": [
+        "message",
+        "path"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:drost:sentry:schema:error.v1",
+  "$ref": "#/$defs/ErrorBody",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

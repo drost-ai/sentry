@@ -1,0 +1,189 @@
+package contract
+
+import (
+	"fmt"
+	"net/http"
+	"reflect"
+	"sort"
+	"strings"
+
+	"github.com/drost-ai/sentry/internal/schema"
+)
+
+// SchemaBaseURI is the $id namespace of published schemas. It is an
+// identifier, not a fetchable location.
+const SchemaBaseURI = "urn:drost:sentry:schema:"
+
+// PublishedSchemas maps file names under schemas/ to the type they describe.
+var PublishedSchemas = map[string]any{
+	"producer-record.v1.schema.json":    ProducerRecord{},
+	"observation.v1.schema.json":        Observation{},
+	"raw-evidence.v1.schema.json":       RawEvidence{},
+	"event.v1.schema.json":              Event{},
+	"event-page.v1.schema.json":         EventPage{},
+	"incident-revision.v1.schema.json":  IncidentRevision{},
+	"request-features.v1.schema.json":   RequestFeatures{},
+	"assessment-request.v1.schema.json": AssessmentRequest{},
+	"assessment.v1.schema.json":         Assessment{},
+	"target-config.v1.schema.json":      TargetConfig{},
+	"grant-spec.v1.schema.json":         GrantSpec{},
+	"grant.v1.schema.json":              Grant{},
+	"principal.v1.schema.json":          Principal{},
+	"action-request.v1.schema.json":     ActionRequest{},
+	"action.v1.schema.json":             Action{},
+	"impact-preview.v1.schema.json":     ImpactPreview{},
+	"gateway-policy.v1.schema.json":     GatewayPolicy{},
+	"policy-set.v1.schema.json":         PolicySet{},
+	"executor-ack.v1.schema.json":       ExecutorAck{},
+	"capabilities.v1.schema.json":       Capabilities{},
+	"error.v1.schema.json":              ErrorBody{},
+}
+
+// StandaloneSchema returns the published schema document for a file name.
+func StandaloneSchema(file string) schema.Schema {
+	return schema.Standalone(SchemaBaseURI+strings.TrimSuffix(file, ".schema.json"), PublishedSchemas[file])
+}
+
+var pathParamSchemas = map[string]schema.Schema{
+	"evidence_id":   {"type": "string", "pattern": EvidenceIDPattern},
+	"incident_id":   {"type": "string", "pattern": IncidentIDPattern},
+	"revision":      {"type": "integer", "minimum": 1},
+	"assessment_id": {"type": "string", "pattern": AssessmentIDPattern},
+	"action_id":     {"type": "string", "pattern": ActionIDPattern},
+	"principal_id":  {"type": "string", "pattern": PrincipalIDPattern},
+	"grant_id":      {"type": "string", "pattern": GrantIDPattern},
+	"target":        {"type": "string", "pattern": NamePattern},
+	"epoch":         {"type": "string", "pattern": EpochPattern},
+	"sequence":      {"type": "integer", "minimum": 1},
+	"part":          {"type": "string", "enum": []any{PartRequestBody, PartResponseBody, PartUpgradeClient, PartUpgradeServer}},
+}
+
+// PathParams returns the {param} names of a route path in order.
+func PathParams(path string) []string {
+	var params []string
+	for _, seg := range strings.Split(path, "/") {
+		if strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}") {
+			params = append(params, seg[1:len(seg)-1])
+		}
+	}
+	return params
+}
+
+func plane(path string) string {
+	switch {
+	case strings.HasPrefix(path, "/v1/admin/"):
+		return "admin"
+	case strings.HasPrefix(path, "/v1/producer/"):
+		return "producer"
+	case strings.HasPrefix(path, "/v1/executor/"):
+		return "executor"
+	case strings.HasPrefix(path, "/v1/actions"):
+		return "actions"
+	}
+	return "public"
+}
+
+// OpenAPI builds the OpenAPI 3.1 document for Routes.
+func OpenAPI(version string) schema.Schema {
+	g := schema.NewGenerator("#/components/schemas/")
+	errorRef := g.Ref(reflect.TypeOf(ErrorBody{}))
+	paths := schema.Schema{}
+	for _, route := range Routes {
+		op := schema.Schema{
+			"operationId":    route.ID,
+			"summary":        route.Summary,
+			"tags":           []any{plane(route.Path)},
+			"security":       []any{schema.Schema{"bearerToken": []any{}}},
+			"x-sentry-roles": stringsToAny(route.Roles),
+		}
+		var params []any
+		for _, name := range PathParams(route.Path) {
+			s, ok := pathParamSchemas[name]
+			if !ok {
+				panic("contract: undocumented path parameter " + name)
+			}
+			params = append(params, schema.Schema{"name": name, "in": "path", "required": true, "schema": s})
+		}
+		for _, q := range route.Query {
+			params = append(params, schema.Schema{"name": q.Name, "in": "query", "required": q.Required, "description": q.Description, "schema": schema.Schema{"type": q.Type}})
+		}
+		if route.ID == "uploadBlob" {
+			params = append(params, schema.Schema{"name": "Sentry-Content-SHA256", "in": "header", "required": true, "description": "Lowercase hex SHA-256 of the streamed bytes", "schema": schema.Schema{"type": "string", "pattern": "^[0-9a-f]{64}$"}})
+		}
+		if len(params) > 0 {
+			op["parameters"] = params
+		}
+		switch {
+		case route.Request != nil:
+			op["requestBody"] = schema.Schema{"required": true, "content": schema.Schema{"application/json": schema.Schema{"schema": g.Ref(reflect.TypeOf(route.Request))}}}
+		case route.RawBody != "" && !route.RawResponse:
+			op["requestBody"] = schema.Schema{"required": true, "content": schema.Schema{route.RawBody: schema.Schema{"schema": schema.Schema{"type": "string", "format": "binary"}}}}
+		}
+		responses := schema.Schema{}
+		if route.Unavailable {
+			op["x-sentry-status"] = StatusUnavailable
+		} else {
+			success := schema.Schema{"description": http.StatusText(route.Status)}
+			switch {
+			case route.RawResponse:
+				success["content"] = schema.Schema{route.RawBody: schema.Schema{"schema": schema.Schema{"type": "string", "format": "binary"}}}
+			case route.Response != nil:
+				success["content"] = schema.Schema{"application/json": schema.Schema{"schema": g.Ref(reflect.TypeOf(route.Response))}}
+			}
+			responses[fmt.Sprint(route.Status)] = success
+		}
+		byStatus := map[int][]string{}
+		for _, code := range DocumentedErrors(route) {
+			status := StatusFor(code)
+			byStatus[status] = append(byStatus[status], string(code))
+		}
+		statuses := make([]int, 0, len(byStatus))
+		for status := range byStatus {
+			statuses = append(statuses, status)
+		}
+		sort.Ints(statuses)
+		for _, status := range statuses {
+			codes := byStatus[status]
+			sort.Strings(codes)
+			responses[fmt.Sprint(status)] = schema.Schema{
+				"description":   http.StatusText(status),
+				"x-error-codes": stringsToAny(codes),
+				"content":       schema.Schema{"application/json": schema.Schema{"schema": errorRef}},
+			}
+		}
+		op["responses"] = responses
+		item, _ := paths[route.Path].(schema.Schema)
+		if item == nil {
+			item = schema.Schema{}
+			paths[route.Path] = item
+		}
+		item[strings.ToLower(route.Method)] = op
+	}
+	components := schema.Schema{}
+	for name, def := range g.Defs() {
+		components[name] = def
+	}
+	return schema.Schema{
+		"openapi":           "3.1.0",
+		"jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
+		"info": schema.Schema{
+			"title":       "Drost Sentry platform API",
+			"version":     version,
+			"description": "Public, producer, executor and admin HTTP API of the Drost Sentry local platform foundation. Generated from internal/contract; do not edit by hand.",
+		},
+		"servers": []any{schema.Schema{"url": "http://127.0.0.1:18080", "description": "Native local profile default (loopback only)"}},
+		"paths":   paths,
+		"components": schema.Schema{
+			"schemas":         components,
+			"securitySchemes": schema.Schema{"bearerToken": schema.Schema{"type": "http", "scheme": "bearer", "description": "Per-principal machine token (sst_<role>_...)"}},
+		},
+	}
+}
+
+func stringsToAny(values []string) []any {
+	out := make([]any, len(values))
+	for i, v := range values {
+		out[i] = v
+	}
+	return out
+}

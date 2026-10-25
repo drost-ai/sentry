@@ -1,0 +1,259 @@
+{
+  "$defs": {
+    "CompiledCondition": {
+      "additionalProperties": false,
+      "properties": {
+        "digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "op": {
+          "enum": [
+            "present",
+            "equals_digest"
+          ],
+          "type": "string"
+        },
+        "salt": {
+          "pattern": "^[0-9a-f]{32}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "op"
+      ],
+      "type": "object"
+    },
+    "CompiledMatch": {
+      "additionalProperties": false,
+      "properties": {
+        "headers": {
+          "items": {
+            "$ref": "#/$defs/CompiledCondition"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
+        "language": {
+          "enum": [
+            "drost.sentry.metadata-predicate.v1"
+          ],
+          "type": "string"
+        },
+        "methods": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
+        "on_indeterminate": {
+          "enum": [
+            "match",
+            "no_match"
+          ],
+          "type": "string"
+        },
+        "path": {
+          "$ref": "#/$defs/PathMatch"
+        },
+        "query": {
+          "items": {
+            "$ref": "#/$defs/CompiledCondition"
+          },
+          "maxItems": 8,
+          "type": "array"
+        }
+      },
+      "required": [
+        "language",
+        "on_indeterminate"
+      ],
+      "type": "object"
+    },
+    "GatewayPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "action_id": {
+          "pattern": "^ac_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "deny_status": {
+          "maximum": 499,
+          "minimum": 400,
+          "type": "integer"
+        },
+        "exempts_policy": {
+          "pattern": "^po_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "expires_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "format": {
+          "enum": [
+            "drost.sentry.gateway-policy.v1"
+          ],
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "deny",
+            "exemption"
+          ],
+          "type": "string"
+        },
+        "match": {
+          "$ref": "#/$defs/CompiledMatch"
+        },
+        "mode": {
+          "enum": [
+            "simulate",
+            "enforce"
+          ],
+          "type": "string"
+        },
+        "not_before": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "owner": {
+          "pattern": "^pr_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "policy_id": {
+          "pattern": "^po_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "revision": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "target": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action_id",
+        "deny_status",
+        "expires_at",
+        "format",
+        "kind",
+        "match",
+        "mode",
+        "not_before",
+        "owner",
+        "policy_id",
+        "revision",
+        "target"
+      ],
+      "type": "object"
+    },
+    "PathMatch": {
+      "additionalProperties": false,
+      "properties": {
+        "op": {
+          "enum": [
+            "exact",
+            "prefix"
+          ],
+          "type": "string"
+        },
+        "value": {
+          "maxLength": 1024,
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "value"
+      ],
+      "type": "object"
+    },
+    "PolicySet": {
+      "additionalProperties": false,
+      "properties": {
+        "format": {
+          "enum": [
+            "drost.sentry.policy-set.v1"
+          ],
+          "type": "string"
+        },
+        "generated_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "new_actions_suspended": {
+          "type": "boolean"
+        },
+        "policies": {
+          "items": {
+            "$ref": "#/$defs/GatewayPolicy"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
+        "protected": {
+          "$ref": "#/$defs/ProtectedScope"
+        },
+        "server_time": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "set_revision": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "target": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "format",
+        "generated_at",
+        "new_actions_suspended",
+        "policies",
+        "protected",
+        "server_time",
+        "set_revision",
+        "target"
+      ],
+      "type": "object"
+    },
+    "ProtectedScope": {
+      "additionalProperties": false,
+      "properties": {
+        "methods": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
+        "routes": {
+          "items": {
+            "$ref": "#/$defs/PathMatch"
+          },
+          "maxItems": 64,
+          "type": "array"
+        }
+      },
+      "required": [
+        "methods",
+        "routes"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:drost:sentry:schema:policy-set.v1",
+  "$ref": "#/$defs/PolicySet",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

@@ -1,0 +1,241 @@
+// Package localctl implements drostctl's local profile lifecycle: validate a
+// profile, compute a reviewable plan, apply it (local files only, refusing
+// drift), start and stop owned processes, reconcile platform-side principals,
+// grants and target configuration through the admin API, and verify the
+// running foundation end to end.
+//
+// drostctl never opens the platform catalog or gateway spool; it links
+// neither package (enforced by internal/architecture). It only mutates
+// resources it created and records in the ownership manifest.
+package localctl
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/drost-ai/sentry/internal/contract"
+)
+
+// ProfileFormat identifies a local profile.
+const ProfileFormat = "drost.sentry.local-profile.v1"
+
+// Modes.
+const (
+	ModeNative  = "native"
+	ModeCompose = "compose"
+)
+
+// Profile is the operator's declared local installation.
+type Profile struct {
+	Format       string          `json:"format"`
+	Installation string          `json:"installation"`
+	Mode         string          `json:"mode"`
+	StateDir     string          `json:"state_dir"`
+	BinDirPath   string          `json:"bin_dir,omitempty"`
+	Platform     PlatformProfile `json:"platform"`
+	Fixture      FixtureProfile  `json:"fixture"`
+	Gateway      GatewayProfile  `json:"gateway"`
+	Target       TargetProfile   `json:"target"`
+	Clients      []ClientProfile `json:"clients"`
+
+	path string
+}
+
+// PlatformProfile configures the platform listener (host-visible address).
+type PlatformProfile struct {
+	Listen string `json:"listen"`
+}
+
+// FixtureProfile configures the harmless upstream.
+type FixtureProfile struct {
+	Listen              string `json:"listen"`
+	IntrospectionListen string `json:"introspection_listen"`
+}
+
+// GatewayProfile configures the capture gateway.
+type GatewayProfile struct {
+	Producer             string          `json:"producer"`
+	Listen               string          `json:"listen"`
+	CaptureFailurePolicy string          `json:"capture_failure_policy"`
+	Limits               json.RawMessage `json:"limits,omitempty"`
+}
+
+// TargetProfile is the platform-owned target configuration to install.
+type TargetProfile struct {
+	ID               string                  `json:"id"`
+	Routes           []contract.RouteDef     `json:"routes"`
+	ProtectedRoutes  []contract.RouteDef     `json:"protected_routes"`
+	ProtectedMethods []string                `json:"protected_methods,omitempty"`
+	SafeValueHeaders []string                `json:"safe_value_headers,omitempty"`
+	Limits           contract.TargetLimits   `json:"limits"`
+	Samples          []contract.CanarySample `json:"samples"`
+}
+
+// ClientProfile is a reader or defender principal and its standing grant.
+type ClientProfile struct {
+	Name  string        `json:"name"`
+	Role  string        `json:"role"`
+	Grant *GrantProfile `json:"grant,omitempty"`
+}
+
+// GrantProfile is the grant to delegate (targets default to the profile's).
+type GrantProfile struct {
+	Capabilities []string                  `json:"capabilities"`
+	Modes        []string                  `json:"modes,omitempty"`
+	Constraints  contract.GrantConstraints `json:"constraints"`
+}
+
+// LoadProfile reads a profile strictly: unknown fields fail.
+func LoadProfile(path string) (*Profile, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	var p Profile
+	if err := dec.Decode(&p); err != nil {
+		return nil, fmt.Errorf("profile: %w", err)
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	p.path = abs
+	return &p, nil
+}
+
+// Dir is the directory containing the profile.
+func (p *Profile) Dir() string { return filepath.Dir(p.path) }
+
+// Path is the profile's absolute path.
+func (p *Profile) Path() string { return p.path }
+
+// Digest identifies the profile content.
+func (p *Profile) Digest() string {
+	data, _ := json.Marshal(p)
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// Resolve resolves a profile-relative path.
+func (p *Profile) Resolve(rel string) string {
+	if filepath.IsAbs(rel) {
+		return rel
+	}
+	return filepath.Join(p.Dir(), rel)
+}
+
+func loopbackListen(name, addr string) error {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 1024 || n > 65535 {
+		return fmt.Errorf("%s port must be within 1024-65535", name)
+	}
+	ip := net.ParseIP(host)
+	if host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+		return fmt.Errorf("%s must bind a loopback address in the local profile (got %q)", name, host)
+	}
+	return nil
+}
+
+// Validate checks the profile before anything is created. Every failure is
+// reported before mutation.
+func (p *Profile) Validate() error {
+	var errs []error
+	if p.Format != ProfileFormat {
+		errs = append(errs, fmt.Errorf("format must be %s", ProfileFormat))
+	}
+	if !contract.ValidName(p.Installation) {
+		errs = append(errs, errors.New("installation must match the name grammar"))
+	}
+	if p.Mode != ModeNative && p.Mode != ModeCompose {
+		errs = append(errs, errors.New("mode must be native or compose"))
+	}
+	if p.StateDir == "" || filepath.IsAbs(p.StateDir) || strings.Contains(filepath.Clean(p.StateDir), "..") {
+		errs = append(errs, errors.New("state_dir must be a relative path inside the profile directory"))
+	}
+	listens := map[string]string{"platform.listen": p.Platform.Listen, "gateway.listen": p.Gateway.Listen,
+		"fixture.listen": p.Fixture.Listen, "fixture.introspection_listen": p.Fixture.IntrospectionListen}
+	seen := map[string]string{}
+	for name, addr := range listens {
+		if err := loopbackListen(name, addr); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if other, dup := seen[addr]; dup {
+			errs = append(errs, fmt.Errorf("%s and %s use the same address %s", name, other, addr))
+		}
+		seen[addr] = name
+	}
+	if !contract.ValidName(p.Gateway.Producer) {
+		errs = append(errs, errors.New("gateway.producer must match the name grammar"))
+	}
+	if p.Gateway.CaptureFailurePolicy != contract.CaptureAvailabilityPreferred && p.Gateway.CaptureFailurePolicy != contract.CaptureEvidenceRequired {
+		errs = append(errs, errors.New("gateway.capture_failure_policy must be availability_preferred or evidence_required"))
+	}
+	cfg := p.TargetConfig("")
+	if err := contract.ValidateDocument(cfg); len(err) > 0 {
+		errs = append(errs, fmt.Errorf("target: %v", err))
+	} else if err := cfg.Validate(); err != nil {
+		errs = append(errs, fmt.Errorf("target: %w", err))
+	}
+	names := map[string]bool{}
+	for _, c := range p.Clients {
+		if !contract.ValidName(c.Name) || names[c.Name] {
+			errs = append(errs, fmt.Errorf("client name %q is invalid or duplicated", c.Name))
+		}
+		names[c.Name] = true
+		if c.Role != contract.RoleReader && c.Role != contract.RoleDefender {
+			errs = append(errs, fmt.Errorf("client %s role must be reader or defender", c.Name))
+		}
+		if c.Grant != nil {
+			spec := p.GrantSpec(c, "pr_aaaaaaaaaaaaaaaaaaaaaaaaaa")
+			if v := contract.ValidateDocument(spec); len(v) > 0 {
+				errs = append(errs, fmt.Errorf("client %s grant: %v", c.Name, v))
+			} else if err := spec.Validate(c.Role); err != nil {
+				errs = append(errs, fmt.Errorf("client %s grant: %w", c.Name, err))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// TargetConfig renders the target configuration for the platform. probeURL
+// is the gateway address as seen from the platform.
+func (p *Profile) TargetConfig(probeURL string) contract.TargetConfig {
+	t := p.Target
+	cfg := contract.TargetConfig{
+		Format: contract.FormatTargetConfig, Target: t.ID, Routes: t.Routes, ProtectedRoutes: t.ProtectedRoutes,
+		ProtectedMethods: t.ProtectedMethods, SafeValueHeaders: t.SafeValueHeaders, Limits: t.Limits, Samples: t.Samples,
+		ProbeBaseURL: probeURL, CaptureFailure: p.Gateway.CaptureFailurePolicy,
+	}
+	if cfg.Routes == nil {
+		cfg.Routes = []contract.RouteDef{}
+	}
+	if cfg.ProtectedRoutes == nil {
+		cfg.ProtectedRoutes = []contract.RouteDef{}
+	}
+	if cfg.Samples == nil {
+		cfg.Samples = []contract.CanarySample{}
+	}
+	return cfg
+}
+
+// GrantSpec renders a client's standing grant.
+func (p *Profile) GrantSpec(c ClientProfile, principalID string) contract.GrantSpec {
+	return contract.GrantSpec{Principal: principalID, Targets: []string{p.Target.ID}, Capabilities: c.Grant.Capabilities, Modes: c.Grant.Modes,
+		Constraints: c.Grant.Constraints, Note: "drostctl:" + c.Name}
+}

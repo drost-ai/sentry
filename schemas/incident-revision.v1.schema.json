@@ -1,0 +1,245 @@
+{
+  "$defs": {
+    "Fact": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "pattern": "^[a-z][a-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        "value": {
+          "pattern": "^[A-Za-z0-9_.:/-]{0,128}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "value"
+      ],
+      "type": "object"
+    },
+    "IncidentRevision": {
+      "additionalProperties": false,
+      "properties": {
+        "archive": {
+          "enum": [
+            "local_only"
+          ],
+          "type": "string"
+        },
+        "classes": {
+          "items": {
+            "pattern": "^(attempt|reconnaissance|consequence|reflection)$",
+            "type": "string"
+          },
+          "maxItems": 4,
+          "type": "array"
+        },
+        "digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "envelope_revision": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "evidence": {
+          "items": {
+            "pattern": "^ev1_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "evidence_count": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "format": {
+          "enum": [
+            "drost.sentry.incident-revision.v1"
+          ],
+          "type": "string"
+        },
+        "incident_id": {
+          "pattern": "^in_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "revision": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "rule_set_version": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "severity": {
+          "enum": [
+            "info",
+            "low",
+            "medium",
+            "high",
+            "critical"
+          ],
+          "type": "string"
+        },
+        "signals": {
+          "items": {
+            "$ref": "#/$defs/Signal"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
+        "source_key": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "target": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        },
+        "timing": {
+          "$ref": "#/$defs/IncidentTiming"
+        },
+        "unavailable_planes": {
+          "items": {
+            "maxLength": 32,
+            "type": "string"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
+        "uncertainties": {
+          "items": {
+            "maxLength": 96,
+            "type": "string"
+          },
+          "maxItems": 16,
+          "type": "array"
+        }
+      },
+      "required": [
+        "archive",
+        "classes",
+        "digest",
+        "envelope_revision",
+        "evidence",
+        "evidence_count",
+        "format",
+        "incident_id",
+        "revision",
+        "rule_set_version",
+        "severity",
+        "signals",
+        "source_key",
+        "target",
+        "timing",
+        "unavailable_planes",
+        "uncertainties"
+      ],
+      "type": "object"
+    },
+    "IncidentTiming": {
+      "additionalProperties": false,
+      "properties": {
+        "first_observed_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "last_observed_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "local_durable_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "revised_at": {
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      "required": [
+        "first_observed_at",
+        "last_observed_at",
+        "local_durable_at",
+        "revised_at"
+      ],
+      "type": "object"
+    },
+    "Signal": {
+      "additionalProperties": false,
+      "properties": {
+        "class": {
+          "enum": [
+            "attempt",
+            "reconnaissance",
+            "consequence",
+            "reflection"
+          ],
+          "type": "string"
+        },
+        "count": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "evidence": {
+          "items": {
+            "pattern": "^ev1_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
+        "facts": {
+          "items": {
+            "$ref": "#/$defs/Fact"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "first_seen": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "last_seen": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "rule_id": {
+          "pattern": "^[a-z][a-z0-9_.]{2,63}$",
+          "type": "string"
+        },
+        "rule_version": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "severity": {
+          "enum": [
+            "info",
+            "low",
+            "medium",
+            "high",
+            "critical"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "class",
+        "count",
+        "evidence",
+        "facts",
+        "first_seen",
+        "last_seen",
+        "rule_id",
+        "rule_version",
+        "severity"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:drost:sentry:schema:incident-revision.v1",
+  "$ref": "#/$defs/IncidentRevision",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

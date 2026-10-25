@@ -1,0 +1,197 @@
+package contract
+
+import (
+	"errors"
+	"time"
+)
+
+// Query bounds. Requests above a maximum are rejected with query_too_large;
+// they are never silently truncated.
+const (
+	MaxQueryLimit       = 200
+	DefaultQueryLimit   = 50
+	MaxQueryWindow      = 7 * 24 * time.Hour
+	MaxEventBatch       = 500
+	DefaultEventBatch   = 100
+	MaxEventWait        = 30 * time.Second
+	MaxFeatureEvidence  = 50
+	MaxJSONRequestBytes = 1 << 20
+)
+
+// ObservationQuery is a bounded target/time query, independent of whether any
+// detector rule produced an incident.
+type ObservationQuery struct {
+	Target        string     `json:"target" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	Since         *time.Time `json:"since,omitempty"`
+	Until         *time.Time `json:"until,omitempty"`
+	Kinds         []string   `json:"kinds,omitempty" schema:"maxItems=2;itemPattern=^(http_transaction|capture_gap)$"`
+	Methods       []string   `json:"methods,omitempty" schema:"maxItems=8;itemPattern=^[A-Z]{1,16}$"`
+	RouteIDs      []string   `json:"route_ids,omitempty" schema:"maxItems=8;itemPattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	StatusMin     int        `json:"status_min,omitempty" schema:"min=0;max=999"`
+	StatusMax     int        `json:"status_max,omitempty" schema:"min=0;max=999"`
+	SourceKey     string     `json:"source_key,omitempty" schema:"maxLength=64"`
+	Disposition   string     `json:"disposition,omitempty" schema:"enum=forwarded|denied|verification_probe|capture_unavailable_rejected|upstream_error"`
+	IncludeProbes bool       `json:"include_probes,omitempty"`
+	Limit         int        `json:"limit,omitempty" schema:"min=1"`
+	After         string     `json:"after,omitempty" schema:"maxLength=512"`
+}
+
+// Validate applies window and limit bounds. now is the server clock.
+func (q *ObservationQuery) Validate() error {
+	if q.Limit > MaxQueryLimit {
+		return Errorf(ErrQueryTooLarge, "limit %d exceeds maximum %d", q.Limit, MaxQueryLimit)
+	}
+	if q.Since != nil && q.Until != nil {
+		if q.Until.Before(*q.Since) {
+			return errors.New("until must not be before since")
+		}
+		if q.Until.Sub(*q.Since) > MaxQueryWindow {
+			return Errorf(ErrQueryTooLarge, "time window exceeds %s", MaxQueryWindow)
+		}
+	}
+	if q.StatusMax != 0 && q.StatusMin > q.StatusMax {
+		return errors.New("status_min must not exceed status_max")
+	}
+	return nil
+}
+
+// ObservationPage is one page of projected observations, newest last.
+type ObservationPage struct {
+	Observations []Observation `json:"observations" schema:"maxItems=200"`
+	Next         string        `json:"next,omitempty" schema:"maxLength=512"`
+	Scanned      int           `json:"scanned"`
+	Limit        int           `json:"limit"`
+}
+
+// FeatureQuery requests projected match features for specific evidence.
+type FeatureQuery struct {
+	Target      string   `json:"target" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	EvidenceIDs []string `json:"evidence_ids" schema:"minItems=1;itemPattern=^ev1_[0-9a-f]{32}$"`
+}
+
+// Validate bounds the request size.
+func (q *FeatureQuery) Validate() error {
+	if len(q.EvidenceIDs) > MaxFeatureEvidence {
+		return Errorf(ErrQueryTooLarge, "at most %d evidence IDs per feature query", MaxFeatureEvidence)
+	}
+	return uniqueStrings("evidence_ids", q.EvidenceIDs)
+}
+
+// FeaturePage carries projected features.
+type FeaturePage struct {
+	Features []RequestFeatures `json:"features" schema:"maxItems=50"`
+}
+
+// IncidentList is a bounded list of current incident pointers.
+type IncidentList struct {
+	Incidents []IncidentSummary `json:"incidents" schema:"maxItems=200"`
+}
+
+// GrantList carries grants.
+type GrantList struct {
+	Grants []Grant `json:"grants" schema:"maxItems=200"`
+}
+
+// PrincipalList carries principals.
+type PrincipalList struct {
+	Principals []Principal `json:"principals" schema:"maxItems=200"`
+}
+
+// RawAccessRequest records why a raw read is needed; the reason is audited.
+type RawAccessRequest struct {
+	Reason string `json:"reason" schema:"minLength=1;maxLength=256"`
+}
+
+// AuditEntry is one audited privileged operation or denial.
+type AuditEntry struct {
+	Sequence   uint64    `json:"sequence"`
+	RecordedAt time.Time `json:"recorded_at"`
+	Principal  string    `json:"principal" schema:"maxLength=64"`
+	Operation  string    `json:"operation" schema:"maxLength=64"`
+	Target     string    `json:"target,omitempty" schema:"maxLength=64"`
+	Subject    string    `json:"subject,omitempty" schema:"maxLength=64"`
+	Outcome    string    `json:"outcome" schema:"enum=allowed|denied"`
+	Code       string    `json:"code,omitempty" schema:"maxLength=64"`
+	Reason     string    `json:"reason,omitempty" schema:"maxLength=256"`
+}
+
+// AuditPage is a bounded audit read.
+type AuditPage struct {
+	Entries []AuditEntry `json:"entries" schema:"maxItems=500"`
+	Next    uint64       `json:"next"`
+}
+
+// RecoveryRequest is an operator recovery command.
+type RecoveryRequest struct {
+	Target      string `json:"target" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	Reason      string `json:"reason" schema:"minLength=1;maxLength=256"`
+	SetRevision uint64 `json:"set_revision,omitempty"`
+}
+
+// RecoveryResult reports what a recovery command changed.
+type RecoveryResult struct {
+	Target            string   `json:"target" schema:"maxLength=64"`
+	Operation         string   `json:"operation" schema:"enum=stop_new_actions|resume_actions|revoke_controls|restore_policy_set"`
+	NewActionsBlocked bool     `json:"new_actions_suspended"`
+	ActionsChanged    []string `json:"actions_changed" schema:"maxItems=256"`
+	SetRevision       uint64   `json:"set_revision"`
+	Remaining         []string `json:"remaining_active_actions" schema:"maxItems=256"`
+}
+
+// ProducerEpochRequest registers a new producer epoch.
+type ProducerEpochRequest struct {
+	Epoch string `json:"epoch" schema:"pattern=^[0-9a-z]{16,32}$"`
+}
+
+// ProducerEpoch is the platform's record of an epoch.
+type ProducerEpoch struct {
+	Producer       string     `json:"producer" schema:"maxLength=64"`
+	Target         string     `json:"target" schema:"maxLength=64"`
+	Epoch          string     `json:"epoch" schema:"pattern=^[0-9a-z]{16,32}$"`
+	Ordinal        int        `json:"ordinal" schema:"min=1"`
+	RegisteredAt   time.Time  `json:"registered_at"`
+	LastSequence   uint64     `json:"last_committed_sequence"`
+	CommittedCount uint64     `json:"committed_records"`
+	LastCommitAt   *time.Time `json:"last_commit_at,omitempty"`
+	Current        bool       `json:"current"`
+}
+
+// ProducerState lists a producer's epochs for outbox reconciliation.
+type ProducerState struct {
+	Producer string          `json:"producer" schema:"maxLength=64"`
+	Target   string          `json:"target" schema:"maxLength=64"`
+	Epochs   []ProducerEpoch `json:"epochs" schema:"maxItems=64"`
+}
+
+// BlobReceipt acknowledges a verified, staged blob upload.
+type BlobReceipt struct {
+	BlobID   string `json:"blob_id" schema:"pattern=^bl_[a-z2-7]{26}$"`
+	Part     string `json:"part" schema:"maxLength=64"`
+	SHA256   string `json:"sha256" schema:"pattern=^[0-9a-f]{64}$"`
+	Size     int64  `json:"size"`
+	Existing bool   `json:"existing"`
+}
+
+// RecordReceipt acknowledges a committed (local-durable) record.
+type RecordReceipt struct {
+	EvidenceID     string    `json:"evidence_id" schema:"pattern=^ev1_[0-9a-f]{32}$"`
+	JournalSeq     uint64    `json:"journal_sequence"`
+	LocalDurableAt time.Time `json:"local_durable_at"`
+	Archive        string    `json:"archive" schema:"enum=local_only"`
+	Duplicate      bool      `json:"duplicate"`
+}
+
+// Health is the platform's view of component health and coverage.
+type Health struct {
+	Status     string            `json:"status" schema:"enum=ok|degraded"`
+	ServerTime time.Time         `json:"server_time"`
+	Components []ComponentHealth `json:"components" schema:"maxItems=32"`
+}
+
+// ComponentHealth is one component's observed state.
+type ComponentHealth struct {
+	Component string     `json:"component" schema:"maxLength=64"`
+	Status    string     `json:"status" schema:"enum=ok|degraded|unknown|unavailable"`
+	LastSeen  *time.Time `json:"last_seen,omitempty"`
+	Detail    string     `json:"detail,omitempty" schema:"maxLength=256"`
+}

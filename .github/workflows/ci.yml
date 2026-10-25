@@ -1,0 +1,22 @@
+# Continuous integration for the local platform foundation. This workflow is
+# tracked for reproducibility; it has not been executed on a hosted runner as
+# part of E01 (no push/publish is authorized), so treat its status as
+# not_evaluated until it runs.
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  go:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: make check
+      - run: make race
+      - run: make build

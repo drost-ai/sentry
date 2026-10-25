@@ -1,0 +1,462 @@
+{
+  "$defs": {
+    "BodySummary": {
+      "additionalProperties": false,
+      "properties": {
+        "complete": {
+          "type": "boolean"
+        },
+        "declared_length": {
+          "minimum": -1,
+          "type": "integer"
+        },
+        "forwarded_bytes": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "received_bytes": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "retained_bytes": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "termination": {
+          "maxLength": 64,
+          "type": "string"
+        }
+      },
+      "required": [
+        "complete",
+        "declared_length",
+        "forwarded_bytes",
+        "received_bytes",
+        "retained_bytes",
+        "termination"
+      ],
+      "type": "object"
+    },
+    "CaptureGap": {
+      "additionalProperties": false,
+      "properties": {
+        "first_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "forwarded_requests": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "reason": {
+          "enum": [
+            "spool_capacity",
+            "spool_write_error",
+            "abandoned_in_flight"
+          ],
+          "type": "string"
+        },
+        "rejected_requests": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "requests": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "first_at",
+        "forwarded_requests",
+        "last_at",
+        "reason",
+        "rejected_requests",
+        "requests"
+      ],
+      "type": "object"
+    },
+    "CapturePolicyRef": {
+      "additionalProperties": false,
+      "properties": {
+        "digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "failure_policy": {
+          "enum": [
+            "availability_preferred",
+            "evidence_required"
+          ],
+          "type": "string"
+        },
+        "profile": {
+          "enum": [
+            "semantic_full"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "digest",
+        "failure_policy",
+        "profile"
+      ],
+      "type": "object"
+    },
+    "Completeness": {
+      "additionalProperties": false,
+      "properties": {
+        "reasons": {
+          "items": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "status": {
+          "enum": [
+            "complete",
+            "incomplete"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "type": "object"
+    },
+    "Durability": {
+      "additionalProperties": false,
+      "properties": {
+        "archive": {
+          "enum": [
+            "local_only"
+          ],
+          "type": "string"
+        },
+        "local_durable_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "producer_sealed_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "producer_sealed",
+            "local_durable"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "archive",
+        "producer_sealed_at",
+        "state"
+      ],
+      "type": "object"
+    },
+    "EvidenceIdentity": {
+      "additionalProperties": false,
+      "properties": {
+        "epoch": {
+          "pattern": "^[0-9a-z]{16,32}$",
+          "type": "string"
+        },
+        "installation": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        },
+        "producer": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        },
+        "sequence": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "target": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "epoch",
+        "installation",
+        "producer",
+        "sequence",
+        "target"
+      ],
+      "type": "object"
+    },
+    "HTTPSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "disposition": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "duration_ms": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "method": {
+          "pattern": "^([A-Z]{1,16}|NONSTANDARD)$",
+          "type": "string"
+        },
+        "path_determinate": {
+          "type": "boolean"
+        },
+        "path_handle": {
+          "pattern": "^mh_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "policy_matches": {
+          "items": {
+            "$ref": "#/$defs/PolicyMatch"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "proto": {
+          "maxLength": 16,
+          "type": "string"
+        },
+        "request_body": {
+          "$ref": "#/$defs/BodySummary"
+        },
+        "response_body": {
+          "$ref": "#/$defs/BodySummary"
+        },
+        "response_origin": {
+          "enum": [
+            "upstream",
+            "sentry"
+          ],
+          "type": "string"
+        },
+        "route_ids": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
+        "scheme": {
+          "enum": [
+            "http",
+            "https"
+          ],
+          "type": "string"
+        },
+        "status": {
+          "maximum": 999,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tls": {
+          "type": "boolean"
+        },
+        "upgraded": {
+          "type": "boolean"
+        },
+        "upstream_attempted": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "disposition",
+        "duration_ms",
+        "method",
+        "path_determinate",
+        "policy_matches",
+        "proto",
+        "request_body",
+        "response_body",
+        "response_origin",
+        "route_ids",
+        "scheme",
+        "status",
+        "tls",
+        "upgraded",
+        "upstream_attempted"
+      ],
+      "type": "object"
+    },
+    "Observation": {
+      "additionalProperties": false,
+      "properties": {
+        "capture_policy": {
+          "$ref": "#/$defs/CapturePolicyRef"
+        },
+        "completed_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "completeness": {
+          "$ref": "#/$defs/Completeness"
+        },
+        "durability": {
+          "$ref": "#/$defs/Durability"
+        },
+        "evidence_id": {
+          "pattern": "^ev1_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "format": {
+          "enum": [
+            "drost.sentry.observation.v1"
+          ],
+          "type": "string"
+        },
+        "gap": {
+          "$ref": "#/$defs/CaptureGap"
+        },
+        "http": {
+          "$ref": "#/$defs/HTTPSummary"
+        },
+        "identity": {
+          "$ref": "#/$defs/EvidenceIdentity"
+        },
+        "journal_sequence": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "enum": [
+            "http_transaction",
+            "capture_gap"
+          ],
+          "type": "string"
+        },
+        "observed_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/SourceSummary"
+        },
+        "target": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        },
+        "verification_probe": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "capture_policy",
+        "completed_at",
+        "completeness",
+        "durability",
+        "evidence_id",
+        "format",
+        "identity",
+        "journal_sequence",
+        "kind",
+        "observed_at",
+        "target",
+        "verification_probe"
+      ],
+      "type": "object"
+    },
+    "PolicyMatch": {
+      "additionalProperties": false,
+      "properties": {
+        "action_id": {
+          "pattern": "^ac_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "effect": {
+          "enum": [
+            "denied",
+            "would_deny",
+            "exempted",
+            "would_exempt"
+          ],
+          "type": "string"
+        },
+        "indeterminate": {
+          "type": "boolean"
+        },
+        "kind": {
+          "enum": [
+            "deny",
+            "exemption"
+          ],
+          "type": "string"
+        },
+        "mode": {
+          "enum": [
+            "simulate",
+            "enforce"
+          ],
+          "type": "string"
+        },
+        "policy_id": {
+          "pattern": "^po_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "revision": {
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "action_id",
+        "effect",
+        "indeterminate",
+        "kind",
+        "mode",
+        "policy_id",
+        "revision"
+      ],
+      "type": "object"
+    },
+    "SourceSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "forwarded_claim_headers": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "forwarded_claims_present": {
+          "type": "boolean"
+        },
+        "key": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "peer_ip": {
+          "maxLength": 45,
+          "type": "string"
+        },
+        "resolution": {
+          "enum": [
+            "direct"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "forwarded_claim_headers",
+        "forwarded_claims_present",
+        "key",
+        "peer_ip",
+        "resolution"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:drost:sentry:schema:observation.v1",
+  "$ref": "#/$defs/Observation",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

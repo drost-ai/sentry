@@ -1,0 +1,8 @@
+{
+  "type": "gateway.request_deny",
+  "target": "demo-web",
+  "deny": {
+    "route": {"route_id": "search"},
+    "headers": [{"name": "x-synthetic-scanner", "op": "present"}]
+  }
+}

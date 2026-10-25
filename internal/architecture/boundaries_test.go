@@ -1,0 +1,212 @@
+// Package architecture enforces repository-wide dependency and authority
+// boundaries. These tests inspect the real build graph with `go list`, so a
+// new import that crosses a boundary fails the ordinary test suite.
+package architecture
+
+import (
+	"bufio"
+	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"testing"
+)
+
+const modulePath = "github.com/drost-ai/sentry"
+
+// allowedModules are the only non-standard-library modules that may be linked
+// into a shipped binary. Each entry is reviewed in docs/dependencies.md; adding
+// one requires updating that inventory.
+var allowedModules = map[string]bool{
+	modulePath:         true,
+	"go.etcd.io/bbolt": true,
+	"golang.org/x/sys": true,
+}
+
+// forbiddenFragments catch model/provider SDKs, agent orchestration and the
+// predecessor repository. The platform validates and executes authority; it
+// never contains AI reasoning or a private agent-core dependency.
+var forbiddenFragments = []string{
+	"anthropic", "openai", "langchain", "genai", "generative-ai", "ollama",
+	"mistral", "cohere", "huggingface", "bedrock", "vertexai", "agent-core",
+	"agentcore", "security-gateway", "llm",
+}
+
+type pkg struct {
+	importPath string
+	module     string
+}
+
+func listDeps(t *testing.T, patterns ...string) []pkg {
+	t.Helper()
+	args := append([]string{"list", "-deps", "-f", "{{if not .Standard}}{{.ImportPath}}\t{{with .Module}}{{.Path}}{{end}}{{end}}"}, patterns...)
+	cmd := exec.Command(goTool(), args...)
+	cmd.Dir = repoRoot(t)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("go %s: %v\n%s", strings.Join(args, " "), err, stderr.String())
+	}
+	var deps []pkg
+	scanner := bufio.NewScanner(bytes.NewReader(out))
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		importPath, module, _ := strings.Cut(line, "\t")
+		deps = append(deps, pkg{importPath: importPath, module: module})
+	}
+	return deps
+}
+
+func goTool() string {
+	candidate := filepath.Join(runtime.GOROOT(), "bin", "go")
+	if _, err := os.Stat(candidate); err == nil {
+		return candidate
+	}
+	return "go"
+}
+
+func repoRoot(t *testing.T) string {
+	t.Helper()
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			t.Fatal("go.mod not found")
+		}
+		dir = parent
+	}
+}
+
+func TestShippedBinariesLinkOnlyReviewedModules(t *testing.T) {
+	var unexpected []string
+	for _, dep := range listDeps(t, "./cmd/...") {
+		if !allowedModules[dep.module] {
+			unexpected = append(unexpected, dep.importPath+" ("+dep.module+")")
+		}
+	}
+	sort.Strings(unexpected)
+	if len(unexpected) > 0 {
+		t.Fatalf("binaries link unreviewed modules; review and record them in docs/dependencies.md first:\n%s", strings.Join(unexpected, "\n"))
+	}
+}
+
+func TestNoModelProviderOrPredecessorImports(t *testing.T) {
+	for _, dep := range listDeps(t, "./...") {
+		lower := strings.ToLower(dep.importPath)
+		for _, fragment := range forbiddenFragments {
+			if strings.Contains(lower, fragment) {
+				t.Errorf("forbidden dependency %s matches %q", dep.importPath, fragment)
+			}
+		}
+	}
+}
+
+// authorityBoundaries lists internal packages a binary must never link. The
+// gateway holds producer and executor credentials only: it cannot open the
+// platform catalog, mint grants or serve the public API. drostctl administers
+// through the authenticated admin API, never by writing the catalog directly.
+// The fixture is an ordinary application and links no Sentry runtime package.
+var authorityBoundaries = map[string][]string{
+	"./cmd/sentry-gateway": {
+		modulePath + "/internal/store",
+		modulePath + "/internal/auth",
+		modulePath + "/internal/api",
+		modulePath + "/internal/action",
+		modulePath + "/internal/detect",
+		modulePath + "/internal/platform",
+	},
+	"./cmd/drostctl": {
+		modulePath + "/internal/store",
+		modulePath + "/internal/gateway",
+		"go.etcd.io/bbolt",
+	},
+}
+
+var fixtureAllowed = []string{
+	modulePath + "/cmd/sentry-fixture",
+	modulePath + "/internal/fixture",
+	modulePath + "/internal/cli",
+	modulePath + "/internal/version",
+}
+
+func TestBinaryAuthorityBoundaries(t *testing.T) {
+	for binary, forbidden := range authorityBoundaries {
+		for _, dep := range listDeps(t, binary) {
+			for _, prefix := range forbidden {
+				if dep.importPath == prefix || strings.HasPrefix(dep.importPath, prefix+"/") {
+					t.Errorf("%s links %s, which crosses its authority boundary", binary, dep.importPath)
+				}
+			}
+		}
+	}
+	for _, dep := range listDeps(t, "./cmd/sentry-fixture") {
+		if dep.module != modulePath {
+			t.Errorf("fixture links non-module dependency %s", dep.importPath)
+			continue
+		}
+		allowed := false
+		for _, prefix := range fixtureAllowed {
+			if dep.importPath == prefix || strings.HasPrefix(dep.importPath, prefix+"/") {
+				allowed = true
+			}
+		}
+		if !allowed {
+			t.Errorf("fixture links Sentry runtime package %s", dep.importPath)
+		}
+	}
+}
+
+func TestPlanningDirectoryIsIgnoredAndUntracked(t *testing.T) {
+	root := repoRoot(t)
+	if _, err := os.Stat(filepath.Join(root, ".git")); err != nil {
+		t.Skip("not a git checkout")
+	}
+	ignored := exec.Command("git", "check-ignore", "-q", "product-planning/README.md")
+	ignored.Dir = root
+	if err := ignored.Run(); err != nil {
+		t.Fatalf("product-planning must stay ignored: %v", err)
+	}
+	tracked := exec.Command("git", "ls-files", "product-planning", ".sentry-local", "qualification-runs")
+	tracked.Dir = root
+	out, err := tracked.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bytes.TrimSpace(out)) > 0 {
+		t.Fatalf("private planning or runtime state is tracked:\n%s", out)
+	}
+}
+
+func TestNoSecretMaterialIsTracked(t *testing.T) {
+	root := repoRoot(t)
+	if _, err := os.Stat(filepath.Join(root, ".git")); err != nil {
+		t.Skip("not a git checkout")
+	}
+	list := exec.Command("git", "ls-files")
+	list.Dir = root
+	out, err := list.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		base := filepath.Base(name)
+		for _, suffix := range []string{".token", ".key", ".pem", ".db"} {
+			if strings.HasSuffix(base, suffix) {
+				t.Errorf("tracked file %s looks like key, credential or database material", name)
+			}
+		}
+	}
+}

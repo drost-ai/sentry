@@ -1,0 +1,31 @@
+{
+  "format": "drost.sentry.policy-set.v1",
+  "target": "demo-web",
+  "set_revision": 7,
+  "generated_at": "2026-10-24T20:01:00Z",
+  "server_time": "2026-10-24T20:01:00Z",
+  "new_actions_suspended": false,
+  "protected": {"routes": [{"op": "exact", "value": "/healthz"}], "methods": ["OPTIONS"]},
+  "policies": [
+    {
+      "format": "drost.sentry.gateway-policy.v1",
+      "policy_id": "po_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "revision": 1,
+      "action_id": "ac_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "owner": "pr_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "target": "demo-web",
+      "kind": "deny",
+      "mode": "enforce",
+      "match": {
+        "language": "drost.sentry.metadata-predicate.v1",
+        "methods": ["GET", "POST"],
+        "path": {"op": "exact", "value": "/api/search"},
+        "headers": [{"name": "x-synthetic-scanner", "op": "present"}],
+        "on_indeterminate": "match"
+      },
+      "not_before": "2026-10-24T20:01:00Z",
+      "expires_at": "2026-10-24T20:16:00Z",
+      "deny_status": 403
+    }
+  ]
+}

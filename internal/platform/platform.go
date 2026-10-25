@@ -1,0 +1,274 @@
+package platform
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/drost-ai/sentry/internal/action"
+	"github.com/drost-ai/sentry/internal/api"
+	"github.com/drost-ai/sentry/internal/auth"
+	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/detect"
+	"github.com/drost-ai/sentry/internal/features"
+	"github.com/drost-ai/sentry/internal/ingest"
+	"github.com/drost-ai/sentry/internal/seal"
+	"github.com/drost-ai/sentry/internal/store"
+	"github.com/drost-ai/sentry/internal/verify"
+	"github.com/drost-ai/sentry/internal/version"
+)
+
+// Platform is an assembled platform instance.
+type Platform struct {
+	Config   *Config
+	Store    *store.Store
+	Auth     *auth.Service
+	API      *api.Server
+	Ingest   *ingest.Service
+	Detector *detect.Detector
+	Actions  *action.Service
+	Verifier *verify.Verifier
+	Log      *slog.Logger
+
+	background  []func(ctx context.Context)
+	extraHealth func(targets []string, all bool) []contract.ComponentHealth
+	// WrapHandler, when set, wraps the API handler (tests use it to check
+	// every live response against the published contract).
+	WrapHandler func(http.Handler) http.Handler
+}
+
+// Open assembles the platform from cfg: it opens the catalog, bootstraps the
+// admin principal from the out-of-band token digest and builds the API.
+func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
+	if logger == nil {
+		logger = slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	}
+	st, err := store.Open(store.Options{Dir: cfg.Path(cfg.StateDir), KeyFile: cfg.Path(cfg.KeyFile), Installation: cfg.Installation, JournalRetention: cfg.JournalRetention})
+	if err != nil {
+		return nil, err
+	}
+	rep := st.Recovery()
+	logger.Info("catalog opened", "installation", cfg.Installation, "records", rep.Records, "journal_head", rep.JournalHead, "removed_temp_files", rep.RemovedTempFiles, "removed_orphan_blobs", rep.RemovedOrphanBlobs, "pending_staged_blobs", rep.PendingStaged)
+	a := auth.New(st)
+	digest, err := readDigest(cfg.Path(cfg.AdminTokenDigestFile))
+	if err != nil {
+		st.Close()
+		return nil, err
+	}
+	if _, err := a.BootstrapAdmin(digest, false); err != nil {
+		st.Close()
+		return nil, err
+	}
+	p := &Platform{Config: cfg, Store: st, Auth: a, Log: logger}
+	p.API = api.New(api.Options{Store: st, Auth: a, Logger: logger, AdminAllowNonLoopback: cfg.AdminAllowNonLoopback, Build: version.Get("sentry-platform").String()})
+	p.Ingest = ingest.New(st, logger)
+	p.Ingest.AddExtender(features.Extender)
+	p.Ingest.Register(p.API)
+	p.Detector = detect.New(st, logger)
+	p.AddBackground(p.Detector.Run)
+	p.API.RegisterEvidence(p.Detector)
+	p.Actions = action.New(st, logger)
+	// Catalogs written by earlier builds are converted once, before anything
+	// reads them; a catalog that cannot be converted is refused unchanged.
+	upgrade, err := p.Actions.UpgradeCatalog()
+	if err != nil {
+		st.Close()
+		return nil, err
+	}
+	if upgrade.Ran {
+		logger.Info("catalog upgraded", "upgrade", upgrade)
+	}
+	p.API.RegisterActions(p.Actions)
+	p.AddBackground(func(ctx context.Context) { p.Actions.RunExpiry(ctx, time.Second) })
+	var verifier api.Verifier
+	if cfg.ProbeKeyFile != "" {
+		probeKey, err := seal.LoadKeyFile(cfg.Path(cfg.ProbeKeyFile))
+		if err != nil {
+			st.Close()
+			return nil, err
+		}
+		p.Verifier = verify.New(st, p.Actions, probeKey, nil, logger)
+		p.AddBackground(p.Verifier.Run)
+		verifier = p.Verifier
+	}
+	p.API.RegisterExecutor(p.Actions, verifier)
+	p.AddBackground(func(ctx context.Context) {
+		t := time.NewTicker(5 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				p.Actions.MarkUnacknowledged()
+			}
+		}
+	})
+	p.extraHealth = p.executorHealth
+	p.API.SetHealthSource(p.health)
+	return p, nil
+}
+
+func readDigest(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("admin token digest: %w", err)
+	}
+	digest := strings.TrimSpace(string(data))
+	if len(digest) != 64 {
+		return "", errors.New("admin token digest file must contain 64 hex characters")
+	}
+	return digest, nil
+}
+
+// health reports detector backlog, producer delivery recency and the absent
+// archive. A producer that has not committed recently is "unknown" (it may
+// simply have no traffic), never "ok" by assumption.
+func (p *Platform) health(targets []string, all bool) []contract.ComponentHealth {
+	now := p.Store.Now()
+	out := []contract.ComponentHealth{}
+	lag := p.Detector.Lag()
+	det := contract.ComponentHealth{Component: "detector", Status: "ok", LastSeen: &now, Detail: fmt.Sprintf("%d journal events not yet processed", lag)}
+	if lag > 1000 {
+		det.Status = "degraded"
+	}
+	out = append(out, det)
+	out = append(out, contract.ComponentHealth{Component: "archive", Status: "unavailable", Detail: "no remote archive in this profile; evidence is local_only"})
+	inScope := map[string]bool{}
+	for _, t := range targets {
+		inScope[t] = true
+	}
+	epochs, _ := p.Store.AllProducerEpochs()
+	for _, e := range epochs {
+		if !e.Current || !(all || inScope[e.Target]) {
+			continue
+		}
+		c := contract.ComponentHealth{Component: "producer:" + e.Target + "/" + e.Producer, Status: "unknown", LastSeen: e.LastCommitAt,
+			Detail: fmt.Sprintf("epoch ordinal %d, %d records committed", e.Ordinal, e.CommittedCount)}
+		if e.LastCommitAt != nil && now.Sub(*e.LastCommitAt) < 5*time.Minute {
+			c.Status = "ok"
+		}
+		out = append(out, c)
+	}
+	if p.extraHealth != nil {
+		out = append(out, p.extraHealth(targets, all)...)
+	}
+	return out
+}
+
+// executorHealth reports each executor's last poll and whether it has
+// acknowledged the current desired set.
+func (p *Platform) executorHealth(targets []string, all bool) []contract.ComponentHealth {
+	now := p.Store.Now()
+	inScope := map[string]bool{}
+	for _, t := range targets {
+		inScope[t] = true
+	}
+	var out []contract.ComponentHealth
+	for _, st := range p.Actions.Executors() {
+		if !(all || inScope[st.Target]) {
+			continue
+		}
+		desired := p.Actions.SetRevision(st.Target)
+		last := st.LastPoll
+		c := contract.ComponentHealth{Component: "executor:" + st.Target, Status: "ok", LastSeen: &last,
+			Detail: fmt.Sprintf("acknowledged set %d of %d; gateway clock skew %d ms", st.AckedSet, desired, st.SkewMillis)}
+		switch {
+		case now.Sub(st.LastPoll) > 60*time.Second:
+			c.Status = "degraded"
+			c.Detail = "executor has not polled for over 60s; installed controls continue only until their leases end"
+		case st.AckedSet < desired:
+			c.Status = "degraded"
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+// AddBackground registers a goroutine started by Serve.
+func (p *Platform) AddBackground(fn func(ctx context.Context)) {
+	p.background = append(p.background, fn)
+}
+
+// Close releases the catalog.
+func (p *Platform) Close() error { return p.Store.Close() }
+
+// Serve listens until ctx is cancelled, then shuts down gracefully.
+func (p *Platform) Serve(ctx context.Context, ln net.Listener) error {
+	handler := p.API.Handler()
+	if p.WrapHandler != nil {
+		handler = p.WrapHandler(handler)
+	}
+	srv := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    64 << 10,
+		ErrorLog:          slog.NewLogLogger(p.Log.Handler(), slog.LevelWarn),
+	}
+	bgCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var bg sync.WaitGroup
+	for _, fn := range p.background {
+		fn := fn
+		bg.Add(1)
+		go func() { defer bg.Done(); fn(bgCtx) }()
+	}
+	// Background work (verifier, expiry, detection) ends before Serve
+	// returns, so Close never races it; a stuck worker is reported, not
+	// waited on forever.
+	defer func() {
+		cancel()
+		stopped := make(chan struct{})
+		go func() { bg.Wait(); close(stopped) }()
+		select {
+		case <-stopped:
+		case <-time.After(15 * time.Second):
+			p.Log.Error("background work did not stop within 15s of shutdown")
+		}
+	}()
+	errCh := make(chan error, 1)
+	go func() {
+		if p.Config.TLS != nil {
+			errCh <- srv.ServeTLS(ln, p.Config.Path(p.Config.TLS.CertFile), p.Config.Path(p.Config.TLS.KeyFile))
+		} else {
+			errCh <- srv.Serve(ln)
+		}
+	}()
+	p.Log.Info("platform listening", "addr", ln.Addr().String(), "tls", p.Config.TLS != nil)
+	select {
+	case <-ctx.Done():
+		p.API.BeginShutdown()
+		shutdownCtx, done := context.WithTimeout(context.Background(), 10*time.Second)
+		defer done()
+		return srv.Shutdown(shutdownCtx)
+	case err := <-errCh:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	}
+}
+
+// RecoverAdmin replaces the admin credential digest. It requires exclusive
+// access to the catalog, so the platform must be stopped.
+func RecoverAdmin(cfg *Config, digestFile string) error {
+	st, err := store.Open(store.Options{Dir: cfg.Path(cfg.StateDir), KeyFile: cfg.Path(cfg.KeyFile), Installation: cfg.Installation})
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	digest, err := readDigest(digestFile)
+	if err != nil {
+		return err
+	}
+	_, err = auth.New(st).BootstrapAdmin(digest, true)
+	return err
+}

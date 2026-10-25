@@ -1,0 +1,18 @@
+{
+  "principal": "pr_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "targets": ["demo-web"],
+  "capabilities": ["evidence.raw_read", "assessment.submit", "action.preview", "action.gateway.request_deny", "action.gateway.policy_exemption"],
+  "modes": ["simulate", "enforce"],
+  "constraints": {
+    "max_duration_seconds": 3600,
+    "max_concurrent_actions": 3,
+    "max_actions_per_hour": 30,
+    "max_impact_fraction": 0.25,
+    "max_benign_label_matches": 0,
+    "on_insufficient_baseline": "deny",
+    "min_evidence_durability": "local_durable",
+    "max_evidence_age_seconds": 1800,
+    "max_predicate_conditions": 6
+  },
+  "note": "Synthetic standing grant for the local demo defender client."
+}

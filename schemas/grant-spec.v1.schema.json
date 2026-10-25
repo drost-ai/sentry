@@ -1,0 +1,126 @@
+{
+  "$defs": {
+    "GrantConstraints": {
+      "additionalProperties": false,
+      "properties": {
+        "max_actions_per_hour": {
+          "maximum": 1000,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_benign_label_matches": {
+          "maximum": 1000,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_concurrent_actions": {
+          "maximum": 64,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_duration_seconds": {
+          "maximum": 86400,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_evidence_age_seconds": {
+          "maximum": 604800,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_impact_fraction": {
+          "type": "number"
+        },
+        "max_predicate_conditions": {
+          "maximum": 16,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "min_evidence_durability": {
+          "enum": [
+            "local_durable",
+            "remote_committed"
+          ],
+          "type": "string"
+        },
+        "on_insufficient_baseline": {
+          "enum": [
+            "deny",
+            "allow"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "max_actions_per_hour",
+        "max_benign_label_matches",
+        "max_concurrent_actions",
+        "max_duration_seconds",
+        "max_evidence_age_seconds",
+        "max_impact_fraction",
+        "max_predicate_conditions",
+        "min_evidence_durability",
+        "on_insufficient_baseline"
+      ],
+      "type": "object"
+    },
+    "GrantSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "capabilities": {
+          "items": {
+            "pattern": "^[a-z][a-z._]{2,63}$",
+            "type": "string"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
+        "constraints": {
+          "$ref": "#/$defs/GrantConstraints"
+        },
+        "modes": {
+          "items": {
+            "pattern": "^(simulate|enforce)$",
+            "type": "string"
+          },
+          "maxItems": 2,
+          "type": "array"
+        },
+        "note": {
+          "maxLength": 256,
+          "type": "string"
+        },
+        "principal": {
+          "pattern": "^pr_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "targets": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "type": "array"
+        },
+        "valid_from": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "valid_until": {
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      "required": [
+        "constraints",
+        "principal",
+        "targets"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:drost:sentry:schema:grant-spec.v1",
+  "$ref": "#/$defs/GrantSpec",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

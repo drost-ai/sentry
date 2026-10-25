@@ -1,0 +1,296 @@
+{
+  "$defs": {
+    "BodyFeature": {
+      "additionalProperties": false,
+      "properties": {
+        "class": {
+          "enum": [
+            "empty",
+            "digits",
+            "hex",
+            "alpha",
+            "alnum",
+            "base64url",
+            "printable",
+            "binary"
+          ],
+          "type": "string"
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "content_type": {
+          "pattern": "^[a-z0-9.+-]{1,64}/[a-z0-9.+-]{1,64}$",
+          "type": "string"
+        },
+        "inspected_bytes": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path_traversal": {
+          "type": "boolean"
+        },
+        "received_bytes": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "shell_metacharacters": {
+          "type": "boolean"
+        },
+        "sql_metacharacters": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "class",
+        "complete",
+        "inspected_bytes",
+        "path_traversal",
+        "received_bytes",
+        "shell_metacharacters",
+        "sql_metacharacters"
+      ],
+      "type": "object"
+    },
+    "FieldFeature": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "pattern": "^[A-Za-z0-9!#$%&'*+.^_|~\\[\\]-]{1,64}$",
+          "type": "string"
+        },
+        "name_handle": {
+          "pattern": "^mh_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "occurrence": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "shape": {
+          "$ref": "#/$defs/ValueShape"
+        },
+        "value": {
+          "pattern": "^[A-Za-z0-9 ._/+:;=,()*-]{0,128}$",
+          "type": "string"
+        },
+        "value_handle": {
+          "pattern": "^mh_[a-z2-7]{26}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "occurrence",
+        "shape",
+        "value_handle"
+      ],
+      "type": "object"
+    },
+    "PathFeature": {
+      "additionalProperties": false,
+      "properties": {
+        "determinate": {
+          "type": "boolean"
+        },
+        "extension": {
+          "pattern": "^[a-z0-9]{1,8}$",
+          "type": "string"
+        },
+        "handle": {
+          "pattern": "^mh_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "indeterminate_reason": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "notes": {
+          "items": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
+        "route_ids": {
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
+        "segments": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "shape": {
+          "$ref": "#/$defs/ValueShape"
+        }
+      },
+      "required": [
+        "determinate",
+        "route_ids",
+        "segments",
+        "shape"
+      ],
+      "type": "object"
+    },
+    "RequestFeatures": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/BodyFeature"
+        },
+        "canonicalization": {
+          "enum": [
+            "drost.sentry.http-canon.v1"
+          ],
+          "type": "string"
+        },
+        "evidence_id": {
+          "pattern": "^ev1_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "feature_version": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "format": {
+          "enum": [
+            "drost.sentry.request-features.v1"
+          ],
+          "type": "string"
+        },
+        "headers": {
+          "items": {
+            "$ref": "#/$defs/FieldFeature"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "headers_truncated": {
+          "type": "boolean"
+        },
+        "method": {
+          "pattern": "^([A-Z]{1,16}|NONSTANDARD)$",
+          "type": "string"
+        },
+        "observed_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "path": {
+          "$ref": "#/$defs/PathFeature"
+        },
+        "query": {
+          "items": {
+            "$ref": "#/$defs/FieldFeature"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "query_determinate": {
+          "type": "boolean"
+        },
+        "query_truncated": {
+          "type": "boolean"
+        },
+        "response_origin": {
+          "enum": [
+            "upstream",
+            "sentry"
+          ],
+          "type": "string"
+        },
+        "source_key": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "status": {
+          "maximum": 999,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "target": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        },
+        "verification_probe": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "body",
+        "canonicalization",
+        "evidence_id",
+        "feature_version",
+        "format",
+        "headers",
+        "headers_truncated",
+        "method",
+        "observed_at",
+        "path",
+        "query",
+        "query_determinate",
+        "query_truncated",
+        "response_origin",
+        "source_key",
+        "status",
+        "target",
+        "verification_probe"
+      ],
+      "type": "object"
+    },
+    "ValueShape": {
+      "additionalProperties": false,
+      "properties": {
+        "class": {
+          "enum": [
+            "empty",
+            "digits",
+            "hex",
+            "alpha",
+            "alnum",
+            "base64url",
+            "printable",
+            "binary"
+          ],
+          "type": "string"
+        },
+        "length": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "markup_metacharacters": {
+          "type": "boolean"
+        },
+        "path_traversal": {
+          "type": "boolean"
+        },
+        "percent_encoded": {
+          "type": "boolean"
+        },
+        "shell_metacharacters": {
+          "type": "boolean"
+        },
+        "sql_metacharacters": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "class",
+        "length",
+        "markup_metacharacters",
+        "path_traversal",
+        "percent_encoded",
+        "shell_metacharacters",
+        "sql_metacharacters"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:drost:sentry:schema:request-features.v1",
+  "$ref": "#/$defs/RequestFeatures",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

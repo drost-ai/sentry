@@ -1,0 +1,12 @@
+{
+  "target": "demo-web",
+  "incident_id": "in_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "incident_revision": 1,
+  "citations": ["ev1_6bd7b54c686e61cb4fadfcfe68b6e4a7"],
+  "verdict": "malicious",
+  "confidence": "medium",
+  "summary": "Synthetic example assessment: repeated command-injection attempts from one direct peer.",
+  "agent_name": "example-client",
+  "agent_version": "1.0.0",
+  "idempotency_key": "example-assess-0001"
+}

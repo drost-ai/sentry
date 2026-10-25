@@ -1,0 +1,219 @@
+# Encrypted local evidence and catalog
+
+Implemented in `internal/seal` (format and keys) and `internal/store`
+(catalog, staged blobs, journal, checkpoints, recovery). This is the explicit
+local profile: one platform process on one host. It is not a production
+custody design and makes no remote-archive, replication or erasure claim.
+
+## Keys
+
+- Each component that stores evidence has its own key file
+  (`drost.sentry.local-key.v1`): the platform's evidence key and, separately,
+  each gateway's spool key. Keys are 256 random bits from `crypto/rand`,
+  written once with mode `0600` (never overwritten) by `drostctl` outside Git.
+- Loading refuses a key file with any group/other permission bit, a malformed
+  document, or a `key_id` that does not match the key. The state directory
+  must be `0700`.
+- The master key is never used directly. HKDF-SHA-256 derives independent
+  subkeys per purpose: data-key wrapping, catalog MACs, match-handle HMACs and
+  probe MACs.
+- The store records the key ID at creation and refuses to open with another
+  key or for another installation.
+- Key rotation, KMS integration and selective erasure are not implemented.
+  Losing the key file makes all evidence unreadable; there is no recovery.
+
+## Sealed blob format (SSB1)
+
+Every sensitive payload — request/response bodies, upgraded-stream bytes and
+the record envelope (URI, headers, trailers, forwarded claims, peer details) —
+is sealed at write time:
+
+- A fresh random 256-bit **data key per blob**, wrapped with AES-256-GCM under
+  the HKDF wrap subkey. The wrap AAD binds the key ID, a random per-blob salt
+  and the blob's **context** string.
+- The payload is split into 64 KiB frames, each sealed with AES-256-GCM under
+  the data key. Nonce = 7-byte random prefix ‖ 32-bit frame counter ‖
+  last-frame flag; AAD = SHA-256 of the header. This is the STREAM
+  construction (Hoang–Reyhanitabar–Rogaway–Vizár 2015) also used by age and
+  Tink; no new primitive is introduced.
+- The context binds a blob to its evidence identity and part, for example
+  `platform/ev1_…/request_body`, and is checked on open. A blob moved to
+  another record, a reordered/duplicated/spliced frame, a flipped bit,
+  truncation (including exactly at a frame boundary) and appended bytes all
+  fail authentication.
+- Memory is bounded to two frame buffers in each direction regardless of
+  payload size. Measured: 256 MiB sealed and verified with 2.8 MiB peak heap
+  growth (`internal/seal` `TestLargeStreamBoundedMemory`); a 192 MiB body
+  staged, committed and read back through the store with 1.0 MiB peak heap
+  growth, ~200 ms stage and ~120 ms verified read on the development Mac
+  (`internal/store` `TestLargeBodyStreamsWithBoundedMemory`).
+- The plaintext SHA-256 of every body is computed before encryption and kept
+  only inside the sealed envelope. Verified reads recompute it and fail
+  instead of returning unverified bytes as complete.
+
+## Catalog and publication
+
+`catalog.db` (bbolt v1.5.0, mode `0600`, exclusive file lock so a second
+process cannot open it) plus `blobs/<shard>/<blob_id>.ssb`.
+
+1. **Stage** (`PUT /v1/producer/blobs/{epoch}/{sequence}/{part}`): the body is
+   streamed into `blobs/staging/<id>.tmp` through the sealing writer, its
+   digest checked against `Sentry-Content-SHA256`, the file fsync'd, renamed
+   into its shard and the directory fsync'd. Only then does a catalog
+   transaction record it as *staged*. Staged blobs are invisible to readers.
+2. **Commit** (`POST /v1/producer/records`): one transaction checks the
+   producer binding and registered epoch, binds every referenced staged blob
+   (digest MAC and size must match; unreferenced staged parts are rejected),
+   seals the envelope, stores the safe projection, appends the
+   `observation.recorded` journal event and updates producer statistics. The
+   record is **local_durable** when this transaction's fsync completes
+   (bbolt: `fdatasync` on Linux, `F_FULLFSYNC` via `File.Sync` on macOS).
+3. **Idempotency**: the same identity with byte-identical content returns the
+   original receipt (`duplicate: true`) and appends nothing; different content
+   is `identity_conflict`. Comparisons use keyed MACs, so no plaintext digest
+   is written to the catalog even transiently.
+
+The catalog stores no URI, header, query or body content and no plaintext
+body digest. `TestSeededSecretsStayOutOfStateFiles` seeds markers in the
+URI, an `Authorization` header and bodies, then scans every file in the state
+directory for the markers and their SHA-256 digests.
+
+### Actions, policies and target configuration (PF-12 LEAD-05)
+
+Values that enter through actions and configuration get the same custody as
+evidence. Each is sealed with `Tx.SealValue` (a fresh data key under the
+master key, AES-256-GCM) and bound to its record, so ciphertext moved to
+another record fails authentication:
+
+| Stored value | Sealing context | Why it is sensitive |
+| --- | --- | --- |
+| Action request (predicate literals, reason, citations) | `action-request/<action_id>` | Equality literals can be secrets |
+| Compiled policy revision | `gateway-policy/<policy_id>/<revision>` | A path handle resolves to the private path; literal digests are salted but brute-forceable for low-entropy values |
+| Target labeled samples | `target-samples/<target>/<revision>` | Operator samples can carry real header and query values |
+| Assessment summary, agent name and version (PF-12 R3-01) | `assessment/<target>/<assessment_id>` | Agents quote evidence when they explain a conclusion |
+
+Only safe metadata stays in plaintext: IDs, states, owners, timestamps, set
+revisions, impact counts, keyed digests and, for assessments, the target,
+principal, grant, incident reference, citations, verdict and confidence. The
+`assessment.recorded` journal event carries metadata only. Assessment reads
+and idempotent replays open the sealed content; content that does not
+authenticate for its assessment and target is an error, never served as
+another record's text (`TestAssessmentContentStaysEncryptedAtRest`,
+`TestAssessmentContentIsBoundToItsRecord`). `request_digest` and
+`predicate_digest` are HMACs under an installation subkey (64 hex
+characters), not unkeyed hashes of the request. Verification probe errors are
+stored without the request URL. Free-text revocation and recovery reasons are
+audit metadata kept in plaintext; they must not carry evidence values.
+
+On the gateway, the installed policy set is cached in `policy-cache.sealed`,
+sealed under the spool key and bound to the target; the v1 MAC-only plaintext
+`policy-cache.json` is never read and is removed at start-up.
+
+### Upgrading a catalog from an earlier build (PF-12 R2-02)
+
+Readers accept only the sealed, keyed forms above. A catalog written by an
+earlier build is converted once, at platform start and before anything is
+served, in a single transaction (`action.UpgradeCatalog`). Each step has its
+own marker in `action_migrations` and runs once: `sealed-records` (target
+configurations, policy revisions, actions and their idempotency entries) and
+`sealed-assessments` (assessments and their idempotency entries, PF-12
+R3-01):
+
+| Earlier form | After the upgrade |
+| --- | --- |
+| Policy revision stored as JSON | Sealed in place under its policy ID and revision |
+| Action request in plaintext in the action record | Sealed (`sealed_request`) |
+| Unkeyed SHA-256 `request_digest`, and idempotency entries bound to it | Keyed HMAC of the same request; the same request under the same key replays to the same action |
+| Authorized action without `impact_basis` | Classified (`measured`, `not_charged`, or `unknown_waived` for an enforce deny without a sufficient baseline, charged 0 and counted against the target's waiver) |
+| Probe error carrying the request URL | URL prefix removed, cause kept |
+| Labeled target samples in plaintext | Sealed under the target and its unchanged revision |
+| Stored previews (unkeyed digests, five-minute validity) | Dropped; an action needs a new preview |
+| Assessment summary, agent name and version in plaintext | Sealed under the assessment and its target |
+
+Every record a step reads is validated before the step converts anything
+(PF-12 R3-02): it is decoded strictly (unknown fields refused), checked
+against the contract schema it is served under, and its identity is compared
+with its storage key (action ID, target, policy ID and revision, assessment
+ID). References must hold: an idempotency entry names an action or
+assessment of the principal in its key (and, for actions, under that key);
+an authorized action names an existing policy revision that names it back.
+Records are classified by structure, not by error handling: a sealed value
+starts with the seal header and must authenticate, a legacy one is JSON of
+the expected shape. Nothing ever falls back to plaintext after an
+authentication failure, and once a step's marker is set a planted plaintext
+record is refused. If any record fails, the whole upgrade is discarded with
+that record named: no marker is written, the catalog stays exactly as it was
+and the platform does not start; the directory can then be kept for
+inspection and the foundation started on a fresh state directory
+(`TestUpgradeRefusesInvalidRecordsUnchanged`: thirteen invalid-record cases
+across actions, idempotency entries, target configurations and
+assessments). Request variants are validated too: a request carries exactly
+its type's section, and incident references are complete. After converting, the upgrade revalidates every
+active control under the current contract (it is not grandfathered); for
+example, a control admitted with unknown impact before the waiver existed is
+revoked unless the target now waives it. Denied attempts recorded by
+earlier builds never bound their idempotency keys, so those keys are not
+bound after the upgrade either.
+
+The upgrade rewrites records in place; it is not secure erasure. bbolt
+reuses freed pages but does not promise to overwrite them, so superseded
+plaintext can remain in unused database pages until they are reused. A
+catalog created in a fresh state directory never held it, but the old
+directory, filesystem snapshots and backups keep whatever was written there.
+(`TestLegacyAssessmentsAreSealedByTheUpgrade`,
+`TestLegacyCatalogIsUpgradedBeforeServing`,
+`TestUpgradeDoesNotGrandfatherUnknownImpact`,
+`TestUnrecognizedCatalogRecordStopsTheUpgrade`.)
+
+`TestActionAndPolicyValuesStayEncryptedAtRest` seeds a predicate literal, a
+private path used only through its opaque handle, an operator sample value
+and an action reason, drives authorization, compilation, gateway
+installation, verification probes, release and a restart of both processes,
+and scans every state file and log for the markers. Against the previous
+build it finds all four in `catalog.db` and the path in the gateway cache.
+
+## Journal and checkpoints
+
+- The journal is an append-only bucket keyed by sequence. Every state change
+  that is visible to clients appends its event in the same transaction, so the
+  live stream never shows uncommitted state and never misses committed state.
+- Waiters (long-poll readers, the detector) are woken after commit.
+- Consumers store their checkpoint in the same transaction as their durable
+  consequences (`Tx.SetCheckpoint`); a failed consumer transaction changes
+  neither (`TestCheckpointCommitsWithConsequences`).
+- Optional retention (`JournalRetention`) prunes the oldest events and raises
+  the floor; reading below the floor is `cursor_expired`. The native profile
+  keeps all events by default.
+
+## Producer epochs
+
+A producer registers a random 128-bit epoch whenever its spool sequence space
+is created (for example a wiped spool). Records for unregistered epochs are
+rejected. Sequences start at 1 within an epoch; the platform tracks the
+highest committed sequence and the committed count per epoch so a gap (count
+lower than the highest sequence) is visible in `GET /v1/producer/state`.
+
+## Crash recovery
+
+On open the store deletes `blobs/staging/*.tmp` (incomplete writes) and blob
+files no catalog row references (a crash between rename and the staging
+transaction; the producer never received a receipt for them). Staged blobs
+whose record was never committed remain pending for the producer's retry.
+
+`TestProcessCrashAtDurabilityBoundaries` SIGKILLs a real process after the
+blob fsync, after the rename, inside the commit transaction and after the
+commit, then reopens and retries: in every case exactly one record and one
+journal event exist, and the record verifies. Commit-only-after-crash is
+reported as a duplicate, not a second observation.
+
+## Limits
+
+- Local disk only: survives process crash and restart; does not survive host
+  or disk loss. No backup is taken automatically.
+- No remote archive: every record reports `archive: local_only`.
+- No retention/expiry of evidence and no erasure guarantee.
+- Open long-lived transactions are published when they end; incremental live
+  segments are not implemented.
+- A compromised producer can still submit fabricated records within its
+  binding; integrity protects stored evidence, not the truth of what a
+  producer reports.
