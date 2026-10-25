@@ -1,0 +1,1288 @@
+{
+ "caddy": "github.com/caddyserver/caddy/v2 v2.11.7",
+ "cases": {
+  "client_certificate_presented": {
+   "caddy h1,h2": {
+    "client": {
+     "client_certificate_sent": true,
+     "status_line": "HTTP/1.1 200 OK"
+    },
+    "handler_requests": 1,
+    "handler_view": [
+     [
+      "HTTP/1.1",
+      true,
+      "http/1.1",
+      true,
+      false
+     ]
+    ],
+    "post_tls": [
+     {
+      "bytes_read": 58,
+      "first_bytes_hex": "47455420",
+      "read_error": "i/o timeout",
+      "tls_alpn": "http/1.1",
+      "tls_peer_certificates": 1
+     }
+    ],
+    "pre_tls": [
+     {
+      "bytes_read": 2174,
+      "first_bytes_hex": "16030105",
+      "read_error": "i/o timeout",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   },
+   "stdlib": {
+    "client": {
+     "client_certificate_sent": true,
+     "status_line": "HTTP/1.1 200 OK"
+    },
+    "handler_requests": 1,
+    "handler_view": [
+     [
+      "HTTP/1.1",
+      true,
+      "http/1.1",
+      true,
+      false
+     ]
+    ],
+    "post_tls": [],
+    "pre_tls": [
+     {
+      "bytes_read": 2172,
+      "first_bytes_hex": "16030105",
+      "read_error": "i/o timeout",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   },
+   "stdlib-post": {
+    "client": {
+     "client_certificate_sent": true,
+     "status_line": "HTTP/1.1 200 OK"
+    },
+    "handler_requests": 1,
+    "handler_view": [
+     [
+      "HTTP/1.1",
+      true,
+      "http/1.1",
+      true,
+      false
+     ]
+    ],
+    "post_tls": [
+     {
+      "bytes_read": 58,
+      "first_bytes_hex": "47455420",
+      "read_error": "i/o timeout",
+      "tls_alpn": "http/1.1",
+      "tls_peer_certificates": 1
+     }
+    ],
+    "pre_tls": [
+     {
+      "bytes_read": 2172,
+      "first_bytes_hex": "16030105",
+      "read_error": "i/o timeout",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   }
+  },
+  "h1_malformed_request": {
+   "caddy h1,h2": {
+    "client": {
+     "status_line": "HTTP/1.1 400 Bad Request"
+    },
+    "handler_requests": 0,
+    "handler_view": [],
+    "post_tls": [
+     {
+      "bytes_read": 38,
+      "first_bytes_hex": "47455420",
+      "read_error": "",
+      "tls_alpn": "http/1.1",
+      "tls_peer_certificates": 0
+     }
+    ],
+    "pre_tls": [
+     {
+      "bytes_read": 1682,
+      "first_bytes_hex": "16030105",
+      "read_error": "",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   },
+   "stdlib": {
+    "client": {
+     "status_line": "HTTP/1.1 400 Bad Request"
+    },
+    "handler_requests": 0,
+    "handler_view": [],
+    "post_tls": [],
+    "pre_tls": [
+     {
+      "bytes_read": 1682,
+      "first_bytes_hex": "16030105",
+      "read_error": "",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   },
+   "stdlib-post": {
+    "client": {
+     "status_line": "HTTP/1.1 400 Bad Request"
+    },
+    "handler_requests": 0,
+    "handler_view": [],
+    "post_tls": [
+     {
+      "bytes_read": 38,
+      "first_bytes_hex": "47455420",
+      "read_error": "",
+      "tls_alpn": "http/1.1",
+      "tls_peer_certificates": 0
+     }
+    ],
+    "pre_tls": [
+     {
+      "bytes_read": 1682,
+      "first_bytes_hex": "16030105",
+      "read_error": "",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   }
+  },
+  "h1_valid": {
+   "caddy h1,h2": {
+    "client": {
+     "alpn": "http/1.1",
+     "alt_svc": "",
+     "status_line": "HTTP/1.1 200 OK"
+    },
+    "handler_requests": 1,
+    "handler_view": [
+     [
+      "HTTP/1.1",
+      true,
+      "http/1.1",
+      false,
+      false
+     ]
+    ],
+    "post_tls": [
+     {
+      "bytes_read": 95,
+      "first_bytes_hex": "504f5354",
+      "read_error": "i/o timeout",
+      "tls_alpn": "http/1.1",
+      "tls_peer_certificates": 0
+     }
+    ],
+    "pre_tls": [
+     {
+      "bytes_read": 1739,
+      "first_bytes_hex": "16030105",
+      "read_error": "i/o timeout",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   },
+   "stdlib": {
+    "client": {
+     "alpn": "http/1.1",
+     "alt_svc": "h3=\":443\"; ma=60",
+     "status_line": "HTTP/1.1 200 OK"
+    },
+    "handler_requests": 1,
+    "handler_view": [
+     [
+      "HTTP/1.1",
+      true,
+      "http/1.1",
+      false,
+      false
+     ]
+    ],
+    "post_tls": [],
+    "pre_tls": [
+     {
+      "bytes_read": 1739,
+      "first_bytes_hex": "16030105",
+      "read_error": "i/o timeout",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   },
+   "stdlib-post": {
+    "client": {
+     "alpn": "http/1.1",
+     "alt_svc": "h3=\":443\"; ma=60",
+     "status_line": "HTTP/1.1 200 OK"
+    },
+    "handler_requests": 1,
+    "handler_view": [
+     [
+      "HTTP/1.1",
+      true,
+      "http/1.1",
+      false,
+      false
+     ]
+    ],
+    "post_tls": [
+     {
+      "bytes_read": 95,
+      "first_bytes_hex": "504f5354",
+      "read_error": "i/o timeout",
+      "tls_alpn": "http/1.1",
+      "tls_peer_certificates": 0
+     }
+    ],
+    "pre_tls": [
+     {
+      "bytes_read": 1739,
+      "first_bytes_hex": "16030105",
+      "read_error": "i/o timeout",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   }
+  },
+  "h1_valid_with_h3_enabled": {
+   "caddy h1,h2,h3": {
+    "client": {
+     "alpn": "http/1.1",
+     "alt_svc": "h3=\":55548\"; ma=2592000",
+     "status_line": "HTTP/1.1 200 OK"
+    },
+    "handler_requests": 1,
+    "handler_view": [
+     [
+      "HTTP/1.1",
+      true,
+      "http/1.1",
+      false,
+      false
+     ]
+    ],
+    "post_tls": [
+     {
+      "bytes_read": 95,
+      "first_bytes_hex": "504f5354",
+      "read_error": "i/o timeout",
+      "tls_alpn": "http/1.1",
+      "tls_peer_certificates": 0
+     }
+    ],
+    "pre_tls": [
+     {
+      "bytes_read": 1739,
+      "first_bytes_hex": "16030105",
+      "read_error": "i/o timeout",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   }
+  },
+  "h2_50_concurrent_streams": {
+   "caddy h1,h2": {
+    "client": {
+     "errors": 0,
+     "first_mismatch": "",
+     "mismatched_responses": 0,
+     "protos": {
+      "HTTP/2.0": 50
+     },
+     "streams": 50
+    },
+    "handler_requests": 50,
+    "handler_view": [
+     [
+      "HTTP/2.0",
+      true,
+      "h2",
+      false,
+      false
+     ]
+    ],
+    "post_tls": [
+     {
+      "bytes_read": 3106,
+      "first_bytes_hex": "50524920",
+      "read_error": "",
+      "tls_alpn": "h2",
+      "tls_peer_certificates": 0
+     }
+    ],
+    "pre_tls": [
+     {
+      "bytes_read": 6977,
+      "first_bytes_hex": "16030105",
+      "read_error": "",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   },
+   "stdlib": {
+    "client": {
+     "errors": 0,
+     "first_mismatch": "",
+     "mismatched_responses": 0,
+     "protos": {
+      "HTTP/2.0": 50
+     },
+     "streams": 50
+    },
+    "handler_requests": 50,
+    "handler_view": [
+     [
+      "HTTP/2.0",
+      true,
+      "h2",
+      false,
+      false
+     ]
+    ],
+    "post_tls": [],
+    "pre_tls": [
+     {
+      "bytes_read": 6977,
+      "first_bytes_hex": "16030105",
+      "read_error": "",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   },
+   "stdlib-post": {
+    "client": {
+     "errors": 0,
+     "first_mismatch": "",
+     "mismatched_responses": 0,
+     "protos": {
+      "HTTP/2.0": 50
+     },
+     "streams": 50
+    },
+    "handler_requests": 50,
+    "handler_view": [
+     [
+      "HTTP/2.0",
+      true,
+      "h2",
+      false,
+      false
+     ]
+    ],
+    "post_tls": [
+     {
+      "bytes_read": 3106,
+      "first_bytes_hex": "50524920",
+      "read_error": "",
+      "tls_alpn": "h2",
+      "tls_peer_certificates": 0
+     }
+    ],
+    "pre_tls": [
+     {
+      "bytes_read": 6977,
+      "first_bytes_hex": "16030105",
+      "read_error": "",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   }
+  },
+  "h2_client_cancel_mid_stream": {
+   "caddy h1,h2": {
+    "client": {
+     "canceled_after_first_chunk": true,
+     "proto": "HTTP/2.0"
+    },
+    "handler_requests": 1,
+    "handler_view": [
+     [
+      "HTTP/2.0",
+      true,
+      "h2",
+      false,
+      true
+     ]
+    ],
+    "post_tls": [
+     {
+      "bytes_read": 142,
+      "first_bytes_hex": "50524920",
+      "read_error": "",
+      "tls_alpn": "h2",
+      "tls_peer_certificates": 0
+     }
+    ],
+    "pre_tls": [
+     {
+      "bytes_read": 1879,
+      "first_bytes_hex": "16030105",
+      "read_error": "",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   },
+   "stdlib": {
+    "client": {
+     "canceled_after_first_chunk": true,
+     "proto": "HTTP/2.0"
+    },
+    "handler_requests": 1,
+    "handler_view": [
+     [
+      "HTTP/2.0",
+      true,
+      "h2",
+      false,
+      true
+     ]
+    ],
+    "post_tls": [],
+    "pre_tls": [
+     {
+      "bytes_read": 1879,
+      "first_bytes_hex": "16030105",
+      "read_error": "",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   },
+   "stdlib-post": {
+    "client": {
+     "canceled_after_first_chunk": true,
+     "proto": "HTTP/2.0"
+    },
+    "handler_requests": 1,
+    "handler_view": [
+     [
+      "HTTP/2.0",
+      true,
+      "h2",
+      false,
+      true
+     ]
+    ],
+    "post_tls": [
+     {
+      "bytes_read": 142,
+      "first_bytes_hex": "50524920",
+      "read_error": "",
+      "tls_alpn": "h2",
+      "tls_peer_certificates": 0
+     }
+    ],
+    "pre_tls": [
+     {
+      "bytes_read": 1879,
+      "first_bytes_hex": "16030105",
+      "read_error": "",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   }
+  },
+  "h2_malformed_frames": {
+   "caddy h1,h2": {
+    "client": {
+     "alpn": "h2",
+     "goaway_received": true,
+     "server_bytes": 71
+    },
+    "handler_requests": 0,
+    "handler_view": [],
+    "post_tls": [
+     {
+      "bytes_read": 46,
+      "first_bytes_hex": "50524920",
+      "read_error": "",
+      "tls_alpn": "h2",
+      "tls_peer_certificates": 0
+     }
+    ],
+    "pre_tls": [
+     {
+      "bytes_read": 1684,
+      "first_bytes_hex": "16030105",
+      "read_error": "",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   },
+   "stdlib": {
+    "client": {
+     "alpn": "h2",
+     "goaway_received": true,
+     "server_bytes": 71
+    },
+    "handler_requests": 0,
+    "handler_view": [],
+    "post_tls": [],
+    "pre_tls": [
+     {
+      "bytes_read": 1684,
+      "first_bytes_hex": "16030105",
+      "read_error": "",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   },
+   "stdlib-post": {
+    "client": {
+     "alpn": "h2",
+     "goaway_received": true,
+     "server_bytes": 84
+    },
+    "handler_requests": 0,
+    "handler_view": [],
+    "post_tls": [
+     {
+      "bytes_read": 46,
+      "first_bytes_hex": "50524920",
+      "read_error": "",
+      "tls_alpn": "h2",
+      "tls_peer_certificates": 0
+     }
+    ],
+    "pre_tls": [
+     {
+      "bytes_read": 1684,
+      "first_bytes_hex": "16030105",
+      "read_error": "",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   }
+  },
+  "no_client_certificate": {
+   "caddy h1,h2": {
+    "client": {
+     "client_certificate_sent": false,
+     "status_line": "HTTP/1.1 200 OK"
+    },
+    "handler_requests": 1,
+    "handler_view": [
+     [
+      "HTTP/1.1",
+      true,
+      "http/1.1",
+      false,
+      false
+     ]
+    ],
+    "post_tls": [
+     {
+      "bytes_read": 58,
+      "first_bytes_hex": "47455420",
+      "read_error": "i/o timeout",
+      "tls_alpn": "http/1.1",
+      "tls_peer_certificates": 0
+     }
+    ],
+    "pre_tls": [
+     {
+      "bytes_read": 1702,
+      "first_bytes_hex": "16030105",
+      "read_error": "i/o timeout",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   },
+   "stdlib": {
+    "client": {
+     "client_certificate_sent": false,
+     "status_line": "HTTP/1.1 200 OK"
+    },
+    "handler_requests": 1,
+    "handler_view": [
+     [
+      "HTTP/1.1",
+      true,
+      "http/1.1",
+      false,
+      false
+     ]
+    ],
+    "post_tls": [],
+    "pre_tls": [
+     {
+      "bytes_read": 1702,
+      "first_bytes_hex": "16030105",
+      "read_error": "i/o timeout",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   },
+   "stdlib-post": {
+    "client": {
+     "client_certificate_sent": false,
+     "status_line": "HTTP/1.1 200 OK"
+    },
+    "handler_requests": 1,
+    "handler_view": [
+     [
+      "HTTP/1.1",
+      true,
+      "http/1.1",
+      false,
+      false
+     ]
+    ],
+    "post_tls": [
+     {
+      "bytes_read": 58,
+      "first_bytes_hex": "47455420",
+      "read_error": "i/o timeout",
+      "tls_alpn": "http/1.1",
+      "tls_peer_certificates": 0
+     }
+    ],
+    "pre_tls": [
+     {
+      "bytes_read": 1702,
+      "first_bytes_hex": "16030105",
+      "read_error": "i/o timeout",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   }
+  },
+  "overhead_h1_200": {
+   "caddy h1,h2": {
+    "client": {
+     "max_us": 1039,
+     "p50_us": 137,
+     "p95_us": 182,
+     "requests": 200
+    },
+    "handler_requests": 200,
+    "handler_view": [
+     [
+      "HTTP/1.1",
+      true,
+      "http/1.1",
+      false,
+      false
+     ]
+    ],
+    "post_tls": [
+     {
+      "bytes_read": 20800,
+      "first_bytes_hex": "47455420",
+      "read_error": "i/o timeout",
+      "tls_alpn": "http/1.1",
+      "tls_peer_certificates": 0
+     }
+    ],
+    "pre_tls": [
+     {
+      "bytes_read": 26846,
+      "first_bytes_hex": "16030105",
+      "read_error": "i/o timeout",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   },
+   "stdlib": {
+    "client": {
+     "max_us": 1690,
+     "p50_us": 148,
+     "p95_us": 267,
+     "requests": 200
+    },
+    "handler_requests": 200,
+    "handler_view": [
+     [
+      "HTTP/1.1",
+      true,
+      "http/1.1",
+      false,
+      false
+     ]
+    ],
+    "post_tls": [],
+    "pre_tls": [
+     {
+      "bytes_read": 26846,
+      "first_bytes_hex": "16030105",
+      "read_error": "i/o timeout",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   },
+   "stdlib-post": {
+    "client": {
+     "max_us": 9345,
+     "p50_us": 200,
+     "p95_us": 495,
+     "requests": 200
+    },
+    "handler_requests": 200,
+    "handler_view": [
+     [
+      "HTTP/1.1",
+      true,
+      "http/1.1",
+      false,
+      false
+     ]
+    ],
+    "post_tls": [
+     {
+      "bytes_read": 20800,
+      "first_bytes_hex": "47455420",
+      "read_error": "i/o timeout",
+      "tls_alpn": "http/1.1",
+      "tls_peer_certificates": 0
+     }
+    ],
+    "pre_tls": [
+     {
+      "bytes_read": 26846,
+      "first_bytes_hex": "16030105",
+      "read_error": "i/o timeout",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   }
+  },
+  "overhead_h2_200": {
+   "caddy h1,h2": {
+    "client": {
+     "max_us": 1061,
+     "p50_us": 157,
+     "p95_us": 253,
+     "requests": 200
+    },
+    "handler_requests": 200,
+    "handler_view": [
+     [
+      "HTTP/2.0",
+      true,
+      "h2",
+      false,
+      false
+     ]
+    ],
+    "post_tls": [
+     {
+      "bytes_read": 3146,
+      "first_bytes_hex": "50524920",
+      "read_error": "",
+      "tls_alpn": "h2",
+      "tls_peer_certificates": 0
+     }
+    ],
+    "pre_tls": [
+     {
+      "bytes_read": 9283,
+      "first_bytes_hex": "16030105",
+      "read_error": "",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   },
+   "stdlib": {
+    "client": {
+     "max_us": 1434,
+     "p50_us": 157,
+     "p95_us": 214,
+     "requests": 200
+    },
+    "handler_requests": 200,
+    "handler_view": [
+     [
+      "HTTP/2.0",
+      true,
+      "h2",
+      false,
+      false
+     ]
+    ],
+    "post_tls": [],
+    "pre_tls": [
+     {
+      "bytes_read": 9283,
+      "first_bytes_hex": "16030105",
+      "read_error": "",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   },
+   "stdlib-post": {
+    "client": {
+     "max_us": 1489,
+     "p50_us": 157,
+     "p95_us": 262,
+     "requests": 200
+    },
+    "handler_requests": 200,
+    "handler_view": [
+     [
+      "HTTP/2.0",
+      true,
+      "h2",
+      false,
+      false
+     ]
+    ],
+    "post_tls": [
+     {
+      "bytes_read": 3146,
+      "first_bytes_hex": "50524920",
+      "read_error": "",
+      "tls_alpn": "h2",
+      "tls_peer_certificates": 0
+     }
+    ],
+    "pre_tls": [
+     {
+      "bytes_read": 9283,
+      "first_bytes_hex": "16030105",
+      "read_error": "",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   }
+  },
+  "plaintext_to_tls_port": {
+   "caddy h1,h2": {
+    "client": {
+     "status_line": ""
+    },
+    "handler_requests": 0,
+    "handler_view": [],
+    "post_tls": [
+     {
+      "bytes_read": 0,
+      "first_bytes_hex": "",
+      "read_error": "first record does not look like a TLS handshake",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ],
+    "pre_tls": [
+     {
+      "bytes_read": 35,
+      "first_bytes_hex": "47455420",
+      "read_error": "",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   },
+   "stdlib": {
+    "client": {
+     "status_line": "HTTP/1.0 400 Bad Request"
+    },
+    "handler_requests": 0,
+    "handler_view": [],
+    "post_tls": [],
+    "pre_tls": [
+     {
+      "bytes_read": 35,
+      "first_bytes_hex": "47455420",
+      "read_error": "",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   },
+   "stdlib-post": {
+    "client": {
+     "status_line": "HTTP/1.0 400 Bad Request"
+    },
+    "handler_requests": 0,
+    "handler_view": [],
+    "post_tls": [
+     {
+      "bytes_read": 0,
+      "first_bytes_hex": "",
+      "read_error": "",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ],
+    "pre_tls": [
+     {
+      "bytes_read": 35,
+      "first_bytes_hex": "47455420",
+      "read_error": "",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   }
+  },
+  "slow_request_headers": {
+   "caddy h1,h2": {
+    "client": {
+     "closed_after_ms": 999,
+     "status_line": ""
+    },
+    "handler_requests": 0,
+    "handler_view": [],
+    "post_tls": [
+     {
+      "bytes_read": 42,
+      "first_bytes_hex": "47455420",
+      "read_error": "i/o timeout",
+      "tls_alpn": "http/1.1",
+      "tls_peer_certificates": 0
+     }
+    ],
+    "pre_tls": [
+     {
+      "bytes_read": 1686,
+      "first_bytes_hex": "16030105",
+      "read_error": "i/o timeout",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   },
+   "stdlib": {
+    "client": {
+     "closed_after_ms": 1000,
+     "status_line": ""
+    },
+    "handler_requests": 0,
+    "handler_view": [],
+    "post_tls": [],
+    "pre_tls": [
+     {
+      "bytes_read": 1686,
+      "first_bytes_hex": "16030105",
+      "read_error": "i/o timeout",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   },
+   "stdlib-post": {
+    "client": {
+     "closed_after_ms": 1000,
+     "status_line": ""
+    },
+    "handler_requests": 0,
+    "handler_view": [],
+    "post_tls": [
+     {
+      "bytes_read": 42,
+      "first_bytes_hex": "47455420",
+      "read_error": "i/o timeout",
+      "tls_alpn": "http/1.1",
+      "tls_peer_certificates": 0
+     }
+    ],
+    "pre_tls": [
+     {
+      "bytes_read": 1686,
+      "first_bytes_hex": "16030105",
+      "read_error": "i/o timeout",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   }
+  },
+  "sni_host_mismatch_ip_literal": {
+   "caddy h1,h2": {
+    "client": {
+     "status": 421
+    },
+    "handler_requests": 0,
+    "handler_view": [],
+    "post_tls": [
+     {
+      "bytes_read": 99,
+      "first_bytes_hex": "47455420",
+      "read_error": "i/o timeout",
+      "tls_alpn": "http/1.1",
+      "tls_peer_certificates": 0
+     }
+    ],
+    "pre_tls": [
+     {
+      "bytes_read": 1767,
+      "first_bytes_hex": "16030105",
+      "read_error": "i/o timeout",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   },
+   "stdlib": {
+    "client": {
+     "status": 200
+    },
+    "handler_requests": 1,
+    "handler_view": [
+     [
+      "HTTP/1.1",
+      true,
+      "http/1.1",
+      false,
+      false
+     ]
+    ],
+    "post_tls": [],
+    "pre_tls": [
+     {
+      "bytes_read": 1767,
+      "first_bytes_hex": "16030105",
+      "read_error": "i/o timeout",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   },
+   "stdlib-post": {
+    "client": {
+     "status": 200
+    },
+    "handler_requests": 1,
+    "handler_view": [
+     [
+      "HTTP/1.1",
+      true,
+      "http/1.1",
+      false,
+      false
+     ]
+    ],
+    "post_tls": [
+     {
+      "bytes_read": 99,
+      "first_bytes_hex": "47455420",
+      "read_error": "i/o timeout",
+      "tls_alpn": "http/1.1",
+      "tls_peer_certificates": 0
+     }
+    ],
+    "pre_tls": [
+     {
+      "bytes_read": 1767,
+      "first_bytes_hex": "16030105",
+      "read_error": "i/o timeout",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   }
+  },
+  "tcp_half_close_after_request": {
+   "caddy h1,h2": {
+    "client": {
+     "response_bytes": 122,
+     "status_line": "HTTP/1.1 499 status code 499"
+    },
+    "handler_requests": 1,
+    "handler_view": [
+     [
+      "HTTP/1.1",
+      true,
+      "http/1.1",
+      false,
+      true
+     ]
+    ],
+    "post_tls": [
+     {
+      "bytes_read": 58,
+      "first_bytes_hex": "47455420",
+      "read_error": "",
+      "tls_alpn": "http/1.1",
+      "tls_peer_certificates": 0
+     }
+    ],
+    "pre_tls": [
+     {
+      "bytes_read": 1726,
+      "first_bytes_hex": "16030105",
+      "read_error": "",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   },
+   "stdlib": {
+    "client": {
+     "response_bytes": 103,
+     "status_line": "HTTP/1.1 502 Bad Gateway"
+    },
+    "handler_requests": 1,
+    "handler_view": [
+     [
+      "HTTP/1.1",
+      true,
+      "http/1.1",
+      false,
+      true
+     ]
+    ],
+    "post_tls": [],
+    "pre_tls": [
+     {
+      "bytes_read": 1726,
+      "first_bytes_hex": "16030105",
+      "read_error": "",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   },
+   "stdlib-post": {
+    "client": {
+     "response_bytes": 103,
+     "status_line": "HTTP/1.1 502 Bad Gateway"
+    },
+    "handler_requests": 1,
+    "handler_view": [
+     [
+      "HTTP/1.1",
+      true,
+      "http/1.1",
+      false,
+      true
+     ]
+    ],
+    "post_tls": [
+     {
+      "bytes_read": 58,
+      "first_bytes_hex": "47455420",
+      "read_error": "",
+      "tls_alpn": "http/1.1",
+      "tls_peer_certificates": 0
+     }
+    ],
+    "pre_tls": [
+     {
+      "bytes_read": 1726,
+      "first_bytes_hex": "16030105",
+      "read_error": "",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   }
+  },
+  "tls_version_too_old": {
+   "caddy h1,h2": {
+    "client": {
+     "error": "protocol version not supported",
+     "handshake": "failed"
+    },
+    "handler_requests": 0,
+    "handler_view": [],
+    "post_tls": [
+     {
+      "bytes_read": 0,
+      "first_bytes_hex": "",
+      "read_error": "unsupported versions",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ],
+    "pre_tls": [
+     {
+      "bytes_read": 159,
+      "first_bytes_hex": "16030100",
+      "read_error": "",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   },
+   "stdlib": {
+    "client": {
+     "error": "protocol version not supported",
+     "handshake": "failed"
+    },
+    "handler_requests": 0,
+    "handler_view": [],
+    "post_tls": [],
+    "pre_tls": [
+     {
+      "bytes_read": 159,
+      "first_bytes_hex": "16030100",
+      "read_error": "",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   },
+   "stdlib-post": {
+    "client": {
+     "error": "protocol version not supported",
+     "handshake": "failed"
+    },
+    "handler_requests": 0,
+    "handler_view": [],
+    "post_tls": [
+     {
+      "bytes_read": 0,
+      "first_bytes_hex": "",
+      "read_error": "",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ],
+    "pre_tls": [
+     {
+      "bytes_read": 159,
+      "first_bytes_hex": "16030100",
+      "read_error": "",
+      "tls_alpn": "",
+      "tls_peer_certificates": 0
+     }
+    ]
+   }
+  }
+ },
+ "finished_at": "2026-10-25T21:26:12Z",
+ "format": "drost.sentry.e02-capture-feasibility.v1",
+ "go_version": "go1.27.3",
+ "goos": "darwin/arm64",
+ "note": "Sanitized summary of results/feasibility-run.json: per case and stack, the client-side outcome, what the pre-TLS and post-TLS connection layers observed (byte counts, first 4 bytes, error class) and how many requests reached an HTTP handler. Synthetic loopback traffic only.",
+ "started_at": "2026-10-25T21:24:50Z"
+}
