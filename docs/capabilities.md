@@ -52,9 +52,10 @@ instead of being accepted and ignored.
 | Evidence | `evidence.connection_records` | implemented | EC-03: metadata for connections without HTTP transactions ([gateway-capture](gateway-capture.md#connection-records)) |
 | Evidence | `evidence.incremental_stream_segments` | unavailable | EC-07: live open-stage records and sealed segments |
 | Evidence | `evidence.protocol_stream`, `evidence.transport_capture` | unavailable | Decrypted pre-parser streams and packets are not captured |
-| Detection | `detection.qualified_source_grouping` | unavailable | EC-04 |
+| Detection | `detection.qualified_source_grouping` | implemented | EC-04 ([detection](detection.md#source-grouping-e02)) |
 | API | `api.transactions`, `api.body_features` | unavailable | EC-07, EC-08 |
-| Actions | `actions.source_predicate`, `actions.body_content_patch` | unavailable | EC-04, EC-09 (request-predicate v2) |
+| Actions | `actions.source_predicate` | implemented | EC-04 ([actions](actions.md#source-controls-e02)) |
+| Actions | `actions.body_content_patch` | unavailable | EC-09 (request-predicate v2) |
 | Actions | `actions.multi_gateway_rollout` | unavailable | EC-11 |
 | Actions | `actions.body_streaming_termination`, `actions.body_content_decoding` | unavailable | Not in E02 |
 | Deployment | `deployment.edge_profiles`, `deployment.emergency_restoration` | unavailable | EC-12, EC-11 |

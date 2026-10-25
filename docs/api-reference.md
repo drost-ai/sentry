@@ -149,10 +149,10 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `capture.endpoint_snapshots` | capture | unavailable | E02 EC-06: immutable static endpoint snapshots with asserted metadata; no Kubernetes discovery. |
 | `capture.ingress_receipts` | capture | unavailable | E02 EC-06: authenticated attempt receipts from a retained ingress (local fixture). |
 | `evidence.connection_records` | evidence | implemented | Metadata records for connections without HTTP transactions: failed TLS handshakes, refused PROXY senders, invalid PROXY headers, and connections where no request reached a handler. No payload bytes; rate-limited (50/s, burst 200) with the excess counted in a capture gap. |
-| `detection.qualified_source_grouping` | detection | unavailable | E02 EC-04: incidents group by qualified client identity; unresolved sources group per connection. |
+| `detection.qualified_source_grouping` | detection | implemented | Incidents and features group by the qualified client identity (peer:<ip> direct, client:<ip> through a trusted proxy); unresolved sources group per connection (unresolved:<connection_id>), never as one source. |
 | `api.transactions` | api | unavailable | E02 EC-07: live transaction manifests and verified range reads of committed segments. |
 | `api.body_features` | api | unavailable | E02 EC-08: bounded body traits, form field handles and body fragment handles. |
-| `actions.source_predicate` | actions | unavailable | E02 EC-04: source clause over qualified client identities (action.predicate.source). |
+| `actions.source_predicate` | actions | implemented | Request-predicate v2 source clause (IPv4 /16-/32, up to 8) over resolved client identities, bound to the target's trust rule and revision; needs action.predicate.source. Unresolved requests never match; verified with signed probes that assume a source. |
 | `actions.body_streaming_termination` | actions | unavailable | Streaming/late-termination body inspection is not implemented; only pre_forward inspection is planned. |
 | `actions.body_content_decoding` | actions | unavailable | No content decoder: a non-identity Content-Encoding is indeterminate for payload_bytes.v1. |
 | `actions.multi_gateway_rollout` | actions | unavailable | E02 EC-11: per-executor rollout under gateway membership, instance fencing. |

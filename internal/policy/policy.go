@@ -12,6 +12,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"net/http"
+	"net/netip"
 	"strings"
 
 	"github.com/drost-ai/sentry/internal/contract"
@@ -23,12 +24,42 @@ type Request struct {
 	Path    contract.PathResult
 	Query   contract.QueryResult
 	Headers http.Header
+	Client  Client
+}
+
+// Client is the qualified client network source of a request, as resolved
+// under a trust rule. An unresolved client never matches a source clause.
+type Client struct {
+	Resolved      bool
+	Addr          netip.Addr
+	TrustRule     string
+	TrustRevision int
+}
+
+// ClientOf converts a recorded client identity.
+func ClientOf(id contract.ClientIdentity) Client {
+	c := Client{TrustRule: id.TrustRule, TrustRevision: id.TrustRevision}
+	if c.TrustRevision == 0 {
+		c.TrustRevision = 1 // v1 records: direct-edge-v1 revision 1
+	}
+	if a, err := netip.ParseAddr(id.IP); err == nil && id.Resolved() {
+		c.Resolved, c.Addr = true, a.Unmap()
+	}
+	return c
 }
 
 // FromHTTP builds the canonical view from a parsed request.
 func FromHTTP(method, requestURI string, headers http.Header) Request {
 	rawPath, rawQuery, _ := contract.RequestTargetPath(requestURI)
 	return Request{Method: method, Path: contract.CanonicalPath(rawPath), Query: contract.CanonicalQuery(rawQuery), Headers: headers}
+}
+
+// FromRecord builds the canonical view of a recorded transaction, including
+// its client identity as resolved when it was recorded.
+func FromRecord(h *contract.HTTPTransaction) Request {
+	r := FromHTTP(h.Request.Method, h.Request.RequestURI, http.Header(h.Request.Headers))
+	r.Client = ClientOf(h.ClientIdentity)
+	return r
 }
 
 // Outcome of evaluating one compiled match.
@@ -79,10 +110,39 @@ func Evaluate(m *contract.CompiledMatch, r *Request) Outcome {
 			}
 		}
 	}
+	if m.Source != nil {
+		switch sourceMatches(m.Source, r.Client) {
+		case NoMatch:
+			return NoMatch
+		case Indeterminate:
+			indeterminate = true
+		}
+	}
 	if indeterminate {
 		return Indeterminate
 	}
 	return Match
+}
+
+// sourceMatches evaluates a source clause. An unresolved client never
+// matches: a known proxy is never blocked for a missing assertion, and an
+// exemption never widens access on unresolved input. A client resolved
+// under another trust rule or revision (recorded evidence after a trust
+// change) is indeterminate; a gateway never installs a source clause bound
+// to a trust rule other than its own.
+func sourceMatches(s *contract.CompiledSource, c Client) Outcome {
+	if !c.Resolved {
+		return NoMatch
+	}
+	if c.TrustRule != s.TrustRule || c.TrustRevision != s.TrustRevision {
+		return Indeterminate
+	}
+	for _, p := range s.Prefixes {
+		if pfx, err := netip.ParsePrefix(p); err == nil && pfx.Contains(c.Addr) {
+			return Match
+		}
+	}
+	return NoMatch
 }
 
 // Matches applies on_indeterminate and reports whether the policy applies.

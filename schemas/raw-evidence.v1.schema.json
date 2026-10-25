@@ -1162,6 +1162,10 @@
     "Probe": {
       "additionalProperties": false,
       "properties": {
+        "assumed_source": {
+          "maxLength": 45,
+          "type": "string"
+        },
         "expected": {
           "enum": [
             "deny",

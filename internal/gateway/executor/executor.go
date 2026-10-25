@@ -67,6 +67,8 @@ type Stats struct {
 // Executor syncs and enforces policies for one target.
 type Executor struct {
 	target     string
+	trustRule  string
+	trustRev   int
 	client     *apiclient.Client
 	cachePath  string
 	key        *seal.Key
@@ -81,10 +83,15 @@ type Executor struct {
 // New creates an executor. key is the gateway spool key (it seals the
 // policy cache).
 func New(target string, client *apiclient.Client, stateDir string, key *seal.Key, log *slog.Logger) *Executor {
-	e := &Executor{target: target, client: client, cachePath: filepath.Join(stateDir, "policy-cache.sealed"), key: key, log: log, now: time.Now}
+	e := &Executor{target: target, client: client, cachePath: filepath.Join(stateDir, "policy-cache.sealed"), key: key, log: log, now: time.Now, trustRule: contract.DirectTrustRule, trustRev: 1}
 	e.current.Store(&table{})
 	return e
 }
+
+// SetTrust sets the client-identity trust rule this gateway applies. A
+// policy with a source clause bound to another rule or revision is rejected
+// at installation.
+func (e *Executor) SetTrust(rule string, revision int) { e.trustRule, e.trustRev = rule, revision }
 
 type cacheFile struct {
 	Format    string                  `json:"format"`
@@ -146,6 +153,13 @@ func (e *Executor) build(set contract.PolicySet, deadlines map[string][2]time.Ti
 		err := p.Validate()
 		if err == nil && (p.Format != contract.FormatGatewayPolicy || p.Target != e.target) {
 			err = errors.New("policy is for another target or format")
+		}
+		if err == nil && p.Match.Source != nil && (p.Match.Source.TrustRule != e.trustRule || p.Match.Source.TrustRevision != e.trustRev) {
+			err = fmt.Errorf("source clause is bound to trust rule %s revision %d; this gateway applies %s revision %d",
+				p.Match.Source.TrustRule, p.Match.Source.TrustRevision, e.trustRule, e.trustRev)
+		}
+		if err == nil && p.Match.Body != nil {
+			err = errors.New("body clauses are not supported by this gateway build")
 		}
 		if err != nil {
 			res.Result, res.Error = "rejected", truncate(err.Error(), 200)
@@ -265,11 +279,11 @@ func writeAtomic(path string, data []byte) error {
 
 // Decide implements capture.Decider. It runs in the request path, never
 // blocks and never contacts the platform.
-func (e *Executor) Decide(r *http.Request, path contract.PathResult, query contract.QueryResult) capture.Decision {
+func (e *Executor) Decide(r *http.Request, path contract.PathResult, query contract.QueryResult, client policy.Client) capture.Decision {
 	t := e.current.Load()
 	now := e.now()
 	d := capture.Decision{Evaluated: true, SetRevision: t.revision}
-	req := policy.Request{Method: r.Method, Path: path, Query: query, Headers: r.Header}
+	req := policy.Request{Method: r.Method, Path: path, Query: query, Headers: r.Header, Client: client}
 	exempted := map[string]bool{}
 	for _, ap := range t.exempts {
 		if now.Before(ap.notBefore) || !now.Before(ap.localExpiry) {

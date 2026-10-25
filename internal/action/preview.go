@@ -2,6 +2,7 @@ package action
 
 import (
 	"net/http"
+	"net/netip"
 	"sort"
 	"time"
 
@@ -59,7 +60,7 @@ func computeImpact(tx *store.Tx, cfg contract.TargetConfig, in impactInput, now 
 		if obs.ObservedAt.After(newest) {
 			newest = obs.ObservedAt
 		}
-		req := policy.FromHTTP(rec.HTTP.Request.Method, rec.HTTP.Request.RequestURI, http.Header(rec.HTTP.Request.Headers))
+		req := policy.FromRecord(rec.HTTP)
 		matched, indeterminate := applies(in, &req, protected)
 		for _, id := range obs.HTTP.RouteIDs {
 			ri := routeTotals[id]
@@ -137,6 +138,12 @@ func labeledAndProtected(cfg contract.TargetConfig, in impactInput) (labeled con
 			uri += "?" + sample.Query
 		}
 		req := policy.FromHTTP(sample.Method, uri, http.Header(sample.Headers))
+		if a, err := netip.ParseAddr(sample.ClientIP); err == nil {
+			// A labeled sample's source is a direct client under the
+			// target's current trust rule.
+			trust := cfg.Trust()
+			req.Client = policy.Client{Resolved: true, Addr: a, TrustRule: trust.RuleID, TrustRevision: trust.Revision}
+		}
 		matched, _ := applies(in, &req, protected)
 		switch sample.Label {
 		case "benign":

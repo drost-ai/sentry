@@ -73,10 +73,16 @@ func revalidate(tx *store.Tx, rec *actionRecord, cfg contract.TargetConfig, now 
 	if apiErr := checkEvidence(tx, g, req, decided); apiErr != nil {
 		return "cited evidence no longer satisfies the current grant revision: " + apiErr.Message, nil
 	}
+	if apiErr := clauseCapabilities(g, req.Predicate()); apiErr != nil {
+		return "current grant revision no longer authorizes this control's clauses: " + apiErr.Message, nil
+	}
 	if rec.Type == contract.ActionPolicyExemption {
 		if reason := exemptionAuthority(tx, rec, owner, now); reason != "" {
 			return reason, nil
 		}
+	}
+	if reason := trustBinding(tx, rec, cfg); reason != "" {
+		return reason, nil
 	}
 	if rec.Type == contract.ActionRequestDeny && rec.Mode == contract.ModeEnforce && rec.Impact != nil {
 		pol, found, err := policyRevision(tx, rec.PolicyID, rec.PolicyRevision)
@@ -90,6 +96,25 @@ func revalidate(tx *store.Tx, rec *actionRecord, cfg contract.TargetConfig, now 
 		}
 	}
 	return "", &g
+}
+
+// trustBinding refuses a source-clause control whose compiled trust rule is
+// no longer the target's: identities are resolved under the current rule,
+// so a control bound to an earlier rule or revision cannot stay installed.
+func trustBinding(tx *store.Tx, rec *actionRecord, cfg contract.TargetConfig) string {
+	if rec.Request == nil || rec.Request.Predicate() == nil || rec.Request.Predicate().Source == nil {
+		return ""
+	}
+	pol, found, err := policyRevision(tx, rec.PolicyID, rec.PolicyRevision)
+	if err != nil || !found || pol.Match.Source == nil {
+		return "policy revision missing"
+	}
+	trust := cfg.Trust()
+	if pol.Match.Source.TrustRule != trust.RuleID || pol.Match.Source.TrustRevision != trust.Revision {
+		return fmt.Sprintf("client identity trust rule changed from %s revision %d to %s revision %d",
+			pol.Match.Source.TrustRule, pol.Match.Source.TrustRevision, trust.RuleID, trust.Revision)
+	}
+	return ""
 }
 
 // exemptionAuthority checks the continuing authority behind an exemption

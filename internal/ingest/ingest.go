@@ -161,6 +161,7 @@ func (s *Service) Project(tx *store.Tx, rec *contract.ProducerRecord, evidenceID
 	if h := rec.HTTP; h != nil {
 		obs.Probe = h.Probe != nil
 		obs.Source = sourceSummary(h.ClientIdentity, h.Connection.PeerIP, h.Connection.ConnectionID, h.Connection.Listener, h.ForwardedClaims)
+		obs.Source.Key = contract.HTTPSourceKey(h)
 		rawPath, _, _ := contract.RequestTargetPath(h.Request.RequestURI)
 		path := contract.CanonicalPath(rawPath)
 		routes := []string{}

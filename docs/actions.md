@@ -208,3 +208,33 @@ that merely overlaps it keeps applying everywhere else
 | `POST /v1/admin/recovery/restore-policy-set` | Returns to the policies active at a prior set revision: controls absent then are revoked; policies present then are reinstated as operator-owned revisions (`origin: operator_restore`) with their original expiry, never extended |
 
 None of these need an agent or model; `drostctl` exposes them (PF-10).
+
+## Source controls (E02)
+
+An `action-request.v2` deny or exemption can add a **source clause**
+(request-predicate v2): up to 8 IPv4 addresses or prefixes (`/16` to `/32`)
+of qualified client network sources, ANDed with the other clauses.
+
+- The grant needs `action.predicate.source` in addition to the action
+  type's capability, to preview as well as to act.
+- A source clause matches only a **resolved** client identity (direct peer,
+  restricted PROXY v2 source, or authenticated trusted-proxy assertion).
+  An unresolved request never matches: a proxy is never blocked for a
+  missing assertion, an exemption never widens access on unresolved input,
+  and forged forwarding headers cannot redirect a control at someone else.
+- The compiled clause is bound to the target's `client_identity` trust rule
+  and revision. A gateway applying another rule or revision rejects the
+  policy at installation (the action fails visibly). Changing the target's
+  trust rule or revision revalidates every installed source control, which is
+  revoked (`trust rule changed`) if it was bound to the previous one.
+- Impact previews evaluate the clause against each recent record's own
+  recorded identity. A record resolved under another trust rule or revision
+  is indeterminate and counts as matched (unknown is not zero).
+- Verification uses signed v2 probes that name an assumed source: the
+  match probe assumes an address inside the first prefix and expects the
+  deny; the control probe assumes an address outside every prefix and
+  expects the request to pass. Probes are never forwarded upstream, and the
+  record keeps the probe's actual peer.
+- A qualified IP is a network source, not a person: NAT and shared addresses
+  are possible, and incidents state it.
+

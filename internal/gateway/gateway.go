@@ -383,6 +383,7 @@ func Open(cfg *Config, opts Options) (*Gateway, error) {
 		UpgradeIdle:      time.Duration(cfg.Limits.UpgradeIdleSeconds) * time.Second,
 		BodyIdle:         time.Duration(cfg.Limits.BodyIdleTimeoutMS) * time.Millisecond,
 	}
+	ccfg.TrustRule, ccfg.TrustRevision = cfg.TrustRule()
 	ccfg.CapturePolicy = contract.CapturePolicyRef{Profile: "semantic_full", FailurePolicy: cfg.CaptureFailurePolicy, Digest: capture.PolicyDigest(ccfg)}
 	sp, err := spool.Open(spool.Options{
 		Dir: cfg.Path(cfg.StateDir), KeyFile: cfg.Path(cfg.SpoolKeyFile), Installation: cfg.Installation,
@@ -461,6 +462,7 @@ func Open(cfg *Config, opts Options) (*Gateway, error) {
 			return nil, err
 		}
 		g.Executor = executor.New(cfg.Target, apiclient.New(cfg.PlatformURL, token, opts.PlatformTransport), cfg.Path(cfg.StateDir), spoolKey, logger)
+		g.Executor.SetTrust(cfg.TrustRule())
 		if err := g.Executor.LoadCache(); err != nil {
 			sp.Close()
 			return nil, err

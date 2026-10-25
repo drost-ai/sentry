@@ -18,6 +18,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -86,6 +87,9 @@ type probeRequest struct {
 	query    url.Values
 	headers  http.Header
 	expect   string // policy expected to deny (for deny expectations)
+	// source, when set, is the client address the gateway evaluates the
+	// probe as (a signed v2 probe), for source clauses.
+	source string
 }
 
 // Verify probes now and records the result.
@@ -211,6 +215,11 @@ func build(tx *store.Tx, cfg contract.TargetConfig, p *contract.RequestPredicate
 		if len(pred.Methods) > 0 {
 			r.method = pred.Methods[0]
 		}
+		if pred.Source != nil {
+			if r.source = inside(pred.Source.CIDRs[0]); r.source == "" {
+				return r, fmt.Errorf("source prefix has no probe address")
+			}
+		}
 		if pred.Route != nil {
 			switch {
 			case pred.Route.RouteID != "":
@@ -274,6 +283,11 @@ func breakOne(match probeRequest, p *contract.RequestPredicate) (probeRequest, b
 		c.query[k] = append([]string(nil), vs...)
 	}
 	switch {
+	case p.Source != nil:
+		// Same request shape from a source outside every prefix.
+		if c.source = outside(p.Source.CIDRs); c.source == "" {
+			return c, false
+		}
 	case len(p.Headers) > 0:
 		c.headers.Del(p.Headers[0].Name)
 	case len(p.Query) > 0:
@@ -293,6 +307,35 @@ func breakOne(match probeRequest, p *contract.RequestPredicate) (probeRequest, b
 		}
 	}
 	return c, true
+}
+
+// inside returns an address within prefix (the address itself for a /32).
+func inside(prefix string) string {
+	p, err := contract.ParseSourcePrefix(prefix)
+	if err != nil {
+		return ""
+	}
+	if p.Bits() == 32 {
+		return p.Addr().String()
+	}
+	return p.Addr().Next().String()
+}
+
+// outside returns a documentation-range address in none of the prefixes.
+func outside(prefixes []string) string {
+	for _, cand := range []string{"203.0.113.250", "198.51.100.250", "192.0.2.250", "203.0.113.251"} {
+		a := netip.MustParseAddr(cand)
+		in := false
+		for _, s := range prefixes {
+			if p, err := contract.ParseSourcePrefix(s); err == nil && p.Contains(a) {
+				in = true
+			}
+		}
+		if !in {
+			return cand
+		}
+	}
+	return ""
 }
 
 func contains(list []string, v string) bool {
@@ -317,7 +360,11 @@ func (v *Verifier) send(ctx context.Context, cfg contract.TargetConfig, p probeR
 		return obs
 	}
 	req.Header = p.headers.Clone()
-	req.Header.Set(probe.Header, probe.Sign(v.key, id, p.expected, p.method, uri, cfg.Target, time.Now()))
+	if p.source != "" {
+		req.Header.Set(probe.Header, probe.SignWithSource(v.key, id, p.expected, p.method, uri, cfg.Target, p.source, time.Now()))
+	} else {
+		req.Header.Set(probe.Header, probe.Sign(v.key, id, p.expected, p.method, uri, cfg.Target, time.Now()))
+	}
 	resp, err := v.client.Do(req)
 	if err != nil {
 		obs.Error = probeError(err)

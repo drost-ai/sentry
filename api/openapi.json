@@ -150,6 +150,13 @@
       "ActionCapability": {
         "additionalProperties": false,
         "properties": {
+          "clause_capabilities": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "maxProperties": 4,
+            "type": "object"
+          },
           "match_fields": {
             "items": {
               "type": "string"
@@ -172,6 +179,9 @@
           "max_query_conditions": {
             "type": "integer"
           },
+          "max_source_prefixes": {
+            "type": "integer"
+          },
           "min_duration_seconds": {
             "type": "integer"
           },
@@ -192,6 +202,13 @@
           "predicate_language": {
             "maxLength": 64,
             "type": "string"
+          },
+          "predicate_languages": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 4,
+            "type": "array"
           },
           "requires_capabilities": {
             "items": {
@@ -4446,6 +4463,10 @@
       "Probe": {
         "additionalProperties": false,
         "properties": {
+          "assumed_source": {
+            "maxLength": 45,
+            "type": "string"
+          },
           "expected": {
             "enum": [
               "deny",

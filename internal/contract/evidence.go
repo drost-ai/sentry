@@ -3,6 +3,7 @@ package contract
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 )
 
@@ -257,10 +258,10 @@ func (c ClientIdentity) Resolved() bool {
 	return c.Resolution != ResolutionUnresolved && c.IP != ""
 }
 
-// SourceKey is the grouping key for a transaction: peer:<ip> for direct
-// identity (unchanged from E01), client:<ip> for identity resolved through a
-// trusted proxy, and unresolved:<connection_id> otherwise, so unresolved
-// clients are triaged per connection and never merged into one source.
+// SourceKey is the grouping key for a connection-level identity: peer:<ip>
+// for direct identity (unchanged from E01), client:<ip> for identity
+// resolved through a trusted proxy, and unresolved:<connection_id>
+// otherwise. For HTTP transactions use HTTPSourceKey.
 func SourceKey(c ClientIdentity, connectionID string) string {
 	switch {
 	case !c.Resolved():
@@ -270,6 +271,19 @@ func SourceKey(c ClientIdentity, connectionID string) string {
 	default:
 		return "client:" + c.IP
 	}
+}
+
+// HTTPSourceKey is the grouping key of an HTTP transaction. Unresolved
+// clients are never merged into one source: on a trusted L7 listener the
+// proxy pools many clients onto one connection, so only the request is
+// attributable (unresolved:<connection_id>/<stream_seq>); elsewhere a
+// connection carries one client (unresolved:<connection_id>).
+func HTTPSourceKey(h *HTTPTransaction) string {
+	key := SourceKey(h.ClientIdentity, h.Connection.ConnectionID)
+	if !h.ClientIdentity.Resolved() && h.Connection.Listener != nil && h.Connection.Listener.Kind == ListenerL7Trusted {
+		key += "/" + strconv.Itoa(h.StreamSeq)
+	}
+	return key
 }
 
 // HTTPRequest is the semantic request as parsed by the gateway. Bounds are
@@ -353,10 +367,13 @@ type PolicyMatch struct {
 }
 
 // Probe marks a request as a platform verification probe. Probes are never
-// forwarded upstream and never feed detection.
+// forwarded upstream and never feed detection. AssumedSource (v2) is the
+// client address a probe asked the gateway to evaluate it as (to verify a
+// source clause); the connection still records the actual peer.
 type Probe struct {
-	ProbeID  string `json:"probe_id" schema:"pattern=^pb_[a-z2-7]{26}$"`
-	Expected string `json:"expected" schema:"enum=deny|pass"`
+	ProbeID       string `json:"probe_id" schema:"pattern=^pb_[a-z2-7]{26}$"`
+	Expected      string `json:"expected" schema:"enum=deny|pass"`
+	AssumedSource string `json:"assumed_source,omitempty" schema:"maxLength=45"`
 }
 
 // HTTPTransaction is the semantic HTTP evidence for one request/response.
@@ -522,7 +539,8 @@ func (r *ProducerRecord) validateV1() error {
 			h.Connection.Listener != nil || h.Connection.Proxy != nil || h.Connection.OriginAuth != "" ||
 			h.ClientIdentity.Resolution != "" || h.ClientIdentity.TrustRevision != 0 || h.ClientIdentity.Port != 0 ||
 			h.ClientIdentity.Assertion != "" || h.ClientIdentity.Reason != "" || len(h.Upstream.Attempts) > 0 ||
-			h.Decision.Inspection != nil || len(h.Response.Modifications) > 0 || len(h.Request.Modifications) > 0 || h.Decision.Disposition == DispositionProtocolRefused {
+			h.Decision.Inspection != nil || len(h.Response.Modifications) > 0 || len(h.Request.Modifications) > 0 || h.Decision.Disposition == DispositionProtocolRefused ||
+			(h.Probe != nil && h.Probe.AssumedSource != "") {
 			return errors.New("producer-record v1 carries none of the v2 fields")
 		}
 		if h.ClientIdentity.Method != MethodDirect || h.ClientIdentity.TrustRule != DirectTrustRule {

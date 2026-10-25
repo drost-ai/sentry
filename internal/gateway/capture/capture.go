@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"sort"
 	"strings"
 	"sync"
@@ -32,6 +33,7 @@ import (
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/gateway/listener"
 	"github.com/drost-ai/sentry/internal/gateway/spool"
+	"github.com/drost-ai/sentry/internal/policy"
 )
 
 // ClaimHeaders are request headers that assert client identity on behalf of
@@ -55,9 +57,10 @@ type Deny struct {
 	ActionID string
 }
 
-// Decider evaluates installed policies. It must not block on the network.
+// Decider evaluates installed policies against the request and its
+// effective client source. It must not block on the network.
 type Decider interface {
-	Decide(r *http.Request, path contract.PathResult, query contract.QueryResult) Decision
+	Decide(r *http.Request, path contract.PathResult, query contract.QueryResult, client policy.Client) Decision
 }
 
 // ProbeChecker authenticates platform verification probes.
@@ -76,6 +79,10 @@ type Config struct {
 	DenyDrainTimeout time.Duration
 	UpgradeIdle      time.Duration
 	BodyIdle         time.Duration // longest pause between request body reads
+	// TrustRule and TrustRevision are the gateway's client-identity rule
+	// (for probes that assume a source).
+	TrustRule     string
+	TrustRevision int
 }
 
 // Stats are capture counters.
@@ -299,15 +306,24 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rawPath, rawQuery, _ := contract.RequestTargetPath(r.RequestURI)
 	pathRes := contract.CanonicalPath(rawPath)
 	queryRes := contract.CanonicalQuery(rawQuery)
-	decision := Decision{}
-	if box := m.decider.Load(); box != nil && box.d != nil {
-		decision = box.d.Decide(r, pathRes, queryRes)
-	}
 	var probe *contract.Probe
 	if m.probes != nil {
 		if p, ok := m.probes.Check(r); ok {
 			probe = p
 		}
+	}
+	client := policy.ClientOf(pr.identity)
+	if probe != nil && probe.AssumedSource != "" {
+		// An authenticated probe verifying a source clause is evaluated as
+		// if it came from its assumed source, under this gateway's trust
+		// rule. It is never forwarded; the record keeps the actual peer.
+		if a, err := netip.ParseAddr(probe.AssumedSource); err == nil {
+			client = policy.Client{Resolved: true, Addr: a, TrustRule: m.cfg.TrustRule, TrustRevision: m.cfg.TrustRevision}
+		}
+	}
+	decision := Decision{}
+	if box := m.decider.Load(); box != nil && box.d != nil {
+		decision = box.d.Decide(r, pathRes, queryRes, client)
 	}
 
 	if ok, reason := m.spool.Admit(); !ok {

@@ -78,6 +78,20 @@ func Compile(tx *store.Tx, cfg contract.TargetConfig, p *contract.RequestPredica
 			m.Path = &contract.PathMatch{Op: "exact", Value: r.Value}
 		}
 	}
+	if p.Source != nil {
+		// Bound to the trust rule in force now: a gateway applying another
+		// rule rejects it, and a new rule revision revalidates it.
+		trust := cfg.Trust()
+		m.Language = contract.PolicyLanguageV2
+		m.Source = &contract.CompiledSource{TrustRule: trust.RuleID, TrustRevision: trust.Revision}
+		for _, c := range p.Source.CIDRs {
+			pfx, err := contract.ParseSourcePrefix(c)
+			if err != nil {
+				return m, contract.Errorf(contract.ErrPolicyInvalid, "%s", err.Error())
+			}
+			m.Source.Prefixes = append(m.Source.Prefixes, pfx.String())
+		}
+	}
 	var err error
 	if m.Headers, err = compileConditions(tx, cfg.Target, p.Headers, features.KindHeaderValue); err != nil {
 		return m, err

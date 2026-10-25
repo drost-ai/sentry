@@ -27,10 +27,6 @@ func TestUnimplementedEdgeFeaturesFailExplicitly(t *testing.T) {
 			return defender.do("POST", "/v1/actions/preview", contract.PreviewRequest{Type: contract.ActionRequestDeny, Target: "demo-web",
 				Deny: &contract.RequestPredicate{Route: &contract.RouteSelector{RouteID: "search"}, Body: &contract.BodyClause{Representation: contract.RepresentationPayloadBytes, Literals: []contract.BodyLiteral{{Text: "evil"}}, MaxInspectBytes: 1024}}})
 		}},
-		"preview source clause": {"actions.source_predicate", func() reply {
-			return defender.do("POST", "/v1/actions/preview", contract.PreviewRequest{Type: contract.ActionRequestDeny, Target: "demo-web",
-				Deny: &contract.RequestPredicate{Source: &contract.SourceClause{CIDRs: []string{"192.0.2.7/32"}}}})
-		}},
 	} {
 		r := tc.run()
 		if r.Status != 501 || r.code() != contract.ErrCapabilityUnavailable {
@@ -41,6 +37,13 @@ func TestUnimplementedEdgeFeaturesFailExplicitly(t *testing.T) {
 		if body.Error.Details["capability"] != tc.capability {
 			t.Errorf("%s: details %v", name, body.Error.Details)
 		}
+	}
+
+	// Source clauses are implemented (EC-04); without the clause capability
+	// the grant refuses them.
+	if r := defender.do("POST", "/v1/actions/preview", contract.PreviewRequest{Type: contract.ActionRequestDeny, Target: "demo-web",
+		Deny: &contract.RequestPredicate{Source: &contract.SourceClause{CIDRs: []string{"192.0.2.7/32"}}}}); r.code() != contract.ErrCapabilityNotGranted {
+		t.Errorf("preview source clause without action.predicate.source: %d %s", r.Status, r.Body)
 	}
 
 	// A v2 action request with a body clause is refused before anything is

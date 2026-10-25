@@ -129,9 +129,12 @@ Resolution rules (all deterministic, applied by the gateway per request):
 
 Source keys used for grouping (`observation.source.key`, features,
 incidents): `peer:<ip>` for direct identity (unchanged from E01),
-`client:<ip>` for identity resolved through a trusted proxy, and
-`unresolved:<connection_id>` for unresolved identity, so unresolved clients
-are triaged per connection and never merged into one alleged source.
+`client:<ip>` for identity resolved through a trusted proxy, and for
+unresolved identity `unresolved:<connection_id>` (a PROXY v2 or direct
+connection carries one client) or, on a trusted L7 listener,
+`unresolved:<connection_id>/<stream_seq>` (the proxy pools many clients onto
+one connection, so only the request is attributable). Unresolved clients are
+never merged into one alleged source (ED-06, revised in EC-04).
 
 ### 3.3 Request, attempt and backend provenance (v2)
 
@@ -379,3 +382,5 @@ Provisional semantic-evidence permission: acting on open evidence requires
 | ED-09 | Body matching runs over a bounded pre-forward prefix held in memory; indeterminate fails closed unless the target allows pass | Inspection bounds never become silent allows or capture truncation |
 | ED-10 | Rollout completeness requires every eligible executor; membership absent means E01 legacy behavior, labeled | One gateway's acknowledgment never reads as global enforcement |
 | ED-11 | Upstream `Alt-Svc` is removed by default and the change recorded | HTTP/3 is unavailable; an upstream must not advertise a path around the gateway |
+| ED-12 (EC-04) | Unresolved requests on a trusted L7 listener group per request, not per connection | The L7 proxy fixture (like any pooling proxy) reused one upstream connection for different clients; per-connection grouping merged them |
+| ED-13 (EC-04) | A source clause evaluated against evidence resolved under another trust rule or revision is indeterminate and counts as matched in impact | The platform cannot tell how an earlier rule's identities resolve now; unknown is not zero |

@@ -34,9 +34,21 @@ const (
 
 // Uncertainties stated on every incident.
 var baseUncertainties = []string{
-	"source_identity_is_direct_peer_only_nat_or_shared_addresses_possible",
 	"no_process_flow_kernel_or_audit_evidence_in_this_profile",
 	"rules_are_deterministic_signals_not_conclusions",
+}
+
+// sourceUncertainty states how an incident's source key was resolved: a
+// qualified network source is never a person, and unresolved clients are
+// grouped per connection rather than merged.
+func sourceUncertainty(key string) string {
+	switch {
+	case strings.HasPrefix(key, "client:"):
+		return "source_identity_asserted_by_trusted_proxy_nat_or_shared_addresses_possible"
+	case strings.HasPrefix(key, "unresolved:"):
+		return "source_identity_unresolved_grouped_per_connection"
+	}
+	return "source_identity_is_direct_peer_only_nat_or_shared_addresses_possible"
 }
 
 // UnavailablePlanes lists evidence planes this profile does not collect.
@@ -198,7 +210,7 @@ func (d *Detector) load(evidenceID string) (*Input, error) {
 	rawPath, rawQuery, _ := contract.RequestTargetPath(h.Request.RequestURI)
 	path := contract.CanonicalPath(rawPath)
 	in := &Input{
-		EvidenceID: evidenceID, Target: rec.Identity.Target, SourceKey: "peer:" + h.ClientIdentity.IP,
+		EvidenceID: evidenceID, Target: rec.Identity.Target, SourceKey: contract.HTTPSourceKey(h),
 		ObservedAt: rec.ObservedAt, LocalDurableAt: meta.LocalDurableAt, Method: h.Request.Method,
 		RawPath: rawPath, DecodedPath: decodeOnce(rawPath), Canonical: path.Canonical, PathOK: path.Determinate,
 		RequestURI: h.Request.RequestURI, Status: h.Response.Status, Origin: h.Response.Origin,
@@ -462,7 +474,7 @@ func (d *Detector) revision(inc *incidentState) contract.IncidentRevision {
 		s := inc.Signals[id]
 		signals = append(signals, contract.Signal{RuleID: s.RuleID, RuleVersion: s.RuleVersion, Class: s.Class, Severity: s.Severity, Facts: s.Facts, Evidence: s.Evidence, Count: s.Count, FirstSeen: s.FirstSeen, LastSeen: s.LastSeen})
 	}
-	uncertainties := append([]string{}, baseUncertainties...)
+	uncertainties := append([]string{sourceUncertainty(inc.SourceKey)}, baseUncertainties...)
 	if inc.ResponseGaps {
 		uncertainties = append(uncertainties, "some_response_bodies_incomplete")
 	}

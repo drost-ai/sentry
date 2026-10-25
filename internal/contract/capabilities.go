@@ -39,6 +39,11 @@ type ActionCapability struct {
 	MinDuration       int      `json:"min_duration_seconds"`
 	MaxDuration       int      `json:"max_duration_seconds"`
 	Requires          []string `json:"requires_capabilities" schema:"maxItems=4"`
+	// E02: the request-predicate v2 language and the capability each
+	// optional clause needs in addition to Requires.
+	PredicateLanguages []string          `json:"predicate_languages,omitempty" schema:"maxItems=4"`
+	ClauseRequires     map[string]string `json:"clause_capabilities,omitempty" schema:"maxProperties=4"`
+	MaxSourcePrefixes  int               `json:"max_source_prefixes,omitempty"`
 }
 
 // Limits publishes query and payload bounds.
@@ -130,10 +135,10 @@ var LocalFoundationCapabilities = []CapabilityEntry{
 	{ID: "capture.endpoint_snapshots", Area: "capture", Status: StatusUnavailable, Note: "E02 EC-06: immutable static endpoint snapshots with asserted metadata; no Kubernetes discovery."},
 	{ID: "capture.ingress_receipts", Area: "capture", Status: StatusUnavailable, Note: "E02 EC-06: authenticated attempt receipts from a retained ingress (local fixture)."},
 	{ID: "evidence.connection_records", Area: "evidence", Status: StatusImplemented, Note: "Metadata records for connections without HTTP transactions: failed TLS handshakes, refused PROXY senders, invalid PROXY headers, and connections where no request reached a handler. No payload bytes; rate-limited (50/s, burst 200) with the excess counted in a capture gap."},
-	{ID: "detection.qualified_source_grouping", Area: "detection", Status: StatusUnavailable, Note: "E02 EC-04: incidents group by qualified client identity; unresolved sources group per connection."},
+	{ID: "detection.qualified_source_grouping", Area: "detection", Status: StatusImplemented, Note: "Incidents and features group by the qualified client identity (peer:<ip> direct, client:<ip> through a trusted proxy); unresolved sources group per connection (unresolved:<connection_id>), never as one source."},
 	{ID: "api.transactions", Area: "api", Status: StatusUnavailable, Note: "E02 EC-07: live transaction manifests and verified range reads of committed segments."},
 	{ID: "api.body_features", Area: "api", Status: StatusUnavailable, Note: "E02 EC-08: bounded body traits, form field handles and body fragment handles."},
-	{ID: "actions.source_predicate", Area: "actions", Status: StatusUnavailable, Note: "E02 EC-04: source clause over qualified client identities (action.predicate.source)."},
+	{ID: "actions.source_predicate", Area: "actions", Status: StatusImplemented, Note: "Request-predicate v2 source clause (IPv4 /16-/32, up to 8) over resolved client identities, bound to the target's trust rule and revision; needs action.predicate.source. Unresolved requests never match; verified with signed probes that assume a source."},
 	{ID: "actions.body_streaming_termination", Area: "actions", Status: StatusUnavailable, Note: "Streaming/late-termination body inspection is not implemented; only pre_forward inspection is planned."},
 	{ID: "actions.body_content_decoding", Area: "actions", Status: StatusUnavailable, Note: "No content decoder: a non-identity Content-Encoding is indeterminate for payload_bytes.v1."},
 	{ID: "actions.multi_gateway_rollout", Area: "actions", Status: StatusUnavailable, Note: "E02 EC-11: per-executor rollout under gateway membership, instance fencing."},
@@ -154,6 +159,17 @@ func ImplementedActions() []ActionCapability {
 		MaxLiteralLength:  MaxLiteralLength,
 		MinDuration:       MinDurationSecond,
 		MaxDuration:       86400,
+	}
+	common.PredicateLanguages = []string{PolicyLanguageVersion, PolicyLanguageV2}
+	common.ClauseRequires = map[string]string{}
+	if CapabilityStatus("actions.source_predicate") == StatusImplemented {
+		common.MatchFields = append(common.MatchFields, "source")
+		common.ClauseRequires["source"] = CapSourcePredicate
+		common.MaxSourcePrefixes = MaxSourceCIDRs
+	}
+	if CapabilityStatus("actions.body_content_patch") == StatusImplemented {
+		common.MatchFields = append(common.MatchFields, "body")
+		common.ClauseRequires["body"] = CapBodyPredicate
 	}
 	deny := common
 	deny.Type = ActionRequestDeny

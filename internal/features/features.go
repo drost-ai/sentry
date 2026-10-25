@@ -146,8 +146,9 @@ func Derive(tx *store.Tx, rec *contract.ProducerRecord, evidenceID string, cfg c
 		Format: contract.FormatRequestFeatures, EvidenceID: evidenceID, Target: target, ObservedAt: rec.ObservedAt,
 		Canonicalization: contract.CanonicalizationVersion, FeatureVersion: Version,
 		Method: projectedMethod(h.Request.Method), Status: h.Response.Status, ResponseOrigin: h.Response.Origin,
-		SourceKey: "peer:" + h.ClientIdentity.IP, Probe: h.Probe != nil,
-		Query: []contract.FieldFeature{}, Headers: []contract.FieldFeature{},
+		SourceKey: contract.HTTPSourceKey(h), Probe: h.Probe != nil,
+		Source: sourceFeature(h.ClientIdentity),
+		Query:  []contract.FieldFeature{}, Headers: []contract.FieldFeature{},
 	}
 	rawPath, rawQuery, _ := contract.RequestTargetPath(h.Request.RequestURI)
 	path := contract.CanonicalPath(rawPath)
@@ -248,6 +249,23 @@ func Derive(tx *store.Tx, rec *contract.ProducerRecord, evidenceID string, cfg c
 		f.Body.ShellMeta, f.Body.SQLMeta, f.Body.Traversal = s.ShellMeta, s.SQLMeta, s.PathTraversal
 	}
 	return f, nil
+}
+
+// sourceFeature projects the client identity (E02).
+func sourceFeature(id contract.ClientIdentity) *contract.SourceFeature {
+	f := &contract.SourceFeature{Resolution: contract.ResolutionResolved, Method: id.Method, TrustRule: id.TrustRule, TrustRevision: id.TrustRevision, Reason: id.Reason}
+	if f.TrustRevision == 0 {
+		f.TrustRevision = 1
+	}
+	if f.Method == "" {
+		f.Method = contract.MethodDirect
+	}
+	if id.Resolved() {
+		f.ClientIP = id.IP
+	} else {
+		f.Resolution = contract.ResolutionUnresolved
+	}
+	return f
 }
 
 func firstHeader(h map[string][]string, name string) string {

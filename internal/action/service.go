@@ -337,6 +337,27 @@ func (s *Service) Preview(p contract.Principal, req contract.PreviewRequest) (co
 				return err
 			}
 		}
+		// Previewing a source or body clause needs the same clause
+		// capability as acting with it: a preview reports match counts.
+		pred := req.Deny
+		if req.Exemption != nil {
+			pred = &req.Exemption.Predicate
+		}
+		if pred != nil {
+			if apiErr := clausesImplemented(pred); apiErr != nil {
+				return apiErr
+			}
+		}
+		if pred != nil && pred.Source != nil {
+			if _, err := scope.RequireCapability(req.Target, contract.CapSourcePredicate); err != nil {
+				return err
+			}
+		}
+		if pred != nil && pred.Body != nil {
+			if _, err := scope.RequireCapability(req.Target, contract.CapBodyPredicate); err != nil {
+				return err
+			}
+		}
 		cfg, err := targets.Get(tx, req.Target)
 		if err != nil {
 			return err
@@ -356,6 +377,43 @@ func (s *Service) Preview(p contract.Principal, req contract.PreviewRequest) (co
 		return tx.Put(bucketPreviews, out.PreviewID, storedPreview{ImpactPreview: out, Principal: p.PrincipalID})
 	})
 	return out, err
+}
+
+// clauseCapabilities checks the capabilities source and body clauses need
+// beyond the action type's own.
+func clauseCapabilities(g contract.Grant, p *contract.RequestPredicate) *contract.APIError {
+	if p == nil {
+		return nil
+	}
+	if apiErr := clausesImplemented(p); apiErr != nil {
+		return apiErr
+	}
+	if p.Source != nil && !g.Has(contract.CapSourcePredicate) {
+		return contract.Errorf(contract.ErrCapabilityNotGranted, "a source clause requires %s", contract.CapSourcePredicate)
+	}
+	if p.Body != nil && !g.Has(contract.CapBodyPredicate) {
+		return contract.Errorf(contract.ErrCapabilityNotGranted, "a body clause requires %s", contract.CapBodyPredicate)
+	}
+	return nil
+}
+
+// clausesImplemented refuses clauses this build cannot execute, before any
+// grant check, so the caller learns the platform cannot do it at all.
+func clausesImplemented(p *contract.RequestPredicate) *contract.APIError {
+	var apiErr *contract.APIError
+	if p.Source != nil {
+		if err := contract.RequireCapability("actions.source_predicate"); err != nil {
+			errors.As(err, &apiErr)
+			return apiErr
+		}
+	}
+	if p.Body != nil {
+		if err := contract.RequireCapability("actions.body_content_patch"); err != nil {
+			errors.As(err, &apiErr)
+			return apiErr
+		}
+	}
+	return nil
 }
 
 func capabilityFor(actionType string) string {
@@ -569,6 +627,9 @@ func (s *Service) authorize(tx *store.Tx, p contract.Principal, rec *actionRecor
 		return contract.Errorf(contract.ErrDurationExceeded, "duration %ds exceeds the grant's %ds", req.DurationSeconds, grant.Constraints.MaxDurationSeconds)
 	}
 	pred := req.Predicate()
+	if apiErr := clauseCapabilities(grant, pred); apiErr != nil {
+		return apiErr
+	}
 	if pred.Conditions() > grant.Constraints.MaxPredicateConditions {
 		return contract.Errorf(contract.ErrPolicyInvalid, "predicate has %d clauses; the grant allows %d", pred.Conditions(), grant.Constraints.MaxPredicateConditions)
 	}
