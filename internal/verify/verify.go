@@ -90,7 +90,24 @@ type probeRequest struct {
 // Verify probes now and records the result.
 func (v *Verifier) Verify(ctx context.Context, actionID string, release bool) (contract.Verification, error) {
 	result := contract.Verification{Format: contract.FormatVerification, State: "failed", Method: "gateway_http_probe", Probes: []contract.ProbeObservation{}}
-	a, found, err := v.actions.Lookup(actionID)
+	// Everything the probes need is read in this one transaction; nothing
+	// below opens another while it is held (see store.Update).
+	var a contract.Action
+	var found bool
+	var cfg contract.TargetConfig
+	var probes []probeRequest
+	var planErr error
+	err := v.store.View(func(tx *store.Tx) error {
+		var err error
+		if a, found, err = action.LookupTx(tx, actionID); err != nil || !found || a.Mode == contract.ModeSimulate {
+			return err
+		}
+		if cfg, err = targets.Get(tx, a.Target); err != nil {
+			return err
+		}
+		probes, planErr = v.plan(tx, cfg, a, release)
+		return nil
+	})
 	if err != nil || !found {
 		return result, fmt.Errorf("action %s not found", actionID)
 	}
@@ -98,18 +115,7 @@ func (v *Verifier) Verify(ctx context.Context, actionID string, release bool) (c
 		result.State, result.Method, result.Note = "not_applicable", "simulate_no_traffic_effect", "simulate mode changes no traffic"
 		return result, v.actions.RecordVerification(actionID, result, release)
 	}
-	var cfg contract.TargetConfig
-	var probes []probeRequest
-	err = v.store.View(func(tx *store.Tx) error {
-		var err error
-		cfg, err = targets.Get(tx, a.Target)
-		if err != nil {
-			return err
-		}
-		probes, err = v.plan(tx, cfg, a, release)
-		return err
-	})
-	if err != nil {
+	if err = planErr; err != nil {
 		result.Note = truncate("cannot construct probes: "+err.Error(), 256)
 		return result, v.actions.RecordVerification(actionID, result, release)
 	}
@@ -144,7 +150,7 @@ func (v *Verifier) plan(tx *store.Tx, cfg contract.TargetConfig, a contract.Acti
 	if a.Request == nil {
 		return nil, fmt.Errorf("operator-restored controls are verified through their original predicate only")
 	}
-	pol, found, err := v.actions.PolicyOf(a)
+	pol, found, err := action.PolicyOfTx(tx, a)
 	if err != nil || !found {
 		return nil, fmt.Errorf("policy revision missing")
 	}
@@ -165,11 +171,11 @@ func (v *Verifier) plan(tx *store.Tx, cfg contract.TargetConfig, a contract.Acti
 		}
 		return out, nil
 	case contract.ActionPolicyExemption:
-		deny, found, err := v.actions.Lookup(a.Request.Exemption.DenyActionID)
+		deny, found, err := action.LookupTx(tx, a.Request.Exemption.DenyActionID)
 		if err != nil || !found || deny.Request == nil {
 			return nil, fmt.Errorf("exempted deny action unavailable")
 		}
-		denyPol, _, err := v.actions.PolicyOf(deny)
+		denyPol, _, err := action.PolicyOfTx(tx, deny)
 		if err != nil {
 			return nil, err
 		}

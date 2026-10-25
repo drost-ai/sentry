@@ -31,8 +31,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.etcd.io/bbolt"
@@ -103,6 +106,10 @@ type Store struct {
 
 	notifyMu sync.Mutex
 	notifyCh chan struct{}
+
+	nested atomic.Pointer[func(stack string)]
+	txMu   sync.Mutex
+	inTx   map[uint64]int
 }
 
 // ErrLocked is returned when another process owns the catalog.
@@ -281,29 +288,82 @@ type Tx struct {
 	tx       *bbolt.Tx
 	s        *Store
 	appended bool
+	onCommit []func()
 }
 
+// OnCommit registers f to run after the read-write transaction commits
+// (never if it rolls back). Use it to wake waiters about committed state.
+func (t *Tx) OnCommit(f func()) { t.onCommit = append(t.onCommit, f) }
+
 // Update runs fn in a read-write transaction. Journal waiters are notified
-// after a commit that appended events.
+// and OnCommit callbacks run after a successful commit.
+//
+// Code running inside fn must use its Tx and never open another
+// transaction: a nested Update deadlocks, and a nested View can wait behind
+// a writer that is itself waiting for the outer read to finish (bbolt
+// remaps the file under an exclusive lock when it grows).
 func (s *Store) Update(fn func(*Tx) error) error {
+	defer s.enterTx()()
 	var appended bool
+	var commit []func()
 	err := s.db.Update(func(btx *bbolt.Tx) error {
 		t := &Tx{tx: btx, s: s}
 		if err := fn(t); err != nil {
 			return err
 		}
-		appended = t.appended
+		appended, commit = t.appended, t.onCommit
 		return nil
 	})
-	if err == nil && appended {
-		s.notify()
+	if err == nil {
+		if appended {
+			s.notify()
+		}
+		for _, f := range commit {
+			f()
+		}
 	}
 	return err
 }
 
-// View runs fn in a read-only transaction.
+// View runs fn in a read-only transaction. The nesting rule of Update
+// applies.
 func (s *Store) View(fn func(*Tx) error) error {
+	defer s.enterTx()()
 	return s.db.View(func(btx *bbolt.Tx) error { return fn(&Tx{tx: btx, s: s}) })
+}
+
+// DetectNestedTx installs fn to be called with the goroutine's stack when a
+// transaction is opened on a goroutine that already holds one. Tests use it
+// to prove no code path nests transactions; it costs a stack read per
+// transaction, so production leaves it unset.
+func (s *Store) DetectNestedTx(fn func(stack string)) { s.nested.Store(&fn) }
+
+func (s *Store) enterTx() func() {
+	hook := s.nested.Load()
+	if hook == nil {
+		return func() {}
+	}
+	var buf [64]byte
+	n := runtime.Stack(buf[:], false)
+	id, _ := strconv.ParseUint(strings.Fields(strings.TrimPrefix(string(buf[:n]), "goroutine "))[0], 10, 64)
+	s.txMu.Lock()
+	if s.inTx == nil {
+		s.inTx = map[uint64]int{}
+	}
+	depth := s.inTx[id]
+	s.inTx[id] = depth + 1
+	s.txMu.Unlock()
+	if depth > 0 {
+		stack := make([]byte, 16<<10)
+		(*hook)(string(stack[:runtime.Stack(stack, false)]))
+	}
+	return func() {
+		s.txMu.Lock()
+		if s.inTx[id]--; s.inTx[id] == 0 {
+			delete(s.inTx, id)
+		}
+		s.txMu.Unlock()
+	}
 }
 
 // Store returns the owning store.

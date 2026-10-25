@@ -220,26 +220,26 @@ func (s *Service) Lookup(id string) (contract.Action, bool, error) {
 	var out contract.Action
 	found := false
 	err := s.store.View(func(tx *store.Tx) error {
-		rec, err := getAction(tx, id)
-		if err != nil || rec == nil {
-			return err
-		}
-		out, found = rec.Action, true
-		return nil
+		var err error
+		out, found, err = LookupTx(tx, id)
+		return err
 	})
 	return out, found, err
 }
 
-// PolicyOf returns the policy revision an action installed.
-func (s *Service) PolicyOf(a contract.Action) (contract.GatewayPolicy, bool, error) {
-	var out contract.GatewayPolicy
-	found := false
-	err := s.store.View(func(tx *store.Tx) error {
-		var err error
-		out, found, err = policyRevision(tx, a.PolicyID, a.PolicyRevision)
-		return err
-	})
-	return out, found, err
+// LookupTx is Lookup inside an existing transaction.
+func LookupTx(tx *store.Tx, id string) (contract.Action, bool, error) {
+	rec, err := getAction(tx, id)
+	if err != nil || rec == nil {
+		return contract.Action{}, false, err
+	}
+	return rec.Action, true, nil
+}
+
+// PolicyOfTx returns the policy revision an action installed, inside an
+// existing transaction.
+func PolicyOfTx(tx *store.Tx, a contract.Action) (contract.GatewayPolicy, bool, error) {
+	return policyRevision(tx, a.PolicyID, a.PolicyRevision)
 }
 
 // RecordVerification stores an independent verification result and moves

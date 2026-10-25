@@ -104,6 +104,9 @@ type Env struct {
 
 	// Contract validates every platform response served during the test.
 	Contract *ContractChecker
+
+	nestedMu sync.Mutex
+	nested   []string
 }
 
 // PlatformURL returns the platform base URL.
@@ -193,6 +196,11 @@ func (e *Env) StartPlatform() {
 		e.T.Fatal(err)
 	}
 	p.WrapHandler = e.Contract.Wrap
+	p.Store.DetectNestedTx(func(stack string) {
+		e.nestedMu.Lock()
+		e.nested = append(e.nested, stack)
+		e.nestedMu.Unlock()
+	})
 	if e.Opts.SetupPlatform != nil {
 		e.Opts.SetupPlatform(p)
 	}
@@ -345,6 +353,11 @@ func (e *Env) Close() {
 	}
 	for _, v := range e.Contract.Violations() {
 		e.T.Errorf("contract violation: %s", v)
+	}
+	e.nestedMu.Lock()
+	defer e.nestedMu.Unlock()
+	if len(e.nested) > 0 {
+		e.T.Errorf("%d catalog transactions were opened inside another on the same goroutine (deadlock risk); first:\n%s", len(e.nested), e.nested[0])
 	}
 }
 
