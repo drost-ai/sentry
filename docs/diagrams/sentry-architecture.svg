@@ -1,0 +1,177 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="1420" viewBox="0 0 1800 1420" role="img" aria-labelledby="title description">
+  <title id="title">Drost Sentry architecture — traffic, evidence and agent-directed enforcement</title>
+  <desc id="description">The Sentry gateway forwards application traffic and captures encrypted evidence. The platform stores evidence, detects signals, exposes APIs, validates delegated authority and distributes policies. An external Drost or customer AI agent investigates and requests actions through the same public API. The operator uses drostctl to manage profiles and grants. Solid Sentry boxes represent the accepted E01 and E02 local platform; dashed customer edge topology still requires provider qualification. The footer distinguishes the accepted edge from planned custody and Kubernetes work. The gateway uses Go net/http and ReverseProxy. Caddy was evaluated separately and is not a shipped runtime dependency.</desc>
+  <defs>
+    <marker id="arrow-blue" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto" markerUnits="userSpaceOnUse"><path d="M1 1 L11 6 L1 11 Z" fill="#3866d8"/></marker>
+    <marker id="arrow-teal" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto" markerUnits="userSpaceOnUse"><path d="M1 1 L11 6 L1 11 Z" fill="#0b8f86"/></marker>
+    <marker id="arrow-amber" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto" markerUnits="userSpaceOnUse"><path d="M1 1 L11 6 L1 11 Z" fill="#b87913"/></marker>
+    <marker id="arrow-slate" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto" markerUnits="userSpaceOnUse"><path d="M1 1 L11 6 L1 11 Z" fill="#627188"/></marker>
+    <style>
+      text { font-family: Arial, Helvetica, sans-serif; }
+      .label { font-size: 14px; font-weight: 700; letter-spacing: 1.5px; }
+      .title { font-size: 25px; font-weight: 700; }
+      .body { font-size: 18px; }
+      .small { font-size: 15px; }
+      .note { font-size: 14px; }
+      .flow { fill: none; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+    </style>
+  </defs>
+  <rect x="0" y="0" width="1800" height="1420" rx="0" fill="#f5f7fb"/>
+  <g aria-label="Overview and legend">
+  <path d="M62 43 L88 32 L114 43 L114 65 C114 84 100 96 88 102 C76 96 62 84 62 65 Z" fill="#172b49"/>
+  <path d="M76 66 L85 75 L102 55" fill="none" stroke="#ffffff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="137" y="66" fill="#172b49" font-size="33" font-weight="700">DROST SENTRY</text>
+  <text x="137" y="99" fill="#627188" font-size="23" font-weight="400">Observe → escalate → agents decide → enforce</text>
+  <rect x="1468" y="42" width="272" height="26" rx="13" fill="#e7eefb"/>
+  <text x="1604.0" y="60" fill="#3866d8" font-size="11" font-weight="700" text-anchor="middle">E01 + E02 · LOCAL ACCEPTED</text>
+  <text x="1740" y="99" fill="#627188" font-size="15" font-weight="400" text-anchor="end">Platform architecture · 26 Oct 2026</text>
+  <rect x="60" y="125" width="1680" height="47" rx="10" fill="#eaf0fa"/>
+  <text x="80" y="155" fill="#172b49" font-size="19" font-weight="400">The platform captures, authorizes and executes. External AI agents investigate and choose defensive actions.</text>
+  <path d="M60 201 H102" class="flow" stroke="#3866d8" style="stroke-width:2.5" marker-end="url(#arrow-blue)"/>
+  <text x="116" y="206" fill="#627188" font-size="15" font-weight="400">Application traffic</text>
+  <path d="M375 201 H417" class="flow" stroke="#0b8f86" style="stroke-width:2.5" marker-end="url(#arrow-teal)"/>
+  <text x="431" y="206" fill="#627188" font-size="15" font-weight="400">Evidence and events</text>
+  <path d="M725 201 H767" class="flow" stroke="#b87913" style="stroke-width:2.5" marker-end="url(#arrow-amber)"/>
+  <text x="781" y="206" fill="#627188" font-size="15" font-weight="400">Actions and policies</text>
+  <path d="M1095 201 H1137" class="flow" stroke="#627188" style="stroke-width:2.5" marker-end="url(#arrow-slate)"/>
+  <text x="1151" y="206" fill="#627188" font-size="15" font-weight="400">Operator control</text>
+  <rect x="1410" y="190" width="38" height="22" rx="5" fill="none" stroke="#91a0b7" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="1460" y="206" fill="#627188" font-size="15" font-weight="400">Dashed: topology to qualify</text>
+  </g>
+  <g aria-label="Application traffic path">
+  <text x="60" y="252" fill="#3866d8" font-size="14" font-weight="700">1  APPLICATION TRAFFIC</text>
+  <rect x="60" y="286" width="170" height="152" rx="16" fill="#ffffff" stroke="#ced7e5" stroke-width="1.5"/>
+  <text x="80" y="330" fill="#172b49" font-size="23" font-weight="700">Web clients</text>
+  <text x="80" y="365" fill="#627188" font-size="17" font-weight="400">Browsers</text>
+  <text x="80" y="392" fill="#627188" font-size="17" font-weight="400">API clients</text>
+  <rect x="280" y="278" width="250" height="168" rx="16" fill="#f7f9fc" stroke="#91a0b7" stroke-width="1.5" stroke-dasharray="7 5"/>
+  <rect x="298" y="293" width="188" height="26" rx="13" fill="#e9edf4"/>
+  <text x="392.0" y="311" fill="#627188" font-size="11" font-weight="700" text-anchor="middle">TARGET TOPOLOGY</text>
+  <text x="298" y="344" fill="#172b49" font-size="23" font-weight="700">L4 load balancer</text>
+  <text x="298" y="377" fill="#627188" font-size="16" font-weight="400">TCP passthrough</text>
+  <text x="298" y="403" fill="#627188" font-size="16" font-weight="400">Client IP must be verified</text>
+  <rect x="600" y="258" width="560" height="270" rx="20" fill="#ffffff" stroke="#3866d8" stroke-width="2"/>
+  <rect x="600" y="258" width="560" height="64" rx="20" fill="#172b49"/>
+  <rect x="600" y="290" width="560" height="32" rx="0" fill="#172b49"/>
+  <text x="622" y="299" fill="#ffffff" font-size="29" font-weight="700">sentry-gateway</text>
+  <rect x="1039" y="277" width="98" height="26" rx="13" fill="#d8f4ec"/>
+  <text x="1088.0" y="295" fill="#087b72" font-size="11" font-weight="700" text-anchor="middle">BUILT</text>
+  <text x="622" y="351" fill="#627188" font-size="17" font-weight="400">Go net/http · httputil.ReverseProxy · crypto/tls</text>
+  <text x="622" y="391" fill="#172b49" font-size="20" font-weight="700">Capture</text>
+  <text x="622" y="416" fill="#627188" font-size="14" font-weight="400">Full HTTP/1.1 + HTTP/2</text>
+  <text x="622" y="437" fill="#627188" font-size="14" font-weight="400">Explicit completeness</text>
+  <text x="805" y="391" fill="#172b49" font-size="20" font-weight="700">Enforce</text>
+  <text x="805" y="416" fill="#627188" font-size="14" font-weight="400">Installed policies</text>
+  <text x="805" y="437" fill="#627188" font-size="14" font-weight="400">Local, bounded checks</text>
+  <text x="999" y="391" fill="#172b49" font-size="20" font-weight="700">Forward</text>
+  <text x="999" y="416" fill="#627188" font-size="14" font-weight="400">Reverse proxy</text>
+  <text x="999" y="437" fill="#627188" font-size="14" font-weight="400">App / ingress upstream</text>
+  <rect x="622" y="465" width="516" height="46" rx="10" fill="#e6f5f1"/>
+  <text x="640" y="486" fill="#0b8f86" font-size="17" font-weight="700">Encrypted producer spool</text>
+  <text x="640" y="505" fill="#627188" font-size="13" font-weight="400">Encrypted files + bbolt index</text>
+  <rect x="1230" y="278" width="220" height="168" rx="16" fill="#f7f9fc" stroke="#91a0b7" stroke-width="1.5" stroke-dasharray="7 5"/>
+  <rect x="1247" y="293" width="157" height="26" rx="13" fill="#e9edf4"/>
+  <text x="1325.5" y="311" fill="#627188" font-size="11" font-weight="700" text-anchor="middle">OPTIONAL EXISTING</text>
+  <text x="1247" y="344" fill="#172b49" font-size="21" font-weight="700">Ingress controller</text>
+  <text x="1247" y="377" fill="#627188" font-size="15" font-weight="400">Customer routing / auth</text>
+  <text x="1247" y="403" fill="#627188" font-size="15" font-weight="400">Integration to qualify</text>
+  <rect x="1510" y="278" width="230" height="168" rx="16" fill="#ffffff" stroke="#ced7e5" stroke-width="1.5"/>
+  <text x="1528" y="326" fill="#172b49" font-size="23" font-weight="700">Web application</text>
+  <text x="1528" y="363" fill="#627188" font-size="16" font-weight="400">Customer workload</text>
+  <text x="1528" y="391" fill="#627188" font-size="16" font-weight="400">Local proof: fixture</text>
+  <path d="M230 365 H275" class="flow" stroke="#3866d8" style="stroke-width:3" marker-end="url(#arrow-blue)"/>
+  <path d="M530 365 H595" class="flow" stroke="#3866d8" style="stroke-width:3" marker-end="url(#arrow-blue)"/>
+  <path d="M1160 365 H1225" class="flow" stroke="#3866d8" style="stroke-width:3" marker-end="url(#arrow-blue)"/>
+  <path d="M1450 365 H1505" class="flow" stroke="#3866d8" style="stroke-width:3" marker-end="url(#arrow-blue)"/>
+  <text x="60" y="485" fill="#627188" font-size="15" font-weight="400">Placement shown is the customer target topology.</text>
+  <text x="60" y="508" fill="#627188" font-size="15" font-weight="400">The accepted foundation is qualified locally;</text>
+  <text x="60" y="531" fill="#627188" font-size="15" font-weight="400">cloud, ingress and Kubernetes deployment come later.</text>
+  </g>
+  <g aria-label="Evidence, policy and administration connectors">
+  <path d="M1040 528 V620" class="flow" stroke="#0b8f86" style="stroke-width:3" marker-end="url(#arrow-teal)"/>
+  <text x="1060" y="565" fill="#0b8f86" font-size="16" font-weight="700">Evidence + execution receipts</text>
+  <text x="1060" y="589" fill="#627188" font-size="14" font-weight="400">Producer / executor credentials</text>
+  <path d="M680 620 V528" class="flow" stroke="#b87913" style="stroke-width:3" marker-end="url(#arrow-amber)"/>
+  <text x="700" y="577" fill="#b87913" font-size="17" font-weight="700">Authorized policy revisions</text>
+  <path d="M330 751 H440" class="flow" stroke="#627188" style="stroke-width:2.5" marker-end="url(#arrow-slate)"/>
+  <text x="345" y="734" fill="#627188" font-size="14" font-weight="400">Admin API</text>
+  </g>
+  <g aria-label="Operator and deployment authority">
+  <text x="60" y="620" fill="#0b8f86" font-size="14" font-weight="700">2  EVIDENCE + CONTROL</text>
+  <rect x="60" y="700" width="270" height="288" rx="16" fill="#ffffff" stroke="#ced7e5" stroke-width="1.5"/>
+  <rect x="80" y="718" width="137" height="26" rx="13" fill="#eaf0fa"/>
+  <text x="148.5" y="736" fill="#3866d8" font-size="11" font-weight="700" text-anchor="middle">OPERATOR TOOL</text>
+  <text x="80" y="783" fill="#172b49" font-size="28" font-weight="700">drostctl</text>
+  <text x="80" y="814" fill="#627188" font-size="17" font-weight="400">Go deployment CLI</text>
+  <text x="80" y="855" fill="#627188" font-size="16" font-weight="400">Profiles and reviewed plans</text>
+  <text x="80" y="884" fill="#627188" font-size="16" font-weight="400">Credentials and grants</text>
+  <text x="80" y="913" fill="#627188" font-size="16" font-weight="400">Emergency recovery</text>
+  <text x="80" y="961" fill="#627188" font-size="15" font-weight="700">Admin authority stays here</text>
+  </g>
+  <g aria-label="Implemented Sentry platform control plane">
+  <rect x="440" y="620" width="700" height="480" rx="20" fill="#ffffff" stroke="#a8b8ce" stroke-width="2"/>
+  <text x="464" y="663" fill="#172b49" font-size="29" font-weight="700">sentry-platform</text>
+  <rect x="1018" y="641" width="98" height="26" rx="13" fill="#d8f4ec"/>
+  <text x="1067.0" y="659" fill="#087b72" font-size="11" font-weight="700" text-anchor="middle">BUILT</text>
+  <text x="464" y="689" fill="#627188" font-size="17" font-weight="400">Go control plane · outside the application traffic path</text>
+  <rect x="464" y="714" width="652" height="74" rx="12" fill="#eaf0fa"/>
+  <text x="486" y="744" fill="#172b49" font-size="22" font-weight="700">Authenticated APIs</text>
+  <text x="486" y="771" fill="#627188" font-size="16" font-weight="400">Public + producer + executor · JSON / OpenAPI · separate roles</text>
+  <rect x="464" y="820" width="302" height="215" rx="12" fill="#e6f5f1" stroke="#bee1d9" stroke-width="1.5"/>
+  <text x="486" y="855" fill="#0b8f86" font-size="22" font-weight="700">Evidence + catalog</text>
+  <text x="486" y="889" fill="#627188" font-size="17" font-weight="400">Encrypted raw evidence</text>
+  <text x="486" y="920" fill="#627188" font-size="17" font-weight="400">bbolt catalog and journal</text>
+  <text x="486" y="951" fill="#627188" font-size="17" font-weight="400">Incidents and assessments</text>
+  <text x="486" y="982" fill="#627188" font-size="17" font-weight="400">Stable IDs and recovery</text>
+  <rect x="796" y="820" width="320" height="90" rx="12" fill="#f1f5fb" stroke="#d5dfea" stroke-width="1.5"/>
+  <text x="818" y="852" fill="#172b49" font-size="20" font-weight="700">Deterministic detection</text>
+  <text x="818" y="882" fill="#627188" font-size="15" font-weight="400">Findings → incidents → escalation</text>
+  <rect x="796" y="932" width="320" height="103" rx="12" fill="#fff5e3" stroke="#efd7a7" stroke-width="1.5"/>
+  <text x="818" y="966" fill="#b87913" font-size="21" font-weight="700">Grants + action ledger</text>
+  <text x="818" y="993" fill="#627188" font-size="16" font-weight="400">Scope · impact · ownership · TTL</text>
+  <text x="818" y="1018" fill="#627188" font-size="15" font-weight="400">Authorize, record and distribute</text>
+  <text x="464" y="1071" fill="#627188" font-size="17" font-weight="400">Independent gateway probes · expiry · rollback · recovery</text>
+  </g>
+  <g aria-label="External agent integration and authority">
+  <path d="M1140 745 H1400" class="flow" stroke="#0b8f86" style="stroke-width:3" marker-end="url(#arrow-teal)"/>
+  <text x="1162" y="722" fill="#0b8f86" font-size="17" font-weight="700">Evidence + escalations</text>
+  <path d="M1400 857 H1140" class="flow" stroke="#b87913" style="stroke-width:3" marker-end="url(#arrow-amber)"/>
+  <text x="1162" y="834" fill="#b87913" font-size="17" font-weight="700">Scoped action requests</text>
+  <rect x="1400" y="620" width="340" height="312" rx="20" fill="#f6f1ff" stroke="#b9a4df" stroke-width="2"/>
+  <rect x="1420" y="640" width="214" height="26" rx="13" fill="#e7dcfb"/>
+  <text x="1527.0" y="658" fill="#7652c8" font-size="11" font-weight="700" text-anchor="middle">3  AGENTS DECIDE</text>
+  <text x="1420" y="698" fill="#7652c8" font-size="26" font-weight="700">External AI agents</text>
+  <text x="1420" y="740" fill="#172b49" font-size="18" font-weight="400">Drost proprietary agent</text>
+  <text x="1420" y="771" fill="#172b49" font-size="18" font-weight="400">Customer / third-party agent</text>
+  <path d="M1420 791 H1720" class="flow" stroke="#d9ccef" style="stroke-width:1.5"/>
+  <text x="1420" y="822" fill="#172b49" font-size="17" font-weight="400">Investigate → choose response</text>
+  <text x="1420" y="852" fill="#172b49" font-size="17" font-weight="400">Act through standing grants</text>
+  <text x="1420" y="889" fill="#627188" font-size="14" font-weight="400">Public API boundary is implemented.</text>
+  <text x="1420" y="911" fill="#627188" font-size="14" font-weight="400">AI runtime is separate from this stack.</text>
+  <rect x="1400" y="964" width="340" height="136" rx="14" fill="#fff5e3" stroke="#efd7a7" stroke-width="1.5"/>
+  <text x="1420" y="997" fill="#b87913" font-size="18" font-weight="700">Delegated defensive authority</text>
+  <text x="1420" y="1027" fill="#627188" font-size="15" font-weight="400">Agents can act within their grant.</text>
+  <text x="1420" y="1051" fill="#627188" font-size="15" font-weight="400">The platform rejects requests outside</text>
+  <text x="1420" y="1075" fill="#627188" font-size="15" font-weight="400">that authority and records outcomes.</text>
+  </g>
+  <g aria-label="Accepted local edge and planned production capabilities">
+  <rect x="60" y="1172" width="1680" height="174" rx="16" fill="#eff2f7" stroke="#b7c2d2" stroke-width="1.5" stroke-dasharray="7 5"/>
+  <text x="82" y="1205" fill="#627188" font-size="14" font-weight="700">ACCEPTED LOCAL CAPABILITIES AND NEXT EPICS</text>
+  <text x="82" y="1245" fill="#3866d8" font-size="18" font-weight="700">E02 · LOCAL EDGE ACCEPTED</text>
+  <text x="82" y="1275" fill="#627188" font-size="15" font-weight="400">HTTP/2 · trusted proxies · live stream evidence</text>
+  <text x="82" y="1298" fill="#627188" font-size="15" font-weight="400">Body-aware policies · multi-gateway rollout</text>
+  <text x="82" y="1321" fill="#627188" font-size="15" font-weight="400">Go net/http shipped; Caddy prototype only.</text>
+  <path d="M610 1230 V1326" class="flow" stroke="#cad3df" style="stroke-width:1.5"/>
+  <text x="640" y="1245" fill="#0b8f86" font-size="18" font-weight="700">E03 · PLANNED CUSTODY</text>
+  <text x="640" y="1275" fill="#627188" font-size="15" font-weight="400">PostgreSQL + customer-owned object storage</text>
+  <text x="640" y="1298" fill="#627188" font-size="15" font-weight="400">S3 first; GCS later · retention and preservation</text>
+  <text x="640" y="1321" fill="#627188" font-size="15" font-weight="400">Local bbolt / encrypted files are implemented today.</text>
+  <path d="M1175 1230 V1326" class="flow" stroke="#cad3df" style="stroke-width:1.5"/>
+  <text x="1205" y="1245" fill="#7652c8" font-size="18" font-weight="700">E05 / E06 · PLANNED KUBERNETES</text>
+  <text x="1205" y="1275" fill="#627188" font-size="15" font-weight="400">Node / runtime / flow / audit sensors</text>
+  <text x="1205" y="1298" fill="#627188" font-size="15" font-weight="400">Workload containment · Helm deployment</text>
+  <text x="1205" y="1321" fill="#627188" font-size="15" font-weight="400">Provider and cluster qualification remain ahead.</text>
+  </g>
+  <text x="60" y="1385" fill="#627188" font-size="15" font-weight="400">E01 / E02 use independent deterministic clients; these runs do not qualify AI judgment.</text>
+  <text x="1740" y="1385" fill="#627188" font-size="15" font-weight="400" text-anchor="end">Drost Sentry · Architecture overview</text>
+</svg>
