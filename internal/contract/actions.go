@@ -467,6 +467,8 @@ type Verification struct {
 	Probes     []ProbeObservation `json:"probes" schema:"maxItems=32"`
 	VerifiedAt *time.Time         `json:"verified_at,omitempty"`
 	Note       string             `json:"note,omitempty" schema:"maxLength=256"`
+	// Scope (E02) is the rollout the probes observed.
+	Scope *VerificationScope `json:"scope,omitempty"`
 }
 
 // Denial explains why an action was not authorized.
@@ -506,11 +508,17 @@ type Action struct {
 	Applied             *AppliedState  `json:"applied,omitempty"`
 	Verification        *Verification  `json:"verification,omitempty"`
 	ReleaseVerification *Verification  `json:"release_verification,omitempty"`
-	RevokedBy           string         `json:"revoked_by,omitempty" schema:"pattern=^pr_[a-z2-7]{26}$"`
-	EndReason           string         `json:"end_reason,omitempty" schema:"maxLength=256"`
-	SupersededBy        string         `json:"superseded_by,omitempty" schema:"pattern=^ac_[a-z2-7]{26}$"`
-	ClaimNotice         string         `json:"claim_notice" schema:"maxLength=256"`
-	Rollout             *Rollout       `json:"rollout,omitempty"`
+	// SupersededVerification (E02) is the latest verification or release
+	// verification result that no longer described the action's rollout:
+	// one recorded after its scope changed, or a current one retired when
+	// a membership change returned the control to dispatched. It is kept
+	// as an observation and promotes nothing.
+	SupersededVerification *Verification `json:"superseded_verification,omitempty"`
+	RevokedBy              string        `json:"revoked_by,omitempty" schema:"pattern=^pr_[a-z2-7]{26}$"`
+	EndReason              string        `json:"end_reason,omitempty" schema:"maxLength=256"`
+	SupersededBy           string        `json:"superseded_by,omitempty" schema:"pattern=^ac_[a-z2-7]{26}$"`
+	ClaimNotice            string        `json:"claim_notice" schema:"maxLength=256"`
+	Rollout                *Rollout      `json:"rollout,omitempty"`
 }
 
 // ActionClaimNotice is attached to every action record.

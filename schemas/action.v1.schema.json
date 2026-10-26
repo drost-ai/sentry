@@ -117,6 +117,9 @@
           "pattern": "^ac_[a-z2-7]{26}$",
           "type": "string"
         },
+        "superseded_verification": {
+          "$ref": "#/$defs/Verification"
+        },
         "target": {
           "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
           "type": "string"
@@ -953,6 +956,9 @@
           "maxItems": 32,
           "type": "array"
         },
+        "scope": {
+          "$ref": "#/$defs/VerificationScope"
+        },
         "state": {
           "enum": [
             "pending",
@@ -972,6 +978,58 @@
         "method",
         "probes",
         "state"
+      ],
+      "type": "object"
+    },
+    "VerificationScope": {
+      "additionalProperties": false,
+      "properties": {
+        "executors": {
+          "items": {
+            "$ref": "#/$defs/VerifiedExecutor"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "membership_generation": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "policy_revision": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "set_revision": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "executors",
+        "policy_revision",
+        "set_revision"
+      ],
+      "type": "object"
+    },
+    "VerifiedExecutor": {
+      "additionalProperties": false,
+      "properties": {
+        "executor": {
+          "pattern": "^pr_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "gateway": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        },
+        "instance": {
+          "maxLength": 64,
+          "type": "string"
+        }
+      },
+      "required": [
+        "executor",
+        "gateway"
       ],
       "type": "object"
     }

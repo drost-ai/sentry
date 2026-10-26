@@ -141,8 +141,13 @@ control service, not high availability for the control service.
   marked `unknown`. A rejection by any member fails the control, and the next
   set revision removes it from every gateway that installed it. `verified`
   requires passing probes through every member's probe URL (each probe
-  records its gateway). A revoked control is `reverted` only when every
-  member acknowledged a set revision without it.
+  records its gateway), and a result counts only for the rollout it
+  observed: its `scope` (membership generation, eligible executors and their
+  instances, policy revision) must still be current when it is recorded.
+  Otherwise it is kept as `superseded_verification`, promotes nothing, and
+  the current scope is verified again (EC-14 EL-03; release verification
+  likewise). A revoked control is `reverted` only when every member
+  acknowledged a set revision without it.
 - Policy sets carry the membership generation, and gateways acknowledge
   with `drost.sentry.executor-ack.v2`, naming the executor instance (a
   random lineage per state directory and a start counter persisted before the

@@ -172,6 +172,13 @@ func (s *Service) refreshRollouts(tx *store.Tx, m contract.GatewayMembership) (M
 			}
 			res.Reverted = append(res.Reverted, rec.ActionID)
 		case next.Mode == contract.RolloutMembership && isApplied(rec.State) && next.Applied < next.Eligible:
+			// The previous verification covered the former membership: it
+			// stays as history and verifies nothing about the new scope.
+			if rec.Verification != nil {
+				prior := *rec.Verification
+				prior.Note = prefixNote(reason+" replaced the verified scope", prior.Note)
+				rec.SupersededVerification, rec.Verification = &prior, nil
+			}
 			if err := s.transition(tx, rec, contract.StateDispatched, "platform", reason+": awaiting acknowledgment from every eligible executor"); err != nil {
 				return res, err
 			}
@@ -231,6 +238,14 @@ func fenceInstance(tx *store.Tx, executor string, inst contract.ExecutorInstance
 		cur.Lineage, cur.Counter = inst.Lineage, inst.Counter
 	}
 	return tx.Put(bucketInstances, executor, cur)
+}
+
+// prefixNote puts why a verification was superseded before its own note.
+func prefixNote(why, note string) string {
+	if note != "" {
+		why += "; " + note
+	}
+	return truncate(why, 256)
 }
 
 // markUnknown records unknown for every eligible executor still pending.

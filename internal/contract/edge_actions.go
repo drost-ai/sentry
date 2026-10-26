@@ -345,6 +345,52 @@ type Rollout struct {
 	Executors  []ExecutorRollout `json:"executors" schema:"maxItems=16"`
 }
 
+// VerificationScope (E02) is the rollout a verification observed: the
+// policy revision it probed, the target's desired set revision when probing
+// began (recorded, not fenced: other controls change it), and the gateway
+// membership generation with every eligible executor and the instance it
+// was running. A result is current only if the scope is unchanged when it is
+// recorded; otherwise it is kept as superseded_verification and promotes
+// nothing (EC-14 EL-03).
+type VerificationScope struct {
+	PolicyRevision       int                `json:"policy_revision" schema:"min=1"`
+	SetRevision          uint64             `json:"set_revision"`
+	MembershipGeneration uint64             `json:"membership_generation,omitempty"`
+	Executors            []VerifiedExecutor `json:"executors" schema:"maxItems=16"`
+}
+
+// VerifiedExecutor is one eligible executor in a verification scope.
+type VerifiedExecutor struct {
+	Executor string `json:"executor" schema:"pattern=^pr_[a-z2-7]{26}$"`
+	Gateway  string `json:"gateway" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	Instance string `json:"instance,omitempty" schema:"maxLength=64"`
+}
+
+// ScopeChange describes how cur differs from s ("" when the scope is the
+// same, ignoring the set revision).
+func (s *VerificationScope) ScopeChange(cur VerificationScope) string {
+	switch {
+	case s == nil:
+		return "the result names no scope"
+	case s.PolicyRevision != cur.PolicyRevision:
+		return fmt.Sprintf("policy revision %d is now %d", s.PolicyRevision, cur.PolicyRevision)
+	case s.MembershipGeneration != cur.MembershipGeneration:
+		return fmt.Sprintf("membership generation %d is now %d", s.MembershipGeneration, cur.MembershipGeneration)
+	case len(s.Executors) != len(cur.Executors):
+		return fmt.Sprintf("%d eligible executors are now %d", len(s.Executors), len(cur.Executors))
+	}
+	for i, e := range s.Executors {
+		c := cur.Executors[i]
+		if e.Executor != c.Executor {
+			return "the eligible executors changed"
+		}
+		if e.Instance != c.Instance {
+			return fmt.Sprintf("gateway %s instance %s is now %s", c.Gateway, e.Instance, c.Instance)
+		}
+	}
+	return ""
+}
+
 // ExecutorInstance identifies one gateway executor process. Lineage is
 // random per state directory; Counter increases at every process start.
 type ExecutorInstance struct {

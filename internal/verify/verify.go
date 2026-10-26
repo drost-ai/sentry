@@ -114,6 +114,7 @@ func (v *Verifier) Verify(ctx context.Context, actionID string, release bool) (c
 	var found bool
 	var cfg contract.TargetConfig
 	var members []contract.GatewayMember
+	var scope *contract.VerificationScope
 	var probes []probeRequest
 	var planErr error
 	err := v.store.View(func(tx *store.Tx) error {
@@ -129,24 +130,40 @@ func (v *Verifier) Verify(ctx context.Context, actionID string, release bool) (c
 			return err
 		}
 		members = m.Gateways
+		// The scope is read with the membership the probes use, so the
+		// result can be fenced against the rollout current when it is
+		// recorded (EC-14 EL-03).
+		sc, err := action.VerificationScope(tx, a)
+		if err != nil {
+			return err
+		}
+		scope = &sc
 		probes, planErr = v.plan(tx, cfg, a, release)
 		return nil
 	})
 	if err != nil || !found {
 		return result, fmt.Errorf("action %s not found", actionID)
 	}
+	result.Scope = scope
+	record := func() (contract.Verification, error) {
+		requeue, err := v.actions.RecordVerification(actionID, result, release)
+		if err == nil && requeue {
+			v.Enqueue(actionID, release)
+		}
+		return result, err
+	}
 	if a.Mode == contract.ModeSimulate {
 		result.State, result.Method, result.Note = "not_applicable", "simulate_no_traffic_effect", "simulate mode changes no traffic"
-		return result, v.actions.RecordVerification(actionID, result, release)
+		return record()
 	}
 	var np errNotProbeable
 	if errors.As(planErr, &np) {
 		result.State, result.Note = "pending", truncate(np.reason+"; effect not verified", 256)
-		return result, v.actions.RecordVerification(actionID, result, release)
+		return record()
 	}
 	if err = planErr; err != nil {
 		result.Note = truncate("cannot construct probes: "+err.Error(), 256)
-		return result, v.actions.RecordVerification(actionID, result, release)
+		return record()
 	}
 	// Under gateway membership the effect is verified through every
 	// eligible gateway; otherwise through the target's probe URL.
@@ -160,7 +177,7 @@ func (v *Verifier) Verify(ctx context.Context, actionID string, release bool) (c
 			if g.Name != "" {
 				result.Note = "gateway " + g.Name + " has no probe_base_url; effect not verified through every eligible gateway"
 			}
-			return result, v.actions.RecordVerification(actionID, result, release)
+			return record()
 		}
 	}
 	passed, rejected := true, false
@@ -188,7 +205,7 @@ func (v *Verifier) Verify(ctx context.Context, actionID string, release bool) (c
 	} else {
 		result.Note = "probe results did not match the expected effect"
 	}
-	return result, v.actions.RecordVerification(actionID, result, release)
+	return record()
 }
 
 // plan builds matching and control probes from the action's own predicate.

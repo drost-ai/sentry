@@ -365,9 +365,25 @@ patterns and literals are sealed at rest.
   acknowledgments are then refused.
 - A membership change re-bases active controls; a control applied or verified
   under the previous generation that a new member has not acknowledged
-  returns to `dispatched` (ED-18). Policy sets carry `membership_generation`.
+  returns to `dispatched` (ED-18). Its `verification` moves to
+  `superseded_verification` (kept as history of the former scope) and is
+  empty until the new scope is verified; clients read `state`, not an older
+  verification, for the control's current standing. When every member has
+  acknowledged, the control is `applied` again and verified anew. Policy sets
+  carry `membership_generation`.
 - Verification probes go to every member's probe URL; each probe observation
-  names its gateway.
+  names its gateway. Every verification records its `scope`: the policy
+  revision, the desired set revision when probing began, the membership
+  generation, and each eligible executor with the instance it last
+  acknowledged from. The result is fenced in the catalog transaction that
+  records it (EC-14 EL-03): if the membership generation, the eligible
+  executors, an executor instance or the policy revision changed while the
+  probes ran, or a non-release result arrives after the control left
+  `applied`/`verified`/`verification_failed` (revoked, expired,
+  re-dispatched), the result becomes `superseded_verification` with a note
+  saying what changed, changes no state, and verification of the current
+  scope is queued again. Release verification is fenced the same way. The
+  set revision is recorded but not fenced: unrelated controls change it.
 - Emergency restoration (`drost.sentry.emergency-restoration.v1`, admin): the
   platform records the coverage loss around the named failed gateways
   (restoration record and `coverage.changed` event) and returns an activation
