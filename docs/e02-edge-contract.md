@@ -358,6 +358,13 @@ patterns and literals are sealed at rest.
   returns to `dispatched` (ED-18). Policy sets carry `membership_generation`.
 - Verification probes go to every member's probe URL; each probe observation
   names its gateway.
+- Emergency restoration (`drost.sentry.emergency-restoration.v1`, admin): the
+  platform records the coverage loss around the named failed gateways
+  (restoration record and `coverage.changed` event) and returns an activation
+  (HMAC-SHA-256 under the pre-staged `emergency_key_file`, bound to target,
+  restoration ID, gateways and expiry). Only a path holding that key accepts
+  it; one restoration per target is active at a time. Traffic on the path is
+  outside Sentry's observation and enforcement.
 
 ## 6. Compatibility and migration
 

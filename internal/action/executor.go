@@ -221,6 +221,15 @@ func (s *Service) Ack(exec contract.Principal, ack contract.ExecutorAck) (AckOut
 		}
 		st.Principal, st.Target, st.LastAck, st.AckedSet, st.GatewayClock = exec.PrincipalID, exec.Target, now, ack.SetRevision, ack.GatewayClock
 		st.SkewMillis = ack.GatewayClock.Sub(now).Milliseconds()
+		if len(out.Failed) > 0 {
+			// A failed control leaves the desired set: every executor,
+			// including those that installed it, receives a set without it.
+			ch := changed{}
+			if _, err := s.bumpSet(tx, exec.Target, ch); err != nil {
+				return err
+			}
+			tx.OnCommit(func() { s.notify(ch) })
+		}
 		return tx.Put(bucketExecutors, exec.PrincipalID, st)
 	})
 	return out, err

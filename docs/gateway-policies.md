@@ -130,7 +130,8 @@ control service, not high availability for the control service.
   and time of its last acknowledgment. A control is `applied` only when every
   eligible executor installed it; until then it is `dispatched`, and after the
   acknowledgment timeout `outcome_unknown` with the executors still waiting
-  marked `unknown`. A rejection by any member fails the control. `verified`
+  marked `unknown`. A rejection by any member fails the control, and the next
+  set revision removes it from every gateway that installed it. `verified`
   requires passing probes through every member's probe URL (each probe
   records its gateway). A revoked control is `reverted` only when every
   member acknowledged a set revision without it.
@@ -152,3 +153,59 @@ control service, not high availability for the control service.
   `restore-policy-set`) works across members without restarting any gateway.
   The control service stays a single point: membership does not make it
   highly available.
+
+## Canary, rollback and emergency restoration (E02)
+
+The two-gateway fixture (`internal/gateway/edge_recovery_test.go`) shows the
+operator procedures against a local edge load balancer fixture
+(`internal/fixture/edgelb.go`, a simulation of an operator-controlled layer-4
+balancer, not a provider integration) and an origin that accepts only TLS
+clients with a certificate from its CA. The gateways reach it with their
+verified upstream mTLS client certificate; a direct client cannot, so there is
+no normal path around the gateways.
+
+**Configuration canary and rollback.**
+
+1. Drain the candidate gateway (balancer weight 0).
+2. Restart it with the candidate configuration.
+3. Wait until it has acknowledged the current policy set as its new instance
+   (`rollout` shows its instance with the next start counter).
+4. Give it a small weight.
+5. Check it directly: a benign request and a policy-enforcement check.
+
+When the check fails (the fixture's candidate has wrong upstream TLS trust,
+so benign requests get Sentry's 502), restore the declared prior path first,
+which is weight 0 for the candidate. Then restart it with the prior
+configuration, re-check it and restore its weight. The failed canary
+requests remain evidence (records from that gateway with `tls_failed`
+upstream attempts), and the policy state is unchanged. A different gateway
+binary goes through the same procedure; the fixture exercises configuration
+revisions only.
+
+**Emergency restoration.** When no gateway can serve, the balancer answers
+503 and nothing reaches the origin. An operator restores traffic only
+through the platform:
+
+1. `POST /v1/admin/targets/{target}/emergency-restorations` with the failed
+   gateways, a reason and a duration (60 s to 4 h). It is refused while
+   another restoration is active. The platform stores the restoration
+   (`coverage: lost`), appends a `coverage.changed` journal event and returns
+   an activation signed with the pre-staged emergency key
+   (`emergency_key_file`), bound to the target, the restoration and its
+   expiry.
+2. Give the activation to the balancer. It verifies the activation with the
+   same pre-staged key and refuses a forged, expired or other-target
+   activation. While the restoration is active it sends connections that no
+   gateway accepts to the origin over the emergency path's own TLS client
+   certificate. Traffic on that path is not observed or enforced by Sentry:
+   that is the recorded coverage loss.
+3. When the gateways are back, end the restoration
+   (`POST .../emergency-restorations/{id}/end`, `coverage: restored`) and
+   close the path. The gateways enforce their installed policies again; no
+   agent is involved. The path also closes at the activation's expiry.
+
+Measured in the fixture (one process on the development Mac): the traffic
+path was restored about 10 ms after the failed canary check, the candidate
+gateway served its prior configuration after about 160 ms, and the emergency
+path served about 1 ms after activation. These timings say nothing about
+production load balancers.

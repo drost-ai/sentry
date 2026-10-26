@@ -88,6 +88,9 @@ type Options struct {
 	EndpointsFile   string
 	MaxAttempts     int
 	IngressReceipts *gateway.IngressReceiptConfig
+	// EmergencyKey configures the platform's emergency activation key
+	// (secrets/emergency.key), for restoration tests.
+	EmergencyKey bool
 }
 
 // Env is a running environment.
@@ -173,6 +176,12 @@ func Start(t testing.TB, opts Options) *Env {
 		Format: platform.ConfigFormat, Installation: Installation, StateDir: "platform-state", KeyFile: "secrets/platform.key",
 		Listen: "127.0.0.1:0", AdminTokenDigestFile: "secrets/admin.token.sha256", ProbeKeyFile: "secrets/probe.key",
 		JournalRetention: opts.JournalRetention, ProbeCAFile: opts.ProbeCAFile,
+	}
+	if opts.EmergencyKey {
+		if _, err := seal.GenerateKeyFile(filepath.Join(secrets, "emergency.key"), "emergency.key"); err != nil {
+			t.Fatal(err)
+		}
+		e.PlatformCfg.EmergencyKeyFile = "secrets/emergency.key"
 	}
 	e.PlatformCfg.SetDir(dir)
 	e.StartPlatform()

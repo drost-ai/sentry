@@ -56,18 +56,19 @@ func StandaloneSchema(file string) schema.Schema {
 }
 
 var pathParamSchemas = map[string]schema.Schema{
-	"evidence_id":   {"type": "string", "pattern": EvidenceIDPattern},
-	"incident_id":   {"type": "string", "pattern": IncidentIDPattern},
-	"revision":      {"type": "integer", "minimum": 1},
-	"assessment_id": {"type": "string", "pattern": AssessmentIDPattern},
-	"action_id":     {"type": "string", "pattern": ActionIDPattern},
-	"principal_id":  {"type": "string", "pattern": PrincipalIDPattern},
-	"grant_id":      {"type": "string", "pattern": GrantIDPattern},
-	"target":        {"type": "string", "pattern": NamePattern},
-	"epoch":         {"type": "string", "pattern": EpochPattern},
-	"sequence":      {"type": "integer", "minimum": 1},
-	"part":          {"type": "string", "enum": []any{PartRequestBody, PartResponseBody, PartUpgradeClient, PartUpgradeServer}},
-	"request_id":    {"type": "string", "pattern": RequestIDPattern},
+	"evidence_id":    {"type": "string", "pattern": EvidenceIDPattern},
+	"incident_id":    {"type": "string", "pattern": IncidentIDPattern},
+	"revision":       {"type": "integer", "minimum": 1},
+	"assessment_id":  {"type": "string", "pattern": AssessmentIDPattern},
+	"action_id":      {"type": "string", "pattern": ActionIDPattern},
+	"principal_id":   {"type": "string", "pattern": PrincipalIDPattern},
+	"grant_id":       {"type": "string", "pattern": GrantIDPattern},
+	"target":         {"type": "string", "pattern": NamePattern},
+	"epoch":          {"type": "string", "pattern": EpochPattern},
+	"sequence":       {"type": "integer", "minimum": 1},
+	"part":           {"type": "string", "enum": []any{PartRequestBody, PartResponseBody, PartUpgradeClient, PartUpgradeServer}},
+	"request_id":     {"type": "string", "pattern": RequestIDPattern},
+	"restoration_id": {"type": "string", "pattern": RestorationIDPattern},
 }
 
 // PathParams returns the {param} names of a route path in order.

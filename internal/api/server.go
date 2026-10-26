@@ -46,6 +46,9 @@ type Options struct {
 	Logger                *slog.Logger
 	AdminAllowNonLoopback bool
 	Build                 string
+	// ActivationKey signs emergency restoration activations (nil: none
+	// can be issued).
+	ActivationKey []byte
 }
 
 // Server is the API server.
@@ -92,6 +95,7 @@ func New(opts Options) *Server {
 	s := &Server{opts: opts, mux: http.NewServeMux(), handlers: map[string]Handler{}, log: logger, started: time.Now(), closing: make(chan struct{})}
 	s.registerIdentity()
 	s.registerAdmin()
+	s.registerRestorations()
 	return s
 }
 

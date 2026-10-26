@@ -12,6 +12,7 @@ import (
 	"github.com/drost-ai/sentry/internal/action"
 	"github.com/drost-ai/sentry/internal/apiclient"
 	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/gateway"
 	"github.com/drost-ai/sentry/internal/testenv"
 )
 
@@ -220,4 +221,72 @@ func TestTwoGatewayRollout(t *testing.T) {
 			t.Fatalf("restored control %s: %+v", id, got.Rollout)
 		}
 	}
+}
+
+// EC-11: a control's lease ends on every gateway at its expiry with the
+// platform stopped and no agent involved; the platform then records the
+// expiry.
+func TestTwoGatewayExpiryWithoutPlatform(t *testing.T) {
+	e := enforcementEnv(t, testenv.Options{})
+	env := e.env
+	gw2 := env.AddGateway("gw-2", nil)
+	putMembership(t, env, env.Members(0, gw2))
+	a := e.act(t, contract.ActionRequestDeny, contract.ModeEnforce, 10, markerDeny(), nil)
+	e.waitState(t, a.ActionID, contract.StateApplied, contract.StateVerified)
+	env.StopPlatform()
+	for _, base := range []string{env.GatewayURL(), gw2.URL()} {
+		if code := sendTo(t, base, "/api/search?q=lease", "", "X-Synthetic-Scanner", "1"); code != 403 {
+			t.Fatalf("%s before expiry: %d", base, code)
+		}
+	}
+	start := time.Now()
+	for _, base := range []string{env.GatewayURL(), gw2.URL()} {
+		env.WaitFor("lease ends at "+base, 25*time.Second, func() bool {
+			return sendTo(t, base, "/api/search?q=lease", "", "X-Synthetic-Scanner", "1") == 200
+		})
+	}
+	t.Logf("both gateways stopped enforcing %v after the platform stopped", time.Since(start).Round(100*time.Millisecond))
+	env.StartPlatform()
+	e.waitState(t, a.ActionID, contract.StateExpired)
+}
+
+// EC-11: a member gateway that cannot install a policy (here it enforces
+// another client-identity trust rule than the one a source control is bound
+// to) rejects it; the control fails visibly with the rejection on that
+// executor's entry and is removed everywhere. One gateway's success is not
+// reported as enforcement.
+func TestTwoGatewayRejectionFailsTheControl(t *testing.T) {
+	e := enforcementEnv(t, testenv.Options{})
+	env := e.env
+	gw2 := env.AddGateway("gw-2", func(cfg *gateway.Config) {
+		cfg.Format, cfg.Listen = gateway.ConfigFormatV2, ""
+		cfg.Listeners = []gateway.ListenerConfig{{ID: "edge-2", Kind: contract.ListenerDirect, Listen: "127.0.0.1:18300"}}
+		cfg.Trust = &gateway.TrustConfig{RuleID: "other-edge", Revision: 1}
+	})
+	putMembership(t, env, env.Members(0, gw2))
+	spec := contract.GrantSpec{Principal: env.Principals["defender"].PrincipalID, Targets: []string{"demo-web"},
+		Capabilities: []string{contract.CapActionPreview, contract.CapRequestDeny, contract.CapSourcePredicate}, Modes: []string{contract.ModeEnforce},
+		Constraints: contract.GrantConstraints{MaxDurationSeconds: 3600, MaxConcurrentActions: 5, MaxActionsPerHour: 50, MaxImpactFraction: 0.9,
+			OnInsufficientBaseline: "deny", MinEvidenceDurability: contract.DurabilityLocalDurable, MaxEvidenceAgeSeconds: 3600, MaxPredicateConditions: 4}}
+	var g contract.Grant
+	if err := env.AdminClient().Do(context.Background(), "POST", "/v1/admin/grants", spec, &g); err != nil {
+		t.Fatal(err)
+	}
+	deny := &contract.RequestPredicate{Route: &contract.RouteSelector{RouteID: "search"}, Source: &contract.SourceClause{CIDRs: []string{"192.0.2.0/24"}}}
+	a, code := e.actV2(t, "defender", g, deny, 600)
+	if code != 201 {
+		t.Fatalf("source control: %d", code)
+	}
+	failed := e.waitState(t, a.ActionID, contract.StateFailed)
+	if r := rolloutEntry(failed, "gw-2"); r.State != contract.ExecRejected || !strings.Contains(r.Error, "trust rule") {
+		t.Fatalf("gw-2 entry %+v", r)
+	}
+	if !strings.Contains(failed.EndReason, "rejected") {
+		t.Fatalf("end reason %q", failed.EndReason)
+	}
+	// The failed control leaves the desired set, so gw-1 removes it too.
+	env.WaitFor("gw-1 no longer holds the failed control", 10*time.Second, func() bool {
+		_, n := env.Gateway.Executor.Installed()
+		return n == 0
+	})
 }

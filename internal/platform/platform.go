@@ -69,7 +69,16 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 		return nil, err
 	}
 	p := &Platform{Config: cfg, Store: st, Auth: a, Log: logger}
-	p.API = api.New(api.Options{Store: st, Auth: a, Logger: logger, AdminAllowNonLoopback: cfg.AdminAllowNonLoopback, Build: version.Get("sentry-platform").String()})
+	var activationKey []byte
+	if cfg.EmergencyKeyFile != "" {
+		k, err := seal.LoadKeyFile(cfg.Path(cfg.EmergencyKeyFile))
+		if err != nil {
+			st.Close()
+			return nil, err
+		}
+		activationKey = k.Subkey(seal.PurposeActivation)
+	}
+	p.API = api.New(api.Options{Store: st, Auth: a, Logger: logger, AdminAllowNonLoopback: cfg.AdminAllowNonLoopback, Build: version.Get("sentry-platform").String(), ActivationKey: activationKey})
 	p.Ingest = ingest.New(st, logger)
 	p.Ingest.AddExtender(features.Extender)
 	p.Ingest.Register(p.API)

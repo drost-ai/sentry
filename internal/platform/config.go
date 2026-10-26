@@ -29,6 +29,9 @@ type Config struct {
 	Listen               string `json:"listen"`
 	AdminTokenDigestFile string `json:"admin_token_sha256_file"`
 	ProbeKeyFile         string `json:"probe_key_file,omitempty"`
+	// EmergencyKeyFile (E02) is the key shared with a pre-staged emergency
+	// restoration path; without it restorations cannot be issued.
+	EmergencyKeyFile string `json:"emergency_key_file,omitempty"`
 	// ProbeCAFile replaces the system roots for verification probes to
 	// https gateway listeners (verification is never disabled).
 	ProbeCAFile            string     `json:"probe_ca_file,omitempty"`
