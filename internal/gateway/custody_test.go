@@ -5,12 +5,16 @@ import (
 	"context"
 	"encoding/json"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/gateway"
+	"github.com/drost-ai/sentry/internal/gateway/producer"
 	"github.com/drost-ai/sentry/internal/testenv"
 )
 
@@ -130,4 +134,48 @@ func (e *enforcement) actWithReason(t *testing.T, deny *contract.RequestPredicat
 		t.Fatalf("create action %d for %s", code, data)
 	}
 	return a
+}
+
+// E03 SC-01: the delivery trace records each delivered record's stage
+// timestamps and sizes, owner-only, and never evidence content.
+func TestDeliveryTraceRecordsStagesWithoutContent(t *testing.T) {
+	const marker = "synthetic-trace-body-marker-5b21e0"
+	env := testenv.Start(t, testenv.Options{Diagnostics: &gateway.Diagnostics{DeliveryTrace: true}})
+	resp, err := http.Post(env.GatewayURL()+"/upload?secret="+marker, "application/octet-stream", bytes.NewReader([]byte(marker+marker)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	ids := env.WaitObservations(1, 10*time.Second)
+	path := filepath.Join(env.Dir, "gateway-state", "delivery-trace.jsonl")
+	var tr producer.Trace
+	env.WaitFor("delivery trace", 10*time.Second, func() bool {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return false
+		}
+		for _, line := range bytes.Split(bytes.TrimSpace(data), []byte("\n")) {
+			var cand producer.Trace
+			if json.Unmarshal(line, &cand) == nil && cand.EvidenceID == ids[0] {
+				tr = cand
+				return true
+			}
+		}
+		return false
+	})
+	info, _ := os.Stat(path)
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("trace mode %v", info.Mode().Perm())
+	}
+	if tr.Blobs != 2 || tr.BlobBytes <= int64(2*len(marker)) || tr.Attempts != 1 || tr.SealedAt.Before(tr.CompletedAt) || tr.PickedAt.Before(tr.SealedAt) ||
+		tr.DeliveredAt.Before(tr.PickedAt) || tr.LocalDurableAt.IsZero() || tr.UploadMS <= 0 || tr.CommitMS <= 0 {
+		t.Fatalf("trace %+v", tr)
+	}
+	if hits := scanForMarkers(t, filepath.Dir(path), nil, marker); len(hits) > 0 {
+		for _, h := range hits {
+			if strings.HasPrefix(h, "delivery-trace.jsonl") {
+				t.Fatalf("trace carries evidence content: %v", hits)
+			}
+		}
+	}
 }

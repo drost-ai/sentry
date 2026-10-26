@@ -145,6 +145,22 @@ var LocalFoundationCapabilities = []CapabilityEntry{
 	{ID: "actions.multi_gateway_rollout", Area: "actions", Status: StatusImplemented, Note: "Per-executor rollout under admin-managed gateway membership: applied only when every eligible executor acknowledged, reverted only when every one removed, verified through every member; executor-ack v2 fenced by instance and generation. A local correctness fixture, not control-plane HA."},
 	{ID: "deployment.edge_profiles", Area: "deployment", Status: StatusImplemented, Note: "drostctl local-profile v2: direct-tls, proxy-v2 and l7-append (native; proxies are fixture simulations) and direct-tls in Compose with two client containers at declared addresses; plans show TLS, trust, protocol, inspection, recovery and bypass posture and bind certificate digests; verify checks those properties."},
 	{ID: "deployment.emergency_restoration", Area: "deployment", Status: StatusImplemented, Note: "Operator-authorized restoration around failed gateways: the platform records the coverage loss and signs a generation-bound activation for a pre-staged path; ending it yields a retirement the path enforces (closing its connections), and only the path's verified closure receipt restores coverage. Start, end and reissue are repeatable after a lost response. The path executor is operator-owned (reference: a local balancer fixture, a simulation). Traffic on the path is not observed or enforced by Sentry."},
+
+	// E03 custody capabilities (docs/e03-custody-contract.md). Each moves to
+	// implemented only when its ticket's tests exercise it; the AWS
+	// adapters stay unqualified until provider qualification (SC-17).
+	{ID: "evidence.batch_delivery", Area: "evidence", Status: StatusUnavailable, Note: "Bounded concurrent blob staging and batched record commits with per-record durable receipts (E03 SC-05); not yet implemented: producers deliver one record at a time."},
+	{ID: "evidence.catalog_postgresql", Area: "evidence", Status: StatusUnavailable, Note: "PostgreSQL catalog backend (E03 SC-03); not yet implemented: the catalog is bbolt."},
+	{ID: "evidence.durable_work", Area: "evidence", Status: StatusUnavailable, Note: "Catalog outbox work with fenced leases for archive, custody and retention workers (E03 SC-04); not yet implemented."},
+	{ID: "evidence.archive_segments", Area: "evidence", Status: StatusUnavailable, Note: "Encrypted indexed archive segments (DSA1) with per-segment payload keys from a key provider (E03 SC-06); not yet implemented."},
+	{ID: "evidence.archive_local", Area: "evidence", Status: StatusUnavailable, Note: "Local versioned archive adapter for engineering profiles (E03 SC-07); not yet implemented."},
+	{ID: "evidence.archive_s3", Area: "evidence", Status: StatusUnavailable, Note: "Amazon S3 archive adapter (E03 SC-07); not yet implemented. Provider qualification needs an authorized AWS environment (SC-17)."},
+	{ID: "evidence.key_provider_aws_kms", Area: "evidence", Status: StatusUnavailable, Note: "AWS KMS envelope key provider (E03 SC-06); not yet implemented. Provider qualification needs an authorized AWS environment (SC-17)."},
+	{ID: "evidence.custody_status", Area: "evidence", Status: StatusUnavailable, Note: "Archive assurance history and availability per record, and archive retrieval (E03 SC-08); not yet implemented."},
+	{ID: "evidence.retention", Area: "evidence", Status: StatusUnavailable, Note: "Opt-in scoped retention with dry-run plans, holds and deletion intents (E03 SC-10); not yet implemented: nothing is deleted by policy."},
+	{ID: "evidence.preservation", Area: "evidence", Status: StatusUnavailable, Note: "Incident/action preservation re-encrypted under independent payload keys (E03 SC-11); not yet implemented."},
+	{ID: "deployment.catalog_migration", Area: "deployment", Status: StatusUnavailable, Note: "Plan-bound bbolt to PostgreSQL copy migration into a separate destination (E03 SC-12); not yet implemented."},
+	{ID: "deployment.backup_restore", Area: "deployment", Status: StatusUnavailable, Note: "Coordinated backup manifests and isolated restore with authority fences (E03 SC-12); not yet implemented."},
 }
 
 // BodyCapability publishes the body clause language and its bounds.

@@ -54,12 +54,20 @@ type EdgeProfile struct {
 	Protocols      EdgeProtocols                  `json:"protocols"`
 	BodyInspection *contract.BodyInspectionPolicy `json:"body_inspection,omitempty"`
 	LiveDisabled   bool                           `json:"live_disabled,omitempty"`
-	Recovery       EdgeRecovery                   `json:"recovery"`
-	TwoSource      *EdgeTwoSource                 `json:"two_source,omitempty"`
+	// Diagnostics.DeliveryTrace makes every gateway write its delivery
+	// timing (no evidence content) to delivery-trace.jsonl in its state.
+	Diagnostics *EdgeDiagnostics `json:"diagnostics,omitempty"`
+	Recovery    EdgeRecovery     `json:"recovery"`
+	TwoSource   *EdgeTwoSource   `json:"two_source,omitempty"`
 	// ExtraGateways (native direct-tls) are further gateways for the same
 	// target, each with its own producer, secrets and state; all of them
 	// form the target's gateway membership.
 	ExtraGateways []EdgeGateway `json:"extra_gateways,omitempty"`
+}
+
+// EdgeDiagnostics are opt-in measurement outputs.
+type EdgeDiagnostics struct {
+	DeliveryTrace bool `json:"delivery_trace,omitempty"`
 }
 
 // EdgeGateway is one additional gateway.
@@ -414,6 +422,9 @@ func (p *Profile) gatewayConfigV2(cfg map[string]any, a Addresses) map[string]an
 	cfg["upstream_alt_svc"] = e.Protocols.UpstreamAltSvc
 	if e.LiveDisabled {
 		cfg["live"] = map[string]any{"disabled": true}
+	}
+	if e.Diagnostics != nil && e.Diagnostics.DeliveryTrace {
+		cfg["diagnostics"] = map[string]any{"delivery_trace": true}
 	}
 	return cfg
 }

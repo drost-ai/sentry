@@ -44,6 +44,12 @@ A v2 profile (`drost.sentry.local-profile.v2`) is a v1 profile plus an
 - `body_inspection`: the target's body-clause bounds (see
   [actions](actions.md#body-controls-e02)).
 - `live_disabled`: one record per transaction instead of live segments.
+- `diagnostics.delivery_trace`: each gateway appends one JSON line per
+  delivered record to `delivery-trace.jsonl` in its state directory
+  (owner-only): sequence, evidence ID, kind, stage, blob count and bytes,
+  and the observed, completed, sealed, picked, upload, commit,
+  `local_durable_at` and delivered times. It holds no evidence content. It
+  is a measurement aid (the E03 delivery baseline uses it), off by default.
 - `recovery.emergency_key`: issue the platform's emergency activation key.
   Placing a copy at the operator's pre-staged path executor is the
   operator's step; `drostctl local restoration` runs the restoration

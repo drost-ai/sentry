@@ -91,6 +91,8 @@ type Options struct {
 	// EmergencyKey configures the platform's emergency activation key
 	// (secrets/emergency.key), for restoration tests.
 	EmergencyKey bool
+	// Diagnostics configures the gateway's diagnostics outputs.
+	Diagnostics *gateway.Diagnostics
 }
 
 // Env is a running environment.
@@ -345,6 +347,7 @@ func (e *Env) StartGateway() {
 		}
 		e.GatewayCfg.UpstreamTLS = e.Opts.UpstreamTLS
 		e.GatewayCfg.EndpointsFile, e.GatewayCfg.MaxAttempts, e.GatewayCfg.IngressReceipts = e.Opts.EndpointsFile, e.Opts.MaxAttempts, e.Opts.IngressReceipts
+		e.GatewayCfg.Diagnostics = e.Opts.Diagnostics
 		e.GatewayCfg.SetDir(e.Dir)
 		if err := e.GatewayCfg.Validate(); err != nil {
 			e.T.Fatal(err)

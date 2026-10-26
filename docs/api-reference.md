@@ -169,6 +169,18 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `actions.multi_gateway_rollout` | actions | implemented | Per-executor rollout under admin-managed gateway membership: applied only when every eligible executor acknowledged, reverted only when every one removed, verified through every member; executor-ack v2 fenced by instance and generation. A local correctness fixture, not control-plane HA. |
 | `deployment.edge_profiles` | deployment | implemented | drostctl local-profile v2: direct-tls, proxy-v2 and l7-append (native; proxies are fixture simulations) and direct-tls in Compose with two client containers at declared addresses; plans show TLS, trust, protocol, inspection, recovery and bypass posture and bind certificate digests; verify checks those properties. |
 | `deployment.emergency_restoration` | deployment | implemented | Operator-authorized restoration around failed gateways: the platform records the coverage loss and signs a generation-bound activation for a pre-staged path; ending it yields a retirement the path enforces (closing its connections), and only the path's verified closure receipt restores coverage. Start, end and reissue are repeatable after a lost response. The path executor is operator-owned (reference: a local balancer fixture, a simulation). Traffic on the path is not observed or enforced by Sentry. |
+| `evidence.batch_delivery` | evidence | unavailable | Bounded concurrent blob staging and batched record commits with per-record durable receipts (E03 SC-05); not yet implemented: producers deliver one record at a time. |
+| `evidence.catalog_postgresql` | evidence | unavailable | PostgreSQL catalog backend (E03 SC-03); not yet implemented: the catalog is bbolt. |
+| `evidence.durable_work` | evidence | unavailable | Catalog outbox work with fenced leases for archive, custody and retention workers (E03 SC-04); not yet implemented. |
+| `evidence.archive_segments` | evidence | unavailable | Encrypted indexed archive segments (DSA1) with per-segment payload keys from a key provider (E03 SC-06); not yet implemented. |
+| `evidence.archive_local` | evidence | unavailable | Local versioned archive adapter for engineering profiles (E03 SC-07); not yet implemented. |
+| `evidence.archive_s3` | evidence | unavailable | Amazon S3 archive adapter (E03 SC-07); not yet implemented. Provider qualification needs an authorized AWS environment (SC-17). |
+| `evidence.key_provider_aws_kms` | evidence | unavailable | AWS KMS envelope key provider (E03 SC-06); not yet implemented. Provider qualification needs an authorized AWS environment (SC-17). |
+| `evidence.custody_status` | evidence | unavailable | Archive assurance history and availability per record, and archive retrieval (E03 SC-08); not yet implemented. |
+| `evidence.retention` | evidence | unavailable | Opt-in scoped retention with dry-run plans, holds and deletion intents (E03 SC-10); not yet implemented: nothing is deleted by policy. |
+| `evidence.preservation` | evidence | unavailable | Incident/action preservation re-encrypted under independent payload keys (E03 SC-11); not yet implemented. |
+| `deployment.catalog_migration` | deployment | unavailable | Plan-bound bbolt to PostgreSQL copy migration into a separate destination (E03 SC-12); not yet implemented. |
+| `deployment.backup_restore` | deployment | unavailable | Coordinated backup manifests and isolated restore with authority fences (E03 SC-12); not yet implemented. |
 
 ## Schema formats
 

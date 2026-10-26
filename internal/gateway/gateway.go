@@ -88,8 +88,17 @@ type Config struct {
 	// segment_interval_ms (default 500), then the final record. Enabled by
 	// default on v2; disabled: true keeps one record per transaction.
 	Live *LiveSettings `json:"live,omitempty"`
+	// Diagnostics are opt-in measurement outputs.
+	Diagnostics *Diagnostics `json:"diagnostics,omitempty"`
 
 	dir string
+}
+
+// Diagnostics: delivery_trace appends one line per delivered record to
+// delivery-trace.jsonl in the state directory (owner-only): its sequence,
+// evidence ID, kind, sizes and stage timestamps, never evidence content.
+type Diagnostics struct {
+	DeliveryTrace bool `json:"delivery_trace,omitempty"`
 }
 
 // ListenerConfig is one v2 listener. allowed_senders (proxy_v2) and
@@ -409,6 +418,7 @@ type Gateway struct {
 	stopSealer chan struct{}
 	sealerDone chan struct{}
 	closeOnce  sync.Once
+	traceFile  *os.File
 
 	// Connection layer (E02): one spec per configured listener, and the
 	// registry that links accepted connections to their metadata.
@@ -549,6 +559,21 @@ func Open(cfg *Config, opts Options) (*Gateway, error) {
 	}
 	g.registry = listener.NewRegistry(sp.RecordConnection)
 	g.Producer = producer.New(sp, apiclient.New(cfg.PlatformURL, producerToken, opts.PlatformTransport), logger)
+	if cfg.Diagnostics != nil && cfg.Diagnostics.DeliveryTrace {
+		f, err := os.OpenFile(filepath.Join(cfg.Path(cfg.StateDir), "delivery-trace.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			sp.Close()
+			return nil, err
+		}
+		g.traceFile = f
+		var mu sync.Mutex
+		g.Producer.OnTrace = func(tr producer.Trace) {
+			line, _ := json.Marshal(tr)
+			mu.Lock()
+			f.Write(append(line, '\n'))
+			mu.Unlock()
+		}
+	}
 	if cfg.ExecutorTokenFile != "" {
 		token, err := apiclient.ReadTokenFile(cfg.Path(cfg.ExecutorTokenFile))
 		if err != nil {
@@ -730,6 +755,9 @@ func (g *Gateway) Close() error {
 		close(g.stopSealer)
 		<-g.sealerDone
 		err = g.Spool.Close()
+		if g.traceFile != nil {
+			g.traceFile.Close()
+		}
 	})
 	return err
 }

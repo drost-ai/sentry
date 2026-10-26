@@ -62,3 +62,25 @@ instead of being accepted and ignored.
 | Deployment | `deployment.emergency_restoration` | implemented | EC-11: operator-authorized restoration path with coverage-loss records; generation-bound activations retired at the path executor, coverage restored only by its closure receipt, `drostctl local restoration` (EC-14); start, end and reissue repeatable after a lost response or token file (EL2-02) (reference path executor: local load balancer fixture) |
 | Deployment | `deployment.edge_profiles` | implemented | EC-12: drostctl edge profiles ([edge deployment](edge-deployment.md)) |
 
+
+## E03 custody capabilities
+
+E03 adds the custody contracts in
+[e03-custody-contract.md](e03-custody-contract.md). Rows start
+`unavailable` and move to `implemented` (engineering profile) only when
+their ticket's tests exercise them. The AWS S3 and KMS adapters stay
+`unqualified` until provider qualification (SC-17) runs in an explicitly
+authorized AWS environment. An S3/KMS protocol fixture is not AWS
+qualification.
+
+| Area | Capability ID | Status | Ticket / note |
+| --- | --- | --- | --- |
+| Evidence | `evidence.batch_delivery` | unavailable | SC-05: concurrent staging, batched commits, per-record receipts |
+| Evidence | `evidence.catalog_postgresql` | unavailable | SC-03: PostgreSQL catalog backend |
+| Evidence | `evidence.durable_work` | unavailable | SC-04: outbox work and fenced leases |
+| Evidence | `evidence.archive_segments` | unavailable | SC-06: DSA1 encrypted indexed segments and key providers |
+| Evidence | `evidence.archive_local`, `evidence.archive_s3` | unavailable | SC-07: local and S3 archive adapters |
+| Evidence | `evidence.key_provider_aws_kms` | unavailable | SC-06: AWS KMS envelope adapter |
+| Evidence | `evidence.custody_status` | unavailable | SC-08: assurance history, availability and archive retrieval |
+| Evidence | `evidence.retention`, `evidence.preservation` | unavailable | SC-10/SC-11 |
+| Deployment | `deployment.catalog_migration`, `deployment.backup_restore` | unavailable | SC-12 |
