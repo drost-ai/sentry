@@ -35,8 +35,11 @@ commands:
              -op preflight                      the emergency key check to compare with the path executor's
              -op start -gateways a,b -reason text [-duration S] -out FILE   writes the activation to FILE
              -op end -id er_... -reason text -out FILE                       writes the retirement to FILE
+             -op reissue -id er_... -reason text -out FILE                   writes the current token again (audited)
              -op confirm -id er_... -receipt FILE                            records the path's closure receipt
              -op list
+             start, end and reissue keep FILE.pending until FILE is written; if one is
+             interrupted, run the same command again to complete it
 `
 
 func local(args []string, stdout, stderr io.Writer) error {
@@ -49,7 +52,7 @@ func local(args []string, stdout, stderr io.Writer) error {
 	flags.SetOutput(stderr)
 	profilePath := flags.String("profile", "", "local profile file")
 	planIn := flags.String("plan", "", "reviewed plan file (apply)")
-	planOut := flags.String("out", "", "write the plan (plan) or the restoration token (restoration start, end) to this file")
+	planOut := flags.String("out", "", "write the plan (plan) or the restoration token (restoration start, end, reissue) to this file")
 	autoApprove := flags.Bool("auto-approve", false, "apply the freshly computed plan without a saved review (apply)")
 	reader := flags.String("reader", "reader", "client principal used by verify")
 	op := flags.String("op", "", "recovery operation (recover)")
@@ -57,7 +60,7 @@ func local(args []string, stdout, stderr io.Writer) error {
 	setRev := flags.Uint64("set-revision", 0, "policy set revision to restore (recover restore-policy-set)")
 	gateways := flags.String("gateways", "", "failed gateways, comma separated (restoration start)")
 	duration := flags.Int("duration", 600, "restoration duration in seconds, 60 to 14400 (restoration start)")
-	restID := flags.String("id", "", "restoration ID (restoration end, confirm)")
+	restID := flags.String("id", "", "restoration ID (restoration end, reissue, confirm)")
 	receipt := flags.String("receipt", "", "file holding the path executor's closure receipt (restoration confirm)")
 	if err := flags.Parse(args[1:]); err != nil {
 		return fmt.Errorf("%w: %v", cli.ErrUsage, err)

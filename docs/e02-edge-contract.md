@@ -436,7 +436,7 @@ patterns and literals are sealed at rest.
   claims>` under the activation subkey of the emergency key, with distinct
   prefixes: activation `dsea1.` (`target`, `restoration_id`, `generation`,
   `gateways`, `expires_at`), retirement `dser1.` (`target`,
-  `restoration_id`, `generation`, `retired_at`; returned once by `end`), and
+  `restoration_id`, `generation`, `retired_at`; returned by `end`), and
   closure receipt `dsec1.` (`target`, `restoration_id`, `generation`,
   `cause`: `retired|deactivated|expired`, `closed_at`,
   `connections_closed`; signed by the path executor). The path executor
@@ -448,6 +448,21 @@ patterns and literals are sealed at rest.
   generation (`closure` then records it). The key check value used for
   preflight is the first 16 hex digits of HMAC-SHA-256(activation subkey,
   `drost.sentry.emergency-key-check.v1`).
+- Retry and reissue (EC-14 EL2-02). Tokens are derived from the stored
+  record, so the same restoration always yields the same activation and,
+  once ended, the same retirement (`retired_at` is the end time). Create
+  requires `idempotency_key` (per target): the same key with the same
+  request returns the same restoration, and its activation only while it is
+  active; with a different request it is `idempotency_conflict`. `end` of an
+  ended restoration (including one whose path reported closure first)
+  returns its retirement and changes nothing else. `POST
+  .../{id}/reissue` (admin, `reason` required) returns the activation while
+  the restoration is active or the retirement once it has ended (`conflict`
+  for one that expired without being ended). None of these repetitions
+  appends a coverage event, assigns a generation or moves an expiry; each is
+  audited (`restoration.start_replayed`, `restoration.end_replayed`,
+  `restoration.reissue`, besides `restoration.start` and
+  `restoration.end`).
 
 ## 6. Compatibility and migration
 

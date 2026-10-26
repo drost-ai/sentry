@@ -47,9 +47,10 @@ Generated from `internal/contract`; do not edit by hand. Semantics are described
 | POST | `/v1/admin/grants/{grant_id}/revoke` | admin | 200 | Revoke a grant; active controls under it are released |
 | PUT | `/v1/admin/targets/{target}` | admin | 200 | Set routes, protected targets, limits and labeled samples |
 | GET | `/v1/admin/targets/{target}` | admin | 200 | Current target configuration |
-| POST | `/v1/admin/targets/{target}/emergency-restorations` | admin | 201 | Authorize a pre-staged traffic path around failed gateways; records the coverage loss and returns its activation |
+| POST | `/v1/admin/targets/{target}/emergency-restorations` | admin | 201 | Authorize a pre-staged traffic path around failed gateways; records the coverage loss and returns its activation (idempotent by idempotency_key) |
 | GET | `/v1/admin/targets/{target}/emergency-restorations` | admin | 200 | A target's emergency restorations, newest first |
-| POST | `/v1/admin/targets/{target}/emergency-restorations/{restoration_id}/end` | admin | 200 | End an emergency restoration: returns the retirement for the path executor; coverage is closure_pending until the path confirms closure |
+| POST | `/v1/admin/targets/{target}/emergency-restorations/{restoration_id}/end` | admin | 200 | End an emergency restoration: returns the retirement for the path executor (the same retirement if it already ended); coverage is closure_pending until the path confirms closure |
+| POST | `/v1/admin/targets/{target}/emergency-restorations/{restoration_id}/reissue` | admin | 200 | Return a restoration's current token again (activation while active, retirement once ended), audited; for an operator whose earlier response or token file was lost |
 | POST | `/v1/admin/targets/{target}/emergency-restorations/{restoration_id}/closure` | admin | 200 | Record the path executor's closure receipt for a restoration; only a verified receipt restores coverage |
 | GET | `/v1/admin/targets/{target}/gateways` | admin | 200 | The executors a target's rollout must reach, with their generation |
 | PUT | `/v1/admin/targets/{target}/gateways` | admin | 200 | Replace a target's gateway membership (names the current generation) |
@@ -167,7 +168,7 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `actions.body_content_decoding` | actions | unavailable | No content decoder: a non-identity Content-Encoding is indeterminate for payload_bytes.v1. |
 | `actions.multi_gateway_rollout` | actions | implemented | Per-executor rollout under admin-managed gateway membership: applied only when every eligible executor acknowledged, reverted only when every one removed, verified through every member; executor-ack v2 fenced by instance and generation. A local correctness fixture, not control-plane HA. |
 | `deployment.edge_profiles` | deployment | implemented | drostctl local-profile v2: direct-tls, proxy-v2 and l7-append (native; proxies are fixture simulations) and direct-tls in Compose with two client containers at declared addresses; plans show TLS, trust, protocol, inspection, recovery and bypass posture and bind certificate digests; verify checks those properties. |
-| `deployment.emergency_restoration` | deployment | implemented | Operator-authorized restoration around failed gateways: the platform records the coverage loss and signs a generation-bound activation for a pre-staged path; ending it yields a retirement the path enforces (closing its connections), and only the path's verified closure receipt restores coverage. drostctl local restoration runs it; the path executor is operator-owned (reference: a local balancer fixture, a simulation). Traffic on the path is not observed or enforced by Sentry. |
+| `deployment.emergency_restoration` | deployment | implemented | Operator-authorized restoration around failed gateways: the platform records the coverage loss and signs a generation-bound activation for a pre-staged path; ending it yields a retirement the path enforces (closing its connections), and only the path's verified closure receipt restores coverage. Start, end and reissue are repeatable after a lost response. The path executor is operator-owned (reference: a local balancer fixture, a simulation). Traffic on the path is not observed or enforced by Sentry. |
 
 ## Schema formats
 

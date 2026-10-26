@@ -221,7 +221,7 @@ func TestCanaryRollbackAndEmergencyRestoration(t *testing.T) {
 	// failed gateways, before the path opens.
 	var r contract.EmergencyRestoration
 	if err := env.AdminClient().Do(context.Background(), "POST", "/v1/admin/targets/demo-web/emergency-restorations",
-		contract.EmergencyRestorationRequest{Gateways: []string{"gw-1", "gw-2"}, Reason: "both gateways failed in the drill", DurationSeconds: 600}, &r); err != nil {
+		contract.EmergencyRestorationRequest{Gateways: []string{"gw-1", "gw-2"}, Reason: "both gateways failed in the drill", DurationSeconds: 600, IdempotencyKey: "drill-start-1"}, &r); err != nil {
 		t.Fatal(err)
 	}
 	if r.Coverage != "lost" || r.Activation == "" || r.StartedBy == "" {
@@ -229,7 +229,7 @@ func TestCanaryRollbackAndEmergencyRestoration(t *testing.T) {
 	}
 	var again contract.EmergencyRestoration
 	if err := env.AdminClient().Do(context.Background(), "POST", "/v1/admin/targets/demo-web/emergency-restorations",
-		contract.EmergencyRestorationRequest{Gateways: []string{"gw-1"}, Reason: "second", DurationSeconds: 600}, &again); apiclient.Code(err) != contract.ErrConflict {
+		contract.EmergencyRestorationRequest{Gateways: []string{"gw-1"}, Reason: "second", DurationSeconds: 600, IdempotencyKey: "drill-start-2"}, &again); apiclient.Code(err) != contract.ErrConflict {
 		t.Fatalf("second concurrent restoration: %v", err)
 	}
 	opened := time.Now()
@@ -337,7 +337,7 @@ func TestEndedRestorationRetiresItsActivation(t *testing.T) {
 	env.StopGateway()
 
 	var r1 contract.EmergencyRestoration
-	if err := restorationCall(t, env, "", contract.EmergencyRestorationRequest{Gateways: []string{"gw-1", "gw-2"}, Reason: "drill one", DurationSeconds: 600}, &r1); err != nil {
+	if err := restorationCall(t, env, "", contract.EmergencyRestorationRequest{Gateways: []string{"gw-1", "gw-2"}, Reason: "drill one", DurationSeconds: 600, IdempotencyKey: "drill-one-key"}, &r1); err != nil {
 		t.Fatal(err)
 	}
 	if r1.Generation != 1 {
@@ -404,7 +404,7 @@ func TestEndedRestorationRetiresItsActivation(t *testing.T) {
 	defer ln.Close()
 	go lb2.Serve(ln)
 	var r2 contract.EmergencyRestoration
-	if err := restorationCall(t, env, "", contract.EmergencyRestorationRequest{Gateways: []string{"gw-1"}, Reason: "drill two", DurationSeconds: 600}, &r2); err != nil {
+	if err := restorationCall(t, env, "", contract.EmergencyRestorationRequest{Gateways: []string{"gw-1"}, Reason: "drill two", DurationSeconds: 600, IdempotencyKey: "drill-two-key"}, &r2); err != nil {
 		t.Fatal(err)
 	}
 	if r2.Generation != 2 || lb2.Activate(r2.Activation) != nil {
@@ -424,6 +424,18 @@ func TestEndedRestorationRetiresItsActivation(t *testing.T) {
 	}
 	if confirmed.Coverage != "restored" || confirmed.EndedAt == nil || confirmed.Closure.Cause != "deactivated" || !strings.Contains(confirmed.EndReason, "deactivated") {
 		t.Fatalf("confirmed after local deactivation %+v", confirmed)
+	}
+	// EL2-02: ending again returns the retirement of the same generation
+	// (also for a restoration the path closed first) and changes nothing.
+	var again1, again2 contract.EmergencyRestoration
+	if err := restorationCall(t, env, "/"+r1.RestorationID+"/end", contract.EndRestorationRequest{Reason: "repeated"}, &again1); err != nil || again1.Retirement != ended.Retirement || again1.EndReason != "drill over" {
+		t.Fatalf("repeated end: %v %+v", err, again1)
+	}
+	if err := restorationCall(t, env, "/"+r2.RestorationID+"/end", contract.EndRestorationRequest{Reason: "after closure"}, &again2); err != nil || again2.Retirement == "" || again2.Coverage != "restored" {
+		t.Fatalf("end after closure: %v %+v", err, again2)
+	}
+	if _, err := lb2.Retire(again2.Retirement); err != nil {
+		t.Fatalf("retirement after a local deactivation: %v", err)
 	}
 	kinds := []string{}
 	for _, ev := range env.Events(contract.EventCoverageChanged) {

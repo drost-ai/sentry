@@ -247,9 +247,20 @@ func restorationDrill(t *testing.T, bin, dir, profile string) {
 	if err := lb.Activate(read("activation")); err != nil {
 		t.Fatal(err)
 	}
+	// EL2-02: a lost token is written again (audited), and repeating end
+	// writes the same retirement.
+	var again contract.EmergencyRestoration
+	run(&again, "-op", "reissue", "-id", r.RestorationID, "-reason", "activation copy for the drill", "-out", filepath.Join(dir, "activation-again"))
+	if read("activation-again") != read("activation") {
+		t.Fatal("the reissued activation differs")
+	}
 	run(&r, "-op", "end", "-id", r.RestorationID, "-reason", "drill over", "-out", filepath.Join(dir, "retirement"))
 	if r.Coverage != "closure_pending" || r.Retirement != "" {
 		t.Fatalf("ended %+v", r)
+	}
+	run(&again, "-op", "end", "-id", r.RestorationID, "-reason", "drill over", "-out", filepath.Join(dir, "retirement-again"))
+	if read("retirement-again") != read("retirement") || again.Coverage != "closure_pending" {
+		t.Fatalf("repeated end %+v", again)
 	}
 	receipt, err := lb.Retire(read("retirement"))
 	if err != nil {

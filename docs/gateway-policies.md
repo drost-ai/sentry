@@ -231,7 +231,8 @@ integration).
    copy; do not rely on the path until they match.
 2. **Start.** `drostctl local restoration -profile P -op start -gateways
    gw-1,gw-2 -reason "..." -duration 600 -out activation` (60 s to 4 h;
-   refused while another restoration is active). The platform stores the
+   refused while another restoration is active; idempotent by the key the
+   command sends, see below). The platform stores the
    restoration with the target's next `generation` (`coverage: lost`),
    appends a `coverage.changed` event and writes the activation (bound to
    target, restoration, generation, gateways and expiry) to `activation`.
@@ -244,7 +245,8 @@ integration).
 4. **End.** When the gateways are back: `-op end -id er_... -reason "..."
    -out retirement`. This is the operator's request: coverage becomes
    `closure_pending`, not restored, and the platform writes a retirement for
-   the restoration's generation.
+   the restoration's generation (ending it again writes the same
+   retirement).
 5. **Close the path.** Give the retirement to the path executor. It retires
    that generation and every older one (an activation of one can never
    reopen the path, also after the executor restarts), closes the path and
@@ -259,6 +261,33 @@ integration).
    ended) or `closure_pending`: an expired activation closes the path at the
    executor by its own clock, but the platform does not claim coverage
    until the receipt arrives. `-op list` shows the history.
+
+Interrupted commands (EC-14 EL2-02). `start`, `end` and `reissue` reserve
+their output before calling the platform: the token file must not exist, and
+an owner-only `FILE.pending` next to it records the operation (for `start`,
+the idempotency key it sends). If the destination cannot take that file,
+nothing is sent. The token is written to a new owner-only file in the same
+directory, synced and linked into place, so `FILE` appears complete or not
+at all and never replaces a file. If the response is lost, the platform
+fails, or the token cannot be written after the platform committed, the
+pending file stays and the command says so: run the same command again. It
+repeats the operation under the same identity, and the platform answers as
+for the first call without changing anything: `start` returns the same
+restoration and the same activation (only while it is active), and `end`
+returns the same retirement, with no second `coverage.changed` event, no new
+generation and no later expiry. A refusal (an API error below 500) removes
+the pending file: nothing was recorded. A token lost after the command
+succeeded is written again by `-op reissue -id er_... -reason "..." -out
+FILE`: the activation while the restoration is active, its retirement once
+it has ended (audited as `restoration.reissue`; an expired restoration that
+was never ended must be ended first). Every start, end, repetition and
+reissue is audited (`restoration.start`, `restoration.start_replayed`,
+`restoration.end`, `restoration.end_replayed`). Confirming the same receipt
+again returns the same record. The fault drill
+(`TestInterruptedRestorationCommandsComplete`) loses the platform's answer
+to `start` and to `end`, makes the retirement's directory read-only after
+the platform committed, refuses an unusable destination before the call,
+and completes the closure with the recovered retirement.
 
 Lease for established connections: an emergency connection lives only under
 its activation; the path executor closes it at retirement, local

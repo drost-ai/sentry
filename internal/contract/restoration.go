@@ -38,14 +38,26 @@ const (
 )
 
 // EmergencyRestorationRequest asks for a restoration around failed gateways.
+// IdempotencyKey names the operation (EC-14 EL2-02): repeating the request
+// with the same key returns the same restoration and, while it is active,
+// the same activation; the same key with a different request is
+// idempotency_conflict.
 type EmergencyRestorationRequest struct {
 	Gateways        []string `json:"gateways" schema:"minItems=1;maxItems=16;itemPattern=^[a-z0-9][a-z0-9-]{0,62}$"`
 	Reason          string   `json:"reason" schema:"minLength=1;maxLength=256"`
 	DurationSeconds int      `json:"duration_seconds" schema:"min=60;max=14400"`
+	IdempotencyKey  string   `json:"idempotency_key" schema:"pattern=^[A-Za-z0-9._:-]{8,128}$"`
 }
 
-// EndRestorationRequest ends an active restoration.
+// EndRestorationRequest ends a restoration. Ending one that has already
+// ended returns the retirement of the same generation and changes nothing.
 type EndRestorationRequest struct {
+	Reason string `json:"reason" schema:"minLength=1;maxLength=256"`
+}
+
+// ReissueRestorationRequest asks again for a restoration's current token:
+// its activation while it is active, its retirement once it has ended.
+type ReissueRestorationRequest struct {
 	Reason string `json:"reason" schema:"minLength=1;maxLength=256"`
 }
 
@@ -66,8 +78,11 @@ type RestorationClosure struct {
 // EmergencyRestoration is the platform's record of a restoration. Coverage
 // is lost from StartedAt and is restored only when the path executor's
 // closure receipt was verified (Closure); EndedAt is the operator's request.
-// Activation is returned only when the restoration is created, Retirement
-// only when it is ended.
+// Activation is returned by create (and its replay) and reissue while the
+// restoration is active, Retirement by end (and its repetition) and reissue
+// once it has ended; a list never carries either. Both are derived again
+// from the stored record, so a repeated or reissued token is the same token
+// with the same expiry and generation.
 type EmergencyRestoration struct {
 	Format        string              `json:"format" schema:"enum=drost.sentry.emergency-restoration.v1"`
 	RestorationID string              `json:"restoration_id" schema:"pattern=^er_[a-z2-7]{26}$"`

@@ -9,7 +9,17 @@ import (
 	"github.com/drost-ai/sentry/internal/store"
 )
 
-const bucketRestorations = "emergency_restorations"
+const (
+	bucketRestorations    = "emergency_restorations"
+	bucketRestorationKeys = "emergency_restoration_keys"
+)
+
+// restorationKey binds an idempotency key (per target) to the restoration
+// it created and a keyed digest of the request.
+type restorationKey struct {
+	RestorationID string `json:"restoration_id"`
+	Digest        string `json:"digest"`
+}
 
 // registerRestorations serves operator emergency restorations: the
 // platform authorizes a pre-staged path around failed gateways, records the
@@ -18,6 +28,12 @@ const bucketRestorations = "emergency_restorations"
 // one restoration per target is active. Ending one returns a retirement the
 // path executor enforces; coverage is restored only by the path's verified
 // closure receipt (contract/restoration.go, EC-14 EL-05).
+//
+// Every operation can be repeated after a lost response (EC-14 EL2-02):
+// create is idempotent by its key, end of an ended restoration returns the
+// same retirement, and reissue returns the current token. A repetition
+// writes an audit entry and nothing else: no second coverage event, no new
+// generation, no later expiry.
 func (s *Server) registerRestorations() {
 	s.Handle("createRestoration", func(c *Call) (any, error) {
 		if err := contract.RequireCapability("deployment.emergency_restoration"); err != nil {
@@ -31,9 +47,34 @@ func (s *Server) registerRestorations() {
 			return nil, err
 		}
 		target := c.Param("target")
+		digest := s.opts.Store.MAC([]byte("emergency-restoration-request"), mustJSON(struct {
+			Gateways        []string `json:"gateways"`
+			Reason          string   `json:"reason"`
+			DurationSeconds int      `json:"duration_seconds"`
+		}{req.Gateways, req.Reason, req.DurationSeconds}))
 		var out contract.EmergencyRestoration
 		err := s.opts.Store.Update(func(tx *store.Tx) error {
 			now := time.Now().UTC()
+			idem := target + "\x00" + req.IdempotencyKey
+			var prior restorationKey
+			found, err := tx.Get(bucketRestorationKeys, idem, &prior)
+			if err != nil {
+				return err
+			}
+			if found {
+				if prior.Digest != digest {
+					return contract.Errorf(contract.ErrIdempotencyConflict, "idempotency key was used with a different restoration request").WithDetail("restoration_id", prior.RestorationID)
+				}
+				// A repeated request: the same restoration, and its
+				// activation only while it is still active.
+				if _, out, err = findRestoration(tx, target, prior.RestorationID); err != nil {
+					return err
+				}
+				if out.EndedAt == nil && now.Before(out.ExpiresAt) {
+					out.Activation = s.activation(out)
+				}
+				return tx.Audit(contract.AuditEntry{Principal: c.Principal.PrincipalID, Operation: "restoration.start_replayed", Target: target, Subject: out.RestorationID, Outcome: "allowed"})
+			}
 			m, err := action.Membership(tx, target)
 			if err != nil {
 				return err
@@ -71,8 +112,11 @@ func (s *Server) registerRestorations() {
 			if err := coverageEvent(tx, out); err != nil {
 				return err
 			}
-			out.Activation = contract.SignActivation(s.opts.ActivationKey, contract.ActivationClaims{Target: target, RestorationID: out.RestorationID, Generation: out.Generation, Gateways: out.Gateways, ExpiresAt: out.ExpiresAt})
-			return nil
+			if err := tx.Put(bucketRestorationKeys, idem, restorationKey{RestorationID: out.RestorationID, Digest: digest}); err != nil {
+				return err
+			}
+			out.Activation = s.activation(out)
+			return tx.Audit(contract.AuditEntry{Principal: c.Principal.PrincipalID, Operation: "restoration.start", Target: target, Subject: out.RestorationID, Outcome: "allowed"})
 		})
 		return out, err
 	})
@@ -108,7 +152,12 @@ func (s *Server) registerRestorations() {
 				return err
 			}
 			if r.EndedAt != nil {
-				return contract.Errorf(contract.ErrConflict, "restoration already ended")
+				// Ended already (an earlier end whose response was lost, or
+				// a closure the path reported first): the retirement of the
+				// same generation, and nothing else changes.
+				out = r
+				out.Retirement = s.retirement(r)
+				return tx.Audit(contract.AuditEntry{Principal: c.Principal.PrincipalID, Operation: "restoration.end_replayed", Target: r.Target, Subject: r.RestorationID, Outcome: "allowed"})
 			}
 			// The operator's request: the path is not known to be closed
 			// until its executor confirms (closure).
@@ -121,8 +170,38 @@ func (s *Server) registerRestorations() {
 				return err
 			}
 			out = r
-			out.Retirement = contract.SignRetirement(s.opts.ActivationKey, contract.RetirementClaims{Target: r.Target, RestorationID: r.RestorationID, Generation: r.Generation, RetiredAt: now})
+			out.Retirement = s.retirement(r)
+			if err := tx.Audit(contract.AuditEntry{Principal: c.Principal.PrincipalID, Operation: "restoration.end", Target: r.Target, Subject: r.RestorationID, Outcome: "allowed"}); err != nil {
+				return err
+			}
 			return coverageEvent(tx, r)
+		})
+		return out, err
+	})
+	s.Handle("reissueRestorationToken", func(c *Call) (any, error) {
+		if s.opts.ActivationKey == nil {
+			return nil, contract.Errorf(contract.ErrCapabilityUnavailable, "no emergency_key_file is configured on this platform")
+		}
+		var req contract.ReissueRestorationRequest
+		if err := c.DecodeJSON(&req); err != nil {
+			return nil, err
+		}
+		var out contract.EmergencyRestoration
+		err := s.opts.Store.Update(func(tx *store.Tx) error {
+			_, r, err := findRestoration(tx, c.Param("target"), c.Param("restoration_id"))
+			if err != nil {
+				return err
+			}
+			out = r
+			switch {
+			case r.EndedAt != nil:
+				out.Retirement = s.retirement(r)
+			case time.Now().Before(r.ExpiresAt):
+				out.Activation = s.activation(r)
+			default:
+				return contract.Errorf(contract.ErrConflict, "restoration expired without being ended; end it to obtain its retirement")
+			}
+			return tx.Audit(contract.AuditEntry{Principal: c.Principal.PrincipalID, Operation: "restoration.reissue", Target: r.Target, Subject: r.RestorationID, Outcome: "allowed", Reason: req.Reason})
 		})
 		return out, err
 	})
@@ -174,6 +253,23 @@ func (s *Server) registerRestorations() {
 		})
 		return out, err
 	})
+}
+
+// activation is r's activation, derived from the stored record: the same
+// token every time it is derived.
+func (s *Server) activation(r contract.EmergencyRestoration) string {
+	return contract.SignActivation(s.opts.ActivationKey, contract.ActivationClaims{Target: r.Target, RestorationID: r.RestorationID, Generation: r.Generation, Gateways: r.Gateways, ExpiresAt: r.ExpiresAt})
+}
+
+// retirement is the retirement of an ended restoration, retired when it
+// ended.
+func (s *Server) retirement(r contract.EmergencyRestoration) string {
+	return contract.SignRetirement(s.opts.ActivationKey, contract.RetirementClaims{Target: r.Target, RestorationID: r.RestorationID, Generation: r.Generation, RetiredAt: *r.EndedAt})
+}
+
+func mustJSON(v any) []byte {
+	data, _ := json.Marshal(v)
+	return data
 }
 
 // findRestoration returns a target's restoration and its key.
