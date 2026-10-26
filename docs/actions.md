@@ -306,7 +306,18 @@ other clauses and enforced before forwarding (see
   matching; records beyond that are not inspected and count as
   indeterminate. A transaction still open counts once, through its open
   record (`open_transactions`); labeled samples are evaluated with their
-  `body_base64` (none means an empty body).
+  `body_base64` (none means an empty body). A body the evidence cannot show
+  in full (a capture gap, a transaction still open, or past the preview's
+  budget) has an unknown outcome at the gateway: a deny counts it as matched
+  whatever its `on_indeterminate` (`bodies_unknown`), so unknown exposure is
+  never charged as zero.
+- Installed body controls are revalidated whenever authority or
+  configuration changes and before every dispatch: a control is revoked
+  (`authority changed: ...`) when the grant's `max_body_inspect_bytes` or
+  `action.predicate.body` no longer covers it, the target removes
+  `body_inspection`, lowers its `max_inspect_bytes` below the clause's or
+  withdraws `allow_indeterminate_pass` from a `pass` clause, or the stored
+  clause names a matcher version this platform does not implement.
 - Verification sends body probes only when the target allows them: the match
   probe carries the clause's first literal (or a string generated from the
   pattern and checked with the matcher), the control probe a body the clause

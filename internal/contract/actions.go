@@ -379,7 +379,11 @@ type BaselineImpact struct {
 	// bodies are partial).
 	BodiesInspected     int `json:"bodies_inspected,omitempty" schema:"min=0"`
 	BodiesIndeterminate int `json:"bodies_indeterminate,omitempty" schema:"min=0"`
-	OpenTransactions    int `json:"open_transactions,omitempty" schema:"min=0"`
+	// BodiesUnknown: bodies the evidence could not show in full (gaps,
+	// transactions still open, beyond the preview's budget), counted as
+	// matched for a deny.
+	BodiesUnknown    int `json:"bodies_unknown,omitempty" schema:"min=0"`
+	OpenTransactions int `json:"open_transactions,omitempty" schema:"min=0"`
 }
 
 // LabeledImpact is computed over platform-owned labeled samples.

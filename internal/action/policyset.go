@@ -84,6 +84,9 @@ func revalidate(tx *store.Tx, rec *actionRecord, cfg contract.TargetConfig, now 
 	if reason := trustBinding(tx, rec, cfg); reason != "" {
 		return reason, nil
 	}
+	if reason := bodyBinding(tx, rec, cfg); reason != "" {
+		return reason, nil
+	}
 	if rec.Type == contract.ActionRequestDeny && rec.Mode == contract.ModeEnforce && rec.Impact != nil {
 		pol, found, err := policyRevision(tx, rec.PolicyID, rec.PolicyRevision)
 		if err != nil || !found {
@@ -113,6 +116,35 @@ func trustBinding(tx *store.Tx, rec *actionRecord, cfg contract.TargetConfig) st
 	if pol.Match.Source.TrustRule != trust.RuleID || pol.Match.Source.TrustRevision != trust.Revision {
 		return fmt.Sprintf("client identity trust rule changed from %s revision %d to %s revision %d",
 			pol.Match.Source.TrustRule, pol.Match.Source.TrustRevision, trust.RuleID, trust.Revision)
+	}
+	return ""
+}
+
+// bodyBinding refuses a body-clause control that the target's current
+// body_inspection or this platform's matcher no longer admits: the target
+// stopped inspecting bodies, lowered its bound below the clause's, or
+// withdrew on_indeterminate pass; or the compiled clause names a matcher
+// version this platform does not implement. The grant's bound is checked
+// with the clause capabilities.
+func bodyBinding(tx *store.Tx, rec *actionRecord, cfg contract.TargetConfig) string {
+	if rec.Request == nil || rec.Request.Predicate() == nil || rec.Request.Predicate().Body == nil {
+		return ""
+	}
+	pol, found, err := policyRevision(tx, rec.PolicyID, rec.PolicyRevision)
+	if err != nil || !found || pol.Match.Body == nil {
+		return "policy revision missing"
+	}
+	b := pol.Match.Body
+	insp := cfg.Inspection()
+	switch {
+	case b.Matcher != contract.BodyMatcherVersion:
+		return fmt.Sprintf("body matcher %s is not this platform's %s", b.Matcher, contract.BodyMatcherVersion)
+	case insp == nil:
+		return "the target no longer configures body_inspection"
+	case b.MaxInspectBytes > insp.MaxInspectBytes:
+		return fmt.Sprintf("the body clause inspects %d bytes; the target now allows %d", b.MaxInspectBytes, insp.MaxInspectBytes)
+	case b.OnIndeterminate == contract.BodyIndeterminatePass && !insp.AllowIndeterminatePass:
+		return "the target no longer allows on_indeterminate pass"
 	}
 	return ""
 }

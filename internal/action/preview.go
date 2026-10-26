@@ -92,19 +92,35 @@ func computeImpact(tx *store.Tx, cfg contract.TargetConfig, in impactInput, now 
 			newest = obs.ObservedAt
 		}
 		req := policy.FromRecord(rec.HTTP)
-		if bodyMax > 0 && bodyRelevant(in, &req) && bodyBytes > 0 && bodyCost > 0 {
-			if req.Body, err = recordedBody(tx, obs.EvidenceID, rec, bodyMax); err != nil {
-				return err
+		// unknownBody: the evidence cannot show the body the gateway would
+		// inspect (a gap, a transaction still open, or past this preview's
+		// budget). Its outcome at the gateway is unknown, so a deny counts
+		// it as matched whatever its on_indeterminate.
+		unknownBody := false
+		if bodyMax > 0 && bodyRelevant(in, &req) {
+			if bodyBytes > 0 && bodyCost > 0 {
+				if req.Body, err = recordedBody(tx, obs.EvidenceID, rec, bodyMax); err != nil {
+					return err
+				}
+				bodyBytes -= int64(len(req.Body.Prefix))
+				for _, m := range matchers {
+					bodyCost -= m.Cost(len(req.Body.Prefix))
+				}
+				prev.Baseline.BodiesInspected++
+				unknownBody = req.Body.Stop == contract.InspectStopNotRead || obs.Stage == contract.StageOpen
+			} else {
+				unknownBody = true
 			}
-			bodyBytes -= int64(len(req.Body.Prefix))
-			for _, m := range matchers {
-				bodyCost -= m.Cost(len(req.Body.Prefix))
-			}
-			prev.Baseline.BodiesInspected++
 		}
 		matched, indeterminate, bodyIndeterminate := applies(in, &req, protected)
 		if bodyIndeterminate {
 			prev.Baseline.BodiesIndeterminate++
+		}
+		if unknownBody {
+			prev.Baseline.BodiesUnknown++
+			if in.actionType == contract.ActionRequestDeny && !protected.Covers(&req) {
+				matched, indeterminate = true, true
+			}
 		}
 		for _, id := range obs.HTTP.RouteIDs {
 			ri := routeTotals[id]
@@ -164,7 +180,10 @@ func computeImpact(tx *store.Tx, cfg contract.TargetConfig, in impactInput, now 
 		prev.Reasons = append(prev.Reasons, "some observations were indeterminate and counted per on_indeterminate")
 	}
 	if prev.Baseline.BodiesIndeterminate > 0 {
-		prev.Reasons = append(prev.Reasons, fmt.Sprintf("%d recorded bodies were indeterminate for the body clause (encoded, over the inspection bound, incomplete, invalid UTF-8 for the pattern, or beyond the preview's body read budget) and counted per on_indeterminate, not as non-matches", prev.Baseline.BodiesIndeterminate))
+		prev.Reasons = append(prev.Reasons, fmt.Sprintf("%d recorded bodies were indeterminate for the body clause; counted per on_indeterminate, not as non-matches", prev.Baseline.BodiesIndeterminate))
+	}
+	if prev.Baseline.BodiesUnknown > 0 {
+		prev.Reasons = append(prev.Reasons, fmt.Sprintf("%d recorded bodies are not fully in evidence (gap, still open, preview budget); a deny counts them as matched", prev.Baseline.BodiesUnknown))
 	}
 	if prev.Baseline.OpenTransactions > 0 {
 		prev.Reasons = append(prev.Reasons, fmt.Sprintf("%d observations are transactions still open; only what had arrived was evaluated", prev.Baseline.OpenTransactions))

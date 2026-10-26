@@ -782,6 +782,10 @@
             "minimum": 0,
             "type": "integer"
           },
+          "bodies_unknown": {
+            "minimum": 0,
+            "type": "integer"
+          },
           "distinct_sources_matched": {
             "type": "integer"
           },

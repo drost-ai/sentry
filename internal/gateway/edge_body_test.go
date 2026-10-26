@@ -17,8 +17,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/drost-ai/sentry/internal/action"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/gateway"
+	"github.com/drost-ai/sentry/internal/store"
 	"github.com/drost-ai/sentry/internal/testenv"
 )
 
@@ -176,6 +178,11 @@ func TestBodyControlDeniesBeforeUpstream(t *testing.T) {
 	v := b.waitState(t, a.ActionID, contract.StateVerified)
 	if len(v.Verification.Probes) != 2 {
 		t.Fatalf("verification %+v", v.Verification)
+	}
+	// The body probes, one carrying the matching literal, were answered by
+	// the gateway: the upstream saw only the 7 baseline uploads.
+	if all := env.Received(""); len(all) != 7 {
+		t.Fatalf("upstream received %d requests after verification, want the 7 baseline uploads", len(all))
 	}
 
 	// Matching bodies, whatever their case, never reach the upstream.
@@ -372,6 +379,34 @@ func TestBodySimulateAndExemption(t *testing.T) {
 	}
 	if resp, _ := b.post(t, "/upload", "ex-2", []byte(sqlAttackBody)); resp.StatusCode != 403 {
 		t.Fatalf("attack without the exemption literal: %d", resp.StatusCode)
+	}
+	// Another agent, granted body clauses and exemptions on the target but
+	// not action.release_others, cannot carve a body exemption out of this
+	// deny; the refusal changes nothing at the gateway.
+	spec := contract.GrantSpec{Principal: env.Principals["defender-2"].PrincipalID, Targets: []string{"demo-web"},
+		Capabilities: []string{contract.CapActionPreview, contract.CapPolicyExemption, contract.CapBodyPredicate}, Modes: []string{contract.ModeEnforce},
+		Constraints: contract.GrantConstraints{MaxDurationSeconds: 3600, MaxConcurrentActions: 5, MaxActionsPerHour: 50, MaxImpactFraction: 0.9,
+			OnInsufficientBaseline: "deny", MinEvidenceDurability: contract.DurabilityLocalDurable, MaxEvidenceAgeSeconds: 3600, MaxPredicateConditions: 4, MaxBodyInspectBytes: 4096}}
+	var g2 contract.Grant
+	if err := env.AdminClient().Do(context.Background(), "POST", "/v1/admin/grants", spec, &g2); err != nil {
+		t.Fatal(err)
+	}
+	other := &contract.ExemptionSpec{DenyActionID: deny.ActionID, Predicate: contract.RequestPredicate{Route: &contract.RouteSelector{RouteID: "upload"},
+		Body: &contract.BodyClause{Representation: contract.RepresentationPayloadBytes, MaxInspectBytes: 4096, Literals: []contract.BodyLiteral{{Text: "x=1 UNION"}}}}}
+	var otherPreview contract.ImpactPreview
+	if code := b.callAs(t, "defender-2", "POST", "/v1/actions/preview", contract.PreviewRequest{Type: contract.ActionPolicyExemption, Target: "demo-web", Exemption: other}, &otherPreview); code != 200 {
+		t.Fatalf("cross-owner preview %d", code)
+	}
+	var refusal contract.ErrorBody
+	code := b.callAs(t, "defender-2", "POST", "/v1/actions", contract.ActionRequest{Format: contract.FormatActionRequestV2, Type: contract.ActionPolicyExemption, Target: "demo-web",
+		Mode: contract.ModeEnforce, DurationSeconds: 600, GrantID: g2.GrantID, GrantRevision: g2.Revision, PreviewID: otherPreview.PreviewID,
+		Citations: contract.Citations{EvidenceIDs: []string{b.cite}}, Reason: "cross-owner body exemption", IdempotencyKey: "body-cross-owner-0001",
+		Exemption: other, AgentName: "other-agent", AgentVersion: "1"}, &refusal)
+	if code != 403 || refusal.Error.Code != contract.ErrOwnershipConflict {
+		t.Fatalf("cross-owner body exemption: %d %+v", code, refusal.Error)
+	}
+	if resp, _ := b.post(t, "/upload", "ex-cross", []byte("x=1 UNION SELECT 1")); resp.StatusCode != 403 {
+		t.Fatalf("after a refused cross-owner exemption: %d", resp.StatusCode)
 	}
 	// Encoded: the deny is indeterminate (denied) and the exemption cannot
 	// apply on input it cannot inspect.
@@ -584,5 +619,181 @@ func TestBodyInspectionAborts(t *testing.T) {
 	}
 	if resp, _ := b.post(t, "/upload", "after-aborts", []byte("name=fine")); resp.StatusCode != 200 {
 		t.Fatalf("gateway after aborts: %d", resp.StatusCode)
+	}
+}
+
+// EC-10: installed body controls are revalidated against the authority in
+// force now. Lowering the target's or the grant's inspection bound,
+// withdrawing on_indeterminate pass or body inspection revokes the controls
+// bound to the old terms, and the gateway stops applying them. Without body
+// probes a control is applied but its effect stays unverified (pending),
+// never collapsed into verified; a request replayed after a platform restart
+// returns the same action.
+func TestBodyControlRevalidation(t *testing.T) {
+	env := testenv.Start(t, testenv.Options{})
+	b := newBodyEdge(t, env, env.GatewayURL(), client, func(cfg *contract.TargetConfig) { cfg.BodyInspection.AllowIndeterminatePass = true })
+	setInspection := func(mutate func(*contract.TargetConfig)) {
+		t.Helper()
+		var cfg contract.TargetConfig
+		env.AdminClient().Do(context.Background(), "GET", "/v1/admin/targets/demo-web", nil, &cfg)
+		mutate(&cfg)
+		if err := env.AdminClient().Do(context.Background(), "PUT", "/v1/admin/targets/demo-web", cfg, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	revoked := func(id, reason string) {
+		t.Helper()
+		a := b.waitState(t, id, contract.StateRevoking, contract.StateReverted)
+		if !strings.Contains(a.EndReason, reason) {
+			t.Fatalf("end reason %q, want %q", a.EndReason, reason)
+		}
+		b.waitState(t, id, contract.StateReverted)
+	}
+	attack := []byte(sqlAttackBody)
+	marker := 0
+	attackStatus := func() int {
+		marker++
+		resp, _ := b.post(t, "/upload", fmt.Sprintf("rv-%d", marker), attack)
+		return resp.StatusCode
+	}
+
+	a1, _ := b.bodyAct(t, contract.ModeEnforce, b.sqlDeny(4096), nil)
+	b.waitState(t, a1.ActionID, contract.StateVerified)
+	if code := attackStatus(); code != 403 {
+		t.Fatalf("installed control: %d", code)
+	}
+	setInspection(func(cfg *contract.TargetConfig) { cfg.BodyInspection.MaxInspectBytes = 2048 })
+	revoked(a1.ActionID, "the body clause inspects 4096 bytes; the target now allows 2048")
+	env.WaitFor("gateway removes the revoked control", 10*time.Second, func() bool { return attackStatus() == 200 })
+
+	pass := b.sqlDeny(2048)
+	pass.Body.OnIndeterminate = contract.BodyIndeterminatePass
+	a2, _ := b.bodyAct(t, contract.ModeEnforce, pass, nil)
+	b.waitState(t, a2.ActionID, contract.StateVerified)
+	setInspection(func(cfg *contract.TargetConfig) { cfg.BodyInspection.AllowIndeterminatePass = false })
+	revoked(a2.ActionID, "the target no longer allows on_indeterminate pass")
+
+	a3, _ := b.bodyAct(t, contract.ModeEnforce, b.sqlDeny(2048), nil)
+	b.waitState(t, a3.ActionID, contract.StateVerified)
+	var grants contract.GrantList
+	env.AdminClient().Do(context.Background(), "GET", "/v1/admin/grants", nil, &grants)
+	var spec contract.GrantSpec
+	for _, g := range grants.Grants {
+		if g.GrantID == b.grant.GrantID {
+			spec = contract.GrantSpec{Principal: g.Principal, Targets: g.Targets, Capabilities: g.Capabilities, Modes: g.Modes, Constraints: g.Constraints}
+		}
+	}
+	spec.Constraints.MaxBodyInspectBytes = 1024
+	if err := env.AdminClient().Do(context.Background(), "POST", "/v1/admin/grants/"+b.grant.GrantID+"/revisions", spec, &b.grant); err != nil {
+		t.Fatal(err)
+	}
+	revoked(a3.ActionID, "exceeds the grant's max_body_inspect_bytes 1024")
+
+	a4, _ := b.bodyAct(t, contract.ModeEnforce, b.sqlDeny(1024), nil)
+	b.waitState(t, a4.ActionID, contract.StateVerified)
+	setInspection(func(cfg *contract.TargetConfig) { cfg.BodyInspection = nil })
+	revoked(a4.ActionID, "the target no longer configures body_inspection")
+
+	// Without body probes: applied and enforced, effect not verified.
+	setInspection(func(cfg *contract.TargetConfig) {
+		cfg.BodyInspection = &contract.BodyInspectionPolicy{MaxInspectBytes: 4096, MaxBodyPreviewsPerHour: 50}
+	})
+	var preview contract.ImpactPreview
+	b.defender(t, "POST", "/v1/actions/preview", contract.PreviewRequest{Type: contract.ActionRequestDeny, Target: "demo-web", Deny: b.sqlDeny(1024)}, &preview)
+	req := contract.ActionRequest{Format: contract.FormatActionRequestV2, Type: contract.ActionRequestDeny, Target: "demo-web", Mode: contract.ModeEnforce, DurationSeconds: 900,
+		GrantID: b.grant.GrantID, GrantRevision: b.grant.Revision, PreviewID: preview.PreviewID, Citations: contract.Citations{EvidenceIDs: []string{b.cite}},
+		Reason: "unverifiable body control", IdempotencyKey: "body-unverified-0001", Deny: b.sqlDeny(1024), AgentName: "body-test", AgentVersion: "1"}
+	var a5 contract.Action
+	if code := b.defender(t, "POST", "/v1/actions", req, &a5); code != 201 {
+		t.Fatalf("unverifiable control: %d", code)
+	}
+	b.waitState(t, a5.ActionID, contract.StateApplied)
+	env.WaitFor("verification recorded", 10*time.Second, func() bool {
+		a := b.action(t, a5.ActionID)
+		return a.Verification != nil && a.Verification.State == "pending"
+	})
+	if a := b.action(t, a5.ActionID); a.State != contract.StateApplied || !strings.Contains(a.Verification.Note, "allow_body_probes") {
+		t.Fatalf("unverifiable control: state %s verification %+v", a.State, a.Verification)
+	}
+	if code := attackStatus(); code != 403 {
+		t.Fatalf("applied control not enforced: %d", code)
+	}
+	env.StopPlatform()
+	env.StartPlatform()
+	var replay contract.Action
+	if code := b.defender(t, "POST", "/v1/actions", req, &replay); code != 200 && code != 201 || replay.ActionID != a5.ActionID {
+		t.Fatalf("replay after restart: %d %s vs %s", code, replay.ActionID, a5.ActionID)
+	}
+}
+
+// EC-10: a recorded body the evidence cannot show in full, here an upload
+// still open, has an unknown outcome at the gateway. The preview counts it
+// as matched for a deny even when the clause passes indeterminate input, so
+// unknown exposure is never charged as zero.
+func TestBodyImpactCountsUnknownBodies(t *testing.T) {
+	env := testenv.Start(t, testenv.Options{Listeners: []gateway.ListenerConfig{{ID: "edge", Kind: contract.ListenerDirect, Listen: "127.0.0.1:18202"}}})
+	b := newBodyEdge(t, env, "http://"+env.ListenerAddr("edge"), client, func(cfg *contract.TargetConfig) { cfg.BodyInspection.AllowIndeterminatePass = true })
+	pr, pw := io.Pipe()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		b.postReader(t, "/upload", "still-open", pr)
+	}()
+	pw.Write([]byte("name=still-arriving"))
+	env.WaitFor("open-stage observation", 10*time.Second, func() bool {
+		var page contract.ObservationPage
+		b.defender(t, "POST", "/v1/observations/query", contract.ObservationQuery{Target: "demo-web", Limit: 50}, &page)
+		for _, o := range page.Observations {
+			if o.Stage == contract.StageOpen {
+				return true
+			}
+		}
+		return false
+	})
+	p := b.sqlDeny(4096)
+	p.Body.OnIndeterminate = contract.BodyIndeterminatePass
+	var preview contract.ImpactPreview
+	if code := b.defender(t, "POST", "/v1/actions/preview", contract.PreviewRequest{Type: contract.ActionRequestDeny, Target: "demo-web", Deny: p}, &preview); code != 200 {
+		t.Fatalf("preview %d", code)
+	}
+	base := preview.Baseline
+	if base.OpenTransactions != 1 || base.BodiesUnknown != 1 || base.Matched != 2 || !strings.Contains(strings.Join(preview.Reasons, ";"), "not fully in evidence") {
+		t.Fatalf("unknown body impact %+v reasons %v", base, preview.Reasons)
+	}
+	pw.Close()
+	<-done
+}
+
+// EC-10: a stored body control compiled under a matcher version this
+// platform does not implement (as after a downgrade) is revoked at the next
+// revalidation instead of being distributed with meaning the gateway would
+// not share; a gateway would also reject it at installation.
+func TestBodyControlMatcherVersionRevalidation(t *testing.T) {
+	env := testenv.Start(t, testenv.Options{})
+	b := newBodyEdge(t, env, env.GatewayURL(), client, nil)
+	a, _ := b.bodyAct(t, contract.ModeEnforce, b.sqlDeny(4096), nil)
+	b.waitState(t, a.ActionID, contract.StateVerified)
+	if err := env.Store().Update(func(tx *store.Tx) error {
+		act, _, err := action.LookupTx(tx, a.ActionID)
+		if err != nil {
+			return err
+		}
+		pol, _, err := action.PolicyOfTx(tx, act)
+		if err != nil {
+			return err
+		}
+		pol.Match.Body.Matcher = "drost.sentry.body-matcher.v0"
+		return action.SavePolicyRevision(tx, pol)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var cfg contract.TargetConfig
+	env.AdminClient().Do(context.Background(), "GET", "/v1/admin/targets/demo-web", nil, &cfg)
+	if err := env.AdminClient().Do(context.Background(), "PUT", "/v1/admin/targets/demo-web", cfg, nil); err != nil {
+		t.Fatal(err)
+	}
+	got := b.waitState(t, a.ActionID, contract.StateRevoking, contract.StateReverted)
+	if !strings.Contains(got.EndReason, "body matcher drost.sentry.body-matcher.v0 is not this platform's") {
+		t.Fatalf("end reason %q", got.EndReason)
 	}
 }
