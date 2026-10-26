@@ -1,0 +1,166 @@
+{
+  "$defs": {
+    "ByteRange": {
+      "additionalProperties": false,
+      "properties": {
+        "length": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "length",
+        "offset"
+      ],
+      "type": "object"
+    },
+    "TransactionPart": {
+      "additionalProperties": false,
+      "properties": {
+        "committed_bytes": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "contiguous_bytes": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "gaps": {
+          "items": {
+            "$ref": "#/$defs/ByteRange"
+          },
+          "maxItems": 1024,
+          "type": "array"
+        },
+        "part": {
+          "enum": [
+            "request_body",
+            "response_body",
+            "upgrade_client_to_server",
+            "upgrade_server_to_client"
+          ],
+          "type": "string"
+        },
+        "segments": {
+          "items": {
+            "$ref": "#/$defs/TransactionSegment"
+          },
+          "maxItems": 100000,
+          "type": "array"
+        }
+      },
+      "required": [
+        "committed_bytes",
+        "contiguous_bytes",
+        "part",
+        "segments"
+      ],
+      "type": "object"
+    },
+    "TransactionSegment": {
+      "additionalProperties": false,
+      "properties": {
+        "evidence_id": {
+          "pattern": "^ev1_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "index": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "length": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "evidence_id",
+        "index",
+        "length",
+        "offset"
+      ],
+      "type": "object"
+    },
+    "TransactionView": {
+      "additionalProperties": false,
+      "properties": {
+        "archive": {
+          "enum": [
+            "local_only"
+          ],
+          "type": "string"
+        },
+        "final_evidence_id": {
+          "pattern": "^ev1_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "finalized_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "format": {
+          "enum": [
+            "drost.sentry.transaction.v1"
+          ],
+          "type": "string"
+        },
+        "observed_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "open_durable_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "open_evidence_id": {
+          "pattern": "^ev1_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "parts": {
+          "items": {
+            "$ref": "#/$defs/TransactionPart"
+          },
+          "maxItems": 4,
+          "type": "array"
+        },
+        "request_id": {
+          "pattern": "^rq_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "open",
+            "final",
+            "abandoned"
+          ],
+          "type": "string"
+        },
+        "target": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "archive",
+        "format",
+        "observed_at",
+        "parts",
+        "request_id",
+        "state",
+        "target"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:drost:sentry:schema:transaction.v1",
+  "$ref": "#/$defs/TransactionView",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

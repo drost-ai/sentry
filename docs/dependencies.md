@@ -16,6 +16,12 @@ binaries" below. Regenerate the linked list with `make deps`.
 | Go toolchain and standard library | go1.27.3 | BSD-3-Clause (Go project LICENSE) | Compiler, runtime, standard library linked into every binary | Pinned via `toolchain go1.27.3` in `go.mod` |
 | Python | 3.14.7 (developer host) | PSF-2.0 | Runs the independent contract client and qualification harness; standard library only | Not shipped inside any Go binary |
 
+## Developer tools (not linked, not in go.mod)
+
+| Tool | Version | License | Use | Notes |
+| --- | --- | --- | --- | --- |
+| `golang.org/x/vuln/cmd/govulncheck` | v1.8.0 | BSD-3-Clause (LICENSE verified in the module archive, Copyright 2009 The Go Authors) | `make vuln`: known-vulnerability scan of the module's reachable code (EC-14 qualification step) | Run with `go run` at the pinned version from the module proxy; it and its own requirements (`x/mod`, `x/sync`, `x/telemetry`, `x/tools`, `go-cmp`, `go-cmdtest`, `renameio`) are not added to `go.mod` and are linked into no Sentry binary. It downloads the Go vulnerability database (vuln.go.dev) at run time, so its result depends on the database snapshot it reports; a clean result is not proof that no unknown vulnerability exists. |
+
 ## Linked into binaries
 
 | Module | Version | SPDX | Linked packages | Review |

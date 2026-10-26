@@ -1,0 +1,3 @@
+# Full runs carry per-request observations; the tracked summary is enough
+# to review. Regenerate with: go run ./cmd/feasibility -out results/feasibility-run.json
+feasibility-run.json

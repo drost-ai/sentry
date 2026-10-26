@@ -16,7 +16,7 @@ func fillPath(path string) string {
 		"{evidence_id}": "ev1_00000000000000000000000000000000", "{incident_id}": "in_aaaaaaaaaaaaaaaaaaaaaaaaaa",
 		"{revision}": "1", "{assessment_id}": "as_aaaaaaaaaaaaaaaaaaaaaaaaaa", "{action_id}": "ac_aaaaaaaaaaaaaaaaaaaaaaaaaa",
 		"{principal_id}": "pr_aaaaaaaaaaaaaaaaaaaaaaaaaa", "{grant_id}": "gr_aaaaaaaaaaaaaaaaaaaaaaaaaa", "{target}": "demo-web",
-		"{epoch}": "aaaaaaaaaaaaaaaaaaaaaaaaaa", "{sequence}": "1", "{part}": "request_body",
+		"{epoch}": "aaaaaaaaaaaaaaaaaaaaaaaaaa", "{sequence}": "1", "{part}": "request_body", "{restoration_id}": "er_aaaaaaaaaaaaaaaaaaaaaaaaaa",
 	}
 	for k, v := range repl {
 		path = strings.ReplaceAll(path, k, v)

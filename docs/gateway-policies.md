@@ -73,6 +73,14 @@ and only a new authorized action (renewal) can extend protection.
   denied by that exact policy revision and the control passes. Probes are
   evaluated against the installed policies but never forwarded upstream, and
   their evidence is excluded from detection and impact previews.
+- The probe header is reserved (EC-14 EL-01). A request that carries it but
+  fails authentication, freshness, target or replay checks, carries it more
+  than once, or reaches a gateway without the probe key is answered by Sentry
+  with 403 `probe_rejected` and never forwarded, whatever the installed
+  policies decide; its record has disposition `probe_rejected` and a
+  `sentry_reason` naming the failure. A verification whose probe a gateway
+  rejected fails with a note saying so (probe key, clock or target
+  mismatch); the request never becomes application traffic.
 - After revocation (`revoking → reverted`) or expiry, a release verification
   checks that the matching probe is no longer denied. `reverted` is recorded
   only when the executor acknowledges the control's removal revision (the
@@ -110,3 +118,194 @@ gateway restart (`TestRevokeRestoreAndOperatorRevokeWithoutGatewayRestart`).
 An exemption removes only its own deny policy's effect for the matching
 subset. The exempted request is forwarded normally and the upstream applies
 its own handling; nothing downstream is bypassed (`TestExemptionAndProtectedCarveOut`).
+
+## Multi-gateway rollout (E02)
+
+An operator can name the gateways a target's controls must reach:
+`PUT /v1/admin/targets/{target}/gateways` with a
+`drost.sentry.gateway-membership.v1` document listing each gateway's name,
+executor principal (an active executor bound to the target) and probe URL. An
+update names the current `generation` and the platform stores the next one;
+an update naming an older generation is refused (`stale_revision`). This is a
+local correctness fixture for separately identified gateways against the one
+control service, not high availability for the control service.
+
+- Without membership the E01 behavior applies: any executor's
+  acknowledgment counts, and actions carry `rollout.mode: legacy`. A
+  verification's scope is then the effective policy of the newest set
+  revision acknowledged on the target; a newly enforced control, exemption
+  or protected-scope change retires the other controls' verifications and
+  they are verified again (EL2-01).
+- With membership every action carries `rollout`: the generation and, per
+  eligible executor, `pending`, `applied`, `rejected`, `unknown`,
+  `removal_pending` or `removed`, with the set revision, executor instance
+  and time of its last acknowledgment. A control is `applied` only when every
+  eligible executor installed it; until then it is `dispatched`, and after the
+  acknowledgment timeout `outcome_unknown` with the executors still waiting
+  marked `unknown`. A rejection by any member fails the control, and the next
+  set revision removes it from every gateway that installed it. `verified`
+  requires passing probes through every member's probe URL (each probe
+  records its gateway), and a verification counts only for the rollout it
+  observed. Its `scope` names the membership generation, each eligible
+  executor with its instance and the effective policy (`effect`: the
+  protected scope and every enforce-mode policy) of the set revision it last
+  acknowledged, and the policy revision. A result whose scope changed while
+  its probes ran is kept as `superseded_verification` and promotes nothing
+  (EC-14 EL-03). A stored result whose scope changes later (a restarted or
+  replaced gateway, a new exemption or other enforced control, a protected
+  scope change, a membership change) is retired the same way, the control
+  returns to `applied` and the current scope is verified without anyone
+  asking (EL2-01). Release verification follows the same rules until the
+  released policy's original expiry. A revoked control is `reverted` only
+  when every member acknowledged a set revision without it.
+- Policy sets carry the membership generation, and gateways acknowledge
+  with `drost.sentry.executor-ack.v2`, naming the executor instance (a
+  random lineage per state directory and a start counter persisted before the
+  first acknowledgment) and the generation. The platform refuses an
+  acknowledgment from an older instance of the same lineage, from a lineage a
+  newer one replaced, naming another generation (`stale_revision`), in v1
+  form, or from an executor outside the membership (`conflict`). A refused
+  acknowledgment changes nothing.
+- Changing the membership re-bases every active control: entries of
+  executors still eligible keep their state, new members start `pending`, and
+  removed members drop out. A control applied or verified under the previous
+  membership that a new member has not acknowledged returns to `dispatched`
+  (ED-18); one that the change completes becomes `applied` and is verified
+  again through every member.
+- Operator recovery (`stop-new-actions`, `revoke-controls`,
+  `restore-policy-set`) works across members without restarting any gateway.
+  The control service stays a single point: membership does not make it
+  highly available.
+
+## Canary, rollback and emergency restoration (E02)
+
+The two-gateway fixture (`internal/gateway/edge_recovery_test.go`) shows the
+operator procedures against a local edge load balancer fixture
+(`internal/fixture/edgelb.go`, a simulation of an operator-controlled layer-4
+balancer, not a provider integration) and an origin that accepts only TLS
+clients with a certificate from its CA. The gateways reach it with their
+verified upstream mTLS client certificate; a direct client cannot, so there is
+no normal path around the gateways.
+
+**Configuration canary and rollback.**
+
+1. Drain the candidate gateway (balancer weight 0).
+2. Restart it with the candidate configuration.
+3. Wait until it has acknowledged the current policy set as its new instance
+   (`rollout` shows its instance with the next start counter).
+4. Give it a small weight.
+5. Check it directly: a benign request and a policy-enforcement check.
+
+When the check fails (the fixture's candidate has wrong upstream TLS trust,
+so benign requests get Sentry's 502), restore the declared prior path first,
+which is weight 0 for the candidate. Then restart it with the prior
+configuration, re-check it and restore its weight. The failed canary
+requests remain evidence (records from that gateway with `tls_failed`
+upstream attempts), and the policy state is unchanged. A different gateway
+binary goes through the same procedure; the fixture exercises configuration
+revisions only.
+
+**Emergency restoration.** When no gateway can serve, the balancer answers
+503 and nothing reaches the origin. An operator restores traffic only
+through the platform. Every step is a `drostctl` command (or the admin API
+route it calls) and needs no agent or model; tokens are written to new
+owner-only files, never printed.
+
+*Responsibilities.* The platform owns the emergency key
+(`recovery.emergency_key` in the profile; `drostctl local apply` creates
+`secrets/platform/emergency.key` and never overwrites it). Placing a copy at
+the path executor (the operator's balancer or other pre-staged path) is the
+operator's step, outside drostctl. The path executor must, for the documented
+token formats ([e02-edge-contract.md](e02-edge-contract.md#5-executor-rollout)):
+verify activations with the key, for its target, before their expiry and
+only above the highest restoration generation it has retired; persist that
+generation durably before answering; close the path and every established
+emergency connection on a retirement, on its own deactivation and at expiry;
+and sign a closure receipt for each closure. `internal/fixture/edgelb.go` is
+the reference implementation (a local layer-4 simulation, not a provider
+integration).
+
+1. **Preflight.** `drostctl local restoration -profile P -op preflight`
+   prints the key file and its check value (`key_check`, an HMAC of a fixed
+   label, not the key). The path executor computes the same value over its
+   copy; do not rely on the path until they match.
+2. **Start.** `drostctl local restoration -profile P -op start -gateways
+   gw-1,gw-2 -reason "..." -duration 600 -out activation` (60 s to 4 h;
+   refused while another restoration is active; idempotent by the key the
+   command sends, see below). The platform stores the
+   restoration with the target's next `generation` (`coverage: lost`),
+   appends a `coverage.changed` event and writes the activation (bound to
+   target, restoration, generation, gateways and expiry) to `activation`.
+3. **Open the path.** Give the activation to the path executor. It refuses a
+   forged, expired, other-target or retired-generation activation. While the
+   restoration is active it sends connections that no gateway accepts to the
+   origin over the emergency path's own TLS client certificate. Traffic on
+   that path is not observed or enforced by Sentry: that is the recorded
+   coverage loss.
+4. **End.** When the gateways are back: `-op end -id er_... -reason "..."
+   -out retirement`. This is the operator's request: coverage becomes
+   `closure_pending`, not restored, and the platform writes a retirement for
+   the restoration's generation (ending it again writes the same
+   retirement).
+5. **Close the path.** Give the retirement to the path executor. It retires
+   that generation and every older one (an activation of one can never
+   reopen the path, also after the executor restarts), closes the path and
+   its established emergency connections, and returns a closure receipt
+   (cause `retired`, the number of connections it closed). A path closed
+   locally (`deactivated`) or at expiry (`expired`) produces a receipt too.
+6. **Confirm.** `-op confirm -id er_... -receipt receipt`. Only a receipt
+   signed with the emergency key for this restoration and generation sets
+   `coverage: restored` and records `closure` (cause, closed and confirmed
+   times, connections closed); a receipt for a restoration not yet ended
+   also records the end. Without a receipt the record stays `lost` (not
+   ended) or `closure_pending`: an expired activation closes the path at the
+   executor by its own clock, but the platform does not claim coverage
+   until the receipt arrives. `-op list` shows the history.
+
+Interrupted commands (EC-14 EL2-02). `start`, `end` and `reissue` reserve
+their output before calling the platform: the token file must not exist, and
+an owner-only `FILE.pending` next to it records the operation (for `start`,
+the idempotency key it sends). If the destination cannot take that file,
+nothing is sent. The token is written to a new owner-only file in the same
+directory, synced and linked into place, so `FILE` appears complete or not
+at all and never replaces a file. If the response is lost, the platform
+fails, or the token cannot be written after the platform committed, the
+pending file stays and the command says so: run the same command again. It
+repeats the operation under the same identity, and the platform answers as
+for the first call without changing anything: `start` returns the same
+restoration and the same activation (only while it is active), and `end`
+returns the same retirement, with no second `coverage.changed` event, no new
+generation and no later expiry. A refusal (an API error below 500) removes
+the pending file: nothing was recorded. A token lost after the command
+succeeded is written again by `-op reissue -id er_... -reason "..." -out
+FILE`: the activation while the restoration is active, its retirement once
+it has ended (audited as `restoration.reissue`; an expired restoration that
+was never ended must be ended first). Every start, end, repetition and
+reissue is audited (`restoration.start`, `restoration.start_replayed`,
+`restoration.end`, `restoration.end_replayed`). Confirming the same receipt
+again returns the same record. The fault drill
+(`TestInterruptedRestorationCommandsComplete`) loses the platform's answer
+to `start` and to `end`, makes the retirement's directory read-only after
+the platform committed, refuses an unusable destination before the call,
+and completes the closure with the recovered retirement.
+
+Lease for established connections: an emergency connection lives only under
+its activation; the path executor closes it at retirement, local
+deactivation or expiry, whichever comes first, so no connection continues
+around the gateways after the path closes
+(`TestEndedRestorationRetiresItsActivation`,
+`TestEmergencyPathExpiryClosesConnections`). The full procedure runs with
+drostctl against a real installation in `TestEdgeProfilesWithRealProcesses`
+(two-gateway profile), with the reference path executor.
+
+Limits: drostctl does not deploy or manage the path executor, and the native
+profiles' plaintext fixture origin is reachable on host loopback, so they
+are not a closed-bypass restoration deployment. The closed normal bypass
+(an origin that accepts only the gateways' and the emergency path's TLS
+client certificates) is exercised in `internal/gateway/edge_recovery_test.go`.
+
+Measured in the fixture (one process on the development Mac): the traffic
+path was restored about 10 ms after the failed canary check, the candidate
+gateway served its prior configuration after about 160 ms, and the emergency
+path served about 1 ms after activation. These timings say nothing about
+production load balancers.

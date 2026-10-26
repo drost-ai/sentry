@@ -32,6 +32,11 @@ tracked artifact is stale.
 - The predicate language and canonicalization rules have their own version
   strings (`drost.sentry.metadata-predicate.v1`, `drost.sentry.http-canon.v1`)
   recorded in features, policies and gateway decisions.
+- E02 added `v2` formats for producer records, action requests, target
+  configuration and executor acknowledgments. Their `v1` schemas are frozen
+  (generated from `internal/contract/v1`, unchanged from E01) and `v1`
+  documents keep their exact meaning; see the compatibility table in
+  [e02-edge-contract.md](e02-edge-contract.md#6-compatibility-and-migration).
 - There are no predecessor (security-gateway) readers in this repository.
   Predecessor evidence formats are not accepted or relabeled as Sentry formats.
 

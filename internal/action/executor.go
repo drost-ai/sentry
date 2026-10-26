@@ -71,6 +71,10 @@ type AckOutcome struct {
 	Applied  []string
 	Reverted []string
 	Failed   []string
+	// Stale lists controls whose stored verification this acknowledgment
+	// made stale (a new executor instance or effective policy): it was
+	// retired and must run again.
+	Stale Reverify
 }
 
 // Ack records what an executor installed. Applied is the executor's claim
@@ -96,6 +100,24 @@ func (s *Service) Ack(exec contract.Principal, ack contract.ExecutorAck) (AckOut
 		}
 		if ack.SetRevision > current.Revision {
 			return contract.Errorf(contract.ErrConflict, "acknowledged set revision %d does not exist", ack.SetRevision)
+		}
+		m, err := Membership(tx, exec.Target)
+		if err != nil {
+			return err
+		}
+		member := m.Generation > 0 && len(m.Gateways) > 0
+		switch {
+		case member && ack.Format != contract.FormatExecutorAckV2:
+			return contract.Errorf(contract.ErrConflict, "target %s has gateway membership; acknowledgments must be executor-ack v2", exec.Target)
+		case member && !isMember(m, exec.PrincipalID):
+			return contract.Errorf(contract.ErrConflict, "executor %s is not an eligible gateway of target %s (membership generation %d)", exec.PrincipalID, exec.Target, m.Generation)
+		case ack.Format == contract.FormatExecutorAckV2 && ack.MembershipGeneration != m.Generation:
+			return contract.Errorf(contract.ErrStaleRevision, "acknowledgment names membership generation %d; the current generation is %d", ack.MembershipGeneration, m.Generation)
+		}
+		if ack.Instance != nil {
+			if err := fenceInstance(tx, exec.PrincipalID, *ack.Instance); err != nil {
+				return err
+			}
 		}
 		var st ExecutorStatus
 		if _, err := tx.Get(bucketExecutors, exec.PrincipalID, &st); err != nil {
@@ -125,11 +147,26 @@ func (s *Service) Ack(exec contract.Principal, ack contract.ExecutorAck) (AckOut
 			if rec == nil || rec.Target != exec.Target || rec.PolicyID != r.PolicyID || rec.PolicyRevision != r.Revision {
 				continue // a result for something this executor should not have; ignore
 			}
+			var e *contract.ExecutorRollout
+			if member && rec.Rollout != nil && rec.Rollout.Mode == contract.RolloutMembership {
+				e = entry(rec.Rollout, exec.PrincipalID)
+			}
 			switch r.Result {
 			case "applied":
 				if rec.State == contract.StateAuthorized {
 					if err := s.transition(tx, rec, contract.StateDispatched, exec.PrincipalID, "acknowledged before dispatch was recorded"); err != nil {
 						return err
+					}
+				}
+				if e != nil && (rec.State == contract.StateDispatched || rec.State == contract.StateOutcomeUnknown || isApplied(rec.State)) {
+					e.State, e.SetRevision, e.Instance, e.AckedAt, e.Error = contract.ExecApplied, ack.SetRevision, ack.Instance.String(), ackAt(now), ""
+					count(rec.Rollout)
+					if rec.Rollout.Applied < rec.Rollout.Eligible || isApplied(rec.State) {
+						// Applied only when every eligible executor installed it.
+						if err := putAction(tx, rec); err != nil {
+							return err
+						}
+						continue
 					}
 				}
 				if rec.State == contract.StateDispatched || rec.State == contract.StateOutcomeUnknown {
@@ -140,6 +177,10 @@ func (s *Service) Ack(exec contract.Principal, ack contract.ExecutorAck) (AckOut
 					out.Applied = append(out.Applied, rec.ActionID)
 				}
 			case "rejected":
+				if e != nil {
+					e.State, e.SetRevision, e.Instance, e.AckedAt, e.Error = contract.ExecRejected, ack.SetRevision, ack.Instance.String(), ackAt(now), truncate(r.Error, 256)
+					count(rec.Rollout)
+				}
 				if contract.CanTransition(rec.State, contract.StateFailed) {
 					if err := s.transition(tx, rec, contract.StateFailed, exec.PrincipalID, "executor rejected policy: "+r.Error); err != nil {
 						return err
@@ -163,6 +204,19 @@ func (s *Service) Ack(exec contract.Principal, ack contract.ExecutorAck) (AckOut
 				return err
 			}
 			for _, rec := range removed {
+				if member && rec.Rollout != nil && rec.Rollout.Mode == contract.RolloutMembership {
+					if e := entry(rec.Rollout, exec.PrincipalID); e != nil {
+						e.State, e.SetRevision, e.Instance, e.AckedAt = contract.ExecRemoved, ack.SetRevision, ack.Instance.String(), ackAt(now)
+					}
+					count(rec.Rollout)
+					if rec.Rollout.Removed < rec.Rollout.Eligible {
+						// Reverted only when every eligible executor removed it.
+						if err := putAction(tx, rec); err != nil {
+							return err
+						}
+						continue
+					}
+				}
 				if err := s.transition(tx, rec, contract.StateReverted, exec.PrincipalID, fmt.Sprintf("executor installed set revision %d, which excludes this policy from revision %d on", ack.SetRevision, rec.RemovalSet)); err != nil {
 					return err
 				}
@@ -171,7 +225,25 @@ func (s *Service) Ack(exec contract.Principal, ack contract.ExecutorAck) (AckOut
 		}
 		st.Principal, st.Target, st.LastAck, st.AckedSet, st.GatewayClock = exec.PrincipalID, exec.Target, now, ack.SetRevision, ack.GatewayClock
 		st.SkewMillis = ack.GatewayClock.Sub(now).Milliseconds()
-		return tx.Put(bucketExecutors, exec.PrincipalID, st)
+		if len(out.Failed) > 0 {
+			// A failed control leaves the desired set: every executor,
+			// including those that installed it, receives a set without it.
+			ch := changed{}
+			if _, err := s.bumpSet(tx, exec.Target, ch); err != nil {
+				return err
+			}
+			tx.OnCommit(func() { s.notify(ch) })
+		}
+		if err := tx.Put(bucketExecutors, exec.PrincipalID, st); err != nil {
+			return err
+		}
+		if err := noteAcknowledged(tx, exec.Target, ack.SetRevision); err != nil {
+			return err
+		}
+		// What this executor enforces is now its new instance and set
+		// revision: verifications of the former scope are retired.
+		out.Stale, err = s.retireStale(tx, exec.Target)
+		return err
 	})
 	return out, err
 }
@@ -190,7 +262,12 @@ func (s *Service) MarkUnacknowledged() (int, error) {
 			dispatchedAt := lastTransitionAt(tx, rec, contract.StateDispatched)
 			if !dispatchedAt.IsZero() && now.Sub(dispatchedAt) > AckTimeout {
 				n++
-				return s.transition(tx, rec, contract.StateOutcomeUnknown, "platform", "no executor acknowledgment within ack timeout")
+				reason := "no executor acknowledgment within ack timeout"
+				if rec.Rollout != nil && rec.Rollout.Mode == contract.RolloutMembership {
+					markUnknown(rec.Rollout)
+					reason = fmt.Sprintf("%d of %d eligible executors acknowledged within ack timeout", rec.Rollout.Applied, rec.Rollout.Eligible)
+				}
+				return s.transition(tx, rec, contract.StateOutcomeUnknown, "platform", reason)
 			}
 			return nil
 		})
@@ -262,12 +339,38 @@ func PolicyOfTx(tx *store.Tx, a contract.Action) (contract.GatewayPolicy, bool, 
 }
 
 // RecordVerification stores an independent verification result and moves
-// applied/verified controls to verified or verification_failed.
-func (s *Service) RecordVerification(id string, v contract.Verification, release bool) error {
-	return s.store.Update(func(tx *store.Tx) error {
+// applied/verified controls to verified or verification_failed. The result
+// is fenced in the same transaction: if the rollout it observed (its scope)
+// is no longer the action's current one (membership generation, eligible
+// executors, an executor instance or acknowledged effective policy, or the
+// policy revision changed while probes ran), it is kept as
+// superseded_verification, changes no state, and requeue reports that the
+// current scope still needs verifying.
+func (s *Service) RecordVerification(id string, v contract.Verification, release bool) (requeue bool, err error) {
+	err = s.store.Update(func(tx *store.Tx) error {
 		rec, err := getAction(tx, id)
 		if err != nil || rec == nil {
 			return err
+		}
+		cur, err := VerificationScope(tx, rec.Action)
+		if err != nil {
+			return err
+		}
+		change := v.Scope.ScopeChange(cur)
+		if !release && !isApplied(rec.State) {
+			// Revoked, expired or re-dispatched while the probes ran: the
+			// rollout the result describes is no longer in force.
+			change = "the control is now " + rec.State
+		}
+		if change != "" && v.State != "not_applicable" {
+			v.Note = prefixNote("superseded before it was recorded: "+change, v.Note)
+			rec.SupersededVerification = &v
+			if release {
+				requeue = rec.State == contract.StateReverted || rec.State == contract.StateExpired
+			} else {
+				requeue = isApplied(rec.State)
+			}
+			return putAction(tx, rec)
 		}
 		if release {
 			rec.ReleaseVerification = &v
@@ -282,4 +385,5 @@ func (s *Service) RecordVerification(id string, v contract.Verification, release
 		}
 		return putAction(tx, rec)
 	})
+	return requeue, err
 }

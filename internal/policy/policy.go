@@ -1,10 +1,12 @@
-// Package policy evaluates compiled metadata predicates
-// (drost.sentry.metadata-predicate.v1) against a request. The same code runs
-// in the gateway request path and in the platform's impact preview, so a
-// preview and the enforcing gateway can never disagree about what matches.
+// Package policy evaluates compiled predicates
+// (drost.sentry.metadata-predicate.v1 and request-predicate.v2) against a
+// request. The same code runs in the gateway request path and in the
+// platform's impact preview, so a preview and the enforcing gateway can never
+// disagree about what matches.
 //
-// Evaluation is bounded and linear: no regular expressions, no code, no
-// network or storage access.
+// Metadata evaluation is bounded and linear: no regular expressions, no
+// code, no network or storage access. A body clause is evaluated by package
+// bodymatch over the inspected body prefix the caller supplies.
 package policy
 
 import (
@@ -12,8 +14,10 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"net/http"
+	"net/netip"
 	"strings"
 
+	"github.com/drost-ai/sentry/internal/bodymatch"
 	"github.com/drost-ai/sentry/internal/contract"
 )
 
@@ -23,12 +27,45 @@ type Request struct {
 	Path    contract.PathResult
 	Query   contract.QueryResult
 	Headers http.Header
+	Client  Client
+	// Body is the inspected request body; nil when it was not inspected,
+	// which makes a body clause indeterminate (not_inspected).
+	Body *bodymatch.Body
+}
+
+// Client is the qualified client network source of a request, as resolved
+// under a trust rule. An unresolved client never matches a source clause.
+type Client struct {
+	Resolved      bool
+	Addr          netip.Addr
+	TrustRule     string
+	TrustRevision int
+}
+
+// ClientOf converts a recorded client identity.
+func ClientOf(id contract.ClientIdentity) Client {
+	c := Client{TrustRule: id.TrustRule, TrustRevision: id.TrustRevision}
+	if c.TrustRevision == 0 {
+		c.TrustRevision = 1 // v1 records: direct-edge-v1 revision 1
+	}
+	if a, err := netip.ParseAddr(id.IP); err == nil && id.Resolved() {
+		c.Resolved, c.Addr = true, a.Unmap()
+	}
+	return c
 }
 
 // FromHTTP builds the canonical view from a parsed request.
 func FromHTTP(method, requestURI string, headers http.Header) Request {
 	rawPath, rawQuery, _ := contract.RequestTargetPath(requestURI)
 	return Request{Method: method, Path: contract.CanonicalPath(rawPath), Query: contract.CanonicalQuery(rawQuery), Headers: headers}
+}
+
+// FromRecord builds the canonical view of a recorded transaction, including
+// its client identity as resolved when it was recorded.
+func FromRecord(h *contract.HTTPTransaction) Request {
+	r := FromHTTP(h.Request.Method, h.Request.RequestURI, http.Header(h.Request.Headers))
+	r.Client = ClientOf(h.ClientIdentity)
+	return r
 }
 
 // Outcome of evaluating one compiled match.
@@ -40,9 +77,54 @@ const (
 	Indeterminate
 )
 
-// Evaluate returns the raw outcome; ApplyIndeterminate turns Indeterminate
-// into a decision using the policy's declared on_indeterminate.
+// Detail is an evaluation together with the body clause's own result.
+type Detail struct {
+	Outcome Outcome
+	// Body is the body clause's result; nil when the policy has no body
+	// clause or its metadata clauses already ruled the request out.
+	Body *bodymatch.Result
+	// BodyPassed: the body was indeterminate and the clause's
+	// on_indeterminate is pass, so the policy does not apply.
+	BodyPassed bool
+}
+
+// Evaluate returns the raw outcome; Matches turns Indeterminate into a
+// decision using the policy's declared on_indeterminate.
 func Evaluate(m *contract.CompiledMatch, r *Request) Outcome {
+	return EvaluateDetail(m, r).Outcome
+}
+
+// EvaluateDetail evaluates the metadata clauses and then, unless they ruled
+// the request out, the body clause. A body clause that is indeterminate
+// makes the policy indeterminate, except that on_indeterminate pass makes it
+// not apply.
+func EvaluateDetail(m *contract.CompiledMatch, r *Request) Detail {
+	out := MetadataOutcome(m, r)
+	if out == NoMatch || m.Body == nil {
+		return Detail{Outcome: out}
+	}
+	res := bodymatch.Result{Outcome: contract.InspectIndeterminate, Reason: contract.InspectNotInspected}
+	if r.Body != nil {
+		if bm, err := bodymatch.For(m.Body); err == nil {
+			res = bm.Match(r.Body)
+		}
+	}
+	d := Detail{Outcome: out, Body: &res}
+	switch res.Outcome {
+	case contract.InspectNoMatch:
+		d.Outcome = NoMatch
+	case contract.InspectIndeterminate:
+		if m.Body.OnIndeterminate == contract.BodyIndeterminatePass {
+			d.Outcome, d.BodyPassed = NoMatch, true
+		} else {
+			d.Outcome = Indeterminate
+		}
+	}
+	return d
+}
+
+// MetadataOutcome evaluates every clause except the body clause.
+func MetadataOutcome(m *contract.CompiledMatch, r *Request) Outcome {
 	indeterminate := false
 	if len(m.Methods) > 0 {
 		found := false
@@ -79,10 +161,39 @@ func Evaluate(m *contract.CompiledMatch, r *Request) Outcome {
 			}
 		}
 	}
+	if m.Source != nil {
+		switch sourceMatches(m.Source, r.Client) {
+		case NoMatch:
+			return NoMatch
+		case Indeterminate:
+			indeterminate = true
+		}
+	}
 	if indeterminate {
 		return Indeterminate
 	}
 	return Match
+}
+
+// sourceMatches evaluates a source clause. An unresolved client never
+// matches: a known proxy is never blocked for a missing assertion, and an
+// exemption never widens access on unresolved input. A client resolved
+// under another trust rule or revision (recorded evidence after a trust
+// change) is indeterminate; a gateway never installs a source clause bound
+// to a trust rule other than its own.
+func sourceMatches(s *contract.CompiledSource, c Client) Outcome {
+	if !c.Resolved {
+		return NoMatch
+	}
+	if c.TrustRule != s.TrustRule || c.TrustRevision != s.TrustRevision {
+		return Indeterminate
+	}
+	for _, p := range s.Prefixes {
+		if pfx, err := netip.ParsePrefix(p); err == nil && pfx.Contains(c.Addr) {
+			return Match
+		}
+	}
+	return NoMatch
 }
 
 // Matches applies on_indeterminate and reports whether the policy applies.

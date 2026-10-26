@@ -1,0 +1,73 @@
+{
+  "format": "drost.sentry.observation.v1",
+  "evidence_id": "ev1_14a550ec3c899c352452d43eece2c105",
+  "identity": {
+    "installation": "local-test",
+    "target": "demo-web",
+    "producer": "gw-1",
+    "epoch": "bro7krnzh5g2pmbufwlfihye3u",
+    "sequence": 1
+  },
+  "kind": "http_transaction",
+  "target": "demo-web",
+  "observed_at": "2026-10-25T20:56:29.804788Z",
+  "completed_at": "2026-10-25T20:56:29.812336Z",
+  "durability": {
+    "state": "local_durable",
+    "archive": "local_only",
+    "producer_sealed_at": "2026-10-25T20:56:29.824619Z",
+    "local_durable_at": "2026-10-25T20:56:29.890081Z"
+  },
+  "completeness": {
+    "status": "complete"
+  },
+  "capture_policy": {
+    "profile": "semantic_full",
+    "failure_policy": "availability_preferred",
+    "digest": "69865b25bca3832b444dada71ebdac613edc9e216b9c111b1c2b6f140eb03f64"
+  },
+  "source": {
+    "key": "peer:127.0.0.1",
+    "peer_ip": "127.0.0.1",
+    "resolution": "direct",
+    "forwarded_claims_present": true,
+    "forwarded_claim_headers": 1
+  },
+  "http": {
+    "method": "POST",
+    "proto": "HTTP/1.1",
+    "scheme": "http",
+    "route_ids": [
+      "api",
+      "search"
+    ],
+    "path_handle": "mh_or5abllq5xi5qzuh4jzabx4vem",
+    "path_determinate": true,
+    "status": 200,
+    "response_origin": "upstream",
+    "disposition": "forwarded",
+    "upstream_attempted": true,
+    "policy_matches": [],
+    "request_body": {
+      "declared_length": 16,
+      "received_bytes": 16,
+      "forwarded_bytes": 16,
+      "retained_bytes": 16,
+      "complete": true,
+      "termination": "eof"
+    },
+    "response_body": {
+      "declared_length": 31,
+      "received_bytes": 31,
+      "forwarded_bytes": 31,
+      "retained_bytes": 31,
+      "complete": true,
+      "termination": "eof"
+    },
+    "upgraded": false,
+    "tls": false,
+    "duration_ms": 7
+  },
+  "verification_probe": false,
+  "journal_sequence": 5
+}

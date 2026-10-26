@@ -16,7 +16,7 @@ import (
 )
 
 func main() {
-	cli.Main("drostctl", []cli.Command{{Name: "local", Summary: "manage a local foundation from a profile (validate|plan|apply|start|stop|restart|status|verify|recover)", Run: local}})
+	cli.Main("drostctl", []cli.Command{{Name: "local", Summary: "manage a local foundation from a profile (validate|plan|apply|start|stop|restart|status|verify|recover|restoration)", Run: local}})
 }
 
 const usage = `usage: drostctl local <command> -profile <profile.json> [flags]
@@ -31,6 +31,15 @@ commands:
   status     processes, drift and platform health (JSON)
   verify     send a marked synthetic request and confirm capture end to end (JSON)
   recover    operator recovery: -op stop-new-actions|resume-actions|revoke-controls|restore-policy-set -reason text [-set-revision N]
+  restoration  emergency restoration around failed gateways (docs/gateway-policies.md):
+             -op preflight                      the emergency key check to compare with the path executor's
+             -op start -gateways a,b -reason text [-duration S] -out FILE   writes the activation to FILE
+             -op end -id er_... -reason text -out FILE                       writes the retirement to FILE
+             -op reissue -id er_... -reason text -out FILE                   writes the current token again (audited)
+             -op confirm -id er_... -receipt FILE                            records the path's closure receipt
+             -op list
+             start, end and reissue keep FILE.pending until FILE is written; if one is
+             interrupted, run the same command again to complete it
 `
 
 func local(args []string, stdout, stderr io.Writer) error {
@@ -43,12 +52,16 @@ func local(args []string, stdout, stderr io.Writer) error {
 	flags.SetOutput(stderr)
 	profilePath := flags.String("profile", "", "local profile file")
 	planIn := flags.String("plan", "", "reviewed plan file (apply)")
-	planOut := flags.String("out", "", "write the plan to this file (plan)")
+	planOut := flags.String("out", "", "write the plan (plan) or the restoration token (restoration start, end, reissue) to this file")
 	autoApprove := flags.Bool("auto-approve", false, "apply the freshly computed plan without a saved review (apply)")
 	reader := flags.String("reader", "reader", "client principal used by verify")
 	op := flags.String("op", "", "recovery operation (recover)")
 	reason := flags.String("reason", "", "audited reason (recover)")
 	setRev := flags.Uint64("set-revision", 0, "policy set revision to restore (recover restore-policy-set)")
+	gateways := flags.String("gateways", "", "failed gateways, comma separated (restoration start)")
+	duration := flags.Int("duration", 600, "restoration duration in seconds, 60 to 14400 (restoration start)")
+	restID := flags.String("id", "", "restoration ID (restoration end, reissue, confirm)")
+	receipt := flags.String("receipt", "", "file holding the path executor's closure receipt (restoration confirm)")
 	if err := flags.Parse(args[1:]); err != nil {
 		return fmt.Errorf("%w: %v", cli.ErrUsage, err)
 	}
@@ -138,6 +151,19 @@ func local(args []string, stdout, stderr io.Writer) error {
 			return err
 		}
 		return json.NewEncoder(stdout).Encode(res)
+	case "restoration":
+		if *op == "" {
+			return fmt.Errorf("%w: restoration needs -op", cli.ErrUsage)
+		}
+		o := localctl.RestorationOptions{Reason: *reason, DurationSeconds: *duration, ID: *restID, Out: *planOut, ReceiptFile: *receipt}
+		if *gateways != "" {
+			o.Gateways = strings.Split(*gateways, ",")
+		}
+		res, err := localctl.Restoration(p, *op, o)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(stdout).Encode(res)
 	}
 	fmt.Fprint(stderr, usage)
 	return fmt.Errorf("%w: unknown local command %q", cli.ErrUsage, sub)
@@ -161,8 +187,32 @@ func printPlan(w io.Writer, plan *localctl.Plan) {
 		}
 		sort.Strings(names)
 		for _, name := range names {
-			fmt.Fprintf(w, "executes %s sha256:%s\n", name, set[name][:16])
+			verb, digest := "executes", set[name]
+			if strings.HasPrefix(name, "tls_") {
+				verb = "binds"
+			}
+			if len(digest) == 64 {
+				digest = "sha256:" + digest[:16]
+			}
+			fmt.Fprintf(w, "%s %s %s\n", verb, name, digest)
 		}
+	}
+	if e := plan.Edge; e != nil {
+		fmt.Fprintf(w, "edge profile %s; clients connect to %s\n", e.Profile, e.ClientsConnect)
+		for _, section := range []struct {
+			name string
+			m    any
+		}{{"tls", e.TLS}, {"trust", e.Trust}, {"protocols", e.Protocols}, {"body inspection", e.Inspection}, {"two-source", e.TwoSource}, {"gateways", e.Gateways}} {
+			data, _ := json.Marshal(section.m)
+			if string(data) != "null" && string(data) != "{}" {
+				fmt.Fprintf(w, "  %s: %s\n", section.name, data)
+			}
+		}
+		fmt.Fprintf(w, "  capture failure policy: %s; live publication: %s\n", e.CaptureFailure, e.Live)
+		for _, r := range e.Recovery {
+			fmt.Fprintf(w, "  recovery: %s\n", r)
+		}
+		fmt.Fprintf(w, "  bypass: %s\n", e.Bypass)
 	}
 	for _, pp := range plan.Processes {
 		fmt.Fprintf(w, "process %s: %s %s (listen %s)\n", pp.Name, pp.Binary, strings.Join(pp.Args, " "), strings.Join(pp.Listen, ","))

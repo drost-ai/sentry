@@ -1,0 +1,88 @@
+{
+  "$defs": {
+    "Endpoint": {
+      "additionalProperties": false,
+      "properties": {
+        "address": {
+          "maxLength": 255,
+          "type": "string"
+        },
+        "assertions": {
+          "additionalProperties": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "maxProperties": 8,
+          "type": "object"
+        },
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        },
+        "ready": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "address",
+        "id",
+        "ready"
+      ],
+      "type": "object"
+    },
+    "EndpointSnapshot": {
+      "additionalProperties": false,
+      "properties": {
+        "endpoints": {
+          "items": {
+            "$ref": "#/$defs/Endpoint"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "type": "array"
+        },
+        "format": {
+          "enum": [
+            "drost.sentry.endpoint-snapshot.v1"
+          ],
+          "type": "string"
+        },
+        "generated_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "max_age_seconds": {
+          "maximum": 604800,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "revision": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "source": {
+          "enum": [
+            "static"
+          ],
+          "type": "string"
+        },
+        "target": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "endpoints",
+        "format",
+        "generated_at",
+        "revision",
+        "source",
+        "target"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:drost:sentry:schema:endpoint-snapshot.v1",
+  "$ref": "#/$defs/EndpointSnapshot",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

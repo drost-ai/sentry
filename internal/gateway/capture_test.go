@@ -32,12 +32,22 @@ import (
 	"github.com/drost-ai/sentry/internal/testenv"
 )
 
+// recordCache holds records already read, by environment and evidence ID:
+// committed records are immutable, and helpers that scan the journal for a
+// marker would otherwise reopen every record on every poll.
+var recordCache sync.Map
+
 func record(t *testing.T, env *testenv.Env, id string) *contract.ProducerRecord {
 	t.Helper()
+	key := fmt.Sprintf("%p/%s", env, id)
+	if rec, ok := recordCache.Load(key); ok {
+		return rec.(*contract.ProducerRecord)
+	}
 	rec, _, err := env.Store().RawRecord(id)
 	if err != nil {
 		t.Fatal(err)
 	}
+	recordCache.Store(key, rec)
 	return rec
 }
 
@@ -419,15 +429,26 @@ func TestProducerOutageAndLostReceiptDoNotDuplicate(t *testing.T) {
 	if env.Gateway.Producer.Stats.Duplicates.Load() != 1 {
 		t.Fatalf("duplicates = %d", env.Gateway.Producer.Stats.Duplicates.Load())
 	}
-	// Restarting the gateway re-delivers nothing.
+	// Restarting the gateway re-delivers nothing. Only transactions are
+	// counted: a keep-alive connection the client dialed but never used is
+	// recorded as a no_request connection when the gateway stops.
 	env.StopGateway()
 	env.StartGateway()
 	time.Sleep(500 * time.Millisecond)
-	if n := len(env.Events(contract.EventObservationRecorded)); n != 5 {
-		t.Fatalf("gateway restart duplicated observations: %d", n)
+	transactions, kinds := 0, map[string]int{}
+	for _, ev := range env.Events(contract.EventObservationRecorded) {
+		rec := record(t, env, ev.Subject.ID)
+		kinds[rec.Kind]++
+		if rec.Kind == contract.KindHTTPTransaction {
+			transactions++
+		}
+	}
+	if transactions != 5 {
+		t.Fatalf("gateway restart duplicated observations: %d transactions (%v)", transactions, kinds)
 	}
 	state, _ := env.Client("gw-1-producer").ProducerState(t.Context())
-	if len(state.Epochs) != 1 || state.Epochs[0].CommittedCount != 5 || state.Epochs[0].LastSequence != 5 {
+	committed := uint64(transactions + kinds[contract.KindConnection])
+	if len(state.Epochs) != 1 || state.Epochs[0].CommittedCount != committed || state.Epochs[0].LastSequence != committed {
 		t.Fatalf("producer state %+v", state)
 	}
 }

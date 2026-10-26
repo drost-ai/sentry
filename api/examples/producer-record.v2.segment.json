@@ -1,0 +1,13 @@
+{
+  "format": "drost.sentry.producer-record.v2",
+  "identity": {"installation": "local-demo", "target": "demo-web", "producer": "gw-1", "epoch": "aaaaaaaaaaaaaaaaaaaaaaaaaa", "sequence": 45},
+  "kind": "stream_segment",
+  "capture_policy": {"profile": "semantic_full", "failure_policy": "availability_preferred", "digest": "0000000000000000000000000000000000000000000000000000000000000000"},
+  "observed_at": "2026-10-25T20:00:01.000Z",
+  "completed_at": "2026-10-25T20:00:01.500Z",
+  "sealed_at": "2026-10-25T20:00:01.503Z",
+  "completeness": {"status": "complete"},
+  "segment": {"request_id": "rq_aaaaaaaaaaaaaaaaaaaaaaaaab", "part": "response_body", "index": 0, "offset": 0, "length": 65536,
+    "sha256": "3333333333333333333333333333333333333333333333333333333333333333", "open_record_sequence": 44, "first_byte_at": "2026-10-25T20:00:01.000Z"},
+  "blobs": [{"part": "response_body", "sha256": "3333333333333333333333333333333333333333333333333333333333333333", "size": 65536}]
+}

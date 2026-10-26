@@ -32,6 +32,7 @@ const (
 	bucketPreviews    = "impact_previews"
 	bucketRemovals    = "action_removals"
 	bucketMigrations  = "action_migrations"
+	bucketBodyPreview = "body_preview_rate"
 	defaultDenyStatus = 403
 )
 
@@ -60,12 +61,16 @@ type policyHead struct {
 type setState struct {
 	Revision  uint64    `json:"revision"`
 	UpdatedAt time.Time `json:"updated_at"`
+	// Acked is the newest revision any executor of the target acknowledged.
+	Acked uint64 `json:"acked_revision,omitempty"`
 }
 
 type setSnapshot struct {
 	Revision uint64           `json:"revision"`
 	At       time.Time        `json:"at"`
 	Policies []snapshotPolicy `json:"policies"`
+	// Effect is the revision's effective-policy digest (contract.EffectDigest).
+	Effect string `json:"effect,omitempty"`
 }
 
 type snapshotPolicy struct {
@@ -212,6 +217,21 @@ func (s *Service) transition(tx *store.Tx, rec *actionRecord, to, actor, reason 
 	if err := tx.Put(bucketEvents, fmt.Sprintf("%s\x00%08d", rec.ActionID, rec.EventSeq), ev); err != nil {
 		return err
 	}
+	switch {
+	case to == contract.StateAuthorized && rec.Rollout == nil:
+		m, err := Membership(tx, rec.Target)
+		if err != nil {
+			return err
+		}
+		rec.Rollout = newRollout(m)
+	case to == contract.StateRevoking && rec.Rollout != nil && rec.Rollout.Mode == contract.RolloutMembership:
+		for i := range rec.Rollout.Executors {
+			if rec.Rollout.Executors[i].State != contract.ExecRemoved {
+				rec.Rollout.Executors[i].State = contract.ExecRemovalPending
+			}
+		}
+		count(rec.Rollout)
+	}
 	if contract.IsTerminalState(to) || to == contract.StateRevoking {
 		if rec.EndedAt == nil && contract.IsTerminalState(to) {
 			rec.EndedAt = &now
@@ -232,6 +252,11 @@ func (s *Service) transition(tx *store.Tx, rec *actionRecord, to, actor, reason 
 		}
 	} else if from == contract.StateRevoking {
 		if err := tx.Delete(bucketRemovals, removal); err != nil {
+			return err
+		}
+	}
+	if to == contract.StateReverted {
+		if err := s.watchRelease(tx, rec); err != nil {
 			return err
 		}
 	}
@@ -261,13 +286,18 @@ func (s *Service) bumpSet(tx *store.Tx, target string, ch changed) (uint64, erro
 		return 0, err
 	}
 	snap := setSnapshot{Revision: st.Revision, At: st.UpdatedAt, Policies: []snapshotPolicy{}}
+	var active []*actionRecord
 	err := s.forActive(tx, target, func(rec *actionRecord) error {
 		if rec.PolicyID != "" {
 			snap.Policies = append(snap.Policies, snapshotPolicy{PolicyID: rec.PolicyID, Revision: rec.PolicyRevision, ActionID: rec.ActionID})
+			active = append(active, rec)
 		}
 		return nil
 	})
 	if err != nil {
+		return 0, err
+	}
+	if snap.Effect, err = effectivePolicy(tx, target, active); err != nil {
 		return 0, err
 	}
 	if err := tx.Put(bucketSetHistory, fmt.Sprintf("%s\x00%016x", target, st.Revision), snap); err != nil {
@@ -337,6 +367,34 @@ func (s *Service) Preview(p contract.Principal, req contract.PreviewRequest) (co
 				return err
 			}
 		}
+		// Previewing a source or body clause needs the same clause
+		// capability as acting with it: a preview reports match counts.
+		pred := req.Deny
+		if req.Exemption != nil {
+			pred = &req.Exemption.Predicate
+		}
+		if pred != nil {
+			if apiErr := clausesImplemented(pred); apiErr != nil {
+				return apiErr
+			}
+		}
+		if pred != nil && pred.Source != nil {
+			if _, err := scope.RequireCapability(req.Target, contract.CapSourcePredicate); err != nil {
+				return err
+			}
+		}
+		if pred != nil && pred.Body != nil {
+			g, err := scope.RequireCapability(req.Target, contract.CapBodyPredicate)
+			if err != nil {
+				return err
+			}
+			if apiErr := bodyBound(g, pred); apiErr != nil {
+				return apiErr
+			}
+			if err := s.bodyPreviewRate(tx, req.Target, now); err != nil {
+				return err
+			}
+		}
 		cfg, err := targets.Get(tx, req.Target)
 		if err != nil {
 			return err
@@ -356,6 +414,75 @@ func (s *Service) Preview(p contract.Principal, req contract.PreviewRequest) (co
 		return tx.Put(bucketPreviews, out.PreviewID, storedPreview{ImpactPreview: out, Principal: p.PrincipalID})
 	})
 	return out, err
+}
+
+// bodyPreviewRate limits body-clause previews per target and hour, across
+// all clients (body_inspection.max_body_previews_per_hour; 0 allows none).
+// A preview reports how many recorded bodies a literal or pattern matches,
+// so unbounded previews would be a guessing oracle for body contents.
+func (s *Service) bodyPreviewRate(tx *store.Tx, target string, now time.Time) error {
+	cfg, err := targets.Get(tx, target)
+	if err != nil {
+		return err
+	}
+	insp := cfg.Inspection()
+	if insp == nil {
+		return nil // compilation refuses the clause for this target
+	}
+	limit, n := insp.MaxBodyPreviewsPerHour, 0
+	tx.ForEach(bucketBodyPreview, target+"\x00", target+"\x00"+store.TimeKey(now.Add(-time.Hour)), func(string, []byte) error {
+		n++
+		return nil
+	})
+	if n >= limit {
+		return contract.Errorf(contract.ErrRateExceeded, "target allows %d body-clause previews per hour across all clients", limit)
+	}
+	return tx.PutRaw(bucketBodyPreview, target+"\x00"+store.TimeKey(now)+"\x00"+newSalt(), []byte{1})
+}
+
+// clauseCapabilities checks the capabilities source and body clauses need
+// beyond the action type's own.
+func clauseCapabilities(g contract.Grant, p *contract.RequestPredicate) *contract.APIError {
+	if p == nil {
+		return nil
+	}
+	if apiErr := clausesImplemented(p); apiErr != nil {
+		return apiErr
+	}
+	if p.Source != nil && !g.Has(contract.CapSourcePredicate) {
+		return contract.Errorf(contract.ErrCapabilityNotGranted, "a source clause requires %s", contract.CapSourcePredicate)
+	}
+	if p.Body != nil && !g.Has(contract.CapBodyPredicate) {
+		return contract.Errorf(contract.ErrCapabilityNotGranted, "a body clause requires %s", contract.CapBodyPredicate)
+	}
+	return bodyBound(g, p)
+}
+
+// bodyBound checks a body clause's inspection bound against the grant.
+func bodyBound(g contract.Grant, p *contract.RequestPredicate) *contract.APIError {
+	if p.Body != nil && p.Body.MaxInspectBytes > g.Constraints.MaxBodyInspectBytes {
+		return contract.Errorf(contract.ErrGrantScope, "max_inspect_bytes %d exceeds the grant's max_body_inspect_bytes %d", p.Body.MaxInspectBytes, g.Constraints.MaxBodyInspectBytes)
+	}
+	return nil
+}
+
+// clausesImplemented refuses clauses this build cannot execute, before any
+// grant check, so the caller learns the platform cannot do it at all.
+func clausesImplemented(p *contract.RequestPredicate) *contract.APIError {
+	var apiErr *contract.APIError
+	if p.Source != nil {
+		if err := contract.RequireCapability("actions.source_predicate"); err != nil {
+			errors.As(err, &apiErr)
+			return apiErr
+		}
+	}
+	if p.Body != nil {
+		if err := contract.RequireCapability("actions.body_content_patch"); err != nil {
+			errors.As(err, &apiErr)
+			return apiErr
+		}
+	}
+	return nil
 }
 
 func capabilityFor(actionType string) string {
@@ -569,6 +696,9 @@ func (s *Service) authorize(tx *store.Tx, p contract.Principal, rec *actionRecor
 		return contract.Errorf(contract.ErrDurationExceeded, "duration %ds exceeds the grant's %ds", req.DurationSeconds, grant.Constraints.MaxDurationSeconds)
 	}
 	pred := req.Predicate()
+	if apiErr := clauseCapabilities(grant, pred); apiErr != nil {
+		return apiErr
+	}
 	if pred.Conditions() > grant.Constraints.MaxPredicateConditions {
 		return contract.Errorf(contract.ErrPolicyInvalid, "predicate has %d clauses; the grant allows %d", pred.Conditions(), grant.Constraints.MaxPredicateConditions)
 	}
@@ -811,6 +941,9 @@ func checkEvidence(tx *store.Tx, grant contract.Grant, req *contract.ActionReque
 		if !found || obs.Target != req.Target {
 			return contract.Errorf(contract.ErrCitationInvalid, "citation is not evidence of this target").WithDetail("evidence_id", id)
 		}
+		if openEvidence(tx, obs) && grant.Constraints.Finality() != "open" {
+			return contract.Errorf(contract.ErrEvidenceNotFinal, "cited evidence belongs to a transaction that is still open; the grant requires final evidence (min_evidence_finality: open allows it)").WithDetail("evidence_id", id)
+		}
 		switch grant.Constraints.MinEvidenceDurability {
 		case "remote_committed":
 			if obs.Durability.Archive != "remote_committed" {
@@ -829,6 +962,19 @@ func checkEvidence(tx *store.Tx, grant contract.Grant, req *contract.ActionReque
 		return contract.Errorf(contract.ErrEvidenceStale, "newest cited evidence is older than the grant's %ds", grant.Constraints.MaxEvidenceAgeSeconds)
 	}
 	return nil
+}
+
+// openEvidence reports whether an observation is semantically partial: an
+// open-stage record, or a segment of a transaction that has not ended.
+func openEvidence(tx *store.Tx, obs contract.Observation) bool {
+	switch {
+	case obs.Stage == contract.StageOpen:
+		return true
+	case obs.Kind == contract.KindStreamSegment && obs.Segment != nil:
+		e, err := tx.Transaction(obs.Target, obs.Segment.RequestID)
+		return err != nil || e == nil || e.State == store.TxOpen
+	}
+	return false
 }
 
 // checkIncident is an admission-time check: a control authorized against the
@@ -1138,7 +1284,9 @@ func (s *Service) ExpireDue() (int, error) {
 
 // backfillRemovals indexes revoking actions recorded before the removal
 // index existed. They carry no removal revision, so no receipt can confirm
-// their removal; they end at lease expiry. It runs once per process.
+// their removal; they end at lease expiry. It also puts reverted controls
+// whose lease has not ended, recorded before the release watch existed,
+// under that watch (see retireStale). It runs once per process.
 func (s *Service) backfillRemovals(tx *store.Tx) error {
 	if s.backfilled.Load() {
 		return nil
@@ -1154,6 +1302,26 @@ func (s *Service) backfillRemovals(tx *store.Tx) error {
 			return err
 		}
 		if err := tx.PutRaw(bucketMigrations, "removal-index", []byte("1")); err != nil {
+			return err
+		}
+	}
+	if tx.GetRaw(bucketMigrations, "release-watch") == nil {
+		var reverted []*actionRecord
+		if err := tx.ForEach(bucketByTarget, "", "", func(k string, _ []byte) error {
+			rec, err := getAction(tx, k[strings.IndexByte(k, 0)+1:])
+			if err == nil && rec != nil && rec.State == contract.StateReverted {
+				reverted = append(reverted, rec)
+			}
+			return err
+		}); err != nil {
+			return err
+		}
+		for _, rec := range reverted {
+			if err := s.watchRelease(tx, rec); err != nil {
+				return err
+			}
+		}
+		if err := tx.PutRaw(bucketMigrations, "release-watch", []byte("1")); err != nil {
 			return err
 		}
 	}

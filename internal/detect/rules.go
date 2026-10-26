@@ -26,9 +26,13 @@ const RuleSetVersion = "drost.sentry.http-rules.v1"
 // Input is one decoded observation as rules see it. Rules receive bounded
 // prefixes of bodies (features.BodyInspectBytes), never whole bodies.
 type Input struct {
-	EvidenceID         string
-	Target             string
-	SourceKey          string
+	EvidenceID string
+	Target     string
+	SourceKey  string
+	RequestID  string // Sentry request ID (v2); stages of one transaction share it
+	// Partial marks input from a transaction still open (an open-stage
+	// record or a segment): bodies hold only what had arrived.
+	Partial            bool
 	ObservedAt         time.Time
 	LocalDurableAt     time.Time
 	Method             string

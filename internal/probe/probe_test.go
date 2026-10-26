@@ -82,3 +82,32 @@ func FuzzVerifyRejectsForgedHeaders(f *testing.F) {
 		}
 	})
 }
+
+// A v2 probe carries an assumed source covered by the MAC: changing the
+// source, or presenting it as v1, fails authentication.
+func TestProbeWithAssumedSource(t *testing.T) {
+	k := key(t)
+	c := NewChecker(k, "demo-web")
+	id := contract.NewID("pb")
+	h := SignWithSource(k, id, "deny", "GET", "/api/items/1", "demo-web", "198.51.100.7", time.Now())
+	p, err := c.Verify(h, "GET", "/api/items/1")
+	if err != nil || p.AssumedSource != "198.51.100.7" || p.ProbeID != id {
+		t.Fatalf("valid v2 probe: %+v %v", p, err)
+	}
+	parts := strings.Split(SignWithSource(k, contract.NewID("pb"), "deny", "GET", "/api/items/1", "demo-web", "198.51.100.7", time.Now()), ".")
+	parts[4] = "198_51_100_8"
+	if _, err := c.Verify(strings.Join(parts, "."), "GET", "/api/items/1"); err != ErrForged {
+		t.Fatalf("changed source: %v", err)
+	}
+	parts = strings.Split(SignWithSource(k, contract.NewID("pb"), "deny", "GET", "/api/items/1", "demo-web", "198.51.100.7", time.Now()), ".")
+	v1 := strings.Join([]string{"v1", parts[1], parts[2], parts[3], parts[5]}, ".")
+	if _, err := c.Verify(v1, "GET", "/api/items/1"); err != ErrForged {
+		t.Fatalf("v2 MAC presented as v1: %v", err)
+	}
+	for _, bad := range []string{"2001_db8__1", "999_1_1_1", "", "198_51_100_007"} {
+		parts[4] = bad
+		if _, err := c.Verify(strings.Join(parts, "."), "GET", "/api/items/1"); err != ErrMalformed {
+			t.Errorf("source %q: %v", bad, err)
+		}
+	}
+}

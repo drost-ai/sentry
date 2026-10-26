@@ -33,6 +33,9 @@ const (
 	PurposeMAC    = "drost.sentry.catalog-mac.v1"
 	PurposeHandle = "drost.sentry.match-handle.v1"
 	PurposeProbe  = "drost.sentry.probe-mac.v1"
+	// PurposeActivation authenticates emergency restoration activations
+	// (a separate key file shared only with the pre-staged path).
+	PurposeActivation = "drost.sentry.emergency-activation.v1"
 )
 
 // Key is a loaded 256-bit master key. Subkeys are derived on load.
@@ -119,7 +122,7 @@ func NewKey(master []byte) (*Key, error) {
 		return nil, errors.New("master key must be 32 bytes")
 	}
 	k := &Key{id: keyID(master), derived: map[string][]byte{}}
-	for _, purpose := range []string{PurposeWrap, PurposeMAC, PurposeHandle, PurposeProbe} {
+	for _, purpose := range []string{PurposeWrap, PurposeMAC, PurposeHandle, PurposeProbe, PurposeActivation} {
 		sub, err := hkdf.Key(sha256.New, master, nil, purpose, 32)
 		if err != nil {
 			return nil, err

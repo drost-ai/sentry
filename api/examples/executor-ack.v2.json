@@ -1,0 +1,12 @@
+{
+  "format": "drost.sentry.executor-ack.v2",
+  "target": "demo-web",
+  "set_revision": 9,
+  "applied_at": "2026-10-25T20:00:03Z",
+  "gateway_clock": "2026-10-25T20:00:03Z",
+  "results": [{"policy_id": "po_aaaaaaaaaaaaaaaaaaaaaaaaaa", "revision": 1, "action_id": "ac_aaaaaaaaaaaaaaaaaaaaaaaaaa", "result": "applied"}],
+  "instance": {"lineage": "dddddddddddddddddddddddddd", "counter": 4},
+  "membership_generation": 2,
+  "trust_rule": "edge-l7",
+  "trust_revision": 1
+}

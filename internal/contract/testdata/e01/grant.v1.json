@@ -1,0 +1,31 @@
+{
+  "grant_id": "gr_5kfu2qadqjqjidmtvp34e33fyy",
+  "revision": 1,
+  "status": "active",
+  "issued_by": "pr_cl4ie6yktqfwnbpre2iggv64sa",
+  "issued_at": "2026-10-25T20:56:29.772386Z",
+  "principal": "pr_xklfbncyeldmqau2xd55s72xta",
+  "targets": [
+    "demo-web"
+  ],
+  "capabilities": [
+    "assessment.submit",
+    "action.preview",
+    "action.gateway.request_deny"
+  ],
+  "modes": [
+    "simulate",
+    "enforce"
+  ],
+  "constraints": {
+    "max_duration_seconds": 3600,
+    "max_concurrent_actions": 3,
+    "max_actions_per_hour": 30,
+    "max_impact_fraction": 0.25,
+    "max_benign_label_matches": 0,
+    "on_insufficient_baseline": "deny",
+    "min_evidence_durability": "local_durable",
+    "max_evidence_age_seconds": 1800,
+    "max_predicate_conditions": 6
+  }
+}

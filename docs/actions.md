@@ -208,3 +208,120 @@ that merely overlaps it keeps applying everywhere else
 | `POST /v1/admin/recovery/restore-policy-set` | Returns to the policies active at a prior set revision: controls absent then are revoked; policies present then are reinstated as operator-owned revisions (`origin: operator_restore`) with their original expiry, never extended |
 
 None of these need an agent or model; `drostctl` exposes them (PF-10).
+
+## Source controls (E02)
+
+An `action-request.v2` deny or exemption can add a **source clause**
+(request-predicate v2): up to 8 IPv4 addresses or prefixes (`/16` to `/32`)
+of qualified client network sources, ANDed with the other clauses.
+
+- The grant needs `action.predicate.source` in addition to the action
+  type's capability, to preview as well as to act.
+- A source clause matches only a **resolved** client identity (direct peer,
+  restricted PROXY v2 source, or authenticated trusted-proxy assertion).
+  An unresolved request never matches: a proxy is never blocked for a
+  missing assertion, an exemption never widens access on unresolved input,
+  and forged forwarding headers cannot redirect a control at someone else.
+- The compiled clause is bound to the target's `client_identity` trust rule
+  and revision. A gateway applying another rule or revision rejects the
+  policy at installation (the action fails visibly). Changing the target's
+  trust rule or revision revalidates every installed source control, which is
+  revoked (`trust rule changed`) if it was bound to the previous one.
+- Impact previews evaluate the clause against each recent record's own
+  recorded identity. A record resolved under another trust rule or revision
+  is indeterminate and counts as matched (unknown is not zero).
+- Verification uses signed v2 probes that name an assumed source: the
+  match probe assumes an address inside the first prefix and expects the
+  deny; the control probe assumes an address outside every prefix and
+  expects the request to pass. Probes are never forwarded upstream, and the
+  record keeps the probe's actual peer.
+- A qualified IP is a network source, not a person: NAT and shared addresses
+  are possible, and incidents state it.
+
+
+## Body features (E02)
+
+Request features (`feature_version` 2) describe the first 64 KiB of each
+request body as `payload_bytes.v1` (bytes after transfer decoding, before any
+content decoding) for every agent with a grant on the target. No body byte is
+disclosed; reading the bytes still needs `evidence.raw_read` and is audited.
+
+- `body.class` and the trait flags, as in E01, plus `content_encoding`. A body
+  with a content coding other than identity gets no traits, fragments or form
+  fields: its bytes are not the payload.
+- `body.fragments`: for each trait detector (shell, SQL, path traversal,
+  markup), up to 4 substrings that tripped it, at most 16 in all. A fragment
+  is the matched bytes extended to the right up to a delimiter (ASCII space or
+  control byte, `&`) and, when still shorter than 4 bytes, to the left; at most
+  64 bytes. Each is an opaque handle with its trait, offset and length.
+- `body.form_fields`, for `application/x-www-form-urlencoded`: at most 64
+  fields in order, each with its occurrence number (duplicates are separate
+  entries), the name when it is a safe token (otherwise a name handle), a
+  value handle and the shape of the decoded value (of the raw value when its
+  percent-encoding is invalid). When the body is longer than the projected
+  prefix the last, possibly cut, field is dropped and `form_fields_truncated`
+  is set. The form adapter is used for features only; body clauses match
+  payload bytes.
+- Handles are HMACs under a platform key, scoped to the target: the same bytes
+  on the same target give the same handle, so agents can correlate requests,
+  but a handle neither reveals its bytes nor resolves for another target. A
+  handle is usable only as a body clause literal, where a fragment handle
+  stands for its bytes and a form value handle for the field's `name=value`
+  bytes as sent. The values behind handles are sealed at rest.
+
+## Body controls (E02)
+
+An `action-request.v2` deny or exemption can add a **body clause**
+(request-predicate v2, representation `payload_bytes.v1`), ANDed with the
+other clauses and enforced before forwarding (see
+[gateway capture](gateway-capture.md#pre-forward-body-inspection-e02)).
+
+- The grant needs `action.predicate.body`, with
+  `constraints.max_body_inspect_bytes`, in addition to the action type's
+  capability, to preview as well as to act. The target needs a
+  `body_inspection` configuration (target-config v2): its
+  `max_inspect_bytes` bounds every clause, `allow_indeterminate_pass` permits
+  `on_indeterminate: pass`, `allow_body_probes` permits body probes, and
+  `max_body_previews_per_hour` limits body-clause previews across all clients
+  (0 allows none): a preview reports how many recorded bodies a literal or
+  pattern matches, so unlimited previews would let an agent guess body
+  contents.
+- Literals (up to 8, 4–256 bytes): printable text, base64, or a
+  `fragment_handle` that is a body fragment or form value handle of the same
+  target. Any other handle, an unknown handle and another target's handle are
+  refused with the same message. The pattern (optional, one) is RE2 within
+  the published bounds, including instructions × `max_inspect_bytes` ≤ 2^24.
+  `GET /v1/capabilities` publishes all of these under `actions[].body`.
+- Outcomes are `match`, `no_match` or `indeterminate` (encoded body, body
+  longer than the bound without a match in its prefix, incomplete body,
+  invalid UTF-8 for a pattern, inspection memory exhausted). Indeterminate is
+  denied unless the clause says `pass` and the target allows it. An exemption
+  never applies on indeterminate body input, and `pass` is refused in an
+  exemption's body clause.
+- Impact previews evaluate the clause with the gateway's matcher over the
+  recorded body prefix of each recent request the other clauses reach
+  (`bodies_inspected`), counting indeterminate bodies per `on_indeterminate`
+  (`bodies_indeterminate`), never as non-matches. One preview reads at most
+  64 MiB of recorded bodies and spends at most 2^27 instruction-bytes of
+  matching; records beyond that are not inspected and count as
+  indeterminate. A transaction still open counts once, through its open
+  record (`open_transactions`); labeled samples are evaluated with their
+  `body_base64` (none means an empty body). A body the evidence cannot show
+  in full (a capture gap, a transaction still open, or past the preview's
+  budget) has an unknown outcome at the gateway: a deny counts it as matched
+  whatever its `on_indeterminate` (`bodies_unknown`), so unknown exposure is
+  never charged as zero.
+- Installed body controls are revalidated whenever authority or
+  configuration changes and before every dispatch: a control is revoked
+  (`authority changed: ...`) when the grant's `max_body_inspect_bytes` or
+  `action.predicate.body` no longer covers it, the target removes
+  `body_inspection`, lowers its `max_inspect_bytes` below the clause's or
+  withdraws `allow_indeterminate_pass` from a `pass` clause, or the stored
+  clause names a matcher version this platform does not implement.
+- Verification sends body probes only when the target allows them: the match
+  probe carries the clause's first literal (or a string generated from the
+  pattern and checked with the matcher), the control probe a body the clause
+  does not match. Probes are answered by the gateway and never forwarded.
+  Without `allow_body_probes` the verification stays `pending`.
+- Compiled literals and patterns are kept only in the sealed policy revision
+  and the gateway's sealed policy cache.

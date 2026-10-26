@@ -9,17 +9,25 @@ Planned delivery stages:
 - **Compose preview:** encrypted local evidence, public agent API, and an independently implemented agent exercising expiring gateway controls.
 - **Kubernetes release:** qualified EKS deployments, node/runtime telemetry, customer-owned archive storage, gateway virtual patches and workload containment.
 
-These are design milestones, not currently available features. This repository is not yet an installable release or a published license grant.
+These are delivery milestones. The accepted local platform described below implements part of that scope; this repository is not yet a qualified public release or a published license grant.
 
 The intended platform license is Business Source License 1.1, with Apache-2.0 API definitions and SDKs, subject to final terms and rights review. Third-party dependencies may use Apache-2.0, MIT, permissive BSD or PostgreSQL-style terms, provided their actual integration and distribution obligations preserve Drost's chosen licensing and proprietary-code boundary.
 
 Product planning is maintained locally in the ignored product-planning directory and is not included in this repository. No proprietary agent code, customer evidence, private operational configuration or prior repository history is included.
 
-## Local platform foundation (accepted)
+## Local platform and edge (accepted)
 
 E01 was accepted on 2026-10-25 at implementation commit `11c93c7` after
 independent lead review. It provides a runnable local developer/evaluation
-profile; production and Kubernetes qualification remain later work.
+profile. E02 was accepted on 2026-10-26 at `deed353` (runtime `7223507`)
+after independent lead review. It adds semantic HTTP/1.1 and HTTP/2 capture,
+live evidence segments, trusted-proxy attribution and origin admission,
+bounded body policies, multiple gateway instances, current-scope verification
+and an operator-controlled emergency restoration contract.
+
+Both acceptances cover declared local profiles. Production custody, customer
+release packaging, provider/Kubernetes deployment and AI judgment remain
+unqualified. The independent contract clients are deterministic test harnesses.
 
 - [Development](docs/development.md): build and test commands.
 - [Local deployment](docs/local-deployment.md): `drostctl local` lifecycle, native demo (`scripts/demo-native.sh`) and Linux Compose.
@@ -27,5 +35,7 @@ profile; production and Kubernetes qualification remain later work.
 - [Capabilities](docs/capabilities.md): what is implemented, planned or unavailable.
 - [Dependencies](docs/dependencies.md) and [provenance](docs/provenance.md).
 - [Decisions](docs/decisions.md): implementation choices and items for lead review.
+- [Edge deployment](docs/edge-deployment.md): local TLS, PROXY v2 and authenticated L7 profiles.
+- [E02 qualification](docs/qualification/e02-edge-platform.md): accepted edge scope, review corrections and retained limitations.
 - [E01 qualification](docs/qualification/e01-platform-foundation.md): integrated scenario, acceptance mapping, measured limits.
 - [Licensing status](LICENSING.md).

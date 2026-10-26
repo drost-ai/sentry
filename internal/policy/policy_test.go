@@ -2,6 +2,7 @@ package policy
 
 import (
 	"net/http"
+	"net/netip"
 	"strings"
 	"testing"
 
@@ -86,4 +87,49 @@ func FuzzEvaluateNeverPanics(f *testing.F) {
 		r := FromHTTP(method, uri, http.Header{"X-Scanner": {header}})
 		Evaluate(compiled(), &r)
 	})
+}
+
+func TestSourceClause(t *testing.T) {
+	m := &contract.CompiledMatch{Language: contract.PolicyLanguageV2, Source: &contract.CompiledSource{Prefixes: []string{"198.51.100.0/24", "192.0.2.7/32"}, TrustRule: "edge-l7", TrustRevision: 2}, OnIndeterminate: "match"}
+	client := func(ip string, resolved bool, rule string, rev int) Request {
+		r := FromHTTP("GET", "/", http.Header{})
+		r.Client = Client{Resolved: resolved, TrustRule: rule, TrustRevision: rev}
+		if ip != "" {
+			r.Client.Addr = netip.MustParseAddr(ip)
+		}
+		return r
+	}
+	for name, tc := range map[string]struct {
+		r    Request
+		want Outcome
+	}{
+		"inside prefix":              {client("198.51.100.44", true, "edge-l7", 2), Match},
+		"exact address":              {client("192.0.2.7", true, "edge-l7", 2), Match},
+		"outside":                    {client("192.0.2.8", true, "edge-l7", 2), NoMatch},
+		"unresolved never matches":   {client("", false, "edge-l7", 2), NoMatch},
+		"other trust revision":       {client("198.51.100.44", true, "edge-l7", 1), Indeterminate},
+		"other trust rule":           {client("198.51.100.44", true, "direct-edge-v1", 1), Indeterminate},
+		"unresolved, other revision": {client("", false, "edge-l7", 1), NoMatch},
+	} {
+		if got := Evaluate(m, &tc.r); got != tc.want {
+			t.Errorf("%s: %v want %v", name, got, tc.want)
+		}
+	}
+	// An exemption never matches unresolved or indeterminate input.
+	ex := *m
+	ex.OnIndeterminate = "no_match"
+	for _, r := range []Request{client("", false, "edge-l7", 2), client("198.51.100.44", true, "edge-l7", 1)} {
+		if matched, _ := Matches(&ex, &r); matched {
+			t.Errorf("exemption matched %+v", r.Client)
+		}
+	}
+	// A recorded identity converts with its trust rule (v1 records are
+	// direct-edge-v1 revision 1).
+	c := ClientOf(contract.ClientIdentity{Method: contract.MethodDirect, TrustRule: contract.DirectTrustRule, IP: "::ffff:192.0.2.7"})
+	if !c.Resolved || c.Addr != netip.MustParseAddr("192.0.2.7") || c.TrustRevision != 1 {
+		t.Fatalf("ClientOf %+v", c)
+	}
+	if u := ClientOf(contract.ClientIdentity{Method: contract.MethodNone, TrustRule: "edge-l7", TrustRevision: 2, Resolution: contract.ResolutionUnresolved, Reason: contract.UnresolvedAssertionMissing}); u.Resolved {
+		t.Fatal("unresolved identity converted as resolved")
+	}
 }

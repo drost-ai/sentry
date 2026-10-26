@@ -11,6 +11,9 @@ product-planning
 /deploy/compose/.state/
 /deploy/native/.state/
 /deploy/native/.state.plan.json
+/deploy/compose/.state-edge/
+/deploy/edge/*/.state/
+/deploy/edge/*/.state.plan.json
 *.token
 *.key
 *.pem

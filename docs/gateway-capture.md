@@ -116,3 +116,171 @@ It holds a producer token, an executor token and the probe key. It cannot read
 evidence through the API, create actions, administer the platform or open the
 platform catalog; `internal/architecture` fails the build if its binary links
 those packages.
+
+## Listeners and client identity (E02)
+
+An E02 gateway configuration (`drost.sentry.gateway-config.v2`) lists typed
+listeners instead of one `listen` address. Every record an E02 gateway writes
+is `drost.sentry.producer-record.v2`; the contract is in
+[e02-edge-contract.md](e02-edge-contract.md#32-connection-and-client-identity-provenance-v2).
+
+| Listener `kind` | Accepts | Client identity |
+| --- | --- | --- |
+| `direct` | Any peer (loopback unless `allow_non_loopback_listen`) | The socket peer |
+| `proxy_v2` | Only peers in `allowed_senders`; each connection must start with a PROXY protocol v2 header (at most `max_proxy_header_bytes`, default 512, within `proxy_header_timeout_ms`, default 3000) | The asserted TCP source; `LOCAL`, `UNSPEC` and `UNIX` headers are unresolved |
+| `l7_trusted` | Any peer connects, but only requests from `trusted_proxies` that carry the proxy's origin token (`Sentry-Origin-Auth`, compared by SHA-256 digest) are admitted; every other request is a Sentry 403 `origin_not_admitted` (disposition `origin_rejected`), recorded and never forwarded | Of an admitted request: the rightmost element of exactly one `X-Forwarded-For` line; missing, multiple, obfuscated or invalid elements are forwarded unresolved |
+
+The gateway performs the TLS handshake (when a listener has `tls`) before
+`net/http` sees the connection, and hands the resulting `*tls.Conn` to the
+HTTP server, so HTTP/2 negotiation and TLS state behave exactly as with
+`net/http` alone. The actual socket peer is recorded before any PROXY or
+header processing and is never replaced.
+
+A peer that is not a trusted proxy, or a trusted address without the origin
+token, never resolves a client from forwarding headers (those headers stay
+encrypted claims) and is not admitted: on an `l7_trusted` listener the
+direct origin path is closed, so front-door authentication or access
+controls at the proxy cannot be bypassed by connecting to the gateway. The
+refusal records `sentry_reason` `origin_untrusted_peer`,
+`origin_auth_missing` or `origin_auth_invalid` (EC-14 EL-02). An
+authenticated proxy that does not supply a valid assertion is admitted with
+an **unresolved** identity and its reason; the proxy's own address is never
+used as the client. Unresolved requests group per connection
+(`unresolved:<connection_id>`), never as one source.
+
+The origin token is a Sentry credential: the gateway removes the header
+before policy evaluation, recording and forwarding, and records only
+`origin_auth: verified|missing|invalid`. The token file must be owner-only
+and at least 32 characters.
+
+### Connection records
+
+Connections that produce no HTTP transaction are recorded as `connection`
+records (metadata only, no payload bytes): refused PROXY senders, invalid or
+oversized PROXY headers, failed TLS handshakes (with an error class such as
+`not_tls`, `client_offered_unsupported_versions`, `handshake_timeout`),
+connections that sent nothing after setup (`no_request`) and connections
+whose bytes never became a request (`no_request_parsed`: parser rejection,
+incomplete request or header timeout). At most 50 per second (burst 200) are
+sealed; the rest are counted in a `connection_records_suppressed` capture
+gap.
+
+The fixtures that exercise these listeners (`internal/fixture/edge.go`: a
+PROXY v2 sender and an authenticated L7 proxy) are local simulations. They
+qualify no cloud load balancer, CDN or ingress.
+
+### Upgrades
+
+Upgrade the platform before its gateways. An E02 gateway checks that the
+platform accepts `producer-record.v2` before delivering; against an older
+platform its records wait in the spool instead of being rejected. Records an
+E01 gateway sealed (v1) and that are still pending deliver after the gateway
+upgrade with their v1 format and meaning.
+
+## TLS and HTTP/2 (E02)
+
+On a gateway-config v2 listener with `tls`, the gateway offers HTTP/2 and
+HTTP/1.1 through ALPN (`http2: false` offers HTTP/1.1 only) and serves both
+with the Go standard library. Each HTTP/2 stream is its own transaction with
+its own body, trailers and policy decision; `stream_seq` numbers requests on
+a connection in arrival order and is not the HTTP/2 wire stream ID. HTTP/2
+frames, HPACK state and header order are not recorded.
+
+| Behavior | Gateway |
+| --- | --- |
+| Certificates | `cert_file`/`key_file` (key owner-only), re-read when the files change (checked every `reload_check_ms`); a replacement that fails to load or has expired is refused and logged, and the previous certificate keeps serving |
+| Client certificates | `client_auth: none` (default), `request` (verified when presented) or `require`, against `client_ca_file`; the leaf's SHA-256 fingerprint and verification result are recorded, never the certificate |
+| Versions | TLS 1.2 and 1.3 (`min_version: "1.3"` for 1.3 only) |
+| Upstream TLS | `https` upstreams are verified: `upstream_tls.ca_file` replaces the system roots, `server_name` sets the checked name and SNI, `client_cert_file`/`client_key_file` present a client certificate. There is no option to skip verification; a failure is a Sentry 502 with the error recorded |
+| Host, scheme, SNI | `Host` is forwarded unchanged, `X-Forwarded-Proto` states the scheme the gateway terminated, the client SNI is recorded; the gateway does not require SNI to equal `Host` |
+| Request trailers | Forwarded with their values (the outgoing request shares the incoming trailer map) |
+| HTTP/3 | Not offered. The gateway never sends `Alt-Svc`; an upstream `Alt-Svc` is removed (`upstream_alt_svc: strip`, the default; `pass` keeps it) and the removal is recorded |
+| h2c | Never served. An `Upgrade: h2c` offer is removed before forwarding (recorded as `removed_h2c_upgrade`); prior-knowledge cleartext HTTP/2 is not spoken |
+| CONNECT | Refused with a Sentry 405 (`protocol_refused`), never forwarded; extended CONNECT (WebSocket over HTTP/2) is not advertised, so WebSocket clients use HTTP/1.1 upgrades, which the gateway relays and records |
+| `Sentry-Probe` | Reserved for verification probes, over HTTP/1.1 and HTTP/2 alike. A request carrying it under any spelling is either an authenticated probe (answered by Sentry, never forwarded) or a Sentry 403 `probe_rejected` (disposition `probe_rejected`, `sentry_reason` `probe_rejected_malformed`, `_authentication_failed`, `_expired`, `_replayed` or `_not_configured`), never forwarded, also when capture is unavailable. A rejected probe is client traffic: its record is kept and feeds detection |
+| Half-close | A client that half-closes after a complete request cancels the request in `net/http`; the record shows the client-side termination |
+
+## Request IDs, upstream attempts and backends (E02)
+
+Every request gets a Sentry request ID (`rq_…`) after the client's own
+`Sentry-Request-Id`, `X-Request-Id`, `X-Correlation-Id` and `Request-Id`
+values are kept as encrypted claims. The gateway overwrites
+`Sentry-Request-Id` and `Sentry-Attempt` toward the upstream and returns
+`Sentry-Request-Id` to the client (an upstream cannot set it). A client value
+never attaches evidence to anything.
+
+Each record lists every observed upstream attempt (`upstream.attempts`):
+endpoint and snapshot revision, dial address, `dialed`/`reused`/
+`dial_failed`, the actual remote address, whether request bytes were written,
+the response status or error class, and why another attempt followed.
+
+- With `endpoints_file` (a `drost.sentry.endpoint-snapshot.v1` document),
+  requests rotate across ready endpoints. Only an attempt that failed to
+  dial, with no request byte written, moves to the next endpoint (up to
+  `max_attempts`); a request whose bytes were written is never replayed.
+- The standard transport retries an idempotent request on a fresh
+  connection when a reused one fails; connection tracing records both.
+- The snapshot is re-read when the file changes; its revision must increase,
+  otherwise the replacement is refused and the previous snapshot stays.
+  Records keep the revision and asserted metadata (for example `pod_uid`)
+  they used, so address reuse in a later revision never rewrites history;
+  a snapshot older than its `max_age_seconds` marks attempts
+  `snapshot_stale`.
+- A dial, a response from an address, an endpoint assertion and an ingress
+  receipt are separate facts. None of them proves an application or process
+  handled the request, and a Service address alone is never a pod.
+
+With `ingress_receipts`, a retained ingress returns
+`Sentry-Ingress-Receipt: v1;id=…;backend=…;pod_uid=…;ts=…;mac=…`, an
+HMAC-SHA-256 under a shared secret over target, request ID, attempt, receipt
+ID, backend, pod UID and timestamp. The gateway records `verified` (with the
+asserted backend), `invalid` (forged, other target, other request or
+attempt, stale), `replayed` (a receipt ID seen before), `missing` or
+`not_expected`, and removes the header from the client response
+(`removed_ingress_receipt`). The ingress fixture in `internal/fixture/edge.go`
+is a simulation; no ingress controller is qualified.
+
+
+## Pre-forward body inspection (E02)
+
+When an installed body policy (enforce or simulate) is reached for a request,
+because its method, route, header, query and source clauses do not already
+rule the request out, the gateway reads the request body **before forwarding
+anything**:
+
+- It holds at most the largest `max_inspect_bytes` among those policies, in
+  memory only, never written in plaintext. Every byte it reads is captured
+  into the encrypted spool as usual, and full capture continues past the
+  inspection bound.
+- Reading stops at the end of the body, at the bound (`limit_reached`), when
+  the client stalls past `limits.inspect_wait_ms` (default 5000, at most
+  60000; `deadline`) or when the client aborts (`client_aborted`). A request
+  with `Expect: 100-continue` receives `100 Continue` when the gateway starts
+  reading.
+- All inspections together hold at most `limits.inspect_memory_bytes`
+  (default 32 MiB; at least 1 MiB + 32 KiB). A request whose reservation
+  does not fit is not read (`resources_exhausted`): its body clauses are
+  indeterminate, so it is denied unless the policy passes indeterminate
+  input. It is never forwarded uninspected as if it had not matched.
+- The policies then decide on the inspected prefix with the matcher
+  `drost.sentry.body-matcher.v1`. A denial is Sentry's response; nothing
+  reached the upstream, and the remaining body is drained within the deny
+  drain limits for evidence. Otherwise the held bytes and the rest of the body
+  are forwarded in order.
+- The record's `decision.body_inspection` states the mode, representation,
+  matcher, inspected bytes, the bound, whether the body ended within it, why
+  reading stopped, the wait, and each body policy's outcome (`match`,
+  `no_match`, `indeterminate` with its reason) and what it led to (`denied`,
+  `would_deny`, `passed`, `indeterminate_denied`, `indeterminate_passed`,
+  `exempted`, `would_exempt`, `not_exempted`). The request body counters
+  (received, forwarded, retained) are recorded as for every request.
+- When capture is unavailable the gateway still inspects and enforces body
+  policies; nothing is recorded but the capture gap.
+- Policies are evaluated locally from the installed set; no model or agent
+  is consulted in the request path. Streaming / late-termination inspection
+  and content decoding are not implemented.
+
+Measured on the development Mac (all components in one test process): the
+worst patterns the cost bound admits took 42–53 ms over 64 KiB and 52 ms
+over 1 MiB of adversarial input; eight literals (four ASCII
+case-insensitive) scanned 1 MiB in about 2.5 ms (`BenchmarkLiterals`).

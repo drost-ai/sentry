@@ -23,6 +23,7 @@ const (
 	bucketBySource    = "incident_by_source"
 	bucketByTarget    = "incident_by_target"
 	bucketSourceState = "detector_source_state"
+	bucketTxRules     = "detector_transaction_rules"
 	incidentIdle      = 30 * time.Minute
 	scanWindow        = 60 * time.Second
 	scanThreshold     = 10
@@ -34,9 +35,21 @@ const (
 
 // Uncertainties stated on every incident.
 var baseUncertainties = []string{
-	"source_identity_is_direct_peer_only_nat_or_shared_addresses_possible",
 	"no_process_flow_kernel_or_audit_evidence_in_this_profile",
 	"rules_are_deterministic_signals_not_conclusions",
+}
+
+// sourceUncertainty states how an incident's source key was resolved: a
+// qualified network source is never a person, and unresolved clients are
+// grouped per connection rather than merged.
+func sourceUncertainty(key string) string {
+	switch {
+	case strings.HasPrefix(key, "client:"):
+		return "source_identity_asserted_by_trusted_proxy_nat_or_shared_addresses_possible"
+	case strings.HasPrefix(key, "unresolved:"):
+		return "source_identity_unresolved_grouped_per_connection"
+	}
+	return "source_identity_is_direct_peer_only_nat_or_shared_addresses_possible"
 }
 
 // UnavailablePlanes lists evidence planes this profile does not collect.
@@ -69,6 +82,8 @@ type incidentState struct {
 	LastObserved  time.Time               `json:"last_observed"`
 	LocalDurable  time.Time               `json:"local_durable"`
 	ResponseGaps  bool                    `json:"response_gaps"`
+	// PartialEvidence: some findings came from transactions still open.
+	PartialEvidence bool `json:"partial_evidence,omitempty"`
 }
 
 type failure struct {
@@ -185,11 +200,28 @@ func (d *Detector) ProcessAvailable() (int, error) {
 }
 
 // load decrypts what rules need outside the write transaction. Probes and
-// non-HTTP records produce no input.
+// non-HTTP records produce no input. A stream segment within the inspected
+// prefix is evaluated as its transaction's request head plus the committed
+// body prefix, so body rules fire while the stream is still open.
 func (d *Detector) load(evidenceID string) (*Input, error) {
 	rec, meta, err := d.store.RawRecord(evidenceID)
 	if err != nil {
 		return nil, err
+	}
+	if rec.Kind == contract.KindStreamSegment {
+		if rec.Segment.Offset >= features.BodyInspectBytes {
+			return nil, nil
+		}
+		e, err := d.store.Transaction(rec.Identity.Target, rec.Segment.RequestID)
+		if err != nil || e == nil || e.OpenEvidenceID == "" {
+			return nil, err
+		}
+		in, err := d.load(e.OpenEvidenceID)
+		if err != nil || in == nil {
+			return in, err
+		}
+		in.EvidenceID, in.LocalDurableAt, in.Partial = evidenceID, meta.LocalDurableAt, true
+		return in, nil
 	}
 	if rec.HTTP == nil || rec.HTTP.Probe != nil {
 		return nil, nil
@@ -198,11 +230,11 @@ func (d *Detector) load(evidenceID string) (*Input, error) {
 	rawPath, rawQuery, _ := contract.RequestTargetPath(h.Request.RequestURI)
 	path := contract.CanonicalPath(rawPath)
 	in := &Input{
-		EvidenceID: evidenceID, Target: rec.Identity.Target, SourceKey: "peer:" + h.ClientIdentity.IP,
+		EvidenceID: evidenceID, Target: rec.Identity.Target, SourceKey: contract.HTTPSourceKey(h), RequestID: h.RequestID,
 		ObservedAt: rec.ObservedAt, LocalDurableAt: meta.LocalDurableAt, Method: h.Request.Method,
 		RawPath: rawPath, DecodedPath: decodeOnce(rawPath), Canonical: path.Canonical, PathOK: path.Determinate,
 		RequestURI: h.Request.RequestURI, Status: h.Response.Status, Origin: h.Response.Origin,
-		Disposition: h.Decision.Disposition, ResponseIncomplete: !h.Response.Body.Complete,
+		Disposition: h.Decision.Disposition, ResponseIncomplete: !h.Response.Body.Complete, Partial: rec.Stage() == contract.StageOpen,
 		Query: LenientQuery(rawQuery), QueryHandles: map[string]string{},
 	}
 	var feats contract.RequestFeatures
@@ -222,15 +254,13 @@ func (d *Detector) load(evidenceID string) (*Input, error) {
 			}
 		}
 	}
-	if h.Request.Body.Retained > 0 {
-		if in.RequestBody, err = d.store.BodyPrefix(evidenceID, contract.PartRequestBody, features.BodyInspectBytes); err != nil {
-			return nil, err
-		}
+	// Bodies: the record's blobs, or a live transaction's committed
+	// segments (the open-stage record reads what has arrived so far).
+	if in.RequestBody, err = d.store.RecordBodyPrefix(evidenceID, rec, contract.PartRequestBody, features.BodyInspectBytes); err != nil {
+		return nil, err
 	}
-	if h.Response.Body.Retained > 0 {
-		if in.ResponseBody, err = d.store.BodyPrefix(evidenceID, contract.PartResponseBody, features.BodyInspectBytes); err != nil {
-			return nil, err
-		}
+	if in.ResponseBody, err = d.store.RecordBodyPrefix(evidenceID, rec, contract.PartResponseBody, features.BodyInspectBytes); err != nil {
+		return nil, err
 	}
 	return in, nil
 }
@@ -269,6 +299,27 @@ func (d *Detector) apply(tx *store.Tx, in *Input) (*contract.EscalationEventData
 		return nil, err
 	} else if ok {
 		findings = append(findings, burst)
+	}
+	// A transaction's stages (open, segments, final) each see the same
+	// request: a rule counts once per transaction, so later stages revise
+	// an incident instead of duplicating its findings.
+	if in.RequestID != "" && len(findings) > 0 {
+		key := in.Target + "\x00" + in.RequestID
+		fired := map[string]bool{}
+		if _, err := tx.Get(bucketTxRules, key, &fired); err != nil {
+			return nil, err
+		}
+		kept := findings[:0]
+		for _, f := range findings {
+			if !fired[f.RuleID] {
+				kept = append(kept, f)
+				fired[f.RuleID] = true
+			}
+		}
+		findings = kept
+		if err := tx.Put(bucketTxRules, key, fired); err != nil {
+			return nil, err
+		}
 	}
 	if len(findings) == 0 {
 		return nil, nil
@@ -335,6 +386,9 @@ func (d *Detector) apply(tx *store.Tx, in *Input) (*contract.EscalationEventData
 	}
 	if in.ResponseIncomplete {
 		inc.ResponseGaps = true
+	}
+	if in.Partial {
+		inc.PartialEvidence = true
 	}
 	inc.Severity, inc.Classes = summarize(inc.Signals)
 	if reason == "" && contract.SeverityRank(inc.Severity) > contract.SeverityRank(prevSeverity) {
@@ -462,9 +516,14 @@ func (d *Detector) revision(inc *incidentState) contract.IncidentRevision {
 		s := inc.Signals[id]
 		signals = append(signals, contract.Signal{RuleID: s.RuleID, RuleVersion: s.RuleVersion, Class: s.Class, Severity: s.Severity, Facts: s.Facts, Evidence: s.Evidence, Count: s.Count, FirstSeen: s.FirstSeen, LastSeen: s.LastSeen})
 	}
-	uncertainties := append([]string{}, baseUncertainties...)
+	uncertainties := append([]string{sourceUncertainty(inc.SourceKey)}, baseUncertainties...)
 	if inc.ResponseGaps {
 		uncertainties = append(uncertainties, "some_response_bodies_incomplete")
+	}
+	if inc.PartialEvidence {
+		// Signals evaluated while a transaction was open saw only the
+		// request head and the body bytes that had arrived.
+		uncertainties = append(uncertainties, "some_signals_from_transactions_still_open_partial_bodies")
 	}
 	for _, c := range inc.Classes {
 		if c == contract.ClassConsequence {

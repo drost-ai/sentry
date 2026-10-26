@@ -10,6 +10,7 @@ package fixture
 
 import (
 	"bufio"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -34,6 +35,12 @@ type Received struct {
 	BodyBytes    int64     `json:"body_bytes"`
 	RemoteAddr   string    `json:"remote_addr"`
 	ForwardedFor string    `json:"x_forwarded_for,omitempty"`
+	Proto        string    `json:"proto"`
+	Host         string    `json:"host"`
+	Upgrade      string    `json:"upgrade,omitempty"`
+	Trailers     int       `json:"trailers,omitempty"`
+	RequestID    string    `json:"sentry_request_id,omitempty"`
+	Attempt      string    `json:"sentry_attempt,omitempty"`
 }
 
 // App is the fixture application.
@@ -53,6 +60,8 @@ func (a *App) record(r *http.Request, bodyBytes int64) {
 	a.received = append(a.received, Received{
 		Seq: a.seq, At: time.Now().UTC(), Method: r.Method, Path: r.URL.Path, RawQuery: r.URL.RawQuery, Marker: r.Header.Get("X-Fixture-Marker"),
 		BodyBytes: bodyBytes, RemoteAddr: r.RemoteAddr, ForwardedFor: r.Header.Get("X-Forwarded-For"),
+		Proto: r.Proto, Host: r.Host, Upgrade: r.Header.Get("Upgrade"), Trailers: len(r.Trailer),
+		RequestID: r.Header.Get("Sentry-Request-Id"), Attempt: r.Header.Get("Sentry-Attempt"),
 	})
 	if len(a.received) > 10000 {
 		a.received = a.received[len(a.received)-10000:]
@@ -177,6 +186,60 @@ func (a *App) Handler() http.Handler {
 			brw.WriteString("echo: " + line + "\n")
 			brw.Flush()
 		}
+	})
+	mux.HandleFunc("GET /redirect", func(w http.ResponseWriter, r *http.Request) {
+		a.record(r, 0)
+		w.Header().Set("Location", "/api/items/"+sanitize(r.URL.Query().Get("to")))
+		w.WriteHeader(http.StatusFound)
+	})
+	mux.HandleFunc("GET /events", func(w http.ResponseWriter, r *http.Request) {
+		// Server-sent events: each event is flushed as it is produced.
+		a.record(r, 0)
+		count, _ := strconv.Atoi(r.URL.Query().Get("count"))
+		interval, _ := strconv.Atoi(r.URL.Query().Get("interval_ms"))
+		if count <= 0 || count > 100000 {
+			count = 3
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-store")
+		for i := 0; i < count; i++ {
+			fmt.Fprintf(w, "id: %d\ndata: synthetic event %d\n\n", i, i)
+			http.NewResponseController(w).Flush()
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(time.Duration(interval) * time.Millisecond):
+			}
+		}
+	})
+	mux.HandleFunc("POST /upload/trailers", func(w http.ResponseWriter, r *http.Request) {
+		// Reads the whole body, then reports the request trailers it saw.
+		n, _ := io.Copy(io.Discard, r.Body)
+		a.record(r, n)
+		trailers := map[string]string{}
+		for k := range r.Trailer {
+			trailers[k] = r.Trailer.Get(k)
+		}
+		w.Header().Set("Trailer", "X-Fixture-Body-Bytes")
+		writeJSON(w, 200, map[string]any{"bytes": n, "trailers": trailers})
+		w.Header().Set("X-Fixture-Body-Bytes", strconv.FormatInt(n, 10))
+	})
+	mux.HandleFunc("GET /gzip", func(w http.ResponseWriter, r *http.Request) {
+		// A precompressed body: the gateway must relay the encoded bytes.
+		a.record(r, 0)
+		w.Header().Set("Content-Type", "text/plain")
+		w.Header().Set("Content-Encoding", "gzip")
+		gz := gzip.NewWriter(w)
+		for i := 0; i < 1000; i++ {
+			fmt.Fprintf(gz, "synthetic compressible line %d\n", i)
+		}
+		gz.Close()
+	})
+	mux.HandleFunc("GET /altsvc", func(w http.ResponseWriter, r *http.Request) {
+		// An upstream advertising an alternative (HTTP/3) service.
+		a.record(r, 0)
+		w.Header().Set("Alt-Svc", `h3=":443"; ma=86400`)
+		writeJSON(w, 200, map[string]any{"advertised": true})
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		n, _ := io.Copy(io.Discard, io.LimitReader(r.Body, 1<<20))

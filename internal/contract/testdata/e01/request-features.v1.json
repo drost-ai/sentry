@@ -1,0 +1,161 @@
+{
+  "format": "drost.sentry.request-features.v1",
+  "evidence_id": "ev1_14a550ec3c899c352452d43eece2c105",
+  "target": "demo-web",
+  "observed_at": "2026-10-25T20:56:29.804788Z",
+  "canonicalization": "drost.sentry.http-canon.v1",
+  "feature_version": 1,
+  "method": "POST",
+  "path": {
+    "handle": "mh_or5abllq5xi5qzuh4jzabx4vem",
+    "determinate": true,
+    "segments": 2,
+    "route_ids": [
+      "api",
+      "search"
+    ],
+    "shape": {
+      "length": 11,
+      "class": "printable",
+      "shell_metacharacters": false,
+      "path_traversal": false,
+      "sql_metacharacters": false,
+      "markup_metacharacters": false,
+      "percent_encoded": false
+    }
+  },
+  "query_determinate": true,
+  "query": [
+    {
+      "name": "q",
+      "value_handle": "mh_knpt72ik6aecqlwaumwaujb4i4",
+      "shape": {
+        "length": 11,
+        "class": "base64url",
+        "shell_metacharacters": false,
+        "path_traversal": false,
+        "sql_metacharacters": false,
+        "markup_metacharacters": false,
+        "percent_encoded": false
+      },
+      "occurrence": 1
+    },
+    {
+      "name": "x",
+      "value_handle": "mh_im4rhbxwbldgg2w77ussp7e5qi",
+      "shape": {
+        "length": 1,
+        "class": "digits",
+        "shell_metacharacters": false,
+        "path_traversal": false,
+        "sql_metacharacters": false,
+        "markup_metacharacters": false,
+        "percent_encoded": false
+      },
+      "occurrence": 1
+    }
+  ],
+  "query_truncated": false,
+  "headers": [
+    {
+      "name": "accept-encoding",
+      "value_handle": "mh_e32zdmvnwihjnzg22xtrcdp3pq",
+      "shape": {
+        "length": 4,
+        "class": "alpha",
+        "shell_metacharacters": false,
+        "path_traversal": false,
+        "sql_metacharacters": false,
+        "markup_metacharacters": false,
+        "percent_encoded": false
+      },
+      "occurrence": 1
+    },
+    {
+      "name": "content-length",
+      "value_handle": "mh_tibenkgls7h54pjdqzavfpsgkq",
+      "shape": {
+        "length": 2,
+        "class": "digits",
+        "shell_metacharacters": false,
+        "path_traversal": false,
+        "sql_metacharacters": false,
+        "markup_metacharacters": false,
+        "percent_encoded": false
+      },
+      "occurrence": 1
+    },
+    {
+      "name": "content-type",
+      "value": "text/plain",
+      "value_handle": "mh_fanhgksm6phhzj3pheg5vgta7i",
+      "shape": {
+        "length": 10,
+        "class": "printable",
+        "shell_metacharacters": false,
+        "path_traversal": false,
+        "sql_metacharacters": false,
+        "markup_metacharacters": false,
+        "percent_encoded": false
+      },
+      "occurrence": 1
+    },
+    {
+      "name": "user-agent",
+      "value_handle": "mh_d5xx7jdgoirlkpaj4hl7cgnqrm",
+      "shape": {
+        "length": 18,
+        "class": "printable",
+        "shell_metacharacters": false,
+        "path_traversal": false,
+        "sql_metacharacters": false,
+        "markup_metacharacters": false,
+        "percent_encoded": false
+      },
+      "occurrence": 1
+    },
+    {
+      "name": "x-forwarded-for",
+      "value_handle": "mh_7w6kkvvfjnsypk3h53ig5aj4dq",
+      "shape": {
+        "length": 11,
+        "class": "printable",
+        "shell_metacharacters": false,
+        "path_traversal": false,
+        "sql_metacharacters": false,
+        "markup_metacharacters": false,
+        "percent_encoded": false
+      },
+      "occurrence": 1
+    },
+    {
+      "name": "x-probe-kind",
+      "value_handle": "mh_v53o3pmqst2swcjdz7mdctyzr4",
+      "shape": {
+        "length": 7,
+        "class": "alpha",
+        "shell_metacharacters": false,
+        "path_traversal": false,
+        "sql_metacharacters": false,
+        "markup_metacharacters": false,
+        "percent_encoded": false
+      },
+      "occurrence": 1
+    }
+  ],
+  "headers_truncated": false,
+  "body": {
+    "content_type": "text/plain",
+    "received_bytes": 16,
+    "complete": true,
+    "inspected_bytes": 16,
+    "class": "base64url",
+    "shell_metacharacters": false,
+    "sql_metacharacters": false,
+    "path_traversal": false
+  },
+  "status": 200,
+  "response_origin": "upstream",
+  "source_key": "peer:127.0.0.1",
+  "verification_probe": false
+}

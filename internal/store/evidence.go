@@ -357,6 +357,15 @@ func (s *Store) CommitRecord(b ProducerBinding, rec *contract.ProducerRecord, pr
 		if err != nil {
 			return err
 		}
+		txEntry, err := tx.applyTransaction(b, rec, evidenceID, now, obs.Source)
+		if err != nil {
+			return err
+		}
+		if rec.Kind == contract.KindStreamSegment && txEntry != nil {
+			// A segment carries no identity of its own; it projects its
+			// transaction's source.
+			obs.Source = txEntry.Source
+		}
 		eventType := contract.EventObservationRecorded
 		if rec.Kind == contract.KindCaptureGap {
 			eventType = contract.EventCaptureGap

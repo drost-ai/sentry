@@ -1,7 +1,27 @@
-# Local platform foundation architecture
+# Sentry platform architecture
 
-This describes what the E01 local foundation implements. It is a local
-developer/evaluation profile, not a production deployment.
+This describes the accepted E01 platform foundation and E02 edge platform.
+The implemented profiles are for local development and evaluation; production
+and Kubernetes qualification remain later work.
+
+## Architecture overview
+
+![Drost Sentry: traffic, evidence, agent decisions and authorized enforcement](diagrams/sentry-architecture.svg)
+
+[Open the full-size SVG](diagrams/sentry-architecture.svg).
+
+The diagram combines the implemented local foundation with the intended
+customer traffic placement. Dashed customer edge components require further
+qualification; the footer distinguishes the accepted local edge from later
+custody and Kubernetes work. The gateway uses Go's `net/http`,
+`httputil.ReverseProxy` and `crypto/tls`. E02 qualified semantic HTTP/1.1 and
+HTTP/2 capture, live evidence segments, authenticated proxy attribution, bounded
+body policies and multiple gateway instances. The isolated Caddy prototype
+completed its feasibility gate; Caddy is not a shipped runtime dependency and
+enhanced protocol-stream capture remains unavailable.
+The public agent interface is implemented, while Drost's proprietary agent
+and customer agents run separately. The E01 qualification client is
+deterministic test infrastructure, not an AI agent.
 
 ## Components and authority
 

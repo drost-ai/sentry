@@ -29,10 +29,14 @@ const (
 	CapRequestDeny      = "action.gateway.request_deny"
 	CapPolicyExemption  = "action.gateway.policy_exemption"
 	CapReleaseOthers    = "action.release_others"
+	// CapSourcePredicate and CapBodyPredicate (E02) are needed, in addition
+	// to the action type's capability, to use a source or body clause.
+	CapSourcePredicate = "action.predicate.source"
+	CapBodyPredicate   = "action.predicate.body"
 )
 
 // GrantCapabilities lists valid capabilities.
-var GrantCapabilities = []string{CapRawRead, CapAssessmentSubmit, CapActionPreview, CapRequestDeny, CapPolicyExemption, CapReleaseOthers}
+var GrantCapabilities = []string{CapRawRead, CapAssessmentSubmit, CapActionPreview, CapRequestDeny, CapPolicyExemption, CapReleaseOthers, CapSourcePredicate, CapBodyPredicate}
 
 // readerCapabilities may be granted to reader principals; defender
 // principals may hold any capability.
@@ -108,6 +112,22 @@ type GrantConstraints struct {
 	MinEvidenceDurability  string  `json:"min_evidence_durability" schema:"enum=local_durable|remote_committed"`
 	MaxEvidenceAgeSeconds  int     `json:"max_evidence_age_seconds" schema:"min=1;max=604800"`
 	MaxPredicateConditions int     `json:"max_predicate_conditions" schema:"min=1;max=16"`
+	// MinEvidenceFinality (E02) is final (the default and E01 behavior) or
+	// open: citing an open-stage record or a segment of an unfinished
+	// transaction needs open. Open evidence is semantically partial; this is
+	// independent of archival assurance.
+	MinEvidenceFinality string `json:"min_evidence_finality,omitempty" schema:"enum=final|open"`
+	// MaxBodyInspectBytes (E02) bounds the body clause's max_inspect_bytes;
+	// absent or zero means body clauses are not allowed under this grant.
+	MaxBodyInspectBytes int64 `json:"max_body_inspect_bytes,omitempty" schema:"min=0;max=1048576"`
+}
+
+// Finality returns the evidence finality the grant requires.
+func (c GrantConstraints) Finality() string {
+	if c.MinEvidenceFinality == "" {
+		return "final"
+	}
+	return c.MinEvidenceFinality
 }
 
 // Validate checks numeric ranges JSON Schema integers cannot express.
@@ -157,6 +177,12 @@ func (g *GrantSpec) Validate(role string) error {
 		}
 	}
 	actions := contains(g.Capabilities, CapRequestDeny) || contains(g.Capabilities, CapPolicyExemption)
+	if (contains(g.Capabilities, CapSourcePredicate) || contains(g.Capabilities, CapBodyPredicate)) && !actions {
+		return errors.New("predicate capabilities require an action capability")
+	}
+	if contains(g.Capabilities, CapBodyPredicate) && g.Constraints.MaxBodyInspectBytes < 1 {
+		return errors.New("action.predicate.body requires constraints.max_body_inspect_bytes")
+	}
 	if actions && len(g.Modes) == 0 {
 		return errors.New("action capabilities require at least one mode")
 	}

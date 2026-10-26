@@ -54,6 +54,8 @@ const (
 	ErrCapabilityUnavailable ErrorCode = "capability_unavailable"
 	ErrUnavailable           ErrorCode = "service_unavailable"
 	ErrEvidenceIntegrity     ErrorCode = "evidence_integrity_failed"
+	ErrRangeUnavailable      ErrorCode = "range_not_committed"
+	ErrEvidenceNotFinal      ErrorCode = "evidence_not_final"
 	ErrInternal              ErrorCode = "internal_error"
 )
 
@@ -67,7 +69,7 @@ func StatusFor(code ErrorCode) int {
 	case ErrForbiddenRole, ErrNoGrant, ErrGrantScope, ErrGrantMismatch, ErrGrantRevoked, ErrGrantExpired,
 		ErrCapabilityNotGranted, ErrRawReadNotGranted, ErrTargetOutOfScope, ErrProtectedTarget,
 		ErrModeNotGranted, ErrDurationExceeded, ErrImpactExceeded, ErrImpactInsufficient,
-		ErrEvidenceStale, ErrEvidenceDurability, ErrOwnershipConflict, ErrActionsSuspended:
+		ErrEvidenceStale, ErrEvidenceDurability, ErrEvidenceNotFinal, ErrOwnershipConflict, ErrActionsSuspended:
 		return http.StatusForbidden
 	case ErrNotFound:
 		return http.StatusNotFound
@@ -87,6 +89,8 @@ func StatusFor(code ErrorCode) int {
 		return http.StatusTooManyRequests
 	case ErrCapabilityUnavailable:
 		return http.StatusNotImplemented
+	case ErrRangeUnavailable:
+		return http.StatusRequestedRangeNotSatisfiable
 	case ErrUnavailable:
 		return http.StatusServiceUnavailable
 	case ErrEvidenceIntegrity:
@@ -109,7 +113,7 @@ func AllErrorCodes() []ErrorCode {
 		ErrPolicyInvalid, ErrPredicateUnsupported, ErrDurationExceeded, ErrProtectedTarget,
 		ErrImpactExceeded, ErrImpactInsufficient, ErrPreviewInvalid, ErrConcurrencyExceeded,
 		ErrRateExceeded, ErrModeNotGranted, ErrOwnershipConflict, ErrActionState,
-		ErrActionsSuspended, ErrCapabilityUnavailable, ErrUnavailable, ErrEvidenceIntegrity, ErrInternal,
+		ErrActionsSuspended, ErrCapabilityUnavailable, ErrUnavailable, ErrEvidenceIntegrity, ErrInternal, ErrRangeUnavailable, ErrEvidenceNotFinal,
 	}
 }
 

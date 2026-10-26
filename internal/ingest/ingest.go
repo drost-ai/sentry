@@ -90,8 +90,24 @@ func (s *Service) Register(srv *api.Server) {
 		if err := contract.Decode(c.Request.Body, MaxRecordBytes, &rec); err != nil {
 			return nil, err
 		}
+		if err := requireRecordCapabilities(&rec); err != nil {
+			return nil, err
+		}
 		return s.store.CommitRecord(b, &rec, s.Project)
 	})
+}
+
+// requireRecordCapabilities refuses record kinds and stages whose
+// processing is not implemented in this build, instead of committing
+// evidence the platform would misread.
+func requireRecordCapabilities(rec *contract.ProducerRecord) error {
+	switch {
+	case rec.Kind == contract.KindStreamSegment || rec.Stage() != contract.StageFinal:
+		return contract.RequireCapability("evidence.incremental_stream_segments")
+	case rec.Kind == contract.KindConnection:
+		return contract.RequireCapability("evidence.connection_records")
+	}
+	return nil
 }
 
 func parseUint(s string, out *uint64) (bool, error) {
@@ -132,12 +148,23 @@ func (s *Service) Project(tx *store.Tx, rec *contract.ProducerRecord, evidenceID
 	if err != nil {
 		return obs, err
 	}
+	if sg := rec.Segment; sg != nil {
+		obs.Segment = &contract.SegmentSummary{RequestID: sg.RequestID, Part: sg.Part, Index: sg.Index, Offset: sg.Offset, Length: sg.Length}
+	}
+	if c := rec.Conn; c != nil {
+		obs.Source = sourceSummary(c.ClientIdentity, c.PeerIP, c.ConnectionID, &c.Listener, nil)
+		obs.Connection = &contract.ConnectionSummary{Outcome: c.Outcome, ListenerKind: c.Listener.Kind, BytesRead: c.BytesRead}
+		if c.TLS != nil {
+			obs.Connection.TLSOutcome, obs.Connection.TLSError = c.TLS.Outcome, c.TLS.Error
+		}
+		if c.Proxy != nil {
+			obs.Connection.ProxyOutcome = c.Proxy.Outcome
+		}
+	}
 	if h := rec.HTTP; h != nil {
 		obs.Probe = h.Probe != nil
-		obs.Source = &contract.SourceSummary{
-			Key: "peer:" + h.ClientIdentity.IP, PeerIP: h.ClientIdentity.IP, Resolution: h.ClientIdentity.Method,
-			ForwardedClaimsPresent: len(h.ForwardedClaims) > 0, ForwardedClaimHeaders: len(h.ForwardedClaims),
-		}
+		obs.Source = sourceSummary(h.ClientIdentity, h.Connection.PeerIP, h.Connection.ConnectionID, h.Connection.Listener, h.ForwardedClaims)
+		obs.Source.Key = contract.HTTPSourceKey(h)
 		rawPath, _, _ := contract.RequestTargetPath(h.Request.RequestURI)
 		path := contract.CanonicalPath(rawPath)
 		routes := []string{}
@@ -154,7 +181,13 @@ func (s *Service) Project(tx *store.Tx, rec *contract.ProducerRecord, evidenceID
 			Disposition: h.Decision.Disposition, UpstreamReached: h.Upstream.Attempted, PolicyMatches: matches,
 			Request: summary(h.Request.Body), Response: summary(h.Response.Body), Upgraded: h.Upgrade != nil,
 			TLS: h.Connection.TLS != nil, DurationMS: rec.CompletedAt.Sub(rec.ObservedAt).Milliseconds(),
+			RequestID: h.RequestID, Attempts: len(h.Upstream.Attempts), BodyInspection: h.Decision.Inspection,
+			Modifications: h.Response.Modifications,
 		}
+		if h.Connection.TLS != nil {
+			obs.HTTP.ALPN = h.Connection.TLS.NegotiatedALPN
+		}
+		obs.Stage = h.Stage
 	}
 	for _, e := range s.extenders {
 		if err := e(tx, rec, evidenceID, cfg, &obs); err != nil {
@@ -162,6 +195,26 @@ func (s *Service) Project(tx *store.Tx, rec *contract.ProducerRecord, evidenceID
 		}
 	}
 	return obs, nil
+}
+
+// sourceSummary projects a client identity. peer_ip is always the transport
+// peer; client_ip is the qualified client address (empty when unresolved).
+func sourceSummary(id contract.ClientIdentity, peerIP, connectionID string, l *contract.ListenerInfo, claims map[string][]string) *contract.SourceSummary {
+	resolution := id.Method
+	if !id.Resolved() {
+		resolution = contract.ResolutionUnresolved
+	}
+	sum := &contract.SourceSummary{
+		Key: contract.SourceKey(id, connectionID), PeerIP: peerIP, Resolution: resolution, ClientIP: id.IP,
+		ForwardedClaimsPresent: len(claims) > 0, ForwardedClaimHeaders: len(claims), UnresolvedReason: id.Reason,
+	}
+	if id.TrustRule != contract.DirectTrustRule || id.TrustRevision > 1 {
+		sum.TrustRule, sum.TrustRevision = id.TrustRule, id.TrustRevision
+	}
+	if l != nil {
+		sum.ListenerKind = l.Kind
+	}
+	return sum
 }
 
 func truncate(s string, n int) string {

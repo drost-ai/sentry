@@ -46,6 +46,8 @@ type Profile struct {
 	Gateway      GatewayProfile  `json:"gateway"`
 	Target       TargetProfile   `json:"target"`
 	Clients      []ClientProfile `json:"clients"`
+	// Edge (v2 profiles) declares the E02 edge profile.
+	Edge *EdgeProfile `json:"edge,omitempty"`
 
 	path string
 }
@@ -155,8 +157,13 @@ func loopbackListen(name, addr string) error {
 // reported before mutation.
 func (p *Profile) Validate() error {
 	var errs []error
-	if p.Format != ProfileFormat {
-		errs = append(errs, fmt.Errorf("format must be %s", ProfileFormat))
+	switch {
+	case p.Format == ProfileFormatV2:
+		errs = append(errs, p.validateEdge()...)
+	case p.Format != ProfileFormat:
+		errs = append(errs, fmt.Errorf("format must be %s or %s", ProfileFormat, ProfileFormatV2))
+	case p.Edge != nil:
+		errs = append(errs, fmt.Errorf("an edge section needs format %s", ProfileFormatV2))
 	}
 	if !contract.ValidName(p.Installation) {
 		errs = append(errs, errors.New("installation must match the name grammar"))
@@ -231,6 +238,7 @@ func (p *Profile) TargetConfig(probeURL string) contract.TargetConfig {
 	if cfg.Samples == nil {
 		cfg.Samples = []contract.CanarySample{}
 	}
+	p.targetEdge(&cfg)
 	return cfg
 }
 

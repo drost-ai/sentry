@@ -39,6 +39,12 @@ type ActionCapability struct {
 	MinDuration       int      `json:"min_duration_seconds"`
 	MaxDuration       int      `json:"max_duration_seconds"`
 	Requires          []string `json:"requires_capabilities" schema:"maxItems=4"`
+	// E02: the request-predicate v2 language and the capability each
+	// optional clause needs in addition to Requires.
+	PredicateLanguages []string          `json:"predicate_languages,omitempty" schema:"maxItems=4"`
+	ClauseRequires     map[string]string `json:"clause_capabilities,omitempty" schema:"maxProperties=4"`
+	MaxSourcePrefixes  int               `json:"max_source_prefixes,omitempty"`
+	Body               *BodyCapability   `json:"body,omitempty"`
 }
 
 // Limits publishes query and payload bounds.
@@ -61,7 +67,7 @@ type Capabilities struct {
 	Profile       string             `json:"profile" schema:"enum=local-foundation"`
 	Build         string             `json:"build" schema:"maxLength=128"`
 	SchemaFormats []string           `json:"schema_formats" schema:"maxItems=32"`
-	Capabilities  []CapabilityEntry  `json:"capabilities" schema:"maxItems=64"`
+	Capabilities  []CapabilityEntry  `json:"capabilities" schema:"maxItems=128"`
 	Actions       []ActionCapability `json:"actions" schema:"maxItems=8"`
 	EventTypes    []string           `json:"event_types" schema:"maxItems=16"`
 	Limits        Limits             `json:"limits"`
@@ -71,11 +77,12 @@ type Capabilities struct {
 
 // SchemaFormats lists every format identifier the platform reads or writes.
 var SchemaFormats = []string{
-	FormatProducerRecord, FormatObservation, FormatRawEvidence, FormatEvent,
+	FormatProducerRecord, FormatProducerRecordV2, FormatObservation, FormatRawEvidence, FormatEvent,
 	FormatIncidentRevision, FormatRequestFeatures, FormatAssessment, FormatTargetConfig,
 	FormatActionRequest, FormatAction, FormatImpactPreview, FormatGatewayPolicy,
 	FormatPolicySet, FormatExecutorAck, FormatVerification, FormatCapabilities,
 	PolicyLanguageVersion, CanonicalizationVersion,
+	FormatActionRequestV2, FormatTargetConfigV2, FormatExecutorAckV2, FormatGatewayMembership, PolicyLanguageV2,
 }
 
 // LocalFoundationCapabilities is the truthful capability table of the E01
@@ -86,17 +93,17 @@ var LocalFoundationCapabilities = []CapabilityEntry{
 	{ID: "evidence.encryption_at_rest", Area: "evidence", Status: StatusImplemented, Note: "AES-256-GCM streaming segments with per-blob data keys wrapped by an external local key file (spool and platform keys are separate)."},
 	{ID: "evidence.local_durable", Area: "evidence", Status: StatusImplemented, Note: "Records are local_durable after fsync of blob files and the catalog commit on the single platform host; no survival of host or disk loss is claimed."},
 	{ID: "evidence.remote_archive", Area: "evidence", Status: StatusUnavailable, Note: "No S3/GCS/object archive in E01; archive state is always local_only and remote_committed is never reported."},
-	{ID: "evidence.incremental_stream_segments", Area: "evidence", Status: StatusUnavailable, Note: "Open long-lived transactions are published when they end, not as incrementally sealed live segments."},
+	{ID: "evidence.incremental_stream_segments", Area: "evidence", Status: StatusImplemented, Note: "gateway-config v2: transactions open after 250 ms (or larger than one segment) publish an open-stage record, then immutable sealed segments (64 KiB or 500 ms), then a final record whose manifest the platform checks against the committed segments and its own running digest; a gateway restart closes them as abandoned. Readable through the transaction API while open; archive stays local_only."},
 	{ID: "evidence.protocol_stream", Area: "evidence", Status: StatusUnavailable, Note: "Decrypted protocol-stream (pre-parser) capture is not implemented."},
-	{ID: "evidence.transport_capture", Area: "evidence", Status: StatusUnavailable, Note: "Packet/handshake capture is not implemented; failed TLS handshakes and pre-parser rejections produce no record."},
+	{ID: "evidence.transport_capture", Area: "evidence", Status: StatusUnavailable, Note: "Packet capture is not implemented; handshake outcomes are recorded as connection metadata only (evidence.connection_records)."},
 	{ID: "evidence.kernel_process_flow_audit", Area: "evidence", Status: StatusUnavailable, Note: "No kernel, process, flow, log or Kubernetes audit sensors exist in E01."},
 	{ID: "capture.http1_direct_edge", Area: "capture", Status: StatusImplemented, Note: "HTTP/1.1 direct-edge profile: actual socket peer is the client identity; forwarded headers are recorded as untrusted claims."},
-	{ID: "capture.tls_local_test", Area: "capture", Status: StatusImplemented, Note: "Optional TLS listener with operator-supplied certificate for local testing; no ACME or certificate management."},
+	{ID: "capture.tls_local_test", Area: "capture", Status: StatusImplemented, Note: "gateway-config v1 TLS listener (HTTP/1.1 only, as in E01); see capture.tls_direct_edge for v2 listeners."},
 	{ID: "capture.http_upgrade", Area: "capture", Status: StatusImplemented, Note: "HTTP/1.1 Upgrade (101) connections are relayed and both byte directions recorded until close; tested with a synthetic echo protocol. WebSocket frames would be relayed and recorded opaquely, not parsed."},
-	{ID: "capture.pre_parser_failures", Area: "capture", Status: StatusUnavailable, Note: "Requests rejected by the HTTP parser and failed TLS handshakes are not recorded."},
-	{ID: "capture.http2", Area: "capture", Status: StatusUnavailable, Note: "HTTP/2 is not offered by the gateway listener in E01 (E02)."},
-	{ID: "capture.http3", Area: "capture", Status: StatusUnavailable, Note: "HTTP/3/QUIC is not offered."},
-	{ID: "capture.trusted_proxy", Area: "capture", Status: StatusUnavailable, Note: "PROXY protocol and trusted forwarded-header resolution are rejected at configuration time (E02)."},
+	{ID: "capture.pre_parser_failures", Area: "capture", Status: StatusImplemented, Note: "Failed TLS handshakes, refused PROXY senders and invalid headers, and connections where no request reached a handler are recorded as connection metadata (evidence.connection_records); the rejected bytes themselves are not captured (evidence.protocol_stream is unavailable)."},
+	{ID: "capture.http2", Area: "capture", Status: StatusImplemented, Note: "Semantic HTTP/2 over TLS (ALPN h2) through the standard library on gateway-config v2 listeners: per-stream requests, bodies, trailers and policy decisions; logical stream sequence, not the wire stream ID; frames and HPACK representation are not recorded."},
+	{ID: "capture.http3", Area: "capture", Status: StatusUnavailable, Note: "HTTP/3/QUIC is not offered: no UDP listener, no Alt-Svc from the gateway, and an upstream Alt-Svc is removed by default (upstream_alt_svc: strip) and the removal recorded."},
+	{ID: "capture.trusted_proxy", Area: "capture", Status: StatusImplemented, Note: "Superseded by capture.proxy_protocol_v2 and capture.trusted_l7_header; untrusted forwarding headers remain claims."},
 	{ID: "detection.generic_http_rules", Area: "detection", Status: StatusImplemented, Note: "Deterministic generic HTTP rules with stable incident revisions and durable escalation events."},
 	{ID: "api.events_cursor", Area: "api", Status: StatusImplemented, Note: "Durable journal with independent resumable cursors and long-poll; at-least-once delivery with stable event IDs."},
 	{ID: "api.request_features", Area: "api", Status: StatusImplemented, Note: "Projected metadata features with approved route IDs and opaque target-scoped value handles."},
@@ -109,13 +116,54 @@ var LocalFoundationCapabilities = []CapabilityEntry{
 	{ID: "actions.gateway_policy_exemption", Area: "actions", Status: StatusImplemented, Note: "Owned exception to one specific Sentry deny policy; never bypasses downstream controls."},
 	{ID: "actions.impact_preview", Area: "actions", Status: StatusImplemented, Note: "Platform-computed impact over recent observations and operator-labeled samples with insufficient/stale states."},
 	{ID: "actions.http_probe_verification", Area: "actions", Status: StatusImplemented, Note: "Independent signed HTTP probes through the gateway listener verify applied policies; probes are never forwarded upstream."},
-	{ID: "actions.body_content_patch", Area: "actions", Status: StatusUnavailable, Note: "Body-content virtual patches are not implemented (E02)."},
+	{ID: "actions.body_content_patch", Area: "actions", Status: StatusImplemented, Note: "Request-predicate v2 body clause (payload_bytes.v1, matcher drost.sentry.body-matcher.v1): up to 8 literals and one bounded RE2 pattern over the first max_inspect_bytes, enforced pre_forward with the prefix held in memory under a bounded wait and memory budget; nothing reaches upstream before the decision. Indeterminate input is denied unless the target allows pass. Needs action.predicate.body and the target's body_inspection."},
 	{ID: "actions.workload_containment", Area: "actions", Status: StatusUnavailable, Note: "Workload/network containment is not implemented (E06)."},
 	{ID: "actions.interim_hold", Area: "actions", Status: StatusUnavailable, Note: "No automatic interim hold is created while escalations are pending."},
 	{ID: "deployment.native_local", Area: "deployment", Status: StatusImplemented, Note: "drostctl local profile lifecycle for native processes on loopback high ports."},
 	{ID: "deployment.compose_dev", Area: "deployment", Status: StatusImplemented, Note: "Linux Compose development packaging (scratch runtime image, per-service secret mounts, loopback-published ports); executed with Docker 20.10.14 / compose v2.5.0 on the development host; not a release or production qualification."},
 	{ID: "deployment.kubernetes", Area: "deployment", Status: StatusUnavailable, Note: "No Kubernetes or cloud deployment in E01."},
 	{ID: "agents.ai_reasoning", Area: "agents", Status: StatusUnavailable, Note: "Sentry contains no model, prompt or reasoning code; agents are external principals."},
+
+	// E02 edge capabilities (docs/e02-edge-contract.md). Each moves to
+	// implemented only when its ticket's tests exercise it.
+	{ID: "capture.tls_direct_edge", Area: "capture", Status: StatusImplemented, Note: "Direct TLS edge: operator-supplied certificate reloaded on change (a broken replacement is refused), client certificates none/request/require with a CA file (fingerprint recorded), TLS 1.2+ (or 1.3 only), verified upstream TLS and mTLS (verification cannot be disabled). No ACME or certificate management."},
+	{ID: "capture.proxy_protocol_v2", Area: "capture", Status: StatusImplemented, Note: "Restricted PROXY protocol v2 listener: only allow-listed senders, bounded header size and time, actual peer kept, asserted source resolves the client; LOCAL/UNSPEC/UNIX are unresolved. Exercised with a local sender fixture (simulation); no provider NLB is qualified."},
+	{ID: "capture.trusted_l7_header", Area: "capture", Status: StatusImplemented, Note: "One trusted L7 proxy, authenticated by an origin token as well as its address; only its authenticated requests are admitted (any other request on the listener is refused by Sentry and never forwarded); the rightmost element of a single X-Forwarded-For line resolves the client; missing, invalid or contradictory assertions are unresolved. Exercised with a local L7 proxy fixture (simulation); no ALB/CDN is qualified."},
+	{ID: "capture.h2c", Area: "capture", Status: StatusUnavailable, Note: "Cleartext HTTP/2 is not offered by any listener; an h2c upgrade offer is removed before forwarding (recorded as a request modification) so an upstream cannot switch a relayed connection to unobserved HTTP/2."},
+	{ID: "capture.websocket_over_http2", Area: "capture", Status: StatusUnavailable, Note: "RFC 8441 extended CONNECT is not advertised; WebSocket upgrades use HTTP/1.1."},
+	{ID: "capture.ipv6", Area: "capture", Status: StatusUnqualified, Note: "Parsers normalize IPv6 and IPv4-mapped addresses; no IPv6 end-to-end qualification."},
+	{ID: "capture.upstream_attempts", Area: "capture", Status: StatusImplemented, Note: "Sentry request IDs (client IDs kept as claims; Sentry-Request-Id and Sentry-Attempt overwritten downstream) and every observed upstream attempt: dial, reuse, write, response; retries only after a dial failure with no request byte written; standard-transport retries on reused connections recorded through connection tracing."},
+	{ID: "capture.endpoint_snapshots", Area: "capture", Status: StatusImplemented, Note: "Immutable static endpoint snapshots (drost.sentry.endpoint-snapshot.v1) reloaded on change with increasing revisions; each attempt records endpoint, revision, asserted metadata and staleness. A snapshot is routing intent, not proof of pod processing; no Kubernetes discovery."},
+	{ID: "capture.ingress_receipts", Area: "capture", Status: StatusImplemented, Note: "HMAC-authenticated retained-ingress attempt receipts bound to target, request ID and attempt; forged, cross-target, stale, repeated and missing receipts are recorded as such; the receipt header is removed from the client response. Exercised with a local ingress fixture (simulation)."},
+	{ID: "evidence.connection_records", Area: "evidence", Status: StatusImplemented, Note: "Metadata records for connections without HTTP transactions: failed TLS handshakes, refused PROXY senders, invalid PROXY headers, and connections where no request reached a handler. No payload bytes; rate-limited (50/s, burst 200) with the excess counted in a capture gap."},
+	{ID: "detection.qualified_source_grouping", Area: "detection", Status: StatusImplemented, Note: "Incidents and features group by the qualified client identity (peer:<ip> direct, client:<ip> through a trusted proxy); unresolved sources group per connection (unresolved:<connection_id>), never as one source."},
+	{ID: "api.transactions", Area: "api", Status: StatusImplemented, Note: "GET /v1/transactions/{request_id} (manifest: state, segments, gaps) for any grant on the target; verified, audited range reads of committed bytes with evidence.raw_read, including while the transaction is open."},
+	{ID: "api.body_features", Area: "api", Status: StatusImplemented, Note: "Request features (feature_version 2) describe the first 64 KiB of the request body as payload_bytes.v1: traits, content encoding (encoded bodies get none), opaque target-scoped handles of substrings that tripped a trait detector, and urlencoded form fields with value handles (form adapter for features only). Body bytes are never disclosed; raw reads keep evidence.raw_read."},
+	{ID: "actions.source_predicate", Area: "actions", Status: StatusImplemented, Note: "Request-predicate v2 source clause (IPv4 /16-/32, up to 8) over resolved client identities, bound to the target's trust rule and revision; needs action.predicate.source. Unresolved requests never match; verified with signed probes that assume a source."},
+	{ID: "actions.body_streaming_termination", Area: "actions", Status: StatusUnavailable, Note: "Streaming/late-termination body inspection is not implemented; only pre_forward inspection is planned."},
+	{ID: "actions.body_content_decoding", Area: "actions", Status: StatusUnavailable, Note: "No content decoder: a non-identity Content-Encoding is indeterminate for payload_bytes.v1."},
+	{ID: "actions.multi_gateway_rollout", Area: "actions", Status: StatusImplemented, Note: "Per-executor rollout under admin-managed gateway membership: applied only when every eligible executor acknowledged, reverted only when every one removed, verified through every member; executor-ack v2 fenced by instance and generation. A local correctness fixture, not control-plane HA."},
+	{ID: "deployment.edge_profiles", Area: "deployment", Status: StatusImplemented, Note: "drostctl local-profile v2: direct-tls, proxy-v2 and l7-append (native; proxies are fixture simulations) and direct-tls in Compose with two client containers at declared addresses; plans show TLS, trust, protocol, inspection, recovery and bypass posture and bind certificate digests; verify checks those properties."},
+	{ID: "deployment.emergency_restoration", Area: "deployment", Status: StatusImplemented, Note: "Operator-authorized restoration around failed gateways: the platform records the coverage loss and signs a generation-bound activation for a pre-staged path; ending it yields a retirement the path enforces (closing its connections), and only the path's verified closure receipt restores coverage. Start, end and reissue are repeatable after a lost response. The path executor is operator-owned (reference: a local balancer fixture, a simulation). Traffic on the path is not observed or enforced by Sentry."},
+}
+
+// BodyCapability publishes the body clause language and its bounds.
+// MaxPatternCost bounds compiled pattern instructions times
+// max_inspect_bytes; a target's body_inspection and a grant's
+// max_body_inspect_bytes bound max_inspect_bytes further.
+type BodyCapability struct {
+	Representations        []string `json:"representations" schema:"maxItems=4"`
+	Matcher                string   `json:"matcher" schema:"maxLength=64"`
+	InspectionModes        []string `json:"inspection_modes" schema:"maxItems=4"`
+	MaxLiterals            int      `json:"max_literals"`
+	MinLiteralBytes        int      `json:"min_literal_bytes"`
+	MaxLiteralBytes        int      `json:"max_literal_bytes"`
+	MaxPatternBytes        int      `json:"max_pattern_bytes"`
+	MaxPatternInstructions int      `json:"max_pattern_instructions"`
+	MaxPatternRepeat       int      `json:"max_pattern_repeat"`
+	MaxPatternCost         int64    `json:"max_pattern_cost"`
+	MaxInspectBytes        int64    `json:"max_inspect_bytes"`
+	LiteralHandleKinds     []string `json:"literal_handle_kinds" schema:"maxItems=4"`
 }
 
 // ImplementedActions describes action types the platform executes.
@@ -131,6 +179,21 @@ func ImplementedActions() []ActionCapability {
 		MaxLiteralLength:  MaxLiteralLength,
 		MinDuration:       MinDurationSecond,
 		MaxDuration:       86400,
+	}
+	common.PredicateLanguages = []string{PolicyLanguageVersion, PolicyLanguageV2}
+	common.ClauseRequires = map[string]string{}
+	if CapabilityStatus("actions.source_predicate") == StatusImplemented {
+		common.MatchFields = append(common.MatchFields, "source")
+		common.ClauseRequires["source"] = CapSourcePredicate
+		common.MaxSourcePrefixes = MaxSourceCIDRs
+	}
+	if CapabilityStatus("actions.body_content_patch") == StatusImplemented {
+		common.MatchFields = append(common.MatchFields, "body")
+		common.ClauseRequires["body"] = CapBodyPredicate
+		common.Body = &BodyCapability{Representations: []string{RepresentationPayloadBytes}, Matcher: BodyMatcherVersion, InspectionModes: []string{InspectModePreForward},
+			MaxLiterals: MaxBodyLiterals, MinLiteralBytes: MinBodyLiteralBytes, MaxLiteralBytes: MaxBodyLiteralBytes, MaxPatternBytes: MaxBodyPatternBytes,
+			MaxPatternInstructions: MaxBodyPatternInsts, MaxPatternRepeat: MaxBodyPatternRepeat, MaxPatternCost: MaxBodyPatternCost, MaxInspectBytes: CeilingMaxInspectBytes,
+			LiteralHandleKinds: []string{BodyFragmentHandleKind, BodyFormValueHandleKind}}
 	}
 	deny := common
 	deny.Type = ActionRequestDeny
@@ -152,4 +215,27 @@ func DefaultLimits() Limits {
 		MaxJSONRequestBytes: MaxJSONRequestBytes,
 		MaxCitations:        MaxCitations,
 	}
+}
+
+// CapabilityStatus returns the status of a capability in this build's table
+// (unavailable for an unknown ID).
+func CapabilityStatus(id string) string {
+	for _, c := range LocalFoundationCapabilities {
+		if c.ID == id {
+			return c.Status
+		}
+	}
+	return StatusUnavailable
+}
+
+// RequireCapability fails with capability_unavailable unless the capability
+// is implemented in this build. Code paths for capabilities that are not yet
+// implemented call it, so the capability table and the behavior cannot
+// disagree: a request for an unimplemented feature fails explicitly instead
+// of being accepted and silently ignored.
+func RequireCapability(id string) error {
+	if CapabilityStatus(id) == StatusImplemented {
+		return nil
+	}
+	return Errorf(ErrCapabilityUnavailable, "%s is not implemented in this build", id).WithDetail("capability", id)
 }

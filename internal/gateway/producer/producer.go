@@ -49,6 +49,20 @@ func (p *Producer) Run(ctx context.Context) {
 	var after uint64
 	for ctx.Err() == nil {
 		if !registered {
+			// Records are producer-record v2. A platform that does not
+			// accept v2 would reject them permanently, so they stay in the
+			// spool until a platform that accepts them is reachable
+			// (upgrade the platform before its gateways).
+			if caps, err := p.client.Capabilities(ctx); err != nil || !contains(caps.SchemaFormats, contract.FormatProducerRecordV2) {
+				p.Stats.Connected.Store(false)
+				if err == nil {
+					p.log.Error("platform does not accept producer-record v2; keeping records in the spool until the platform is upgraded")
+				} else {
+					p.log.Warn("platform capabilities unavailable; retrying", "error", errClass(err))
+				}
+				sleep(ctx, &backoff)
+				continue
+			}
 			if _, err := p.client.RegisterEpoch(ctx, p.spool.Epoch()); err != nil {
 				p.Stats.Connected.Store(false)
 				p.log.Warn("producer epoch registration failed; retrying", "error", errClass(err))
@@ -143,4 +157,13 @@ func errClass(err error) string {
 		return string(code)
 	}
 	return fmt.Sprintf("%T", err)
+}
+
+func contains(list []string, v string) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
 }

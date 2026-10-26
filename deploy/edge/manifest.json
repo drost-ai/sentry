@@ -1,0 +1,46 @@
+{
+  "format": "drost.sentry.edge-integration-manifest.v1",
+  "version": "E02",
+  "owner": "this repository (deploy/edge, cmd/sentry-fixture); no external integration is included",
+  "provenance": "every component is built from this repository with the pinned Go toolchain and module set in go.mod; no other artifacts are downloaded",
+  "profiles": [
+    {
+      "id": "direct-tls",
+      "path": "deploy/edge/direct-tls/profile.json",
+      "modes": ["native"],
+      "client_identity": "TCP peer of the gateway listener",
+      "tls": "terminated by the gateway; local test CA issued by drostctl, or operator-supplied files",
+      "qualified": "local loopback; two actual IPv4 sources exercised in tests where the host can bind them"
+    },
+    {
+      "id": "direct-tls-compose",
+      "path": "deploy/compose/edge-profile.json",
+      "modes": ["compose"],
+      "client_identity": "TCP peer of the gateway listener on a private Compose network",
+      "tls": "terminated by the gateway; local test CA issued by drostctl",
+      "qualified": "Linux containers on Docker; two client containers at declared addresses recorded as two sources"
+    },
+    {
+      "id": "proxy-v2",
+      "path": "deploy/edge/proxy-v2/profile.json",
+      "modes": ["native"],
+      "client_identity": "PROXY v2 source asserted by an allowed sender",
+      "adapter": "sentry-fixture proxy-v2-sender (a simulation of a PROXY-v2 load balancer)",
+      "qualified": "local loopback with the fixture sender; no provider load balancer"
+    },
+    {
+      "id": "l7-append",
+      "path": "deploy/edge/l7-append/profile.json",
+      "modes": ["native"],
+      "client_identity": "rightmost element of one X-Forwarded-For line from a trusted proxy that presents the origin token",
+      "adapter": "sentry-fixture l7-proxy (a simulation of an authenticated L7 proxy)",
+      "qualified": "local loopback with the fixture proxy; no ALB, CDN or ingress"
+    }
+  ],
+  "not_supported": [
+    "HTTP/3, h2c and IPv6 end to end",
+    "certificate management (ACME) or cloud provisioning",
+    "provider load balancers, CDNs, ingress controllers or Kubernetes",
+    "control-plane high availability"
+  ]
+}

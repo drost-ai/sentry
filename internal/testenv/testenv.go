@@ -73,6 +73,24 @@ type Options struct {
 	SetupPlatform func(p *platform.Platform)
 	// SetupGateway runs after the gateway is assembled and before it serves.
 	SetupGateway func(g *gateway.Gateway)
+	// Listeners, when set, make the gateway configuration v2 with these
+	// listeners (their listen addresses are placeholders; the environment
+	// binds a loopback port per listener and keeps it across restarts).
+	Listeners []gateway.ListenerConfig
+	Trust     *gateway.TrustConfig
+	// ProbeCAFile lets the platform's verification prober trust an https
+	// gateway listener's test CA.
+	ProbeCAFile string
+	// UpstreamTLS configures verified TLS to an https upstream.
+	UpstreamTLS *gateway.UpstreamTLS
+	// EndpointsFile, MaxAttempts and IngressReceipts configure endpoint
+	// snapshots, attempts and ingress receipts (v2 configurations).
+	EndpointsFile   string
+	MaxAttempts     int
+	IngressReceipts *gateway.IngressReceiptConfig
+	// EmergencyKey configures the platform's emergency activation key
+	// (secrets/emergency.key), for restoration tests.
+	EmergencyKey bool
 }
 
 // Env is a running environment.
@@ -97,6 +115,8 @@ type Env struct {
 	GatewayAddr string
 	GatewayLogs *SyncBuffer
 	stopGateway func()
+	// ListenerAddrs are the bound addresses per listener ID (v2).
+	ListenerAddrs map[string]string
 
 	AdminToken string
 	Tokens     map[string]string
@@ -112,13 +132,20 @@ type Env struct {
 // PlatformURL returns the platform base URL.
 func (e *Env) PlatformURL() string { return "http://" + e.PlatformAddr }
 
-// GatewayURL returns the gateway base URL.
+// GatewayURL returns the gateway base URL (the first listener).
 func (e *Env) GatewayURL() string {
-	if e.Opts.TLS != nil {
+	tls := e.Opts.TLS != nil
+	if len(e.Opts.Listeners) > 0 {
+		tls = e.Opts.Listeners[0].TLS != nil
+	}
+	if tls {
 		return "https://" + e.GatewayAddr
 	}
 	return "http://" + e.GatewayAddr
 }
+
+// ListenerAddr returns the bound address of a v2 listener.
+func (e *Env) ListenerAddr(id string) string { return e.ListenerAddrs[id] }
 
 // Store returns the platform catalog (for durable-state assertions).
 func (e *Env) Store() *store.Store { return e.Platform.Store }
@@ -148,7 +175,13 @@ func Start(t testing.TB, opts Options) *Env {
 	e.PlatformCfg = &platform.Config{
 		Format: platform.ConfigFormat, Installation: Installation, StateDir: "platform-state", KeyFile: "secrets/platform.key",
 		Listen: "127.0.0.1:0", AdminTokenDigestFile: "secrets/admin.token.sha256", ProbeKeyFile: "secrets/probe.key",
-		JournalRetention: opts.JournalRetention,
+		JournalRetention: opts.JournalRetention, ProbeCAFile: opts.ProbeCAFile,
+	}
+	if opts.EmergencyKey {
+		if _, err := seal.GenerateKeyFile(filepath.Join(secrets, "emergency.key"), "emergency.key"); err != nil {
+			t.Fatal(err)
+		}
+		e.PlatformCfg.EmergencyKeyFile = "secrets/emergency.key"
 	}
 	e.PlatformCfg.SetDir(dir)
 	e.StartPlatform()
@@ -306,6 +339,12 @@ func (e *Env) StartGateway() {
 			ExecutorTokenFile: "secrets/gw-1-executor.token", ProbeKeyFile: "secrets/probe.key",
 			CaptureFailurePolicy: e.Opts.FailurePolicy, Limits: e.Opts.GatewayLimits, TLS: e.Opts.TLS,
 		}
+		if len(e.Opts.Listeners) > 0 {
+			e.GatewayCfg.Format, e.GatewayCfg.Listen, e.GatewayCfg.TLS = gateway.ConfigFormatV2, "", nil
+			e.GatewayCfg.Listeners, e.GatewayCfg.Trust = e.Opts.Listeners, e.Opts.Trust
+		}
+		e.GatewayCfg.UpstreamTLS = e.Opts.UpstreamTLS
+		e.GatewayCfg.EndpointsFile, e.GatewayCfg.MaxAttempts, e.GatewayCfg.IngressReceipts = e.Opts.EndpointsFile, e.Opts.MaxAttempts, e.Opts.IngressReceipts
 		e.GatewayCfg.SetDir(e.Dir)
 		if err := e.GatewayCfg.Validate(); err != nil {
 			e.T.Fatal(err)
@@ -319,12 +358,22 @@ func (e *Env) StartGateway() {
 	if e.Opts.SetupGateway != nil {
 		e.Opts.SetupGateway(g)
 	}
-	ln := listenStable(e.T, e.GatewayAddr)
-	e.GatewayAddr = ln.Addr().String()
+	if e.ListenerAddrs == nil {
+		e.ListenerAddrs = map[string]string{}
+	}
+	var lns []net.Listener
+	for i, lc := range e.GatewayCfg.ListenerConfigs() {
+		ln := listenStable(e.T, e.ListenerAddrs[lc.ID])
+		e.ListenerAddrs[lc.ID] = ln.Addr().String()
+		if i == 0 {
+			e.GatewayAddr = ln.Addr().String()
+		}
+		lns = append(lns, ln)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		g.Serve(ctx, ln)
+		g.Serve(ctx, lns...)
 		close(done)
 	}()
 	e.Gateway = g
@@ -337,6 +386,11 @@ func (e *Env) StartGateway() {
 
 // StopGateway stops the gateway gracefully.
 func (e *Env) StopGateway() {
+	if e.Gateway != nil {
+		if n := e.Gateway.Capture.Stats.InvalidRecords.Load(); n > 0 {
+			e.T.Errorf("gateway sealed %d records that failed its contract self-check:\n%s", n, e.GatewayLogs.String())
+		}
+	}
 	if e.stopGateway != nil {
 		e.watchStop("gateway", e.stopGateway)
 		e.stopGateway = nil
@@ -398,6 +452,30 @@ func (e *Env) WaitObservations(n int, timeout time.Duration) []string {
 	return ids
 }
 
+// WaitTransactions waits until at least n final HTTP transaction records
+// exist and returns their evidence IDs in journal order. Connection,
+// open-stage and segment records are skipped: under load they interleave
+// with transactions, so a position among all observations does not name a
+// request (EC-14 EL3-01).
+func (e *Env) WaitTransactions(n int, timeout time.Duration) []string {
+	e.T.Helper()
+	var ids []string
+	e.WaitFor(fmt.Sprintf("%d transaction records", n), timeout, func() bool {
+		ids = ids[:0]
+		for _, ev := range e.Events(contract.EventObservationRecorded) {
+			rec, _, err := e.Store().RawRecord(ev.Subject.ID)
+			if err != nil {
+				e.T.Fatal(err)
+			}
+			if rec.Kind == contract.KindHTTPTransaction && rec.Stage() == contract.StageFinal {
+				ids = append(ids, ev.Subject.ID)
+			}
+		}
+		return len(ids) >= n
+	})
+	return ids
+}
+
 var introspectClient = &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}}
 
 // Received reads the fixture's introspection endpoint over HTTP.
@@ -414,9 +492,28 @@ func (e *Env) Received(marker string) []fixture.Received {
 	return out.Received
 }
 
-// Body reads a decrypted, verified body part from the platform store.
+// Body reads a decrypted, verified body part from the platform store: the
+// record's blob, or for a live transaction's final record its committed
+// segments in order.
 func (e *Env) Body(evidenceID, part string) []byte {
 	e.T.Helper()
+	if rec, _, err := e.Store().RawRecord(evidenceID); err == nil && rec.HTTP != nil && len(rec.HTTP.Segments) > 0 {
+		for _, m := range rec.HTTP.Segments {
+			if m.Part != part {
+				continue
+			}
+			r, _, err := e.Store().TransactionBody(rec.Identity.Target, rec.HTTP.RequestID, part, 0, 0)
+			if err != nil {
+				e.T.Fatalf("transaction body %s/%s: %v", evidenceID, part, err)
+			}
+			defer r.Close()
+			data, err := io.ReadAll(r)
+			if err != nil {
+				e.T.Fatalf("read transaction body %s/%s: %v", evidenceID, part, err)
+			}
+			return data
+		}
+	}
 	r, err := e.Store().OpenBody(evidenceID, part)
 	if err != nil {
 		e.T.Fatalf("open body %s/%s: %v", evidenceID, part, err)

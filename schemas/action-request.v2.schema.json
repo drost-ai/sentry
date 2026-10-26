@@ -1,0 +1,304 @@
+{
+  "$defs": {
+    "ActionRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "agent_name": {
+          "pattern": "^[A-Za-z0-9._ -]{1,64}$",
+          "type": "string"
+        },
+        "agent_version": {
+          "pattern": "^[A-Za-z0-9._+-]{1,32}$",
+          "type": "string"
+        },
+        "citations": {
+          "$ref": "#/$defs/Citations"
+        },
+        "deny": {
+          "$ref": "#/$defs/RequestPredicate"
+        },
+        "duration_seconds": {
+          "maximum": 86400,
+          "minimum": 10,
+          "type": "integer"
+        },
+        "exemption": {
+          "$ref": "#/$defs/ExemptionSpec"
+        },
+        "format": {
+          "enum": [
+            "drost.sentry.action-request.v1",
+            "drost.sentry.action-request.v2"
+          ],
+          "type": "string"
+        },
+        "grant_id": {
+          "pattern": "^gr_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "grant_revision": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "idempotency_key": {
+          "pattern": "^[A-Za-z0-9._:-]{8,128}$",
+          "type": "string"
+        },
+        "mode": {
+          "enum": [
+            "simulate",
+            "enforce"
+          ],
+          "type": "string"
+        },
+        "preview_id": {
+          "pattern": "^ip_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "reason": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "type": "string"
+        },
+        "renews": {
+          "pattern": "^ac_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "target": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "gateway.request_deny",
+            "gateway.policy_exemption"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent_name",
+        "agent_version",
+        "citations",
+        "duration_seconds",
+        "format",
+        "grant_id",
+        "grant_revision",
+        "idempotency_key",
+        "mode",
+        "preview_id",
+        "reason",
+        "target",
+        "type"
+      ],
+      "type": "object"
+    },
+    "BodyClause": {
+      "additionalProperties": false,
+      "properties": {
+        "literals": {
+          "items": {
+            "$ref": "#/$defs/BodyLiteral"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
+        "max_inspect_bytes": {
+          "maximum": 1048576,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "on_indeterminate": {
+          "enum": [
+            "deny",
+            "pass"
+          ],
+          "type": "string"
+        },
+        "pattern": {
+          "maxLength": 256,
+          "type": "string"
+        },
+        "pattern_case_insensitive": {
+          "type": "boolean"
+        },
+        "representation": {
+          "enum": [
+            "payload_bytes.v1"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "max_inspect_bytes",
+        "representation"
+      ],
+      "type": "object"
+    },
+    "BodyLiteral": {
+      "additionalProperties": false,
+      "properties": {
+        "ascii_case_insensitive": {
+          "type": "boolean"
+        },
+        "base64": {
+          "maxLength": 344,
+          "type": "string"
+        },
+        "fragment_handle": {
+          "pattern": "^mh_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 256,
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "Citations": {
+      "additionalProperties": false,
+      "properties": {
+        "evidence_ids": {
+          "items": {
+            "pattern": "^ev1_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "type": "array"
+        },
+        "incident_id": {
+          "pattern": "^in_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "incident_revision": {
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "evidence_ids"
+      ],
+      "type": "object"
+    },
+    "ExemptionSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "deny_action_id": {
+          "pattern": "^ac_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "predicate": {
+          "$ref": "#/$defs/RequestPredicate"
+        }
+      },
+      "required": [
+        "deny_action_id",
+        "predicate"
+      ],
+      "type": "object"
+    },
+    "FieldCondition": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "pattern": "^[A-Za-z0-9!#$%&'*+.^_|~\\[\\]-]{1,64}$",
+          "type": "string"
+        },
+        "op": {
+          "enum": [
+            "present",
+            "equals"
+          ],
+          "type": "string"
+        },
+        "value": {
+          "maxLength": 256,
+          "type": "string"
+        },
+        "value_handle": {
+          "pattern": "^mh_[a-z2-7]{26}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "op"
+      ],
+      "type": "object"
+    },
+    "RequestPredicate": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/BodyClause"
+        },
+        "headers": {
+          "items": {
+            "$ref": "#/$defs/FieldCondition"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
+        "methods": {
+          "items": {
+            "pattern": "^[A-Z]{1,16}$",
+            "type": "string"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
+        "query": {
+          "items": {
+            "$ref": "#/$defs/FieldCondition"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
+        "route": {
+          "$ref": "#/$defs/RouteSelector"
+        },
+        "source": {
+          "$ref": "#/$defs/SourceClause"
+        }
+      },
+      "type": "object"
+    },
+    "RouteSelector": {
+      "additionalProperties": false,
+      "properties": {
+        "path_handle": {
+          "pattern": "^mh_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "route_id": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "SourceClause": {
+      "additionalProperties": false,
+      "properties": {
+        "cidrs": {
+          "items": {
+            "maxLength": 18,
+            "type": "string"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "cidrs"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:drost:sentry:schema:action-request.v2",
+  "$ref": "#/$defs/ActionRequest",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

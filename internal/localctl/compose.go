@@ -20,7 +20,17 @@ import (
 type composeManifest struct {
 	Name     string                    `json:"name"`
 	Services map[string]composeService `json:"services"`
-	Networks map[string]struct{}       `json:"networks"`
+	Networks map[string]any            `json:"networks"`
+}
+
+// composeNetworkV2 is a v2 profile's project network: a fixed subnet, so
+// the two-source clients have declared addresses.
+type composeNetworkV2 struct {
+	IPAM composeIPAM `json:"ipam"`
+}
+
+type composeIPAM struct {
+	Config []map[string]string `json:"config"`
 }
 
 type composeService struct {
@@ -30,8 +40,9 @@ type composeService struct {
 	ReadOnly    bool         `json:"read_only"`
 	CapDrop     []string     `json:"cap_drop"`
 	SecurityOpt []string     `json:"security_opt"`
-	Networks    []string     `json:"networks"`
-	Command     []string     `json:"command"`
+	Networks    any          `json:"networks"`
+	Profiles    []string     `json:"profiles,omitempty"`
+	Command     []string     `json:"command,omitempty"`
 	Volumes     []string     `json:"volumes,omitempty"`
 	Ports       []string     `json:"ports,omitempty"`
 	DependsOn   []string     `json:"depends_on,omitempty"`
@@ -86,7 +97,7 @@ func literal(s string) string { return strings.ReplaceAll(s, "$", "$$") }
 func renderComposeManifest(p *Profile) []byte {
 	l := p.Layout()
 	base := composeService{
-		Image:       composeImage,
+		Image:       p.composeImage(),
 		Build:       composeBuild{Context: literal(composeContext(p)), Dockerfile: literal(relDockerfile(p))},
 		User:        fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
 		ReadOnly:    true,
@@ -119,11 +130,40 @@ func renderComposeManifest(p *Profile) []byte {
 	}
 	gateway.Ports = []string{"127.0.0.1:" + port(p.Gateway.Listen) + ":18443"}
 	gateway.DependsOn = []string{"platform", "fixture"}
+	services := map[string]composeService{"platform": platform, "fixture": fixture, "gateway": gateway}
+	networks := map[string]any{composeNetwork: struct{}{}}
+	if e := p.edge(); e != nil {
+		if e.TLS != nil && e.TLS.Source == TLSFiles {
+			cert, key, _ := p.certPaths()
+			gateway.Volumes = append(gateway.Volumes, mount(cert, "/state/edge-tls/server.crt", "ro"), mount(key, "/state/edge-tls/server.key", "ro"))
+			services["gateway"] = gateway
+		}
+		if ts := e.TwoSource; ts != nil {
+			networks[composeNetwork] = composeNetworkV2{IPAM: composeIPAM{Config: []map[string]string{{"subnet": ts.Subnet}}}}
+			for name, addr := range map[string]string{"client-a": ts.ClientA, "client-b": ts.ClientB} {
+				c := base
+				c.Networks = map[string]map[string]string{composeNetwork: {"ipv4_address": addr}}
+				c.Profiles = []string{"clients"}
+				c.Volumes = []string{mount(l.edgeCA(), "/state/ca.pem", "ro")}
+				c.DependsOn = []string{"gateway"}
+				services[name] = c
+			}
+		}
+	}
 	return renderJSON(composeManifest{
-		Name:     ComposeProject,
-		Services: map[string]composeService{"platform": platform, "fixture": fixture, "gateway": gateway},
-		Networks: map[string]struct{}{composeNetwork: {}},
+		Name:     p.composeProject(),
+		Services: services,
+		Networks: networks,
 	})
+}
+
+// composeImage is the image tag: E01's for v1 profiles, and one per
+// installation for v2 profiles, so an E02 build never replaces it.
+func (p *Profile) composeImage() string {
+	if p.edge() != nil {
+		return "drost-sentry-" + p.Installation + ":local"
+	}
+	return composeImage
 }
 
 // composeFile is where apply writes the generated manifest.

@@ -107,6 +107,9 @@
             "pattern": "^pr_[a-z2-7]{26}$",
             "type": "string"
           },
+          "rollout": {
+            "$ref": "#/components/schemas/Rollout"
+          },
           "state": {
             "maxLength": 32,
             "type": "string"
@@ -114,6 +117,9 @@
           "superseded_by": {
             "pattern": "^ac_[a-z2-7]{26}$",
             "type": "string"
+          },
+          "superseded_verification": {
+            "$ref": "#/components/schemas/Verification"
           },
           "target": {
             "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
@@ -147,6 +153,16 @@
       "ActionCapability": {
         "additionalProperties": false,
         "properties": {
+          "body": {
+            "$ref": "#/components/schemas/BodyCapability"
+          },
+          "clause_capabilities": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "maxProperties": 4,
+            "type": "object"
+          },
           "match_fields": {
             "items": {
               "type": "string"
@@ -169,6 +185,9 @@
           "max_query_conditions": {
             "type": "integer"
           },
+          "max_source_prefixes": {
+            "type": "integer"
+          },
           "min_duration_seconds": {
             "type": "integer"
           },
@@ -189,6 +208,13 @@
           "predicate_language": {
             "maxLength": 64,
             "type": "string"
+          },
+          "predicate_languages": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 4,
+            "type": "array"
           },
           "requires_capabilities": {
             "items": {
@@ -319,7 +345,8 @@
           },
           "format": {
             "enum": [
-              "drost.sentry.action-request.v1"
+              "drost.sentry.action-request.v1",
+              "drost.sentry.action-request.v2"
             ],
             "type": "string"
           },
@@ -593,6 +620,87 @@
         ],
         "type": "object"
       },
+      "AttemptRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "maxLength": 255,
+            "type": "string"
+          },
+          "attempt": {
+            "maximum": 16,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "connection": {
+            "enum": [
+              "dialed",
+              "reused",
+              "dial_failed",
+              "tls_failed",
+              "not_connected"
+            ],
+            "type": "string"
+          },
+          "endpoint_assertions": {
+            "additionalProperties": {
+              "maxLength": 128,
+              "type": "string"
+            },
+            "maxProperties": 8,
+            "type": "object"
+          },
+          "endpoint_id": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "error": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "ingress_receipt": {
+            "$ref": "#/components/schemas/IngressReceipt"
+          },
+          "remote_address": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "request_written": {
+            "type": "boolean"
+          },
+          "response_status": {
+            "maximum": 999,
+            "minimum": 100,
+            "type": "integer"
+          },
+          "retry_reason": {
+            "enum": [
+              "dial_failed",
+              "transport_retry"
+            ],
+            "type": "string"
+          },
+          "snapshot_revision": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "snapshot_stale": {
+            "type": "boolean"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "address",
+          "attempt",
+          "connection",
+          "request_written",
+          "started_at"
+        ],
+        "type": "object"
+      },
       "AuditEntry": {
         "additionalProperties": false,
         "properties": {
@@ -669,6 +777,18 @@
       "BaselineImpact": {
         "additionalProperties": false,
         "properties": {
+          "bodies_indeterminate": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "bodies_inspected": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "bodies_unknown": {
+            "minimum": 0,
+            "type": "integer"
+          },
           "distinct_sources_matched": {
             "type": "integer"
           },
@@ -688,6 +808,10 @@
             "type": "integer"
           },
           "observations_matched": {
+            "type": "integer"
+          },
+          "open_transactions": {
+            "minimum": 0,
             "type": "integer"
           },
           "routes": {
@@ -832,7 +956,9 @@
               "upstream_error",
               "client_write_error",
               "capture_write_failed",
-              "connection_upgraded"
+              "connection_upgraded",
+              "in_progress",
+              "gateway_restart"
             ],
             "type": "string"
           }
@@ -844,6 +970,117 @@
           "received_bytes",
           "retained_bytes",
           "termination"
+        ],
+        "type": "object"
+      },
+      "BodyCapability": {
+        "additionalProperties": false,
+        "properties": {
+          "inspection_modes": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 4,
+            "type": "array"
+          },
+          "literal_handle_kinds": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 4,
+            "type": "array"
+          },
+          "matcher": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "max_inspect_bytes": {
+            "type": "integer"
+          },
+          "max_literal_bytes": {
+            "type": "integer"
+          },
+          "max_literals": {
+            "type": "integer"
+          },
+          "max_pattern_bytes": {
+            "type": "integer"
+          },
+          "max_pattern_cost": {
+            "type": "integer"
+          },
+          "max_pattern_instructions": {
+            "type": "integer"
+          },
+          "max_pattern_repeat": {
+            "type": "integer"
+          },
+          "min_literal_bytes": {
+            "type": "integer"
+          },
+          "representations": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 4,
+            "type": "array"
+          }
+        },
+        "required": [
+          "inspection_modes",
+          "literal_handle_kinds",
+          "matcher",
+          "max_inspect_bytes",
+          "max_literal_bytes",
+          "max_literals",
+          "max_pattern_bytes",
+          "max_pattern_cost",
+          "max_pattern_instructions",
+          "max_pattern_repeat",
+          "min_literal_bytes",
+          "representations"
+        ],
+        "type": "object"
+      },
+      "BodyClause": {
+        "additionalProperties": false,
+        "properties": {
+          "literals": {
+            "items": {
+              "$ref": "#/components/schemas/BodyLiteral"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
+          "max_inspect_bytes": {
+            "maximum": 1048576,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "on_indeterminate": {
+            "enum": [
+              "deny",
+              "pass"
+            ],
+            "type": "string"
+          },
+          "pattern": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "pattern_case_insensitive": {
+            "type": "boolean"
+          },
+          "representation": {
+            "enum": [
+              "payload_bytes.v1"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "max_inspect_bytes",
+          "representation"
         ],
         "type": "object"
       },
@@ -866,13 +1103,37 @@
           "complete": {
             "type": "boolean"
           },
+          "content_encoding": {
+            "maxLength": 64,
+            "type": "string"
+          },
           "content_type": {
             "pattern": "^[a-z0-9.+-]{1,64}/[a-z0-9.+-]{1,64}$",
             "type": "string"
           },
+          "form_fields": {
+            "items": {
+              "$ref": "#/components/schemas/FieldFeature"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "form_fields_truncated": {
+            "type": "boolean"
+          },
+          "fragments": {
+            "items": {
+              "$ref": "#/components/schemas/BodyFragment"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
           "inspected_bytes": {
             "minimum": 0,
             "type": "integer"
+          },
+          "partial": {
+            "type": "boolean"
           },
           "path_traversal": {
             "type": "boolean"
@@ -880,6 +1141,12 @@
           "received_bytes": {
             "minimum": 0,
             "type": "integer"
+          },
+          "representation": {
+            "enum": [
+              "payload_bytes.v1"
+            ],
+            "type": "string"
           },
           "shell_metacharacters": {
             "type": "boolean"
@@ -897,6 +1164,214 @@
           "shell_metacharacters",
           "sql_metacharacters"
         ],
+        "type": "object"
+      },
+      "BodyFragment": {
+        "additionalProperties": false,
+        "properties": {
+          "handle": {
+            "pattern": "^mh_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "length": {
+            "maximum": 256,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "trait": {
+            "enum": [
+              "shell_metacharacters",
+              "sql_metacharacters",
+              "path_traversal",
+              "markup_metacharacters"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "handle",
+          "length",
+          "offset",
+          "trait"
+        ],
+        "type": "object"
+      },
+      "BodyInspection": {
+        "additionalProperties": false,
+        "properties": {
+          "body_complete_within_limit": {
+            "type": "boolean"
+          },
+          "decided_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "inspected_bytes": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "limit_bytes": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "matcher": {
+            "enum": [
+              "drost.sentry.body-matcher.v1"
+            ],
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "pre_forward"
+            ],
+            "type": "string"
+          },
+          "representation": {
+            "enum": [
+              "payload_bytes.v1"
+            ],
+            "type": "string"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/BodyInspectionMatch"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "stop_reason": {
+            "enum": [
+              "end_of_body",
+              "limit_reached",
+              "deadline",
+              "client_aborted",
+              "resources_exhausted",
+              "not_read"
+            ],
+            "type": "string"
+          },
+          "wait_ms": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "body_complete_within_limit",
+          "decided_at",
+          "inspected_bytes",
+          "limit_bytes",
+          "matcher",
+          "mode",
+          "representation",
+          "results",
+          "stop_reason",
+          "wait_ms"
+        ],
+        "type": "object"
+      },
+      "BodyInspectionMatch": {
+        "additionalProperties": false,
+        "properties": {
+          "applied": {
+            "enum": [
+              "denied",
+              "would_deny",
+              "passed",
+              "indeterminate_denied",
+              "indeterminate_passed",
+              "exempted",
+              "would_exempt",
+              "not_exempted"
+            ],
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "match",
+              "no_match",
+              "indeterminate"
+            ],
+            "type": "string"
+          },
+          "policy_id": {
+            "pattern": "^po_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "over_budget",
+              "body_incomplete",
+              "encoding_unsupported",
+              "invalid_utf8",
+              "inspection_resources_exhausted",
+              "not_inspected"
+            ],
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "applied",
+          "outcome",
+          "policy_id",
+          "revision"
+        ],
+        "type": "object"
+      },
+      "BodyInspectionPolicy": {
+        "additionalProperties": false,
+        "properties": {
+          "allow_body_probes": {
+            "type": "boolean"
+          },
+          "allow_indeterminate_pass": {
+            "type": "boolean"
+          },
+          "max_body_previews_per_hour": {
+            "maximum": 10000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max_inspect_bytes": {
+            "maximum": 1048576,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "allow_body_probes",
+          "allow_indeterminate_pass",
+          "max_body_previews_per_hour",
+          "max_inspect_bytes"
+        ],
+        "type": "object"
+      },
+      "BodyLiteral": {
+        "additionalProperties": false,
+        "properties": {
+          "ascii_case_insensitive": {
+            "type": "boolean"
+          },
+          "base64": {
+            "maxLength": 344,
+            "type": "string"
+          },
+          "fragment_handle": {
+            "pattern": "^mh_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 256,
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "BodySummary": {
@@ -959,9 +1434,35 @@
         ],
         "type": "object"
       },
+      "ByteRange": {
+        "additionalProperties": false,
+        "properties": {
+          "length": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "length",
+          "offset"
+        ],
+        "type": "object"
+      },
       "CanarySample": {
         "additionalProperties": false,
         "properties": {
+          "body_base64": {
+            "maxLength": 87384,
+            "type": "string"
+          },
+          "client_ip": {
+            "maxLength": 45,
+            "type": "string"
+          },
           "headers": {
             "additionalProperties": {
               "items": {
@@ -1040,7 +1541,7 @@
             "items": {
               "$ref": "#/components/schemas/CapabilityEntry"
             },
-            "maxItems": 64,
+            "maxItems": 128,
             "type": "array"
           },
           "event_types": {
@@ -1152,7 +1653,8 @@
             "enum": [
               "spool_capacity",
               "spool_write_error",
-              "abandoned_in_flight"
+              "abandoned_in_flight",
+              "connection_records_suppressed"
             ],
             "type": "string"
           },
@@ -1232,20 +1734,57 @@
       "ClientIdentity": {
         "additionalProperties": false,
         "properties": {
+          "assertion": {
+            "enum": [
+              "proxy_v2_source",
+              "xff_rightmost"
+            ],
+            "type": "string"
+          },
           "ip": {
             "maxLength": 45,
             "type": "string"
           },
           "method": {
             "enum": [
-              "direct"
+              "direct",
+              "proxy_protocol_v2",
+              "trusted_l7_header",
+              "none"
             ],
             "type": "string"
           },
-          "trust_rule": {
+          "port": {
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reason": {
             "enum": [
-              "direct-edge-v1"
+              "sender_not_allowed",
+              "proxy_header_invalid",
+              "proxy_local_command",
+              "proxy_unsupported_family",
+              "origin_not_authenticated",
+              "assertion_missing",
+              "assertion_invalid",
+              "assertion_contract_violation"
             ],
+            "type": "string"
+          },
+          "resolution": {
+            "enum": [
+              "resolved",
+              "unresolved"
+            ],
+            "type": "string"
+          },
+          "trust_revision": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "trust_rule": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
             "type": "string"
           }
         },
@@ -1253,6 +1792,63 @@
           "ip",
           "method",
           "trust_rule"
+        ],
+        "type": "object"
+      },
+      "CompiledBody": {
+        "additionalProperties": false,
+        "properties": {
+          "literals": {
+            "items": {
+              "$ref": "#/components/schemas/CompiledLiteral"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
+          "matcher": {
+            "enum": [
+              "drost.sentry.body-matcher.v1"
+            ],
+            "type": "string"
+          },
+          "max_inspect_bytes": {
+            "maximum": 1048576,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "mode": {
+            "enum": [
+              "pre_forward"
+            ],
+            "type": "string"
+          },
+          "on_indeterminate": {
+            "enum": [
+              "deny",
+              "pass"
+            ],
+            "type": "string"
+          },
+          "pattern": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "pattern_case_insensitive": {
+            "type": "boolean"
+          },
+          "representation": {
+            "enum": [
+              "payload_bytes.v1"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "matcher",
+          "max_inspect_bytes",
+          "mode",
+          "on_indeterminate",
+          "representation"
         ],
         "type": "object"
       },
@@ -1285,9 +1881,28 @@
         ],
         "type": "object"
       },
+      "CompiledLiteral": {
+        "additionalProperties": false,
+        "properties": {
+          "ascii_case_insensitive": {
+            "type": "boolean"
+          },
+          "base64": {
+            "maxLength": 344,
+            "type": "string"
+          }
+        },
+        "required": [
+          "base64"
+        ],
+        "type": "object"
+      },
       "CompiledMatch": {
         "additionalProperties": false,
         "properties": {
+          "body": {
+            "$ref": "#/components/schemas/CompiledBody"
+          },
           "headers": {
             "items": {
               "$ref": "#/components/schemas/CompiledCondition"
@@ -1297,7 +1912,8 @@
           },
           "language": {
             "enum": [
-              "drost.sentry.metadata-predicate.v1"
+              "drost.sentry.metadata-predicate.v1",
+              "drost.sentry.request-predicate.v2"
             ],
             "type": "string"
           },
@@ -1324,11 +1940,42 @@
             },
             "maxItems": 8,
             "type": "array"
+          },
+          "source": {
+            "$ref": "#/components/schemas/CompiledSource"
           }
         },
         "required": [
           "language",
           "on_indeterminate"
+        ],
+        "type": "object"
+      },
+      "CompiledSource": {
+        "additionalProperties": false,
+        "properties": {
+          "prefixes": {
+            "items": {
+              "maxLength": 18,
+              "type": "string"
+            },
+            "maxItems": 8,
+            "minItems": 1,
+            "type": "array"
+          },
+          "trust_revision": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "trust_rule": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "prefixes",
+          "trust_revision",
+          "trust_rule"
         ],
         "type": "object"
       },
@@ -1387,6 +2034,20 @@
         ],
         "type": "object"
       },
+      "ConfirmClosureRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "receipt": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "receipt"
+        ],
+        "type": "object"
+      },
       "Connection": {
         "additionalProperties": false,
         "properties": {
@@ -1394,8 +2055,19 @@
             "pattern": "^[a-z2-7]{26}$",
             "type": "string"
           },
+          "listener": {
+            "$ref": "#/components/schemas/ListenerInfo"
+          },
           "local_address": {
             "maxLength": 64,
+            "type": "string"
+          },
+          "origin_auth": {
+            "enum": [
+              "verified",
+              "missing",
+              "invalid"
+            ],
             "type": "string"
           },
           "peer_address": {
@@ -1410,6 +2082,9 @@
             "maxLength": 5,
             "type": "string"
           },
+          "proxy": {
+            "$ref": "#/components/schemas/ProxyHeader"
+          },
           "tls": {
             "$ref": "#/components/schemas/TLSInfo"
           }
@@ -1420,6 +2095,129 @@
           "peer_address",
           "peer_ip",
           "peer_port"
+        ],
+        "type": "object"
+      },
+      "ConnectionRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "accepted_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "bytes_read": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "bytes_written": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "client_identity": {
+            "$ref": "#/components/schemas/ClientIdentity"
+          },
+          "closed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "connection_id": {
+            "pattern": "^[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "http_requests": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "listener": {
+            "$ref": "#/components/schemas/ListenerInfo"
+          },
+          "local_address": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "tls_handshake_failed",
+              "not_tls",
+              "proxy_header_invalid",
+              "sender_not_allowed",
+              "no_request",
+              "no_request_parsed",
+              "protocol_refused"
+            ],
+            "type": "string"
+          },
+          "peer_address": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "peer_ip": {
+            "maxLength": 45,
+            "type": "string"
+          },
+          "proxy": {
+            "$ref": "#/components/schemas/ProxyHeader"
+          },
+          "tls": {
+            "$ref": "#/components/schemas/TLSHandshake"
+          }
+        },
+        "required": [
+          "accepted_at",
+          "bytes_read",
+          "bytes_written",
+          "client_identity",
+          "closed_at",
+          "connection_id",
+          "http_requests",
+          "listener",
+          "local_address",
+          "outcome",
+          "peer_address",
+          "peer_ip"
+        ],
+        "type": "object"
+      },
+      "ConnectionSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "bytes_read": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "listener_kind": {
+            "enum": [
+              "direct",
+              "proxy_v2",
+              "l7_trusted"
+            ],
+            "type": "string"
+          },
+          "outcome": {
+            "maxLength": 32,
+            "type": "string"
+          },
+          "proxy_outcome": {
+            "maxLength": 32,
+            "type": "string"
+          },
+          "tls_error": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "tls_outcome": {
+            "enum": [
+              "completed",
+              "failed",
+              "not_attempted"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "bytes_read",
+          "listener_kind",
+          "outcome"
         ],
         "type": "object"
       },
@@ -1501,6 +2299,160 @@
           "archive",
           "producer_sealed_at",
           "state"
+        ],
+        "type": "object"
+      },
+      "EmergencyRestoration": {
+        "additionalProperties": false,
+        "properties": {
+          "activation": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "closure": {
+            "$ref": "#/components/schemas/RestorationClosure"
+          },
+          "coverage": {
+            "enum": [
+              "lost",
+              "closure_pending",
+              "restored"
+            ],
+            "type": "string"
+          },
+          "end_reason": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "ended_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "ended_by": {
+            "pattern": "^pr_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "drost.sentry.emergency-restoration.v1"
+            ],
+            "type": "string"
+          },
+          "gateways": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
+          "generation": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reason": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "restoration_id": {
+            "pattern": "^er_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "retirement": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "started_by": {
+            "pattern": "^pr_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "target": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "coverage",
+          "expires_at",
+          "format",
+          "gateways",
+          "reason",
+          "restoration_id",
+          "started_at",
+          "started_by",
+          "target"
+        ],
+        "type": "object"
+      },
+      "EmergencyRestorationList": {
+        "additionalProperties": false,
+        "properties": {
+          "restorations": {
+            "items": {
+              "$ref": "#/components/schemas/EmergencyRestoration"
+            },
+            "maxItems": 100,
+            "type": "array"
+          }
+        },
+        "required": [
+          "restorations"
+        ],
+        "type": "object"
+      },
+      "EmergencyRestorationRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "duration_seconds": {
+            "maximum": 14400,
+            "minimum": 60,
+            "type": "integer"
+          },
+          "gateways": {
+            "items": {
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "type": "string"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "type": "array"
+          },
+          "idempotency_key": {
+            "pattern": "^[A-Za-z0-9._:-]{8,128}$",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "duration_seconds",
+          "gateways",
+          "idempotency_key",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "EndRestorationRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
         ],
         "type": "object"
       },
@@ -1686,13 +2638,21 @@
           },
           "format": {
             "enum": [
-              "drost.sentry.executor-ack.v1"
+              "drost.sentry.executor-ack.v1",
+              "drost.sentry.executor-ack.v2"
             ],
             "type": "string"
           },
           "gateway_clock": {
             "format": "date-time",
             "type": "string"
+          },
+          "instance": {
+            "$ref": "#/components/schemas/ExecutorInstance"
+          },
+          "membership_generation": {
+            "minimum": 0,
+            "type": "integer"
           },
           "results": {
             "items": {
@@ -1708,6 +2668,14 @@
           "target": {
             "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
             "type": "string"
+          },
+          "trust_revision": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "trust_rule": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
           }
         },
         "required": [
@@ -1717,6 +2685,70 @@
           "results",
           "set_revision",
           "target"
+        ],
+        "type": "object"
+      },
+      "ExecutorInstance": {
+        "additionalProperties": false,
+        "properties": {
+          "counter": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "lineage": {
+            "pattern": "^[a-z2-7]{26}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "counter",
+          "lineage"
+        ],
+        "type": "object"
+      },
+      "ExecutorRollout": {
+        "additionalProperties": false,
+        "properties": {
+          "acked_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "error": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "executor": {
+            "pattern": "^pr_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "gateway": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "instance": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "set_revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "enum": [
+              "pending",
+              "applied",
+              "rejected",
+              "unknown",
+              "removal_pending",
+              "removed"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "executor",
+          "gateway",
+          "state"
         ],
         "type": "object"
       },
@@ -1871,6 +2903,70 @@
         "required": [
           "message",
           "path"
+        ],
+        "type": "object"
+      },
+      "GatewayMember": {
+        "additionalProperties": false,
+        "properties": {
+          "executor": {
+            "pattern": "^pr_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "name": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "probe_base_url": {
+            "pattern": "^https?://(127\\.0\\.0\\.1|localhost|\\[::1\\]|[a-z0-9.-]+):[0-9]{2,5}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "executor",
+          "name"
+        ],
+        "type": "object"
+      },
+      "GatewayMembership": {
+        "additionalProperties": false,
+        "properties": {
+          "format": {
+            "enum": [
+              "drost.sentry.gateway-membership.v1"
+            ],
+            "type": "string"
+          },
+          "gateways": {
+            "items": {
+              "$ref": "#/components/schemas/GatewayMember"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
+          "generation": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "target": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "updated_by": {
+            "pattern": "^pr_[a-z2-7]{26}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "format",
+          "gateways",
+          "generation",
+          "target",
+          "updated_at"
         ],
         "type": "object"
       },
@@ -2059,6 +3155,11 @@
             "minimum": 0,
             "type": "integer"
           },
+          "max_body_inspect_bytes": {
+            "maximum": 1048576,
+            "minimum": 0,
+            "type": "integer"
+          },
           "max_concurrent_actions": {
             "maximum": 64,
             "minimum": 0,
@@ -2086,6 +3187,13 @@
             "enum": [
               "local_durable",
               "remote_committed"
+            ],
+            "type": "string"
+          },
+          "min_evidence_finality": {
+            "enum": [
+              "final",
+              "open"
             ],
             "type": "string"
           },
@@ -2230,6 +3338,14 @@
             ],
             "type": "string"
           },
+          "sentry_modifications": {
+            "items": {
+              "maxLength": 64,
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
           "trailers": {
             "additionalProperties": {
               "items": {
@@ -2297,6 +3413,14 @@
             ],
             "type": "string"
           },
+          "sentry_modifications": {
+            "items": {
+              "maxLength": 64,
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
           "sentry_reason": {
             "maxLength": 64,
             "type": "string"
@@ -2329,6 +3453,13 @@
       "HTTPSummary": {
         "additionalProperties": false,
         "properties": {
+          "alpn": {
+            "maxLength": 32,
+            "type": "string"
+          },
+          "body_inspection": {
+            "$ref": "#/components/schemas/BodyInspection"
+          },
           "disposition": {
             "maxLength": 64,
             "type": "string"
@@ -2362,6 +3493,10 @@
           "request_body": {
             "$ref": "#/components/schemas/BodySummary"
           },
+          "request_id": {
+            "pattern": "^rq_[a-z2-7]{26}$",
+            "type": "string"
+          },
           "response_body": {
             "$ref": "#/components/schemas/BodySummary"
           },
@@ -2387,6 +3522,14 @@
             ],
             "type": "string"
           },
+          "sentry_modifications": {
+            "items": {
+              "maxLength": 64,
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
           "status": {
             "maximum": 999,
             "minimum": 0,
@@ -2400,6 +3543,11 @@
           },
           "upstream_attempted": {
             "type": "boolean"
+          },
+          "upstream_attempts": {
+            "maximum": 16,
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [
@@ -2449,8 +3597,39 @@
           "request": {
             "$ref": "#/components/schemas/HTTPRequest"
           },
+          "request_id": {
+            "pattern": "^rq_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "request_id_claims": {
+            "items": {
+              "maxLength": 1024,
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
           "response": {
             "$ref": "#/components/schemas/HTTPResponse"
+          },
+          "segments": {
+            "items": {
+              "$ref": "#/components/schemas/PartManifest"
+            },
+            "maxItems": 4,
+            "type": "array"
+          },
+          "stage": {
+            "enum": [
+              "open",
+              "final",
+              "abandoned"
+            ],
+            "type": "string"
+          },
+          "stream_seq": {
+            "minimum": 1,
+            "type": "integer"
           },
           "upgrade": {
             "$ref": "#/components/schemas/Upgrade"
@@ -2516,7 +3695,8 @@
           },
           "inspection": {
             "enum": [
-              "metadata_only"
+              "metadata_only",
+              "payload_bytes.v1"
             ],
             "type": "string"
           },
@@ -2818,6 +3998,45 @@
         ],
         "type": "object"
       },
+      "IngressReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "assertions": {
+            "additionalProperties": {
+              "maxLength": 128,
+              "type": "string"
+            },
+            "maxProperties": 8,
+            "type": "object"
+          },
+          "backend": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "receipt_id": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "verified",
+              "invalid",
+              "replayed",
+              "missing",
+              "not_expected"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
       "IssuedCredential": {
         "additionalProperties": false,
         "properties": {
@@ -2912,6 +4131,28 @@
         ],
         "type": "object"
       },
+      "ListenerInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "direct",
+              "proxy_v2",
+              "l7_trusted"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind"
+        ],
+        "type": "object"
+      },
       "Observation": {
         "additionalProperties": false,
         "properties": {
@@ -2924,6 +4165,9 @@
           },
           "completeness": {
             "$ref": "#/components/schemas/Completeness"
+          },
+          "connection": {
+            "$ref": "#/components/schemas/ConnectionSummary"
           },
           "durability": {
             "$ref": "#/components/schemas/Durability"
@@ -2954,7 +4198,9 @@
           "kind": {
             "enum": [
               "http_transaction",
-              "capture_gap"
+              "capture_gap",
+              "stream_segment",
+              "connection"
             ],
             "type": "string"
           },
@@ -2962,8 +4208,19 @@
             "format": "date-time",
             "type": "string"
           },
+          "segment": {
+            "$ref": "#/components/schemas/SegmentSummary"
+          },
           "source": {
             "$ref": "#/components/schemas/SourceSummary"
+          },
+          "stage": {
+            "enum": [
+              "open",
+              "final",
+              "abandoned"
+            ],
+            "type": "string"
           },
           "target": {
             "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
@@ -3030,7 +4287,10 @@
               "denied",
               "verification_probe",
               "capture_unavailable_rejected",
-              "upstream_error"
+              "upstream_error",
+              "protocol_refused",
+              "probe_rejected",
+              "origin_rejected"
             ],
             "type": "string"
           },
@@ -3126,6 +4386,44 @@
           "base64",
           "field",
           "index"
+        ],
+        "type": "object"
+      },
+      "PartManifest": {
+        "additionalProperties": false,
+        "properties": {
+          "gaps": {
+            "items": {
+              "$ref": "#/components/schemas/ByteRange"
+            },
+            "maxItems": 1024,
+            "type": "array"
+          },
+          "part": {
+            "enum": [
+              "request_body",
+              "response_body",
+              "upgrade_client_to_server",
+              "upgrade_server_to_client"
+            ],
+            "type": "string"
+          },
+          "segments": {
+            "items": {
+              "$ref": "#/components/schemas/SegmentRef"
+            },
+            "maxItems": 100000,
+            "type": "array"
+          },
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "part",
+          "segments",
+          "sha256"
         ],
         "type": "object"
       },
@@ -3239,6 +4537,9 @@
       "PolicyDecision": {
         "additionalProperties": false,
         "properties": {
+          "body_inspection": {
+            "$ref": "#/components/schemas/BodyInspection"
+          },
           "canonicalization": {
             "enum": [
               "drost.sentry.http-canon.v1"
@@ -3251,7 +4552,10 @@
               "denied",
               "verification_probe",
               "capture_unavailable_rejected",
-              "upstream_error"
+              "upstream_error",
+              "protocol_refused",
+              "probe_rejected",
+              "origin_rejected"
             ],
             "type": "string"
           },
@@ -3351,6 +4655,10 @@
           "generated_at": {
             "format": "date-time",
             "type": "string"
+          },
+          "membership_generation": {
+            "minimum": 0,
+            "type": "integer"
           },
           "new_actions_suspended": {
             "type": "boolean"
@@ -3504,6 +4812,10 @@
       "Probe": {
         "additionalProperties": false,
         "properties": {
+          "assumed_source": {
+            "maxLength": 45,
+            "type": "string"
+          },
           "expected": {
             "enum": [
               "deny",
@@ -3534,6 +4846,10 @@
               "deny",
               "pass"
             ],
+            "type": "string"
+          },
+          "gateway": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
             "type": "string"
           },
           "kind": {
@@ -3658,9 +4974,13 @@
           "completeness": {
             "$ref": "#/components/schemas/Completeness"
           },
+          "connection_record": {
+            "$ref": "#/components/schemas/ConnectionRecord"
+          },
           "format": {
             "enum": [
-              "drost.sentry.producer-record.v1"
+              "drost.sentry.producer-record.v1",
+              "drost.sentry.producer-record.v2"
             ],
             "type": "string"
           },
@@ -3676,7 +4996,9 @@
           "kind": {
             "enum": [
               "http_transaction",
-              "capture_gap"
+              "capture_gap",
+              "stream_segment",
+              "connection"
             ],
             "type": "string"
           },
@@ -3687,6 +5009,9 @@
           "sealed_at": {
             "format": "date-time",
             "type": "string"
+          },
+          "segment": {
+            "$ref": "#/components/schemas/StreamSegment"
           }
         },
         "required": [
@@ -3771,6 +5096,90 @@
         "required": [
           "id",
           "kind"
+        ],
+        "type": "object"
+      },
+      "ProxyHeader": {
+        "additionalProperties": false,
+        "properties": {
+          "command": {
+            "enum": [
+              "proxy",
+              "local"
+            ],
+            "type": "string"
+          },
+          "destination_ip": {
+            "maxLength": 45,
+            "type": "string"
+          },
+          "destination_port": {
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "family": {
+            "enum": [
+              "tcp4",
+              "tcp6",
+              "unix",
+              "unspec",
+              "udp4",
+              "udp6"
+            ],
+            "type": "string"
+          },
+          "header_bytes": {
+            "maximum": 65551,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "notes": {
+            "items": {
+              "maxLength": 64,
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
+          "outcome": {
+            "enum": [
+              "accepted",
+              "local_command",
+              "unsupported_family",
+              "invalid",
+              "timeout",
+              "oversized",
+              "sender_not_allowed"
+            ],
+            "type": "string"
+          },
+          "source_ip": {
+            "maxLength": 45,
+            "type": "string"
+          },
+          "source_port": {
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tlv_types": {
+            "items": {
+              "type": "integer"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "version": {
+            "maximum": 2,
+            "minimum": 2,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "header_bytes",
+          "outcome",
+          "version"
         ],
         "type": "object"
       },
@@ -3938,6 +5347,20 @@
         ],
         "type": "object"
       },
+      "ReissueRestorationRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "type": "object"
+      },
       "RequestFeatures": {
         "additionalProperties": false,
         "properties": {
@@ -3998,6 +5421,10 @@
           "query_truncated": {
             "type": "boolean"
           },
+          "request_id": {
+            "pattern": "^rq_[a-z2-7]{26}$",
+            "type": "string"
+          },
           "response_origin": {
             "enum": [
               "upstream",
@@ -4005,8 +5432,19 @@
             ],
             "type": "string"
           },
+          "source": {
+            "$ref": "#/components/schemas/SourceFeature"
+          },
           "source_key": {
             "maxLength": 64,
+            "type": "string"
+          },
+          "stage": {
+            "enum": [
+              "open",
+              "final",
+              "abandoned"
+            ],
             "type": "string"
           },
           "status": {
@@ -4047,6 +5485,9 @@
       "RequestPredicate": {
         "additionalProperties": false,
         "properties": {
+          "body": {
+            "$ref": "#/components/schemas/BodyClause"
+          },
           "headers": {
             "items": {
               "$ref": "#/components/schemas/FieldCondition"
@@ -4071,8 +5512,48 @@
           },
           "route": {
             "$ref": "#/components/schemas/RouteSelector"
+          },
+          "source": {
+            "$ref": "#/components/schemas/SourceClause"
           }
         },
+        "type": "object"
+      },
+      "RestorationClosure": {
+        "additionalProperties": false,
+        "properties": {
+          "cause": {
+            "enum": [
+              "retired",
+              "deactivated",
+              "expired"
+            ],
+            "type": "string"
+          },
+          "closed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "confirmed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "confirmed_by": {
+            "pattern": "^pr_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "connections_closed": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cause",
+          "closed_at",
+          "confirmed_at",
+          "confirmed_by",
+          "connections_closed"
+        ],
         "type": "object"
       },
       "RevokeRequest": {
@@ -4086,6 +5567,48 @@
         },
         "required": [
           "reason"
+        ],
+        "type": "object"
+      },
+      "Rollout": {
+        "additionalProperties": false,
+        "properties": {
+          "applied_executors": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "eligible_executors": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "executors": {
+            "items": {
+              "$ref": "#/components/schemas/ExecutorRollout"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
+          "membership_generation": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "mode": {
+            "enum": [
+              "legacy",
+              "membership"
+            ],
+            "type": "string"
+          },
+          "removed_executors": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "applied_executors",
+          "eligible_executors",
+          "executors",
+          "mode"
         ],
         "type": "object"
       },
@@ -4148,6 +5671,77 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "SegmentRef": {
+        "additionalProperties": false,
+        "properties": {
+          "index": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "length": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sequence": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "index",
+          "length",
+          "offset",
+          "sequence",
+          "sha256"
+        ],
+        "type": "object"
+      },
+      "SegmentSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "index": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "length": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "part": {
+            "enum": [
+              "request_body",
+              "response_body",
+              "upgrade_client_to_server",
+              "upgrade_server_to_client"
+            ],
+            "type": "string"
+          },
+          "request_id": {
+            "pattern": "^rq_[a-z2-7]{26}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "index",
+          "length",
+          "offset",
+          "part",
+          "request_id"
+        ],
         "type": "object"
       },
       "Signal": {
@@ -4221,9 +5815,75 @@
         ],
         "type": "object"
       },
+      "SourceClause": {
+        "additionalProperties": false,
+        "properties": {
+          "cidrs": {
+            "items": {
+              "maxLength": 18,
+              "type": "string"
+            },
+            "maxItems": 8,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "cidrs"
+        ],
+        "type": "object"
+      },
+      "SourceFeature": {
+        "additionalProperties": false,
+        "properties": {
+          "client_ip": {
+            "maxLength": 45,
+            "type": "string"
+          },
+          "method": {
+            "enum": [
+              "direct",
+              "proxy_protocol_v2",
+              "trusted_l7_header",
+              "none"
+            ],
+            "type": "string"
+          },
+          "resolution": {
+            "enum": [
+              "resolved",
+              "unresolved"
+            ],
+            "type": "string"
+          },
+          "trust_revision": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "trust_rule": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "unresolved_reason": {
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "required": [
+          "method",
+          "resolution",
+          "trust_revision",
+          "trust_rule"
+        ],
+        "type": "object"
+      },
       "SourceSummary": {
         "additionalProperties": false,
         "properties": {
+          "client_ip": {
+            "maxLength": 45,
+            "type": "string"
+          },
           "forwarded_claim_headers": {
             "minimum": 0,
             "type": "integer"
@@ -4235,14 +5895,37 @@
             "maxLength": 64,
             "type": "string"
           },
+          "listener_kind": {
+            "enum": [
+              "direct",
+              "proxy_v2",
+              "l7_trusted"
+            ],
+            "type": "string"
+          },
           "peer_ip": {
             "maxLength": 45,
             "type": "string"
           },
           "resolution": {
             "enum": [
-              "direct"
+              "direct",
+              "proxy_protocol_v2",
+              "trusted_l7_header",
+              "unresolved"
             ],
+            "type": "string"
+          },
+          "trust_revision": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "trust_rule": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "unresolved_reason": {
+            "maxLength": 64,
             "type": "string"
           }
         },
@@ -4252,6 +5935,59 @@
           "key",
           "peer_ip",
           "resolution"
+        ],
+        "type": "object"
+      },
+      "StreamSegment": {
+        "additionalProperties": false,
+        "properties": {
+          "first_byte_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "index": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "length": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "open_record_sequence": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "part": {
+            "enum": [
+              "request_body",
+              "response_body",
+              "upgrade_client_to_server",
+              "upgrade_server_to_client"
+            ],
+            "type": "string"
+          },
+          "request_id": {
+            "pattern": "^rq_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "first_byte_at",
+          "index",
+          "length",
+          "offset",
+          "open_record_sequence",
+          "part",
+          "request_id",
+          "sha256"
         ],
         "type": "object"
       },
@@ -4285,6 +6021,59 @@
         ],
         "type": "object"
       },
+      "TLSHandshake": {
+        "additionalProperties": false,
+        "properties": {
+          "cipher_suite": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "client_certificate_present": {
+            "type": "boolean"
+          },
+          "client_certificate_verified": {
+            "type": "boolean"
+          },
+          "error": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "negotiated_alpn": {
+            "maxLength": 32,
+            "type": "string"
+          },
+          "offered_alpn": {
+            "items": {
+              "maxLength": 32,
+              "type": "string"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
+          "outcome": {
+            "enum": [
+              "completed",
+              "failed",
+              "not_attempted"
+            ],
+            "type": "string"
+          },
+          "server_name": {
+            "maxLength": 255,
+            "type": "string"
+          },
+          "version": {
+            "maxLength": 16,
+            "type": "string"
+          }
+        },
+        "required": [
+          "client_certificate_present",
+          "client_certificate_verified",
+          "outcome"
+        ],
+        "type": "object"
+      },
       "TLSInfo": {
         "additionalProperties": false,
         "properties": {
@@ -4293,6 +6082,13 @@
             "type": "string"
           },
           "client_certificate_present": {
+            "type": "boolean"
+          },
+          "client_certificate_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "client_certificate_verified": {
             "type": "boolean"
           },
           "negotiated_alpn": {
@@ -4361,6 +6157,9 @@
       "TargetConfig": {
         "additionalProperties": false,
         "properties": {
+          "body_inspection": {
+            "$ref": "#/components/schemas/BodyInspectionPolicy"
+          },
           "capture_failure_policy": {
             "enum": [
               "availability_preferred",
@@ -4368,9 +6167,13 @@
             ],
             "type": "string"
           },
+          "client_identity": {
+            "$ref": "#/components/schemas/TrustPolicy"
+          },
           "format": {
             "enum": [
-              "drost.sentry.target-config.v1"
+              "drost.sentry.target-config.v1",
+              "drost.sentry.target-config.v2"
             ],
             "type": "string"
           },
@@ -4502,6 +6305,186 @@
         ],
         "type": "object"
       },
+      "TransactionPart": {
+        "additionalProperties": false,
+        "properties": {
+          "committed_bytes": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "contiguous_bytes": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "gaps": {
+            "items": {
+              "$ref": "#/components/schemas/ByteRange"
+            },
+            "maxItems": 1024,
+            "type": "array"
+          },
+          "part": {
+            "enum": [
+              "request_body",
+              "response_body",
+              "upgrade_client_to_server",
+              "upgrade_server_to_client"
+            ],
+            "type": "string"
+          },
+          "segments": {
+            "items": {
+              "$ref": "#/components/schemas/TransactionSegment"
+            },
+            "maxItems": 100000,
+            "type": "array"
+          }
+        },
+        "required": [
+          "committed_bytes",
+          "contiguous_bytes",
+          "part",
+          "segments"
+        ],
+        "type": "object"
+      },
+      "TransactionSegment": {
+        "additionalProperties": false,
+        "properties": {
+          "evidence_id": {
+            "pattern": "^ev1_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "index": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "length": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "evidence_id",
+          "index",
+          "length",
+          "offset"
+        ],
+        "type": "object"
+      },
+      "TransactionView": {
+        "additionalProperties": false,
+        "properties": {
+          "archive": {
+            "enum": [
+              "local_only"
+            ],
+            "type": "string"
+          },
+          "final_evidence_id": {
+            "pattern": "^ev1_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "finalized_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "drost.sentry.transaction.v1"
+            ],
+            "type": "string"
+          },
+          "observed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "open_durable_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "open_evidence_id": {
+            "pattern": "^ev1_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "parts": {
+            "items": {
+              "$ref": "#/components/schemas/TransactionPart"
+            },
+            "maxItems": 4,
+            "type": "array"
+          },
+          "request_id": {
+            "pattern": "^rq_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "open",
+              "final",
+              "abandoned"
+            ],
+            "type": "string"
+          },
+          "target": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "archive",
+          "format",
+          "observed_at",
+          "parts",
+          "request_id",
+          "state",
+          "target"
+        ],
+        "type": "object"
+      },
+      "TrustPolicy": {
+        "additionalProperties": false,
+        "properties": {
+          "note": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "profile": {
+            "enum": [
+              "direct",
+              "proxy_v2",
+              "l7_append"
+            ],
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "rule_id": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "trusted_senders": {
+            "items": {
+              "maxLength": 43,
+              "type": "string"
+            },
+            "maxItems": 16,
+            "type": "array"
+          }
+        },
+        "required": [
+          "profile",
+          "revision",
+          "rule_id"
+        ],
+        "type": "object"
+      },
       "Upgrade": {
         "additionalProperties": false,
         "properties": {
@@ -4532,6 +6515,13 @@
           },
           "attempted": {
             "type": "boolean"
+          },
+          "attempts": {
+            "items": {
+              "$ref": "#/components/schemas/AttemptRecord"
+            },
+            "maxItems": 16,
+            "type": "array"
           },
           "error": {
             "maxLength": 256,
@@ -4614,8 +6604,11 @@
             "items": {
               "$ref": "#/components/schemas/ProbeObservation"
             },
-            "maxItems": 8,
+            "maxItems": 32,
             "type": "array"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/VerificationScope"
           },
           "state": {
             "enum": [
@@ -4636,6 +6629,70 @@
           "method",
           "probes",
           "state"
+        ],
+        "type": "object"
+      },
+      "VerificationScope": {
+        "additionalProperties": false,
+        "properties": {
+          "effect": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "executors": {
+            "items": {
+              "$ref": "#/components/schemas/VerifiedExecutor"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
+          "membership_generation": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "policy_revision": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "set_revision": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "executors",
+          "policy_revision",
+          "set_revision"
+        ],
+        "type": "object"
+      },
+      "VerifiedExecutor": {
+        "additionalProperties": false,
+        "properties": {
+          "acked_set_revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "effect": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "executor": {
+            "pattern": "^pr_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "gateway": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "instance": {
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "required": [
+          "executor",
+          "gateway"
         ],
         "type": "object"
       },
@@ -4853,11 +6910,13 @@
               "capability_not_granted",
               "duration_exceeded",
               "evidence_durability_insufficient",
+              "evidence_not_final",
               "evidence_stale",
               "forbidden_role",
               "grant_expired",
               "grant_mismatch",
               "grant_revoked",
+              "grant_scope_violation",
               "impact_baseline_insufficient",
               "impact_limit_exceeded",
               "mode_not_granted",
@@ -4947,6 +7006,19 @@
             "x-error-codes": [
               "internal_error"
             ]
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Implemented",
+            "x-error-codes": [
+              "capability_unavailable"
+            ]
           }
         },
         "security": [
@@ -5027,6 +7099,7 @@
             "x-error-codes": [
               "capability_not_granted",
               "forbidden_role",
+              "grant_scope_violation",
               "target_out_of_scope"
             ]
           },
@@ -5069,6 +7142,19 @@
               "predicate_unsupported"
             ]
           },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Too Many Requests",
+            "x-error-codes": [
+              "action_rate_exceeded"
+            ]
+          },
           "500": {
             "content": {
               "application/json": {
@@ -5080,6 +7166,19 @@
             "description": "Internal Server Error",
             "x-error-codes": [
               "internal_error"
+            ]
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Implemented",
+            "x-error-codes": [
+              "capability_unavailable"
             ]
           }
         },
@@ -5866,6 +7965,19 @@
             "x-error-codes": [
               "internal_error"
             ]
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Implemented",
+            "x-error-codes": [
+              "capability_unavailable"
+            ]
           }
         },
         "security": [
@@ -6020,6 +8132,19 @@
             "description": "Internal Server Error",
             "x-error-codes": [
               "internal_error"
+            ]
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Implemented",
+            "x-error-codes": [
+              "capability_unavailable"
             ]
           }
         },
@@ -7389,6 +9514,19 @@
             "x-error-codes": [
               "internal_error"
             ]
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Implemented",
+            "x-error-codes": [
+              "capability_unavailable"
+            ]
           }
         },
         "security": [
@@ -7397,6 +9535,1093 @@
           }
         ],
         "summary": "Set routes, protected targets, limits and labeled samples",
+        "tags": [
+          "admin"
+        ],
+        "x-sentry-roles": [
+          "admin"
+        ]
+      }
+    },
+    "/v1/admin/targets/{target}/emergency-restorations": {
+      "get": {
+        "operationId": "listRestorations",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "target",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmergencyRestorationList"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "A target's emergency restorations, newest first",
+        "tags": [
+          "admin"
+        ],
+        "x-sentry-roles": [
+          "admin"
+        ]
+      },
+      "post": {
+        "operationId": "createRestoration",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "target",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmergencyRestorationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmergencyRestoration"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request",
+              "schema_violation"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict",
+            "x-error-codes": [
+              "conflict",
+              "idempotency_conflict"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Implemented",
+            "x-error-codes": [
+              "capability_unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Authorize a pre-staged traffic path around failed gateways; records the coverage loss and returns its activation (idempotent by idempotency_key)",
+        "tags": [
+          "admin"
+        ],
+        "x-sentry-roles": [
+          "admin"
+        ]
+      }
+    },
+    "/v1/admin/targets/{target}/emergency-restorations/{restoration_id}/closure": {
+      "post": {
+        "operationId": "confirmRestorationClosure",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "target",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "restoration_id",
+            "required": true,
+            "schema": {
+              "pattern": "^er_[a-z2-7]{26}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmClosureRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmergencyRestoration"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request",
+              "schema_violation"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict",
+            "x-error-codes": [
+              "conflict"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Implemented",
+            "x-error-codes": [
+              "capability_unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Record the path executor's closure receipt for a restoration; only a verified receipt restores coverage",
+        "tags": [
+          "admin"
+        ],
+        "x-sentry-roles": [
+          "admin"
+        ]
+      }
+    },
+    "/v1/admin/targets/{target}/emergency-restorations/{restoration_id}/end": {
+      "post": {
+        "operationId": "endRestoration",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "target",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "restoration_id",
+            "required": true,
+            "schema": {
+              "pattern": "^er_[a-z2-7]{26}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EndRestorationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmergencyRestoration"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request",
+              "schema_violation"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict",
+            "x-error-codes": [
+              "conflict"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Implemented",
+            "x-error-codes": [
+              "capability_unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "End an emergency restoration: returns the retirement for the path executor (the same retirement if it already ended); coverage is closure_pending until the path confirms closure",
+        "tags": [
+          "admin"
+        ],
+        "x-sentry-roles": [
+          "admin"
+        ]
+      }
+    },
+    "/v1/admin/targets/{target}/emergency-restorations/{restoration_id}/reissue": {
+      "post": {
+        "operationId": "reissueRestorationToken",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "target",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "restoration_id",
+            "required": true,
+            "schema": {
+              "pattern": "^er_[a-z2-7]{26}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReissueRestorationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmergencyRestoration"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request",
+              "schema_violation"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict",
+            "x-error-codes": [
+              "conflict"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Implemented",
+            "x-error-codes": [
+              "capability_unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Return a restoration's current token again (activation while active, retirement once ended), audited; for an operator whose earlier response or token file was lost",
+        "tags": [
+          "admin"
+        ],
+        "x-sentry-roles": [
+          "admin"
+        ]
+      }
+    },
+    "/v1/admin/targets/{target}/gateways": {
+      "get": {
+        "operationId": "getGatewayMembership",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "target",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayMembership"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Implemented",
+            "x-error-codes": [
+              "capability_unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "The executors a target's rollout must reach, with their generation",
+        "tags": [
+          "admin"
+        ],
+        "x-sentry-roles": [
+          "admin"
+        ]
+      },
+      "put": {
+        "operationId": "putGatewayMembership",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "target",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GatewayMembership"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayMembership"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request",
+              "schema_violation"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict",
+            "x-error-codes": [
+              "stale_revision"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Implemented",
+            "x-error-codes": [
+              "capability_unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Replace a target's gateway membership (names the current generation)",
         "tags": [
           "admin"
         ],
@@ -8250,6 +11475,19 @@
             "description": "Internal Server Error",
             "x-error-codes": [
               "internal_error"
+            ]
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Implemented",
+            "x-error-codes": [
+              "capability_unavailable"
             ]
           }
         },
@@ -9485,6 +12723,19 @@
             "x-error-codes": [
               "internal_error"
             ]
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Implemented",
+            "x-error-codes": [
+              "capability_unavailable"
+            ]
           }
         },
         "security": [
@@ -9694,6 +12945,285 @@
           }
         ],
         "summary": "Projected request match features with opaque handles",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "reader",
+          "defender"
+        ]
+      }
+    },
+    "/v1/transactions/{request_id}": {
+      "get": {
+        "operationId": "getTransaction",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "pattern": "^rq_[a-z2-7]{26}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Target in scope",
+            "in": "query",
+            "name": "target",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransactionView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role",
+              "target_out_of_scope"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Projected manifest of a transaction: state, committed segments and gaps (open transactions included)",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "reader",
+          "defender"
+        ]
+      }
+    },
+    "/v1/transactions/{request_id}/body/{part}": {
+      "get": {
+        "operationId": "readTransactionBody",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "pattern": "^rq_[a-z2-7]{26}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "part",
+            "required": true,
+            "schema": {
+              "enum": [
+                "request_body",
+                "response_body",
+                "upgrade_client_to_server",
+                "upgrade_server_to_client"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Target in scope",
+            "in": "query",
+            "name": "target",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "First byte (default 0)",
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Bytes to read (default: to the end of the contiguous committed prefix)",
+            "in": "query",
+            "name": "length",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role",
+              "raw_read_not_granted",
+              "target_out_of_scope"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
+          "416": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Requested Range Not Satisfiable",
+            "x-error-codes": [
+              "range_not_committed"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Audited verified bytes of a transaction part, readable while the transaction is open (requires evidence.raw_read)",
         "tags": [
           "public"
         ],

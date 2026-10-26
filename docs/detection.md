@@ -105,3 +105,20 @@ escapes are projected as indeterminate with no parameters, rather than
 guessed. `TestProjectionsKeepSeededSecretsOut` seeds secrets in a query, an
 `Authorization` header and a cookie and checks features, observations and
 incidents contain none of them.
+
+## Source grouping (E02)
+
+Incidents, features and observations group by the transaction's source
+key: `peer:<ip>` for a direct client (as in E01), `client:<ip>` for a client
+resolved through a restricted PROXY v2 sender or an authenticated trusted
+L7 proxy, and for unresolved clients `unresolved:<connection_id>` or, on a
+trusted L7 listener (which pools many clients onto one connection),
+`unresolved:<connection_id>/<stream_seq>`. Two clients behind one proxy are
+two sources; unresolved clients are never merged under the proxy's address.
+Each incident states how its source was resolved in its uncertainties
+(`source_identity_is_direct_peer_only…`,
+`source_identity_asserted_by_trusted_proxy…`,
+`source_identity_unresolved_grouped_per_connection`). Historical records keep
+the identity they were recorded with; a trust-rule change does not
+reinterpret them.
+

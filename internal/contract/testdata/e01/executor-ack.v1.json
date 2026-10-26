@@ -1,0 +1,15 @@
+{
+  "format": "drost.sentry.executor-ack.v1",
+  "target": "demo-web",
+  "set_revision": 2,
+  "applied_at": "2026-10-25T20:56:30.169194Z",
+  "gateway_clock": "2026-10-25T20:56:30.169194Z",
+  "results": [
+    {
+      "policy_id": "po_jcxymdmvxmj72c5rihk7fxun5e",
+      "revision": 1,
+      "action_id": "ac_ker6lhgbc7z3cgvv6lranwfjsm",
+      "result": "applied"
+    }
+  ]
+}

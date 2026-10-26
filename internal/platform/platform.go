@@ -2,6 +2,8 @@ package platform
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -67,7 +69,16 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 		return nil, err
 	}
 	p := &Platform{Config: cfg, Store: st, Auth: a, Log: logger}
-	p.API = api.New(api.Options{Store: st, Auth: a, Logger: logger, AdminAllowNonLoopback: cfg.AdminAllowNonLoopback, Build: version.Get("sentry-platform").String()})
+	var activationKey []byte
+	if cfg.EmergencyKeyFile != "" {
+		k, err := seal.LoadKeyFile(cfg.Path(cfg.EmergencyKeyFile))
+		if err != nil {
+			st.Close()
+			return nil, err
+		}
+		activationKey = k.Subkey(seal.PurposeActivation)
+	}
+	p.API = api.New(api.Options{Store: st, Auth: a, Logger: logger, AdminAllowNonLoopback: cfg.AdminAllowNonLoopback, Build: version.Get("sentry-platform").String(), ActivationKey: activationKey})
 	p.Ingest = ingest.New(st, logger)
 	p.Ingest.AddExtender(features.Extender)
 	p.Ingest.Register(p.API)
@@ -94,7 +105,17 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 			st.Close()
 			return nil, err
 		}
-		p.Verifier = verify.New(st, p.Actions, probeKey, nil, logger)
+		var probeClient *http.Client
+		if cfg.ProbeCAFile != "" {
+			data, err := os.ReadFile(cfg.Path(cfg.ProbeCAFile))
+			pool := x509.NewCertPool()
+			if err != nil || !pool.AppendCertsFromPEM(data) {
+				st.Close()
+				return nil, fmt.Errorf("probe_ca_file: no usable PEM certificates")
+			}
+			probeClient = &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true, TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}}
+		}
+		p.Verifier = verify.New(st, p.Actions, probeKey, probeClient, logger)
 		p.AddBackground(p.Verifier.Run)
 		verifier = p.Verifier
 	}

@@ -16,16 +16,49 @@ same facts at `GET /v1/capabilities` once PF-02/PF-07 land.
 | Identity | Admin/producer/reader/defender/executor principals, tokens, standing grants | implemented | PF-04 ([identity-and-grants](identity-and-grants.md)) |
 | Identity | OIDC console login | unavailable | Later |
 | Capture | Semantic HTTP/1.1 capture through a real gateway, streams, upgrades, local TLS, capture-failure policies | implemented | PF-05 ([gateway-capture](gateway-capture.md)) |
-| Capture | HTTP/2, HTTP/3, PROXY protocol, trusted proxies | unavailable | E02 |
-| Capture | Decrypted protocol stream / transport capture | unavailable | E02 |
+| Capture | HTTP/2 over TLS, restricted PROXY protocol v2, one trusted L7 proxy | implemented (E02) | See the E02 table below; HTTP/3 and h2c stay unavailable |
+| Capture | Decrypted protocol stream / transport capture | unavailable | Not shipped in E02 ([feasibility](qualification/e02-capture-feasibility.md)) |
 | Detection | Generic deterministic HTTP findings, stable incident revisions, durable escalation, safe request features | implemented | PF-06 ([detection](detection.md)) |
 | Telemetry | Kernel/process/flow/audit sensors | unavailable | E05 |
 | API | Observation/evidence/feature/event queries, raw access (audited), incidents, assessments, independent cursors | implemented | PF-07 ([api](api.md)); Python client in `clients/python` |
 | API | MCP transport | unavailable | Out of E01 |
 | Actions | Typed expiring metadata deny/exemption, standing-grant authorization, impact preview, protected targets, combined budgets, ledger, recovery | implemented | PF-08 ([actions](actions.md)) |
 | Actions | Executor dispatch/ack, local gateway enforcement with skew-safe leases, policy cache, probe verification, release verification, rollback | implemented | PF-09 ([gateway-policies](gateway-policies.md)) |
-| Actions | Body-content virtual patches | unavailable | E02 |
+| Actions | Body-content virtual patches | implemented (E02) | Pre-forward body clauses; see the E02 table below |
 | Actions | Workload network containment | unavailable | E06 |
 | Deployment | drostctl local lifecycle (validate/plan/apply/start/stop/status/verify/recover), native processes, Linux Compose dev packaging | implemented | PF-10 ([local-deployment](local-deployment.md)); Compose executed on this host |
 | Deployment | Kubernetes, cloud infrastructure | unavailable | E06 |
 | AI | Model/provider integration, reasoning, autonomous agent | unavailable | Never in this repository; agents are external |
+
+## E02 edge capabilities
+
+E02 extends the foundation with the contracts in
+[e02-edge-contract.md](e02-edge-contract.md). Each row below is reported by
+`GET /v1/capabilities` with its current status; a request that needs a
+capability that is not `implemented` fails with `capability_unavailable`
+instead of being accepted and ignored.
+
+| Area | Capability ID | Status | Ticket / note |
+| --- | --- | --- | --- |
+| Capture | `capture.tls_direct_edge` | implemented | EC-05: direct TLS with supplied certificate, reload, client certificates, verified upstream TLS |
+| Capture | `capture.http2` | implemented | EC-05: semantic HTTP/2 over TLS (standard library) |
+| Capture | `capture.proxy_protocol_v2` | implemented | EC-03: restricted PROXY v2 listener (local sender fixture; no NLB qualified) |
+| Capture | `capture.trusted_l7_header` | implemented | EC-03: one authenticated L7 proxy, single-line `X-Forwarded-For` append; only its authenticated requests are admitted (EC-14) (local fixture; no ALB/CDN qualified) |
+| Capture | `capture.upstream_attempts` | implemented | EC-06: request IDs and every upstream attempt |
+| Capture | `capture.endpoint_snapshots` | implemented | EC-06: immutable static endpoint snapshots |
+| Capture | `capture.ingress_receipts` | implemented | EC-06: authenticated retained-ingress receipts (local fixture) |
+| Capture | `capture.h2c`, `capture.http3`, `capture.websocket_over_http2` | unavailable | Not offered; see the contract |
+| Capture | `capture.ipv6` | unqualified | Parsing only; no end-to-end qualification |
+| Evidence | `evidence.connection_records` | implemented | EC-03: metadata for connections without HTTP transactions ([gateway-capture](gateway-capture.md#connection-records)) |
+| Evidence | `evidence.incremental_stream_segments` | implemented | EC-07 ([evidence storage](evidence-storage.md#live-transactions-e02)) |
+| Evidence | `evidence.protocol_stream`, `evidence.transport_capture` | unavailable | Decrypted pre-parser streams and packets are not captured |
+| Detection | `detection.qualified_source_grouping` | implemented | EC-04 ([detection](detection.md#source-grouping-e02)) |
+| API | `api.transactions` | implemented | EC-07 |
+| API | `api.body_features` | implemented | EC-08: body traits, fragment and form-field handles ([actions](actions.md#body-features-e02)) |
+| Actions | `actions.source_predicate` | implemented | EC-04 ([actions](actions.md#source-controls-e02)) |
+| Actions | `actions.body_content_patch` | implemented | EC-08/EC-09: pre-forward body clauses ([actions](actions.md#body-controls-e02)) |
+| Actions | `actions.multi_gateway_rollout` | implemented | EC-11: per-executor rollout under gateway membership ([gateway policies](gateway-policies.md#multi-gateway-rollout-e02)) |
+| Actions | `actions.body_streaming_termination`, `actions.body_content_decoding` | unavailable | Not in E02 |
+| Deployment | `deployment.emergency_restoration` | implemented | EC-11: operator-authorized restoration path with coverage-loss records; generation-bound activations retired at the path executor, coverage restored only by its closure receipt, `drostctl local restoration` (EC-14); start, end and reissue repeatable after a lost response or token file (EL2-02) (reference path executor: local load balancer fixture) |
+| Deployment | `deployment.edge_profiles` | implemented | EC-12: drostctl edge profiles ([edge deployment](edge-deployment.md)) |
+

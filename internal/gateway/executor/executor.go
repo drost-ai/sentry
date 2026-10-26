@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/drost-ai/sentry/internal/apiclient"
+	"github.com/drost-ai/sentry/internal/bodymatch"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/gateway/capture"
 	"github.com/drost-ai/sentry/internal/policy"
@@ -67,6 +68,8 @@ type Stats struct {
 // Executor syncs and enforces policies for one target.
 type Executor struct {
 	target     string
+	trustRule  string
+	trustRev   int
 	client     *apiclient.Client
 	cachePath  string
 	key        *seal.Key
@@ -76,15 +79,53 @@ type Executor struct {
 	pendingAck atomic.Bool
 	lastSet    atomic.Pointer[contract.PolicySet]
 	Stats      Stats
+	// instance identifies this process to the platform (executor-ack v2).
+	instance contract.ExecutorInstance
 }
 
 // New creates an executor. key is the gateway spool key (it seals the
 // policy cache).
 func New(target string, client *apiclient.Client, stateDir string, key *seal.Key, log *slog.Logger) *Executor {
-	e := &Executor{target: target, client: client, cachePath: filepath.Join(stateDir, "policy-cache.sealed"), key: key, log: log, now: time.Now}
+	e := &Executor{target: target, client: client, cachePath: filepath.Join(stateDir, "policy-cache.sealed"), key: key, log: log, now: time.Now, trustRule: contract.DirectTrustRule, trustRev: 1}
 	e.current.Store(&table{})
 	return e
 }
+
+// instanceFile holds the executor's lineage and start counter.
+const instanceFile = "executor-instance.json"
+
+// StartInstance gives this process its instance identity: the state
+// directory's lineage (random, created once) and a start counter one above
+// the last, persisted before the process acknowledges anything. A
+// replacement process with a fresh state directory gets a new lineage.
+func (e *Executor) StartInstance() error {
+	path := filepath.Join(filepath.Dir(e.cachePath), instanceFile)
+	var inst contract.ExecutorInstance
+	if data, err := os.ReadFile(path); err == nil {
+		if err := json.Unmarshal(data, &inst); err != nil || inst.Lineage == "" {
+			return fmt.Errorf("executor instance file %s is unreadable", path)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	} else {
+		inst.Lineage = contract.NewEpoch() // 26 random base32 characters
+	}
+	inst.Counter++
+	data, _ := json.Marshal(inst)
+	if err := writeAtomic(path, data); err != nil {
+		return err
+	}
+	e.instance = inst
+	return nil
+}
+
+// Instance returns this process's executor instance.
+func (e *Executor) Instance() contract.ExecutorInstance { return e.instance }
+
+// SetTrust sets the client-identity trust rule this gateway applies. A
+// policy with a source clause bound to another rule or revision is rejected
+// at installation.
+func (e *Executor) SetTrust(rule string, revision int) { e.trustRule, e.trustRev = rule, revision }
 
 type cacheFile struct {
 	Format    string                  `json:"format"`
@@ -146,6 +187,10 @@ func (e *Executor) build(set contract.PolicySet, deadlines map[string][2]time.Ti
 		err := p.Validate()
 		if err == nil && (p.Format != contract.FormatGatewayPolicy || p.Target != e.target) {
 			err = errors.New("policy is for another target or format")
+		}
+		if err == nil && p.Match.Source != nil && (p.Match.Source.TrustRule != e.trustRule || p.Match.Source.TrustRevision != e.trustRev) {
+			err = fmt.Errorf("source clause is bound to trust rule %s revision %d; this gateway applies %s revision %d",
+				p.Match.Source.TrustRule, p.Match.Source.TrustRevision, e.trustRule, e.trustRev)
 		}
 		if err != nil {
 			res.Result, res.Error = "rejected", truncate(err.Error(), 200)
@@ -264,35 +309,70 @@ func writeAtomic(path string, data []byte) error {
 }
 
 // Decide implements capture.Decider. It runs in the request path, never
-// blocks and never contacts the platform.
-func (e *Executor) Decide(r *http.Request, path contract.PathResult, query contract.QueryResult) capture.Decision {
+// blocks and never contacts the platform. body is the inspected request
+// body, or nil before inspection: active body policies whose other clauses
+// do not rule the request out then set NeedsBody, and the caller inspects
+// the body and decides again. Without a body such a policy is
+// indeterminate (not_inspected).
+func (e *Executor) Decide(r *http.Request, path contract.PathResult, query contract.QueryResult, client policy.Client, body *bodymatch.Body) capture.Decision {
 	t := e.current.Load()
 	now := e.now()
 	d := capture.Decision{Evaluated: true, SetRevision: t.revision}
-	req := policy.Request{Method: r.Method, Path: path, Query: query, Headers: r.Header}
+	req := policy.Request{Method: r.Method, Path: path, Query: query, Headers: r.Header, Client: client, Body: body}
+	protected := t.protected.Covers(&req)
+	// evaluate applies a policy and notes its body clause's outcome.
+	evaluate := func(ap activePolicy) (matched, indeterminate bool, res *contract.BodyInspectionMatch) {
+		det := policy.EvaluateDetail(&ap.pol.Match, &req)
+		switch det.Outcome {
+		case policy.Match:
+			matched = true
+		case policy.Indeterminate:
+			matched, indeterminate = ap.pol.Match.OnIndeterminate == "match", true
+		}
+		if det.Body != nil {
+			if body == nil {
+				d.NeedsBody = max(d.NeedsBody, ap.pol.Match.Body.MaxInspectBytes)
+			} else if !protected || ap.pol.Kind == "exemption" {
+				res = &contract.BodyInspectionMatch{PolicyID: ap.pol.PolicyID, Revision: ap.pol.Revision, Outcome: det.Body.Outcome, Reason: det.Body.Reason}
+				d.BodyResults = append(d.BodyResults, res)
+			}
+			indeterminate = indeterminate || det.BodyPassed
+		}
+		return matched, indeterminate, res
+	}
 	exempted := map[string]bool{}
 	for _, ap := range t.exempts {
 		if now.Before(ap.notBefore) || !now.Before(ap.localExpiry) {
 			continue
 		}
-		if matched, ind := policy.Matches(&ap.pol.Match, &req); matched {
+		matched, ind, res := evaluate(ap)
+		if res != nil {
+			res.Applied = "not_exempted"
+		}
+		if matched {
 			effect := "exempted"
 			if ap.pol.Mode == contract.ModeSimulate {
 				effect = "would_exempt"
 			} else {
 				exempted[ap.pol.ExemptsPolicy] = true
 			}
+			if res != nil {
+				res.Applied = effect
+			}
 			d.Matches = append(d.Matches, contract.PolicyMatch{PolicyID: ap.pol.PolicyID, Revision: ap.pol.Revision, ActionID: ap.pol.ActionID, Kind: "exemption", Mode: ap.pol.Mode, Effect: effect, Indeterminate: ind})
 		}
 	}
-	if t.protected.Covers(&req) {
+	if protected {
 		return d
 	}
 	for _, ap := range t.denies {
 		if now.Before(ap.notBefore) || !now.Before(ap.localExpiry) {
 			continue
 		}
-		matched, ind := policy.Matches(&ap.pol.Match, &req)
+		matched, ind, res := evaluate(ap)
+		if res != nil {
+			res.Applied = bodyApplied(res, matched, exempted[ap.pol.PolicyID], ap.pol.Mode)
+		}
 		if !matched || exempted[ap.pol.PolicyID] {
 			continue
 		}
@@ -306,6 +386,23 @@ func (e *Executor) Decide(r *http.Request, path contract.PathResult, query contr
 		}
 	}
 	return d
+}
+
+// bodyApplied is what a deny policy's body outcome led to.
+func bodyApplied(res *contract.BodyInspectionMatch, matched, exempted bool, mode string) string {
+	switch {
+	case !matched && res.Outcome == contract.InspectIndeterminate:
+		return "indeterminate_passed"
+	case !matched:
+		return "passed"
+	case exempted:
+		return "exempted"
+	case mode == contract.ModeSimulate:
+		return "would_deny"
+	case res.Outcome == contract.InspectIndeterminate:
+		return "indeterminate_denied"
+	}
+	return "denied"
 }
 
 // Installed returns the installed set revision and active policy count.
@@ -371,7 +468,15 @@ func (e *Executor) ack(ctx context.Context, set contract.PolicySet, results []co
 		results = []contract.PolicyApplyResult{}
 	}
 	now := e.now()
-	err := e.client.Ack(ctx, contract.ExecutorAck{Format: contract.FormatExecutorAck, Target: e.target, SetRevision: set.SetRevision, AppliedAt: now, GatewayClock: now, Results: results})
+	ack := contract.ExecutorAck{Format: contract.FormatExecutorAck, Target: e.target, SetRevision: set.SetRevision, AppliedAt: now, GatewayClock: now, Results: results}
+	if set.MembershipGeneration > 0 {
+		// A target with gateway membership counts this executor's
+		// acknowledgment per instance and generation (executor-ack v2).
+		inst := e.instance
+		ack.Format, ack.Instance, ack.MembershipGeneration = contract.FormatExecutorAckV2, &inst, set.MembershipGeneration
+		ack.TrustRule, ack.TrustRevision = e.trustRule, e.trustRev
+	}
+	err := e.client.Ack(ctx, ack)
 	if err == nil {
 		e.Stats.LastAckNanos.Store(now.UnixNano())
 	}

@@ -19,6 +19,8 @@ var exampleTypes = map[string]func() any{
 	"assessment-request": func() any { return &AssessmentRequest{} },
 	"producer-record":    func() any { return &ProducerRecord{} },
 	"policy-set":         func() any { return &PolicySet{} },
+	"gateway-membership": func() any { return &GatewayMembership{} },
+	"executor-ack":       func() any { return &ExecutorAck{} },
 }
 
 var (

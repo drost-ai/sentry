@@ -9,7 +9,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net"
 	"os/signal"
 	"syscall"
 
@@ -39,13 +38,13 @@ func serve(args []string, _, _ io.Writer) error {
 		return err
 	}
 	defer g.Close()
-	ln, err := net.Listen("tcp", cfg.Listen)
+	listeners, err := g.Listen()
 	if err != nil {
 		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	return g.Serve(ctx, ln)
+	return g.Serve(ctx, listeners...)
 }
 
 func checkConfig(args []string, stdout, _ io.Writer) error {

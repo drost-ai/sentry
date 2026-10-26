@@ -3,6 +3,16 @@
     "ActionCapability": {
       "additionalProperties": false,
       "properties": {
+        "body": {
+          "$ref": "#/$defs/BodyCapability"
+        },
+        "clause_capabilities": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "maxProperties": 4,
+          "type": "object"
+        },
         "match_fields": {
           "items": {
             "type": "string"
@@ -25,6 +35,9 @@
         "max_query_conditions": {
           "type": "integer"
         },
+        "max_source_prefixes": {
+          "type": "integer"
+        },
         "min_duration_seconds": {
           "type": "integer"
         },
@@ -45,6 +58,13 @@
         "predicate_language": {
           "maxLength": 64,
           "type": "string"
+        },
+        "predicate_languages": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 4,
+          "type": "array"
         },
         "requires_capabilities": {
           "items": {
@@ -71,6 +91,75 @@
         "predicate_language",
         "requires_capabilities",
         "type"
+      ],
+      "type": "object"
+    },
+    "BodyCapability": {
+      "additionalProperties": false,
+      "properties": {
+        "inspection_modes": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 4,
+          "type": "array"
+        },
+        "literal_handle_kinds": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 4,
+          "type": "array"
+        },
+        "matcher": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "max_inspect_bytes": {
+          "type": "integer"
+        },
+        "max_literal_bytes": {
+          "type": "integer"
+        },
+        "max_literals": {
+          "type": "integer"
+        },
+        "max_pattern_bytes": {
+          "type": "integer"
+        },
+        "max_pattern_cost": {
+          "type": "integer"
+        },
+        "max_pattern_instructions": {
+          "type": "integer"
+        },
+        "max_pattern_repeat": {
+          "type": "integer"
+        },
+        "min_literal_bytes": {
+          "type": "integer"
+        },
+        "representations": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 4,
+          "type": "array"
+        }
+      },
+      "required": [
+        "inspection_modes",
+        "literal_handle_kinds",
+        "matcher",
+        "max_inspect_bytes",
+        "max_literal_bytes",
+        "max_literals",
+        "max_pattern_bytes",
+        "max_pattern_cost",
+        "max_pattern_instructions",
+        "max_pattern_repeat",
+        "min_literal_bytes",
+        "representations"
       ],
       "type": "object"
     },
@@ -105,7 +194,7 @@
           "items": {
             "$ref": "#/$defs/CapabilityEntry"
           },
-          "maxItems": 64,
+          "maxItems": 128,
           "type": "array"
         },
         "event_types": {
@@ -303,6 +392,11 @@
           "minimum": 0,
           "type": "integer"
         },
+        "max_body_inspect_bytes": {
+          "maximum": 1048576,
+          "minimum": 0,
+          "type": "integer"
+        },
         "max_concurrent_actions": {
           "maximum": 64,
           "minimum": 0,
@@ -330,6 +424,13 @@
           "enum": [
             "local_durable",
             "remote_committed"
+          ],
+          "type": "string"
+        },
+        "min_evidence_finality": {
+          "enum": [
+            "final",
+            "open"
           ],
           "type": "string"
         },

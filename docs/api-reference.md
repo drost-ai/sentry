@@ -13,6 +13,8 @@ Generated from `internal/contract`; do not edit by hand. Semantics are described
 | GET | `/v1/observations/{evidence_id}` | reader, defender | 200 | One projected observation |
 | POST | `/v1/evidence/{evidence_id}/access` | reader, defender | 200 | Audited raw evidence envelope (requires evidence.raw_read) |
 | GET | `/v1/evidence/{evidence_id}/body/{part}` | reader, defender | 200 | Audited decrypted body stream (requires evidence.raw_read) |
+| GET | `/v1/transactions/{request_id}` | reader, defender | 200 | Projected manifest of a transaction: state, committed segments and gaps (open transactions included) |
+| GET | `/v1/transactions/{request_id}/body/{part}` | reader, defender | 200 | Audited verified bytes of a transaction part, readable while the transaction is open (requires evidence.raw_read) |
 | POST | `/v1/request-features/query` | reader, defender | 200 | Projected request match features with opaque handles |
 | GET | `/v1/events` | reader, defender | 200 | Resumable durable event journal (long-poll with wait) |
 | GET | `/v1/incidents` | reader, defender | 200 | Current incident pointers for a target |
@@ -45,6 +47,13 @@ Generated from `internal/contract`; do not edit by hand. Semantics are described
 | POST | `/v1/admin/grants/{grant_id}/revoke` | admin | 200 | Revoke a grant; active controls under it are released |
 | PUT | `/v1/admin/targets/{target}` | admin | 200 | Set routes, protected targets, limits and labeled samples |
 | GET | `/v1/admin/targets/{target}` | admin | 200 | Current target configuration |
+| POST | `/v1/admin/targets/{target}/emergency-restorations` | admin | 201 | Authorize a pre-staged traffic path around failed gateways; records the coverage loss and returns its activation (idempotent by idempotency_key) |
+| GET | `/v1/admin/targets/{target}/emergency-restorations` | admin | 200 | A target's emergency restorations, newest first |
+| POST | `/v1/admin/targets/{target}/emergency-restorations/{restoration_id}/end` | admin | 200 | End an emergency restoration: returns the retirement for the path executor (the same retirement if it already ended); coverage is closure_pending until the path confirms closure |
+| POST | `/v1/admin/targets/{target}/emergency-restorations/{restoration_id}/reissue` | admin | 200 | Return a restoration's current token again (activation while active, retirement once ended), audited; for an operator whose earlier response or token file was lost |
+| POST | `/v1/admin/targets/{target}/emergency-restorations/{restoration_id}/closure` | admin | 200 | Record the path executor's closure receipt for a restoration; only a verified receipt restores coverage |
+| GET | `/v1/admin/targets/{target}/gateways` | admin | 200 | The executors a target's rollout must reach, with their generation |
+| PUT | `/v1/admin/targets/{target}/gateways` | admin | 200 | Replace a target's gateway membership (names the current generation) |
 | GET | `/v1/admin/audit` | admin | 200 | Audited privileged operations and denials |
 | POST | `/v1/admin/recovery/stop-new-actions` | admin | 200 | Stop authorizing new actions on a target |
 | POST | `/v1/admin/recovery/resume-actions` | admin | 200 | Resume authorizing new actions on a target |
@@ -70,6 +79,7 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `duration_exceeded` | 403 |
 | `evidence_durability_insufficient` | 403 |
 | `evidence_integrity_failed` | 500 |
+| `evidence_not_final` | 403 |
 | `evidence_stale` | 403 |
 | `forbidden_role` | 403 |
 | `grant_expired` | 403 |
@@ -93,6 +103,7 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `preview_invalid` | 409 |
 | `protected_target` | 403 |
 | `query_too_large` | 413 |
+| `range_not_committed` | 416 |
 | `raw_read_not_granted` | 403 |
 | `schema_violation` | 400 |
 | `service_unavailable` | 503 |
@@ -109,17 +120,17 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `evidence.encryption_at_rest` | evidence | implemented | AES-256-GCM streaming segments with per-blob data keys wrapped by an external local key file (spool and platform keys are separate). |
 | `evidence.local_durable` | evidence | implemented | Records are local_durable after fsync of blob files and the catalog commit on the single platform host; no survival of host or disk loss is claimed. |
 | `evidence.remote_archive` | evidence | unavailable | No S3/GCS/object archive in E01; archive state is always local_only and remote_committed is never reported. |
-| `evidence.incremental_stream_segments` | evidence | unavailable | Open long-lived transactions are published when they end, not as incrementally sealed live segments. |
+| `evidence.incremental_stream_segments` | evidence | implemented | gateway-config v2: transactions open after 250 ms (or larger than one segment) publish an open-stage record, then immutable sealed segments (64 KiB or 500 ms), then a final record whose manifest the platform checks against the committed segments and its own running digest; a gateway restart closes them as abandoned. Readable through the transaction API while open; archive stays local_only. |
 | `evidence.protocol_stream` | evidence | unavailable | Decrypted protocol-stream (pre-parser) capture is not implemented. |
-| `evidence.transport_capture` | evidence | unavailable | Packet/handshake capture is not implemented; failed TLS handshakes and pre-parser rejections produce no record. |
+| `evidence.transport_capture` | evidence | unavailable | Packet capture is not implemented; handshake outcomes are recorded as connection metadata only (evidence.connection_records). |
 | `evidence.kernel_process_flow_audit` | evidence | unavailable | No kernel, process, flow, log or Kubernetes audit sensors exist in E01. |
 | `capture.http1_direct_edge` | capture | implemented | HTTP/1.1 direct-edge profile: actual socket peer is the client identity; forwarded headers are recorded as untrusted claims. |
-| `capture.tls_local_test` | capture | implemented | Optional TLS listener with operator-supplied certificate for local testing; no ACME or certificate management. |
+| `capture.tls_local_test` | capture | implemented | gateway-config v1 TLS listener (HTTP/1.1 only, as in E01); see capture.tls_direct_edge for v2 listeners. |
 | `capture.http_upgrade` | capture | implemented | HTTP/1.1 Upgrade (101) connections are relayed and both byte directions recorded until close; tested with a synthetic echo protocol. WebSocket frames would be relayed and recorded opaquely, not parsed. |
-| `capture.pre_parser_failures` | capture | unavailable | Requests rejected by the HTTP parser and failed TLS handshakes are not recorded. |
-| `capture.http2` | capture | unavailable | HTTP/2 is not offered by the gateway listener in E01 (E02). |
-| `capture.http3` | capture | unavailable | HTTP/3/QUIC is not offered. |
-| `capture.trusted_proxy` | capture | unavailable | PROXY protocol and trusted forwarded-header resolution are rejected at configuration time (E02). |
+| `capture.pre_parser_failures` | capture | implemented | Failed TLS handshakes, refused PROXY senders and invalid headers, and connections where no request reached a handler are recorded as connection metadata (evidence.connection_records); the rejected bytes themselves are not captured (evidence.protocol_stream is unavailable). |
+| `capture.http2` | capture | implemented | Semantic HTTP/2 over TLS (ALPN h2) through the standard library on gateway-config v2 listeners: per-stream requests, bodies, trailers and policy decisions; logical stream sequence, not the wire stream ID; frames and HPACK representation are not recorded. |
+| `capture.http3` | capture | unavailable | HTTP/3/QUIC is not offered: no UDP listener, no Alt-Svc from the gateway, and an upstream Alt-Svc is removed by default (upstream_alt_svc: strip) and the removal recorded. |
+| `capture.trusted_proxy` | capture | implemented | Superseded by capture.proxy_protocol_v2 and capture.trusted_l7_header; untrusted forwarding headers remain claims. |
 | `detection.generic_http_rules` | detection | implemented | Deterministic generic HTTP rules with stable incident revisions and durable escalation events. |
 | `api.events_cursor` | api | implemented | Durable journal with independent resumable cursors and long-poll; at-least-once delivery with stable event IDs. |
 | `api.request_features` | api | implemented | Projected metadata features with approved route IDs and opaque target-scoped value handles. |
@@ -132,17 +143,37 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `actions.gateway_policy_exemption` | actions | implemented | Owned exception to one specific Sentry deny policy; never bypasses downstream controls. |
 | `actions.impact_preview` | actions | implemented | Platform-computed impact over recent observations and operator-labeled samples with insufficient/stale states. |
 | `actions.http_probe_verification` | actions | implemented | Independent signed HTTP probes through the gateway listener verify applied policies; probes are never forwarded upstream. |
-| `actions.body_content_patch` | actions | unavailable | Body-content virtual patches are not implemented (E02). |
+| `actions.body_content_patch` | actions | implemented | Request-predicate v2 body clause (payload_bytes.v1, matcher drost.sentry.body-matcher.v1): up to 8 literals and one bounded RE2 pattern over the first max_inspect_bytes, enforced pre_forward with the prefix held in memory under a bounded wait and memory budget; nothing reaches upstream before the decision. Indeterminate input is denied unless the target allows pass. Needs action.predicate.body and the target's body_inspection. |
 | `actions.workload_containment` | actions | unavailable | Workload/network containment is not implemented (E06). |
 | `actions.interim_hold` | actions | unavailable | No automatic interim hold is created while escalations are pending. |
 | `deployment.native_local` | deployment | implemented | drostctl local profile lifecycle for native processes on loopback high ports. |
 | `deployment.compose_dev` | deployment | implemented | Linux Compose development packaging (scratch runtime image, per-service secret mounts, loopback-published ports); executed with Docker 20.10.14 / compose v2.5.0 on the development host; not a release or production qualification. |
 | `deployment.kubernetes` | deployment | unavailable | No Kubernetes or cloud deployment in E01. |
 | `agents.ai_reasoning` | agents | unavailable | Sentry contains no model, prompt or reasoning code; agents are external principals. |
+| `capture.tls_direct_edge` | capture | implemented | Direct TLS edge: operator-supplied certificate reloaded on change (a broken replacement is refused), client certificates none/request/require with a CA file (fingerprint recorded), TLS 1.2+ (or 1.3 only), verified upstream TLS and mTLS (verification cannot be disabled). No ACME or certificate management. |
+| `capture.proxy_protocol_v2` | capture | implemented | Restricted PROXY protocol v2 listener: only allow-listed senders, bounded header size and time, actual peer kept, asserted source resolves the client; LOCAL/UNSPEC/UNIX are unresolved. Exercised with a local sender fixture (simulation); no provider NLB is qualified. |
+| `capture.trusted_l7_header` | capture | implemented | One trusted L7 proxy, authenticated by an origin token as well as its address; only its authenticated requests are admitted (any other request on the listener is refused by Sentry and never forwarded); the rightmost element of a single X-Forwarded-For line resolves the client; missing, invalid or contradictory assertions are unresolved. Exercised with a local L7 proxy fixture (simulation); no ALB/CDN is qualified. |
+| `capture.h2c` | capture | unavailable | Cleartext HTTP/2 is not offered by any listener; an h2c upgrade offer is removed before forwarding (recorded as a request modification) so an upstream cannot switch a relayed connection to unobserved HTTP/2. |
+| `capture.websocket_over_http2` | capture | unavailable | RFC 8441 extended CONNECT is not advertised; WebSocket upgrades use HTTP/1.1. |
+| `capture.ipv6` | capture | unqualified | Parsers normalize IPv6 and IPv4-mapped addresses; no IPv6 end-to-end qualification. |
+| `capture.upstream_attempts` | capture | implemented | Sentry request IDs (client IDs kept as claims; Sentry-Request-Id and Sentry-Attempt overwritten downstream) and every observed upstream attempt: dial, reuse, write, response; retries only after a dial failure with no request byte written; standard-transport retries on reused connections recorded through connection tracing. |
+| `capture.endpoint_snapshots` | capture | implemented | Immutable static endpoint snapshots (drost.sentry.endpoint-snapshot.v1) reloaded on change with increasing revisions; each attempt records endpoint, revision, asserted metadata and staleness. A snapshot is routing intent, not proof of pod processing; no Kubernetes discovery. |
+| `capture.ingress_receipts` | capture | implemented | HMAC-authenticated retained-ingress attempt receipts bound to target, request ID and attempt; forged, cross-target, stale, repeated and missing receipts are recorded as such; the receipt header is removed from the client response. Exercised with a local ingress fixture (simulation). |
+| `evidence.connection_records` | evidence | implemented | Metadata records for connections without HTTP transactions: failed TLS handshakes, refused PROXY senders, invalid PROXY headers, and connections where no request reached a handler. No payload bytes; rate-limited (50/s, burst 200) with the excess counted in a capture gap. |
+| `detection.qualified_source_grouping` | detection | implemented | Incidents and features group by the qualified client identity (peer:<ip> direct, client:<ip> through a trusted proxy); unresolved sources group per connection (unresolved:<connection_id>), never as one source. |
+| `api.transactions` | api | implemented | GET /v1/transactions/{request_id} (manifest: state, segments, gaps) for any grant on the target; verified, audited range reads of committed bytes with evidence.raw_read, including while the transaction is open. |
+| `api.body_features` | api | implemented | Request features (feature_version 2) describe the first 64 KiB of the request body as payload_bytes.v1: traits, content encoding (encoded bodies get none), opaque target-scoped handles of substrings that tripped a trait detector, and urlencoded form fields with value handles (form adapter for features only). Body bytes are never disclosed; raw reads keep evidence.raw_read. |
+| `actions.source_predicate` | actions | implemented | Request-predicate v2 source clause (IPv4 /16-/32, up to 8) over resolved client identities, bound to the target's trust rule and revision; needs action.predicate.source. Unresolved requests never match; verified with signed probes that assume a source. |
+| `actions.body_streaming_termination` | actions | unavailable | Streaming/late-termination body inspection is not implemented; only pre_forward inspection is planned. |
+| `actions.body_content_decoding` | actions | unavailable | No content decoder: a non-identity Content-Encoding is indeterminate for payload_bytes.v1. |
+| `actions.multi_gateway_rollout` | actions | implemented | Per-executor rollout under admin-managed gateway membership: applied only when every eligible executor acknowledged, reverted only when every one removed, verified through every member; executor-ack v2 fenced by instance and generation. A local correctness fixture, not control-plane HA. |
+| `deployment.edge_profiles` | deployment | implemented | drostctl local-profile v2: direct-tls, proxy-v2 and l7-append (native; proxies are fixture simulations) and direct-tls in Compose with two client containers at declared addresses; plans show TLS, trust, protocol, inspection, recovery and bypass posture and bind certificate digests; verify checks those properties. |
+| `deployment.emergency_restoration` | deployment | implemented | Operator-authorized restoration around failed gateways: the platform records the coverage loss and signs a generation-bound activation for a pre-staged path; ending it yields a retirement the path enforces (closing its connections), and only the path's verified closure receipt restores coverage. Start, end and reissue are repeatable after a lost response. The path executor is operator-owned (reference: a local balancer fixture, a simulation). Traffic on the path is not observed or enforced by Sentry. |
 
 ## Schema formats
 
 - `drost.sentry.producer-record.v1`
+- `drost.sentry.producer-record.v2`
 - `drost.sentry.observation.v1`
 - `drost.sentry.raw-evidence.v1`
 - `drost.sentry.event.v1`
@@ -160,3 +191,8 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 - `drost.sentry.capabilities.v1`
 - `drost.sentry.metadata-predicate.v1`
 - `drost.sentry.http-canon.v1`
+- `drost.sentry.action-request.v2`
+- `drost.sentry.target-config.v2`
+- `drost.sentry.executor-ack.v2`
+- `drost.sentry.gateway-membership.v1`
+- `drost.sentry.request-predicate.v2`

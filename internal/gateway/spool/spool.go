@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"path/filepath"
@@ -33,10 +34,20 @@ const (
 )
 
 // Gap reasons recorded when traffic is handled without durable capture.
+// GapConnSuppressed counts connection records dropped by the rate limit
+// (its requests field counts connections, not HTTP requests).
 const (
-	GapCapacity  = "spool_capacity"
-	GapWriteErr  = "spool_write_error"
-	GapAbandoned = "abandoned_in_flight"
+	GapCapacity       = "spool_capacity"
+	GapWriteErr       = "spool_write_error"
+	GapAbandoned      = "abandoned_in_flight"
+	GapConnSuppressed = "connection_records_suppressed"
+)
+
+// Connection record rate limit: a sustained rate and a burst, so a flood of
+// failed handshakes cannot fill the spool with metadata.
+const (
+	connRecordRate  = 50
+	connRecordBurst = 200
 )
 
 // Options configure Open.
@@ -67,6 +78,7 @@ type Stats struct {
 	GapRequests     int64  `json:"gap_requests_pending"`
 	AbandonedOnOpen int    `json:"abandoned_in_flight_on_open"`
 	OrphansOnOpen   int    `json:"orphan_files_on_open"`
+	AbandonedLive   int    `json:"abandoned_live_transactions"`
 }
 
 // Spool is an open producer spool.
@@ -93,6 +105,17 @@ type Spool struct {
 
 	abandoned int
 	orphans   int
+
+	connMu     sync.Mutex
+	connTokens float64
+	connLast   time.Time
+
+	// Live transactions open when the previous process stopped, closed
+	// with abandoned records once the sealer runs.
+	pendingAbandoned []*liveEntry
+	abandonedLive    atomic.Int64
+	// SelfCheck, when set, sees every record just before it is sealed.
+	SelfCheck func(*contract.ProducerRecord)
 }
 
 type record struct {
@@ -153,6 +176,10 @@ func Open(opts Options) (*Spool, error) {
 		return nil, err
 	}
 	if err := s.recover(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := s.recoverLive(); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -254,6 +281,48 @@ func (s *Spool) recover() error {
 	return nil
 }
 
+// RecordConnection seals a connection record (metadata of a connection that
+// produced no HTTP transaction). Beyond the rate limit, or when the spool
+// cannot admit durable capture, the connection is counted in a capture gap
+// instead. It does not block the caller.
+func (s *Spool) RecordConnection(c contract.ConnectionRecord) {
+	if !s.allowConnRecord() {
+		s.RecordGap(GapConnSuppressed, false)
+		return
+	}
+	if ok, reason := s.Admit(); !ok {
+		s.RecordGap(reason, false)
+		return
+	}
+	rec := contract.ProducerRecord{
+		Format: contract.FormatProducerRecordV2, Kind: contract.KindConnection, CapturePolicy: s.policy,
+		ObservedAt: c.AcceptedAt, CompletedAt: c.ClosedAt,
+		Completeness: contract.Completeness{Status: contract.CompletenessIncomplete, Reasons: []string{"no_http_transaction"}},
+		Conn:         &c, Blobs: []contract.BlobRef{},
+	}
+	if rec.CompletedAt.Before(rec.ObservedAt) {
+		rec.CompletedAt = rec.ObservedAt
+	}
+	go s.Seal(s.NewCapture(), rec)
+}
+
+func (s *Spool) allowConnRecord() bool {
+	s.connMu.Lock()
+	defer s.connMu.Unlock()
+	now := s.clock()
+	if s.connLast.IsZero() {
+		s.connTokens = connRecordBurst
+	} else {
+		s.connTokens = min(connRecordBurst, s.connTokens+now.Sub(s.connLast).Seconds()*connRecordRate)
+	}
+	s.connLast = now
+	if s.connTokens < 1 {
+		return false
+	}
+	s.connTokens--
+	return true
+}
+
 // Epoch returns the spool epoch.
 func (s *Spool) Epoch() string { return s.epoch }
 
@@ -312,6 +381,15 @@ type Capture struct {
 	mu     sync.Mutex
 	parts  map[string]*partWriter
 	failed string
+
+	// Live publication (live.go).
+	liveCfg     *LiveConfig
+	liveReq     string
+	openBuilder OpenBuilder
+	liveTimer   *time.Timer
+	live        *liveState
+	finished    bool
+	written     int64
 }
 
 type partWriter struct {
@@ -320,6 +398,8 @@ type partWriter struct {
 	path   string
 	err    error
 	closed bool
+	hash   hash.Hash
+	opened time.Time
 }
 
 // PartInfo is the sealed size and plaintext digest of one part.
@@ -366,28 +446,30 @@ func (c *Capture) write(part string, p []byte) {
 		c.failed = GapWriteErr
 		return
 	}
+	if c.live != nil {
+		c.writeLiveLocked(part, p)
+		return
+	}
 	pw := c.parts[part]
 	if pw == nil {
-		path := filepath.Join(c.s.dir, "open", c.id+"."+part+".ssb")
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if err != nil {
+		if err := c.openPartLocked(part); err != nil {
 			c.failed = GapWriteErr
 			return
 		}
-		w, err := seal.NewWriter(f, c.s.key, "spool/"+c.id+"/"+part)
-		if err != nil {
-			f.Close()
-			c.failed = GapWriteErr
-			return
-		}
-		pw = &partWriter{f: f, w: w, path: path}
-		c.parts[part] = pw
+		pw = c.parts[part]
 	}
 	if _, err := pw.w.Write(p); err != nil {
 		c.failed = GapWriteErr
 		return
 	}
+	pw.hash.Write(p)
 	c.s.used.Add(int64(len(p)))
+	c.written += int64(len(p))
+	// A large transaction goes live before its timer, so its bytes are
+	// published in segments rather than held to the end.
+	if c.liveCfg != nil && !c.finished && pw.w.Size() >= c.liveCfg.SegmentBytes {
+		c.goLiveLocked()
+	}
 }
 
 // Failed returns the capture failure reason, if any.
@@ -402,6 +484,13 @@ func (c *Capture) Failed() string {
 func (c *Capture) Finish() map[string]PartInfo {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.finished = true
+	if c.liveTimer != nil {
+		c.liveTimer.Stop()
+	}
+	if c.live != nil {
+		return c.finishLiveLocked()
+	}
 	out := map[string]PartInfo{}
 	for part, pw := range c.parts {
 		if !pw.closed {
@@ -431,6 +520,9 @@ type sealJob struct {
 	capture *Capture
 	rec     contract.ProducerRecord
 	done    chan sealResult
+	// onSealed runs inside the sealing transaction (live state updates
+	// ride on the record's own commit).
+	onSealed func(tx *bbolt.Tx, seq uint64) error
 }
 
 type sealResult struct {
@@ -445,7 +537,17 @@ var ErrClosed = errors.New("spool sealer stopped")
 // assigned by the sealer. It returns once the record is durable in the spool
 // (fsync of the part files and the spool transaction).
 func (s *Spool) Seal(c *Capture, rec contract.ProducerRecord) (uint64, error) {
-	job := &sealJob{capture: c, rec: rec, done: make(chan sealResult, 1)}
+	c.mu.Lock()
+	live := c.live != nil && c.finished
+	c.mu.Unlock()
+	if live {
+		return c.sealFinal(rec)
+	}
+	return s.sealWith(c, rec, nil)
+}
+
+func (s *Spool) sealWith(c *Capture, rec contract.ProducerRecord, onSealed func(*bbolt.Tx, uint64) error) (uint64, error) {
+	job := &sealJob{capture: c, rec: rec, done: make(chan sealResult, 1), onSealed: onSealed}
 	select {
 	case s.sealQ <- job:
 	case <-time.After(30 * time.Second):
@@ -460,6 +562,9 @@ func (s *Spool) Seal(c *Capture, rec contract.ProducerRecord) (uint64, error) {
 func (s *Spool) Run(stop <-chan struct{}) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
+	if len(s.pendingAbandoned) > 0 {
+		go s.sealAbandoned()
+	}
 	for {
 		var batch []*sealJob
 		select {
@@ -536,6 +641,9 @@ func (s *Spool) sealBatch(batch []*sealJob) {
 			if rec.SealedAt.Before(rec.CompletedAt) {
 				rec.SealedAt = rec.CompletedAt
 			}
+			if s.SelfCheck != nil {
+				s.SelfCheck(&rec)
+			}
 			plain, err := json.Marshal(rec)
 			if err != nil {
 				return err
@@ -547,6 +655,11 @@ func (s *Spool) sealBatch(batch []*sealJob) {
 			data, _ := json.Marshal(record{Seq: seq, CaptureID: p.job.capture.id, Envelope: env, Parts: p.parts, State: "sealed", SealedAt: rec.SealedAt})
 			if err := b.Put(seqKey(seq), data); err != nil {
 				return err
+			}
+			if p.job.onSealed != nil {
+				if err := p.job.onSealed(tx, seq); err != nil {
+					return err
+				}
 			}
 			results[i].seq = seq
 		}
@@ -580,7 +693,7 @@ func (s *Spool) flushGaps() {
 	var batch []*sealJob
 	for reason, g := range gaps {
 		rec := contract.ProducerRecord{
-			Format: contract.FormatProducerRecord, Kind: contract.KindCaptureGap,
+			Format: contract.FormatProducerRecordV2, Kind: contract.KindCaptureGap,
 			CapturePolicy: s.policy,
 			ObservedAt:    g.FirstAt, CompletedAt: g.LastAt,
 			Completeness: contract.Completeness{Status: contract.CompletenessIncomplete, Reasons: []string{"capture_gap:" + reason}},
@@ -716,7 +829,7 @@ func (s *Spool) removeParts(r record) {
 
 // Stats returns current counters.
 func (s *Spool) Stats() Stats {
-	st := Stats{Epoch: s.epoch, UsedBytes: s.used.Load(), MaxBytes: s.maxBytes, AbandonedOnOpen: s.abandoned, OrphansOnOpen: s.orphans}
+	st := Stats{Epoch: s.epoch, UsedBytes: s.used.Load(), MaxBytes: s.maxBytes, AbandonedOnOpen: s.abandoned, OrphansOnOpen: s.orphans, AbandonedLive: int(s.abandonedLive.Load())}
 	s.db.View(func(tx *bbolt.Tx) error {
 		b := tx.Bucket([]byte(bucketRecords))
 		st.LastSequence = b.Sequence()

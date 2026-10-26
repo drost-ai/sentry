@@ -1,10 +1,14 @@
 package action
 
 import (
+	"encoding/base64"
+	"fmt"
 	"net/http"
+	"net/netip"
 	"sort"
 	"time"
 
+	"github.com/drost-ai/sentry/internal/bodymatch"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/policy"
 	"github.com/drost-ai/sentry/internal/store"
@@ -12,6 +16,15 @@ import (
 
 // PreviewValidity is how long a preview may be cited.
 const PreviewValidity = 5 * time.Minute
+
+// Bounds on the body work of one preview: recorded bytes read, and
+// matching cost in instruction-bytes (bodymatch.Matcher.Cost; about 0.7 s
+// worst case on the development host). Records beyond either are not
+// inspected: indeterminate, never a non-match.
+const (
+	previewBodyBytes = 64 << 20
+	previewBodyCost  = 1 << 27
+)
 
 // impactInput is a compiled proposal to evaluate.
 type impactInput struct {
@@ -39,6 +52,13 @@ func computeImpact(tx *store.Tx, cfg contract.TargetConfig, in impactInput, now 
 	routeTotals := map[string]*contract.RouteImpact{}
 	sources := map[string]bool{}
 	var newest time.Time
+	bodyMax := inspectBound(in)
+	if bodyMax > 0 {
+		prev.Inspection = contract.RepresentationPayloadBytes
+		prev.Method = "recent_observations+recorded_body_prefixes+labeled_samples (" + bodymatch.Version + ")"
+	}
+	bodyBytes, bodyCost := int64(previewBodyBytes), int64(previewBodyCost)
+	matchers := bodyMatchers(in)
 	err := tx.RecentObservations(cfg.Target, now.Add(-window), limits.MaxBaselineSamples+1, func(obs contract.Observation) error {
 		if obs.Kind != contract.KindHTTPTransaction {
 			return nil
@@ -46,6 +66,18 @@ func computeImpact(tx *store.Tx, cfg contract.TargetConfig, in impactInput, now 
 		if obs.Probe {
 			prev.Baseline.ExcludedProbes++
 			return nil
+		}
+		if obs.Stage == contract.StageOpen && obs.HTTP != nil && obs.HTTP.RequestID != "" {
+			// A live transaction counts once: through its final record
+			// when it has one, otherwise through this open record.
+			e, err := tx.Transaction(cfg.Target, obs.HTTP.RequestID)
+			if err != nil {
+				return err
+			}
+			if e != nil && e.State != contract.StageOpen {
+				return nil
+			}
+			prev.Baseline.OpenTransactions++
 		}
 		if prev.Baseline.Considered == limits.MaxBaselineSamples {
 			prev.Baseline.Truncated = true
@@ -59,8 +91,37 @@ func computeImpact(tx *store.Tx, cfg contract.TargetConfig, in impactInput, now 
 		if obs.ObservedAt.After(newest) {
 			newest = obs.ObservedAt
 		}
-		req := policy.FromHTTP(rec.HTTP.Request.Method, rec.HTTP.Request.RequestURI, http.Header(rec.HTTP.Request.Headers))
-		matched, indeterminate := applies(in, &req, protected)
+		req := policy.FromRecord(rec.HTTP)
+		// unknownBody: the evidence cannot show the body the gateway would
+		// inspect (a gap, a transaction still open, or past this preview's
+		// budget). Its outcome at the gateway is unknown, so a deny counts
+		// it as matched whatever its on_indeterminate.
+		unknownBody := false
+		if bodyMax > 0 && bodyRelevant(in, &req) {
+			if bodyBytes > 0 && bodyCost > 0 {
+				if req.Body, err = recordedBody(tx, obs.EvidenceID, rec, bodyMax); err != nil {
+					return err
+				}
+				bodyBytes -= int64(len(req.Body.Prefix))
+				for _, m := range matchers {
+					bodyCost -= m.Cost(len(req.Body.Prefix))
+				}
+				prev.Baseline.BodiesInspected++
+				unknownBody = req.Body.Stop == contract.InspectStopNotRead || obs.Stage == contract.StageOpen
+			} else {
+				unknownBody = true
+			}
+		}
+		matched, indeterminate, bodyIndeterminate := applies(in, &req, protected)
+		if bodyIndeterminate {
+			prev.Baseline.BodiesIndeterminate++
+		}
+		if unknownBody {
+			prev.Baseline.BodiesUnknown++
+			if in.actionType == contract.ActionRequestDeny && !protected.Covers(&req) {
+				matched, indeterminate = true, true
+			}
+		}
 		for _, id := range obs.HTTP.RouteIDs {
 			ri := routeTotals[id]
 			if ri == nil {
@@ -116,7 +177,16 @@ func computeImpact(tx *store.Tx, cfg contract.TargetConfig, in impactInput, now 
 		prev.Reasons = append(prev.Reasons, "newest observation is older than max_baseline_age_seconds")
 	}
 	if prev.Baseline.Indeterminate > 0 {
-		prev.Reasons = append(prev.Reasons, "some observations were indeterminate under canonicalization and counted per on_indeterminate")
+		prev.Reasons = append(prev.Reasons, "some observations were indeterminate and counted per on_indeterminate")
+	}
+	if prev.Baseline.BodiesIndeterminate > 0 {
+		prev.Reasons = append(prev.Reasons, fmt.Sprintf("%d recorded bodies were indeterminate for the body clause; counted per on_indeterminate, not as non-matches", prev.Baseline.BodiesIndeterminate))
+	}
+	if prev.Baseline.BodiesUnknown > 0 {
+		prev.Reasons = append(prev.Reasons, fmt.Sprintf("%d recorded bodies are not fully in evidence (gap, still open, preview budget); a deny counts them as matched", prev.Baseline.BodiesUnknown))
+	}
+	if prev.Baseline.OpenTransactions > 0 {
+		prev.Reasons = append(prev.Reasons, fmt.Sprintf("%d observations are transactions still open; only what had arrived was evaluated", prev.Baseline.OpenTransactions))
 	}
 	if prev.Baseline.Truncated {
 		prev.Reasons = append(prev.Reasons, "baseline truncated at max_baseline_samples")
@@ -137,7 +207,17 @@ func labeledAndProtected(cfg contract.TargetConfig, in impactInput) (labeled con
 			uri += "?" + sample.Query
 		}
 		req := policy.FromHTTP(sample.Method, uri, http.Header(sample.Headers))
-		matched, _ := applies(in, &req, protected)
+		// A labeled sample is the whole request: without body_base64 it has
+		// no body.
+		body, _ := base64.StdEncoding.DecodeString(sample.BodyBase64)
+		req.Body = &bodymatch.Body{Prefix: body, Complete: true, Stop: contract.InspectStopEnd, ContentEncoding: req.Headers.Values("Content-Encoding")}
+		if a, err := netip.ParseAddr(sample.ClientIP); err == nil {
+			// A labeled sample's source is a direct client under the
+			// target's current trust rule.
+			trust := cfg.Trust()
+			req.Client = policy.Client{Resolved: true, Addr: a, TrustRule: trust.RuleID, TrustRevision: trust.Revision}
+		}
+		matched, _, _ := applies(in, &req, protected)
 		switch sample.Label {
 		case "benign":
 			labeled.BenignSamples++
@@ -159,20 +239,96 @@ func labeledAndProtected(cfg contract.TargetConfig, in impactInput) (labeled con
 	return labeled, violations, carved
 }
 
-// applies reports whether the proposal would affect req at the gateway.
-func applies(in impactInput, req *policy.Request, protected policy.Protected) (matched, indeterminate bool) {
+// applies reports whether the proposal would affect req at the gateway,
+// whether that was decided on indeterminate input, and whether a body
+// clause it reached was indeterminate.
+func applies(in impactInput, req *policy.Request, protected policy.Protected) (matched, indeterminate, bodyIndeterminate bool) {
 	if in.actionType == contract.ActionPolicyExemption {
 		// An exemption only matters for traffic its deny would block.
-		denied, _ := policy.Matches(in.exempts, req)
+		denied, _, denyBody := matchDetail(in.exempts, req)
 		if !denied || protected.Covers(req) {
-			return false, false
+			return false, false, denyBody
 		}
-		return policy.Matches(&in.match, req)
+		matched, indeterminate, bodyIndeterminate = matchDetail(&in.match, req)
+		return matched, indeterminate, bodyIndeterminate || denyBody
 	}
 	if protected.Covers(req) {
-		return false, false
+		return false, false, false
 	}
-	return policy.Matches(&in.match, req)
+	return matchDetail(&in.match, req)
+}
+
+// matchDetail is policy.Matches with the body clause's indeterminacy.
+func matchDetail(m *contract.CompiledMatch, req *policy.Request) (matched, indeterminate, bodyIndeterminate bool) {
+	d := policy.EvaluateDetail(m, req)
+	bodyIndeterminate = d.Body != nil && d.Body.Outcome == contract.InspectIndeterminate
+	switch d.Outcome {
+	case policy.Match:
+		return true, false, bodyIndeterminate
+	case policy.Indeterminate:
+		return m.OnIndeterminate == "match", true, bodyIndeterminate
+	}
+	return false, d.BodyPassed, bodyIndeterminate
+}
+
+// inspectBound is the largest body inspection bound the proposal needs
+// (0 when neither it nor the deny it carves from has a body clause).
+func inspectBound(in impactInput) int {
+	n := int64(0)
+	if in.match.Body != nil {
+		n = in.match.Body.MaxInspectBytes
+	}
+	if in.exempts != nil && in.exempts.Body != nil {
+		n = max(n, in.exempts.Body.MaxInspectBytes)
+	}
+	return int(n)
+}
+
+// bodyRelevant: some body clause in the proposal is reached for req.
+func bodyRelevant(in impactInput, req *policy.Request) bool {
+	if in.match.Body != nil && policy.MetadataOutcome(&in.match, req) != policy.NoMatch {
+		return true
+	}
+	return in.exempts != nil && in.exempts.Body != nil && policy.MetadataOutcome(in.exempts, req) != policy.NoMatch
+}
+
+// bodyMatchers are the prepared matchers of the proposal's body clauses.
+func bodyMatchers(in impactInput) []*bodymatch.Matcher {
+	var out []*bodymatch.Matcher
+	for _, m := range []*contract.CompiledMatch{&in.match, in.exempts} {
+		if m != nil && m.Body != nil {
+			if bm, err := bodymatch.For(m.Body); err == nil {
+				out = append(out, bm)
+			}
+		}
+	}
+	return out
+}
+
+// recordedBody is the inspected view of a recorded request body: its first
+// max bytes, and why it is not complete when it is not.
+func recordedBody(tx *store.Tx, evidenceID string, rec *contract.ProducerRecord, max int) (*bodymatch.Body, error) {
+	acct := rec.HTTP.Request.Body
+	b := &bodymatch.Body{ContentEncoding: http.Header(rec.HTTP.Request.Headers).Values("Content-Encoding"), Stop: contract.InspectStopEnd}
+	if acct.Retained > 0 {
+		prefix, err := tx.RecordBodyPrefix(evidenceID, rec, contract.PartRequestBody, max)
+		if err != nil {
+			return nil, err
+		}
+		b.Prefix = prefix
+	}
+	b.Complete = acct.Complete && acct.Retained == acct.Received && int64(len(b.Prefix)) == acct.Retained
+	switch {
+	case b.Complete:
+	case acct.Retained > int64(len(b.Prefix)) && len(b.Prefix) == max:
+		b.Stop = contract.InspectStopLimit
+	case !acct.Complete:
+		b.Stop = contract.InspectStopAborted
+	default:
+		// The evidence does not hold every received byte.
+		b.Stop = contract.InspectStopNotRead
+	}
+	return b, nil
 }
 
 func protectedOf(cfg contract.TargetConfig) policy.Protected {

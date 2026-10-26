@@ -119,6 +119,9 @@ func (s *Server) registerAdmin() {
 		if err := c.DecodeJSON(&spec); err != nil {
 			return nil, err
 		}
+		if err := requireGrantCapabilities(spec); err != nil {
+			return nil, err
+		}
 		return a.CreateGrant(c.Principal, spec)
 	})
 	s.Handle("listAdminGrants", func(c *Call) (any, error) {
@@ -128,6 +131,9 @@ func (s *Server) registerAdmin() {
 	s.Handle("reviseGrant", func(c *Call) (any, error) {
 		var spec contract.GrantSpec
 		if err := c.DecodeJSON(&spec); err != nil {
+			return nil, err
+		}
+		if err := requireGrantCapabilities(spec); err != nil {
 			return nil, err
 		}
 		return a.ReviseGrant(c.Principal, c.Param("grant_id"), spec, func(tx *store.Tx, prev, next contract.Grant) error {
@@ -141,6 +147,55 @@ func (s *Server) registerAdmin() {
 		}
 		return a.RevokeGrant(c.Principal, c.Param("grant_id"), req.Reason, s.onGrantRevoked)
 	})
+	s.Handle("getGatewayMembership", func(c *Call) (any, error) {
+		if err := contract.RequireCapability("actions.multi_gateway_rollout"); err != nil {
+			return nil, err
+		}
+		var out contract.GatewayMembership
+		err := s.opts.Store.View(func(tx *store.Tx) error {
+			if _, err := targets.Get(tx, c.Param("target")); err != nil {
+				return err
+			}
+			var err error
+			out, err = action.Membership(tx, c.Param("target"))
+			return err
+		})
+		return out, err
+	})
+	s.Handle("putGatewayMembership", func(c *Call) (any, error) {
+		if err := contract.RequireCapability("actions.multi_gateway_rollout"); err != nil {
+			return nil, err
+		}
+		var m contract.GatewayMembership
+		if err := c.DecodeJSON(&m); err != nil {
+			return nil, err
+		}
+		if m.Target != c.Param("target") {
+			return nil, contract.Errorf(contract.ErrInvalidRequest, "body target does not match the path")
+		}
+		var out contract.GatewayMembership
+		var res action.MembershipChange
+		err := s.opts.Store.Update(func(tx *store.Tx) error {
+			if _, err := targets.Get(tx, m.Target); err != nil {
+				return err
+			}
+			var err error
+			out, res, err = s.actions.SetMembership(tx, c.Principal, m)
+			return err
+		})
+		if err == nil && s.verifier != nil {
+			// Controls the new membership completed, and those whose
+			// verification it retired, are verified through every member
+			// gateway.
+			for _, id := range append(res.Applied, res.Stale.Verify...) {
+				s.verifier.Enqueue(id, false)
+			}
+			for _, id := range append(res.Reverted, res.Stale.Release...) {
+				s.verifier.Enqueue(id, true)
+			}
+		}
+		return out, err
+	})
 	s.Handle("putTargetConfig", func(c *Call) (any, error) {
 		var cfg contract.TargetConfig
 		if err := c.DecodeJSON(&cfg); err != nil {
@@ -148,6 +203,9 @@ func (s *Server) registerAdmin() {
 		}
 		if cfg.Target != c.Param("target") {
 			return nil, contract.Errorf(contract.ErrInvalidRequest, "body target does not match the path")
+		}
+		if err := requireTargetCapabilities(cfg); err != nil {
+			return nil, err
 		}
 		var out contract.TargetConfig
 		err := s.opts.Store.Update(func(tx *store.Tx) error {
@@ -218,6 +276,45 @@ func (s *Server) authorityChanged(tx *store.Tx, targets []string, force bool) er
 func (s *Server) onGrantRevoked(tx *store.Tx, g contract.Grant) error {
 	if s.grantRevoked != nil {
 		return s.grantRevoked(tx, g)
+	}
+	return nil
+}
+
+// requireGrantCapabilities refuses capabilities whose enforcement is not
+// implemented in this build.
+func requireGrantCapabilities(spec contract.GrantSpec) error {
+	for _, c := range spec.Capabilities {
+		switch c {
+		case contract.CapSourcePredicate:
+			if err := contract.RequireCapability("actions.source_predicate"); err != nil {
+				return err
+			}
+		case contract.CapBodyPredicate:
+			if err := contract.RequireCapability("actions.body_content_patch"); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// requireTargetCapabilities refuses target configuration the platform could
+// not honor in this build.
+func requireTargetCapabilities(cfg contract.TargetConfig) error {
+	if ci := cfg.ClientIdentity; ci != nil {
+		switch ci.Profile {
+		case contract.TrustProxyV2:
+			if err := contract.RequireCapability("capture.proxy_protocol_v2"); err != nil {
+				return err
+			}
+		case contract.TrustL7Append:
+			if err := contract.RequireCapability("capture.trusted_l7_header"); err != nil {
+				return err
+			}
+		}
+	}
+	if cfg.BodyInspection != nil {
+		return contract.RequireCapability("actions.body_content_patch")
 	}
 	return nil
 }

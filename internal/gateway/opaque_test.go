@@ -23,7 +23,7 @@ func TestOpaqueHeaderBytesRemainExact(t *testing.T) {
 	rawRequest(t, env.GatewayAddr, func(c net.Conn) {
 		fmt.Fprintf(c, "POST /upload HTTP/1.1\r\nHost: demo.example\r\nTransfer-Encoding: chunked\r\nTrailer: X-T\r\nConnection: close\r\n\r\n3\r\nabc\r\n0\r\nX-T: z%sz\r\n\r\n", "\xfd")
 	})
-	ids := env.WaitObservations(2, 15e9)
+	ids := env.WaitTransactions(2, 15e9)
 	first, second := record(t, env, ids[0]), record(t, env, ids[1])
 	if got := first.HTTP.Request.Headers["X-Review-Obs"]; len(got) != 1 || got[0] != "a\xfeb" {
 		t.Fatalf("accepted header bytes became %x", got)

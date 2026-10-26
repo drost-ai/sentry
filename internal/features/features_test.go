@@ -1,6 +1,7 @@
 package features
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -50,4 +51,35 @@ func TestShapeClassesAndFlags(t *testing.T) {
 			t.Errorf("%q: flags %q, want %q", v, flags, want.flags)
 		}
 	}
+}
+
+// FuzzBodyProjection: fragment extents stay inside the prefix, cover the
+// detector's match, and respect the literal bounds; form splitting never
+// exceeds its field bound and every field is a verbatim piece of the data.
+func FuzzBodyProjection(f *testing.F) {
+	f.Add([]byte("a=1&cmd=ls;cat /etc/passwd&x=..%2F..%2Fy"), true)
+	f.Add([]byte("q=1' OR 1=1 --&p=<script>"), false)
+	f.Add([]byte("\xff;\x00&&=%zz&=&"), true)
+	f.Fuzz(func(t *testing.T, data []byte, whole bool) {
+		for _, tr := range fragmentTraits {
+			for _, loc := range tr.re.FindAllIndex(data, 8) {
+				start, end := extendFragment(data, loc[0], loc[1])
+				if start < 0 || end > len(data) || start > loc[0] || end-start > maxFragmentBytes {
+					t.Fatalf("%s fragment [%d,%d) for match %v in %d bytes", tr.trait, start, end, loc, len(data))
+				}
+				if loc[1]-loc[0] <= maxFragmentBytes && end < loc[1] {
+					t.Fatalf("fragment [%d,%d) drops part of match %v", start, end, loc)
+				}
+			}
+		}
+		pairs, _ := splitForm(string(data), whole)
+		if len(pairs) > maxFields {
+			t.Fatalf("%d form fields", len(pairs))
+		}
+		for _, p := range pairs {
+			if p.raw == "" || !strings.Contains(string(data), p.raw) || strings.Contains(p.raw, "&") {
+				t.Fatalf("form field %q not verbatim", p.raw)
+			}
+		}
+	})
 }

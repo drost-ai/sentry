@@ -1,0 +1,46 @@
+{
+  "format": "drost.sentry.target-config.v1",
+  "target": "demo-web",
+  "revision": 1,
+  "routes": [
+    {
+      "id": "api",
+      "match": "prefix",
+      "path": "/api/"
+    },
+    {
+      "id": "search",
+      "match": "exact",
+      "path": "/api/search"
+    },
+    {
+      "id": "upload",
+      "match": "exact",
+      "path": "/upload"
+    }
+  ],
+  "protected_routes": [
+    {
+      "id": "health",
+      "match": "exact",
+      "path": "/healthz"
+    }
+  ],
+  "safe_value_headers": [
+    "content-type"
+  ],
+  "limits": {
+    "max_active_controls": 8,
+    "max_actions_per_hour": 60,
+    "max_total_impact_fraction": 0.5,
+    "max_unknown_impact_controls": 0,
+    "min_baseline_samples": 3,
+    "max_baseline_age_seconds": 3600,
+    "baseline_window_seconds": 3600,
+    "max_baseline_samples": 5000
+  },
+  "samples": [],
+  "capture_failure_policy": "availability_preferred",
+  "updated_at": "2026-10-25T20:56:29.699312Z",
+  "updated_by": "pr_cl4ie6yktqfwnbpre2iggv64sa"
+}

@@ -69,12 +69,24 @@ func Code(err error) contract.ErrorCode {
 }
 
 // Retryable reports whether a request may succeed if repeated unchanged.
+// capability_unavailable (501) is permanent for this platform build:
+// repeating the request cannot succeed until the platform is upgraded.
 func Retryable(err error) bool {
 	e, ok := err.(*Error)
 	if !ok {
 		return true // transport errors
 	}
+	if e.Body.Code == contract.ErrCapabilityUnavailable {
+		return false
+	}
 	return e.Status >= 500 || e.Status == http.StatusTooManyRequests
+}
+
+// Capabilities reads the platform's capability discovery document.
+func (c *Client) Capabilities(ctx context.Context) (contract.Capabilities, error) {
+	var out contract.Capabilities
+	err := c.Do(ctx, "GET", "/v1/capabilities", nil, &out)
+	return out, err
 }
 
 // Do sends a JSON request and decodes a JSON response into out (if non-nil).

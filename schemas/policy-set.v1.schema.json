@@ -1,5 +1,62 @@
 {
   "$defs": {
+    "CompiledBody": {
+      "additionalProperties": false,
+      "properties": {
+        "literals": {
+          "items": {
+            "$ref": "#/$defs/CompiledLiteral"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
+        "matcher": {
+          "enum": [
+            "drost.sentry.body-matcher.v1"
+          ],
+          "type": "string"
+        },
+        "max_inspect_bytes": {
+          "maximum": 1048576,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "mode": {
+          "enum": [
+            "pre_forward"
+          ],
+          "type": "string"
+        },
+        "on_indeterminate": {
+          "enum": [
+            "deny",
+            "pass"
+          ],
+          "type": "string"
+        },
+        "pattern": {
+          "maxLength": 256,
+          "type": "string"
+        },
+        "pattern_case_insensitive": {
+          "type": "boolean"
+        },
+        "representation": {
+          "enum": [
+            "payload_bytes.v1"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "matcher",
+        "max_inspect_bytes",
+        "mode",
+        "on_indeterminate",
+        "representation"
+      ],
+      "type": "object"
+    },
     "CompiledCondition": {
       "additionalProperties": false,
       "properties": {
@@ -29,9 +86,28 @@
       ],
       "type": "object"
     },
+    "CompiledLiteral": {
+      "additionalProperties": false,
+      "properties": {
+        "ascii_case_insensitive": {
+          "type": "boolean"
+        },
+        "base64": {
+          "maxLength": 344,
+          "type": "string"
+        }
+      },
+      "required": [
+        "base64"
+      ],
+      "type": "object"
+    },
     "CompiledMatch": {
       "additionalProperties": false,
       "properties": {
+        "body": {
+          "$ref": "#/$defs/CompiledBody"
+        },
         "headers": {
           "items": {
             "$ref": "#/$defs/CompiledCondition"
@@ -41,7 +117,8 @@
         },
         "language": {
           "enum": [
-            "drost.sentry.metadata-predicate.v1"
+            "drost.sentry.metadata-predicate.v1",
+            "drost.sentry.request-predicate.v2"
           ],
           "type": "string"
         },
@@ -68,11 +145,42 @@
           },
           "maxItems": 8,
           "type": "array"
+        },
+        "source": {
+          "$ref": "#/$defs/CompiledSource"
         }
       },
       "required": [
         "language",
         "on_indeterminate"
+      ],
+      "type": "object"
+    },
+    "CompiledSource": {
+      "additionalProperties": false,
+      "properties": {
+        "prefixes": {
+          "items": {
+            "maxLength": 18,
+            "type": "string"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "type": "array"
+        },
+        "trust_revision": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "trust_rule": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "prefixes",
+        "trust_revision",
+        "trust_rule"
       ],
       "type": "object"
     },
@@ -189,6 +297,10 @@
         "generated_at": {
           "format": "date-time",
           "type": "string"
+        },
+        "membership_generation": {
+          "minimum": 0,
+          "type": "integer"
         },
         "new_actions_suspended": {
           "type": "boolean"

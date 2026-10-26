@@ -15,24 +15,29 @@ package capture
 import (
 	"bufio"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
-	"encoding/base32"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/drost-ai/sentry/internal/bodymatch"
 	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/gateway/listener"
 	"github.com/drost-ai/sentry/internal/gateway/spool"
+	"github.com/drost-ai/sentry/internal/policy"
+	probeauth "github.com/drost-ai/sentry/internal/probe"
 )
 
 // ClaimHeaders are request headers that assert client identity on behalf of
@@ -46,6 +51,14 @@ type Decision struct {
 	SetRevision uint64
 	Matches     []contract.PolicyMatch
 	Deny        *Deny
+	// NeedsBody (from a decision without a body) is the largest inspection
+	// bound among active body policies the other clauses did not rule
+	// out; 0 when no body is needed.
+	NeedsBody int64
+	// BodyResults are the body clause outcomes of a decision with a body.
+	BodyResults []*contract.BodyInspectionMatch
+	// Inspection is the pre-forward inspection record, set by capture.
+	Inspection *contract.BodyInspection
 }
 
 // Deny describes a Sentry-generated denial.
@@ -56,14 +69,18 @@ type Deny struct {
 	ActionID string
 }
 
-// Decider evaluates installed policies. It must not block on the network.
+// Decider evaluates installed policies against the request, its effective
+// client source and, when inspected, its body (nil before inspection). It
+// must not block on the network.
 type Decider interface {
-	Decide(r *http.Request, path contract.PathResult, query contract.QueryResult) Decision
+	Decide(r *http.Request, path contract.PathResult, query contract.QueryResult, client policy.Client, body *bodymatch.Body) Decision
 }
 
-// ProbeChecker authenticates platform verification probes.
+// ProbeChecker authenticates platform verification probes (a
+// *probe.Checker): the probe one header value authenticates for the request
+// line, or the probe package error saying why it does not.
 type ProbeChecker interface {
-	Check(r *http.Request) (*contract.Probe, bool)
+	Verify(header, method, uri string) (*contract.Probe, error)
 }
 
 // Config configures capture.
@@ -77,18 +94,43 @@ type Config struct {
 	DenyDrainTimeout time.Duration
 	UpgradeIdle      time.Duration
 	BodyIdle         time.Duration // longest pause between request body reads
+	// TrustRule and TrustRevision are the gateway's client-identity rule
+	// (for probes that assume a source).
+	TrustRule     string
+	TrustRevision int
+	// Live enables live publication of open transactions (nil: every
+	// transaction is one record at its end, as in E01).
+	Live *spool.LiveConfig
+	// InspectWait bounds how long pre-forward inspection waits for body
+	// bytes (default 5 s); InspectMemory bounds the bytes all inspections
+	// hold at once (default 32 MiB). Inspected bytes stay in memory only.
+	InspectWait   time.Duration
+	InspectMemory int64
 }
 
 // Stats are capture counters.
 type Stats struct {
-	Requests      atomic.Int64
-	Captured      atomic.Int64
-	Uncaptured    atomic.Int64
-	Rejected      atomic.Int64
-	Denied        atomic.Int64
-	Probes        atomic.Int64
-	SealFailures  atomic.Int64
-	LastSealNanos atomic.Int64
+	Requests   atomic.Int64
+	Captured   atomic.Int64
+	Uncaptured atomic.Int64
+	Rejected   atomic.Int64
+	Denied     atomic.Int64
+	Probes     atomic.Int64
+	// ProbesRejected counts requests carrying the reserved probe header
+	// that failed probe checks (answered by Sentry, never forwarded).
+	ProbesRejected atomic.Int64
+	// OriginRejected counts requests an l7_trusted listener did not admit
+	// (no authenticated trusted proxy; answered by Sentry, never forwarded).
+	OriginRejected atomic.Int64
+	SealFailures   atomic.Int64
+	LastSealNanos  atomic.Int64
+	// InvalidRecords counts records that failed the gateway's own contract
+	// check before sealing (the platform would refuse them).
+	InvalidRecords atomic.Int64
+	// Inspections counts pre-forward body inspections; InspectionsRefused
+	// those that found the inspection memory budget exhausted.
+	Inspections        atomic.Int64
+	InspectionsRefused atomic.Int64
 }
 
 // Middleware wraps the upstream proxy.
@@ -101,6 +143,8 @@ type Middleware struct {
 	log     *slog.Logger
 	Stats   Stats
 	sealing sync.WaitGroup
+	// inspectHeld is the memory reserved by inspections in progress.
+	inspectHeld atomic.Int64
 	// OnSealed is called with the sequence of each sealed record (tests).
 	OnSealed func(seq uint64, rec *contract.ProducerRecord)
 }
@@ -112,7 +156,17 @@ func New(cfg Config, sp *spool.Spool, next http.Handler, log *slog.Logger) *Midd
 	if log == nil {
 		log = slog.New(slog.NewJSONHandler(discard{}, nil))
 	}
-	return &Middleware{cfg: cfg, spool: sp, next: next, log: log}
+	if cfg.InspectWait <= 0 {
+		cfg.InspectWait = 5 * time.Second
+	}
+	if cfg.InspectMemory <= 0 {
+		cfg.InspectMemory = 32 << 20
+	}
+	m := &Middleware{cfg: cfg, spool: sp, next: next, log: log}
+	if sp != nil {
+		sp.SelfCheck = m.selfCheck
+	}
+	return m
 }
 
 type discard struct{}
@@ -130,23 +184,42 @@ func (m *Middleware) Wait() { m.sealing.Wait() }
 
 type ctxKey int
 
-const (
-	connKey ctxKey = iota
-	txKey
-)
+const txKey ctxKey = iota
 
-type connInfo struct {
-	id    string
-	local string
+// peer describes the connection and client of one request: from the
+// connection layer when the gateway's listeners accepted it, otherwise (a
+// handler used directly) the socket peer as a direct identity.
+type peer struct {
+	conn      contract.Connection
+	identity  contract.ClientIdentity
+	streamSeq int
+	// notAdmitted is why the listener does not admit the request (an
+	// l7_trusted listener without an authenticated trusted proxy); empty
+	// when admitted.
+	notAdmitted string
 }
 
-var lowerB32 = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
-
-// ConnContext attaches a connection identity; install as http.Server.ConnContext.
-func ConnContext(ctx context.Context, c net.Conn) context.Context {
-	var b [16]byte
-	rand.Read(b[:])
-	return context.WithValue(ctx, connKey, &connInfo{id: lowerB32.EncodeToString(b[:]), local: c.LocalAddr().String()})
+// peerOf resolves the request's connection, client identity and admission.
+// For a trusted L7 listener it also removes the proxy's origin token from r.
+func peerOf(r *http.Request) peer {
+	if m := listener.FromContext(r.Context()); m != nil {
+		identity, originAuth, admitted := listener.Resolve(m, r.Header)
+		conn := m.Connection()
+		conn.OriginAuth = originAuth
+		p := peer{conn: conn, identity: identity, streamSeq: m.NextStream()}
+		if !admitted {
+			p.notAdmitted = "origin_untrusted_peer"
+			if originAuth != "" {
+				p.notAdmitted = "origin_auth_" + originAuth
+			}
+		}
+		return p
+	}
+	ip, port, _ := net.SplitHostPort(r.RemoteAddr)
+	return peer{
+		conn:     contract.Connection{ConnectionID: listener.NewConnID(), PeerAddress: r.RemoteAddr, PeerIP: ip, PeerPort: port},
+		identity: contract.ClientIdentity{Method: contract.MethodDirect, TrustRule: contract.DirectTrustRule, IP: ip, Resolution: contract.ResolutionResolved},
+	}
 }
 
 // txState is shared with the upstream transport through the request context.
@@ -157,20 +230,80 @@ type txState struct {
 	upErr     string
 	origin    string
 	reason    string
+	respMods  []string
+	// attempts is the highest attempt number used; attemptLog holds every
+	// observed attempt (at most 16).
+	attempts   int
+	attemptLog []contract.AttemptRecord
 }
 
-// UpstreamTransport records upstream attempts made for captured requests.
-type UpstreamTransport struct{ Base http.RoundTripper }
-
-// RoundTrip marks the attempt before dialing.
-func (t UpstreamTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	if st, ok := r.Context().Value(txKey).(*txState); ok {
-		st.mu.Lock()
-		st.attempted = true
-		st.address = r.URL.Host
-		st.mu.Unlock()
+// ModifyResponse is the reverse proxy's response hook: unless passAltSvc,
+// an upstream Alt-Svc header is removed (and the removal recorded), so the
+// upstream cannot advertise an HTTP/3 or alternative path around the
+// gateway. The gateway itself never offers HTTP/3.
+func ModifyResponse(passAltSvc bool) func(*http.Response) error {
+	return func(resp *http.Response) error {
+		// The client's response carries the gateway's request ID (set by
+		// ServeHTTP); an upstream cannot supply or replace it.
+		resp.Header.Del(RequestIDHeader)
+		if passAltSvc || len(resp.Header.Values("Alt-Svc")) == 0 {
+			return nil
+		}
+		resp.Header.Del("Alt-Svc")
+		if st, ok := resp.Request.Context().Value(txKey).(*txState); ok {
+			st.mu.Lock()
+			st.respMods = append(st.respMods, "removed_alt_svc")
+			st.mu.Unlock()
+		}
+		return nil
 	}
-	return t.Base.RoundTrip(r)
+}
+
+// stripH2CUpgrade removes an h2c upgrade offer from a request before it is
+// forwarded: an upstream that switched to cleartext HTTP/2 inside the
+// relayed connection would carry requests the gateway cannot see or police.
+// It reports whether anything was removed.
+func stripH2CUpgrade(h http.Header) bool {
+	tokens := h.Values("Upgrade")
+	if len(tokens) == 0 {
+		return false
+	}
+	var keep []string
+	removed := false
+	for _, line := range tokens {
+		for _, t := range strings.Split(line, ",") {
+			t = strings.TrimSpace(t)
+			if strings.EqualFold(t, "h2c") {
+				removed = true
+				continue
+			}
+			if t != "" {
+				keep = append(keep, t)
+			}
+		}
+	}
+	if !removed {
+		return false
+	}
+	h.Del("HTTP2-Settings")
+	if len(keep) == 0 {
+		h.Del("Upgrade")
+		var conn []string
+		for _, line := range h.Values("Connection") {
+			for _, t := range strings.Split(line, ",") {
+				if t = strings.TrimSpace(t); t != "" && !strings.EqualFold(t, "upgrade") && !strings.EqualFold(t, "http2-settings") {
+					conn = append(conn, t)
+				}
+			}
+		}
+		h.Del("Connection")
+		if len(conn) > 0 {
+			h.Set("Connection", strings.Join(conn, ", "))
+		}
+	} else {
+		h.Set("Upgrade", strings.Join(keep, ", "))
+	}
+	return true
 }
 
 // ErrorHandler is the reverse proxy's error handler: the upstream could not
@@ -194,8 +327,12 @@ func ErrorHandler(log *slog.Logger) func(http.ResponseWriter, *http.Request, err
 
 func writeSentry(w http.ResponseWriter, status int, reason, policy string, revision int) {
 	h := w.Header()
+	id := h.Get(RequestIDHeader)
 	for k := range h {
 		delete(h, k)
+	}
+	if id != "" {
+		h.Set(RequestIDHeader, id)
 	}
 	h.Set("Content-Type", "application/json")
 	h.Set("Sentry-Origin", "sentry")
@@ -214,29 +351,83 @@ func writeSentry(w http.ResponseWriter, status int, reason, policy string, revis
 func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	observed := time.Now().UTC()
 	m.Stats.Requests.Add(1)
+	pr := peerOf(r)
+	// Record what the client sent, then remove an h2c upgrade offer before
+	// anything (policy, upstream) sees the request, on every path.
+	headers := r.Header.Clone()
+	var reqMods []string
+	if stripH2CUpgrade(r.Header) {
+		reqMods = append(reqMods, "removed_h2c_upgrade")
+	}
+	// The gateway's own request ID, generated after the client's claims are
+	// preserved (in headers); reserved downstream fields are overwritten.
+	requestID := contract.NewID("rq")
+	var idClaims []string
+	for _, name := range requestIDClaimHeaders {
+		for _, v := range headers.Values(name) {
+			if len(idClaims) < 8 {
+				idClaims = append(idClaims, truncate(v, 1024))
+			}
+		}
+	}
+	r.Header.Set(RequestIDHeader, requestID)
+	r.Header.Del(AttemptHeader)
+	r.Header.Del(IngressReceiptHeader)
+	w.Header().Set(RequestIDHeader, requestID)
 	rawPath, rawQuery, _ := contract.RequestTargetPath(r.RequestURI)
 	pathRes := contract.CanonicalPath(rawPath)
 	queryRes := contract.CanonicalQuery(rawQuery)
-	decision := Decision{}
-	if box := m.decider.Load(); box != nil && box.d != nil {
-		decision = box.d.Decide(r, pathRes, queryRes)
+	probe, probeRejection := m.checkProbe(r)
+	// A request that failed an admission check is answered by Sentry,
+	// whatever the policies decide. An authenticated probe is never
+	// forwarded, so it needs no origin admission.
+	var refused *refusal
+	switch {
+	case probeRejection != "":
+		refused = &refusal{disposition: contract.DispositionProbeRejected, reason: probeRejection, answer: "probe_rejected"}
+	case probe == nil && pr.notAdmitted != "":
+		refused = &refusal{disposition: contract.DispositionOriginRejected, reason: pr.notAdmitted, answer: "origin_not_admitted"}
 	}
-	var probe *contract.Probe
-	if m.probes != nil {
-		if p, ok := m.probes.Check(r); ok {
-			probe = p
+	client := policy.ClientOf(pr.identity)
+	if probe != nil && probe.AssumedSource != "" {
+		// An authenticated probe verifying a source clause is evaluated as
+		// if it came from its assumed source, under this gateway's trust
+		// rule. It is never forwarded; the record keeps the actual peer.
+		if a, err := netip.ParseAddr(probe.AssumedSource); err == nil {
+			client = policy.Client{Resolved: true, Addr: a, TrustRule: m.cfg.TrustRule, TrustRevision: m.cfg.TrustRevision}
 		}
 	}
+	box := m.decider.Load()
+	decide := func(body *bodymatch.Body) Decision {
+		if box == nil || box.d == nil {
+			return Decision{}
+		}
+		return box.d.Decide(r, pathRes, queryRes, client, body)
+	}
+	decision := decide(nil)
+	inspectBody := decision.NeedsBody > 0 && r.Method != http.MethodConnect
 
 	if ok, reason := m.spool.Admit(); !ok {
-		m.serveUncaptured(w, r, reason, decision, probe)
+		if inspectBody {
+			// Capture failure never disables enforcement: body policies
+			// still inspect (nothing is recorded).
+			rc := http.NewResponseController(w)
+			tap := m.newTap(r, discard{}, rc)
+			r.Body = tap
+			body, _, release := m.inspect(r, tap, decision.NeedsBody)
+			decision = decide(body)
+			defer func() {
+				tap.finish(rc, time.Millisecond, 0, true)
+				release()
+			}()
+		}
+		m.serveUncaptured(w, r, reason, decision, probe, refused)
 		return
 	}
 	m.Stats.Captured.Add(1)
 	capture := m.spool.NewCapture()
 	st := &txState{origin: contract.OriginUpstream}
 	r = r.WithContext(context.WithValue(r.Context(), txKey, st))
-	headers := r.Header.Clone()
 	declared := r.ContentLength
 	expectContinue := strings.EqualFold(r.Header.Get("Expect"), "100-continue")
 	rc := http.NewResponseController(w)
@@ -245,16 +436,35 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Sentry policy answers early. Without it the server would silently
 	// discard or close the remaining body.
 	rc.EnableFullDuplex()
-	var tap *bodyTap
+	tap := m.newTap(r, capture.Writer(contract.PartRequestBody), rc)
 	if r.Body != nil && r.Body != http.NoBody {
-		tap = newBodyTap(r.Body, capture.Writer(contract.PartRequestBody), declared, rc, m.cfg.BodyIdle)
 		r.Body = tap
-	} else {
-		tap = newBodyTap(http.NoBody, capture.Writer(contract.PartRequestBody), 0, nil, 0)
+	}
+	if inspectBody {
+		// Pre-forward inspection: nothing reaches upstream until the
+		// policies decided on the inspected prefix.
+		body, insp, release := m.inspect(r, tap, decision.NeedsBody)
+		defer release()
+		decision = decide(body)
+		for _, res := range decision.BodyResults {
+			if len(insp.Results) < 64 {
+				insp.Results = append(insp.Results, *res)
+			}
+		}
+		decision.Inspection = insp
 	}
 	resp := newResponseTap(w, capture.Writer(contract.PartResponseBody), func(c net.Conn, br *bufio.Reader) *upgradeConn {
 		return &upgradeConn{Conn: c, buffered: br, c2s: capture.Writer(contract.PartUpgradeClient), s2c: capture.Writer(contract.PartUpgradeServer), idle: m.cfg.UpgradeIdle}
 	})
+	if m.cfg.Live != nil && probe == nil && refused == nil && r.Method != http.MethodConnect && decision.Deny == nil {
+		capture.EnableLive(requestID, *m.cfg.Live, func() contract.ProducerRecord {
+			rec := m.buildRecord(r, pr, headers, observed, declared, expectContinue, tap, endInProgress, false, resp, st, decision, nil, pathRes, queryRes, false, contract.DispositionForwarded)
+			openStage(&rec)
+			rec.HTTP.Request.Modifications = reqMods
+			rec.HTTP.RequestID, rec.HTTP.RequestIDClaims = requestID, idClaims
+			return rec
+		})
+	}
 	disposition := contract.DispositionForwarded
 	earlyBlock := false
 	aborted := false
@@ -268,6 +478,14 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}()
 		switch {
+		case r.Method == http.MethodConnect:
+			// The gateway is a reverse proxy for one application; CONNECT
+			// (including RFC 8441 extended CONNECT) is never forwarded.
+			disposition = contract.DispositionProtocolRefused
+			earlyBlock = true
+			st.origin, st.reason = contract.OriginSentry, "connect_not_supported"
+			writeSentry(resp, http.StatusMethodNotAllowed, "connect_not_supported", "", 0)
+			rc.Flush()
 		case probe != nil:
 			m.Stats.Probes.Add(1)
 			disposition = contract.DispositionProbe
@@ -278,6 +496,16 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			} else {
 				writeSentry(resp, http.StatusNoContent, "probe_pass_not_forwarded", "", 0)
 			}
+			rc.Flush()
+		case refused != nil:
+			// A stale, forged or replayed verification request, or a request
+			// that did not come through the listener's authenticated origin
+			// path, never reaches the application.
+			m.countRefusal(refused)
+			disposition = refused.disposition
+			earlyBlock = true
+			st.origin, st.reason = contract.OriginSentry, refused.reason
+			writeSentry(resp, http.StatusForbidden, refused.answer, "", 0)
 			rc.Flush()
 		case decision.Deny != nil:
 			m.Stats.Denied.Add(1)
@@ -300,7 +528,9 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	} else {
 		end = tap.finish(nil, time.Millisecond, 0, true)
 	}
-	rec := m.buildRecord(r, headers, observed, declared, expectContinue, tap, end, earlyBlock, resp, st, decision, probe, pathRes, queryRes, aborted, disposition)
+	rec := m.buildRecord(r, pr, headers, observed, declared, expectContinue, tap, end, earlyBlock, resp, st, decision, probe, pathRes, queryRes, aborted, disposition)
+	rec.HTTP.Request.Modifications = reqMods
+	rec.HTTP.RequestID, rec.HTTP.RequestIDClaims = requestID, idClaims
 	trailersAfter := responseTrailers(resp)
 	if len(trailersAfter) > 0 {
 		rec.HTTP.Response.Trailers = trailersAfter
@@ -366,7 +596,80 @@ func (m *Middleware) seal(capture *spool.Capture, rec contract.ProducerRecord) {
 	}
 }
 
-func (m *Middleware) serveUncaptured(w http.ResponseWriter, r *http.Request, reason string, decision Decision, probe *contract.Probe) {
+// selfCheck validates a record against its own schema and semantic rules
+// before sealing. A failure is a gateway bug: it is counted and logged (with
+// field paths only, no values) so it does not surface only as a permanent
+// platform refusal. The record is still sealed and kept visible.
+func (m *Middleware) selfCheck(rec *contract.ProducerRecord) {
+	violations := contract.ValidateDocument(*rec)
+	err := rec.Validate()
+	if len(violations) == 0 && err == nil {
+		return
+	}
+	m.Stats.InvalidRecords.Add(1)
+	paths := make([]string, 0, len(violations))
+	for _, v := range violations {
+		if len(paths) < 8 {
+			paths = append(paths, v.Path)
+		}
+	}
+	msg := ""
+	if err != nil {
+		msg = err.Error()
+	}
+	m.log.Error("record failed the contract self-check before sealing", "violations", paths, "semantic", msg)
+}
+
+// newTap wraps the request body (an empty tap when there is none).
+func (m *Middleware) newTap(r *http.Request, tee io.Writer, rc *http.ResponseController) *bodyTap {
+	if r.Body != nil && r.Body != http.NoBody {
+		return newBodyTap(r.Body, tee, r.ContentLength, rc, m.cfg.BodyIdle)
+	}
+	return newBodyTap(http.NoBody, tee, 0, nil, 0)
+}
+
+// inspect holds up to need bytes of the request body in memory before
+// forwarding, within the gateway-wide inspection memory budget, and returns
+// the inspected view, its record (without results) and a release for the
+// reserved memory. A request whose reservation does not fit is not read:
+// its body clauses are indeterminate (inspection_resources_exhausted).
+func (m *Middleware) inspect(r *http.Request, tap *bodyTap, need int64) (*bodymatch.Body, *contract.BodyInspection, func()) {
+	start := time.Now()
+	m.Stats.Inspections.Add(1)
+	body := &bodymatch.Body{ContentEncoding: r.Header.Values("Content-Encoding")}
+	release := func() {}
+	reserve := need + pumpChunk
+	if tap.declared >= 0 && tap.declared < need {
+		reserve = tap.declared
+	}
+	if m.inspectHeld.Add(reserve) > m.cfg.InspectMemory {
+		m.inspectHeld.Add(-reserve)
+		m.Stats.InspectionsRefused.Add(1)
+		body.Stop = contract.InspectStopResources
+	} else {
+		var once sync.Once
+		release = func() { once.Do(func() { m.inspectHeld.Add(-reserve) }) }
+		body.Prefix, body.Stop = tap.inspect(make([]byte, 0, reserve), need, m.cfg.InspectWait)
+		body.Complete = body.Stop == contract.InspectStopEnd
+	}
+	insp := &contract.BodyInspection{Mode: contract.InspectModePreForward, Representation: contract.RepresentationPayloadBytes, Matcher: bodymatch.Version,
+		InspectedBytes: min(int64(len(body.Prefix)), need), LimitBytes: need, BodyComplete: body.Complete && int64(len(body.Prefix)) <= need, StopReason: body.Stop,
+		WaitMS: time.Since(start).Milliseconds(), DecidedAt: time.Now().UTC(), Results: []contract.BodyInspectionMatch{}}
+	return body, insp, release
+}
+
+func (m *Middleware) serveUncaptured(w http.ResponseWriter, r *http.Request, reason string, decision Decision, probe *contract.Probe, refused *refusal) {
+	if r.Method == http.MethodConnect {
+		m.spool.RecordGap(reason, false)
+		writeSentry(w, http.StatusMethodNotAllowed, "connect_not_supported", "", 0)
+		return
+	}
+	if refused != nil {
+		m.countRefusal(refused)
+		m.spool.RecordGap(reason, false)
+		writeSentry(w, http.StatusForbidden, refused.answer, "", 0)
+		return
+	}
 	// Capture failure never disables enforcement: installed denies still apply.
 	if probe != nil {
 		if decision.Deny != nil {
@@ -393,14 +696,62 @@ func (m *Middleware) serveUncaptured(w http.ResponseWriter, r *http.Request, rea
 	m.next.ServeHTTP(w, r)
 }
 
-func (m *Middleware) buildRecord(r *http.Request, headers http.Header, observed time.Time, declared int64, expectContinue bool, tap *bodyTap, end string, earlyBlock bool, resp *responseTap, st *txState, decision Decision, probe *contract.Probe, pathRes contract.PathResult, queryRes contract.QueryResult, aborted bool, disposition string) contract.ProducerRecord {
+// refusal is a request that failed a gateway admission check: Sentry
+// answers it with 403 and it is never forwarded.
+type refusal struct {
+	disposition string // contract.DispositionProbeRejected or DispositionOriginRejected
+	reason      string // the recorded sentry_reason
+	answer      string // the response's error and Sentry-Decision
+}
+
+func (m *Middleware) countRefusal(r *refusal) {
+	if r.disposition == contract.DispositionProbeRejected {
+		m.Stats.ProbesRejected.Add(1)
+	} else {
+		m.Stats.OriginRejected.Add(1)
+	}
+}
+
+// checkProbe classifies the request's verification probe intent. The probe
+// header is reserved: a request carrying it under any spelling, count or
+// value is either an authenticated probe or rejected (the reason is the
+// recorded sentry_reason), and is never forwarded upstream. Without the
+// header the request is ordinary traffic.
+func (m *Middleware) checkProbe(r *http.Request) (*contract.Probe, string) {
+	var values []string
+	present := false
+	for name, v := range r.Header {
+		if strings.EqualFold(name, probeauth.Header) {
+			present = true
+			values = append(values, v...)
+		}
+	}
+	switch {
+	case !present:
+		return nil, ""
+	case m.probes == nil:
+		return nil, "probe_rejected_not_configured"
+	case len(values) != 1:
+		return nil, "probe_rejected_malformed"
+	}
+	p, err := m.probes.Verify(values[0], r.Method, r.RequestURI)
+	switch {
+	case err == nil:
+		return p, ""
+	case errors.Is(err, probeauth.ErrMalformed):
+		return nil, "probe_rejected_malformed"
+	case errors.Is(err, probeauth.ErrExpired):
+		return nil, "probe_rejected_expired"
+	case errors.Is(err, probeauth.ErrReplay):
+		return nil, "probe_rejected_replayed"
+	default:
+		return nil, "probe_rejected_authentication_failed"
+	}
+}
+
+func (m *Middleware) buildRecord(r *http.Request, pr peer, headers http.Header, observed time.Time, declared int64, expectContinue bool, tap *bodyTap, end string, earlyBlock bool, resp *responseTap, st *txState, decision Decision, probe *contract.Probe, pathRes contract.PathResult, queryRes contract.QueryResult, aborted bool, disposition string) contract.ProducerRecord {
 	completed := time.Now().UTC()
 	var reasons []string
-	conn := connInfo{}
-	if ci, ok := r.Context().Value(connKey).(*connInfo); ok {
-		conn = *ci
-	}
-	peerIP, peerPort, _ := net.SplitHostPort(r.RemoteAddr)
 	claims := map[string][]string{}
 	for _, name := range ClaimHeaders {
 		if v := headers.Values(name); len(v) > 0 {
@@ -408,10 +759,15 @@ func (m *Middleware) buildRecord(r *http.Request, headers http.Header, observed 
 		}
 	}
 	scheme := "http"
-	var tlsInfo *contract.TLSInfo
+	conn := pr.conn
 	if r.TLS != nil {
 		scheme = "https"
-		tlsInfo = &contract.TLSInfo{Version: tls.VersionName(r.TLS.Version), CipherSuite: tls.CipherSuiteName(r.TLS.CipherSuite), ServerName: r.TLS.ServerName, NegotiatedALPN: r.TLS.NegotiatedProtocol, ClientCertPresent: len(r.TLS.PeerCertificates) > 0, Observed: "local"}
+		conn.TLS = &contract.TLSInfo{Version: tls.VersionName(r.TLS.Version), CipherSuite: tls.CipherSuiteName(r.TLS.CipherSuite), ServerName: r.TLS.ServerName,
+			NegotiatedALPN: r.TLS.NegotiatedProtocol, ClientCertPresent: len(r.TLS.PeerCertificates) > 0, ClientCertVerified: len(r.TLS.VerifiedChains) > 0, Observed: "local"}
+		if len(r.TLS.PeerCertificates) > 0 {
+			sum := sha256.Sum256(r.TLS.PeerCertificates[0].Raw)
+			conn.TLS.ClientCertSHA256 = hex.EncodeToString(sum[:])
+		}
 	}
 
 	// Request body accounting.
@@ -447,6 +803,8 @@ func (m *Middleware) buildRecord(r *http.Request, headers http.Header, observed 
 	case endIdle:
 		reqBody.Termination = contract.TermClientIdle
 		reasons = append(reasons, "request_body_client_idle_timeout")
+	case endInProgress:
+		reqBody.Termination = contract.TermInProgress
 	default:
 		reqBody.Termination = contract.TermClientAborted
 		reasons = append(reasons, "request_body_client_aborted")
@@ -478,6 +836,8 @@ func (m *Middleware) buildRecord(r *http.Request, headers http.Header, observed 
 	}
 	st.mu.Lock()
 	origin, sentryReason, upstream := st.origin, st.reason, contract.UpstreamAttempt{Attempted: st.attempted, Address: st.address, Error: st.upErr}
+	upstream.Attempts = append([]contract.AttemptRecord(nil), st.attemptLog...)
+	respMods := append([]string(nil), st.respMods...)
 	st.mu.Unlock()
 	switch {
 	case aborted && writeErr != nil:
@@ -518,7 +878,9 @@ func (m *Middleware) buildRecord(r *http.Request, headers http.Header, observed 
 	}
 
 	trailers := map[string][]string(nil)
-	if len(r.Trailer) > 0 {
+	if len(r.Trailer) > 0 && end != endInProgress {
+		// Request trailers are complete only once the body ended; an
+		// open-stage record (built while the body may still arrive) has none.
 		trailers = map[string][]string(r.Trailer.Clone())
 	}
 	completeness := contract.Completeness{Status: contract.CompletenessComplete}
@@ -530,16 +892,17 @@ func (m *Middleware) buildRecord(r *http.Request, headers http.Header, observed 
 		completeness.Reasons = reasons
 	}
 	return contract.ProducerRecord{
-		Format:        contract.FormatProducerRecord,
+		Format:        contract.FormatProducerRecordV2,
 		Kind:          contract.KindHTTPTransaction,
 		CapturePolicy: m.cfg.CapturePolicy,
 		ObservedAt:    observed,
 		CompletedAt:   completed,
 		Completeness:  completeness,
 		HTTP: &contract.HTTPTransaction{
-			Connection:      contract.Connection{ConnectionID: conn.id, PeerAddress: r.RemoteAddr, PeerIP: peerIP, PeerPort: peerPort, LocalAddress: conn.local, TLS: tlsInfo},
-			ClientIdentity:  contract.ClientIdentity{Method: "direct", TrustRule: "direct-edge-v1", IP: peerIP},
+			Connection:      conn,
+			ClientIdentity:  pr.identity,
 			ForwardedClaims: nilIfEmpty(claims),
+			StreamSeq:       pr.streamSeq,
 			Request: contract.HTTPRequest{
 				Method: r.Method, Scheme: scheme, Host: r.Host, RequestURI: r.RequestURI, Proto: r.Proto,
 				Headers: map[string][]string(headers), Trailers: trailers, TransferEncoding: r.TransferEncoding,
@@ -547,7 +910,7 @@ func (m *Middleware) buildRecord(r *http.Request, headers http.Header, observed 
 			},
 			Response: contract.HTTPResponse{
 				Status: status, Origin: origin, SentryReason: sentryReason, HeaderSent: headerSent,
-				Headers: map[string][]string(respHeaders), FirstByteAt: timePtr(firstByte), Body: respBody,
+				Headers: map[string][]string(respHeaders), FirstByteAt: timePtr(firstByte), Body: respBody, Modifications: respMods,
 			},
 			Upgrade:  upg,
 			Upstream: upstream,
@@ -555,10 +918,35 @@ func (m *Middleware) buildRecord(r *http.Request, headers http.Header, observed 
 				PolicySetRevision: decision.SetRevision, Evaluated: decision.Evaluated, Matches: decision.Matches,
 				Disposition: disposition, Canonicalization: contract.CanonicalizationVersion,
 				PathDeterminate: pathRes.Determinate, QueryDeterminate: queryRes.Determinate,
+				Inspection: decision.Inspection,
 			},
 			Probe: probe,
 		},
 	}
+}
+
+// openStage turns a record built while the transaction is still open into
+// its open-stage form: counters so far, no bytes (they arrive as stream
+// segments), nothing called complete.
+func openStage(rec *contract.ProducerRecord) {
+	h := rec.HTTP
+	h.Stage = contract.StageOpen
+	rec.Blobs = []contract.BlobRef{}
+	rec.Completeness = contract.Completeness{Status: contract.CompletenessIncomplete, Reasons: []string{"transaction_open"}}
+	bodies := []*contract.BodyAccounting{&h.Request.Body, &h.Response.Body}
+	if h.Upgrade != nil {
+		bodies = append(bodies, &h.Upgrade.ClientToServer, &h.Upgrade.ServerToClient)
+	}
+	for _, b := range bodies {
+		b.Retained, b.SHA256, b.Part, b.Complete, b.Termination = 0, "", "", false, contract.TermInProgress
+	}
+	if rb := &h.Request.Body; rb.Declared == 0 && rb.Received == 0 {
+		rb.Complete, rb.Termination = true, contract.TermNoBody
+	}
+	if !h.Response.HeaderSent {
+		h.Response.Status, h.Response.Headers = 0, map[string][]string{}
+	}
+	h.Response.Trailers = nil
 }
 
 func responseTrailers(t *responseTap) map[string][]string {

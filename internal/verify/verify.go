@@ -12,17 +12,24 @@
 package verify
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"regexp/syntax"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/drost-ai/sentry/internal/action"
+	"github.com/drost-ai/sentry/internal/bodymatch"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/features"
 	"github.com/drost-ai/sentry/internal/probe"
@@ -44,32 +51,70 @@ type Verifier struct {
 	client  *http.Client
 	log     *slog.Logger
 	queue   chan job
+	mu      sync.Mutex
+	queued  map[job]bool
 }
+
+// SweepEvery is how often a running verifier asks the catalog which
+// verifications are due (action.Service.Due), besides once at start: a
+// queue entry lost to a full queue or a platform restart is found again.
+var SweepEvery = 30 * time.Second
 
 // New creates a verifier. key is the shared probe key; client may be nil.
 func New(st *store.Store, actions *action.Service, key *seal.Key, client *http.Client, log *slog.Logger) *Verifier {
 	if client == nil {
 		client = &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}}
 	}
-	return &Verifier{store: st, actions: actions, key: key, client: client, log: log, queue: make(chan job, 1024)}
+	return &Verifier{store: st, actions: actions, key: key, client: client, log: log, queue: make(chan job, 1024), queued: map[job]bool{}}
 }
 
 // Enqueue schedules verification of an applied control (or of its release).
+// A job already waiting in the queue is not added twice.
 func (v *Verifier) Enqueue(actionID string, release bool) {
+	j := job{actionID: actionID, release: release}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.queued[j] {
+		return
+	}
 	select {
-	case v.queue <- job{actionID: actionID, release: release}:
+	case v.queue <- j:
+		v.queued[j] = true
 	default:
-		v.log.Warn("verification queue full; action left unverified", "action_id", actionID)
+		v.log.Warn("verification queue full; the next sweep finds the action again", "action_id", actionID)
+	}
+}
+
+// sweep queues every verification the catalog reports due.
+func (v *Verifier) sweep() {
+	verify, release, err := v.actions.Due()
+	if err != nil {
+		v.log.Warn("verification sweep failed", "error", err.Error())
+		return
+	}
+	for _, id := range verify {
+		v.Enqueue(id, false)
+	}
+	for _, id := range release {
+		v.Enqueue(id, true)
 	}
 }
 
 // Run processes the queue until ctx ends.
 func (v *Verifier) Run(ctx context.Context) {
+	v.sweep()
+	t := time.NewTicker(SweepEvery)
+	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-t.C:
+			v.sweep()
 		case j := <-v.queue:
+			v.mu.Lock()
+			delete(v.queued, j)
+			v.mu.Unlock()
 			if _, err := v.Verify(ctx, j.actionID, j.release); err != nil {
 				v.log.Warn("verification error", "action_id", j.actionID, "error", err.Error())
 			}
@@ -86,7 +131,18 @@ type probeRequest struct {
 	query    url.Values
 	headers  http.Header
 	expect   string // policy expected to deny (for deny expectations)
+	// source, when set, is the client address the gateway evaluates the
+	// probe as (a signed v2 probe), for source clauses.
+	source string
+	// body is the request body, for body clauses.
+	body []byte
 }
+
+// errNotProbeable: the effect cannot be verified with an allowed probe; the
+// verification stays pending rather than failed.
+type errNotProbeable struct{ reason string }
+
+func (e errNotProbeable) Error() string { return e.reason }
 
 // Verify probes now and records the result.
 func (v *Verifier) Verify(ctx context.Context, actionID string, release bool) (contract.Verification, error) {
@@ -96,6 +152,8 @@ func (v *Verifier) Verify(ctx context.Context, actionID string, release bool) (c
 	var a contract.Action
 	var found bool
 	var cfg contract.TargetConfig
+	var members []contract.GatewayMember
+	var scope *contract.VerificationScope
 	var probes []probeRequest
 	var planErr error
 	err := v.store.View(func(tx *store.Tx) error {
@@ -106,31 +164,72 @@ func (v *Verifier) Verify(ctx context.Context, actionID string, release bool) (c
 		if cfg, err = targets.Get(tx, a.Target); err != nil {
 			return err
 		}
+		m, err := action.Membership(tx, a.Target)
+		if err != nil {
+			return err
+		}
+		members = m.Gateways
+		// The scope is read with the membership the probes use, so the
+		// result can be fenced against the rollout current when it is
+		// recorded (EC-14 EL-03).
+		sc, err := action.VerificationScope(tx, a)
+		if err != nil {
+			return err
+		}
+		scope = &sc
 		probes, planErr = v.plan(tx, cfg, a, release)
 		return nil
 	})
 	if err != nil || !found {
 		return result, fmt.Errorf("action %s not found", actionID)
 	}
+	result.Scope = scope
+	record := func() (contract.Verification, error) {
+		requeue, err := v.actions.RecordVerification(actionID, result, release)
+		if err == nil && requeue {
+			v.Enqueue(actionID, release)
+		}
+		return result, err
+	}
 	if a.Mode == contract.ModeSimulate {
 		result.State, result.Method, result.Note = "not_applicable", "simulate_no_traffic_effect", "simulate mode changes no traffic"
-		return result, v.actions.RecordVerification(actionID, result, release)
+		return record()
+	}
+	var np errNotProbeable
+	if errors.As(planErr, &np) {
+		result.State, result.Note = "pending", truncate(np.reason+"; effect not verified", 256)
+		return record()
 	}
 	if err = planErr; err != nil {
 		result.Note = truncate("cannot construct probes: "+err.Error(), 256)
-		return result, v.actions.RecordVerification(actionID, result, release)
+		return record()
 	}
-	if cfg.ProbeBaseURL == "" {
-		result.State, result.Note = "pending", "target configuration has no probe_base_url; effect not verified"
-		return result, v.actions.RecordVerification(actionID, result, release)
+	// Under gateway membership the effect is verified through every
+	// eligible gateway; otherwise through the target's probe URL.
+	bases := []contract.GatewayMember{{ProbeBaseURL: cfg.ProbeBaseURL}}
+	if len(members) > 0 {
+		bases = members
 	}
-	passed := true
-	for _, p := range probes {
-		obs := v.send(ctx, cfg, p)
-		if !obs.Passed {
-			passed = false
+	for _, g := range bases {
+		if g.ProbeBaseURL == "" {
+			result.State, result.Note = "pending", "target configuration has no probe_base_url; effect not verified"
+			if g.Name != "" {
+				result.Note = "gateway " + g.Name + " has no probe_base_url; effect not verified through every eligible gateway"
+			}
+			return record()
 		}
-		result.Probes = append(result.Probes, obs)
+	}
+	passed, rejected := true, false
+	for _, g := range bases {
+		for _, p := range probes {
+			obs := v.send(ctx, g.ProbeBaseURL, cfg, p)
+			obs.Gateway = g.Name
+			if !obs.Passed {
+				passed = false
+			}
+			rejected = rejected || obs.SentryDecision == "probe_rejected"
+			result.Probes = append(result.Probes, obs)
+		}
 	}
 	now := time.Now().UTC()
 	if passed && len(probes) > 0 {
@@ -140,10 +239,12 @@ func (v *Verifier) Verify(ctx context.Context, actionID string, release bool) (c
 		}
 	} else if len(probes) == 0 {
 		result.State, result.Note = "pending", "no probe could be constructed for this predicate"
+	} else if rejected {
+		result.Note = "a gateway rejected the probe credential (probe key, clock or target mismatch); effect not verified"
 	} else {
 		result.Note = "probe results did not match the expected effect"
 	}
-	return result, v.actions.RecordVerification(actionID, result, release)
+	return record()
 }
 
 // plan builds matching and control probes from the action's own predicate.
@@ -161,13 +262,16 @@ func (v *Verifier) plan(tx *store.Tx, cfg contract.TargetConfig, a contract.Acti
 		if err != nil {
 			return nil, err
 		}
+		if match.body, err = probeBody(cfg, pol.Match.Body); err != nil {
+			return nil, err
+		}
 		match.kind, match.expected, match.expect = "match", "deny", fmt.Sprintf("policy=%s; revision=%d", pol.PolicyID, pol.Revision)
 		if release {
 			match.expected = "pass"
 			return []probeRequest{match}, nil
 		}
 		out := []probeRequest{match}
-		if control, ok := breakOne(match, a.Request.Deny); ok {
+		if control, ok := breakOne(match, a.Request.Deny, pol.Match.Body); ok {
 			out = append(out, control)
 		}
 		return out, nil
@@ -184,6 +288,9 @@ func (v *Verifier) plan(tx *store.Tx, cfg contract.TargetConfig, a contract.Acti
 		if err != nil {
 			return nil, err
 		}
+		if both.body, err = probeBody(cfg, denyPol.Match.Body, pol.Match.Body); err != nil {
+			return nil, err
+		}
 		both.kind, both.expected = "match", "pass"
 		if release {
 			both.expected, both.expect = "deny", fmt.Sprintf("policy=%s; revision=%d", denyPol.PolicyID, denyPol.Revision)
@@ -191,6 +298,9 @@ func (v *Verifier) plan(tx *store.Tx, cfg contract.TargetConfig, a contract.Acti
 		}
 		denyOnly, err := build(tx, cfg, deny.Request.Deny, nil)
 		if err != nil {
+			return nil, err
+		}
+		if denyOnly.body, err = probeBody(cfg, denyPol.Match.Body); err != nil {
 			return nil, err
 		}
 		denyOnly.kind, denyOnly.expected, denyOnly.expect = "control", "deny", fmt.Sprintf("policy=%s; revision=%d", denyPol.PolicyID, denyPol.Revision)
@@ -210,6 +320,11 @@ func build(tx *store.Tx, cfg contract.TargetConfig, p *contract.RequestPredicate
 		}
 		if len(pred.Methods) > 0 {
 			r.method = pred.Methods[0]
+		}
+		if pred.Source != nil {
+			if r.source = inside(pred.Source.CIDRs[0]); r.source == "" {
+				return r, fmt.Errorf("source prefix has no probe address")
+			}
 		}
 		if pred.Route != nil {
 			switch {
@@ -265,7 +380,7 @@ func value(tx *store.Tx, target string, c contract.FieldCondition) (string, erro
 // breakOne derives a control request that keeps the route but violates one
 // non-route clause, so it shows same-route traffic still passes. A
 // route-only predicate gets a control outside the route.
-func breakOne(match probeRequest, p *contract.RequestPredicate) (probeRequest, bool) {
+func breakOne(match probeRequest, p *contract.RequestPredicate, body *contract.CompiledBody) (probeRequest, bool) {
 	c := match
 	c.kind, c.expected, c.expect = "control", "pass", ""
 	c.headers = match.headers.Clone()
@@ -274,6 +389,18 @@ func breakOne(match probeRequest, p *contract.RequestPredicate) (probeRequest, b
 		c.query[k] = append([]string(nil), vs...)
 	}
 	switch {
+	case body != nil:
+		// The same request with a body the clause does not match.
+		c.body = []byte(marker + "-control")
+		m, err := bodymatch.For(body)
+		if err != nil || m.Match(&bodymatch.Body{Prefix: c.body, Complete: true}).Outcome != contract.InspectNoMatch {
+			return c, false
+		}
+	case p.Source != nil:
+		// Same request shape from a source outside every prefix.
+		if c.source = outside(p.Source.CIDRs); c.source == "" {
+			return c, false
+		}
 	case len(p.Headers) > 0:
 		c.headers.Del(p.Headers[0].Name)
 	case len(p.Query) > 0:
@@ -295,6 +422,120 @@ func breakOne(match probeRequest, p *contract.RequestPredicate) (probeRequest, b
 	return c, true
 }
 
+// probeBody returns a body every given clause matches (nil without body
+// clauses): the clause's first literal, or a string generated from its
+// pattern, checked with the gateway's own matcher. Probes are answered by
+// the gateway and never forwarded, so these bytes never reach the
+// application; the target must still allow body probes.
+func probeBody(cfg contract.TargetConfig, clauses ...*contract.CompiledBody) ([]byte, error) {
+	var parts [][]byte
+	limit := int64(contract.CeilingMaxInspectBytes)
+	for _, b := range clauses {
+		if b == nil {
+			continue
+		}
+		if insp := cfg.Inspection(); insp == nil || !insp.AllowBodyProbes {
+			return nil, errNotProbeable{"the target does not allow body probes (body_inspection.allow_body_probes)"}
+		}
+		limit = min(limit, b.MaxInspectBytes)
+		if len(b.Literals) > 0 {
+			raw, err := base64.StdEncoding.DecodeString(b.Literals[0].Base64)
+			if err != nil {
+				return nil, err
+			}
+			parts = append(parts, raw)
+			continue
+		}
+		flags := syntax.Perl
+		if b.PatternCaseInsensitive {
+			flags |= syntax.FoldCase
+		}
+		re, err := syntax.Parse(b.Pattern, flags)
+		if err != nil {
+			return nil, err
+		}
+		var out []byte
+		example(re.Simplify(), &out)
+		parts = append(parts, out)
+	}
+	if len(parts) == 0 {
+		return nil, nil
+	}
+	body := bytes.Join(parts, []byte(" "))
+	for _, b := range clauses {
+		if b == nil {
+			continue
+		}
+		m, err := bodymatch.For(b)
+		if err != nil {
+			return nil, err
+		}
+		if int64(len(body)) > limit || m.Match(&bodymatch.Body{Prefix: body, Complete: true}).Outcome != contract.InspectMatch {
+			return nil, errNotProbeable{"no generated probe body matches the body clause"}
+		}
+	}
+	return body, nil
+}
+
+// example appends a short string matching re where it can; anchors and
+// word boundaries are not satisfied deliberately, so callers check the
+// result with the matcher.
+func example(re *syntax.Regexp, out *[]byte) {
+	switch re.Op {
+	case syntax.OpLiteral:
+		for _, r := range re.Rune {
+			*out = utf8.AppendRune(*out, r)
+		}
+	case syntax.OpCharClass:
+		if len(re.Rune) > 0 {
+			*out = utf8.AppendRune(*out, re.Rune[0])
+		}
+	case syntax.OpAnyChar, syntax.OpAnyCharNotNL:
+		*out = append(*out, 'x')
+	case syntax.OpCapture, syntax.OpPlus:
+		example(re.Sub[0], out)
+	case syntax.OpRepeat:
+		for i := 0; i < re.Min; i++ {
+			example(re.Sub[0], out)
+		}
+	case syntax.OpConcat:
+		for _, sub := range re.Sub {
+			example(sub, out)
+		}
+	case syntax.OpAlternate:
+		example(re.Sub[0], out)
+	}
+}
+
+// inside returns an address within prefix (the address itself for a /32).
+func inside(prefix string) string {
+	p, err := contract.ParseSourcePrefix(prefix)
+	if err != nil {
+		return ""
+	}
+	if p.Bits() == 32 {
+		return p.Addr().String()
+	}
+	return p.Addr().Next().String()
+}
+
+// outside returns a documentation-range address in none of the prefixes.
+func outside(prefixes []string) string {
+	for _, cand := range []string{"203.0.113.250", "198.51.100.250", "192.0.2.250", "203.0.113.251"} {
+		a := netip.MustParseAddr(cand)
+		in := false
+		for _, s := range prefixes {
+			if p, err := contract.ParseSourcePrefix(s); err == nil && p.Contains(a) {
+				in = true
+			}
+		}
+		if !in {
+			return cand
+		}
+	}
+	return ""
+}
+
 func contains(list []string, v string) bool {
 	for _, x := range list {
 		if x == v {
@@ -304,20 +545,28 @@ func contains(list []string, v string) bool {
 	return false
 }
 
-func (v *Verifier) send(ctx context.Context, cfg contract.TargetConfig, p probeRequest) contract.ProbeObservation {
+func (v *Verifier) send(ctx context.Context, base string, cfg contract.TargetConfig, p probeRequest) contract.ProbeObservation {
 	id := contract.NewID("pb")
 	obs := contract.ProbeObservation{ProbeID: id, Kind: p.kind, Expected: p.expected}
 	uri := p.path
 	if len(p.query) > 0 {
 		uri += "?" + p.query.Encode()
 	}
-	req, err := http.NewRequestWithContext(ctx, p.method, strings.TrimRight(cfg.ProbeBaseURL, "/")+uri, nil)
+	var body io.Reader
+	if p.body != nil {
+		body = bytes.NewReader(p.body)
+	}
+	req, err := http.NewRequestWithContext(ctx, p.method, strings.TrimRight(base, "/")+uri, body)
 	if err != nil {
 		obs.Error = "probe request could not be built"
 		return obs
 	}
 	req.Header = p.headers.Clone()
-	req.Header.Set(probe.Header, probe.Sign(v.key, id, p.expected, p.method, uri, cfg.Target, time.Now()))
+	if p.source != "" {
+		req.Header.Set(probe.Header, probe.SignWithSource(v.key, id, p.expected, p.method, uri, cfg.Target, p.source, time.Now()))
+	} else {
+		req.Header.Set(probe.Header, probe.Sign(v.key, id, p.expected, p.method, uri, cfg.Target, time.Now()))
+	}
 	resp, err := v.client.Do(req)
 	if err != nil {
 		obs.Error = probeError(err)

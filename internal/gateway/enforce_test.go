@@ -55,8 +55,10 @@ func enforcementEnv(t *testing.T, opts testenv.Options) *enforcement {
 		send(t, env, "GET", fmt.Sprintf("/api/search?q=baseline%d", i), "")
 	}
 	send(t, env, "GET", "/api/search?q=probe", "base-1", "X-Synthetic-Scanner", "1")
-	ids := env.WaitObservations(7, 10*time.Second)
-	e.cite = ids[6]
+	// The scanner request's own final record (EC-14 EL3-01); the baseline
+	// requests are committed before previews count them.
+	env.WaitTransactions(7, 10*time.Second)
+	e.cite, _ = finalTransaction(t, env, "base-1")
 	return e
 }
 
@@ -158,6 +160,30 @@ func markerDeny() *contract.RequestPredicate {
 	return &contract.RequestPredicate{Route: &contract.RouteSelector{RouteID: "search"}, Headers: []contract.FieldCondition{{Name: "x-synthetic-scanner", Op: "present"}}}
 }
 
+// recordsByMarkers waits until the final record of every marker is
+// committed, scanning the journal once per poll.
+func recordsByMarkers(t *testing.T, env *testenv.Env, markers []string, timeout time.Duration) map[string]*contract.ProducerRecord {
+	t.Helper()
+	want := map[string]bool{}
+	for _, m := range markers {
+		want[m] = true
+	}
+	found := map[string]*contract.ProducerRecord{}
+	env.WaitFor(fmt.Sprintf("records for %d markers", len(markers)), timeout, func() bool {
+		for _, ev := range env.Events(contract.EventObservationRecorded) {
+			rec := record(t, env, ev.Subject.ID)
+			if rec.HTTP == nil || rec.Stage() == contract.StageOpen || len(rec.HTTP.Request.Headers["X-Fixture-Marker"]) == 0 {
+				continue
+			}
+			if m := rec.HTTP.Request.Headers["X-Fixture-Marker"][0]; want[m] {
+				found[m] = rec
+			}
+		}
+		return len(found) == len(want)
+	})
+	return found
+}
+
 // recordByMarker waits for the committed record of the request carrying
 // the given X-Fixture-Marker.
 func recordByMarker(t *testing.T, env *testenv.Env, marker string) *contract.ProducerRecord {
@@ -166,7 +192,9 @@ func recordByMarker(t *testing.T, env *testenv.Env, marker string) *contract.Pro
 	env.WaitFor("record with marker "+marker, 15*time.Second, func() bool {
 		for _, ev := range env.Events(contract.EventObservationRecorded) {
 			rec := record(t, env, ev.Subject.ID)
-			if rec.HTTP != nil && len(rec.HTTP.Request.Headers["X-Fixture-Marker"]) > 0 && rec.HTTP.Request.Headers["X-Fixture-Marker"][0] == marker {
+			// The transaction's final record (a live transaction also has
+			// an open-stage record with the same request head).
+			if rec.HTTP != nil && rec.Stage() != contract.StageOpen && len(rec.HTTP.Request.Headers["X-Fixture-Marker"]) > 0 && rec.HTTP.Request.Headers["X-Fixture-Marker"][0] == marker {
 				found = rec
 				return true
 			}

@@ -11,6 +11,12 @@
 // with the MAC over (probe_id, expected, unix_seconds, method, request-URI,
 // target) under the probe subkey of a key file shared only by the platform
 // and that target's gateways. Probes expire after MaxAge and are single use.
+//
+// A v2 header adds an assumed client source, covered by the MAC, so the
+// platform can verify a source clause: the gateway evaluates the probe as if
+// it came from that address (a probe is never forwarded upstream):
+//
+//	Sentry-Probe: v2.<probe_id>.<expected>.<unix_seconds>.<source>.<hex MAC>
 package probe
 
 import (
@@ -19,6 +25,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -48,6 +55,21 @@ func Sign(key *seal.Key, id, expected, method, uri, target string, now time.Time
 	return fmt.Sprintf("v1.%s.%s.%d.%s", id, expected, ts, mac(key, id, expected, ts, method, uri, target))
 }
 
+func macV2(key *seal.Key, id, expected string, ts int64, method, uri, target, source string) string {
+	m := hmac.New(sha256.New, key.Subkey(seal.PurposeProbe))
+	for _, part := range []string{"drost.sentry.probe.v2", id, expected, strconv.FormatInt(ts, 10), method, uri, target, source} {
+		fmt.Fprintf(m, "%d:%s", len(part), part)
+	}
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+// SignWithSource returns a v2 header asking the gateway to evaluate the
+// probe as if it came from source (an IPv4 address).
+func SignWithSource(key *seal.Key, id, expected, method, uri, target, source string, now time.Time) string {
+	ts := now.Unix()
+	return fmt.Sprintf("v2.%s.%s.%d.%s.%s", id, expected, ts, strings.ReplaceAll(source, ".", "_"), macV2(key, id, expected, ts, method, uri, target, source))
+}
+
 // Checker verifies probe headers for one target, rejecting forgeries,
 // stale timestamps and replays.
 type Checker struct {
@@ -75,7 +97,18 @@ var (
 // Verify authenticates a header for the given request line.
 func (c *Checker) Verify(header, method, uri string) (*contract.Probe, error) {
 	parts := strings.Split(header, ".")
-	if len(parts) != 5 || parts[0] != "v1" || !contract.ValidID("pb", parts[1]) || (parts[2] != "deny" && parts[2] != "pass") {
+	source := ""
+	switch {
+	case len(parts) == 5 && parts[0] == "v1":
+	case len(parts) == 6 && parts[0] == "v2":
+		source = strings.ReplaceAll(parts[4], "_", ".")
+		if a, err := netip.ParseAddr(source); err != nil || !a.Is4() || a.String() != source {
+			return nil, ErrMalformed
+		}
+	default:
+		return nil, ErrMalformed
+	}
+	if !contract.ValidID("pb", parts[1]) || (parts[2] != "deny" && parts[2] != "pass") {
 		return nil, ErrMalformed
 	}
 	ts, err := strconv.ParseInt(parts[3], 10, 64)
@@ -83,7 +116,10 @@ func (c *Checker) Verify(header, method, uri string) (*contract.Probe, error) {
 		return nil, ErrMalformed
 	}
 	want := mac(c.key, parts[1], parts[2], ts, method, uri, c.target)
-	if !hmac.Equal([]byte(want), []byte(parts[4])) {
+	if source != "" {
+		want = macV2(c.key, parts[1], parts[2], ts, method, uri, c.target, source)
+	}
+	if !hmac.Equal([]byte(want), []byte(parts[len(parts)-1])) {
 		return nil, ErrForged
 	}
 	now := c.now()
@@ -102,5 +138,5 @@ func (c *Checker) Verify(header, method, uri string) (*contract.Probe, error) {
 		return nil, ErrReplay
 	}
 	c.seen[parts[1]] = now
-	return &contract.Probe{ProbeID: parts[1], Expected: parts[2]}, nil
+	return &contract.Probe{ProbeID: parts[1], Expected: parts[2], AssumedSource: source}, nil
 }

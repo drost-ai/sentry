@@ -3,6 +3,18 @@
     "BaselineImpact": {
       "additionalProperties": false,
       "properties": {
+        "bodies_indeterminate": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "bodies_inspected": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "bodies_unknown": {
+          "minimum": 0,
+          "type": "integer"
+        },
         "distinct_sources_matched": {
           "type": "integer"
         },
@@ -22,6 +34,10 @@
           "type": "integer"
         },
         "observations_matched": {
+          "type": "integer"
+        },
+        "open_transactions": {
+          "minimum": 0,
           "type": "integer"
         },
         "routes": {
@@ -76,7 +92,8 @@
         },
         "inspection": {
           "enum": [
-            "metadata_only"
+            "metadata_only",
+            "payload_bytes.v1"
           ],
           "type": "string"
         },
