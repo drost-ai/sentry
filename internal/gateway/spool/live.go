@@ -27,7 +27,10 @@ import (
 // every segment and the digest of each part's retained bytes. One publisher
 // per transaction seals them in that order. Its progress is persisted, so
 // a transaction cut short by a gateway restart is closed with an abandoned
-// record naming exactly what was retained.
+// record naming exactly what was retained. The terminal record (final or
+// abandoned) and the removal of that progress commit in one transaction, so
+// a restart finds either an open checkpoint and no terminal record, or the
+// terminal record and no checkpoint (EC-14 EL-04).
 
 const bucketLive = "live"
 
@@ -306,10 +309,7 @@ func (c *Capture) publish() {
 			rec.HTTP.Stage = contract.StageFinal
 			rec.HTTP.Segments = c.s.manifestList(ls)
 			rec.Blobs = []contract.BlobRef{}
-			seq, err := c.s.Seal(c.s.NewCapture(), rec)
-			if err == nil {
-				c.s.deleteLive(ls.requestID)
-			}
+			seq, err := c.s.sealWith(c.s.NewCapture(), rec, c.s.endLiveTx(ls.requestID))
 			ls.finalRes <- sealResult{seq: seq, err: err}
 			return
 		}
@@ -408,6 +408,53 @@ func (s *Spool) deleteLive(requestID string) {
 	s.db.Update(func(tx *bbolt.Tx) error { return tx.Bucket([]byte(bucketLive)).Delete([]byte(requestID)) })
 }
 
+// endLiveTx removes a live transaction's checkpoint inside the sealing
+// transaction of its terminal record.
+func (s *Spool) endLiveTx(requestID string) func(*bbolt.Tx, uint64) error {
+	return func(tx *bbolt.Tx, _ uint64) error { return tx.Bucket([]byte(bucketLive)).Delete([]byte(requestID)) }
+}
+
+// committedTerminals returns the request IDs among entries whose final or
+// abandoned record is already in the spool. A checkpoint can outlive its
+// terminal record only in a spool written before the two committed
+// together; such a transaction already has its one terminal outcome.
+func (s *Spool) committedTerminals(entries []*liveEntry) (map[string]bool, error) {
+	open := map[string]bool{}
+	from := uint64(0)
+	for _, e := range entries {
+		open[e.RequestID] = true
+		if from == 0 || e.OpenSeq < from {
+			from = e.OpenSeq
+		}
+	}
+	out := map[string]bool{}
+	if len(open) == 0 {
+		return out, nil
+	}
+	err := s.db.View(func(tx *bbolt.Tx) error {
+		c := tx.Bucket([]byte(bucketRecords)).Cursor()
+		for k, v := c.Seek(seqKey(from + 1)); k != nil; k, v = c.Next() {
+			var r record
+			if err := json.Unmarshal(v, &r); err != nil {
+				return err
+			}
+			plain, err := seal.OpenBytes(s.key, envelopeContext(s.epoch, r.Seq), r.Envelope, 8<<20)
+			if err != nil {
+				return fmt.Errorf("spool record %d: %w", r.Seq, err)
+			}
+			var rec contract.ProducerRecord
+			if err := json.Unmarshal(plain, &rec); err != nil {
+				return err
+			}
+			if h := rec.HTTP; h != nil && open[h.RequestID] && (h.Stage == contract.StageFinal || h.Stage == contract.StageAbandoned) {
+				out[h.RequestID] = true
+			}
+		}
+		return nil
+	})
+	return out, err
+}
+
 // recoverLive closes transactions that were live when the previous process
 // stopped: each gets an abandoned record listing the segments that were
 // sealed; bytes after the last sealed segment were not retained.
@@ -437,8 +484,15 @@ func (s *Spool) recoverLive() error {
 // sealAbandoned seals the abandoned records found by recoverLive. It runs
 // once the sealer is running.
 func (s *Spool) sealAbandoned() {
+	defer func() { s.pendingAbandoned = nil }()
+	terminal, err := s.committedTerminals(s.pendingAbandoned)
+	if err != nil {
+		// Without knowing which transactions already ended, sealing an
+		// abandoned record could contradict a committed final one.
+		return
+	}
 	for _, e := range s.pendingAbandoned {
-		if e.OpenSeq == 0 {
+		if e.OpenSeq == 0 || terminal[e.RequestID] {
 			s.deleteLive(e.RequestID)
 			continue
 		}
@@ -471,12 +525,10 @@ func (s *Spool) sealAbandoned() {
 				}
 			}
 		}
-		if _, err := s.Seal(s.NewCapture(), rec); err == nil {
-			s.deleteLive(e.RequestID)
+		if _, err := s.sealWith(s.NewCapture(), rec, s.endLiveTx(e.RequestID)); err == nil {
 			s.abandonedLive.Add(1)
 		}
 	}
-	s.pendingAbandoned = nil
 }
 
 // openPartLocked creates the part's file and sealing writer.

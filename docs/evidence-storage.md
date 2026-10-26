@@ -243,6 +243,23 @@ by an **abandoned** record (`stage: abandoned`, termination
 `gateway_restart`) listing exactly the sealed segments; bytes after the
 last sealed segment were not retained and are not claimed.
 
+A transaction has exactly one terminal record (EC-14 EL-04). The final or
+abandoned record and the removal of the live state commit in the same spool
+transaction, so a restart finds either live state and no terminal record
+(and seals the abandoned record) or the terminal record and no live state.
+Before sealing an abandoned record, restart reconciliation also checks the
+retained spool records for a committed final or abandoned record of that
+request (live state left beside one by a spool written before the two
+committed together) and then only removes the live state. Retries of a
+terminal record keep its sequence, so a lost delivery acknowledgment is a
+platform duplicate, never a second outcome
+(`TestLiveFinalAndCheckpointCommitTogether`,
+`TestLiveAbandonedOnceAcrossRestarts`). One residual case of such an older
+spool is not detectable by the gateway: if its final record had already been
+delivered and removed from the spool before the interruption, the restart
+seals an abandoned record, which the platform refuses as an incompatible
+closure (`transaction_closed`); the refusal is kept visible in the spool.
+
 The platform keeps a transaction entry per request ID and enforces:
 segments in index order; a segment beginning beyond the expected offset is
 accepted and its missing range recorded as a gap; a segment overlapping

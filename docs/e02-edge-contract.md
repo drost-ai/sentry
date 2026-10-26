@@ -195,6 +195,10 @@ incrementally:
 3. A final `http_transaction` record with `stage: final` (or `abandoned` after
    a gateway restart) carrying the complete accounting and a manifest of every
    segment of every part, the part's whole-content SHA-256 and termination.
+   Exactly one terminal record exists per transaction: it commits together
+   with the removal of the gateway's live checkpoint, and restart
+   reconciliation never abandons a transaction whose terminal record is
+   committed (EC-14 EL-04).
 
 Short transactions keep the E01 single-record form (`stage` omitted means
 final). Durability points: a segment is `producer_sealed` when its file and
