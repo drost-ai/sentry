@@ -147,7 +147,11 @@ func stopProcess(l Layout, name string, out ioWriter) error {
 func nativeStatus(p *Profile, owned *Owned) []ProcessStatus {
 	l := p.Layout()
 	var out []ProcessStatus
-	for _, name := range []string{"platform", "fixture", "gateway"} {
+	names := []string{"platform", "fixture", "gateway"}
+	for _, pp := range p.edgeProcesses() {
+		names = append(names, pp.Name)
+	}
+	for _, name := range names {
 		st := ProcessStatus{Name: name}
 		if rec, err := readPid(l, name); err == nil && rec.alive() {
 			st.Running, st.PID, st.Uptime = true, rec.PID, time.Since(rec.StartedAt).Round(time.Second).String()

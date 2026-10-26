@@ -123,6 +123,21 @@ func Reconcile(p *Profile, out io.Writer) error {
 		}
 		owned.Principals[item.req.Name] = pr.PrincipalID
 	}
+	for _, g := range p.extraGateways() {
+		for _, item := range []struct {
+			req  contract.CreatePrincipalRequest
+			path string
+		}{
+			{contract.CreatePrincipalRequest{Name: g.Producer + "-producer", Role: contract.RoleProducer, Target: p.Target.ID, Producer: g.Producer}, filepath.Join(l.gatewaySecrets(g.Producer), "producer.token")},
+			{contract.CreatePrincipalRequest{Name: g.Producer + "-executor", Role: contract.RoleExecutor, Target: p.Target.ID}, filepath.Join(l.gatewaySecrets(g.Producer), "executor.token")},
+		} {
+			pr, err := p.ensurePrincipal(ctx, admin, item.req, item.path, out)
+			if err != nil {
+				return fmt.Errorf("principal %s: %w", item.req.Name, err)
+			}
+			owned.Principals[item.req.Name] = pr.PrincipalID
+		}
+	}
 	var current contract.TargetConfig
 	if err := admin.Do(ctx, "GET", "/v1/admin/targets/"+p.Target.ID, nil, &current); err != nil {
 		return err
@@ -134,6 +149,11 @@ func Reconcile(p *Profile, out io.Writer) error {
 			return fmt.Errorf("target configuration: %w", err)
 		}
 		fmt.Fprintf(out, "  target configuration %s at revision %d\n", p.Target.ID, current.Revision)
+	}
+	if len(p.extraGateways()) > 0 {
+		if err := p.reconcileMembership(ctx, admin, owned, out); err != nil {
+			return err
+		}
 	}
 	var grants contract.GrantList
 	if err := admin.Do(ctx, "GET", "/v1/admin/grants", nil, &grants); err != nil {
@@ -245,10 +265,11 @@ func Stop(p *Profile, out io.Writer) error {
 		return composeRun(p, out, "down")
 	}
 	l := p.Layout()
-	for _, name := range []string{"proxy", "gateway", "fixture", "platform"} {
-		if name == "proxy" && len(p.edgeProcesses()) == 0 {
-			continue
-		}
+	var names []string
+	for _, pp := range p.edgeProcesses() {
+		names = append(names, pp.Name)
+	}
+	for _, name := range append(names, "gateway", "fixture", "platform") {
 		if err := stopProcess(l, name, out); err != nil {
 			return err
 		}

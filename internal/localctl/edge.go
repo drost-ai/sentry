@@ -56,6 +56,65 @@ type EdgeProfile struct {
 	LiveDisabled   bool                           `json:"live_disabled,omitempty"`
 	Recovery       EdgeRecovery                   `json:"recovery"`
 	TwoSource      *EdgeTwoSource                 `json:"two_source,omitempty"`
+	// ExtraGateways (native direct-tls) are further gateways for the same
+	// target, each with its own producer, secrets and state; all of them
+	// form the target's gateway membership.
+	ExtraGateways []EdgeGateway `json:"extra_gateways,omitempty"`
+}
+
+// EdgeGateway is one additional gateway.
+type EdgeGateway struct {
+	Producer string `json:"producer"`
+	Listen   string `json:"listen"`
+}
+
+// MaxExtraGateways bounds the additional gateways of a profile.
+const MaxExtraGateways = 3
+
+// extraGateways returns the profile's additional gateways.
+func (p *Profile) extraGateways() []EdgeGateway {
+	if e := p.edge(); e != nil {
+		return e.ExtraGateways
+	}
+	return nil
+}
+
+// Per-gateway paths of an additional gateway.
+func (l Layout) gatewaySecrets(producer string) string {
+	return filepath.Join(l.Root, "secrets", "gateway-"+producer)
+}
+func (l Layout) gatewayState(producer string) string {
+	return filepath.Join(l.Root, "gateway-"+producer+"-state")
+}
+func (l Layout) gatewayConfig(producer string) string {
+	return filepath.Join(l.Config, "gateway-"+producer+".json")
+}
+
+// extraDirs are the directories of the additional gateways.
+func (p *Profile) extraDirs() []string {
+	l := p.Layout()
+	var out []string
+	for _, g := range p.extraGateways() {
+		out = append(out, l.gatewaySecrets(g.Producer), l.gatewayState(g.Producer))
+	}
+	return out
+}
+
+// extraGatewayConfig renders an additional gateway's configuration: the
+// primary's with its own producer, listener, secrets and state.
+func (p *Profile) extraGatewayConfig(g EdgeGateway) map[string]any {
+	cfg := p.GatewayConfig()
+	cfg["producer"], cfg["state_dir"] = g.Producer, "../gateway-"+g.Producer+"-state"
+	sec := "../secrets/gateway-" + g.Producer + "/"
+	cfg["spool_key_file"], cfg["producer_token_file"], cfg["executor_token_file"], cfg["probe_key_file"] = sec+"spool.key", sec+"producer.token", sec+"executor.token", sec+"probe.key"
+	l := cfg["listeners"].([]any)[0].(map[string]any)
+	nl := map[string]any{}
+	for k, v := range l {
+		nl[k] = v
+	}
+	nl["listen"] = g.Listen
+	cfg["listeners"] = []any{nl}
+	return cfg
 }
 
 // EdgeTLS is the gateway's TLS termination.
@@ -242,6 +301,28 @@ func (p *Profile) validateEdge() []error {
 			errs = append(errs, err)
 		}
 	}
+	if len(e.ExtraGateways) > 0 {
+		if e.Kind != EdgeDirectTLS || p.Mode != ModeNative {
+			errs = append(errs, errors.New("edge.extra_gateways are supported with the native direct-tls profile"))
+		}
+		if len(e.ExtraGateways) > MaxExtraGateways {
+			errs = append(errs, fmt.Errorf("at most %d extra gateways", MaxExtraGateways))
+		}
+		producers := map[string]bool{p.Gateway.Producer: true}
+		listens := map[string]bool{p.Platform.Listen: true, p.Gateway.Listen: true, p.Fixture.Listen: true, p.Fixture.IntrospectionListen: true}
+		for i, g := range e.ExtraGateways {
+			if !contract.ValidName(g.Producer) || producers[g.Producer] {
+				errs = append(errs, fmt.Errorf("edge.extra_gateways[%d].producer %q is invalid or not unique", i, g.Producer))
+			}
+			producers[g.Producer] = true
+			if err := loopbackListen(fmt.Sprintf("edge.extra_gateways[%d].listen", i), g.Listen); err != nil {
+				errs = append(errs, err)
+			} else if listens[g.Listen] {
+				errs = append(errs, fmt.Errorf("edge.extra_gateways[%d].listen %s is already used", i, g.Listen))
+			}
+			listens[g.Listen] = true
+		}
+	}
 	return errs
 }
 
@@ -369,6 +450,7 @@ type EdgePlan struct {
 	Recovery       []string          `json:"recovery"`
 	Bypass         string            `json:"bypass"`
 	TwoSource      map[string]string `json:"two_source,omitempty"`
+	Gateways       []string          `json:"gateways,omitempty"`
 }
 
 // edgePlan summarizes the edge posture and returns the digests of the
@@ -443,6 +525,14 @@ func (p *Profile) edgePlan() (*EdgePlan, map[string]string) {
 	}
 	if ts := e.TwoSource; ts != nil {
 		ep.TwoSource = map[string]string{"subnet": ts.Subnet, "client_a": ts.ClientA, "client_b": ts.ClientB}
+	}
+	if len(e.ExtraGateways) > 0 {
+		names := []string{p.Gateway.Producer + " " + p.Gateway.Listen}
+		for _, g := range e.ExtraGateways {
+			names = append(names, g.Producer+" "+g.Listen)
+		}
+		ep.Gateways = names
+		ep.Recovery = append(ep.Recovery, "gateway membership: every listed gateway; a control is applied and verified only through all of them")
 	}
 	return ep, artifacts
 }
@@ -598,6 +688,37 @@ func issueLeaf(ca *x509.Certificate, caKey *ecdsa.PrivateKey, certPath, keyPath 
 	return writeFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600, false)
 }
 
+// reconcileMembership makes the target's gateway membership name every
+// gateway of the profile, each with its own probe URL.
+func (p *Profile) reconcileMembership(ctx context.Context, admin *apiclient.Client, owned *Owned, out io.Writer) error {
+	var current contract.GatewayMembership
+	if err := admin.Do(ctx, "GET", "/v1/admin/targets/"+p.Target.ID+"/gateways", nil, &current); err != nil {
+		return err
+	}
+	scheme := "http://"
+	if p.edge().TLS != nil {
+		scheme = "https://"
+	}
+	want := contract.GatewayMembership{Format: contract.FormatGatewayMembership, Target: p.Target.ID, Generation: current.Generation,
+		Gateways: []contract.GatewayMember{{Name: p.Gateway.Producer, Executor: owned.Principals[p.Gateway.Producer+"-executor"], ProbeBaseURL: scheme + p.Gateway.Listen}}}
+	for _, g := range p.extraGateways() {
+		want.Gateways = append(want.Gateways, contract.GatewayMember{Name: g.Producer, Executor: owned.Principals[g.Producer+"-executor"], ProbeBaseURL: scheme + g.Listen})
+	}
+	same := len(current.Gateways) == len(want.Gateways)
+	for i := 0; same && i < len(want.Gateways); i++ {
+		same = current.Gateways[i] == want.Gateways[i]
+	}
+	if same {
+		return nil
+	}
+	var stored contract.GatewayMembership
+	if err := admin.Do(ctx, "PUT", "/v1/admin/targets/"+p.Target.ID+"/gateways", want, &stored); err != nil {
+		return fmt.Errorf("gateway membership: %w", err)
+	}
+	fmt.Fprintf(out, "  gateway membership of %s at generation %d (%d gateways)\n", p.Target.ID, stored.Generation, len(stored.Gateways))
+	return nil
+}
+
 // subnetPreflight refuses a two-source subnet that overlaps a Docker
 // network other than this profile's own, before anything starts.
 func (p *Profile) subnetPreflight() error {
@@ -628,11 +749,20 @@ func (p *Profile) subnetPreflight() error {
 	return nil
 }
 
-// edgeProcesses are the native proxy fixture processes of an edge profile.
+// edgeProcesses are the native processes an edge profile adds: additional
+// gateways and the proxy fixture.
 func (p *Profile) edgeProcesses() []PlannedProcess {
 	e := p.edge()
 	if e == nil || p.Mode != ModeNative {
 		return nil
+	}
+	var out []PlannedProcess
+	for _, g := range e.ExtraGateways {
+		out = append(out, PlannedProcess{Name: "gateway-" + g.Producer, Binary: filepath.Join(p.Bins(), "sentry-gateway"),
+			Args: []string{"serve", "-config", p.Layout().gatewayConfig(g.Producer)}, Listen: []string{g.Listen}})
+	}
+	if len(out) > 0 {
+		return out
 	}
 	bin := filepath.Join(p.Bins(), "sentry-fixture")
 	switch e.Kind {
@@ -740,6 +870,15 @@ func (p *Profile) verifyEdge(rep *VerifyReport, reader *apiclient.Client, out io
 		}
 		if !rep.Checks["client_identity_recorded"] {
 			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	for _, g := range e.ExtraGateways {
+		// Each additional gateway serves and terminates TLS on its own
+		// listener.
+		resp, err := c.Get("https://" + g.Listen + "/api/search?q=drostctl-" + g.Producer)
+		rep.Checks["gateway_"+g.Producer+"_forwarded"] = err == nil && resp.StatusCode == 200
+		if err == nil {
+			resp.Body.Close()
 		}
 	}
 	if e.TwoSource != nil && p.Mode == ModeCompose {

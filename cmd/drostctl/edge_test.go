@@ -30,6 +30,11 @@ func writeEdgeProfile(t *testing.T, dir, binDir, name string, mutate func(map[st
 	if _, ok := edge["proxy"]; ok {
 		edge["proxy"] = map[string]any{"listen": fmt.Sprintf("127.0.0.1:%d", freePort(t))}
 	}
+	if extra, ok := edge["extra_gateways"].([]any); ok {
+		for _, g := range extra {
+			g.(map[string]any)["listen"] = fmt.Sprintf("127.0.0.1:%d", freePort(t))
+		}
+	}
 	if mutate != nil {
 		mutate(p)
 	}
@@ -98,7 +103,7 @@ func TestEdgeProfilesWithRealProcesses(t *testing.T) {
 		}
 	}
 
-	for _, name := range []string{"direct-tls", "proxy-v2", "l7-append"} {
+	for _, name := range []string{"direct-tls", "proxy-v2", "l7-append", "two-gateway"} {
 		t.Run(name, func(t *testing.T) {
 			dir := filepath.Join(work, name)
 			os.Mkdir(dir, 0o700)
@@ -108,7 +113,11 @@ func TestEdgeProfilesWithRealProcesses(t *testing.T) {
 			if err != nil {
 				t.Fatalf("plan: %v\n%s", err, planOut)
 			}
-			for _, want := range []string{"edge profile " + name, "http3", "upstream_alt_svc", "trust:", "body inspection:", "recovery:"} {
+			kind := map[string]string{"two-gateway": "direct-tls"}[name]
+			if kind == "" {
+				kind = name
+			}
+			for _, want := range []string{"edge profile " + kind, "http3", "upstream_alt_svc", "trust:", "body inspection:", "recovery:"} {
 				if !strings.Contains(planOut, want) {
 					t.Errorf("plan does not show %q:\n%s", want, planOut)
 				}
@@ -125,8 +134,11 @@ func TestEdgeProfilesWithRealProcesses(t *testing.T) {
 			if !rep.Checks["client_identity_recorded"] || !rep.Checks["no_alt_svc_advertised"] || !strings.Contains(rep.Details["client_identity"], "edge-"+name) {
 				t.Fatalf("edge checks %+v %+v", rep.Checks, rep.Details)
 			}
-			if name == "direct-tls" && (!rep.Checks["tls_terminated_by_gateway"] || !rep.Checks["http2_negotiated"]) {
+			if (name == "direct-tls" || name == "two-gateway") && (!rep.Checks["tls_terminated_by_gateway"] || !rep.Checks["http2_negotiated"]) {
 				t.Fatalf("TLS checks %+v %+v", rep.Checks, rep.Details)
+			}
+			if name == "two-gateway" && !rep.Checks["gateway_gw-2_forwarded"] {
+				t.Fatalf("second gateway: %+v", rep.Checks)
 			}
 
 			// A reviewed change (trust rule revision 2), then its rollback.
@@ -138,8 +150,10 @@ func TestEdgeProfilesWithRealProcesses(t *testing.T) {
 					for _, k := range []string{"platform", "fixture", "gateway"} {
 						p[k] = old[k]
 					}
-					if pr, ok := old["edge"].(map[string]any)["proxy"]; ok {
-						p["edge"].(map[string]any)["proxy"] = pr
+					for _, k := range []string{"proxy", "extra_gateways"} {
+						if v, ok := old["edge"].(map[string]any)[k]; ok {
+							p["edge"].(map[string]any)[k] = v
+						}
 					}
 					p["edge"].(map[string]any)["trust"].(map[string]any)["revision"] = rev
 				})

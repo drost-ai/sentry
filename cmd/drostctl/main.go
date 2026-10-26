@@ -176,7 +176,7 @@ func printPlan(w io.Writer, plan *localctl.Plan) {
 		for _, section := range []struct {
 			name string
 			m    any
-		}{{"tls", e.TLS}, {"trust", e.Trust}, {"protocols", e.Protocols}, {"body inspection", e.Inspection}, {"two-source", e.TwoSource}} {
+		}{{"tls", e.TLS}, {"trust", e.Trust}, {"protocols", e.Protocols}, {"body inspection", e.Inspection}, {"two-source", e.TwoSource}, {"gateways", e.Gateways}} {
 			data, _ := json.Marshal(section.m)
 			if string(data) != "null" && string(data) != "{}" {
 				fmt.Fprintf(w, "  %s: %s\n", section.name, data)
