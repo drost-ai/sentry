@@ -163,7 +163,7 @@ func (v *Verifier) Verify(ctx context.Context, actionID string, release bool) (c
 			return result, v.actions.RecordVerification(actionID, result, release)
 		}
 	}
-	passed := true
+	passed, rejected := true, false
 	for _, g := range bases {
 		for _, p := range probes {
 			obs := v.send(ctx, g.ProbeBaseURL, cfg, p)
@@ -171,6 +171,7 @@ func (v *Verifier) Verify(ctx context.Context, actionID string, release bool) (c
 			if !obs.Passed {
 				passed = false
 			}
+			rejected = rejected || obs.SentryDecision == "probe_rejected"
 			result.Probes = append(result.Probes, obs)
 		}
 	}
@@ -182,6 +183,8 @@ func (v *Verifier) Verify(ctx context.Context, actionID string, release bool) (c
 		}
 	} else if len(probes) == 0 {
 		result.State, result.Note = "pending", "no probe could be constructed for this predicate"
+	} else if rejected {
+		result.Note = "a gateway rejected the probe credential (probe key, clock or target mismatch); effect not verified"
 	} else {
 		result.Note = "probe results did not match the expected effect"
 	}

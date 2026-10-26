@@ -90,6 +90,10 @@ const (
 	// DispositionProtocolRefused (v2): Sentry answered a request the gateway
 	// does not forward (for example CONNECT) without contacting upstream.
 	DispositionProtocolRefused = "protocol_refused"
+	// DispositionProbeRejected (v2): the request carried the reserved
+	// verification probe header but failed probe authentication, freshness,
+	// target or replay checks. Sentry answered it; it never reaches upstream.
+	DispositionProbeRejected = "probe_rejected"
 )
 
 // Capture failure policies (per target, chosen at install time).
@@ -351,7 +355,7 @@ type PolicyDecision struct {
 	PolicySetRevision uint64        `json:"policy_set_revision"`
 	Evaluated         bool          `json:"evaluated"`
 	Matches           []PolicyMatch `json:"matches,omitempty" schema:"maxItems=64"`
-	Disposition       string        `json:"disposition" schema:"enum=forwarded|denied|verification_probe|capture_unavailable_rejected|upstream_error|protocol_refused"`
+	Disposition       string        `json:"disposition" schema:"enum=forwarded|denied|verification_probe|capture_unavailable_rejected|upstream_error|protocol_refused|probe_rejected"`
 	Canonicalization  string        `json:"canonicalization" schema:"enum=drost.sentry.http-canon.v1"`
 	PathDeterminate   bool          `json:"path_determinate"`
 	QueryDeterminate  bool          `json:"query_determinate"`
@@ -545,7 +549,7 @@ func (r *ProducerRecord) validateV1() error {
 			h.Connection.Listener != nil || h.Connection.Proxy != nil || h.Connection.OriginAuth != "" ||
 			h.ClientIdentity.Resolution != "" || h.ClientIdentity.TrustRevision != 0 || h.ClientIdentity.Port != 0 ||
 			h.ClientIdentity.Assertion != "" || h.ClientIdentity.Reason != "" || len(h.Upstream.Attempts) > 0 ||
-			h.Decision.Inspection != nil || len(h.Response.Modifications) > 0 || len(h.Request.Modifications) > 0 || h.Decision.Disposition == DispositionProtocolRefused ||
+			h.Decision.Inspection != nil || len(h.Response.Modifications) > 0 || len(h.Request.Modifications) > 0 || h.Decision.Disposition == DispositionProtocolRefused || h.Decision.Disposition == DispositionProbeRejected ||
 			(h.Probe != nil && h.Probe.AssumedSource != "") {
 			return errors.New("producer-record v1 carries none of the v2 fields")
 		}

@@ -30,7 +30,7 @@ type ObservationQuery struct {
 	StatusMin     int        `json:"status_min,omitempty" schema:"min=0;max=999"`
 	StatusMax     int        `json:"status_max,omitempty" schema:"min=0;max=999"`
 	SourceKey     string     `json:"source_key,omitempty" schema:"maxLength=64"`
-	Disposition   string     `json:"disposition,omitempty" schema:"enum=forwarded|denied|verification_probe|capture_unavailable_rejected|upstream_error"`
+	Disposition   string     `json:"disposition,omitempty" schema:"enum=forwarded|denied|verification_probe|capture_unavailable_rejected|upstream_error|protocol_refused|probe_rejected"`
 	IncludeProbes bool       `json:"include_probes,omitempty"`
 	Limit         int        `json:"limit,omitempty" schema:"min=1"`
 	After         string     `json:"after,omitempty" schema:"maxLength=512"`

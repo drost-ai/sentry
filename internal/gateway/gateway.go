@@ -579,7 +579,7 @@ func Open(cfg *Config, opts Options) (*Gateway, error) {
 			sp.Close()
 			return nil, err
 		}
-		mw.SetProbeChecker(probeChecker{probe.NewChecker(probeKey, cfg.Target)})
+		mw.SetProbeChecker(probe.NewChecker(probeKey, cfg.Target))
 	}
 	go func() {
 		sp.Run(g.stopSealer)
@@ -626,22 +626,6 @@ func buildSpecs(cfg *Config, log *slog.Logger, stats *CertStats) ([]listener.Spe
 		out = append(out, s)
 	}
 	return out, nil
-}
-
-type probeChecker struct{ c *probe.Checker }
-
-// Check authenticates a probe header. A missing or invalid header means the
-// request is ordinary traffic; it is never trusted as a probe.
-func (p probeChecker) Check(r *http.Request) (*contract.Probe, bool) {
-	h := r.Header.Get(probe.Header)
-	if h == "" {
-		return nil, false
-	}
-	pr, err := p.c.Verify(h, r.Method, r.RequestURI)
-	if err != nil {
-		return nil, false
-	}
-	return pr, true
 }
 
 // Handler returns the capture handler (for in-process tests).

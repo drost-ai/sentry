@@ -19,6 +19,7 @@ import (
 	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -36,6 +37,7 @@ import (
 	"github.com/drost-ai/sentry/internal/gateway/listener"
 	"github.com/drost-ai/sentry/internal/gateway/spool"
 	"github.com/drost-ai/sentry/internal/policy"
+	probeauth "github.com/drost-ai/sentry/internal/probe"
 )
 
 // ClaimHeaders are request headers that assert client identity on behalf of
@@ -74,9 +76,11 @@ type Decider interface {
 	Decide(r *http.Request, path contract.PathResult, query contract.QueryResult, client policy.Client, body *bodymatch.Body) Decision
 }
 
-// ProbeChecker authenticates platform verification probes.
+// ProbeChecker authenticates platform verification probes (a
+// *probe.Checker): the probe one header value authenticates for the request
+// line, or the probe package error saying why it does not.
 type ProbeChecker interface {
-	Check(r *http.Request) (*contract.Probe, bool)
+	Verify(header, method, uri string) (*contract.Probe, error)
 }
 
 // Config configures capture.
@@ -106,14 +110,17 @@ type Config struct {
 
 // Stats are capture counters.
 type Stats struct {
-	Requests      atomic.Int64
-	Captured      atomic.Int64
-	Uncaptured    atomic.Int64
-	Rejected      atomic.Int64
-	Denied        atomic.Int64
-	Probes        atomic.Int64
-	SealFailures  atomic.Int64
-	LastSealNanos atomic.Int64
+	Requests   atomic.Int64
+	Captured   atomic.Int64
+	Uncaptured atomic.Int64
+	Rejected   atomic.Int64
+	Denied     atomic.Int64
+	Probes     atomic.Int64
+	// ProbesRejected counts requests carrying the reserved probe header
+	// that failed probe checks (answered by Sentry, never forwarded).
+	ProbesRejected atomic.Int64
+	SealFailures   atomic.Int64
+	LastSealNanos  atomic.Int64
 	// InvalidRecords counts records that failed the gateway's own contract
 	// check before sealing (the platform would refuse them).
 	InvalidRecords atomic.Int64
@@ -356,12 +363,7 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rawPath, rawQuery, _ := contract.RequestTargetPath(r.RequestURI)
 	pathRes := contract.CanonicalPath(rawPath)
 	queryRes := contract.CanonicalQuery(rawQuery)
-	var probe *contract.Probe
-	if m.probes != nil {
-		if p, ok := m.probes.Check(r); ok {
-			probe = p
-		}
-	}
+	probe, probeRejection := m.checkProbe(r)
 	client := policy.ClientOf(pr.identity)
 	if probe != nil && probe.AssumedSource != "" {
 		// An authenticated probe verifying a source clause is evaluated as
@@ -395,7 +397,7 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				release()
 			}()
 		}
-		m.serveUncaptured(w, r, reason, decision, probe)
+		m.serveUncaptured(w, r, reason, decision, probe, probeRejection)
 		return
 	}
 	m.Stats.Captured.Add(1)
@@ -430,7 +432,7 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	resp := newResponseTap(w, capture.Writer(contract.PartResponseBody), func(c net.Conn, br *bufio.Reader) *upgradeConn {
 		return &upgradeConn{Conn: c, buffered: br, c2s: capture.Writer(contract.PartUpgradeClient), s2c: capture.Writer(contract.PartUpgradeServer), idle: m.cfg.UpgradeIdle}
 	})
-	if m.cfg.Live != nil && probe == nil && r.Method != http.MethodConnect && decision.Deny == nil {
+	if m.cfg.Live != nil && probe == nil && probeRejection == "" && r.Method != http.MethodConnect && decision.Deny == nil {
 		capture.EnableLive(requestID, *m.cfg.Live, func() contract.ProducerRecord {
 			rec := m.buildRecord(r, pr, headers, observed, declared, expectContinue, tap, endInProgress, false, resp, st, decision, nil, pathRes, queryRes, false, contract.DispositionForwarded)
 			openStage(&rec)
@@ -470,6 +472,16 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			} else {
 				writeSentry(resp, http.StatusNoContent, "probe_pass_not_forwarded", "", 0)
 			}
+			rc.Flush()
+		case probeRejection != "":
+			// The reserved probe header failed its checks: Sentry answers,
+			// whatever the policies decided, so a stale, forged or replayed
+			// verification request never reaches the application.
+			m.Stats.ProbesRejected.Add(1)
+			disposition = contract.DispositionProbeRejected
+			earlyBlock = true
+			st.origin, st.reason = contract.OriginSentry, probeRejection
+			writeSentry(resp, http.StatusForbidden, "probe_rejected", "", 0)
 			rc.Flush()
 		case decision.Deny != nil:
 			m.Stats.Denied.Add(1)
@@ -622,10 +634,16 @@ func (m *Middleware) inspect(r *http.Request, tap *bodyTap, need int64) (*bodyma
 	return body, insp, release
 }
 
-func (m *Middleware) serveUncaptured(w http.ResponseWriter, r *http.Request, reason string, decision Decision, probe *contract.Probe) {
+func (m *Middleware) serveUncaptured(w http.ResponseWriter, r *http.Request, reason string, decision Decision, probe *contract.Probe, probeRejection string) {
 	if r.Method == http.MethodConnect {
 		m.spool.RecordGap(reason, false)
 		writeSentry(w, http.StatusMethodNotAllowed, "connect_not_supported", "", 0)
+		return
+	}
+	if probeRejection != "" {
+		m.Stats.ProbesRejected.Add(1)
+		m.spool.RecordGap(reason, false)
+		writeSentry(w, http.StatusForbidden, "probe_rejected", "", 0)
 		return
 	}
 	// Capture failure never disables enforcement: installed denies still apply.
@@ -652,6 +670,43 @@ func (m *Middleware) serveUncaptured(w http.ResponseWriter, r *http.Request, rea
 	m.Stats.Uncaptured.Add(1)
 	m.spool.RecordGap(reason, true)
 	m.next.ServeHTTP(w, r)
+}
+
+// checkProbe classifies the request's verification probe intent. The probe
+// header is reserved: a request carrying it under any spelling, count or
+// value is either an authenticated probe or rejected (the reason is the
+// recorded sentry_reason), and is never forwarded upstream. Without the
+// header the request is ordinary traffic.
+func (m *Middleware) checkProbe(r *http.Request) (*contract.Probe, string) {
+	var values []string
+	present := false
+	for name, v := range r.Header {
+		if strings.EqualFold(name, probeauth.Header) {
+			present = true
+			values = append(values, v...)
+		}
+	}
+	switch {
+	case !present:
+		return nil, ""
+	case m.probes == nil:
+		return nil, "probe_rejected_not_configured"
+	case len(values) != 1:
+		return nil, "probe_rejected_malformed"
+	}
+	p, err := m.probes.Verify(values[0], r.Method, r.RequestURI)
+	switch {
+	case err == nil:
+		return p, ""
+	case errors.Is(err, probeauth.ErrMalformed):
+		return nil, "probe_rejected_malformed"
+	case errors.Is(err, probeauth.ErrExpired):
+		return nil, "probe_rejected_expired"
+	case errors.Is(err, probeauth.ErrReplay):
+		return nil, "probe_rejected_replayed"
+	default:
+		return nil, "probe_rejected_authentication_failed"
+	}
 }
 
 func (m *Middleware) buildRecord(r *http.Request, pr peer, headers http.Header, observed time.Time, declared int64, expectContinue bool, tap *bodyTap, end string, earlyBlock bool, resp *responseTap, st *txState, decision Decision, probe *contract.Probe, pathRes contract.PathResult, queryRes contract.QueryResult, aborted bool, disposition string) contract.ProducerRecord {

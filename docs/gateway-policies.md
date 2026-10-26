@@ -73,6 +73,14 @@ and only a new authorized action (renewal) can extend protection.
   denied by that exact policy revision and the control passes. Probes are
   evaluated against the installed policies but never forwarded upstream, and
   their evidence is excluded from detection and impact previews.
+- The probe header is reserved (EC-14 EL-01). A request that carries it but
+  fails authentication, freshness, target or replay checks, carries it more
+  than once, or reaches a gateway without the probe key is answered by Sentry
+  with 403 `probe_rejected` and never forwarded, whatever the installed
+  policies decide; its record has disposition `probe_rejected` and a
+  `sentry_reason` naming the failure. A verification whose probe a gateway
+  rejected fails with a note saying so (probe key, clock or target
+  mismatch); the request never becomes application traffic.
 - After revocation (`revoking → reverted`) or expiry, a release verification
   checks that the matching probe is no longer denied. `reverted` is recorded
   only when the executor acknowledges the control's removal revision (the

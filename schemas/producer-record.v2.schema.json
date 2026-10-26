@@ -1030,7 +1030,8 @@
             "verification_probe",
             "capture_unavailable_rejected",
             "upstream_error",
-            "protocol_refused"
+            "protocol_refused",
+            "probe_rejected"
           ],
           "type": "string"
         },

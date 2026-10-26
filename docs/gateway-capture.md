@@ -192,6 +192,7 @@ frames, HPACK state and header order are not recorded.
 | HTTP/3 | Not offered. The gateway never sends `Alt-Svc`; an upstream `Alt-Svc` is removed (`upstream_alt_svc: strip`, the default; `pass` keeps it) and the removal is recorded |
 | h2c | Never served. An `Upgrade: h2c` offer is removed before forwarding (recorded as `removed_h2c_upgrade`); prior-knowledge cleartext HTTP/2 is not spoken |
 | CONNECT | Refused with a Sentry 405 (`protocol_refused`), never forwarded; extended CONNECT (WebSocket over HTTP/2) is not advertised, so WebSocket clients use HTTP/1.1 upgrades, which the gateway relays and records |
+| `Sentry-Probe` | Reserved for verification probes, over HTTP/1.1 and HTTP/2 alike. A request carrying it under any spelling is either an authenticated probe (answered by Sentry, never forwarded) or a Sentry 403 `probe_rejected` (disposition `probe_rejected`, `sentry_reason` `probe_rejected_malformed`, `_authentication_failed`, `_expired`, `_replayed` or `_not_configured`), never forwarded, also when capture is unavailable. A rejected probe is client traffic: its record is kept and feeds detection |
 | Half-close | A client that half-closes after a complete request cancels the request in `net/http`; the record shows the client-side termination |
 
 ## Request IDs, upstream attempts and backends (E02)
