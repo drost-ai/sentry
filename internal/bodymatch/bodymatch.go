@@ -51,6 +51,7 @@ type Matcher struct {
 	literals [][]byte
 	fold     []bool
 	re       *regexp.Regexp
+	insts    int
 	boundary bool
 	max      int64
 }
@@ -88,13 +89,23 @@ func New(b *contract.CompiledBody) (*Matcher, error) {
 		if err != nil {
 			return nil, err
 		}
-		m.re, m.boundary = re, assertsNext(parsed)
+		prog, err := syntax.Compile(parsed.Simplify())
+		if err != nil {
+			return nil, err
+		}
+		m.re, m.insts, m.boundary = re, len(prog.Inst), assertsNext(parsed)
 	}
 	return m, nil
 }
 
 // MaxInspectBytes is the clause's inspection bound.
 func (m *Matcher) MaxInspectBytes() int64 { return m.max }
+
+// Cost bounds the work of evaluating n bytes, in instruction-bytes: the
+// pattern's compiled size (plus one for the literal scans) times n.
+func (m *Matcher) Cost(n int) int64 {
+	return int64(min(int64(n), m.max)) * int64(m.insts+1)
+}
 
 // assertsNext reports whether an expression contains an empty-width
 // assertion that depends on the byte after a position.

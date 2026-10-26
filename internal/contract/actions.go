@@ -373,6 +373,13 @@ type BaselineImpact struct {
 	NewestSampleAgeS int64         `json:"newest_sample_age_seconds"`
 	Truncated        bool          `json:"truncated"`
 	Routes           []RouteImpact `json:"routes" schema:"maxItems=64"`
+	// E02: recorded bodies a body clause was evaluated over, those whose
+	// outcome was indeterminate (counted per on_indeterminate, never as a
+	// non-match), and observations of transactions still open (their
+	// bodies are partial).
+	BodiesInspected     int `json:"bodies_inspected,omitempty" schema:"min=0"`
+	BodiesIndeterminate int `json:"bodies_indeterminate,omitempty" schema:"min=0"`
+	OpenTransactions    int `json:"open_transactions,omitempty" schema:"min=0"`
 }
 
 // LabeledImpact is computed over platform-owned labeled samples.

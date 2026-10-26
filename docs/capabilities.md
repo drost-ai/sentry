@@ -16,15 +16,15 @@ same facts at `GET /v1/capabilities` once PF-02/PF-07 land.
 | Identity | Admin/producer/reader/defender/executor principals, tokens, standing grants | implemented | PF-04 ([identity-and-grants](identity-and-grants.md)) |
 | Identity | OIDC console login | unavailable | Later |
 | Capture | Semantic HTTP/1.1 capture through a real gateway, streams, upgrades, local TLS, capture-failure policies | implemented | PF-05 ([gateway-capture](gateway-capture.md)) |
-| Capture | HTTP/2, HTTP/3, PROXY protocol, trusted proxies | unavailable | E02 |
-| Capture | Decrypted protocol stream / transport capture | unavailable | E02 |
+| Capture | HTTP/2 over TLS, restricted PROXY protocol v2, one trusted L7 proxy | implemented (E02) | See the E02 table below; HTTP/3 and h2c stay unavailable |
+| Capture | Decrypted protocol stream / transport capture | unavailable | Not shipped in E02 ([feasibility](qualification/e02-capture-feasibility.md)) |
 | Detection | Generic deterministic HTTP findings, stable incident revisions, durable escalation, safe request features | implemented | PF-06 ([detection](detection.md)) |
 | Telemetry | Kernel/process/flow/audit sensors | unavailable | E05 |
 | API | Observation/evidence/feature/event queries, raw access (audited), incidents, assessments, independent cursors | implemented | PF-07 ([api](api.md)); Python client in `clients/python` |
 | API | MCP transport | unavailable | Out of E01 |
 | Actions | Typed expiring metadata deny/exemption, standing-grant authorization, impact preview, protected targets, combined budgets, ledger, recovery | implemented | PF-08 ([actions](actions.md)) |
 | Actions | Executor dispatch/ack, local gateway enforcement with skew-safe leases, policy cache, probe verification, release verification, rollback | implemented | PF-09 ([gateway-policies](gateway-policies.md)) |
-| Actions | Body-content virtual patches | unavailable | E02 |
+| Actions | Body-content virtual patches | implemented (E02) | Pre-forward body clauses; see the E02 table below |
 | Actions | Workload network containment | unavailable | E06 |
 | Deployment | drostctl local lifecycle (validate/plan/apply/start/stop/status/verify/recover), native processes, Linux Compose dev packaging | implemented | PF-10 ([local-deployment](local-deployment.md)); Compose executed on this host |
 | Deployment | Kubernetes, cloud infrastructure | unavailable | E06 |
@@ -56,7 +56,7 @@ instead of being accepted and ignored.
 | API | `api.transactions` | implemented | EC-07 |
 | API | `api.body_features` | implemented | EC-08: body traits, fragment and form-field handles ([actions](actions.md#body-features-e02)) |
 | Actions | `actions.source_predicate` | implemented | EC-04 ([actions](actions.md#source-controls-e02)) |
-| Actions | `actions.body_content_patch` | unavailable | EC-09 (request-predicate v2) |
+| Actions | `actions.body_content_patch` | implemented | EC-08/EC-09: pre-forward body clauses ([actions](actions.md#body-controls-e02)) |
 | Actions | `actions.multi_gateway_rollout` | unavailable | EC-11 |
 | Actions | `actions.body_streaming_termination`, `actions.body_content_decoding` | unavailable | Not in E02 |
 | Deployment | `deployment.edge_profiles`, `deployment.emergency_restoration` | unavailable | EC-12, EC-11 |

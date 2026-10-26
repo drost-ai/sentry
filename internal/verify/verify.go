@@ -12,7 +12,9 @@
 package verify
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -20,10 +22,13 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"regexp/syntax"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/drost-ai/sentry/internal/action"
+	"github.com/drost-ai/sentry/internal/bodymatch"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/features"
 	"github.com/drost-ai/sentry/internal/probe"
@@ -90,7 +95,15 @@ type probeRequest struct {
 	// source, when set, is the client address the gateway evaluates the
 	// probe as (a signed v2 probe), for source clauses.
 	source string
+	// body is the request body, for body clauses.
+	body []byte
 }
+
+// errNotProbeable: the effect cannot be verified with an allowed probe; the
+// verification stays pending rather than failed.
+type errNotProbeable struct{ reason string }
+
+func (e errNotProbeable) Error() string { return e.reason }
 
 // Verify probes now and records the result.
 func (v *Verifier) Verify(ctx context.Context, actionID string, release bool) (contract.Verification, error) {
@@ -118,6 +131,11 @@ func (v *Verifier) Verify(ctx context.Context, actionID string, release bool) (c
 	}
 	if a.Mode == contract.ModeSimulate {
 		result.State, result.Method, result.Note = "not_applicable", "simulate_no_traffic_effect", "simulate mode changes no traffic"
+		return result, v.actions.RecordVerification(actionID, result, release)
+	}
+	var np errNotProbeable
+	if errors.As(planErr, &np) {
+		result.State, result.Note = "pending", truncate(np.reason+"; effect not verified", 256)
 		return result, v.actions.RecordVerification(actionID, result, release)
 	}
 	if err = planErr; err != nil {
@@ -165,13 +183,16 @@ func (v *Verifier) plan(tx *store.Tx, cfg contract.TargetConfig, a contract.Acti
 		if err != nil {
 			return nil, err
 		}
+		if match.body, err = probeBody(cfg, pol.Match.Body); err != nil {
+			return nil, err
+		}
 		match.kind, match.expected, match.expect = "match", "deny", fmt.Sprintf("policy=%s; revision=%d", pol.PolicyID, pol.Revision)
 		if release {
 			match.expected = "pass"
 			return []probeRequest{match}, nil
 		}
 		out := []probeRequest{match}
-		if control, ok := breakOne(match, a.Request.Deny); ok {
+		if control, ok := breakOne(match, a.Request.Deny, pol.Match.Body); ok {
 			out = append(out, control)
 		}
 		return out, nil
@@ -188,6 +209,9 @@ func (v *Verifier) plan(tx *store.Tx, cfg contract.TargetConfig, a contract.Acti
 		if err != nil {
 			return nil, err
 		}
+		if both.body, err = probeBody(cfg, denyPol.Match.Body, pol.Match.Body); err != nil {
+			return nil, err
+		}
 		both.kind, both.expected = "match", "pass"
 		if release {
 			both.expected, both.expect = "deny", fmt.Sprintf("policy=%s; revision=%d", denyPol.PolicyID, denyPol.Revision)
@@ -195,6 +219,9 @@ func (v *Verifier) plan(tx *store.Tx, cfg contract.TargetConfig, a contract.Acti
 		}
 		denyOnly, err := build(tx, cfg, deny.Request.Deny, nil)
 		if err != nil {
+			return nil, err
+		}
+		if denyOnly.body, err = probeBody(cfg, denyPol.Match.Body); err != nil {
 			return nil, err
 		}
 		denyOnly.kind, denyOnly.expected, denyOnly.expect = "control", "deny", fmt.Sprintf("policy=%s; revision=%d", denyPol.PolicyID, denyPol.Revision)
@@ -274,7 +301,7 @@ func value(tx *store.Tx, target string, c contract.FieldCondition) (string, erro
 // breakOne derives a control request that keeps the route but violates one
 // non-route clause, so it shows same-route traffic still passes. A
 // route-only predicate gets a control outside the route.
-func breakOne(match probeRequest, p *contract.RequestPredicate) (probeRequest, bool) {
+func breakOne(match probeRequest, p *contract.RequestPredicate, body *contract.CompiledBody) (probeRequest, bool) {
 	c := match
 	c.kind, c.expected, c.expect = "control", "pass", ""
 	c.headers = match.headers.Clone()
@@ -283,6 +310,13 @@ func breakOne(match probeRequest, p *contract.RequestPredicate) (probeRequest, b
 		c.query[k] = append([]string(nil), vs...)
 	}
 	switch {
+	case body != nil:
+		// The same request with a body the clause does not match.
+		c.body = []byte(marker + "-control")
+		m, err := bodymatch.For(body)
+		if err != nil || m.Match(&bodymatch.Body{Prefix: c.body, Complete: true}).Outcome != contract.InspectNoMatch {
+			return c, false
+		}
 	case p.Source != nil:
 		// Same request shape from a source outside every prefix.
 		if c.source = outside(p.Source.CIDRs); c.source == "" {
@@ -307,6 +341,91 @@ func breakOne(match probeRequest, p *contract.RequestPredicate) (probeRequest, b
 		}
 	}
 	return c, true
+}
+
+// probeBody returns a body every given clause matches (nil without body
+// clauses): the clause's first literal, or a string generated from its
+// pattern, checked with the gateway's own matcher. Probes are answered by
+// the gateway and never forwarded, so these bytes never reach the
+// application; the target must still allow body probes.
+func probeBody(cfg contract.TargetConfig, clauses ...*contract.CompiledBody) ([]byte, error) {
+	var parts [][]byte
+	limit := int64(contract.CeilingMaxInspectBytes)
+	for _, b := range clauses {
+		if b == nil {
+			continue
+		}
+		if insp := cfg.Inspection(); insp == nil || !insp.AllowBodyProbes {
+			return nil, errNotProbeable{"the target does not allow body probes (body_inspection.allow_body_probes)"}
+		}
+		limit = min(limit, b.MaxInspectBytes)
+		if len(b.Literals) > 0 {
+			raw, err := base64.StdEncoding.DecodeString(b.Literals[0].Base64)
+			if err != nil {
+				return nil, err
+			}
+			parts = append(parts, raw)
+			continue
+		}
+		flags := syntax.Perl
+		if b.PatternCaseInsensitive {
+			flags |= syntax.FoldCase
+		}
+		re, err := syntax.Parse(b.Pattern, flags)
+		if err != nil {
+			return nil, err
+		}
+		var out []byte
+		example(re.Simplify(), &out)
+		parts = append(parts, out)
+	}
+	if len(parts) == 0 {
+		return nil, nil
+	}
+	body := bytes.Join(parts, []byte(" "))
+	for _, b := range clauses {
+		if b == nil {
+			continue
+		}
+		m, err := bodymatch.For(b)
+		if err != nil {
+			return nil, err
+		}
+		if int64(len(body)) > limit || m.Match(&bodymatch.Body{Prefix: body, Complete: true}).Outcome != contract.InspectMatch {
+			return nil, errNotProbeable{"no generated probe body matches the body clause"}
+		}
+	}
+	return body, nil
+}
+
+// example appends a short string matching re where it can; anchors and
+// word boundaries are not satisfied deliberately, so callers check the
+// result with the matcher.
+func example(re *syntax.Regexp, out *[]byte) {
+	switch re.Op {
+	case syntax.OpLiteral:
+		for _, r := range re.Rune {
+			*out = utf8.AppendRune(*out, r)
+		}
+	case syntax.OpCharClass:
+		if len(re.Rune) > 0 {
+			*out = utf8.AppendRune(*out, re.Rune[0])
+		}
+	case syntax.OpAnyChar, syntax.OpAnyCharNotNL:
+		*out = append(*out, 'x')
+	case syntax.OpCapture, syntax.OpPlus:
+		example(re.Sub[0], out)
+	case syntax.OpRepeat:
+		for i := 0; i < re.Min; i++ {
+			example(re.Sub[0], out)
+		}
+	case syntax.OpConcat:
+		for _, sub := range re.Sub {
+			example(sub, out)
+		}
+	case syntax.OpAlternate:
+		example(re.Sub[0], out)
+	}
 }
 
 // inside returns an address within prefix (the address itself for a /32).
@@ -354,7 +473,11 @@ func (v *Verifier) send(ctx context.Context, cfg contract.TargetConfig, p probeR
 	if len(p.query) > 0 {
 		uri += "?" + p.query.Encode()
 	}
-	req, err := http.NewRequestWithContext(ctx, p.method, strings.TrimRight(cfg.ProbeBaseURL, "/")+uri, nil)
+	var body io.Reader
+	if p.body != nil {
+		body = bytes.NewReader(p.body)
+	}
+	req, err := http.NewRequestWithContext(ctx, p.method, strings.TrimRight(cfg.ProbeBaseURL, "/")+uri, body)
 	if err != nil {
 		obs.Error = "probe request could not be built"
 		return obs

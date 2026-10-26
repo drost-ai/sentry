@@ -12,6 +12,7 @@ package action
 
 import (
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"strings"
@@ -38,19 +39,11 @@ func newSalt() string {
 
 // Compile resolves route IDs and match handles against platform-owned state
 // and returns the gateway-evaluable predicate. Every equality value becomes a
-// salted SHA-256 digest. Anything that cannot be resolved exactly fails
-// closed with policy_invalid.
+// salted SHA-256 digest; body literals and patterns stay as values, sealed
+// with the policy revision. Anything that cannot be resolved exactly fails
+// closed with policy_invalid. Callers have already refused clauses this
+// build does not implement (clausesImplemented).
 func Compile(tx *store.Tx, cfg contract.TargetConfig, p *contract.RequestPredicate, kind string) (contract.CompiledMatch, error) {
-	if p.Source != nil {
-		if err := contract.RequireCapability("actions.source_predicate"); err != nil {
-			return contract.CompiledMatch{}, err
-		}
-	}
-	if p.Body != nil {
-		if err := contract.RequireCapability("actions.body_content_patch"); err != nil {
-			return contract.CompiledMatch{}, err
-		}
-	}
 	m := contract.CompiledMatch{Language: contract.PolicyLanguageVersion, Methods: append([]string(nil), p.Methods...), OnIndeterminate: "match"}
 	if kind == "exemption" {
 		// An exception never widens access on ambiguous input.
@@ -93,6 +86,12 @@ func Compile(tx *store.Tx, cfg contract.TargetConfig, p *contract.RequestPredica
 		}
 	}
 	var err error
+	if p.Body != nil {
+		m.Language = contract.PolicyLanguageV2
+		if m.Body, err = compileBody(tx, cfg, p.Body, kind); err != nil {
+			return m, err
+		}
+	}
 	if m.Headers, err = compileConditions(tx, cfg.Target, p.Headers, features.KindHeaderValue); err != nil {
 		return m, err
 	}
@@ -133,6 +132,54 @@ func compileConditions(tx *store.Tx, target string, conds []contract.FieldCondit
 			cc.Digest = policy.Digest(cc.Salt, value)
 		}
 		out = append(out, cc)
+	}
+	return out, nil
+}
+
+// compileBody checks a body clause against the target's inspection bounds
+// and resolves fragment and form value handles to their bytes. A handle
+// from another target, of another kind, or unknown is refused with the
+// same message, so compilation is not an oracle for other targets' values.
+func compileBody(tx *store.Tx, cfg contract.TargetConfig, b *contract.BodyClause, kind string) (*contract.CompiledBody, error) {
+	if err := b.Validate(); err != nil {
+		return nil, contract.Errorf(contract.ErrPolicyInvalid, "%s", err.Error())
+	}
+	insp := cfg.Inspection()
+	if insp == nil {
+		return nil, contract.Errorf(contract.ErrPredicateUnsupported, "target %s has no body_inspection configuration; body clauses cannot be installed on it", cfg.Target)
+	}
+	if b.MaxInspectBytes > insp.MaxInspectBytes {
+		return nil, contract.Errorf(contract.ErrPolicyInvalid, "max_inspect_bytes %d exceeds the target's body_inspection.max_inspect_bytes %d", b.MaxInspectBytes, insp.MaxInspectBytes)
+	}
+	out := &contract.CompiledBody{Representation: b.Representation, Matcher: contract.BodyMatcherVersion, Mode: contract.InspectModePreForward,
+		Pattern: b.Pattern, PatternCaseInsensitive: b.PatternCaseInsensitive, MaxInspectBytes: b.MaxInspectBytes, OnIndeterminate: b.IndeterminateAction()}
+	if out.OnIndeterminate == contract.BodyIndeterminatePass {
+		if kind == "exemption" {
+			return nil, contract.Errorf(contract.ErrPolicyInvalid, "an exemption never applies on indeterminate body input; on_indeterminate pass is not allowed")
+		}
+		if !insp.AllowIndeterminatePass {
+			return nil, contract.Errorf(contract.ErrPolicyInvalid, "the target does not allow on_indeterminate pass (body_inspection.allow_indeterminate_pass)")
+		}
+	}
+	for i, l := range b.Literals {
+		raw, _ := l.Bytes()
+		if l.Handle != "" {
+			r, found, err := features.Resolve(tx, cfg.Target, l.Handle)
+			if err != nil {
+				return nil, err
+			}
+			if !found || (r.Kind != features.KindBodyFragment && r.Kind != features.KindBodyFormValue) {
+				return nil, contract.Errorf(contract.ErrPolicyInvalid, "literal %d: fragment_handle is not a body fragment or form value handle of this target", i)
+			}
+			raw = []byte(r.Value)
+			if len(raw) < contract.MinBodyLiteralBytes || len(raw) > contract.MaxBodyLiteralBytes {
+				return nil, contract.Errorf(contract.ErrPolicyInvalid, "literal %d: the bytes behind fragment_handle are %d long; body literals are %d to %d bytes", i, len(raw), contract.MinBodyLiteralBytes, contract.MaxBodyLiteralBytes)
+			}
+		}
+		out.Literals = append(out.Literals, contract.CompiledLiteral{Base64: base64.StdEncoding.EncodeToString(raw), CaseInsensitive: l.CaseInsensitive})
+	}
+	if err := out.Validate(); err != nil {
+		return nil, contract.Errorf(contract.ErrPolicyInvalid, "%s", err.Error())
 	}
 	return out, nil
 }

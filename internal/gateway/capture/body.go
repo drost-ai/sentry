@@ -7,7 +7,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/drost-ai/sentry/internal/contract"
 )
+
+// pumpChunk is the largest single read of the client body.
+const pumpChunk = 32 << 10
 
 // errForwardingEnded is returned to the upstream transport if it tries to
 // keep reading the request body after the gateway has finished proxying.
@@ -42,6 +47,7 @@ type bodyTap struct {
 	pumpDone  chan struct{}
 
 	cur               []byte
+	rest              []byte // read ahead by inspection beyond its buffer
 	draining          atomic.Bool
 	received          atomic.Int64
 	forwarded         atomic.Int64
@@ -78,7 +84,7 @@ func (t *bodyTap) start() {
 func (t *bodyTap) pump() {
 	defer close(t.pumpDone)
 	for {
-		buf := make([]byte, 32<<10)
+		buf := make([]byte, pumpChunk)
 		t.armDeadline()
 		n, err := t.src.Read(buf)
 		if n > 0 {
@@ -113,6 +119,9 @@ func (t *bodyTap) Read(p []byte) (int, error) {
 	if t.draining.Load() {
 		return 0, errForwardingEnded
 	}
+	if len(t.cur) == 0 && len(t.rest) > 0 {
+		t.cur, t.rest = t.rest, nil
+	}
 	if len(t.cur) == 0 {
 		t.start()
 		var c chunk
@@ -135,6 +144,59 @@ func (t *bodyTap) Read(p []byte) (int, error) {
 	t.cur = t.cur[n:]
 	t.forwarded.Add(int64(n))
 	return n, nil
+}
+
+// inspect reads the body ahead of forwarding, into buf (whose capacity
+// bounds it), until it holds limit bytes, the body ends, the client stops or
+// wait passes. The bytes are captured as usual and stay queued, in order,
+// for forwarding. It returns them and why reading stopped
+// (contract.InspectStop*). Nothing has been forwarded when it returns.
+func (t *bodyTap) inspect(buf []byte, limit int64, wait time.Duration) ([]byte, string) {
+	if t.declared == 0 && t.src == http.NoBody {
+		return nil, contract.InspectStopEnd
+	}
+	t.start()
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	stop := ""
+	for stop == "" {
+		if int64(len(buf)) >= limit || t.declared >= 0 && int64(len(buf)) >= t.declared {
+			stop = contract.InspectStopLimit
+			break
+		}
+		select {
+		case c := <-t.chunks:
+			if c.err != nil {
+				t.chunks <- c // the pump has exited; forwarding sees the end too
+				switch {
+				case c.err == io.EOF:
+					stop = contract.InspectStopEnd
+				case isTimeout(c.err):
+					stop = contract.InspectStopDeadline
+				default:
+					stop = contract.InspectStopAborted
+				}
+				continue
+			}
+			if len(buf)+len(c.data) > cap(buf) {
+				// Never grow past the reserved capacity: keep the rest
+				// queued for forwarding.
+				n := cap(buf) - len(buf)
+				buf = append(buf, c.data[:n]...)
+				t.rest = c.data[n:]
+				stop = contract.InspectStopLimit
+				continue
+			}
+			buf = append(buf, c.data...)
+		case <-timer.C:
+			stop = contract.InspectStopDeadline
+		}
+	}
+	if stop == contract.InspectStopLimit && t.declared >= 0 && int64(len(buf)) == t.declared && len(t.rest) == 0 {
+		stop = contract.InspectStopEnd // a declared length fully received
+	}
+	t.cur = buf
+	return buf, stop
 }
 
 // Close is called by the transport. The client body stays open so the

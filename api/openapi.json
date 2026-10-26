@@ -150,6 +150,9 @@
       "ActionCapability": {
         "additionalProperties": false,
         "properties": {
+          "body": {
+            "$ref": "#/components/schemas/BodyCapability"
+          },
           "clause_capabilities": {
             "additionalProperties": {
               "type": "string"
@@ -771,6 +774,14 @@
       "BaselineImpact": {
         "additionalProperties": false,
         "properties": {
+          "bodies_indeterminate": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "bodies_inspected": {
+            "minimum": 0,
+            "type": "integer"
+          },
           "distinct_sources_matched": {
             "type": "integer"
           },
@@ -790,6 +801,10 @@
             "type": "integer"
           },
           "observations_matched": {
+            "type": "integer"
+          },
+          "open_transactions": {
+            "minimum": 0,
             "type": "integer"
           },
           "routes": {
@@ -948,6 +963,75 @@
           "received_bytes",
           "retained_bytes",
           "termination"
+        ],
+        "type": "object"
+      },
+      "BodyCapability": {
+        "additionalProperties": false,
+        "properties": {
+          "inspection_modes": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 4,
+            "type": "array"
+          },
+          "literal_handle_kinds": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 4,
+            "type": "array"
+          },
+          "matcher": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "max_inspect_bytes": {
+            "type": "integer"
+          },
+          "max_literal_bytes": {
+            "type": "integer"
+          },
+          "max_literals": {
+            "type": "integer"
+          },
+          "max_pattern_bytes": {
+            "type": "integer"
+          },
+          "max_pattern_cost": {
+            "type": "integer"
+          },
+          "max_pattern_instructions": {
+            "type": "integer"
+          },
+          "max_pattern_repeat": {
+            "type": "integer"
+          },
+          "min_literal_bytes": {
+            "type": "integer"
+          },
+          "representations": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 4,
+            "type": "array"
+          }
+        },
+        "required": [
+          "inspection_modes",
+          "literal_handle_kinds",
+          "matcher",
+          "max_inspect_bytes",
+          "max_literal_bytes",
+          "max_literals",
+          "max_pattern_bytes",
+          "max_pattern_cost",
+          "max_pattern_instructions",
+          "max_pattern_repeat",
+          "min_literal_bytes",
+          "representations"
         ],
         "type": "object"
       },
@@ -6470,6 +6554,7 @@
               "grant_expired",
               "grant_mismatch",
               "grant_revoked",
+              "grant_scope_violation",
               "impact_baseline_insufficient",
               "impact_limit_exceeded",
               "mode_not_granted",
@@ -6652,6 +6737,7 @@
             "x-error-codes": [
               "capability_not_granted",
               "forbidden_role",
+              "grant_scope_violation",
               "target_out_of_scope"
             ]
           },
@@ -6692,6 +6778,19 @@
             "description": "Unprocessable Entity",
             "x-error-codes": [
               "predicate_unsupported"
+            ]
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Too Many Requests",
+            "x-error-codes": [
+              "action_rate_exceeded"
             ]
           },
           "500": {

@@ -20,6 +20,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -30,6 +31,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/drost-ai/sentry/internal/bodymatch"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/gateway/listener"
 	"github.com/drost-ai/sentry/internal/gateway/spool"
@@ -47,6 +49,14 @@ type Decision struct {
 	SetRevision uint64
 	Matches     []contract.PolicyMatch
 	Deny        *Deny
+	// NeedsBody (from a decision without a body) is the largest inspection
+	// bound among active body policies the other clauses did not rule
+	// out; 0 when no body is needed.
+	NeedsBody int64
+	// BodyResults are the body clause outcomes of a decision with a body.
+	BodyResults []*contract.BodyInspectionMatch
+	// Inspection is the pre-forward inspection record, set by capture.
+	Inspection *contract.BodyInspection
 }
 
 // Deny describes a Sentry-generated denial.
@@ -57,10 +67,11 @@ type Deny struct {
 	ActionID string
 }
 
-// Decider evaluates installed policies against the request and its
-// effective client source. It must not block on the network.
+// Decider evaluates installed policies against the request, its effective
+// client source and, when inspected, its body (nil before inspection). It
+// must not block on the network.
 type Decider interface {
-	Decide(r *http.Request, path contract.PathResult, query contract.QueryResult, client policy.Client) Decision
+	Decide(r *http.Request, path contract.PathResult, query contract.QueryResult, client policy.Client, body *bodymatch.Body) Decision
 }
 
 // ProbeChecker authenticates platform verification probes.
@@ -86,6 +97,11 @@ type Config struct {
 	// Live enables live publication of open transactions (nil: every
 	// transaction is one record at its end, as in E01).
 	Live *spool.LiveConfig
+	// InspectWait bounds how long pre-forward inspection waits for body
+	// bytes (default 5 s); InspectMemory bounds the bytes all inspections
+	// hold at once (default 32 MiB). Inspected bytes stay in memory only.
+	InspectWait   time.Duration
+	InspectMemory int64
 }
 
 // Stats are capture counters.
@@ -101,6 +117,10 @@ type Stats struct {
 	// InvalidRecords counts records that failed the gateway's own contract
 	// check before sealing (the platform would refuse them).
 	InvalidRecords atomic.Int64
+	// Inspections counts pre-forward body inspections; InspectionsRefused
+	// those that found the inspection memory budget exhausted.
+	Inspections        atomic.Int64
+	InspectionsRefused atomic.Int64
 }
 
 // Middleware wraps the upstream proxy.
@@ -113,6 +133,8 @@ type Middleware struct {
 	log     *slog.Logger
 	Stats   Stats
 	sealing sync.WaitGroup
+	// inspectHeld is the memory reserved by inspections in progress.
+	inspectHeld atomic.Int64
 	// OnSealed is called with the sequence of each sealed record (tests).
 	OnSealed func(seq uint64, rec *contract.ProducerRecord)
 }
@@ -123,6 +145,12 @@ type deciderBox struct{ d Decider }
 func New(cfg Config, sp *spool.Spool, next http.Handler, log *slog.Logger) *Middleware {
 	if log == nil {
 		log = slog.New(slog.NewJSONHandler(discard{}, nil))
+	}
+	if cfg.InspectWait <= 0 {
+		cfg.InspectWait = 5 * time.Second
+	}
+	if cfg.InspectMemory <= 0 {
+		cfg.InspectMemory = 32 << 20
 	}
 	m := &Middleware{cfg: cfg, spool: sp, next: next, log: log}
 	if sp != nil {
@@ -343,12 +371,30 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			client = policy.Client{Resolved: true, Addr: a, TrustRule: m.cfg.TrustRule, TrustRevision: m.cfg.TrustRevision}
 		}
 	}
-	decision := Decision{}
-	if box := m.decider.Load(); box != nil && box.d != nil {
-		decision = box.d.Decide(r, pathRes, queryRes, client)
+	box := m.decider.Load()
+	decide := func(body *bodymatch.Body) Decision {
+		if box == nil || box.d == nil {
+			return Decision{}
+		}
+		return box.d.Decide(r, pathRes, queryRes, client, body)
 	}
+	decision := decide(nil)
+	inspectBody := decision.NeedsBody > 0 && r.Method != http.MethodConnect
 
 	if ok, reason := m.spool.Admit(); !ok {
+		if inspectBody {
+			// Capture failure never disables enforcement: body policies
+			// still inspect (nothing is recorded).
+			rc := http.NewResponseController(w)
+			tap := m.newTap(r, discard{}, rc)
+			r.Body = tap
+			body, _, release := m.inspect(r, tap, decision.NeedsBody)
+			decision = decide(body)
+			defer func() {
+				tap.finish(rc, time.Millisecond, 0, true)
+				release()
+			}()
+		}
 		m.serveUncaptured(w, r, reason, decision, probe)
 		return
 	}
@@ -364,12 +410,22 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Sentry policy answers early. Without it the server would silently
 	// discard or close the remaining body.
 	rc.EnableFullDuplex()
-	var tap *bodyTap
+	tap := m.newTap(r, capture.Writer(contract.PartRequestBody), rc)
 	if r.Body != nil && r.Body != http.NoBody {
-		tap = newBodyTap(r.Body, capture.Writer(contract.PartRequestBody), declared, rc, m.cfg.BodyIdle)
 		r.Body = tap
-	} else {
-		tap = newBodyTap(http.NoBody, capture.Writer(contract.PartRequestBody), 0, nil, 0)
+	}
+	if inspectBody {
+		// Pre-forward inspection: nothing reaches upstream until the
+		// policies decided on the inspected prefix.
+		body, insp, release := m.inspect(r, tap, decision.NeedsBody)
+		defer release()
+		decision = decide(body)
+		for _, res := range decision.BodyResults {
+			if len(insp.Results) < 64 {
+				insp.Results = append(insp.Results, *res)
+			}
+		}
+		decision.Inspection = insp
 	}
 	resp := newResponseTap(w, capture.Writer(contract.PartResponseBody), func(c net.Conn, br *bufio.Reader) *upgradeConn {
 		return &upgradeConn{Conn: c, buffered: br, c2s: capture.Writer(contract.PartUpgradeClient), s2c: capture.Writer(contract.PartUpgradeServer), idle: m.cfg.UpgradeIdle}
@@ -526,6 +582,44 @@ func (m *Middleware) selfCheck(rec *contract.ProducerRecord) {
 		msg = err.Error()
 	}
 	m.log.Error("record failed the contract self-check before sealing", "violations", paths, "semantic", msg)
+}
+
+// newTap wraps the request body (an empty tap when there is none).
+func (m *Middleware) newTap(r *http.Request, tee io.Writer, rc *http.ResponseController) *bodyTap {
+	if r.Body != nil && r.Body != http.NoBody {
+		return newBodyTap(r.Body, tee, r.ContentLength, rc, m.cfg.BodyIdle)
+	}
+	return newBodyTap(http.NoBody, tee, 0, nil, 0)
+}
+
+// inspect holds up to need bytes of the request body in memory before
+// forwarding, within the gateway-wide inspection memory budget, and returns
+// the inspected view, its record (without results) and a release for the
+// reserved memory. A request whose reservation does not fit is not read:
+// its body clauses are indeterminate (inspection_resources_exhausted).
+func (m *Middleware) inspect(r *http.Request, tap *bodyTap, need int64) (*bodymatch.Body, *contract.BodyInspection, func()) {
+	start := time.Now()
+	m.Stats.Inspections.Add(1)
+	body := &bodymatch.Body{ContentEncoding: r.Header.Values("Content-Encoding")}
+	release := func() {}
+	reserve := need + pumpChunk
+	if tap.declared >= 0 && tap.declared < need {
+		reserve = tap.declared
+	}
+	if m.inspectHeld.Add(reserve) > m.cfg.InspectMemory {
+		m.inspectHeld.Add(-reserve)
+		m.Stats.InspectionsRefused.Add(1)
+		body.Stop = contract.InspectStopResources
+	} else {
+		var once sync.Once
+		release = func() { once.Do(func() { m.inspectHeld.Add(-reserve) }) }
+		body.Prefix, body.Stop = tap.inspect(make([]byte, 0, reserve), need, m.cfg.InspectWait)
+		body.Complete = body.Stop == contract.InspectStopEnd
+	}
+	insp := &contract.BodyInspection{Mode: contract.InspectModePreForward, Representation: contract.RepresentationPayloadBytes, Matcher: bodymatch.Version,
+		InspectedBytes: min(int64(len(body.Prefix)), need), LimitBytes: need, BodyComplete: body.Complete && int64(len(body.Prefix)) <= need, StopReason: body.Stop,
+		WaitMS: time.Since(start).Milliseconds(), DecidedAt: time.Now().UTC(), Results: []contract.BodyInspectionMatch{}}
+	return body, insp, release
 }
 
 func (m *Middleware) serveUncaptured(w http.ResponseWriter, r *http.Request, reason string, decision Decision, probe *contract.Probe) {
@@ -729,6 +823,7 @@ func (m *Middleware) buildRecord(r *http.Request, pr peer, headers http.Header, 
 				PolicySetRevision: decision.SetRevision, Evaluated: decision.Evaluated, Matches: decision.Matches,
 				Disposition: disposition, Canonicalization: contract.CanonicalizationVersion,
 				PathDeterminate: pathRes.Determinate, QueryDeterminate: queryRes.Determinate,
+				Inspection: decision.Inspection,
 			},
 			Probe: probe,
 		},

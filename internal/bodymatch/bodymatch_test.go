@@ -230,3 +230,20 @@ func FuzzCheckPattern(f *testing.F) {
 		}
 	})
 }
+
+// BenchmarkLiterals: eight literals, four of them case-insensitive, over a
+// 1 MiB body that contains none of them.
+func BenchmarkLiterals(b *testing.B) {
+	m, err := New(clause(contract.CeilingMaxInspectBytes, "", "evil-0001", "evil-0002", "evil-0003", "evil-0004", "i:EVIL-0005", "i:EVIL-0006", "i:EVIL-0007", "i:EVIL-0008"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	prefix := bytes.Repeat([]byte("name=benign&note=hello+world&"), contract.CeilingMaxInspectBytes/29)
+	b.SetBytes(int64(len(prefix)))
+	for b.Loop() {
+		body := Body{Prefix: prefix, Complete: true}
+		if m.Match(&body).Outcome != contract.InspectNoMatch {
+			b.Fatal("matched")
+		}
+	}
+}

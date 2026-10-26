@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/drost-ai/sentry/internal/apiclient"
+	"github.com/drost-ai/sentry/internal/bodymatch"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/gateway/capture"
 	"github.com/drost-ai/sentry/internal/policy"
@@ -158,9 +159,6 @@ func (e *Executor) build(set contract.PolicySet, deadlines map[string][2]time.Ti
 			err = fmt.Errorf("source clause is bound to trust rule %s revision %d; this gateway applies %s revision %d",
 				p.Match.Source.TrustRule, p.Match.Source.TrustRevision, e.trustRule, e.trustRev)
 		}
-		if err == nil && p.Match.Body != nil {
-			err = errors.New("body clauses are not supported by this gateway build")
-		}
 		if err != nil {
 			res.Result, res.Error = "rejected", truncate(err.Error(), 200)
 			results = append(results, res)
@@ -278,35 +276,70 @@ func writeAtomic(path string, data []byte) error {
 }
 
 // Decide implements capture.Decider. It runs in the request path, never
-// blocks and never contacts the platform.
-func (e *Executor) Decide(r *http.Request, path contract.PathResult, query contract.QueryResult, client policy.Client) capture.Decision {
+// blocks and never contacts the platform. body is the inspected request
+// body, or nil before inspection: active body policies whose other clauses
+// do not rule the request out then set NeedsBody, and the caller inspects
+// the body and decides again. Without a body such a policy is
+// indeterminate (not_inspected).
+func (e *Executor) Decide(r *http.Request, path contract.PathResult, query contract.QueryResult, client policy.Client, body *bodymatch.Body) capture.Decision {
 	t := e.current.Load()
 	now := e.now()
 	d := capture.Decision{Evaluated: true, SetRevision: t.revision}
-	req := policy.Request{Method: r.Method, Path: path, Query: query, Headers: r.Header, Client: client}
+	req := policy.Request{Method: r.Method, Path: path, Query: query, Headers: r.Header, Client: client, Body: body}
+	protected := t.protected.Covers(&req)
+	// evaluate applies a policy and notes its body clause's outcome.
+	evaluate := func(ap activePolicy) (matched, indeterminate bool, res *contract.BodyInspectionMatch) {
+		det := policy.EvaluateDetail(&ap.pol.Match, &req)
+		switch det.Outcome {
+		case policy.Match:
+			matched = true
+		case policy.Indeterminate:
+			matched, indeterminate = ap.pol.Match.OnIndeterminate == "match", true
+		}
+		if det.Body != nil {
+			if body == nil {
+				d.NeedsBody = max(d.NeedsBody, ap.pol.Match.Body.MaxInspectBytes)
+			} else if !protected || ap.pol.Kind == "exemption" {
+				res = &contract.BodyInspectionMatch{PolicyID: ap.pol.PolicyID, Revision: ap.pol.Revision, Outcome: det.Body.Outcome, Reason: det.Body.Reason}
+				d.BodyResults = append(d.BodyResults, res)
+			}
+			indeterminate = indeterminate || det.BodyPassed
+		}
+		return matched, indeterminate, res
+	}
 	exempted := map[string]bool{}
 	for _, ap := range t.exempts {
 		if now.Before(ap.notBefore) || !now.Before(ap.localExpiry) {
 			continue
 		}
-		if matched, ind := policy.Matches(&ap.pol.Match, &req); matched {
+		matched, ind, res := evaluate(ap)
+		if res != nil {
+			res.Applied = "not_exempted"
+		}
+		if matched {
 			effect := "exempted"
 			if ap.pol.Mode == contract.ModeSimulate {
 				effect = "would_exempt"
 			} else {
 				exempted[ap.pol.ExemptsPolicy] = true
 			}
+			if res != nil {
+				res.Applied = effect
+			}
 			d.Matches = append(d.Matches, contract.PolicyMatch{PolicyID: ap.pol.PolicyID, Revision: ap.pol.Revision, ActionID: ap.pol.ActionID, Kind: "exemption", Mode: ap.pol.Mode, Effect: effect, Indeterminate: ind})
 		}
 	}
-	if t.protected.Covers(&req) {
+	if protected {
 		return d
 	}
 	for _, ap := range t.denies {
 		if now.Before(ap.notBefore) || !now.Before(ap.localExpiry) {
 			continue
 		}
-		matched, ind := policy.Matches(&ap.pol.Match, &req)
+		matched, ind, res := evaluate(ap)
+		if res != nil {
+			res.Applied = bodyApplied(res, matched, exempted[ap.pol.PolicyID], ap.pol.Mode)
+		}
 		if !matched || exempted[ap.pol.PolicyID] {
 			continue
 		}
@@ -320,6 +353,23 @@ func (e *Executor) Decide(r *http.Request, path contract.PathResult, query contr
 		}
 	}
 	return d
+}
+
+// bodyApplied is what a deny policy's body outcome led to.
+func bodyApplied(res *contract.BodyInspectionMatch, matched, exempted bool, mode string) string {
+	switch {
+	case !matched && res.Outcome == contract.InspectIndeterminate:
+		return "indeterminate_passed"
+	case !matched:
+		return "passed"
+	case exempted:
+		return "exempted"
+	case mode == contract.ModeSimulate:
+		return "would_deny"
+	case res.Outcome == contract.InspectIndeterminate:
+		return "indeterminate_denied"
+	}
+	return "denied"
 }
 
 // Installed returns the installed set revision and active policy count.

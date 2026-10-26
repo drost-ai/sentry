@@ -268,3 +268,49 @@ disclosed; reading the bytes still needs `evidence.raw_read` and is audited.
   handle is usable only as a body clause literal, where a fragment handle
   stands for its bytes and a form value handle for the field's `name=value`
   bytes as sent. The values behind handles are sealed at rest.
+
+## Body controls (E02)
+
+An `action-request.v2` deny or exemption can add a **body clause**
+(request-predicate v2, representation `payload_bytes.v1`), ANDed with the
+other clauses and enforced before forwarding (see
+[gateway capture](gateway-capture.md#pre-forward-body-inspection-e02)).
+
+- The grant needs `action.predicate.body`, with
+  `constraints.max_body_inspect_bytes`, in addition to the action type's
+  capability, to preview as well as to act. The target needs a
+  `body_inspection` configuration (target-config v2): its
+  `max_inspect_bytes` bounds every clause, `allow_indeterminate_pass` permits
+  `on_indeterminate: pass`, `allow_body_probes` permits body probes, and
+  `max_body_previews_per_hour` limits body-clause previews across all clients
+  (0 allows none): a preview reports how many recorded bodies a literal or
+  pattern matches, so unlimited previews would let an agent guess body
+  contents.
+- Literals (up to 8, 4–256 bytes): printable text, base64, or a
+  `fragment_handle` that is a body fragment or form value handle of the same
+  target. Any other handle, an unknown handle and another target's handle are
+  refused with the same message. The pattern (optional, one) is RE2 within
+  the published bounds, including instructions × `max_inspect_bytes` ≤ 2^24.
+  `GET /v1/capabilities` publishes all of these under `actions[].body`.
+- Outcomes are `match`, `no_match` or `indeterminate` (encoded body, body
+  longer than the bound without a match in its prefix, incomplete body,
+  invalid UTF-8 for a pattern, inspection memory exhausted). Indeterminate is
+  denied unless the clause says `pass` and the target allows it. An exemption
+  never applies on indeterminate body input, and `pass` is refused in an
+  exemption's body clause.
+- Impact previews evaluate the clause with the gateway's matcher over the
+  recorded body prefix of each recent request the other clauses reach
+  (`bodies_inspected`), counting indeterminate bodies per `on_indeterminate`
+  (`bodies_indeterminate`), never as non-matches. One preview reads at most
+  64 MiB of recorded bodies and spends at most 2^27 instruction-bytes of
+  matching; records beyond that are not inspected and count as
+  indeterminate. A transaction still open counts once, through its open
+  record (`open_transactions`); labeled samples are evaluated with their
+  `body_base64` (none means an empty body).
+- Verification sends body probes only when the target allows them: the match
+  probe carries the clause's first literal (or a string generated from the
+  pattern and checked with the matcher), the control probe a body the clause
+  does not match. Probes are answered by the gateway and never forwarded.
+  Without `allow_body_probes` the verification stays `pending`.
+- Compiled literals and patterns are kept only in the sealed policy revision
+  and the gateway's sealed policy cache.

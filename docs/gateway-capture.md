@@ -234,3 +234,47 @@ attempt, stale), `replayed` (a receipt ID seen before), `missing` or
 (`removed_ingress_receipt`). The ingress fixture in `internal/fixture/edge.go`
 is a simulation; no ingress controller is qualified.
 
+
+## Pre-forward body inspection (E02)
+
+When an installed body policy (enforce or simulate) is reached for a request,
+because its method, route, header, query and source clauses do not already
+rule the request out, the gateway reads the request body **before forwarding
+anything**:
+
+- It holds at most the largest `max_inspect_bytes` among those policies, in
+  memory only, never written in plaintext. Every byte it reads is captured
+  into the encrypted spool as usual, and full capture continues past the
+  inspection bound.
+- Reading stops at the end of the body, at the bound (`limit_reached`), when
+  the client stalls past `limits.inspect_wait_ms` (default 5000, at most
+  60000; `deadline`) or when the client aborts (`client_aborted`). A request
+  with `Expect: 100-continue` receives `100 Continue` when the gateway starts
+  reading.
+- All inspections together hold at most `limits.inspect_memory_bytes`
+  (default 32 MiB; at least 1 MiB + 32 KiB). A request whose reservation
+  does not fit is not read (`resources_exhausted`): its body clauses are
+  indeterminate, so it is denied unless the policy passes indeterminate
+  input. It is never forwarded uninspected as if it had not matched.
+- The policies then decide on the inspected prefix with the matcher
+  `drost.sentry.body-matcher.v1`. A denial is Sentry's response; nothing
+  reached the upstream, and the remaining body is drained within the deny
+  drain limits for evidence. Otherwise the held bytes and the rest of the body
+  are forwarded in order.
+- The record's `decision.body_inspection` states the mode, representation,
+  matcher, inspected bytes, the bound, whether the body ended within it, why
+  reading stopped, the wait, and each body policy's outcome (`match`,
+  `no_match`, `indeterminate` with its reason) and what it led to (`denied`,
+  `would_deny`, `passed`, `indeterminate_denied`, `indeterminate_passed`,
+  `exempted`, `would_exempt`, `not_exempted`). The request body counters
+  (received, forwarded, retained) are recorded as for every request.
+- When capture is unavailable the gateway still inspects and enforces body
+  policies; nothing is recorded but the capture gap.
+- Policies are evaluated locally from the installed set; no model or agent
+  is consulted in the request path. Streaming / late-termination inspection
+  and content decoding are not implemented.
+
+Measured on the development Mac (all components in one test process): the
+worst patterns the cost bound admits took 42–53 ms over 64 KiB and 52 ms
+over 1 MiB of adversarial input; eight literals (four ASCII
+case-insensitive) scanned 1 MiB in about 2.5 ms (`BenchmarkLiterals`).

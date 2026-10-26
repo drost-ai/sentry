@@ -3,6 +3,9 @@
     "ActionCapability": {
       "additionalProperties": false,
       "properties": {
+        "body": {
+          "$ref": "#/$defs/BodyCapability"
+        },
         "clause_capabilities": {
           "additionalProperties": {
             "type": "string"
@@ -88,6 +91,75 @@
         "predicate_language",
         "requires_capabilities",
         "type"
+      ],
+      "type": "object"
+    },
+    "BodyCapability": {
+      "additionalProperties": false,
+      "properties": {
+        "inspection_modes": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 4,
+          "type": "array"
+        },
+        "literal_handle_kinds": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 4,
+          "type": "array"
+        },
+        "matcher": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "max_inspect_bytes": {
+          "type": "integer"
+        },
+        "max_literal_bytes": {
+          "type": "integer"
+        },
+        "max_literals": {
+          "type": "integer"
+        },
+        "max_pattern_bytes": {
+          "type": "integer"
+        },
+        "max_pattern_cost": {
+          "type": "integer"
+        },
+        "max_pattern_instructions": {
+          "type": "integer"
+        },
+        "max_pattern_repeat": {
+          "type": "integer"
+        },
+        "min_literal_bytes": {
+          "type": "integer"
+        },
+        "representations": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 4,
+          "type": "array"
+        }
+      },
+      "required": [
+        "inspection_modes",
+        "literal_handle_kinds",
+        "matcher",
+        "max_inspect_bytes",
+        "max_literal_bytes",
+        "max_literals",
+        "max_pattern_bytes",
+        "max_pattern_cost",
+        "max_pattern_instructions",
+        "max_pattern_repeat",
+        "min_literal_bytes",
+        "representations"
       ],
       "type": "object"
     },

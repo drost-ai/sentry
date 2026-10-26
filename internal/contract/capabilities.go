@@ -44,6 +44,7 @@ type ActionCapability struct {
 	PredicateLanguages []string          `json:"predicate_languages,omitempty" schema:"maxItems=4"`
 	ClauseRequires     map[string]string `json:"clause_capabilities,omitempty" schema:"maxProperties=4"`
 	MaxSourcePrefixes  int               `json:"max_source_prefixes,omitempty"`
+	Body               *BodyCapability   `json:"body,omitempty"`
 }
 
 // Limits publishes query and payload bounds.
@@ -115,7 +116,7 @@ var LocalFoundationCapabilities = []CapabilityEntry{
 	{ID: "actions.gateway_policy_exemption", Area: "actions", Status: StatusImplemented, Note: "Owned exception to one specific Sentry deny policy; never bypasses downstream controls."},
 	{ID: "actions.impact_preview", Area: "actions", Status: StatusImplemented, Note: "Platform-computed impact over recent observations and operator-labeled samples with insufficient/stale states."},
 	{ID: "actions.http_probe_verification", Area: "actions", Status: StatusImplemented, Note: "Independent signed HTTP probes through the gateway listener verify applied policies; probes are never forwarded upstream."},
-	{ID: "actions.body_content_patch", Area: "actions", Status: StatusUnavailable, Note: "Body-content virtual patches are not implemented (E02)."},
+	{ID: "actions.body_content_patch", Area: "actions", Status: StatusImplemented, Note: "Request-predicate v2 body clause (payload_bytes.v1, matcher drost.sentry.body-matcher.v1): up to 8 literals and one bounded RE2 pattern over the first max_inspect_bytes, enforced pre_forward with the prefix held in memory under a bounded wait and memory budget; nothing reaches upstream before the decision. Indeterminate input is denied unless the target allows pass. Needs action.predicate.body and the target's body_inspection."},
 	{ID: "actions.workload_containment", Area: "actions", Status: StatusUnavailable, Note: "Workload/network containment is not implemented (E06)."},
 	{ID: "actions.interim_hold", Area: "actions", Status: StatusUnavailable, Note: "No automatic interim hold is created while escalations are pending."},
 	{ID: "deployment.native_local", Area: "deployment", Status: StatusImplemented, Note: "drostctl local profile lifecycle for native processes on loopback high ports."},
@@ -137,13 +138,32 @@ var LocalFoundationCapabilities = []CapabilityEntry{
 	{ID: "evidence.connection_records", Area: "evidence", Status: StatusImplemented, Note: "Metadata records for connections without HTTP transactions: failed TLS handshakes, refused PROXY senders, invalid PROXY headers, and connections where no request reached a handler. No payload bytes; rate-limited (50/s, burst 200) with the excess counted in a capture gap."},
 	{ID: "detection.qualified_source_grouping", Area: "detection", Status: StatusImplemented, Note: "Incidents and features group by the qualified client identity (peer:<ip> direct, client:<ip> through a trusted proxy); unresolved sources group per connection (unresolved:<connection_id>), never as one source."},
 	{ID: "api.transactions", Area: "api", Status: StatusImplemented, Note: "GET /v1/transactions/{request_id} (manifest: state, segments, gaps) for any grant on the target; verified, audited range reads of committed bytes with evidence.raw_read, including while the transaction is open."},
-	{ID: "api.body_features", Area: "api", Status: StatusImplemented, Note: "Request features (feature_version 2) describe the first 64 KiB of the request body as payload_bytes.v1: traits, content encoding (encoded bodies get no traits), opaque target-scoped handles of the substrings that tripped a trait detector, and application/x-www-form-urlencoded fields (names when safe, value handles; the form adapter is used for features only). Body bytes are never disclosed; raw reads keep evidence.raw_read."},
+	{ID: "api.body_features", Area: "api", Status: StatusImplemented, Note: "Request features (feature_version 2) describe the first 64 KiB of the request body as payload_bytes.v1: traits, content encoding (encoded bodies get none), opaque target-scoped handles of substrings that tripped a trait detector, and urlencoded form fields with value handles (form adapter for features only). Body bytes are never disclosed; raw reads keep evidence.raw_read."},
 	{ID: "actions.source_predicate", Area: "actions", Status: StatusImplemented, Note: "Request-predicate v2 source clause (IPv4 /16-/32, up to 8) over resolved client identities, bound to the target's trust rule and revision; needs action.predicate.source. Unresolved requests never match; verified with signed probes that assume a source."},
 	{ID: "actions.body_streaming_termination", Area: "actions", Status: StatusUnavailable, Note: "Streaming/late-termination body inspection is not implemented; only pre_forward inspection is planned."},
 	{ID: "actions.body_content_decoding", Area: "actions", Status: StatusUnavailable, Note: "No content decoder: a non-identity Content-Encoding is indeterminate for payload_bytes.v1."},
 	{ID: "actions.multi_gateway_rollout", Area: "actions", Status: StatusUnavailable, Note: "E02 EC-11: per-executor rollout under gateway membership, instance fencing."},
 	{ID: "deployment.edge_profiles", Area: "deployment", Status: StatusUnavailable, Note: "E02 EC-12: direct-tls, proxy-v2 and l7-append profiles through drostctl."},
 	{ID: "deployment.emergency_restoration", Area: "deployment", Status: StatusUnavailable, Note: "E02 EC-11: operator-authorized pre-staged fixture restoration path with coverage-loss records."},
+}
+
+// BodyCapability publishes the body clause language and its bounds.
+// MaxPatternCost bounds compiled pattern instructions times
+// max_inspect_bytes; a target's body_inspection and a grant's
+// max_body_inspect_bytes bound max_inspect_bytes further.
+type BodyCapability struct {
+	Representations        []string `json:"representations" schema:"maxItems=4"`
+	Matcher                string   `json:"matcher" schema:"maxLength=64"`
+	InspectionModes        []string `json:"inspection_modes" schema:"maxItems=4"`
+	MaxLiterals            int      `json:"max_literals"`
+	MinLiteralBytes        int      `json:"min_literal_bytes"`
+	MaxLiteralBytes        int      `json:"max_literal_bytes"`
+	MaxPatternBytes        int      `json:"max_pattern_bytes"`
+	MaxPatternInstructions int      `json:"max_pattern_instructions"`
+	MaxPatternRepeat       int      `json:"max_pattern_repeat"`
+	MaxPatternCost         int64    `json:"max_pattern_cost"`
+	MaxInspectBytes        int64    `json:"max_inspect_bytes"`
+	LiteralHandleKinds     []string `json:"literal_handle_kinds" schema:"maxItems=4"`
 }
 
 // ImplementedActions describes action types the platform executes.
@@ -170,6 +190,10 @@ func ImplementedActions() []ActionCapability {
 	if CapabilityStatus("actions.body_content_patch") == StatusImplemented {
 		common.MatchFields = append(common.MatchFields, "body")
 		common.ClauseRequires["body"] = CapBodyPredicate
+		common.Body = &BodyCapability{Representations: []string{RepresentationPayloadBytes}, Matcher: BodyMatcherVersion, InspectionModes: []string{InspectModePreForward},
+			MaxLiterals: MaxBodyLiterals, MinLiteralBytes: MinBodyLiteralBytes, MaxLiteralBytes: MaxBodyLiteralBytes, MaxPatternBytes: MaxBodyPatternBytes,
+			MaxPatternInstructions: MaxBodyPatternInsts, MaxPatternRepeat: MaxBodyPatternRepeat, MaxPatternCost: MaxBodyPatternCost, MaxInspectBytes: CeilingMaxInspectBytes,
+			LiteralHandleKinds: []string{BodyFragmentHandleKind, BodyFormValueHandleKind}}
 	}
 	deny := common
 	deny.Type = ActionRequestDeny

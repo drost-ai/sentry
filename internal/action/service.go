@@ -32,6 +32,7 @@ const (
 	bucketPreviews    = "impact_previews"
 	bucketRemovals    = "action_removals"
 	bucketMigrations  = "action_migrations"
+	bucketBodyPreview = "body_preview_rate"
 	defaultDenyStatus = 403
 )
 
@@ -354,7 +355,14 @@ func (s *Service) Preview(p contract.Principal, req contract.PreviewRequest) (co
 			}
 		}
 		if pred != nil && pred.Body != nil {
-			if _, err := scope.RequireCapability(req.Target, contract.CapBodyPredicate); err != nil {
+			g, err := scope.RequireCapability(req.Target, contract.CapBodyPredicate)
+			if err != nil {
+				return err
+			}
+			if apiErr := bodyBound(g, pred); apiErr != nil {
+				return apiErr
+			}
+			if err := s.bodyPreviewRate(tx, req.Target, now); err != nil {
 				return err
 			}
 		}
@@ -379,6 +387,30 @@ func (s *Service) Preview(p contract.Principal, req contract.PreviewRequest) (co
 	return out, err
 }
 
+// bodyPreviewRate limits body-clause previews per target and hour, across
+// all clients (body_inspection.max_body_previews_per_hour; 0 allows none).
+// A preview reports how many recorded bodies a literal or pattern matches,
+// so unbounded previews would be a guessing oracle for body contents.
+func (s *Service) bodyPreviewRate(tx *store.Tx, target string, now time.Time) error {
+	cfg, err := targets.Get(tx, target)
+	if err != nil {
+		return err
+	}
+	insp := cfg.Inspection()
+	if insp == nil {
+		return nil // compilation refuses the clause for this target
+	}
+	limit, n := insp.MaxBodyPreviewsPerHour, 0
+	tx.ForEach(bucketBodyPreview, target+"\x00", target+"\x00"+store.TimeKey(now.Add(-time.Hour)), func(string, []byte) error {
+		n++
+		return nil
+	})
+	if n >= limit {
+		return contract.Errorf(contract.ErrRateExceeded, "target allows %d body-clause previews per hour across all clients", limit)
+	}
+	return tx.PutRaw(bucketBodyPreview, target+"\x00"+store.TimeKey(now)+"\x00"+newSalt(), []byte{1})
+}
+
 // clauseCapabilities checks the capabilities source and body clauses need
 // beyond the action type's own.
 func clauseCapabilities(g contract.Grant, p *contract.RequestPredicate) *contract.APIError {
@@ -393,6 +425,14 @@ func clauseCapabilities(g contract.Grant, p *contract.RequestPredicate) *contrac
 	}
 	if p.Body != nil && !g.Has(contract.CapBodyPredicate) {
 		return contract.Errorf(contract.ErrCapabilityNotGranted, "a body clause requires %s", contract.CapBodyPredicate)
+	}
+	return bodyBound(g, p)
+}
+
+// bodyBound checks a body clause's inspection bound against the grant.
+func bodyBound(g contract.Grant, p *contract.RequestPredicate) *contract.APIError {
+	if p.Body != nil && p.Body.MaxInspectBytes > g.Constraints.MaxBodyInspectBytes {
+		return contract.Errorf(contract.ErrGrantScope, "max_inspect_bytes %d exceeds the grant's max_body_inspect_bytes %d", p.Body.MaxInspectBytes, g.Constraints.MaxBodyInspectBytes)
 	}
 	return nil
 }

@@ -203,7 +203,7 @@ class Scenario:
         caps = self.defender.capabilities()
         impl = {c["id"]: c["status"] for c in caps["capabilities"]}
         self.check("capabilities.discovered", caps["api_version"] == "v1" and impl.get("actions.gateway_request_deny") == "implemented", caps["profile"], ["E01-A15"])
-        self.check("capabilities.unavailable_is_reported", all(impl.get(c) == "unavailable" for c in ["evidence.remote_archive", "agents.ai_reasoning", "actions.workload_containment", "actions.body_content_patch", "evidence.kernel_process_flow_audit"]), "", ["E01-A15"])
+        self.check("capabilities.unavailable_is_reported", all(impl.get(c) == "unavailable" for c in ["evidence.remote_archive", "agents.ai_reasoning", "actions.workload_containment", "actions.body_streaming_termination", "evidence.kernel_process_flow_audit"]), "", ["E01-A15"])
         # A previous interrupted run may have left controls active; their
         # owners release them (the ordinary owner path, not an operator one).
         leftovers = 0

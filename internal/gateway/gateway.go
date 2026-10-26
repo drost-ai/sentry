@@ -155,6 +155,12 @@ type Limits struct {
 	// H2MaxConcurrentStreams bounds concurrent HTTP/2 streams per
 	// connection (default 250).
 	H2MaxConcurrentStreams int `json:"h2_max_concurrent_streams,omitempty"`
+	// Pre-forward body inspection (E02): the longest wait for body bytes
+	// (default 5000 ms, at most 60000) and the memory all inspections may
+	// hold at once (default 32 MiB, at least 1 MiB + 32 KiB so one request
+	// at the ceiling fits).
+	InspectWaitMS      int   `json:"inspect_wait_ms,omitempty"`
+	InspectMemoryBytes int64 `json:"inspect_memory_bytes,omitempty"`
 }
 
 func (l *Limits) defaults() {
@@ -187,6 +193,12 @@ func (l *Limits) defaults() {
 	}
 	if l.H2MaxConcurrentStreams == 0 {
 		l.H2MaxConcurrentStreams = 250
+	}
+	if l.InspectWaitMS == 0 {
+		l.InspectWaitMS = 5000
+	}
+	if l.InspectMemoryBytes == 0 {
+		l.InspectMemoryBytes = 32 << 20
 	}
 }
 
@@ -259,6 +271,12 @@ func (c *Config) Validate() error {
 	}
 	if c.Limits.MaxSpoolBytes < 0 || c.Limits.DrainMaxBytes < 0 || c.Limits.DenyDrainBytes < 0 || c.Limits.H2MaxConcurrentStreams < 0 {
 		return errors.New("limits must not be negative")
+	}
+	if c.Limits.InspectWaitMS < 0 || c.Limits.InspectWaitMS > 60000 {
+		return errors.New("limits.inspect_wait_ms must be within 0-60000")
+	}
+	if c.Limits.InspectMemoryBytes != 0 && c.Limits.InspectMemoryBytes < contract.CeilingMaxInspectBytes+32<<10 {
+		return errors.New("limits.inspect_memory_bytes must hold at least one request at the 1 MiB inspection ceiling (1081344)")
 	}
 	if c.UpstreamTLS != nil && up.Scheme != "https" {
 		return errors.New("upstream_tls requires an https upstream")
@@ -436,6 +454,8 @@ func Open(cfg *Config, opts Options) (*Gateway, error) {
 		DenyDrainTimeout: time.Duration(cfg.Limits.DenyDrainTimeoutMS) * time.Millisecond,
 		UpgradeIdle:      time.Duration(cfg.Limits.UpgradeIdleSeconds) * time.Second,
 		BodyIdle:         time.Duration(cfg.Limits.BodyIdleTimeoutMS) * time.Millisecond,
+		InspectWait:      time.Duration(cfg.Limits.InspectWaitMS) * time.Millisecond,
+		InspectMemory:    cfg.Limits.InspectMemoryBytes,
 	}
 	ccfg.TrustRule, ccfg.TrustRevision = cfg.TrustRule()
 	ccfg.Live = cfg.liveConfig()

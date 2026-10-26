@@ -19,47 +19,43 @@ func TestUnimplementedEdgeFeaturesFailExplicitly(t *testing.T) {
 	env, _, defender := setup(t, testenv.Options{})
 	traffic(t, env, "/api/search?q=gate")
 	ids := env.WaitObservations(1, 10*time.Second)
-	for name, tc := range map[string]struct {
-		capability string
-		run        func() reply
-	}{
-		"preview body clause": {"actions.body_content_patch", func() reply {
-			return defender.do("POST", "/v1/actions/preview", contract.PreviewRequest{Type: contract.ActionRequestDeny, Target: "demo-web",
-				Deny: &contract.RequestPredicate{Route: &contract.RouteSelector{RouteID: "search"}, Body: &contract.BodyClause{Representation: contract.RepresentationPayloadBytes, Literals: []contract.BodyLiteral{{Text: "evil"}}, MaxInspectBytes: 1024}}})
-		}},
-	} {
-		r := tc.run()
-		if r.Status != 501 || r.code() != contract.ErrCapabilityUnavailable {
-			t.Errorf("%s: %d %s", name, r.Status, r.Body)
-		}
-		var body contract.ErrorBody
-		json.Unmarshal(r.Body, &body)
-		if body.Error.Details["capability"] != tc.capability {
-			t.Errorf("%s: details %v", name, body.Error.Details)
-		}
+
+	// Executor-ack v2 (per-instance rollout, EC-11) is not in this build.
+	executor := caller{t, env.PlatformURL(), env.Tokens["gw-1-executor"]}
+	ack := contract.ExecutorAck{Format: contract.FormatExecutorAckV2, Target: "demo-web", SetRevision: 1, AppliedAt: time.Now().UTC(), GatewayClock: time.Now().UTC(), Results: []contract.PolicyApplyResult{},
+		Instance: &contract.ExecutorInstance{Lineage: "aaaaaaaaaaaaaaaaaaaaaaaaaa", Counter: 1}, TrustRule: contract.DirectTrustRule, TrustRevision: 1}
+	r := executor.do("POST", "/v1/executor/acks", ack)
+	var body contract.ErrorBody
+	json.Unmarshal(r.Body, &body)
+	if r.Status != 501 || r.code() != contract.ErrCapabilityUnavailable || body.Error.Details["capability"] != "actions.multi_gateway_rollout" {
+		t.Errorf("executor-ack v2: %d %s", r.Status, r.Body)
 	}
 
-	// Source clauses are implemented (EC-04); without the clause capability
-	// the grant refuses them.
+	// Source (EC-04) and body (EC-08/EC-09) clauses are implemented; without
+	// the clause capability the grant refuses them, to preview as to act.
 	if r := defender.do("POST", "/v1/actions/preview", contract.PreviewRequest{Type: contract.ActionRequestDeny, Target: "demo-web",
 		Deny: &contract.RequestPredicate{Source: &contract.SourceClause{CIDRs: []string{"192.0.2.7/32"}}}}); r.code() != contract.ErrCapabilityNotGranted {
 		t.Errorf("preview source clause without action.predicate.source: %d %s", r.Status, r.Body)
 	}
+	bodyClause := &contract.BodyClause{Representation: contract.RepresentationPayloadBytes, Literals: []contract.BodyLiteral{{Text: "evil"}}, MaxInspectBytes: 1024}
+	if r := defender.do("POST", "/v1/actions/preview", contract.PreviewRequest{Type: contract.ActionRequestDeny, Target: "demo-web",
+		Deny: &contract.RequestPredicate{Route: &contract.RouteSelector{RouteID: "search"}, Body: bodyClause}}); r.code() != contract.ErrCapabilityNotGranted {
+		t.Errorf("preview body clause without action.predicate.body: %d %s", r.Status, r.Body)
+	}
 
-	// A v2 action request with a body clause is refused before anything is
-	// installed; the refusal is a persisted denial, as for any denial.
+	// A body action under a grant without the clause capability is refused
+	// before anything is installed; the refusal is a persisted denial.
 	var grants contract.GrantList
 	defender.do("GET", "/v1/grants", nil).into(t, &grants)
 	g := grants.Grants[0]
 	req := contract.ActionRequest{Format: contract.FormatActionRequestV2, Type: contract.ActionRequestDeny, Target: "demo-web", Mode: contract.ModeEnforce,
 		DurationSeconds: 60, GrantID: g.GrantID, GrantRevision: g.Revision, PreviewID: contract.NewID("ip"), Citations: contract.Citations{EvidenceIDs: ids[:1]},
 		Reason: "gate test", IdempotencyKey: "e02-gate-0001", AgentName: "gate", AgentVersion: "1",
-		Deny: &contract.RequestPredicate{Route: &contract.RouteSelector{RouteID: "search"}, Body: &contract.BodyClause{Representation: contract.RepresentationPayloadBytes, Literals: []contract.BodyLiteral{{Text: "evil"}}, MaxInspectBytes: 1024}}}
-	if r := defender.do("POST", "/v1/actions", req); r.code() != contract.ErrCapabilityUnavailable {
-		t.Fatalf("v2 body action: %d %s", r.Status, r.Body)
+		Deny: &contract.RequestPredicate{Route: &contract.RouteSelector{RouteID: "search"}, Body: bodyClause}}
+	if r := defender.do("POST", "/v1/actions", req); r.code() != contract.ErrCapabilityNotGranted {
+		t.Fatalf("v2 body action without the capability: %d %s", r.Status, r.Body)
 	}
 	var set contract.PolicySet
-	executor := caller{t, env.PlatformURL(), env.Tokens["gw-1-executor"]}
 	executor.do("GET", "/v1/executor/policy-set?after=0&wait=0", nil).into(t, &set)
 	if len(set.Policies) != 0 {
 		t.Fatalf("a refused body action installed %d policies", len(set.Policies))
@@ -68,17 +64,21 @@ func TestUnimplementedEdgeFeaturesFailExplicitly(t *testing.T) {
 	admin := caller{t, env.PlatformURL(), env.AdminToken}
 	spec := contract.GrantSpec{Principal: env.Principals["defender-2"].PrincipalID, Targets: []string{"demo-web"},
 		Capabilities: []string{contract.CapRequestDeny, contract.CapBodyPredicate}, Modes: []string{contract.ModeEnforce}, Constraints: constraints()}
+	if r := admin.do("POST", "/v1/admin/grants", spec); r.code() != contract.ErrSchemaViolation && r.code() != contract.ErrInvalidRequest {
+		t.Errorf("body grant without max_body_inspect_bytes: %d %s", r.Status, r.Body)
+	}
 	spec.Constraints.MaxBodyInspectBytes = 4096
-	if r := admin.do("POST", "/v1/admin/grants", spec); r.code() != contract.ErrCapabilityUnavailable {
+	if r := admin.do("POST", "/v1/admin/grants", spec); r.Status != 200 && r.Status != 201 {
 		t.Errorf("grant with action.predicate.body: %d %s", r.Status, r.Body)
 	}
 	var cfg contract.TargetConfig
 	env.AdminClient().Do(context.Background(), "GET", "/v1/admin/targets/demo-web", nil, &cfg)
 	cfg.Format = contract.FormatTargetConfigV2
 	cfg.BodyInspection = &contract.BodyInspectionPolicy{MaxInspectBytes: 4096}
-	if r := admin.do("PUT", "/v1/admin/targets/demo-web", cfg); r.code() != contract.ErrCapabilityUnavailable {
+	if r := admin.do("PUT", "/v1/admin/targets/demo-web", cfg); r.Status != 200 {
 		t.Errorf("target config with body inspection: %d %s", r.Status, r.Body)
 	}
+	env.AdminClient().Do(context.Background(), "GET", "/v1/admin/targets/demo-web", nil, &cfg)
 	// A proxy trust rule is implemented (EC-03) and accepted.
 	cfg.BodyInspection = nil
 	cfg.ClientIdentity = &contract.TrustPolicy{RuleID: "edge-proxy", Revision: 1, Profile: contract.TrustProxyV2, TrustedSenders: []string{"192.0.2.0/24"}}

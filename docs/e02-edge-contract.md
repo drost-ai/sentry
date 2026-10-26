@@ -296,6 +296,18 @@ fails visibly; nothing installs a partial predicate.
   the buffered prefix and the remainder are forwarded.
 - `streaming` / late termination: **unavailable** in E02.
 
+Each body request reserves its bound (plus one 32 KiB read) from the
+gateway-wide inspection memory before reading; a request that does not fit
+is not read and its body clauses are indeterminate
+(`inspection_resources_exhausted`). The inspection record names why reading
+stopped: `end_of_body`, `limit_reached`, `deadline`, `client_aborted`,
+`resources_exhausted` or `not_read`. Impact previews use the same matcher
+over recorded body prefixes under a per-preview read (64 MiB) and matching
+cost (2^27 instruction-bytes) budget; anything beyond is indeterminate.
+Body-clause previews are limited per target and hour
+(`body_inspection.max_body_previews_per_hour`) so they are not a guessing
+oracle for body contents.
+
 No model is called in the request path; policies are evaluated locally from
 the installed set. Observe/simulate modes and pending escalations create no
 hidden holds.
