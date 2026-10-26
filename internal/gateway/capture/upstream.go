@@ -320,6 +320,9 @@ func NewReceiptVerifier(secret []byte, required bool) *ReceiptVerifier {
 	return &ReceiptVerifier{secret: secret, required: required, now: time.Now, seen: map[string]time.Time{}}
 }
 
+// receiptFields are the fields a receipt carries.
+var receiptFields = map[string]bool{"id": true, "backend": true, "pod_uid": true, "ts": true, "mac": true}
+
 // ReceiptMaxAge bounds a receipt's timestamp skew.
 const ReceiptMaxAge = 60 * time.Second
 
@@ -350,8 +353,10 @@ func (v *ReceiptVerifier) Verify(target, requestID string, attempt int, h http.H
 		return &contract.IngressReceipt{State: contract.ReceiptInvalid, Reason: "malformed"}
 	}
 	for _, p := range parts[1:] {
+		// Exactly the authenticated fields, each once: an unknown, empty
+		// or repeated key is not covered by the MAC and is refused.
 		k, val, ok := strings.Cut(p, "=")
-		if !ok || fields[k] != "" {
+		if _, dup := fields[k]; !ok || dup || !receiptFields[k] {
 			return &contract.IngressReceipt{State: contract.ReceiptInvalid, Reason: "malformed"}
 		}
 		fields[k] = val

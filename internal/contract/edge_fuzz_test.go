@@ -1,0 +1,86 @@
+package contract
+
+import (
+	"encoding/binary"
+	"encoding/json"
+	"reflect"
+	"testing"
+)
+
+// FuzzDecodeEdgeDocuments: the E02 documents decode without panicking; an
+// accepted document passes its own schema and decodes again after
+// re-encoding.
+func FuzzDecodeEdgeDocuments(f *testing.F) {
+	for _, s := range []string{
+		`{"format":"drost.sentry.gateway-membership.v1","target":"demo-web","generation":1,"gateways":[{"name":"gw-1","executor":"pr_aaaaaaaaaaaaaaaaaaaaaaaaaa"}],"updated_at":"2026-01-01T00:00:00Z"}`,
+		`{"gateways":["gw-1"],"reason":"r","duration_seconds":60}`,
+		`{"format":"drost.sentry.executor-ack.v2","target":"t","set_revision":1,"applied_at":"2026-01-01T00:00:00Z","gateway_clock":"2026-01-01T00:00:00Z","results":[],"instance":{"lineage":"aaaaaaaaaaaaaaaaaaaaaaaaaa","counter":1},"trust_rule":"r","trust_revision":1}`,
+		`{"format":"drost.sentry.endpoint-snapshot.v1","target":"demo-web","revision":1,"generated_at":"2026-01-01T00:00:00Z","endpoints":[{"id":"a","address":"127.0.0.1:1","ready":true}]}`,
+		`[`,
+	} {
+		f.Add(uint8(0), []byte(s))
+	}
+	types := []reflect.Type{reflect.TypeOf(GatewayMembership{}), reflect.TypeOf(EmergencyRestorationRequest{}), reflect.TypeOf(ExecutorAck{}),
+		reflect.TypeOf(EndpointSnapshot{}), reflect.TypeOf(ActionRequest{}), reflect.TypeOf(ProducerRecord{}), reflect.TypeOf(TargetConfig{})}
+	f.Fuzz(func(t *testing.T, kind uint8, data []byte) {
+		typ := types[int(kind)%len(types)]
+		v := reflect.New(typ)
+		if err := DecodeBytes(data, v.Interface()); err != nil {
+			return
+		}
+		if vs := ValidateDocument(v.Elem().Interface()); len(vs) > 0 {
+			t.Fatalf("accepted %s fails its own schema: %v", typ, vs)
+		}
+		out, err := json.Marshal(v.Interface())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := DecodeBytes(out, reflect.New(typ).Interface()); err != nil {
+			t.Fatalf("re-encoded %s refused: %v", typ, err)
+		}
+	})
+}
+
+// FuzzPartManifest: a manifest validate accepts lists its segments in index
+// order, each starting where the previous segment or gap ended, so the
+// segments and gaps tile [0, end) without overlap.
+func FuzzPartManifest(f *testing.F) {
+	f.Add([]byte{0, 0, 0, 10, 0, 10, 0, 5, 1, 15, 0, 5})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		m := PartManifest{Part: PartRequestBody}
+		for len(data) >= 4 {
+			isGap := data[0]&1 == 1
+			off := int64(binary.BigEndian.Uint16(data[0:2]) >> 1)
+			length := int64(binary.BigEndian.Uint16(data[2:4]))
+			data = data[4:]
+			if isGap {
+				m.Gaps = append(m.Gaps, ByteRange{Offset: off, Length: length})
+			} else {
+				m.Segments = append(m.Segments, SegmentRef{Sequence: 1, Index: len(m.Segments), Offset: off, Length: length})
+			}
+		}
+		if m.validate() != nil {
+			return
+		}
+		covered := map[int64]bool{}
+		mark := func(off, length int64) {
+			for i := off; i < off+length && length < 1<<16; i++ {
+				if covered[i] {
+					t.Fatalf("byte %d covered twice in %+v", i, m)
+				}
+				covered[i] = true
+			}
+		}
+		for _, s := range m.Segments {
+			mark(s.Offset, s.Length)
+		}
+		for _, g := range m.Gaps {
+			mark(g.Offset, g.Length)
+		}
+		for i := int64(0); i < int64(len(covered)); i++ {
+			if !covered[i] {
+				t.Fatalf("byte %d not covered in %+v", i, m)
+			}
+		}
+	})
+}
