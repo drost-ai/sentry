@@ -165,7 +165,7 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `actions.body_streaming_termination` | actions | unavailable | Streaming/late-termination body inspection is not implemented; only pre_forward inspection is planned. |
 | `actions.body_content_decoding` | actions | unavailable | No content decoder: a non-identity Content-Encoding is indeterminate for payload_bytes.v1. |
 | `actions.multi_gateway_rollout` | actions | implemented | Per-executor rollout under admin-managed gateway membership: applied only when every eligible executor acknowledged, reverted only when every one removed, verified through every member; executor-ack v2 fenced by instance and generation. A local correctness fixture, not control-plane HA. |
-| `deployment.edge_profiles` | deployment | unavailable | E02 EC-12: direct-tls, proxy-v2 and l7-append profiles through drostctl. |
+| `deployment.edge_profiles` | deployment | implemented | drostctl local-profile v2: direct-tls, proxy-v2 and l7-append (native; proxies are fixture simulations) and direct-tls in Compose with two client containers at declared addresses; plans show TLS, trust, protocol, inspection, recovery and bypass posture and bind certificate digests; verify checks those properties. |
 | `deployment.emergency_restoration` | deployment | implemented | Operator-authorized restoration around failed gateways: the platform records the coverage loss and signs an activation that a pre-staged path verifies (exercised with a local edge load balancer fixture, a simulation). Traffic on the path is not observed or enforced by Sentry. |
 
 ## Schema formats

@@ -161,8 +161,32 @@ func printPlan(w io.Writer, plan *localctl.Plan) {
 		}
 		sort.Strings(names)
 		for _, name := range names {
-			fmt.Fprintf(w, "executes %s sha256:%s\n", name, set[name][:16])
+			verb, digest := "executes", set[name]
+			if strings.HasPrefix(name, "tls_") {
+				verb = "binds"
+			}
+			if len(digest) == 64 {
+				digest = "sha256:" + digest[:16]
+			}
+			fmt.Fprintf(w, "%s %s %s\n", verb, name, digest)
 		}
+	}
+	if e := plan.Edge; e != nil {
+		fmt.Fprintf(w, "edge profile %s; clients connect to %s\n", e.Profile, e.ClientsConnect)
+		for _, section := range []struct {
+			name string
+			m    any
+		}{{"tls", e.TLS}, {"trust", e.Trust}, {"protocols", e.Protocols}, {"body inspection", e.Inspection}, {"two-source", e.TwoSource}} {
+			data, _ := json.Marshal(section.m)
+			if string(data) != "null" && string(data) != "{}" {
+				fmt.Fprintf(w, "  %s: %s\n", section.name, data)
+			}
+		}
+		fmt.Fprintf(w, "  capture failure policy: %s; live publication: %s\n", e.CaptureFailure, e.Live)
+		for _, r := range e.Recovery {
+			fmt.Fprintf(w, "  recovery: %s\n", r)
+		}
+		fmt.Fprintf(w, "  bypass: %s\n", e.Bypass)
 	}
 	for _, pp := range plan.Processes {
 		fmt.Fprintf(w, "process %s: %s %s (listen %s)\n", pp.Name, pp.Binary, strings.Join(pp.Args, " "), strings.Join(pp.Listen, ","))

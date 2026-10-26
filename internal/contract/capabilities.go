@@ -143,7 +143,7 @@ var LocalFoundationCapabilities = []CapabilityEntry{
 	{ID: "actions.body_streaming_termination", Area: "actions", Status: StatusUnavailable, Note: "Streaming/late-termination body inspection is not implemented; only pre_forward inspection is planned."},
 	{ID: "actions.body_content_decoding", Area: "actions", Status: StatusUnavailable, Note: "No content decoder: a non-identity Content-Encoding is indeterminate for payload_bytes.v1."},
 	{ID: "actions.multi_gateway_rollout", Area: "actions", Status: StatusImplemented, Note: "Per-executor rollout under admin-managed gateway membership: applied only when every eligible executor acknowledged, reverted only when every one removed, verified through every member; executor-ack v2 fenced by instance and generation. A local correctness fixture, not control-plane HA."},
-	{ID: "deployment.edge_profiles", Area: "deployment", Status: StatusUnavailable, Note: "E02 EC-12: direct-tls, proxy-v2 and l7-append profiles through drostctl."},
+	{ID: "deployment.edge_profiles", Area: "deployment", Status: StatusImplemented, Note: "drostctl local-profile v2: direct-tls, proxy-v2 and l7-append (native; proxies are fixture simulations) and direct-tls in Compose with two client containers at declared addresses; plans show TLS, trust, protocol, inspection, recovery and bypass posture and bind certificate digests; verify checks those properties."},
 	{ID: "deployment.emergency_restoration", Area: "deployment", Status: StatusImplemented, Note: "Operator-authorized restoration around failed gateways: the platform records the coverage loss and signs an activation that a pre-staged path verifies (exercised with a local edge load balancer fixture, a simulation). Traffic on the path is not observed or enforced by Sentry."},
 }
 

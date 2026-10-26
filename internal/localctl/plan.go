@@ -64,13 +64,22 @@ type Addresses struct {
 // Addresses computes the addresses for the profile's mode.
 func (p *Profile) Addresses() Addresses {
 	a := Addresses{HostPlatformURL: "http://" + p.Platform.Listen, HostGatewayURL: "http://" + p.Gateway.Listen, HostIntrospectURL: "http://" + p.Fixture.IntrospectionListen}
+	scheme := "http://"
+	if e := p.edge(); e != nil && e.TLS != nil {
+		scheme = "https://"
+		a.HostGatewayURL = scheme + p.Gateway.Listen
+	}
 	if p.Mode == ModeCompose {
 		a.PlatformListen, a.GatewayListen, a.FixtureListen, a.IntrospectListen = "0.0.0.0:18080", "0.0.0.0:18443", "0.0.0.0:18081", "0.0.0.0:18082"
-		a.PlatformURL, a.UpstreamURL, a.ProbeURL = "http://platform:18080", "http://fixture:18081", "http://gateway:18443"
+		a.PlatformURL, a.UpstreamURL, a.ProbeURL = "http://platform:18080", "http://fixture:18081", scheme+"gateway:18443"
 		return a
 	}
 	a.PlatformListen, a.GatewayListen, a.FixtureListen, a.IntrospectListen = p.Platform.Listen, p.Gateway.Listen, p.Fixture.Listen, p.Fixture.IntrospectionListen
-	a.PlatformURL, a.UpstreamURL, a.ProbeURL = "http://"+p.Platform.Listen, "http://"+p.Fixture.Listen, "http://"+p.Gateway.Listen
+	a.PlatformURL, a.UpstreamURL, a.ProbeURL = "http://"+p.Platform.Listen, "http://"+p.Fixture.Listen, scheme+p.Gateway.Listen
+	if e := p.edge(); e != nil && e.Proxy != nil {
+		// Verification probes arrive the way clients do: through the proxy.
+		a.ProbeURL = "http://" + e.Proxy.Listen
+	}
 	return a
 }
 
@@ -89,6 +98,14 @@ func (p *Profile) PlatformConfig() map[string]any {
 		// network gateway address.
 		cfg["allow_non_loopback_listen"] = true
 		cfg["admin_allow_non_loopback"] = true
+	}
+	if e := p.edge(); e != nil {
+		if e.TLS != nil {
+			cfg["probe_ca_file"] = "../secrets/platform/edge-ca.pem"
+		}
+		if e.Recovery.EmergencyKey {
+			cfg["emergency_key_file"] = "../secrets/platform/emergency.key"
+		}
 	}
 	return cfg
 }
@@ -109,6 +126,9 @@ func (p *Profile) GatewayConfig() map[string]any {
 	if p.Mode == ModeCompose {
 		cfg["allow_non_loopback_listen"] = true
 		cfg["allow_non_loopback_upstream"] = true
+	}
+	if p.edge() != nil {
+		return p.gatewayConfigV2(cfg, a)
 	}
 	return cfg
 }
@@ -146,13 +166,15 @@ type Plan struct {
 	Artifacts     map[string]string `json:"artifacts,omitempty"`
 	// ComposeManifest is the generated manifest start runs, verbatim, so
 	// the reviewed plan shows every service, privilege, mount and port.
-	ComposeManifest json.RawMessage   `json:"compose_manifest,omitempty"`
-	StateDir        string            `json:"state_dir"`
-	Resources       []PlannedResource `json:"resources"`
-	Processes       []PlannedProcess  `json:"processes"`
-	Reconcile       []string          `json:"reconcile_at_start"`
-	Unsupported     []string          `json:"not_performed"`
-	Digest          string            `json:"digest"`
+	ComposeManifest json.RawMessage `json:"compose_manifest,omitempty"`
+	// Edge (v2 profiles) is the edge posture the plan installs.
+	Edge        *EdgePlan         `json:"edge,omitempty"`
+	StateDir    string            `json:"state_dir"`
+	Resources   []PlannedResource `json:"resources"`
+	Processes   []PlannedProcess  `json:"processes"`
+	Reconcile   []string          `json:"reconcile_at_start"`
+	Unsupported []string          `json:"not_performed"`
+	Digest      string            `json:"digest"`
 }
 
 func fileDigest(path string) (string, error) {
@@ -189,6 +211,9 @@ func (p *Profile) files() map[string][]byte {
 	if p.Mode == ModeCompose {
 		files[composeFile(p)] = renderComposeManifest(p)
 	}
+	if e := p.edge(); e != nil && e.Recovery.EmergencyKey {
+		files[filepath.Join(l.SecretsPlatform, "emergency.key")] = nil
+	}
 	return files
 }
 
@@ -215,6 +240,16 @@ func BuildPlan(p *Profile) (*Plan, error) {
 		}
 		plan.Artifacts = artifacts
 		plan.ComposeManifest = renderComposeManifest(p)
+	}
+	if p.edge() != nil {
+		var tlsArtifacts map[string]string
+		plan.Edge, tlsArtifacts = p.edgePlan()
+		if len(tlsArtifacts) > 0 && plan.Artifacts == nil {
+			plan.Artifacts = map[string]string{}
+		}
+		for k, v := range tlsArtifacts {
+			plan.Artifacts[k] = v
+		}
 	}
 	for _, d := range p.Layout().dirs() {
 		action := "create"
@@ -255,8 +290,9 @@ func BuildPlan(p *Profile) (*Plan, error) {
 			{Name: "fixture", Binary: filepath.Join(p.Bins(), "sentry-fixture"), Args: []string{"serve", "-listen", a.FixtureListen, "-introspection-listen", a.IntrospectListen}, Listen: []string{a.FixtureListen, a.IntrospectListen}},
 			{Name: "gateway", Binary: filepath.Join(p.Bins(), "sentry-gateway"), Args: []string{"serve", "-config", filepath.Join(l.Config, "gateway.json")}, Listen: []string{a.GatewayListen}},
 		}
+		plan.Processes = append(plan.Processes, p.edgeProcesses()...)
 	} else {
-		plan.Processes = []PlannedProcess{{Name: "compose", Binary: "docker", Args: []string{"compose", "--project-name", ComposeProject, "-f", composeFile(p), "--env-file", os.DevNull, "up", "-d", "--build"}, Listen: []string{p.Platform.Listen, p.Gateway.Listen, p.Fixture.IntrospectionListen}}}
+		plan.Processes = []PlannedProcess{{Name: "compose", Binary: "docker", Args: []string{"compose", "--project-name", p.composeProject(), "-f", composeFile(p), "--env-file", os.DevNull, "up", "-d", "--build"}, Listen: []string{p.Platform.Listen, p.Gateway.Listen, p.Fixture.IntrospectionListen}}}
 	}
 	plan.Reconcile = []string{
 		"principal " + p.Gateway.Producer + "-producer (producer, target " + p.Target.ID + ")",
@@ -271,6 +307,10 @@ func BuildPlan(p *Profile) (*Plan, error) {
 		plan.Reconcile = append(plan.Reconcile, item)
 	}
 	plan.Unsupported = []string{"no host firewall, systemd, DNS, certificate or cloud changes", "no changes to other Docker networks or containers", "no Kubernetes resources"}
+	if p.edge() != nil {
+		plan.Unsupported = append(plan.Unsupported, "no ACME or certificate management (local_ca is a local test CA)", "HTTP/3, h2c and IPv6 are not offered or qualified",
+			"proxy fixtures are simulations; no provider load balancer, CDN or ingress is configured")
+	}
 	plan.Digest = planDigest(plan)
 	return plan, nil
 }
@@ -394,11 +434,15 @@ func Apply(p *Profile, reviewed *Plan, out io.Writer) (*Plan, error) {
 			return nil, err
 		}
 	}
-	for _, k := range []struct{ path, purpose string }{
+	keys := []struct{ path, purpose string }{
 		{filepath.Join(l.SecretsPlatform, "platform.key"), "platform-evidence"},
 		{filepath.Join(l.SecretsGateway, "spool.key"), "gateway-spool"},
 		{filepath.Join(l.SecretsPlatform, "probe.key"), "verification-probe"},
-	} {
+	}
+	if e := p.edge(); e != nil && e.Recovery.EmergencyKey {
+		keys = append(keys, struct{ path, purpose string }{filepath.Join(l.SecretsPlatform, "emergency.key"), "emergency-activation"})
+	}
+	for _, k := range keys {
 		if _, err := os.Stat(k.path); errors.Is(err, os.ErrNotExist) {
 			if _, err := seal.GenerateKeyFile(k.path, k.purpose); err != nil {
 				return nil, err
@@ -420,6 +464,9 @@ func Apply(p *Profile, reviewed *Plan, out io.Writer) (*Plan, error) {
 			return nil, err
 		}
 		created("key", probeDst)
+	}
+	if err := p.applyEdge(created); err != nil {
+		return nil, err
 	}
 	adminToken := filepath.Join(l.SecretsClients, "admin.token")
 	adminDigest := filepath.Join(l.SecretsPlatform, "admin.token.sha256")
@@ -455,6 +502,13 @@ func Apply(p *Profile, reviewed *Plan, out io.Writer) (*Plan, error) {
 			created("config", path)
 		} else {
 			fmt.Fprintf(out, "  updated config %s\n", path)
+		}
+	}
+	if p.edge() != nil {
+		// Generated TLS material now exists: record its digests, so a later
+		// change to it is drift.
+		if plan, err = BuildPlan(p); err != nil {
+			return nil, err
 		}
 	}
 	owned.ProfileDigest, owned.PlanDigest, owned.AppliedAt, owned.Binaries, owned.Artifacts, owned.Mode = p.Digest(), plan.Digest, time.Now().UTC(), plan.Binaries, plan.Artifacts, p.Mode

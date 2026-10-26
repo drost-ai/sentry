@@ -60,5 +60,5 @@ instead of being accepted and ignored.
 | Actions | `actions.multi_gateway_rollout` | implemented | EC-11: per-executor rollout under gateway membership ([gateway policies](gateway-policies.md#multi-gateway-rollout-e02)) |
 | Actions | `actions.body_streaming_termination`, `actions.body_content_decoding` | unavailable | Not in E02 |
 | Deployment | `deployment.emergency_restoration` | implemented | EC-11: operator-authorized restoration path with coverage-loss records (local load balancer fixture) |
-| Deployment | `deployment.edge_profiles` | unavailable | EC-12 |
+| Deployment | `deployment.edge_profiles` | implemented | EC-12: drostctl edge profiles ([edge deployment](edge-deployment.md)) |
 

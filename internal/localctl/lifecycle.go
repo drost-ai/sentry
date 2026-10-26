@@ -19,8 +19,17 @@ import (
 	"github.com/drost-ai/sentry/internal/contract"
 )
 
-// ComposeProject is the only Compose project drostctl manages.
+// ComposeProject is the Compose project of v1 profiles. A v2 profile's
+// project is named after its installation (composeProject), so E02 fixtures
+// never touch an E01 project or anything else on the host.
 const ComposeProject = "drost-sentry-dev"
+
+func (p *Profile) composeProject() string {
+	if p.edge() != nil {
+		return "drost-sentry-" + p.Installation
+	}
+	return ComposeProject
+}
 
 func (p *Profile) adminClient() (*apiclient.Client, error) {
 	token, err := apiclient.ReadTokenFile(filepath.Join(p.Layout().SecretsClients, "admin.token"))
@@ -221,6 +230,11 @@ func Start(p *Profile, out io.Writer) error {
 			return err
 		}
 	}
+	for _, pp := range p.edgeProcesses() {
+		if _, err := startProcess(p, pp, out); err != nil {
+			return err
+		}
+	}
 	fmt.Fprintf(out, "foundation running (%s elapsed)\n", time.Since(start).Round(time.Millisecond))
 	return nil
 }
@@ -231,7 +245,10 @@ func Stop(p *Profile, out io.Writer) error {
 		return composeRun(p, out, "down")
 	}
 	l := p.Layout()
-	for _, name := range []string{"gateway", "fixture", "platform"} {
+	for _, name := range []string{"proxy", "gateway", "fixture", "platform"} {
+		if name == "proxy" && len(p.edgeProcesses()) == 0 {
+			continue
+		}
 		if err := stopProcess(l, name, out); err != nil {
 			return err
 		}
@@ -257,6 +274,9 @@ type StatusReport struct {
 func Status(p *Profile) (StatusReport, error) {
 	r := StatusReport{Installation: p.Installation, Mode: p.Mode, BinaryDrift: []string{}, ArtifactDrift: []string{},
 		Limits: []string{"local profile only: loopback listeners, local_only evidence (no archive), no HTTP/2 or HTTP/3, no kernel/workload sensors"}}
+	if e := p.edge(); e != nil {
+		r.Limits = []string{"local edge profile " + e.Kind + ": loopback or private Compose network only, local_only evidence (no archive), no HTTP/3, h2c or IPv6, proxy fixtures are simulations, no kernel/workload sensors"}
+	}
 	owned, err := LoadOwned(p)
 	if err != nil {
 		return r, err
@@ -309,10 +329,22 @@ func Verify(p *Profile, reader string) (VerifyReport, error) {
 	a := p.Addresses()
 	marker := fmt.Sprintf("drostctl-verify-%d", time.Now().UnixNano())
 	since := time.Now().UTC().Add(-time.Second)
-	req, _ := http.NewRequest("GET", a.HostGatewayURL+"/api/search?q=drostctl-verify", nil)
+	clientURL := a.HostGatewayURL
+	gc := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}}
+	if e := p.edge(); e != nil {
+		// Requests go the way the profile's clients connect.
+		if e.Proxy != nil {
+			clientURL = "http://" + e.Proxy.Listen
+		}
+		var err error
+		if gc, err = p.edgeClient(e.TLS != nil && e.TLS.ClientAuth == "require"); err != nil {
+			return rep, err
+		}
+	}
+	req, _ := http.NewRequest("GET", clientURL+"/api/search?q=drostctl-verify", nil)
 	req.Header.Set("X-Fixture-Marker", marker)
 	hc := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}}
-	resp, err := hc.Do(req)
+	resp, err := gc.Do(req)
 	rep.Checks["gateway_forwarded"] = err == nil && resp.StatusCode < 500
 	if err == nil {
 		io.Copy(io.Discard, resp.Body)
@@ -346,6 +378,9 @@ func Verify(p *Profile, reader string) (VerifyReport, error) {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+	if p.edge() != nil {
+		p.verifyEdge(&rep, c, io.Discard)
+	}
 	rep.Passed = true
 	for _, ok := range rep.Checks {
 		rep.Passed = rep.Passed && ok
@@ -375,10 +410,10 @@ func Recover(p *Profile, op, reason string, setRevision uint64) (contract.Recove
 func composeRun(p *Profile, out io.Writer, args ...string) error {
 	// The manifest has no interpolation; an empty env file keeps Compose
 	// from reading a .env file in the project directory.
-	full := append([]string{"compose", "--project-name", ComposeProject, "-f", composeFile(p), "--env-file", os.DevNull}, args...)
+	full := append([]string{"compose", "--project-name", p.composeProject(), "-f", composeFile(p), "--env-file", os.DevNull}, args...)
 	cmd := exec.Command("docker", full...)
 	cmd.Stdout, cmd.Stderr = out, out
-	cmd.Env = append(composeEnviron(os.Environ()), "COMPOSE_PROJECT_NAME="+ComposeProject)
+	cmd.Env = append(composeEnviron(os.Environ()), "COMPOSE_PROJECT_NAME="+p.composeProject())
 	return cmd.Run()
 }
 
@@ -405,6 +440,9 @@ func composeStart(p *Profile, out io.Writer, start time.Time) error {
 	if err := exec.Command("docker", "compose", "version").Run(); err != nil {
 		return fmt.Errorf("docker compose is not available: %w", err)
 	}
+	if err := p.subnetPreflight(); err != nil {
+		return err
+	}
 	if err := composeRun(p, out, "up", "-d", "--build", "platform", "fixture"); err != nil {
 		return err
 	}
@@ -414,9 +452,17 @@ func composeStart(p *Profile, out io.Writer, start time.Time) error {
 	if err := composeRun(p, out, "up", "-d", "gateway"); err != nil {
 		return err
 	}
+	hc := &http.Client{Timeout: time.Second, Transport: &http.Transport{Proxy: nil}}
+	if p.edge() != nil {
+		var err error
+		if hc, err = p.edgeClient(false); err != nil {
+			return err
+		}
+		hc.Timeout = time.Second
+	}
 	deadline := time.Now().Add(30 * time.Second)
 	for {
-		resp, err := (&http.Client{Timeout: time.Second, Transport: &http.Transport{Proxy: nil}}).Get(p.Addresses().HostGatewayURL + "/healthz")
+		resp, err := hc.Get(p.Addresses().HostGatewayURL + "/healthz")
 		if err == nil {
 			resp.Body.Close()
 			break
