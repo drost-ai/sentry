@@ -46,7 +46,7 @@ func TestBodyFeatures(t *testing.T) {
 	post(t, env, "/upload", "application/json", gz.Bytes(), "Content-Encoding", "gzip")
 	long := strings.Repeat("field=valuevalue&", 5000) // 85,000 bytes: past the 64 KiB projection bound
 	post(t, env, "/upload", "application/x-www-form-urlencoded", []byte(long))
-	ids := env.WaitObservations(5, 10*time.Second)
+	ids := env.WaitTransactions(5, 10*time.Second)
 
 	r := defender.do("POST", "/v1/request-features/query", contract.FeatureQuery{Target: "demo-web", EvidenceIDs: ids})
 	var page contract.FeaturePage

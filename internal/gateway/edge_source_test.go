@@ -142,7 +142,7 @@ func TestSourceControlBlocksTheQualifiedSource(t *testing.T) {
 		sendFrom(t, "127.0.0.1", env.ListenerAddr("edge"), fmt.Sprintf("/api/items/%d", i), nil)
 		sendFrom(t, second, proxy.Addr(), fmt.Sprintf("/api/items/%d", i), nil)
 	}
-	ids := env.WaitObservations(8, 10*time.Second)
+	ids := env.WaitTransactions(8, 10*time.Second)
 	e.cite = ids[len(ids)-1]
 
 	// Without the clause capability the grant refuses the clause.

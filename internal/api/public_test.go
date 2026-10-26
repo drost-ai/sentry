@@ -130,7 +130,7 @@ func setup(t *testing.T, opts testenv.Options) (*testenv.Env, caller, caller) {
 func TestPublicReadPathEndToEnd(t *testing.T) {
 	env, reader, defender := setup(t, testenv.Options{})
 	traffic(t, env, "/api/search?q=one", "/api/items/2", "POST /upload", "/api/search?q=two", "/")
-	ids := env.WaitObservations(5, 10*time.Second)
+	ids := env.WaitTransactions(5, 10*time.Second)
 
 	var caps contract.Capabilities
 	reader.do("GET", "/v1/capabilities", nil).into(t, &caps)
@@ -482,7 +482,7 @@ func TestAssessmentsAreCitedBoundAndIdempotent(t *testing.T) {
 	}
 	// Citing evidence outside the incident is rejected.
 	traffic(t, env, "/healthz")
-	newer := env.WaitObservations(3, 10*time.Second)
+	newer := env.WaitTransactions(3, 10*time.Second)
 	unrelated := stale
 	unrelated.IdempotencyKey = "assess-0003"
 	unrelated.IncidentRevision = 2
@@ -551,8 +551,8 @@ func TestHealthReportsProducerAndUnavailableArchive(t *testing.T) {
 func TestPublicRoutesExercisedUnderContract(t *testing.T) {
 	env, reader, defender := setup(t, testenv.Options{})
 	traffic(t, env, "POST /upload", "/api/diag?host=1.1.1.1;id")
-	ids := env.WaitObservations(2, 10*time.Second)
-	env.WaitFor("escalation", 10*time.Second, func() bool { return len(env.Events(contract.EventEscalationRaised)) == 1 })
+	ids := env.WaitTransactions(2, 10*time.Second)
+	env.WaitFor("escalation", 10*time.Second, func() bool { return len(env.Events(contract.EventEscalationRaised)) >= 1 })
 	var esc contract.EscalationEventData
 	json.Unmarshal(env.Events(contract.EventEscalationRaised)[0].Data, &esc)
 	reader.do("GET", "/v1/capabilities", nil)
@@ -567,9 +567,17 @@ func TestPublicRoutesExercisedUnderContract(t *testing.T) {
 	reader.do("GET", "/v1/events", nil)
 	reader.do("GET", "/v1/incidents?target=demo-web", nil)
 	reader.do("GET", "/v1/incidents/"+esc.IncidentID, nil)
-	reader.do("GET", "/v1/incidents/"+esc.IncidentID+"/revisions/1", nil)
+	reader.do("GET", fmt.Sprintf("/v1/incidents/%s/revisions/%d", esc.IncidentID, esc.Revision), nil)
+	// Route coverage only: an observation-only assessment does not depend
+	// on which incident revision is current when it is submitted (the
+	// incident may already be revised by then). Revision binding and the
+	// stale-revision refusal are TestAssessmentsAreCitedBoundAndIdempotent.
 	var a contract.Assessment
-	defender.do("POST", "/v1/assessments", contract.AssessmentRequest{Target: "demo-web", IncidentID: esc.IncidentID, IncidentRevision: 1, Citations: []string{ids[1]}, Verdict: "malicious", Confidence: "high", Summary: "s", AgentName: "t", AgentVersion: "1", IdempotencyKey: "coverage-01"}).into(t, &a)
+	r := defender.do("POST", "/v1/assessments", contract.AssessmentRequest{Target: "demo-web", Citations: []string{ids[1]}, Verdict: "malicious", Confidence: "high", Summary: "s", AgentName: "t", AgentVersion: "1", IdempotencyKey: "coverage-01"})
+	if r.Status != 201 {
+		t.Fatalf("coverage assessment: %d %s", r.Status, r.Body)
+	}
+	r.into(t, &a)
 	reader.do("GET", "/v1/assessments/"+a.AssessmentID, nil)
 	reader.do("POST", "/v1/work/claims", nil)
 	checked := env.Contract.Checked()

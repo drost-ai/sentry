@@ -165,7 +165,7 @@ func TestHTTP2PolicyOutcomesArePerStream(t *testing.T) {
 		}
 		resp.Body.Close()
 	}
-	ids := env.WaitObservations(6, 10*time.Second)
+	ids := env.WaitTransactions(6, 10*time.Second)
 	enf := &enforcement{env: env, grant: g, cite: ids[5]}
 	a := enf.act(t, contract.ActionRequestDeny, contract.ModeEnforce, 600, markerDeny(), nil)
 	enf.waitState(t, a.ActionID, contract.StateApplied, contract.StateVerified)

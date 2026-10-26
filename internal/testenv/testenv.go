@@ -452,6 +452,30 @@ func (e *Env) WaitObservations(n int, timeout time.Duration) []string {
 	return ids
 }
 
+// WaitTransactions waits until at least n final HTTP transaction records
+// exist and returns their evidence IDs in journal order. Connection,
+// open-stage and segment records are skipped: under load they interleave
+// with transactions, so a position among all observations does not name a
+// request (EC-14 EL3-01).
+func (e *Env) WaitTransactions(n int, timeout time.Duration) []string {
+	e.T.Helper()
+	var ids []string
+	e.WaitFor(fmt.Sprintf("%d transaction records", n), timeout, func() bool {
+		ids = ids[:0]
+		for _, ev := range e.Events(contract.EventObservationRecorded) {
+			rec, _, err := e.Store().RawRecord(ev.Subject.ID)
+			if err != nil {
+				e.T.Fatal(err)
+			}
+			if rec.Kind == contract.KindHTTPTransaction && rec.Stage() == contract.StageFinal {
+				ids = append(ids, ev.Subject.ID)
+			}
+		}
+		return len(ids) >= n
+	})
+	return ids
+}
+
 var introspectClient = &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}}
 
 // Received reads the fixture's introspection endpoint over HTTP.

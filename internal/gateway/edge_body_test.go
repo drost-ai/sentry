@@ -67,21 +67,51 @@ func newBodyEdge(t *testing.T, env *testenv.Env, base string, c *http.Client, mu
 		b.post(t, "/upload", fmt.Sprintf("base-%d", i), []byte(fmt.Sprintf("name=benign%d&note=hello", i)))
 	}
 	b.post(t, "/upload", "attack-0", []byte(sqlAttackBody))
-	ids := env.WaitObservations(7, 10*time.Second)
-	b.cite = ids[6]
+	// The cited evidence is the attack upload's own final transaction
+	// record, found by its marker: the journal also carries connection,
+	// open-stage and segment records, so position is not identity (EC-14
+	// EL3-01). Previews count the baseline uploads, so they are committed
+	// first too.
+	for i := 0; i < 6; i++ {
+		finalTransaction(t, env, fmt.Sprintf("base-%d", i))
+	}
+	var rec *contract.ProducerRecord
+	b.cite, rec = finalTransaction(t, env, "attack-0")
 	var feats contract.FeaturePage
-	b.defender(t, "POST", "/v1/request-features/query", contract.FeatureQuery{Target: "demo-web", EvidenceIDs: []string{b.cite}}, &feats)
+	code := b.defender(t, "POST", "/v1/request-features/query", contract.FeatureQuery{Target: "demo-web", EvidenceIDs: []string{b.cite}}, &feats)
 	for _, f := range feats.Features {
 		for _, fr := range f.Body.Fragments {
-			if fr.Trait == "sql_metacharacters" {
+			if f.EvidenceID == b.cite && fr.Trait == "sql_metacharacters" {
 				b.fragment = fr.Handle
 			}
 		}
 	}
-	if b.fragment == "" {
-		t.Fatalf("attack body has no SQL fragment: %+v", feats)
+	if code != 200 || b.fragment == "" {
+		t.Fatalf("attack body has no SQL fragment: evidence %s (kind %s, stage %s, request %s, %s %s, body received %d) feature query %d returned %d feature sets: %+v",
+			b.cite, rec.Kind, rec.Stage(), rec.HTTP.RequestID, rec.HTTP.Request.Method, rec.HTTP.Request.RequestURI, rec.HTTP.Request.Body.Received, code, len(feats.Features), feats)
 	}
 	return b
+}
+
+// finalTransaction waits for the final record of the transaction that
+// carried marker (an http_transaction at stage final) and returns its
+// evidence ID and record.
+func finalTransaction(t *testing.T, env *testenv.Env, marker string) (string, *contract.ProducerRecord) {
+	t.Helper()
+	var id string
+	var found *contract.ProducerRecord
+	env.WaitFor("final transaction record with marker "+marker, 15*time.Second, func() bool {
+		for _, ev := range env.Events(contract.EventObservationRecorded) {
+			rec := record(t, env, ev.Subject.ID)
+			if rec.Kind == contract.KindHTTPTransaction && rec.HTTP != nil && rec.Stage() == contract.StageFinal &&
+				len(rec.HTTP.Request.Headers[markerHeader]) > 0 && rec.HTTP.Request.Headers[markerHeader][0] == marker {
+				id, found = ev.Subject.ID, rec
+				return true
+			}
+		}
+		return false
+	})
+	return id, found
 }
 
 // post sends a body to the gateway and returns the response and its body.
@@ -152,15 +182,8 @@ func inspectionOf(t *testing.T, env *testenv.Env, marker string) (*contract.Prod
 // evidenceByMarker is the evidence ID of marker's final record.
 func evidenceByMarker(t *testing.T, env *testenv.Env, marker string) string {
 	t.Helper()
-	recordByMarker(t, env, marker)
-	for _, ev := range env.Events(contract.EventObservationRecorded) {
-		rec := record(t, env, ev.Subject.ID)
-		if rec.HTTP != nil && rec.Stage() != contract.StageOpen && len(rec.HTTP.Request.Headers[markerHeader]) > 0 && rec.HTTP.Request.Headers[markerHeader][0] == marker {
-			return ev.Subject.ID
-		}
-	}
-	t.Fatalf("no evidence for %s", marker)
-	return ""
+	id, _ := finalTransaction(t, env, marker)
+	return id
 }
 
 // EC-09: a body control built from a public fragment handle denies matching

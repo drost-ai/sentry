@@ -70,10 +70,9 @@ func TestActionAndPolicyValuesStayEncryptedAtRest(t *testing.T) {
 
 	// An observed request on a non-approved path: clients see only its handle.
 	send(t, e.env, "GET", privPath, "priv-1", "X-Review-Flag", "1")
-	recordByMarker(t, e.env, "priv-1")
+	priv, _ := finalTransaction(t, e.env, "priv-1")
 	var feats contract.FeaturePage
-	ids := e.env.WaitObservations(8, 10*time.Second)
-	if code := e.defender(t, "POST", "/v1/request-features/query", contract.FeatureQuery{Target: "demo-web", EvidenceIDs: []string{ids[7]}}, &feats); code != 200 || len(feats.Features) != 1 {
+	if code := e.defender(t, "POST", "/v1/request-features/query", contract.FeatureQuery{Target: "demo-web", EvidenceIDs: []string{priv}}, &feats); code != 200 || len(feats.Features) != 1 {
 		t.Fatalf("features %d", code)
 	}
 	handlePred := &contract.RequestPredicate{Route: &contract.RouteSelector{PathHandle: feats.Features[0].Path.Handle}, Headers: []contract.FieldCondition{{Name: "x-review-flag", Op: "present"}}}

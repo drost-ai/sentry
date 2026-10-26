@@ -128,7 +128,7 @@ func newWorld(t *testing.T, mutate1, mutate2 func(*contract.GrantSpec)) *world {
 	get(t, env, "/")
 	get(t, env, "/api/items/3")
 	get(t, env, "/api/search?q=probe", "X-Synthetic-Scanner", "1")
-	w.allIDs = env.WaitObservations(11, 10*time.Second)
+	w.allIDs = env.WaitTransactions(11, 10*time.Second)
 	w.attackID = w.allIDs[10]
 	return w
 }
@@ -263,7 +263,7 @@ func TestOutOfGrantAndHarmfulInGrantRequestsAreDenied(t *testing.T) {
 	var feats contract.FeaturePage
 	healthObs := w.allIDs[0]
 	get(t, w.env, "/healthz")
-	ids := w.env.WaitObservations(12, 10*time.Second)
+	ids := w.env.WaitTransactions(12, 10*time.Second)
 	json.Unmarshal(call(t, w.env, w.tok("defender"), "POST", "/v1/request-features/query", contract.FeatureQuery{Target: "demo-web", EvidenceIDs: []string{ids[11]}}).body, &feats)
 	healthHandle := feats.Features[0].Path.Handle
 	_ = healthObs

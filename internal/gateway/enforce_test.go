@@ -55,8 +55,10 @@ func enforcementEnv(t *testing.T, opts testenv.Options) *enforcement {
 		send(t, env, "GET", fmt.Sprintf("/api/search?q=baseline%d", i), "")
 	}
 	send(t, env, "GET", "/api/search?q=probe", "base-1", "X-Synthetic-Scanner", "1")
-	ids := env.WaitObservations(7, 10*time.Second)
-	e.cite = ids[6]
+	// The scanner request's own final record (EC-14 EL3-01); the baseline
+	// requests are committed before previews count them.
+	env.WaitTransactions(7, 10*time.Second)
+	e.cite, _ = finalTransaction(t, env, "base-1")
 	return e
 }
 
