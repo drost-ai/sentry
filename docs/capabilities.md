@@ -43,7 +43,7 @@ instead of being accepted and ignored.
 | Capture | `capture.tls_direct_edge` | implemented | EC-05: direct TLS with supplied certificate, reload, client certificates, verified upstream TLS |
 | Capture | `capture.http2` | implemented | EC-05: semantic HTTP/2 over TLS (standard library) |
 | Capture | `capture.proxy_protocol_v2` | implemented | EC-03: restricted PROXY v2 listener (local sender fixture; no NLB qualified) |
-| Capture | `capture.trusted_l7_header` | implemented | EC-03: one authenticated L7 proxy, single-line `X-Forwarded-For` append (local fixture; no ALB/CDN qualified) |
+| Capture | `capture.trusted_l7_header` | implemented | EC-03: one authenticated L7 proxy, single-line `X-Forwarded-For` append; only its authenticated requests are admitted (EC-14) (local fixture; no ALB/CDN qualified) |
 | Capture | `capture.upstream_attempts` | implemented | EC-06: request IDs and every upstream attempt |
 | Capture | `capture.endpoint_snapshots` | implemented | EC-06: immutable static endpoint snapshots |
 | Capture | `capture.ingress_receipts` | implemented | EC-06: authenticated retained-ingress receipts (local fixture) |
@@ -59,6 +59,6 @@ instead of being accepted and ignored.
 | Actions | `actions.body_content_patch` | implemented | EC-08/EC-09: pre-forward body clauses ([actions](actions.md#body-controls-e02)) |
 | Actions | `actions.multi_gateway_rollout` | implemented | EC-11: per-executor rollout under gateway membership ([gateway policies](gateway-policies.md#multi-gateway-rollout-e02)) |
 | Actions | `actions.body_streaming_termination`, `actions.body_content_decoding` | unavailable | Not in E02 |
-| Deployment | `deployment.emergency_restoration` | implemented | EC-11: operator-authorized restoration path with coverage-loss records (local load balancer fixture) |
+| Deployment | `deployment.emergency_restoration` | implemented | EC-11: operator-authorized restoration path with coverage-loss records; generation-bound activations retired at the path executor, coverage restored only by its closure receipt, `drostctl local restoration` (EC-14) (reference path executor: local load balancer fixture) |
 | Deployment | `deployment.edge_profiles` | implemented | EC-12: drostctl edge profiles ([edge deployment](edge-deployment.md)) |
 
