@@ -332,15 +332,31 @@ func TestTLSListenerKeepsHTTP2AndRecordsFailures(t *testing.T) {
 	c, _ = net.Dial("tcp", addr)
 	c.Read(make([]byte, 1))
 	c.Close()
-	recs := waitRecords(t, out, 3)
+	// Wait for these three outcomes themselves: the concurrent HTTP/2
+	// clients above may also have left a connection without a request.
+	wanted := []string{"not_tls/not_tls", "tls_handshake_failed/client_offered_unsupported_versions", "tls_handshake_failed/handshake_timeout"}
 	got := map[string]string{}
-	for _, r := range recs {
-		got[r.Outcome+"/"+r.TLS.Error] = r.TLS.Outcome
-	}
-	for _, want := range []string{"not_tls/not_tls", "tls_handshake_failed/client_offered_unsupported_versions", "tls_handshake_failed/handshake_timeout"} {
-		if got[want] != "failed" {
-			t.Errorf("missing %s in %v", want, got)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		_, recs := out.snapshot()
+		for _, r := range recs {
+			if r.TLS != nil {
+				got[r.Outcome+"/"+r.TLS.Error] = r.TLS.Outcome
+			}
 		}
+		missing := 0
+		for _, want := range wanted {
+			if got[want] != "failed" {
+				missing++
+			}
+		}
+		if missing == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("connection records %v lack one of %v", got, wanted)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
