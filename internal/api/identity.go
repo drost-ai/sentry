@@ -184,12 +184,13 @@ func (s *Server) registerAdmin() {
 			return err
 		})
 		if err == nil && s.verifier != nil {
-			// Controls the new membership completed are verified through
-			// every member gateway.
-			for _, id := range res.Applied {
+			// Controls the new membership completed, and those whose
+			// verification it retired, are verified through every member
+			// gateway.
+			for _, id := range append(res.Applied, res.Stale.Verify...) {
 				s.verifier.Enqueue(id, false)
 			}
-			for _, id := range res.Reverted {
+			for _, id := range append(res.Reverted, res.Stale.Release...) {
 				s.verifier.Enqueue(id, true)
 			}
 		}

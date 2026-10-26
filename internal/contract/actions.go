@@ -68,9 +68,11 @@ var transitions = map[string][]string{
 	StateOutcomeUnknown: {StateApplied, StateFailed, StateRevoking, StateExpired},
 	// Under gateway membership an applied control returns to dispatched
 	// when the membership gains an executor that has not acknowledged it.
+	// A verified or verification-failed control returns to applied when
+	// the scope its verification observed is no longer current (ED-19).
 	StateApplied:            {StateVerified, StateVerificationFailed, StateRevoking, StateExpired, StateSuperseded, StateDispatched},
-	StateVerified:           {StateVerificationFailed, StateRevoking, StateExpired, StateSuperseded, StateDispatched},
-	StateVerificationFailed: {StateVerified, StateRevoking, StateExpired, StateSuperseded, StateDispatched},
+	StateVerified:           {StateVerificationFailed, StateRevoking, StateExpired, StateSuperseded, StateDispatched, StateApplied},
+	StateVerificationFailed: {StateVerified, StateRevoking, StateExpired, StateSuperseded, StateDispatched, StateApplied},
 	StateRevoking:           {StateReverted, StateExpired},
 	StateFailed:             {},
 	StateDenied:             {},

@@ -61,12 +61,16 @@ type policyHead struct {
 type setState struct {
 	Revision  uint64    `json:"revision"`
 	UpdatedAt time.Time `json:"updated_at"`
+	// Acked is the newest revision any executor of the target acknowledged.
+	Acked uint64 `json:"acked_revision,omitempty"`
 }
 
 type setSnapshot struct {
 	Revision uint64           `json:"revision"`
 	At       time.Time        `json:"at"`
 	Policies []snapshotPolicy `json:"policies"`
+	// Effect is the revision's effective-policy digest (contract.EffectDigest).
+	Effect string `json:"effect,omitempty"`
 }
 
 type snapshotPolicy struct {
@@ -251,6 +255,11 @@ func (s *Service) transition(tx *store.Tx, rec *actionRecord, to, actor, reason 
 			return err
 		}
 	}
+	if to == contract.StateReverted {
+		if err := s.watchRelease(tx, rec); err != nil {
+			return err
+		}
+	}
 	data, _ := json.Marshal(contract.ActionEventData{ActionID: rec.ActionID, From: from, To: to, Owner: rec.Owner, Reason: truncate(reason, 256)})
 	_, err := tx.AppendEvent(contract.Event{Type: contract.EventActionTransitioned, Target: rec.Target, Subject: contract.Subject{Kind: "action", ID: rec.ActionID}, Data: data})
 	return err
@@ -277,13 +286,18 @@ func (s *Service) bumpSet(tx *store.Tx, target string, ch changed) (uint64, erro
 		return 0, err
 	}
 	snap := setSnapshot{Revision: st.Revision, At: st.UpdatedAt, Policies: []snapshotPolicy{}}
+	var active []*actionRecord
 	err := s.forActive(tx, target, func(rec *actionRecord) error {
 		if rec.PolicyID != "" {
 			snap.Policies = append(snap.Policies, snapshotPolicy{PolicyID: rec.PolicyID, Revision: rec.PolicyRevision, ActionID: rec.ActionID})
+			active = append(active, rec)
 		}
 		return nil
 	})
 	if err != nil {
+		return 0, err
+	}
+	if snap.Effect, err = effectivePolicy(tx, target, active); err != nil {
 		return 0, err
 	}
 	if err := tx.Put(bucketSetHistory, fmt.Sprintf("%s\x00%016x", target, st.Revision), snap); err != nil {
@@ -1270,7 +1284,9 @@ func (s *Service) ExpireDue() (int, error) {
 
 // backfillRemovals indexes revoking actions recorded before the removal
 // index existed. They carry no removal revision, so no receipt can confirm
-// their removal; they end at lease expiry. It runs once per process.
+// their removal; they end at lease expiry. It also puts reverted controls
+// whose lease has not ended, recorded before the release watch existed,
+// under that watch (see retireStale). It runs once per process.
 func (s *Service) backfillRemovals(tx *store.Tx) error {
 	if s.backfilled.Load() {
 		return nil
@@ -1286,6 +1302,26 @@ func (s *Service) backfillRemovals(tx *store.Tx) error {
 			return err
 		}
 		if err := tx.PutRaw(bucketMigrations, "removal-index", []byte("1")); err != nil {
+			return err
+		}
+	}
+	if tx.GetRaw(bucketMigrations, "release-watch") == nil {
+		var reverted []*actionRecord
+		if err := tx.ForEach(bucketByTarget, "", "", func(k string, _ []byte) error {
+			rec, err := getAction(tx, k[strings.IndexByte(k, 0)+1:])
+			if err == nil && rec != nil && rec.State == contract.StateReverted {
+				reverted = append(reverted, rec)
+			}
+			return err
+		}); err != nil {
+			return err
+		}
+		for _, rec := range reverted {
+			if err := s.watchRelease(tx, rec); err != nil {
+				return err
+			}
+		}
+		if err := tx.PutRaw(bucketMigrations, "release-watch", []byte("1")); err != nil {
 			return err
 		}
 	}

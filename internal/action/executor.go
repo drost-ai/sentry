@@ -71,6 +71,10 @@ type AckOutcome struct {
 	Applied  []string
 	Reverted []string
 	Failed   []string
+	// Stale lists controls whose stored verification this acknowledgment
+	// made stale (a new executor instance or effective policy): it was
+	// retired and must run again.
+	Stale Reverify
 }
 
 // Ack records what an executor installed. Applied is the executor's claim
@@ -230,7 +234,16 @@ func (s *Service) Ack(exec contract.Principal, ack contract.ExecutorAck) (AckOut
 			}
 			tx.OnCommit(func() { s.notify(ch) })
 		}
-		return tx.Put(bucketExecutors, exec.PrincipalID, st)
+		if err := tx.Put(bucketExecutors, exec.PrincipalID, st); err != nil {
+			return err
+		}
+		if err := noteAcknowledged(tx, exec.Target, ack.SetRevision); err != nil {
+			return err
+		}
+		// What this executor enforces is now its new instance and set
+		// revision: verifications of the former scope are retired.
+		out.Stale, err = s.retireStale(tx, exec.Target)
+		return err
 	})
 	return out, err
 }
@@ -325,43 +338,14 @@ func PolicyOfTx(tx *store.Tx, a contract.Action) (contract.GatewayPolicy, bool, 
 	return policyRevision(tx, a.PolicyID, a.PolicyRevision)
 }
 
-// VerificationScope returns the scope a verification of a must cover now:
-// its policy revision, the target's desired set revision, and the current
-// gateway membership generation with every eligible executor and the
-// instance it last acknowledged from.
-func VerificationScope(tx *store.Tx, a contract.Action) (contract.VerificationScope, error) {
-	var set setState
-	if _, err := tx.Get(bucketSets, a.Target, &set); err != nil {
-		return contract.VerificationScope{}, err
-	}
-	sc := contract.VerificationScope{PolicyRevision: a.PolicyRevision, SetRevision: set.Revision, Executors: []contract.VerifiedExecutor{}}
-	m, err := Membership(tx, a.Target)
-	if err != nil || m.Generation == 0 || len(m.Gateways) == 0 {
-		return sc, err
-	}
-	sc.MembershipGeneration = m.Generation
-	for _, g := range m.Gateways {
-		e := contract.VerifiedExecutor{Executor: g.Executor, Gateway: g.Name}
-		var inst executorInstance
-		found, err := tx.Get(bucketInstances, g.Executor, &inst)
-		if err != nil {
-			return sc, err
-		}
-		if found {
-			e.Instance = contract.ExecutorInstance{Lineage: inst.Lineage, Counter: inst.Counter}.String()
-		}
-		sc.Executors = append(sc.Executors, e)
-	}
-	return sc, nil
-}
-
 // RecordVerification stores an independent verification result and moves
 // applied/verified controls to verified or verification_failed. The result
 // is fenced in the same transaction: if the rollout it observed (its scope)
 // is no longer the action's current one (membership generation, eligible
-// executors, executor instances or policy revision changed while probes
-// ran), it is kept as superseded_verification, changes no state, and
-// requeue reports that the current scope still needs verifying.
+// executors, an executor instance or acknowledged effective policy, or the
+// policy revision changed while probes ran), it is kept as
+// superseded_verification, changes no state, and requeue reports that the
+// current scope still needs verifying.
 func (s *Service) RecordVerification(id string, v contract.Verification, release bool) (requeue bool, err error) {
 	err = s.store.Update(func(tx *store.Tx) error {
 		rec, err := getAction(tx, id)
@@ -373,7 +357,7 @@ func (s *Service) RecordVerification(id string, v contract.Verification, release
 			return err
 		}
 		change := v.Scope.ScopeChange(cur)
-		if change == "" && !release && !isApplied(rec.State) {
+		if !release && !isApplied(rec.State) {
 			// Revoked, expired or re-dispatched while the probes ran: the
 			// rollout the result describes is no longer in force.
 			change = "the control is now " + rec.State

@@ -73,14 +73,20 @@ func (s *Service) SetMembership(tx *store.Tx, admin contract.Principal, m contra
 	if _, err := s.bumpSet(tx, m.Target, ch); err != nil {
 		return m, res, err
 	}
+	// Verifications of the previous generation are history.
+	if res.Stale, err = s.retireStale(tx, m.Target); err != nil {
+		return m, res, err
+	}
 	tx.OnCommit(func() { s.notify(ch) })
 	return m, res, nil
 }
 
-// MembershipChange lists controls a membership change completed: applied
-// through every member, or removed from every member.
+// MembershipChange lists controls a membership change completed (applied
+// through every member, or removed from every member) and those whose
+// stored verification it retired (Stale).
 type MembershipChange struct {
 	Applied, Reverted []string
+	Stale             Reverify
 }
 
 // newRollout is the rollout of a control authorized under m.

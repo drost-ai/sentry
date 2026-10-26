@@ -6616,6 +6616,10 @@
       "VerificationScope": {
         "additionalProperties": false,
         "properties": {
+          "effect": {
+            "maxLength": 64,
+            "type": "string"
+          },
           "executors": {
             "items": {
               "$ref": "#/components/schemas/VerifiedExecutor"
@@ -6646,6 +6650,14 @@
       "VerifiedExecutor": {
         "additionalProperties": false,
         "properties": {
+          "acked_set_revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "effect": {
+            "maxLength": 64,
+            "type": "string"
+          },
           "executor": {
             "pattern": "^pr_[a-z2-7]{26}$",
             "type": "string"

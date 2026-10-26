@@ -99,10 +99,10 @@ func (s *Server) RegisterExecutor(svc *action.Service, verifier Verifier) {
 			return nil, err
 		}
 		if verifier != nil {
-			for _, id := range out.Applied {
+			for _, id := range append(out.Applied, out.Stale.Verify...) {
 				verifier.Enqueue(id, false)
 			}
-			for _, id := range out.Reverted {
+			for _, id := range append(out.Reverted, out.Stale.Release...) {
 				verifier.Enqueue(id, true)
 			}
 		}

@@ -131,7 +131,11 @@ local correctness fixture for separately identified gateways against the one
 control service, not high availability for the control service.
 
 - Without membership the E01 behavior applies: any executor's
-  acknowledgment counts, and actions carry `rollout.mode: legacy`.
+  acknowledgment counts, and actions carry `rollout.mode: legacy`. A
+  verification's scope is then the effective policy of the newest set
+  revision acknowledged on the target; a newly enforced control, exemption
+  or protected-scope change retires the other controls' verifications and
+  they are verified again (EL2-01).
 - With membership every action carries `rollout`: the generation and, per
   eligible executor, `pending`, `applied`, `rejected`, `unknown`,
   `removal_pending` or `removed`, with the set revision, executor instance
@@ -141,13 +145,19 @@ control service, not high availability for the control service.
   marked `unknown`. A rejection by any member fails the control, and the next
   set revision removes it from every gateway that installed it. `verified`
   requires passing probes through every member's probe URL (each probe
-  records its gateway), and a result counts only for the rollout it
-  observed: its `scope` (membership generation, eligible executors and their
-  instances, policy revision) must still be current when it is recorded.
-  Otherwise it is kept as `superseded_verification`, promotes nothing, and
-  the current scope is verified again (EC-14 EL-03; release verification
-  likewise). A revoked control is `reverted` only when every member
-  acknowledged a set revision without it.
+  records its gateway), and a verification counts only for the rollout it
+  observed. Its `scope` names the membership generation, each eligible
+  executor with its instance and the effective policy (`effect`: the
+  protected scope and every enforce-mode policy) of the set revision it last
+  acknowledged, and the policy revision. A result whose scope changed while
+  its probes ran is kept as `superseded_verification` and promotes nothing
+  (EC-14 EL-03). A stored result whose scope changes later (a restarted or
+  replaced gateway, a new exemption or other enforced control, a protected
+  scope change, a membership change) is retired the same way, the control
+  returns to `applied` and the current scope is verified without anyone
+  asking (EL2-01). Release verification follows the same rules until the
+  released policy's original expiry. A revoked control is `reverted` only
+  when every member acknowledged a set revision without it.
 - Policy sets carry the membership generation, and gateways acknowledge
   with `drost.sentry.executor-ack.v2`, naming the executor instance (a
   random lineage per state directory and a start counter persisted before the

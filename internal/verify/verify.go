@@ -24,6 +24,7 @@ import (
 	"net/url"
 	"regexp/syntax"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -50,32 +51,70 @@ type Verifier struct {
 	client  *http.Client
 	log     *slog.Logger
 	queue   chan job
+	mu      sync.Mutex
+	queued  map[job]bool
 }
+
+// SweepEvery is how often a running verifier asks the catalog which
+// verifications are due (action.Service.Due), besides once at start: a
+// queue entry lost to a full queue or a platform restart is found again.
+var SweepEvery = 30 * time.Second
 
 // New creates a verifier. key is the shared probe key; client may be nil.
 func New(st *store.Store, actions *action.Service, key *seal.Key, client *http.Client, log *slog.Logger) *Verifier {
 	if client == nil {
 		client = &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}}
 	}
-	return &Verifier{store: st, actions: actions, key: key, client: client, log: log, queue: make(chan job, 1024)}
+	return &Verifier{store: st, actions: actions, key: key, client: client, log: log, queue: make(chan job, 1024), queued: map[job]bool{}}
 }
 
 // Enqueue schedules verification of an applied control (or of its release).
+// A job already waiting in the queue is not added twice.
 func (v *Verifier) Enqueue(actionID string, release bool) {
+	j := job{actionID: actionID, release: release}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.queued[j] {
+		return
+	}
 	select {
-	case v.queue <- job{actionID: actionID, release: release}:
+	case v.queue <- j:
+		v.queued[j] = true
 	default:
-		v.log.Warn("verification queue full; action left unverified", "action_id", actionID)
+		v.log.Warn("verification queue full; the next sweep finds the action again", "action_id", actionID)
+	}
+}
+
+// sweep queues every verification the catalog reports due.
+func (v *Verifier) sweep() {
+	verify, release, err := v.actions.Due()
+	if err != nil {
+		v.log.Warn("verification sweep failed", "error", err.Error())
+		return
+	}
+	for _, id := range verify {
+		v.Enqueue(id, false)
+	}
+	for _, id := range release {
+		v.Enqueue(id, true)
 	}
 }
 
 // Run processes the queue until ctx ends.
 func (v *Verifier) Run(ctx context.Context) {
+	v.sweep()
+	t := time.NewTicker(SweepEvery)
+	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-t.C:
+			v.sweep()
 		case j := <-v.queue:
+			v.mu.Lock()
+			delete(v.queued, j)
+			v.mu.Unlock()
 			if _, err := v.Verify(ctx, j.actionID, j.release); err != nil {
 				v.log.Warn("verification error", "action_id", j.actionID, "error", err.Error())
 			}

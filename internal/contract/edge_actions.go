@@ -1,11 +1,15 @@
 package contract
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
 	"regexp/syntax"
+	"sort"
 	"time"
 )
 
@@ -347,27 +351,39 @@ type Rollout struct {
 
 // VerificationScope (E02) is the rollout a verification observed: the
 // policy revision it probed, the target's desired set revision when probing
-// began (recorded, not fenced: other controls change it), and the gateway
-// membership generation with every eligible executor and the instance it
-// was running. A result is current only if the scope is unchanged when it is
-// recorded; otherwise it is kept as superseded_verification and promotes
-// nothing (EC-14 EL-03).
+// began (recorded only), and what each gateway enforced: under membership
+// the generation and every eligible executor with its instance and the
+// effective policy of the set revision it last acknowledged; without
+// membership (legacy) the effective policy last acknowledged on the target.
+// A verification is current only while its scope is: a result whose scope
+// changed before it was recorded promotes nothing, and a stored result is
+// retired when its scope changes; both are kept as superseded_verification
+// and the current scope is verified again (EC-14 EL-03, EL2-01).
 type VerificationScope struct {
-	PolicyRevision       int                `json:"policy_revision" schema:"min=1"`
-	SetRevision          uint64             `json:"set_revision"`
-	MembershipGeneration uint64             `json:"membership_generation,omitempty"`
-	Executors            []VerifiedExecutor `json:"executors" schema:"maxItems=16"`
+	PolicyRevision       int    `json:"policy_revision" schema:"min=1"`
+	SetRevision          uint64 `json:"set_revision"`
+	MembershipGeneration uint64 `json:"membership_generation,omitempty"`
+	// Effect (legacy rollout only) is the effective-policy digest of the
+	// newest set revision any executor of the target acknowledged.
+	Effect    string             `json:"effect,omitempty" schema:"maxLength=64"`
+	Executors []VerifiedExecutor `json:"executors" schema:"maxItems=16"`
 }
 
-// VerifiedExecutor is one eligible executor in a verification scope.
+// VerifiedExecutor is one eligible executor in a verification scope: its
+// instance, the set revision it last acknowledged, and that revision's
+// effective-policy digest (EffectDigest).
 type VerifiedExecutor struct {
-	Executor string `json:"executor" schema:"pattern=^pr_[a-z2-7]{26}$"`
-	Gateway  string `json:"gateway" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
-	Instance string `json:"instance,omitempty" schema:"maxLength=64"`
+	Executor    string `json:"executor" schema:"pattern=^pr_[a-z2-7]{26}$"`
+	Gateway     string `json:"gateway" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	Instance    string `json:"instance,omitempty" schema:"maxLength=64"`
+	SetRevision uint64 `json:"acked_set_revision,omitempty"`
+	Effect      string `json:"effect,omitempty" schema:"maxLength=64"`
 }
 
 // ScopeChange describes how cur differs from s ("" when the scope is the
-// same, ignoring the set revision).
+// same). The set revision is not compared: a revision that changes no
+// enforced policy (a simulate-mode control, a bookkeeping bump) leaves the
+// effective-policy digests equal.
 func (s *VerificationScope) ScopeChange(cur VerificationScope) string {
 	switch {
 	case s == nil:
@@ -378,6 +394,8 @@ func (s *VerificationScope) ScopeChange(cur VerificationScope) string {
 		return fmt.Sprintf("membership generation %d is now %d", s.MembershipGeneration, cur.MembershipGeneration)
 	case len(s.Executors) != len(cur.Executors):
 		return fmt.Sprintf("%d eligible executors are now %d", len(s.Executors), len(cur.Executors))
+	case s.Effect != cur.Effect:
+		return "the target acknowledged a different effective policy set"
 	}
 	for i, e := range s.Executors {
 		c := cur.Executors[i]
@@ -387,8 +405,35 @@ func (s *VerificationScope) ScopeChange(cur VerificationScope) string {
 		if e.Instance != c.Instance {
 			return fmt.Sprintf("gateway %s instance %s is now %s", c.Gateway, e.Instance, c.Instance)
 		}
+		if e.Effect != c.Effect {
+			return fmt.Sprintf("gateway %s now enforces a different effective policy set (set revision %d, was %d)", c.Gateway, c.SetRevision, e.SetRevision)
+		}
 	}
 	return ""
+}
+
+// EffectivePolicy is what decides the observable effect of every control on
+// a target at a gateway: the protected scope and each enforce-mode policy
+// (deny or exemption) in the set. Simulate-mode policies never change a
+// gateway's answer and are not part of it.
+type EffectivePolicy struct {
+	Protected ProtectedScope   `json:"protected"`
+	Policies  []PolicyRevision `json:"policies"`
+}
+
+// PolicyRevision names one policy revision.
+type PolicyRevision struct {
+	PolicyID string `json:"policy_id"`
+	Revision int    `json:"revision"`
+}
+
+// EffectDigest is the hex SHA-256 of p's canonical JSON with the policies
+// in policy ID order (the order gateways evaluate them in).
+func EffectDigest(p EffectivePolicy) string {
+	sort.Slice(p.Policies, func(i, j int) bool { return p.Policies[i].PolicyID < p.Policies[j].PolicyID })
+	data, _ := json.Marshal(p)
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
 }
 
 // ExecutorInstance identifies one gateway executor process. Lineage is

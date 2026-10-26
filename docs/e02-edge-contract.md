@@ -376,18 +376,53 @@ patterns and literals are sealed at rest.
   acknowledged, the control is `applied` again and verified anew. Policy sets
   carry `membership_generation`.
 - Verification probes go to every member's probe URL; each probe observation
-  names its gateway. Every verification records its `scope`: the policy
-  revision, the desired set revision when probing began, the membership
-  generation, and each eligible executor with the instance it last
-  acknowledged from. The result is fenced in the catalog transaction that
-  records it (EC-14 EL-03): if the membership generation, the eligible
-  executors, an executor instance or the policy revision changed while the
-  probes ran, or a non-release result arrives after the control left
-  `applied`/`verified`/`verification_failed` (revoked, expired,
-  re-dispatched), the result becomes `superseded_verification` with a note
-  saying what changed, changes no state, and verification of the current
-  scope is queued again. Release verification is fenced the same way. The
-  set revision is recorded but not fenced: unrelated controls change it.
+  names its gateway. Every verification records its `scope`, which is what
+  the gateways enforced when the probes ran:
+  - the policy revision and the desired set revision when probing began
+    (recorded only);
+  - with membership, the generation and each eligible executor with the
+    instance it last acknowledged from, the set revision it last
+    acknowledged (`acked_set_revision`) and that revision's `effect`;
+  - without membership, the `effect` of the newest set revision any
+    executor of the target acknowledged.
+- `effect` is the effective-policy digest of a set revision: hex SHA-256 of
+  the canonical JSON `{"protected": <protected scope>, "policies":
+  [{"policy_id", "revision"}, ...]}` with every enforce-mode policy (deny or
+  exemption) in policy ID order, the order gateways evaluate them in. This
+  is everything that decides a gateway's answer to a probe: the control's
+  own policy, exemptions that carve requests out of a deny, other denies
+  (the first enforce-mode match answers), and the protected scope. A
+  simulate-mode policy never changes an answer and is not part of it, so a
+  set revision that adds, ends or changes only simulate-mode controls (or
+  re-issues the same enforced policies) leaves verifications current.
+- A verification is current only while its scope is (EC-14 EL-03, EL2-01).
+  - A result is fenced in the catalog transaction that records it: if the
+    scope changed while the probes ran (generation, eligible executors, an
+    executor instance or acknowledged effect, or the policy revision), or a
+    non-release result arrives after the control left
+    `applied`/`verified`/`verification_failed` (revoked, expired,
+    re-dispatched), it becomes `superseded_verification` with a note saying
+    what changed, changes no state, and verification of the current scope is
+    queued.
+  - A stored result is retired when its scope changes: every executor
+    acknowledgment and membership change recomputes the target's scope, and
+    each verification of an applied, verified or verification-failed control
+    that no longer matches moves to `superseded_verification` (note
+    `retired after it was recorded: ...`). The control returns to `applied`
+    (ED-19) and is verified through the current scope, without anyone
+    asking: a restarted or replaced gateway, a new exemption or a changed
+    protected scope is verified anew.
+  - Release verification follows the same rules while the released policy's
+    lease lasts: a reverted control is watched until its original expiry,
+    and a release verification whose scope changes is retired and redone.
+    After the lease every executor drops the policy on its own clock, so no
+    replacement can reinstate it.
+  - The catalog records what is due (an applied control without a current
+    verification, a watched reverted control without a current release
+    verification). The verifier reads it at start and every 30 s, so a
+    queue entry lost to a full queue or a platform restart is found again.
+  - Clients read `state` and the current `verification`; a
+    `superseded_verification` is history of a former scope.
 - Emergency restoration (`drost.sentry.emergency-restoration.v1`, admin): the
   platform records the coverage loss around the named failed gateways
   (restoration record and `coverage.changed` event) and returns an activation
@@ -482,3 +517,4 @@ Provisional semantic-evidence permission: acting on open evidence requires
 | ED-16 (EC-08) | Body patterns are bounded by compiled instructions × `max_inspect_bytes` ≤ 2^24, besides the 2,000-instruction cap | A 2,000-instruction pattern over 1 MiB took 11 s on the development host; the product bound keeps the worst accepted case near 50–90 ms |
 | ED-17 (EC-08) | A form value handle compiles to the field's `name=value` bytes as sent, not the decoded value | Body clauses match payload bytes; a decoded value would not occur in them |
 | ED-18 (EC-11) | Under gateway membership an applied, verified or verification-failed control returns to `dispatched` when the membership gains an executor that has not acknowledged it | `applied`/`verified` always mean every eligible executor of the current generation; the transition is used only for membership changes |
+| ED-19 (EC-14 EL2-01) | A verified or verification-failed control returns to `applied` when the scope its verification observed (executor instances, the effective policy each executor acknowledged, membership) is no longer current; the verification is kept as `superseded_verification` and the current scope is verified | `verified` must describe the gateways serving now, not the process or policy set that was probed; the set revision alone is not the dependency, because simulate-mode and bookkeeping revisions change no answer |
