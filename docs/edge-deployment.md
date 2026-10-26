@@ -44,8 +44,11 @@ A v2 profile (`drost.sentry.local-profile.v2`) is a v1 profile plus an
 - `body_inspection`: the target's body-clause bounds (see
   [actions](actions.md#body-controls-e02)).
 - `live_disabled`: one record per transaction instead of live segments.
-- `recovery.emergency_key`: issue the platform's emergency activation key
-  (see [gateway policies](gateway-policies.md#canary-rollback-and-emergency-restoration-e02)).
+- `recovery.emergency_key`: issue the platform's emergency activation key.
+  Placing a copy at the operator's pre-staged path executor is the
+  operator's step; `drostctl local restoration` runs the restoration
+  procedure (preflight key check, start, end, confirm closure, list; see
+  [gateway policies](gateway-policies.md#canary-rollback-and-emergency-restoration-e02)).
 - `two_source` (compose only): `subnet` (a private IPv4 prefix no other
   Docker network uses), `client_a`, `client_b`.
 

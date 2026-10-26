@@ -197,25 +197,73 @@ revisions only.
 
 **Emergency restoration.** When no gateway can serve, the balancer answers
 503 and nothing reaches the origin. An operator restores traffic only
-through the platform:
+through the platform. Every step is a `drostctl` command (or the admin API
+route it calls) and needs no agent or model; tokens are written to new
+owner-only files, never printed.
 
-1. `POST /v1/admin/targets/{target}/emergency-restorations` with the failed
-   gateways, a reason and a duration (60 s to 4 h). It is refused while
-   another restoration is active. The platform stores the restoration
-   (`coverage: lost`), appends a `coverage.changed` journal event and returns
-   an activation signed with the pre-staged emergency key
-   (`emergency_key_file`), bound to the target, the restoration and its
-   expiry.
-2. Give the activation to the balancer. It verifies the activation with the
-   same pre-staged key and refuses a forged, expired or other-target
-   activation. While the restoration is active it sends connections that no
-   gateway accepts to the origin over the emergency path's own TLS client
-   certificate. Traffic on that path is not observed or enforced by Sentry:
-   that is the recorded coverage loss.
-3. When the gateways are back, end the restoration
-   (`POST .../emergency-restorations/{id}/end`, `coverage: restored`) and
-   close the path. The gateways enforce their installed policies again; no
-   agent is involved. The path also closes at the activation's expiry.
+*Responsibilities.* The platform owns the emergency key
+(`recovery.emergency_key` in the profile; `drostctl local apply` creates
+`secrets/platform/emergency.key` and never overwrites it). Placing a copy at
+the path executor (the operator's balancer or other pre-staged path) is the
+operator's step, outside drostctl. The path executor must, for the documented
+token formats ([e02-edge-contract.md](e02-edge-contract.md#5-executor-rollout)):
+verify activations with the key, for its target, before their expiry and
+only above the highest restoration generation it has retired; persist that
+generation durably before answering; close the path and every established
+emergency connection on a retirement, on its own deactivation and at expiry;
+and sign a closure receipt for each closure. `internal/fixture/edgelb.go` is
+the reference implementation (a local layer-4 simulation, not a provider
+integration).
+
+1. **Preflight.** `drostctl local restoration -profile P -op preflight`
+   prints the key file and its check value (`key_check`, an HMAC of a fixed
+   label, not the key). The path executor computes the same value over its
+   copy; do not rely on the path until they match.
+2. **Start.** `drostctl local restoration -profile P -op start -gateways
+   gw-1,gw-2 -reason "..." -duration 600 -out activation` (60 s to 4 h;
+   refused while another restoration is active). The platform stores the
+   restoration with the target's next `generation` (`coverage: lost`),
+   appends a `coverage.changed` event and writes the activation (bound to
+   target, restoration, generation, gateways and expiry) to `activation`.
+3. **Open the path.** Give the activation to the path executor. It refuses a
+   forged, expired, other-target or retired-generation activation. While the
+   restoration is active it sends connections that no gateway accepts to the
+   origin over the emergency path's own TLS client certificate. Traffic on
+   that path is not observed or enforced by Sentry: that is the recorded
+   coverage loss.
+4. **End.** When the gateways are back: `-op end -id er_... -reason "..."
+   -out retirement`. This is the operator's request: coverage becomes
+   `closure_pending`, not restored, and the platform writes a retirement for
+   the restoration's generation.
+5. **Close the path.** Give the retirement to the path executor. It retires
+   that generation and every older one (an activation of one can never
+   reopen the path, also after the executor restarts), closes the path and
+   its established emergency connections, and returns a closure receipt
+   (cause `retired`, the number of connections it closed). A path closed
+   locally (`deactivated`) or at expiry (`expired`) produces a receipt too.
+6. **Confirm.** `-op confirm -id er_... -receipt receipt`. Only a receipt
+   signed with the emergency key for this restoration and generation sets
+   `coverage: restored` and records `closure` (cause, closed and confirmed
+   times, connections closed); a receipt for a restoration not yet ended
+   also records the end. Without a receipt the record stays `lost` (not
+   ended) or `closure_pending`: an expired activation closes the path at the
+   executor by its own clock, but the platform does not claim coverage
+   until the receipt arrives. `-op list` shows the history.
+
+Lease for established connections: an emergency connection lives only under
+its activation; the path executor closes it at retirement, local
+deactivation or expiry, whichever comes first, so no connection continues
+around the gateways after the path closes
+(`TestEndedRestorationRetiresItsActivation`,
+`TestEmergencyPathExpiryClosesConnections`). The full procedure runs with
+drostctl against a real installation in `TestEdgeProfilesWithRealProcesses`
+(two-gateway profile), with the reference path executor.
+
+Limits: drostctl does not deploy or manage the path executor, and the native
+profiles' plaintext fixture origin is reachable on host loopback, so they
+are not a closed-bypass restoration deployment. The closed normal bypass
+(an origin that accepts only the gateways' and the emergency path's TLS
+client certificates) is exercised in `internal/gateway/edge_recovery_test.go`.
 
 Measured in the fixture (one process on the development Mac): the traffic
 path was restored about 10 ms after the failed canary check, the candidate

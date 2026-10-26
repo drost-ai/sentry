@@ -8,6 +8,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/fixture"
+	"github.com/drost-ai/sentry/internal/localctl"
+	"github.com/drost-ai/sentry/internal/seal"
 )
 
 // writeEdgeProfile copies a tracked edge profile (deploy/edge/<name>) into
@@ -140,6 +145,9 @@ func TestEdgeProfilesWithRealProcesses(t *testing.T) {
 			if name == "two-gateway" && !rep.Checks["gateway_gw-2_forwarded"] {
 				t.Fatalf("second gateway: %+v", rep.Checks)
 			}
+			if name == "two-gateway" {
+				restorationDrill(t, bin, dir, profile)
+			}
 			if refused, ok := rep.Checks["direct_origin_refused"]; ok != (name == "proxy-v2" || name == "l7-append") || (ok && !refused) {
 				t.Fatalf("origin path around the proxy: %+v %+v", rep.Checks, rep.Details)
 			}
@@ -190,5 +198,74 @@ func TestEdgeProfilesWithRealProcesses(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// restorationDrill runs the documented emergency restoration procedure with
+// drostctl alone against the running installation, with the edge load
+// balancer fixture as the operator's path executor (EC-14 EL-05): key
+// preflight, start, activation at the path, end, retirement at the path,
+// closure confirmation; the retired activation no longer opens the path.
+func restorationDrill(t *testing.T, bin, dir, profile string) {
+	t.Helper()
+	run := func(v any, args ...string) {
+		t.Helper()
+		out, err := drostctl(t, bin, append([]string{"restoration", "-profile", profile}, args...)...)
+		if err != nil {
+			t.Fatalf("restoration %v: %v\n%s", args, err, out)
+		}
+		if err := json.Unmarshal([]byte(out[strings.Index(out, "{"):]), v); err != nil {
+			t.Fatalf("restoration %v output: %v\n%s", args, err, out)
+		}
+	}
+	var pre localctl.KeyPreflight
+	run(&pre, "-op", "preflight")
+	k, err := seal.LoadKeyFile(pre.KeyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The operator places the key at the path executor and compares checks.
+	lb, err := fixture.NewEdgeLB("demo-web", k.Subkey(seal.PurposeActivation), "", nil, filepath.Join(dir, "lb-state.json"))
+	if err != nil || lb.KeyCheck() != pre.KeyCheck {
+		t.Fatalf("key check %s at the path, %s at the platform: %v", lb.KeyCheck(), pre.KeyCheck, err)
+	}
+	read := func(name string) string {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info, _ := os.Stat(filepath.Join(dir, name)); info.Mode().Perm() != 0o600 {
+			t.Fatalf("%s mode %v", name, info.Mode())
+		}
+		return strings.TrimSpace(string(data))
+	}
+	var r contract.EmergencyRestoration
+	run(&r, "-op", "start", "-gateways", "gw-1,gw-2", "-reason", "drill", "-duration", "120", "-out", filepath.Join(dir, "activation"))
+	if r.Coverage != "lost" || r.Generation == 0 || r.Activation != "" {
+		t.Fatalf("started %+v", r)
+	}
+	if err := lb.Activate(read("activation")); err != nil {
+		t.Fatal(err)
+	}
+	run(&r, "-op", "end", "-id", r.RestorationID, "-reason", "drill over", "-out", filepath.Join(dir, "retirement"))
+	if r.Coverage != "closure_pending" || r.Retirement != "" {
+		t.Fatalf("ended %+v", r)
+	}
+	receipt, err := lb.Retire(read("retirement"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(dir, "receipt"), []byte(receipt+"\n"), 0o600)
+	run(&r, "-op", "confirm", "-id", r.RestorationID, "-receipt", filepath.Join(dir, "receipt"))
+	if r.Coverage != "restored" || r.Closure == nil || r.Closure.Cause != "retired" {
+		t.Fatalf("confirmed %+v", r)
+	}
+	if lb.Activate(read("activation")) == nil {
+		t.Fatal("the retired activation opened the path")
+	}
+	var l contract.EmergencyRestorationList
+	run(&l, "-op", "list")
+	if len(l.Restorations) != 1 || l.Restorations[0].Coverage != "restored" || l.Restorations[0].Activation != "" || l.Restorations[0].Retirement != "" {
+		t.Fatalf("list %+v", l)
 	}
 }

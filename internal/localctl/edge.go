@@ -515,7 +515,7 @@ func (p *Profile) edgePlan() (*EdgePlan, map[string]string) {
 	}
 	ep.Recovery = []string{"stop-new-actions, revoke-controls, restore-policy-set: drostctl local recover"}
 	if e.Recovery.EmergencyKey {
-		ep.Recovery = append(ep.Recovery, "emergency restoration: the platform holds an emergency activation key; a pre-staged path must hold the same key (docs/gateway-policies.md)")
+		ep.Recovery = append(ep.Recovery, "emergency restoration: the platform holds an emergency activation key; placing it at the operator's pre-staged path is the operator's step (check with drostctl local restoration -op preflight); coverage is restored only by the path's closure receipt (docs/gateway-policies.md)")
 	} else {
 		ep.Recovery = append(ep.Recovery, "emergency restoration: not configured (no emergency key)")
 	}

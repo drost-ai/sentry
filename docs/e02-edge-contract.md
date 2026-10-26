@@ -392,9 +392,27 @@ patterns and literals are sealed at rest.
   platform records the coverage loss around the named failed gateways
   (restoration record and `coverage.changed` event) and returns an activation
   (HMAC-SHA-256 under the pre-staged `emergency_key_file`, bound to target,
-  restoration ID, gateways and expiry). Only a path holding that key accepts
-  it; one restoration per target is active at a time. Traffic on the path is
-  outside Sentry's observation and enforcement.
+  restoration ID, generation, gateways and expiry). Only a path holding that
+  key accepts it; one restoration per target is active at a time. Traffic on
+  the path is outside Sentry's observation and enforcement.
+- Restoration lifecycle (EC-14 EL-05). Each restoration of a target has the
+  next `generation`. Three tokens share one format,
+  `<prefix><base64url JSON claims>.<base64url HMAC-SHA-256 over prefix and
+  claims>` under the activation subkey of the emergency key, with distinct
+  prefixes: activation `dsea1.` (`target`, `restoration_id`, `generation`,
+  `gateways`, `expires_at`), retirement `dser1.` (`target`,
+  `restoration_id`, `generation`, `retired_at`; returned once by `end`), and
+  closure receipt `dsec1.` (`target`, `restoration_id`, `generation`,
+  `cause`: `retired|deactivated|expired`, `closed_at`,
+  `connections_closed`; signed by the path executor). The path executor
+  accepts an activation only above the highest generation it retired
+  (persisted), and closes established emergency connections at every
+  closure. `coverage` is `lost` while active, `closure_pending` after the
+  operator's end request, and `restored` only after
+  `POST .../{id}/closure` verified a receipt for that restoration and
+  generation (`closure` then records it). The key check value used for
+  preflight is the first 16 hex digits of HMAC-SHA-256(activation subkey,
+  `drost.sentry.emergency-key-check.v1`).
 
 ## 6. Compatibility and migration
 

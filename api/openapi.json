@@ -2034,6 +2034,20 @@
         ],
         "type": "object"
       },
+      "ConfirmClosureRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "receipt": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "receipt"
+        ],
+        "type": "object"
+      },
       "Connection": {
         "additionalProperties": false,
         "properties": {
@@ -2295,9 +2309,13 @@
             "maxLength": 512,
             "type": "string"
           },
+          "closure": {
+            "$ref": "#/components/schemas/RestorationClosure"
+          },
           "coverage": {
             "enum": [
               "lost",
+              "closure_pending",
               "restored"
             ],
             "type": "string"
@@ -2331,12 +2349,20 @@
             "maxItems": 16,
             "type": "array"
           },
+          "generation": {
+            "minimum": 0,
+            "type": "integer"
+          },
           "reason": {
             "maxLength": 256,
             "type": "string"
           },
           "restoration_id": {
             "pattern": "^er_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "retirement": {
+            "maxLength": 512,
             "type": "string"
           },
           "started_at": {
@@ -5472,6 +5498,43 @@
             "$ref": "#/components/schemas/SourceClause"
           }
         },
+        "type": "object"
+      },
+      "RestorationClosure": {
+        "additionalProperties": false,
+        "properties": {
+          "cause": {
+            "enum": [
+              "retired",
+              "deactivated",
+              "expired"
+            ],
+            "type": "string"
+          },
+          "closed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "confirmed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "confirmed_by": {
+            "pattern": "^pr_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "connections_closed": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cause",
+          "closed_at",
+          "confirmed_at",
+          "confirmed_by",
+          "connections_closed"
+        ],
         "type": "object"
       },
       "RevokeRequest": {
@@ -9720,6 +9783,183 @@
         ]
       }
     },
+    "/v1/admin/targets/{target}/emergency-restorations/{restoration_id}/closure": {
+      "post": {
+        "operationId": "confirmRestorationClosure",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "target",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "restoration_id",
+            "required": true,
+            "schema": {
+              "pattern": "^er_[a-z2-7]{26}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmClosureRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmergencyRestoration"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request",
+              "schema_violation"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict",
+            "x-error-codes": [
+              "conflict"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Implemented",
+            "x-error-codes": [
+              "capability_unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Record the path executor's closure receipt for a restoration; only a verified receipt restores coverage",
+        "tags": [
+          "admin"
+        ],
+        "x-sentry-roles": [
+          "admin"
+        ]
+      }
+    },
     "/v1/admin/targets/{target}/emergency-restorations/{restoration_id}/end": {
       "post": {
         "operationId": "endRestoration",
@@ -9868,6 +10108,19 @@
             "x-error-codes": [
               "internal_error"
             ]
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Implemented",
+            "x-error-codes": [
+              "capability_unavailable"
+            ]
           }
         },
         "security": [
@@ -9875,7 +10128,7 @@
             "bearerToken": []
           }
         ],
-        "summary": "End an emergency restoration; coverage is restored when the path closes",
+        "summary": "End an emergency restoration: returns the retirement for the path executor; coverage is closure_pending until the path confirms closure",
         "tags": [
           "admin"
         ],

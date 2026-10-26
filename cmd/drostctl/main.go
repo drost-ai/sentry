@@ -16,7 +16,7 @@ import (
 )
 
 func main() {
-	cli.Main("drostctl", []cli.Command{{Name: "local", Summary: "manage a local foundation from a profile (validate|plan|apply|start|stop|restart|status|verify|recover)", Run: local}})
+	cli.Main("drostctl", []cli.Command{{Name: "local", Summary: "manage a local foundation from a profile (validate|plan|apply|start|stop|restart|status|verify|recover|restoration)", Run: local}})
 }
 
 const usage = `usage: drostctl local <command> -profile <profile.json> [flags]
@@ -31,6 +31,12 @@ commands:
   status     processes, drift and platform health (JSON)
   verify     send a marked synthetic request and confirm capture end to end (JSON)
   recover    operator recovery: -op stop-new-actions|resume-actions|revoke-controls|restore-policy-set -reason text [-set-revision N]
+  restoration  emergency restoration around failed gateways (docs/gateway-policies.md):
+             -op preflight                      the emergency key check to compare with the path executor's
+             -op start -gateways a,b -reason text [-duration S] -out FILE   writes the activation to FILE
+             -op end -id er_... -reason text -out FILE                       writes the retirement to FILE
+             -op confirm -id er_... -receipt FILE                            records the path's closure receipt
+             -op list
 `
 
 func local(args []string, stdout, stderr io.Writer) error {
@@ -43,12 +49,16 @@ func local(args []string, stdout, stderr io.Writer) error {
 	flags.SetOutput(stderr)
 	profilePath := flags.String("profile", "", "local profile file")
 	planIn := flags.String("plan", "", "reviewed plan file (apply)")
-	planOut := flags.String("out", "", "write the plan to this file (plan)")
+	planOut := flags.String("out", "", "write the plan (plan) or the restoration token (restoration start, end) to this file")
 	autoApprove := flags.Bool("auto-approve", false, "apply the freshly computed plan without a saved review (apply)")
 	reader := flags.String("reader", "reader", "client principal used by verify")
 	op := flags.String("op", "", "recovery operation (recover)")
 	reason := flags.String("reason", "", "audited reason (recover)")
 	setRev := flags.Uint64("set-revision", 0, "policy set revision to restore (recover restore-policy-set)")
+	gateways := flags.String("gateways", "", "failed gateways, comma separated (restoration start)")
+	duration := flags.Int("duration", 600, "restoration duration in seconds, 60 to 14400 (restoration start)")
+	restID := flags.String("id", "", "restoration ID (restoration end, confirm)")
+	receipt := flags.String("receipt", "", "file holding the path executor's closure receipt (restoration confirm)")
 	if err := flags.Parse(args[1:]); err != nil {
 		return fmt.Errorf("%w: %v", cli.ErrUsage, err)
 	}
@@ -134,6 +144,19 @@ func local(args []string, stdout, stderr io.Writer) error {
 			return fmt.Errorf("%w: recover needs -op and -reason", cli.ErrUsage)
 		}
 		res, err := localctl.Recover(p, *op, *reason, *setRev)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(stdout).Encode(res)
+	case "restoration":
+		if *op == "" {
+			return fmt.Errorf("%w: restoration needs -op", cli.ErrUsage)
+		}
+		o := localctl.RestorationOptions{Reason: *reason, DurationSeconds: *duration, ID: *restID, Out: *planOut, ReceiptFile: *receipt}
+		if *gateways != "" {
+			o.Gateways = strings.Split(*gateways, ",")
+		}
+		res, err := localctl.Restoration(p, *op, o)
 		if err != nil {
 			return err
 		}

@@ -1,8 +1,11 @@
 package gateway_test
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -33,6 +36,10 @@ type recoveryFixture struct {
 	pki    *testenv.PKI
 	upTLS  *gateway.UpstreamTLS
 	key    []byte
+	// lbState is the balancer's state file; newLB starts a balancer
+	// process on it (a restart of the path executor).
+	lbState string
+	newLB   func() *fixture.EdgeLB
 }
 
 func newRecoveryFixture(t *testing.T) *recoveryFixture {
@@ -69,15 +76,24 @@ func newRecoveryFixture(t *testing.T) *recoveryFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lb := fixture.NewEdgeLB("demo-web", key, oln.Addr().String(), &tls.Config{RootCAs: pki.Pool, ServerName: "localhost", Certificates: []tls.Certificate{epair}})
-	lb.SetBackends([]fixture.LBBackend{{Name: "gw-1", Addr: env.GatewayAddr, Weight: 1}, {Name: "gw-2", Addr: gw2.Addr, Weight: 1}})
+	f := &recoveryFixture{enforcement: e, gw2: gw2, origin: origin, pki: pki, upTLS: up, key: key, lbState: filepath.Join(dir, "lb-state.json")}
+	f.newLB = func() *fixture.EdgeLB {
+		lb, err := fixture.NewEdgeLB("demo-web", key, oln.Addr().String(), &tls.Config{RootCAs: pki.Pool, ServerName: "localhost", Certificates: []tls.Certificate{epair}}, f.lbState)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return lb
+	}
+	f.lb = f.newLB()
+	f.lb.SetBackends([]fixture.LBBackend{{Name: "gw-1", Addr: env.GatewayAddr, Weight: 1}, {Name: "gw-2", Addr: gw2.Addr, Weight: 1}})
 	lln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	go lb.Serve(lln)
+	go f.lb.Serve(lln)
 	t.Cleanup(func() { lln.Close() })
-	return &recoveryFixture{enforcement: e, gw2: gw2, lb: lb, lbAddr: lln.Addr().String(), origin: origin, pki: pki, upTLS: up, key: key}
+	f.lbAddr = lln.Addr().String()
+	return f
 }
 
 // viaLB sends a request through the edge load balancer on a fresh
@@ -248,9 +264,22 @@ func TestCanaryRollbackAndEmergencyRestoration(t *testing.T) {
 		contract.EndRestorationRequest{Reason: "gateways recovered"}, &ended); err != nil {
 		t.Fatal(err)
 	}
-	f.lb.Deactivate()
-	if ended.Coverage != "restored" || ended.EndedAt == nil {
+	// Ending is the operator's request; coverage is restored only when the
+	// path executor confirms the closure.
+	if ended.Coverage != "closure_pending" || ended.EndedAt == nil || ended.Retirement == "" {
 		t.Fatalf("ended restoration %+v", ended)
+	}
+	receipt, err := f.lb.Retire(ended.Retirement)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var confirmed contract.EmergencyRestoration
+	if err := env.AdminClient().Do(context.Background(), "POST", "/v1/admin/targets/demo-web/emergency-restorations/"+r.RestorationID+"/closure",
+		contract.ConfirmClosureRequest{Receipt: receipt}, &confirmed); err != nil {
+		t.Fatal(err)
+	}
+	if confirmed.Coverage != "restored" || confirmed.Closure == nil || confirmed.Closure.Cause != "retired" {
+		t.Fatalf("confirmed restoration %+v", confirmed)
 	}
 	f.lb.SetBackends([]fixture.LBBackend{{Name: "gw-1", Addr: env.GatewayAddr, Weight: 1}, {Name: "gw-2", Addr: f.gw2.Addr, Weight: 1}})
 	env.WaitFor("gateways enforce again", 10*time.Second, func() bool {
@@ -259,7 +288,181 @@ func TestCanaryRollbackAndEmergencyRestoration(t *testing.T) {
 	})
 	var list contract.EmergencyRestorationList
 	env.AdminClient().Do(context.Background(), "GET", "/v1/admin/targets/demo-web/emergency-restorations", nil, &list)
-	if len(list.Restorations) != 1 || list.Restorations[0].Activation != "" || list.Restorations[0].Coverage != "restored" {
+	if len(list.Restorations) != 1 || list.Restorations[0].Activation != "" || list.Restorations[0].Retirement != "" || list.Restorations[0].Coverage != "restored" {
 		t.Fatalf("restoration list %+v", list)
+	}
+}
+
+// holdEmergencyConnection sends one request over a kept-alive connection
+// through the balancer and returns the open connection.
+func holdEmergencyConnection(t *testing.T, addr string) net.Conn {
+	t.Helper()
+	c, err := net.DialTimeout("tcp", addr, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprintf(c, "GET /api/search?q=held HTTP/1.1\r\nHost: localhost\r\n\r\n")
+	c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("held connection: %v %v", resp, err)
+	}
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	return c
+}
+
+// closedSoon reports whether the peer closes c within a few seconds.
+func closedSoon(c net.Conn) bool {
+	c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	_, err := c.Read(make([]byte, 1))
+	var ne net.Error
+	return err != nil && !(errors.As(err, &ne) && ne.Timeout())
+}
+
+func restorationCall(t *testing.T, env *testenv.Env, path string, body, out any) error {
+	t.Helper()
+	return env.AdminClient().Do(context.Background(), "POST", "/v1/admin/targets/demo-web/emergency-restorations"+path, body, out)
+}
+
+// EC-14 EL-05: ending a restoration retires its activation at the path
+// executor, which refuses it afterwards, also after a local deactivation and
+// across its restarts, and closes established emergency connections. The
+// platform reports coverage restored only for a closure receipt the path
+// executor signed; the operator's end request alone is closure_pending.
+func TestEndedRestorationRetiresItsActivation(t *testing.T) {
+	f := newRecoveryFixture(t)
+	env := f.env
+	f.gw2.Stop()
+	env.StopGateway()
+
+	var r1 contract.EmergencyRestoration
+	if err := restorationCall(t, env, "", contract.EmergencyRestorationRequest{Gateways: []string{"gw-1", "gw-2"}, Reason: "drill one", DurationSeconds: 600}, &r1); err != nil {
+		t.Fatal(err)
+	}
+	if r1.Generation != 1 {
+		t.Fatalf("first restoration generation %d", r1.Generation)
+	}
+	if err := f.lb.Activate(r1.Activation); err != nil {
+		t.Fatal(err)
+	}
+	held := holdEmergencyConnection(t, f.lbAddr)
+	defer held.Close()
+
+	var ended contract.EmergencyRestoration
+	if err := restorationCall(t, env, "/"+r1.RestorationID+"/end", contract.EndRestorationRequest{Reason: "drill over"}, &ended); err != nil {
+		t.Fatal(err)
+	}
+	if ended.Coverage != "closure_pending" || ended.Retirement == "" {
+		t.Fatalf("ended %+v", ended)
+	}
+	receipt, err := f.lb.Retire(ended.Retirement)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !closedSoon(held) || f.lb.EmergencyConnections() != 0 || f.lb.EmergencyActive() {
+		t.Fatal("an established emergency connection outlived the retirement")
+	}
+	// The retired activation never reopens the path: not replayed at this
+	// process, and not after the path executor restarts on its state.
+	if err := f.lb.Activate(r1.Activation); err == nil {
+		t.Fatal("a retired activation reopened the path")
+	}
+	if code, _ := f.viaLB(t, "/api/search?q=after-retire"); code != 503 {
+		t.Fatalf("after retirement: %d", code)
+	}
+	if err := f.newLB().Activate(r1.Activation); err == nil {
+		t.Fatal("a retired activation reopened the path after a restart")
+	}
+
+	// Only the path executor's receipt for this restoration restores
+	// coverage.
+	forged := contract.SignClosure([]byte("not the pre-staged key"), contract.ClosureClaims{Target: "demo-web", RestorationID: r1.RestorationID, Generation: 1, Cause: "retired", ClosedAt: time.Now()})
+	other := contract.SignClosure(f.key, contract.ClosureClaims{Target: "demo-web", RestorationID: contract.NewID("er"), Generation: 1, Cause: "retired", ClosedAt: time.Now()})
+	for name, rc := range map[string]string{"forged": forged, "other restoration": other, "activation as receipt": r1.Activation} {
+		if err := restorationCall(t, env, "/"+r1.RestorationID+"/closure", contract.ConfirmClosureRequest{Receipt: rc}, nil); apiclient.Code(err) != contract.ErrInvalidRequest {
+			t.Fatalf("%s receipt: %v", name, err)
+		}
+	}
+	var confirmed contract.EmergencyRestoration
+	if err := restorationCall(t, env, "/"+r1.RestorationID+"/closure", contract.ConfirmClosureRequest{Receipt: receipt}, &confirmed); err != nil {
+		t.Fatal(err)
+	}
+	if confirmed.Coverage != "restored" || confirmed.Closure.Cause != "retired" || confirmed.Closure.ConnectionsClosed != 1 {
+		t.Fatalf("confirmed %+v closure %+v", confirmed, confirmed.Closure)
+	}
+
+	// A path closed locally at the balancer (the platform not yet told):
+	// the deactivated generation cannot reopen it either, and its receipt
+	// both ends the restoration and restores coverage.
+	lb2 := f.newLB()
+	lb2.SetBackends(nil)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go lb2.Serve(ln)
+	var r2 contract.EmergencyRestoration
+	if err := restorationCall(t, env, "", contract.EmergencyRestorationRequest{Gateways: []string{"gw-1"}, Reason: "drill two", DurationSeconds: 600}, &r2); err != nil {
+		t.Fatal(err)
+	}
+	if r2.Generation != 2 || lb2.Activate(r2.Activation) != nil {
+		t.Fatalf("second restoration generation %d", r2.Generation)
+	}
+	held2 := holdEmergencyConnection(t, ln.Addr().String())
+	defer held2.Close()
+	receipt2, err := lb2.Deactivate()
+	if err != nil || receipt2 == "" || !closedSoon(held2) {
+		t.Fatalf("local deactivation: %v", err)
+	}
+	if lb2.Activate(r2.Activation) == nil || f.newLB().Activate(r2.Activation) == nil {
+		t.Fatal("a deactivated activation reopened the path")
+	}
+	if err := restorationCall(t, env, "/"+r2.RestorationID+"/closure", contract.ConfirmClosureRequest{Receipt: receipt2}, &confirmed); err != nil {
+		t.Fatal(err)
+	}
+	if confirmed.Coverage != "restored" || confirmed.EndedAt == nil || confirmed.Closure.Cause != "deactivated" || !strings.Contains(confirmed.EndReason, "deactivated") {
+		t.Fatalf("confirmed after local deactivation %+v", confirmed)
+	}
+	kinds := []string{}
+	for _, ev := range env.Events(contract.EventCoverageChanged) {
+		var d struct {
+			Coverage string `json:"coverage"`
+		}
+		json.Unmarshal(ev.Data, &d)
+		kinds = append(kinds, ev.Subject.ID[:5]+":"+d.Coverage)
+	}
+	if want := []string{r1.RestorationID[:5] + ":lost", r1.RestorationID[:5] + ":closure_pending", r1.RestorationID[:5] + ":restored", r2.RestorationID[:5] + ":lost", r2.RestorationID[:5] + ":restored"}; strings.Join(kinds, " ") != strings.Join(want, " ") {
+		t.Fatalf("coverage events %v", kinds)
+	}
+}
+
+// EL-05: an activation's expiry closes the path and its established
+// connections by itself, with a closure receipt; an activation without a
+// restoration generation is refused.
+func TestEmergencyPathExpiryClosesConnections(t *testing.T) {
+	f := newRecoveryFixture(t)
+	f.gw2.Stop()
+	f.env.StopGateway()
+	short := contract.SignActivation(f.key, contract.ActivationClaims{Target: "demo-web", RestorationID: contract.NewID("er"), Generation: 7, ExpiresAt: time.Now().Add(1500 * time.Millisecond)})
+	if err := f.lb.Activate(contract.SignActivation(f.key, contract.ActivationClaims{Target: "demo-web", RestorationID: contract.NewID("er"), ExpiresAt: time.Now().Add(time.Hour)})); err == nil {
+		t.Fatal("an activation without a generation opened the path")
+	}
+	if err := f.lb.Activate(short); err != nil {
+		t.Fatal(err)
+	}
+	held := holdEmergencyConnection(t, f.lbAddr)
+	defer held.Close()
+	held.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := held.Read(make([]byte, 1)); err == nil {
+		t.Fatal("the connection outlived the activation")
+	}
+	claims, err := contract.OpenClosure(f.key, f.lb.Receipt())
+	if err != nil || claims.Cause != "expired" || claims.Generation != 7 || claims.ConnectionsClosed != 1 {
+		t.Fatalf("expiry receipt %+v %v", claims, err)
+	}
+	if f.lb.Activate(short) == nil {
+		t.Fatal("an expired activation reopened the path")
 	}
 }
