@@ -128,7 +128,7 @@ is `drost.sentry.producer-record.v2`; the contract is in
 | --- | --- | --- |
 | `direct` | Any peer (loopback unless `allow_non_loopback_listen`) | The socket peer |
 | `proxy_v2` | Only peers in `allowed_senders`; each connection must start with a PROXY protocol v2 header (at most `max_proxy_header_bytes`, default 512, within `proxy_header_timeout_ms`, default 3000) | The asserted TCP source; `LOCAL`, `UNSPEC` and `UNIX` headers are unresolved |
-| `l7_trusted` | Any peer; requests from `trusted_proxies` that carry the proxy's origin token (`Sentry-Origin-Auth`, compared by SHA-256 digest) are evaluated | The rightmost element of exactly one `X-Forwarded-For` line; missing, multiple, obfuscated or invalid elements are unresolved |
+| `l7_trusted` | Any peer connects, but only requests from `trusted_proxies` that carry the proxy's origin token (`Sentry-Origin-Auth`, compared by SHA-256 digest) are admitted; every other request is a Sentry 403 `origin_not_admitted` (disposition `origin_rejected`), recorded and never forwarded | Of an admitted request: the rightmost element of exactly one `X-Forwarded-For` line; missing, multiple, obfuscated or invalid elements are forwarded unresolved |
 
 The gateway performs the TLS handshake (when a listener has `tls`) before
 `net/http` sees the connection, and hands the resulting `*tls.Conn` to the
@@ -137,10 +137,15 @@ HTTP server, so HTTP/2 negotiation and TLS state behave exactly as with
 header processing and is never replaced.
 
 A peer that is not a trusted proxy, or a trusted address without the origin
-token, never resolves a client from forwarding headers: those headers stay
-encrypted claims. A known proxy that does not supply a valid assertion
-yields an **unresolved** identity with its reason; the proxy's own address is
-never used as the client. Unresolved requests group per connection
+token, never resolves a client from forwarding headers (those headers stay
+encrypted claims) and is not admitted: on an `l7_trusted` listener the
+direct origin path is closed, so front-door authentication or access
+controls at the proxy cannot be bypassed by connecting to the gateway. The
+refusal records `sentry_reason` `origin_untrusted_peer`,
+`origin_auth_missing` or `origin_auth_invalid` (EC-14 EL-02). An
+authenticated proxy that does not supply a valid assertion is admitted with
+an **unresolved** identity and its reason; the proxy's own address is never
+used as the client. Unresolved requests group per connection
 (`unresolved:<connection_id>`), never as one source.
 
 The origin token is a Sentry credential: the gateway removes the header

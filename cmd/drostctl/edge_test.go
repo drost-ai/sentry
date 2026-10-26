@@ -140,6 +140,9 @@ func TestEdgeProfilesWithRealProcesses(t *testing.T) {
 			if name == "two-gateway" && !rep.Checks["gateway_gw-2_forwarded"] {
 				t.Fatalf("second gateway: %+v", rep.Checks)
 			}
+			if refused, ok := rep.Checks["direct_origin_refused"]; ok != (name == "proxy-v2" || name == "l7-append") || (ok && !refused) {
+				t.Fatalf("origin path around the proxy: %+v %+v", rep.Checks, rep.Details)
+			}
 
 			// A reviewed change (trust rule revision 2), then its rollback.
 			for _, rev := range []int{2, 1} {

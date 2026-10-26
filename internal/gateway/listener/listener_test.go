@@ -42,26 +42,27 @@ func TestResolveTrustedL7(t *testing.T) {
 		ip     string
 		reason string
 		auth   string
+		admit  bool
 	}{
-		"trusted proxy, single line":  {"192.0.2.2:5000", good(), contract.MethodTrustedL7Header, "198.51.100.7", "", "verified"},
-		"port on the element":         {"192.0.2.2:5000", http.Header{OriginAuthHeader: {"origin-secret-token"}, "X-Forwarded-For": {"198.51.100.7:4711"}}, contract.MethodTrustedL7Header, "198.51.100.7", "", "verified"},
-		"ipv6 with port":              {"192.0.2.2:5000", http.Header{OriginAuthHeader: {"origin-secret-token"}, "X-Forwarded-For": {"[2001:db8::9]:4711"}}, contract.MethodTrustedL7Header, "2001:db8::9", "", "verified"},
-		"mapped v4":                   {"192.0.2.2:5000", http.Header{OriginAuthHeader: {"origin-secret-token"}, "X-Forwarded-For": {"::ffff:198.51.100.8"}}, contract.MethodTrustedL7Header, "198.51.100.8", "", "verified"},
-		"untrusted peer keeps direct": {"192.0.2.66:5000", good(), contract.MethodDirect, "192.0.2.66", "", ""},
-		"missing token":               {"192.0.2.2:5000", http.Header{"X-Forwarded-For": {"198.51.100.7"}}, contract.MethodNone, "", contract.UnresolvedOriginAuth, "missing"},
-		"wrong token":                 {"192.0.2.2:5000", http.Header{OriginAuthHeader: {"guess"}, "X-Forwarded-For": {"198.51.100.7"}}, contract.MethodNone, "", contract.UnresolvedOriginAuth, "invalid"},
-		"two tokens":                  {"192.0.2.2:5000", http.Header{OriginAuthHeader: {"origin-secret-token", "x"}, "X-Forwarded-For": {"198.51.100.7"}}, contract.MethodNone, "", contract.UnresolvedOriginAuth, "invalid"},
-		"no assertion":                {"192.0.2.2:5000", http.Header{OriginAuthHeader: {"origin-secret-token"}}, contract.MethodNone, "", contract.UnresolvedAssertionMissing, "verified"},
-		"two lines":                   {"192.0.2.2:5000", http.Header{OriginAuthHeader: {"origin-secret-token"}, "X-Forwarded-For": {"198.51.100.7", "198.51.100.8"}}, contract.MethodNone, "", contract.UnresolvedAssertionViolation, "verified"},
-		"obfuscated":                  {"192.0.2.2:5000", http.Header{OriginAuthHeader: {"origin-secret-token"}, "X-Forwarded-For": {"198.51.100.7, unknown"}}, contract.MethodNone, "", contract.UnresolvedAssertionInvalid, "verified"},
-		"zone":                        {"192.0.2.2:5000", http.Header{OriginAuthHeader: {"origin-secret-token"}, "X-Forwarded-For": {"fe80::1%eth0"}}, contract.MethodNone, "", contract.UnresolvedAssertionInvalid, "verified"},
-		"unspecified":                 {"192.0.2.2:5000", http.Header{OriginAuthHeader: {"origin-secret-token"}, "X-Forwarded-For": {"0.0.0.0"}}, contract.MethodNone, "", contract.UnresolvedAssertionInvalid, "verified"},
-		"trailing comma":              {"192.0.2.2:5000", http.Header{OriginAuthHeader: {"origin-secret-token"}, "X-Forwarded-For": {"198.51.100.7,"}}, contract.MethodNone, "", contract.UnresolvedAssertionInvalid, "verified"},
+		"trusted proxy, single line":   {"192.0.2.2:5000", good(), contract.MethodTrustedL7Header, "198.51.100.7", "", "verified", true},
+		"port on the element":          {"192.0.2.2:5000", http.Header{OriginAuthHeader: {"origin-secret-token"}, "X-Forwarded-For": {"198.51.100.7:4711"}}, contract.MethodTrustedL7Header, "198.51.100.7", "", "verified", true},
+		"ipv6 with port":               {"192.0.2.2:5000", http.Header{OriginAuthHeader: {"origin-secret-token"}, "X-Forwarded-For": {"[2001:db8::9]:4711"}}, contract.MethodTrustedL7Header, "2001:db8::9", "", "verified", true},
+		"mapped v4":                    {"192.0.2.2:5000", http.Header{OriginAuthHeader: {"origin-secret-token"}, "X-Forwarded-For": {"::ffff:198.51.100.8"}}, contract.MethodTrustedL7Header, "198.51.100.8", "", "verified", true},
+		"untrusted peer, not admitted": {"192.0.2.66:5000", good(), contract.MethodDirect, "192.0.2.66", "", "", false},
+		"missing token":                {"192.0.2.2:5000", http.Header{"X-Forwarded-For": {"198.51.100.7"}}, contract.MethodNone, "", contract.UnresolvedOriginAuth, "missing", false},
+		"wrong token":                  {"192.0.2.2:5000", http.Header{OriginAuthHeader: {"guess"}, "X-Forwarded-For": {"198.51.100.7"}}, contract.MethodNone, "", contract.UnresolvedOriginAuth, "invalid", false},
+		"two tokens":                   {"192.0.2.2:5000", http.Header{OriginAuthHeader: {"origin-secret-token", "x"}, "X-Forwarded-For": {"198.51.100.7"}}, contract.MethodNone, "", contract.UnresolvedOriginAuth, "invalid", false},
+		"no assertion":                 {"192.0.2.2:5000", http.Header{OriginAuthHeader: {"origin-secret-token"}}, contract.MethodNone, "", contract.UnresolvedAssertionMissing, "verified", true},
+		"two lines":                    {"192.0.2.2:5000", http.Header{OriginAuthHeader: {"origin-secret-token"}, "X-Forwarded-For": {"198.51.100.7", "198.51.100.8"}}, contract.MethodNone, "", contract.UnresolvedAssertionViolation, "verified", true},
+		"obfuscated":                   {"192.0.2.2:5000", http.Header{OriginAuthHeader: {"origin-secret-token"}, "X-Forwarded-For": {"198.51.100.7, unknown"}}, contract.MethodNone, "", contract.UnresolvedAssertionInvalid, "verified", true},
+		"zone":                         {"192.0.2.2:5000", http.Header{OriginAuthHeader: {"origin-secret-token"}, "X-Forwarded-For": {"fe80::1%eth0"}}, contract.MethodNone, "", contract.UnresolvedAssertionInvalid, "verified", true},
+		"unspecified":                  {"192.0.2.2:5000", http.Header{OriginAuthHeader: {"origin-secret-token"}, "X-Forwarded-For": {"0.0.0.0"}}, contract.MethodNone, "", contract.UnresolvedAssertionInvalid, "verified", true},
+		"trailing comma":               {"192.0.2.2:5000", http.Header{OriginAuthHeader: {"origin-secret-token"}, "X-Forwarded-For": {"198.51.100.7,"}}, contract.MethodNone, "", contract.UnresolvedAssertionInvalid, "verified", true},
 	} {
 		m := l7Meta(tc.peer)
-		id, auth := Resolve(m, tc.h)
-		if id.Method != tc.method || id.IP != tc.ip || id.Reason != tc.reason || auth != tc.auth {
-			t.Errorf("%s: %+v auth=%q", name, id, auth)
+		id, auth, admitted := Resolve(m, tc.h)
+		if id.Method != tc.method || id.IP != tc.ip || id.Reason != tc.reason || auth != tc.auth || admitted != tc.admit {
+			t.Errorf("%s: %+v auth=%q admitted=%t", name, id, auth, admitted)
 		}
 		if id.Resolved() && id.IP == "192.0.2.2" {
 			t.Errorf("%s: resolved to the proxy address", name)
@@ -81,7 +82,7 @@ func TestResolveLongForwardingLine(t *testing.T) {
 	line := strings.Repeat("203.0.113.1, ", 4000) + "198.51.100.7"
 	m := l7Meta("192.0.2.2:1")
 	start := time.Now()
-	id, _ := Resolve(m, http.Header{OriginAuthHeader: {"origin-secret-token"}, "X-Forwarded-For": {line}})
+	id, _, _ := Resolve(m, http.Header{OriginAuthHeader: {"origin-secret-token"}, "X-Forwarded-For": {line}})
 	if id.IP != "198.51.100.7" || time.Since(start) > 50*time.Millisecond {
 		t.Fatalf("%+v in %s", id, time.Since(start))
 	}
@@ -165,9 +166,12 @@ func serve(t *testing.T, spec Spec) (string, *served, *Listener) {
 				http.Error(w, "no meta", 500)
 				return
 			}
-			id, auth := Resolve(m, r.Header)
+			id, auth, admitted := Resolve(m, r.Header)
 			seq := m.NextStream()
 			line := fmt.Sprintf("%s %s %s %s/%s seq=%d auth=%s tls=%v", r.Proto, m.Listener.Kind, id.Method, id.IP, id.Reason, seq, auth, r.TLS != nil)
+			if !admitted {
+				line += " not-admitted"
+			}
 			out.mu.Lock()
 			out.reqs = append(out.reqs, line)
 			out.mu.Unlock()

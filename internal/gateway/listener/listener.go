@@ -550,21 +550,27 @@ func DigestToken(token string) []byte {
 	return sum[:]
 }
 
-// Resolve returns the client identity of one request on m's connection and
-// the origin-authentication outcome. For l7_trusted listeners it removes the
-// origin token header from h, so it is neither recorded nor forwarded. On
-// other listeners the connection-level identity applies.
-func Resolve(m *Meta, h http.Header) (contract.ClientIdentity, string) {
+// Resolve returns the client identity of one request on m's connection, the
+// origin-authentication outcome and whether the request is admitted through
+// the listener. Admission and attribution are separate questions: an
+// l7_trusted listener admits only requests from a trusted proxy that
+// presents the origin token (EC-14 EL-02; there is no implicit direct
+// fallback), and an admitted request whose client assertion is missing or
+// ambiguous keeps an unresolved identity. For l7_trusted listeners Resolve
+// removes the origin token header from h, so it is neither recorded nor
+// forwarded. On other listeners the connection-level identity applies and
+// the connection layer has already enforced admission.
+func Resolve(m *Meta, h http.Header) (contract.ClientIdentity, string, bool) {
 	s := m.spec
 	if s.Kind != contract.ListenerL7Trusted {
-		return m.identity, ""
+		return m.identity, "", true
 	}
 	tokens := h.Values(OriginAuthHeader)
 	h.Del(OriginAuthHeader)
 	if !contains(s.TrustedProxies, m.Peer.Addr()) {
-		// Not a trusted proxy: its forwarding headers stay claims, and an
-		// origin token it sends proves nothing.
-		return m.identity, ""
+		// Not a trusted proxy: its forwarding headers stay claims, an origin
+		// token it sends proves nothing, and it is not admitted.
+		return m.identity, "", false
 	}
 	auth := contract.OriginAuthVerified
 	switch {
@@ -574,21 +580,21 @@ func Resolve(m *Meta, h http.Header) (contract.ClientIdentity, string) {
 		auth = contract.OriginAuthInvalid
 	}
 	if auth != contract.OriginAuthVerified {
-		return unresolved(s, contract.UnresolvedOriginAuth), auth
+		return unresolved(s, contract.UnresolvedOriginAuth), auth, false
 	}
 	xff := h.Values("X-Forwarded-For")
 	switch {
 	case len(xff) == 0:
-		return unresolved(s, contract.UnresolvedAssertionMissing), auth
+		return unresolved(s, contract.UnresolvedAssertionMissing), auth, true
 	case len(xff) > 1:
-		return unresolved(s, contract.UnresolvedAssertionViolation), auth
+		return unresolved(s, contract.UnresolvedAssertionViolation), auth, true
 	}
 	addr, port, ok := ParseXFFElement(rightmost(xff[0]))
 	if !ok {
-		return unresolved(s, contract.UnresolvedAssertionInvalid), auth
+		return unresolved(s, contract.UnresolvedAssertionInvalid), auth, true
 	}
 	return contract.ClientIdentity{Method: contract.MethodTrustedL7Header, TrustRule: s.TrustRule, TrustRevision: s.TrustRevision,
-		IP: addr.String(), Port: port, Resolution: contract.ResolutionResolved, Assertion: "xff_rightmost"}, auth
+		IP: addr.String(), Port: port, Resolution: contract.ResolutionResolved, Assertion: "xff_rightmost"}, auth, true
 }
 
 // rightmost returns the element after the last comma, without splitting the

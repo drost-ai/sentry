@@ -853,6 +853,25 @@ func (p *Profile) verifyEdge(rep *VerifyReport, reader *apiclient.Client, out io
 			r2.Body.Close()
 		}
 	}
+	if e.Proxy != nil {
+		// The path around the proxy is closed (EC-14 EL-02): a request sent
+		// to the gateway listener itself is refused (no PROXY header from an
+		// allowed sender, or no authenticated L7 proxy) and never reaches
+		// the application.
+		bypass := fmt.Sprintf("drostctl-bypass-%d", time.Now().UnixNano())
+		req, _ := http.NewRequest("GET", a.HostGatewayURL+"/api/search?q=drostctl-bypass", nil)
+		req.Header.Set("X-Fixture-Marker", bypass)
+		resp, err := c.Do(req)
+		refused := err != nil
+		if err == nil {
+			io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+			refused = resp.StatusCode == http.StatusForbidden && resp.Header.Get("Sentry-Decision") == "origin_not_admitted"
+			rep.Details["direct_origin_status"] = fmt.Sprint(resp.StatusCode)
+		}
+		n, rerr := fixtureReceived(a, bypass)
+		rep.Checks["direct_origin_refused"] = refused && rerr == nil && n == 0
+	}
 	want := map[string]string{EdgeDirectTLS: contract.MethodDirect, EdgeProxyV2: contract.MethodProxyProtocolV2, EdgeL7Append: contract.MethodTrustedL7Header}[e.Kind]
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) && !rep.Checks["client_identity_recorded"] {

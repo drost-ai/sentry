@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -342,6 +343,24 @@ type VerifyReport struct {
 	Details map[string]string `json:"details"`
 }
 
+// fixtureReceived counts the requests carrying marker that the fixture
+// application received (its introspection endpoint).
+func fixtureReceived(a Addresses, marker string) (int, error) {
+	hc := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}}
+	r, err := hc.Get(a.HostIntrospectURL + "/__fixture/received?marker=" + url.QueryEscape(marker))
+	if err != nil {
+		return 0, err
+	}
+	defer r.Body.Close()
+	var got struct {
+		Received []json.RawMessage `json:"received"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+		return 0, err
+	}
+	return len(got.Received), nil
+}
+
 // Verify sends a uniquely marked synthetic request through the gateway and
 // confirms the upstream received it and the platform committed its evidence,
 // using only HTTP (fixture introspection and the reader's public API).
@@ -364,7 +383,6 @@ func Verify(p *Profile, reader string) (VerifyReport, error) {
 	}
 	req, _ := http.NewRequest("GET", clientURL+"/api/search?q=drostctl-verify", nil)
 	req.Header.Set("X-Fixture-Marker", marker)
-	hc := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}}
 	resp, err := gc.Do(req)
 	rep.Checks["gateway_forwarded"] = err == nil && resp.StatusCode < 500
 	if err == nil {
@@ -372,13 +390,8 @@ func Verify(p *Profile, reader string) (VerifyReport, error) {
 		resp.Body.Close()
 		rep.Details["gateway_status"] = fmt.Sprint(resp.StatusCode)
 	}
-	if r, err := hc.Get(a.HostIntrospectURL + "/__fixture/received?marker=" + marker); err == nil {
-		var got struct {
-			Received []json.RawMessage `json:"received"`
-		}
-		json.NewDecoder(r.Body).Decode(&got)
-		r.Body.Close()
-		rep.Checks["upstream_received"] = len(got.Received) == 1
+	if n, err := fixtureReceived(a, marker); err == nil {
+		rep.Checks["upstream_received"] = n == 1
 	}
 	token, err := apiclient.ReadTokenFile(filepath.Join(p.Layout().SecretsClients, reader+".token"))
 	if err != nil {

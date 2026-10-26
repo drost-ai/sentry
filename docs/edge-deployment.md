@@ -104,7 +104,12 @@ report and fails unless every check passed. Its checks:
 - `client_certificate_required` (`client_auth: require`);
 - `no_alt_svc_advertised`;
 - `client_identity_recorded`: the platform recorded the request under the
-  profile's resolution method, trust rule and revision.
+  profile's resolution method, trust rule and revision;
+- `direct_origin_refused` (`proxy-v2`, `l7-append`): a request sent to the
+  gateway listener itself, around the proxy, is refused (the PROXY v2
+  listener drops a connection without a header from an allowed sender; the
+  L7 listener answers a Sentry 403 `origin_not_admitted` to anything but an
+  authenticated trusted proxy) and the application never receives it.
 
 Compose two-source:
 

@@ -1086,7 +1086,8 @@
             "capture_unavailable_rejected",
             "upstream_error",
             "protocol_refused",
-            "probe_rejected"
+            "probe_rejected",
+            "origin_rejected"
           ],
           "type": "string"
         },

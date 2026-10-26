@@ -119,6 +119,9 @@ type Stats struct {
 	// ProbesRejected counts requests carrying the reserved probe header
 	// that failed probe checks (answered by Sentry, never forwarded).
 	ProbesRejected atomic.Int64
+	// OriginRejected counts requests an l7_trusted listener did not admit
+	// (no authenticated trusted proxy; answered by Sentry, never forwarded).
+	OriginRejected atomic.Int64
 	SealFailures   atomic.Int64
 	LastSealNanos  atomic.Int64
 	// InvalidRecords counts records that failed the gateway's own contract
@@ -190,16 +193,27 @@ type peer struct {
 	conn      contract.Connection
 	identity  contract.ClientIdentity
 	streamSeq int
+	// notAdmitted is why the listener does not admit the request (an
+	// l7_trusted listener without an authenticated trusted proxy); empty
+	// when admitted.
+	notAdmitted string
 }
 
-// peerOf resolves the request's connection and client identity. For a
-// trusted L7 listener it also removes the proxy's origin token from r.
+// peerOf resolves the request's connection, client identity and admission.
+// For a trusted L7 listener it also removes the proxy's origin token from r.
 func peerOf(r *http.Request) peer {
 	if m := listener.FromContext(r.Context()); m != nil {
-		identity, originAuth := listener.Resolve(m, r.Header)
+		identity, originAuth, admitted := listener.Resolve(m, r.Header)
 		conn := m.Connection()
 		conn.OriginAuth = originAuth
-		return peer{conn: conn, identity: identity, streamSeq: m.NextStream()}
+		p := peer{conn: conn, identity: identity, streamSeq: m.NextStream()}
+		if !admitted {
+			p.notAdmitted = "origin_untrusted_peer"
+			if originAuth != "" {
+				p.notAdmitted = "origin_auth_" + originAuth
+			}
+		}
+		return p
 	}
 	ip, port, _ := net.SplitHostPort(r.RemoteAddr)
 	return peer{
@@ -364,6 +378,16 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	pathRes := contract.CanonicalPath(rawPath)
 	queryRes := contract.CanonicalQuery(rawQuery)
 	probe, probeRejection := m.checkProbe(r)
+	// A request that failed an admission check is answered by Sentry,
+	// whatever the policies decide. An authenticated probe is never
+	// forwarded, so it needs no origin admission.
+	var refused *refusal
+	switch {
+	case probeRejection != "":
+		refused = &refusal{disposition: contract.DispositionProbeRejected, reason: probeRejection, answer: "probe_rejected"}
+	case probe == nil && pr.notAdmitted != "":
+		refused = &refusal{disposition: contract.DispositionOriginRejected, reason: pr.notAdmitted, answer: "origin_not_admitted"}
+	}
 	client := policy.ClientOf(pr.identity)
 	if probe != nil && probe.AssumedSource != "" {
 		// An authenticated probe verifying a source clause is evaluated as
@@ -397,7 +421,7 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				release()
 			}()
 		}
-		m.serveUncaptured(w, r, reason, decision, probe, probeRejection)
+		m.serveUncaptured(w, r, reason, decision, probe, refused)
 		return
 	}
 	m.Stats.Captured.Add(1)
@@ -432,7 +456,7 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	resp := newResponseTap(w, capture.Writer(contract.PartResponseBody), func(c net.Conn, br *bufio.Reader) *upgradeConn {
 		return &upgradeConn{Conn: c, buffered: br, c2s: capture.Writer(contract.PartUpgradeClient), s2c: capture.Writer(contract.PartUpgradeServer), idle: m.cfg.UpgradeIdle}
 	})
-	if m.cfg.Live != nil && probe == nil && probeRejection == "" && r.Method != http.MethodConnect && decision.Deny == nil {
+	if m.cfg.Live != nil && probe == nil && refused == nil && r.Method != http.MethodConnect && decision.Deny == nil {
 		capture.EnableLive(requestID, *m.cfg.Live, func() contract.ProducerRecord {
 			rec := m.buildRecord(r, pr, headers, observed, declared, expectContinue, tap, endInProgress, false, resp, st, decision, nil, pathRes, queryRes, false, contract.DispositionForwarded)
 			openStage(&rec)
@@ -473,15 +497,15 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				writeSentry(resp, http.StatusNoContent, "probe_pass_not_forwarded", "", 0)
 			}
 			rc.Flush()
-		case probeRejection != "":
-			// The reserved probe header failed its checks: Sentry answers,
-			// whatever the policies decided, so a stale, forged or replayed
-			// verification request never reaches the application.
-			m.Stats.ProbesRejected.Add(1)
-			disposition = contract.DispositionProbeRejected
+		case refused != nil:
+			// A stale, forged or replayed verification request, or a request
+			// that did not come through the listener's authenticated origin
+			// path, never reaches the application.
+			m.countRefusal(refused)
+			disposition = refused.disposition
 			earlyBlock = true
-			st.origin, st.reason = contract.OriginSentry, probeRejection
-			writeSentry(resp, http.StatusForbidden, "probe_rejected", "", 0)
+			st.origin, st.reason = contract.OriginSentry, refused.reason
+			writeSentry(resp, http.StatusForbidden, refused.answer, "", 0)
 			rc.Flush()
 		case decision.Deny != nil:
 			m.Stats.Denied.Add(1)
@@ -634,16 +658,16 @@ func (m *Middleware) inspect(r *http.Request, tap *bodyTap, need int64) (*bodyma
 	return body, insp, release
 }
 
-func (m *Middleware) serveUncaptured(w http.ResponseWriter, r *http.Request, reason string, decision Decision, probe *contract.Probe, probeRejection string) {
+func (m *Middleware) serveUncaptured(w http.ResponseWriter, r *http.Request, reason string, decision Decision, probe *contract.Probe, refused *refusal) {
 	if r.Method == http.MethodConnect {
 		m.spool.RecordGap(reason, false)
 		writeSentry(w, http.StatusMethodNotAllowed, "connect_not_supported", "", 0)
 		return
 	}
-	if probeRejection != "" {
-		m.Stats.ProbesRejected.Add(1)
+	if refused != nil {
+		m.countRefusal(refused)
 		m.spool.RecordGap(reason, false)
-		writeSentry(w, http.StatusForbidden, "probe_rejected", "", 0)
+		writeSentry(w, http.StatusForbidden, refused.answer, "", 0)
 		return
 	}
 	// Capture failure never disables enforcement: installed denies still apply.
@@ -670,6 +694,22 @@ func (m *Middleware) serveUncaptured(w http.ResponseWriter, r *http.Request, rea
 	m.Stats.Uncaptured.Add(1)
 	m.spool.RecordGap(reason, true)
 	m.next.ServeHTTP(w, r)
+}
+
+// refusal is a request that failed a gateway admission check: Sentry
+// answers it with 403 and it is never forwarded.
+type refusal struct {
+	disposition string // contract.DispositionProbeRejected or DispositionOriginRejected
+	reason      string // the recorded sentry_reason
+	answer      string // the response's error and Sentry-Decision
+}
+
+func (m *Middleware) countRefusal(r *refusal) {
+	if r.disposition == contract.DispositionProbeRejected {
+		m.Stats.ProbesRejected.Add(1)
+	} else {
+		m.Stats.OriginRejected.Add(1)
+	}
 }
 
 // checkProbe classifies the request's verification probe intent. The probe

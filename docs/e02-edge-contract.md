@@ -118,14 +118,24 @@ Resolution rules (all deterministic, applied by the gateway per request):
    unsupported-family (`AF_UNIX`, `UNSPEC`, datagram) or `LOCAL` header
    yields an unresolved identity (or a refused connection, for malformed
    framing) and never consumes application payload as identity.
-3. `l7_trusted` listener: a peer outside `trusted_proxies` gets direct
-   identity (its forwarded headers are claims). From a trusted proxy the
-   origin-authentication header must verify; then exactly one
-   `X-Forwarded-For` field line must be present and its rightmost element must
-   be an IP literal (`a.b.c.d`, `a.b.c.d:port`, `[v6]:port`, bare v6;
-   IPv4-mapped IPv6 normalizes to IPv4). Anything else is unresolved with its
-   reason. Elements to the left are claims. The proxy address is never used as
-   the client.
+3. `l7_trusted` listener: admission and attribution are separate questions
+   (EC-14 EL-02). **Admission:** only a request from a peer in
+   `trusted_proxies` whose origin-authentication header verifies is admitted.
+   Any other request (an untrusted peer, recorded with its direct identity;
+   a trusted address with a missing, invalid or repeated token, recorded as
+   unresolved `origin_not_authenticated`) is answered by Sentry with 403
+   `origin_not_admitted`, recorded with disposition `origin_rejected` and
+   `sentry_reason` `origin_untrusted_peer`, `origin_auth_missing` or
+   `origin_auth_invalid`, and never forwarded. Verification probes, which are
+   authenticated by the probe key and never forwarded, need no admission.
+   There is no implicit direct fallback; a mixed direct/proxy listener would
+   be a separate profile with its own coverage promise. **Attribution** (of
+   an admitted request): exactly one `X-Forwarded-For` field line must be
+   present and its rightmost element must be an IP literal (`a.b.c.d`,
+   `a.b.c.d:port`, `[v6]:port`, bare v6; IPv4-mapped IPv6 normalizes to
+   IPv4). Anything else is forwarded with an unresolved identity and its
+   reason. Elements to the left are claims. The proxy address is never used
+   as the client.
 
 Source keys used for grouping (`observation.source.key`, features,
 incidents): `peer:<ip>` for direct identity (unchanged from E01),
