@@ -110,8 +110,16 @@ func TestHTTP2ConcurrentStreamsStayDistinct(t *testing.T) {
 		t.Fatal(err)
 	}
 	seqs, conns := map[int]bool{}, map[string]bool{}
+	// Delivery is serial (about five 64 KiB records a second on the
+	// development Mac, far fewer under the race detector): wait for all of
+	// them under one budget.
+	markers := make([]string, n)
+	for i := range markers {
+		markers[i] = fmt.Sprintf("h2-%03d", i)
+	}
+	recs := recordsByMarkers(t, e.env, markers, 5*time.Minute)
 	for i := 0; i < n; i++ {
-		rec := recordByMarker(t, e.env, fmt.Sprintf("h2-%03d", i))
+		rec := recs[markers[i]]
 		h := rec.HTTP
 		if h.Request.Proto != "HTTP/2.0" || h.Connection.TLS == nil || h.Connection.TLS.NegotiatedALPN != "h2" || h.Request.Body.Received != int64(len(bodies[i])) ||
 			h.Request.Body.Forwarded != h.Request.Body.Received || !h.Request.Body.Complete {

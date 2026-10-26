@@ -32,12 +32,22 @@ import (
 	"github.com/drost-ai/sentry/internal/testenv"
 )
 
+// recordCache holds records already read, by environment and evidence ID:
+// committed records are immutable, and helpers that scan the journal for a
+// marker would otherwise reopen every record on every poll.
+var recordCache sync.Map
+
 func record(t *testing.T, env *testenv.Env, id string) *contract.ProducerRecord {
 	t.Helper()
+	key := fmt.Sprintf("%p/%s", env, id)
+	if rec, ok := recordCache.Load(key); ok {
+		return rec.(*contract.ProducerRecord)
+	}
 	rec, _, err := env.Store().RawRecord(id)
 	if err != nil {
 		t.Fatal(err)
 	}
+	recordCache.Store(key, rec)
 	return rec
 }
 

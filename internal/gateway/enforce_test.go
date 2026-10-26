@@ -158,6 +158,30 @@ func markerDeny() *contract.RequestPredicate {
 	return &contract.RequestPredicate{Route: &contract.RouteSelector{RouteID: "search"}, Headers: []contract.FieldCondition{{Name: "x-synthetic-scanner", Op: "present"}}}
 }
 
+// recordsByMarkers waits until the final record of every marker is
+// committed, scanning the journal once per poll.
+func recordsByMarkers(t *testing.T, env *testenv.Env, markers []string, timeout time.Duration) map[string]*contract.ProducerRecord {
+	t.Helper()
+	want := map[string]bool{}
+	for _, m := range markers {
+		want[m] = true
+	}
+	found := map[string]*contract.ProducerRecord{}
+	env.WaitFor(fmt.Sprintf("records for %d markers", len(markers)), timeout, func() bool {
+		for _, ev := range env.Events(contract.EventObservationRecorded) {
+			rec := record(t, env, ev.Subject.ID)
+			if rec.HTTP == nil || rec.Stage() == contract.StageOpen || len(rec.HTTP.Request.Headers["X-Fixture-Marker"]) == 0 {
+				continue
+			}
+			if m := rec.HTTP.Request.Headers["X-Fixture-Marker"][0]; want[m] {
+				found[m] = rec
+			}
+		}
+		return len(found) == len(want)
+	})
+	return found
+}
+
 // recordByMarker waits for the committed record of the request carrying
 // the given X-Fixture-Marker.
 func recordByMarker(t *testing.T, env *testenv.Env, marker string) *contract.ProducerRecord {
