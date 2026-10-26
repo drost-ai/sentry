@@ -62,13 +62,15 @@ const (
 
 // transitions is the action state machine.
 var transitions = map[string][]string{
-	StateRequested:          {StateDenied, StateAuthorized},
-	StateAuthorized:         {StateDispatched, StateRevoking, StateExpired, StateSuperseded},
-	StateDispatched:         {StateApplied, StateFailed, StateOutcomeUnknown, StateRevoking, StateExpired, StateSuperseded},
-	StateOutcomeUnknown:     {StateApplied, StateFailed, StateRevoking, StateExpired},
-	StateApplied:            {StateVerified, StateVerificationFailed, StateRevoking, StateExpired, StateSuperseded},
-	StateVerified:           {StateVerificationFailed, StateRevoking, StateExpired, StateSuperseded},
-	StateVerificationFailed: {StateVerified, StateRevoking, StateExpired, StateSuperseded},
+	StateRequested:      {StateDenied, StateAuthorized},
+	StateAuthorized:     {StateDispatched, StateRevoking, StateExpired, StateSuperseded},
+	StateDispatched:     {StateApplied, StateFailed, StateOutcomeUnknown, StateRevoking, StateExpired, StateSuperseded},
+	StateOutcomeUnknown: {StateApplied, StateFailed, StateRevoking, StateExpired},
+	// Under gateway membership an applied control returns to dispatched
+	// when the membership gains an executor that has not acknowledged it.
+	StateApplied:            {StateVerified, StateVerificationFailed, StateRevoking, StateExpired, StateSuperseded, StateDispatched},
+	StateVerified:           {StateVerificationFailed, StateRevoking, StateExpired, StateSuperseded, StateDispatched},
+	StateVerificationFailed: {StateVerified, StateRevoking, StateExpired, StateSuperseded, StateDispatched},
 	StateRevoking:           {StateReverted, StateExpired},
 	StateFailed:             {},
 	StateDenied:             {},
@@ -462,7 +464,7 @@ type Verification struct {
 	Format     string             `json:"format" schema:"enum=drost.sentry.verification.v1"`
 	State      string             `json:"state" schema:"enum=pending|verified|failed|not_applicable"`
 	Method     string             `json:"method" schema:"enum=gateway_http_probe|simulate_no_traffic_effect"`
-	Probes     []ProbeObservation `json:"probes" schema:"maxItems=8"`
+	Probes     []ProbeObservation `json:"probes" schema:"maxItems=32"`
 	VerifiedAt *time.Time         `json:"verified_at,omitempty"`
 	Note       string             `json:"note,omitempty" schema:"maxLength=256"`
 }

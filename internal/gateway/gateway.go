@@ -562,6 +562,10 @@ func Open(cfg *Config, opts Options) (*Gateway, error) {
 		}
 		g.Executor = executor.New(cfg.Target, apiclient.New(cfg.PlatformURL, token, opts.PlatformTransport), cfg.Path(cfg.StateDir), spoolKey, logger)
 		g.Executor.SetTrust(cfg.TrustRule())
+		if err := g.Executor.StartInstance(); err != nil {
+			sp.Close()
+			return nil, err
+		}
 		if err := g.Executor.LoadCache(); err != nil {
 			sp.Close()
 			return nil, err

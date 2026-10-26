@@ -213,6 +213,21 @@ func (s *Service) transition(tx *store.Tx, rec *actionRecord, to, actor, reason 
 	if err := tx.Put(bucketEvents, fmt.Sprintf("%s\x00%08d", rec.ActionID, rec.EventSeq), ev); err != nil {
 		return err
 	}
+	switch {
+	case to == contract.StateAuthorized && rec.Rollout == nil:
+		m, err := Membership(tx, rec.Target)
+		if err != nil {
+			return err
+		}
+		rec.Rollout = newRollout(m)
+	case to == contract.StateRevoking && rec.Rollout != nil && rec.Rollout.Mode == contract.RolloutMembership:
+		for i := range rec.Rollout.Executors {
+			if rec.Rollout.Executors[i].State != contract.ExecRemoved {
+				rec.Rollout.Executors[i].State = contract.ExecRemovalPending
+			}
+		}
+		count(rec.Rollout)
+	}
 	if contract.IsTerminalState(to) || to == contract.StateRevoking {
 		if rec.EndedAt == nil && contract.IsTerminalState(to) {
 			rec.EndedAt = &now

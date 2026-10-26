@@ -2735,6 +2735,70 @@
         ],
         "type": "object"
       },
+      "GatewayMember": {
+        "additionalProperties": false,
+        "properties": {
+          "executor": {
+            "pattern": "^pr_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "name": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "probe_base_url": {
+            "pattern": "^https?://(127\\.0\\.0\\.1|localhost|\\[::1\\]|[a-z0-9.-]+):[0-9]{2,5}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "executor",
+          "name"
+        ],
+        "type": "object"
+      },
+      "GatewayMembership": {
+        "additionalProperties": false,
+        "properties": {
+          "format": {
+            "enum": [
+              "drost.sentry.gateway-membership.v1"
+            ],
+            "type": "string"
+          },
+          "gateways": {
+            "items": {
+              "$ref": "#/components/schemas/GatewayMember"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
+          "generation": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "target": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "updated_by": {
+            "pattern": "^pr_[a-z2-7]{26}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "format",
+          "gateways",
+          "generation",
+          "target",
+          "updated_at"
+        ],
+        "type": "object"
+      },
       "GatewayPolicy": {
         "additionalProperties": false,
         "properties": {
@@ -6313,7 +6377,7 @@
             "items": {
               "$ref": "#/components/schemas/ProbeObservation"
             },
-            "maxItems": 8,
+            "maxItems": 32,
             "type": "array"
           },
           "state": {
@@ -9177,6 +9241,290 @@
           }
         ],
         "summary": "Set routes, protected targets, limits and labeled samples",
+        "tags": [
+          "admin"
+        ],
+        "x-sentry-roles": [
+          "admin"
+        ]
+      }
+    },
+    "/v1/admin/targets/{target}/gateways": {
+      "get": {
+        "operationId": "getGatewayMembership",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "target",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayMembership"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Implemented",
+            "x-error-codes": [
+              "capability_unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "The executors a target's rollout must reach, with their generation",
+        "tags": [
+          "admin"
+        ],
+        "x-sentry-roles": [
+          "admin"
+        ]
+      },
+      "put": {
+        "operationId": "putGatewayMembership",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "target",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GatewayMembership"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayMembership"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request",
+              "schema_violation"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict",
+            "x-error-codes": [
+              "stale_revision"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Implemented",
+            "x-error-codes": [
+              "capability_unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Replace a target's gateway membership (names the current generation)",
         "tags": [
           "admin"
         ],

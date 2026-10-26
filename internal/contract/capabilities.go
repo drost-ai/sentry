@@ -142,7 +142,7 @@ var LocalFoundationCapabilities = []CapabilityEntry{
 	{ID: "actions.source_predicate", Area: "actions", Status: StatusImplemented, Note: "Request-predicate v2 source clause (IPv4 /16-/32, up to 8) over resolved client identities, bound to the target's trust rule and revision; needs action.predicate.source. Unresolved requests never match; verified with signed probes that assume a source."},
 	{ID: "actions.body_streaming_termination", Area: "actions", Status: StatusUnavailable, Note: "Streaming/late-termination body inspection is not implemented; only pre_forward inspection is planned."},
 	{ID: "actions.body_content_decoding", Area: "actions", Status: StatusUnavailable, Note: "No content decoder: a non-identity Content-Encoding is indeterminate for payload_bytes.v1."},
-	{ID: "actions.multi_gateway_rollout", Area: "actions", Status: StatusUnavailable, Note: "E02 EC-11: per-executor rollout under gateway membership, instance fencing."},
+	{ID: "actions.multi_gateway_rollout", Area: "actions", Status: StatusImplemented, Note: "Per-executor rollout under admin-managed gateway membership: applied only when every eligible executor acknowledged, reverted only when every one removed, verified through every member; executor-ack v2 fenced by instance and generation. A local correctness fixture, not control-plane HA."},
 	{ID: "deployment.edge_profiles", Area: "deployment", Status: StatusUnavailable, Note: "E02 EC-12: direct-tls, proxy-v2 and l7-append profiles through drostctl."},
 	{ID: "deployment.emergency_restoration", Area: "deployment", Status: StatusUnavailable, Note: "E02 EC-11: operator-authorized pre-staged fixture restoration path with coverage-loss records."},
 }

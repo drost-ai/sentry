@@ -79,6 +79,8 @@ type Executor struct {
 	pendingAck atomic.Bool
 	lastSet    atomic.Pointer[contract.PolicySet]
 	Stats      Stats
+	// instance identifies this process to the platform (executor-ack v2).
+	instance contract.ExecutorInstance
 }
 
 // New creates an executor. key is the gateway spool key (it seals the
@@ -88,6 +90,37 @@ func New(target string, client *apiclient.Client, stateDir string, key *seal.Key
 	e.current.Store(&table{})
 	return e
 }
+
+// instanceFile holds the executor's lineage and start counter.
+const instanceFile = "executor-instance.json"
+
+// StartInstance gives this process its instance identity: the state
+// directory's lineage (random, created once) and a start counter one above
+// the last, persisted before the process acknowledges anything. A
+// replacement process with a fresh state directory gets a new lineage.
+func (e *Executor) StartInstance() error {
+	path := filepath.Join(filepath.Dir(e.cachePath), instanceFile)
+	var inst contract.ExecutorInstance
+	if data, err := os.ReadFile(path); err == nil {
+		if err := json.Unmarshal(data, &inst); err != nil || inst.Lineage == "" {
+			return fmt.Errorf("executor instance file %s is unreadable", path)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	} else {
+		inst.Lineage = contract.NewEpoch() // 26 random base32 characters
+	}
+	inst.Counter++
+	data, _ := json.Marshal(inst)
+	if err := writeAtomic(path, data); err != nil {
+		return err
+	}
+	e.instance = inst
+	return nil
+}
+
+// Instance returns this process's executor instance.
+func (e *Executor) Instance() contract.ExecutorInstance { return e.instance }
 
 // SetTrust sets the client-identity trust rule this gateway applies. A
 // policy with a source clause bound to another rule or revision is rejected
@@ -435,7 +468,15 @@ func (e *Executor) ack(ctx context.Context, set contract.PolicySet, results []co
 		results = []contract.PolicyApplyResult{}
 	}
 	now := e.now()
-	err := e.client.Ack(ctx, contract.ExecutorAck{Format: contract.FormatExecutorAck, Target: e.target, SetRevision: set.SetRevision, AppliedAt: now, GatewayClock: now, Results: results})
+	ack := contract.ExecutorAck{Format: contract.FormatExecutorAck, Target: e.target, SetRevision: set.SetRevision, AppliedAt: now, GatewayClock: now, Results: results}
+	if set.MembershipGeneration > 0 {
+		// A target with gateway membership counts this executor's
+		// acknowledgment per instance and generation (executor-ack v2).
+		inst := e.instance
+		ack.Format, ack.Instance, ack.MembershipGeneration = contract.FormatExecutorAckV2, &inst, set.MembershipGeneration
+		ack.TrustRule, ack.TrustRevision = e.trustRule, e.trustRev
+	}
+	err := e.client.Ack(ctx, ack)
 	if err == nil {
 		e.Stats.LastAckNanos.Store(now.UnixNano())
 	}

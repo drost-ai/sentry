@@ -113,6 +113,7 @@ func (v *Verifier) Verify(ctx context.Context, actionID string, release bool) (c
 	var a contract.Action
 	var found bool
 	var cfg contract.TargetConfig
+	var members []contract.GatewayMember
 	var probes []probeRequest
 	var planErr error
 	err := v.store.View(func(tx *store.Tx) error {
@@ -123,6 +124,11 @@ func (v *Verifier) Verify(ctx context.Context, actionID string, release bool) (c
 		if cfg, err = targets.Get(tx, a.Target); err != nil {
 			return err
 		}
+		m, err := action.Membership(tx, a.Target)
+		if err != nil {
+			return err
+		}
+		members = m.Gateways
 		probes, planErr = v.plan(tx, cfg, a, release)
 		return nil
 	})
@@ -142,17 +148,31 @@ func (v *Verifier) Verify(ctx context.Context, actionID string, release bool) (c
 		result.Note = truncate("cannot construct probes: "+err.Error(), 256)
 		return result, v.actions.RecordVerification(actionID, result, release)
 	}
-	if cfg.ProbeBaseURL == "" {
-		result.State, result.Note = "pending", "target configuration has no probe_base_url; effect not verified"
-		return result, v.actions.RecordVerification(actionID, result, release)
+	// Under gateway membership the effect is verified through every
+	// eligible gateway; otherwise through the target's probe URL.
+	bases := []contract.GatewayMember{{ProbeBaseURL: cfg.ProbeBaseURL}}
+	if len(members) > 0 {
+		bases = members
+	}
+	for _, g := range bases {
+		if g.ProbeBaseURL == "" {
+			result.State, result.Note = "pending", "target configuration has no probe_base_url; effect not verified"
+			if g.Name != "" {
+				result.Note = "gateway " + g.Name + " has no probe_base_url; effect not verified through every eligible gateway"
+			}
+			return result, v.actions.RecordVerification(actionID, result, release)
+		}
 	}
 	passed := true
-	for _, p := range probes {
-		obs := v.send(ctx, cfg, p)
-		if !obs.Passed {
-			passed = false
+	for _, g := range bases {
+		for _, p := range probes {
+			obs := v.send(ctx, g.ProbeBaseURL, cfg, p)
+			obs.Gateway = g.Name
+			if !obs.Passed {
+				passed = false
+			}
+			result.Probes = append(result.Probes, obs)
 		}
-		result.Probes = append(result.Probes, obs)
 	}
 	now := time.Now().UTC()
 	if passed && len(probes) > 0 {
@@ -466,7 +486,7 @@ func contains(list []string, v string) bool {
 	return false
 }
 
-func (v *Verifier) send(ctx context.Context, cfg contract.TargetConfig, p probeRequest) contract.ProbeObservation {
+func (v *Verifier) send(ctx context.Context, base string, cfg contract.TargetConfig, p probeRequest) contract.ProbeObservation {
 	id := contract.NewID("pb")
 	obs := contract.ProbeObservation{ProbeID: id, Kind: p.kind, Expected: p.expected}
 	uri := p.path
@@ -477,7 +497,7 @@ func (v *Verifier) send(ctx context.Context, cfg contract.TargetConfig, p probeR
 	if p.body != nil {
 		body = bytes.NewReader(p.body)
 	}
-	req, err := http.NewRequestWithContext(ctx, p.method, strings.TrimRight(cfg.ProbeBaseURL, "/")+uri, body)
+	req, err := http.NewRequestWithContext(ctx, p.method, strings.TrimRight(base, "/")+uri, body)
 	if err != nil {
 		obs.Error = "probe request could not be built"
 		return obs

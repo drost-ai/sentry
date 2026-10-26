@@ -48,6 +48,7 @@ func (b *setBroadcaster) notify(target string) {
 
 // RegisterExecutor installs the executor and verification handlers.
 func (s *Server) RegisterExecutor(svc *action.Service, verifier Verifier) {
+	s.verifier = verifier
 	b := &setBroadcaster{}
 	prev := svc.SetChanged
 	svc.SetChanged = func(target string) {

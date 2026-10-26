@@ -60,6 +60,7 @@ type Server struct {
 	grantRevoked GrantRevokedHook
 	detector     *detect.Detector
 	actions      *action.Service
+	verifier     Verifier
 	closing      chan struct{}
 	closeOnce    sync.Once
 }

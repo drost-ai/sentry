@@ -2,7 +2,6 @@ package api_test
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
 	"time"
 
@@ -15,20 +14,31 @@ import (
 // fails explicitly with capability_unavailable; it is never accepted and
 // silently ignored (which, for a body or source clause, would install a
 // broader deny than the agent asked for).
-func TestUnimplementedEdgeFeaturesFailExplicitly(t *testing.T) {
+func TestEdgeFeatureGates(t *testing.T) {
 	env, _, defender := setup(t, testenv.Options{})
 	traffic(t, env, "/api/search?q=gate")
 	ids := env.WaitObservations(1, 10*time.Second)
 
-	// Executor-ack v2 (per-instance rollout, EC-11) is not in this build.
+	// What E02 does not implement is reported as unavailable.
+	var caps contract.Capabilities
+	defender.do("GET", "/v1/capabilities", nil).into(t, &caps)
+	status := map[string]string{}
+	for _, c := range caps.Capabilities {
+		status[c.ID] = c.Status
+	}
+	for _, id := range []string{"actions.body_streaming_termination", "actions.body_content_decoding", "capture.h2c", "capture.http3", "evidence.protocol_stream"} {
+		if status[id] != contract.StatusUnavailable {
+			t.Errorf("%s reported %q", id, status[id])
+		}
+	}
+
+	// Executor-ack v2 (EC-11) on a target without gateway membership may
+	// not name a membership generation.
 	executor := caller{t, env.PlatformURL(), env.Tokens["gw-1-executor"]}
-	ack := contract.ExecutorAck{Format: contract.FormatExecutorAckV2, Target: "demo-web", SetRevision: 1, AppliedAt: time.Now().UTC(), GatewayClock: time.Now().UTC(), Results: []contract.PolicyApplyResult{},
-		Instance: &contract.ExecutorInstance{Lineage: "aaaaaaaaaaaaaaaaaaaaaaaaaa", Counter: 1}, TrustRule: contract.DirectTrustRule, TrustRevision: 1}
-	r := executor.do("POST", "/v1/executor/acks", ack)
-	var body contract.ErrorBody
-	json.Unmarshal(r.Body, &body)
-	if r.Status != 501 || r.code() != contract.ErrCapabilityUnavailable || body.Error.Details["capability"] != "actions.multi_gateway_rollout" {
-		t.Errorf("executor-ack v2: %d %s", r.Status, r.Body)
+	ack := contract.ExecutorAck{Format: contract.FormatExecutorAckV2, Target: "demo-web", SetRevision: 0, AppliedAt: time.Now().UTC(), GatewayClock: time.Now().UTC(), Results: []contract.PolicyApplyResult{},
+		Instance: &contract.ExecutorInstance{Lineage: "aaaaaaaaaaaaaaaaaaaaaaaaaa", Counter: 1}, TrustRule: contract.DirectTrustRule, TrustRevision: 1, MembershipGeneration: 3}
+	if r := executor.do("POST", "/v1/executor/acks", ack); r.code() != contract.ErrStaleRevision {
+		t.Errorf("executor-ack v2 naming a generation without membership: %d %s", r.Status, r.Body)
 	}
 
 	// Source (EC-04) and body (EC-08/EC-09) clauses are implemented; without

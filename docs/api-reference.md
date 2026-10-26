@@ -47,6 +47,8 @@ Generated from `internal/contract`; do not edit by hand. Semantics are described
 | POST | `/v1/admin/grants/{grant_id}/revoke` | admin | 200 | Revoke a grant; active controls under it are released |
 | PUT | `/v1/admin/targets/{target}` | admin | 200 | Set routes, protected targets, limits and labeled samples |
 | GET | `/v1/admin/targets/{target}` | admin | 200 | Current target configuration |
+| GET | `/v1/admin/targets/{target}/gateways` | admin | 200 | The executors a target's rollout must reach, with their generation |
+| PUT | `/v1/admin/targets/{target}/gateways` | admin | 200 | Replace a target's gateway membership (names the current generation) |
 | GET | `/v1/admin/audit` | admin | 200 | Audited privileged operations and denials |
 | POST | `/v1/admin/recovery/stop-new-actions` | admin | 200 | Stop authorizing new actions on a target |
 | POST | `/v1/admin/recovery/resume-actions` | admin | 200 | Resume authorizing new actions on a target |
@@ -159,7 +161,7 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `actions.source_predicate` | actions | implemented | Request-predicate v2 source clause (IPv4 /16-/32, up to 8) over resolved client identities, bound to the target's trust rule and revision; needs action.predicate.source. Unresolved requests never match; verified with signed probes that assume a source. |
 | `actions.body_streaming_termination` | actions | unavailable | Streaming/late-termination body inspection is not implemented; only pre_forward inspection is planned. |
 | `actions.body_content_decoding` | actions | unavailable | No content decoder: a non-identity Content-Encoding is indeterminate for payload_bytes.v1. |
-| `actions.multi_gateway_rollout` | actions | unavailable | E02 EC-11: per-executor rollout under gateway membership, instance fencing. |
+| `actions.multi_gateway_rollout` | actions | implemented | Per-executor rollout under admin-managed gateway membership: applied only when every eligible executor acknowledged, reverted only when every one removed, verified through every member; executor-ack v2 fenced by instance and generation. A local correctness fixture, not control-plane HA. |
 | `deployment.edge_profiles` | deployment | unavailable | E02 EC-12: direct-tls, proxy-v2 and l7-append profiles through drostctl. |
 | `deployment.emergency_restoration` | deployment | unavailable | E02 EC-11: operator-authorized pre-staged fixture restoration path with coverage-loss records. |
 

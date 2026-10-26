@@ -303,6 +303,13 @@ func (s *Service) PolicySet(target string) (contract.PolicySet, error) {
 		}
 		out = contract.PolicySet{Format: contract.FormatPolicySet, Target: target, SetRevision: st.Revision, GeneratedAt: st.UpdatedAt, ServerTime: now,
 			Policies: []contract.GatewayPolicy{}, Protected: ProtectedScope(cfg), Suspended: flags.Suspended}
+		m, err := Membership(tx, target)
+		if err != nil {
+			return err
+		}
+		if len(m.Gateways) > 0 {
+			out.MembershipGeneration = m.Generation
+		}
 		if out.GeneratedAt.IsZero() {
 			out.GeneratedAt = now
 		}

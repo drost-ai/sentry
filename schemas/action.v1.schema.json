@@ -950,7 +950,7 @@
           "items": {
             "$ref": "#/$defs/ProbeObservation"
           },
-          "maxItems": 8,
+          "maxItems": 32,
           "type": "array"
         },
         "state": {

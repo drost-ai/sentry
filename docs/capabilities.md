@@ -57,7 +57,7 @@ instead of being accepted and ignored.
 | API | `api.body_features` | implemented | EC-08: body traits, fragment and form-field handles ([actions](actions.md#body-features-e02)) |
 | Actions | `actions.source_predicate` | implemented | EC-04 ([actions](actions.md#source-controls-e02)) |
 | Actions | `actions.body_content_patch` | implemented | EC-08/EC-09: pre-forward body clauses ([actions](actions.md#body-controls-e02)) |
-| Actions | `actions.multi_gateway_rollout` | unavailable | EC-11 |
+| Actions | `actions.multi_gateway_rollout` | implemented | EC-11: per-executor rollout under gateway membership ([gateway policies](gateway-policies.md#multi-gateway-rollout-e02)) |
 | Actions | `actions.body_streaming_termination`, `actions.body_content_decoding` | unavailable | Not in E02 |
 | Deployment | `deployment.edge_profiles`, `deployment.emergency_restoration` | unavailable | EC-12, EC-11 |
 

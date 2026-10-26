@@ -348,7 +348,16 @@ patterns and literals are sealed at rest.
   membership generation it polled under. Acknowledgments from an instance
   older than the current one, from a previous membership generation, or for
   an older set revision are refused (`stale_revision`) and change nothing.
-  `executor-ack.v1` is accepted only for targets without membership.
+  `executor-ack.v1` is accepted only for targets without membership. An
+  instance is a random lineage per gateway state directory and a start
+  counter persisted before the first acknowledgment; a new lineage (a
+  replacement process with fresh state) supersedes the previous one, whose
+  acknowledgments are then refused.
+- A membership change re-bases active controls; a control applied or verified
+  under the previous generation that a new member has not acknowledged
+  returns to `dispatched` (ED-18). Policy sets carry `membership_generation`.
+- Verification probes go to every member's probe URL; each probe observation
+  names its gateway.
 
 ## 6. Compatibility and migration
 
@@ -417,3 +426,4 @@ Provisional semantic-evidence permission: acting on open evidence requires
 | ED-15 (EC-07) | Live publication is on by default only for gateway-config v2 | v1 configurations keep E01's one-record-per-transaction behavior exactly |
 | ED-16 (EC-08) | Body patterns are bounded by compiled instructions × `max_inspect_bytes` ≤ 2^24, besides the 2,000-instruction cap | A 2,000-instruction pattern over 1 MiB took 11 s on the development host; the product bound keeps the worst accepted case near 50–90 ms |
 | ED-17 (EC-08) | A form value handle compiles to the field's `name=value` bytes as sent, not the decoded value | Body clauses match payload bytes; a decoded value would not occur in them |
+| ED-18 (EC-11) | Under gateway membership an applied, verified or verification-failed control returns to `dispatched` when the membership gains an executor that has not acknowledged it | `applied`/`verified` always mean every eligible executor of the current generation; the transition is used only for membership changes |

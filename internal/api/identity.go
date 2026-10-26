@@ -147,6 +147,54 @@ func (s *Server) registerAdmin() {
 		}
 		return a.RevokeGrant(c.Principal, c.Param("grant_id"), req.Reason, s.onGrantRevoked)
 	})
+	s.Handle("getGatewayMembership", func(c *Call) (any, error) {
+		if err := contract.RequireCapability("actions.multi_gateway_rollout"); err != nil {
+			return nil, err
+		}
+		var out contract.GatewayMembership
+		err := s.opts.Store.View(func(tx *store.Tx) error {
+			if _, err := targets.Get(tx, c.Param("target")); err != nil {
+				return err
+			}
+			var err error
+			out, err = action.Membership(tx, c.Param("target"))
+			return err
+		})
+		return out, err
+	})
+	s.Handle("putGatewayMembership", func(c *Call) (any, error) {
+		if err := contract.RequireCapability("actions.multi_gateway_rollout"); err != nil {
+			return nil, err
+		}
+		var m contract.GatewayMembership
+		if err := c.DecodeJSON(&m); err != nil {
+			return nil, err
+		}
+		if m.Target != c.Param("target") {
+			return nil, contract.Errorf(contract.ErrInvalidRequest, "body target does not match the path")
+		}
+		var out contract.GatewayMembership
+		var res action.MembershipChange
+		err := s.opts.Store.Update(func(tx *store.Tx) error {
+			if _, err := targets.Get(tx, m.Target); err != nil {
+				return err
+			}
+			var err error
+			out, res, err = s.actions.SetMembership(tx, c.Principal, m)
+			return err
+		})
+		if err == nil && s.verifier != nil {
+			// Controls the new membership completed are verified through
+			// every member gateway.
+			for _, id := range res.Applied {
+				s.verifier.Enqueue(id, false)
+			}
+			for _, id := range res.Reverted {
+				s.verifier.Enqueue(id, true)
+			}
+		}
+		return out, err
+	})
 	s.Handle("putTargetConfig", func(c *Call) (any, error) {
 		var cfg contract.TargetConfig
 		if err := c.DecodeJSON(&cfg); err != nil {

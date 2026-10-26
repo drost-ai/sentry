@@ -110,3 +110,45 @@ gateway restart (`TestRevokeRestoreAndOperatorRevokeWithoutGatewayRestart`).
 An exemption removes only its own deny policy's effect for the matching
 subset. The exempted request is forwarded normally and the upstream applies
 its own handling; nothing downstream is bypassed (`TestExemptionAndProtectedCarveOut`).
+
+## Multi-gateway rollout (E02)
+
+An operator can name the gateways a target's controls must reach:
+`PUT /v1/admin/targets/{target}/gateways` with a
+`drost.sentry.gateway-membership.v1` document listing each gateway's name,
+executor principal (an active executor bound to the target) and probe URL. An
+update names the current `generation` and the platform stores the next one;
+an update naming an older generation is refused (`stale_revision`). This is a
+local correctness fixture for separately identified gateways against the one
+control service, not high availability for the control service.
+
+- Without membership the E01 behavior applies: any executor's
+  acknowledgment counts, and actions carry `rollout.mode: legacy`.
+- With membership every action carries `rollout`: the generation and, per
+  eligible executor, `pending`, `applied`, `rejected`, `unknown`,
+  `removal_pending` or `removed`, with the set revision, executor instance
+  and time of its last acknowledgment. A control is `applied` only when every
+  eligible executor installed it; until then it is `dispatched`, and after the
+  acknowledgment timeout `outcome_unknown` with the executors still waiting
+  marked `unknown`. A rejection by any member fails the control. `verified`
+  requires passing probes through every member's probe URL (each probe
+  records its gateway). A revoked control is `reverted` only when every
+  member acknowledged a set revision without it.
+- Policy sets carry the membership generation, and gateways acknowledge
+  with `drost.sentry.executor-ack.v2`, naming the executor instance (a
+  random lineage per state directory and a start counter persisted before the
+  first acknowledgment) and the generation. The platform refuses an
+  acknowledgment from an older instance of the same lineage, from a lineage a
+  newer one replaced, naming another generation (`stale_revision`), in v1
+  form, or from an executor outside the membership (`conflict`). A refused
+  acknowledgment changes nothing.
+- Changing the membership re-bases every active control: entries of
+  executors still eligible keep their state, new members start `pending`, and
+  removed members drop out. A control applied or verified under the previous
+  membership that a new member has not acknowledged returns to `dispatched`
+  (ED-18); one that the change completes becomes `applied` and is verified
+  again through every member.
+- Operator recovery (`stop-new-actions`, `revoke-controls`,
+  `restore-policy-set`) works across members without restarting any gateway.
+  The control service stays a single point: membership does not make it
+  highly available.
