@@ -1,0 +1,206 @@
+// Package boltcat is the bbolt catalog backend: one file, one writer at a
+// time, fsync per commit (fdatasync on Linux, F_FULLFSYNC on macOS), an
+// exclusive file lock so a second process cannot open it. It is the local
+// profile's catalog (docs/evidence-storage.md).
+package boltcat
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"time"
+
+	"go.etcd.io/bbolt"
+
+	"github.com/drost-ai/sentry/internal/catalog"
+)
+
+// counterBucket holds per-bucket counters. bbolt's own bucket sequence was
+// the counter of E01/E02 catalogs; Counter reads it when this bucket has no
+// entry, so existing catalogs keep their journal head and audit sequence.
+const counterBucket = "\x00counters"
+
+// Backend is an open bbolt catalog.
+type Backend struct {
+	db   *bbolt.DB
+	path string
+}
+
+// Open opens or creates the catalog file at path (mode 0600).
+func Open(path string) (*Backend, error) {
+	db, err := bbolt.Open(path, 0o600, &bbolt.Options{Timeout: time.Second})
+	if err != nil {
+		if errors.Is(err, bbolt.ErrTimeout) {
+			return nil, catalog.ErrLocked
+		}
+		return nil, err
+	}
+	return &Backend{db: db, path: path}, nil
+}
+
+// DB exposes the underlying database for consistent file snapshots
+// (backup) and tests.
+func (b *Backend) DB() *bbolt.DB { return b.db }
+
+// Describe reports the backend.
+func (b *Backend) Describe() catalog.Description {
+	return catalog.Description{Kind: "bbolt", Version: "go.etcd.io/bbolt v1.5.0", Isolation: "single writer (serial)", Location: b.path}
+}
+
+// Close releases the file lock.
+func (b *Backend) Close() error { return b.db.Close() }
+
+// Update runs fn in a read-write transaction.
+func (b *Backend) Update(ctx context.Context, fn func(catalog.Tx) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return b.db.Update(func(btx *bbolt.Tx) error {
+		if err := fn(&tx{tx: btx}); err != nil {
+			return err
+		}
+		return ctx.Err()
+	})
+}
+
+// View runs fn in a read-only transaction.
+func (b *Backend) View(ctx context.Context, fn func(catalog.Tx) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return b.db.View(func(btx *bbolt.Tx) error { return fn(&tx{tx: btx}) })
+}
+
+type tx struct{ tx *bbolt.Tx }
+
+func (t *tx) Writable() bool { return t.tx.Writable() }
+
+func (t *tx) bucket(name string, create bool) (*bbolt.Bucket, error) {
+	if b := t.tx.Bucket([]byte(name)); b != nil {
+		return b, nil
+	}
+	if !create {
+		return nil, nil
+	}
+	if !t.tx.Writable() {
+		return nil, catalog.ErrReadOnly
+	}
+	return t.tx.CreateBucketIfNotExists([]byte(name))
+}
+
+func (t *tx) Get(bucket string, key []byte) ([]byte, error) {
+	b, _ := t.bucket(bucket, false)
+	if b == nil {
+		return nil, nil
+	}
+	v := b.Get(key)
+	if v == nil {
+		return nil, nil
+	}
+	return bytes.Clone(v), nil
+}
+
+func (t *tx) Put(bucket string, key, value []byte) error {
+	b, err := t.bucket(bucket, true)
+	if err != nil {
+		return err
+	}
+	if value == nil {
+		value = []byte{}
+	}
+	return b.Put(key, value)
+}
+
+func (t *tx) Delete(bucket string, key []byte) error {
+	if !t.tx.Writable() {
+		return catalog.ErrReadOnly
+	}
+	b, _ := t.bucket(bucket, false)
+	if b == nil {
+		return nil
+	}
+	return b.Delete(key)
+}
+
+func (t *tx) Scan(bucket string, o catalog.ScanOptions, fn func(k, v []byte) error) error {
+	b, _ := t.bucket(bucket, false)
+	if b == nil {
+		return nil
+	}
+	c := b.Cursor()
+	var k, v []byte
+	if !o.Reverse {
+		start := o.Prefix
+		if o.Start != nil && bytes.Compare(o.Start, start) > 0 {
+			start = o.Start
+		}
+		k, v = c.Seek(start)
+		if o.Exclusive && o.Start != nil && k != nil && bytes.Equal(k, o.Start) {
+			k, v = c.Next()
+		}
+	} else {
+		if o.Start != nil {
+			k, v = c.Seek(o.Start)
+			if k == nil {
+				k, v = c.Last()
+			} else if !bytes.Equal(k, o.Start) || o.Exclusive {
+				k, v = c.Prev()
+			}
+		} else if end := catalog.PrefixEnd(o.Prefix); end == nil {
+			k, v = c.Last()
+		} else {
+			k, v = c.Seek(end)
+			if k == nil {
+				k, v = c.Last()
+			} else {
+				k, v = c.Prev()
+			}
+		}
+	}
+	for ; k != nil; k, v = step(c, o.Reverse) {
+		if !bytes.HasPrefix(k, o.Prefix) {
+			if o.Reverse && bytes.Compare(k, o.Prefix) > 0 {
+				continue // above the prefix range (descending from a later start)
+			}
+			break
+		}
+		if err := fn(k, v); err != nil {
+			if errors.Is(err, catalog.ErrStop) {
+				return nil
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+func step(c *bbolt.Cursor, reverse bool) ([]byte, []byte) {
+	if reverse {
+		return c.Prev()
+	}
+	return c.Next()
+}
+
+func (t *tx) Counter(bucket string) (uint64, error) {
+	cb := t.tx.Bucket([]byte(counterBucket))
+	if cb != nil {
+		if v := cb.Get([]byte(bucket)); len(v) == 8 {
+			return binary.BigEndian.Uint64(v), nil
+		}
+	}
+	if b := t.tx.Bucket([]byte(bucket)); b != nil {
+		return b.Sequence(), nil
+	}
+	return 0, nil
+}
+
+func (t *tx) SetCounter(bucket string, value uint64) error {
+	cb, err := t.bucket(counterBucket, true)
+	if err != nil {
+		return err
+	}
+	var v [8]byte
+	binary.BigEndian.PutUint64(v[:], value)
+	return cb.Put([]byte(bucket), v[:])
+}

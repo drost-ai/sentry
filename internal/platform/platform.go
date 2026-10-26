@@ -132,6 +132,25 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 			}
 		}
 	})
+	// Staging files and unreferenced blob files left by failed uploads are
+	// collected while running, never under an upload or a reader
+	// (docs/e03-custody-contract.md section 7).
+	p.AddBackground(func(ctx context.Context) {
+		t := time.NewTicker(10 * time.Minute)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if rep, err := p.Store.CollectOrphans(time.Hour); err != nil {
+					logger.Warn("blob collection failed", "error", err.Error())
+				} else if rep.RemovedOrphans+rep.RemovedStaging > 0 {
+					logger.Info("blob collection", "report", rep)
+				}
+			}
+		}
+	})
 	p.extraHealth = p.executorHealth
 	p.API.SetHealthSource(p.health)
 	return p, nil

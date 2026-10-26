@@ -185,6 +185,51 @@ build it finds all four in `catalog.db` and the path in the gateway cache.
   the floor; reading below the floor is `cursor_expired`. The native profile
   keeps all events by default.
 
+## Catalog backends and blob ownership (E03)
+
+The catalog is a transactional key-value contract (`internal/catalog`):
+ordered byte keys in named buckets, per-bucket counters, read-only snapshot
+transactions and serializable read-write transactions. `internal/store`
+builds every platform operation on it, so each backend runs the same code
+and passes the same conformance suite (`internal/catalog/catalogtest`). The
+local profile's backend is bbolt (`internal/catalog/boltcat`), unchanged in
+behavior. The PostgreSQL backend is E03 SC-03. See the
+[custody contract](e03-custody-contract.md#5-catalog-backends).
+
+- **Write overlay.** A transaction buffers its writes and applies them, in
+  key order, when its function returns.
+  - Reads see the transaction's own writes, and scans merge them in key
+    order.
+  - `Tx.Savepoint` and `Tx.RollbackTo` discard part of a transaction
+    (writes, counters and OnCommit callbacks) on any backend.
+  - A failed backend read fails the whole transaction, so it can never be
+    taken for an absent key (`TestBackendReadErrorsFailTheTransaction`).
+- **Counters.** Counters live in a `\x00counters` bucket. A catalog written
+  by an E01/E02 build keeps its bbolt bucket sequences (journal head, audit
+  sequence) as the starting values.
+- **Schema version 2.** At first open, the E03 build converts a
+  `schema_version` 1 catalog once, in one transaction. It records a random
+  `catalog_id` and claims the catalog's own blob directory; no existing
+  value is rewritten. E01/E02 builds refuse version 2 ("unsupported
+  catalog schema version"), so they never run on custody state they would
+  ignore (`TestSchemaOneCatalogIsConvertedOnce`).
+- **Blob ownership.** `blobs/OWNER.json` (`drost.sentry.blob-owner.v1`,
+  mode 0600) binds the blob directory to the installation and catalog ID.
+  The store refuses to open if:
+  - a new catalog finds a blob directory that already holds evidence;
+  - the marker names another catalog;
+  - a catalog that claimed its directory finds the marker missing.
+
+  A new catalog therefore never adopts, collects or deletes another
+  catalog's blobs (`TestBlobDirectoryOwnership`).
+- **Leases and runtime collection.** A blob is in flight from its staging
+  file's creation until its catalog row commits or the upload fails, and
+  leased while a reader has it open (`OpenBody`, `BlobPrefix`). The platform
+  collects old (≥ 1 h) staging files and unreferenced blob files every
+  10 minutes, skipping any that are in flight or being read
+  (`TestCollectOrphansSparesReferencedBusyAndYoungFiles`). Start-up recovery
+  still runs before anything is served.
+
 ## Producer epochs
 
 A producer registers a random 128-bit epoch whenever its spool sequence space

@@ -45,8 +45,18 @@ const (
 	EventIDPattern       = `^je_[0-9a-f]{16}$`
 	RequestIDPattern     = `^rq_[a-z2-7]{26}$`
 	RestorationIDPattern = `^er_[a-z2-7]{26}$`
-	IdempotencyPattern   = `^[A-Za-z0-9._:-]{8,128}$`
-	TokenPattern         = `^sst_[a-z]{2,10}_[A-Za-z0-9_-]{43}$`
+	// E03 custody identifiers.
+	CatalogIDPattern      = `^ct_[a-z2-7]{26}$`
+	SegmentIDPattern      = `^sg_[a-z2-7]{26}$`
+	PreservationIDPattern = `^pv_[a-z2-7]{26}$`
+	HoldIDPattern         = `^hd_[a-z2-7]{26}$`
+	DeletionIDPattern     = `^dl_[a-z2-7]{26}$`
+	RetentionPlanPattern  = `^rp_[a-z2-7]{26}$`
+	BackupIDPattern       = `^bk_[a-z2-7]{26}$`
+	MigrationIDPattern    = `^mg_[a-z2-7]{26}$`
+	WorkIDPattern         = `^wk_[a-z2-7]{26}$`
+	IdempotencyPattern    = `^[A-Za-z0-9._:-]{8,128}$`
+	TokenPattern          = `^sst_[a-z]{2,10}_[A-Za-z0-9_-]{43}$`
 )
 
 var (
@@ -67,6 +77,15 @@ var (
 		"mh": regexp.MustCompile(HandlePattern),
 		"rq": regexp.MustCompile(RequestIDPattern),
 		"er": regexp.MustCompile(RestorationIDPattern),
+		"ct": regexp.MustCompile(CatalogIDPattern),
+		"sg": regexp.MustCompile(SegmentIDPattern),
+		"pv": regexp.MustCompile(PreservationIDPattern),
+		"hd": regexp.MustCompile(HoldIDPattern),
+		"dl": regexp.MustCompile(DeletionIDPattern),
+		"rp": regexp.MustCompile(RetentionPlanPattern),
+		"bk": regexp.MustCompile(BackupIDPattern),
+		"mg": regexp.MustCompile(MigrationIDPattern),
+		"wk": regexp.MustCompile(WorkIDPattern),
 	}
 )
 

@@ -166,6 +166,7 @@ func (s *Store) StageBlob(b ProducerBinding, epoch string, seq uint64, part, exp
 	}
 
 	blobID := contract.NewID("bl")
+	defer s.leases.inFlight(blobID)()
 	tmp := filepath.Join(s.dir, "blobs", "staging", blobID+".tmp")
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -524,6 +525,7 @@ func (s *Store) RawRecord(evidenceID string) (rec *contract.ProducerRecord, meta
 // callers can abort rather than present unverified bytes as complete.
 type BodyReader struct {
 	f        *os.File
+	release  func()
 	r        *seal.Reader
 	sha      string
 	size     int64
@@ -549,8 +551,13 @@ func (b *BodyReader) Read(p []byte) (int, error) {
 // Verified reports whether the full body was read and verified.
 func (b *BodyReader) Verified() bool { return b.verified }
 
-// Close releases the file.
-func (b *BodyReader) Close() error { return b.f.Close() }
+// Close releases the file and its reader lease.
+func (b *BodyReader) Close() error {
+	if b.release != nil {
+		b.release()
+	}
+	return b.f.Close()
+}
 
 // OpenBody opens one committed body part for verified streaming.
 func (s *Store) OpenBody(evidenceID, part string) (*BodyReader, error) {
@@ -577,16 +584,19 @@ func (s *Store) OpenBody(evidenceID, part string) (*BodyReader, error) {
 	if blobID == "" || expected == nil {
 		return nil, os.ErrNotExist
 	}
+	release := s.leases.reading(blobID)
 	f, err := os.Open(s.blobPath(blobID))
 	if err != nil {
+		release()
 		return nil, fmt.Errorf("%w: blob file: %v", ErrIntegrity, err)
 	}
 	r, err := seal.Open(f, s.key, blobContext(evidenceID, part))
 	if err != nil {
+		release()
 		f.Close()
 		return nil, fmt.Errorf("%w: %v", ErrIntegrity, err)
 	}
-	return &BodyReader{f: f, r: r, sha: expected.SHA256, size: expected.Size, Size: expected.Size}, nil
+	return &BodyReader{f: f, release: release, r: r, sha: expected.SHA256, size: expected.Size, Size: expected.Size}, nil
 }
 
 // VerifyRecord authenticates the envelope and every body of a record.
@@ -671,24 +681,6 @@ func (s *Store) QueryObservations(q ObservationScan) (out []contract.Observation
 	return out, next, scanned, err
 }
 
-// forEachFrom scans keys with prefix starting at (inclusive) from.
-func (t *Tx) forEachFrom(bucket, prefix, from string, fn func(string, []byte) error) error {
-	b, _ := t.bucket(bucket, false)
-	if b == nil {
-		return nil
-	}
-	c := b.Cursor()
-	for k, v := c.Seek([]byte(from)); k != nil && strings.HasPrefix(string(k), prefix); k, v = c.Next() {
-		if err := fn(string(k), v); err != nil {
-			if errors.Is(err, ErrStop) {
-				return nil
-			}
-			return err
-		}
-	}
-	return nil
-}
-
 func syncDir(dir string) error {
 	d, err := os.Open(dir)
 	if err != nil {
@@ -725,6 +717,7 @@ func (t *Tx) BlobPrefix(evidenceID, part string, max int) ([]byte, error) {
 	if blobID == "" {
 		return nil, os.ErrNotExist
 	}
+	defer t.s.leases.reading(blobID)()
 	f, err := os.Open(t.s.blobPath(blobID))
 	if err != nil {
 		return nil, fmt.Errorf("%w: blob file: %v", ErrIntegrity, err)

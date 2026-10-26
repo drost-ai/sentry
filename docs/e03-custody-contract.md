@@ -76,7 +76,7 @@ clock. The producer measures its own waits monotonically.
 | Evidence identity | `(installation, target, producer, epoch, sequence)`; `evidence_id = ev1_…` derived from it | Never changes across delivery, batching, archival, eviction, migration, restore or preservation |
 | Blob part | `(evidence_id, part)` with part in `request_body`, `response_body`, `upgrade_client`, `upgrade_server` | The plaintext SHA-256 and size come from the sealed record. They are verified on every complete read |
 | Transaction | `(target, request_id)`. Its open, segment and final/abandoned records each have their own evidence identity | Segments stay immutable byte ranges `(part, index, offset, length, sha256)`. Archive segments never re-cut them |
-| Archive segment | `seg_…` (random, opaque). One immutable encrypted object holding whole records of one installation, target, retention class and time window | The object key is derived from the segment ID only. The exact object version ID is recorded |
+| Archive segment | `sg_…` (random, opaque). One immutable encrypted object holding whole records of one installation, target, retention class and time window | The object key is derived from the segment ID only. The exact object version ID is recorded |
 | Archive manifest | `drost.sentry.archive-manifest.v1` object for one segment | Binds the segment ID, object key and version, ciphertext SHA-256 and size, key reference, and every contained evidence ID with its keyed digests |
 | Preservation copy | `pv_…` job writing preserved segments of class `preserved` | Distinct provenance; the evidence ID is unchanged |
 

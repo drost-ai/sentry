@@ -1,0 +1,95 @@
+// Package catalog defines the transactional key-value contract the platform
+// catalog is built on (docs/e03-custody-contract.md section 5). A backend
+// stores byte-ordered keys in named buckets and per-bucket counters, and
+// runs read-only snapshot transactions and serializable read-write
+// transactions. internal/store builds the platform's operations (journal,
+// checkpoints, records, actions) on top of it, so every backend runs the
+// same platform code. Implementations: boltcat (bbolt, local profile) and
+// pgcat (PostgreSQL). catalogtest is the conformance suite every backend
+// passes.
+package catalog
+
+import (
+	"context"
+	"errors"
+)
+
+// Backend is a transactional catalog.
+type Backend interface {
+	// Update runs fn in a read-write transaction and commits it when fn
+	// returns nil. A backend may run fn more than once (after a
+	// serialization failure); fn must not have effects outside its
+	// transaction. Update returns fn's error, or the commit error.
+	Update(ctx context.Context, fn func(Tx) error) error
+	// View runs fn in a read-only transaction over one committed snapshot.
+	View(ctx context.Context, fn func(Tx) error) error
+	// Describe reports what the backend is, without secrets.
+	Describe() Description
+	Close() error
+}
+
+// Description identifies a backend for health, logs and reports.
+type Description struct {
+	Kind      string `json:"kind"`      // bbolt | postgresql
+	Version   string `json:"version"`   // library or server version
+	Isolation string `json:"isolation"` // read-write isolation
+	Location  string `json:"location"`  // path or host/database/schema, never credentials
+}
+
+// Tx is one transaction. Keys and values passed in are not retained after
+// the call returns unless documented; returned values are owned by the
+// caller.
+type Tx interface {
+	// Get returns the value of key in bucket, or nil if absent.
+	Get(bucket string, key []byte) ([]byte, error)
+	Put(bucket string, key, value []byte) error
+	// Delete removes key; deleting an absent key is not an error.
+	Delete(bucket string, key []byte) error
+	// Scan calls fn for each key of bucket within opts in key order. fn
+	// may call Get on the same transaction; it must not call Put or
+	// Delete (the store's write overlay buffers writes until commit).
+	// Returning ErrStop from fn ends the scan without error.
+	Scan(bucket string, opts ScanOptions, fn func(key, value []byte) error) error
+	// Counter returns the bucket's counter (0 if never set).
+	Counter(bucket string) (uint64, error)
+	SetCounter(bucket string, value uint64) error
+	Writable() bool
+}
+
+// ScanOptions select a key range. Keys must start with Prefix. Ascending
+// scans start at the first key >= Start (> Start when Exclusive), or at the
+// first key with Prefix when Start is nil. Descending scans start at the
+// last key <= Start (< Start when Exclusive), or at the last key with
+// Prefix.
+type ScanOptions struct {
+	Prefix    []byte
+	Start     []byte
+	Exclusive bool
+	Reverse   bool
+}
+
+// ErrStop ends a scan early without error.
+var ErrStop = errors.New("stop iteration")
+
+// ErrLocked means another process owns the catalog.
+var ErrLocked = errors.New("catalog is locked by another process (single-owner catalog)")
+
+// ErrReadOnly is returned by writes in a read-only transaction.
+var ErrReadOnly = errors.New("catalog: write in a read-only transaction")
+
+// ErrFenced means this process no longer owns the catalog: another owner
+// took it over, so this process must not commit anything.
+var ErrFenced = errors.New("catalog: ownership was taken over by another process; refusing to commit")
+
+// PrefixEnd returns the smallest key greater than every key starting with
+// prefix, or nil if there is none (an empty or all-0xff prefix).
+func PrefixEnd(prefix []byte) []byte {
+	end := append([]byte(nil), prefix...)
+	for i := len(end) - 1; i >= 0; i-- {
+		if end[i] < 0xff {
+			end[i]++
+			return end[:i+1]
+		}
+	}
+	return nil
+}
