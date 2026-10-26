@@ -11,7 +11,7 @@ BINARIES  := sentry-platform sentry-gateway sentry-fixture drostctl
 export GOTOOLCHAIN ?= go1.27.3
 export GOFLAGS     ?= -trimpath
 
-.PHONY: all build test race vet fmt fmt-check check deps tidy-check clean
+.PHONY: all build test race vet fmt fmt-check check deps tidy-check vuln clean
 
 all: check build
 
@@ -42,6 +42,15 @@ tidy-check:
 # Linked (shipped) non-standard packages and their modules.
 deps:
 	$(GO) list -deps -f '{{if not .Standard}}{{.ImportPath}} {{with .Module}}{{.Path}} {{.Version}}{{end}}{{end}}' ./cmd/... | sort
+
+# Known-vulnerability scan with a pinned scanner. govulncheck is a developer
+# tool run from the module proxy at this exact version; it is not a
+# dependency of the module or of any binary, and it downloads the Go
+# vulnerability database (network access). See docs/dependencies.md.
+GOVULNCHECK ?= golang.org/x/vuln/cmd/govulncheck@v1.8.0
+
+vuln:
+	$(GO) run $(GOVULNCHECK) ./...
 
 check: fmt-check vet tidy-check test
 

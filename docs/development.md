@@ -20,6 +20,7 @@ No private repository, model provider account or cloud credential is needed.
 | `make test` | Unit and in-process integration tests |
 | `make race` | Tests with the race detector |
 | `make check` | gofmt check, `go vet`, `go mod tidy -diff`, tests |
+| `make vuln` | Known-vulnerability scan with the pinned `govulncheck` v1.8.0 (needs network: module proxy and vuln.go.dev; see [dependencies](dependencies.md)) |
 | `make deps` | List linked third-party packages and modules |
 
 ## Repository layout

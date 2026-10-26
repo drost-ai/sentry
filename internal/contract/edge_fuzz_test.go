@@ -84,3 +84,27 @@ func FuzzPartManifest(f *testing.F) {
 		}
 	})
 }
+
+// FuzzOpenClosure (EC-14 EL-05): a closure receipt reaching the platform is
+// operator-supplied input. Parsing never panics; only a receipt signed with
+// the emergency key is accepted, its claims exactly the signed ones, and an
+// activation or retirement is never accepted as a receipt.
+func FuzzOpenClosure(f *testing.F) {
+	key := []byte("pre-staged-emergency-key")
+	claims := ClosureClaims{Target: "demo-web", RestorationID: "er_aaaaaaaaaaaaaaaaaaaaaaaaaa", Generation: 4, Cause: "retired", ConnectionsClosed: 2}
+	f.Add(SignClosure(key, claims))
+	f.Add(SignActivation(key, ActivationClaims{Target: "demo-web", Generation: 4}))
+	f.Add(SignRetirement(key, RetirementClaims{Target: "demo-web", Generation: 4}))
+	f.Add(SignClosure([]byte("other"), claims))
+	f.Add("dsec1.e30.AA")
+	f.Add("dsec1..")
+	f.Fuzz(func(t *testing.T, receipt string) {
+		c, err := OpenClosure(key, receipt)
+		if err != nil {
+			return
+		}
+		if c != claims {
+			t.Fatalf("accepted claims %+v from %q", c, receipt)
+		}
+	})
+}
