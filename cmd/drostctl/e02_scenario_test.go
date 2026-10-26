@@ -30,6 +30,9 @@ type phaseReport struct {
 	Identifiers map[string]any `json:"identifiers"`
 }
 
+// operatorHTTP is one keep-alive client for every operator API call.
+var operatorHTTP = &http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 4}}
+
 // operator is the scenario's operator side: drostctl, the admin token and
 // the gateways' process records. The client side never uses any of them.
 type operator struct {
@@ -62,7 +65,7 @@ func (o *operator) call(token, method, path string, body any, out any) int {
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := (&http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{Proxy: nil}}).Do(req)
+	resp, err := operatorHTTP.Do(req)
 	if err != nil {
 		o.t.Fatal(err)
 	}
