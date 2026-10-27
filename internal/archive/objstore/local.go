@@ -293,21 +293,36 @@ func (l *Local) UploadPart(_ context.Context, key, uploadID string, number int, 
 	if k, err := l.uploadKey(uploadID); err != nil || k != key {
 		return Part{}, ErrNotFound
 	}
-	data, err := io.ReadAll(io.LimitReader(body, size+1))
-	if err != nil {
-		return Part{}, err
-	}
-	if int64(len(data)) != size || Checksum(data) != checksum {
-		return Part{}, errors.New("objstore: part does not match its size or checksum")
-	}
-	p := Part{Number: number, ETag: etag(data), Size: size, Checksum: checksum}
-	meta, _ := json.Marshal(p)
 	path := filepath.Join(l.uploadDir(uploadID), fmt.Sprintf("part-%05d", number))
 	os.Remove(path + ".data")
 	os.Remove(path + ".meta")
-	if err := writeSynced(path+".data", data); err != nil {
+	// Streamed to its file while hashed: a part is up to the part size
+	// (16 MiB and more), never held in memory.
+	tmp := path + ".data.tmp"
+	os.Remove(tmp)
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
 		return Part{}, err
 	}
+	fail := func(err error) (Part, error) { f.Close(); os.Remove(tmp); return Part{}, err }
+	sh, mh := sha256.New(), md5.New()
+	n, err := io.CopyBuffer(io.MultiWriter(f, sh, mh), struct{ io.Reader }{io.LimitReader(body, size+1)}, make([]byte, 1<<20))
+	if err != nil {
+		return fail(err)
+	}
+	if n != size || base64.StdEncoding.EncodeToString(sh.Sum(nil)) != checksum {
+		return fail(errors.New("objstore: part does not match its size or checksum"))
+	}
+	if err := durable.SyncFiles([]*os.File{f}); err != nil {
+		return fail(err)
+	}
+	f.Close()
+	if err := os.Rename(tmp, path+".data"); err != nil {
+		os.Remove(tmp)
+		return Part{}, err
+	}
+	p := Part{Number: number, ETag: `"` + hex.EncodeToString(mh.Sum(nil)) + `"`, Size: size, Checksum: checksum}
+	meta, _ := json.Marshal(p)
 	return p, writeSynced(path+".meta", meta)
 }
 

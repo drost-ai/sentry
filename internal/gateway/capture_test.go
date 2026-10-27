@@ -27,9 +27,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/drost-ai/sentry/internal/archive"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/fixture"
 	"github.com/drost-ai/sentry/internal/gateway"
+	"github.com/drost-ai/sentry/internal/store"
 	"github.com/drost-ai/sentry/internal/testenv"
 )
 
@@ -572,7 +574,12 @@ func TestLargeTransfersStreamWithBoundedMemory(t *testing.T) {
 	if testing.Short() {
 		t.Skip("large transfer")
 	}
-	env := testenv.Start(t, testenv.Options{})
+	// The local archive adapter: the S3 protocol fixture keeps archived
+	// objects in this process's memory, which the heap measurement would
+	// count once the 256 MiB body is archived (it is, when the run is slow
+	// enough for its 1 s segment age). The local adapter keeps the archive
+	// path inside the measurement without that artifact.
+	env := testenv.Start(t, testenv.Options{Archive: "local"})
 	const size = 256 << 20
 	var peak atomic.Uint64
 	stop := make(chan struct{})
@@ -616,6 +623,20 @@ func TestLargeTransfersStreamWithBoundedMemory(t *testing.T) {
 	download := time.Since(start)
 	ids := env.WaitObservations(2, 120*time.Second)
 	env.WaitFor("spool drained", 120*time.Second, func() bool { return env.Gateway.Spool.Stats().PendingRecords == 0 })
+	// Archival of both 256 MiB bodies (segment build, multipart upload,
+	// commitment checks) happens inside the measurement too.
+	env.WaitFor("both records archived", 120*time.Second, func() bool {
+		committed := 0
+		env.Store().View(func(tx *store.Tx) error {
+			for _, id := range ids {
+				if c, _ := archive.GetCustody(tx, id); c != nil && c.State == contract.ArchiveCommitted {
+					committed++
+				}
+			}
+			return nil
+		})
+		return committed == len(ids)
+	})
 	close(stop)
 	wg.Wait()
 	if n != size {
@@ -637,7 +658,7 @@ func TestLargeTransfersStreamWithBoundedMemory(t *testing.T) {
 		body.Close()
 	}
 	growth := int64(peak.Load()) - int64(base.HeapInuse)
-	t.Logf("256 MiB upload %v, 256 MiB download %v through gateway; peak heap growth %.1f MiB (gateway+platform+fixture in one process)", upload.Round(time.Millisecond), download.Round(time.Millisecond), float64(growth)/(1<<20))
+	t.Logf("256 MiB upload %v, 256 MiB download %v through gateway, both archived; peak heap growth %.1f MiB (gateway+platform+fixture in one process)", upload.Round(time.Millisecond), download.Round(time.Millisecond), float64(growth)/(1<<20))
 	if growth > 64<<20 {
 		t.Fatalf("heap grew %d bytes", growth)
 	}
