@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -98,7 +99,8 @@ func (s *Server) readTransactionBody(c *Call) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, _, err := s.rawGrant(c, subject, "transaction body:"+part); err != nil {
+	_, _, source, err := s.rawGrant(c, subject, "transaction body:"+part)
+	if err != nil {
 		return nil, err
 	}
 	body, n, err := s.opts.Store.TransactionBody(target, id, part, offset, length)
@@ -108,7 +110,8 @@ func (s *Server) readTransactionBody(c *Call) (any, error) {
 	case errors.Is(err, store.ErrRangeUnavailable):
 		return nil, contract.Errorf(contract.ErrRangeUnavailable, "the requested range of %s is not committed", part)
 	case err != nil:
-		return nil, err
+		s.auditFailure(c, target, subject, source, err, "transaction body:"+part)
+		return nil, retrievalError(err)
 	}
 	defer body.Close()
 	w := c.Writer
@@ -120,6 +123,10 @@ func (s *Server) readTransactionBody(c *Call) (any, error) {
 	if copied, err := io.Copy(w, body); err != nil || copied != n {
 		// Never deliver unverified or short bytes as the requested range.
 		s.log.Error("transaction body stream aborted", "request_id", c.RequestID, "integrity", errors.Is(err, store.ErrIntegrity))
+		if err == nil {
+			err = fmt.Errorf("%w: short transaction body", store.ErrIntegrity)
+		}
+		s.auditFailure(c, target, subject, source, err, "transaction body:"+part)
 		panic(http.ErrAbortHandler)
 	}
 	return nil, nil

@@ -532,8 +532,10 @@ the test-only fixture:
 Bounds, roles and preflight:
 - **Roles.** The writer creates objects and uploads; it cannot delete.
   The reader reads and decrypts; the deleter (retention) is separate.
-- **Local copies.** The local copy of every record is kept; eviction after
-  commitment is retention's decision (E03 SC-10).
+- **Local copies.** The local copy of every record is kept until its
+  commitment is durable. `archive.evict_local_after_s` (optional) then
+  evicts it ([custody](#custody-assurance-and-retrieval-e03)); retention
+  (E03 SC-10) decides expiry.
 - **Preflight.** At start the platform refuses an incompatible bucket
   before writing anything: versioning not Enabled, or a lifecycle rule
   that expires objects under the archive prefix. It also refuses a KMS key
@@ -545,6 +547,102 @@ Bounds, roles and preflight:
 - **Qualification.** The local adapter is a directory on the platform
   host and is not off-host durability. The S3 adapter's behavior against
   Amazon S3 is unqualified until E03 SC-17.
+
+## Custody assurance and retrieval (E03)
+
+Each record has four separate custody facts, and
+`GET /v1/evidence/{evidence_id}/custody` (`drost.sentry.custody-status.v1`)
+reports them to any principal that can read the observation:
+
+| Fact | Field |
+| --- | --- |
+| Capture completeness | `capture` (the observation's completeness) |
+| Local durability | `durability`, `durability_domain` |
+| Archive assurance | `archive` (state, class, queued/committed times, pending seconds, segment and exact object version) and `history` |
+| Availability | `availability` (`available`, `missing` or `expired`; sources `local`, `archive`; `local_copy`, `local_evicted_at`) |
+
+### Assurance history
+
+The custody history only appends. Each revision records its time, reason
+and segment, and every revision after the first appends a `custody.changed`
+event. The first (`queued`) revision is carried by `observation.recorded`
+with `archive: pending`.
+
+Custody reconciliation is control-lane work under its own lease
+(`custody-reconciler`), separate from bulk archival:
+
+| Transition | When |
+| --- | --- |
+| `overdue` | Pending longer than `archive.overdue_after_s` (default 600). It is a timeout, never a loss claim |
+| `lost` (`confirmed_lost`) | Only with evidence. Either no committed copy exists and the local copy is missing or fails verification (reported by the segment build), or the store reports the exact archived version not found (seen on a read, then confirmed by HEAD) and no verified local copy remains. An unreachable store or key proves nothing |
+| `recovered` | A later commitment after `overdue` or `lost`, or a restored local copy that verifies (re-checked every `archive.lost_recheck_s`, default 3600; the record is archived again) |
+| `queued` again | The archived version is gone but the local copy still verifies |
+
+Recovery never re-records the observation or re-runs detection. An
+incident's `archive` is the weakest assurance among its evidence
+references. A custody change revises it as an envelope update
+(`incident.revised` with `material: false`, no escalation); immutable
+material revisions keep the value they had.
+
+`GET /v1/custody?target=&state=overdue|confirmed_lost` lists exceptional
+records from an index, so a client that missed `custody.changed` events
+(for example past journal retention) reconciles from catalog state.
+
+### Local eviction and retrieval
+
+With `archive.evict_local_after_s`, the archive evictor removes a committed
+record's local bytes after that delay: its sealed envelope leaves the
+catalog row and its blob files are deleted. The row keeps identity, sizes
+and keyed digests. A blob being read postpones its eviction. A reader that
+looked a record up just before eviction falls back to the archive.
+
+The raw-read routes are unchanged:
+- `POST /v1/evidence/{id}/access`
+- `GET /v1/evidence/{id}/body/{part}`
+- `GET /v1/transactions/{request_id}/body/{part}`
+
+They return the same bytes under the same evidence ID from local custody,
+or from the exact archived version after eviction. An archived read works
+like this:
+1. It opens the committed segment version and authenticates its header,
+   trailer and index. The payload key is unwrapped through the key cache.
+2. It streams the entry with one ranged read, authenticated frame by frame
+   and checked against the entry digest.
+3. The store checks the result again: the envelope against the catalog's
+   keyed digest, each body against the record's SHA-256 and size.
+
+Unverified bytes are never served as complete: a failure mid-stream aborts
+the transfer. Opened segment indexes are cached in memory for at most a
+minute (32 entries). They hold the unwrapped payload key and entry digests.
+An impact preview cannot read the archive inside its transaction, so it
+counts an evicted record as matched and indeterminate.
+
+| Outcome | HTTP | Code |
+| --- | --- | --- |
+| Not in the caller's scope | 404 | `not_found` |
+| No raw-read capability | 403 | `raw_read_not_granted` |
+| Expired by retention | 410 | `evidence_expired` (SC-10) |
+| Required copy missing or lost | 410 | `evidence_missing` |
+| Integrity failure | 500 | `evidence_integrity_failed` |
+| Key provider unavailable or denied | 503 | `key_unavailable` |
+| Archive unreachable or denying reads, no local copy | 503 | `archive_unavailable` |
+
+Every allowed raw read is audited with its source (`local`, `archive`).
+Every allowed read that then fails is audited again with outcome `failed`
+and its code.
+
+Tests:
+- `TestRetrievalBeforeAndAfterLocalEviction`, local and S3: identical
+  records and bytes before upload, after commitment and after eviction.
+- `TestColdReadFailuresAreDistinct`: outage, denial, key unavailability,
+  corruption and a missing version are distinct. Only the reconciled
+  missing version becomes `confirmed_lost`.
+- `TestCustodyOverdueLostAndRecovered`: history
+  `queued,overdue,lost,recovered,committed`, no second observation.
+- `TestPublicRetrievalAcrossCustody`,
+  `TestPublicReadAfterRecoveredLoss` and
+  `TestIncidentAssuranceFollowsCustody`: the same through the public API,
+  with audit sources, cross-scope and wrong-role denials.
 
 ## Producer epochs
 

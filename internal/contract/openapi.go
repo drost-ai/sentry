@@ -50,6 +50,7 @@ var PublishedSchemas = map[string]any{
 	"gateway-membership.v1.schema.json":     GatewayMembership{},
 	"producer-batch.v1.schema.json":         ProducerBatch{},
 	"producer-batch-receipt.v1.schema.json": ProducerBatchReceipt{},
+	"custody-status.v1.schema.json":         CustodyStatus{},
 }
 
 // StandaloneSchema returns the published schema document for a file name.

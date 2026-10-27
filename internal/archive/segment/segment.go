@@ -49,6 +49,22 @@ var (
 	ErrBinding   = errors.New("archive segment belongs to another installation, target, class or segment")
 )
 
+// ReadError is a failure to read a segment's bytes at all (the store was
+// unreachable, denied the read, or lacks the version), as opposed to bytes
+// that were read and failed verification (ErrIntegrity). A short read is
+// an integrity failure: the object is truncated.
+type ReadError struct{ Err error }
+
+func (e *ReadError) Error() string { return "archive segment read: " + e.Err.Error() }
+func (e *ReadError) Unwrap() error { return e.Err }
+
+func readErr(what string, err error) error {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return integrity("%s: %v", what, err)
+	}
+	return &ReadError{Err: err}
+}
+
 // Header is the plaintext, authenticated header of a segment.
 type Header struct {
 	Format       string          `json:"format"`
@@ -278,7 +294,7 @@ func Open(ctx context.Context, ra io.ReaderAt, size int64, expect Expect, unwrap
 	}
 	pre := make([]byte, prefixLen)
 	if _, err := ra.ReadAt(pre, 0); err != nil {
-		return nil, integrity("header: %v", err)
+		return nil, readErr("header", err)
 	}
 	if string(pre[:4]) != magic || pre[4] != version {
 		return nil, integrity("not a DSA1 segment")
@@ -289,7 +305,7 @@ func Open(ctx context.Context, ra io.ReaderAt, size int64, expect Expect, unwrap
 	}
 	header := make([]byte, prefixLen+hlen)
 	if _, err := ra.ReadAt(header, 0); err != nil {
-		return nil, integrity("header: %v", err)
+		return nil, readErr("header", err)
 	}
 	var h Header
 	dec := json.NewDecoder(bytes.NewReader(header[prefixLen:]))
@@ -302,7 +318,7 @@ func Open(ctx context.Context, ra io.ReaderAt, size int64, expect Expect, unwrap
 	}
 	trailer := make([]byte, trailerLen)
 	if _, err := ra.ReadAt(trailer, size-trailerLen); err != nil {
-		return nil, integrity("trailer: %v", err)
+		return nil, readErr("trailer", err)
 	}
 	if string(trailer[24:32]) != tailMagic {
 		return nil, integrity("trailer marker")
@@ -327,7 +343,7 @@ func Open(ctx context.Context, ra io.ReaderAt, size int64, expect Expect, unwrap
 	s := &Segment{Header: h, ra: ra, size: size, aead: aead, headerSum: sha256.Sum256(header), byName: map[string]int{}, dataEnd: idxOff}
 	sealed := make([]byte, idxLen)
 	if _, err := ra.ReadAt(sealed, idxOff); err != nil {
-		return nil, integrity("index: %v", err)
+		return nil, readErr("index", err)
 	}
 	plain, err := aead.Open(nil, sealed[:12], sealed[12:], indexAAD(s.headerSum))
 	if err != nil {
@@ -387,6 +403,7 @@ type EntryReader struct {
 	done     bool
 	err      error
 	verified bool
+	src      io.Reader // sequential ciphertext source (OpenEntryStream)
 }
 
 // OpenEntry starts reading e.
@@ -396,6 +413,19 @@ func (s *Segment) OpenEntry(e Entry) (*EntryReader, error) {
 	}
 	e = s.index[e.index]
 	return &EntryReader{s: s, e: e, aad: entryAAD(s.headerSum, e.index, e.name()), frame: make([]byte, FrameSize+tagSize), digest: sha256.New()}, nil
+}
+
+// OpenEntryStream is OpenEntry reading the entry's ciphertext from src,
+// a stream of exactly bytes [e.Offset, e.Offset+e.Length) of the segment
+// (for example one ranged read), instead of one read per frame. It
+// verifies exactly as OpenEntry does.
+func (s *Segment) OpenEntryStream(e Entry, src io.Reader) (*EntryReader, error) {
+	r, err := s.OpenEntry(e)
+	if err != nil {
+		return nil, err
+	}
+	r.src = src
+	return r, nil
 }
 
 func (r *EntryReader) next() {
@@ -409,8 +439,14 @@ func (r *EntryReader) next() {
 		return
 	}
 	buf := r.frame[:n]
-	if _, err := r.s.ra.ReadAt(buf, r.e.Offset+r.pos); err != nil {
-		r.err = integrity("entry %s: %v", r.e.name(), err)
+	var err error
+	if r.src != nil {
+		_, err = io.ReadFull(r.src, buf)
+	} else {
+		_, err = r.s.ra.ReadAt(buf, r.e.Offset+r.pos)
+	}
+	if err != nil {
+		r.err = readErr("entry "+r.e.name(), err)
 		return
 	}
 	last := r.pos+n == r.e.Length

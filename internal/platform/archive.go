@@ -31,6 +31,13 @@ type ArchiveConfig struct {
 	SegmentMaxAgeSeconds int   `json:"segment_max_age_s,omitempty"`
 	MultipartThreshold   int64 `json:"multipart_threshold,omitempty"`
 	OverdueAfterSeconds  int   `json:"overdue_after_s,omitempty"`
+	// EvictLocalAfterSeconds (optional) removes a record's local bytes this
+	// long after its archive commitment; reads then go to the archive.
+	// Absent keeps local copies until retention.
+	EvictLocalAfterSeconds int `json:"evict_local_after_s,omitempty"`
+	// LostRecheckSeconds is how often a confirmed_lost record is checked
+	// for a restored local copy (default 3600).
+	LostRecheckSeconds int `json:"lost_recheck_s,omitempty"`
 }
 
 // LocalArchive is the local versioned archive directory (engineering).
@@ -101,11 +108,22 @@ func (a *ArchiveConfig) validate() error {
 	default:
 		return errors.New("archive.keys.provider must be local or aws-kms (there is no plaintext or implicit fallback)")
 	}
-	if a.SegmentMaxBytes < 0 || a.SegmentMaxRecords < 0 || a.SegmentMaxAgeSeconds < 0 || a.MultipartThreshold < 0 || a.OverdueAfterSeconds < 0 {
-		return errors.New("archive bounds must not be negative")
-	}
-	if a.MultipartThreshold > 0 && a.MultipartThreshold < 5<<20 {
-		return errors.New("archive.multipart_threshold must be at least 5 MiB")
+	// Zero takes the default (docs/e03-custody-contract.md section 14.1).
+	for _, b := range []struct {
+		name      string
+		v, lo, hi int64
+	}{
+		{"segment_max_bytes", a.SegmentMaxBytes, 1 << 20, 1 << 30},
+		{"segment_max_records", int64(a.SegmentMaxRecords), 1, 65536},
+		{"segment_max_age_s", int64(a.SegmentMaxAgeSeconds), 1, 3600},
+		{"multipart_threshold", a.MultipartThreshold, 5 << 20, 5 << 30},
+		{"overdue_after_s", int64(a.OverdueAfterSeconds), 60, 604800},
+		{"evict_local_after_s", int64(a.EvictLocalAfterSeconds), 1, 31536000},
+		{"lost_recheck_s", int64(a.LostRecheckSeconds), 1, 604800},
+	} {
+		if b.v != 0 && (b.v < b.lo || b.v > b.hi) {
+			return fmt.Errorf("archive.%s must be between %d and %d", b.name, b.lo, b.hi)
+		}
 	}
 	return nil
 }
@@ -216,7 +234,8 @@ func (p *Platform) openArchive(cfg *Config, logger *slog.Logger) (*ArchiveRuntim
 	}
 	rt.Cache = keys.NewCache(rt.Keys, entries, time.Duration(ttl)*time.Second)
 	acfg := archive.Config{Class: a.Class, SegmentMaxBytes: a.SegmentMaxBytes, SegmentMaxRecords: a.SegmentMaxRecords, SegmentMaxAge: time.Duration(a.SegmentMaxAgeSeconds) * time.Second,
-		MultipartThreshold: a.MultipartThreshold, OverdueAfter: time.Duration(a.OverdueAfterSeconds) * time.Second, StagingDir: filepath.Join(cfg.Path(cfg.StateDir), "archive-staging")}
+		MultipartThreshold: a.MultipartThreshold, OverdueAfter: time.Duration(a.OverdueAfterSeconds) * time.Second, StagingDir: filepath.Join(cfg.Path(cfg.StateDir), "archive-staging"),
+		EvictLocalAfter: time.Duration(a.EvictLocalAfterSeconds) * time.Second, LostRecheck: time.Duration(a.LostRecheckSeconds) * time.Second}
 	rt.Archiver, err = archive.New(p.Store, acfg, rt.Writer, rt.Reader, rt.Cache, logger)
 	if err != nil {
 		return nil, err

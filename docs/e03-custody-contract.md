@@ -432,10 +432,10 @@ record's sealed digests; unverified bytes are never served as complete.
 | Outcome | HTTP | Code |
 | --- | --- | --- |
 | Not in the caller's scope | 404 | `not_found` (no cross-target disclosure) |
-| Missing raw-read capability | 403 | `forbidden_capability` |
+| Missing raw-read capability | 403 | `raw_read_not_granted` |
 | Expired by retention (tombstone) | 410 | `evidence_expired` |
 | Required copy missing or lost | 410 | `evidence_missing` |
-| Integrity failure | 502 | `evidence_corrupt` |
+| Integrity failure | 500 | `evidence_integrity_failed` |
 | Key provider unavailable or denied | 503 | `key_unavailable` |
 | Archive temporarily unreachable and no local copy | 503 | `archive_unavailable` |
 
@@ -641,6 +641,8 @@ API documentation; it is not a self-hosted storage product.
 | `archive.segment_max_age_s` | 30 | 1–3600 |
 | `archive.multipart_threshold` | 16 MiB | 5 MiB–5 GiB |
 | `archive.overdue_after_s` | 600 | 60–604800 |
+| `archive.evict_local_after_s` | absent (local copies kept) | 1–31536000 |
+| `archive.lost_recheck_s` | 3600 | 1–604800 |
 | `keys.cache_entries` | 256 | 0–65536 |
 | `keys.cache_ttl_s` | 300 | 0–86400 |
 | Catalog transaction retries (PostgreSQL) | 12 attempts, 2–200 ms jittered backoff | Fixed |
@@ -711,3 +713,25 @@ in-place conversion.
     per-file `fsync`.
   - Every client capture leaves an `open/` marker until it is sealed, so a
     gateway crash counts captures without body bytes too.
+- 2026-10-26 (SC-08):
+  - Retrieval codes: a missing raw-read capability and an integrity
+    failure keep their E01 codes (`raw_read_not_granted` 403,
+    `evidence_integrity_failed` 500) instead of the new names first
+    written in section 8.5, so E01/E02 clients see no new code for an
+    existing outcome.
+  - `archive.evict_local_after_s` (optional) evicts the local copy of a
+    committed record. Retention (section 10) still decides expiry.
+    `archive.lost_recheck_s` (default 3600) re-checks lost records for a
+    restored copy, which appends `recovered`.
+  - The first custody revision (`queued`) is carried by
+    `observation.recorded` (`archive: pending`). Every later revision
+    appends `custody.changed`.
+  - `GET /v1/custody?target=&state=overdue|confirmed_lost` lists
+    exceptional records for clients reconciling missed events.
+  - Incident `archive` is the weakest assurance of the incident's
+    evidence references. A custody change is an envelope revision
+    (`material: false`, no escalation).
+  - Audit entries gain `source` (`local`, `archive`, `preserved`) and the
+    outcome `failed` for an allowed read that could not be served.
+  - A local blob file missing from a record that was not evicted reads as
+    `evidence_missing` (previously an integrity failure).

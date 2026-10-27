@@ -35,6 +35,9 @@ var (
 	commonErrors  = []ErrorCode{ErrUnauthenticated, ErrForbiddenRole, ErrInternal}
 )
 
+// retrievalErrors are the raw-read outcomes of evidence custody (E03).
+var retrievalErrors = []ErrorCode{ErrEvidenceExpired, ErrEvidenceMissing, ErrEvidenceIntegrity, ErrKeyUnavailable, ErrArchiveUnavailable}
+
 func errs(codes ...ErrorCode) []ErrorCode {
 	return append(append([]ErrorCode{}, commonErrors...), codes...)
 }
@@ -49,13 +52,17 @@ var Routes = []Route{
 	// Public evidence plane.
 	{ID: "queryObservations", Method: "POST", Path: "/v1/observations/query", Roles: publicRoles, Summary: "Bounded projected observation query (independent of incidents)", Request: ObservationQuery{}, Response: ObservationPage{}, Status: 200, Errors: errs(ErrSchemaViolation, ErrNoGrant, ErrTargetOutOfScope, ErrQueryTooLarge)},
 	{ID: "getObservation", Method: "GET", Path: "/v1/observations/{evidence_id}", Roles: publicRoles, Summary: "One projected observation", Response: Observation{}, Status: 200, Errors: errs(ErrNotFound, ErrInvalidRequest)},
-	{ID: "accessRawEvidence", Method: "POST", Path: "/v1/evidence/{evidence_id}/access", Roles: publicRoles, Summary: "Audited raw evidence envelope (requires evidence.raw_read)", Request: RawAccessRequest{}, Response: RawEvidence{}, Status: 200, Errors: errs(ErrRawReadNotGranted, ErrNotFound)},
-	{ID: "readRawBody", Method: "GET", Path: "/v1/evidence/{evidence_id}/body/{part}", Roles: publicRoles, Summary: "Audited decrypted body stream (requires evidence.raw_read)", Status: 200, RawResponse: true, RawBody: "application/octet-stream", Errors: errs(ErrRawReadNotGranted, ErrNotFound)},
+	{ID: "accessRawEvidence", Method: "POST", Path: "/v1/evidence/{evidence_id}/access", Roles: publicRoles, Summary: "Audited raw evidence envelope from local custody or the exact archived version (requires evidence.raw_read)", Request: RawAccessRequest{}, Response: RawEvidence{}, Status: 200, Errors: errs(append([]ErrorCode{ErrRawReadNotGranted, ErrNotFound}, retrievalErrors...)...)},
+	{ID: "readRawBody", Method: "GET", Path: "/v1/evidence/{evidence_id}/body/{part}", Roles: publicRoles, Summary: "Audited verified body stream from local custody or the exact archived version (requires evidence.raw_read)", Status: 200, RawResponse: true, RawBody: "application/octet-stream", Errors: errs(append([]ErrorCode{ErrRawReadNotGranted, ErrNotFound}, retrievalErrors...)...)},
+	{ID: "getCustody", Method: "GET", Path: "/v1/evidence/{evidence_id}/custody", Roles: publicRoles, Summary: "A record's four custody facts (capture, local durability, archive assurance, availability) and its custody history", Response: CustodyStatus{}, Status: 200, Errors: errs(ErrNotFound, ErrInvalidRequest)},
+	{ID: "listCustody", Method: "GET", Path: "/v1/custody", Roles: publicRoles, Summary: "Records of a target in an exceptional custody state (overdue or confirmed_lost), to reconcile missed custody.changed events", Response: CustodyPage{}, Status: 200,
+		Query:  []QueryParamDoc{{Name: "target", Description: "Target in scope", Type: "string", Required: true}, {Name: "state", Description: "overdue or confirmed_lost", Type: "string", Required: true}, {Name: "after", Description: "Page token from a previous response", Type: "string"}, {Name: "limit", Description: "1-200 (default 50)", Type: "integer"}},
+		Errors: errs(ErrInvalidRequest, ErrTargetOutOfScope, ErrQueryTooLarge)},
 	{ID: "getTransaction", Method: "GET", Path: "/v1/transactions/{request_id}", Roles: publicRoles, Summary: "Projected manifest of a transaction: state, committed segments and gaps (open transactions included)", Response: TransactionView{}, Status: 200,
 		Query: []QueryParamDoc{{Name: "target", Description: "Target in scope", Type: "string", Required: true}}, Errors: errs(ErrNotFound, ErrTargetOutOfScope)},
 	{ID: "readTransactionBody", Method: "GET", Path: "/v1/transactions/{request_id}/body/{part}", Roles: publicRoles, Summary: "Audited verified bytes of a transaction part, readable while the transaction is open (requires evidence.raw_read)", Status: 200, RawResponse: true, RawBody: "application/octet-stream",
 		Query:  []QueryParamDoc{{Name: "target", Description: "Target in scope", Type: "string", Required: true}, {Name: "offset", Description: "First byte (default 0)", Type: "integer"}, {Name: "length", Description: "Bytes to read (default: to the end of the contiguous committed prefix)", Type: "integer"}},
-		Errors: errs(ErrRawReadNotGranted, ErrNotFound, ErrRangeUnavailable, ErrTargetOutOfScope)},
+		Errors: errs(append([]ErrorCode{ErrRawReadNotGranted, ErrNotFound, ErrRangeUnavailable, ErrTargetOutOfScope}, retrievalErrors...)...)},
 	{ID: "queryRequestFeatures", Method: "POST", Path: "/v1/request-features/query", Roles: publicRoles, Summary: "Projected request match features with opaque handles", Request: FeatureQuery{}, Response: FeaturePage{}, Status: 200, Errors: errs(ErrSchemaViolation, ErrNotFound, ErrQueryTooLarge, ErrTargetOutOfScope)},
 	{ID: "readEvents", Method: "GET", Path: "/v1/events", Roles: publicRoles, Summary: "Resumable durable event journal (long-poll with wait)", Response: EventPage{}, Status: 200,
 		Query: []QueryParamDoc{

@@ -110,9 +110,13 @@ type AuditEntry struct {
 	Operation  string    `json:"operation" schema:"maxLength=64"`
 	Target     string    `json:"target,omitempty" schema:"maxLength=64"`
 	Subject    string    `json:"subject,omitempty" schema:"maxLength=64"`
-	Outcome    string    `json:"outcome" schema:"enum=allowed|denied"`
-	Code       string    `json:"code,omitempty" schema:"maxLength=64"`
-	Reason     string    `json:"reason,omitempty" schema:"maxLength=256"`
+	// Outcome failed (E03) records a raw read that was allowed but could
+	// not be served (Code says why).
+	Outcome string `json:"outcome" schema:"enum=allowed|denied|failed"`
+	Code    string `json:"code,omitempty" schema:"maxLength=64"`
+	Reason  string `json:"reason,omitempty" schema:"maxLength=256"`
+	// Source (E03) is where a raw read's bytes come from.
+	Source string `json:"source,omitempty" schema:"enum=local|archive|preserved"`
 }
 
 // AuditPage is a bounded audit read.

@@ -564,6 +564,8 @@ func TestPublicRoutesExercisedUnderContract(t *testing.T) {
 	reader.do("GET", "/v1/observations/"+ids[0], nil)
 	reader.do("POST", "/v1/evidence/"+ids[0]+"/access", contract.RawAccessRequest{Reason: "coverage"})
 	reader.do("GET", "/v1/evidence/"+ids[0]+"/body/request_body", nil)
+	reader.do("GET", "/v1/evidence/"+ids[0]+"/custody", nil)
+	reader.do("GET", "/v1/custody?target=demo-web&state=overdue", nil)
 	reader.do("POST", "/v1/request-features/query", contract.FeatureQuery{Target: "demo-web", EvidenceIDs: ids})
 	reader.do("GET", "/v1/events", nil)
 	reader.do("GET", "/v1/incidents?target=demo-web", nil)
@@ -591,7 +593,7 @@ func TestPublicRoutesExercisedUnderContract(t *testing.T) {
 	// records the route's response.
 	env.WaitFor("single-record delivery", 10*time.Second, func() bool { return env.Contract.Checked()["commitRecord"] > 0 })
 	checked := env.Contract.Checked()
-	for _, id := range []string{"getCapabilities", "getHealth", "whoami", "listGrants", "queryObservations", "getObservation", "accessRawEvidence", "readRawBody",
+	for _, id := range []string{"getCapabilities", "getHealth", "whoami", "listGrants", "queryObservations", "getObservation", "accessRawEvidence", "readRawBody", "getCustody", "listCustody",
 		"queryRequestFeatures", "readEvents", "listIncidents", "getIncident", "getIncidentRevision", "submitAssessment", "getAssessment", "claimWork",
 		"registerEpoch", "uploadBlob", "commitRecord", "commitRecordBatch", "createPrincipal", "createGrant", "putTargetConfig"} {
 		if checked[id] == 0 {

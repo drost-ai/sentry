@@ -81,7 +81,7 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 		}
 		activationKey = k.Subkey(seal.PurposeActivation)
 	}
-	p.API = api.New(api.Options{Store: st, Auth: a, Logger: logger, AdminAllowNonLoopback: cfg.AdminAllowNonLoopback, Build: version.Get("sentry-platform").String(), ActivationKey: activationKey})
+	p.API = api.New(api.Options{Store: st, Auth: a, Logger: logger, AdminAllowNonLoopback: cfg.AdminAllowNonLoopback, Build: version.Get("sentry-platform").String(), ActivationKey: activationKey, Custody: archive.CustodyView{}})
 	p.Ingest = ingest.New(st, logger)
 	p.Ingest.AddExtender(features.Extender)
 	if p.Archive, err = p.openArchive(cfg, logger); err != nil {
@@ -98,6 +98,10 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 			logger.Info("archive segments resumed", "segments", n)
 		}
 		p.AddBackground(ar.Run)
+		for _, r := range ar.Runners() {
+			p.AddBackground(r.Run)
+		}
+		st.SetColdReader(archive.NewCold(st, p.Archive.Reader, p.Archive.Cache))
 		p.AddBackground(func(ctx context.Context) {
 			t := time.NewTicker(10 * time.Minute)
 			defer t.Stop()

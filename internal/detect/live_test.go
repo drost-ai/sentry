@@ -76,7 +76,9 @@ func incident(t *testing.T, env *testenv.Env, id string) contract.IncidentRevisi
 }
 
 func TestLiveEscalationMaterialAndEnvelopeRevisions(t *testing.T) {
-	env := testenv.Start(t, testenv.Options{})
+	// No archive: archive commitments would add envelope revisions
+	// (covered by api TestIncidentAssuranceFollowsCustody).
+	env := testenv.Start(t, testenv.Options{Archive: "none"})
 	for _, p := range []string{"/", "/api/search?q=hello", "/api/items/1", "/healthz", "/api/search?q=o%27reilly"} {
 		get(t, env, p)
 	}

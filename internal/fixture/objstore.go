@@ -1023,6 +1023,10 @@ func (o *ObjectStore) serveControl(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	switch r.URL.Path {
 	case "/__fixture/faults":
+		if r.Method == http.MethodDelete {
+			o.faults = nil
+			break
+		}
 		var f fxFault
 		if err := json.NewDecoder(r.Body).Decode(&f); err != nil || f.Op == "" || f.Count < 1 {
 			http.Error(w, "fault needs op, mode and count", 400)
@@ -1160,6 +1164,9 @@ func (c Control) Do(method, path string, in, out any) error {
 func (c Control) Fault(op, mode string, count, status int, code string) error {
 	return c.Do("POST", "/__fixture/faults", fxFault{Op: op, Mode: mode, Count: count, Status: status, Code: code}, nil)
 }
+
+// ClearFaults removes every injected fault not yet consumed.
+func (c Control) ClearFaults() error { return c.Do("DELETE", "/__fixture/faults", nil, nil) }
 
 // SetKMSKey enables or disables a KMS key.
 func (c Control) SetKMSKey(arn string, enabled bool) error {

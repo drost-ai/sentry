@@ -719,7 +719,8 @@
           "outcome": {
             "enum": [
               "allowed",
-              "denied"
+              "denied",
+              "failed"
             ],
             "type": "string"
           },
@@ -738,6 +739,14 @@
           "sequence": {
             "minimum": 0,
             "type": "integer"
+          },
+          "source": {
+            "enum": [
+              "local",
+              "archive",
+              "preserved"
+            ],
+            "type": "string"
           },
           "subject": {
             "maxLength": 64,
@@ -2286,6 +2295,219 @@
         "required": [
           "name",
           "role"
+        ],
+        "type": "object"
+      },
+      "CustodyArchive": {
+        "additionalProperties": false,
+        "properties": {
+          "class": {
+            "maxLength": 32,
+            "type": "string"
+          },
+          "committed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "object_version_id": {
+            "maxLength": 1024,
+            "type": "string"
+          },
+          "pending_seconds": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "queued_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "segment_id": {
+            "pattern": "^sg_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "local_only",
+              "pending",
+              "remote_committed",
+              "overdue",
+              "confirmed_lost"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
+      "CustodyAvailability": {
+        "additionalProperties": false,
+        "properties": {
+          "local_copy": {
+            "type": "boolean"
+          },
+          "local_evicted_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "sources": {
+            "items": {
+              "enum": [
+                "local",
+                "archive",
+                "preserved"
+              ],
+              "type": "string"
+            },
+            "maxItems": 3,
+            "type": "array"
+          },
+          "state": {
+            "enum": [
+              "available",
+              "missing",
+              "expired"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "local_copy",
+          "sources",
+          "state"
+        ],
+        "type": "object"
+      },
+      "CustodyPage": {
+        "additionalProperties": false,
+        "properties": {
+          "next": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/CustodyStatus"
+            },
+            "maxItems": 200,
+            "type": "array"
+          }
+        },
+        "required": [
+          "records"
+        ],
+        "type": "object"
+      },
+      "CustodyRevision": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "segment_id": {
+            "pattern": "^sg_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "local_only",
+              "pending",
+              "remote_committed",
+              "overdue",
+              "confirmed_lost"
+            ],
+            "type": "string"
+          },
+          "transition": {
+            "enum": [
+              "queued",
+              "committed",
+              "overdue",
+              "lost",
+              "recovered",
+              "expired"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "revision",
+          "state",
+          "transition"
+        ],
+        "type": "object"
+      },
+      "CustodyStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "archive": {
+            "$ref": "#/components/schemas/CustodyArchive"
+          },
+          "availability": {
+            "$ref": "#/components/schemas/CustodyAvailability"
+          },
+          "capture": {
+            "$ref": "#/components/schemas/Completeness"
+          },
+          "durability": {
+            "$ref": "#/components/schemas/Durability"
+          },
+          "durability_domain": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "evidence_id": {
+            "pattern": "^ev1_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "drost.sentry.custody-status.v1"
+            ],
+            "type": "string"
+          },
+          "history": {
+            "items": {
+              "$ref": "#/components/schemas/CustodyRevision"
+            },
+            "maxItems": 256,
+            "type": "array"
+          },
+          "identity": {
+            "$ref": "#/components/schemas/EvidenceIdentity"
+          },
+          "reported_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "target": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "archive",
+          "availability",
+          "capture",
+          "durability",
+          "durability_domain",
+          "evidence_id",
+          "format",
+          "history",
+          "identity",
+          "reported_at",
+          "target"
         ],
         "type": "object"
       },
@@ -11120,6 +11342,140 @@
         ]
       }
     },
+    "/v1/custody": {
+      "get": {
+        "operationId": "listCustody",
+        "parameters": [
+          {
+            "description": "Target in scope",
+            "in": "query",
+            "name": "target",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "overdue or confirmed_lost",
+            "in": "query",
+            "name": "state",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Page token from a previous response",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "1-200 (default 50)",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustodyPage"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role",
+              "target_out_of_scope"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "query_too_large"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Records of a target in an exceptional custody state (overdue or confirmed_lost), to reconcile missed custody.changed events",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "reader",
+          "defender"
+        ]
+      }
+    },
     "/v1/events": {
       "get": {
         "operationId": "readEvents",
@@ -11367,6 +11723,20 @@
               "not_found"
             ]
           },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Gone",
+            "x-error-codes": [
+              "evidence_expired",
+              "evidence_missing"
+            ]
+          },
           "413": {
             "content": {
               "application/json": {
@@ -11403,7 +11773,22 @@
             },
             "description": "Internal Server Error",
             "x-error-codes": [
+              "evidence_integrity_failed",
               "internal_error"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "x-error-codes": [
+              "archive_unavailable",
+              "key_unavailable"
             ]
           }
         },
@@ -11412,7 +11797,7 @@
             "bearerToken": []
           }
         ],
-        "summary": "Audited raw evidence envelope (requires evidence.raw_read)",
+        "summary": "Audited raw evidence envelope from local custody or the exact archived version (requires evidence.raw_read)",
         "tags": [
           "public"
         ],
@@ -11515,6 +11900,141 @@
               "not_found"
             ]
           },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Gone",
+            "x-error-codes": [
+              "evidence_expired",
+              "evidence_missing"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "evidence_integrity_failed",
+              "internal_error"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "x-error-codes": [
+              "archive_unavailable",
+              "key_unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Audited verified body stream from local custody or the exact archived version (requires evidence.raw_read)",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "reader",
+          "defender"
+        ]
+      }
+    },
+    "/v1/evidence/{evidence_id}/custody": {
+      "get": {
+        "operationId": "getCustody",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evidence_id",
+            "required": true,
+            "schema": {
+              "pattern": "^ev1_[0-9a-f]{32}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustodyStatus"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
           "500": {
             "content": {
               "application/json": {
@@ -11534,7 +12054,7 @@
             "bearerToken": []
           }
         ],
-        "summary": "Audited decrypted body stream (requires evidence.raw_read)",
+        "summary": "A record's four custody facts (capture, local durability, archive assurance, availability) and its custody history",
         "tags": [
           "public"
         ],
@@ -13499,6 +14019,20 @@
               "not_found"
             ]
           },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Gone",
+            "x-error-codes": [
+              "evidence_expired",
+              "evidence_missing"
+            ]
+          },
           "416": {
             "content": {
               "application/json": {
@@ -13522,7 +14056,22 @@
             },
             "description": "Internal Server Error",
             "x-error-codes": [
+              "evidence_integrity_failed",
               "internal_error"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "x-error-codes": [
+              "archive_unavailable",
+              "key_unavailable"
             ]
           }
         },

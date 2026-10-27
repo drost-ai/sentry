@@ -43,10 +43,13 @@ const (
 	bucketSegments = "archive_segments" // segment ID -> Segment
 	bucketActive   = "archive_active"   // segment ID -> nil, until committed
 	bucketCustody  = "custody"          // evidence ID -> Custody
-	QueueRecords   = "archive"          // evidence ID items (bulk lane)
-	QueueSegments  = "archive-segment"  // segment ID items (bulk lane)
-	LeaseName      = "archiver"
-	ManifestFormat = "drost.sentry.archive-manifest.v1"
+	// bucketExceptions indexes records in overdue or confirmed_lost
+	// state: target \x00 state \x00 evidence ID -> nil.
+	bucketExceptions = "custody_exceptions"
+	QueueRecords     = "archive"         // evidence ID items (bulk lane)
+	QueueSegments    = "archive-segment" // segment ID items (bulk lane)
+	LeaseName        = "archiver"
+	ManifestFormat   = "drost.sentry.archive-manifest.v1"
 )
 
 // Segment states.
@@ -69,6 +72,12 @@ type Config struct {
 	PartSize           int64
 	OverdueAfter       time.Duration
 	StagingDir         string
+	// EvictLocalAfter (optional) removes a record's local bytes this long
+	// after its archive commitment; zero keeps local copies.
+	EvictLocalAfter time.Duration
+	// LostRecheck is how often a lost record is checked for a restored
+	// local copy.
+	LostRecheck time.Duration
 }
 
 func (c Config) withDefaults() Config {
@@ -95,6 +104,9 @@ func (c Config) withDefaults() Config {
 	}
 	if c.OverdueAfter <= 0 {
 		c.OverdueAfter = 10 * time.Minute
+	}
+	if c.LostRecheck <= 0 {
+		c.LostRecheck = time.Hour
 	}
 	return c
 }
@@ -248,6 +260,11 @@ func (a *Archiver) Extend(tx *store.Tx, rec *contract.ProducerRecord, evidenceID
 	}
 	obs.Durability.Archive = contract.ArchivePending
 	tx.OnCommit(a.Wake)
+	// The custody item comes due when the record would become overdue;
+	// its commitment completes it first.
+	if err := work.Enqueue(tx, QueueCustody, work.LaneControl, evidenceID, now.Add(a.cfg.OverdueAfter), nil); err != nil {
+		return err
+	}
 	return work.Enqueue(tx, QueueRecords, work.LaneBulk, evidenceID, now, recordItem{Target: rec.Identity.Target, Class: a.cfg.Class, Bytes: size})
 }
 
@@ -476,6 +493,22 @@ func (a *Archiver) claim(lease work.Lease, target, class string, items []work.It
 	return id, err
 }
 
+// putSegmentChecking records a segment and asks custody reconciliation to
+// check the local copies of records its build skipped.
+func (a *Archiver) putSegmentChecking(lease work.Lease, seg *Segment, skipped []string) error {
+	return a.st.Update(func(tx *store.Tx) error {
+		if err := lease.Check(tx); err != nil {
+			return err
+		}
+		for _, ev := range skipped {
+			if err := work.Enqueue(tx, QueueCustody, work.LaneControl, ev, a.st.Now(), custodyCheck{Local: true}); err != nil {
+				return err
+			}
+		}
+		return tx.Put(bucketSegments, seg.ID, seg)
+	})
+}
+
 func (a *Archiver) putSegment(lease work.Lease, seg *Segment) error {
 	return a.st.Update(func(tx *store.Tx) error {
 		if err := lease.Check(tx); err != nil {
@@ -580,7 +613,7 @@ func (a *Archiver) build(ctx context.Context, lease work.Lease, seg *Segment) er
 				}
 			}
 			seg.Entries = kept
-			if err := a.putSegment(lease, seg); err != nil {
+			if err := a.putSegmentChecking(lease, seg, []string{ev}); err != nil {
 				return err
 			}
 			return nil // advance builds again from the updated row
@@ -602,6 +635,10 @@ func (a *Archiver) build(ctx context.Context, lease work.Lease, seg *Segment) er
 	if err := durable.SyncDirs([]string{a.cfg.StagingDir}); err != nil {
 		return err
 	}
+	var newlySkipped []string
+	for _, sk := range skipped[len(seg.Skipped):] {
+		newlySkipped = append(newlySkipped, sk.EvidenceID)
+	}
 	raw, _ := hex.DecodeString(sum.SHA256)
 	now := a.st.Now()
 	seg.State, seg.Entries, seg.Skipped, seg.Size, seg.Key, seg.SealedAt, seg.Bytes = StateSealed, entries, skipped, sum.Size, &wrapped, &now, plain
@@ -621,7 +658,7 @@ func (a *Archiver) build(ctx context.Context, lease work.Lease, seg *Segment) er
 		}
 		seg.Checksum = objstore.CompositeChecksum(ds)
 	}
-	if err := a.putSegment(lease, seg); err != nil {
+	if err := a.putSegmentChecking(lease, seg, newlySkipped); err != nil {
 		return err
 	}
 	return fault(a.faults().AfterSeal)
@@ -978,6 +1015,18 @@ func (a *Archiver) commit(ctx context.Context, lease work.Lease, seg *Segment) e
 			if err := tx.Put(bucketCustody, ev, c); err != nil {
 				return err
 			}
+			if it, err := work.Get(tx, QueueCustody, ev); err != nil {
+				return err
+			} else if it != nil {
+				if err := work.Complete(tx, *it); err != nil {
+					return err
+				}
+			}
+			if a.cfg.EvictLocalAfter > 0 {
+				if err := work.Enqueue(tx, QueueEvict, work.LaneBulk, ev, now.Add(a.cfg.EvictLocalAfter), nil); err != nil {
+					return err
+				}
+			}
 		}
 		for _, sk := range cur.Skipped {
 			// Unarchivable records are queued again; custody reconciliation
@@ -985,6 +1034,9 @@ func (a *Archiver) commit(ctx context.Context, lease work.Lease, seg *Segment) e
 			c, err := GetCustody(tx, sk.EvidenceID)
 			if err != nil || c == nil {
 				return err
+			}
+			if c.State == contract.ArchiveLost || c.State == contract.ArchiveCommitted {
+				continue
 			}
 			c.SegmentID = ""
 			if err := tx.Put(bucketCustody, sk.EvidenceID, c); err != nil {
@@ -1010,6 +1062,19 @@ func (a *Archiver) commit(ctx context.Context, lease work.Lease, seg *Segment) e
 // projected archive state and appends a custody.changed event.
 func appendRevision(tx *store.Tx, c *Custody, state, transition, segmentID, reason string) error {
 	rev := contract.CustodyRevision{Revision: c.Revision() + 1, State: state, Transition: transition, At: tx.Store().Now(), SegmentID: segmentID, Reason: reason}
+	if len(rev.Reason) > 256 {
+		rev.Reason = rev.Reason[:256]
+	}
+	if exceptional(c.State) {
+		if err := tx.Delete(bucketExceptions, exceptionKey(c.Target, c.State, c.EvidenceID)); err != nil {
+			return err
+		}
+	}
+	if exceptional(state) {
+		if err := tx.PutRaw(bucketExceptions, exceptionKey(c.Target, state, c.EvidenceID), nil); err != nil {
+			return err
+		}
+	}
 	c.History = append(c.History, rev)
 	c.State = state
 	if err := tx.SetArchiveState(c.EvidenceID, state); err != nil {
@@ -1021,6 +1086,14 @@ func appendRevision(tx *store.Tx, c *Custody, state, transition, segmentID, reas
 	}
 	_, err = tx.AppendEvent(contract.Event{Type: contract.EventCustodyChanged, Target: c.Target, Subject: contract.Subject{Kind: "observation", ID: c.EvidenceID}, Data: data})
 	return err
+}
+
+func exceptional(state string) bool {
+	return state == contract.ArchiveOverdue || state == contract.ArchiveLost
+}
+
+func exceptionKey(target, state, evidenceID string) string {
+	return target + "\x00" + state + "\x00" + evidenceID
 }
 
 // AppendRevision is appendRevision for the custody reconciler.

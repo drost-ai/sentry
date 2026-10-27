@@ -49,6 +49,9 @@ type Options struct {
 	// ActivationKey signs emergency restoration activations (nil: none
 	// can be issued).
 	ActivationKey []byte
+	// Custody reads archive custody (E03); nil when there never was an
+	// archive.
+	Custody CustodySource
 }
 
 // Server is the API server.
@@ -262,10 +265,8 @@ func (s *Server) writeJSON(c *Call, status int, v any) {
 
 func (s *Server) writeError(c *Call, err error) {
 	var apiErr *contract.APIError
-	if !errors.As(err, &apiErr) {
+	if !errors.As(retrievalError(err), &apiErr) {
 		switch {
-		case errors.Is(err, store.ErrIntegrity):
-			apiErr = contract.Errorf(contract.ErrEvidenceIntegrity, "stored evidence failed integrity verification")
 		default:
 			s.log.Error("internal error", "request_id", c.RequestID, "route", c.Route.ID, "error_class", fmt.Sprintf("%T", err))
 			apiErr = contract.Errorf(contract.ErrInternal, "internal error")

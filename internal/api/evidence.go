@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -33,6 +34,8 @@ func (s *Server) RegisterEvidence(det *detect.Detector) {
 	s.Handle("getObservation", s.getObservation)
 	s.Handle("accessRawEvidence", s.accessRaw)
 	s.Handle("readRawBody", s.readRawBody)
+	s.Handle("getCustody", s.getCustody)
+	s.Handle("listCustody", s.listCustody)
 	s.registerTransactions()
 	s.Handle("queryRequestFeatures", s.queryFeatures)
 	s.Handle("readEvents", s.readEvents)
@@ -134,11 +137,13 @@ func (s *Server) getObservation(c *Call) (any, error) {
 	return out, err
 }
 
-// rawGrant authorizes and audits a raw read. Denials are audited too, in
-// their own transaction so the record survives the failed request.
-func (s *Server) rawGrant(c *Call, evidenceID, reason string) (contract.Observation, uint64, error) {
+// rawGrant authorizes and audits a raw read, recording where its bytes
+// will come from (local custody or the archive). Denials are audited too,
+// in their own transaction so the record survives the failed request.
+func (s *Server) rawGrant(c *Call, evidenceID, reason string) (contract.Observation, uint64, string, error) {
 	var obs contract.Observation
 	var auditSeq uint64
+	var source string
 	var denial error
 	err := s.opts.Store.Update(func(tx *store.Tx) error {
 		scope, err := auth.LoadScope(tx, c.Principal, s.opts.Store.Now())
@@ -153,19 +158,22 @@ func (s *Server) rawGrant(c *Call, evidenceID, reason string) (contract.Observat
 			denial = err
 			return nil
 		}
-		auditSeq, err = tx.AuditSeq(contract.AuditEntry{Principal: c.Principal.PrincipalID, Operation: "evidence.raw_read", Target: obs.Target, Subject: evidenceID, Outcome: "allowed", Reason: reason})
+		if source, err = rawSource(tx, evidenceID); err != nil {
+			return err
+		}
+		auditSeq, err = tx.AuditSeq(contract.AuditEntry{Principal: c.Principal.PrincipalID, Operation: "evidence.raw_read", Target: obs.Target, Subject: evidenceID, Outcome: "allowed", Source: source, Reason: reason})
 		return err
 	})
 	if err != nil {
-		return obs, 0, err
+		return obs, 0, "", err
 	}
 	if denial != nil {
 		s.opts.Store.Update(func(tx *store.Tx) error {
 			return tx.Audit(contract.AuditEntry{Principal: c.Principal.PrincipalID, Operation: "evidence.raw_read", Target: obs.Target, Subject: evidenceID, Outcome: "denied", Code: string(contract.ErrRawReadNotGranted), Reason: reason})
 		})
-		return obs, 0, denial
+		return obs, 0, "", denial
 	}
-	return obs, auditSeq, nil
+	return obs, auditSeq, source, nil
 }
 
 func (s *Server) accessRaw(c *Call) (any, error) {
@@ -174,13 +182,14 @@ func (s *Server) accessRaw(c *Call) (any, error) {
 		return nil, err
 	}
 	evidenceID := c.Param("evidence_id")
-	obs, auditSeq, err := s.rawGrant(c, evidenceID, req.Reason)
+	obs, auditSeq, source, err := s.rawGrant(c, evidenceID, req.Reason)
 	if err != nil {
 		return nil, err
 	}
 	rec, _, err := s.opts.Store.RawRecord(evidenceID)
 	if err != nil {
-		return nil, err
+		s.auditFailure(c, obs.Target, evidenceID, source, err, req.Reason)
+		return nil, retrievalError(err)
 	}
 	out := contract.RawEvidence{Format: contract.FormatRawEvidence, EvidenceID: evidenceID, Record: *rec, Durability: obs.Durability, Verified: true, AccessAudit: "audit_" + strconv.FormatUint(auditSeq, 10), BodyURLs: []contract.BodyURL{}}
 	for _, b := range rec.Blobs {
@@ -194,7 +203,8 @@ func (s *Server) readRawBody(c *Call) (any, error) {
 	if !contract.ValidPart(part) {
 		return nil, contract.Errorf(contract.ErrInvalidRequest, "unknown part")
 	}
-	if _, _, err := s.rawGrant(c, evidenceID, "body:"+part); err != nil {
+	obs, _, source, err := s.rawGrant(c, evidenceID, "body:"+part)
+	if err != nil {
 		return nil, err
 	}
 	body, err := s.opts.Store.OpenBody(evidenceID, part)
@@ -202,12 +212,14 @@ func (s *Server) readRawBody(c *Call) (any, error) {
 		return nil, notFound()
 	}
 	if err != nil {
-		return nil, err
+		s.auditFailure(c, obs.Target, evidenceID, source, err, "body:"+part)
+		return nil, retrievalError(err)
 	}
 	defer body.Close()
 	rec, _, err := s.opts.Store.RawRecord(evidenceID)
 	if err != nil {
-		return nil, err
+		s.auditFailure(c, obs.Target, evidenceID, source, err, "body:"+part)
+		return nil, retrievalError(err)
 	}
 	w := c.Writer
 	w.Header().Set("Content-Type", "application/octet-stream")
@@ -223,6 +235,10 @@ func (s *Server) readRawBody(c *Call) (any, error) {
 		// Never let a client receive unverified bytes as a complete body:
 		// abort the connection so the transfer is visibly truncated.
 		s.log.Error("raw body stream aborted", "request_id", c.RequestID, "integrity", errors.Is(err, store.ErrIntegrity))
+		if err == nil {
+			err = fmt.Errorf("%w: body did not verify", store.ErrIntegrity)
+		}
+		s.auditFailure(c, obs.Target, evidenceID, source, err, "body:"+part)
 		panic(http.ErrAbortHandler)
 	}
 	return nil, nil

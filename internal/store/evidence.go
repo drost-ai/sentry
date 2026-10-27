@@ -1,11 +1,14 @@
 package store
 
 import (
+	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"path/filepath"
@@ -68,6 +71,9 @@ type recordEntry struct {
 	Envelope       []byte                    `json:"envelope"`
 	Blobs          []committedBlob           `json:"blobs"`
 	JournalSeq     uint64                    `json:"journal_seq"`
+	// EvictedAt is set when the local bytes were evicted after archival
+	// (the envelope is then empty and the blob files are gone).
+	EvictedAt *time.Time `json:"evicted_at,omitempty"`
 }
 
 var shaRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -543,6 +549,8 @@ var ErrIntegrity = errors.New("stored evidence failed integrity verification")
 
 // RecordMeta is non-sensitive catalog metadata about a record.
 type RecordMeta struct {
+	// Source is where the envelope was read from (local or archive).
+	Source         string
 	EvidenceID     string
 	Target         string
 	Kind           string
@@ -578,6 +586,9 @@ func (t *Tx) RawRecord(evidenceID string) (*contract.ProducerRecord, RecordMeta,
 	if !found {
 		return nil, RecordMeta{}, os.ErrNotExist
 	}
+	if entry.EvictedAt != nil {
+		return nil, RecordMeta{}, ErrEvicted
+	}
 	plain, err := seal.OpenBytes(t.s.key, envelopeContext(evidenceID), entry.Envelope, MaxEnvelopeBytes)
 	if err != nil {
 		return nil, RecordMeta{}, fmt.Errorf("%w: envelope: %v", ErrIntegrity, err)
@@ -610,6 +621,9 @@ func (t *Tx) RecordEnvelope(evidenceID string) ([]byte, error) {
 	if !found {
 		return nil, os.ErrNotExist
 	}
+	if entry.EvictedAt != nil {
+		return nil, ErrEvicted
+	}
 	plain, err := seal.OpenBytes(t.s.key, envelopeContext(evidenceID), entry.Envelope, MaxEnvelopeBytes)
 	if err != nil {
 		return nil, fmt.Errorf("%w: envelope: %v", ErrIntegrity, err)
@@ -637,13 +651,34 @@ func (t *Tx) SetArchiveState(evidenceID, state string) error {
 	return t.Put(bucketObservations, evidenceID, obs)
 }
 
-// RawRecord is the non-transactional form of Tx.RawRecord.
+// RawRecord is the non-transactional form of Tx.RawRecord. An evicted
+// record is read from the archive (outside any transaction) and verified
+// against the catalog's digest MAC; meta.Source says which.
 func (s *Store) RawRecord(evidenceID string) (rec *contract.ProducerRecord, meta RecordMeta, err error) {
+	var entry recordEntry
 	err = s.View(func(tx *Tx) error {
 		rec, meta, err = tx.RawRecord(evidenceID)
+		if errors.Is(err, ErrEvicted) {
+			_, err = tx.Get(bucketRecords, evidenceID, &entry)
+			if err == nil {
+				err = ErrEvicted
+			}
+		}
 		return err
 	})
-	return rec, meta, err
+	if !errors.Is(err, ErrEvicted) {
+		meta.Source = SourceLocal
+		return rec, meta, err
+	}
+	rec, err = s.coldRecord(entry)
+	if err != nil {
+		return nil, RecordMeta{}, err
+	}
+	meta = RecordMeta{EvidenceID: evidenceID, Target: entry.Target, Kind: entry.Kind, ObservedAt: entry.ObservedAt, LocalDurableAt: entry.LocalDurableAt, JournalSeq: entry.JournalSeq, Source: SourceArchive}
+	for _, b := range entry.Blobs {
+		meta.Parts = append(meta.Parts, b.Part)
+	}
+	return rec, meta, nil
 }
 
 // BodyReader streams a decrypted blob and verifies its digest and size at
@@ -657,9 +692,27 @@ type BodyReader struct {
 	size     int64
 	Size     int64
 	verified bool
+	// Source is where the bytes come from (local or archive).
+	Source string
+	// cold reads (archive): the stream, its own digest and count.
+	cold      io.ReadCloser
+	coldHash  hash.Hash
+	coldCount int64
 }
 
 func (b *BodyReader) Read(p []byte) (int, error) {
+	if b.cold != nil {
+		n, err := b.cold.Read(p)
+		b.coldHash.Write(p[:n])
+		b.coldCount += int64(n)
+		if err == io.EOF {
+			if b.coldCount != b.size || subtle.ConstantTimeCompare([]byte(hex.EncodeToString(b.coldHash.Sum(nil))), []byte(b.sha)) != 1 {
+				return n, fmt.Errorf("%w: archived body digest mismatch", ErrIntegrity)
+			}
+			b.verified = true
+		}
+		return n, err
+	}
 	n, err := b.r.Read(p)
 	if err == io.EOF {
 		if b.r.Size() != b.size || subtle.ConstantTimeCompare([]byte(b.r.Digest()), []byte(b.sha)) != 1 {
@@ -682,6 +735,9 @@ func (b *BodyReader) Close() error {
 	if b.release != nil {
 		b.release()
 	}
+	if b.cold != nil {
+		return b.cold.Close()
+	}
 	return b.f.Close()
 }
 
@@ -694,6 +750,9 @@ func (s *Store) OpenBody(evidenceID, part string) (*BodyReader, error) {
 	var entry recordEntry
 	if err := s.View(func(tx *Tx) error { _, err := tx.Get(bucketRecords, evidenceID, &entry); return err }); err != nil {
 		return nil, err
+	}
+	if entry.EvictedAt != nil {
+		return s.coldBody(evidenceID, part, rec)
 	}
 	var blobID string
 	for _, b := range entry.Blobs {
@@ -712,6 +771,15 @@ func (s *Store) OpenBody(evidenceID, part string) (*BodyReader, error) {
 	}
 	release := s.leases.reading(blobID)
 	f, err := os.Open(s.blobPath(blobID))
+	if errors.Is(err, os.ErrNotExist) {
+		release()
+		// The record may have been evicted after it was looked up;
+		// otherwise its only copy is missing.
+		if present, _, verr := s.localCopy(evidenceID); verr == nil && !present {
+			return s.coldBody(evidenceID, part, rec)
+		}
+		return nil, fmt.Errorf("%w: the local blob file is missing", ErrCopyMissing)
+	}
 	if err != nil {
 		release()
 		return nil, fmt.Errorf("%w: blob file: %v", ErrIntegrity, err)
@@ -722,7 +790,37 @@ func (s *Store) OpenBody(evidenceID, part string) (*BodyReader, error) {
 		f.Close()
 		return nil, fmt.Errorf("%w: %v", ErrIntegrity, err)
 	}
-	return &BodyReader{f: f, release: release, r: r, sha: expected.SHA256, size: expected.Size, Size: expected.Size}, nil
+	return &BodyReader{f: f, release: release, r: r, sha: expected.SHA256, size: expected.Size, Size: expected.Size, Source: SourceLocal}, nil
+}
+
+// coldBody opens an evicted record's part from the archive, verified
+// against the record's own digest and size at EOF.
+func (s *Store) coldBody(evidenceID, part string, rec *contract.ProducerRecord) (*BodyReader, error) {
+	var expected *contract.BlobRef
+	for i := range rec.Blobs {
+		if rec.Blobs[i].Part == part {
+			expected = &rec.Blobs[i]
+		}
+	}
+	if expected == nil {
+		return nil, os.ErrNotExist
+	}
+	if s.cold == nil {
+		return nil, fmt.Errorf("%w: the record was evicted and no archive is configured", ErrCopyMissing)
+	}
+	r, err := s.cold.OpenPart(context.Background(), evidenceID, part)
+	if err != nil {
+		return nil, err
+	}
+	return &BodyReader{cold: r, coldHash: sha256.New(), sha: expected.SHA256, size: expected.Size, Size: expected.Size, Source: SourceArchive}, nil
+}
+
+func (s *Store) localCopy(evidenceID string) (present bool, evictedAt *time.Time, err error) {
+	err = s.View(func(tx *Tx) error {
+		present, evictedAt, err = tx.LocalCopy(evidenceID)
+		return err
+	})
+	return present, evictedAt, err
 }
 
 // VerifyRecord authenticates the envelope and every body of a record.
@@ -833,6 +931,9 @@ func (t *Tx) BlobPrefix(evidenceID, part string, max int) ([]byte, error) {
 		if found, err := t.Get(bucketRecords, evidenceID, &entry); err != nil {
 			return nil, err
 		} else if found {
+			if entry.EvictedAt != nil {
+				return nil, ErrEvicted
+			}
 			for _, b := range entry.Blobs {
 				if b.Part == part {
 					blobID = b.BlobID
@@ -860,13 +961,22 @@ func (t *Tx) BlobPrefix(evidenceID, part string, max int) ([]byte, error) {
 	return buf, nil
 }
 
-// BodyPrefix is BlobPrefix outside a transaction.
+// BodyPrefix is BlobPrefix outside a transaction; an evicted record's
+// prefix is read from the archive (authenticated frame by frame).
 func (s *Store) BodyPrefix(evidenceID, part string, max int) (out []byte, err error) {
 	err = s.View(func(tx *Tx) error {
 		out, err = tx.BlobPrefix(evidenceID, part, max)
 		return err
 	})
-	return out, err
+	if !errors.Is(err, ErrEvicted) {
+		return out, err
+	}
+	body, err := s.OpenBody(evidenceID, part)
+	if err != nil {
+		return nil, err
+	}
+	defer body.Close()
+	return io.ReadAll(io.LimitReader(body, int64(max)))
 }
 
 // AllProducerEpochs lists every registered producer epoch.

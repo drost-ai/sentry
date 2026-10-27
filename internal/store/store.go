@@ -127,6 +127,7 @@ type Store struct {
 	ownerPending bool
 	leases       blobLeases
 	group        grouper
+	cold         ColdReader
 }
 
 // ErrLocked is returned when another process owns the catalog.

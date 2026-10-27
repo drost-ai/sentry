@@ -171,6 +171,31 @@ func Retry(tx *store.Tx, it Item, at time.Time, cause string) error {
 	return tx.PutRaw(bucketDue, dueKey(it.Queue, at, it.Key), nil)
 }
 
+// Defer moves an item to a new due time and replaces its payload (nil
+// clears it) without counting a failed attempt: its work is not done yet,
+// but nothing failed.
+func Defer(tx *store.Tx, it Item, at time.Time, payload any) error {
+	cur, err := Get(tx, it.Queue, it.Key)
+	if err != nil || cur == nil {
+		return err
+	}
+	if err := tx.Delete(bucketDue, dueKey(it.Queue, cur.DueAt, it.Key)); err != nil {
+		return err
+	}
+	cur.DueAt, cur.Attempts, cur.LastError, cur.Payload = at, 0, "", nil
+	if payload != nil {
+		data, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		cur.Payload = data
+	}
+	if err := tx.Put(bucketItems, itemKey(it.Queue, it.Key), cur); err != nil {
+		return err
+	}
+	return tx.PutRaw(bucketDue, dueKey(it.Queue, at, it.Key), nil)
+}
+
 // Backoff is the retry delay after attempts failures: 1 s doubling to at
 // most 5 min.
 func Backoff(attempts int) time.Duration {

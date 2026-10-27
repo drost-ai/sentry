@@ -11,8 +11,10 @@ Generated from `internal/contract`; do not edit by hand. Semantics are described
 | GET | `/v1/whoami` | admin, producer, executor, reader, defender | 200 | The authenticated principal and its active grants |
 | POST | `/v1/observations/query` | reader, defender | 200 | Bounded projected observation query (independent of incidents) |
 | GET | `/v1/observations/{evidence_id}` | reader, defender | 200 | One projected observation |
-| POST | `/v1/evidence/{evidence_id}/access` | reader, defender | 200 | Audited raw evidence envelope (requires evidence.raw_read) |
-| GET | `/v1/evidence/{evidence_id}/body/{part}` | reader, defender | 200 | Audited decrypted body stream (requires evidence.raw_read) |
+| POST | `/v1/evidence/{evidence_id}/access` | reader, defender | 200 | Audited raw evidence envelope from local custody or the exact archived version (requires evidence.raw_read) |
+| GET | `/v1/evidence/{evidence_id}/body/{part}` | reader, defender | 200 | Audited verified body stream from local custody or the exact archived version (requires evidence.raw_read) |
+| GET | `/v1/evidence/{evidence_id}/custody` | reader, defender | 200 | A record's four custody facts (capture, local durability, archive assurance, availability) and its custody history |
+| GET | `/v1/custody` | reader, defender | 200 | Records of a target in an exceptional custody state (overdue or confirmed_lost), to reconcile missed custody.changed events |
 | GET | `/v1/transactions/{request_id}` | reader, defender | 200 | Projected manifest of a transaction: state, committed segments and gaps (open transactions included) |
 | GET | `/v1/transactions/{request_id}/body/{part}` | reader, defender | 200 | Audited verified bytes of a transaction part, readable while the transaction is open (requires evidence.raw_read) |
 | POST | `/v1/request-features/query` | reader, defender | 200 | Projected request match features with opaque handles |
@@ -70,6 +72,7 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `action_rate_exceeded` | 429 |
 | `action_state_conflict` | 409 |
 | `actions_suspended` | 403 |
+| `archive_unavailable` | 503 |
 | `capability_not_granted` | 403 |
 | `capability_unavailable` | 501 |
 | `citation_invalid` | 400 |
@@ -79,7 +82,9 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `cursor_invalid` | 400 |
 | `duration_exceeded` | 403 |
 | `evidence_durability_insufficient` | 403 |
+| `evidence_expired` | 410 |
 | `evidence_integrity_failed` | 500 |
+| `evidence_missing` | 410 |
 | `evidence_not_final` | 403 |
 | `evidence_stale` | 403 |
 | `forbidden_role` | 403 |
@@ -93,6 +98,7 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `impact_limit_exceeded` | 403 |
 | `internal_error` | 500 |
 | `invalid_request` | 400 |
+| `key_unavailable` | 503 |
 | `method_not_allowed` | 405 |
 | `mode_not_granted` | 403 |
 | `no_grant` | 403 |
@@ -120,7 +126,7 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `evidence.semantic_http` | evidence | implemented | Semantic HTTP/1.1 request/response/trailer/upgrade capture through the local gateway; header order/casing and transfer framing are not reproduced. |
 | `evidence.encryption_at_rest` | evidence | implemented | AES-256-GCM streaming segments with per-blob data keys wrapped by an external local key file (spool and platform keys are separate). |
 | `evidence.local_durable` | evidence | implemented | Records are local_durable after fsync of blob files and the catalog commit on the single platform host; no survival of host or disk loss is claimed. |
-| `evidence.remote_archive` | evidence | unavailable | No S3/GCS/object archive in E01; archive state is always local_only and remote_committed is never reported. |
+| `evidence.remote_archive` | evidence | unavailable | No qualified off-host archive: evidence.archive_local (E03) is not off-host and evidence.archive_s3 is unqualified until provider qualification (SC-17). Without a configured archive, archive state is local_only; with one, remote_committed is reported only after the commitment proof. |
 | `evidence.incremental_stream_segments` | evidence | implemented | gateway-config v2: transactions open after 250 ms (or larger than one segment) publish an open-stage record, then immutable sealed segments (64 KiB or 500 ms), then a final record whose manifest the platform checks against the committed segments and its own running digest; a gateway restart closes them as abandoned. Readable through the transaction API while open; archive stays local_only. |
 | `evidence.protocol_stream` | evidence | unavailable | Decrypted protocol-stream (pre-parser) capture is not implemented. |
 | `evidence.transport_capture` | evidence | unavailable | Packet capture is not implemented; handshake outcomes are recorded as connection metadata only (evidence.connection_records). |
@@ -177,7 +183,7 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `evidence.archive_local` | evidence | implemented | archive.adapter local: a versioned archive directory bound to the installation (never adopted), with the same object-store contract as S3 (conditional create, exact versions, multipart, role separation). Records are queued at commit, sealed into DSA1 segments, uploaded conditionally, verified (exact version size and checksum, index decrypts, manifest read back) and only then marked remote_committed; every crash window reconciles. A local directory is not off-host durability. |
 | `evidence.archive_s3` | evidence | unqualified | archive.adapter s3 through the AWS SDK for Go v2: If-None-Match creates with SHA-256 checksums, exact version IDs, multipart with per-part checksums and recorded upload IDs, adoption only of an identical object, writer/reader/deleter credentials, bucket preflight (versioning, lifecycle, Object Lock). Exercised against the test-only S3/KMS protocol fixture only; Amazon S3 itself needs provider qualification in an authorized AWS environment (SC-17). |
 | `evidence.key_provider_aws_kms` | evidence | unqualified | AWS KMS envelope provider (GenerateDataKey AES_256 / Decrypt with the unit binding as encryption context, DescribeKey preflight; denial, disabled keys and outages are key_unavailable with no fallback). Exercised through the AWS SDK against the test-only S3/KMS protocol fixture only; AWS KMS itself needs provider qualification in an authorized AWS environment (SC-17). |
-| `evidence.custody_status` | evidence | unavailable | Archive assurance history and availability per record, and archive retrieval (E03 SC-08); not yet implemented. |
+| `evidence.custody_status` | evidence | implemented | GET /v1/evidence/{id}/custody: capture, local durability, archive assurance, availability and appended history; GET /v1/custody lists overdue and confirmed_lost records. Overdue is never a loss; loss needs reconciled evidence; recovery appends history. Raw reads serve the same verified bytes locally or, after optional eviction, from the exact archived version, with distinct missing, expired, integrity, key and archive errors, all audited with their source. |
 | `evidence.retention` | evidence | unavailable | Opt-in scoped retention with dry-run plans, holds and deletion intents (E03 SC-10); not yet implemented: nothing is deleted by policy. |
 | `evidence.preservation` | evidence | unavailable | Incident/action preservation re-encrypted under independent payload keys (E03 SC-11); not yet implemented. |
 | `deployment.catalog_migration` | deployment | unavailable | Plan-bound bbolt to PostgreSQL copy migration into a separate destination (E03 SC-12); not yet implemented. |

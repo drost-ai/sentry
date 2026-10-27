@@ -103,6 +103,8 @@ type Options struct {
 	// directory) or "s3" (the S3 adapter against an in-process test-only
 	// protocol fixture). Empty uses SENTRY_TEST_ARCHIVE, else none.
 	Archive string
+	// ArchiveTune adjusts the archive configuration (bounds, eviction).
+	ArchiveTune func(*platform.ArchiveConfig)
 	// Catalog selects the platform's catalog backend: "bbolt", or
 	// "postgresql" (a fresh database on the test process's real server,
 	// migrated by its schema owner and opened as the runtime role). Empty
@@ -630,6 +632,9 @@ func (e *Env) setupArchive(secrets string) {
 		a.S3 = &platform.S3Archive{Bucket: "archive", Prefix: Installation + "/", Region: "us-test-1", Endpoint: srv.URL, Writer: cred(creds[0]), Reader: cred(creds[1]), Deleter: &deleter}
 	default:
 		e.T.Fatalf("unknown archive %q", kind)
+	}
+	if e.Opts.ArchiveTune != nil {
+		e.Opts.ArchiveTune(a)
 	}
 	e.PlatformCfg.Archive = a
 }

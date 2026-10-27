@@ -19,11 +19,14 @@ import (
 )
 
 const (
-	checkpointName    = "detector"
-	bucketHead        = "incident_head"
-	bucketRevisions   = "incident_revisions"
-	bucketBySource    = "incident_by_source"
-	bucketByTarget    = "incident_by_target"
+	checkpointName  = "detector"
+	bucketHead      = "incident_head"
+	bucketRevisions = "incident_revisions"
+	bucketBySource  = "incident_by_source"
+	bucketByTarget  = "incident_by_target"
+	// bucketByEvidence maps an incident's bounded evidence references to
+	// the incident, so custody changes find the incidents they affect.
+	bucketByEvidence  = "incident_by_evidence"
 	bucketSourceState = "detector_source_state"
 	bucketTxRules     = "detector_transaction_rules"
 	incidentIdle      = 30 * time.Minute
@@ -86,6 +89,9 @@ type incidentState struct {
 	ResponseGaps  bool                    `json:"response_gaps"`
 	// PartialEvidence: some findings came from transactions still open.
 	PartialEvidence bool `json:"partial_evidence,omitempty"`
+	// Archive (E03) is the weakest archive assurance of the incident's
+	// evidence references (empty: local_only, as every E01/E02 incident).
+	Archive string `json:"archive,omitempty"`
 }
 
 type failure struct {
@@ -188,7 +194,7 @@ func (d *Detector) ProcessAvailable() (int, error) {
 	var checkpoint uint64
 	d.store.View(func(tx *store.Tx) error { checkpoint = tx.Checkpoint(checkpointName); return nil })
 	events, last, _, floor, err := d.store.ReadEvents(checkpoint, batchSize, 4096, func(e *contract.Event) bool {
-		return e.Type == contract.EventObservationRecorded
+		return e.Type == contract.EventObservationRecorded || e.Type == contract.EventCustodyChanged
 	})
 	if err == store.ErrCursorExpired {
 		// Retention pruned past the checkpoint: resume at the floor and say so.
@@ -206,14 +212,25 @@ func (d *Detector) ProcessAvailable() (int, error) {
 	if last == checkpoint {
 		return 0, nil
 	}
-	inputs := make([]*Input, 0, len(events))
+	// Observations are evaluated by the rules; a custody change only
+	// revises the assurance of incidents citing the record (it is never
+	// evaluated as new evidence).
+	type step struct {
+		in      *Input
+		custody string
+	}
+	inputs := make([]step, 0, len(events))
 	for _, ev := range events {
+		if ev.Type == contract.EventCustodyChanged {
+			inputs = append(inputs, step{custody: ev.Subject.ID})
+			continue
+		}
 		in, err := d.load(ev.Subject.ID)
 		if err != nil {
 			return 0, err
 		}
 		if in != nil {
-			inputs = append(inputs, in)
+			inputs = append(inputs, step{in: in})
 		}
 	}
 	var escalations []contract.EscalationEventData
@@ -225,8 +242,14 @@ func (d *Detector) ProcessAvailable() (int, error) {
 		if tx.Checkpoint(checkpointName) != checkpoint {
 			return fmt.Errorf("detector checkpoint moved concurrently")
 		}
-		for _, in := range inputs {
-			esc, err := d.apply(tx, in)
+		for _, st := range inputs {
+			if st.custody != "" {
+				if err := d.custodyChanged(tx, st.custody); err != nil {
+					return err
+				}
+				continue
+			}
+			esc, err := d.apply(tx, st.in)
 			if err != nil {
 				return err
 			}
@@ -430,8 +453,16 @@ func (d *Detector) apply(tx *store.Tx, in *Input) (*contract.EscalationEventData
 		inc.EvidenceCount++
 		if len(inc.Evidence) < maxIncidentEvents {
 			inc.Evidence = append(inc.Evidence, in.EvidenceID)
+			if err := tx.PutRaw(bucketByEvidence, in.EvidenceID, []byte(inc.IncidentID)); err != nil {
+				return nil, err
+			}
 		}
 	}
+	archive, err := weakestArchive(tx, inc.Evidence)
+	if err != nil {
+		return nil, err
+	}
+	inc.Archive = archive
 	if in.ObservedAt.After(inc.LastObserved) {
 		inc.LastObserved = in.ObservedAt
 	}
@@ -475,13 +506,78 @@ func (d *Detector) apply(tx *store.Tx, in *Input) (*contract.EscalationEventData
 		IncidentID: inc.IncidentID, Revision: inc.Revision, Reason: reason, Severity: inc.Severity,
 		SourceObservedAt: in.ObservedAt, LocalDurableAt: in.LocalDurableAt, EscalatedAt: now,
 		ObservedToEscMS: nonNegative(now.Sub(in.ObservedAt).Milliseconds()), DurableToEscMS: nonNegative(now.Sub(in.LocalDurableAt).Milliseconds()),
-		Archive: contract.ArchiveLocalOnly,
+		Archive: archiveOf(inc),
 	}
 	edata, _ := json.Marshal(esc)
 	if _, err := tx.AppendEvent(contract.Event{Type: contract.EventEscalationRaised, Target: in.Target, Subject: contract.Subject{Kind: "incident", ID: inc.IncidentID, Revision: inc.Revision}, Data: edata}); err != nil {
 		return nil, err
 	}
 	return &esc, nil
+}
+
+// archiveRank orders archive assurance from weakest to strongest.
+var archiveRank = map[string]int{
+	contract.ArchiveLost: 0, contract.ArchiveLocalOnly: 1, contract.ArchiveOverdue: 2,
+	contract.ArchivePending: 3, contract.ArchiveCommitted: 4,
+}
+
+func archiveOf(inc *incidentState) string {
+	if inc.Archive == "" {
+		return contract.ArchiveLocalOnly
+	}
+	return inc.Archive
+}
+
+// weakestArchive is the weakest archive assurance among evidence.
+func weakestArchive(tx *store.Tx, evidence []string) (string, error) {
+	weakest := ""
+	for _, id := range evidence {
+		obs, found, err := tx.Observation(id)
+		if err != nil {
+			return "", err
+		}
+		state := contract.ArchiveLocalOnly
+		if found && obs.Durability.Archive != "" {
+			state = obs.Durability.Archive
+		}
+		if r, ok := archiveRank[state]; ok && (weakest == "" || r < archiveRank[weakest]) {
+			weakest = state
+		}
+	}
+	if weakest == "" {
+		weakest = contract.ArchiveLocalOnly
+	}
+	return weakest, nil
+}
+
+// custodyChanged revises the archive assurance of the incident citing a
+// record whose custody changed. It is an envelope revision (no new
+// material revision, no escalation, no re-evaluation of the record).
+func (d *Detector) custodyChanged(tx *store.Tx, evidenceID string) error {
+	id := tx.GetRaw(bucketByEvidence, evidenceID)
+	if id == nil {
+		return nil
+	}
+	var inc incidentState
+	found, err := tx.Get(bucketHead, string(id), &inc)
+	if err != nil || !found {
+		return err
+	}
+	archive, err := weakestArchive(tx, inc.Evidence)
+	if err != nil {
+		return err
+	}
+	if archive == archiveOf(&inc) {
+		return nil
+	}
+	inc.Archive = archive
+	inc.Envelope++
+	if err := tx.Put(bucketHead, inc.IncidentID, inc); err != nil {
+		return err
+	}
+	data, _ := json.Marshal(map[string]any{"incident_id": inc.IncidentID, "revision": inc.Revision, "envelope_revision": inc.Envelope, "material": false, "severity": inc.Severity, "archive": archive})
+	_, err = tx.AppendEvent(contract.Event{Type: contract.EventIncidentRevised, Target: inc.Target, Subject: contract.Subject{Kind: "incident", ID: inc.IncidentID, Revision: inc.Revision}, Data: data})
+	return err
 }
 
 func onlyReflection(findings []Finding) bool {
@@ -587,7 +683,7 @@ func (d *Detector) revision(inc *incidentState) contract.IncidentRevision {
 		Classes: inc.Classes, Signals: signals, Evidence: append([]string{}, inc.Evidence...), EvidenceCount: inc.EvidenceCount,
 		Uncertainties: uncertainties, UnavailablePlane: UnavailablePlanes,
 		Timing:  contract.IncidentTiming{FirstObservedAt: inc.FirstObserved, LastObservedAt: inc.LastObserved, LocalDurableAt: inc.LocalDurable, RevisedAt: d.now()},
-		Archive: contract.ArchiveLocalOnly,
+		Archive: archiveOf(inc),
 	}
 	semantic := rev
 	semantic.Timing.RevisedAt = time.Time{}
