@@ -25,6 +25,12 @@ type Stats struct {
 	LastDelivered  atomic.Uint64
 	LastDurableLag atomic.Int64 // sealed -> local_durable, nanoseconds
 	Connected      atomic.Bool
+	// Batched delivery (E03).
+	Batches         atomic.Int64
+	MaxBatch        atomic.Int64
+	InFlightUploads atomic.Int64
+	WindowRecords   atomic.Int64
+	Batched         atomic.Bool
 }
 
 // Producer delivers spool records.
@@ -37,6 +43,11 @@ type Producer struct {
 	OnDelivered func(rec *contract.ProducerRecord, receipt contract.RecordReceipt)
 	// OnTrace receives each delivered record's timing (diagnostics).
 	OnTrace func(Trace)
+	// Config bounds batched delivery (E03).
+	Config Config
+	// Serial forces one-record-at-a-time delivery even when the platform
+	// accepts batches (tests and comparisons).
+	Serial bool
 
 	picked map[uint64]pickState
 }
@@ -62,6 +73,9 @@ type Trace struct {
 	DeliveredAt    time.Time `json:"delivered_at"`
 	Attempts       int       `json:"attempts"`
 	Duplicate      bool      `json:"duplicate,omitempty"`
+	// Batch is the number of records committed with this one (0: the
+	// single-record route).
+	Batch int `json:"batch,omitempty"`
 }
 
 type pickState struct {
@@ -85,7 +99,8 @@ func (p *Producer) Run(ctx context.Context) {
 			// accept v2 would reject them permanently, so they stay in the
 			// spool until a platform that accepts them is reachable
 			// (upgrade the platform before its gateways).
-			if caps, err := p.client.Capabilities(ctx); err != nil || !contains(caps.SchemaFormats, contract.FormatProducerRecordV2) {
+			caps, err := p.client.Capabilities(ctx)
+			if err != nil || !contains(caps.SchemaFormats, contract.FormatProducerRecordV2) {
 				p.Stats.Connected.Store(false)
 				if err == nil {
 					p.log.Error("platform does not accept producer-record v2; keeping records in the spool until the platform is upgraded")
@@ -102,6 +117,18 @@ func (p *Producer) Run(ctx context.Context) {
 				continue
 			}
 			registered = true
+			if !p.Serial && contains(caps.SchemaFormats, contract.FormatProducerBatch) {
+				// The platform accepts record batches (E03). A platform
+				// that stops accepting them sends delivery back here.
+				p.Stats.Batched.Store(true)
+				if p.runBatched(ctx) {
+					return
+				}
+				p.Stats.Batched.Store(false)
+				p.Serial = true // stay serial for this run
+				registered = false
+				continue
+			}
 		}
 		changed := p.spool.Changed()
 		pending, err := p.spool.NextPending(after)

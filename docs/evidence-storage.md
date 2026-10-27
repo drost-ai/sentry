@@ -332,6 +332,81 @@ platform on a PostgreSQL 17 database:
   Verification due work is found from the catalog (`action.Service.Due`)
   at start and every 30 s.
 
+## Batched delivery (E03)
+
+The E02 producer delivered one record at a time: one blob upload and one
+record commit, each waiting for the platform's syncs. That limited a
+two-gateway foundation to about 21 records/s, and queueing behind those
+round trips is what made 64 KiB uploads slow (the
+[baseline](e03-custody-contract.md#143-baseline-e02-serial-delivery-measured-before-any-change)).
+When the platform advertises `drost.sentry.producer-batch.v1` (capability
+`evidence.batch_delivery`), the gateway delivers in batches:
+
+- **Window.** The producer reads up to `delivery.max_window_records` (1024)
+  sealed records ahead.
+- **Bodies.**
+  - Bodies of at most 64 KiB travel inside the batch.
+  - Larger bodies are staged first with `PUT /v1/producer/blobs/…`,
+    streamed from the sealed spool file, at most
+    `delivery.max_in_flight_uploads` (8) and `delivery.max_in_flight_bytes`
+    (32 MiB) at a time.
+- **Commits.** One batch is committed at a time: up to 256 records and
+  8 MiB, sent as soon as the previous commit returns. A record joins a
+  batch only after the earlier records of its own transaction (open, then
+  segments, then final), so a large upload delays only its own
+  transaction.
+- **Platform side.**
+  - Inline bodies are sealed into their own files, made durable together
+    (below), renamed, and recorded as staged in one group-committed
+    transaction.
+  - The records are then applied in order, each under its own savepoint
+    of one group-committed transaction. Concurrent batches from several
+    gateways share that transaction and its sync.
+  - The answer, sent only after the commit is durable, lists `committed`
+    (with the receipt), `duplicate` (with the original receipt) or
+    `rejected` (with the reason) for each record, in order.
+- **Retirement.** A record leaves the spool only after a `committed` or
+  `duplicate` result for it.
+  - A transport error or 5xx is an unknown outcome: the whole batch is
+    sent again and deduplicated (`TestProducerOutageAndLostReceiptDoNot
+    Duplicate`, batched and serial).
+  - A rejection with reason `epoch_unregistered` (re-register) or
+    `blob_not_staged` (upload again) is retried. Any other rejection is
+    kept in the spool as rejected, as before.
+- **Exact outcomes.** One batch can mix new, duplicate, conflicting,
+  malformed, unstaged and out-of-binding records. Each gets exactly its
+  own outcome, nothing of a rejected record commits, and replaying the
+  batch adds no journal event (`TestMixedBatchHasExactPerRecordOutcomes`).
+- **Receipts.** A receipt names its durability domain
+  (`catalog=bbolt;blobs=platform-host` or `catalog=postgresql;…`).
+- **Fallback.** A platform that does not advertise batches gets the E02
+  single-record route; `delivery.serial: true` forces it for comparisons.
+
+**Syncing sets of files (`internal/durable`).** The gateway's sealer and
+the platform's inline staging make a set of files durable together. Each
+member is still on stable storage before any result is reported.
+- **macOS:** `fsync(2)` on each member, then one `F_FULLFSYNC`. It asks
+  the drive to flush its whole cache. Before this, the sealer issued one
+  full-cache flush per captured file, one after another; that is what
+  delayed sealing by seconds under a burst.
+- **Linux:** each member gets its own `fsync`, issued concurrently.
+
+**Capture accounting.** Every captured client request leaves a marker in
+the spool's `open/` directory until its record is sealed. A gateway that
+dies counts each unsealed capture, including one that captured no body
+byte, in an `abandoned_in_flight` capture gap when it restarts. The
+availability-preferred policy forwards a response before its capture is
+durable, so a gateway crash can lose captures of answered requests; the
+gap reports them.
+
+`TestBatchedDeliverySurvivesProcessKills` exercises both crashes on a
+two-gateway native foundation of real processes:
+- Killing the platform mid-delivery: every one of the 300 answered
+  requests has exactly one final record, found by its request ID.
+- Killing a gateway mid-burst: every answered request either has its
+  final record or is counted in that gateway's `abandoned_in_flight` gap,
+  and no producer sequence is skipped or committed twice.
+
 ## Producer epochs
 
 A producer registers a random 128-bit epoch whenever its spool sequence space

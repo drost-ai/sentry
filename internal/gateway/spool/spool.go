@@ -25,6 +25,7 @@ import (
 	"go.etcd.io/bbolt"
 
 	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/durable"
 	"github.com/drost-ai/sentry/internal/seal"
 )
 
@@ -376,11 +377,12 @@ func (s *Spool) Changed() <-chan struct{} {
 
 // Capture accumulates the sealed parts of one in-flight transaction.
 type Capture struct {
-	s      *Spool
-	id     string
-	mu     sync.Mutex
-	parts  map[string]*partWriter
-	failed string
+	s       *Spool
+	id      string
+	mu      sync.Mutex
+	parts   map[string]*partWriter
+	failed  string
+	tracked bool
 
 	// Live publication (live.go).
 	liveCfg     *LiveConfig
@@ -411,6 +413,28 @@ type PartInfo struct {
 // NewCapture starts a capture.
 func (s *Spool) NewCapture() *Capture {
 	return &Capture{s: s, id: contract.NewID("bl")[3:], parts: map[string]*partWriter{}}
+}
+
+// TrackedCapture starts a capture of client traffic and leaves a marker
+// for it in open/ until its record is sealed or it is abandoned, so a
+// gateway that dies first accounts for it in the abandoned_in_flight gap
+// even when it captured no body bytes (E03 SC-05). The marker is not
+// synced: it survives a process crash, not a power loss.
+func (s *Spool) TrackedCapture() *Capture {
+	c := s.NewCapture()
+	if err := os.WriteFile(c.markerPath(), nil, 0o600); err != nil {
+		c.failed = GapWriteErr
+	}
+	c.tracked = true
+	return c
+}
+
+func (c *Capture) markerPath() string { return filepath.Join(c.s.dir, "open", c.id+".capture") }
+
+func (c *Capture) untrack() {
+	if c.tracked {
+		os.Remove(c.markerPath())
+	}
 }
 
 // ID returns the capture's random identifier.
@@ -508,6 +532,7 @@ func (c *Capture) Finish() map[string]PartInfo {
 func (c *Capture) Abandon() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.untrack()
 	for _, pw := range c.parts {
 		pw.f.Close()
 		os.Remove(pw.path)
@@ -540,10 +565,17 @@ func (s *Spool) Seal(c *Capture, rec contract.ProducerRecord) (uint64, error) {
 	c.mu.Lock()
 	live := c.live != nil && c.finished
 	c.mu.Unlock()
+	var seq uint64
+	var err error
 	if live {
-		return c.sealFinal(rec)
+		seq, err = c.sealFinal(rec)
+	} else {
+		seq, err = s.sealWith(c, rec, nil)
 	}
-	return s.sealWith(c, rec, nil)
+	if err == nil {
+		c.untrack()
+	}
+	return seq, err
 }
 
 func (s *Spool) sealWith(c *Capture, rec contract.ProducerRecord, onSealed func(*bbolt.Tx, uint64) error) (uint64, error) {
@@ -551,6 +583,9 @@ func (s *Spool) sealWith(c *Capture, rec contract.ProducerRecord, onSealed func(
 	select {
 	case s.sealQ <- job:
 	case <-time.After(30 * time.Second):
+		// The capture is lost: account for it now rather than at restart.
+		c.Abandon()
+		s.RecordGap(GapWriteErr, true)
 		return 0, errors.New("spool sealer backlog")
 	}
 	res := <-job.done
@@ -603,14 +638,30 @@ func (s *Spool) sealBatch(batch []*sealJob) {
 		parts map[string]int64
 		err   error
 	}
+	// Make every part file of the batch durable together (internal/durable:
+	// one device flush for the batch where the system allows it, concurrent
+	// per-file syncs otherwise), instead of one capture's flush queueing
+	// behind another's (E03 SC-05: serial syncs made a 500-request burst
+	// wait seconds to seal).
+	var files []*os.File
+	jobFiles := make([]int, len(batch))
+	for i, job := range batch {
+		job.capture.mu.Lock()
+		for _, pw := range job.capture.parts {
+			files = append(files, pw.f)
+			jobFiles[i]++
+		}
+		job.capture.mu.Unlock()
+	}
+	syncErr0 := durable.SyncFiles(files)
 	var ready []prepared
-	for _, job := range batch {
+	for i, job := range batch {
 		p := prepared{job: job, parts: map[string]int64{}}
+		if jobFiles[i] > 0 {
+			p.err = syncErr0
+		}
 		job.capture.mu.Lock()
 		for part, pw := range job.capture.parts {
-			if p.err == nil {
-				p.err = pw.f.Sync()
-			}
 			pw.f.Close()
 			final := filepath.Join(sealedDir, job.capture.id+"."+part+".ssb")
 			if p.err == nil {
@@ -767,6 +818,71 @@ func (s *Spool) NextPending(after uint64) (*Pending, error) {
 		return nil
 	})
 	return out, err
+}
+
+// PendingWindow returns up to n sealed records with seq > after, in
+// sequence order (records the platform rejected are skipped).
+func (s *Spool) PendingWindow(after uint64, n int) ([]*Pending, error) {
+	var out []*Pending
+	err := s.db.View(func(tx *bbolt.Tx) error {
+		out = nil
+		c := tx.Bucket([]byte(bucketRecords)).Cursor()
+		for k, v := c.Seek(seqKey(after + 1)); k != nil && len(out) < n; k, v = c.Next() {
+			var r record
+			if err := json.Unmarshal(v, &r); err != nil {
+				return err
+			}
+			if r.State != "sealed" {
+				continue
+			}
+			plain, err := seal.OpenBytes(s.key, envelopeContext(s.epoch, r.Seq), r.Envelope, 8<<20)
+			if err != nil {
+				return fmt.Errorf("spool record %d: %w", r.Seq, err)
+			}
+			p := &Pending{Seq: r.Seq, s: s, captureID: r.CaptureID, parts: r.Parts}
+			if err := json.Unmarshal(plain, &p.Record); err != nil {
+				return err
+			}
+			out = append(out, p)
+		}
+		return nil
+	})
+	return out, err
+}
+
+// MarkDeliveredMany removes records the platform acknowledged, in one
+// spool transaction, then their sealed part files.
+func (s *Spool) MarkDeliveredMany(seqs []uint64) error {
+	var removed []record
+	err := s.db.Update(func(tx *bbolt.Tx) error {
+		removed = removed[:0]
+		b := tx.Bucket([]byte(bucketRecords))
+		for _, seq := range seqs {
+			v := b.Get(seqKey(seq))
+			if v == nil {
+				continue
+			}
+			var r record
+			if err := json.Unmarshal(v, &r); err != nil {
+				return err
+			}
+			if err := b.Delete(seqKey(seq)); err != nil {
+				return err
+			}
+			if err := incr(tx, "delivered"); err != nil {
+				return err
+			}
+			removed = append(removed, r)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, r := range removed {
+		s.removeParts(r)
+	}
+	return nil
 }
 
 // MarkDelivered removes a record the platform acknowledged as committed.

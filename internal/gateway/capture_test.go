@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -395,20 +396,44 @@ func TestSpoolCapacityLimitIsAGapNotSilentLoss(t *testing.T) {
 type lossyTransport struct {
 	base    http.RoundTripper
 	dropped atomic.Bool
+	// records is how many records the dropped commit carried.
+	records atomic.Int64
 }
 
 func (l *lossyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	single := strings.HasSuffix(r.URL.Path, "/v1/producer/records")
+	batch := strings.HasSuffix(r.URL.Path, "/v1/producer/record-batches")
+	n := int64(1)
+	if batch && r.Body != nil {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		var b struct {
+			Records []json.RawMessage `json:"records"`
+		}
+		json.Unmarshal(body, &b)
+		n = int64(len(b.Records))
+	}
 	resp, err := l.base.RoundTrip(r)
-	if err == nil && strings.HasSuffix(r.URL.Path, "/v1/producer/records") && l.dropped.CompareAndSwap(false, true) {
+	if err == nil && (single || batch) && l.dropped.CompareAndSwap(false, true) {
+		l.records.Store(n)
 		resp.Body.Close()
 		return nil, errors.New("injected: receipt lost after commit")
 	}
 	return resp, err
 }
 
+// The producer's receipt is lost after the platform committed; the retry
+// returns duplicate receipts and nothing is recorded twice, with batched
+// delivery (E03) and with the single-record route.
 func TestProducerOutageAndLostReceiptDoNotDuplicate(t *testing.T) {
+	for _, serial := range []bool{false, true} {
+		t.Run(fmt.Sprintf("serial=%v", serial), func(t *testing.T) { producerOutageAndLostReceipt(t, serial) })
+	}
+}
+
+func producerOutageAndLostReceipt(t *testing.T, serial bool) {
 	lossy := &lossyTransport{base: &http.Transport{Proxy: nil}}
-	env := testenv.Start(t, testenv.Options{PlatformTransport: lossy})
+	env := testenv.Start(t, testenv.Options{PlatformTransport: lossy, Delivery: &gateway.DeliverySettings{Serial: serial}})
 	env.StopPlatform()
 	for i := 0; i < 5; i++ {
 		resp, err := client.Get(env.GatewayURL() + fmt.Sprintf("/api/items/%d", i))
@@ -426,8 +451,11 @@ func TestProducerOutageAndLostReceiptDoNotDuplicate(t *testing.T) {
 	if n := len(env.Events(contract.EventObservationRecorded)); n != 5 {
 		t.Fatalf("%d observation events for 5 requests", n)
 	}
-	if env.Gateway.Producer.Stats.Duplicates.Load() != 1 {
-		t.Fatalf("duplicates = %d", env.Gateway.Producer.Stats.Duplicates.Load())
+	if got, want := env.Gateway.Producer.Stats.Duplicates.Load(), lossy.records.Load(); got != want || want < 1 {
+		t.Fatalf("duplicates = %d, the lost commit carried %d records", got, want)
+	}
+	if env.Gateway.Producer.Stats.Batched.Load() == serial {
+		t.Fatalf("batched delivery %v with serial %v", env.Gateway.Producer.Stats.Batched.Load(), serial)
 	}
 	// Restarting the gateway re-delivers nothing. Only transactions are
 	// counted: a keep-alive connection the client dialed but never used is

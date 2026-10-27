@@ -168,7 +168,7 @@ func TestDeliveryTraceRecordsStagesWithoutContent(t *testing.T) {
 		t.Fatalf("trace mode %v", info.Mode().Perm())
 	}
 	if tr.Blobs != 2 || tr.BlobBytes <= int64(2*len(marker)) || tr.Attempts != 1 || tr.SealedAt.Before(tr.CompletedAt) || tr.PickedAt.Before(tr.SealedAt) ||
-		tr.DeliveredAt.Before(tr.PickedAt) || tr.LocalDurableAt.IsZero() || tr.UploadMS <= 0 || tr.CommitMS <= 0 {
+		tr.DeliveredAt.Before(tr.PickedAt) || tr.LocalDurableAt.IsZero() || (tr.UploadMS <= 0 && tr.Batch == 0) || tr.CommitMS <= 0 {
 		t.Fatalf("trace %+v", tr)
 	}
 	if hits := scanForMarkers(t, filepath.Dir(path), nil, marker); len(hits) > 0 {

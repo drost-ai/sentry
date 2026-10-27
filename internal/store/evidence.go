@@ -224,25 +224,10 @@ func (s *Store) StageBlob(b ProducerBinding, epoch string, seq uint64, part, exp
 	size := w.Size()
 	receipt := contract.BlobReceipt{BlobID: blobID, Part: part, SHA256: expectedSHA, Size: size}
 	var raced *contract.BlobReceipt
-	err = s.Update(func(tx *Tx) error {
-		var existing stagedBlob
-		if found, err := tx.Get(bucketStaged, stagedKey(evidenceID, part), &existing); err != nil {
-			return err
-		} else if found {
-			if existing.ShaMAC != shaMAC {
-				return contract.Errorf(contract.ErrIdentityConflict, "different content was already staged for this identity and part")
-			}
-			raced = &contract.BlobReceipt{BlobID: existing.BlobID, Part: part, SHA256: expectedSHA, Size: existing.Size, Existing: true}
-			return nil
-		}
-		if tx.GetRaw(bucketRecords, evidenceID) != nil {
-			return contract.Errorf(contract.ErrIdentityConflict, "record already committed for this identity")
-		}
-		now := s.clock()
-		if err := tx.Put(bucketStaged, stagedKey(evidenceID, part), stagedBlob{BlobID: blobID, ShaMAC: shaMAC, Size: size, StagedAt: now}); err != nil {
-			return err
-		}
-		return tx.Put(bucketBlobs, blobID, blobMeta{EvidenceID: evidenceID, Part: part, Size: size, State: "staged", StagedAt: now})
+	err = s.UpdateGrouped(func(tx *Tx) error {
+		var err error
+		raced, err = tx.stageRow(evidenceID, part, expectedSHA, shaMAC, blobID, size)
+		return err
 	})
 	if err != nil || raced != nil {
 		os.Remove(final)
@@ -252,6 +237,29 @@ func (s *Store) StageBlob(b ProducerBinding, epoch string, seq uint64, part, exp
 		return contract.BlobReceipt{}, err
 	}
 	return receipt, nil
+}
+
+// stageRow records a synced blob file as staged for evidenceID/part. If the
+// same content is already staged (a concurrent upload won), it returns that
+// receipt and the caller removes its own file.
+func (t *Tx) stageRow(evidenceID, part, sha, shaMAC, blobID string, size int64) (*contract.BlobReceipt, error) {
+	var existing stagedBlob
+	if found, err := t.Get(bucketStaged, stagedKey(evidenceID, part), &existing); err != nil {
+		return nil, err
+	} else if found {
+		if existing.ShaMAC != shaMAC {
+			return nil, contract.Errorf(contract.ErrIdentityConflict, "different content was already staged for this identity and part")
+		}
+		return &contract.BlobReceipt{BlobID: existing.BlobID, Part: part, SHA256: sha, Size: existing.Size, Existing: true}, nil
+	}
+	if t.GetRaw(bucketRecords, evidenceID) != nil {
+		return nil, contract.Errorf(contract.ErrIdentityConflict, "record already committed for this identity")
+	}
+	now := t.s.clock()
+	if err := t.Put(bucketStaged, stagedKey(evidenceID, part), stagedBlob{BlobID: blobID, ShaMAC: shaMAC, Size: size, StagedAt: now}); err != nil {
+		return nil, err
+	}
+	return nil, t.Put(bucketBlobs, blobID, blobMeta{EvidenceID: evidenceID, Part: part, Size: size, State: "staged", StagedAt: now})
 }
 
 func (s *Store) existingBlob(b ProducerBinding, epoch, evidenceID, part, sha, shaMAC string) (contract.BlobReceipt, bool, error) {
@@ -300,20 +308,89 @@ type Projector func(tx *Tx, rec *contract.ProducerRecord, evidenceID string) (co
 // Committing an identical record again returns the original receipt with
 // duplicate=true; different content for the same identity is rejected.
 func (s *Store) CommitRecord(b ProducerBinding, rec *contract.ProducerRecord, project Projector) (contract.RecordReceipt, error) {
-	if rec.Identity.Installation != s.inst {
-		return contract.RecordReceipt{}, contract.Errorf(contract.ErrTargetOutOfScope, "record names a different installation")
-	}
-	if rec.Identity.Target != b.Target || rec.Identity.Producer != b.Producer {
-		return contract.RecordReceipt{}, contract.Errorf(contract.ErrTargetOutOfScope, "producer credential is not bound to this target/producer")
-	}
-	evidenceID := rec.Identity.EvidenceID()
-	canonical, err := json.Marshal(rec)
+	res, err := s.CommitRecords(b, []*contract.ProducerRecord{rec}, project)
 	if err != nil {
 		return contract.RecordReceipt{}, err
 	}
-	digestMAC := s.MAC([]byte("record"), canonical)
+	return res[0].Receipt, res[0].Err
+}
+
+// CommitResult is one record's outcome in CommitRecords: a durable receipt
+// or the contract error that rejected it.
+type CommitResult struct {
+	Receipt contract.RecordReceipt
+	Err     error
+}
+
+// CommitRecords commits records in order within one catalog transaction
+// (group-committed with concurrent callers). Each record runs under its own
+// savepoint: a record rejected with a contract error (identity conflict,
+// transaction order, unregistered epoch, missing blob) rolls back only its
+// own writes and is reported in its result; any other failure fails the
+// whole call and commits nothing. The results are returned only after the
+// transaction is durable.
+func (s *Store) CommitRecords(b ProducerBinding, recs []*contract.ProducerRecord, project Projector) ([]CommitResult, error) {
+	type prepared struct {
+		evidenceID, digestMAC string
+		canonical             []byte
+		err                   error
+	}
+	preps := make([]prepared, len(recs))
+	for i, rec := range recs {
+		switch {
+		case rec.Identity.Installation != s.inst:
+			preps[i].err = contract.Errorf(contract.ErrTargetOutOfScope, "record names a different installation")
+		case rec.Identity.Target != b.Target || rec.Identity.Producer != b.Producer:
+			preps[i].err = contract.Errorf(contract.ErrTargetOutOfScope, "producer credential is not bound to this target/producer")
+		default:
+			canonical, err := json.Marshal(rec)
+			if err != nil {
+				return nil, err
+			}
+			preps[i] = prepared{evidenceID: rec.Identity.EvidenceID(), canonical: canonical, digestMAC: s.MAC([]byte("record"), canonical)}
+		}
+	}
+	results := make([]CommitResult, len(recs))
+	err := s.UpdateGrouped(func(tx *Tx) error {
+		for i, rec := range recs {
+			results[i] = CommitResult{}
+			if preps[i].err != nil {
+				results[i].Err = preps[i].err
+				continue
+			}
+			sp := tx.Savepoint()
+			receipt, err := tx.commitRecord(b, rec, project, preps[i].evidenceID, preps[i].canonical, preps[i].digestMAC)
+			if err != nil {
+				var apiErr *contract.APIError
+				if errors.As(err, &apiErr) && tx.err == nil {
+					tx.RollbackTo(sp)
+					results[i].Err = err
+					continue
+				}
+				return err
+			}
+			results[i].Receipt = receipt
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if s.faults != nil && s.faults.AfterRecordCommit != nil {
+		for _, r := range results {
+			if r.Err == nil && !r.Receipt.Duplicate {
+				s.faults.AfterRecordCommit()
+			}
+		}
+	}
+	return results, nil
+}
+
+// commitRecord publishes one record inside tx (see CommitRecords).
+func (t *Tx) commitRecord(b ProducerBinding, rec *contract.ProducerRecord, project Projector, evidenceID string, canonical []byte, digestMAC string) (contract.RecordReceipt, error) {
+	s, tx := t.s, t
 	var receipt contract.RecordReceipt
-	err = s.Update(func(tx *Tx) error {
+	err := func() error {
 		var epoch contract.ProducerEpoch
 		if found, err := tx.Get(bucketEpochs, epochKey(b, rec.Identity.Epoch), &epoch); err != nil {
 			return err
@@ -327,7 +404,7 @@ func (s *Store) CommitRecord(b ProducerBinding, rec *contract.ProducerRecord, pr
 			if existing.DigestMAC != digestMAC {
 				return contract.Errorf(contract.ErrIdentityConflict, "a different record was already committed for this identity")
 			}
-			receipt = contract.RecordReceipt{EvidenceID: evidenceID, JournalSeq: existing.JournalSeq, LocalDurableAt: existing.LocalDurableAt, Archive: contract.ArchiveLocalOnly, Duplicate: true}
+			receipt = contract.RecordReceipt{EvidenceID: evidenceID, JournalSeq: existing.JournalSeq, LocalDurableAt: existing.LocalDurableAt, Archive: contract.ArchiveLocalOnly, Duplicate: true, Domain: s.DurabilityDomain()}
 			return nil
 		}
 		referenced := map[string]bool{}
@@ -438,16 +515,17 @@ func (s *Store) CommitRecord(b ProducerBinding, rec *contract.ProducerRecord, pr
 				return err
 			}
 		}
-		receipt = contract.RecordReceipt{EvidenceID: evidenceID, JournalSeq: event.Sequence, LocalDurableAt: now, Archive: contract.ArchiveLocalOnly}
+		receipt = contract.RecordReceipt{EvidenceID: evidenceID, JournalSeq: event.Sequence, LocalDurableAt: now, Archive: contract.ArchiveLocalOnly, Domain: s.DurabilityDomain()}
 		return nil
-	})
-	if err != nil {
-		return contract.RecordReceipt{}, err
-	}
-	if s.faults != nil && s.faults.AfterRecordCommit != nil && !receipt.Duplicate {
-		s.faults.AfterRecordCommit()
-	}
-	return receipt, nil
+	}()
+	return receipt, err
+}
+
+// DurabilityDomain names what makes a committed record durable: the catalog
+// backend and the platform host's blob files (a database commit does not
+// replicate them).
+func (s *Store) DurabilityDomain() string {
+	return "catalog=" + s.db.Describe().Kind + ";blobs=platform-host"
 }
 
 // ErrIntegrity wraps any authentication/digest failure of stored evidence.

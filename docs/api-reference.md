@@ -35,6 +35,7 @@ Generated from `internal/contract`; do not edit by hand. Semantics are described
 | GET | `/v1/producer/state` | producer | 200 | Committed sequences per epoch for outbox reconciliation |
 | PUT | `/v1/producer/blobs/{epoch}/{sequence}/{part}` | producer | 200 | Stream one body blob; verified against Sentry-Content-SHA256 before staging |
 | POST | `/v1/producer/records` | producer | 200 | Atomically commit a sealed record (idempotent per identity) |
+| POST | `/v1/producer/record-batches` | producer | 200 | Commit up to 256 records with a durable receipt or a reason per record (E03) |
 | GET | `/v1/executor/policy-set` | executor | 200 | Desired policy set for the executor's target (long-poll) |
 | POST | `/v1/executor/acks` | executor | 204 | Report the installed policy set and per-policy results |
 | POST | `/v1/admin/principals` | admin | 201 | Create a machine principal and issue its token once |
@@ -169,9 +170,9 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `actions.multi_gateway_rollout` | actions | implemented | Per-executor rollout under admin-managed gateway membership: applied only when every eligible executor acknowledged, reverted only when every one removed, verified through every member; executor-ack v2 fenced by instance and generation. A local correctness fixture, not control-plane HA. |
 | `deployment.edge_profiles` | deployment | implemented | drostctl local-profile v2: direct-tls, proxy-v2 and l7-append (native; proxies are fixture simulations) and direct-tls in Compose with two client containers at declared addresses; plans show TLS, trust, protocol, inspection, recovery and bypass posture and bind certificate digests; verify checks those properties. |
 | `deployment.emergency_restoration` | deployment | implemented | Operator-authorized restoration around failed gateways: the platform records the coverage loss and signs a generation-bound activation for a pre-staged path; ending it yields a retirement the path enforces (closing its connections), and only the path's verified closure receipt restores coverage. Start, end and reissue are repeatable after a lost response. The path executor is operator-owned (reference: a local balancer fixture, a simulation). Traffic on the path is not observed or enforced by Sentry. |
-| `evidence.batch_delivery` | evidence | unavailable | Bounded concurrent blob staging and batched record commits with per-record durable receipts (E03 SC-05); not yet implemented: producers deliver one record at a time. |
-| `evidence.catalog_postgresql` | evidence | unavailable | PostgreSQL catalog backend (E03 SC-03); not yet implemented: the catalog is bbolt. |
-| `evidence.durable_work` | evidence | unavailable | Catalog outbox work with fenced leases for archive, custody and retention workers (E03 SC-04); not yet implemented. |
+| `evidence.batch_delivery` | evidence | implemented | POST /v1/producer/record-batches (producer-batch.v1): up to 256 records and 8 MiB, small bodies (<= 64 KiB) inline, larger ones staged by PUT with bounded concurrency; one durable receipt or rejection per record, applied in order under per-record savepoints of one group-committed catalog transaction. Gateways batch when the platform advertises the format and keep each transaction's records in order; a lost response is resent and deduplicated. |
+| `evidence.catalog_postgresql` | evidence | implemented | catalog.backend postgresql (PostgreSQL 17): SERIALIZABLE writes retried whole, schema-owner migrations with checksums, DML-only runtime role, owner lease and generation fence, verified TLS outside local profiles. Blob files stay on the platform host. One active platform; no high-availability claim. |
+| `evidence.durable_work` | evidence | implemented | Catalog outbox work items with fenced worker leases (takeover generation and process generation); the detector is a fenced single owner. Archive, custody and retention workers use them as they land. |
 | `evidence.archive_segments` | evidence | unavailable | Encrypted indexed archive segments (DSA1) with per-segment payload keys from a key provider (E03 SC-06); not yet implemented. |
 | `evidence.archive_local` | evidence | unavailable | Local versioned archive adapter for engineering profiles (E03 SC-07); not yet implemented. |
 | `evidence.archive_s3` | evidence | unavailable | Amazon S3 archive adapter (E03 SC-07); not yet implemented. Provider qualification needs an authorized AWS environment (SC-17). |
@@ -208,3 +209,5 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 - `drost.sentry.executor-ack.v2`
 - `drost.sentry.gateway-membership.v1`
 - `drost.sentry.request-predicate.v2`
+- `drost.sentry.producer-batch.v1`
+- `drost.sentry.producer-batch-receipt.v1`

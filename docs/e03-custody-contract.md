@@ -145,8 +145,8 @@ It returns `drost.sentry.producer-batch-receipt.v1`:
   `blob_not_staged` after a platform restart, catalog unavailability) has a
   retryable code, and the producer re-registers or re-stages.
 - **Limits.** At most `max_batch_records` (256) records and
-  `max_batch_bytes` (8 MiB of JSON) per request. Both are published in the
-  capability limits.
+  `max_batch_bytes` (8 MiB of JSON) per request, with bodies of at most
+  64 KiB inline ([amendment](#15-amendments)).
 - **Negotiation.** Batching is advertised as the capability
   `evidence.batch_delivery`. A producer that does not see it uses the
   single-record route, and an old producer keeps working against a new
@@ -325,8 +325,7 @@ verification freshness is preserved:
 ### 8.1 Segments and manifests
 
 Archive segments use format `DSA1` (`drost.sentry.archive-segment.v1`). The
-byte-level specification is published as `docs/archive-format.md` with
-SC-06.
+byte-level specification is published as `docs/archive-format.md` with SC-06.
 
 - **Contents.** A segment holds whole records of one installation, target,
   retention class and time window: each record's sealed envelope plaintext
@@ -703,3 +702,12 @@ in-place conversion.
 ## 15. Amendments
 
 - 2026-10-26: initial contract (SC-01).
+- 2026-10-26 (SC-05):
+  - A batch may carry bodies of at most 64 KiB inline (`blobs`:
+    `{record, part, data}`). They are staged with the same digest check
+    and durability as an uploaded blob, before the records commit.
+  - Sets of files are made durable together (`internal/durable`): on
+    macOS `fsync` on each file and one `F_FULLFSYNC`, elsewhere concurrent
+    per-file `fsync`.
+  - Every client capture leaves an `open/` marker until it is sealed, so a
+    gateway crash counts captures without body bytes too.

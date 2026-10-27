@@ -179,6 +179,76 @@ type RecordReceipt struct {
 	LocalDurableAt time.Time `json:"local_durable_at"`
 	Archive        string    `json:"archive" schema:"enum=local_only"`
 	Duplicate      bool      `json:"duplicate"`
+	// Domain (E03) names what made the record durable, for example
+	// "catalog=postgresql;blobs=platform-host" (a PostgreSQL commit does
+	// not replicate the platform host's blob files).
+	Domain string `json:"durability_domain,omitempty" schema:"maxLength=128"`
+}
+
+// Producer batches (E03, docs/e03-custody-contract.md section 4.2).
+const (
+	FormatProducerBatch        = "drost.sentry.producer-batch.v1"
+	FormatProducerBatchReceipt = "drost.sentry.producer-batch-receipt.v1"
+	// MaxBatchRecords and MaxBatchBytes bound one batch request.
+	MaxBatchRecords = 256
+	MaxBatchBytes   = 8 << 20
+	// MaxInlineBlobBytes bounds one body sent inside a batch; larger bodies
+	// are staged with PUT /v1/producer/blobs.
+	MaxInlineBlobBytes = 64 << 10
+)
+
+// Batch result statuses.
+const (
+	BatchCommitted = "committed"
+	BatchDuplicate = "duplicate"
+	BatchRejected  = "rejected"
+)
+
+// ProducerBatch commits many producer records in one request. Each record
+// is applied, in order, under its own savepoint of one catalog
+// transaction, and the response is sent only after that transaction is
+// durable.
+type ProducerBatch struct {
+	Format  string           `json:"format" schema:"enum=drost.sentry.producer-batch.v1"`
+	Records []ProducerRecord `json:"records" schema:"minItems=1;maxItems=256"`
+	// Blobs carries small bodies of the batch's records inline (each at
+	// most 64 KiB), staged together before the records commit, with the
+	// same digest check and durability as an uploaded blob.
+	Blobs []InlineBlob `json:"blobs,omitempty" schema:"maxItems=1024"`
+}
+
+// InlineBlob is the bytes of one blob part of the batch record at Record.
+type InlineBlob struct {
+	Record int    `json:"record" schema:"min=0;max=255"`
+	Part   string `json:"part" schema:"enum=request_body|response_body|upgrade_client_to_server|upgrade_server_to_client"`
+	Data   []byte `json:"data" schema:"maxLength=87384"`
+}
+
+// BatchResult is one record's outcome. committed and duplicate carry a
+// durable receipt; rejected carries the reason, which is permanent for
+// that exact content unless its code is retryable (see the contract).
+type BatchResult struct {
+	Index      int            `json:"index" schema:"min=0;max=255"`
+	EvidenceID string         `json:"evidence_id,omitempty" schema:"pattern=^ev1_[0-9a-f]{32}$"`
+	Status     string         `json:"status" schema:"enum=committed|duplicate|rejected"`
+	Receipt    *RecordReceipt `json:"receipt,omitempty"`
+	Error      *RecordError   `json:"error,omitempty"`
+}
+
+// RecordError is why one record of a batch was rejected (the request's own
+// request ID is in the response header and the audit log).
+type RecordError struct {
+	Code       ErrorCode         `json:"code" schema:"pattern=^[a-z_]{3,64}$"`
+	Message    string            `json:"message" schema:"maxLength=512"`
+	Violations []FieldViolation  `json:"violations,omitempty" schema:"maxItems=16"`
+	Details    map[string]string `json:"details,omitempty" schema:"maxProperties=16;itemMaxLength=256"`
+}
+
+// ProducerBatchReceipt answers a ProducerBatch, one result per record in
+// request order.
+type ProducerBatchReceipt struct {
+	Format  string        `json:"format" schema:"enum=drost.sentry.producer-batch-receipt.v1"`
+	Results []BatchResult `json:"results" schema:"maxItems=256"`
 }
 
 // Health is the platform's view of component health and coverage.

@@ -75,9 +75,9 @@ qualification.
 
 | Area | Capability ID | Status | Ticket / note |
 | --- | --- | --- | --- |
-| Evidence | `evidence.batch_delivery` | unavailable | SC-05: concurrent staging, batched commits, per-record receipts |
-| Evidence | `evidence.catalog_postgresql` | unavailable | SC-03: PostgreSQL catalog backend |
-| Evidence | `evidence.durable_work` | unavailable | SC-04: outbox work and fenced leases |
+| Evidence | `evidence.batch_delivery` | implemented | SC-05: batched commits with inline small bodies, per-record receipts ([evidence storage](evidence-storage.md#batched-delivery-e03)) |
+| Evidence | `evidence.catalog_postgresql` | implemented | SC-03: PostgreSQL catalog backend ([evidence storage](evidence-storage.md#postgresql-catalog-e03)) |
+| Evidence | `evidence.durable_work` | implemented | SC-04: outbox work and fenced leases ([evidence storage](evidence-storage.md#durable-work-and-leases-e03)) |
 | Evidence | `evidence.archive_segments` | unavailable | SC-06: DSA1 encrypted indexed segments and key providers |
 | Evidence | `evidence.archive_local`, `evidence.archive_s3` | unavailable | SC-07: local and S3 archive adapters |
 | Evidence | `evidence.key_provider_aws_kms` | unavailable | SC-06: AWS KMS envelope adapter |

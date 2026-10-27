@@ -848,6 +848,39 @@
         ],
         "type": "object"
       },
+      "BatchResult": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/RecordError"
+          },
+          "evidence_id": {
+            "pattern": "^ev1_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "index": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "receipt": {
+            "$ref": "#/components/schemas/RecordReceipt"
+          },
+          "status": {
+            "enum": [
+              "committed",
+              "duplicate",
+              "rejected"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "index",
+          "status"
+        ],
+        "type": "object"
+      },
       "BlobReceipt": {
         "additionalProperties": false,
         "properties": {
@@ -4037,6 +4070,39 @@
         ],
         "type": "object"
       },
+      "InlineBlob": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "items": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxLength": 87384,
+            "type": "array"
+          },
+          "part": {
+            "enum": [
+              "request_body",
+              "response_body",
+              "upgrade_client_to_server",
+              "upgrade_server_to_client"
+            ],
+            "type": "string"
+          },
+          "record": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "data",
+          "part",
+          "record"
+        ],
+        "type": "object"
+      },
       "IssuedCredential": {
         "additionalProperties": false,
         "properties": {
@@ -4890,6 +4956,60 @@
         ],
         "type": "object"
       },
+      "ProducerBatch": {
+        "additionalProperties": false,
+        "properties": {
+          "blobs": {
+            "items": {
+              "$ref": "#/components/schemas/InlineBlob"
+            },
+            "maxItems": 1024,
+            "type": "array"
+          },
+          "format": {
+            "enum": [
+              "drost.sentry.producer-batch.v1"
+            ],
+            "type": "string"
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/ProducerRecord"
+            },
+            "maxItems": 256,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "format",
+          "records"
+        ],
+        "type": "object"
+      },
+      "ProducerBatchReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "format": {
+            "enum": [
+              "drost.sentry.producer-batch-receipt.v1"
+            ],
+            "type": "string"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/BatchResult"
+            },
+            "maxItems": 256,
+            "type": "array"
+          }
+        },
+        "required": [
+          "format",
+          "results"
+        ],
+        "type": "object"
+      },
       "ProducerEpoch": {
         "additionalProperties": false,
         "properties": {
@@ -5242,6 +5362,39 @@
         ],
         "type": "object"
       },
+      "RecordError": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "pattern": "^[a-z_]{3,64}$",
+            "type": "string"
+          },
+          "details": {
+            "additionalProperties": {
+              "maxLength": 256,
+              "type": "string"
+            },
+            "maxProperties": 16,
+            "type": "object"
+          },
+          "message": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "violations": {
+            "items": {
+              "$ref": "#/components/schemas/FieldViolation"
+            },
+            "maxItems": 16,
+            "type": "array"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "type": "object"
+      },
       "RecordReceipt": {
         "additionalProperties": false,
         "properties": {
@@ -5253,6 +5406,10 @@
           },
           "duplicate": {
             "type": "boolean"
+          },
+          "durability_domain": {
+            "maxLength": 128,
+            "type": "string"
           },
           "evidence_id": {
             "pattern": "^ev1_[0-9a-f]{32}$",
@@ -12598,6 +12755,137 @@
           }
         ],
         "summary": "Register a new producer epoch",
+        "tags": [
+          "producer"
+        ],
+        "x-sentry-roles": [
+          "producer"
+        ]
+      }
+    },
+    "/v1/producer/record-batches": {
+      "post": {
+        "operationId": "commitRecordBatch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProducerBatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProducerBatchReceipt"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request",
+              "schema_violation"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Implemented",
+            "x-error-codes": [
+              "capability_unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Commit up to 256 records with a durable receipt or a reason per record (E03)",
         "tags": [
           "producer"
         ],

@@ -126,6 +126,7 @@ type Store struct {
 	openGen      uint64
 	ownerPending bool
 	leases       blobLeases
+	group        grouper
 }
 
 // ErrLocked is returned when another process owns the catalog.
@@ -412,8 +413,12 @@ func (s *Store) CatalogID() string { return s.catalogID }
 // Catalog describes the catalog backend.
 func (s *Store) Catalog() catalog.Description { return s.db.Describe() }
 
-// Close releases the catalog lock.
-func (s *Store) Close() error { return s.db.Close() }
+// Close stops the group committer (after the calls already queued) and
+// releases the catalog lock.
+func (s *Store) Close() error {
+	s.stopGrouper()
+	return s.db.Close()
+}
 
 // Recovery returns what Open repaired.
 func (s *Store) Recovery() RecoveryReport { return s.recovery }

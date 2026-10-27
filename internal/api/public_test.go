@@ -20,6 +20,7 @@ import (
 
 	"github.com/drost-ai/sentry/internal/apiclient"
 	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/gateway"
 	"github.com/drost-ai/sentry/internal/store"
 	"github.com/drost-ai/sentry/internal/testenv"
 )
@@ -580,10 +581,19 @@ func TestPublicRoutesExercisedUnderContract(t *testing.T) {
 	r.into(t, &a)
 	reader.do("GET", "/v1/assessments/"+a.AssessmentID, nil)
 	reader.do("POST", "/v1/work/claims", nil)
+	// The gateway above delivered in batches (E03). A gateway restarted
+	// with the single-record route covers the E01/E02 producer routes too.
+	env.StopGateway()
+	env.GatewayCfg.Delivery = &gateway.DeliverySettings{Serial: true}
+	env.StartGateway()
+	traffic(t, env, "POST /upload")
+	// The record is visible once committed, a moment before the checker
+	// records the route's response.
+	env.WaitFor("single-record delivery", 10*time.Second, func() bool { return env.Contract.Checked()["commitRecord"] > 0 })
 	checked := env.Contract.Checked()
 	for _, id := range []string{"getCapabilities", "getHealth", "whoami", "listGrants", "queryObservations", "getObservation", "accessRawEvidence", "readRawBody",
 		"queryRequestFeatures", "readEvents", "listIncidents", "getIncident", "getIncidentRevision", "submitAssessment", "getAssessment", "claimWork",
-		"registerEpoch", "uploadBlob", "commitRecord", "createPrincipal", "createGrant", "putTargetConfig"} {
+		"registerEpoch", "uploadBlob", "commitRecord", "commitRecordBatch", "createPrincipal", "createGrant", "putTargetConfig"} {
 		if checked[id] == 0 {
 			t.Errorf("route %s was not exercised under the contract checker", id)
 		}

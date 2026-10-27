@@ -425,7 +425,7 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m.Stats.Captured.Add(1)
-	capture := m.spool.NewCapture()
+	capture := m.spool.TrackedCapture()
 	st := &txState{origin: contract.OriginUpstream}
 	r = r.WithContext(context.WithValue(r.Context(), txKey, st))
 	declared := r.ContentLength

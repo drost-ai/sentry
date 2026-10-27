@@ -93,6 +93,7 @@ var Routes = []Route{
 	{ID: "producerState", Method: "GET", Path: "/v1/producer/state", Roles: []string{RoleProducer}, Summary: "Committed sequences per epoch for outbox reconciliation", Response: ProducerState{}, Status: 200, Errors: errs()},
 	{ID: "uploadBlob", Method: "PUT", Path: "/v1/producer/blobs/{epoch}/{sequence}/{part}", Roles: []string{RoleProducer}, Summary: "Stream one body blob; verified against Sentry-Content-SHA256 before staging", Response: BlobReceipt{}, Status: 200, RawBody: "application/octet-stream", Errors: errs(ErrInvalidRequest, ErrIdentityConflict, ErrConflict)},
 	{ID: "commitRecord", Method: "POST", Path: "/v1/producer/records", Roles: []string{RoleProducer}, Summary: "Atomically commit a sealed record (idempotent per identity)", Request: ProducerRecord{}, Response: RecordReceipt{}, Status: 200, Errors: errs(ErrCapabilityUnavailable, ErrSchemaViolation, ErrIdentityConflict, ErrConflict, ErrTargetOutOfScope)},
+	{ID: "commitRecordBatch", Method: "POST", Path: "/v1/producer/record-batches", Roles: []string{RoleProducer}, Summary: "Commit up to 256 records with a durable receipt or a reason per record (E03)", Request: ProducerBatch{}, Response: ProducerBatchReceipt{}, Status: 200, Errors: errs(ErrCapabilityUnavailable, ErrSchemaViolation)},
 
 	// Executor plane.
 	{ID: "getPolicySet", Method: "GET", Path: "/v1/executor/policy-set", Roles: []string{RoleExecutor}, Summary: "Desired policy set for the executor's target (long-poll)", Response: PolicySet{}, Status: 200,

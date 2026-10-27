@@ -163,6 +163,13 @@ func (c *Client) CommitRecord(ctx context.Context, rec *contract.ProducerRecord)
 	return out, c.Do(ctx, "POST", "/v1/producer/records", rec, &out)
 }
 
+// CommitRecordBatch commits records with one result per record (E03). The
+// body is sent as already-encoded JSON (contract.ProducerBatch).
+func (c *Client) CommitRecordBatch(ctx context.Context, batch json.RawMessage) (contract.ProducerBatchReceipt, error) {
+	var out contract.ProducerBatchReceipt
+	return out, c.Do(ctx, "POST", "/v1/producer/record-batches", batch, &out)
+}
+
 // PolicySet long-polls the executor's desired policy set.
 func (c *Client) PolicySet(ctx context.Context, after uint64, wait time.Duration) (contract.PolicySet, error) {
 	var out contract.PolicySet

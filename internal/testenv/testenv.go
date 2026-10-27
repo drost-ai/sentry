@@ -95,6 +95,8 @@ type Options struct {
 	EmergencyKey bool
 	// Diagnostics configures the gateway's diagnostics outputs.
 	Diagnostics *gateway.Diagnostics
+	// Delivery configures the gateway's batched delivery.
+	Delivery *gateway.DeliverySettings
 	// Catalog selects the platform's catalog backend: "bbolt", or
 	// "postgresql" (a fresh database on the test process's real server,
 	// migrated by its schema owner and opened as the runtime role). Empty
@@ -365,6 +367,7 @@ func (e *Env) StartGateway() {
 		e.GatewayCfg.UpstreamTLS = e.Opts.UpstreamTLS
 		e.GatewayCfg.EndpointsFile, e.GatewayCfg.MaxAttempts, e.GatewayCfg.IngressReceipts = e.Opts.EndpointsFile, e.Opts.MaxAttempts, e.Opts.IngressReceipts
 		e.GatewayCfg.Diagnostics = e.Opts.Diagnostics
+		e.GatewayCfg.Delivery = e.Opts.Delivery
 		e.GatewayCfg.SetDir(e.Dir)
 		if err := e.GatewayCfg.Validate(); err != nil {
 			e.T.Fatal(err)

@@ -83,6 +83,7 @@ var SchemaFormats = []string{
 	FormatPolicySet, FormatExecutorAck, FormatVerification, FormatCapabilities,
 	PolicyLanguageVersion, CanonicalizationVersion,
 	FormatActionRequestV2, FormatTargetConfigV2, FormatExecutorAckV2, FormatGatewayMembership, PolicyLanguageV2,
+	FormatProducerBatch, FormatProducerBatchReceipt,
 }
 
 // LocalFoundationCapabilities is the truthful capability table of the E01
@@ -149,9 +150,9 @@ var LocalFoundationCapabilities = []CapabilityEntry{
 	// E03 custody capabilities (docs/e03-custody-contract.md). Each moves to
 	// implemented only when its ticket's tests exercise it; the AWS
 	// adapters stay unqualified until provider qualification (SC-17).
-	{ID: "evidence.batch_delivery", Area: "evidence", Status: StatusUnavailable, Note: "Bounded concurrent blob staging and batched record commits with per-record durable receipts (E03 SC-05); not yet implemented: producers deliver one record at a time."},
-	{ID: "evidence.catalog_postgresql", Area: "evidence", Status: StatusUnavailable, Note: "PostgreSQL catalog backend (E03 SC-03); not yet implemented: the catalog is bbolt."},
-	{ID: "evidence.durable_work", Area: "evidence", Status: StatusUnavailable, Note: "Catalog outbox work with fenced leases for archive, custody and retention workers (E03 SC-04); not yet implemented."},
+	{ID: "evidence.batch_delivery", Area: "evidence", Status: StatusImplemented, Note: "POST /v1/producer/record-batches (producer-batch.v1): up to 256 records and 8 MiB, small bodies (<= 64 KiB) inline, larger ones staged by PUT with bounded concurrency; one durable receipt or rejection per record, applied in order under per-record savepoints of one group-committed catalog transaction. Gateways batch when the platform advertises the format and keep each transaction's records in order; a lost response is resent and deduplicated."},
+	{ID: "evidence.catalog_postgresql", Area: "evidence", Status: StatusImplemented, Note: "catalog.backend postgresql (PostgreSQL 17): SERIALIZABLE writes retried whole, schema-owner migrations with checksums, DML-only runtime role, owner lease and generation fence, verified TLS outside local profiles. Blob files stay on the platform host. One active platform; no high-availability claim."},
+	{ID: "evidence.durable_work", Area: "evidence", Status: StatusImplemented, Note: "Catalog outbox work items with fenced worker leases (takeover generation and process generation); the detector is a fenced single owner. Archive, custody and retention workers use them as they land."},
 	{ID: "evidence.archive_segments", Area: "evidence", Status: StatusUnavailable, Note: "Encrypted indexed archive segments (DSA1) with per-segment payload keys from a key provider (E03 SC-06); not yet implemented."},
 	{ID: "evidence.archive_local", Area: "evidence", Status: StatusUnavailable, Note: "Local versioned archive adapter for engineering profiles (E03 SC-07); not yet implemented."},
 	{ID: "evidence.archive_s3", Area: "evidence", Status: StatusUnavailable, Note: "Amazon S3 archive adapter (E03 SC-07); not yet implemented. Provider qualification needs an authorized AWS environment (SC-17)."},
