@@ -52,6 +52,8 @@ type Options struct {
 	// Custody reads archive custody (E03); nil when there never was an
 	// archive.
 	Custody CustodySource
+	// Preserved reports whether a record has a preserved copy (E03).
+	Preserved func(tx *store.Tx, evidenceID string) bool
 }
 
 // Server is the API server.

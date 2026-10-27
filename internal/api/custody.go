@@ -58,6 +58,10 @@ func (s *Server) custodyStatus(tx *store.Tx, obs contract.Observation) (contract
 	} else if tomb != nil {
 		out.Availability = contract.CustodyAvailability{State: contract.AvailabilityExpired, Sources: []string{}, ExpiredAt: tomb.RawExpiredAt}
 	}
+	if s.opts.Preserved != nil && s.opts.Preserved(tx, obs.EvidenceID) {
+		out.Availability.Sources = append(out.Availability.Sources, contract.SourcePreserved)
+		out.Availability.State = contract.AvailabilityAvailable
+	}
 	return out, nil
 }
 
@@ -127,10 +131,21 @@ func (s *Server) listCustody(c *Call) (any, error) {
 }
 
 // rawSource is where a raw read of a record will be served from.
-func rawSource(tx *store.Tx, evidenceID string) (string, error) {
+func (s *Server) rawSource(tx *store.Tx, evidenceID string) (string, error) {
 	present, evictedAt, err := tx.LocalCopy(evidenceID)
-	if err != nil || present || evictedAt == nil {
+	if err != nil || present {
 		return contract.SourceLocal, err
+	}
+	if tomb, err := tx.RecordTombstone(evidenceID); err != nil {
+		return "", err
+	} else if tomb != nil {
+		if s.opts.Preserved != nil && s.opts.Preserved(tx, evidenceID) {
+			return contract.SourcePreserved, nil
+		}
+		return contract.SourceLocal, nil
+	}
+	if evictedAt == nil {
+		return contract.SourceLocal, nil
 	}
 	return contract.SourceArchive, nil
 }

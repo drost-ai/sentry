@@ -54,6 +54,7 @@ const (
 	bucketCursors   = "retention_cursors"          // target \x00 phase \x00 revision -> index key
 	bucketDeferred  = "retention_deferred"         // target \x00 phase \x00 evidence ID -> nil
 	bucketClaims    = "preservation_claims"        // evidence ID \x00 claim -> nil (SC-11)
+	bucketMarks     = "preserved_marks"            // evidence ID -> nil (derived history kept)
 	bucketActive    = "deletion_active"            // target \x00 kind \x00 intent ID -> nil (planned, dispatched, blocked)
 	bucketCounts    = "deletion_counts"            // target \x00 state -> count
 	Queue           = "retention"                  // "t:" target and "s:" segment items (bulk lane)
@@ -102,12 +103,20 @@ type Archive struct {
 	Deleter objstore.Store
 }
 
+// Faults are test hooks at retention's crash windows.
+type Faults struct {
+	// BeforeDispatch runs after a pass planned its intents and before it
+	// dispatches any.
+	BeforeDispatch func() error
+}
+
 // Service runs retention for one installation.
 type Service struct {
 	st       *store.Store
 	arch     *Archive
 	log      *slog.Logger
 	Interval time.Duration
+	Faults   *Faults
 	wake     func()
 }
 
@@ -269,8 +278,16 @@ func (s *Service) impact(tx *store.Tx, spec contract.RetentionPolicySpec, now ti
 }
 
 // blocker says why a record must not be deleted now ("" when nothing
-// stops it).
+// stops it). A preserved record keeps its derived history (its raw
+// routine copies may expire; the preserved copy serves reads).
 func (s *Service) blocker(tx *store.Tx, evidenceID string) (string, error) {
+	return s.blockerFor(tx, evidenceID, KindRaw)
+}
+
+func (s *Service) blockerFor(tx *store.Tx, evidenceID, phase string) (string, error) {
+	if phase == KindDerived && tx.GetRaw(bucketMarks, evidenceID) != nil {
+		return "preserved", nil
+	}
 	held := false
 	if err := tx.ForEach(bucketHeld, evidenceID+"\x00", "", func(string, []byte) error { held = true; return store.ErrStop }); err != nil {
 		return "", err
@@ -470,6 +487,17 @@ func putIntent(tx *store.Tx, in *Intent, prev string) error {
 	return tx.Delete(bucketActive, key)
 }
 
+// cancelPlanned cancels a planned intent for a protection placed before
+// its dispatch; the record joins the deferred set, so it is planned again
+// once nothing protects it.
+func cancelPlanned(tx *store.Tx, in *Intent, reason string) error {
+	in.State, in.Reason = contract.IntentCancelled, reason
+	if err := putIntent(tx, in, contract.IntentPlanned); err != nil {
+		return err
+	}
+	return tx.PutRaw(bucketDeferred, in.Target+"\x00"+in.Kind+"\x00"+in.Subject, []byte(reason))
+}
+
 func active(state string) bool {
 	return state == contract.IntentPlanned || state == contract.IntentDispatched || state == contract.IntentBlocked
 }
@@ -513,8 +541,7 @@ func (s *Service) PlaceHold(p contract.Principal, req contract.HoldRequest) (con
 					continue
 				}
 				if in.State == contract.IntentPlanned {
-					in.State, in.Reason = contract.IntentCancelled, "hold "+out.HoldID
-					if err := putIntent(tx, in, contract.IntentPlanned); err != nil {
+					if err := cancelPlanned(tx, in, "hold "+out.HoldID); err != nil {
 						return err
 					}
 					continue
@@ -687,6 +714,11 @@ func (s *Service) pass(ctx context.Context, lease work.Lease, target string) (bo
 		if err := s.revisitDeferred(lease, pol, phase, cut); err != nil {
 			return false, err
 		}
+		if s.Faults != nil && s.Faults.BeforeDispatch != nil {
+			if err := s.Faults.BeforeDispatch(); err != nil {
+				return false, err
+			}
+		}
 		if err := s.dispatchPlanned(ctx, lease, pol, phase); err != nil {
 			return false, err
 		}
@@ -745,7 +777,7 @@ func (s *Service) planRecord(tx *store.Tx, pol *contract.RetentionPolicy, phase,
 	} else if in != nil && in.State != contract.IntentCancelled {
 		return nil
 	}
-	why, err := s.blocker(tx, id)
+	why, err := s.blockerFor(tx, id, phase)
 	if err != nil {
 		return err
 	}
@@ -788,7 +820,7 @@ func (s *Service) revisitDeferred(lease work.Lease, pol *contract.RetentionPolic
 			return err
 		}
 		for _, id := range ids {
-			why, err := s.blocker(tx, id)
+			why, err := s.blockerFor(tx, id, phase)
 			if err != nil {
 				return err
 			}
@@ -948,7 +980,7 @@ func (s *Service) dispatchDerived(lease work.Lease, pol *contract.RetentionPolic
 		if err != nil || cur == nil || cur.ID != in.ID || cur.State != contract.IntentPlanned {
 			return err
 		}
-		why, err := s.blocker(tx, in.Subject)
+		why, err := s.blockerFor(tx, in.Subject, KindDerived)
 		if err != nil {
 			return err
 		}
@@ -1096,4 +1128,59 @@ func (s *Service) GetIntent(kind, subject string) (*Intent, error) {
 		return err
 	})
 	return in, err
+}
+
+// Claim places job's preservation claim on a record in tx, cancelling any
+// planned deletion. It reports false, with the reason, when the record's
+// routine deletion was already dispatched or done: the claim would
+// protect nothing.
+func Claim(tx *store.Tx, evidenceID, jobID string) (bool, string, error) {
+	f, err := tx.RecordFacts(evidenceID)
+	if err != nil {
+		return false, "", err
+	}
+	if !f.Found {
+		return false, "the record does not exist", nil
+	}
+	if f.Tombstone != nil {
+		return false, "its routine copies expired before preservation", nil
+	}
+	for _, kind := range []string{KindRaw, KindDerived} {
+		in, err := intentOf(tx, kind, evidenceID)
+		if err != nil {
+			return false, "", err
+		}
+		switch {
+		case in == nil || in.State == contract.IntentCancelled:
+		case in.State == contract.IntentPlanned:
+			if err := cancelPlanned(tx, in, "preservation "+jobID); err != nil {
+				return false, "", err
+			}
+		default:
+			return false, "routine deletion " + in.ID + " was already " + in.State, nil
+		}
+	}
+	return true, "", tx.PutRaw(bucketClaims, evidenceID+"\x00"+jobID, nil)
+}
+
+// ReleaseClaim ends job's claim on a record (its job reached a final
+// state).
+func ReleaseClaim(tx *store.Tx, evidenceID, jobID string) error {
+	return tx.Delete(bucketClaims, evidenceID+"\x00"+jobID)
+}
+
+// MarkPreserved records that a record has a verified preserved copy: its
+// derived history is kept, while its routine raw copies may expire.
+func MarkPreserved(tx *store.Tx, evidenceID string) error {
+	return tx.PutRaw(bucketMarks, evidenceID, nil)
+}
+
+// PolicyRevision is the target's current retention policy revision (0:
+// none).
+func PolicyRevision(tx *store.Tx, target string) int {
+	p, err := policyOf(tx, target)
+	if err != nil || p == nil {
+		return 0
+	}
+	return p.Revision
 }

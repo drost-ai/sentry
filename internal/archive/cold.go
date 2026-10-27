@@ -35,12 +35,24 @@ import (
 // payload key, like the key cache, and the entries' plaintext digests):
 // at most coldCacheEntries for coldCacheTTL, in memory only.
 type Cold struct {
-	st     *store.Store
-	reader objstore.Store
-	keys   keys.Provider
+	st      *store.Store
+	reader  objstore.Store
+	keys    keys.Provider
+	locate  func(evidenceID string) (Location, error)
+	missing func(evidenceID string)
 
 	mu   sync.Mutex
 	open map[string]openSegment
+}
+
+// Location is the exact committed segment version holding a record.
+type Location struct {
+	SegmentID string
+	ObjectKey string
+	VersionID string
+	Size      int64
+	Target    string
+	Class     string
 }
 
 type openSegment struct {
@@ -53,9 +65,19 @@ const (
 	coldCacheTTL     = time.Minute
 )
 
-// NewCold creates the cold reader over the archive's reader role.
+// NewCold creates the cold reader of routine archived copies over the
+// archive's reader role.
 func NewCold(st *store.Store, reader objstore.Store, kp keys.Provider) *Cold {
-	return &Cold{st: st, reader: reader, keys: kp, open: map[string]openSegment{}}
+	c := &Cold{st: st, reader: reader, keys: kp, open: map[string]openSegment{}}
+	c.locate, c.missing = c.locateCustody, c.queueReconcile
+	return c
+}
+
+// NewColdWith creates a cold reader over other segments (preserved
+// copies): locate finds a record's segment version; missing (optional) is
+// told when that version is not found.
+func NewColdWith(st *store.Store, reader objstore.Store, kp keys.Provider, locate func(string) (Location, error), missing func(string)) *Cold {
+	return &Cold{st: st, reader: reader, keys: kp, open: map[string]openSegment{}, locate: locate, missing: missing}
 }
 
 // Envelope returns an evicted record's archived envelope plaintext.
@@ -88,7 +110,7 @@ func (c *Cold) OpenPart(ctx context.Context, evidenceID, part string) (io.ReadCl
 	}
 	e, ok := s.Find(evidenceID, part)
 	if !ok {
-		return nil, fmt.Errorf("%w: archived segment %s has no entry %s/%s", store.ErrIntegrity, seg.ID, evidenceID, part)
+		return nil, fmt.Errorf("%w: archived segment %s has no entry %s/%s", store.ErrIntegrity, seg.SegmentID, evidenceID, part)
 	}
 	body, err := c.reader.GetRange(ctx, seg.ObjectKey, seg.VersionID, e.Offset, e.Length)
 	if err != nil {
@@ -119,9 +141,9 @@ func (e *coldEntry) Read(p []byte) (int, error) {
 
 func (e *coldEntry) Close() error { return e.body.Close() }
 
-// locate finds the committed segment row holding a record's exact
+// locateCustody finds the committed segment row holding a record's exact
 // archived version.
-func (c *Cold) locate(evidenceID string) (*Segment, error) {
+func (c *Cold) locateCustody(evidenceID string) (Location, error) {
 	var seg *Segment
 	err := c.st.View(func(tx *store.Tx) error {
 		cu, err := GetCustody(tx, evidenceID)
@@ -140,12 +162,15 @@ func (c *Cold) locate(evidenceID string) (*Segment, error) {
 		}
 		return nil
 	})
-	return seg, err
+	if err != nil {
+		return Location{}, err
+	}
+	return Location{SegmentID: seg.ID, ObjectKey: seg.ObjectKey, VersionID: seg.VersionID, Size: seg.Size, Target: seg.Target, Class: seg.Class}, nil
 }
 
 // segment opens (or reuses) a committed segment's verified index.
-func (c *Cold) segment(ctx context.Context, seg *Segment) (*segment.Segment, error) {
-	key := seg.ID + "\x00" + seg.VersionID
+func (c *Cold) segment(ctx context.Context, seg Location) (*segment.Segment, error) {
+	key := seg.SegmentID + "\x00" + seg.VersionID
 	now := time.Now()
 	c.mu.Lock()
 	if o, ok := c.open[key]; ok && now.Sub(o.at) < coldCacheTTL {
@@ -154,7 +179,7 @@ func (c *Cold) segment(ctx context.Context, seg *Segment) (*segment.Segment, err
 	}
 	c.mu.Unlock()
 	ra := objstore.ReaderAt{Ctx: ctx, Store: c.reader, Key: seg.ObjectKey, VersionID: seg.VersionID, Size: seg.Size}
-	s, err := segment.Open(ctx, ra, seg.Size, segment.Expect{SegmentID: seg.ID, Installation: c.st.Installation(), Target: seg.Target, Class: seg.Class}, c.keys.Unwrap)
+	s, err := segment.Open(ctx, ra, seg.Size, segment.Expect{SegmentID: seg.SegmentID, Installation: c.st.Installation(), Target: seg.Target, Class: seg.Class}, c.keys.Unwrap)
 	if err != nil {
 		return nil, err
 	}
@@ -194,7 +219,9 @@ func (c *Cold) classify(evidenceID string, err error) error {
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return err
 	case errors.As(err, &re) && errors.Is(re.Err, objstore.ErrNotFound):
-		c.missing(evidenceID)
+		if c.missing != nil {
+			c.missing(evidenceID)
+		}
 		return fmt.Errorf("%w: %v", store.ErrCopyMissing, err)
 	case errors.As(err, &re):
 		return fmt.Errorf("%w: %v", store.ErrArchiveUnavailable, err)
@@ -209,7 +236,7 @@ func (c *Cold) classify(evidenceID string, err error) error {
 // missing queues custody reconciliation of a record whose archived
 // version was not found: the reconciler checks the version itself before
 // anything is declared lost.
-func (c *Cold) missing(evidenceID string) {
+func (c *Cold) queueReconcile(evidenceID string) {
 	c.st.Update(func(tx *store.Tx) error {
 		return work.Enqueue(tx, QueueCustody, work.LaneControl, evidenceID, c.st.Now(), custodyCheck{Remote: true})
 	})

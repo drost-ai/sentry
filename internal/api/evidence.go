@@ -168,7 +168,7 @@ func (s *Server) rawGrant(c *Call, evidenceID, reason string) (contract.Observat
 			denial = err
 			return nil
 		}
-		if source, err = rawSource(tx, evidenceID); err != nil {
+		if source, err = s.rawSource(tx, evidenceID); err != nil {
 			return err
 		}
 		auditSeq, err = tx.AuditSeq(contract.AuditEntry{Principal: c.Principal.PrincipalID, Operation: "evidence.raw_read", Target: obs.Target, Subject: evidenceID, Outcome: "allowed", Source: source, Reason: reason})

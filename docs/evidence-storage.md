@@ -730,6 +730,73 @@ Tests:
 
 All run on bbolt and PostgreSQL.
 
+## Preservation (E03)
+
+A preservation job (`POST /v1/preservation/jobs`,
+`drost.sentry.preservation-job.v1`; principals with `evidence.hold`)
+keeps selected evidence useful after routine retention (`internal/preserve`).
+
+**Selection.** A job names exactly one of:
+- evidence IDs;
+- an exact incident revision (its evidence references);
+- an action (its request's citations).
+
+The job snapshots the selection when it is created, with the requester,
+reason and the target's retention policy revision. Records of
+transactions still open are counted (`open_transactions`): only their
+committed records are preserved.
+
+**Claims.** In the creation transaction every record gets a preservation
+claim through retention. Any planned deletion is cancelled. A record whose
+routine deletion was already dispatched or done is reported `missing`
+with the reason, unless an earlier preserved copy exists. Claims keep the
+records from routine expiry until the job reaches a final state.
+
+**Copy.** The job runs under lease `preserver`:
+1. Each record's exact envelope and bodies are read verified from wherever
+   they remain: local custody, the archive, or an earlier preserved copy.
+2. They are written into a DSA1 segment of class `preserved` under a fresh
+   payload key. The key is wrapped by the **separate preservation key
+   provider** (`archive.preservation_keys`), never the routine one.
+3. The segment is created conditionally (`preserved/<segment>.dsa`) and
+   proven: exact version size and checksum, a decryptable index listing
+   every record, and a manifest (`preserved-manifests/`, keyed digests)
+   read back.
+4. One transaction records the preserved copies, marks the records
+   preserved and releases the claims.
+
+A crash or failure at any step leaves the claims in place and resumes from
+the recorded segment state. A different object at the key abandons the
+segment and seals a new one; nothing is overwritten.
+
+**Outcomes.** A record whose bytes are gone is `missing`, and one whose
+retained copy fails verification is `unpreservable`. Either makes the job
+`incomplete`, and nothing unverified is copied. A store or key outage is
+retried.
+
+**After routine expiry.** A preserved record keeps its derived history
+(observation, features) while its routine raw copies expire under policy.
+Raw reads then answer from the preserved copy, verified against the
+record's digest MAC kept with it, through the same public routes and audit
+(`source: preserved`). Custody availability lists `preserved` as a source.
+Preserved copies are not deleted by routine retention in E03.
+
+**Independence.** The preservation key ring (or KMS key) must differ from
+the routine one. Keeping preserved data therefore keeps no key that
+unwraps routine payload keys, and losing the routine key or routine
+copies does not affect preserved data. Without
+`archive.preservation_keys`, the preservation routes answer
+`capability_unavailable`.
+
+Tests:
+- `TestPreservedCopiesAreIndependent`: equal bytes after routine expiry
+  and without the routine key ring; the preservation key cannot unwrap a
+  routine payload key.
+- `TestPreservationResumesAndReportsMissingSources`: interruptions after
+  seal, upload and before commit while retention runs; one preserved copy;
+  an expired source reported `missing`.
+- `TestCorruptSourceIsUnpreservable`.
+
 ## Producer epochs
 
 A producer registers a random 128-bit epoch whenever its spool sequence space

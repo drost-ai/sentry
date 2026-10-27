@@ -55,6 +55,86 @@ var (
 // SetColdReader installs the archive's cold reader.
 func (s *Store) SetColdReader(c ColdReader) { s.cold = c }
 
+// PreservedReader reads preserved copies (E03 SC-11), the last source of a
+// record's bytes after routine expiry or loss.
+type PreservedReader interface {
+	// Envelope returns the preserved envelope plaintext and the record
+	// digest MAC it must match.
+	Envelope(ctx context.Context, evidenceID string) ([]byte, string, error)
+	OpenPart(ctx context.Context, evidenceID, part string) (io.ReadCloser, error)
+}
+
+// SetPreservedReader installs the preserved-copy reader.
+func (s *Store) SetPreservedReader(p PreservedReader) { s.preserved = p }
+
+// SourcePreserved names bytes read from a preserved copy.
+const SourcePreserved = contract.SourcePreserved
+
+// fallbackToPreserved reports whether a routine read failure may be
+// answered from a preserved copy.
+func fallbackToPreserved(err error) bool {
+	return errors.Is(err, ErrExpired) || errors.Is(err, ErrCopyMissing) || errors.Is(err, ErrArchiveUnavailable) || errors.Is(err, ErrKeyUnavailable) || errors.Is(err, ErrEvicted)
+}
+
+// preservedRecord reads and verifies a preserved envelope.
+func (s *Store) preservedRecord(evidenceID string) (*contract.ProducerRecord, []byte, error) {
+	if s.preserved == nil {
+		return nil, nil, fmt.Errorf("%w: no preserved copy", ErrCopyMissing)
+	}
+	plain, mac, err := s.preserved.Envelope(context.Background(), evidenceID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if subtle.ConstantTimeCompare([]byte(s.MAC([]byte("record"), plain)), []byte(mac)) != 1 {
+		return nil, nil, fmt.Errorf("%w: preserved envelope digest mismatch", ErrIntegrity)
+	}
+	var rec contract.ProducerRecord
+	if err := json.Unmarshal(plain, &rec); err != nil || rec.Identity.EvidenceID() != evidenceID {
+		return nil, nil, fmt.Errorf("%w: preserved envelope decode", ErrIntegrity)
+	}
+	return &rec, plain, nil
+}
+
+// EnvelopeBytes returns a record's exact verified envelope plaintext from
+// wherever it remains (local, archive or preserved) and the source.
+func (s *Store) EnvelopeBytes(evidenceID string) ([]byte, string, error) {
+	var plain []byte
+	var entry recordEntry
+	err := s.View(func(tx *Tx) error {
+		var err error
+		plain, err = tx.RecordEnvelope(evidenceID)
+		if errors.Is(err, ErrEvicted) {
+			_, err = tx.Get(bucketRecords, evidenceID, &entry)
+			if err == nil {
+				err = ErrEvicted
+			}
+		}
+		return err
+	})
+	if err == nil {
+		return plain, SourceLocal, nil
+	}
+	if errors.Is(err, ErrEvicted) {
+		if s.cold != nil {
+			if p, cerr := s.cold.Envelope(context.Background(), evidenceID); cerr == nil {
+				if subtle.ConstantTimeCompare([]byte(s.MAC([]byte("record"), p)), []byte(entry.DigestMAC)) != 1 {
+					return nil, "", fmt.Errorf("%w: archived envelope digest mismatch", ErrIntegrity)
+				}
+				return p, SourceArchive, nil
+			} else {
+				err = cerr
+			}
+		}
+	}
+	if !fallbackToPreserved(err) {
+		return nil, "", err
+	}
+	if _, p, perr := s.preservedRecord(evidenceID); perr == nil {
+		return p, SourcePreserved, nil
+	}
+	return nil, "", err
+}
+
 // Sources of raw bytes.
 const (
 	SourceLocal   = contract.SourceLocal

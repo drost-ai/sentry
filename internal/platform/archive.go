@@ -25,6 +25,10 @@ type ArchiveConfig struct {
 	Local   *LocalArchive     `json:"local,omitempty"`
 	S3      *S3Archive        `json:"s3,omitempty"`
 	Keys    ArchiveKeysConfig `json:"keys"`
+	// PreservationKeys (optional) is the separate key provider preserved
+	// copies are wrapped by (never the routine one); preservation is
+	// unavailable without it.
+	PreservationKeys *ArchiveKeysConfig `json:"preservation_keys,omitempty"`
 
 	SegmentMaxBytes      int64 `json:"segment_max_bytes,omitempty"`
 	SegmentMaxRecords    int   `json:"segment_max_records,omitempty"`
@@ -81,6 +85,23 @@ type AWSKMSConfig struct {
 	Credentials AWSCredentials `json:"credentials"`
 }
 
+func (k ArchiveKeysConfig) validate(name string) error {
+	switch k.Provider {
+	case "local":
+		if k.LocalRingDir == "" || k.AWSKMS != nil {
+			return fmt.Errorf("%s.local_ring_dir is required with provider local", name)
+		}
+	case "aws-kms":
+		a := k.AWSKMS
+		if a == nil || a.KeyARN == "" || a.Region == "" || k.LocalRingDir != "" {
+			return fmt.Errorf("%s.aws_kms needs key_arn and region", name)
+		}
+	default:
+		return fmt.Errorf("%s.provider must be local or aws-kms (there is no plaintext or implicit fallback)", name)
+	}
+	return nil
+}
+
 func (a *ArchiveConfig) validate() error {
 	switch a.Adapter {
 	case "local":
@@ -95,18 +116,18 @@ func (a *ArchiveConfig) validate() error {
 	default:
 		return errors.New("archive.adapter must be local or s3")
 	}
-	switch a.Keys.Provider {
-	case "local":
-		if a.Keys.LocalRingDir == "" || a.Keys.AWSKMS != nil {
-			return errors.New("archive.keys.local_ring_dir is required with provider local")
+	if err := a.Keys.validate("archive.keys"); err != nil {
+		return err
+	}
+	if p := a.PreservationKeys; p != nil {
+		if err := p.validate("archive.preservation_keys"); err != nil {
+			return err
 		}
-	case "aws-kms":
-		k := a.Keys.AWSKMS
-		if k == nil || k.KeyARN == "" || k.Region == "" || a.Keys.LocalRingDir != "" {
-			return errors.New("archive.keys.aws_kms needs key_arn and region")
+		// Preserved copies must not depend on, or keep, the routine key.
+		if p.Provider == a.Keys.Provider && (p.Provider == "local" && filepath.Clean(p.LocalRingDir) == filepath.Clean(a.Keys.LocalRingDir) ||
+			p.Provider == "aws-kms" && p.AWSKMS.KeyARN == a.Keys.AWSKMS.KeyARN) {
+			return errors.New("archive.preservation_keys must be a different key from archive.keys")
 		}
-	default:
-		return errors.New("archive.keys.provider must be local or aws-kms (there is no plaintext or implicit fallback)")
 	}
 	// Zero takes the default (docs/e03-custody-contract.md section 14.1).
 	for _, b := range []struct {
@@ -128,6 +149,29 @@ func (a *ArchiveConfig) validate() error {
 	return nil
 }
 
+// keyProvider opens a configured key provider (with its preflight).
+func (c *Config) keyProvider(ctx context.Context, k ArchiveKeysConfig) (keys.Provider, error) {
+	switch k.Provider {
+	case "local":
+		return keys.OpenLocal(c.Path(k.LocalRingDir))
+	case "aws-kms":
+		a := k.AWSKMS
+		awsCfg, err := awsconf.Load(ctx, c.awsSettings(a.Region, a.Endpoint, a.Credentials), nil)
+		if err != nil {
+			return nil, err
+		}
+		prov, err := awskms.New(awsCfg, a.KeyARN, a.Endpoint)
+		if err != nil {
+			return nil, err
+		}
+		if err := prov.Preflight(ctx); err != nil {
+			return nil, fmt.Errorf("key preflight: %w", err)
+		}
+		return prov, nil
+	}
+	return nil, fmt.Errorf("unknown key provider %q", k.Provider)
+}
+
 func (c *Config) awsSettings(region, endpoint string, cred AWSCredentials) awsconf.Settings {
 	return awsconf.Settings{Region: region, Endpoint: endpoint, CredentialsFrom: cred.Source, CredentialsFile: c.Path(cred.File), RoleARN: cred.RoleARN}
 }
@@ -135,14 +179,16 @@ func (c *Config) awsSettings(region, endpoint string, cred AWSCredentials) awsco
 // ArchiveRuntime is the platform's archive: the archiver and the role
 // stores and key provider it uses.
 type ArchiveRuntime struct {
-	Archiver  *archive.Archiver
-	Writer    objstore.Store
-	Reader    objstore.Store
-	Deleter   objstore.Store
-	Keys      keys.Provider
-	Cache     *keys.Cache
-	Kind      string
-	Preflight objstore.BucketReport
+	Archiver *archive.Archiver
+	Writer   objstore.Store
+	Reader   objstore.Store
+	Deleter  objstore.Store
+	Keys     keys.Provider
+	Cache    *keys.Cache
+	// Preservation is the preservation key provider (nil: none).
+	Preservation keys.Provider
+	Kind         string
+	Preflight    objstore.BucketReport
 }
 
 // openArchive builds the archive from cfg (nil when not configured). It
@@ -203,27 +249,13 @@ func (p *Platform) openArchive(cfg *Config, logger *slog.Logger) (*ArchiveRuntim
 		return nil, fmt.Errorf("archive bucket is incompatible (nothing was written): %s", strings.Join(problems, "; "))
 	}
 	rt.Preflight = rep
-	switch a.Keys.Provider {
-	case "local":
-		l, err := keys.OpenLocal(cfg.Path(a.Keys.LocalRingDir))
-		if err != nil {
-			return nil, err
+	if rt.Keys, err = cfg.keyProvider(ctx, a.Keys); err != nil {
+		return nil, err
+	}
+	if a.PreservationKeys != nil {
+		if rt.Preservation, err = cfg.keyProvider(ctx, *a.PreservationKeys); err != nil {
+			return nil, fmt.Errorf("preservation keys: %w", err)
 		}
-		rt.Keys = l
-	case "aws-kms":
-		k := a.Keys.AWSKMS
-		awsCfg, err := awsconf.Load(ctx, cfg.awsSettings(k.Region, k.Endpoint, k.Credentials), nil)
-		if err != nil {
-			return nil, err
-		}
-		prov, err := awskms.New(awsCfg, k.KeyARN, k.Endpoint)
-		if err != nil {
-			return nil, err
-		}
-		if err := prov.Preflight(ctx); err != nil {
-			return nil, fmt.Errorf("archive key preflight: %w", err)
-		}
-		rt.Keys = prov
 	}
 	entries, ttl := 256, 300
 	if a.Keys.CacheEntries != nil {

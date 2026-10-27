@@ -32,6 +32,8 @@ Generated from `internal/contract`; do not edit by hand. Semantics are described
 | GET | `/v1/retention/policies/{target}` | custodian | 200 | The target's retention policy and its deletion intents by state |
 | POST | `/v1/holds` | custodian, defender | 200 | Protect evidence from retention: each record is held, or too_late with the deletion already started |
 | GET | `/v1/holds/{hold_id}` | custodian, defender | 200 | A hold and its per-record outcome |
+| POST | `/v1/preservation/jobs` | custodian, defender | 200 | Preserve exact evidence (ids, an incident revision or an action's citations) under independent preservation keys |
+| GET | `/v1/preservation/jobs/{job_id}` | custodian, defender | 200 | A preservation job and its per-record outcome |
 | POST | `/v1/holds/{hold_id}/release` | custodian, defender | 200 | End a hold |
 | POST | `/v1/actions/preview` | defender | 200 | Platform-computed impact preview; no side effects |
 | POST | `/v1/actions` | defender | 201 | Request a typed action under a standing grant |
@@ -194,7 +196,7 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `evidence.custody_status` | evidence | implemented | GET /v1/evidence/{id}/custody: capture, local durability, archive assurance, availability and appended history; GET /v1/custody lists overdue and confirmed_lost records. Overdue is never a loss; loss needs reconciled evidence; recovery appends history. Raw reads serve the same verified bytes locally or, after optional eviction, from the exact archived version, with distinct missing, expired, integrity, key and archive errors, all audited with their source. |
 | `actions.custody_conditions` | actions | implemented | Grant constraints max_archive_pending_seconds, allow_archive_overdue and require_complete_capture beside min_evidence_durability; confirmed_lost never qualifies. Active controls are revalidated on custody changes and pending-age deadlines; withdrawals emit action.reassessment_requested and recovery reinstates nothing. |
 | `evidence.retention` | evidence | implemented | Off until a custodian applies a planned, scope-bound policy per target. Raw, archive-version and derived expiry run as durable intents behind holds, preservation claims and pending archive state; late holds answer too_late; locked or denied versions stay blocked; only catalog-recorded data is deleted. Expired reads answer 410 evidence_expired; tombstones remain. |
-| `evidence.preservation` | evidence | unavailable | Incident/action preservation re-encrypted under independent payload keys (E03 SC-11); not yet implemented. |
+| `evidence.preservation` | evidence | implemented | Jobs snapshot evidence, an incident revision or an action's citations, claim them against retention, copy verified bytes into class preserved under fresh payload keys wrapped by a separate preservation key, prove the copy and only then release the claims; missing or corrupt sources make the job incomplete. Reads fall back to preserved copies after routine expiry. |
 | `deployment.catalog_migration` | deployment | unavailable | Plan-bound bbolt to PostgreSQL copy migration into a separate destination (E03 SC-12); not yet implemented. |
 | `deployment.backup_restore` | deployment | unavailable | Coordinated backup manifests and isolated restore with authority fences (E03 SC-12); not yet implemented. |
 

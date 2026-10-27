@@ -92,6 +92,9 @@ var Routes = []Route{
 	{ID: "getRetentionPolicy", Method: "GET", Path: "/v1/retention/policies/{target}", Roles: custodianRoles, Summary: "The target's retention policy and its deletion intents by state", Response: RetentionPolicy{}, Status: 200, Errors: errs(ErrNotFound, ErrNoGrant, ErrTargetOutOfScope, ErrCapabilityNotGranted)},
 	{ID: "placeHold", Method: "POST", Path: "/v1/holds", Roles: holdRoles, Summary: "Protect evidence from retention: each record is held, or too_late with the deletion already started", Request: HoldRequest{}, Response: Hold{}, Status: 200, Errors: errs(ErrSchemaViolation, ErrCitationInvalid, ErrNoGrant, ErrTargetOutOfScope, ErrCapabilityNotGranted)},
 	{ID: "getHold", Method: "GET", Path: "/v1/holds/{hold_id}", Roles: holdRoles, Summary: "A hold and its per-record outcome", Response: Hold{}, Status: 200, Errors: errs(ErrNotFound)},
+	{ID: "createPreservation", Method: "POST", Path: "/v1/preservation/jobs", Roles: holdRoles, Summary: "Preserve exact evidence (ids, an incident revision or an action's citations) under independent preservation keys", Request: PreservationRequest{}, Response: PreservationJob{}, Status: 200,
+		Errors: errs(ErrSchemaViolation, ErrInvalidRequest, ErrCitationInvalid, ErrNotFound, ErrQueryTooLarge, ErrNoGrant, ErrTargetOutOfScope, ErrCapabilityNotGranted, ErrCapabilityUnavailable)},
+	{ID: "getPreservation", Method: "GET", Path: "/v1/preservation/jobs/{job_id}", Roles: holdRoles, Summary: "A preservation job and its per-record outcome", Response: PreservationJob{}, Status: 200, Errors: errs(ErrNotFound, ErrCapabilityUnavailable)},
 	{ID: "releaseHold", Method: "POST", Path: "/v1/holds/{hold_id}/release", Roles: holdRoles, Summary: "End a hold", Request: ReleaseHoldRequest{}, Response: Hold{}, Status: 200, Errors: errs(ErrSchemaViolation, ErrNotFound)},
 
 	// Actions.

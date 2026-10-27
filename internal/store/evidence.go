@@ -677,13 +677,26 @@ func (s *Store) RawRecord(evidenceID string) (rec *contract.ProducerRecord, meta
 		}
 		return err
 	})
-	if !errors.Is(err, ErrEvicted) {
+	if err == nil {
 		meta.Source = SourceLocal
-		return rec, meta, err
+		return rec, meta, nil
 	}
-	rec, err = s.coldRecord(entry)
+	if errors.Is(err, ErrEvicted) {
+		rec, err = s.coldRecord(entry)
+	}
 	if err != nil {
-		return nil, RecordMeta{}, err
+		if !fallbackToPreserved(err) {
+			return nil, RecordMeta{}, err
+		}
+		prec, _, perr := s.preservedRecord(evidenceID)
+		if perr != nil {
+			return nil, RecordMeta{}, err
+		}
+		meta = RecordMeta{EvidenceID: evidenceID, Target: prec.Identity.Target, Kind: prec.Kind, ObservedAt: prec.ObservedAt, Source: SourcePreserved}
+		for _, b := range prec.Blobs {
+			meta.Parts = append(meta.Parts, b.Part)
+		}
+		return prec, meta, nil
 	}
 	meta = RecordMeta{EvidenceID: evidenceID, Target: entry.Target, Kind: entry.Kind, ObservedAt: entry.ObservedAt, LocalDurableAt: entry.LocalDurableAt, JournalSeq: entry.JournalSeq, Source: SourceArchive}
 	for _, b := range entry.Blobs {
@@ -754,10 +767,44 @@ func (b *BodyReader) Close() error {
 
 // OpenBody opens one committed body part for verified streaming.
 func (s *Store) OpenBody(evidenceID, part string) (*BodyReader, error) {
-	rec, _, err := s.RawRecord(evidenceID)
+	rec, meta, err := s.RawRecord(evidenceID)
 	if err != nil {
 		return nil, err
 	}
+	if meta.Source == SourcePreserved {
+		return s.preservedBody(evidenceID, part, rec)
+	}
+	b, err := s.openBody(evidenceID, part, rec)
+	if err != nil && fallbackToPreserved(err) && s.preserved != nil {
+		if pb, perr := s.preservedBody(evidenceID, part, rec); perr == nil {
+			return pb, nil
+		}
+	}
+	return b, err
+}
+
+// preservedBody opens a part from the record's preserved copy.
+func (s *Store) preservedBody(evidenceID, part string, rec *contract.ProducerRecord) (*BodyReader, error) {
+	var expected *contract.BlobRef
+	for i := range rec.Blobs {
+		if rec.Blobs[i].Part == part {
+			expected = &rec.Blobs[i]
+		}
+	}
+	if expected == nil {
+		return nil, os.ErrNotExist
+	}
+	if s.preserved == nil {
+		return nil, fmt.Errorf("%w: no preserved copy", ErrCopyMissing)
+	}
+	r, err := s.preserved.OpenPart(context.Background(), evidenceID, part)
+	if err != nil {
+		return nil, err
+	}
+	return &BodyReader{cold: r, coldHash: sha256.New(), sha: expected.SHA256, size: expected.Size, Size: expected.Size, Source: SourcePreserved}, nil
+}
+
+func (s *Store) openBody(evidenceID, part string, rec *contract.ProducerRecord) (*BodyReader, error) {
 	var entry recordEntry
 	if err := s.View(func(tx *Tx) error { _, err := tx.Get(bucketRecords, evidenceID, &entry); return err }); err != nil {
 		return nil, err

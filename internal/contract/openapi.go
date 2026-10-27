@@ -54,6 +54,7 @@ var PublishedSchemas = map[string]any{
 	"retention-policy.v1.schema.json":       RetentionPolicySpec{},
 	"retention-plan.v1.schema.json":         RetentionPlan{},
 	"hold.v1.schema.json":                   Hold{},
+	"preservation-job.v1.schema.json":       PreservationJob{},
 }
 
 // StandaloneSchema returns the published schema document for a file name.
@@ -77,6 +78,7 @@ var pathParamSchemas = map[string]schema.Schema{
 	"restoration_id": {"type": "string", "pattern": RestorationIDPattern},
 	"plan_id":        {"type": "string", "pattern": RetentionPlanPattern},
 	"hold_id":        {"type": "string", "pattern": HoldIDPattern},
+	"job_id":         {"type": "string", "pattern": PreservationIDPattern},
 }
 
 // PathParams returns the {param} names of a route path in order.

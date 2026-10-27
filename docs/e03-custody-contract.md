@@ -776,3 +776,20 @@ in-place conversion.
   - `evidence_expired` (410) is also returned by `getObservation`,
     `getCustody` and `queryRequestFeatures` once a record's projections
     expired.
+- 2026-10-26 (SC-11):
+  - Preservation needs `archive.preservation_keys`, a key provider
+    different from `archive.keys` (a different ring directory or KMS key).
+    Without it, the preservation routes answer `capability_unavailable`.
+  - Routes:
+    - `POST /v1/preservation/jobs`, for principals with `evidence.hold`
+      (custodians and defenders), naming exactly one of evidence IDs, an
+      incident revision or an action;
+    - `GET /v1/preservation/jobs/{job_id}`.
+
+    A job preserves at most 4 GiB (one conditional create).
+  - Record outcomes are `preserved`, `missing` or `unpreservable`. A job
+    ends `complete` or `incomplete`.
+  - A preserved record keeps its derived history while its routine raw
+    copies may expire. Reads fall back to the preserved copy (`source:
+    preserved`) after expiry or when routine copies are missing or their
+    store or key is unavailable.

@@ -703,3 +703,50 @@ func TestConcurrentHoldsNeverClaimAbsentBytes(t *testing.T) {
 		t.Fatal("the race did not exercise expiry and holds")
 	}
 }
+
+// E03-A27 (SC-10): a hold committed between planning and dispatch (a crash
+// window) cancels the planned deletion; the next pass defers the record
+// and expires the others.
+func TestHoldCancelsPlannedDeletion(t *testing.T) {
+	e := newEnv(t)
+	x := e.commit("/x", []byte("x body"))
+	y := e.commit("/y", []byte("y body"))
+	e.archiveAll()
+	e.apply(e.spec(time.Hour, 1000*time.Hour))
+	e.advance(2 * time.Hour)
+	crash := errors.New("crash before dispatch")
+	e.ret.Faults = &retention.Faults{BeforeDispatch: func() error { return crash }}
+	e.run()
+	in, _ := e.ret.GetIntent(retention.KindRaw, x)
+	if in == nil || in.State != contract.IntentPlanned {
+		t.Fatalf("planned intent %+v", in)
+	}
+	h, err := e.ret.PlaceHold(e.custody, contract.HoldRequest{Target: "demo-web", EvidenceIDs: []string{x}, Reason: "between plan and dispatch", IdempotencyKey: "hold-key-plan"})
+	if err != nil || h.Records[0].Outcome != "held" {
+		t.Fatalf("hold %+v %v", h, err)
+	}
+	if in, _ := e.ret.GetIntent(retention.KindRaw, x); in.State != contract.IntentCancelled {
+		t.Fatalf("intent after the hold %+v", in)
+	}
+	e.ret.Faults = nil
+	e.reopen()
+	e.advance(2 * time.Minute)
+	e.st.Update(func(tx *store.Tx) error {
+		return work.Enqueue(tx, retention.Queue, work.LaneBulk, "t:demo-web", e.now(), nil)
+	})
+	e.run()
+	if err := e.readErr(x); err != nil {
+		t.Fatalf("held record: %v", err)
+	}
+	if err := e.readErr(y); !errors.Is(err, store.ErrExpired) {
+		t.Fatalf("unheld record: %v", err)
+	}
+	// Released, it is planned again and expires.
+	if _, err := e.ret.ReleaseHold(e.custody, h.HoldID, contract.ReleaseHoldRequest{Reason: "closed"}); err != nil {
+		t.Fatal(err)
+	}
+	e.run()
+	if err := e.readErr(x); !errors.Is(err, store.ErrExpired) {
+		t.Fatalf("released record: %v", err)
+	}
+}

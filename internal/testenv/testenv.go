@@ -604,7 +604,11 @@ func (e *Env) setupArchive(secrets string) {
 	if _, err := keys.AddLocalKey(ring); err != nil {
 		e.T.Fatal(err)
 	}
-	a := &platform.ArchiveConfig{Adapter: kind, Keys: platform.ArchiveKeysConfig{Provider: "local", LocalRingDir: "secrets/archive-ring"}, SegmentMaxAgeSeconds: 1}
+	if _, err := keys.AddLocalKey(filepath.Join(secrets, "preservation-ring")); err != nil {
+		e.T.Fatal(err)
+	}
+	a := &platform.ArchiveConfig{Adapter: kind, Keys: platform.ArchiveKeysConfig{Provider: "local", LocalRingDir: "secrets/archive-ring"}, SegmentMaxAgeSeconds: 1,
+		PreservationKeys: &platform.ArchiveKeysConfig{Provider: "local", LocalRingDir: "secrets/preservation-ring"}}
 	switch kind {
 	case "local":
 		a.Local = &platform.LocalArchive{Dir: "archive"}

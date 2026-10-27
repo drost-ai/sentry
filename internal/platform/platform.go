@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +23,8 @@ import (
 	"github.com/drost-ai/sentry/internal/detect"
 	"github.com/drost-ai/sentry/internal/features"
 	"github.com/drost-ai/sentry/internal/ingest"
+	"github.com/drost-ai/sentry/internal/keys"
+	"github.com/drost-ai/sentry/internal/preserve"
 	"github.com/drost-ai/sentry/internal/retention"
 	"github.com/drost-ai/sentry/internal/seal"
 	"github.com/drost-ai/sentry/internal/store"
@@ -43,7 +46,9 @@ type Platform struct {
 	Archive  *ArchiveRuntime
 	// Retention administers retention policies and holds (E03).
 	Retention *retention.Service
-	Log       *slog.Logger
+	// Preservation runs preservation jobs (nil without preservation keys).
+	Preservation *preserve.Service
+	Log          *slog.Logger
 
 	background  []func(ctx context.Context)
 	extraHealth func(targets []string, all bool) []contract.ComponentHealth
@@ -84,7 +89,7 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 		}
 		activationKey = k.Subkey(seal.PurposeActivation)
 	}
-	p.API = api.New(api.Options{Store: st, Auth: a, Logger: logger, AdminAllowNonLoopback: cfg.AdminAllowNonLoopback, Build: version.Get("sentry-platform").String(), ActivationKey: activationKey, Custody: archive.CustodyView{}})
+	p.API = api.New(api.Options{Store: st, Auth: a, Logger: logger, AdminAllowNonLoopback: cfg.AdminAllowNonLoopback, Build: version.Get("sentry-platform").String(), ActivationKey: activationKey, Custody: archive.CustodyView{}, Preserved: preserve.IsPreserved})
 	p.Ingest = ingest.New(st, logger)
 	p.Ingest.AddExtender(features.Extender)
 	if p.Archive, err = p.openArchive(cfg, logger); err != nil {
@@ -150,6 +155,18 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 	p.Retention = retention.New(st, retArchive, logger)
 	p.AddBackground(p.Retention.Runner().Run)
 	p.API.RegisterRetention(p.Retention)
+	if p.Archive != nil && p.Archive.Preservation != nil {
+		pkeys := keys.NewCache(p.Archive.Preservation, 64, 5*time.Minute)
+		st.SetPreservedReader(preserve.NewReader(st, p.Archive.Reader, pkeys))
+		if p.Preservation, err = preserve.New(st, p.Archive.Writer, p.Archive.Reader, pkeys, filepath.Join(cfg.Path(cfg.StateDir), "preservation-staging"), logger); err != nil {
+			st.Close()
+			return nil, err
+		}
+		p.AddBackground(p.Preservation.Runner().Run)
+		p.API.RegisterPreservation(p.Preservation)
+	} else {
+		p.API.RegisterPreservation(nil)
+	}
 	var verifier api.Verifier
 	if cfg.ProbeKeyFile != "" {
 		probeKey, err := seal.LoadKeyFile(cfg.Path(cfg.ProbeKeyFile))

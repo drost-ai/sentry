@@ -85,5 +85,5 @@ qualification.
 | Evidence | `evidence.custody_status` | implemented | SC-08: custody status and history, exception listing, verified retrieval before and after local eviction, distinct retrieval errors, audited sources ([evidence storage](evidence-storage.md#custody-assurance-and-retrieval-e03)) |
 | Actions | `actions.custody_conditions` | implemented | SC-09: grant custody conditions, revalidation on custody changes, reassessment events ([actions](actions.md#evidence-custody-conditions-e03)) |
 | Evidence | `evidence.retention` | implemented | SC-10: custodian-applied scoped policies, holds, deletion intents and tombstones ([evidence storage](evidence-storage.md#retention-and-holds-e03)) |
-| Evidence | `evidence.preservation` | unavailable | SC-11 |
+| Evidence | `evidence.preservation` | implemented | SC-11: preservation jobs under a separate preservation key, resumable, honest incomplete outcomes ([evidence storage](evidence-storage.md#preservation-e03)) |
 | Deployment | `deployment.catalog_migration`, `deployment.backup_restore` | unavailable | SC-12 |
