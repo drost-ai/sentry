@@ -407,6 +407,61 @@ two-gateway native foundation of real processes:
   final record or is counted in that gateway's `abandoned_in_flight` gap,
   and no producer sequence is skipped or committed twice.
 
+## Archive keys and segments (E03)
+
+Archive custody uses its own key layer (`internal/keys`) and segment format
+([archive format](archive-format.md)). The local evidence keys above are not
+reused.
+
+- **Payload keys.** Every archive segment (and later every preservation
+  unit) gets a fresh 256-bit payload key from the selected provider. The
+  wrapped form is stored with the unit, bound to the installation, target,
+  class, unit ID and format. A wrapped key copied to another binding does
+  not unwrap.
+- **Local provider.**
+  - A key-ring directory (mode 0700) of owner-only `archive-<n>.key`
+    files, separate from the platform evidence key.
+  - The newest file wraps new keys and every file unwraps its own, so
+    rotation adds a file and old segments stay readable
+    (`TestLocalKeyRotationAndCache`). A removed version makes its
+    segments `key_unavailable`.
+  - It is selected explicitly, never as a fallback for KMS.
+- **AWS KMS provider** (`internal/keys/awskms`, *unqualified*):
+  - Keys come from `GenerateDataKey` (AES_256) and `Decrypt` with the unit
+    binding as encryption context; `DescribeKey` is the preflight.
+  - Denied, disabled, missing or throttled keys and unreachable service
+    are `key_unavailable` with the service's error code as the reason. A
+    ciphertext or context that does not authenticate is a mismatch.
+    Nothing falls back.
+  - It is exercised through the AWS SDK for Go v2, with Signature Version
+    4, against the test-only protocol fixture
+    (`TestKMSEnvelopeAgainstProtocolFixture`):
+    - role separation (a reader role cannot generate keys)
+    - encryption-context conditions per credential
+    - disable and re-enable of the key
+    - injected outages
+
+    Behavior against AWS KMS itself is unproven until the provider
+    qualification (E03 SC-17) runs in an authorized AWS environment.
+- **Key cache.** Unwrapped keys are cached in process memory: at most 256
+  keys, each for at most 5 minutes. Entries are keyed by the exact wrapped
+  key and binding, so a cached key is never served for another binding.
+  `Purge` drops them all. Cached keys can reach swap or a core dump while
+  held, and zeroization is not guaranteed.
+- **Test-only S3/KMS protocol fixture** (`sentry-fixture s3kms`,
+  `internal/fixture/objstore.go`):
+  - A separate process that speaks the subset of the S3 REST and KMS JSON
+    APIs the adapters use, written from the public API documentation with
+    the standard library only.
+  - It verifies every request's SigV4 signature, region, time and signed
+    payload hash (`TestObjectStoreAuthenticatesRequests` uses an
+    independent signer), and enforces per-credential actions, key
+    prefixes, KMS keys and encryption-context conditions.
+  - It keeps object versions in memory and injects faults through a
+    token-protected control API.
+  - It is not Amazon S3 or KMS, not a storage product, and its results are
+    not AWS qualification.
+
 ## Producer epochs
 
 A producer registers a random 128-bit epoch whenever its spool sequence space

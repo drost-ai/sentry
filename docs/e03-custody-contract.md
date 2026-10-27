@@ -325,7 +325,7 @@ verification freshness is preserved:
 ### 8.1 Segments and manifests
 
 Archive segments use format `DSA1` (`drost.sentry.archive-segment.v1`). The
-byte-level specification is published as `docs/archive-format.md` with SC-06.
+byte-level specification is in [archive-format](archive-format.md).
 
 - **Contents.** A segment holds whole records of one installation, target,
   retention class and time window: each record's sealed envelope plaintext
