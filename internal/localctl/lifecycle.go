@@ -425,6 +425,17 @@ func Verify(p *Profile, reader string) (VerifyReport, error) {
 	return rep, nil
 }
 
+// Backup takes an online backup through the admin API (E03 SC-12).
+func Backup(p *Profile, reason string) (contract.BackupManifest, error) {
+	var m contract.BackupManifest
+	admin, err := p.adminClient()
+	if err != nil {
+		return m, err
+	}
+	err = admin.Do(context.Background(), "POST", "/v1/admin/backups", contract.BackupRequest{Reason: reason}, &m)
+	return m, err
+}
+
 // Recover runs an operator recovery command through the admin API.
 func Recover(p *Profile, op, reason string, setRevision uint64) (contract.RecoveryResult, error) {
 	var res contract.RecoveryResult

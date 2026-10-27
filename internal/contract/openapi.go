@@ -55,6 +55,7 @@ var PublishedSchemas = map[string]any{
 	"retention-plan.v1.schema.json":         RetentionPlan{},
 	"hold.v1.schema.json":                   Hold{},
 	"preservation-job.v1.schema.json":       PreservationJob{},
+	"backup-manifest.v1.schema.json":        BackupManifest{},
 }
 
 // StandaloneSchema returns the published schema document for a file name.

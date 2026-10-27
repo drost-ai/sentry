@@ -793,3 +793,28 @@ in-place conversion.
     copies may expire. Reads fall back to the preserved copy (`source:
     preserved`) after expiry or when routine copies are missing or their
     store or key is unavailable.
+- 2026-10-26 (SC-12):
+  - Migration commands: `sentry-platform migrate-plan -config SRC -to DST
+    -out plan` and `migrate-apply -plan plan`. The plan also binds both
+    configuration digests and a digest over every catalog entry and
+    counter. Copies go through the catalog seam, so a schema-1 E01/E02
+    source is converted only in the destination.
+  - Online backup goes through the running platform:
+    `POST /v1/admin/backups`, with `drostctl local backup` as the wrapper.
+    The snapshot is a portable bbolt file. Restore uses
+    `sentry-platform restore -config NEW -backup DIR`.
+  - Restore fences:
+    - Cursors carry the restore generation (generation 0 keeps the E01
+      cursor form). An older-generation cursor past a restore point
+      answers `cursor_expired`.
+    - `platform.restored` is a journal event per target.
+    - Set revisions jump by 2^20.
+    - Executor instances and acknowledgments are cleared.
+    - A target with active controls is `recovery_required` (new actions
+      stopped until an operator resumes them).
+  - Destinations must be empty. An aborted copy empties only what it
+    wrote, and existing state is never overwritten.
+  - The published event schema now lists `custody.changed`,
+    `action.reassessment_requested` and `platform.restored`, and subject
+    kind `platform`. `TestEventTypesArePublished` keeps the schema in step
+    with the journal.

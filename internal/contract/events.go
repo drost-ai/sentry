@@ -29,18 +29,21 @@ const (
 	// platform withdrew one of its active controls because the control's
 	// authority or evidence conditions no longer hold.
 	EventReassessmentRequested = "action.reassessment_requested"
+	// EventPlatformRestored (E03) records that the platform was restored
+	// from a backup: events after the restore point were lost.
+	EventPlatformRestored = "platform.restored"
 )
 
 // EventTypes lists every type in a stable order.
 var EventTypes = []string{
 	EventObservationRecorded, EventCaptureGap, EventIncidentRevised, EventEscalationRaised,
 	EventAssessmentRecorded, EventActionTransitioned, EventPolicySetChanged, EventGrantChanged,
-	EventCoverageChanged, EventCustodyChanged, EventReassessmentRequested,
+	EventCoverageChanged, EventCustodyChanged, EventReassessmentRequested, EventPlatformRestored,
 }
 
 // Subject identifies what an event is about.
 type Subject struct {
-	Kind     string `json:"kind" schema:"enum=observation|incident|assessment|action|policy_set|grant|coverage"`
+	Kind     string `json:"kind" schema:"enum=observation|incident|assessment|action|policy_set|grant|coverage|platform"`
 	ID       string `json:"id" schema:"maxLength=64"`
 	Revision int    `json:"revision,omitempty" schema:"min=0"`
 }
@@ -52,7 +55,7 @@ type Event struct {
 	Format     string          `json:"format" schema:"enum=drost.sentry.event.v1"`
 	EventID    string          `json:"event_id" schema:"pattern=^je_[0-9a-f]{16}$"`
 	Sequence   uint64          `json:"sequence" schema:"min=1"`
-	Type       string          `json:"type" schema:"enum=observation.recorded|capture.gap|incident.revised|escalation.raised|assessment.recorded|action.transitioned|policy_set.changed|grant.changed|coverage.changed"`
+	Type       string          `json:"type" schema:"enum=observation.recorded|capture.gap|incident.revised|escalation.raised|assessment.recorded|action.transitioned|policy_set.changed|grant.changed|coverage.changed|custody.changed|action.reassessment_requested|platform.restored"`
 	Target     string          `json:"target" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
 	RecordedAt time.Time       `json:"recorded_at"`
 	Subject    Subject         `json:"subject"`

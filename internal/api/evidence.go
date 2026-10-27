@@ -318,9 +318,24 @@ func (s *Server) readEvents(c *Call) (any, error) {
 			types[t] = true
 		}
 	}
-	cursor, err := contract.DecodeCursor(s.opts.Store.Installation(), query.Get("cursor"))
+	generation := s.opts.Store.RestoreGeneration()
+	cursor, err := contract.DecodeCursor(s.opts.Store.Installation(), generation, query.Get("cursor"))
 	if err != nil {
 		return nil, contract.Errorf(contract.ErrCursorInvalid, "cursor is malformed or belongs to another installation")
+	}
+	if cursor.Generation < generation {
+		// Issued before a restore: valid up to each later restore point;
+		// beyond one, its events were lost (never fabricated continuity).
+		var points []store.RestorePoint
+		if err := s.opts.Store.View(func(tx *store.Tx) error { points, err = tx.RestorePoints(); return err }); err != nil {
+			return nil, err
+		}
+		for _, p := range points[cursor.Generation:] {
+			if cursor.Sequence > p.JournalHead {
+				return nil, contract.Errorf(contract.ErrCursorExpired, "the platform was restored from backup %s: events after sequence %d were lost; resume from a cursor at or before it", p.BackupID, p.JournalHead).
+					WithDetail("restore_point_sequence", strconv.FormatUint(p.JournalHead, 10))
+			}
+		}
 	}
 	scope, err := c.Scope()
 	if err != nil {
@@ -367,7 +382,7 @@ func (s *Server) readEvents(c *Call) (any, error) {
 	if events == nil {
 		events = []contract.Event{}
 	}
-	next := contract.Cursor{Installation: s.opts.Store.Installation(), Sequence: last}
+	next := contract.Cursor{Installation: s.opts.Store.Installation(), Sequence: last, Generation: generation}
 	return contract.EventPage{Events: events, NextCursor: next.Encode(), HeadSequence: head, FloorSeq: floor, Waited: waited}, nil
 }
 

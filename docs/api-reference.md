@@ -67,6 +67,7 @@ Generated from `internal/contract`; do not edit by hand. Semantics are described
 | GET | `/v1/admin/targets/{target}/gateways` | admin | 200 | The executors a target's rollout must reach, with their generation |
 | PUT | `/v1/admin/targets/{target}/gateways` | admin | 200 | Replace a target's gateway membership (names the current generation) |
 | GET | `/v1/admin/audit` | admin | 200 | Audited privileged operations and denials |
+| POST | `/v1/admin/backups` | admin | 200 | Online backup: a consistent catalog snapshot, the blob files it references and a manifest naming archive and key responsibilities (written under the platform state directory) |
 | POST | `/v1/admin/recovery/stop-new-actions` | admin | 200 | Stop authorizing new actions on a target |
 | POST | `/v1/admin/recovery/resume-actions` | admin | 200 | Resume authorizing new actions on a target |
 | POST | `/v1/admin/recovery/revoke-controls` | admin | 200 | Revoke every active Sentry-owned control on a target |
@@ -197,8 +198,8 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `actions.custody_conditions` | actions | implemented | Grant constraints max_archive_pending_seconds, allow_archive_overdue and require_complete_capture beside min_evidence_durability; confirmed_lost never qualifies. Active controls are revalidated on custody changes and pending-age deadlines; withdrawals emit action.reassessment_requested and recovery reinstates nothing. |
 | `evidence.retention` | evidence | implemented | Off until a custodian applies a planned, scope-bound policy per target. Raw, archive-version and derived expiry run as durable intents behind holds, preservation claims and pending archive state; late holds answer too_late; locked or denied versions stay blocked; only catalog-recorded data is deleted. Expired reads answer 410 evidence_expired; tombstones remain. |
 | `evidence.preservation` | evidence | implemented | Jobs snapshot evidence, an incident revision or an action's citations, claim them against retention, copy verified bytes into class preserved under fresh payload keys wrapped by a separate preservation key, prove the copy and only then release the claims; missing or corrupt sources make the job incomplete. Reads fall back to preserved copies after routine expiry. |
-| `deployment.catalog_migration` | deployment | unavailable | Plan-bound bbolt to PostgreSQL copy migration into a separate destination (E03 SC-12); not yet implemented. |
-| `deployment.backup_restore` | deployment | unavailable | Coordinated backup manifests and isolated restore with authority fences (E03 SC-12); not yet implemented. |
+| `deployment.catalog_migration` | deployment | implemented | sentry-platform migrate-plan/migrate-apply: a stopped bbolt catalog and its blobs are copied into a separate, empty PostgreSQL destination under a plan bound to the source inventory; indexes are validated and records authenticated; drift or corruption aborts with the destination emptied and the source unchanged (docs/recovery.md). |
+| `deployment.backup_restore` | deployment | implemented | Online backup (consistent snapshot, referenced blobs, manifest naming archive and key responsibilities) and restore into new state with fences: restore generation and cursor restore points, set revision jump, executor re-registration, retired verifications, fenced emergency restorations, recovery_required (docs/recovery.md). |
 
 ## Schema formats
 

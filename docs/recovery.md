@@ -1,0 +1,128 @@
+# Migration, backup and restore (E03)
+
+This is the operator method for moving an installation's catalog to
+PostgreSQL and for recovering it from a backup. The contract is in
+[e03-custody-contract.md section 11](e03-custody-contract.md#11-migration-backup-and-restore).
+The tests are `internal/platform/recovery_test.go`, and the real-binary
+qualification is `scripts/qualify-e03-migration.sh`.
+
+Every operation fills **new** state and never modifies or erases its
+source:
+- the old bbolt catalog file;
+- its blob files;
+- snapshots and freed database pages.
+
+Deleting rows is not erasure of older bytes in pages, the write-ahead log,
+snapshots or backups.
+
+## bbolt → PostgreSQL copy migration
+
+1. **Stop the source platform.** The plan opens the bbolt catalog
+   read-only and refuses one that is in use.
+2. **Prepare the destination.**
+   - Write a platform configuration with a **separate state directory**
+     and `catalog.backend: postgresql`.
+   - Migrate its schema as the schema owner:
+     `sentry-platform migrate-catalog -config dst.json -owner-dsn-file … -runtime-role …`.
+   - The destination must use the source's platform key file (the same
+     key ID).
+3. **Plan.** Run
+   `sentry-platform migrate-plan -config src.json -to dst.json -out plan.json`.
+   The plan binds:
+   - both configuration digests;
+   - the source inventory: catalog file digest, schema version, a digest
+     over every entry and counter, entries per bucket, and the blob file
+     inventory.
+
+   It validates the source read-only and is `refused`, naming each problem
+   and its repair option, for:
+   - observations without time index entries, or the reverse;
+   - observations without records, or records naming missing blob rows;
+   - gaps in the retained journal, or checkpoints past its head;
+   - transaction manifests naming missing segment records;
+   - action index entries without active controls, or the reverse;
+   - idempotency keys owned by missing actions;
+   - missing policy revisions;
+   - custody rows naming missing segment versions.
+
+   It is also refused when the destination is not empty, the scope or key
+   differs, or the schema version is unknown.
+4. **Apply.** Run `sentry-platform migrate-apply -plan plan.json`.
+   1. It refuses source drift: a changed configuration or catalog, or a
+      different blob inventory.
+   2. It copies every entry and counter into the empty destination and the
+      blob files into the destination's own blob directory.
+   3. It opens the destination: an E01/E02 schema-1 catalog is converted
+      there, never in the source.
+   4. It validates the indexes again and authenticates every record's
+      bytes.
+
+   Any problem empties the destination again, and the report says why.
+5. **Switch.** Serve the destination configuration. The source state is
+   kept for rollback: stop the destination and start the source again
+   (nothing written after the switch is in the source).
+
+## Backup
+
+`drostctl local backup -profile P -reason text` asks the running platform
+for an online backup (`POST /v1/admin/backups`, audited). It contains:
+- a consistent catalog snapshot (one read transaction, written as a
+  portable bbolt file);
+- the blob files the snapshot references, held under reader leases so
+  retention and eviction cannot remove them during the copy;
+- `manifest.json` (`drost.sentry.backup-manifest.v1`).
+
+The manifest records:
+- the snapshot time and journal head;
+- the inventory digests;
+- the platform key ID;
+- the records still pending archival at the snapshot;
+- the committed archive segment versions the catalog references;
+- the key provider references.
+
+Backups are written under the platform state directory's `backups/`. Copy
+them off the host.
+
+The backup does **not** contain archived objects or key material. Those
+are separate responsibilities, named in the manifest:
+- replicate or back up the versioned bucket;
+- keep the platform key file, the archive and preservation key rings or
+  KMS keys.
+
+A database backup alone is not a raw-evidence backup.
+
+## Restore
+
+`sentry-platform restore -config new.json -backup DIR` restores into new,
+empty state: a new state directory, a bbolt file or an empty migrated
+PostgreSQL schema. It refuses:
+- a backup that does not match its manifest;
+- a different installation or platform key;
+- existing state (which it never touches).
+
+After copying, it validates and authenticates the restored state, then
+fences it in one transaction before anything serves it:
+
+| Fence | Effect |
+| --- | --- |
+| Restore generation | Recorded with the restore point (backup ID, snapshot time, journal head). `platform.restored` is appended for every target |
+| Event cursors | Issued before the restore, they stay valid up to the restore point. Past it they answer `410 cursor_expired` naming the restore point, never continuing into reused sequence numbers |
+| Desired policy sets | Every target's set revision jumps by 2^20, so gateways install the restored set. Controls created after the snapshot drop off them |
+| Executors | Their instances and acknowledgments are cleared, so they register again. Every stored verification's scope changes, so it is retired to `superseded_verification` and redone |
+| Emergency restorations | Active or awaiting closure: ended with their retirement. Their activations are never returned again and they cannot be reissued |
+| New actions | A target with active controls starts in `recovery_required` (new actions stopped) until an operator confirms with `drostctl local recover -op resume-actions` |
+
+Expired grants and controls expire at the first sweep.
+
+**Recovery point.** Everything committed after the snapshot is lost and
+reported as lost (evidence, actions, events). Restoring a backup does not
+mean zero loss since that point. Measured on the development Mac (one
+platform, small catalogs; see the qualification report):
+- restore of 144 catalog entries and 9 blob files in about 70 ms;
+- a real E02 installation migrated and restored (`scripts/qualify-e03-migration.sh` reports).
+
+**Rollback.** Restore and migration never change their source:
+- to roll back a restore, stop it and serve the previous state;
+- to roll back a migration, serve the bbolt source again.
+
+Do not run two platforms over the same evidence at once.

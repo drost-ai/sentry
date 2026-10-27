@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"os"
 	"time"
 
 	"go.etcd.io/bbolt"
@@ -30,6 +31,23 @@ type Backend struct {
 // Open opens or creates the catalog file at path (mode 0600).
 func Open(path string) (*Backend, error) {
 	db, err := bbolt.Open(path, 0o600, &bbolt.Options{Timeout: time.Second})
+	if err != nil {
+		if errors.Is(err, bbolt.ErrTimeout) {
+			return nil, catalog.ErrLocked
+		}
+		return nil, err
+	}
+	return &Backend{db: db, path: path}, nil
+}
+
+// OpenReadOnly opens an existing bbolt catalog for reading only (a shared
+// lock: it fails with catalog.ErrLocked while a writer holds the file).
+// Nothing is ever written to it.
+func OpenReadOnly(path string) (*Backend, error) {
+	if _, err := os.Stat(path); err != nil {
+		return nil, err
+	}
+	db, err := bbolt.Open(path, 0o600, &bbolt.Options{Timeout: time.Second, ReadOnly: true})
 	if err != nil {
 		if errors.Is(err, bbolt.ErrTimeout) {
 			return nil, catalog.ErrLocked
@@ -75,6 +93,29 @@ func (b *Backend) View(ctx context.Context, fn func(catalog.Tx) error) error {
 type tx struct{ tx *bbolt.Tx }
 
 func (t *tx) Writable() bool { return t.tx.Writable() }
+
+// Buckets lists the buckets holding entries or counters.
+func (t *tx) Buckets() ([]string, error) {
+	seen := map[string]bool{}
+	var out []string
+	err := t.tx.ForEach(func(name []byte, b *bbolt.Bucket) error {
+		if string(name) == counterBucket {
+			return b.ForEach(func(k, _ []byte) error {
+				if !seen[string(k)] {
+					seen[string(k)] = true
+					out = append(out, string(k))
+				}
+				return nil
+			})
+		}
+		if !seen[string(name)] {
+			seen[string(name)] = true
+			out = append(out, string(name))
+		}
+		return nil
+	})
+	return out, err
+}
 
 func (t *tx) bucket(name string, create bool) (*bbolt.Bucket, error) {
 	if b := t.tx.Bucket([]byte(name)); b != nil {

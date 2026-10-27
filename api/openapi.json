@@ -805,6 +805,129 @@
         ],
         "type": "object"
       },
+      "BackupManifest": {
+        "additionalProperties": false,
+        "properties": {
+          "archive_segments": {
+            "items": {
+              "maxLength": 1024,
+              "type": "string"
+            },
+            "maxItems": 1000000,
+            "type": "array"
+          },
+          "backup_id": {
+            "pattern": "^bk_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "blob_files": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "catalog_id": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "catalog_kind": {
+            "maxLength": 32,
+            "type": "string"
+          },
+          "directory": {
+            "maxLength": 1024,
+            "type": "string"
+          },
+          "duration_ms": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "format": {
+            "enum": [
+              "drost.sentry.backup-manifest.v1"
+            ],
+            "type": "string"
+          },
+          "installation": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "inventory": {
+            "$ref": "#/components/schemas/CatalogInventory"
+          },
+          "journal_head": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "key_references": {
+            "items": {
+              "maxLength": 1024,
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
+          "pending_archive": {
+            "items": {
+              "pattern": "^ev1_[0-9a-f]{32}$",
+              "type": "string"
+            },
+            "maxItems": 1000000,
+            "type": "array"
+          },
+          "platform_key_id": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "responsibilities": {
+            "items": {
+              "maxLength": 512,
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
+          "schema_version": {
+            "maxLength": 16,
+            "type": "string"
+          },
+          "snapshot_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "archive_segments",
+          "backup_id",
+          "blob_files",
+          "catalog_id",
+          "catalog_kind",
+          "duration_ms",
+          "format",
+          "installation",
+          "inventory",
+          "journal_head",
+          "key_references",
+          "pending_archive",
+          "platform_key_id",
+          "responsibilities",
+          "schema_version",
+          "snapshot_at"
+        ],
+        "type": "object"
+      },
+      "BackupRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "type": "object"
+      },
       "BaselineImpact": {
         "additionalProperties": false,
         "properties": {
@@ -1766,6 +1889,79 @@
           "digest",
           "failure_policy",
           "profile"
+        ],
+        "type": "object"
+      },
+      "CatalogInventory": {
+        "additionalProperties": false,
+        "properties": {
+          "blob_bytes": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "blob_files": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "blob_inventory_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "buckets": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "maxProperties": 256,
+            "type": "object"
+          },
+          "catalog_id": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "catalog_sha256": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "content_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "counters": {
+            "additionalProperties": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxProperties": 256,
+            "type": "object"
+          },
+          "installation": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "kind": {
+            "maxLength": 32,
+            "type": "string"
+          },
+          "location": {
+            "maxLength": 1024,
+            "type": "string"
+          },
+          "schema_version": {
+            "maxLength": 16,
+            "type": "string"
+          }
+        },
+        "required": [
+          "blob_bytes",
+          "blob_files",
+          "blob_inventory_sha256",
+          "buckets",
+          "content_sha256",
+          "counters",
+          "installation",
+          "kind",
+          "location",
+          "schema_version"
         ],
         "type": "object"
       },
@@ -2831,7 +3027,10 @@
               "action.transitioned",
               "policy_set.changed",
               "grant.changed",
-              "coverage.changed"
+              "coverage.changed",
+              "custody.changed",
+              "action.reassessment_requested",
+              "platform.restored"
             ],
             "type": "string"
           }
@@ -7069,7 +7268,8 @@
               "action",
               "policy_set",
               "grant",
-              "coverage"
+              "coverage",
+              "platform"
             ],
             "type": "string"
           },
@@ -8844,6 +9044,137 @@
           }
         ],
         "summary": "Audited privileged operations and denials",
+        "tags": [
+          "admin"
+        ],
+        "x-sentry-roles": [
+          "admin"
+        ]
+      }
+    },
+    "/v1/admin/backups": {
+      "post": {
+        "operationId": "createBackup",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BackupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupManifest"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request",
+              "schema_violation"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "x-error-codes": [
+              "service_unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Online backup: a consistent catalog snapshot, the blob files it references and a manifest naming archive and key responsibilities (written under the platform state directory)",
         "tags": [
           "admin"
         ],

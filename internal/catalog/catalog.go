@@ -68,6 +68,21 @@ type ScanOptions struct {
 	Reverse   bool
 }
 
+// BucketLister is implemented by transactions that can list the buckets
+// holding entries or counters (backups and migrations copy them all).
+type BucketLister interface {
+	Buckets() ([]string, error)
+}
+
+// ListBuckets lists a transaction's buckets.
+func ListBuckets(tx Tx) ([]string, error) {
+	l, ok := tx.(BucketLister)
+	if !ok {
+		return nil, errors.New("catalog: this backend cannot list its buckets")
+	}
+	return l.Buckets()
+}
+
 // ErrStop ends a scan early without error.
 var ErrStop = errors.New("stop iteration")
 

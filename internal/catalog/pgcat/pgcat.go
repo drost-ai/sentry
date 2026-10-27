@@ -438,6 +438,41 @@ type ptx struct {
 
 func (t *ptx) Writable() bool { return t.writable }
 
+// Buckets lists the buckets holding entries or counters.
+func (t *ptx) Buckets() ([]string, error) {
+	rows, err := t.tx.Query(t.ctx, "SELECT bucket FROM "+t.b.quoted+".catalog_entries GROUP BY bucket UNION SELECT bucket FROM "+t.b.quoted+".catalog_counters WHERE value <> 0")
+	if err != nil {
+		return nil, t.failed("list", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var b string
+		if err := rows.Scan(&b); err != nil {
+			return nil, t.failed("list", err)
+		}
+		out = append(out, b)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, t.failed("list", err)
+	}
+	return out, nil
+}
+
+// Truncate empties the catalog (an aborted restore or migration into it).
+func (b *Backend) Truncate(ctx context.Context) error {
+	return b.Update(ctx, func(tx catalog.Tx) error {
+		t := tx.(*ptx)
+		if _, err := t.tx.Exec(t.ctx, "DELETE FROM "+b.quoted+".catalog_entries"); err != nil {
+			return t.failed("truncate", err)
+		}
+		if _, err := t.tx.Exec(t.ctx, "DELETE FROM "+b.quoted+".catalog_counters"); err != nil {
+			return t.failed("truncate", err)
+		}
+		return nil
+	})
+}
+
 func (t *ptx) failed(op string, err error) error {
 	if retryable(err) {
 		// Surface the raw serialization error so Update retries.

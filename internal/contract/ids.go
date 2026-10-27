@@ -217,16 +217,23 @@ func EventID(sequence uint64) string { return fmt.Sprintf("je_%016x", sequence) 
 type Cursor struct {
 	Installation string
 	Sequence     uint64
+	// Generation is the catalog restore generation the cursor was issued
+	// in (E03): 0 for a catalog never restored, so E01/E02 cursors are
+	// unchanged.
+	Generation int
 }
 
-func installationTag(installation string) string {
+func installationTag(installation string, generation int) string {
+	if generation > 0 {
+		installation = fmt.Sprintf("%s#restore-%d", installation, generation)
+	}
 	sum := domainHash("drost.sentry.cursor.v1", installation)
 	return hex.EncodeToString(sum[:4])
 }
 
 // Encode returns the opaque cursor string.
 func (c Cursor) Encode() string {
-	return fmt.Sprintf("c1_%s_%016x", installationTag(c.Installation), c.Sequence)
+	return fmt.Sprintf("c1_%s_%016x", installationTag(c.Installation, c.Generation), c.Sequence)
 }
 
 // ErrMalformedCursor is returned for malformed or foreign cursors.
@@ -234,20 +241,22 @@ var ErrMalformedCursor = errors.New("cursor is malformed or belongs to a differe
 
 // DecodeCursor parses a cursor issued by installation. The empty string is the
 // beginning of the journal.
-func DecodeCursor(installation, s string) (Cursor, error) {
+func DecodeCursor(installation string, generation int, s string) (Cursor, error) {
 	if s == "" {
-		return Cursor{Installation: installation}, nil
+		return Cursor{Installation: installation, Generation: generation}, nil
 	}
 	parts := strings.Split(s, "_")
 	if len(parts) != 3 || parts[0] != "c1" || len(parts[1]) != 8 || len(parts[2]) != 16 {
-		return Cursor{}, ErrMalformedCursor
-	}
-	if parts[1] != installationTag(installation) {
 		return Cursor{}, ErrMalformedCursor
 	}
 	seq, err := strconv.ParseUint(parts[2], 16, 64)
 	if err != nil {
 		return Cursor{}, ErrMalformedCursor
 	}
-	return Cursor{Installation: installation, Sequence: seq}, nil
+	for g := generation; g >= 0; g-- {
+		if parts[1] == installationTag(installation, g) {
+			return Cursor{Installation: installation, Sequence: seq, Generation: g}, nil
+		}
+	}
+	return Cursor{}, ErrMalformedCursor
 }

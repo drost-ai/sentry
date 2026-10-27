@@ -333,3 +333,70 @@ func (CustodyView) Exceptions(tx *store.Tx, target, state, after string, limit i
 	})
 	return ids, next, err
 }
+
+// ValidateIndexes checks custody rows against their segments and the
+// exception index (migration and restore validation).
+func ValidateIndexes(tx *store.Tx, limit int) ([]store.Problem, error) {
+	var out []store.Problem
+	add := func(p store.Problem) error {
+		out = append(out, p)
+		if len(out) >= limit {
+			return store.ErrStop
+		}
+		return nil
+	}
+	err := tx.ForEach(bucketCustody, "", "", func(id string, raw []byte) error {
+		var c Custody
+		if err := json.Unmarshal(raw, &c); err != nil {
+			return add(store.Problem{Check: "custody", Subject: id, Detail: "undecodable custody row", Repair: "restore it from the source catalog"})
+		}
+		if c.State == contract.ArchiveCommitted {
+			seg, err := GetSegment(tx, c.SegmentID)
+			if err != nil {
+				return err
+			}
+			if seg == nil || seg.State != StateCommitted || seg.VersionID != c.VersionID {
+				return add(store.Problem{Check: "archive_reference", Subject: id, Detail: "committed custody names a segment version the catalog does not hold", Repair: "restore the segment row from the source; the archived object is authoritative for its bytes"})
+			}
+		}
+		if exceptional(c.State) && tx.GetRaw(bucketExceptions, exceptionKey(c.Target, c.State, id)) == nil {
+			return add(store.Problem{Check: "custody_exceptions", Subject: id, Detail: "exceptional custody state missing from its index", Repair: "re-add the index entry from the custody row"})
+		}
+		return nil
+	})
+	if err == store.ErrStop {
+		err = nil
+	}
+	return out, err
+}
+
+// BackupFacts lists, in a backup's snapshot transaction, the records whose
+// bytes had no archived copy yet and the committed segment versions the
+// catalog references.
+func BackupFacts(tx *store.Tx) (pending, segments []string, err error) {
+	pending, segments = []string{}, []string{}
+	err = tx.ForEach(bucketCustody, "", "", func(id string, raw []byte) error {
+		var c Custody
+		if err := json.Unmarshal(raw, &c); err != nil {
+			return err
+		}
+		if c.State == contract.ArchivePending || c.State == contract.ArchiveOverdue {
+			pending = append(pending, id)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	err = tx.ForEach(bucketSegments, "", "", func(_ string, raw []byte) error {
+		var s Segment
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return err
+		}
+		if s.State == StateCommitted {
+			segments = append(segments, s.ObjectKey+"@"+s.VersionID)
+		}
+		return nil
+	})
+	return pending, segments, err
+}

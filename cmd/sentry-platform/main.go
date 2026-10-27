@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"syscall"
 
 	"github.com/drost-ai/sentry/internal/cli"
+	"github.com/drost-ai/sentry/internal/migrate"
 	"github.com/drost-ai/sentry/internal/platform"
 )
 
@@ -23,6 +25,9 @@ func main() {
 		{Name: "check-config", Summary: "validate a platform configuration file", Run: checkConfig},
 		{Name: "recover-admin", Summary: "replace the admin credential (platform must be stopped)", Run: recoverAdmin},
 		{Name: "migrate-catalog", Summary: "create or upgrade the PostgreSQL catalog schema as the schema owner", Run: migrateCatalog},
+		{Name: "migrate-plan", Summary: "plan a copy migration of a stopped bbolt platform into a separate PostgreSQL destination", Run: migratePlan},
+		{Name: "migrate-apply", Summary: "apply a migration plan (the source is never modified)", Run: migrateApply},
+		{Name: "restore", Summary: "restore a backup into new, empty state and fence it", Run: restore},
 	})
 }
 
@@ -109,5 +114,70 @@ func migrateCatalog(args []string, stdout, _ io.Writer) error {
 		return err
 	}
 	_, err = fmt.Fprintf(stdout, "catalog schema %s at version %d (applied %v)\n", rep.Schema, rep.To, rep.Applied)
+	return err
+}
+
+func writeJSON(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
+}
+
+func migratePlan(args []string, stdout, _ io.Writer) error {
+	flags := flag.NewFlagSet("migrate-plan", flag.ContinueOnError)
+	src := flags.String("config", "", "source platform configuration (bbolt catalog; the platform must be stopped)")
+	dst := flags.String("to", "", "destination platform configuration (postgresql catalog, separate state directory)")
+	out := flags.String("out", "", "plan file to write")
+	if err := flags.Parse(args); err != nil {
+		return fmt.Errorf("%w: %v", cli.ErrUsage, err)
+	}
+	if *src == "" || *dst == "" || *out == "" {
+		return fmt.Errorf("%w: -config, -to and -out are required", cli.ErrUsage)
+	}
+	plan, err := platform.PlanMigration(context.Background(), *src, *dst)
+	if err != nil {
+		return err
+	}
+	if err := migrate.WritePlan(*out, plan); err != nil {
+		return err
+	}
+	if err := writeJSON(stdout, plan); err != nil {
+		return err
+	}
+	if plan.State != "applicable" {
+		return fmt.Errorf("the migration plan was refused")
+	}
+	return nil
+}
+
+func migrateApply(args []string, stdout, _ io.Writer) error {
+	flags := flag.NewFlagSet("migrate-apply", flag.ContinueOnError)
+	planPath := flags.String("plan", "", "migration plan file")
+	if err := flags.Parse(args); err != nil {
+		return fmt.Errorf("%w: %v", cli.ErrUsage, err)
+	}
+	if *planPath == "" {
+		return fmt.Errorf("%w: -plan is required", cli.ErrUsage)
+	}
+	rep, err := platform.ApplyMigration(context.Background(), *planPath)
+	if werr := writeJSON(stdout, rep); werr != nil && err == nil {
+		err = werr
+	}
+	return err
+}
+
+func restore(args []string, stdout, _ io.Writer) error {
+	flags, path, _ := configFlag("restore", args)
+	backup := flags.String("backup", "", "backup directory (with manifest.json)")
+	if err := flags.Parse(args); err != nil {
+		return fmt.Errorf("%w: %v", cli.ErrUsage, err)
+	}
+	if *path == "" || *backup == "" {
+		return fmt.Errorf("%w: -config and -backup are required", cli.ErrUsage)
+	}
+	rep, err := platform.Restore(context.Background(), *backup, *path)
+	if werr := writeJSON(stdout, rep); werr != nil && err == nil {
+		err = werr
+	}
 	return err
 }

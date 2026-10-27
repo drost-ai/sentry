@@ -39,7 +39,10 @@
             "action.transitioned",
             "policy_set.changed",
             "grant.changed",
-            "coverage.changed"
+            "coverage.changed",
+            "custody.changed",
+            "action.reassessment_requested",
+            "platform.restored"
           ],
           "type": "string"
         }
@@ -70,7 +73,8 @@
             "action",
             "policy_set",
             "grant",
-            "coverage"
+            "coverage",
+            "platform"
           ],
           "type": "string"
         },

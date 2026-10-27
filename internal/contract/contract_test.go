@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -84,20 +85,36 @@ func TestGeneratedIDs(t *testing.T) {
 
 func TestCursorRoundTripAndForeignRejection(t *testing.T) {
 	c := Cursor{Installation: "local-demo", Sequence: 1234}
-	decoded, err := DecodeCursor("local-demo", c.Encode())
+	decoded, err := DecodeCursor("local-demo", 0, c.Encode())
 	if err != nil || decoded.Sequence != 1234 {
 		t.Fatalf("round trip: %v %v", decoded, err)
 	}
-	if _, err := DecodeCursor("other-install", c.Encode()); !errors.Is(err, ErrMalformedCursor) {
+	if _, err := DecodeCursor("other-install", 0, c.Encode()); !errors.Is(err, ErrMalformedCursor) {
 		t.Fatalf("foreign cursor accepted: %v", err)
 	}
 	for _, bad := range []string{"c1_", "c2_00000000_0000000000000001", "c1_zzzzzzzz_0000000000000001", "c1_" + strings.Repeat("0", 8) + "_xyz", "../../etc"} {
-		if _, err := DecodeCursor("local-demo", bad); err == nil {
+		if _, err := DecodeCursor("local-demo", 0, bad); err == nil {
 			t.Errorf("malformed cursor %q accepted", bad)
 		}
 	}
-	if start, err := DecodeCursor("local-demo", ""); err != nil || start.Sequence != 0 {
+	if start, err := DecodeCursor("local-demo", 0, ""); err != nil || start.Sequence != 0 {
 		t.Fatal("empty cursor must mean the beginning")
+	}
+	// E03: a generation-0 cursor keeps its E01 form; after a restore it
+	// still decodes (as generation 0), and a later generation's cursor is
+	// not accepted by a catalog that was never restored.
+	if c.Encode() != (Cursor{Installation: "local-demo", Sequence: 1234, Generation: 0}).Encode() {
+		t.Fatal("generation 0 cursor changed")
+	}
+	if d, err := DecodeCursor("local-demo", 2, c.Encode()); err != nil || d.Generation != 0 || d.Sequence != 1234 {
+		t.Fatalf("pre-restore cursor after two restores: %+v %v", d, err)
+	}
+	later := Cursor{Installation: "local-demo", Sequence: 9, Generation: 2}
+	if d, err := DecodeCursor("local-demo", 2, later.Encode()); err != nil || d.Generation != 2 {
+		t.Fatalf("current-generation cursor: %+v %v", d, err)
+	}
+	if _, err := DecodeCursor("local-demo", 1, later.Encode()); err == nil {
+		t.Fatal("a cursor from a later generation was accepted")
 	}
 }
 
@@ -481,4 +498,23 @@ func FuzzDecodeActionRequest(f *testing.F) {
 			t.Fatalf("accepted request fails semantic validation: %v", err)
 		}
 	})
+}
+
+// Every journal event type is published in the event schema (E03 added
+// custody.changed, action.reassessment_requested and platform.restored).
+func TestEventTypesArePublished(t *testing.T) {
+	f, _ := reflect.TypeOf(Event{}).FieldByName("Type")
+	enum := strings.TrimPrefix(f.Tag.Get("schema"), "enum=")
+	published := map[string]bool{}
+	for _, v := range strings.Split(enum, "|") {
+		published[v] = true
+	}
+	for _, typ := range EventTypes {
+		if !published[typ] {
+			t.Errorf("event type %s is not in the event schema", typ)
+		}
+	}
+	if len(published) != len(EventTypes) {
+		t.Errorf("event schema lists %d types, EventTypes %d", len(published), len(EventTypes))
+	}
 }

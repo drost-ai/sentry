@@ -137,6 +137,13 @@ func SealLegacy(tx *store.Tx) (int, error) {
 // Exists reports whether an admin has configured target.
 func Exists(tx *store.Tx, target string) bool { return tx.GetRaw(bucket, target) != nil }
 
+// Names lists the configured targets.
+func Names(tx *store.Tx) ([]string, error) {
+	var out []string
+	err := tx.ForEach(bucket, "", "", func(k string, _ []byte) error { out = append(out, k); return nil })
+	return out, err
+}
+
 // Put replaces the configuration with optimistic concurrency: cfg.Revision
 // must equal the current revision; the stored revision is incremented.
 func Put(tx *store.Tx, admin contract.Principal, cfg contract.TargetConfig) (contract.TargetConfig, error) {

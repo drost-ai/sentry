@@ -155,6 +155,11 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 	p.Retention = retention.New(st, retArchive, logger)
 	p.AddBackground(p.Retention.Runner().Run)
 	p.API.RegisterRetention(p.Retention)
+	p.API.RegisterBackup(func() (contract.BackupManifest, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		defer cancel()
+		return p.Backup(ctx)
+	})
 	if p.Archive != nil && p.Archive.Preservation != nil {
 		pkeys := keys.NewCache(p.Archive.Preservation, 64, 5*time.Minute)
 		st.SetPreservedReader(preserve.NewReader(st, p.Archive.Reader, pkeys))

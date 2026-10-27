@@ -1,0 +1,158 @@
+package migrate
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"time"
+
+	"github.com/drost-ai/sentry/internal/catalog"
+	"github.com/drost-ai/sentry/internal/catalog/boltcat"
+	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/durable"
+	"github.com/drost-ai/sentry/internal/store"
+)
+
+// Backup files.
+const (
+	FormatBackupManifest = contract.FormatBackupManifest
+	snapshotFile         = "catalog.snapshot.db"
+	manifestFile         = "manifest.json"
+	blobsDir             = "blobs"
+)
+
+// BackupManifest describes one backup (contract.BackupManifest).
+type BackupManifest = contract.BackupManifest
+
+// SnapshotSource is what a backup needs from the running platform.
+type SnapshotSource struct {
+	Store *store.Store
+	// Archive lists, in the snapshot transaction, the pending records and
+	// the committed segment versions (nil without an archive).
+	Archive func(tx *store.Tx) (pending, segments []string, err error)
+	// Keys names the key providers' references.
+	Keys []string
+}
+
+// Backup writes a consistent snapshot of the running catalog (one read
+// transaction) into dir/catalog.snapshot.db, copies the blob files it
+// references (holding reader leases so retention or eviction cannot
+// remove them meanwhile) and writes the manifest last.
+func Backup(ctx context.Context, src SnapshotSource, dir string) (BackupManifest, error) {
+	start := time.Now()
+	st := src.Store
+	m := BackupManifest{Format: FormatBackupManifest, BackupID: contract.NewID("bk"), Installation: st.Installation(), CatalogID: st.CatalogID(), CatalogKind: st.Catalog().Kind,
+		KeyID: st.KeyID(), PendingArchive: []string{}, ArchiveSegments: []string{}, KeyReferences: append([]string{}, src.Keys...),
+		Responsibilities: []string{
+			"archived segment versions stay in the object store: back up or replicate the bucket (with versioning) separately",
+			"key material (platform key file, archive and preservation key rings or KMS keys) is backed up separately; this backup names key identifiers only",
+			"the platform key file must be the same key (platform_key_id) to read the restored catalog and blobs",
+			"records listed in pending_archive had no archived copy at the snapshot",
+		}}
+	if entries, err := os.ReadDir(dir); err == nil && len(entries) > 0 {
+		return m, fmt.Errorf("backup directory %s is not empty", dir)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return m, err
+	}
+	dst, err := boltcat.Open(filepath.Join(dir, snapshotFile))
+	if err != nil {
+		return m, err
+	}
+	var blobIDs []string
+	release := func() {}
+	err = st.Snapshot(ctx, func(tx *store.Tx, raw catalog.Tx, buckets []string) error {
+		m.SnapshotAt = st.Now()
+		m.JournalHead, _ = tx.Head()
+		ids, rel, err := tx.LeaseCommittedBlobs()
+		if err != nil {
+			return err
+		}
+		blobIDs, release = ids, rel
+		if src.Archive != nil {
+			if m.PendingArchive, m.ArchiveSegments, err = src.Archive(tx); err != nil {
+				return err
+			}
+		}
+		return copyTx(ctx, raw, buckets, dst)
+	})
+	defer release()
+	dst.Close()
+	if err != nil {
+		return m, err
+	}
+	keep := map[string]bool{}
+	for _, id := range blobIDs {
+		keep[id] = true
+	}
+	if m.BlobFiles, _, err = copyBlobs(st.BlobDir(), filepath.Join(dir, blobsDir), keep); err != nil {
+		return m, err
+	}
+	release()
+	snap, err := boltcat.OpenReadOnly(filepath.Join(dir, snapshotFile))
+	if err != nil {
+		return m, err
+	}
+	m.Inventory, err = Inspect(ctx, snap, filepath.Join(dir, blobsDir))
+	snap.Close()
+	if err != nil {
+		return m, err
+	}
+	m.SchemaVersion = m.Inventory.SchemaVersion
+	sort.Strings(m.PendingArchive)
+	m.DurationMS = time.Since(start).Milliseconds()
+	data, _ := json.MarshalIndent(m, "", "  ")
+	if err := os.WriteFile(filepath.Join(dir, manifestFile), append(data, '\n'), 0o600); err != nil {
+		return m, err
+	}
+	f, err := os.Open(filepath.Join(dir, manifestFile))
+	if err == nil {
+		err = durable.SyncFiles([]*os.File{f})
+		f.Close()
+	}
+	if err == nil {
+		err = durable.SyncDirs([]string{dir})
+	}
+	return m, err
+}
+
+// copyTx copies the buckets of one open source transaction into dst.
+func copyTx(ctx context.Context, stx catalog.Tx, buckets []string, dst catalog.Backend) error {
+	sort.Strings(buckets)
+	return dst.Update(ctx, func(dtx catalog.Tx) error {
+		for _, bucket := range buckets {
+			if err := stx.Scan(bucket, catalog.ScanOptions{}, func(k, v []byte) error {
+				return dtx.Put(bucket, append([]byte(nil), k...), append([]byte{}, v...))
+			}); err != nil {
+				return err
+			}
+			c, err := stx.Counter(bucket)
+			if err != nil {
+				return err
+			}
+			if c != 0 {
+				if err := dtx.SetCounter(bucket, c); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
+// ReadManifest reads and checks a backup's manifest.
+func ReadManifest(dir string) (BackupManifest, error) {
+	var m BackupManifest
+	data, err := os.ReadFile(filepath.Join(dir, manifestFile))
+	if err != nil {
+		return m, fmt.Errorf("backup manifest: %w", err)
+	}
+	if err := json.Unmarshal(data, &m); err != nil || m.Format != FormatBackupManifest {
+		return m, errors.New("backup manifest is not a drost.sentry.backup-manifest.v1 document")
+	}
+	return m, nil
+}
