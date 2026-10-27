@@ -50,6 +50,7 @@ type envelope struct {
 	tokens   map[string]string
 	apiFast  *http.Client
 	platform string
+	errors   []map[string]any // first error responses through a gateway
 }
 
 func envInt(k string, def int) int {
@@ -134,6 +135,18 @@ func startEnvelope(t *testing.T, topo, installation string, mutate func(map[stri
 	}
 	e.sampler = newSampler(pids)
 	t.Cleanup(func() { close(e.sampler.stop); <-e.sampler.stopped })
+	if keep := os.Getenv("SENTRY_E03_KEEP_LOGS"); keep != "" {
+		// Runs before the installation is stopped and its state removed.
+		t.Cleanup(func() {
+			os.MkdirAll(keep, 0o700)
+			logs, _ := os.ReadDir(filepath.Join(state, "logs"))
+			for _, f := range logs {
+				if data, err := os.ReadFile(filepath.Join(state, "logs", f.Name())); err == nil {
+					os.WriteFile(filepath.Join(keep, f.Name()), data, 0o600)
+				}
+			}
+		})
+	}
 	return e
 }
 
@@ -201,9 +214,30 @@ func (e *envelope) send(gw int, method, path string, body []byte, src string) (i
 	if err != nil {
 		return 0, time.Since(start)
 	}
+	if resp.StatusCode >= 400 {
+		e.noteError(resp)
+	}
 	io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
 	return resp.StatusCode, time.Since(start)
+}
+
+// noteError keeps the first few error responses (status, Sentry headers,
+// body prefix) for the report.
+func (e *envelope) noteError(resp *http.Response) {
+	e.l4mu.Lock()
+	defer e.l4mu.Unlock()
+	if len(e.errors) >= 5 {
+		return
+	}
+	prefix, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
+	hdr := map[string]string{}
+	for k, v := range resp.Header {
+		if strings.HasPrefix(k, "Sentry-") || k == "Content-Type" {
+			hdr[k] = strings.Join(v, ",")
+		}
+	}
+	e.errors = append(e.errors, map[string]any{"at": time.Now().In(pacific()).Format("15:04:05.000"), "status": resp.StatusCode, "headers": hdr, "body": string(prefix)})
 }
 
 // api is a short-timeout API call (a stalled platform is a measurement,
@@ -698,6 +732,7 @@ func (e *envelope) sustained(d time.Duration, rate int) map[string]any {
 	var mu sync.Mutex
 	var lat []int64
 	var responses, non2xx, skipped, qualifying, lateMax int64
+	statuses := map[string]int{}
 	start := time.Now()
 	for i := 0; ; i++ {
 		at := start.Add(time.Duration(i) * interval)
@@ -741,6 +776,7 @@ func (e *envelope) sustained(d time.Duration, rate int) map[string]any {
 				if code/100 != 2 {
 					non2xx++
 				}
+				statuses[fmt.Sprintf("%s %d", r.path, code)]++
 				if r.path == "/api/exchange" && code == 200 {
 					lat = append(lat, dur.Milliseconds())
 				}
@@ -831,7 +867,7 @@ func (e *envelope) sustained(d time.Duration, rate int) map[string]any {
 	dp := percentiles(durable)
 	out := map[string]any{
 		"duration_s": round2(d.Seconds()), "send_wall_s": round2(sendWall.Seconds()), "target_rate_per_s": rate, "qualifying_per_s": 1,
-		"request_body_bytes": len(body), "response_body_bytes": len(body), "responses": responses, "non_2xx": non2xx, "client_skipped": skipped,
+		"request_body_bytes": len(body), "response_body_bytes": len(body), "responses": responses, "non_2xx": non2xx, "status_counts": statuses, "first_errors": e.errors, "client_skipped": skipped,
 		"dispatch_late_max_ms": lateMax, "achieved_rate_per_s": round2(float64(responses) / sendWall.Seconds()),
 		"client_latency_ms": percentiles(lat), "final_records": finals,
 		"observed_to_local_durable_ms": dp, "observed_to_local_durable_over_500ms": over, "per_minute": minutes, "per_10s": tenths, "slowest": slowest, "segment_events": segEvents,

@@ -131,6 +131,10 @@ type Stats struct {
 	// those that found the inspection memory budget exhausted.
 	Inspections        atomic.Int64
 	InspectionsRefused atomic.Int64
+	// CanceledArrivals counts HTTP/1 requests that arrived on a connection
+	// whose context net/http had already canceled (served, then the
+	// connection closed).
+	CanceledArrivals atomic.Int64
 }
 
 // Middleware wraps the upstream proxy.
@@ -351,6 +355,22 @@ func writeSentry(w http.ResponseWriter, status int, reason, policy string, revis
 func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	observed := time.Now().UTC()
 	m.Stats.Requests.Add(1)
+	canceledArrival := r.ProtoMajor == 1 && r.Context().Err() != nil
+	if canceledArrival {
+		// net/http cancels an HTTP/1 connection's context when any read on
+		// it fails, yet may keep serving the connection; a request then
+		// arrives already canceled though its client has just sent it.
+		// Serve it without that stale cancellation and (unless it upgrades
+		// the connection) close the connection after the response, so the
+		// next request starts on a fresh connection.
+		m.Stats.CanceledArrivals.Add(1)
+		conn := ""
+		if lm := listener.FromContext(r.Context()); lm != nil {
+			conn = lm.ConnID
+		}
+		m.log.Warn("request arrived on a canceled connection; serving it without that cancellation", "conn", conn)
+		r = r.WithContext(context.WithoutCancel(r.Context()))
+	}
 	pr := peerOf(r)
 	// Record what the client sent, then remove an h2c upgrade offer before
 	// anything (policy, upstream) sees the request, on every path.
@@ -358,6 +378,10 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var reqMods []string
 	if stripH2CUpgrade(r.Header) {
 		reqMods = append(reqMods, "removed_h2c_upgrade")
+	}
+	closeAfter := canceledArrival && r.Header.Get("Upgrade") == ""
+	if closeAfter {
+		w.Header().Set("Connection", "close")
 	}
 	// The gateway's own request ID, generated after the client's claims are
 	// preserved (in headers); reserved downstream fields are overwritten.
@@ -427,6 +451,9 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	m.Stats.Captured.Add(1)
 	capture := m.spool.TrackedCapture()
 	st := &txState{origin: contract.OriginUpstream}
+	if closeAfter {
+		st.respMods = append(st.respMods, "connection_close_after_canceled_arrival")
+	}
 	r = r.WithContext(context.WithValue(r.Context(), txKey, st))
 	declared := r.ContentLength
 	expectContinue := strings.EqualFold(r.Header.Get("Expect"), "100-continue")
