@@ -120,6 +120,25 @@ type GrantConstraints struct {
 	// MaxBodyInspectBytes (E02) bounds the body clause's max_inspect_bytes;
 	// absent or zero means body clauses are not allowed under this grant.
 	MaxBodyInspectBytes int64 `json:"max_body_inspect_bytes,omitempty" schema:"min=0;max=1048576"`
+	// E03 custody conditions (docs/e03-custody-contract.md section 9).
+	// Absent, each keeps the E01/E02 meaning. They are independent of any
+	// assessment's confidence.
+	//
+	// MaxArchivePendingSeconds: under local_durable, every cited record
+	// still pending or overdue must have waited for archive commitment no
+	// longer than this; active controls are withdrawn when it elapses.
+	MaxArchivePendingSeconds int `json:"max_archive_pending_seconds,omitempty" schema:"min=1;max=604800"`
+	// AllowArchiveOverdue false refuses citing overdue evidence (absent:
+	// true).
+	AllowArchiveOverdue *bool `json:"allow_archive_overdue,omitempty"`
+	// RequireCompleteCapture: every cited record must be a complete
+	// capture.
+	RequireCompleteCapture bool `json:"require_complete_capture,omitempty"`
+}
+
+// OverdueAllowed reports whether overdue evidence may be cited.
+func (c GrantConstraints) OverdueAllowed() bool {
+	return c.AllowArchiveOverdue == nil || *c.AllowArchiveOverdue
 }
 
 // Finality returns the evidence finality the grant requires.

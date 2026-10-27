@@ -452,7 +452,7 @@ silently gains a requirement.
 
 | Constraint | Values | Meaning |
 | --- | --- | --- |
-| `min_evidence_durability` | `local_durable` (existing default), `remote_committed` | `local_durable` permits acting on locally durable evidence before archive commitment. `remote_committed` waits for commitment and is refused before it with `evidence_durability` |
+| `min_evidence_durability` | `local_durable` (existing default), `remote_committed` | `local_durable` permits acting on locally durable evidence before archive commitment. `remote_committed` waits for commitment and is refused before it with `evidence_durability_insufficient` |
 | `max_archive_pending_seconds` (new) | 1–604800, optional | Under `local_durable`, every cited record still `pending` or `overdue` must have waited no longer than this |
 | `allow_archive_overdue` (new) | boolean, default true | `false` refuses citing `overdue` evidence |
 | `require_complete_capture` (new) | boolean, default false | Cited records must have `completeness: complete` |
@@ -735,3 +735,16 @@ in-place conversion.
     outcome `failed` for an allowed read that could not be served.
   - A local blob file missing from a record that was not evicted reads as
     `evidence_missing` (previously an integrity failure).
+- 2026-10-26 (SC-09):
+  - `require_complete_capture` refusals use the new code
+    `evidence_incomplete` (403). Custody refusals use
+    `evidence_durability_insufficient`.
+  - Pending age is measured from the record's latest queuing (custody
+    `queued_at`). A requeue or recovery restarts it.
+  - Revalidation is a control-lane work item per target
+    (`revalidate`), queued by every custody transition except a commitment
+    and by the earliest pending-age deadline of the target's kept controls.
+  - `action.reassessment_requested` is emitted for every platform
+    withdrawal during revalidation, whatever the reason (custody, grant
+    tightening, budgets), so the external agent always learns that its
+    control ended.

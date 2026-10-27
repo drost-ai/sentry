@@ -136,6 +136,7 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 	}
 	p.API.RegisterActions(p.Actions)
 	p.AddBackground(func(ctx context.Context) { p.Actions.RunExpiry(ctx, time.Second) })
+	p.AddBackground(p.Actions.RevalidationRunner().Run)
 	var verifier api.Verifier
 	if cfg.ProbeKeyFile != "" {
 		probeKey, err := seal.LoadKeyFile(cfg.Path(cfg.ProbeKeyFile))

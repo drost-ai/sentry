@@ -61,6 +61,8 @@ const (
 	ErrEvidenceMissing    ErrorCode = "evidence_missing"
 	ErrKeyUnavailable     ErrorCode = "key_unavailable"
 	ErrArchiveUnavailable ErrorCode = "archive_unavailable"
+	// ErrEvidenceIncomplete (E03): the grant requires complete captures.
+	ErrEvidenceIncomplete ErrorCode = "evidence_incomplete"
 	ErrInternal           ErrorCode = "internal_error"
 )
 
@@ -74,7 +76,7 @@ func StatusFor(code ErrorCode) int {
 	case ErrForbiddenRole, ErrNoGrant, ErrGrantScope, ErrGrantMismatch, ErrGrantRevoked, ErrGrantExpired,
 		ErrCapabilityNotGranted, ErrRawReadNotGranted, ErrTargetOutOfScope, ErrProtectedTarget,
 		ErrModeNotGranted, ErrDurationExceeded, ErrImpactExceeded, ErrImpactInsufficient,
-		ErrEvidenceStale, ErrEvidenceDurability, ErrEvidenceNotFinal, ErrOwnershipConflict, ErrActionsSuspended:
+		ErrEvidenceStale, ErrEvidenceDurability, ErrEvidenceNotFinal, ErrEvidenceIncomplete, ErrOwnershipConflict, ErrActionsSuspended:
 		return http.StatusForbidden
 	case ErrNotFound:
 		return http.StatusNotFound
@@ -119,7 +121,7 @@ func AllErrorCodes() []ErrorCode {
 		ErrImpactExceeded, ErrImpactInsufficient, ErrPreviewInvalid, ErrConcurrencyExceeded,
 		ErrRateExceeded, ErrModeNotGranted, ErrOwnershipConflict, ErrActionState,
 		ErrActionsSuspended, ErrCapabilityUnavailable, ErrUnavailable, ErrEvidenceIntegrity, ErrInternal, ErrRangeUnavailable, ErrEvidenceNotFinal,
-		ErrEvidenceExpired, ErrEvidenceMissing, ErrKeyUnavailable, ErrArchiveUnavailable,
+		ErrEvidenceExpired, ErrEvidenceMissing, ErrKeyUnavailable, ErrArchiveUnavailable, ErrEvidenceIncomplete,
 	}
 }
 

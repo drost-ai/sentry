@@ -1075,6 +1075,13 @@ func appendRevision(tx *store.Tx, c *Custody, state, transition, segmentID, reas
 			return err
 		}
 	}
+	if transition != contract.CustodyCommitted {
+		// Overdue, loss and requeuing can invalidate active controls citing
+		// the record (docs/e03-custody-contract.md section 9).
+		if err := work.Enqueue(tx, work.QueueRevalidate, work.LaneControl, c.Target, tx.Store().Now(), nil); err != nil {
+			return err
+		}
+	}
 	c.History = append(c.History, rev)
 	c.State = state
 	if err := tx.SetArchiveState(c.EvidenceID, state); err != nil {

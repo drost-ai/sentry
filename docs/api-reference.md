@@ -83,6 +83,7 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `duration_exceeded` | 403 |
 | `evidence_durability_insufficient` | 403 |
 | `evidence_expired` | 410 |
+| `evidence_incomplete` | 403 |
 | `evidence_integrity_failed` | 500 |
 | `evidence_missing` | 410 |
 | `evidence_not_final` | 403 |
@@ -184,6 +185,7 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `evidence.archive_s3` | evidence | unqualified | archive.adapter s3 through the AWS SDK for Go v2: If-None-Match creates with SHA-256 checksums, exact version IDs, multipart with per-part checksums and recorded upload IDs, adoption only of an identical object, writer/reader/deleter credentials, bucket preflight (versioning, lifecycle, Object Lock). Exercised against the test-only S3/KMS protocol fixture only; Amazon S3 itself needs provider qualification in an authorized AWS environment (SC-17). |
 | `evidence.key_provider_aws_kms` | evidence | unqualified | AWS KMS envelope provider (GenerateDataKey AES_256 / Decrypt with the unit binding as encryption context, DescribeKey preflight; denial, disabled keys and outages are key_unavailable with no fallback). Exercised through the AWS SDK against the test-only S3/KMS protocol fixture only; AWS KMS itself needs provider qualification in an authorized AWS environment (SC-17). |
 | `evidence.custody_status` | evidence | implemented | GET /v1/evidence/{id}/custody: capture, local durability, archive assurance, availability and appended history; GET /v1/custody lists overdue and confirmed_lost records. Overdue is never a loss; loss needs reconciled evidence; recovery appends history. Raw reads serve the same verified bytes locally or, after optional eviction, from the exact archived version, with distinct missing, expired, integrity, key and archive errors, all audited with their source. |
+| `actions.custody_conditions` | actions | implemented | Grant constraints max_archive_pending_seconds, allow_archive_overdue and require_complete_capture beside min_evidence_durability; confirmed_lost never qualifies. Active controls are revalidated on custody changes and pending-age deadlines; withdrawals emit action.reassessment_requested and recovery reinstates nothing. |
 | `evidence.retention` | evidence | unavailable | Opt-in scoped retention with dry-run plans, holds and deletion intents (E03 SC-10); not yet implemented: nothing is deleted by policy. |
 | `evidence.preservation` | evidence | unavailable | Incident/action preservation re-encrypted under independent payload keys (E03 SC-11); not yet implemented. |
 | `deployment.catalog_migration` | deployment | unavailable | Plan-bound bbolt to PostgreSQL copy migration into a separate destination (E03 SC-12); not yet implemented. |

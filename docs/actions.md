@@ -33,7 +33,7 @@ claim. Nothing the agent says can label its own predicate as low impact.
 | Grant covers the target, holds the action capability, allows the mode | `target_out_of_scope`, `capability_not_granted`, `mode_not_granted` |
 | Duration ≤ grant maximum (≥ 10 s) | `duration_exceeded` / schema |
 | Predicate clauses ≤ grant maximum; routes and handles resolve exactly on this target and field | `policy_invalid`, `predicate_unsupported` |
-| Citations are evidence of this target, meet the grant's durability class, newest within the grant's freshness window; a cited incident revision is current and contains a citation | `citation_invalid`, `evidence_durability_insufficient`, `evidence_stale`, `stale_revision` |
+| Citations are evidence of this target, meet the grant's durability class and custody conditions now ([custody conditions](#evidence-custody-conditions-e03)), newest within the grant's freshness window; a cited incident revision is current and contains a citation | `citation_invalid`, `evidence_durability_insufficient`, `evidence_incomplete`, `evidence_stale`, `stale_revision` |
 | Cited preview matches type, target and predicate digest and is unexpired | `preview_invalid` |
 | Impact is **recomputed now** (the stored preview is only a reference) | — |
 | Renewing or exempting another owner's control requires `action.release_others` | `ownership_conflict` |
@@ -160,7 +160,7 @@ beginning `authority changed:` and is never distributed again.
 | Owner principal active; grant current, active and within its validity window | principal, current grant revision |
 | Grant covers the target, holds the capability, allows the mode | current grant revision |
 | Requested duration ≤ `max_duration_seconds`; predicate clauses ≤ `max_predicate_conditions` | current grant revision |
-| Cited evidence meets `min_evidence_durability` and was within `max_evidence_age_seconds` at the original decision instant | current grant revision |
+| Cited evidence meets `min_evidence_durability` and the custody conditions as it is now, and was within `max_evidence_age_seconds` at the original decision instant | current grant revision, current custody |
 | Enforce deny: no explicit protected route/method or canary match; labeled benign matches ≤ grant maximum | **current** target configuration |
 | Enforce deny: baseline state allowed by `on_insufficient_baseline`; matched fraction (as measured at admission) ≤ `max_impact_fraction` | current grant revision |
 | Exemption to another owner's deny: the exemption's owner still holds `action.release_others` on the target (PF-12 R2-01) | any of the owner's effective grants, as at admission; the deny's current owner |
@@ -197,6 +197,39 @@ that merely overlaps it keeps applying everywhere else
 `TestNewlyProtectedRouteIsRestoredAtTheRunningGateway`,
 `TestGrantTighteningRemovesInstalledControl`,
 `TestGrantRevocationAndRevalidationReleaseControls`).
+
+### Evidence custody conditions (E03)
+
+Grants keep their E01/E02 meaning; E03 adds optional custody conditions
+(docs/e03-custody-contract.md section 9). They are independent of any
+assessment's confidence:
+
+| Constraint | Meaning |
+| --- | --- |
+| `min_evidence_durability: local_durable` (default) | Acting on locally durable evidence before archive commitment is allowed |
+| `min_evidence_durability: remote_committed` | Cited evidence must be `remote_committed`; before commitment the request is refused (`evidence_durability_insufficient`, "waits for archive commitment") |
+| `max_archive_pending_seconds` (1–604800) | Under `local_durable`, every cited record still `pending` or `overdue` must have waited no longer than this since it was queued |
+| `allow_archive_overdue: false` | Cited `overdue` evidence is refused |
+| `require_complete_capture: true` | Every cited record must be a complete capture (`evidence_incomplete`) |
+
+`confirmed_lost` evidence never satisfies any grant. Previews carry no
+citations, so these conditions apply at creation and renewal and to every
+active control afterwards. Two standing grants over the same locally
+durable evidence can lead to different outcomes without any per-action
+human step (`TestTwoGrantsOverTheSameLocalEvidence`).
+
+Active controls are revalidated by the `revalidator` worker (control lane,
+its own lease) when one of their target's records changes custody (overdue,
+lost, requeued, recovered), at the instant a kept control's pending-age
+bound would lapse, and, as before, inside grant revisions and revocations.
+A control whose conditions no longer hold is withdrawn through the
+revocation path (`actor: platform`, the reason recorded), and an
+`action.reassessment_requested` event (`action_id`, `owner`, `grant_id`,
+`reason`, `evidence_ids`) tells the external agent. Recovery never
+reinstates a withdrawn, revoked or expired control and never changes an
+expiry; new action needs a new request under current authority
+(`TestCustodyChangesWithdrawControlsWithoutResurrection`,
+`TestTightenedGrantWithdrawsOnCustody`, `TestCompleteCaptureCondition`).
 
 ## Operator recovery (admin)
 

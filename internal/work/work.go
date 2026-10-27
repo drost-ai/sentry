@@ -32,6 +32,11 @@ const (
 	bucketLeases = "work_leases" // name -> Lease
 )
 
+// QueueRevalidate holds targets whose active controls must be revalidated
+// (control lane): written by custody changes and pending-age deadlines,
+// consumed by the action service.
+const QueueRevalidate = "revalidate"
+
 // Lanes separate control work (verification, revalidation, custody
 // reconciliation, gaps) from bulk work (archival, retention), so a bulk
 // backlog never delays control work.

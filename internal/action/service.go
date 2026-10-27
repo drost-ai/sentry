@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/drost-ai/sentry/internal/archive"
 	"github.com/drost-ai/sentry/internal/auth"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/detect"
@@ -862,6 +863,9 @@ func (s *Service) authorize(tx *store.Tx, p contract.Principal, rec *actionRecor
 	if _, err := s.bumpSet(tx, req.Target, ch); err != nil {
 		return deny(err)
 	}
+	if err := s.scheduleCustodyDeadline(tx, req.Target, []*actionRecord{rec}, now); err != nil {
+		return deny(err)
+	}
 	return nil
 }
 
@@ -920,18 +924,19 @@ func hasReleaseOthers(tx *store.Tx, p contract.Principal, target string, now tim
 // incident is cited, that its exact revision is current and contains a cited
 // observation.
 func (s *Service) checkCitations(tx *store.Tx, grant contract.Grant, req *contract.ActionRequest, now time.Time) *contract.APIError {
-	if apiErr := checkEvidence(tx, grant, req, now); apiErr != nil {
+	if apiErr := checkEvidence(tx, grant, req, now, now); apiErr != nil {
 		return apiErr
 	}
 	return checkIncident(tx, req)
 }
 
 // checkEvidence validates cited evidence against the grant: same target,
-// the grant's durability class, and freshness at the decision instant at.
-// Revalidation repeats it with the original decision instant, so a grant
-// that now demands fresher or more durable evidence constrains controls
-// already authorized.
-func checkEvidence(tx *store.Tx, grant contract.Grant, req *contract.ActionRequest, at time.Time) *contract.APIError {
+// the grant's durability and custody conditions as they hold now, and
+// freshness at the decision instant at. Revalidation repeats it with the
+// original decision instant, so a grant that now demands fresher or more
+// durable evidence, or evidence whose custody weakened, constrains
+// controls already authorized.
+func checkEvidence(tx *store.Tx, grant contract.Grant, req *contract.ActionRequest, at, now time.Time) *contract.APIError {
 	var newest time.Time
 	for _, id := range req.Citations.EvidenceIDs {
 		obs, found, err := tx.Observation(id)
@@ -944,15 +949,11 @@ func checkEvidence(tx *store.Tx, grant contract.Grant, req *contract.ActionReque
 		if openEvidence(tx, obs) && grant.Constraints.Finality() != "open" {
 			return contract.Errorf(contract.ErrEvidenceNotFinal, "cited evidence belongs to a transaction that is still open; the grant requires final evidence (min_evidence_finality: open allows it)").WithDetail("evidence_id", id)
 		}
-		switch grant.Constraints.MinEvidenceDurability {
-		case "remote_committed":
-			if obs.Durability.Archive != "remote_committed" {
-				return contract.Errorf(contract.ErrEvidenceDurability, "the grant requires remotely archived evidence; this evidence is %s (no archive exists in this profile)", obs.Durability.Archive)
-			}
-		default:
-			if obs.Durability.State != contract.DurabilityLocalDurable {
-				return contract.Errorf(contract.ErrEvidenceDurability, "cited evidence is not local_durable")
-			}
+		if grant.Constraints.RequireCompleteCapture && obs.Completeness.Status != contract.CompletenessComplete {
+			return contract.Errorf(contract.ErrEvidenceIncomplete, "the grant requires complete captures; this evidence is %s", obs.Completeness.Status).WithDetail("evidence_id", id)
+		}
+		if apiErr := checkCustody(tx, grant.Constraints, obs, now); apiErr != nil {
+			return apiErr.WithDetail("evidence_id", id)
 		}
 		if obs.ObservedAt.After(newest) {
 			newest = obs.ObservedAt
@@ -962,6 +963,56 @@ func checkEvidence(tx *store.Tx, grant contract.Grant, req *contract.ActionReque
 		return contract.Errorf(contract.ErrEvidenceStale, "newest cited evidence is older than the grant's %ds", grant.Constraints.MaxEvidenceAgeSeconds)
 	}
 	return nil
+}
+
+// checkCustody applies the grant's durability and custody conditions to
+// one cited record as it is now (docs/e03-custody-contract.md section 9).
+// confirmed_lost evidence never qualifies.
+func checkCustody(tx *store.Tx, c contract.GrantConstraints, obs contract.Observation, now time.Time) *contract.APIError {
+	state := obs.Durability.Archive
+	if state == contract.ArchiveLost {
+		return contract.Errorf(contract.ErrEvidenceDurability, "cited evidence is confirmed_lost; it never satisfies a grant")
+	}
+	if c.MinEvidenceDurability == contract.ArchiveCommitted {
+		switch state {
+		case contract.ArchiveCommitted:
+			return nil
+		case contract.ArchiveLocalOnly, "":
+			return contract.Errorf(contract.ErrEvidenceDurability, "the grant requires remotely archived evidence; this evidence is local_only (no archive exists in this profile)")
+		}
+		return contract.Errorf(contract.ErrEvidenceDurability, "the grant requires remotely archived evidence; this evidence is %s and waits for archive commitment", state)
+	}
+	if obs.Durability.State != contract.DurabilityLocalDurable {
+		return contract.Errorf(contract.ErrEvidenceDurability, "cited evidence is not local_durable")
+	}
+	if state == contract.ArchiveOverdue && !c.OverdueAllowed() {
+		return contract.Errorf(contract.ErrEvidenceDurability, "cited evidence is overdue for archive commitment; the grant does not accept overdue evidence")
+	}
+	if c.MaxArchivePendingSeconds > 0 && (state == contract.ArchivePending || state == contract.ArchiveOverdue) {
+		since, err := pendingSince(tx, obs)
+		if err != nil {
+			return contract.Errorf(contract.ErrInternal, "custody lookup failed")
+		}
+		if waited := now.Sub(since); waited > time.Duration(c.MaxArchivePendingSeconds)*time.Second {
+			return contract.Errorf(contract.ErrEvidenceDurability, "cited evidence has waited %s for archive commitment; the grant allows %ds", waited.Round(time.Second), c.MaxArchivePendingSeconds)
+		}
+	}
+	return nil
+}
+
+// pendingSince is when a pending record was (last) queued for archival.
+func pendingSince(tx *store.Tx, obs contract.Observation) (time.Time, error) {
+	a, _, found, err := archive.CustodyView{}.Custody(tx, obs.EvidenceID)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if found && a.QueuedAt != nil {
+		return *a.QueuedAt, nil
+	}
+	if obs.Durability.LocalDurable != nil {
+		return *obs.Durability.LocalDurable, nil
+	}
+	return obs.ObservedAt, nil
 }
 
 // openEvidence reports whether an observation is semantically partial: an

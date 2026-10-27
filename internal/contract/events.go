@@ -25,13 +25,17 @@ const (
 	// EventCustodyChanged (E03) records a change of a record's archive
 	// assurance or availability; it is never a new observation.
 	EventCustodyChanged = "custody.changed"
+	// EventReassessmentRequested (E03) tells the external agent that the
+	// platform withdrew one of its active controls because the control's
+	// authority or evidence conditions no longer hold.
+	EventReassessmentRequested = "action.reassessment_requested"
 )
 
 // EventTypes lists every type in a stable order.
 var EventTypes = []string{
 	EventObservationRecorded, EventCaptureGap, EventIncidentRevised, EventEscalationRaised,
 	EventAssessmentRecorded, EventActionTransitioned, EventPolicySetChanged, EventGrantChanged,
-	EventCoverageChanged, EventCustodyChanged,
+	EventCoverageChanged, EventCustodyChanged, EventReassessmentRequested,
 }
 
 // Subject identifies what an event is about.
@@ -117,6 +121,15 @@ type CustodyRevision struct {
 	At         time.Time `json:"at"`
 	SegmentID  string    `json:"segment_id,omitempty" schema:"pattern=^sg_[a-z2-7]{26}$"`
 	Reason     string    `json:"reason,omitempty" schema:"maxLength=256"`
+}
+
+// ReassessmentEventData is carried by action.reassessment_requested.
+type ReassessmentEventData struct {
+	ActionID    string   `json:"action_id" schema:"pattern=^ac_[a-z2-7]{26}$"`
+	Owner       string   `json:"owner" schema:"pattern=^pr_[a-z2-7]{26}$"`
+	GrantID     string   `json:"grant_id,omitempty" schema:"pattern=^gr_[a-z2-7]{26}$"`
+	Reason      string   `json:"reason" schema:"maxLength=256"`
+	EvidenceIDs []string `json:"evidence_ids" schema:"maxItems=64;itemPattern=^ev1_[0-9a-f]{32}$"`
 }
 
 // CustodyEventData is carried by custody.changed events.
