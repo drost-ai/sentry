@@ -126,3 +126,10 @@ type Batch struct {
 type BatchWriter interface {
 	WriteBatch(Batch) error
 }
+
+// BatchReader is implemented by transactions that read many keys of one
+// bucket in one round trip. The result holds the keys that exist; callers
+// fall back to Get.
+type BatchReader interface {
+	GetMany(bucket string, keys [][]byte) (map[string][]byte, error)
+}

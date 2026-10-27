@@ -331,6 +331,13 @@ func New(st *store.Store, cfg Config, writer, reader objstore.Store, kp keys.Pro
 	if log == nil {
 		log = slog.Default()
 	}
+	// Extend reads each committed record's custody row and queue items:
+	// read them for a whole batch at once (PostgreSQL).
+	st.AddPrefetcher(func(tx *store.Tx, ids []string) {
+		tx.Prefetch(bucketCustody, ids)
+		work.Prefetch(tx, QueueCustody, ids)
+		work.Prefetch(tx, QueueRecords, ids)
+	})
 	return &Archiver{st: st, cfg: cfg, writer: writer, reader: reader, keys: kp, log: log, owner: "archiver/" + contract.NewID("wk"), wake: make(chan struct{}, 1)}, nil
 }
 
@@ -562,6 +569,12 @@ func (a *Archiver) claim(lease work.Lease, target, class string, items []work.It
 			return err
 		}
 		seg := Segment{ID: id, Target: target, Class: class, State: StateBuilding, ObjectKey: "seg/" + id + ".dsa", ManifestKey: "manifests/" + id + ".json", CreatedAt: a.st.Now()}
+		keys := make([]string, len(items))
+		for i, it := range items {
+			keys[i] = it.Key
+		}
+		work.Prefetch(tx, QueueRecords, keys)
+		tx.Prefetch(bucketCustody, keys)
 		for _, it := range items {
 			seg.Entries = append(seg.Entries, it.Key)
 			if err := work.Complete(tx, it); err != nil {
@@ -1100,6 +1113,11 @@ func (a *Archiver) commit(ctx context.Context, lease work.Lease, seg *Segment) e
 		if err := tx.Delete(bucketActive, cur.ID); err != nil {
 			return err
 		}
+		// One catalog round trip each for the rows every record touches,
+		// instead of one per row (PostgreSQL): a segment holds thousands.
+		tx.Prefetch(bucketCustody, cur.Entries)
+		tx.PrefetchObservations(cur.Entries)
+		work.Prefetch(tx, QueueCustody, cur.Entries)
 		for _, ev := range cur.Entries {
 			c, err := GetCustody(tx, ev)
 			if err != nil {

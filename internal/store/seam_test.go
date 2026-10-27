@@ -490,3 +490,80 @@ func TestJournalOrderUnderConcurrentCommitsAndFailures(t *testing.T) {
 	}
 	t.Logf("%d events from %d writers (%s)", n, writers, s.Catalog().Kind)
 }
+
+// SC-14: the transaction's read cache never hides the transaction's own
+// writes, deletes or savepoint rollbacks, caches absent keys correctly,
+// and stops caching past its bound without changing results.
+func TestReadCacheKeepsOverlaySemantics(t *testing.T) {
+	s := newEnv(t).open(t, nil)
+	defer s.Close()
+	s.Update(func(tx *Tx) error { return tx.PutRaw("rc", "k", []byte("committed")) })
+	err := s.Update(func(tx *Tx) error {
+		get := func(k string) string { return string(tx.GetRaw("rc", k)) }
+		if get("k") != "committed" || get("k") != "committed" {
+			return errors.New("committed value")
+		}
+		tx.PutRaw("rc", "k", []byte("mine"))
+		if get("k") != "mine" {
+			return errors.New("own write hidden by the cache")
+		}
+		sp := tx.Savepoint()
+		tx.Delete("rc", "k")
+		if tx.GetRaw("rc", "k") != nil {
+			return errors.New("own delete hidden by the cache")
+		}
+		tx.RollbackTo(sp)
+		if get("k") != "mine" {
+			return errors.New("rollback to the savepoint not seen")
+		}
+		if tx.GetRaw("rc", "absent") != nil {
+			return errors.New("absent key")
+		}
+		tx.PutRaw("rc", "absent", []byte("now"))
+		if get("absent") != "now" {
+			return errors.New("a cached absence hid a later write")
+		}
+		for i := 0; i < maxCachedReads+10; i++ {
+			tx.GetRaw("rc", fmt.Sprintf("other-%d", i))
+		}
+		if get("k") != "mine" || get("absent") != "now" || tx.GetRaw("rc", "other-1") != nil {
+			return errors.New("results changed past the cache bound")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.View(func(tx *Tx) error {
+		if string(tx.GetRaw("rc", "k")) != "mine" || string(tx.GetRaw("rc", "absent")) != "now" {
+			t.Fatal("committed values")
+		}
+		return nil
+	})
+}
+
+// SC-14: Prefetch (one round trip on PostgreSQL, nothing on bbolt) leaves
+// every read's result unchanged: present, absent and already-written keys.
+func TestPrefetchKeepsReads(t *testing.T) {
+	s := newEnv(t).open(t, nil)
+	defer s.Close()
+	s.Update(func(tx *Tx) error {
+		tx.PutRaw("pf", "a", []byte("1"))
+		return tx.PutRaw("pf", "b", []byte("2"))
+	})
+	err := s.Update(func(tx *Tx) error {
+		tx.PutRaw("pf", "b", []byte("mine"))
+		tx.Prefetch("pf", []string{"a", "b", "missing"})
+		if string(tx.GetRaw("pf", "a")) != "1" || string(tx.GetRaw("pf", "b")) != "mine" || tx.GetRaw("pf", "missing") != nil {
+			return errors.New("prefetched reads differ")
+		}
+		tx.PutRaw("pf", "missing", []byte("later"))
+		if string(tx.GetRaw("pf", "missing")) != "later" {
+			return errors.New("a prefetched absence hid a later write")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

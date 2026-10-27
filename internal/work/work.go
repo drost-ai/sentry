@@ -109,6 +109,16 @@ func Enqueue(tx *store.Tx, queue, lane, key string, due time.Time, payload any) 
 	return tx.PutRaw(bucketDue, dueKey(queue, it.DueAt, key), nil)
 }
 
+// Prefetch reads the items of keys in queue in one catalog round trip
+// where the backend can (store.Tx.Prefetch).
+func Prefetch(tx *store.Tx, queue string, keys []string) {
+	ik := make([]string, len(keys))
+	for i, k := range keys {
+		ik[i] = itemKey(queue, k)
+	}
+	tx.Prefetch(bucketItems, ik)
+}
+
 // Get returns the item for (queue, key).
 func Get(tx *store.Tx, queue, key string) (*Item, error) {
 	var it Item

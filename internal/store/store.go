@@ -130,9 +130,12 @@ type Store struct {
 	ownerPending bool
 	leases       blobLeases
 	group        grouper
-	cold         ColdReader
-	preserved    PreservedReader
-	restoreGen   atomic.Int64
+	// prefetchers read, at the start of a record batch's transaction, the
+	// rows their projections will read for those records (AddPrefetcher).
+	prefetchers []func(*Tx, []string)
+	cold        ColdReader
+	preserved   PreservedReader
+	restoreGen  atomic.Int64
 }
 
 // ErrLocked is returned when another process owns the catalog.

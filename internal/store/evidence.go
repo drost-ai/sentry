@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/drost-ai/sentry/internal/catalog"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/seal"
 )
@@ -345,12 +346,14 @@ type CommitResult struct {
 // own writes and is reported in its result; any other failure fails the
 // whole call and commits nothing. The results are returned only after the
 // transaction is durable.
+// prepared is a record of a batch ready to commit (or its error).
+type prepared struct {
+	evidenceID, digestMAC string
+	canonical             []byte
+	err                   error
+}
+
 func (s *Store) CommitRecords(b ProducerBinding, recs []*contract.ProducerRecord, project Projector) ([]CommitResult, error) {
-	type prepared struct {
-		evidenceID, digestMAC string
-		canonical             []byte
-		err                   error
-	}
 	preps := make([]prepared, len(recs))
 	for i, rec := range recs {
 		switch {
@@ -368,6 +371,7 @@ func (s *Store) CommitRecords(b ProducerBinding, recs []*contract.ProducerRecord
 	}
 	results := make([]CommitResult, len(recs))
 	err := s.UpdateGrouped(func(tx *Tx) error {
+		tx.prefetchCommit(recs, preps)
 		for i, rec := range recs {
 			results[i] = CommitResult{}
 			if preps[i].err != nil {
@@ -400,6 +404,49 @@ func (s *Store) CommitRecords(b ProducerBinding, recs []*contract.ProducerRecord
 		}
 	}
 	return results, nil
+}
+
+// AddPrefetcher registers fn to read, at the start of a record batch's
+// transaction, the rows a projection will read for the batch's evidence
+// IDs (Tx.Prefetch). Register before records are committed.
+func (s *Store) AddPrefetcher(fn func(tx *Tx, evidenceIDs []string)) {
+	s.prefetchers = append(s.prefetchers, fn)
+}
+
+// prefetchCommit reads the rows committing the batch will read, a few
+// round trips for the whole batch instead of several per record where the
+// backend reads in batches (PostgreSQL); elsewhere it does nothing.
+func (t *Tx) prefetchCommit(recs []*contract.ProducerRecord, preps []prepared) {
+	if _, ok := t.btx.(catalog.BatchReader); !ok {
+		return
+	}
+	var ids, staged, txs []string
+	for i, rec := range recs {
+		if preps[i].err != nil {
+			continue
+		}
+		ids = append(ids, preps[i].evidenceID)
+		for _, p := range []string{contract.PartRequestBody, contract.PartResponseBody, contract.PartUpgradeClient, contract.PartUpgradeServer} {
+			staged = append(staged, stagedKey(preps[i].evidenceID, p))
+		}
+		if rec.HTTP != nil && rec.HTTP.RequestID != "" {
+			txs = append(txs, txKey(rec.Identity.Target, rec.HTTP.RequestID))
+		}
+	}
+	t.Prefetch(bucketRecords, ids)
+	t.Prefetch(bucketStaged, staged)
+	t.Prefetch(bucketTransactions, txs)
+	var blobs []string
+	for _, k := range staged {
+		var sb stagedBlob
+		if raw := t.reads[bucketStaged][k]; raw != nil && json.Unmarshal(raw, &sb) == nil {
+			blobs = append(blobs, sb.BlobID)
+		}
+	}
+	t.Prefetch(bucketBlobs, blobs)
+	for _, fn := range t.s.prefetchers {
+		fn(t, ids)
+	}
 }
 
 // commitRecord publishes one record inside tx (see CommitRecords).

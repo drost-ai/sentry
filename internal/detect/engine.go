@@ -243,6 +243,15 @@ func (d *Detector) ProcessAvailable() (int, error) {
 		if tx.Checkpoint(checkpointName) != checkpoint {
 			return fmt.Errorf("detector checkpoint moved concurrently")
 		}
+		// Custody changes arrive by the thousand when a segment commits:
+		// read their incident links in one round trip (PostgreSQL).
+		var custody []string
+		for _, st := range inputs {
+			if st.custody != "" {
+				custody = append(custody, st.custody)
+			}
+		}
+		tx.Prefetch(bucketByEvidence, custody)
 		for _, st := range inputs {
 			if st.custody != "" {
 				if err := d.custodyChanged(tx, st.custody); err != nil {

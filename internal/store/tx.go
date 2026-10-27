@@ -26,7 +26,18 @@ type Tx struct {
 	appended bool
 	onCommit []func()
 	err      error
+	// reads caches the backend's value of each key read in this
+	// transaction (nil: absent). The backend does not change under a
+	// transaction and every write goes to the overlay first, so a key read
+	// again costs no backend read (on PostgreSQL, a round trip each; a
+	// batch commit reads the same epoch, target and queue rows per record).
+	reads  map[string]map[string][]byte
+	nreads int
 }
+
+// maxCachedReads bounds a transaction's read cache: long scans (index
+// validation, backups) read many distinct keys once each and gain nothing.
+const maxCachedReads = 4096
 
 // overlay holds a transaction's uncommitted writes and counters.
 type overlay struct {
@@ -144,13 +155,68 @@ func (t *Tx) GetRaw(bucket, key string) []byte {
 	if t.err != nil {
 		return nil
 	}
+	if v, ok := t.reads[bucket][key]; ok {
+		return v
+	}
 	v, err := t.btx.Get(bucket, []byte(key))
 	if err != nil {
 		t.fail(err)
 		return nil
 	}
+	if t.nreads < maxCachedReads {
+		if t.reads == nil {
+			t.reads = map[string]map[string][]byte{}
+		}
+		if t.reads[bucket] == nil {
+			t.reads[bucket] = map[string][]byte{}
+		}
+		t.reads[bucket][key] = v
+		t.nreads++
+	}
 	return v
 }
+
+// Prefetch reads the given keys of bucket in one backend round trip where
+// the backend can (PostgreSQL) and keeps them in the transaction's read
+// cache, so the reads that follow cost nothing; elsewhere it does nothing.
+// It is for a transaction about to read many known keys (a segment's
+// records); it is not bounded by the cache's limit on incidental reads.
+func (t *Tx) Prefetch(bucket string, keys []string) {
+	br, ok := t.btx.(catalog.BatchReader)
+	if !ok || t.err != nil || len(keys) == 0 {
+		return
+	}
+	var want [][]byte
+	for _, k := range keys {
+		if _, written := t.ov.writes[bucket][k]; written {
+			continue
+		}
+		if _, cached := t.reads[bucket][k]; cached {
+			continue
+		}
+		want = append(want, []byte(k))
+	}
+	if len(want) == 0 {
+		return
+	}
+	got, err := br.GetMany(bucket, want)
+	if err != nil {
+		t.fail(err)
+		return
+	}
+	if t.reads == nil {
+		t.reads = map[string]map[string][]byte{}
+	}
+	if t.reads[bucket] == nil {
+		t.reads[bucket] = map[string][]byte{}
+	}
+	for _, k := range want {
+		t.reads[bucket][string(k)] = got[string(k)] // nil: absent
+	}
+}
+
+// PrefetchObservations prefetches the observation rows of evidenceIDs.
+func (t *Tx) PrefetchObservations(evidenceIDs []string) { t.Prefetch(bucketObservations, evidenceIDs) }
 
 // Put stores v as JSON.
 func (t *Tx) Put(bucket, key string, v any) error {

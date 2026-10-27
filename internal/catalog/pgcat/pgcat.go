@@ -503,6 +503,33 @@ func (t *ptx) Get(bucket string, key []byte) ([]byte, error) {
 	return v, nil
 }
 
+// GetMany reads the given keys of bucket in one round trip.
+func (t *ptx) GetMany(bucket string, keys [][]byte) (map[string][]byte, error) {
+	out := make(map[string][]byte, len(keys))
+	if len(keys) == 0 {
+		return out, nil
+	}
+	rows, err := t.tx.Query(t.ctx, "SELECT key, value FROM "+t.b.quoted+".catalog_entries WHERE bucket = $1 AND key = ANY($2::bytea[])", bucket, keys)
+	if err != nil {
+		return nil, t.failed("get many", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k, v []byte
+		if err := rows.Scan(&k, &v); err != nil {
+			return nil, t.failed("get many", err)
+		}
+		if v == nil {
+			v = []byte{}
+		}
+		out[string(k)] = v
+	}
+	if err := rows.Err(); err != nil {
+		return nil, t.failed("get many", err)
+	}
+	return out, nil
+}
+
 func (t *ptx) Put(bucket string, key, value []byte) error {
 	if !t.writable {
 		return catalog.ErrReadOnly
