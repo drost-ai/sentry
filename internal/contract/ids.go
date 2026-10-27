@@ -249,6 +249,11 @@ func DecodeCursor(installation string, generation int, s string) (Cursor, error)
 	if len(parts) != 3 || parts[0] != "c1" || len(parts[1]) != 8 || len(parts[2]) != 16 {
 		return Cursor{}, ErrMalformedCursor
 	}
+	// Only the encoding Encode produces (lowercase hex) is accepted: one
+	// position has one cursor string.
+	if strings.ToLower(parts[2]) != parts[2] {
+		return Cursor{}, ErrMalformedCursor
+	}
 	seq, err := strconv.ParseUint(parts[2], 16, 64)
 	if err != nil {
 		return Cursor{}, ErrMalformedCursor

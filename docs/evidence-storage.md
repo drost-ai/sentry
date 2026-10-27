@@ -268,6 +268,17 @@ platform on a PostgreSQL 17 database:
     every write appends to the journal, so concurrent writers would mostly
     retry each other. Throughput comes from batching, not parallel writers.
   - Reads run `REPEATABLE READ READ ONLY` concurrently with the writer.
+  - Writes are buffered by the transaction and sent in one statement per
+    kind at commit. Reads go to the server, so a transaction caches what it
+    read (up to 4,096 keys; never in place of its own writes) and the
+    transactions that read many known rows read them in one statement
+    each (`Tx.Prefetch`): a record batch's record, staged-blob, blob,
+    transaction, custody and queue rows; a segment commit's custody,
+    observation and queue rows; the detector's incident links for a batch
+    of custody changes. Measured on the Linux reference (SC-14): at 100
+    requests/s the single writer was otherwise held by about one round
+    trip per row, and observed -> local_durable p95 fell from 462 ms to
+    171 ms.
   - The journal stays gap-free in commit order
     (`TestJournalOrderUnderConcurrentCommitsAndFailures` runs on both
     backends).
