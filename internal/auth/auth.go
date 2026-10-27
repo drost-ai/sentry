@@ -493,7 +493,7 @@ type Scope struct {
 // LoadScope computes the effective grants of p at now.
 func LoadScope(tx *store.Tx, p contract.Principal, now time.Time) (Scope, error) {
 	scope := Scope{Principal: p, At: now, Grants: []contract.Grant{}}
-	if p.Role != contract.RoleReader && p.Role != contract.RoleDefender {
+	if p.Role != contract.RoleReader && p.Role != contract.RoleDefender && p.Role != contract.RoleCustodian {
 		return scope, nil
 	}
 	all, err := GrantsFor(tx, p.PrincipalID)

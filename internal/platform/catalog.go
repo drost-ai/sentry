@@ -99,7 +99,7 @@ func OpenStore(cfg *Config, logger *slog.Logger) (*store.Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	st, err := store.Open(store.Options{Dir: cfg.Path(cfg.StateDir), KeyFile: cfg.Path(cfg.KeyFile), Installation: cfg.Installation, JournalRetention: cfg.JournalRetention, Catalog: db})
+	st, err := store.Open(store.Options{Dir: cfg.Path(cfg.StateDir), KeyFile: cfg.Path(cfg.KeyFile), Installation: cfg.Installation, JournalRetention: cfg.JournalRetention, Catalog: db, Clock: cfg.Clock})
 	if err != nil && db != nil {
 		db.Close()
 	}

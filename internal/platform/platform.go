@@ -22,6 +22,7 @@ import (
 	"github.com/drost-ai/sentry/internal/detect"
 	"github.com/drost-ai/sentry/internal/features"
 	"github.com/drost-ai/sentry/internal/ingest"
+	"github.com/drost-ai/sentry/internal/retention"
 	"github.com/drost-ai/sentry/internal/seal"
 	"github.com/drost-ai/sentry/internal/store"
 	"github.com/drost-ai/sentry/internal/verify"
@@ -40,7 +41,9 @@ type Platform struct {
 	Actions  *action.Service
 	Verifier *verify.Verifier
 	Archive  *ArchiveRuntime
-	Log      *slog.Logger
+	// Retention administers retention policies and holds (E03).
+	Retention *retention.Service
+	Log       *slog.Logger
 
 	background  []func(ctx context.Context)
 	extraHealth func(targets []string, all bool) []contract.ComponentHealth
@@ -137,6 +140,16 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 	p.API.RegisterActions(p.Actions)
 	p.AddBackground(func(ctx context.Context) { p.Actions.RunExpiry(ctx, time.Second) })
 	p.AddBackground(p.Actions.RevalidationRunner().Run)
+	var retArchive *retention.Archive
+	if p.Archive != nil {
+		retArchive = &retention.Archive{Writer: p.Archive.Writer, Deleter: p.Archive.Deleter}
+		if cfg.Archive.S3 != nil {
+			retArchive.Bucket, retArchive.Prefix = cfg.Archive.S3.Bucket, cfg.Archive.S3.Prefix
+		}
+	}
+	p.Retention = retention.New(st, retArchive, logger)
+	p.AddBackground(p.Retention.Runner().Run)
+	p.API.RegisterRetention(p.Retention)
 	var verifier api.Verifier
 	if cfg.ProbeKeyFile != "" {
 		probeKey, err := seal.LoadKeyFile(cfg.Path(cfg.ProbeKeyFile))

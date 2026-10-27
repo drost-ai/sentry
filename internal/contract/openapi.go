@@ -51,6 +51,9 @@ var PublishedSchemas = map[string]any{
 	"producer-batch.v1.schema.json":         ProducerBatch{},
 	"producer-batch-receipt.v1.schema.json": ProducerBatchReceipt{},
 	"custody-status.v1.schema.json":         CustodyStatus{},
+	"retention-policy.v1.schema.json":       RetentionPolicySpec{},
+	"retention-plan.v1.schema.json":         RetentionPlan{},
+	"hold.v1.schema.json":                   Hold{},
 }
 
 // StandaloneSchema returns the published schema document for a file name.
@@ -72,6 +75,8 @@ var pathParamSchemas = map[string]schema.Schema{
 	"part":           {"type": "string", "enum": []any{PartRequestBody, PartResponseBody, PartUpgradeClient, PartUpgradeServer}},
 	"request_id":     {"type": "string", "pattern": RequestIDPattern},
 	"restoration_id": {"type": "string", "pattern": RestorationIDPattern},
+	"plan_id":        {"type": "string", "pattern": RetentionPlanPattern},
+	"hold_id":        {"type": "string", "pattern": HoldIDPattern},
 }
 
 // PathParams returns the {param} names of a route path in order.

@@ -102,7 +102,10 @@ func (a *Archiver) Reconcile(ctx context.Context, lease work.Lease, it work.Item
 		if err != nil {
 			return err
 		}
-		if c == nil {
+		if tomb, err := tx.RecordTombstone(it.Key); err != nil {
+			return err
+		} else if c == nil || tomb != nil {
+			// Expired by retention: nothing is lost.
 			return work.Complete(tx, *cur)
 		}
 		switch c.State {
@@ -272,6 +275,21 @@ func (a *Archiver) Runners() []*work.Runner {
 		out = append(out, &work.Runner{Store: a.st, Name: EvictorLease, Owner: "evictor/" + contract.NewID("wk"), Queue: QueueEvict, Handle: a.Evict, Log: a.log})
 	}
 	return out
+}
+
+// DeleteCustody removes a record's custody row and exception index entry
+// with its derived history (retention).
+func DeleteCustody(tx *store.Tx, evidenceID string) error {
+	c, err := GetCustody(tx, evidenceID)
+	if err != nil || c == nil {
+		return err
+	}
+	if exceptional(c.State) {
+		if err := tx.Delete(bucketExceptions, exceptionKey(c.Target, c.State, c.EvidenceID)); err != nil {
+			return err
+		}
+	}
+	return tx.Delete(bucketCustody, evidenceID)
 }
 
 // CustodyView reads custody rows for the public custody routes (it needs

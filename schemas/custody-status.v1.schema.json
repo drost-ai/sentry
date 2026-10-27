@@ -70,6 +70,10 @@
     "CustodyAvailability": {
       "additionalProperties": false,
       "properties": {
+        "expired_at": {
+          "format": "date-time",
+          "type": "string"
+        },
         "local_copy": {
           "type": "boolean"
         },

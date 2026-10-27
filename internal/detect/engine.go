@@ -536,8 +536,11 @@ func weakestArchive(tx *store.Tx, evidence []string) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		if !found {
+			continue // expired derived history: no assurance to weigh
+		}
 		state := contract.ArchiveLocalOnly
-		if found && obs.Durability.Archive != "" {
+		if obs.Durability.Archive != "" {
 			state = obs.Durability.Archive
 		}
 		if r, ok := archiveRank[state]; ok && (weakest == "" || r < archiveRank[weakest]) {

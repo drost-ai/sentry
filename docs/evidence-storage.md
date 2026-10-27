@@ -621,7 +621,7 @@ counts an evicted record as matched and indeterminate.
 | --- | --- | --- |
 | Not in the caller's scope | 404 | `not_found` |
 | No raw-read capability | 403 | `raw_read_not_granted` |
-| Expired by retention | 410 | `evidence_expired` (SC-10) |
+| Expired by retention | 410 | `evidence_expired` |
 | Required copy missing or lost | 410 | `evidence_missing` |
 | Integrity failure | 500 | `evidence_integrity_failed` |
 | Key provider unavailable or denied | 503 | `key_unavailable` |
@@ -643,6 +643,92 @@ Tests:
   `TestPublicReadAfterRecoveredLoss` and
   `TestIncidentAssuranceFollowsCustody`: the same through the public API,
   with audit sources, cross-scope and wrong-role denials.
+
+## Retention and holds (E03)
+
+Deletion is off until a **custodian** applies a retention policy for a
+target (`internal/retention`). `custodian` is a principal role whose grants
+carry only `retention.administer` and `evidence.hold`, so retention
+administration stays apart from raw reads and agent actions. Defenders may
+hold `evidence.hold`; nobody else may administer retention.
+
+1. **Plan.** `POST /v1/retention/plans` (`drost.sentry.retention-plan.v1`)
+   is a dry run. The policy (`drost.sentry.retention-policy.v1`) has:
+   - `raw_seconds` and `derived_seconds`, each 60 s to 10 years (evaluation
+     presets 7 and 30 days), with derived at least raw;
+   - `enabled`;
+   - `scope`: installation, catalog ID, archive bucket and prefix.
+
+   The plan reports what would expire now (bounded scan) and declares each
+   data class's retention dependency. It is `refused` when:
+   - the scope is not this installation's (a predecessor's or foreign
+     data is never adopted);
+   - the bucket is incompatible: versioning not Enabled, or a lifecycle
+     rule that expires archive versions earlier than the raw period.
+
+   Object Lock and missing deleter credentials are warnings.
+2. **Apply.** `PUT /v1/retention/policies/{target}` with a current
+   applicable `plan_id` makes the next policy revision. It is audited.
+   `GET` returns the policy with its intents by state and the blocked
+   reasons.
+3. **Expire.** The retention worker (bulk lane, lease `retention`) walks
+   the target's observation time index with a cursor per phase and policy
+   revision. Each deletion is a durable intent: `planned`, then
+   `dispatched`, then `done`, or `blocked` with the reason. Every phase
+   checks the record's protection: holds, preservation claims (E03 SC-11)
+   and `pending`/`overdue` archive state defer it, and deferred records are
+   revisited with a rotating cursor.
+
+   | Phase | Dispatch transaction | Then |
+   | --- | --- | --- |
+   | Raw (after `raw_seconds`) | Re-checks protection, drops the sealed envelope from the record row, marks the blob rows expired and appends an `expired` custody revision | Blob files are removed. A reader holding one postpones its removal; it finishes reading verified bytes first. Reads answer `410 evidence_expired`; custody availability says `expired` |
+   | Archive segment | Runs when every record of a committed segment is raw-expired and none is protected | Deletes the segment's exact object and manifest versions with the deleter role. Locked or denied versions leave the intent `blocked`, retried, never `done`. A version already absent counts as deleted |
+   | Derived (after `derived_seconds`) | Removes the observation and its time index entry, request features, the transaction row, blob and custody rows | A minimal tombstone stays (evidence ID, target, kind, time, reason); the observation answers `410 evidence_expired` |
+
+**Holds.** `POST /v1/holds` (`drost.sentry.hold.v1`, idempotent per key)
+reports an outcome per record:
+- `held`: any planned deletion of the record was cancelled in the same
+  transaction.
+- `too_late`: an irreversible step had already been dispatched. The
+  response names the intent and its state. A hold never reports absent
+  bytes as protected.
+
+`POST /v1/holds/{id}/release` ends a hold, and its records become eligible
+again.
+
+**Only owned data is deleted.** Retention deletes only records, blob files
+and exact object versions recorded in this catalog, through the archive's
+prefix-scoped deleter role. Writers cannot delete. Retention never lists
+and deletes, so another installation's prefix and unknown objects under
+this one (a predecessor's) stay.
+
+**Data classes and their dependencies** (also in every plan):
+
+| Class | Retention |
+| --- | --- |
+| Raw: record envelope, local blobs | Routine raw period; protected records wait |
+| Archive: segment and manifest versions | When every record is raw-expired and none is protected |
+| Derived: observations, features, transaction and custody rows | Derived-history period, after raw expiry |
+| Incidents, actions, assessments, audit, journal | Not deleted by routine retention (the journal has its own floor) |
+| Gateway spool | Removed by the gateway after a durable receipt |
+| Key cache, opened segment indexes | In memory with a bounded time to live |
+| Backups, PostgreSQL WAL and free pages, bbolt free pages, snapshots | Operator-managed. Deleting rows makes no erasure claim |
+
+Tests:
+- `TestScopedExpiry`: off by default; foreign-scope plans refused; dry
+  run; raw, segment-version and derived expiry; foreign and predecessor
+  objects kept; restart.
+- `TestHoldsReadersAndPendingArchive`: a hold before dispatch cancels; a
+  hold after dispatch is `too_late`; a reader postpones file removal
+  across a restart; archive-pending records wait for commitment.
+- `TestConcurrentHoldsNeverClaimAbsentBytes`: holds racing passes; no
+  record is both held and expired.
+- `TestLockedDeniedAndDrift`: locked and denied versions stay blocked and
+  visible; lifecycle and versioning drift refuse plans.
+- `TestPublicRetentionAndHolds`: the public flow with role separation,
+  audited `evidence_expired` reads and a derived-expiry 410.
+
+All run on bbolt and PostgreSQL.
 
 ## Producer epochs
 

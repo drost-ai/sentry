@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"time"
 
 	"github.com/drost-ai/sentry/internal/contract"
 )
@@ -43,6 +44,9 @@ type Config struct {
 	Catalog *CatalogConfig `json:"catalog,omitempty"`
 	// Archive (E03) enables archival into encrypted segments.
 	Archive *ArchiveConfig `json:"archive,omitempty"`
+	// Clock replaces the wall clock of the catalog (tests only; never read
+	// from configuration files).
+	Clock func() time.Time `json:"-"`
 
 	dir string
 }

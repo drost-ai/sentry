@@ -53,6 +53,11 @@ func (s *Server) custodyStatus(tx *store.Tx, obs contract.Observation) (contract
 	if len(out.Availability.Sources) > 0 {
 		out.Availability.State = contract.AvailabilityAvailable
 	}
+	if tomb, err := tx.RecordTombstone(obs.EvidenceID); err != nil {
+		return out, err
+	} else if tomb != nil {
+		out.Availability = contract.CustodyAvailability{State: contract.AvailabilityExpired, Sources: []string{}, ExpiredAt: tomb.RawExpiredAt}
+	}
 	return out, nil
 }
 

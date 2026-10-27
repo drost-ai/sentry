@@ -535,7 +535,8 @@
             "producer",
             "executor",
             "reader",
-            "defender"
+            "defender",
+            "custodian"
           ],
           "type": "string"
         },

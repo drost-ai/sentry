@@ -688,6 +688,7 @@ bodies.
 | Custody status | — | `custody-status.v1` | New | — | — | — | API tests |
 | Archive segment and manifest | — | `DSA1` / `archive-manifest.v1` | New | — | — | — | Format and fuzz tests |
 | Grant constraints | E01/E02 fields | Optional `max_archive_pending_seconds`, `allow_archive_overdue`, `require_complete_capture` | Absent means E01/E02 meaning. E02 platforms refuse grants carrying unknown fields (strict decoding) | Platform first | none | Revise the grant without the new fields | Grant tests |
+| Principal roles | admin, producer, executor, reader, defender | Adds `custodian` (retention and holds only) | Existing principals unchanged; clients that enumerate roles must accept the new value | Platform first | none | Revoke custodian principals | Retention API tests |
 | Key references | Local key file per component | Adds archive key ring and KMS key references (catalog rows; segment headers) | New | — | — | — | Key tests |
 | Policy cache (gateway) | Sealed v2 | Unchanged | — | — | — | — | Existing |
 | Emergency restorations | Generation per restoration | Adds `restore_fenced` and the restore generation | Restored catalogs fence pre-snapshot activations | — | Applied at restore | — | Restore tests |
@@ -748,3 +749,30 @@ in-place conversion.
     withdrawal during revalidation, whatever the reason (custody, grant
     tightening, budgets), so the external agent always learns that its
     control ended.
+- 2026-10-26 (SC-10):
+  - `custodian` principal role (token prefix `sst_cst_`). Its grants may
+    carry only `retention.administer` and `evidence.hold`. Defenders may
+    hold `evidence.hold` but never `retention.administer`. Principal and
+    create-principal schemas gain the role value.
+  - Routes:
+    - `POST /v1/retention/plans` and `GET /v1/retention/plans/{plan_id}`
+      (plans are valid for one hour);
+    - `PUT` and `GET /v1/retention/policies/{target}`;
+    - `POST /v1/holds`, `GET /v1/holds/{hold_id}` and
+      `POST /v1/holds/{hold_id}/release`.
+  - Durations are `raw_seconds` and `derived_seconds`, each 60 s to
+    10 years, with derived at least raw. A policy revision resets the
+    worker's cursors.
+  - Raw expiry happens in the dispatch transaction, as a catalog
+    tombstone. File removal follows, postponed while a reader holds the
+    file.
+  - Archive segment versions are deleted per segment once every record is
+    raw-expired and none is protected. A version already absent counts as
+    deleted (it was removed outside Sentry).
+  - Hold outcomes are `held` or `too_late`, with the intent ID and state.
+  - Raw expiry appends an `expired` custody revision and keeps the archive
+    state. Availability reports `expired`. Derived expiry removes the
+    custody row with the other projections.
+  - `evidence_expired` (410) is also returned by `getObservation`,
+    `getCustody` and `queryRequestFeatures` once a record's projections
+    expired.

@@ -1,0 +1,217 @@
+{
+  "$defs": {
+    "RetentionClass": {
+      "additionalProperties": false,
+      "properties": {
+        "class": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "dependency": {
+          "maxLength": 512,
+          "type": "string"
+        },
+        "location": {
+          "maxLength": 128,
+          "type": "string"
+        }
+      },
+      "required": [
+        "class",
+        "dependency",
+        "location"
+      ],
+      "type": "object"
+    },
+    "RetentionImpact": {
+      "additionalProperties": false,
+      "properties": {
+        "archive_pending": {
+          "type": "integer"
+        },
+        "derived_eligible": {
+          "type": "integer"
+        },
+        "held": {
+          "type": "integer"
+        },
+        "preserved": {
+          "type": "integer"
+        },
+        "raw_bytes": {
+          "type": "integer"
+        },
+        "raw_eligible": {
+          "type": "integer"
+        },
+        "scanned": {
+          "type": "integer"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "archive_pending",
+        "derived_eligible",
+        "held",
+        "preserved",
+        "raw_bytes",
+        "raw_eligible",
+        "scanned",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "RetentionPlan": {
+      "additionalProperties": false,
+      "properties": {
+        "classes": {
+          "items": {
+            "$ref": "#/$defs/RetentionClass"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "computed_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "format": {
+          "enum": [
+            "drost.sentry.retention-plan.v1"
+          ],
+          "type": "string"
+        },
+        "impact": {
+          "$ref": "#/$defs/RetentionImpact"
+        },
+        "plan_id": {
+          "pattern": "^rp_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "policy": {
+          "$ref": "#/$defs/RetentionPolicySpec"
+        },
+        "policy_digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "problems": {
+          "items": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "state": {
+          "enum": [
+            "applicable",
+            "refused"
+          ],
+          "type": "string"
+        },
+        "valid_until": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "warnings": {
+          "items": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "maxItems": 16,
+          "type": "array"
+        }
+      },
+      "required": [
+        "classes",
+        "computed_at",
+        "format",
+        "impact",
+        "plan_id",
+        "policy",
+        "policy_digest",
+        "problems",
+        "state",
+        "valid_until",
+        "warnings"
+      ],
+      "type": "object"
+    },
+    "RetentionPolicySpec": {
+      "additionalProperties": false,
+      "properties": {
+        "derived_seconds": {
+          "maximum": 315360000,
+          "minimum": 60,
+          "type": "integer"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "format": {
+          "enum": [
+            "drost.sentry.retention-policy.v1"
+          ],
+          "type": "string"
+        },
+        "note": {
+          "maxLength": 256,
+          "type": "string"
+        },
+        "raw_seconds": {
+          "maximum": 315360000,
+          "minimum": 60,
+          "type": "integer"
+        },
+        "scope": {
+          "$ref": "#/$defs/RetentionScope"
+        },
+        "target": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "derived_seconds",
+        "enabled",
+        "format",
+        "raw_seconds",
+        "scope",
+        "target"
+      ],
+      "type": "object"
+    },
+    "RetentionScope": {
+      "additionalProperties": false,
+      "properties": {
+        "archive_bucket": {
+          "maxLength": 255,
+          "type": "string"
+        },
+        "archive_prefix": {
+          "maxLength": 1024,
+          "type": "string"
+        },
+        "catalog_id": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "installation": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "catalog_id",
+        "installation"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:drost:sentry:schema:retention-plan.v1",
+  "$ref": "#/$defs/RetentionPlan",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

@@ -105,6 +105,9 @@ type Options struct {
 	Archive string
 	// ArchiveTune adjusts the archive configuration (bounds, eviction).
 	ArchiveTune func(*platform.ArchiveConfig)
+	// PlatformClock replaces the platform catalog's clock (retention
+	// tests advance it).
+	PlatformClock func() time.Time
 	// Catalog selects the platform's catalog backend: "bbolt", or
 	// "postgresql" (a fresh database on the test process's real server,
 	// migrated by its schema owner and opened as the runtime role). Empty
@@ -205,7 +208,7 @@ func Start(t testing.TB, opts Options) *Env {
 	e.PlatformCfg = &platform.Config{
 		Format: platform.ConfigFormat, Installation: Installation, StateDir: "platform-state", KeyFile: "secrets/platform.key",
 		Listen: "127.0.0.1:0", AdminTokenDigestFile: "secrets/admin.token.sha256", ProbeKeyFile: "secrets/probe.key",
-		JournalRetention: opts.JournalRetention, ProbeCAFile: opts.ProbeCAFile,
+		JournalRetention: opts.JournalRetention, ProbeCAFile: opts.ProbeCAFile, Clock: opts.PlatformClock,
 	}
 	if opts.EmergencyKey {
 		if _, err := seal.GenerateKeyFile(filepath.Join(secrets, "emergency.key"), "emergency.key"); err != nil {

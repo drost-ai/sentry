@@ -1,0 +1,100 @@
+{
+  "$defs": {
+    "Hold": {
+      "additionalProperties": false,
+      "properties": {
+        "created_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "format": {
+          "enum": [
+            "drost.sentry.hold.v1"
+          ],
+          "type": "string"
+        },
+        "hold_id": {
+          "pattern": "^hd_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "principal": {
+          "pattern": "^pr_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "reason": {
+          "maxLength": 256,
+          "type": "string"
+        },
+        "records": {
+          "items": {
+            "$ref": "#/$defs/HoldOutcome"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
+        "released_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "active",
+            "released"
+          ],
+          "type": "string"
+        },
+        "target": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "created_at",
+        "format",
+        "hold_id",
+        "principal",
+        "reason",
+        "records",
+        "state",
+        "target"
+      ],
+      "type": "object"
+    },
+    "HoldOutcome": {
+      "additionalProperties": false,
+      "properties": {
+        "evidence_id": {
+          "pattern": "^ev1_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "intent_id": {
+          "pattern": "^dl_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "intent_state": {
+          "enum": [
+            "dispatched",
+            "done",
+            "blocked"
+          ],
+          "type": "string"
+        },
+        "outcome": {
+          "enum": [
+            "held",
+            "too_late"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "evidence_id",
+        "outcome"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:drost:sentry:schema:hold.v1",
+  "$ref": "#/$defs/Hold",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

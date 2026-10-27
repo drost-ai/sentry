@@ -58,7 +58,17 @@ func (s *Server) scopedObservation(tx *store.Tx, scope auth.Scope, evidenceID st
 	if err != nil {
 		return obs, err
 	}
-	if !found || !scope.CoversTarget(obs.Target) {
+	if !found {
+		// Derived history expired: the tombstone says so to principals in
+		// its target's scope (no cross-target disclosure).
+		if tomb, err := tx.RecordTombstone(evidenceID); err != nil {
+			return obs, err
+		} else if tomb != nil && tomb.DerivedExpiredAt != nil && scope.CoversTarget(tomb.Target) {
+			return obs, contract.Errorf(contract.ErrEvidenceExpired, "the evidence expired under retention")
+		}
+		return obs, notFound()
+	}
+	if !scope.CoversTarget(obs.Target) {
 		return obs, notFound()
 	}
 	return obs, nil

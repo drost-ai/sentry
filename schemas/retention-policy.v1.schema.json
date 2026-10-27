@@ -1,0 +1,77 @@
+{
+  "$defs": {
+    "RetentionPolicySpec": {
+      "additionalProperties": false,
+      "properties": {
+        "derived_seconds": {
+          "maximum": 315360000,
+          "minimum": 60,
+          "type": "integer"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "format": {
+          "enum": [
+            "drost.sentry.retention-policy.v1"
+          ],
+          "type": "string"
+        },
+        "note": {
+          "maxLength": 256,
+          "type": "string"
+        },
+        "raw_seconds": {
+          "maximum": 315360000,
+          "minimum": 60,
+          "type": "integer"
+        },
+        "scope": {
+          "$ref": "#/$defs/RetentionScope"
+        },
+        "target": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "derived_seconds",
+        "enabled",
+        "format",
+        "raw_seconds",
+        "scope",
+        "target"
+      ],
+      "type": "object"
+    },
+    "RetentionScope": {
+      "additionalProperties": false,
+      "properties": {
+        "archive_bucket": {
+          "maxLength": 255,
+          "type": "string"
+        },
+        "archive_prefix": {
+          "maxLength": 1024,
+          "type": "string"
+        },
+        "catalog_id": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "installation": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "catalog_id",
+        "installation"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:drost:sentry:schema:retention-policy.v1",
+  "$ref": "#/$defs/RetentionPolicySpec",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

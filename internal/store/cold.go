@@ -69,7 +69,7 @@ func (t *Tx) LocalCopy(evidenceID string) (present bool, evictedAt *time.Time, e
 	if err != nil || !found {
 		return false, nil, err
 	}
-	return entry.EvictedAt == nil, entry.EvictedAt, nil
+	return entry.EvictedAt == nil && entry.ExpiredAt == nil, entry.EvictedAt, nil
 }
 
 // EvictLocal removes a record's local bytes once allow, run in the

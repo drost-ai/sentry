@@ -58,6 +58,8 @@ type CustodyAvailability struct {
 	// LocalCopy is false once the local bytes were evicted after archival.
 	LocalCopy      bool       `json:"local_copy"`
 	LocalEvictedAt *time.Time `json:"local_evicted_at,omitempty"`
+	// ExpiredAt is when retention expired the raw bytes.
+	ExpiredAt *time.Time `json:"expired_at,omitempty"`
 }
 
 // CustodyPage is a bounded list of records in an exceptional custody

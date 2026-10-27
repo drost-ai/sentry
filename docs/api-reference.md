@@ -6,9 +6,9 @@ Generated from `internal/contract`; do not edit by hand. Semantics are described
 
 | Method | Path | Roles | Success | Summary |
 | --- | --- | --- | --- | --- |
-| GET | `/v1/capabilities` | admin, producer, executor, reader, defender | 200 | Discover implemented capabilities, limits and the caller's grants |
-| GET | `/v1/health` | admin, producer, executor, reader, defender | 200 | Component health and coverage as observed by the platform |
-| GET | `/v1/whoami` | admin, producer, executor, reader, defender | 200 | The authenticated principal and its active grants |
+| GET | `/v1/capabilities` | admin, producer, executor, reader, defender, custodian | 200 | Discover implemented capabilities, limits and the caller's grants |
+| GET | `/v1/health` | admin, producer, executor, reader, defender, custodian | 200 | Component health and coverage as observed by the platform |
+| GET | `/v1/whoami` | admin, producer, executor, reader, defender, custodian | 200 | The authenticated principal and its active grants |
 | POST | `/v1/observations/query` | reader, defender | 200 | Bounded projected observation query (independent of incidents) |
 | GET | `/v1/observations/{evidence_id}` | reader, defender | 200 | One projected observation |
 | POST | `/v1/evidence/{evidence_id}/access` | reader, defender | 200 | Audited raw evidence envelope from local custody or the exact archived version (requires evidence.raw_read) |
@@ -26,6 +26,13 @@ Generated from `internal/contract`; do not edit by hand. Semantics are described
 | GET | `/v1/assessments/{assessment_id}` | reader, defender | 200 | One recorded assessment |
 | GET | `/v1/grants` | reader, defender | 200 | The caller's own grants |
 | POST | `/v1/work/claims` | reader, defender | 501 (unavailable) | Leased work claims (unavailable in this build) |
+| POST | `/v1/retention/plans` | custodian | 200 | Dry-run plan of a target's retention policy: impact, scope and bucket checks (nothing is deleted) |
+| GET | `/v1/retention/plans/{plan_id}` | custodian | 200 | A stored retention plan |
+| PUT | `/v1/retention/policies/{target}` | custodian | 200 | Apply a current applicable plan as the target's next retention policy revision |
+| GET | `/v1/retention/policies/{target}` | custodian | 200 | The target's retention policy and its deletion intents by state |
+| POST | `/v1/holds` | custodian, defender | 200 | Protect evidence from retention: each record is held, or too_late with the deletion already started |
+| GET | `/v1/holds/{hold_id}` | custodian, defender | 200 | A hold and its per-record outcome |
+| POST | `/v1/holds/{hold_id}/release` | custodian, defender | 200 | End a hold |
 | POST | `/v1/actions/preview` | defender | 200 | Platform-computed impact preview; no side effects |
 | POST | `/v1/actions` | defender | 201 | Request a typed action under a standing grant |
 | GET | `/v1/actions` | reader, defender | 200 | Actions on a target in scope |
@@ -186,7 +193,7 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `evidence.key_provider_aws_kms` | evidence | unqualified | AWS KMS envelope provider (GenerateDataKey AES_256 / Decrypt with the unit binding as encryption context, DescribeKey preflight; denial, disabled keys and outages are key_unavailable with no fallback). Exercised through the AWS SDK against the test-only S3/KMS protocol fixture only; AWS KMS itself needs provider qualification in an authorized AWS environment (SC-17). |
 | `evidence.custody_status` | evidence | implemented | GET /v1/evidence/{id}/custody: capture, local durability, archive assurance, availability and appended history; GET /v1/custody lists overdue and confirmed_lost records. Overdue is never a loss; loss needs reconciled evidence; recovery appends history. Raw reads serve the same verified bytes locally or, after optional eviction, from the exact archived version, with distinct missing, expired, integrity, key and archive errors, all audited with their source. |
 | `actions.custody_conditions` | actions | implemented | Grant constraints max_archive_pending_seconds, allow_archive_overdue and require_complete_capture beside min_evidence_durability; confirmed_lost never qualifies. Active controls are revalidated on custody changes and pending-age deadlines; withdrawals emit action.reassessment_requested and recovery reinstates nothing. |
-| `evidence.retention` | evidence | unavailable | Opt-in scoped retention with dry-run plans, holds and deletion intents (E03 SC-10); not yet implemented: nothing is deleted by policy. |
+| `evidence.retention` | evidence | implemented | Off until a custodian applies a planned, scope-bound policy per target. Raw, archive-version and derived expiry run as durable intents behind holds, preservation claims and pending archive state; late holds answer too_late; locked or denied versions stay blocked; only catalog-recorded data is deleted. Expired reads answer 410 evidence_expired; tombstones remain. |
 | `evidence.preservation` | evidence | unavailable | Incident/action preservation re-encrypted under independent payload keys (E03 SC-11); not yet implemented. |
 | `deployment.catalog_migration` | deployment | unavailable | Plan-bound bbolt to PostgreSQL copy migration into a separate destination (E03 SC-12); not yet implemented. |
 | `deployment.backup_restore` | deployment | unavailable | Coordinated backup manifests and isolated restore with authority fences (E03 SC-12); not yet implemented. |

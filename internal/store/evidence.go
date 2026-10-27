@@ -74,6 +74,11 @@ type recordEntry struct {
 	// EvictedAt is set when the local bytes were evicted after archival
 	// (the envelope is then empty and the blob files are gone).
 	EvictedAt *time.Time `json:"evicted_at,omitempty"`
+	// ExpiredAt is set when retention expired the raw bytes, and
+	// DerivedExpiredAt when it removed the projections (E03 SC-10).
+	ExpiredAt        *time.Time `json:"expired_at,omitempty"`
+	DerivedExpiredAt *time.Time `json:"derived_expired_at,omitempty"`
+	ExpiryReason     string     `json:"expiry_reason,omitempty"`
 }
 
 var shaRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -586,6 +591,9 @@ func (t *Tx) RawRecord(evidenceID string) (*contract.ProducerRecord, RecordMeta,
 	if !found {
 		return nil, RecordMeta{}, os.ErrNotExist
 	}
+	if entry.ExpiredAt != nil {
+		return nil, RecordMeta{}, ErrExpired
+	}
 	if entry.EvictedAt != nil {
 		return nil, RecordMeta{}, ErrEvicted
 	}
@@ -620,6 +628,9 @@ func (t *Tx) RecordEnvelope(evidenceID string) ([]byte, error) {
 	}
 	if !found {
 		return nil, os.ErrNotExist
+	}
+	if entry.ExpiredAt != nil {
+		return nil, ErrExpired
 	}
 	if entry.EvictedAt != nil {
 		return nil, ErrEvicted
@@ -773,10 +784,16 @@ func (s *Store) OpenBody(evidenceID, part string) (*BodyReader, error) {
 	f, err := os.Open(s.blobPath(blobID))
 	if errors.Is(err, os.ErrNotExist) {
 		release()
-		// The record may have been evicted after it was looked up;
-		// otherwise its only copy is missing.
-		if present, _, verr := s.localCopy(evidenceID); verr == nil && !present {
-			return s.coldBody(evidenceID, part, rec)
+		// The record may have been expired or evicted after it was looked
+		// up; otherwise its only copy is missing.
+		var now recordEntry
+		if verr := s.View(func(tx *Tx) error { _, err := tx.Get(bucketRecords, evidenceID, &now); return err }); verr == nil {
+			switch {
+			case now.ExpiredAt != nil:
+				return nil, ErrExpired
+			case now.EvictedAt != nil:
+				return s.coldBody(evidenceID, part, rec)
+			}
 		}
 		return nil, fmt.Errorf("%w: the local blob file is missing", ErrCopyMissing)
 	}
@@ -931,6 +948,9 @@ func (t *Tx) BlobPrefix(evidenceID, part string, max int) ([]byte, error) {
 		if found, err := t.Get(bucketRecords, evidenceID, &entry); err != nil {
 			return nil, err
 		} else if found {
+			if entry.ExpiredAt != nil {
+				return nil, ErrExpired
+			}
 			if entry.EvictedAt != nil {
 				return nil, ErrEvicted
 			}
