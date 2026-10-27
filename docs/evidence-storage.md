@@ -292,6 +292,46 @@ platform on a PostgreSQL 17 database:
   - `TestSeededSecretsStayOutOfStateFiles` also scans the server's heap,
     WAL and log after a checkpoint.
 
+## Durable work and leases (E03)
+
+`internal/work` is the platform's outbox and lease layer
+([custody contract](e03-custody-contract.md#6-durable-work-leases-and-fences)).
+
+- **Outbox.** A work item (`queue`, `key`, lane, due time, attempts, last
+  error, payload) is a catalog row written in the transaction of the state
+  change that causes it. A rolled-back change leaves no work. Enqueueing
+  the same key again keeps one item and moves it earlier.
+- **Discovery.** A worker (`work.Runner`) scans due items at start, after
+  every wakeup and periodically, so a lost wakeup or a crashed process
+  delays work but never loses it
+  (`TestStaleWorkerCannotCommitAfterTakeover`, last part). A failing item
+  is retried with backoff (1 s doubling to 5 min) and records its cause,
+  without blocking other due items
+  (`TestRunnerRetriesWithoutBlockingOtherItems`).
+- **Lanes.** Control work (verification, revalidation, custody
+  reconciliation) and bulk work (archival, retention) are separate lanes
+  with separate workers. Queue depth, due count and oldest due age are
+  reported per queue.
+- **Leases and fences.** A lease names the current owner of a worker role
+  and carries a generation that increases on every takeover. A worker runs
+  `Lease.Check` in the same transaction as each consequence it commits.
+  - A worker that stalled past its lease may still finish external I/O,
+    but it cannot commit after a newer owner took over. The newer owner
+    reconciles the effect; it does not assume the effect failed.
+  - A lease also records the catalog's open generation, which increments
+    every time a process opens the catalog. A new process takes over the
+    leases of an earlier process at once: that process can no longer
+    commit anything (bbolt's file lock, the PostgreSQL owner fence).
+- **Detector.** The detector holds the `detector` lease. A second detector
+  waits, and a detector replaced after stalling cannot commit incidents,
+  escalations or its checkpoint (`TestStalledDetectorIsFencedAfterTakeover`).
+- **Verification.** Verification results are fenced by the scope they
+  observed (E02 EC-14: effective policy, executor instances, membership
+  generation), not by a worker lease. A result recorded after its scope
+  changed is kept as `superseded_verification` and promotes nothing.
+  Verification due work is found from the catalog (`action.Service.Due`)
+  at start and every 30 s.
+
 ## Producer epochs
 
 A producer registers a random 128-bit epoch whenever its spool sequence space

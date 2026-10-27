@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -14,6 +15,7 @@ import (
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/features"
 	"github.com/drost-ai/sentry/internal/store"
+	"github.com/drost-ai/sentry/internal/work"
 )
 
 const (
@@ -95,21 +97,54 @@ type sourceState struct {
 	Recent []failure `json:"recent_failures"`
 }
 
-// Detector is the journal consumer.
+// Detector is the journal consumer. One detector is active at a time: it
+// holds the "detector" lease, and every batch's consequences commit only
+// while that lease is current (E03 SC-04), so a stalled or replaced
+// detector can never commit incidents or escalations after a newer one
+// took over.
 type Detector struct {
 	store *store.Store
 	log   *slog.Logger
 	now   func() time.Time
 	// OnEscalation observes escalations (tests, metrics).
 	OnEscalation func(contract.EscalationEventData)
+
+	owner string
+	lease *work.Lease
 }
+
+// LeaseName is the detector's lease.
+const LeaseName = "detector"
+
+// LeaseTTL bounds how long a stalled detector keeps the role.
+const LeaseTTL = 30 * time.Second
 
 // New creates a detector.
 func New(st *store.Store, log *slog.Logger) *Detector {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Detector{store: st, log: log, now: st.Now}
+	return &Detector{store: st, log: log, now: st.Now, owner: "detector/" + contract.NewID("wk")}
+}
+
+// holdLease acquires or renews the detector lease.
+func (d *Detector) holdLease() error {
+	if d.lease != nil && time.Until(d.lease.ExpiresAt) > LeaseTTL/2 && d.store.Now().Before(d.lease.ExpiresAt) {
+		return nil
+	}
+	var l work.Lease
+	var err error
+	if d.lease != nil {
+		l, err = work.Renew(d.store, *d.lease, LeaseTTL)
+	} else {
+		l, err = work.Acquire(d.store, LeaseName, d.owner, LeaseTTL)
+	}
+	if err != nil {
+		d.lease = nil
+		return err
+	}
+	d.lease = &l
+	return nil
 }
 
 // Run processes observations until ctx ends.
@@ -146,6 +181,10 @@ func (d *Detector) Lag() uint64 {
 // ProcessAvailable processes one batch; it returns the number of journal
 // events consumed (including ones that needed no work).
 func (d *Detector) ProcessAvailable() (int, error) {
+	if err := d.holdLease(); err != nil {
+		return 0, err
+	}
+	lease := *d.lease
 	var checkpoint uint64
 	d.store.View(func(tx *store.Tx) error { checkpoint = tx.Checkpoint(checkpointName); return nil })
 	events, last, _, floor, err := d.store.ReadEvents(checkpoint, batchSize, 4096, func(e *contract.Event) bool {
@@ -154,7 +193,12 @@ func (d *Detector) ProcessAvailable() (int, error) {
 	if err == store.ErrCursorExpired {
 		// Retention pruned past the checkpoint: resume at the floor and say so.
 		d.log.Warn("detector checkpoint below journal floor; resuming at floor", "checkpoint", checkpoint, "floor", floor)
-		return 1, d.store.Update(func(tx *store.Tx) error { return tx.SetCheckpoint(checkpointName, floor) })
+		return 1, d.store.Update(func(tx *store.Tx) error {
+			if err := lease.Check(tx); err != nil {
+				return err
+			}
+			return tx.SetCheckpoint(checkpointName, floor)
+		})
 	}
 	if err != nil {
 		return 0, err
@@ -175,6 +219,9 @@ func (d *Detector) ProcessAvailable() (int, error) {
 	var escalations []contract.EscalationEventData
 	err = d.store.Update(func(tx *store.Tx) error {
 		escalations = escalations[:0] // a retried transaction starts over
+		if err := lease.Check(tx); err != nil {
+			return err
+		}
 		if tx.Checkpoint(checkpointName) != checkpoint {
 			return fmt.Errorf("detector checkpoint moved concurrently")
 		}
@@ -189,6 +236,9 @@ func (d *Detector) ProcessAvailable() (int, error) {
 		}
 		return tx.SetCheckpoint(checkpointName, last)
 	})
+	if errors.Is(err, work.ErrLeaseLost) {
+		d.lease = nil
+	}
 	if err != nil {
 		return 0, err
 	}

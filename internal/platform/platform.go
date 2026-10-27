@@ -25,6 +25,7 @@ import (
 	"github.com/drost-ai/sentry/internal/store"
 	"github.com/drost-ai/sentry/internal/verify"
 	"github.com/drost-ai/sentry/internal/version"
+	"github.com/drost-ai/sentry/internal/work"
 )
 
 // Platform is an assembled platform instance.
@@ -181,6 +182,21 @@ func (p *Platform) health(targets []string, all bool) []contract.ComponentHealth
 	}
 	out = append(out, det)
 	out = append(out, contract.ComponentHealth{Component: "archive", Status: "unavailable", Detail: "no remote archive in this profile; evidence is local_only"})
+	cat := p.Store.Catalog()
+	out = append(out, contract.ComponentHealth{Component: "catalog", Status: "ok", LastSeen: &now, Detail: truncate(fmt.Sprintf("%s %s (%s)", cat.Kind, cat.Version, cat.Isolation), 256)})
+	var queues []work.QueueStats
+	p.Store.View(func(tx *store.Tx) error { queues, _ = work.Overview(tx, now, 10000); return nil })
+	if len(queues) > 8 {
+		queues = queues[:8] // the health document holds at most 32 components
+	}
+	for _, q := range queues {
+		c := contract.ComponentHealth{Component: "work:" + q.Queue, Status: "ok", LastSeen: &now,
+			Detail: truncate(fmt.Sprintf("%s lane: %d items, %d due, oldest due %s, max attempts %d", q.Lane, q.Depth, q.Due, q.OldestDue.Round(time.Second), q.MaxRetry), 256)}
+		if q.OldestDue > 5*time.Minute {
+			c.Status = "degraded"
+		}
+		out = append(out, c)
+	}
 	inScope := map[string]bool{}
 	for _, t := range targets {
 		inScope[t] = true
@@ -311,4 +327,11 @@ func RecoverAdmin(cfg *Config, digestFile string) error {
 	}
 	_, err = auth.New(st).BootstrapAdmin(digest, true)
 	return err
+}
+
+func truncate(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
 }

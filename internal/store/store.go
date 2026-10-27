@@ -123,6 +123,7 @@ type Store struct {
 	inTx   map[uint64]int
 
 	catalogID    string
+	openGen      uint64
 	ownerPending bool
 	leases       blobLeases
 }
@@ -223,6 +224,15 @@ func (s *Store) initMeta() error {
 		if err := tx.PutRaw(bucketMeta, "schema_version", []byte(fmt.Sprint(SchemaVersion))); err != nil {
 			return err
 		}
+		// Every open of the catalog is a new process generation: work
+		// leases held by an earlier generation belong to a process that can
+		// no longer commit (bbolt's file lock, the PostgreSQL owner fence),
+		// so a new process takes them over at once.
+		gen, err := tx.NextSequence("store_opens")
+		if err != nil {
+			return err
+		}
+		s.openGen = gen
 		s.catalogID = string(tx.GetRaw(bucketMeta, "catalog_id"))
 		s.ownerPending = tx.GetRaw(bucketMeta, "blob_owner_pending") != nil
 		return nil
@@ -390,6 +400,10 @@ func (s *Store) claimBlobDir() error {
 	}
 	return nil
 }
+
+// OpenGeneration increases with every open of the catalog (each platform
+// process start).
+func (s *Store) OpenGeneration() uint64 { return s.openGen }
 
 // CatalogID is the random identity of this catalog (bound to its blob
 // directory and recorded in backups and migrations).
