@@ -42,8 +42,8 @@ func (t *Tx) LeaseCommittedBlobs() ([]string, func(), error) {
 		if err := json.Unmarshal(raw, &m); err != nil {
 			return err
 		}
-		if m.State == "committed" {
-			ids = append(ids, k)
+		if m.State == "committed" && !m.Catalog {
+			ids = append(ids, k) // catalog-stored bodies travel with the snapshot
 		}
 		return nil
 	})
@@ -145,8 +145,19 @@ func (t *Tx) ValidateIndexes(limit int) ([]Problem, error) {
 			return add(Problem{"record", id, "observation without a record row", "restore the record row and its blobs from the source"})
 		}
 		for _, b := range entry.Blobs {
-			if t.GetRaw(bucketBlobs, b.BlobID) == nil {
+			var meta blobMeta
+			found, err := t.Get(bucketBlobs, b.BlobID, &meta)
+			if err != nil {
+				return err
+			}
+			if !found {
 				if err := add(Problem{"blob_reference", id, "record references missing blob row " + b.BlobID, "restore the blob row and file from the source"}); err != nil {
+					return err
+				}
+				continue
+			}
+			if meta.Catalog && meta.State == "committed" && t.GetRaw(bucketBodies, b.BlobID) == nil {
+				if err := add(Problem{"blob_body", id, "catalog-stored body " + b.BlobID + " is missing", "restore the body row from the source catalog"}); err != nil {
 					return err
 				}
 			}

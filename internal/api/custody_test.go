@@ -239,13 +239,16 @@ func TestPublicReadAfterRecoveredLoss(t *testing.T) {
 		})
 		return out
 	}
-	traffic(t, env, "POST /upload")
+	fileUpload(t, env)
 	x := env.WaitObservations(1, 10*time.Second)[0]
 	_, original, r := rawRead(t, reader, x)
 	if r.Status != 200 {
 		t.Fatalf("first read %d", r.Status)
 	}
 	saved := blobs()
+	if len(saved) == 0 {
+		t.Fatal("no blob file to damage")
+	}
 	for p := range saved {
 		os.Remove(p)
 	}

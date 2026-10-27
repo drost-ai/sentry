@@ -54,7 +54,9 @@ is sealed at write time:
 ## Catalog and publication
 
 `catalog.db` (bbolt v1.5.0, mode `0600`, exclusive file lock so a second
-process cannot open it) plus `blobs/<shard>/<blob_id>.ssb`.
+process cannot open it) plus `blobs/<shard>/<blob_id>.ssb`. Small bodies
+delivered inside batches are stored sealed in the catalog instead (see
+[Batched delivery](#batched-delivery-e03)).
 
 1. **Stage** (`PUT /v1/producer/blobs/{epoch}/{sequence}/{part}`): the body is
    streamed into `blobs/staging/<id>.tmp` through the sealing writer, its
@@ -356,9 +358,16 @@ When the platform advertises `drost.sentry.producer-batch.v1` (capability
   segments, then final), so a large upload delays only its own
   transaction.
 - **Platform side.**
-  - Inline bodies are sealed into their own files, made durable together
-    (below), renamed, and recorded as staged in one group-committed
-    transaction.
+  - Inline bodies of at most 16 KiB (`store.CatalogBodyMax`) are sealed
+    (SSB1, the same bytes a blob file would hold, bound to the record's
+    identity and part) and stored in the catalog's `blob_bodies` bucket by
+    the staging transaction itself: no file, and durable with that
+    transaction (E03 SC-14).
+  - Larger inline bodies are sealed into their own files (concurrently,
+    at most 16 at a time), made durable together with their directory
+    entries (below) and renamed; then all of the batch's bodies are
+    recorded as staged in one group-committed transaction. No staging row
+    refers to bytes that are not durable when it commits.
   - The records are then applied in order, each under its own savepoint
     of one group-committed transaction. Concurrent batches from several
     gateways share that transaction and its sync.
@@ -383,13 +392,38 @@ When the platform advertises `drost.sentry.producer-batch.v1` (capability
   single-record route; `delivery.serial: true` forces it for comparisons.
 
 **Syncing sets of files (`internal/durable`).** The gateway's sealer and
-the platform's inline staging make a set of files durable together. Each
-member is still on stable storage before any result is reported.
-- **macOS:** `fsync(2)` on each member, then one `F_FULLFSYNC`. It asks
-  the drive to flush its whole cache. Before this, the sealer issued one
-  full-cache flush per captured file, one after another; that is what
-  delayed sealing by seconds under a burst.
-- **Linux:** each member gets its own `fsync`, issued concurrently.
+the platform's inline staging make a set of files, and the directory
+entries that name them after their renames, durable together. Each member
+is still on stable storage before any result is reported.
+- **macOS:** `fsync(2)` on each file, the renames, `fsync(2)` on each
+  directory, then one `F_FULLFSYNC`. It asks the drive to flush its whole
+  cache, which covers the files and the directory entries. Before E03,
+  the sealer issued one full-cache flush per captured file, one after
+  another; that is what delayed sealing by seconds under a burst.
+- **Linux:** each file and directory gets its own `fsync`, issued
+  concurrently.
+
+Nothing refers to a file before that flush returns. A file renamed but not
+yet flushed when the process stops has no committed catalog row (platform)
+or spool record (gateway): the platform's orphan collection removes it,
+and the gateway removes it at open and counts the capture in its
+`abandoned_in_flight` gap.
+
+**Why small bodies live in the catalog.** Under a sustained stream of
+small requests, each body file costs a create, writes, a rename and a
+directory entry. Measured on the development Mac (SC-14), those
+file-system metadata operations dominated the platform's batch commit
+(about 11 ms per body when processed one after another, and still
+200–250 ms per batch when processed concurrently). Bodies of at most
+16 KiB stored in the catalog take part in the staging transaction's sync
+instead. Larger bodies stay files, so the catalog does not grow by large
+values.
+
+A catalog-stored body is read, verified, prefixed, backed up (inside the
+catalog snapshot), migrated (with the catalog), evicted and expired
+exactly like a file. Eviction and raw expiry delete it in their own
+transaction. `ValidateIndexes` reports a committed catalog body that is
+missing (`blob_body`). `TestCatalogStoredBodies` covers each of these.
 
 **Capture accounting.** Every captured client request leaves a marker in
 the spool's `open/` directory until its record is sealed. A gateway that
@@ -543,7 +577,23 @@ Bounds, roles and preflight:
 - **Cleanup.** Orphan multipart uploads under the installation's `seg/`
   prefix are aborted every 10 minutes.
 - **Health.** The archive component reports pending records and their
-  oldest age, and active, committed and conflicting segments.
+  oldest age, and active, committed and conflicting segments. Pending
+  records are read from an index ordered by queue time
+  (`custody_pending`, kept with each custody write; built once at start
+  for state from an earlier E03 build), so health costs the same whether
+  the catalog holds a thousand records or millions. `ValidateIndexes`
+  checks the index both ways (E03 SC-14).
+- **Trace (diagnostics).** `archive.trace: true` appends one line per
+  committed segment to `archive-trace.jsonl` in the state directory:
+  record count, plaintext, object and manifest bytes, multipart parts,
+  first and last queue times, build/seal/upload/commit times, and the
+  cumulative object-store requests and bytes and key-provider calls
+  counted at the adapters. It holds no evidence content, keys or object
+  names. The SC-14 envelope harness derives requests and bytes per 1,000
+  requests from it.
+- **Segment writes.** A segment is built through a 1 MiB buffer and the
+  local adapter copies versions in 1 MiB writes: a segment of thousands
+  of small records is a few large writes, not one write per frame.
 - **Qualification.** The local adapter is a directory on the platform
   host and is not off-host durability. The S3 adapter's behavior against
   Amazon S3 is unqualified until E03 SC-17.

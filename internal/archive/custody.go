@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/drost-ai/sentry/internal/archive/objstore"
@@ -361,6 +362,27 @@ func ValidateIndexes(tx *store.Tx, limit int) ([]store.Problem, error) {
 		}
 		if exceptional(c.State) && tx.GetRaw(bucketExceptions, exceptionKey(c.Target, c.State, id)) == nil {
 			return add(store.Problem{Check: "custody_exceptions", Subject: id, Detail: "exceptional custody state missing from its index", Repair: "re-add the index entry from the custody row"})
+		}
+		if awaiting(c.State) && (c.PendingKey != pendingKey(&c) || tx.GetRaw(bucketPending, c.PendingKey) == nil) && tx.GetRaw(bucketMeta, "pending_index") != nil {
+			return add(store.Problem{Check: "custody_pending", Subject: id, Detail: "pending custody missing from the pending index", Repair: "re-add the index entry from the custody row"})
+		}
+		return nil
+	})
+	if err == store.ErrStop {
+		return out, nil
+	}
+	if err != nil {
+		return out, err
+	}
+	// Every index entry names a record that is still awaiting commitment.
+	err = tx.ForEach(bucketPending, "", "", func(key string, _ []byte) error {
+		id := key[strings.IndexByte(key, 0)+1:]
+		c, err := GetCustody(tx, id)
+		if err != nil {
+			return err
+		}
+		if c == nil || !awaiting(c.State) || c.PendingKey != key {
+			return add(store.Problem{Check: "custody_pending", Subject: id, Detail: "pending index entry for a record that is not awaiting commitment", Repair: "remove the index entry"})
 		}
 		return nil
 	})

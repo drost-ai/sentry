@@ -97,6 +97,13 @@ func (t *Tx) ExpireRaw(evidenceID, reason string) ([]string, error) {
 		if err := t.Put(bucketBlobs, b.BlobID, meta); err != nil {
 			return nil, err
 		}
+		if meta.Catalog {
+			// A body stored in the catalog goes with this transaction.
+			if err := t.Delete(bucketBodies, b.BlobID); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		if entry.EvictedAt == nil {
 			ids = append(ids, b.BlobID)
 		}

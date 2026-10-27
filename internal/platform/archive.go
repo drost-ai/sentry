@@ -2,11 +2,14 @@ package platform
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/drost-ai/sentry/internal/archive"
@@ -42,6 +45,11 @@ type ArchiveConfig struct {
 	// LostRecheckSeconds is how often a confirmed_lost record is checked
 	// for a restored local copy (default 3600).
 	LostRecheckSeconds int `json:"lost_recheck_s,omitempty"`
+	// Trace (diagnostics) appends each committed segment's timing, sizes
+	// and cumulative object-store and key-provider request counts to
+	// archive-trace.jsonl in the state directory. It holds no evidence
+	// content, keys or object names beyond segment IDs.
+	Trace bool `json:"trace,omitempty"`
 }
 
 // LocalArchive is the local versioned archive directory (engineering).
@@ -268,6 +276,19 @@ func (p *Platform) openArchive(cfg *Config, logger *slog.Logger) (*ArchiveRuntim
 			return nil, fmt.Errorf("preservation keys: %w", err)
 		}
 	}
+	var trace func(archive.SegmentTrace)
+	if a.Trace {
+		counts := &objstore.Counts{}
+		rt.Writer, rt.Reader = objstore.Counted{Store: rt.Writer, C: counts}, objstore.Counted{Store: rt.Reader, C: counts}
+		if rt.Deleter != nil {
+			rt.Deleter = objstore.Counted{Store: rt.Deleter, C: counts}
+		}
+		ck := &keys.Counted{Provider: rt.Keys}
+		rt.Keys = ck
+		if trace, err = archiveTracer(filepath.Join(cfg.Path(cfg.StateDir), "archive-trace.jsonl"), counts, ck); err != nil {
+			return nil, err
+		}
+	}
 	entries, ttl := 256, 300
 	if a.Keys.CacheEntries != nil {
 		entries = *a.Keys.CacheEntries
@@ -278,10 +299,29 @@ func (p *Platform) openArchive(cfg *Config, logger *slog.Logger) (*ArchiveRuntim
 	rt.Cache = keys.NewCache(rt.Keys, entries, time.Duration(ttl)*time.Second)
 	acfg := archive.Config{Class: a.Class, SegmentMaxBytes: a.SegmentMaxBytes, SegmentMaxRecords: a.SegmentMaxRecords, SegmentMaxAge: time.Duration(a.SegmentMaxAgeSeconds) * time.Second,
 		MultipartThreshold: a.MultipartThreshold, OverdueAfter: time.Duration(a.OverdueAfterSeconds) * time.Second, StagingDir: filepath.Join(cfg.Path(cfg.StateDir), "archive-staging"),
-		EvictLocalAfter: time.Duration(a.EvictLocalAfterSeconds) * time.Second, LostRecheck: time.Duration(a.LostRecheckSeconds) * time.Second}
+		EvictLocalAfter: time.Duration(a.EvictLocalAfterSeconds) * time.Second, LostRecheck: time.Duration(a.LostRecheckSeconds) * time.Second, Trace: trace}
 	rt.Archiver, err = archive.New(p.Store, acfg, rt.Writer, rt.Reader, rt.Cache, logger)
 	if err != nil {
 		return nil, err
 	}
 	return rt, nil
+}
+
+// archiveTracer appends one JSON line per committed segment.
+func archiveTracer(path string, counts *objstore.Counts, ck *keys.Counted) (func(archive.SegmentTrace), error) {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	var mu sync.Mutex
+	return func(t archive.SegmentTrace) {
+		line, _ := json.Marshal(struct {
+			archive.SegmentTrace
+			ObjectOps objstore.CountsSnapshot `json:"object_ops"`
+			KeyOps    map[string]int64        `json:"key_ops"`
+		}{t, counts.Snapshot(), map[string]int64{"generate": ck.Generates.Load(), "unwrap": ck.Unwraps.Load()}})
+		mu.Lock()
+		f.Write(append(line, '\n'))
+		mu.Unlock()
+	}, nil
 }

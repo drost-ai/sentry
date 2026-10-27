@@ -59,7 +59,10 @@ const (
 	bucketObsTime      = "obs_by_time"
 	bucketStaged       = "staged_blobs"
 	bucketBlobs        = "blobs"
-	bucketEpochs       = "producer_epochs"
+	// bucketBodies holds small bodies stored in the catalog instead of a
+	// file: blob ID -> the same sealed bytes a blob file would hold.
+	bucketBodies = "blob_bodies"
+	bucketEpochs = "producer_epochs"
 )
 
 // SchemaVersion of the catalog layout. Open refuses unknown versions and

@@ -13,6 +13,7 @@
 package archive
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -46,10 +47,15 @@ const (
 	// bucketExceptions indexes records in overdue or confirmed_lost
 	// state: target \x00 state \x00 evidence ID -> nil.
 	bucketExceptions = "custody_exceptions"
-	QueueRecords     = "archive"         // evidence ID items (bulk lane)
-	QueueSegments    = "archive-segment" // segment ID items (bulk lane)
-	LeaseName        = "archiver"
-	ManifestFormat   = "drost.sentry.archive-manifest.v1"
+	// bucketPending orders the records awaiting commitment (pending or
+	// overdue) by queue time: pendingKey -> nil. Health reads its size
+	// and oldest entry without scanning every custody row.
+	bucketPending  = "custody_pending"
+	bucketMeta     = "archive_meta"
+	QueueRecords   = "archive"         // evidence ID items (bulk lane)
+	QueueSegments  = "archive-segment" // segment ID items (bulk lane)
+	LeaseName      = "archiver"
+	ManifestFormat = "drost.sentry.archive-manifest.v1"
 )
 
 // Segment states.
@@ -78,6 +84,27 @@ type Config struct {
 	// LostRecheck is how often a lost record is checked for a restored
 	// local copy.
 	LostRecheck time.Duration
+	// Trace (diagnostics, optional) receives each committed segment's
+	// timing and size; it carries no evidence content.
+	Trace func(SegmentTrace)
+}
+
+// SegmentTrace describes one committed segment for measurement.
+type SegmentTrace struct {
+	SegmentID      string    `json:"segment_id"`
+	Target         string    `json:"target"`
+	Class          string    `json:"class"`
+	Records        int       `json:"records"`
+	PlaintextBytes int64     `json:"plaintext_bytes"`
+	ObjectBytes    int64     `json:"object_bytes"`
+	ManifestBytes  int       `json:"manifest_bytes"`
+	Parts          int       `json:"parts"`
+	FirstQueuedAt  time.Time `json:"first_queued_at"`
+	LastQueuedAt   time.Time `json:"last_queued_at"`
+	CreatedAt      time.Time `json:"created_at"`
+	SealedAt       time.Time `json:"sealed_at"`
+	UploadedAt     time.Time `json:"uploaded_at"`
+	CommittedAt    time.Time `json:"committed_at"`
 }
 
 func (c Config) withDefaults() Config {
@@ -165,6 +192,75 @@ type Custody struct {
 	CommittedAt *time.Time                 `json:"committed_at,omitempty"`
 	Bytes       int64                      `json:"bytes"`
 	History     []contract.CustodyRevision `json:"history"`
+	// PendingKey is the record's entry in the pending index ("" when it
+	// is not awaiting commitment).
+	PendingKey string `json:"pending_key,omitempty"`
+}
+
+func awaiting(state string) bool {
+	return state == contract.ArchivePending || state == contract.ArchiveOverdue
+}
+
+// pendingKey orders the pending index by queue time.
+func pendingKey(c *Custody) string {
+	return fmt.Sprintf("%016x\x00%s", c.QueuedAt.UnixNano(), c.EvidenceID)
+}
+
+// putCustody writes a custody row and keeps the pending index in step
+// with its state and queue time.
+func putCustody(tx *store.Tx, c *Custody) error {
+	want := ""
+	if awaiting(c.State) {
+		want = pendingKey(c)
+	}
+	if c.PendingKey != want {
+		if c.PendingKey != "" {
+			if err := tx.Delete(bucketPending, c.PendingKey); err != nil {
+				return err
+			}
+		}
+		if want != "" {
+			if err := tx.PutRaw(bucketPending, want, nil); err != nil {
+				return err
+			}
+		}
+		c.PendingKey = want
+	}
+	return tx.Put(bucketCustody, c.EvidenceID, c)
+}
+
+// IndexPending builds the pending index once for custody rows written
+// before it existed (an earlier E03 build). It returns how many rows it
+// indexed.
+func IndexPending(st *store.Store) (int, error) {
+	n := 0
+	err := st.Update(func(tx *store.Tx) error {
+		n = 0
+		if tx.GetRaw(bucketMeta, "pending_index") != nil {
+			return nil
+		}
+		var rows []Custody
+		if err := tx.ForEach(bucketCustody, "", "", func(_ string, raw []byte) error {
+			var c Custody
+			if err := json.Unmarshal(raw, &c); err != nil {
+				return err
+			}
+			if awaiting(c.State) && c.PendingKey == "" {
+				rows = append(rows, c)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		for i := range rows {
+			if err := putCustody(tx, &rows[i]); err != nil {
+				return err
+			}
+			n++
+		}
+		return tx.PutRaw(bucketMeta, "pending_index", []byte("1"))
+	})
+	return n, err
 }
 
 // Revision is the record's current custody revision.
@@ -255,7 +351,7 @@ func (a *Archiver) Extend(tx *store.Tx, rec *contract.ProducerRecord, evidenceID
 	if found, err := tx.Get(bucketCustody, evidenceID, &Custody{}); err != nil || found {
 		return err
 	}
-	if err := tx.Put(bucketCustody, evidenceID, c); err != nil {
+	if err := putCustody(tx, &c); err != nil {
 		return err
 	}
 	obs.Durability.Archive = contract.ArchivePending
@@ -477,7 +573,7 @@ func (a *Archiver) claim(lease work.Lease, target, class string, items []work.It
 			}
 			if c != nil {
 				c.SegmentID = id
-				if err := tx.Put(bucketCustody, it.Key, c); err != nil {
+				if err := putCustody(tx, c); err != nil {
 					return err
 				}
 			}
@@ -586,7 +682,10 @@ func (a *Archiver) build(ctx context.Context, lease work.Lease, seg *Segment) er
 		return err
 	}
 	fail := func(err error) error { f.Close(); os.Remove(path); return err }
-	w, err := segment.NewWriter(f, h, dek)
+	// Frames are small (one per part for small bodies): buffered, a segment
+	// of thousands of records is written in a few large writes.
+	bw := bufio.NewWriterSize(f, 1<<20)
+	w, err := segment.NewWriter(bw, h, dek)
 	clear(dek)
 	if err != nil {
 		return fail(err)
@@ -625,6 +724,9 @@ func (a *Archiver) build(ctx context.Context, lease work.Lease, seg *Segment) er
 		plain += n
 	}
 	sum, err := w.Close()
+	if err == nil {
+		err = bw.Flush()
+	}
 	if err != nil {
 		return fail(err)
 	}
@@ -893,7 +995,7 @@ func (a *Archiver) conflict(lease work.Lease, seg *Segment, why string) error {
 				continue
 			}
 			c.SegmentID = ""
-			if err := tx.Put(bucketCustody, ev, c); err != nil {
+			if err := putCustody(tx, c); err != nil {
 				return err
 			}
 			if err := work.Enqueue(tx, QueueRecords, work.LaneBulk, ev, a.st.Now(), recordItem{Target: c.Target, Class: c.Class, Bytes: c.Bytes}); err != nil {
@@ -980,7 +1082,9 @@ func (a *Archiver) commit(ctx context.Context, lease work.Lease, seg *Segment) e
 	}
 	// 4. One transaction commits the segment and its records' custody.
 	sum := sha256.Sum256(manifest)
-	return a.st.Update(func(tx *store.Tx) error {
+	var trace *SegmentTrace
+	err = a.st.Update(func(tx *store.Tx) error {
+		trace = nil
 		if err := lease.Check(tx); err != nil {
 			return err
 		}
@@ -1008,11 +1112,28 @@ func (a *Archiver) commit(ctx context.Context, lease work.Lease, seg *Segment) e
 			if c.State == contract.ArchiveOverdue || c.State == contract.ArchiveLost {
 				transition = contract.CustodyRecovered
 			}
+			if trace == nil {
+				trace = &SegmentTrace{SegmentID: cur.ID, Target: cur.Target, Class: cur.Class, PlaintextBytes: cur.Bytes, ObjectBytes: cur.Size, ManifestBytes: len(manifest),
+					Parts: len(cur.Parts), FirstQueuedAt: c.QueuedAt, LastQueuedAt: c.QueuedAt, CreatedAt: cur.CreatedAt, CommittedAt: now}
+				if cur.SealedAt != nil {
+					trace.SealedAt = *cur.SealedAt
+				}
+				if cur.UploadedAt != nil {
+					trace.UploadedAt = *cur.UploadedAt
+				}
+			}
+			trace.Records++
+			if c.QueuedAt.Before(trace.FirstQueuedAt) {
+				trace.FirstQueuedAt = c.QueuedAt
+			}
+			if c.QueuedAt.After(trace.LastQueuedAt) {
+				trace.LastQueuedAt = c.QueuedAt
+			}
 			if err := appendRevision(tx, c, contract.ArchiveCommitted, transition, cur.ID, ""); err != nil {
 				return err
 			}
 			c.VersionID, c.CommittedAt = cur.VersionID, &now
-			if err := tx.Put(bucketCustody, ev, c); err != nil {
+			if err := putCustody(tx, c); err != nil {
 				return err
 			}
 			if it, err := work.Get(tx, QueueCustody, ev); err != nil {
@@ -1039,7 +1160,7 @@ func (a *Archiver) commit(ctx context.Context, lease work.Lease, seg *Segment) e
 				continue
 			}
 			c.SegmentID = ""
-			if err := tx.Put(bucketCustody, sk.EvidenceID, c); err != nil {
+			if err := putCustody(tx, c); err != nil {
 				return err
 			}
 			if err := work.Enqueue(tx, QueueRecords, work.LaneBulk, sk.EvidenceID, now.Add(work.Backoff(3)), recordItem{Target: c.Target, Class: c.Class, Bytes: c.Bytes}); err != nil {
@@ -1056,6 +1177,10 @@ func (a *Archiver) commit(ctx context.Context, lease work.Lease, seg *Segment) e
 		tx.OnCommit(func() { os.Remove(a.stagingPath(cur.ID)) })
 		return nil
 	})
+	if err == nil && trace != nil && a.cfg.Trace != nil {
+		a.cfg.Trace(*trace)
+	}
+	return err
 }
 
 // appendRevision appends a custody revision, updates the record's
@@ -1108,7 +1233,7 @@ func AppendRevision(tx *store.Tx, c *Custody, state, transition, segmentID, reas
 	if err := appendRevision(tx, c, state, transition, segmentID, reason); err != nil {
 		return err
 	}
-	return tx.Put(bucketCustody, c.EvidenceID, c)
+	return putCustody(tx, c)
 }
 
 // manifest builds the segment's manifest from the catalog and the
@@ -1196,27 +1321,24 @@ type Stats struct {
 	Conflicts     int           `json:"conflict_segments"`
 }
 
-// Overview computes archive statistics (bounded scan).
+// Overview computes archive statistics from the pending index (its
+// first entry is the oldest; at most limit entries are counted, so Pending
+// is a lower bound once it reaches limit) and the segment rows.
 func Overview(tx *store.Tx, now time.Time, limit int) (Stats, error) {
 	var st Stats
-	n := 0
-	err := tx.ForEach(bucketCustody, "", "", func(_ string, raw []byte) error {
-		if n++; n > limit {
-			return store.ErrStop
-		}
-		var c Custody
-		if err := json.Unmarshal(raw, &c); err != nil {
-			return err
-		}
-		if c.State == contract.ArchivePending || c.State == contract.ArchiveOverdue {
-			st.Pending++
-			if age := now.Sub(c.QueuedAt); age > st.OldestPending {
-				st.OldestPending = age
+	err := tx.ForEach(bucketPending, "", "", func(key string, _ []byte) error {
+		if st.Pending == 0 {
+			var ns int64
+			if _, err := fmt.Sscanf(key[:16], "%016x", &ns); err == nil {
+				st.OldestPending = max(0, now.Sub(time.Unix(0, ns)))
 			}
+		}
+		if st.Pending++; st.Pending >= limit {
+			return store.ErrStop
 		}
 		return nil
 	})
-	if err != nil {
+	if err != nil && err != store.ErrStop {
 		return st, err
 	}
 	err = tx.ForEach(bucketSegments, "", "", func(_ string, raw []byte) error {

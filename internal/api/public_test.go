@@ -113,6 +113,19 @@ func traffic(t *testing.T, env *testenv.Env, paths ...string) {
 	}
 }
 
+// fileUpload sends an upload whose body is larger than
+// store.CatalogBodyMax, so the platform keeps it as a blob file: tests
+// that damage or remove local blob files use it.
+func fileUpload(t *testing.T, env *testenv.Env) {
+	t.Helper()
+	resp, err := httpClient.Post(env.GatewayURL()+"/upload", "application/octet-stream", strings.NewReader(strings.Repeat("file-backed body ", (store.CatalogBodyMax/16)+64)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+}
+
 func setup(t *testing.T, opts testenv.Options) (*testenv.Env, caller, caller) {
 	env := testenv.Start(t, opts)
 	env.AdminClient().Do(context.Background(), "PUT", "/v1/admin/targets/demo-web", contract.TargetConfig{
@@ -500,18 +513,23 @@ func TestAssessmentsAreCitedBoundAndIdempotent(t *testing.T) {
 
 func TestRawBodyIntegrityFailureAbortsTransfer(t *testing.T) {
 	env, reader, _ := setup(t, testenv.Options{})
-	traffic(t, env, "POST /upload")
+	fileUpload(t, env)
 	ids := env.WaitObservations(1, 10*time.Second)
 	env.StopGateway()
-	// Corrupt every committed blob file on disk.
+	// Corrupt every committed blob file on disk (the request body's).
+	corrupted := 0
 	filepath.Walk(filepath.Join(env.Dir, "platform-state", "blobs"), func(p string, info os.FileInfo, err error) error {
 		if err == nil && !info.IsDir() && strings.HasSuffix(p, ".ssb") {
 			data, _ := os.ReadFile(p)
 			data[len(data)-5] ^= 0xff
 			os.WriteFile(p, data, 0o600)
+			corrupted++
 		}
 		return nil
 	})
+	if corrupted == 0 {
+		t.Fatal("no blob file to corrupt")
+	}
 	req, _ := http.NewRequest("GET", env.PlatformURL()+"/v1/evidence/"+ids[0]+"/body/request_body", nil)
 	req.Header.Set("Authorization", "Bearer "+reader.token)
 	resp, err := httpClient.Do(req)

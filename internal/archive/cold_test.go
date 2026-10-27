@@ -346,8 +346,10 @@ func TestCustodyOverdueLostAndRecovered(t *testing.T) {
 		if e.custody(a).State != contract.ArchivePending {
 			t.Fatal("overdue before the bound")
 		}
+		checkPending(t, e, 2, 0)
 		e.advance(11 * time.Minute)
 		e.reconcile()
+		checkPending(t, e, 2, 11*time.Minute)
 		for _, id := range []string{a, b} {
 			c := e.custody(id)
 			last := c.History[len(c.History)-1]
@@ -377,6 +379,7 @@ func TestCustodyOverdueLostAndRecovered(t *testing.T) {
 		if it := e.item(archive.QueueRecords, b); it != nil {
 			t.Fatal("a lost record is still queued for archival")
 		}
+		checkPending(t, e, 0, 0)
 		if r := read(e.st, b); !errors.Is(r.err, store.ErrCopyMissing) {
 			t.Fatalf("read of the damaged record: %v", r.err)
 		}
@@ -394,7 +397,10 @@ func TestCustodyOverdueLostAndRecovered(t *testing.T) {
 		if cb.State != contract.ArchivePending || cb.History[len(cb.History)-1].Transition != contract.CustodyRecovered {
 			t.Fatalf("custody of b after restore: %+v", cb.History)
 		}
+		// Requeued now: the index orders it by its new queue time.
+		checkPending(t, e, 1, 0)
 		e.archiveAll()
+		checkPending(t, e, 0, 0)
 		e.checkCommitted(b, lostBody)
 		var transitions []string
 		for _, h := range e.custody(b).History {
@@ -437,4 +443,72 @@ func TestCustodyOverdueLostAndRecovered(t *testing.T) {
 			t.Fatalf("exceptions remain %v", exc)
 		}
 	})
+}
+
+// checkPending checks the health overview's pending count and oldest age
+// (from the pending index) and that the index agrees with custody.
+func checkPending(t *testing.T, e *env, n int, oldest time.Duration) {
+	t.Helper()
+	st, err := overview(e)
+	if err != nil || st.Pending != n || st.OldestPending != oldest {
+		t.Fatalf("overview %+v (want %d pending, oldest %s): %v", st, n, oldest, err)
+	}
+	var problems []store.Problem
+	e.st.View(func(tx *store.Tx) error {
+		problems, err = archive.ValidateIndexes(tx, 10)
+		return err
+	})
+	if err != nil || len(problems) != 0 {
+		t.Fatalf("index problems %+v: %v", problems, err)
+	}
+}
+
+// SC-14: custody rows written before the pending index existed are
+// indexed once at start; until then the overview cannot see them.
+func TestPendingIndexBackfill(t *testing.T) {
+	e := newEnv(t, "local", archive.Config{SegmentMaxAge: time.Minute})
+	if _, err := archive.IndexPending(e.st); err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{e.commit("/a", []byte("a")), e.commit("/b", []byte("b"))}
+	e.advance(5 * time.Second)
+	ids = append(ids, e.commit("/c", []byte("c")))
+	checkPending(t, e, 3, 5*time.Second)
+	// Rewrite the state as an earlier build left it: rows without
+	// pending_key, no index and no marker.
+	if err := e.st.Update(func(tx *store.Tx) error {
+		for _, id := range ids {
+			var row map[string]any
+			if _, err := tx.Get("custody", id, &row); err != nil {
+				return err
+			}
+			delete(row, "pending_key")
+			if err := tx.Put("custody", id, row); err != nil {
+				return err
+			}
+		}
+		var keys []string
+		tx.ForEach("custody_pending", "", "", func(k string, _ []byte) error { keys = append(keys, k); return nil })
+		for _, k := range keys {
+			if err := tx.Delete("custody_pending", k); err != nil {
+				return err
+			}
+		}
+		return tx.Delete("archive_meta", "pending_index")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := overview(e); st.Pending != 0 {
+		t.Fatalf("overview before backfill %+v", st)
+	}
+	if n, err := archive.IndexPending(e.st); err != nil || n != 3 {
+		t.Fatalf("backfill %d: %v", n, err)
+	}
+	checkPending(t, e, 3, 5*time.Second)
+	if n, _ := archive.IndexPending(e.st); n != 0 {
+		t.Fatal("backfill ran twice")
+	}
+	e.advance(2 * time.Minute)
+	e.archiveAll()
+	checkPending(t, e, 0, 0)
 }

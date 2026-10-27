@@ -89,6 +89,20 @@ func (a *App) Handler() http.Handler {
 		a.record(r, n)
 		writeJSON(w, 200, map[string]any{"body_bytes": n, "results": []string{}})
 	})
+	mux.HandleFunc("POST /api/exchange", func(w http.ResponseWriter, r *http.Request) {
+		// Answers with as many synthetic bytes as it received (at most
+		// 1 MiB), never the request's own bytes: the E03 sustained
+		// workload's request-and-response pair.
+		n, err := io.Copy(io.Discard, io.LimitReader(r.Body, 1<<20))
+		a.record(r, n)
+		if err != nil {
+			http.Error(w, "upload interrupted", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Length", strconv.FormatInt(n, 10))
+		io.Copy(w, &Pattern{Remaining: n})
+	})
 	mux.HandleFunc("GET /api/echo", func(w http.ResponseWriter, r *http.Request) {
 		// Reflects input verbatim: used to test that reflected text is not
 		// mistaken for a server-side consequence.

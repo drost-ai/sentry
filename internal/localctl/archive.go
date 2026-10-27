@@ -24,6 +24,10 @@ type ArchiveProfile struct {
 	SegmentMaxAgeSeconds   int                 `json:"segment_max_age_s,omitempty"`
 	OverdueAfterSeconds    int                 `json:"overdue_after_s,omitempty"`
 	EvictLocalAfterSeconds int                 `json:"evict_local_after_s,omitempty"`
+	// Trace (diagnostics) makes the platform write each committed
+	// segment's timing, sizes and request counts (no evidence content) to
+	// archive-trace.jsonl in its state directory.
+	Trace bool `json:"trace,omitempty"`
 }
 
 // S3ArchiveProfile names the bucket and the three roles' credentials.
@@ -180,6 +184,9 @@ func (p *Profile) platformArchiveConfig() map[string]any {
 		if v > 0 {
 			c[k] = v
 		}
+	}
+	if a.Trace {
+		c["trace"] = true
 	}
 	if a.Adapter == "local" {
 		c["local"] = map[string]any{"dir": "../platform-archive"}

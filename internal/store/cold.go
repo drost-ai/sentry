@@ -156,7 +156,8 @@ func (t *Tx) LocalCopy(evidenceID string) (present bool, evictedAt *time.Time, e
 // eviction transaction, confirms it may (it is run even when the record
 // is already evicted, so the caller can finish its own bookkeeping). The
 // catalog row keeps identity, sizes and keyed digests; the sealed envelope
-// is dropped from it, then the blob files are deleted. A blob being read
+// is dropped from it and bodies stored in the catalog are deleted with it,
+// then the blob files are deleted. A blob being read
 // or uploaded postpones the eviction (ErrBusy). A reader that looked the
 // record up before the eviction committed and opens the file after it was
 // removed falls back to the archive (OpenBody).
@@ -194,8 +195,14 @@ func (s *Store) EvictLocal(evidenceID string, allow func(tx *Tx) error) error {
 			if err := tx.Put(bucketBlobs, b.BlobID, meta); err != nil {
 				return err
 			}
+			if meta.Catalog {
+				if err := tx.Delete(bucketBodies, b.BlobID); err != nil {
+					return err
+				}
+				continue
+			}
+			blobs = append(blobs, b)
 		}
-		blobs = entry.Blobs
 		return tx.Put(bucketRecords, evidenceID, entry)
 	})
 	if err != nil {

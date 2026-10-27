@@ -19,3 +19,15 @@ func barrier(files []*os.File) error {
 	errs = append(errs, files[len(files)-1].Sync())
 	return errors.Join(errs...)
 }
+
+// push moves every file's data to the drive with fsync(2), without the
+// drive-cache flush.
+func push(files []*os.File) error {
+	var errs []error
+	for _, f := range files {
+		if err := unix.Fsync(int(f.Fd())); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}

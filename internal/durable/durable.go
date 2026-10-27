@@ -40,6 +40,20 @@ func SyncFiles(files []*os.File) error {
 	return parallel(files)
 }
 
+// Push is the first half of making files and the directory entries that
+// name them durable with one device flush: it moves each file's data to
+// the drive (fsync(2) on macOS; a full sync of each file elsewhere), and the
+// SyncDirs call that follows the renames completes it (on macOS its final
+// F_FULLFSYNC flushes the drive cache, which holds the pushed data too).
+// The files are durable only when that SyncDirs returns; nothing may refer
+// to them before.
+func Push(files []*os.File) error {
+	if runtime.GOOS == "darwin" {
+		return push(files)
+	}
+	return parallel(files)
+}
+
 // SyncDirs makes directory entries (creations, renames) durable.
 func SyncDirs(dirs []string) error {
 	seen := map[string]bool{}

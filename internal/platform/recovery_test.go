@@ -102,7 +102,11 @@ func world(t *testing.T, env *testenv.Env) (contract.Grant, string) {
 		get(t, env, fmt.Sprintf("/api/search?q=normal%d", i))
 	}
 	get(t, env, "/api/search?q=probe", "X-Synthetic-Scanner", "1")
-	ids := env.WaitTransactions(9, 10*time.Second)
+	// One body larger than store.CatalogBodyMax, kept as a blob file, so
+	// backups, restores and migrations carry files as well as catalog-held
+	// bodies.
+	get(t, env, "/download?size=20000")
+	ids := env.WaitTransactions(10, 10*time.Second)
 	return g, ids[8]
 }
 
@@ -213,8 +217,8 @@ func TestOnlineBackupAndFencedRestore(t *testing.T) {
 	// After the snapshot: more evidence and a second control, then the
 	// node is lost.
 	get(t, env, "/api/search?q=after-snapshot")
-	ids := env.WaitTransactions(10, 10*time.Second)
-	lost := ids[9]
+	ids := env.WaitTransactions(11, 10*time.Second)
+	lost := ids[10]
 	r2 := act(t, env, g, probe, "x-other-scanner", "restore-key-0002")
 	var a2 contract.Action
 	json.Unmarshal(r2.body, &a2)

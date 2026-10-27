@@ -38,3 +38,37 @@ func TestSyncFilesAndDirs(t *testing.T) {
 		t.Fatal("syncing closed files succeeded")
 	}
 }
+
+// Push then rename then SyncDirs: the files and their new names are
+// durable once SyncDirs returns (one device flush on macOS).
+func TestPushThenSyncDirs(t *testing.T) {
+	dir := t.TempDir()
+	staging, final := filepath.Join(dir, "staging"), filepath.Join(dir, "final")
+	os.Mkdir(staging, 0o700)
+	os.Mkdir(final, 0o700)
+	var files []*os.File
+	for i := 0; i < 16; i++ {
+		f, err := os.Create(filepath.Join(staging, fmt.Sprintf("f%d", i)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.WriteString("pushed")
+		files = append(files, f)
+	}
+	if err := Push(files); err != nil {
+		t.Fatal(err)
+	}
+	for i, f := range files {
+		f.Close()
+		if err := os.Rename(f.Name(), filepath.Join(final, fmt.Sprintf("f%d", i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := SyncDirs([]string{final, staging}); err != nil {
+		t.Fatal(err)
+	}
+	// A closed file cannot be pushed.
+	if err := Push(files[:1]); err == nil {
+		t.Fatal("pushing a closed file succeeded")
+	}
+}

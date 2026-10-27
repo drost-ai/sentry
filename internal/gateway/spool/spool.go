@@ -639,10 +639,10 @@ func (s *Spool) sealBatch(batch []*sealJob) {
 		err   error
 	}
 	// Make every part file of the batch durable together (internal/durable:
-	// one device flush for the batch where the system allows it, concurrent
-	// per-file syncs otherwise), instead of one capture's flush queueing
-	// behind another's (E03 SC-05: serial syncs made a 500-request burst
-	// wait seconds to seal).
+	// one device flush for the batch and its directory entries where the
+	// system allows it, concurrent per-file syncs otherwise), instead of one
+	// capture's flush queueing behind another's (E03 SC-05: serial syncs
+	// made a 500-request burst wait seconds to seal).
 	var files []*os.File
 	jobFiles := make([]int, len(batch))
 	for i, job := range batch {
@@ -653,7 +653,12 @@ func (s *Spool) sealBatch(batch []*sealJob) {
 		}
 		job.capture.mu.Unlock()
 	}
-	syncErr0 := durable.SyncFiles(files)
+	// The part files' data is pushed to the drive now; the directory sync
+	// after the renames below ends with the one device flush that makes
+	// both durable before any record of the batch commits (a renamed file
+	// without a committed record is an orphan, removed and counted as a gap
+	// at open).
+	syncErr0 := durable.Push(files)
 	var ready []prepared
 	for i, job := range batch {
 		p := prepared{job: job, parts: map[string]int64{}}
@@ -673,7 +678,7 @@ func (s *Spool) sealBatch(batch []*sealJob) {
 		job.capture.mu.Unlock()
 		ready = append(ready, p)
 	}
-	syncErr := syncDir(sealedDir)
+	syncErr := durable.SyncDirs([]string{sealedDir})
 	results := make([]sealResult, len(ready))
 	err := s.db.Update(func(tx *bbolt.Tx) error {
 		b := tx.Bucket([]byte(bucketRecords))
@@ -988,13 +993,4 @@ func counter(meta *bbolt.Bucket, name string) uint64 {
 	var n uint64
 	fmt.Sscan(string(meta.Get([]byte("count_"+name))), &n)
 	return n
-}
-
-func syncDir(dir string) error {
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
 }

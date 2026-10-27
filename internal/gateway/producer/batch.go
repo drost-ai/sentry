@@ -118,6 +118,22 @@ func retryableRejection(e *contract.RecordError) (reregister, restage bool) {
 // delivery).
 func (p *Producer) runBatched(ctx context.Context) bool {
 	cfg := p.Config.withDefaults()
+	// Retiring delivered records (a spool transaction and the removal of
+	// their part files) runs beside the delivery loop, so the next batch
+	// is not held behind it. A record is retired only after its durable
+	// receipt; one not yet retired when the gateway stops is sent again
+	// and answered duplicate.
+	retire := make(chan []uint64, 64)
+	retired := make(chan struct{})
+	go func() {
+		defer close(retired)
+		for seqs := range retire {
+			if err := p.spool.MarkDeliveredMany(seqs); err != nil {
+				p.log.Error("spool update after delivery failed", "error", err.Error())
+			}
+		}
+	}()
+	defer func() { close(retire); <-retired }()
 	var (
 		window     []*entry
 		bySeq      = map[uint64]*entry{}
@@ -380,11 +396,9 @@ func (p *Producer) runBatched(ctx context.Context) bool {
 				}
 			}
 			if len(delivered) > 0 {
-				if err := p.spool.MarkDeliveredMany(delivered); err != nil {
-					p.log.Error("spool update after delivery failed", "error", err.Error())
-				}
-				p.Stats.Delivered.Add(int64(len(delivered)))
 				sort.Slice(delivered, func(i, j int) bool { return delivered[i] < delivered[j] })
+				retire <- delivered // read-only from here on
+				p.Stats.Delivered.Add(int64(len(delivered)))
 				p.Stats.LastDelivered.Store(delivered[len(delivered)-1])
 			}
 			for _, tr := range traces {

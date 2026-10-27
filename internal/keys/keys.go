@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync/atomic"
 )
 
 // Provider kinds.
@@ -107,3 +108,20 @@ func IsUnavailable(err error) bool {
 // ErrMismatch means a wrapped key does not unwrap under the given binding
 // (another unit, target, class or installation, or a tampered key).
 var ErrMismatch = errors.New("keys: wrapped key does not authenticate for this binding")
+
+// Counted wraps a provider and counts the calls it forwards (the archive
+// trace reports them; a KMS bills each request).
+type Counted struct {
+	Provider
+	Generates, Unwraps atomic.Int64
+}
+
+func (c *Counted) GenerateDataKey(ctx context.Context, b Binding) ([]byte, WrappedKey, error) {
+	c.Generates.Add(1)
+	return c.Provider.GenerateDataKey(ctx, b)
+}
+
+func (c *Counted) Unwrap(ctx context.Context, w WrappedKey, b Binding) ([]byte, error) {
+	c.Unwraps.Add(1)
+	return c.Provider.Unwrap(ctx, w, b)
+}

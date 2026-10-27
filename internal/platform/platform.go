@@ -99,6 +99,12 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 	if p.Archive != nil {
 		ar := p.Archive.Archiver
 		p.Ingest.AddExtender(ar.Extend)
+		if n, err := archive.IndexPending(st); err != nil {
+			st.Close()
+			return nil, err
+		} else if n > 0 {
+			logger.Info("archive pending index built", "records", n)
+		}
 		if n, err := ar.Recover(); err != nil {
 			st.Close()
 			return nil, err

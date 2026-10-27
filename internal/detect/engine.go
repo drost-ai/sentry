@@ -234,7 +234,8 @@ func (d *Detector) ProcessAvailable() (int, error) {
 		}
 	}
 	var escalations []contract.EscalationEventData
-	err = d.store.Update(func(tx *store.Tx) error {
+	// Grouped with concurrent ingest commits: one catalog sync for both.
+	err = d.store.UpdateGrouped(func(tx *store.Tx) error {
 		escalations = escalations[:0] // a retried transaction starts over
 		if err := lease.Check(tx); err != nil {
 			return err

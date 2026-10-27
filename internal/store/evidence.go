@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -47,6 +48,8 @@ type blobMeta struct {
 	State       string     `json:"state"` // staged | committed
 	StagedAt    time.Time  `json:"staged_at"`
 	CommittedAt *time.Time `json:"committed_at,omitempty"`
+	// Catalog: the sealed bytes are in bucketBodies, not a file.
+	Catalog bool `json:"catalog,omitempty"`
 }
 
 type committedBlob struct {
@@ -216,16 +219,18 @@ func (s *Store) StageBlob(b ProducerBinding, epoch string, seq uint64, part, exp
 		}
 	}
 	final := s.blobPath(blobID)
-	if err := os.MkdirAll(filepath.Dir(final), 0o700); err != nil {
-		os.Remove(tmp)
-		return contract.BlobReceipt{}, err
-	}
-	if err := os.Rename(tmp, final); err != nil {
+	created, err := placeBlob(tmp, final)
+	if err != nil {
 		os.Remove(tmp)
 		return contract.BlobReceipt{}, err
 	}
 	if err := syncDir(filepath.Dir(final)); err != nil {
 		return contract.BlobReceipt{}, err
+	}
+	if created {
+		if err := syncDir(filepath.Dir(filepath.Dir(final))); err != nil {
+			return contract.BlobReceipt{}, err
+		}
 	}
 	if s.faults != nil && s.faults.AfterBlobRename != nil {
 		if err := s.faults.AfterBlobRename(); err != nil {
@@ -237,7 +242,7 @@ func (s *Store) StageBlob(b ProducerBinding, epoch string, seq uint64, part, exp
 	var raced *contract.BlobReceipt
 	err = s.UpdateGrouped(func(tx *Tx) error {
 		var err error
-		raced, err = tx.stageRow(evidenceID, part, expectedSHA, shaMAC, blobID, size)
+		raced, err = tx.stageRow(evidenceID, part, expectedSHA, shaMAC, blobID, size, false)
 		return err
 	})
 	if err != nil || raced != nil {
@@ -253,7 +258,7 @@ func (s *Store) StageBlob(b ProducerBinding, epoch string, seq uint64, part, exp
 // stageRow records a synced blob file as staged for evidenceID/part. If the
 // same content is already staged (a concurrent upload won), it returns that
 // receipt and the caller removes its own file.
-func (t *Tx) stageRow(evidenceID, part, sha, shaMAC, blobID string, size int64) (*contract.BlobReceipt, error) {
+func (t *Tx) stageRow(evidenceID, part, sha, shaMAC, blobID string, size int64, catalog bool) (*contract.BlobReceipt, error) {
 	var existing stagedBlob
 	if found, err := t.Get(bucketStaged, stagedKey(evidenceID, part), &existing); err != nil {
 		return nil, err
@@ -270,7 +275,7 @@ func (t *Tx) stageRow(evidenceID, part, sha, shaMAC, blobID string, size int64) 
 	if err := t.Put(bucketStaged, stagedKey(evidenceID, part), stagedBlob{BlobID: blobID, ShaMAC: shaMAC, Size: size, StagedAt: now}); err != nil {
 		return nil, err
 	}
-	return nil, t.Put(bucketBlobs, blobID, blobMeta{EvidenceID: evidenceID, Part: part, Size: size, State: "staged", StagedAt: now})
+	return nil, t.Put(bucketBlobs, blobID, blobMeta{EvidenceID: evidenceID, Part: part, Size: size, State: "staged", StagedAt: now, Catalog: catalog})
 }
 
 func (s *Store) existingBlob(b ProducerBinding, epoch, evidenceID, part, sha, shaMAC string) (contract.BlobReceipt, bool, error) {
@@ -762,7 +767,23 @@ func (b *BodyReader) Close() error {
 	if b.cold != nil {
 		return b.cold.Close()
 	}
+	if b.f == nil {
+		return nil // a body stored in the catalog
+	}
 	return b.f.Close()
+}
+
+// catalogBody returns a blob's sealed bytes when the catalog holds them
+// (nil for a blob file).
+func (s *Store) catalogBody(blobID string) ([]byte, error) {
+	var sealed []byte
+	err := s.View(func(tx *Tx) error {
+		if raw := tx.GetRaw(bucketBodies, blobID); raw != nil {
+			sealed = append([]byte(nil), raw...)
+		}
+		return nil
+	})
+	return sealed, err
 }
 
 // OpenBody opens one committed body part for verified streaming.
@@ -828,6 +849,17 @@ func (s *Store) openBody(evidenceID, part string, rec *contract.ProducerRecord) 
 		return nil, os.ErrNotExist
 	}
 	release := s.leases.reading(blobID)
+	if sealed, err := s.catalogBody(blobID); err != nil {
+		release()
+		return nil, err
+	} else if sealed != nil {
+		r, err := seal.Open(bytes.NewReader(sealed), s.key, blobContext(evidenceID, part))
+		if err != nil {
+			release()
+			return nil, fmt.Errorf("%w: %v", ErrIntegrity, err)
+		}
+		return &BodyReader{release: release, r: r, sha: expected.SHA256, size: expected.Size, Size: expected.Size, Source: SourceLocal}, nil
+	}
 	f, err := os.Open(s.blobPath(blobID))
 	if errors.Is(err, os.ErrNotExist) {
 		release()
@@ -1012,12 +1044,18 @@ func (t *Tx) BlobPrefix(evidenceID, part string, max int) ([]byte, error) {
 		return nil, os.ErrNotExist
 	}
 	defer t.s.leases.reading(blobID)()
-	f, err := os.Open(t.s.blobPath(blobID))
-	if err != nil {
-		return nil, fmt.Errorf("%w: blob file: %v", ErrIntegrity, err)
+	var src io.Reader
+	if sealed := t.GetRaw(bucketBodies, blobID); sealed != nil {
+		src = bytes.NewReader(append([]byte(nil), sealed...))
+	} else {
+		f, err := os.Open(t.s.blobPath(blobID))
+		if err != nil {
+			return nil, fmt.Errorf("%w: blob file: %v", ErrIntegrity, err)
+		}
+		defer f.Close()
+		src = f
 	}
-	defer f.Close()
-	r, err := seal.Open(f, t.s.key, blobContext(evidenceID, part))
+	r, err := seal.Open(src, t.s.key, blobContext(evidenceID, part))
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrIntegrity, err)
 	}

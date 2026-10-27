@@ -189,7 +189,9 @@ func (l *Local) writeVersion(key string, src io.Reader, checksum string, deleteM
 	}
 	defer os.Remove(tmp.Name())
 	h, md := sha256.New(), md5.New()
-	n, err := io.Copy(io.MultiWriter(tmp, h, md), src)
+	// Large writes: a segment is tens of MiB, and each small write(2)
+	// can wait behind a concurrent device flush.
+	n, err := io.CopyBuffer(io.MultiWriter(tmp, h, md), struct{ io.Reader }{src}, make([]byte, 1<<20))
 	if err != nil {
 		tmp.Close()
 		return m, err
