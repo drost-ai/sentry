@@ -77,7 +77,7 @@ PostgreSQL itself is a separately running server, never linked:
 
 | Artifact | Pin | License | Use |
 | --- | --- | --- | --- |
-| `postgres:17.11-bookworm` (Docker official image) | index digest `sha256:858bb5e98eed02eb8cafbcdc007f9a65d1b613972028944a8ec2133ccaf80d27` (published 2026-10-21) | PostgreSQL License for the server; the Debian base image's packages under their own licenses | Engineering Compose profile and Linux qualification runs. Pulled by digest; not redistributed by this repository. Its image contents are inventoried when the Compose profile lands (SC-13). |
+| `postgres:17.11-bookworm` (Docker official image) | index digest `sha256:858bb5e98eed02eb8cafbcdc007f9a65d1b613972028944a8ec2133ccaf80d27` (published 2026-10-21) | PostgreSQL License for the server; the Debian base image's packages under their own licenses | Engineering Compose profile (`deploy/compose/engineering-profile.json`: the `postgres` service of a compose-managed catalog, rendered with this exact digest) and Linux qualification runs. Pulled by digest at `drostctl local start`; not redistributed by this repository, and no Sentry binary links it. |
 | PostgreSQL on the developer host | Homebrew `postgresql@17` 17.4 here (17.11 is current) | PostgreSQL License | Native test harness only; each run records the server version it used. |
 
 ## Container images (Compose development path)

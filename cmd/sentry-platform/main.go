@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/drost-ai/sentry/internal/cli"
@@ -28,6 +29,8 @@ func main() {
 		{Name: "migrate-plan", Summary: "plan a copy migration of a stopped bbolt platform into a separate PostgreSQL destination", Run: migratePlan},
 		{Name: "migrate-apply", Summary: "apply a migration plan (the source is never modified)", Run: migrateApply},
 		{Name: "restore", Summary: "restore a backup into new, empty state and fence it", Run: restore},
+		{Name: "init-archive-keys", Summary: "create the local archive and preservation key rings the configuration names (existing rings are kept)", Run: initArchiveKeys},
+		{Name: "preflight", Summary: "check the catalog, archive bucket and key providers of a stopped installation (writes nothing)", Run: preflight},
 	})
 }
 
@@ -180,4 +183,40 @@ func restore(args []string, stdout, _ io.Writer) error {
 		err = werr
 	}
 	return err
+}
+
+func initArchiveKeys(args []string, stdout, _ io.Writer) error {
+	flags, path, _ := configFlag("init-archive-keys", args)
+	if err := flags.Parse(args); err != nil {
+		return fmt.Errorf("%w: %v", cli.ErrUsage, err)
+	}
+	cfg, err := platform.LoadConfig(*path)
+	if err != nil {
+		return err
+	}
+	refs, err := platform.InitArchiveKeys(cfg)
+	if err != nil {
+		return err
+	}
+	if len(refs) == 0 {
+		refs = []string{"no local key rings configured"}
+	}
+	_, err = fmt.Fprintln(stdout, strings.Join(refs, "; "))
+	return err
+}
+
+func preflight(args []string, stdout, _ io.Writer) error {
+	flags, path, _ := configFlag("preflight", args)
+	if err := flags.Parse(args); err != nil {
+		return fmt.Errorf("%w: %v", cli.ErrUsage, err)
+	}
+	cfg, err := platform.LoadConfig(*path)
+	if err != nil {
+		return err
+	}
+	rep := platform.Preflight(cfg)
+	if err := writeJSON(stdout, rep); err != nil {
+		return err
+	}
+	return rep.Err()
 }

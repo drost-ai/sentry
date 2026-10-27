@@ -139,8 +139,10 @@ through secret references:
   already holds evidence: a catalog never adopts another catalog's blobs.
   Moving an existing installation to PostgreSQL is a planned migration
   (E03 SC-12), not a profile edit.
-- **Not yet supported.** Compose profiles with PostgreSQL are added with the
-  E03 deployment work.
+- **Compose.** A Compose profile uses `"compose": true` instead of DSN
+  files: the project runs its own PostgreSQL 17 service with generated
+  passwords and no published port. See
+  [custody operations](custody-operations.md#profiles).
 
 ## Credentials and roles
 

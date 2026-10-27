@@ -21,6 +21,9 @@ type composeManifest struct {
 	Name     string                    `json:"name"`
 	Services map[string]composeService `json:"services"`
 	Networks map[string]any            `json:"networks"`
+	// Volumes are the project's named volumes (E03: a compose-managed
+	// catalog's data and socket).
+	Volumes map[string]any `json:"volumes,omitempty"`
 }
 
 // composeNetworkV2 is a v2 profile's project network: a fixed subnet, so
@@ -34,18 +37,19 @@ type composeIPAM struct {
 }
 
 type composeService struct {
-	Image       string       `json:"image"`
-	Build       composeBuild `json:"build"`
-	User        string       `json:"user"`
-	ReadOnly    bool         `json:"read_only"`
-	CapDrop     []string     `json:"cap_drop"`
-	SecurityOpt []string     `json:"security_opt"`
-	Networks    any          `json:"networks"`
-	Profiles    []string     `json:"profiles,omitempty"`
-	Command     []string     `json:"command,omitempty"`
-	Volumes     []string     `json:"volumes,omitempty"`
-	Ports       []string     `json:"ports,omitempty"`
-	DependsOn   []string     `json:"depends_on,omitempty"`
+	Image       string            `json:"image"`
+	Build       *composeBuild     `json:"build,omitempty"`
+	User        string            `json:"user,omitempty"`
+	ReadOnly    bool              `json:"read_only"`
+	CapDrop     []string          `json:"cap_drop,omitempty"`
+	SecurityOpt []string          `json:"security_opt"`
+	Networks    any               `json:"networks"`
+	Profiles    []string          `json:"profiles,omitempty"`
+	Environment map[string]string `json:"environment,omitempty"`
+	Command     []string          `json:"command,omitempty"`
+	Volumes     []string          `json:"volumes,omitempty"`
+	Ports       []string          `json:"ports,omitempty"`
+	DependsOn   []string          `json:"depends_on,omitempty"`
 }
 
 type composeBuild struct {
@@ -98,7 +102,7 @@ func renderComposeManifest(p *Profile) []byte {
 	l := p.Layout()
 	base := composeService{
 		Image:       p.composeImage(),
-		Build:       composeBuild{Context: literal(composeContext(p)), Dockerfile: literal(relDockerfile(p))},
+		Build:       &composeBuild{Context: literal(composeContext(p)), Dockerfile: literal(relDockerfile(p))},
 		User:        fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
 		ReadOnly:    true,
 		CapDrop:     []string{"ALL"},
@@ -120,6 +124,9 @@ func renderComposeManifest(p *Profile) []byte {
 		mount(l.PlatformState, "/state/platform-state", ""),
 	}
 	platform.Ports = []string{"127.0.0.1:" + port(p.Platform.Listen) + ":18080"}
+	if a := p.Archive; a != nil && a.Adapter == "local" {
+		platform.Volumes = append(platform.Volumes, mount(filepath.Join(l.Root, "platform-archive"), "/state/platform-archive", ""))
+	}
 	fixture.Command = []string{"/sentry/sentry-fixture", "serve", "-listen", "0.0.0.0:18081", "-introspection-listen", "0.0.0.0:18082"}
 	fixture.Ports = []string{"127.0.0.1:" + port(p.Fixture.IntrospectionListen) + ":18082"}
 	gateway.Command = []string{"/sentry/sentry-gateway", "serve", "-config", "/state/config/gateway.json"}
@@ -132,6 +139,17 @@ func renderComposeManifest(p *Profile) []byte {
 	gateway.DependsOn = []string{"platform", "fixture"}
 	services := map[string]composeService{"platform": platform, "fixture": fixture, "gateway": gateway}
 	networks := map[string]any{composeNetwork: struct{}{}}
+	var volumes map[string]any
+	if p.composePostgres() {
+		var pgServices map[string]composeService
+		pgServices, volumes = p.composePostgresServices(base, mount)
+		for name, svc := range pgServices {
+			services[name] = svc
+		}
+		platform.Volumes = append(platform.Volumes, composePGSocket+":/run/postgresql")
+		platform.DependsOn = []string{"postgres"}
+		services["platform"] = platform
+	}
 	if e := p.edge(); e != nil {
 		if e.TLS != nil && e.TLS.Source == TLSFiles {
 			cert, key, _ := p.certPaths()
@@ -154,13 +172,14 @@ func renderComposeManifest(p *Profile) []byte {
 		Name:     p.composeProject(),
 		Services: services,
 		Networks: networks,
+		Volumes:  volumes,
 	})
 }
 
 // composeImage is the image tag: E01's for v1 profiles, and one per
 // installation for v2 profiles, so an E02 build never replaces it.
 func (p *Profile) composeImage() string {
-	if p.edge() != nil {
+	if p.edge() != nil || p.custody() {
 		return "drost-sentry-" + p.Installation + ":local"
 	}
 	return composeImage

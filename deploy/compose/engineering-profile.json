@@ -1,0 +1,219 @@
+{
+  "format": "drost.sentry.local-profile.v1",
+  "installation": "compose-e03",
+  "mode": "compose",
+  "state_dir": ".state-engineering",
+  "platform": {
+    "listen": "127.0.0.1:38080"
+  },
+  "fixture": {
+    "listen": "127.0.0.1:38081",
+    "introspection_listen": "127.0.0.1:38082"
+  },
+  "gateway": {
+    "producer": "gw-1",
+    "listen": "127.0.0.1:38443",
+    "capture_failure_policy": "availability_preferred"
+  },
+  "target": {
+    "id": "demo-web",
+    "routes": [
+      {
+        "id": "root",
+        "match": "exact",
+        "path": "/"
+      },
+      {
+        "id": "api",
+        "match": "prefix",
+        "path": "/api/"
+      },
+      {
+        "id": "search",
+        "match": "exact",
+        "path": "/api/search"
+      },
+      {
+        "id": "items",
+        "match": "prefix",
+        "path": "/api/items/"
+      },
+      {
+        "id": "diag",
+        "match": "exact",
+        "path": "/api/diag"
+      },
+      {
+        "id": "echo",
+        "match": "exact",
+        "path": "/api/echo"
+      },
+      {
+        "id": "upload",
+        "match": "exact",
+        "path": "/upload"
+      }
+    ],
+    "protected_routes": [
+      {
+        "id": "health",
+        "match": "exact",
+        "path": "/healthz"
+      }
+    ],
+    "protected_methods": [
+      "OPTIONS"
+    ],
+    "safe_value_headers": [
+      "content-type",
+      "accept"
+    ],
+    "limits": {
+      "max_active_controls": 8,
+      "max_actions_per_hour": 60,
+      "max_total_impact_fraction": 0.5,
+      "max_unknown_impact_controls": 0,
+      "min_baseline_samples": 5,
+      "max_baseline_age_seconds": 3600,
+      "baseline_window_seconds": 3600,
+      "max_baseline_samples": 5000
+    },
+    "samples": [
+      {
+        "id": "benign-search",
+        "label": "benign",
+        "method": "GET",
+        "path": "/api/search",
+        "query": "q=synthetic",
+        "headers": {
+          "User-Agent": [
+            "synthetic-browser/1.0"
+          ]
+        },
+        "probe_after_apply": false
+      },
+      {
+        "id": "items-canary",
+        "label": "canary",
+        "method": "GET",
+        "path": "/api/items/1",
+        "probe_after_apply": false
+      }
+    ]
+  },
+  "clients": [
+    {
+      "name": "reader",
+      "role": "reader",
+      "grant": {
+        "capabilities": [
+          "evidence.raw_read"
+        ],
+        "constraints": {
+          "max_duration_seconds": 900,
+          "max_concurrent_actions": 3,
+          "max_actions_per_hour": 30,
+          "max_impact_fraction": 0.3,
+          "max_benign_label_matches": 0,
+          "on_insufficient_baseline": "deny",
+          "min_evidence_durability": "local_durable",
+          "max_evidence_age_seconds": 1800,
+          "max_predicate_conditions": 6
+        }
+      }
+    },
+    {
+      "name": "defender",
+      "role": "defender",
+      "grant": {
+        "capabilities": [
+          "evidence.raw_read",
+          "assessment.submit",
+          "action.preview",
+          "action.gateway.request_deny",
+          "action.gateway.policy_exemption"
+        ],
+        "modes": [
+          "simulate",
+          "enforce"
+        ],
+        "constraints": {
+          "max_duration_seconds": 900,
+          "max_concurrent_actions": 3,
+          "max_actions_per_hour": 30,
+          "max_impact_fraction": 0.3,
+          "max_benign_label_matches": 0,
+          "on_insufficient_baseline": "deny",
+          "min_evidence_durability": "local_durable",
+          "max_evidence_age_seconds": 1800,
+          "max_predicate_conditions": 6
+        }
+      }
+    },
+    {
+      "name": "defender-b",
+      "role": "defender",
+      "grant": {
+        "capabilities": [
+          "assessment.submit",
+          "action.preview",
+          "action.gateway.request_deny",
+          "action.gateway.policy_exemption"
+        ],
+        "modes": [
+          "simulate",
+          "enforce"
+        ],
+        "constraints": {
+          "max_duration_seconds": 900,
+          "max_concurrent_actions": 3,
+          "max_actions_per_hour": 30,
+          "max_impact_fraction": 0.3,
+          "max_benign_label_matches": 0,
+          "on_insufficient_baseline": "deny",
+          "min_evidence_durability": "local_durable",
+          "max_evidence_age_seconds": 1800,
+          "max_predicate_conditions": 6
+        }
+      }
+    },
+    {
+      "name": "custodian",
+      "role": "custodian",
+      "grant": {
+        "capabilities": [
+          "retention.administer",
+          "evidence.hold"
+        ],
+        "constraints": {
+          "max_duration_seconds": 900,
+          "max_concurrent_actions": 3,
+          "max_actions_per_hour": 30,
+          "max_impact_fraction": 0.3,
+          "max_benign_label_matches": 0,
+          "on_insufficient_baseline": "deny",
+          "min_evidence_durability": "local_durable",
+          "max_evidence_age_seconds": 1800,
+          "max_predicate_conditions": 6
+        }
+      }
+    }
+  ],
+  "catalog": {
+    "backend": "postgresql",
+    "postgresql": {
+      "compose": true,
+      "schema": "sentry_catalog",
+      "runtime_role": "sentry_runtime"
+    }
+  },
+  "archive": {
+    "adapter": "local",
+    "keys": {
+      "provider": "local"
+    },
+    "preservation_keys": {
+      "provider": "local"
+    }
+  }
+}

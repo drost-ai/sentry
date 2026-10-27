@@ -156,6 +156,29 @@ runner aborts if its own estimate would exceed it.
 
 These need a separate authorization and plan.
 
-The runner and its exact command line are added with the SC-13 deployment
-work (`scripts/qualify-aws-provider.sh`). Without authorization it only
-validates this plan file and its inputs and exits without calling AWS.
+## 7. Runner
+
+The authorization is a file in the format of
+[aws-qualification-authorization.example.json](aws-qualification-authorization.example.json)
+with every value marked `TO AUTHORIZE` filled in by the account owner.
+
+```sh
+scripts/qualify-aws-provider.sh AUTH.json WORK            # validate only: no AWS call
+SENTRY_AWS_QUALIFICATION_CONFIRM=<sha256 of AUTH.json> \
+scripts/qualify-aws-provider.sh AUTH.json WORK --execute  # run, then clean up the run prefix
+```
+
+- **Validation** (the default) checks the file, refuses placeholders,
+  shared role ARNs, an archive key equal to the denial-test key, a ceiling
+  above USD 50 and a window that is not open. It prints the file's SHA-256
+  and exits without calling AWS.
+- **Execution** needs that SHA-256 in `SENTRY_AWS_QUALIFICATION_CONFIRM`,
+  so it runs exactly the reviewed file. It runs the `awsqual` test package
+  (`internal/awsqual`, build tag `awsqual`) role by role, writes only
+  under `bucket/prefix/run-id/`, then deletes every version and delete
+  marker there and lists the prefix again to show it is empty.
+- **Reports** land in `WORK/reports`. `WORK` also keeps a copy of the
+  authorization and the raw test log, which name the account and ARNs:
+  redact those before anything is published (section 5).
+
+Having AWS credentials on the machine authorizes nothing.

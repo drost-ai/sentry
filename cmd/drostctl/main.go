@@ -210,6 +210,19 @@ func printPlan(w io.Writer, plan *localctl.Plan) {
 			fmt.Fprintf(w, "%s %s %s\n", verb, name, digest)
 		}
 	}
+	if c := plan.Catalog; c != nil {
+		fmt.Fprintf(w, "catalog: %s%s (%s)\n", c.Backend, map[bool]string{true: " schema " + c.Schema, false: ""}[c.Schema != ""], c.Note)
+	}
+	if a := plan.Archive; a != nil {
+		fmt.Fprintf(w, "archive: %s at %s; keys: %s\n", a.Adapter, a.Location, a.Keys)
+		if a.PreservationKeys != "" {
+			fmt.Fprintf(w, "  preservation keys: %s\n", a.PreservationKeys)
+		}
+		for _, f := range a.Credentials {
+			fmt.Fprintf(w, "  credentials file: %s\n", f)
+		}
+		fmt.Fprintf(w, "  %s\n", a.Note)
+	}
 	if e := plan.Edge; e != nil {
 		fmt.Fprintf(w, "edge profile %s; clients connect to %s\n", e.Profile, e.ClientsConnect)
 		for _, section := range []struct {

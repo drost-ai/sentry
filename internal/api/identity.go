@@ -55,7 +55,7 @@ func (s *Server) registerIdentity() {
 	s.Handle("getHealth", func(c *Call) (any, error) {
 		h := contract.Health{Status: "ok", ServerTime: s.opts.Store.Now(), Components: []contract.ComponentHealth{}}
 		now := s.opts.Store.Now()
-		h.Components = append(h.Components, contract.ComponentHealth{Component: "platform", Status: "ok", LastSeen: &now, Detail: "catalog open; archive unavailable (local_only)"})
+		h.Components = append(h.Components, contract.ComponentHealth{Component: "platform", Status: "ok", LastSeen: &now, Detail: "catalog open (the archive component reports archival)"})
 		if s.health != nil {
 			scope, err := c.Scope()
 			if err != nil {

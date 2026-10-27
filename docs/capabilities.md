@@ -87,3 +87,4 @@ qualification.
 | Evidence | `evidence.retention` | implemented | SC-10: custodian-applied scoped policies, holds, deletion intents and tombstones ([evidence storage](evidence-storage.md#retention-and-holds-e03)) |
 | Evidence | `evidence.preservation` | implemented | SC-11: preservation jobs under a separate preservation key, resumable, honest incomplete outcomes ([evidence storage](evidence-storage.md#preservation-e03)) |
 | Deployment | `deployment.catalog_migration`, `deployment.backup_restore` | implemented | SC-12: copy migration, online backup, fenced restore ([recovery](recovery.md)) |
+| Deployment | `deployment.custody_profiles` | implemented | SC-13: drostctl profiles with PostgreSQL (native, or Compose-managed PostgreSQL 17), archive, key providers and a custodian; preflight before apply changes anything; start refuses edited generated configuration ([custody operations](custody-operations.md)) |

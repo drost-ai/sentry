@@ -1,0 +1,19 @@
+{
+  "format": "drost.sentry.aws-qualification-authorization.v1",
+  "account_id": "TO AUTHORIZE (12 digits, a sandbox account)",
+  "region": "TO AUTHORIZE (e.g. us-west-2)",
+  "bucket": "TO AUTHORIZE (versioning enabled, no lifecycle on the prefix, Object Lock off)",
+  "prefix": "sentry-e03-qual/",
+  "kms_key_arn": "TO AUTHORIZE (arn:aws:kms:...)",
+  "denied_kms_key_arn": "TO AUTHORIZE (a key the writer role may not use)",
+  "lock_bucket": "",
+  "writer_role_arn": "TO AUTHORIZE (arn:aws:iam::...:role/...)",
+  "reader_role_arn": "TO AUTHORIZE",
+  "deleter_role_arn": "TO AUTHORIZE",
+  "observer_role_arn": "TO AUTHORIZE",
+  "spend_ceiling_usd": 5,
+  "window_start": "TO AUTHORIZE (ISO 8601 with offset)",
+  "window_end": "TO AUTHORIZE",
+  "approved_by": "TO AUTHORIZE (the account owner, named)",
+  "cleanup_scope": "objects, versions and incomplete uploads under bucket/prefix/run-id/ only"
+}

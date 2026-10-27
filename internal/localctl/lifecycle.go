@@ -26,11 +26,16 @@ import (
 const ComposeProject = "drost-sentry-dev"
 
 func (p *Profile) composeProject() string {
-	if p.edge() != nil {
+	if p.edge() != nil || p.custody() {
 		return "drost-sentry-" + p.Installation
 	}
 	return ComposeProject
 }
+
+// custody reports an E03 custody profile (a PostgreSQL catalog or an
+// archive): like v2 profiles it gets its own Compose project and image, so
+// it never shares containers or an image tag with another installation.
+func (p *Profile) custody() bool { return p.postgres() != nil || p.Archive != nil }
 
 func (p *Profile) adminClient() (*apiclient.Client, error) {
 	token, err := apiclient.ReadTokenFile(filepath.Join(p.Layout().SecretsClients, "admin.token"))
@@ -215,6 +220,21 @@ func sameGrant(a, b contract.GrantSpec) bool {
 	return string(x) == string(y)
 }
 
+// checkGenerated refuses generated files that differ from what the
+// profile renders now.
+func checkGenerated(p *Profile) error {
+	for path, want := range p.files() {
+		if want == nil {
+			continue
+		}
+		have, err := os.ReadFile(path)
+		if err != nil || !bytes.Equal(have, want) {
+			return fmt.Errorf("%w: generated file %s is missing or differs from the reviewed profile; nothing was started. Run drostctl local plan and apply", ErrArtifactDrift, path)
+		}
+	}
+	return nil
+}
+
 // Start brings up the foundation and reconciles platform-side state.
 func Start(p *Profile, out io.Writer) error {
 	start := time.Now()
@@ -235,6 +255,11 @@ func Start(p *Profile, out io.Writer) error {
 	}
 	if p.Mode == ModeCompose {
 		return composeStart(p, out, start)
+	}
+	// Only the configurations apply generated from the reviewed profile
+	// may run: an edited one is drift (E03 SC-13).
+	if err := checkGenerated(p); err != nil {
+		return err
 	}
 	byName := map[string]PlannedProcess{}
 	for _, pp := range plan.Processes {
@@ -298,6 +323,16 @@ func Status(p *Profile) (StatusReport, error) {
 		Limits: []string{"local profile only: loopback listeners, local_only evidence (no archive), no HTTP/2 or HTTP/3, no kernel/workload sensors"}}
 	if e := p.edge(); e != nil {
 		r.Limits = []string{"local edge profile " + e.Kind + ": loopback or private Compose network only, local_only evidence (no archive), no HTTP/3, h2c or IPv6, proxy fixtures are simulations, no kernel/workload sensors"}
+	}
+	if a := p.Archive; a != nil {
+		archive := "archive: local versioned directory on this host (not off-host durability)"
+		if a.Adapter == "s3" {
+			archive = "archive: S3 adapter, unqualified against Amazon S3 until provider qualification (SC-17)"
+			if a.S3.TestOnlyEndpoint != "" {
+				archive = "archive: TEST-ONLY S3/KMS protocol fixture (not Amazon S3)"
+			}
+		}
+		r.Limits = append(r.Limits[:0:0], strings.Replace(r.Limits[0], "local_only evidence (no archive)", "evidence archived", 1), archive)
 	}
 	owned, err := LoadOwned(p)
 	if err != nil {
@@ -482,10 +517,16 @@ func composeStart(p *Profile, out io.Writer, start time.Time) error {
 	if have, err := os.ReadFile(composeFile(p)); err != nil || !bytes.Equal(have, renderComposeManifest(p)) {
 		return fmt.Errorf("%w: compose manifest %s is missing or differs from the reviewed one; nothing was started. Run drostctl local plan, review it, and apply it", ErrArtifactDrift, composeFile(p))
 	}
+	if err := checkGenerated(p); err != nil {
+		return err
+	}
 	if err := exec.Command("docker", "compose", "version").Run(); err != nil {
 		return fmt.Errorf("docker compose is not available: %w", err)
 	}
 	if err := p.subnetPreflight(); err != nil {
+		return err
+	}
+	if err := composePostgresStart(p, out); err != nil {
 		return err
 	}
 	if err := composeRun(p, out, "up", "-d", "--build", "platform", "fixture"); err != nil {

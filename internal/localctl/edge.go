@@ -105,6 +105,9 @@ func (p *Profile) extraDirs() []string {
 	for _, g := range p.extraGateways() {
 		out = append(out, l.gatewaySecrets(g.Producer), l.gatewayState(g.Producer))
 	}
+	if a := p.Archive; a != nil && a.Adapter == "local" {
+		out = append(out, filepath.Join(l.Root, "platform-archive"))
+	}
 	return out
 }
 

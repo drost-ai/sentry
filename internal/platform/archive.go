@@ -191,26 +191,21 @@ type ArchiveRuntime struct {
 	Preflight    objstore.BucketReport
 }
 
-// openArchive builds the archive from cfg (nil when not configured). It
-// refuses an incompatible bucket (preflight) before anything is written.
-func (p *Platform) openArchive(cfg *Config, logger *slog.Logger) (*ArchiveRuntime, error) {
+// archiveStores opens the archive's role stores and checks the bucket
+// (preflight): an incompatible bucket is refused before anything is
+// written.
+func archiveStores(ctx context.Context, cfg *Config) (*ArchiveRuntime, error) {
 	a := cfg.Archive
-	if a == nil {
-		return nil, nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
 	rt := &ArchiveRuntime{Kind: a.Adapter}
 	switch a.Adapter {
 	case "local":
 		dir := cfg.Path(a.Local.Dir)
-		var err error
 		for _, x := range []struct {
 			role objstore.Role
 			dst  *objstore.Store
 		}{{objstore.RoleWriter, &rt.Writer}, {objstore.RoleReader, &rt.Reader}, {objstore.RoleDeleter, &rt.Deleter}} {
-			var s *objstore.Local
-			if s, err = objstore.OpenLocal(dir, cfg.Installation, x.role); err != nil {
+			s, err := objstore.OpenLocal(dir, cfg.Installation, x.role)
+			if err != nil {
 				return nil, err
 			}
 			*x.dst = s
@@ -249,6 +244,22 @@ func (p *Platform) openArchive(cfg *Config, logger *slog.Logger) (*ArchiveRuntim
 		return nil, fmt.Errorf("archive bucket is incompatible (nothing was written): %s", strings.Join(problems, "; "))
 	}
 	rt.Preflight = rep
+	return rt, nil
+}
+
+// openArchive builds the archive from cfg (nil when not configured). It
+// refuses an incompatible bucket (preflight) before anything is written.
+func (p *Platform) openArchive(cfg *Config, logger *slog.Logger) (*ArchiveRuntime, error) {
+	a := cfg.Archive
+	if a == nil {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	rt, err := archiveStores(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
 	if rt.Keys, err = cfg.keyProvider(ctx, a.Keys); err != nil {
 		return nil, err
 	}

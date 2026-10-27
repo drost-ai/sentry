@@ -1,0 +1,174 @@
+package localctl
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// Compose-managed PostgreSQL (E03 SC-13). In a Compose profile the catalog
+// can be a PostgreSQL 17 service of the same project: the image is pinned
+// by digest (docs/dependencies.md), its data and its Unix socket live in
+// the project's named volumes (kept by stop), no port is published, and
+// both roles authenticate with scram passwords that apply generates into
+// owner-only files. The platform container reaches it only through the
+// shared socket as the runtime role; the schema is migrated by a one-off
+// catalog-migrate service that alone holds the owner's credentials.
+
+const composePostgresImage = "postgres:17.11-bookworm@sha256:858bb5e98eed02eb8cafbcdc007f9a65d1b613972028944a8ec2133ccaf80d27"
+
+const (
+	composePGOwner    = "sentry_owner"
+	composePGDatabase = "sentry"
+	composePGData     = "pgdata"
+	composePGSocket   = "pgsocket"
+)
+
+func (p *Profile) composePostgres() bool {
+	pg := p.postgres()
+	return pg != nil && pg.Compose
+}
+
+func (l Layout) postgresSecrets() string { return filepath.Join(l.Root, "secrets", "postgres") }
+
+// preparePostgres creates the passwords, connection strings and the
+// runtime-role init script once; existing ones are kept.
+func (p *Profile) preparePostgres(created func(kind, path string)) error {
+	if !p.composePostgres() {
+		return nil
+	}
+	pg, l := p.postgres(), p.Layout()
+	if err := os.MkdirAll(l.postgresSecrets(), 0o700); err != nil {
+		return err
+	}
+	secret := func(path string, make func() (string, error)) (string, error) {
+		if data, err := os.ReadFile(path); err == nil {
+			return strings.TrimSpace(string(data)), nil
+		}
+		v, err := make()
+		if err != nil {
+			return "", err
+		}
+		if err := writeFile(path, []byte(v+"\n"), 0o600, false); err != nil {
+			return "", err
+		}
+		created("secret", path)
+		return v, nil
+	}
+	random := func() (string, error) {
+		var b [24]byte
+		if _, err := rand.Read(b[:]); err != nil {
+			return "", err
+		}
+		return hex.EncodeToString(b[:]), nil
+	}
+	owner, err := secret(filepath.Join(l.postgresSecrets(), "owner.pw"), random)
+	if err != nil {
+		return err
+	}
+	runtime, err := secret(filepath.Join(l.postgresSecrets(), "runtime.pw"), random)
+	if err != nil {
+		return err
+	}
+	dsn := func(user, pw string) func() (string, error) {
+		return func() (string, error) {
+			return fmt.Sprintf("host=/run/postgresql dbname=%s user=%s password=%s", composePGDatabase, user, pw), nil
+		}
+	}
+	if _, err := secret(filepath.Join(l.postgresSecrets(), "owner.dsn"), dsn(composePGOwner, owner)); err != nil {
+		return err
+	}
+	if _, err := secret(filepath.Join(l.SecretsPlatform, "pg-runtime.dsn"), dsn(pg.RuntimeRole, runtime)); err != nil {
+		return err
+	}
+	return nil
+}
+
+// composePostgresServices returns the postgres and catalog-migrate
+// services and the named volumes they use.
+func (p *Profile) composePostgresServices(base composeService, mount func(host, container, mode string) string) (map[string]composeService, map[string]any) {
+	l, pg := p.Layout(), p.postgres()
+	db := composeService{
+		Image:       composePostgresImage,
+		SecurityOpt: []string{"no-new-privileges:true"},
+		Networks:    []string{composeNetwork},
+		Environment: map[string]string{
+			"POSTGRES_USER": composePGOwner, "POSTGRES_DB": composePGDatabase, "POSTGRES_PASSWORD_FILE": "/run/sentry-postgres/owner.pw",
+			// Every connection, also over the socket, needs a password.
+			"POSTGRES_INITDB_ARGS": "--auth-local=scram-sha-256 --auth-host=scram-sha-256",
+		},
+		Command: []string{"postgres", "-c", "listen_addresses="},
+		Volumes: []string{
+			composePGData + ":/var/lib/postgresql/data",
+			composePGSocket + ":/var/run/postgresql",
+			mount(filepath.Join(l.postgresSecrets(), "owner.pw"), "/run/sentry-postgres/owner.pw", "ro"),
+			mount(filepath.Join(l.postgresSecrets(), "runtime.pw"), "/run/sentry-postgres/runtime.pw", "ro"),
+		},
+	}
+	migrate := base
+	migrate.Profiles = []string{"migrate"}
+	migrate.Command = []string{"/sentry/sentry-platform", "migrate-catalog", "-config", "/state/config/platform.json",
+		"-owner-dsn-file", "/run/sentry-postgres/owner.dsn", "-runtime-role", pg.RuntimeRole}
+	migrate.Volumes = []string{
+		mount(filepath.Join(l.Config, "platform.json"), "/state/config/platform.json", "ro"),
+		mount(filepath.Join(l.postgresSecrets(), "owner.dsn"), "/run/sentry-postgres/owner.dsn", "ro"),
+		composePGSocket + ":/run/postgresql",
+	}
+	migrate.DependsOn = []string{"postgres"}
+	return map[string]composeService{"postgres": db, "catalog-migrate": migrate}, map[string]any{composePGData: struct{}{}, composePGSocket: struct{}{}}
+}
+
+// ensureRuntimeRole creates the runtime role if the database lacks it (a
+// new data volume, or one initialized before the role was created), as
+// the owner over the private socket. The role name is validated
+// ([a-z][a-z0-9_]*); passwords are read inside the container from the
+// mounted files and never pass through drostctl's arguments or output.
+const ensureRuntimeRole = `set -eu
+export PGPASSWORD="$(cat /run/sentry-postgres/owner.pw)"
+q() { psql -h /var/run/postgresql -U sentry_owner -d sentry -v ON_ERROR_STOP=1 "$@"; }
+if [ -z "$(q -tAc "SELECT 1 FROM pg_roles WHERE rolname = '$1'")" ]; then
+  q -v pw="$(cat /run/sentry-postgres/runtime.pw)" -v role="$1" <<'EOSQL'
+CREATE ROLE :"role" LOGIN PASSWORD :'pw';
+EOSQL
+  echo "created role $1"
+fi`
+
+// composePostgresStart starts the database, waits until it accepts the
+// owner, ensures the runtime role and migrates the schema (idempotent)
+// before the platform starts.
+func composePostgresStart(p *Profile, out io.Writer) error {
+	if !p.composePostgres() {
+		return nil
+	}
+	if err := composeRun(p, out, "up", "-d", "postgres"); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(2 * time.Minute)
+	for {
+		cmd := exec.Command("docker", "compose", "--project-name", p.composeProject(), "-f", composeFile(p), "--env-file", os.DevNull,
+			"exec", "-T", "postgres", "pg_isready", "-h", "/var/run/postgresql", "-U", composePGOwner, "-d", composePGDatabase)
+		cmd.Env = composeEnviron(os.Environ())
+		if cmd.Run() == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			return errors.New("the compose PostgreSQL service did not become ready")
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	if err := composeRun(p, out, "exec", "-T", "postgres", "sh", "-c", ensureRuntimeRole, "ensure-runtime-role", p.postgres().RuntimeRole); err != nil {
+		return fmt.Errorf("ensuring the runtime role: %w", err)
+	}
+	// The migration runs from the project's own image: build it first.
+	if err := composeRun(p, out, "build", "platform"); err != nil {
+		return err
+	}
+	return composeRun(p, out, "run", "--rm", "catalog-migrate")
+}
