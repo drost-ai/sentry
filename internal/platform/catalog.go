@@ -1,0 +1,123 @@
+package platform
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/drost-ai/sentry/internal/catalog"
+	"github.com/drost-ai/sentry/internal/catalog/pgcat"
+	"github.com/drost-ai/sentry/internal/store"
+)
+
+// CatalogConfig (E03) selects the catalog backend. Absent, or backend
+// "bbolt", keeps the local profile's catalog.db in state_dir. Blob files
+// stay in state_dir/blobs on this host with either backend.
+type CatalogConfig struct {
+	Backend    string            `json:"backend"`
+	PostgreSQL *PostgreSQLConfig `json:"postgresql,omitempty"`
+}
+
+// PostgreSQLConfig configures the PostgreSQL catalog. dsn_file is an
+// owner-only secret file holding the runtime role's connection string; the
+// configuration never holds it. The schema is created and migrated by the
+// schema owner (sentry-platform migrate-catalog), never by the runtime.
+type PostgreSQLConfig struct {
+	DSNFile string `json:"dsn_file"`
+	Schema  string `json:"schema"`
+	// AllowInsecureLocal permits an unverified connection to a Unix socket
+	// or loopback server (local and test profiles only).
+	AllowInsecureLocal bool `json:"allow_insecure_local,omitempty"`
+	MaxConns           int  `json:"max_conns,omitempty"`
+}
+
+func (c *CatalogConfig) validate() error {
+	switch c.Backend {
+	case "bbolt":
+		if c.PostgreSQL != nil {
+			return errors.New("catalog.postgresql is only valid with backend postgresql")
+		}
+	case "postgresql":
+		p := c.PostgreSQL
+		if p == nil || p.DSNFile == "" || !pgcat.ValidSchema(p.Schema) {
+			return errors.New("catalog.postgresql needs dsn_file and a schema name ([a-z][a-z0-9_]{0,62})")
+		}
+		if p.MaxConns < 0 || p.MaxConns > 64 {
+			return errors.New("catalog.postgresql.max_conns must be within 0-64")
+		}
+	default:
+		return fmt.Errorf("catalog.backend must be bbolt or postgresql")
+	}
+	return nil
+}
+
+// ReadSecretFile reads a one-line secret from an owner-only file.
+func ReadSecretFile(path string) (string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return "", fmt.Errorf("%s must not be readable by group or others", path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	v := strings.TrimSpace(string(data))
+	if v == "" {
+		return "", fmt.Errorf("%s is empty", path)
+	}
+	return v, nil
+}
+
+// openCatalog opens the configured backend (nil: the store opens bbolt).
+func openCatalog(cfg *Config, logger *slog.Logger) (catalog.Backend, error) {
+	if cfg.Catalog == nil || cfg.Catalog.Backend == "bbolt" {
+		return nil, nil
+	}
+	p := cfg.Catalog.PostgreSQL
+	dsn, err := ReadSecretFile(cfg.Path(p.DSNFile))
+	if err != nil {
+		return nil, fmt.Errorf("catalog dsn_file: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return pgcat.Open(ctx, pgcat.Options{DSN: dsn, Schema: p.Schema, AllowInsecureLocal: p.AllowInsecureLocal, MaxConns: int32(p.MaxConns), Owner: "sentry-platform/" + cfg.Installation, Log: logger})
+}
+
+// OpenStore opens the platform's store with its configured catalog.
+func OpenStore(cfg *Config, logger *slog.Logger) (*store.Store, error) {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	db, err := openCatalog(cfg, logger)
+	if err != nil {
+		return nil, err
+	}
+	st, err := store.Open(store.Options{Dir: cfg.Path(cfg.StateDir), KeyFile: cfg.Path(cfg.KeyFile), Installation: cfg.Installation, JournalRetention: cfg.JournalRetention, Catalog: db})
+	if err != nil && db != nil {
+		db.Close()
+	}
+	return st, err
+}
+
+// MigrateCatalog creates or upgrades the PostgreSQL catalog schema as the
+// schema owner (ownerDSNFile: an owner-only file with the schema owner's
+// connection string) and grants the runtime role data access only.
+func MigrateCatalog(cfg *Config, ownerDSNFile, runtimeRole string) (pgcat.MigrationReport, error) {
+	if cfg.Catalog == nil || cfg.Catalog.Backend != "postgresql" {
+		return pgcat.MigrationReport{}, errors.New("the configuration does not select a postgresql catalog")
+	}
+	dsn, err := ReadSecretFile(ownerDSNFile)
+	if err != nil {
+		return pgcat.MigrationReport{}, fmt.Errorf("owner dsn file: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	return pgcat.Migrate(ctx, pgcat.MigrateOptions{OwnerDSN: dsn, Schema: cfg.Catalog.PostgreSQL.Schema, RuntimeRole: runtimeRole, AllowInsecureLocal: cfg.Catalog.PostgreSQL.AllowInsecureLocal})
+}

@@ -24,6 +24,13 @@ var allowedModules = map[string]bool{
 	modulePath:         true,
 	"go.etcd.io/bbolt": true,
 	"golang.org/x/sys": true,
+	// PostgreSQL catalog (E03 SC-03): pgx and its own dependencies.
+	"github.com/jackc/pgx/v5":        true,
+	"github.com/jackc/pgpassfile":    true,
+	"github.com/jackc/pgservicefile": true,
+	"github.com/jackc/puddle/v2":     true,
+	"golang.org/x/sync":              true,
+	"golang.org/x/text":              true,
 }
 
 // forbiddenFragments catch model/provider SDKs, agent orchestration and the
@@ -127,11 +134,15 @@ var authorityBoundaries = map[string][]string{
 		modulePath + "/internal/action",
 		modulePath + "/internal/detect",
 		modulePath + "/internal/platform",
+		modulePath + "/internal/catalog",
+		"github.com/jackc/pgx/v5",
 	},
 	"./cmd/drostctl": {
 		modulePath + "/internal/store",
 		modulePath + "/internal/gateway",
+		modulePath + "/internal/catalog",
 		"go.etcd.io/bbolt",
+		"github.com/jackc/pgx/v5",
 	},
 }
 

@@ -345,11 +345,13 @@ func (t *Tx) Sequence(bucket string) uint64 {
 	return c.value
 }
 
-// flush applies the overlay to the backend transaction in key order.
+// flush applies the overlay to the backend transaction in key order, as
+// one batch when the backend supports it.
 func (t *Tx) flush() error {
 	if t.err != nil {
 		return t.err
 	}
+	var w catalog.Batch
 	buckets := make([]string, 0, len(t.ov.writes))
 	for b := range t.ov.writes {
 		buckets = append(buckets, b)
@@ -362,15 +364,10 @@ func (t *Tx) flush() error {
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			e := t.ov.writes[b][k]
-			var err error
-			if e.deleted {
-				err = t.btx.Delete(b, []byte(k))
+			if e := t.ov.writes[b][k]; e.deleted {
+				w.DeleteBuckets, w.DeleteKeys = append(w.DeleteBuckets, b), append(w.DeleteKeys, []byte(k))
 			} else {
-				err = t.btx.Put(b, []byte(k), e.value)
-			}
-			if err != nil {
-				return err
+				w.PutBuckets, w.PutKeys, w.PutValues = append(w.PutBuckets, b), append(w.PutKeys, []byte(k)), append(w.PutValues, e.value)
 			}
 		}
 	}
@@ -382,7 +379,23 @@ func (t *Tx) flush() error {
 	}
 	sort.Strings(names)
 	for _, b := range names {
-		if err := t.btx.SetCounter(b, t.ov.counters[b].value); err != nil {
+		w.CounterBuckets, w.CounterValues = append(w.CounterBuckets, b), append(w.CounterValues, t.ov.counters[b].value)
+	}
+	if bw, ok := t.btx.(catalog.BatchWriter); ok {
+		return bw.WriteBatch(w)
+	}
+	for i, b := range w.PutBuckets {
+		if err := t.btx.Put(b, w.PutKeys[i], w.PutValues[i]); err != nil {
+			return err
+		}
+	}
+	for i, b := range w.DeleteBuckets {
+		if err := t.btx.Delete(b, w.DeleteKeys[i]); err != nil {
+			return err
+		}
+	}
+	for i, b := range w.CounterBuckets {
+		if err := t.btx.SetCounter(b, w.CounterValues[i]); err != nil {
 			return err
 		}
 	}

@@ -93,3 +93,21 @@ func PrefixEnd(prefix []byte) []byte {
 	}
 	return nil
 }
+
+// Batch is a set of writes applied together (BatchWriter). Parallel slices
+// keep it cheap to pass to a database as arrays.
+type Batch struct {
+	PutBuckets     []string
+	PutKeys        [][]byte
+	PutValues      [][]byte
+	DeleteBuckets  []string
+	DeleteKeys     [][]byte
+	CounterBuckets []string
+	CounterValues  []uint64
+}
+
+// BatchWriter is implemented by transactions that apply a whole batch in
+// few round trips. Callers fall back to Put, Delete and SetCounter.
+type BatchWriter interface {
+	WriteBatch(Batch) error
+}

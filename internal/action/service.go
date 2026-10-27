@@ -1191,6 +1191,7 @@ func (s *Service) ExpireDue() (int, error) {
 	n := 0
 	ch := changed{}
 	err := s.store.Update(func(tx *store.Tx) error {
+		n = 0 // a retried transaction starts over
 		now := s.now()
 		var due []*actionRecord
 		owners := map[string]map[string]bool{} // owner -> targets with its active controls

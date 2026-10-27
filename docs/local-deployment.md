@@ -102,6 +102,46 @@ Deleting evidence is deliberately not a drostctl command. To discard a local
 installation, stop it and remove its state directory yourself, for example
 `rm -rf deploy/native/.state` after `drostctl local stop`.
 
+## PostgreSQL catalog (E03, native profiles)
+
+A profile can run the platform's catalog on an operator-provided
+PostgreSQL 17 database instead of `catalog.db`. It names the database only
+through secret references:
+
+```json
+"catalog": {
+  "backend": "postgresql",
+  "postgresql": {
+    "schema": "sentry_demo",
+    "runtime_role": "sentry_runtime",
+    "runtime_dsn_file": "/secure/path/sentry-runtime.dsn",
+    "owner_dsn_file": "/secure/path/sentry-owner.dsn"
+  }
+}
+```
+
+- **Two roles.** Each file holds one connection string and must be a
+  regular file with mode 0600.
+  - The schema owner creates and migrates the schema, through
+    `sentry-platform migrate-catalog`, which `apply` runs.
+  - The runtime role is what the platform runs as. It is granted data
+    access only, and it must not be the owner or a superuser.
+- **Transport.** A server reached over TCP needs `sslmode=verify-full`
+  with `sslrootcert`. `allow_insecure_local: true` permits an unverified
+  connection to a Unix socket or loopback server only.
+- **What the plan shows.** The plan records the backend, schema, role and
+  file paths, and the generated platform configuration references the
+  runtime file. Neither includes a connection string, and drostctl never
+  prints one. Unusable secret files stop `apply` before anything changes.
+- **One catalog per blob directory.** Evidence blob files stay in
+  `.state/platform-state/blobs` on this host; the database holds the
+  catalog. A new, empty database is refused when the blob directory
+  already holds evidence: a catalog never adopts another catalog's blobs.
+  Moving an existing installation to PostgreSQL is a planned migration
+  (E03 SC-12), not a profile edit.
+- **Not yet supported.** Compose profiles with PostgreSQL are added with the
+  E03 deployment work.
+
 ## Credentials and roles
 
 `apply` generates the admin token out of band; the platform only receives its

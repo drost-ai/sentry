@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -172,6 +173,9 @@ func TestBackendReadErrorsFailTheTransaction(t *testing.T) {
 // refuses a directory whose marker names another catalog.
 func TestBlobDirectoryOwnership(t *testing.T) {
 	e := newEnv(t)
+	if e.postgres() {
+		t.Skip("bbolt catalog file ownership; TestNewPostgresCatalogRefusesExistingBlobs covers PostgreSQL")
+	}
 	s := e.open(t, nil)
 	receipt := stageAndCommit(t, s, 1, []byte("owned body"))
 	id := s.CatalogID()
@@ -235,6 +239,9 @@ func TestBlobDirectoryOwnership(t *testing.T) {
 // the result.
 func TestSchemaOneCatalogIsConvertedOnce(t *testing.T) {
 	e := newEnv(t)
+	if e.postgres() {
+		t.Skip("schema 1 catalogs exist only as bbolt files")
+	}
 	s := e.open(t, nil)
 	receipt := stageAndCommit(t, s, 1, []byte("legacy body"))
 	head := s.JournalHead()
@@ -311,7 +318,7 @@ func stageAndCommit(t *testing.T, s *Store, seq uint64, body []byte) contract.Re
 func TestCollectOrphansSparesReferencedBusyAndYoungFiles(t *testing.T) {
 	e := newEnv(t)
 	now := time.Date(2026, 10, 26, 12, 0, 0, 0, time.UTC)
-	s, err := Open(Options{Dir: e.dir, KeyFile: e.keyFile, Installation: testInstallation, Clock: func() time.Time { return now }})
+	s, err := e.tryOpen(Options{Dir: e.dir, KeyFile: e.keyFile, Installation: testInstallation, Clock: func() time.Time { return now }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,4 +374,119 @@ func TestCollectOrphansSparesReferencedBusyAndYoungFiles(t *testing.T) {
 	if err := s.VerifyRecord(receipt.EvidenceID); err != nil {
 		t.Fatalf("committed blob affected: %v", err)
 	}
+}
+
+// E03 SC-03: a new PostgreSQL catalog (a fresh database) pointed at a blob
+// directory that holds another catalog's evidence refuses to start, and a
+// catalog whose rows exist refuses a directory claimed by another catalog.
+func TestNewPostgresCatalogRefusesExistingBlobs(t *testing.T) {
+	e := newEnv(t)
+	if !e.postgres() {
+		t.Skip("PostgreSQL catalog (SENTRY_TEST_CATALOG=postgresql)")
+	}
+	s := e.open(t, nil)
+	receipt := stageAndCommit(t, s, 1, []byte("pg-owned body"))
+	s.Close()
+	fresh := newEnv(t)
+	fresh.dir, fresh.keyFile = e.dir, e.keyFile
+	if _, err := fresh.tryOpen(Options{Dir: e.dir, KeyFile: e.keyFile, Installation: testInstallation}); err == nil || !strings.Contains(err.Error(), "never adopts") {
+		t.Fatalf("fresh database over existing blobs: %v", err)
+	}
+	s = e.open(t, nil)
+	defer s.Close()
+	if err := s.VerifyRecord(receipt.EvidenceID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// E03-A07 (SC-03): concurrent committing and failing transactions never let
+// a durable consumer skip or repeat an event. A reader that only polls (no
+// wakeups) sees every committed event exactly once, in a gap-free sequence,
+// and never an event of a rolled-back transaction.
+func TestJournalOrderUnderConcurrentCommitsAndFailures(t *testing.T) {
+	e := newEnv(t)
+	s := e.open(t, nil)
+	defer s.Close()
+	const writers, each = 6, 40
+	var committed sync.Map
+	var wg sync.WaitGroup
+	done := make(chan struct{})
+	seen := map[string]int{}
+	var readErr error
+	stopCh := make(chan struct{})
+	go func() {
+		defer close(done)
+		var after uint64
+		stopping := false
+		for {
+			events, last, head, _, err := s.ReadEvents(after, 50, 50, nil)
+			if err != nil {
+				readErr = err
+				return
+			}
+			for _, ev := range events {
+				if ev.Sequence != after+1 {
+					readErr = fmt.Errorf("gap or repeat: event %d after %d", ev.Sequence, after)
+					return
+				}
+				after = ev.Sequence
+				seen[ev.Subject.ID]++
+			}
+			after = max(after, last)
+			if stopping && after == head {
+				return
+			}
+			select {
+			case <-stopCh:
+				stopping = true
+			default:
+			}
+		}
+	}()
+	for w := 0; w < writers; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for i := 0; i < each; i++ {
+				id := fmt.Sprintf("w%d-%d", w, i)
+				fail := i%5 == 4
+				err := s.Update(func(tx *Tx) error {
+					for j := 0; j <= i%3; j++ {
+						if _, err := tx.AppendEvent(contract.Event{Type: contract.EventGrantChanged, Subject: contract.Subject{Kind: "test", ID: fmt.Sprintf("%s/%d", id, j)}}); err != nil {
+							return err
+						}
+					}
+					if fail {
+						return errors.New("rolled back after appending")
+					}
+					return nil
+				})
+				if err == nil {
+					for j := 0; j <= i%3; j++ {
+						committed.Store(fmt.Sprintf("%s/%d", id, j), true)
+					}
+				} else if !fail {
+					t.Error(err)
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	close(stopCh)
+	<-done
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	n := 0
+	committed.Range(func(k, _ any) bool {
+		n++
+		if seen[k.(string)] != 1 {
+			t.Errorf("committed event %s seen %d times", k, seen[k.(string)])
+		}
+		return true
+	})
+	if len(seen) != n {
+		t.Fatalf("reader saw %d events, %d committed (rolled-back events visible?)", len(seen), n)
+	}
+	t.Logf("%d events from %d writers (%s)", n, writers, s.Catalog().Kind)
 }

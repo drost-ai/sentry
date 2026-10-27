@@ -193,7 +193,8 @@ transactions and serializable read-write transactions. `internal/store`
 builds every platform operation on it, so each backend runs the same code
 and passes the same conformance suite (`internal/catalog/catalogtest`). The
 local profile's backend is bbolt (`internal/catalog/boltcat`), unchanged in
-behavior. The PostgreSQL backend is E03 SC-03. See the
+behavior. The engineering profile's backend is PostgreSQL
+(`internal/catalog/pgcat`, below). See the
 [custody contract](e03-custody-contract.md#5-catalog-backends).
 
 - **Write overlay.** A transaction buffers its writes and applies them, in
@@ -229,6 +230,67 @@ behavior. The PostgreSQL backend is E03 SC-03. See the
   10 minutes, skipping any that are in flight or being read
   (`TestCollectOrphansSparesReferencedBusyAndYoungFiles`). Start-up recovery
   still runs before anything is served.
+
+### PostgreSQL catalog (E03)
+
+`catalog.backend: postgresql` in the platform configuration runs the same
+platform on a PostgreSQL 17 database:
+
+```json
+"catalog": {"backend": "postgresql",
+            "postgresql": {"dsn_file": "secrets/catalog.dsn", "schema": "sentry_demo"}}
+```
+
+- **Connection.** `dsn_file` is an owner-only file holding the runtime
+  role's connection string; the configuration never holds it, and no log or
+  error repeats it. Errors carry the operation, SQLSTATE and server message
+  only (`TestConnectionErrorsAndTransportRule`). A server reached over TCP
+  needs `sslmode=verify-full` with a CA file. Without it the platform refuses
+  to connect, unless `allow_insecure_local` is set and the server is on a
+  Unix socket or loopback address.
+- **Migration roles.** The schema is created and upgraded by the schema
+  owner, not by the platform:
+  `sentry-platform migrate-catalog -config … -owner-dsn-file … -runtime-role …`.
+  Each versioned step runs in its own transaction under an advisory-lock
+  migration fence and records its checksum. A database at a newer version,
+  or with a changed step, is refused unchanged. A failing step leaves the
+  previous version.
+- **Runtime role.** The runtime role gets `SELECT, INSERT, UPDATE, DELETE`
+  on the catalog tables only. It cannot create, alter, drop or truncate
+  anything, and the platform refuses to run as the schema owner or as a
+  superuser (`TestMigrationsAndRoles`).
+- **Transactions.**
+  - Read-write transactions run `SERIALIZABLE` and are retried whole after
+    a serialization failure or deadlock (up to 12 attempts).
+  - Within the platform, they are also serialized, as with bbolt: nearly
+    every write appends to the journal, so concurrent writers would mostly
+    retry each other. Throughput comes from batching, not parallel writers.
+  - Reads run `REPEATABLE READ READ ONLY` concurrently with the writer.
+  - The journal stays gap-free in commit order
+    (`TestJournalOrderUnderConcurrentCommitsAndFailures` runs on both
+    backends).
+- **Ownership.**
+  - Opening the catalog takes the installation's advisory lock (a second
+    platform gets "catalog is locked") and increments the owner generation.
+  - Every write re-reads the generation `FOR SHARE`. A process whose
+    ownership moved to another one can never commit again
+    (`TestStaleOwnerIsFenced`).
+  - If the lease connection drops (for example, on a database restart),
+    writes pause until the lease is re-established with an unchanged
+    generation (`TestDatabaseRestartPausesAndResumesTheOwner`).
+- **Durability domain.** A commit is as durable as the server's settings.
+  The tests run with `fsync=on`, `synchronous_commit=on` and, on macOS,
+  `wal_sync_method=fsync_writethrough`. Blob files stay on the platform
+  host: a PostgreSQL catalog does not replicate them.
+- **Test harness.** `internal/pgtest` starts a real server for tests:
+  initdb, SCRAM passwords, separate owner, runtime and unrelated roles, and
+  one database per test. A watchdog stops the server and removes its
+  directory when the test process exits, however it ends.
+  - `SENTRY_TEST_CATALOG=postgresql` runs the platform test suites (store,
+    API, gateway, actions, drostctl scenarios) on it.
+  - `SENTRY_POSTGRES_REQUIRED=1` makes a missing server a failure.
+  - `TestSeededSecretsStayOutOfStateFiles` also scans the server's heap,
+    WAL and log after a checkpoint.
 
 ## Producer epochs
 

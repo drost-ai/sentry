@@ -48,6 +48,7 @@ func writeProfile(t *testing.T, dir, binDir string, mutate func(map[string]any))
 	p["fixture"] = map[string]any{"listen": fmt.Sprintf("127.0.0.1:%d", freePort(t)), "introspection_listen": fmt.Sprintf("127.0.0.1:%d", freePort(t))}
 	gw := p["gateway"].(map[string]any)
 	gw["listen"] = fmt.Sprintf("127.0.0.1:%d", freePort(t))
+	testCatalog(t, dir, p)
 	if mutate != nil {
 		mutate(p)
 	}
@@ -162,8 +163,15 @@ func TestNativeLifecycleWithRealProcesses(t *testing.T) {
 	if out, err := drostctl(t, bin, "stop", "-profile", profile); err != nil || !strings.Contains(out, "kept in") {
 		t.Fatalf("stop: %v %s", err, out)
 	}
-	if _, err := os.Stat(filepath.Join(dir, ".state", "platform-state", "catalog.db")); err != nil {
-		t.Fatal("stop removed the catalog")
+	// The blob directory and its owner marker exist with either catalog
+	// backend (the PostgreSQL catalog is in the database).
+	if _, err := os.Stat(filepath.Join(dir, ".state", "platform-state", "blobs", "OWNER.json")); err != nil {
+		t.Fatal("stop removed the platform state")
+	}
+	if os.Getenv("SENTRY_TEST_CATALOG") != "postgresql" {
+		if _, err := os.Stat(filepath.Join(dir, ".state", "platform-state", "catalog.db")); err != nil {
+			t.Fatal("stop removed the catalog")
+		}
 	}
 	// A foreign process on a profile port is never displaced.
 	var p map[string]any

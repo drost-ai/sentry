@@ -22,6 +22,7 @@ func main() {
 		{Name: "serve", Summary: "run the platform API and background services", Run: serve},
 		{Name: "check-config", Summary: "validate a platform configuration file", Run: checkConfig},
 		{Name: "recover-admin", Summary: "replace the admin credential (platform must be stopped)", Run: recoverAdmin},
+		{Name: "migrate-catalog", Summary: "create or upgrade the PostgreSQL catalog schema as the schema owner", Run: migrateCatalog},
 	})
 }
 
@@ -86,5 +87,27 @@ func recoverAdmin(args []string, stdout, _ io.Writer) error {
 		return err
 	}
 	_, err = fmt.Fprintln(stdout, "admin credential replaced; the previous admin token no longer authenticates")
+	return err
+}
+
+func migrateCatalog(args []string, stdout, _ io.Writer) error {
+	flags, path, _ := configFlag("migrate-catalog", args)
+	ownerDSN := flags.String("owner-dsn-file", "", "owner-only file with the schema owner's PostgreSQL connection string")
+	runtimeRole := flags.String("runtime-role", "", "PostgreSQL role the platform runs as (granted data access only)")
+	if err := flags.Parse(args); err != nil {
+		return fmt.Errorf("%w: %v", cli.ErrUsage, err)
+	}
+	if *ownerDSN == "" || *runtimeRole == "" {
+		return fmt.Errorf("%w: -owner-dsn-file and -runtime-role are required", cli.ErrUsage)
+	}
+	cfg, err := platform.LoadConfig(*path)
+	if err != nil {
+		return err
+	}
+	rep, err := platform.MigrateCatalog(cfg, *ownerDSN, *runtimeRole)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(stdout, "catalog schema %s at version %d (applied %v)\n", rep.Schema, rep.To, rep.Applied)
 	return err
 }

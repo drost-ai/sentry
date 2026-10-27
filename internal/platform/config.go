@@ -39,6 +39,8 @@ type Config struct {
 	AllowNonLoopbackListen bool       `json:"allow_non_loopback_listen,omitempty"`
 	AdminAllowNonLoopback  bool       `json:"admin_allow_non_loopback,omitempty"`
 	JournalRetention       uint64     `json:"journal_retention_events,omitempty"`
+	// Catalog (E03) selects the catalog backend (default bbolt).
+	Catalog *CatalogConfig `json:"catalog,omitempty"`
 
 	dir string
 }
@@ -80,6 +82,11 @@ func (c *Config) Validate() error {
 	}
 	if c.StateDir == "" || c.KeyFile == "" || c.AdminTokenDigestFile == "" {
 		return errors.New("state_dir, key_file and admin_token_sha256_file are required")
+	}
+	if c.Catalog != nil {
+		if err := c.Catalog.validate(); err != nil {
+			return err
+		}
 	}
 	return ValidateListen(c.Listen, c.AllowNonLoopbackListen)
 }

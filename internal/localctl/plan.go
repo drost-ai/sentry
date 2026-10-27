@@ -99,6 +99,9 @@ func (p *Profile) PlatformConfig() map[string]any {
 		cfg["allow_non_loopback_listen"] = true
 		cfg["admin_allow_non_loopback"] = true
 	}
+	if c := p.platformCatalogConfig(); c != nil {
+		cfg["catalog"] = c
+	}
 	if e := p.edge(); e != nil {
 		if e.TLS != nil {
 			cfg["probe_ca_file"] = "../secrets/platform/edge-ca.pem"
@@ -168,7 +171,9 @@ type Plan struct {
 	// the reviewed plan shows every service, privilege, mount and port.
 	ComposeManifest json.RawMessage `json:"compose_manifest,omitempty"`
 	// Edge (v2 profiles) is the edge posture the plan installs.
-	Edge        *EdgePlan         `json:"edge,omitempty"`
+	Edge *EdgePlan `json:"edge,omitempty"`
+	// Catalog is the catalog backend and its secret references.
+	Catalog     *CatalogPlan      `json:"catalog"`
 	StateDir    string            `json:"state_dir"`
 	Resources   []PlannedResource `json:"resources"`
 	Processes   []PlannedProcess  `json:"processes"`
@@ -229,7 +234,7 @@ func BuildPlan(p *Profile) (*Plan, error) {
 		return nil, err
 	}
 	plan := &Plan{Format: PlanFormat, Installation: p.Installation, Mode: p.Mode, Profile: p.Path(), ProfileDigest: p.Digest(),
-		Binaries: map[string]string{}, StateDir: p.Layout().Root}
+		Binaries: map[string]string{}, StateDir: p.Layout().Root, Catalog: p.catalogPlan()}
 	if p.Mode == ModeNative {
 		for _, b := range Binaries {
 			d, err := fileDigest(filepath.Join(p.Bins(), b))
@@ -405,6 +410,9 @@ func Apply(p *Profile, reviewed *Plan, out io.Writer) (*Plan, error) {
 	if reviewed != nil && reviewed.Digest != plan.Digest {
 		return nil, ErrPlanDrift
 	}
+	if err := p.catalogPreflight(); err != nil {
+		return nil, fmt.Errorf("%w (nothing was changed)", err)
+	}
 	if p.Mode == ModeNative {
 		checks := []struct {
 			bin string
@@ -530,6 +538,9 @@ func Apply(p *Profile, reviewed *Plan, out io.Writer) (*Plan, error) {
 		} else {
 			fmt.Fprintf(out, "  updated config %s\n", path)
 		}
+	}
+	if err := p.migrateCatalog(out); err != nil {
+		return nil, err
 	}
 	if p.edge() != nil {
 		// Generated TLS material now exists: record its digests, so a later

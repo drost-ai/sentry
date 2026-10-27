@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/pprof"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -28,6 +29,7 @@ import (
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/fixture"
 	"github.com/drost-ai/sentry/internal/gateway"
+	"github.com/drost-ai/sentry/internal/pgtest"
 	"github.com/drost-ai/sentry/internal/platform"
 	"github.com/drost-ai/sentry/internal/seal"
 	"github.com/drost-ai/sentry/internal/store"
@@ -93,13 +95,27 @@ type Options struct {
 	EmergencyKey bool
 	// Diagnostics configures the gateway's diagnostics outputs.
 	Diagnostics *gateway.Diagnostics
+	// Catalog selects the platform's catalog backend: "bbolt", or
+	// "postgresql" (a fresh database on the test process's real server,
+	// migrated by its schema owner and opened as the runtime role). Empty
+	// uses SENTRY_TEST_CATALOG, else bbolt.
+	Catalog string
 }
+
+// CatalogBackend returns the backend the environment's platform uses.
+func (e *Env) CatalogBackend() string { return e.catalog }
 
 // Env is a running environment.
 type Env struct {
 	T    testing.TB
 	Dir  string
 	Opts Options
+
+	catalog string
+	// PG and PGServer are the catalog database and server when the
+	// environment runs on PostgreSQL.
+	PG       *pgtest.Database
+	PGServer *pgtest.Server
 
 	PlatformCfg  *platform.Config
 	Platform     *platform.Platform
@@ -186,6 +202,7 @@ func Start(t testing.TB, opts Options) *Env {
 		e.PlatformCfg.EmergencyKeyFile = "secrets/emergency.key"
 	}
 	e.PlatformCfg.SetDir(dir)
+	e.setupCatalog(secrets)
 	e.StartPlatform()
 	e.startFixture()
 	e.provision()
@@ -527,4 +544,32 @@ func (e *Env) Body(evidenceID, part string) []byte {
 		e.T.Fatalf("read body %s/%s: %v", evidenceID, part, err)
 	}
 	return data
+}
+
+// setupCatalog configures the selected catalog backend.
+func (e *Env) setupCatalog(secrets string) {
+	e.catalog = e.Opts.Catalog
+	if e.catalog == "" {
+		e.catalog = os.Getenv("SENTRY_TEST_CATALOG")
+	}
+	switch e.catalog {
+	case "", "bbolt":
+		e.catalog = "bbolt"
+		return
+	case "postgresql":
+	default:
+		e.T.Fatalf("unknown catalog backend %q", e.catalog)
+	}
+	srv := pgtest.Shared(e.T)
+	e.PG = srv.NewDatabase(e.T)
+	e.PGServer = srv
+	for name, dsn := range map[string]string{"catalog.dsn": e.PG.RuntimeDSN, "catalog-owner.dsn": e.PG.OwnerDSN} {
+		if err := os.WriteFile(filepath.Join(secrets, name), []byte(dsn+"\n"), 0o600); err != nil {
+			e.T.Fatal(err)
+		}
+	}
+	e.PlatformCfg.Catalog = &platform.CatalogConfig{Backend: "postgresql", PostgreSQL: &platform.PostgreSQLConfig{DSNFile: "secrets/catalog.dsn", Schema: "sentry_" + strings.ReplaceAll(Installation, "-", "_"), AllowInsecureLocal: true}}
+	if _, err := platform.MigrateCatalog(e.PlatformCfg, filepath.Join(secrets, "catalog-owner.dsn"), "sentry_runtime"); err != nil {
+		e.T.Fatal(err)
+	}
 }

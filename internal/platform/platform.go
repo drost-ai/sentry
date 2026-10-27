@@ -52,12 +52,12 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 	if logger == nil {
 		logger = slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	}
-	st, err := store.Open(store.Options{Dir: cfg.Path(cfg.StateDir), KeyFile: cfg.Path(cfg.KeyFile), Installation: cfg.Installation, JournalRetention: cfg.JournalRetention})
+	st, err := OpenStore(cfg, logger)
 	if err != nil {
 		return nil, err
 	}
 	rep := st.Recovery()
-	logger.Info("catalog opened", "installation", cfg.Installation, "records", rep.Records, "journal_head", rep.JournalHead, "removed_temp_files", rep.RemovedTempFiles, "removed_orphan_blobs", rep.RemovedOrphanBlobs, "pending_staged_blobs", rep.PendingStaged)
+	logger.Info("catalog opened", "installation", cfg.Installation, "catalog", st.Catalog(), "records", rep.Records, "journal_head", rep.JournalHead, "removed_temp_files", rep.RemovedTempFiles, "removed_orphan_blobs", rep.RemovedOrphanBlobs, "pending_staged_blobs", rep.PendingStaged)
 	a := auth.New(st)
 	digest, err := readDigest(cfg.Path(cfg.AdminTokenDigestFile))
 	if err != nil {
@@ -300,7 +300,7 @@ func (p *Platform) Serve(ctx context.Context, ln net.Listener) error {
 // RecoverAdmin replaces the admin credential digest. It requires exclusive
 // access to the catalog, so the platform must be stopped.
 func RecoverAdmin(cfg *Config, digestFile string) error {
-	st, err := store.Open(store.Options{Dir: cfg.Path(cfg.StateDir), KeyFile: cfg.Path(cfg.KeyFile), Installation: cfg.Installation})
+	st, err := OpenStore(cfg, nil)
 	if err != nil {
 		return err
 	}

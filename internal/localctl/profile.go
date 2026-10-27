@@ -48,6 +48,8 @@ type Profile struct {
 	Clients      []ClientProfile `json:"clients"`
 	// Edge (v2 profiles) declares the E02 edge profile.
 	Edge *EdgeProfile `json:"edge,omitempty"`
+	// Catalog (E03) selects the catalog backend (default bbolt).
+	Catalog *CatalogProfile `json:"catalog,omitempty"`
 
 	path string
 }
@@ -193,6 +195,7 @@ func (p *Profile) Validate() error {
 	if p.Gateway.CaptureFailurePolicy != contract.CaptureAvailabilityPreferred && p.Gateway.CaptureFailurePolicy != contract.CaptureEvidenceRequired {
 		errs = append(errs, errors.New("gateway.capture_failure_policy must be availability_preferred or evidence_required"))
 	}
+	errs = append(errs, p.validateCatalog()...)
 	cfg := p.TargetConfig("")
 	if err := contract.ValidateDocument(cfg); len(err) > 0 {
 		errs = append(errs, fmt.Errorf("target: %v", err))

@@ -1,0 +1,649 @@
+// Package pgcat is the PostgreSQL catalog backend
+// (docs/e03-custody-contract.md section 5.2).
+//
+// The catalog lives in one schema per installation:
+//   - catalog_entries(bucket, key, value): the same byte-ordered keys and
+//     sealed or JSON values the bbolt backend stores;
+//   - catalog_counters(bucket, value);
+//   - catalog_owner: the single owner row with its generation;
+//   - schema_migrations: applied versions with their checksums.
+//
+// Read-write transactions run SERIALIZABLE and are retried as a whole after
+// a serialization failure or deadlock. Within one platform process they are
+// also serialized (the journal counter is written by nearly every
+// transaction, so concurrent writers would mostly retry each other).
+// Read transactions run REPEATABLE READ READ ONLY on one snapshot.
+//
+// Ownership: Open takes the installation's session advisory lock on a
+// dedicated connection and increments the owner generation. Every
+// read-write transaction reads the owner row FOR SHARE and refuses to
+// commit if the generation changed, so a process that lost ownership can
+// never commit after another one took over.
+package pgcat
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"hash/fnv"
+	"log/slog"
+	"math/big"
+	"net"
+	"regexp"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/drost-ai/sentry/internal/catalog"
+)
+
+// Options configure Open.
+type Options struct {
+	// DSN of the runtime role. It is read from an owner-only secret file
+	// by the caller and never logged.
+	DSN string
+	// Schema holding the installation's catalog (created by Migrate).
+	Schema string
+	// Owner names this process in the owner row (for operators).
+	Owner string
+	// AllowInsecureLocal permits a connection without verified TLS when
+	// the server is reached over a Unix socket or loopback address. A
+	// remote server always needs sslmode=verify-full.
+	AllowInsecureLocal bool
+	// MaxConns bounds the pool (default 8).
+	MaxConns int32
+	Log      *slog.Logger
+}
+
+// Backend is an open PostgreSQL catalog.
+type Backend struct {
+	pool       *pgxpool.Pool
+	lockConn   *pgx.Conn
+	schema     string
+	quoted     string
+	generation int64
+	version    string
+	location   string
+	writeMu    sync.Mutex
+	fenced     atomic.Bool
+	leaseLost  atomic.Bool
+	closeOnce  sync.Once
+	connConfig *pgx.ConnConfig
+	stop       chan struct{}
+	stopped    chan struct{}
+	log        *slog.Logger
+	retries    atomic.Int64
+}
+
+var schemaRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
+
+// ValidSchema reports whether name is an acceptable catalog schema name.
+func ValidSchema(name string) bool { return schemaRE.MatchString(name) }
+
+func quoteIdent(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
+
+// lockKey is the advisory lock key of an installation's schema.
+func lockKey(schema string) int64 {
+	h := fnv.New64a()
+	h.Write([]byte("drost.sentry.catalog-owner:" + schema))
+	return int64(h.Sum64())
+}
+
+// parseConfig parses a DSN and enforces the transport rule: verified TLS
+// (sslmode=verify-full) with no plaintext fallback, unless the server is
+// local (Unix socket or loopback) and insecure local connections are
+// allowed.
+func parseConfig(dsn string, allowLocal bool) (*pgxpool.Config, string, error) {
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, "", errors.New("postgresql catalog: the connection string could not be parsed (its value is not shown)")
+	}
+	cc := cfg.ConnConfig
+	local := strings.HasPrefix(cc.Host, "/") || isLoopback(cc.Host)
+	verified := func(c *pgconn.Config) bool {
+		return c.TLSConfig != nil && !c.TLSConfig.InsecureSkipVerify && c.TLSConfig.ServerName != ""
+	}
+	ok := verified(&cc.Config)
+	for _, fb := range cc.Fallbacks {
+		if fb.TLSConfig == nil || fb.TLSConfig.InsecureSkipVerify {
+			ok = false
+		}
+	}
+	if !ok && !(local && allowLocal) {
+		return nil, "", fmt.Errorf("postgresql catalog: host %s needs sslmode=verify-full with a CA (sslrootcert); unverified or plaintext connections are allowed only to a local socket or loopback in an explicitly local profile", cc.Host)
+	}
+	if cc.RuntimeParams == nil {
+		cc.RuntimeParams = map[string]string{}
+	}
+	if cc.RuntimeParams["application_name"] == "" {
+		cc.RuntimeParams["application_name"] = "sentry-platform"
+	}
+	location := fmt.Sprintf("%s:%d/%s", cc.Host, cc.Port, cc.Database)
+	return cfg, location, nil
+}
+
+func isLoopback(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// safeError reports a connection or server error without the DSN or
+// password: the SQLSTATE and server message for server errors, the error
+// class otherwise.
+func safeError(op string, err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return &Error{Op: op, Code: pgErr.Code, Message: pgErr.Message, err: err}
+	}
+	switch {
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return fmt.Errorf("postgresql catalog: %s: %w", op, err)
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) || strings.Contains(err.Error(), "connect") {
+		return &Error{Op: op, Message: "connection failed (server unreachable, refused, or authentication failed)", err: err}
+	}
+	return &Error{Op: op, Message: "database error", err: err}
+}
+
+// Error is a catalog error safe to log: it carries the operation, SQLSTATE
+// and server message, never connection parameters.
+type Error struct {
+	Op, Code, Message string
+	err               error
+}
+
+func (e *Error) Error() string {
+	if e.Code != "" {
+		return fmt.Sprintf("postgresql catalog: %s: %s (SQLSTATE %s)", e.Op, e.Message, e.Code)
+	}
+	return fmt.Sprintf("postgresql catalog: %s: %s", e.Op, e.Message)
+}
+
+// Unwrap exposes the cause for errors.Is/As (not for printing).
+func (e *Error) Unwrap() error { return e.err }
+
+func retryable(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && (pgErr.Code == "40001" || pgErr.Code == "40P01")
+}
+
+// Open connects as the runtime role, checks the schema version, takes the
+// owner lease and increments the owner generation.
+func Open(ctx context.Context, o Options) (*Backend, error) {
+	if !ValidSchema(o.Schema) {
+		return nil, errors.New("postgresql catalog: invalid schema name")
+	}
+	cfg, location, err := parseConfig(o.DSN, o.AllowInsecureLocal)
+	if err != nil {
+		return nil, err
+	}
+	if o.MaxConns > 0 {
+		cfg.MaxConns = o.MaxConns
+	} else {
+		cfg.MaxConns = 8
+	}
+	if o.Log == nil {
+		o.Log = slog.Default()
+	}
+	b := &Backend{schema: o.Schema, quoted: quoteIdent(o.Schema), location: location + "/" + o.Schema, stop: make(chan struct{}), stopped: make(chan struct{}), log: o.Log}
+	b.pool, err = pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return nil, safeError("connect", err)
+	}
+	fail := func(err error) (*Backend, error) {
+		b.pool.Close()
+		if b.lockConn != nil {
+			b.lockConn.Close(context.Background())
+		}
+		return nil, err
+	}
+	if err := b.pool.QueryRow(ctx, "SHOW server_version").Scan(&b.version); err != nil {
+		return fail(safeError("connect", err))
+	}
+	if err := checkRuntimeRole(ctx, b.pool, o.Schema); err != nil {
+		return fail(err)
+	}
+	if err := checkSchemaVersion(ctx, b.pool, o.Schema); err != nil {
+		return fail(err)
+	}
+	b.connConfig = cfg.ConnConfig
+	b.lockConn, err = pgx.ConnectConfig(ctx, cfg.ConnConfig)
+	if err != nil {
+		return fail(safeError("owner lease", err))
+	}
+	var got bool
+	if err := b.lockConn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", lockKey(o.Schema)).Scan(&got); err != nil {
+		return fail(safeError("owner lease", err))
+	}
+	if !got {
+		return fail(catalog.ErrLocked)
+	}
+	owner := o.Owner
+	if owner == "" {
+		owner = "sentry-platform"
+	}
+	if err := b.lockConn.QueryRow(ctx, "UPDATE "+b.quoted+".catalog_owner SET generation = generation + 1, owner = $1, acquired_at = now() WHERE id = 1 RETURNING generation", owner).Scan(&b.generation); err != nil {
+		return fail(safeError("owner generation", err))
+	}
+	go b.watchLease()
+	return b, nil
+}
+
+// watchLease keeps the owner lease. If its connection is lost (for example
+// a database restart), writes stop (ErrLeaseLost) until the lease is taken
+// again; if another process took ownership meanwhile (the generation
+// moved), this process stays fenced for good.
+func (b *Backend) watchLease() {
+	defer close(b.stopped)
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-b.stop:
+			return
+		case <-t.C:
+		}
+		if b.fenced.Load() {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if b.leaseLost.Load() {
+			b.reacquire(ctx)
+		} else if err := b.lockConn.Ping(ctx); err != nil {
+			b.leaseLost.Store(true)
+			b.log.Warn("postgresql catalog owner lease connection lost; writes paused until it is re-established", "error", safeError("owner lease", err).Error())
+		}
+		cancel()
+	}
+}
+
+func (b *Backend) reacquire(ctx context.Context) {
+	b.lockConn.Close(ctx)
+	conn, err := pgx.ConnectConfig(ctx, b.connConfig)
+	if err != nil {
+		return
+	}
+	var got bool
+	var gen int64
+	if conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", lockKey(b.schema)).Scan(&got) != nil || !got {
+		conn.Close(ctx)
+		return
+	}
+	if err := conn.QueryRow(ctx, "SELECT generation FROM "+b.quoted+".catalog_owner WHERE id = 1").Scan(&gen); err != nil {
+		conn.Close(ctx)
+		return
+	}
+	if gen != b.generation {
+		conn.Exec(ctx, "SELECT pg_advisory_unlock($1)", lockKey(b.schema))
+		conn.Close(ctx)
+		b.fenced.Store(true)
+		b.log.Error("postgresql catalog ownership moved to another process; this process is fenced", "generation", b.generation, "current", gen)
+		return
+	}
+	b.lockConn = conn
+	b.leaseLost.Store(false)
+	b.log.Info("postgresql catalog owner lease re-established", "generation", gen)
+}
+
+// ErrLeaseLost means the owner lease connection is down; writes resume
+// when it is re-established with an unchanged generation.
+var ErrLeaseLost = errors.New("postgresql catalog: owner lease connection lost; writes are paused until it is re-established")
+
+// Generation is this process's owner generation.
+func (b *Backend) Generation() int64 { return b.generation }
+
+// Retries counts whole-transaction retries after serialization failures.
+func (b *Backend) Retries() int64 { return b.retries.Load() }
+
+// Describe reports the backend without credentials.
+func (b *Backend) Describe() catalog.Description {
+	return catalog.Description{Kind: "postgresql", Version: b.version, Isolation: "serializable (whole-transaction retry; writes serialized in process)", Location: b.location}
+}
+
+// Close releases the owner lease and the pool. It is idempotent.
+func (b *Backend) Close() error {
+	first := false
+	b.closeOnce.Do(func() { first = true })
+	if !first {
+		return nil
+	}
+	close(b.stop)
+	<-b.stopped
+	if b.lockConn != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		b.lockConn.Exec(ctx, "SELECT pg_advisory_unlock($1)", lockKey(b.schema))
+		b.lockConn.Close(ctx)
+		cancel()
+	}
+	b.pool.Close()
+	return nil
+}
+
+const maxAttempts = 12
+
+func backoff(attempt int) time.Duration {
+	limit := int64(2*time.Millisecond) << min(attempt, 7)
+	if limit > int64(200*time.Millisecond) {
+		limit = int64(200 * time.Millisecond)
+	}
+	n, _ := rand.Int(rand.Reader, big.NewInt(limit))
+	return time.Duration(n.Int64()) + time.Millisecond
+}
+
+// Update runs fn in a SERIALIZABLE transaction, retrying the whole
+// transaction after a serialization failure or deadlock.
+func (b *Backend) Update(ctx context.Context, fn func(catalog.Tx) error) error {
+	b.writeMu.Lock()
+	defer b.writeMu.Unlock()
+	for attempt := 0; ; attempt++ {
+		if b.fenced.Load() {
+			return catalog.ErrFenced
+		}
+		if b.leaseLost.Load() {
+			return ErrLeaseLost
+		}
+		err := b.attempt(ctx, fn)
+		if err == nil || !retryable(err) || attempt+1 >= maxAttempts {
+			return err
+		}
+		b.retries.Add(1)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(backoff(attempt)):
+		}
+	}
+}
+
+func (b *Backend) attempt(ctx context.Context, fn func(catalog.Tx) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	tx, err := b.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable, AccessMode: pgx.ReadWrite})
+	if err != nil {
+		return safeError("begin", err)
+	}
+	defer tx.Rollback(context.Background())
+	var gen int64
+	if err := tx.QueryRow(ctx, "SELECT generation FROM "+b.quoted+".catalog_owner WHERE id = 1 FOR SHARE").Scan(&gen); err != nil {
+		if retryable(err) {
+			return err
+		}
+		return safeError("owner check", err)
+	}
+	if gen != b.generation {
+		b.fenced.Store(true)
+		return catalog.ErrFenced
+	}
+	t := &ptx{ctx: ctx, tx: tx, b: b, writable: true}
+	if err := fn(t); err != nil {
+		if retryable(err) || errors.Is(err, catalog.ErrFenced) {
+			return err
+		}
+		var e *Error
+		if errors.As(err, &e) && retryable(e.err) {
+			return e.err
+		}
+		return err
+	}
+	if t.err != nil {
+		return t.err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		if retryable(err) {
+			return err
+		}
+		return safeError("commit", err)
+	}
+	return nil
+}
+
+// View runs fn in a REPEATABLE READ READ ONLY transaction.
+func (b *Backend) View(ctx context.Context, fn func(catalog.Tx) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	tx, err := b.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return safeError("begin", err)
+	}
+	defer tx.Rollback(context.Background())
+	t := &ptx{ctx: ctx, tx: tx, b: b}
+	if err := fn(t); err != nil {
+		return err
+	}
+	return t.err
+}
+
+type ptx struct {
+	ctx      context.Context
+	tx       pgx.Tx
+	b        *Backend
+	writable bool
+	err      error
+}
+
+func (t *ptx) Writable() bool { return t.writable }
+
+func (t *ptx) failed(op string, err error) error {
+	if retryable(err) {
+		// Surface the raw serialization error so Update retries.
+		if t.err == nil {
+			t.err = err
+		}
+		return err
+	}
+	e := safeError(op, err)
+	if t.err == nil {
+		t.err = e
+	}
+	return e
+}
+
+func (t *ptx) Get(bucket string, key []byte) ([]byte, error) {
+	var v []byte
+	err := t.tx.QueryRow(t.ctx, "SELECT value FROM "+t.b.quoted+".catalog_entries WHERE bucket = $1 AND key = $2", bucket, key).Scan(&v)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, t.failed("get", err)
+	}
+	if v == nil {
+		v = []byte{}
+	}
+	return v, nil
+}
+
+func (t *ptx) Put(bucket string, key, value []byte) error {
+	if !t.writable {
+		return catalog.ErrReadOnly
+	}
+	if value == nil {
+		value = []byte{}
+	}
+	_, err := t.tx.Exec(t.ctx, "INSERT INTO "+t.b.quoted+".catalog_entries (bucket, key, value) VALUES ($1, $2, $3) ON CONFLICT (bucket, key) DO UPDATE SET value = excluded.value", bucket, key, value)
+	if err != nil {
+		return t.failed("put", err)
+	}
+	return nil
+}
+
+func (t *ptx) Delete(bucket string, key []byte) error {
+	if !t.writable {
+		return catalog.ErrReadOnly
+	}
+	if _, err := t.tx.Exec(t.ctx, "DELETE FROM "+t.b.quoted+".catalog_entries WHERE bucket = $1 AND key = $2", bucket, key); err != nil {
+		return t.failed("delete", err)
+	}
+	return nil
+}
+
+// WriteBatch applies many writes in three statements (catalog.BatchWriter).
+func (t *ptx) WriteBatch(w catalog.Batch) error {
+	if !t.writable {
+		return catalog.ErrReadOnly
+	}
+	if len(w.PutBuckets) > 0 {
+		if _, err := t.tx.Exec(t.ctx, "INSERT INTO "+t.b.quoted+".catalog_entries (bucket, key, value) SELECT * FROM unnest($1::text[], $2::bytea[], $3::bytea[]) ON CONFLICT (bucket, key) DO UPDATE SET value = excluded.value",
+			w.PutBuckets, w.PutKeys, w.PutValues); err != nil {
+			return t.failed("write", err)
+		}
+	}
+	if len(w.DeleteBuckets) > 0 {
+		if _, err := t.tx.Exec(t.ctx, "DELETE FROM "+t.b.quoted+".catalog_entries e USING unnest($1::text[], $2::bytea[]) AS d(bucket, key) WHERE e.bucket = d.bucket AND e.key = d.key",
+			w.DeleteBuckets, w.DeleteKeys); err != nil {
+			return t.failed("write", err)
+		}
+	}
+	if len(w.CounterBuckets) > 0 {
+		vals := make([]int64, len(w.CounterValues))
+		for i, v := range w.CounterValues {
+			vals[i] = int64(v)
+		}
+		if _, err := t.tx.Exec(t.ctx, "INSERT INTO "+t.b.quoted+".catalog_counters (bucket, value) SELECT * FROM unnest($1::text[], $2::bigint[]) ON CONFLICT (bucket) DO UPDATE SET value = excluded.value",
+			w.CounterBuckets, vals); err != nil {
+			return t.failed("write", err)
+		}
+	}
+	return nil
+}
+
+// Scan pages through the range so the callback can issue other queries on
+// the same transaction; each page holds at most scanPageRows rows and
+// stops early after scanPageBytes of values.
+const (
+	scanPageRows  = 256
+	scanPageBytes = 8 << 20
+)
+
+func (t *ptx) Scan(bucket string, o catalog.ScanOptions, fn func(k, v []byte) error) error {
+	end := catalog.PrefixEnd(o.Prefix)
+	// cursor is the moving bound: the lower bound of an ascending scan,
+	// the upper bound of a descending one.
+	var cursor []byte
+	exclusive := false
+	if !o.Reverse {
+		if o.Start != nil && string(o.Start) >= string(o.Prefix) {
+			cursor, exclusive = o.Start, o.Exclusive
+		} else if len(o.Prefix) > 0 {
+			cursor = o.Prefix
+		}
+	} else {
+		switch {
+		case o.Start != nil && (end == nil || string(o.Start) < string(end)):
+			cursor, exclusive = o.Start, o.Exclusive
+		case end != nil:
+			cursor, exclusive = end, true
+		}
+	}
+	type row struct{ k, v []byte }
+	for {
+		var q strings.Builder
+		args := []any{bucket}
+		q.WriteString("SELECT key, value FROM " + t.b.quoted + ".catalog_entries WHERE bucket = $1")
+		add := func(cond string, v []byte) {
+			args = append(args, v)
+			fmt.Fprintf(&q, " AND key %s $%d", cond, len(args))
+		}
+		if !o.Reverse {
+			if cursor != nil {
+				if exclusive {
+					add(">", cursor)
+				} else {
+					add(">=", cursor)
+				}
+			}
+			if end != nil {
+				args = append(args, end)
+				fmt.Fprintf(&q, " AND key < $%d", len(args))
+			}
+			q.WriteString(" ORDER BY key")
+		} else {
+			if cursor != nil {
+				if exclusive {
+					add("<", cursor)
+				} else {
+					add("<=", cursor)
+				}
+			}
+			if len(o.Prefix) > 0 {
+				add(">=", o.Prefix)
+			}
+			q.WriteString(" ORDER BY key DESC")
+		}
+		fmt.Fprintf(&q, " LIMIT %d", scanPageRows)
+		rows, err := t.tx.Query(t.ctx, q.String(), args...)
+		if err != nil {
+			return t.failed("scan", err)
+		}
+		var page []row
+		size := 0
+		for rows.Next() {
+			var r row
+			if err := rows.Scan(&r.k, &r.v); err != nil {
+				rows.Close()
+				return t.failed("scan", err)
+			}
+			if r.v == nil {
+				r.v = []byte{}
+			}
+			page = append(page, r)
+			if size += len(r.v); size >= scanPageBytes {
+				break
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return t.failed("scan", err)
+		}
+		for _, r := range page {
+			if err := fn(r.k, r.v); err != nil {
+				if errors.Is(err, catalog.ErrStop) {
+					return nil
+				}
+				return err
+			}
+		}
+		if len(page) == 0 || (len(page) < scanPageRows && size < scanPageBytes) {
+			return nil
+		}
+		cursor, exclusive = page[len(page)-1].k, true
+	}
+}
+
+func (t *ptx) Counter(bucket string) (uint64, error) {
+	var v int64
+	err := t.tx.QueryRow(t.ctx, "SELECT value FROM "+t.b.quoted+".catalog_counters WHERE bucket = $1", bucket).Scan(&v)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, t.failed("counter", err)
+	}
+	return uint64(v), nil
+}
+
+func (t *ptx) SetCounter(bucket string, value uint64) error {
+	if !t.writable {
+		return catalog.ErrReadOnly
+	}
+	_, err := t.tx.Exec(t.ctx, "INSERT INTO "+t.b.quoted+".catalog_counters (bucket, value) VALUES ($1, $2) ON CONFLICT (bucket) DO UPDATE SET value = excluded.value", bucket, int64(value))
+	if err != nil {
+		return t.failed("counter", err)
+	}
+	return nil
+}

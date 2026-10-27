@@ -29,10 +29,18 @@ binaries" below. Regenerate the linked list with `make deps`.
 | `github.com/drost-ai/sentry` | this repository | Not yet licensed (see [LICENSING](../LICENSING.md)) | `cmd/...`, `internal/...` | Drost-owned code |
 | `go.etcd.io/bbolt` | v1.5.0 (2026-06-03) | MIT | `go.etcd.io/bbolt`, `bbolt/errors`, `bbolt/internal/common`, `bbolt/internal/freelist` | MIT text verified in the module archive (Copyright 2013 Ben Johnson). The library package imports only the standard library and `golang.org/x/sys`. Its `go.mod` also lists cobra, testify, gofail, x/perf and x/tools for its own CLI/tests/tools; those are not linked into Sentry binaries. |
 | `golang.org/x/sys` | v0.45.0 (required by bbolt v1.5.0) | BSD-3-Clause | `golang.org/x/sys/unix` (and `windows` on Windows builds) | BSD-3-Clause text verified in the module archive (Copyright 2009 The Go Authors). |
+| `github.com/jackc/pgx/v5` | v5.11.0 (2026-09-07) | MIT | `pgx/v5`, `pgconn` (and its `ctxwatch`, `internal/bgreader`), `pgproto3`, `pgtype`, `pgxpool`, `internal/*` | E03 SC-03 PostgreSQL catalog; `sentry-platform` only. MIT text verified (Copyright 2013-2021 Jack Christensen). Archive `h1:IzBBtyK9AHqf98cctWFifYSci2hgQR/cd56wB4p+ogg=`. |
+| `github.com/jackc/pgpassfile` | v1.0.0 | MIT | `pgpassfile` | Required by pgx (password file parsing; Sentry passes the DSN from its own secret file). MIT text verified. |
+| `github.com/jackc/pgservicefile` | v0.0.0-20240606120523-5a60cdf6a761 | MIT | `pgservicefile` | Required by pgx (service file parsing). MIT text verified. |
+| `github.com/jackc/puddle/v2` | v2.2.2 | MIT | `puddle/v2`, `internal/genstack` | Connection pool behind `pgxpool`. MIT text verified. |
+| `golang.org/x/sync` | v0.20.0 (selected: bbolt v1.5.0 requires it; pgx requires v0.17.0) | BSD-3-Clause | `semaphore` | Used by puddle. BSD-3-Clause text verified (Copyright 2009 The Go Authors). |
+| `golang.org/x/text` | v0.29.0 | BSD-3-Clause | `cases`, `language`, `secure/precis`, `unicode/norm`, `transform`, … | SASLprep of SCRAM passwords in pgconn. BSD-3-Clause text verified (Copyright 2009 The Go Authors). |
 
 bbolt and x/sys are linked into `sentry-platform` (catalog) and, from PF-05,
 `sentry-gateway` (producer spool index); `drostctl` and `sentry-fixture` must
-not link them. `go.sum` also lists modules that bbolt's own `go.mod` requires
+not link them. pgx and its dependencies are linked into `sentry-platform`
+only (E03 SC-03); `internal/architecture` forbids them, and the catalog
+packages, in `sentry-gateway` and `drostctl`. `go.sum` also lists modules that bbolt's own `go.mod` requires
 for its CLI, tests and tools (cobra, pflag, testify, gofail, x/perf, x/tools,
 yaml.v3, go-spew, go-difflib, mousetrap, go-moremath); they are part of the
 module graph only and are not compiled into any Sentry binary.
@@ -49,7 +57,7 @@ hashes are listed.
 
 | Module | Version | SPDX | Archive hash (`go.sum` h1) | Review |
 | --- | --- | --- | --- | --- |
-| `github.com/jackc/pgx/v5` | v5.11.0 (2026-09-07) | MIT | `h1:IzBBtyK9AHqf98cctWFifYSci2hgQR/cd56wB4p+ogg=` | MIT text (Copyright 2013-2021 Jack Christensen). Imports `pgpassfile` v1.0.0, `pgservicefile` v0.0.0-20240606120523-5a60cdf6a761, `puddle/v2` v2.2.2 (each MIT, same author), `golang.org/x/sync` and `golang.org/x/text` (BSD-3-Clause). Uses the standard library's crypto for SCRAM; no x/crypto. |
+| `github.com/jackc/pgx/v5` | v5.11.0 (2026-09-07) | MIT | `h1:IzBBtyK9AHqf98cctWFifYSci2hgQR/cd56wB4p+ogg=` | Linked since SC-03 (see above). Uses the standard library's crypto for SCRAM; no x/crypto. |
 | `github.com/aws/aws-sdk-go-v2` | v1.47.3 (2026-10-09) | Apache-2.0 | `h1:HRoT/MkNi3bjO5xF4dCzLzvVmkvRGHj3/cLINDnJejk=` | Apache-2.0 LICENSE.txt and NOTICE.txt (Copyright Amazon.com, Inc.; Copyright 2014-2015 Stripe, Inc.). `internal/sync/singleflight` carries the Go project's BSD-3-Clause text. The NOTICE must accompany distributed binaries. |
 | `github.com/aws/aws-sdk-go-v2/service/s3` | v1.114.3 (2026-10-09) | Apache-2.0 | `h1:NyeuyXkZL476uoAowNActm4XJO1QPKf7aassgXHpiqA=` | Same SDK license. Pulls SDK-internal modules: `aws/protocol/eventstream` v1.7.22, `internal/configsources` v1.5.6, `internal/endpoints/v2` v2.8.6, `internal/v4a` v1.5.6, `service/internal/accept-encoding` v1.13.21, `service/internal/checksum` v1.11.7, `service/internal/presigned-url` v1.14.6, `service/internal/s3shared` v1.20.6 (each Apache-2.0 LICENSE.txt). |
 | `github.com/aws/aws-sdk-go-v2/service/kms` | v1.61.4 (2026-10-09) | Apache-2.0 | `h1:vW7497x7W6ucLJAqDt96jIdO4+IWLMB3p98UubwjdqM=` | Same SDK license. |

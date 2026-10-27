@@ -253,6 +253,7 @@ func (s *Service) Ack(exec contract.Principal, ack contract.ExecutorAck) (AckOut
 func (s *Service) MarkUnacknowledged() (int, error) {
 	n := 0
 	err := s.store.Update(func(tx *store.Tx) error {
+		n = 0 // a retried transaction starts over
 		now := s.now()
 		return tx.ForEach(bucketActive, "", "", func(k string, _ []byte) error {
 			rec, err := getAction(tx, k[indexByte(k, 0)+1:])
@@ -348,6 +349,7 @@ func PolicyOfTx(tx *store.Tx, a contract.Action) (contract.GatewayPolicy, bool, 
 // current scope still needs verifying.
 func (s *Service) RecordVerification(id string, v contract.Verification, release bool) (requeue bool, err error) {
 	err = s.store.Update(func(tx *store.Tx) error {
+		requeue = false // a retried transaction starts over
 		rec, err := getAction(tx, id)
 		if err != nil || rec == nil {
 			return err

@@ -174,6 +174,7 @@ func (d *Detector) ProcessAvailable() (int, error) {
 	}
 	var escalations []contract.EscalationEventData
 	err = d.store.Update(func(tx *store.Tx) error {
+		escalations = escalations[:0] // a retried transaction starts over
 		if tx.Checkpoint(checkpointName) != checkpoint {
 			return fmt.Errorf("detector checkpoint moved concurrently")
 		}
