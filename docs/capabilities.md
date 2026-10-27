@@ -12,7 +12,7 @@ same facts at `GET /v1/capabilities` once PF-02/PF-07 land.
 | Build | Clean public build, reviewed dependencies, boundary tests | implemented | PF-01 |
 | Contracts | Versioned schemas, OpenAPI, examples, canonical identity and canonicalization | implemented | PF-02 (`api/`, `schemas/`, [api.md](api.md)); served by the platform from PF-07 |
 | Evidence | Encrypted local-durable evidence, journal, checkpoints, crash recovery | implemented (library) | PF-03 ([evidence-storage](evidence-storage.md)); served through the API from PF-05/PF-07 |
-| Evidence | Remote archive commit (S3/GCS) | unavailable | E03 |
+| Evidence | Remote archive commit (S3/GCS) | unavailable | `evidence.remote_archive`: no qualified off-host archive yet. E03 adds the local archive adapter (not off-host) and an S3 adapter that stays unqualified until SC-17; see the E03 table below |
 | Identity | Admin/producer/reader/defender/executor principals, tokens, standing grants | implemented | PF-04 ([identity-and-grants](identity-and-grants.md)) |
 | Identity | OIDC console login | unavailable | Later |
 | Capture | Semantic HTTP/1.1 capture through a real gateway, streams, upgrades, local TLS, capture-failure policies | implemented | PF-05 ([gateway-capture](gateway-capture.md)) |
