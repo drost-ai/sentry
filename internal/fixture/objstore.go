@@ -323,7 +323,10 @@ func (o *ObjectStore) serveS3(w http.ResponseWriter, r *http.Request, cred Objec
 	if key == "" {
 		scoped = q.Get("prefix")
 	}
-	if !strings.HasPrefix(scoped, cred.Prefix) {
+	// Bucket configuration reads are bucket-level (not prefix-scoped), as
+	// with IAM bucket resources; object and list operations are.
+	bucketConfig := op == "GetBucketVersioning" || op == "GetBucketLifecycleConfiguration" || op == "GetObjectLockConfiguration" || op == "GetBucketEncryption"
+	if !bucketConfig && !strings.HasPrefix(scoped, cred.Prefix) {
 		fail(403, "AccessDenied", "outside the credential's prefix")
 		return
 	}

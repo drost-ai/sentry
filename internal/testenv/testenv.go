@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -29,6 +30,7 @@ import (
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/fixture"
 	"github.com/drost-ai/sentry/internal/gateway"
+	"github.com/drost-ai/sentry/internal/keys"
 	"github.com/drost-ai/sentry/internal/pgtest"
 	"github.com/drost-ai/sentry/internal/platform"
 	"github.com/drost-ai/sentry/internal/seal"
@@ -97,6 +99,10 @@ type Options struct {
 	Diagnostics *gateway.Diagnostics
 	// Delivery configures the gateway's batched delivery.
 	Delivery *gateway.DeliverySettings
+	// Archive enables the platform's archive: "local" (versioned local
+	// directory) or "s3" (the S3 adapter against an in-process test-only
+	// protocol fixture). Empty uses SENTRY_TEST_ARCHIVE, else none.
+	Archive string
 	// Catalog selects the platform's catalog backend: "bbolt", or
 	// "postgresql" (a fresh database on the test process's real server,
 	// migrated by its schema owner and opened as the runtime role). Empty
@@ -114,6 +120,8 @@ type Env struct {
 	Opts Options
 
 	catalog string
+	// ObjectStore is the archive's protocol fixture control (s3 archive).
+	ObjectStore *fixture.Control
 	// PG and PGServer are the catalog database and server when the
 	// environment runs on PostgreSQL.
 	PG       *pgtest.Database
@@ -205,6 +213,7 @@ func Start(t testing.TB, opts Options) *Env {
 	}
 	e.PlatformCfg.SetDir(dir)
 	e.setupCatalog(secrets)
+	e.setupArchive(secrets)
 	e.StartPlatform()
 	e.startFixture()
 	e.provision()
@@ -575,4 +584,52 @@ func (e *Env) setupCatalog(secrets string) {
 	if _, err := platform.MigrateCatalog(e.PlatformCfg, filepath.Join(secrets, "catalog-owner.dsn"), "sentry_runtime"); err != nil {
 		e.T.Fatal(err)
 	}
+}
+
+// setupArchive configures the selected archive.
+func (e *Env) setupArchive(secrets string) {
+	kind := e.Opts.Archive
+	if kind == "" {
+		kind = os.Getenv("SENTRY_TEST_ARCHIVE")
+	}
+	if kind == "" || kind == "none" {
+		return
+	}
+	ring := filepath.Join(secrets, "archive-ring")
+	if _, err := keys.AddLocalKey(ring); err != nil {
+		e.T.Fatal(err)
+	}
+	a := &platform.ArchiveConfig{Adapter: kind, Keys: platform.ArchiveKeysConfig{Provider: "local", LocalRingDir: "secrets/archive-ring"}, SegmentMaxAgeSeconds: 1}
+	switch kind {
+	case "local":
+		a.Local = &platform.LocalArchive{Dir: "archive"}
+	case "s3":
+		os.WriteFile(filepath.Join(secrets, "fixture-admin.token"), []byte("fixture-admin-token-0000000000"), 0o600)
+		allow := []string{"s3:PutObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts", "s3:GetObject", "s3:GetObjectVersion", "s3:ListBucketVersions",
+			"s3:ListBucketMultipartUploads", "s3:GetBucketVersioning", "s3:GetLifecycleConfiguration", "s3:GetBucketObjectLockConfiguration"}
+		creds := []fixture.ObjectStoreCredential{
+			{AccessKey: "AKIAWRITER", SecretKey: "writer-secret", Prefix: Installation + "/", Allow: allow},
+			{AccessKey: "AKIAREADER", SecretKey: "reader-secret", Prefix: Installation + "/", Allow: []string{"s3:GetObject", "s3:GetObjectVersion", "s3:ListBucketVersions"}},
+			{AccessKey: "AKIADELETE", SecretKey: "delete-secret", Prefix: Installation + "/", Allow: []string{"s3:DeleteObjectVersion", "s3:ListBucketVersions"}},
+		}
+		store, err := fixture.NewObjectStore(fixture.ObjectStoreConfig{Format: fixture.ObjectStoreFormat, Region: "us-test-1",
+			Buckets: []fixture.ObjectStoreBucket{{Name: "archive", Versioning: "Enabled"}}, Credentials: creds, AdminTokenFile: filepath.Join(secrets, "fixture-admin.token")})
+		if err != nil {
+			e.T.Fatal(err)
+		}
+		srv := httptest.NewServer(store)
+		e.T.Cleanup(srv.Close)
+		e.ObjectStore = &fixture.Control{URL: srv.URL, Token: "fixture-admin-token-0000000000"}
+		cred := func(c fixture.ObjectStoreCredential) platform.AWSCredentials {
+			name := "aws-" + strings.ToLower(c.AccessKey) + ".json"
+			data, _ := json.Marshal(map[string]string{"access_key_id": c.AccessKey, "secret_access_key": c.SecretKey})
+			os.WriteFile(filepath.Join(secrets, name), data, 0o600)
+			return platform.AWSCredentials{Source: "static_file", File: "secrets/" + name}
+		}
+		deleter := cred(creds[2])
+		a.S3 = &platform.S3Archive{Bucket: "archive", Prefix: Installation + "/", Region: "us-test-1", Endpoint: srv.URL, Writer: cred(creds[0]), Reader: cred(creds[1]), Deleter: &deleter}
+	default:
+		e.T.Fatalf("unknown archive %q", kind)
+	}
+	e.PlatformCfg.Archive = a
 }

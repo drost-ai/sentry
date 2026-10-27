@@ -529,7 +529,7 @@ func TestRawBodyIntegrityFailureAbortsTransfer(t *testing.T) {
 }
 
 func TestHealthReportsProducerAndUnavailableArchive(t *testing.T) {
-	env, reader, _ := setup(t, testenv.Options{})
+	env, reader, _ := setup(t, testenv.Options{Archive: "none"})
 	traffic(t, env, "/")
 	env.WaitObservations(1, 10*time.Second)
 	var h contract.Health

@@ -41,6 +41,8 @@ type Config struct {
 	JournalRetention       uint64     `json:"journal_retention_events,omitempty"`
 	// Catalog (E03) selects the catalog backend (default bbolt).
 	Catalog *CatalogConfig `json:"catalog,omitempty"`
+	// Archive (E03) enables archival into encrypted segments.
+	Archive *ArchiveConfig `json:"archive,omitempty"`
 
 	dir string
 }
@@ -85,6 +87,11 @@ func (c *Config) Validate() error {
 	}
 	if c.Catalog != nil {
 		if err := c.Catalog.validate(); err != nil {
+			return err
+		}
+	}
+	if c.Archive != nil {
+		if err := c.Archive.validate(); err != nil {
 			return err
 		}
 	}

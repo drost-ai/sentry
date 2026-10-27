@@ -94,7 +94,11 @@
       "properties": {
         "archive": {
           "enum": [
-            "local_only"
+            "local_only",
+            "pending",
+            "remote_committed",
+            "overdue",
+            "confirmed_lost"
           ],
           "type": "string"
         },

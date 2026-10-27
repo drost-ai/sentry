@@ -462,6 +462,90 @@ reused.
   - It is not Amazon S3 or KMS, not a storage product, and its results are
     not AWS qualification.
 
+## Archival (E03)
+
+`archive` in the platform configuration enables archival (`internal/archive`).
+The live path never waits for it: detection, escalation and actions read
+records as soon as they are locally durable.
+
+```json
+"archive": {"adapter": "s3",
+  "s3": {"bucket": "…", "prefix": "<installation>/", "region": "…",
+         "writer": {"credentials": "static_file", "credentials_file": "…"},
+         "reader": {…}, "deleter": {…}},
+  "keys": {"provider": "aws-kms", "aws_kms": {"key_arn": "…", "region": "…", "credentials": {…}}}}
+```
+
+(`adapter: local` with `local.dir`, and `keys.provider: local` with
+`local_ring_dir`, select the engineering adapters.)
+
+1. **Queue.** The record's commit transaction marks it `pending`, appends
+   custody revision 1 (`queued`) and adds an outbox item. The receipt says
+   `archive: pending`.
+2. **Seal.** The archiver holds the `archiver` lease. It groups due items
+   by target and class into a segment, sealed when it holds 4096 records
+   or 64 MiB, or when its oldest record has waited 30 s. Claiming the
+   records and creating the segment row (`building`) is one transaction.
+   - The segment file is written with a fresh payload key; envelopes and
+     bodies are read verified from local custody.
+   - It is synced, and the row becomes `sealed` with its size and SHA-256
+     (or the composite checksum for multipart).
+   - A record whose local bytes fail verification is never archived in
+     part: it is recorded as skipped and queued again.
+3. **Upload.** The segment is created conditionally (`If-None-Match: *`)
+   under the opaque key `seg/<segment_id>.dsa`.
+   - Above 16 MiB it is uploaded in multipart. The upload ID is recorded
+     before parts are sent, so a restart lists the parts and resumes.
+   - An existing object at the key (a lost response) is adopted only if
+     its size and checksum are the sealed segment's. Anything else is a
+     conflict: the object is left alone, the segment is marked
+     `conflict`, and its records are archived again under a new segment.
+4. **Proof.** Before any record is committed:
+   - the exact version is checked for the sealed size and checksum;
+   - its index is read and decrypted through the reader role, and must
+     list every record;
+   - the manifest (`manifests/<segment_id>.json`, keyed digests only) is
+     published conditionally and read back byte for byte.
+5. **Commit.** One lease-checked transaction marks the segment committed.
+   Each record becomes `remote_committed` with the exact version, a
+   custody revision and a `custody.changed` event. No observation is
+   re-recorded and detection does not run again.
+
+Every step is a recorded state, so a crash is reconciled from the catalog
+and the store. `TestArchiveCrashWindowsReconcile` covers in-process
+failures and `TestArchiveProcessKilledAtEachWindow` real SIGKILL of the
+archiver process, each after seal, after upload, after the manifest and
+before the catalog commit. In every case each record commits once, with one
+object version and one manifest.
+
+Further tests, mostly on both the local adapter and the S3 adapter against
+the test-only fixture:
+- `TestArchiveLostResponsesAndConflicts`: lost upload responses and
+  planted conflicting objects.
+- `TestArchiveMultipartResumeAndOrphanCleanup`: multipart resume after
+  part failures, and orphan uploads aborted only under the installation's
+  prefix.
+- `TestStaleArchiverCannotCommit`: a stale archiver cannot commit.
+- `TestArchiveKeepsSeededValuesEncrypted`: seeded values never reach
+  object keys, manifests, the fixture log or the catalog.
+
+Bounds, roles and preflight:
+- **Roles.** The writer creates objects and uploads; it cannot delete.
+  The reader reads and decrypts; the deleter (retention) is separate.
+- **Local copies.** The local copy of every record is kept; eviction after
+  commitment is retention's decision (E03 SC-10).
+- **Preflight.** At start the platform refuses an incompatible bucket
+  before writing anything: versioning not Enabled, or a lifecycle rule
+  that expires objects under the archive prefix. It also refuses a KMS key
+  that is not an enabled encrypt/decrypt key.
+- **Cleanup.** Orphan multipart uploads under the installation's `seg/`
+  prefix are aborted every 10 minutes.
+- **Health.** The archive component reports pending records and their
+  oldest age, and active, committed and conflicting segments.
+- **Qualification.** The local adapter is a directory on the platform
+  host and is not off-host durability. The S3 adapter's behavior against
+  Amazon S3 is unqualified until E03 SC-17.
+
 ## Producer epochs
 
 A producer registers a random 128-bit epoch whenever its spool sequence space

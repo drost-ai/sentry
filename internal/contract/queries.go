@@ -177,7 +177,7 @@ type RecordReceipt struct {
 	EvidenceID     string    `json:"evidence_id" schema:"pattern=^ev1_[0-9a-f]{32}$"`
 	JournalSeq     uint64    `json:"journal_sequence"`
 	LocalDurableAt time.Time `json:"local_durable_at"`
-	Archive        string    `json:"archive" schema:"enum=local_only"`
+	Archive        string    `json:"archive" schema:"enum=local_only|pending|remote_committed|overdue|confirmed_lost"`
 	Duplicate      bool      `json:"duplicate"`
 	// Domain (E03) names what made the record durable, for example
 	// "catalog=postgresql;blobs=platform-host" (a PostgreSQL commit does

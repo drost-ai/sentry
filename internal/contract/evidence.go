@@ -34,14 +34,22 @@ const (
 	StageAbandoned = "abandoned"
 )
 
-// Durability states. E01 has no remote archive: every committed record is
-// local_durable with archive state local_only. Future versions add archive
-// states (pending, remote_committed, overdue, confirmed_lost); clients must
+// Durability states. Without an archive every committed record is
+// local_durable with archive state local_only. With an archive (E03,
+// docs/e03-custody-contract.md section 8.4) a record is pending until its
+// segment's commitment proof is durable (remote_committed); overdue means
+// pending longer than the configured bound (not a loss claim);
+// confirmed_lost means reconciliation established that no committed copy
+// exists and the required local copy is gone or corrupt. Clients must
 // treat unknown archive states as not remotely committed.
 const (
 	DurabilityProducerSealed = "producer_sealed"
 	DurabilityLocalDurable   = "local_durable"
 	ArchiveLocalOnly         = "local_only"
+	ArchivePending           = "pending"
+	ArchiveCommitted         = "remote_committed"
+	ArchiveOverdue           = "overdue"
+	ArchiveLost              = "confirmed_lost"
 )
 
 // Completeness of a captured transaction. A record can be internally
@@ -645,7 +653,7 @@ func bodyHasPart(bodies []BodyAccounting, b BlobRef) bool {
 // Durability is the custody state of a record.
 type Durability struct {
 	State          string     `json:"state" schema:"enum=producer_sealed|local_durable"`
-	Archive        string     `json:"archive" schema:"enum=local_only"`
+	Archive        string     `json:"archive" schema:"enum=local_only|pending|remote_committed|overdue|confirmed_lost"`
 	ProducerSealed time.Time  `json:"producer_sealed_at"`
 	LocalDurable   *time.Time `json:"local_durable_at,omitempty"`
 }

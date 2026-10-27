@@ -22,13 +22,16 @@ const (
 	EventPolicySetChanged    = "policy_set.changed"
 	EventGrantChanged        = "grant.changed"
 	EventCoverageChanged     = "coverage.changed"
+	// EventCustodyChanged (E03) records a change of a record's archive
+	// assurance or availability; it is never a new observation.
+	EventCustodyChanged = "custody.changed"
 )
 
 // EventTypes lists every type in a stable order.
 var EventTypes = []string{
 	EventObservationRecorded, EventCaptureGap, EventIncidentRevised, EventEscalationRaised,
 	EventAssessmentRecorded, EventActionTransitioned, EventPolicySetChanged, EventGrantChanged,
-	EventCoverageChanged,
+	EventCoverageChanged, EventCustodyChanged,
 }
 
 // Subject identifies what an event is about.
@@ -84,7 +87,7 @@ type EscalationEventData struct {
 	EscalatedAt      time.Time `json:"escalated_at"`
 	ObservedToEscMS  int64     `json:"observed_to_escalation_ms" schema:"min=0"`
 	DurableToEscMS   int64     `json:"durable_to_escalation_ms" schema:"min=0"`
-	Archive          string    `json:"archive" schema:"enum=local_only"`
+	Archive          string    `json:"archive" schema:"enum=local_only|pending|remote_committed|overdue|confirmed_lost"`
 }
 
 // ActionEventData is carried by action.transitioned events.
@@ -94,4 +97,30 @@ type ActionEventData struct {
 	To       string `json:"to" schema:"maxLength=32"`
 	Owner    string `json:"owner" schema:"pattern=^pr_[a-z2-7]{26}$"`
 	Reason   string `json:"reason,omitempty" schema:"maxLength=256"`
+}
+
+// Custody transitions (E03, docs/e03-custody-contract.md section 8.4).
+const (
+	CustodyQueued    = "queued"
+	CustodyCommitted = "committed"
+	CustodyOverdue   = "overdue"
+	CustodyLost      = "lost"
+	CustodyRecovered = "recovered"
+	CustodyExpired   = "expired"
+)
+
+// CustodyRevision is one appended custody fact of a record.
+type CustodyRevision struct {
+	Revision   int       `json:"revision" schema:"min=1"`
+	State      string    `json:"state" schema:"enum=local_only|pending|remote_committed|overdue|confirmed_lost"`
+	Transition string    `json:"transition" schema:"enum=queued|committed|overdue|lost|recovered|expired"`
+	At         time.Time `json:"at"`
+	SegmentID  string    `json:"segment_id,omitempty" schema:"pattern=^sg_[a-z2-7]{26}$"`
+	Reason     string    `json:"reason,omitempty" schema:"maxLength=256"`
+}
+
+// CustodyEventData is carried by custody.changed events.
+type CustodyEventData struct {
+	EvidenceID string `json:"evidence_id" schema:"pattern=^ev1_[0-9a-f]{32}$"`
+	CustodyRevision
 }

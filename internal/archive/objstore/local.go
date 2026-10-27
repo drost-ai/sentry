@@ -1,0 +1,556 @@
+package objstore
+
+import (
+	"context"
+	"crypto/md5"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/drost-ai/sentry/internal/durable"
+)
+
+// Local is the deterministic local archive adapter for engineering
+// profiles: a directory of immutable object versions with the same
+// contract as the S3 adapter. Every version is written to a new file,
+// synced and renamed into place; nothing is ever overwritten. The
+// directory is bound to one installation by OWNER.json and never adopted
+// by another. Roles restrict operations as IAM would: a writer cannot
+// delete, a reader can only read, a deleter can only list and delete.
+type Local struct {
+	root string
+	role Role
+	mu   *sync.Mutex
+}
+
+// Role names the operations a store handle may perform.
+type Role string
+
+// Roles.
+const (
+	RoleWriter  Role = "writer"
+	RoleReader  Role = "reader"
+	RoleDeleter Role = "deleter"
+)
+
+var localLocks sync.Map // root -> *sync.Mutex
+
+type localOwner struct {
+	Format       string `json:"format"`
+	Installation string `json:"installation"`
+}
+
+type localMeta struct {
+	VersionID    string    `json:"version_id"`
+	Seq          int       `json:"seq"`
+	Size         int64     `json:"size"`
+	Checksum     string    `json:"checksum"`
+	ETag         string    `json:"etag"`
+	DeleteMarker bool      `json:"delete_marker,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+	LockedUntil  time.Time `json:"locked_until,omitempty"`
+}
+
+// OpenLocal opens (creating if empty) the archive directory for
+// installation with role.
+func OpenLocal(root, installation string, role Role) (*Local, error) {
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return nil, err
+	}
+	owner := filepath.Join(root, "OWNER.json")
+	data, err := os.ReadFile(owner)
+	switch {
+	case err == nil:
+		var o localOwner
+		if json.Unmarshal(data, &o) != nil || o.Installation != installation {
+			return nil, fmt.Errorf("local archive %s belongs to another installation; refusing to adopt it", root)
+		}
+	case errors.Is(err, os.ErrNotExist):
+		entries, _ := os.ReadDir(root)
+		if len(entries) > 0 {
+			return nil, fmt.Errorf("local archive %s is not empty and has no owner marker; refusing to adopt it", root)
+		}
+		doc, _ := json.Marshal(localOwner{Format: "drost.sentry.local-archive.v1", Installation: installation})
+		if err := os.WriteFile(owner, doc, 0o600); err != nil {
+			return nil, err
+		}
+	default:
+		return nil, err
+	}
+	for _, d := range []string{"objects", "uploads", "tmp"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o700); err != nil {
+			return nil, err
+		}
+	}
+	m, _ := localLocks.LoadOrStore(root, &sync.Mutex{})
+	return &Local{root: root, role: role, mu: m.(*sync.Mutex)}, nil
+}
+
+func (l *Local) Kind() string { return "local" }
+
+func (l *Local) allow(op string, roles ...Role) error {
+	for _, r := range roles {
+		if l.role == r {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: role %s may not %s", ErrDenied, l.role, op)
+}
+
+// lock serializes mutations across goroutines and processes.
+func (l *Local) lock() func() {
+	l.mu.Lock()
+	f, err := os.OpenFile(filepath.Join(l.root, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err == nil {
+		syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+	}
+	return func() {
+		if f != nil {
+			syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+			f.Close()
+		}
+		l.mu.Unlock()
+	}
+}
+
+func (l *Local) keyDir(key string) string {
+	return filepath.Join(l.root, "objects", hex.EncodeToString([]byte(key)))
+}
+
+func (l *Local) versions(key string) ([]localMeta, error) {
+	entries, err := os.ReadDir(l.keyDir(key))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []localMeta
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".meta") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(l.keyDir(key), e.Name()))
+		if err != nil {
+			return nil, err
+		}
+		var m localMeta
+		if err := json.Unmarshal(data, &m); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Seq < out[j].Seq })
+	return out, nil
+}
+
+func randomID() string {
+	b := make([]byte, 12)
+	rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func etag(data []byte) string {
+	s := md5.Sum(data)
+	return `"` + hex.EncodeToString(s[:]) + `"`
+}
+
+// writeVersion stores data as the next version of key (caller holds the
+// lock).
+func (l *Local) writeVersion(key string, src io.Reader, checksum string, deleteMarker bool) (localMeta, error) {
+	vs, err := l.versions(key)
+	if err != nil {
+		return localMeta{}, err
+	}
+	m := localMeta{VersionID: randomID(), Seq: len(vs) + 1, Checksum: checksum, DeleteMarker: deleteMarker, CreatedAt: time.Now().UTC()}
+	if len(vs) > 0 {
+		m.Seq = vs[len(vs)-1].Seq + 1
+	}
+	dir := l.keyDir(key)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return m, err
+	}
+	tmp, err := os.CreateTemp(filepath.Join(l.root, "tmp"), "v-*")
+	if err != nil {
+		return m, err
+	}
+	defer os.Remove(tmp.Name())
+	h, md := sha256.New(), md5.New()
+	n, err := io.Copy(io.MultiWriter(tmp, h, md), src)
+	if err != nil {
+		tmp.Close()
+		return m, err
+	}
+	m.Size = n
+	if !deleteMarker && m.Checksum == "" {
+		m.Checksum = base64.StdEncoding.EncodeToString(h.Sum(nil))
+	}
+	if !deleteMarker && !strings.Contains(m.Checksum, "-") && m.Checksum != base64.StdEncoding.EncodeToString(h.Sum(nil)) {
+		tmp.Close()
+		return m, errors.New("objstore: body does not match its checksum")
+	}
+	m.ETag = `"` + hex.EncodeToString(md.Sum(nil)) + `"`
+	if err := durable.SyncFiles([]*os.File{tmp}); err != nil {
+		tmp.Close()
+		return m, err
+	}
+	tmp.Close()
+	base := fmt.Sprintf("%08d-%s", m.Seq, m.VersionID)
+	if err := os.Rename(tmp.Name(), filepath.Join(dir, base+".data")); err != nil {
+		return m, err
+	}
+	meta, _ := json.Marshal(m)
+	if err := writeSynced(filepath.Join(dir, base+".meta"), meta); err != nil {
+		return m, err
+	}
+	return m, durable.SyncDirs([]string{dir})
+}
+
+func writeSynced(path string, data []byte) error {
+	f, err := os.OpenFile(path+".tmp", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err := durable.SyncFiles([]*os.File{f}); err != nil {
+		f.Close()
+		return err
+	}
+	f.Close()
+	return os.Rename(path+".tmp", path)
+}
+
+func toVersion(key string, m localMeta, latest bool) Version {
+	return Version{Key: key, VersionID: m.VersionID, Size: m.Size, Checksum: m.Checksum, ETag: m.ETag, Latest: latest, DeleteMarker: m.DeleteMarker}
+}
+
+func (l *Local) PutIfAbsent(_ context.Context, key string, body io.ReadSeeker, size int64, checksum string) (Version, error) {
+	if err := l.allow("put", RoleWriter); err != nil {
+		return Version{}, err
+	}
+	unlock := l.lock()
+	defer unlock()
+	vs, err := l.versions(key)
+	if err != nil {
+		return Version{}, err
+	}
+	if len(vs) > 0 && !vs[len(vs)-1].DeleteMarker {
+		return Version{}, ErrExists
+	}
+	m, err := l.writeVersion(key, io.LimitReader(body, size+1), checksum, false)
+	if err != nil {
+		return Version{}, err
+	}
+	if m.Size != size {
+		return Version{}, errors.New("objstore: body size differs from the declared size")
+	}
+	return toVersion(key, m, true), nil
+}
+
+func (l *Local) uploadDir(id string) string { return filepath.Join(l.root, "uploads", id) }
+
+func (l *Local) CreateUpload(_ context.Context, key string) (string, error) {
+	if err := l.allow("upload", RoleWriter); err != nil {
+		return "", err
+	}
+	id := randomID()
+	if err := os.MkdirAll(l.uploadDir(id), 0o700); err != nil {
+		return "", err
+	}
+	return id, writeSynced(filepath.Join(l.uploadDir(id), "key"), []byte(key))
+}
+
+func (l *Local) uploadKey(id string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(l.uploadDir(id), "key"))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", ErrNotFound
+	}
+	return string(data), err
+}
+
+func (l *Local) UploadPart(_ context.Context, key, uploadID string, number int, body io.ReadSeeker, size int64, checksum string) (Part, error) {
+	if err := l.allow("upload", RoleWriter); err != nil {
+		return Part{}, err
+	}
+	if k, err := l.uploadKey(uploadID); err != nil || k != key {
+		return Part{}, ErrNotFound
+	}
+	data, err := io.ReadAll(io.LimitReader(body, size+1))
+	if err != nil {
+		return Part{}, err
+	}
+	if int64(len(data)) != size || Checksum(data) != checksum {
+		return Part{}, errors.New("objstore: part does not match its size or checksum")
+	}
+	p := Part{Number: number, ETag: etag(data), Size: size, Checksum: checksum}
+	meta, _ := json.Marshal(p)
+	path := filepath.Join(l.uploadDir(uploadID), fmt.Sprintf("part-%05d", number))
+	os.Remove(path + ".data")
+	os.Remove(path + ".meta")
+	if err := writeSynced(path+".data", data); err != nil {
+		return Part{}, err
+	}
+	return p, writeSynced(path+".meta", meta)
+}
+
+func (l *Local) ListParts(_ context.Context, key, uploadID string) ([]Part, error) {
+	if err := l.allow("list parts", RoleWriter); err != nil {
+		return nil, err
+	}
+	if k, err := l.uploadKey(uploadID); err != nil || k != key {
+		return nil, ErrNotFound
+	}
+	entries, err := os.ReadDir(l.uploadDir(uploadID))
+	if err != nil {
+		return nil, err
+	}
+	var parts []Part
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".meta") {
+			continue
+		}
+		data, _ := os.ReadFile(filepath.Join(l.uploadDir(uploadID), e.Name()))
+		var p Part
+		if json.Unmarshal(data, &p) == nil {
+			parts = append(parts, p)
+		}
+	}
+	sort.Slice(parts, func(i, j int) bool { return parts[i].Number < parts[j].Number })
+	return parts, nil
+}
+
+func (l *Local) CompleteUpload(ctx context.Context, key, uploadID string, parts []Part) (Version, error) {
+	if err := l.allow("complete", RoleWriter); err != nil {
+		return Version{}, err
+	}
+	stored, err := l.ListParts(ctx, key, uploadID)
+	if err != nil {
+		return Version{}, err
+	}
+	byNum := map[int]Part{}
+	for _, p := range stored {
+		byNum[p.Number] = p
+	}
+	var readers []io.Reader
+	var digests [][]byte
+	var files []*os.File
+	defer func() {
+		for _, f := range files {
+			f.Close()
+		}
+	}()
+	last := 0
+	for i, p := range parts {
+		s, ok := byNum[p.Number]
+		if !ok || p.Number <= last || s.ETag != p.ETag {
+			return Version{}, errors.New("objstore: part missing, out of order or changed")
+		}
+		if i < len(parts)-1 && s.Size < 5<<20 {
+			return Version{}, errors.New("objstore: parts other than the last must be at least 5 MiB")
+		}
+		last = p.Number
+		f, err := os.Open(filepath.Join(l.uploadDir(uploadID), fmt.Sprintf("part-%05d.data", p.Number)))
+		if err != nil {
+			return Version{}, err
+		}
+		files = append(files, f)
+		readers = append(readers, f)
+		d, _ := base64.StdEncoding.DecodeString(s.Checksum)
+		digests = append(digests, d)
+	}
+	unlock := l.lock()
+	defer unlock()
+	vs, err := l.versions(key)
+	if err != nil {
+		return Version{}, err
+	}
+	if len(vs) > 0 && !vs[len(vs)-1].DeleteMarker {
+		return Version{}, ErrExists
+	}
+	m, err := l.writeVersion(key, io.MultiReader(readers...), compositeChecksum(digests), false)
+	if err != nil {
+		return Version{}, err
+	}
+	os.RemoveAll(l.uploadDir(uploadID))
+	return toVersion(key, m, true), nil
+}
+
+func (l *Local) AbortUpload(_ context.Context, key, uploadID string) error {
+	if err := l.allow("abort", RoleWriter); err != nil {
+		return err
+	}
+	if k, err := l.uploadKey(uploadID); err != nil || k != key {
+		return ErrNotFound
+	}
+	return os.RemoveAll(l.uploadDir(uploadID))
+}
+
+func (l *Local) ListUploads(_ context.Context, prefix string) ([]Upload, error) {
+	if err := l.allow("list uploads", RoleWriter); err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(filepath.Join(l.root, "uploads"))
+	if err != nil {
+		return nil, err
+	}
+	var out []Upload
+	for _, e := range entries {
+		k, err := l.uploadKey(e.Name())
+		if err == nil && strings.HasPrefix(k, prefix) {
+			out = append(out, Upload{Key: k, UploadID: e.Name()})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Key+out[i].UploadID < out[j].Key+out[j].UploadID })
+	return out, nil
+}
+
+func (l *Local) find(key, versionID string) (localMeta, bool, error) {
+	vs, err := l.versions(key)
+	if err != nil || len(vs) == 0 {
+		return localMeta{}, false, err
+	}
+	if versionID == "" {
+		m := vs[len(vs)-1]
+		return m, !m.DeleteMarker, nil
+	}
+	for i, m := range vs {
+		if m.VersionID == versionID {
+			return m, i == len(vs)-1, nil
+		}
+	}
+	return localMeta{}, false, ErrNotFound
+}
+
+func (l *Local) Head(_ context.Context, key, versionID string) (Version, error) {
+	if err := l.allow("read", RoleWriter, RoleReader); err != nil {
+		return Version{}, err
+	}
+	m, latest, err := l.find(key, versionID)
+	if err != nil {
+		return Version{}, err
+	}
+	if m.VersionID == "" || m.DeleteMarker {
+		return Version{}, ErrNotFound
+	}
+	return toVersion(key, m, latest), nil
+}
+
+type fileSection struct {
+	*io.SectionReader
+	f *os.File
+}
+
+func (s fileSection) Close() error { return s.f.Close() }
+
+func (l *Local) GetRange(_ context.Context, key, versionID string, off, n int64) (io.ReadCloser, error) {
+	if err := l.allow("read", RoleWriter, RoleReader); err != nil {
+		return nil, err
+	}
+	m, _, err := l.find(key, versionID)
+	if err != nil {
+		return nil, err
+	}
+	if m.VersionID == "" || m.DeleteMarker {
+		return nil, ErrNotFound
+	}
+	f, err := os.Open(filepath.Join(l.keyDir(key), fmt.Sprintf("%08d-%s.data", m.Seq, m.VersionID)))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return fileSection{io.NewSectionReader(f, off, n), f}, nil
+}
+
+func (l *Local) ListVersions(_ context.Context, prefix string) ([]Version, error) {
+	if err := l.allow("list", RoleWriter, RoleReader, RoleDeleter); err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(filepath.Join(l.root, "objects"))
+	if err != nil {
+		return nil, err
+	}
+	var out []Version
+	for _, e := range entries {
+		raw, err := hex.DecodeString(e.Name())
+		if err != nil || !strings.HasPrefix(string(raw), prefix) {
+			continue
+		}
+		vs, err := l.versions(string(raw))
+		if err != nil {
+			return nil, err
+		}
+		for i, m := range vs {
+			out = append(out, toVersion(string(raw), m, i == len(vs)-1))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Key != out[j].Key {
+			return out[i].Key < out[j].Key
+		}
+		return out[i].VersionID < out[j].VersionID
+	})
+	return out, nil
+}
+
+func (l *Local) DeleteVersion(_ context.Context, key, versionID string) error {
+	if err := l.allow("delete", RoleDeleter); err != nil {
+		return err
+	}
+	unlock := l.lock()
+	defer unlock()
+	m, _, err := l.find(key, versionID)
+	if errors.Is(err, ErrNotFound) {
+		return nil // deleting an absent version succeeds, as in S3
+	}
+	if err != nil {
+		return err
+	}
+	if time.Now().Before(m.LockedUntil) {
+		return ErrLocked
+	}
+	base := filepath.Join(l.keyDir(key), fmt.Sprintf("%08d-%s", m.Seq, m.VersionID))
+	if err := os.Remove(base + ".meta"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	os.Remove(base + ".data")
+	return durable.SyncDirs([]string{l.keyDir(key)})
+}
+
+// Lock sets a retention lock on a version (tests of locked deletion).
+func (l *Local) Lock(key, versionID string, until time.Time) error {
+	unlock := l.lock()
+	defer unlock()
+	m, _, err := l.find(key, versionID)
+	if err != nil {
+		return err
+	}
+	m.LockedUntil = until
+	meta, _ := json.Marshal(m)
+	path := filepath.Join(l.keyDir(key), fmt.Sprintf("%08d-%s.meta", m.Seq, m.VersionID))
+	os.Remove(path)
+	return writeSynced(path, meta)
+}
+
+func (l *Local) Preflight(context.Context) (BucketReport, error) {
+	return BucketReport{Versioning: "Enabled", LifecycleKnown: true}, nil
+}
+
+var _ = strconv.Itoa

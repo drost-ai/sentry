@@ -404,7 +404,11 @@ func (t *Tx) commitRecord(b ProducerBinding, rec *contract.ProducerRecord, proje
 			if existing.DigestMAC != digestMAC {
 				return contract.Errorf(contract.ErrIdentityConflict, "a different record was already committed for this identity")
 			}
-			receipt = contract.RecordReceipt{EvidenceID: evidenceID, JournalSeq: existing.JournalSeq, LocalDurableAt: existing.LocalDurableAt, Archive: contract.ArchiveLocalOnly, Duplicate: true, Domain: s.DurabilityDomain()}
+			archive := contract.ArchiveLocalOnly
+			if obs, found, err := tx.Observation(evidenceID); err == nil && found && obs.Durability.Archive != "" {
+				archive = obs.Durability.Archive
+			}
+			receipt = contract.RecordReceipt{EvidenceID: evidenceID, JournalSeq: existing.JournalSeq, LocalDurableAt: existing.LocalDurableAt, Archive: archive, Duplicate: true, Domain: s.DurabilityDomain()}
 			return nil
 		}
 		referenced := map[string]bool{}
@@ -465,7 +469,13 @@ func (t *Tx) commitRecord(b ProducerBinding, rec *contract.ProducerRecord, proje
 		obs.CompletedAt = rec.CompletedAt
 		obs.Completeness = rec.Completeness
 		obs.CapturePolicy = rec.CapturePolicy
-		obs.Durability = contract.Durability{State: contract.DurabilityLocalDurable, Archive: contract.ArchiveLocalOnly, ProducerSealed: rec.SealedAt, LocalDurable: &now}
+		// A projection extender (the archive) may have set the record's
+		// initial archive state; without one it is local_only.
+		archive := obs.Durability.Archive
+		if archive == "" {
+			archive = contract.ArchiveLocalOnly
+		}
+		obs.Durability = contract.Durability{State: contract.DurabilityLocalDurable, Archive: archive, ProducerSealed: rec.SealedAt, LocalDurable: &now}
 		obs.JournalSeq = event.Sequence
 		if err := tx.Put(bucketObservations, evidenceID, obs); err != nil {
 			return err
@@ -515,7 +525,7 @@ func (t *Tx) commitRecord(b ProducerBinding, rec *contract.ProducerRecord, proje
 				return err
 			}
 		}
-		receipt = contract.RecordReceipt{EvidenceID: evidenceID, JournalSeq: event.Sequence, LocalDurableAt: now, Archive: contract.ArchiveLocalOnly, Domain: s.DurabilityDomain()}
+		receipt = contract.RecordReceipt{EvidenceID: evidenceID, JournalSeq: event.Sequence, LocalDurableAt: now, Archive: archive, Domain: s.DurabilityDomain()}
 		return nil
 	}()
 	return receipt, err
@@ -587,6 +597,44 @@ func (t *Tx) RawRecord(evidenceID string) (*contract.ProducerRecord, RecordMeta,
 		meta.Parts = append(meta.Parts, b.Part)
 	}
 	return &rec, meta, nil
+}
+
+// RecordEnvelope returns the verified plaintext envelope of a committed
+// record: the exact canonical bytes committed (its digest MAC is checked).
+func (t *Tx) RecordEnvelope(evidenceID string) ([]byte, error) {
+	var entry recordEntry
+	found, err := t.Get(bucketRecords, evidenceID, &entry)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, os.ErrNotExist
+	}
+	plain, err := seal.OpenBytes(t.s.key, envelopeContext(evidenceID), entry.Envelope, MaxEnvelopeBytes)
+	if err != nil {
+		return nil, fmt.Errorf("%w: envelope: %v", ErrIntegrity, err)
+	}
+	if t.s.MAC([]byte("record"), plain) != entry.DigestMAC {
+		return nil, fmt.Errorf("%w: envelope digest mismatch", ErrIntegrity)
+	}
+	return plain, nil
+}
+
+// RecordDigestMAC is the keyed digest of a committed record's envelope.
+func (t *Tx) RecordDigestMAC(evidenceID string) (string, bool, error) {
+	var entry recordEntry
+	found, err := t.Get(bucketRecords, evidenceID, &entry)
+	return entry.DigestMAC, found, err
+}
+
+// SetArchiveState updates a committed record's projected archive state.
+func (t *Tx) SetArchiveState(evidenceID, state string) error {
+	obs, found, err := t.Observation(evidenceID)
+	if err != nil || !found {
+		return err
+	}
+	obs.Durability.Archive = state
+	return t.Put(bucketObservations, evidenceID, obs)
 }
 
 // RawRecord is the non-transactional form of Tx.RawRecord.

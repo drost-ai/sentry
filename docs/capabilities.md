@@ -79,7 +79,8 @@ qualification.
 | Evidence | `evidence.catalog_postgresql` | implemented | SC-03: PostgreSQL catalog backend ([evidence storage](evidence-storage.md#postgresql-catalog-e03)) |
 | Evidence | `evidence.durable_work` | implemented | SC-04: outbox work and fenced leases ([evidence storage](evidence-storage.md#durable-work-and-leases-e03)) |
 | Evidence | `evidence.archive_segments` | implemented | SC-06: DSA1 encrypted indexed segments, local key ring, key cache ([archive format](archive-format.md)) |
-| Evidence | `evidence.archive_local`, `evidence.archive_s3` | unavailable | SC-07: local and S3 archive adapters |
+| Evidence | `evidence.archive_local` | implemented | SC-07: local versioned archive adapter and the archiver ([evidence storage](evidence-storage.md#archival-e03)) |
+| Evidence | `evidence.archive_s3` | unqualified | SC-07: S3 adapter, exercised against the test-only protocol fixture; AWS proof is SC-17 |
 | Evidence | `evidence.key_provider_aws_kms` | unqualified | SC-06: AWS KMS envelope adapter, exercised against the test-only protocol fixture; AWS proof is SC-17 |
 | Evidence | `evidence.custody_status` | unavailable | SC-08: assurance history, availability and archive retrieval |
 | Evidence | `evidence.retention`, `evidence.preservation` | unavailable | SC-10/SC-11 |

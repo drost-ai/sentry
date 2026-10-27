@@ -35,12 +35,21 @@ binaries" below. Regenerate the linked list with `make deps`.
 | `github.com/jackc/puddle/v2` | v2.2.2 | MIT | `puddle/v2`, `internal/genstack` | Connection pool behind `pgxpool`. MIT text verified. |
 | `golang.org/x/sync` | v0.20.0 (selected: bbolt v1.5.0 requires it; pgx requires v0.17.0) | BSD-3-Clause | `semaphore` | Used by puddle. BSD-3-Clause text verified (Copyright 2009 The Go Authors). |
 | `golang.org/x/text` | v0.29.0 | BSD-3-Clause | `cases`, `language`, `secure/precis`, `unicode/norm`, `transform`, … | SASLprep of SCRAM passwords in pgconn. BSD-3-Clause text verified (Copyright 2009 The Go Authors). |
+| `github.com/aws/aws-sdk-go-v2` | v1.47.3 | Apache-2.0 | `aws`, `aws/arn`, `aws/defaults`, `aws/middleware`, `aws/protocol/{query,restjson,xml}`, `aws/ratelimit`, `aws/retry`, `aws/signer/v4`, `aws/transport/http`, `internal/*` | E03 SC-06/SC-07 S3 archive and KMS key adapters; `sentry-platform` only. Apache-2.0 LICENSE.txt and NOTICE.txt (Copyright Amazon.com, Inc.; Copyright 2014-2015 Stripe, Inc.) verified; `internal/sync/singleflight` carries the Go project's BSD-3-Clause text. The NOTICE accompanies any distribution of the binary. |
+| `github.com/aws/aws-sdk-go-v2/service/s3` | v1.114.3 | Apache-2.0 | `service/s3`, `service/s3/types`, `service/s3/internal/*` | S3 archive adapter. LICENSE.txt verified. |
+| `github.com/aws/aws-sdk-go-v2/service/kms` | v1.61.4 | Apache-2.0 | `service/kms`, `service/kms/types` | KMS key provider. LICENSE.txt verified. |
+| `github.com/aws/aws-sdk-go-v2/config`, `credentials` | v1.33.9, v1.20.9 | Apache-2.0 | `config`, `config/internal/ini`, `credentials`, `credentials/{ec2rolecreds,endpointcreds,processcreds,ssocreds,stscreds,logincreds}` | Credential sources selected in the profile (default chain or an owner-only static file; optional role assumption). LICENSE.txt verified. |
+| SDK-internal modules | `aws/protocol/eventstream` v1.7.22, `feature/ec2/imds` v1.20.3, `internal/configsources` v1.5.6, `internal/endpoints/v2` v2.8.6, `internal/v4a` v1.5.6, `service/internal/accept-encoding` v1.13.21, `service/internal/checksum` v1.11.7, `service/internal/presigned-url` v1.14.6, `service/internal/s3shared` v1.20.6, `service/signin` v1.10.4, `service/sso` v1.38.4, `service/ssooidc` v1.43.4, `service/sts` v1.51.4 | Apache-2.0 | Required by the clients above | Each module's LICENSE.txt verified (Apache License 2.0). |
+| `github.com/aws/smithy-go` | v1.28.5 | Apache-2.0 | `smithy-go` and its `encoding`, `middleware`, `transport/http`, `ptr`, `waiter`, … packages | Apache-2.0 LICENSE and NOTICE (Copyright Amazon.com, Inc.) verified; `internal/sync/singleflight` and `transport/http/protocol/internal/json/internal/stdlib` carry the Go project's BSD-3-Clause text. |
 
 bbolt and x/sys are linked into `sentry-platform` (catalog) and, from PF-05,
 `sentry-gateway` (producer spool index); `drostctl` and `sentry-fixture` must
 not link them. pgx and its dependencies are linked into `sentry-platform`
 only (E03 SC-03); `internal/architecture` forbids them, and the catalog
-packages, in `sentry-gateway` and `drostctl`. `go.sum` also lists modules that bbolt's own `go.mod` requires
+packages, in `sentry-gateway` and `drostctl`. The AWS SDK modules are
+likewise linked into `sentry-platform` only (E03 SC-07); `sentry-fixture`
+(including its test-only S3/KMS protocol fixture) links no third-party
+module. `go.sum` also lists modules that bbolt's own `go.mod` requires
 for its CLI, tests and tools (cobra, pflag, testify, gofail, x/perf, x/tools,
 yaml.v3, go-spew, go-difflib, mousetrap, go-moremath); they are part of the
 module graph only and are not compiled into any Sentry binary.

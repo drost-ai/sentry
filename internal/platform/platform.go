@@ -16,6 +16,7 @@ import (
 
 	"github.com/drost-ai/sentry/internal/action"
 	"github.com/drost-ai/sentry/internal/api"
+	"github.com/drost-ai/sentry/internal/archive"
 	"github.com/drost-ai/sentry/internal/auth"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/detect"
@@ -38,6 +39,7 @@ type Platform struct {
 	Detector *detect.Detector
 	Actions  *action.Service
 	Verifier *verify.Verifier
+	Archive  *ArchiveRuntime
 	Log      *slog.Logger
 
 	background  []func(ctx context.Context)
@@ -82,6 +84,37 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 	p.API = api.New(api.Options{Store: st, Auth: a, Logger: logger, AdminAllowNonLoopback: cfg.AdminAllowNonLoopback, Build: version.Get("sentry-platform").String(), ActivationKey: activationKey})
 	p.Ingest = ingest.New(st, logger)
 	p.Ingest.AddExtender(features.Extender)
+	if p.Archive, err = p.openArchive(cfg, logger); err != nil {
+		st.Close()
+		return nil, err
+	}
+	if p.Archive != nil {
+		ar := p.Archive.Archiver
+		p.Ingest.AddExtender(ar.Extend)
+		if n, err := ar.Recover(); err != nil {
+			st.Close()
+			return nil, err
+		} else if n > 0 {
+			logger.Info("archive segments resumed", "segments", n)
+		}
+		p.AddBackground(ar.Run)
+		p.AddBackground(func(ctx context.Context) {
+			t := time.NewTicker(10 * time.Minute)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					if n, err := ar.CleanupUploads(ctx); err != nil {
+						logger.Warn("archive upload cleanup failed", "error", err.Error())
+					} else if n > 0 {
+						logger.Info("archive orphan uploads aborted", "uploads", n)
+					}
+				}
+			}
+		})
+	}
 	p.Ingest.Register(p.API)
 	p.Detector = detect.New(st, logger)
 	p.AddBackground(p.Detector.Run)
@@ -181,7 +214,18 @@ func (p *Platform) health(targets []string, all bool) []contract.ComponentHealth
 		det.Status = "degraded"
 	}
 	out = append(out, det)
-	out = append(out, contract.ComponentHealth{Component: "archive", Status: "unavailable", Detail: "no remote archive in this profile; evidence is local_only"})
+	if p.Archive == nil {
+		out = append(out, contract.ComponentHealth{Component: "archive", Status: "unavailable", Detail: "no archive in this profile; evidence is local_only"})
+	} else {
+		var as archive.Stats
+		p.Store.View(func(tx *store.Tx) error { as, _ = archive.Overview(tx, now, 100000); return nil })
+		c := contract.ComponentHealth{Component: "archive", Status: "ok", LastSeen: &now, Detail: truncate(fmt.Sprintf("%s adapter: %d records pending (oldest %s), %d active, %d committed, %d conflict segments",
+			p.Archive.Kind, as.Pending, as.OldestPending.Round(time.Second), as.Active, as.Committed, as.Conflicts), 256)}
+		if as.OldestPending > p.Archive.Archiver.Config().OverdueAfter || as.Conflicts > 0 {
+			c.Status = "degraded"
+		}
+		out = append(out, c)
+	}
 	cat := p.Store.Catalog()
 	out = append(out, contract.ComponentHealth{Component: "catalog", Status: "ok", LastSeen: &now, Detail: truncate(fmt.Sprintf("%s %s (%s)", cat.Kind, cat.Version, cat.Isolation), 256)})
 	var queues []work.QueueStats

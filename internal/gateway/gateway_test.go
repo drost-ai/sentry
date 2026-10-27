@@ -67,7 +67,8 @@ func TestRealTrafficProducesVerifiedEncryptedEvidence(t *testing.T) {
 	if v := contract.ValidateDocument(obs); len(v) > 0 {
 		t.Fatalf("observation schema: %v", v)
 	}
-	if obs.Durability.State != contract.DurabilityLocalDurable || obs.Durability.Archive != contract.ArchiveLocalOnly {
+	archived := obs.Durability.Archive == contract.ArchivePending || obs.Durability.Archive == contract.ArchiveCommitted
+	if obs.Durability.State != contract.DurabilityLocalDurable || (env.PlatformCfg.Archive == nil && obs.Durability.Archive != contract.ArchiveLocalOnly) || (env.PlatformCfg.Archive != nil && !archived) {
 		t.Fatalf("durability %+v", obs.Durability)
 	}
 }
