@@ -63,9 +63,22 @@ func TestPublicRetentionAndHolds(t *testing.T) {
 	if r := custodian.do("PUT", "/v1/retention/policies/demo-web", contract.ApplyRetentionRequest{PlanID: plan.PlanID, Reason: "x"}); r.Status != 400 || r.code() != contract.ErrPolicyInvalid {
 		t.Fatalf("applying a refused plan: %d %s", r.Status, r.Body)
 	}
-	var cat struct{ CatalogID string }
-	cat.CatalogID = env.Store().CatalogID()
-	policy.Scope = contract.RetentionScope{Installation: testenv.Installation, CatalogID: cat.CatalogID}
+	// The custodian learns the scope from the API; others cannot read it.
+	if r := reader.do("GET", "/v1/retention/scope?target=demo-web", nil); r.Status != 403 {
+		t.Fatalf("reader scope: %d", r.Status)
+	}
+	if r := custodian.do("GET", "/v1/retention/scope", nil); r.Status != 400 {
+		t.Fatalf("scope without target: %d", r.Status)
+	}
+	if r := custodian.do("GET", "/v1/retention/scope?target=other-web", nil); r.Status != 403 {
+		t.Fatalf("scope of a target out of scope: %d", r.Status)
+	}
+	var scope contract.RetentionScope
+	custodian.do("GET", "/v1/retention/scope?target=demo-web", nil).into(t, &scope)
+	if scope != (contract.RetentionScope{Installation: testenv.Installation, CatalogID: env.Store().CatalogID()}) {
+		t.Fatalf("scope %+v", scope)
+	}
+	policy.Scope = scope
 	r := custodian.do("POST", "/v1/retention/plans", contract.RetentionPlanRequest{Policy: policy})
 	r.into(t, &plan)
 	if r.Status != 200 || plan.State != "applicable" || plan.Impact.RawEligible != 0 {

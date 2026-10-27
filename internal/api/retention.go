@@ -6,6 +6,7 @@ import "github.com/drost-ai/sentry/internal/contract"
 // Its routes are separate from raw reads and agent actions: custodians
 // plan and apply policies; holds need evidence.hold.
 type RetentionService interface {
+	ScopeFor(p contract.Principal, target string) (contract.RetentionScope, error)
 	Plan(p contract.Principal, req contract.RetentionPlanRequest) (contract.RetentionPlan, error)
 	PlanByID(p contract.Principal, id string) (contract.RetentionPlan, error)
 	Apply(p contract.Principal, target string, req contract.ApplyRetentionRequest) (contract.RetentionPolicy, error)
@@ -23,6 +24,13 @@ func (s *Server) RegisterRetention(svc RetentionService) {
 			return nil, err
 		}
 		return svc.Plan(c.Principal, req)
+	})
+	s.Handle("getRetentionScope", func(c *Call) (any, error) {
+		target := c.Request.URL.Query().Get("target")
+		if target == "" {
+			return nil, contract.Errorf(contract.ErrInvalidRequest, "target is required")
+		}
+		return svc.ScopeFor(c.Principal, target)
 	})
 	s.Handle("getRetentionPlan", func(c *Call) (any, error) { return svc.PlanByID(c.Principal, c.Param("plan_id")) })
 	s.Handle("applyRetention", func(c *Call) (any, error) {

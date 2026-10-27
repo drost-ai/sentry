@@ -707,7 +707,9 @@ hold `evidence.hold`; nobody else may administer retention.
    - `raw_seconds` and `derived_seconds`, each 60 s to 10 years (evaluation
      presets 7 and 30 days), with derived at least raw;
    - `enabled`;
-   - `scope`: installation, catalog ID, archive bucket and prefix.
+   - `scope`: installation, catalog ID, archive bucket and prefix, as
+     `GET /v1/retention/scope?target=…` returns them to a custodian of
+     the target.
 
    The plan reports what would expire now (bounded scan) and declares each
    data class's retention dependency. It is `refused` when:

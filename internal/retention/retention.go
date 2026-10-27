@@ -137,6 +137,16 @@ func (s *Service) Scope() contract.RetentionScope {
 	return sc
 }
 
+// ScopeFor returns the installation's scope to a principal that
+// administers retention for target: a policy must name it, so a custodian
+// learns it here rather than from the operator.
+func (s *Service) ScopeFor(p contract.Principal, target string) (contract.RetentionScope, error) {
+	if err := s.st.View(func(tx *store.Tx) error { return s.require(tx, p, target, contract.CapRetentionAdminister) }); err != nil {
+		return contract.RetentionScope{}, err
+	}
+	return s.Scope(), nil
+}
+
 // Classes declares every data class's retention dependency.
 func Classes() []contract.RetentionClass {
 	return []contract.RetentionClass{

@@ -27,6 +27,7 @@ Generated from `internal/contract`; do not edit by hand. Semantics are described
 | GET | `/v1/grants` | reader, defender | 200 | The caller's own grants |
 | POST | `/v1/work/claims` | reader, defender | 501 (unavailable) | Leased work claims (unavailable in this build) |
 | POST | `/v1/retention/plans` | custodian | 200 | Dry-run plan of a target's retention policy: impact, scope and bucket checks (nothing is deleted) |
+| GET | `/v1/retention/scope` | custodian | 200 | This installation's retention scope (installation, catalog and archive bucket/prefix) for a target the custodian administers: what a policy names to delete only its own data |
 | GET | `/v1/retention/plans/{plan_id}` | custodian | 200 | A stored retention plan |
 | PUT | `/v1/retention/policies/{target}` | custodian | 200 | Apply a current applicable plan as the target's next retention policy revision |
 | GET | `/v1/retention/policies/{target}` | custodian | 200 | The target's retention policy and its deletion intents by state |

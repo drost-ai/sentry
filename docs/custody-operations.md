@@ -108,8 +108,11 @@ If a segment is reported `conflict`, a different object exists at its key:
 ## Retention, holds and preservation
 
 Deletion is off until a custodian applies a policy:
-1. `POST /v1/retention/plans` (dry run, with the installation's scope).
-2. `PUT /v1/retention/policies/{target}` with the plan ID.
+1. `GET /v1/retention/scope?target=…` returns this installation's scope
+   (installation, catalog ID, archive bucket and prefix). The policy must
+   name it, so a policy never reaches another installation's data.
+2. `POST /v1/retention/plans` (dry run, with that scope).
+3. `PUT /v1/retention/policies/{target}` with the plan ID.
 
 Then:
 - **Holds** (`POST /v1/holds`) protect records. A hold placed after a
