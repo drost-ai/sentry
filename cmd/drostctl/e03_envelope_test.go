@@ -926,6 +926,29 @@ func (e *envelope) streams() map[string]any {
 }
 
 func hostDescription() string {
+	if runtime.GOOS == "linux" {
+		read := func(path string) string { b, _ := os.ReadFile(path); return string(b) }
+		osName, model, mem := "", "", ""
+		for _, l := range strings.Split(read("/etc/os-release"), "\n") {
+			if v, ok := strings.CutPrefix(l, "PRETTY_NAME="); ok {
+				osName = strings.Trim(v, `"`)
+			}
+		}
+		for _, l := range strings.Split(read("/proc/cpuinfo"), "\n") {
+			if k, v, ok := strings.Cut(l, ":"); ok && model == "" && (strings.TrimSpace(k) == "model name" || strings.TrimSpace(k) == "CPU part") {
+				model = strings.TrimSpace(v)
+			}
+		}
+		for _, l := range strings.Split(read("/proc/meminfo"), "\n") {
+			if v, ok := strings.CutPrefix(l, "MemTotal:"); ok {
+				mem = strings.TrimSpace(v)
+			}
+		}
+		// The cgroup limits are the declared capacity in a container.
+		limits := fmt.Sprintf("cgroup cpu.max %q, memory.max %q", strings.TrimSpace(read("/sys/fs/cgroup/cpu.max")), strings.TrimSpace(read("/sys/fs/cgroup/memory.max")))
+		return fmt.Sprintf("linux/%s %s, %d CPUs visible, %s, MemTotal %s, %s, kernel %s, load average at start %s; all on loopback",
+			runtime.GOARCH, model, runtime.NumCPU(), limits, mem, osName, strings.TrimSpace(read("/proc/sys/kernel/osrelease")), strings.TrimSpace(read("/proc/loadavg")))
+	}
 	cpu := cmdOut("sysctl", "-n", "machdep.cpu.brand_string")
 	mem := cmdOut("sysctl", "-n", "hw.memsize")
 	osv := cmdOut("sw_vers", "-productVersion")

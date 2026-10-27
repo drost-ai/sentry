@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -31,6 +32,9 @@ type processSampler struct {
 }
 
 func psSample(pid int) (rssKiB int64, cpuSec float64, ok bool) {
+	if runtime.GOOS == "linux" {
+		return procSample(pid)
+	}
 	out, err := exec.Command("ps", "-o", "rss=,time=", "-p", strconv.Itoa(pid)).Output()
 	if err != nil {
 		return 0, 0, false
@@ -47,6 +51,31 @@ func psSample(pid int) (rssKiB int64, cpuSec float64, ok bool) {
 		cpuSec = cpuSec*60 + v
 	}
 	return rssKiB, cpuSec, true
+}
+
+// procSample reads /proc on Linux: ps may be absent (container images) and
+// its time column has one-second resolution.
+func procSample(pid int) (rssKiB int64, cpuSec float64, ok bool) {
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return 0, 0, false
+	}
+	// Fields after the parenthesized command name: utime is field 14 and
+	// stime field 15 of the whole line, in clock ticks (USER_HZ, 100).
+	rest := string(stat[strings.LastIndexByte(string(stat), ')')+2:])
+	f := strings.Fields(rest)
+	if len(f) < 13 {
+		return 0, 0, false
+	}
+	utime, _ := strconv.ParseFloat(f[11], 64)
+	stime, _ := strconv.ParseFloat(f[12], 64)
+	status, _ := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	for _, l := range strings.Split(string(status), "\n") {
+		if v, found := strings.CutPrefix(l, "VmRSS:"); found {
+			rssKiB, _ = strconv.ParseInt(strings.TrimSuffix(strings.TrimSpace(v), " kB"), 10, 64)
+		}
+	}
+	return rssKiB, (utime + stime) / 100, true
 }
 
 func newSampler(pids map[string]int) *processSampler {
