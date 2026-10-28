@@ -1,0 +1,162 @@
+# Customer profile reference
+
+A customer installation is described by one JSON document,
+`drost.sentry.customer-profile.v1`, which you own and keep under your own
+version control. `drostctl profile draft` writes one from discovery and
+your choices; `drostctl profile validate` checks it; `drostctl install
+plan` shows its effect. Unknown fields are refused. Relative paths are
+resolved against the profile's directory. Every generated configuration
+(Compose projects, gateway, platform, front door, restoration path) is
+derived from this document and the release; editing generated files is
+drift that `install status` reports and the next `prepare` overwrites.
+
+Ownership: **you** own every value here; drostctl owns what it generates
+from it. An adapter supplies presets that the profile may replace field by
+field ([adapters](adapters.md)).
+
+## Top level
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `format` | yes | `drost.sentry.customer-profile.v1` |
+| `revision` | yes, ≥ 1 | Your revision of this customization; raise it with every change |
+| `owner` | yes | The person or team that owns this customization |
+| `installation` | yes | Lowercase name (letters, digits, dashes, at most 40): names the Compose projects, networks and labels |
+| `state_dir` | yes | Directory for state, keys, credentials, evidence and generated files (owner-only; keep it on an encrypted volume) |
+| `adapter` | yes | `id@version` from `drostctl profile adapters` |
+
+## `release`
+
+| Field | Meaning |
+| --- | --- |
+| `dir` | The release directory (verified before anything from it runs) |
+| `trust_policy` | Your trust policy file, obtained separately from the download |
+
+## `application`
+
+From `drostctl discover`; identifies your application by stable Compose
+identity, never a container address.
+
+| Field | Meaning |
+| --- | --- |
+| `compose_project`, `service` | The project and the HTTP service Sentry fronts |
+| `port` | The service's plaintext HTTP port inside its network (the adapter's port, if it names one) |
+| `network` | The Compose network the gateway and restoration path join (they do not change it) |
+| `compose_files`, `working_dir` | How you run the project; the reviewed application change edits only these files |
+| `hostname` | The DNS name clients use; the certificate must cover it |
+| `client_port` | The port in client URLs (443 for `https://hostname/`) |
+
+## `front_door`
+
+| Field | Meaning |
+| --- | --- |
+| `listen` | Host address and port clients connect to after cutover (for example `0.0.0.0:443`) |
+| `staging_listen` | Host loopback address and port for verification before cutover |
+| `control_listen` | Host loopback address and port of the front door's control API (status, activations, audit) |
+| `subnet` | Private IPv4 prefix (/16 to /28) of the Sentry-owned edge network; no other Docker network may use it |
+| `trust_revision` | Revision of the gateway's trust rule for the front door's PROXY v2 headers; raise it when the front door's address changes |
+| `operator_keys` | One or more operator restoration public key files (`drostctl emergency keygen`); at least one is required |
+| `client_networks` | Optional existing networks whose members reach the front door directly (qualification clients) |
+
+## `tls`
+
+| Field | Meaning |
+| --- | --- |
+| `source` | `files` (your certificate) or `local_ca` (a labeled test CA drostctl creates; evaluation only) |
+| `cert_file`, `key_file`, `ca_file` | With `files`: certificate (covering `hostname`), key (mode 600) and the CA that issued it |
+| `client_auth` | What your application requires of clients today: `none`, `request` or `require`. Both the gateway and the restoration path enforce it |
+| `client_ca_file` | With `request` or `require` and `files`: the CA client certificates must chain to |
+| `probe_client_cert_file`, `probe_client_key_file` | With `require` and `files`: a client certificate that CA accepts; Sentry's independent verification probes present it. `local_ca` issues one |
+| `min_version` | `1.2` or `1.3` |
+| `http2` | Offer HTTP/2 to clients |
+
+## `platform`
+
+| Field | Meaning |
+| --- | --- |
+| `listen` | Host loopback address and port of the platform API (admin and agents). It stays on loopback in the preview; remote agents use a tunnel you operate |
+
+## `gateway`
+
+| Field | Meaning |
+| --- | --- |
+| `producer` | The gateway's producer name (lowercase name) |
+| `capture_failure_policy` | `availability_preferred` or `evidence_required`, chosen explicitly. Neither opens the restoration path |
+| `limits` | Optional gateway limits (defaults are the release's) |
+
+## `catalog`
+
+Omit for bbolt. For PostgreSQL:
+
+| Field | Meaning |
+| --- | --- |
+| `backend` | `postgresql` |
+| `postgresql.compose` | `true`: PostgreSQL 17.11 run by the installation from the pinned image (owned; its volume is installation data). `false`: your PostgreSQL 17, adopted by reference |
+| `postgresql.schema`, `postgresql.runtime_role` | Sentry's schema and runtime role |
+| `postgresql.runtime_dsn_file`, `postgresql.owner_dsn_file` | Adopted PostgreSQL only: owner-only files with the runtime and owner connection strings (`sslmode=verify-full` unless local) |
+| `postgresql.allow_insecure_local` | Adopted PostgreSQL only: allow an unverified Unix socket or loopback connection |
+
+## `dependencies`
+
+| Field | Meaning |
+| --- | --- |
+| `acquisition` | `upstream` (default): a missing pinned component is pulled by digest from its origin. `offline`: no registry is contacted |
+| `cache_dir` | With `offline`: a cache made with `drostctl deps fetch` on a connected host; each archive is verified before it is loaded |
+
+See [dependencies](dependencies.md#runtime-components-of-customer-installations-e04-cp-03).
+
+## `target`
+
+| Field | Meaning |
+| --- | --- |
+| `id` | The target name (lowercase); evidence, grants and controls are scoped to it |
+| `routes`, `protected_routes`, `protected_methods`, `safe_value_headers`, `limits`, `samples` | Optional replacements for the adapter's presets, each replacing the preset field entirely: route definitions, routes no control may affect (health, for example), methods no control may affect, header names whose values are kept as readable features, impact and rate limits, and labeled benign samples |
+
+## `clients`
+
+Principals `prepare` creates and reconciles, each with a standing grant on
+the target. The draft adds `install-verifier` (used by `install verify`)
+and `agent`.
+
+| Field | Meaning |
+| --- | --- |
+| `name` | Lowercase name; its token is written to `STATE_DIR/secrets/clients/NAME.token` |
+| `role` | `reader`, `defender` or `custodian` |
+| `grant.capabilities` | For example `evidence.raw_read`, `assessment.submit`, `action.preview`, `action.gateway.request_deny`; custodians: `retention.administer`, `evidence.hold` |
+| `grant.modes` | `simulate`, `enforce` |
+| `grant.constraints` | Duration, concurrency, hourly rate, impact fraction, benign-label matches, behavior on an insufficient baseline, minimum evidence durability, evidence age and predicate size |
+
+Agents can also be onboarded without editing the profile:
+`drostctl agent create` ([agents and MCP](agents-and-mcp.md)).
+
+## Optional E03 sections
+
+`archive` (a local, same-host archive; the S3 adapter is unqualified) and
+`body_inspection` keep their E03 meaning ([custody operations](custody-operations.md)).
+
+## What survives upgrades
+
+An upgrade or rollback changes only `release.dir` (and your `revision`).
+Everything else in the profile, the state directory (evidence, catalog,
+keys, credentials, front door state and audit, checkpoints), principals,
+grants, active controls, retention policies and holds carry over. drostctl
+regenerates configuration from the profile for the new release; it adds a
+platform configuration field only when that release's platform reads it,
+so rollbacks start. Adapter presets come from the adapter version the
+profile names; a release that lacks it is refused at validation, and a
+changed adapter is changed input in the plan (a new adapter version is an
+explicit profile change). Your application's files change only through a reviewed
+application change, and are restored byte for byte on revert.
+
+## Unsupported combinations
+
+`profile validate`, `profile draft` and `install plan` refuse, before any
+change, with the field and the reason: an application that terminates TLS
+itself, several candidate services or networks without a choice, a
+certificate that does not cover the hostname, a non-loopback staging,
+control or platform address, an edge subnet another network uses, no
+operator restoration key, `client_auth require` without a probe client
+certificate (or on a release whose platform cannot present one), a
+capture-failure policy not chosen, an adapter not in the release, and any
+host or project diagnostic of severity `unsupported` or `error`. There is
+no silent fallback to a weaker topology.

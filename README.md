@@ -52,6 +52,10 @@ door, a pre-staged operator restoration path and public agent onboarding
 applications and installation budgets were frozen before measurement.
 
 - [Preview contract](docs/preview-contract.md): supported and unavailable capabilities, platforms, applications, budgets and the evidence ledger (`drostctl preview contract`).
+- [Installing Drost Sentry](docs/customer-installation.md): first installation in front of a Compose application, then status, certificates, upgrades, rollback, emergency restoration, backup, retention, support and removal.
+- [Customer profile reference](docs/customer-profile-reference.md), [integration adapters](docs/adapters.md) and the [deployment-agent runbook](docs/deployment-agent-runbook.md).
+- [Release artifacts](docs/release-artifacts.md) (verification, provenance, CI and publication) and [release gates](docs/release-gates.md).
+- [Customer edge and restoration](docs/e04-edge-and-restoration.md), [agents and MCP](docs/agents-and-mcp.md).
 
 - [Custody operations](docs/custody-operations.md): configuration, storage and recovery.
 - [E03 qualification](docs/qualification/e03-evidence-custody.md): checked heads, independent review and outstanding gates.

@@ -75,11 +75,14 @@ func TestExcludedContentIsFound(t *testing.T) {
 	if len(contentFindings("tree", "x", []byte(`{"format": "drost.sentry.local-key.v1", "id": "k", "key": "`+strings.Repeat("c2VjcmV0", 4)+`"}`))) == 0 {
 		t.Error("a local key file was not found")
 	}
-	if len(contentFindings("tree", "x", []byte("import \"github.com/drost-platform/" + "security-gateway/internal/defender\""))) == 0 {
+	if len(contentFindings("tree", "x", []byte("import \"github.com/drost-platform/"+"security-gateway/internal/defender\""))) == 0 {
 		t.Error("a predecessor import was not found")
 	}
 	if len(contentFindings("tree", "x", []byte(`pem.Block{Type: "EC PRIVATE KEY"}`))) != 0 {
 		t.Error("code naming a PEM type was reported as key material")
+	}
+	if !isExecutable([]byte{0xcf, 0xfa, 0xed, 0xfe, 7, 0, 0, 1}) || !isExecutable([]byte("\x7fELF\x02\x01")) || isExecutable([]byte("# Markdown")) {
+		t.Error("executable detection")
 	}
 	if !aiModules.MatchString("github.com/anthropics/anthropic-sdk-go") || aiModules.MatchString("github.com/modelcontextprotocol/go-sdk") {
 		t.Error("AI module rule")

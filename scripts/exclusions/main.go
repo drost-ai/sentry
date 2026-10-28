@@ -216,6 +216,9 @@ func checkTree() ([]finding, int, error) {
 			continue // deleted in the working tree
 		}
 		out = append(out, contentFindings("tree", f, data)...)
+		if isExecutable(data) {
+			out = append(out, finding{"tree", f, "compiled executable"})
+		}
 		if f == "go.mod" || f == "go.sum" {
 			for _, line := range strings.Split(string(data), "\n") {
 				if fields := strings.Fields(line); len(fields) > 0 && aiModules.MatchString(fields[0]) {
@@ -370,6 +373,24 @@ func scanArchive(name string, data []byte, depth int) ([]finding, int, error) {
 			n += m
 		}
 	}
+}
+
+// isExecutable reports an ELF, Mach-O or PE file: build outputs are never
+// tracked (releases are built from source).
+func isExecutable(b []byte) bool {
+	if len(b) < 4 {
+		return false
+	}
+	switch {
+	case string(b[:4]) == "\x7fELF":
+		return true
+	case b[0] == 0xcf && b[1] == 0xfa && b[2] == 0xed && b[3] == 0xfe, b[0] == 0xce && b[1] == 0xfa && b[2] == 0xed && b[3] == 0xfe,
+		b[0] == 0xca && b[1] == 0xfe && b[2] == 0xba && b[3] == 0xbe:
+		return true
+	case b[0] == 'M' && b[1] == 'Z' && len(b) > 0x40:
+		return true
+	}
+	return false
 }
 
 // isTar reports whether b starts like a (possibly gzip-compressed) tar

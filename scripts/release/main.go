@@ -239,6 +239,15 @@ func run() error {
 		cliFiles, cliContents := contents(cliBinaries, "drost-sentry-"+*version+"/bin/")
 		lic, _ := os.ReadFile(filepath.Join(root, "LICENSING.md"))
 		cliFiles = append(cliFiles, release.File{Path: "drost-sentry-" + *version + "/LICENSING.md", Mode: 0o644, Data: lic})
+		// The public documentation, API description, schemas and example
+		// applications, so an installation needs nothing but the bundle.
+		docs, err := publicDocs(root)
+		if err != nil {
+			return err
+		}
+		for _, d := range docs {
+			cliFiles = append(cliFiles, release.File{Path: "drost-sentry-" + *version + "/" + d.Path, Mode: 0o644, Data: d.Data})
+		}
 		cliNotices, cliMods, err := noticesFor(cliBinaries)
 		if err != nil {
 			return err
@@ -366,6 +375,30 @@ func run() error {
 		fmt.Println("warning: the source tree has uncommitted changes; the manifest records tree_clean false")
 	}
 	return nil
+}
+
+// publicDocPaths are the tracked trees shipped with the CLI.
+var publicDocPaths = []string{"docs", "api", "schemas", "examples/customer-apps"}
+
+// publicDocs reads the tracked files under publicDocPaths (never an
+// untracked file), in git's order.
+func publicDocs(root string) ([]release.File, error) {
+	list, err := git(root, append([]string{"ls-files", "--"}, publicDocPaths...)...)
+	if err != nil {
+		return nil, err
+	}
+	var out []release.File
+	for _, f := range strings.Split(list, "\n") {
+		if f = strings.TrimSpace(f); f == "" {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(root, f))
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, release.File{Path: f, Data: data})
+	}
+	return out, nil
 }
 
 func add(m *release.Manifest, dir, file string, data []byte, a release.Artifact) error {

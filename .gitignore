@@ -4,7 +4,12 @@ product-planning
 # Build outputs
 /bin/
 /dist/
+# go build ./cmd/X or ./scripts/X in the repository root
 /release
+/drostctl
+/sentry-*
+/exclusions
+/releasegates
 
 # Local runtime state, generated credentials, keys and captured evidence.
 # Never commit these; drostctl writes them with owner-only permissions.
