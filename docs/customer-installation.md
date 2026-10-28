@@ -128,7 +128,14 @@ dependencies, writes state, starts the front door (staging and control
 ports only) and the runtime, reconciles principals, target configuration
 and grants, and verifies the path through the staging port. Client traffic
 does not move. Every step is checkpointed: after an interruption, run the
-same command again.
+same command again. The plan also shows the host's standing against the
+preview contract. Before its first step, `prepare` checks the host again
+(platform, Docker and Compose versions, CPUs, memory and free disk): a
+host that is not eligible is refused for a first installation with each
+reason, before any image is loaded or pulled and before your application
+is touched; an existing installation on a host that has become
+ineligible (for example, less free disk) gets a warning and continues, so
+it can still be repaired or rolled back.
 
 ## 5. Application change and cutover
 

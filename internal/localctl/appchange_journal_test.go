@@ -2,6 +2,7 @@ package localctl
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/drost-ai/sentry/internal/discovery"
 )
 
 // fakeEngine stands in for Docker in application change tests: the
@@ -124,6 +127,9 @@ func TestMain(m *testing.M) {
 	recreateAppServiceFunc = func(p *Profile, _ bytesWriter) error { e.app = e.declared(p); return nil }
 	appBindingsFunc = func(*Profile) ([]string, error) { return e.app, nil }
 	appAnswersFunc = func(*Profile, string) error { return nil }
+	hostEligibilityFunc = func(context.Context) (*discovery.Eligibility, error) {
+		return &discovery.Eligibility{Status: discovery.StatusEligibleUnqualified, Platform: "linux-amd64", Reasons: []string{}}, nil
+	}
 	ComposeConfigFunc = fixtureComposeConfig
 	os.Exit(m.Run())
 }
@@ -604,5 +610,50 @@ func TestRevertWaitsUntilTheApplicationAnswers(t *testing.T) {
 	}
 	if !sameFiles(readAll(t, files), before) {
 		t.Fatal("files not restored")
+	}
+}
+
+// A40: prepare checks the host against the contract before it changes
+// anything. An undersized (ineligible) host is refused for a first
+// installation with discovery's reasons, before any step, image or
+// application change; an existing installation is warned and continues.
+func TestPrepareRefusesAnIneligibleHostBeforeAnyChange(t *testing.T) {
+	p, err := LoadProfile(writeCustomerProfile(t, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := hostEligibilityFunc
+	hostEligibilityFunc = func(context.Context) (*discovery.Eligibility, error) {
+		return &discovery.Eligibility{Status: discovery.StatusIneligible, Platform: "linux-amd64",
+			Reasons: []string{"1 CPUs available to Docker; the preview needs 2", "9.8 GiB free under /var/lib/docker; the preview needs 20"}}, nil
+	}
+	t.Cleanup(func() { hostEligibilityFunc = old })
+	var calls []string
+	oldRun := composeProjectRun
+	composeProjectRun = func(project, _ string, _ io.Writer, args ...string) error {
+		calls = append(calls, project)
+		return nil
+	}
+	t.Cleanup(func() { composeProjectRun = oldRun })
+	plan, err := BuildPlan(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(p.Customer.Application.ComposeFiles[0])
+	err = Prepare(p, plan, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "not eligible") || !strings.Contains(err.Error(), "1 CPUs available") || !strings.Contains(err.Error(), "Nothing was changed") {
+		t.Fatalf("prepare on an undersized host: %v", err)
+	}
+	cp, _ := LoadCheckpoints(p)
+	if len(cp.Steps) != 0 || len(calls) != 0 || cp.Phase != PhasePlanned {
+		t.Fatalf("something ran: steps %v compose %v phase %s", cp.Steps, calls, cp.Phase)
+	}
+	if after, _ := os.ReadFile(p.Customer.Application.ComposeFiles[0]); !bytes.Equal(before, after) {
+		t.Fatal("the application's file changed")
+	}
+	// An existing installation is warned, not stopped.
+	var out bytes.Buffer
+	if err := p.hostPreflight(&Checkpoints{Release: &AppliedRelease{Version: "0.4.0-test.1"}}, &out); err != nil || !strings.Contains(out.String(), "no longer eligible") {
+		t.Fatalf("existing installation: %v %q", err, out.String())
 	}
 }

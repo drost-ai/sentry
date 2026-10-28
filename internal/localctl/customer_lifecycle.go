@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/drost-ai/sentry/internal/discovery"
 	"github.com/drost-ai/sentry/internal/emergency"
 	"github.com/drost-ai/sentry/internal/release"
 )
@@ -193,6 +194,9 @@ func Prepare(p *Profile, reviewed *Plan, out io.Writer) error {
 	}
 	plan, err := requireCustomerPlan(p, reviewed, cp)
 	if err != nil {
+		return err
+	}
+	if err := p.hostPreflight(cp, out); err != nil {
 		return err
 	}
 	if s := cp.unknownOutcome(); s != nil {
@@ -433,6 +437,29 @@ func (p *Profile) ensureCurrentCertificate(out io.Writer) (string, error) {
 func (p *Profile) cutoverDone() bool {
 	cp, err := LoadCheckpoints(p)
 	return err == nil && cp.CutoverDone
+}
+
+// hostEligibilityFunc places the engine's host against the preview
+// contract (tests replace it).
+var hostEligibilityFunc = discovery.HostEligibility
+
+// hostPreflight checks the host against the preview contract (platform,
+// versions, capacity) before prepare changes anything. A host that is not
+// eligible is refused for a first installation, with discovery's reasons;
+// an existing installation is only warned (a host whose free disk shrank
+// must still be able to rotate a certificate or roll back). A host that
+// cannot be inspected is left to the steps, which report the engine.
+func (p *Profile) hostPreflight(cp *Checkpoints, out io.Writer) error {
+	e, err := hostEligibilityFunc(context.Background())
+	if err != nil || e.Status != discovery.StatusIneligible {
+		return nil
+	}
+	reasons := strings.Join(e.Reasons, "; ")
+	if cp.Release == nil {
+		return fmt.Errorf("this host is not eligible for the customer preview: %s. Nothing was changed: no image was loaded or pulled and the application was not touched. drostctl discover lists each problem with its repair", reasons)
+	}
+	fmt.Fprintf(out, "  warning: this host is no longer eligible for the customer preview: %s (drostctl discover lists the repairs)\n", reasons)
+	return nil
 }
 
 // customerSubnetPreflight refuses an edge subnet that overlaps a Docker

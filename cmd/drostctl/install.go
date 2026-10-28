@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/drost-ai/sentry/internal/discovery"
 	"io"
 	"os"
 	"sort"
@@ -286,6 +288,16 @@ func printCustomerPlan(w io.Writer, plan *localctl.Plan) {
 	fmt.Fprintf(w, "plan %s for installation %s (profile revision %d, owner %s)\n", plan.Digest[:16], plan.Installation, c.Revision, c.Owner)
 	r := c.Release
 	fmt.Fprintf(w, "release %s (%s: %s), source %s, linux/%s\n  runtime image %s (%s)\n  edge image %s (%s)\n", r.Version, r.Class, r.ClassNote, r.SourceCommit[:12], r.Arch, r.RuntimeImage, r.RuntimeID[:19], r.EdgeImage, r.EdgeID[:19])
+	if e, err := discovery.HostEligibility(context.Background()); err == nil {
+		fmt.Fprintf(w, "host: %s (%s)", e.Status, e.Platform)
+		if len(e.Reasons) > 0 {
+			fmt.Fprintf(w, ": %s", strings.Join(e.Reasons, "; "))
+		}
+		if e.Status == discovery.StatusIneligible {
+			fmt.Fprint(w, " [prepare refuses a first installation on this host]")
+		}
+		fmt.Fprintln(w)
+	}
 	if rc := c.ReleaseChange; rc != nil {
 		maintenance := ""
 		if rc.PlannedMaintenance {
