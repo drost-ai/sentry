@@ -145,6 +145,9 @@ func installCmd(args []string, stdout, stderr io.Writer) error {
 			}
 		}
 		fmt.Fprintf(stdout, "check: %s\nthen: %s\n", c.Verified, strings.Join(c.Recreate, " "))
+		if len(c.Inputs) > 0 {
+			fmt.Fprintf(stdout, "bound inputs (digests; any change needs a fresh review): .env %s, resolved service configuration %s\n", short(c.Inputs["dotenv"]), short(c.Inputs["resolved_service_config"]))
+		}
 		if len(c.Remaining) > 0 {
 			fmt.Fprintf(stdout, "still published (outside the HTTP perimeter Sentry covers): %s\n", strings.Join(c.Remaining, ", "))
 		}
@@ -387,4 +390,12 @@ func printCustomerStatus(w io.Writer, st *localctl.InstallStatus) {
 	if len(st.Problems) == 0 {
 		fmt.Fprintln(w, "no problems found")
 	}
+}
+
+// short abbreviates a digest for display.
+func short(d string) string {
+	if len(d) > 16 {
+		return d[:16]
+	}
+	return d
 }

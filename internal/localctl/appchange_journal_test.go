@@ -95,7 +95,63 @@ func TestMain(m *testing.M) {
 	e := &fakeEngine{listen: "0.0.0.0:8443"}
 	recreateAppServiceFunc = func(p *Profile, _ bytesWriter) error { e.app = e.declared(p); return nil }
 	appBindingsFunc = func(*Profile) ([]string, error) { return e.app, nil }
+	ComposeConfigFunc = fixtureComposeConfig
 	os.Exit(m.Run())
+}
+
+var (
+	portLines     = regexp.MustCompile(`(?m)^\s*(ports:|- "?(127\.0\.0\.1|0\.0\.0\.0):\d+:\d+"?)\s*\n`)
+	serviceLine   = regexp.MustCompile(`(?m)^  ([A-Za-z0-9][A-Za-z0-9_.-]*):\s*$`)
+	interpolation = regexp.MustCompile(`\$\{(\w+)(:-([^}]*))?\}`)
+)
+
+// fixtureComposeConfig stands in for docker compose config: every service
+// of the files, with their published ports and, as its resolved
+// configuration, the files' text interpolated from the environment and
+// the project's .env file (the environment wins, as in Compose).
+func fixtureComposeConfig(workingDir, _ string, files []string) (map[string]any, error) {
+	dotenv := map[string]string{}
+	if data, err := os.ReadFile(filepath.Join(workingDir, ".env")); err == nil {
+		for _, line := range strings.Split(string(data), "\n") {
+			if k, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
+				dotenv[k] = v
+			}
+		}
+	}
+	services := map[string]any{}
+	var text strings.Builder
+	var ports []any
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			return nil, err
+		}
+		text.Write(data)
+		for _, m := range serviceLine.FindAllStringSubmatch(string(data), -1) {
+			services[m[1]] = map[string]any{}
+		}
+		for _, m := range portEntry.FindAllStringSubmatch(string(data), -1) {
+			ports = append(ports, map[string]any{"target": float64(3000), "published": m[2], "host_ip": m[1], "protocol": "tcp"})
+		}
+	}
+	resolved := interpolation.ReplaceAllStringFunc(text.String(), func(ref string) string {
+		m := interpolation.FindStringSubmatch(ref)
+		if v, ok := os.LookupEnv(m[1]); ok {
+			return v
+		}
+		if v, ok := dotenv[m[1]]; ok {
+			return v
+		}
+		return m[3]
+	})
+	for name := range services {
+		svc := map[string]any{"image": name, "x-resolved": portLines.ReplaceAllString(resolved, "")}
+		if len(ports) > 0 {
+			svc["ports"] = ports
+		}
+		services[name] = svc
+	}
+	return map[string]any{"services": services}, nil
 }
 
 // composeFromFiles models docker compose config for the fixture: the
@@ -403,5 +459,82 @@ func TestFormerBindingsAndListenerCoverage(t *testing.T) {
 		if listenerCovers(c.listen, c.addr) != c.covers {
 			t.Errorf("listener %s covers %s: want %v", c.listen, c.addr, c.covers)
 		}
+	}
+}
+
+// E04-A14/A16 (CPR-04): a change to what docker compose up would apply to
+// the application, through .env or an inherited variable and not through
+// its Compose files, invalidates both the installation plan and the
+// application change plan; the plans show digests, never the values; a
+// fresh review then succeeds.
+func TestApplicationEnvironmentDriftInvalidatesThePlans(t *testing.T) {
+	path := writeCustomerProfile(t, func(m map[string]any) {
+		app := m["application"].(map[string]any)
+		compose := app["compose_files"].([]string)[0]
+		os.WriteFile(compose, []byte("services:\n  gitea:\n    image: gitea\n    environment:\n      - LOG_LEVEL=${LOG_LEVEL:-info}\n      - API_TOKEN=${API_TOKEN}\n    ports:\n      - \"127.0.0.1:3000:3000\"\n"), 0o644)
+		os.WriteFile(filepath.Join(filepath.Dir(compose), ".env"), []byte("LOG_LEVEL=info\nAPI_TOKEN=s3cret-token-value\n"), 0o600)
+	})
+	p, err := LoadProfile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dotenv := filepath.Join(p.Customer.Application.WorkingDir, ".env")
+	plan, err := BuildPlan(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	change, err := PlanAppChange(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, out := range [][]byte{renderJSON(plan), renderJSON(change)} {
+		if bytes.Contains(out, []byte("s3cret-token-value")) || bytes.Contains(out, []byte("LOG_LEVEL=info")) {
+			t.Fatal("a plan shows a resolved value")
+		}
+	}
+	if change.Inputs["dotenv"] == "absent" || plan.Artifacts["app-resolved-service"] == "" {
+		t.Fatalf("inputs not bound: %v %v", change.Inputs, plan.Artifacts)
+	}
+	cp, _ := LoadCheckpoints(p)
+	drift := func(what string) {
+		t.Helper()
+		if _, err := requireCustomerPlan(p, plan, cp); !errors.Is(err, ErrPlanDrift) {
+			t.Fatalf("%s: installation plan still accepted (%v)", what, err)
+		}
+		before, _ := os.ReadFile(p.Customer.Application.ComposeFiles[0])
+		if err := ApplyAppChange(p, change, io.Discard); err == nil || !strings.Contains(err.Error(), "review a fresh plan") {
+			t.Fatalf("%s: application change applied: %v", what, err)
+		}
+		if after, _ := os.ReadFile(p.Customer.Application.ComposeFiles[0]); !bytes.Equal(before, after) {
+			t.Fatalf("%s: a refused change wrote the application's file", what)
+		}
+	}
+
+	os.WriteFile(dotenv, []byte("LOG_LEVEL=warn\nAPI_TOKEN=s3cret-token-value\n"), 0o600)
+	drift(".env value changed")
+	os.WriteFile(dotenv, []byte("LOG_LEVEL=info\nAPI_TOKEN=s3cret-token-value\n"), 0o600)
+	if _, err := requireCustomerPlan(p, plan, cp); err != nil {
+		t.Fatalf("restored .env: %v", err)
+	}
+	t.Setenv("LOG_LEVEL", "debug")
+	drift("inherited variable")
+
+	// A fresh review under the new inputs applies.
+	plan2, err := BuildPlan(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := requireCustomerPlan(p, plan2, cp); err != nil {
+		t.Fatal(err)
+	}
+	change2, err := PlanAppChange(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if change2.Digest == change.Digest {
+		t.Fatal("the fresh change plan has the old digest")
+	}
+	if err := ApplyAppChange(p, change2, io.Discard); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -130,7 +130,14 @@ drostctl install cutover -profile customer-profile.json -plan plan.json -app-cha
 
 `app-change` computes the one change Sentry needs in your files, removing
 the service's published HTTP port, bound to their digests and checked
-with `docker compose config`; review the diff. Make the adapter's
+with `docker compose config`; review the diff. Both this plan and the
+installation plan bind, by digest only (resolved values can be secrets),
+your Compose files, your project directory's `.env` file and the
+service's configuration as `docker compose config` resolves it, which
+includes `env_file` contents and variables exported in the shell you run
+drostctl from. Changing any of them before cutover, or running cutover
+from a shell with different values, refuses the reviewed plans: review
+fresh ones. Make the adapter's
 application settings yourself (for example Gitea's `ROOT_URL`, ntfy's
 `NTFY_BASE_URL`: links must use `https://` and the client hostname). If
 you prefer to edit your files yourself, pass `-app-change manual`.

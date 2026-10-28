@@ -442,7 +442,8 @@ func (p *Profile) operatorKeyIDs() []string {
 
 // customerArtifactDigests binds every external input of a customer plan:
 // the release, its images, the adapter, the application's Compose files,
-// the operator keys and the generated manifests.
+// .env and resolved service configuration, the operator keys and the
+// generated manifests.
 func (p *Profile) customerArtifactDigests() (map[string]string, error) {
 	r, err := p.release()
 	if err != nil {
@@ -463,6 +464,18 @@ func (p *Profile) customerArtifactDigests() (map[string]string, error) {
 		}
 		out[fmt.Sprintf("app-compose-%d", i+1)] = d
 	}
+	// What docker compose up would apply to the application beyond its
+	// files: .env and the resolved service configuration (digests only).
+	a := p.Customer.Application
+	cfg, err := ComposeConfigFunc(a.WorkingDir, a.Project, a.ComposeFiles)
+	if err != nil {
+		return nil, fmt.Errorf("application configuration: %w", err)
+	}
+	inputs, err := appInputDigests(a.WorkingDir, cfg, a.Service)
+	if err != nil {
+		return nil, err
+	}
+	out["app-dotenv"], out["app-resolved-service"] = inputs["dotenv"], inputs["resolved_service_config"]
 	for i, k := range p.Customer.FrontDoor.OperatorKeys {
 		d, err := fileDigest(p.Resolve(k))
 		if err != nil {

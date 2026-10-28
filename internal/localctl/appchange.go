@@ -40,9 +40,13 @@ type AppChangePlan struct {
 	Recreate     []string        `json:"recreate_command"`
 	Removed      []string        `json:"removed_ports"`
 	Remaining    []string        `json:"remaining_published_ports"`
-	Verified     string          `json:"semantic_check"`
-	CreatedAt    time.Time       `json:"created_at"`
-	Digest       string          `json:"digest"`
+	// Inputs binds, by digest only (resolved values can be secrets), what
+	// the recreated service depends on besides the Compose files: the
+	// project's .env file and the service's resolved configuration.
+	Inputs    map[string]string `json:"inputs,omitempty"`
+	Verified  string            `json:"semantic_check"`
+	CreatedAt time.Time         `json:"created_at"`
+	Digest    string            `json:"digest"`
 }
 
 // AppChangeFile is one Compose file's change.
@@ -100,6 +104,33 @@ func composeConfigJSON(workingDir, project string, files []string) (map[string]a
 	return m, nil
 }
 
+// appInputDigests binds the inputs of the application service beyond its
+// Compose files: the project directory's .env file (which Compose reads
+// for interpolation) and the service's resolved configuration as docker
+// compose config reports it, with the project's networks and volumes.
+// The resolved configuration already reflects .env, env_file contents and
+// the variables of the environment drostctl runs Compose with (the same
+// for planning, cutover and recreation), so any change to what docker
+// compose up would apply changes this digest. Only digests are recorded.
+func appInputDigests(workingDir string, cfg map[string]any, service string) (map[string]string, error) {
+	out := map[string]string{"dotenv": "absent"}
+	if d, err := fileDigest(filepath.Join(workingDir, ".env")); err == nil {
+		out["dotenv"] = d
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("application .env: %w", err)
+	}
+	svcs, _ := cfg["services"].(map[string]any)
+	if svcs[service] == nil {
+		return nil, fmt.Errorf("docker compose config has no service %q", service)
+	}
+	data, err := json.Marshal(map[string]any{"service": svcs[service], "networks": cfg["networks"], "volumes": cfg["volumes"]})
+	if err != nil {
+		return nil, err
+	}
+	out["resolved_service_config"] = digestBytes(data)
+	return out, nil
+}
+
 // PlanAppChange computes the application change plan for a customer
 // profile. It reads the customer's files and runs Compose's configuration
 // check; it writes nothing.
@@ -137,6 +168,9 @@ func PlanAppChange(p *Profile) (*AppChangePlan, error) {
 	}
 	before, err := ComposeConfigFunc(a.WorkingDir, a.Project, a.ComposeFiles)
 	if err != nil {
+		return nil, err
+	}
+	if c.Inputs, err = appInputDigests(a.WorkingDir, before, a.Service); err != nil {
 		return nil, err
 	}
 	for _, port := range servicePorts(before, a.Service) {
