@@ -7,8 +7,9 @@
 #
 #   tests/preview/qualify-host.sh OUT RELEASE_DIR UPGRADE_RELEASE_DIR TRUST_POLICY DROSTCTL SENTRY_MCP
 #
-# GITEA_APP_PORT moves the Gitea stand-in's own port (default 13000) when
-# an earlier run's application still holds it.
+# GITEA_APP_PORT moves the Gitea stand-in's own port (default 13000) and
+# NTFY_PORT the port ntfy and its front door share (default 9543) when an
+# earlier run's application still holds them.
 #
 # OUT receives, per run: the environment manifest (drostctl discover), the
 # conformance ledgers and reports for Gitea and ntfy (ntfy with the front
@@ -38,7 +39,7 @@ run conformance-gitea python3 "$here/conformance.py" --drostctl "$drostctl" --mc
 	--app-port "${GITEA_APP_PORT:-13000}"
 run conformance-ntfy python3 "$here/conformance.py" --drostctl "$drostctl" --mcp "$mcp" --release "$rel" --trust-policy "$policy" \
 	--upgrade-release "$up" --app ntfy --work "$out/work-ntfy" --operator "${OPERATOR:-builder}" --run-class "${RUN_CLASS:-builder_rehearsal}" --keep --revert-drill \
-	--listen-host 127.0.0.1 --client-port 9543 --app-port 9543 --staging-port 28543 --control-port 29580 --platform-port 29180 --subnet 10.213.93.0/28
+	--listen-host 127.0.0.1 --client-port "${NTFY_PORT:-9543}" --app-port "${NTFY_PORT:-9543}" --staging-port 28543 --control-port 29580 --platform-port 29180 --subnet 10.213.93.0/28
 echo "The conformance runs end with an uninstall; the drills below run on a fresh install of each application (--keep leaves the application running)."
 
 # Reinstall each application from its preserved state, joined to an
