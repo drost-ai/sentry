@@ -24,6 +24,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // ConfigFormat identifies a front door configuration.
@@ -51,10 +52,14 @@ type Config struct {
 	// ControlListen serves status, activation, retirement and audit reads.
 	// It carries no authority of its own (tokens are signed) and is
 	// published only on host loopback.
-	ControlListen            string `json:"control_listen"`
-	MaxConnections           int    `json:"max_connections,omitempty"`
-	DialTimeoutMS            int    `json:"dial_timeout_ms,omitempty"`
-	ConnectionAuditPerSecond int    `json:"connection_audit_per_second,omitempty"`
+	ControlListen  string `json:"control_listen"`
+	MaxConnections int    `json:"max_connections,omitempty"`
+	DialTimeoutMS  int    `json:"dial_timeout_ms,omitempty"`
+	// HoldMS is how long a new client connection waits for a gateway (or an
+	// operator-opened restoration path) when none is reachable, so a gateway
+	// restart is a delay rather than a refusal; default 15000, -1 disables.
+	HoldMS                   int `json:"hold_ms,omitempty"`
+	ConnectionAuditPerSecond int `json:"connection_audit_per_second,omitempty"`
 
 	dir string
 }
@@ -170,7 +175,7 @@ func (c *Config) Validate() error {
 	if err := checkListen(c.ControlListen); err != nil {
 		return fmt.Errorf("control_listen: %w", err)
 	}
-	if c.MaxConnections < 0 || c.DialTimeoutMS < 0 || c.ConnectionAuditPerSecond < 0 {
+	if c.MaxConnections < 0 || c.DialTimeoutMS < 0 || c.ConnectionAuditPerSecond < 0 || c.HoldMS < -1 || c.HoldMS > 120000 {
 		return errors.New("limits must not be negative")
 	}
 	return nil
@@ -204,6 +209,16 @@ func (c *Config) maxConnections() int {
 		return 4096
 	}
 	return c.MaxConnections
+}
+
+func (c *Config) hold() time.Duration {
+	switch {
+	case c.HoldMS < 0:
+		return 0
+	case c.HoldMS == 0:
+		return 15 * time.Second
+	}
+	return time.Duration(c.HoldMS) * time.Millisecond
 }
 
 func (c *Config) connAuditPerSecond() int {

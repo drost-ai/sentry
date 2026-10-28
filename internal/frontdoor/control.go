@@ -229,6 +229,7 @@ func (s *Server) counters() map[string]int64 {
 		"to_gateway":           s.Stats.ToGateway.Load(),
 		"to_restoration":       s.Stats.ToRestoration.Load(),
 		"unavailable":          s.Stats.Unavailable.Load(),
+		"held_retries":         s.Stats.Held.Load(),
 		"capacity_refused":     s.Stats.CapacityRefused.Load(),
 		"activations_refused":  s.Stats.ActivationsRefused.Load(),
 		"retirements_refused":  s.Stats.RetirementsRefused.Load(),

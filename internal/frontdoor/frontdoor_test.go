@@ -128,6 +128,10 @@ type harness struct {
 	destCert certPair
 }
 
+// holdMS is the harness front door's hold time (no holding unless a test
+// sets it).
+var holdMS = -1
+
 func newHarness(t *testing.T, clientAuth string, gateways ...string) *harness {
 	t.Helper()
 	dir := t.TempDir()
@@ -152,7 +156,7 @@ func newHarness(t *testing.T, clientAuth string, gateways ...string) *harness {
 	}
 	cfg := Config{Format: ConfigFormat, Installation: "acme", Target: "web", Listeners: []ListenerConfig{{ID: "public", Listen: "127.0.0.1:0"}},
 		Gateways: gws, Destination: Destination{ID: "restoration", Addr: destLn.Addr().String(), ClientAuth: clientAuth},
-		OperatorKeyFiles: []string{"operator.pub"}, ReceiptKeyFile: "frontdoor.key", StateDir: "state", ControlListen: "127.0.0.1:0"}
+		OperatorKeyFiles: []string{"operator.pub"}, ReceiptKeyFile: "frontdoor.key", StateDir: "state", ControlListen: "127.0.0.1:0", HoldMS: holdMS}
 	data, _ := json.Marshal(cfg)
 	h := &harness{t: t, dir: dir, cfgPath: filepath.Join(dir, "frontdoor.json"), operator: op, destCert: dest}
 	os.WriteFile(h.cfgPath, data, 0o600)
@@ -535,4 +539,43 @@ func controlGet(t *testing.T, h *harness, path string) map[string]any {
 		t.Fatal(err)
 	}
 	return out
+}
+
+// A client connection that arrives while no gateway is reachable waits for
+// one (a gateway restart) instead of being refused.
+func TestHoldsConnectionsWhileTheGatewayRestarts(t *testing.T) {
+	ln, _ := net.Listen("tcp", "127.0.0.1:0")
+	addr := ln.Addr().String()
+	ln.Close()
+	holdMS = 5000
+	defer func() { holdMS = -1 }()
+	h := newHarness(t, "none", addr)
+	go func() {
+		time.Sleep(1200 * time.Millisecond)
+		l, err := net.Listen("tcp", addr)
+		if err != nil {
+			return
+		}
+		t.Cleanup(func() { l.Close() })
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				res, _ := listener.ReadProxyV2(c, 512)
+				io.WriteString(c, "gw "+res.Source.String()+"\n")
+			}()
+		}
+	}()
+	start := time.Now()
+	c, line := h.dial()
+	c.Close()
+	if !strings.HasPrefix(line, "gw 127.0.0.1:") || time.Since(start) < time.Second {
+		t.Fatalf("held connection: %q after %v", line, time.Since(start))
+	}
+	if h.srv.Stats.Held.Load() == 0 || h.srv.Stats.Unavailable.Load() != 0 {
+		t.Fatalf("held %d unavailable %d", h.srv.Stats.Held.Load(), h.srv.Stats.Unavailable.Load())
+	}
 }

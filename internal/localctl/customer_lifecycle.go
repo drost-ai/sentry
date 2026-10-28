@@ -52,9 +52,12 @@ type Checkpoints struct {
 	Phase          string `json:"phase"`
 	CutoverDone    bool   `json:"cutover_done"`
 	// Release is the release the installation last prepared successfully.
-	Release   *AppliedRelease `json:"release,omitempty"`
-	Steps     []Step          `json:"steps"`
-	UpdatedAt time.Time       `json:"updated_at"`
+	Release *AppliedRelease `json:"release,omitempty"`
+	// ProbeCA is the digest of the CA file the running platform trusts for
+	// its verification probes (it reads it at start).
+	ProbeCA   string    `json:"probe_ca_sha256,omitempty"`
+	Steps     []Step    `json:"steps"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // Step is one recorded step.
@@ -248,10 +251,23 @@ func Prepare(p *Profile, reviewed *Plan, out io.Writer) error {
 			if err := composeProjectRun(p.composeProject(), composeFile(p), out, "up", "-d", "platform"); err != nil {
 				return "", err
 			}
+			// The platform reads its probe CA at start: a changed CA (a
+			// certificate from another issuer) needs a platform restart, or
+			// verification probes would distrust the new certificate.
+			detail := ""
+			if ca, err := fileDigest(p.Layout().customerProbeCA()); err == nil {
+				if cp.ProbeCA != "" && cp.ProbeCA != ca {
+					if err := composeProjectRun(p.composeProject(), composeFile(p), out, "restart", "platform"); err != nil {
+						return "", err
+					}
+					detail = "platform restarted to trust the new issuing CA"
+				}
+				cp.ProbeCA = ca
+			}
 			if err := Reconcile(p, out); err != nil {
 				return "", err
 			}
-			return "", composeProjectRun(p.composeProject(), composeFile(p), out, "up", "-d", "--remove-orphans", "gateway")
+			return detail, composeProjectRun(p.composeProject(), composeFile(p), out, "up", "-d", "--remove-orphans", "gateway")
 		}},
 		{"tls-current", func() (string, error) { return p.ensureCurrentCertificate(out) }},
 		{"ready", func() (string, error) { return p.customerReady(p.Customer.FrontDoor.StagingListen, 60*time.Second) }},

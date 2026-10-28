@@ -66,6 +66,7 @@ type Stats struct {
 	ToGateway           atomic.Int64
 	ToRestoration       atomic.Int64
 	Unavailable         atomic.Int64
+	Held                atomic.Int64 // hold retries while no route was reachable
 	CapacityRefused     atomic.Int64
 	ActivationsRefused  atomic.Int64
 	RetirementsRefused  atomic.Int64
@@ -351,40 +352,55 @@ func (s *Server) serve(ln net.Listener) {
 // speaks no HTTP or TLS.
 func (s *Server) handle(client net.Conn) {
 	defer client.Close()
-	s.mu.Lock()
-	active := s.active
-	s.mu.Unlock()
-	if active != nil && time.Now().Before(active.ExpiresAt) {
-		s.handleRestoration(client, active)
-		return
-	}
 	src, _ := netip.ParseAddrPort(client.RemoteAddr().String())
 	dst, _ := netip.ParseAddrPort(client.LocalAddr().String())
 	header := listener.EncodeProxyV2(netip.AddrPortFrom(src.Addr().Unmap(), src.Port()), netip.AddrPortFrom(dst.Addr().Unmap(), dst.Port()))
-	tried := map[*backend]bool{}
+	deadline := time.Now().Add(s.cfg.hold())
 	for {
-		b := s.pick(tried)
-		if b == nil {
+		s.mu.Lock()
+		active := s.active
+		s.mu.Unlock()
+		if active != nil && time.Now().Before(active.ExpiresAt) {
+			s.handleRestoration(client, active)
+			return
+		}
+		tried := map[*backend]bool{}
+		for {
+			b := s.pick(tried)
+			if b == nil {
+				break
+			}
+			tried[b] = true
+			up, err := net.DialTimeout("tcp", b.Addr, s.dialTimeout())
+			if err != nil {
+				s.markDown(b, err)
+				continue
+			}
+			if _, err := up.Write(header); err != nil {
+				up.Close()
+				s.markDown(b, err)
+				continue
+			}
+			b.conns.Add(1)
+			s.mu.Lock()
+			b.failing = false
+			s.mu.Unlock()
+			s.Stats.ToGateway.Add(1)
+			splice(client, up)
+			return
+		}
+		// No route now: hold the connection (no byte has been read or
+		// written) until a gateway or an operator-opened restoration path
+		// is reachable, or the hold time ends.
+		if !time.Now().Before(deadline) {
 			break
 		}
-		tried[b] = true
-		up, err := net.DialTimeout("tcp", b.Addr, s.dialTimeout())
-		if err != nil {
-			s.markDown(b, err)
-			continue
+		select {
+		case <-s.done:
+			return
+		case <-time.After(250 * time.Millisecond):
 		}
-		if _, err := up.Write(header); err != nil {
-			up.Close()
-			s.markDown(b, err)
-			continue
-		}
-		b.conns.Add(1)
-		s.mu.Lock()
-		b.failing = false
-		s.mu.Unlock()
-		s.Stats.ToGateway.Add(1)
-		splice(client, up)
-		return
+		s.Stats.Held.Add(1)
 	}
 	s.Stats.Unavailable.Add(1)
 }
