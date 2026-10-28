@@ -64,39 +64,49 @@ PATTERNS = [
     ("dsn_with_password", re.compile(rb"postgres(?:ql)?://[^:/\s\"']+:[^@\s\"']+@")),
 ]
 
+def walk(root, excludes):
+    """Files under a scan root; a root may be a file. A missing root is an
+    error: a scan must never pass by reading nothing."""
+    if os.path.isfile(root) and not os.path.islink(root):
+        yield root
+        return
+    if not os.path.isdir(root):
+        sys.exit("scan root %s is neither a file nor a directory" % root)
+    for dirpath, dirs, fs in os.walk(root):
+        dirs[:] = [d for d in dirs if os.path.join(dirpath, d) not in excludes]
+        for f in fs:
+            yield os.path.join(dirpath, f)
+
 def scan(roots, needles, sources, excludes):
     hits, files, total = [], 0, 0
     maxlen = max([len(n[2]) for n in needles] + [64])
     for root in roots:
-        for dirpath, dirs, fs in os.walk(root):
-            dirs[:] = [d for d in dirs if os.path.join(dirpath, d) not in excludes]
-            for f in fs:
-                p = os.path.join(dirpath, f)
-                if os.path.islink(p) or not os.path.isfile(p) or os.path.realpath(p) in sources:
-                    continue
-                files += 1
-                found = set()
-                try:
-                    with open(p, "rb") as fh:
-                        tail = b""
-                        while True:
-                            buf = fh.read(CHUNK)
-                            if not buf:
-                                break
-                            total += len(buf)
-                            win = tail + buf
-                            for kind, label, n in needles:
-                                if (kind, label) not in found and n in win:
-                                    found.add((kind, label))
-                            for kind, rx in PATTERNS:
-                                if (kind, "pattern") not in found and rx.search(win):
-                                    found.add((kind, "pattern"))
-                            tail = win[-maxlen:]
-                except OSError as e:
-                    hits.append({"path": p, "error": str(e)})
-                    continue
-                for kind, label in sorted(found):
-                    hits.append({"path": p, "kind": kind, "label": label})
+        for p in walk(root, excludes):
+            if os.path.islink(p) or not os.path.isfile(p) or os.path.realpath(p) in sources:
+                continue
+            files += 1
+            found = set()
+            try:
+                with open(p, "rb") as fh:
+                    tail = b""
+                    while True:
+                        buf = fh.read(CHUNK)
+                        if not buf:
+                            break
+                        total += len(buf)
+                        win = tail + buf
+                        for kind, label, n in needles:
+                            if (kind, label) not in found and n in win:
+                                found.add((kind, label))
+                        for kind, rx in PATTERNS:
+                            if (kind, "pattern") not in found and rx.search(win):
+                                found.add((kind, "pattern"))
+                        tail = win[-maxlen:]
+            except OSError as e:
+                hits.append({"path": p, "error": str(e)})
+                continue
+            for kind, label in sorted(found):
+                hits.append({"path": p, "kind": kind, "label": label})
     return hits, files, total
 
 def main():
