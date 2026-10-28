@@ -85,8 +85,20 @@ func run() error {
 	if *version == "" || *out == "" || *keyFile == "" {
 		return errors.New("-version, -out and -key are required")
 	}
-	if *class != release.ClassLocalTest && *class != release.ClassCustomerBuilt {
-		return errors.New("-class must be local-test or customer-built; official releases come only from the authorized hosted workflow")
+	builder := release.Builder{Kind: "local", ID: builderID()}
+	switch *class {
+	case release.ClassLocalTest, release.ClassCustomerBuilt:
+	case release.ClassOfficial:
+		// Only the authorized hosted workflow builds official releases;
+		// the official signing key exists only in its protected
+		// environment, which is what makes the class true.
+		ref := os.Getenv("GITHUB_WORKFLOW_REF")
+		if os.Getenv("GITHUB_ACTIONS") != "true" || !strings.Contains(ref, "/.github/workflows/release.yml@") {
+			return errors.New("-class official is built only by the hosted release workflow (.github/workflows/release.yml)")
+		}
+		builder = release.Builder{Kind: "hosted-ci", ID: "https://github.com/" + ref + "#" + os.Getenv("GITHUB_RUN_ID") + "/" + os.Getenv("GITHUB_RUN_ATTEMPT")}
+	default:
+		return errors.New("-class must be local-test or customer-built (official releases come only from the hosted release workflow)")
 	}
 	if _, err := os.Stat(*out); err == nil {
 		return fmt.Errorf("%s exists; a release directory is written once", *out)
@@ -143,7 +155,7 @@ func run() error {
 		Format: release.ManifestFormat, Product: "drost-sentry", Version: *version, Channel: "evaluation",
 		Source: release.Source{Repository: "github.com/drost-ai/sentry", Commit: commit, CommitTime: commitTime, TreeClean: status == ""},
 		Build: release.Build{GoVersion: toolchain, Flags: append([]string{"CGO_ENABLED=0", "GOTOOLCHAIN=" + toolchain}, flags...),
-			Builder: release.Builder{Kind: "local", ID: builderID()}, Reproducible: true},
+			Builder: builder, Reproducible: true},
 		Compatibility: release.Compatibility{
 			APIVersion:             contract.APIVersion,
 			ProfileFormats:         []string{localctl.ProfileFormat, localctl.ProfileFormatV2},
@@ -320,6 +332,12 @@ func run() error {
 		return err
 	}
 	if err := addDoc(m, *out, "runtime-dependencies", "runtime-dependencies.json", deps.Builtin()); err != nil {
+		return err
+	}
+	// The SLSA provenance of the artifacts, bound by the signed manifest
+	// (and attested separately by the hosted workflow for official
+	// releases).
+	if err := addDoc(m, *out, release.ProvenanceDocument, release.ProvenanceFile, release.BuildProvenance(m)); err != nil {
 		return err
 	}
 	if err := m.Validate(); err != nil {

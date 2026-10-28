@@ -12,6 +12,9 @@ import (
 	"time"
 )
 
+// noProvenance makes testRelease omit the build provenance document.
+var noProvenance bool
+
 // testRelease writes a small signed release to dir and returns the trust
 // policy that accepts it.
 func testRelease(t *testing.T, dir string, class string, mutate func(*Manifest)) (*TrustPolicy, *Signer) {
@@ -54,6 +57,11 @@ func testRelease(t *testing.T, dir string, class string, mutate func(*Manifest))
 	if mutate != nil {
 		mutate(m)
 	}
+	if _, ok := m.Document(ProvenanceDocument); !ok && !noProvenance {
+		prov := BuildProvenance(m)
+		os.WriteFile(filepath.Join(dir, ProvenanceFile), prov, 0o644)
+		m.Documents = append(m.Documents, Document{Name: ProvenanceDocument, File: ProvenanceFile, SHA256: SHA256Hex(prov)})
+	}
 	mb := m.Encode()
 	os.WriteFile(filepath.Join(dir, ManifestFile), mb, 0o644)
 	os.WriteFile(filepath.Join(dir, SignatureFile), s.Sign(mb), 0o644)
@@ -67,8 +75,17 @@ func TestVerifiedReleaseIsLabeledEvaluation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rep.Official || rep.Class != ClassLocalTest || !strings.Contains(rep.ClassNote, "not an official") || len(rep.Verified) != 4 {
+	if rep.Official || rep.Class != ClassLocalTest || !strings.Contains(rep.ClassNote, "not an official") || len(rep.Verified) != 5 {
 		t.Fatalf("report %+v", rep)
+	}
+	if !strings.Contains(rep.Provenance, "SLSA v1 provenance consistent") || !strings.Contains(rep.Attestation, "no hosted attestation") || rep.Builder != "local:test" {
+		t.Fatalf("provenance %q attestation %q builder %q", rep.Provenance, rep.Attestation, rep.Builder)
+	}
+	// A builder allow-list that names this builder accepts it.
+	policy.Publishers[0].Builders = []string{"local:*"}
+	policy.RequireProvenance = true
+	if _, _, err := VerifyDir(dir, "arm64", policy); err != nil {
+		t.Fatalf("allowed builder: %v", err)
 	}
 }
 
@@ -143,6 +160,46 @@ func TestReleaseRefusals(t *testing.T) {
 			p.AllowedCommits = []string{strings.Repeat("b", 40)}
 			return p
 		}, "amd64", "not allowed by the trust policy"},
+		{"corrupted provenance", func(t *testing.T, dir string) *TrustPolicy {
+			p, _ := testRelease(t, dir, ClassLocalTest, nil)
+			data, _ := os.ReadFile(filepath.Join(dir, ProvenanceFile))
+			os.WriteFile(filepath.Join(dir, ProvenanceFile), bytes.Replace(data, []byte("gitCommit"), []byte("gitcommit"), 1), 0o644)
+			return p
+		}, "amd64", "does not match the signed manifest"},
+		{"provenance inconsistent with the manifest", func(t *testing.T, dir string) *TrustPolicy {
+			p, s := testRelease(t, dir, ClassLocalTest, nil)
+			// The publisher signed provenance naming another artifact
+			// digest: refused although every signature verifies.
+			mb, _ := os.ReadFile(filepath.Join(dir, ManifestFile))
+			m, _ := DecodeManifest(mb)
+			var st Statement
+			data, _ := os.ReadFile(filepath.Join(dir, ProvenanceFile))
+			json.Unmarshal(data, &st)
+			st.Subject[0].Digest["sha256"] = strings.Repeat("0", 64)
+			data, _ = json.Marshal(st)
+			os.WriteFile(filepath.Join(dir, ProvenanceFile), data, 0o644)
+			for i := range m.Documents {
+				if m.Documents[i].Name == ProvenanceDocument {
+					m.Documents[i].SHA256 = SHA256Hex(data)
+				}
+			}
+			mb = m.Encode()
+			os.WriteFile(filepath.Join(dir, ManifestFile), mb, 0o644)
+			os.WriteFile(filepath.Join(dir, SignatureFile), s.Sign(mb), 0o644)
+			return p
+		}, "amd64", "does not match the manifest's artifact"},
+		{"untrusted builder", func(t *testing.T, dir string) *TrustPolicy {
+			p, _ := testRelease(t, dir, ClassLocalTest, nil)
+			p.Publishers[0].Builders = []string{"hosted-ci:https://github.com/drost-ai/sentry/.github/workflows/release.yml@refs/heads/main*"}
+			return p
+		}, "amd64", "which the trust policy does not trust for publisher"},
+		{"provenance required and absent", func(t *testing.T, dir string) *TrustPolicy {
+			noProvenance = true
+			defer func() { noProvenance = false }()
+			p, _ := testRelease(t, dir, ClassLocalTest, nil)
+			p.RequireProvenance = true
+			return p
+		}, "amd64", "requires build provenance"},
 		{"modified tree refused", func(t *testing.T, dir string) *TrustPolicy {
 			p, _ := testRelease(t, dir, ClassLocalTest, func(m *Manifest) { m.Source.TreeClean = false })
 			p.RequireCleanTree = true

@@ -1,0 +1,21 @@
+# Release gates
+
+A public release of Drost Sentry needs every gate below satisfied. Gates
+are decisions and evidence outside the code: no installer prompt, flag or
+local build satisfies one. The hosted release workflow
+(`.github/workflows/release.yml`) reads this table and refuses to publish
+while any gate is `open` (`go run ./scripts/releasegates docs/release-gates.md`).
+A gate changes to `satisfied` only in a reviewed commit that names its
+evidence.
+
+| Gate | Decision or evidence required | Owner | Status | Evidence |
+| --- | --- | --- | --- | --- |
+| G-01 | Product license: final Business Source License 1.1 parameters for the platform and Apache-2.0 for API definitions and SDKs drafted, reviewed and enacted ([LICENSING.md](../LICENSING.md)) | Drost (legal) | open | No license is granted today |
+| G-02 | Trademark: use of "Drost" and "Drost Sentry" in artifacts, images and documentation cleared | Drost (legal) | open | — |
+| G-03 | Contributor terms for outside contributions decided | Drost (legal) | open | — |
+| G-04 | Official release signing key generated and held only in the protected `release-build` environment; its public key published independently of any release download | Drost (release) | open | Only local test keys exist (class `local-test`) |
+| G-05 | The hosted release workflow has run on `main`, its build provenance attestation verifies (`gh attestation verify`) and the artifacts reproduce from a clean checkout | Drost (release) | open | Workflow logic exercised locally only; never executed on a hosted runner |
+| G-06 | Third-party components: final review of every linked module and its notices at the release commit (docs/dependencies.md), including the MCP Go SDK's mixed Apache-2.0/MIT terms | Drost (engineering, legal) | open | Engineering review recorded per version; legal sign-off pending |
+| G-07 | Redistribution of third-party images: Drost does not redistribute the PostgreSQL image (customers acquire it from upstream or their own cache); offering it in a Drost bundle needs version-matched source fulfillment first | Drost (legal) | open | Not offered |
+| G-08 | Known vulnerabilities: `make vuln` clean (or each finding dispositioned) at the release commit | Drost (engineering) | open | Re-run at the release commit |
+| G-09 | Independent acceptance of the release candidate (E04 CP-17) | Drost (lead) | open | Pending |

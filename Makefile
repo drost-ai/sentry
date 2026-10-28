@@ -11,7 +11,7 @@ BINARIES  := sentry-platform sentry-gateway sentry-fixture drostctl
 export GOTOOLCHAIN ?= go1.27.3
 export GOFLAGS     ?= -trimpath
 
-.PHONY: all build test race vet fmt fmt-check check deps tidy-check vuln clean
+.PHONY: all build test race vet fmt fmt-check check deps tidy-check vuln clean exclusions release-eval release-gates
 
 all: check build
 
@@ -53,6 +53,21 @@ vuln:
 	$(GO) run $(GOVULNCHECK) ./...
 
 check: fmt-check vet tidy-check test
+
+# Source and history exclusion gate (E04 CP-12): planning material, raw
+# state, secrets and AI-provider code must never be tracked or committed.
+exclusions:
+	$(GO) run ./scripts/exclusions -tree -history
+
+# Evaluation bundle from a clean clone, built twice and compared, verified
+# and scanned (OUT=dir). Signed with a throwaway test key; never published.
+OUT ?= dist/eval
+release-eval:
+	scripts/release-eval.sh $(OUT) $(VERSION)
+
+# Fails while any release gate in docs/release-gates.md is open.
+release-gates:
+	$(GO) run ./scripts/releasegates docs/release-gates.md
 
 clean:
 	rm -rf $(BIN)

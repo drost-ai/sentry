@@ -35,7 +35,7 @@ Engine 20.10 through current releases.
 
 | Class | Meaning |
 | --- | --- |
-| `official` | An official Drost release, signed by Drost's hosted release identity from an authorized hosted build. None exists yet: the hosted signing gate is open, and this repository's tools cannot produce this class |
+| `official` | An official Drost release, signed by Drost's hosted release identity from an authorized hosted build. None exists yet: the hosted signing gates are open ([release gates](release-gates.md) G-04, G-05), and `scripts/release` builds this class only inside the hosted release workflow |
 | `local-test` | An evaluation bundle signed with a local test key. Not an official release or a hosted attestation |
 | `customer-built` | Built and signed by the customer from source. Not an official release |
 
@@ -59,15 +59,68 @@ prove.
     }
   ],
   "require_clean_tree": false,
-  "allowed_commits": []
+  "allowed_commits": [],
+  "require_provenance": true
 }
 ```
 
 `key_id` is `rk_` plus the first 16 hex digits of the SHA-256 of the
 public key and must match it. `require_clean_tree` refuses releases built
 from a modified checkout; `allowed_commits`, when set, are the only source
-commits accepted. Obtain the policy (or at least the key) through a channel
-other than the release download, and compare the key id out of band.
+commits accepted. `require_provenance` refuses a release without a build
+provenance document consistent with its manifest. A publisher's optional
+`builders` list names the only builders whose releases its signature is
+accepted for, as builder URIs (`local:darwin/arm64`, or for the hosted
+workflow `hosted-ci:https://github.com/drost-ai/sentry/.github/workflows/release.yml@refs/heads/main#…`)
+matched exactly or, ending in `*`, by prefix. Obtain the policy (or at
+least the key) through a channel other than the release download, and
+compare the key id out of band.
+
+## Build provenance
+
+Every release carries `build-provenance.intoto.json` (document
+`build-provenance`): an in-toto Statement v1 with a SLSA v1 provenance
+predicate naming each installable artifact by SHA-256, the source
+repository and commit, the Go toolchain and flags, whether the tree was
+clean, the version, class and publisher, and the builder. The signed
+manifest binds it by digest. `drostctl release verify` checks that it
+names exactly the manifest's artifacts and digests, its source commit and
+its builder, and reports the result as `provenance`; a changed file fails
+its digest, and a statement inconsistent with the manifest is refused
+even when every signature verifies.
+
+## Hosted attestations
+
+`drostctl release verify` verifies the publisher's Ed25519 signature
+under your trust policy; it does not verify Sigstore-based hosted
+attestations. Its report says which kind of trust the verification rests
+on (`attestation`): for `local-test` and `customer-built` releases,
+"local signature only: no hosted attestation exists". For an official
+release, the hosted release workflow also attests the build provenance of
+every artifact with GitHub's artifact attestations; verify them with the
+GitHub CLI before installing:
+
+```sh
+gh attestation verify drost-sentry-runtime_<version>_linux_amd64.oci.tar --repo drost-ai/sentry \
+  --signer-workflow drost-ai/sentry/.github/workflows/release.yml
+```
+
+No hosted attestation exists yet: the workflow has never run (gate G-05).
+
+## Continuous integration and publication
+
+| Workflow | Runs on | Privileges | Does |
+| --- | --- | --- | --- |
+| `.github/workflows/ci.yml` | pull requests and pushes to `main` | read-only token, no secrets, no environment | `make check`, `make race`, `make exclusions` (source and history), `make vuln` (pinned govulncheck), `make release-eval` (two clean builds compared, verified with provenance required, artifacts scanned) and keeps the `local-test` evaluation bundle as a 7-day workflow artifact |
+| `.github/workflows/release.yml` | started by hand on `main` only (`workflow_dispatch`) | `qualify`: read-only; `build`: protected environment `release-build` (the only holder of the official signing key), `id-token`/`attestations` write for the provenance attestation; `publish`: protected environment `release-publication`, `contents: write` | qualification (same make targets), the official build and signature, artifact scan, provenance attestation, then `make release-gates` (refuses while any gate is open) and, only with the `publish` input, a draft GitHub release |
+
+Every action is pinned by commit (`internal/architecture` checks the
+pins, the absence of `pull_request_target` and other privileged triggers,
+secret and write placement, and that workflow inputs never reach a shell
+script except through environment variables, with negative controls).
+Neither workflow has run on a hosted runner as part of this preview:
+their results are `not_evaluated`, and only the same make targets were
+exercised locally.
 
 ## Verify and install
 
@@ -131,6 +184,15 @@ with the same toolchain yields byte-identical artifacts and manifest. The
 trust policy is written outside the release directory; give it to
 installers separately. The signing key never leaves the builder.
 
+`make release-eval OUT=dir` does this from a fresh clone of the current
+commit with a throwaway test key: it builds twice, requires every file to
+be byte-identical, verifies both architectures with `drostctl release
+verify` under a policy that requires provenance and a clean tree, and
+scans every artifact (and every image layer) with the exclusion gate
+(`scripts/exclusions`: planning material, raw state, keys and tokens,
+private agent code, AI-provider modules).
+
 Building and signing with a local key is an evaluation path. Official
-hosted builds, signing and attestations are a separate, authorized gate
-(CP-12); a local signature is never presented as one.
+hosted builds, signing and attestations run only in the release workflow
+behind the gates in [release-gates.md](release-gates.md); a local
+signature is never presented as one.

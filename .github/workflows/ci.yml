@@ -1,7 +1,9 @@
-# Continuous integration for the local platform foundation. This workflow is
-# tracked for reproducibility; it has not been executed on a hosted runner as
-# part of E01 (no push/publish is authorized), so treat its status as
-# not_evaluated until it runs.
+# Continuous integration (E04 CP-12). Code from pull requests runs here with
+# a read-only token and no secrets; nothing is signed with a release key or
+# published. Every action is pinned by commit (its release tag is the
+# comment). The same make targets run locally; a local run is not a hosted
+# result, so this workflow's status is not_evaluated until it runs on a
+# hosted runner.
 name: ci
 on:
   pull_request:
@@ -9,14 +11,56 @@ on:
     branches: [main]
 permissions:
   contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
-  go:
+  check:
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
+          cache: false
       - run: make check
+      - run: make exclusions
+      - run: make vuln
+  race:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
       - run: make race
+  evaluation-bundle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
       - run: make build
+      # Built twice from a clean clone with a throwaway test key, compared,
+      # verified with provenance required and scanned; class local-test.
+      - run: make release-eval OUT=dist/eval VERSION=0.0.0-ci
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: evaluation-bundle-local-test
+          path: |
+            dist/eval
+            dist/eval.reports
+          retention-days: 7

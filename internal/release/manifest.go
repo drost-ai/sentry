@@ -292,6 +292,9 @@ type TrustPolicy struct {
 	RequireCleanTree bool `json:"require_clean_tree"`
 	// AllowedCommits, when set, are the only source commits accepted.
 	AllowedCommits []string `json:"allowed_commits,omitempty"`
+	// RequireProvenance refuses a release without a build provenance
+	// document consistent with its manifest.
+	RequireProvenance bool `json:"require_provenance,omitempty"`
 }
 
 // TrustedPublisher is one accepted signing key and the classes it may sign.
@@ -300,7 +303,11 @@ type TrustedPublisher struct {
 	KeyID     string   `json:"key_id"`
 	PublicKey string   `json:"public_key"`
 	Classes   []string `json:"classes"`
-	Note      string   `json:"note,omitempty"`
+	// Builders, when set, are the only builders whose releases this
+	// publisher's signature is accepted for: builder URIs ("kind:id")
+	// matched exactly or, ending in "*", by prefix.
+	Builders []string `json:"builders,omitempty"`
+	Note     string   `json:"note,omitempty"`
 }
 
 // DecodeTrustPolicy strictly decodes a trust policy.
@@ -396,6 +403,9 @@ func VerifyManifest(manifestBytes, signature []byte, policy *TrustPolicy) (*Veri
 			return nil, fmt.Errorf("release source commit %s is not allowed by the trust policy", m.Source.Commit)
 		}
 	}
+	if !builderAllowed(pub.Builders, m.Build.Builder) {
+		return nil, fmt.Errorf("release was built by %q, which the trust policy does not trust for publisher %q", BuilderURI(m.Build.Builder), pub.ID)
+	}
 	sum := sha256.Sum256(manifestBytes)
 	return &Verified{Manifest: m, Publisher: *pub, Digest: hex.EncodeToString(sum[:])}, nil
 }
@@ -439,16 +449,21 @@ func CheckFile(dir, file, wantSHA string, wantSize int64) error {
 
 // Report is the result of verifying a release directory.
 type Report struct {
-	Version        string   `json:"version"`
-	ManifestSHA256 string   `json:"manifest_sha256"`
-	Publisher      string   `json:"publisher"`
-	Class          string   `json:"class"`
-	Official       bool     `json:"official"`
-	ClassNote      string   `json:"class_note"`
-	SourceCommit   string   `json:"source_commit"`
-	Arch           string   `json:"arch"`
-	Verified       []string `json:"verified_files"`
-	Missing        []string `json:"missing_for_arch,omitempty"`
+	Version        string `json:"version"`
+	ManifestSHA256 string `json:"manifest_sha256"`
+	Publisher      string `json:"publisher"`
+	Class          string `json:"class"`
+	Official       bool   `json:"official"`
+	ClassNote      string `json:"class_note"`
+	SourceCommit   string `json:"source_commit"`
+	Arch           string `json:"arch"`
+	Builder        string `json:"builder"`
+	Provenance     string `json:"provenance"`
+	// Attestation says what kind of signature this verification rests on;
+	// drostctl verifies the publisher's signature, not hosted attestations.
+	Attestation string   `json:"attestation"`
+	Verified    []string `json:"verified_files"`
+	Missing     []string `json:"missing_for_arch,omitempty"`
 }
 
 // VerifyDir verifies the manifest in dir and every file it names for arch
@@ -494,7 +509,20 @@ func VerifyDir(dir, arch string, policy *TrustPolicy) (*Verified, *Report, error
 		}
 		rep.Verified = append(rep.Verified, d.File)
 	}
+	rep.Builder = BuilderURI(m.Build.Builder)
+	if rep.Provenance, err = CheckProvenance(dir, m, policy); err != nil {
+		return nil, rep, err
+	}
+	rep.Attestation = AttestationNote(m.Publisher.Class)
 	return v, rep, nil
+}
+
+// AttestationNote states what a verified release's signature proves.
+func AttestationNote(class string) string {
+	if class == ClassOfficial {
+		return "publisher signature by the official release key verified; the hosted build attestation is verified separately (gh attestation verify, docs/release-artifacts.md#hosted-attestations) and is a release gate until the hosted workflow has run"
+	}
+	return "local signature only: no hosted attestation exists for this " + class + " release"
 }
 
 // ClassNote explains what a publisher class proves.
