@@ -139,6 +139,22 @@ front door's client listener and verifies the path and that no published
 port remains; on any failure it restores your files byte for byte and the
 prior exposure. `install revert-cutover` does the same on request.
 
+Before the first of your files is written, drostctl keeps a copy of each
+file it will change and records the change in
+`STATE_DIR/app-change/journal.json`, so a failure or interruption at any
+later point can be undone: `revert-cutover` (or `remove
+-restore-application`) restores every file that still holds the bytes
+drostctl wrote and recreates your service until it publishes its port as
+before. The front door may take over the very port your service
+published (for example `127.0.0.1:8080` for both): cutover then changes
+your service first, and a revert closes the front door's client listener
+before your service takes the port back. A revert counts as complete
+only when your files and your service's published port are back; until
+then `status` shows the phase `reverting`, the revert can be repeated, and
+`prepare` and `cutover` wait for it. If your service cannot be started
+again while the front door held its port, the front door's listener is
+reopened so clients keep reaching your application through Sentry.
+
 ## 6. Verify
 
 ```sh

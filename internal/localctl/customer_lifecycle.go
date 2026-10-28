@@ -36,9 +36,13 @@ const (
 	PhasePrepared    = "prepared"
 	PhaseCuttingOver = "cutting_over"
 	PhaseCutover     = "cutover"
-	PhaseReverted    = "reverted"
-	PhaseStopped     = "stopped"
-	PhaseRemoved     = "removed"
+	// PhaseReverting: a revert of the cutover started and is not complete
+	// (the application's files or exposure are not yet back); it is
+	// repeated with revert-cutover or remove -restore-application.
+	PhaseReverting = "reverting"
+	PhaseReverted  = "reverted"
+	PhaseStopped   = "stopped"
+	PhaseRemoved   = "removed"
 )
 
 // Checkpoints is the durable progress log of a customer installation. Each
@@ -183,6 +187,9 @@ func Prepare(p *Profile, reviewed *Plan, out io.Writer) error {
 	cp, err := LoadCheckpoints(p)
 	if err != nil {
 		return err
+	}
+	if cp.Phase == PhaseReverting {
+		return errors.New("a revert of the cutover is incomplete; repeat it first (drostctl install revert-cutover)")
 	}
 	plan, err := requireCustomerPlan(p, reviewed, cp)
 	if err != nil {
@@ -629,6 +636,9 @@ func Cutover(p *Profile, reviewed *Plan, o CutoverOptions, out io.Writer) error 
 	if err != nil {
 		return err
 	}
+	if cp.Phase == PhaseReverting {
+		return errors.New("a revert of the cutover is incomplete; repeat it first (drostctl install revert-cutover)")
+	}
 	plan, err := requireCustomerPlan(p, reviewed, cp)
 	if err != nil {
 		return err
@@ -640,7 +650,7 @@ func Cutover(p *Profile, reviewed *Plan, o CutoverOptions, out io.Writer) error 
 		return errors.New("cutover needs the approved application change plan (-app-change change.json) or -app-change manual after the owner made the change")
 	}
 	l := p.Layout()
-	before, err := p.publishedAppPorts()
+	before, err := appBindingsFunc(p)
 	if err != nil {
 		return err
 	}
@@ -673,7 +683,7 @@ func Cutover(p *Profile, reviewed *Plan, o CutoverOptions, out io.Writer) error 
 		}{"origin-closed", func() (string, error) {
 			deadline := time.Now().Add(30 * time.Second)
 			for {
-				now, err := p.publishedAppPorts()
+				now, err := appBindingsFunc(p)
 				if err == nil && len(now) == 0 {
 					return fmt.Sprintf("no published port for container port %d (before: %s)", p.Customer.Application.Port, strings.Join(before, ", ")), nil
 				}
@@ -706,29 +716,87 @@ func Cutover(p *Profile, reviewed *Plan, o CutoverOptions, out io.Writer) error 
 }
 
 // revertCutover restores the application change and closes the client
-// listener.
+// listener. When the listener holds one of the application's former
+// bindings it is closed first, so the application can take its port back;
+// if the application then cannot be restored, the listener is reopened so
+// clients are served through Sentry rather than not at all. The phase
+// becomes reverted only when the application's files and exposure are
+// back; until then it is reverting and the revert can be repeated.
 func revertCutover(p *Profile, cp *Checkpoints, out io.Writer) error {
-	var errs []error
-	if err := cp.step(p, out, "revert", "application-files", func() (string, error) { return "", RevertAppChange(p, out) }); err != nil {
-		errs = append(errs, err)
+	l := p.Layout()
+	j, err := loadAppJournal(l)
+	if err != nil {
+		return err
 	}
-	if err := cp.step(p, out, "revert", "front-door-listener", func() (string, error) {
-		return "staging and control only", composeProjectRun(p.edgeComposeProject(), edgeComposeFile(p.Layout(), false), out, "up", "-d", "--remove-orphans")
-	}); err != nil {
-		errs = append(errs, err)
+	cp.Phase = PhaseReverting
+	if err := cp.save(p); err != nil {
+		return err
+	}
+	closeListener := func() error {
+		return cp.step(p, out, "revert", "front-door-listener", func() (string, error) {
+			if err := composeProjectRun(p.edgeComposeProject(), edgeComposeFile(l, false), out, "up", "-d", "--remove-orphans"); err != nil {
+				return "", err
+			}
+			cp.CutoverDone = false
+			return "staging and control only", nil
+		})
+	}
+	restoreApp := func() error {
+		return cp.step(p, out, "revert", "application-files", func() (string, error) {
+			if err := RevertAppChange(p, out); err != nil {
+				return "", err
+			}
+			return "files and published port restored", nil
+		})
+	}
+	if j != nil && j.ListenerConflict {
+		fmt.Fprintf(out, "  the front door's client listener %s holds the application's former port: closing it first\n", p.Customer.FrontDoor.Listen)
+		if err := closeListener(); err != nil {
+			return fmt.Errorf("revert: %w (the application change is still in place; repeat the revert)", err)
+		}
+		if err := restoreApp(); err != nil {
+			reopen := cp.step(p, out, "revert", "front-door-listener-reopened", func() (string, error) {
+				if err := composeProjectRun(p.edgeComposeProject(), edgeComposeFile(l, true), out, "up", "-d", "--remove-orphans"); err != nil {
+					return "", err
+				}
+				cp.CutoverDone = true
+				return "clients served through Sentry while the application is not restored", nil
+			})
+			if reopen != nil {
+				return fmt.Errorf("revert: %w; reopening the front door's client listener also failed: %v", err, reopen)
+			}
+			return fmt.Errorf("revert: %w; the front door serves clients again, repeat the revert after fixing the cause", err)
+		}
+	} else {
+		if err := restoreApp(); err != nil {
+			return fmt.Errorf("revert: %w (the front door still serves clients; repeat the revert after fixing the cause)", err)
+		}
+		if err := closeListener(); err != nil {
+			return fmt.Errorf("revert: %w", err)
+		}
 	}
 	cp.Phase, cp.CutoverDone = PhaseReverted, false
-	cp.save(p)
-	return errors.Join(errs...)
+	return cp.save(p)
 }
 
-// RevertCutover is the operator's rollback of a completed cutover.
+// revertPending reports whether a cutover (complete, interrupted or
+// partly reverted) may have changed the application or its exposure.
+func (cp *Checkpoints) revertPending() bool {
+	return cp.CutoverDone || cp.Phase == PhaseCuttingOver || cp.Phase == PhaseReverting
+}
+
+// RevertCutover is the operator's rollback of a cutover, and the repeat of
+// an incomplete one.
 func RevertCutover(p *Profile, out io.Writer) error {
 	cp, err := LoadCheckpoints(p)
 	if err != nil {
 		return err
 	}
-	if !cp.CutoverDone && cp.Phase != PhaseCuttingOver {
+	j, err := loadAppJournal(p.Layout())
+	if err != nil {
+		return err
+	}
+	if !cp.revertPending() && j == nil {
 		return errors.New("no cutover to revert")
 	}
 	return revertCutover(p, cp, out)

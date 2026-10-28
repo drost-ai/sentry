@@ -431,9 +431,82 @@ func lineDiff(path string, before, after []byte) string {
 	return out.String()
 }
 
+// appChangeJournal is the write-ahead record of an application change:
+// the reviewed plan, where each changed file's preimage is kept, and the
+// application's published bindings before the change. It is synced
+// before the first customer file is written, so RevertAppChange can undo
+// the change from whatever point it reached. applied.json, written once
+// the change is complete, has the same content (older releases wrote
+// only that file, after the change).
+type appChangeJournal struct {
+	AppChangePlan
+	// State: "intent" (preimages kept, files about to be written),
+	// "files_written", "applied" (service recreated).
+	State string `json:"journal_state,omitempty"`
+	// Backups are the preimage copies, by file index ("" for a file the
+	// change leaves alone).
+	Backups []string `json:"backups,omitempty"`
+	// BeforeBindings are the host bindings of the application's HTTP port
+	// before the change; a revert is complete when they are back.
+	BeforeBindings []string `json:"before_bindings,omitempty"`
+	// ListenerConflict: the front door's client listener takes one of
+	// those bindings, so a revert closes the listener first.
+	ListenerConflict bool      `json:"listener_conflict,omitempty"`
+	UpdatedAt        time.Time `json:"updated_at,omitempty"`
+}
+
+func (l Layout) appChangeJournalFile() string { return filepath.Join(l.appChangeDir(), "journal.json") }
+func (l Layout) appChangeAppliedFile() string { return filepath.Join(l.appChangeDir(), "applied.json") }
+
+// backup returns where file i's preimage is kept.
+func (j *appChangeJournal) backup(l Layout, i int) string {
+	if i < len(j.Backups) && j.Backups[i] != "" {
+		return j.Backups[i]
+	}
+	f := j.Files[i]
+	return filepath.Join(l.appChangeDir(), fmt.Sprintf("%d-%s.%s.orig", i+1, filepath.Base(f.Path), f.BeforeSHA256[:12]))
+}
+
+// loadAppJournal returns the recorded application change, nil when none
+// is recorded (never applied, or reverted).
+func loadAppJournal(l Layout) (*appChangeJournal, error) {
+	for _, f := range []string{l.appChangeJournalFile(), l.appChangeAppliedFile()} {
+		data, err := os.ReadFile(f)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		var j appChangeJournal
+		if err := json.Unmarshal(data, &j); err != nil {
+			return nil, fmt.Errorf("%s: %w", f, err)
+		}
+		return &j, nil
+	}
+	return nil, nil
+}
+
+func (j *appChangeJournal) save(l Layout, state string) error {
+	j.State, j.UpdatedAt = state, time.Now().UTC()
+	if err := writeFile(l.appChangeJournalFile(), renderJSON(j), 0o600, true); err != nil {
+		return fmt.Errorf("application change journal: %w", err)
+	}
+	return syncDir(l.appChangeDir())
+}
+
+// Application service hooks (tests replace them): recreate the service
+// from its Compose files, and list the host bindings of its HTTP port.
+var (
+	recreateAppServiceFunc = recreateAppService
+	appBindingsFunc        = func(p *Profile) ([]string, error) { return p.publishedAppPorts() }
+)
+
 // ApplyAppChange writes the approved edit (each file only if it still has
-// the reviewed bytes), keeping byte-exact backups, and recreates only the
-// application service. A plan whose digest no longer matches a fresh
+// the reviewed bytes) and recreates only the application service. Before
+// the first file is written, every preimage is kept and the journal
+// synced, so a failure or interruption at any later point is reverted by
+// RevertAppChange. A plan whose digest no longer matches a fresh
 // computation is refused.
 func ApplyAppChange(p *Profile, approved *AppChangePlan, out bytesWriter) error {
 	fresh, err := PlanAppChange(p)
@@ -447,11 +520,17 @@ func ApplyAppChange(p *Profile, approved *AppChangePlan, out bytesWriter) error 
 	if err := os.MkdirAll(l.appChangeDir(), 0o700); err != nil {
 		return err
 	}
+	if prev, err := loadAppJournal(l); err != nil {
+		return err
+	} else if prev != nil && prev.Digest != fresh.Digest {
+		return fmt.Errorf("an earlier application change is recorded in %s; revert it first (drostctl install revert-cutover)", l.appChangeDir())
+	}
+	bindings, _ := appBindingsFunc(p)
+	j := &appChangeJournal{AppChangePlan: *fresh, Backups: make([]string, len(fresh.Files)), BeforeBindings: bindings, ListenerConflict: p.conflictsWithListen(bindings)}
 	for i, f := range fresh.Files {
 		if f.BeforeSHA256 == f.AfterSHA256 {
 			continue
 		}
-		backup := filepath.Join(l.appChangeDir(), fmt.Sprintf("%d-%s.%s.orig", i+1, filepath.Base(f.Path), f.BeforeSHA256[:12]))
 		orig, err := os.ReadFile(f.Path)
 		if err != nil {
 			return err
@@ -459,10 +538,21 @@ func ApplyAppChange(p *Profile, approved *AppChangePlan, out bytesWriter) error 
 		if digestBytes(orig) != f.BeforeSHA256 {
 			return fmt.Errorf("%s changed during cutover; nothing written", f.Path)
 		}
-		if _, err := os.Stat(backup); errors.Is(err, os.ErrNotExist) {
-			if err := writeFile(backup, orig, 0o600, false); err != nil {
-				return err
+		j.Backups[i] = j.backup(l, i)
+		if kept, err := os.ReadFile(j.Backups[i]); err == nil {
+			if digestBytes(kept) != f.BeforeSHA256 {
+				return fmt.Errorf("%s holds another preimage of %s; nothing written", j.Backups[i], f.Path)
 			}
+		} else if err := writeFile(j.Backups[i], orig, 0o600, false); err != nil {
+			return err
+		}
+	}
+	if err := j.save(l, "intent"); err != nil {
+		return err
+	}
+	for i, f := range fresh.Files {
+		if f.BeforeSHA256 == f.AfterSHA256 {
+			continue
 		}
 		info, err := os.Stat(f.Path)
 		if err != nil {
@@ -471,13 +561,18 @@ func ApplyAppChange(p *Profile, approved *AppChangePlan, out bytesWriter) error 
 		if err := writeFile(f.Path, f.after, info.Mode().Perm(), true); err != nil {
 			return err
 		}
-		fmt.Fprintf(out, "  application change: %s (%s -> %s), backup %s\n", f.Path, f.BeforeSHA256[:12], f.AfterSHA256[:12], backup)
+		fmt.Fprintf(out, "  application change: %s (%s -> %s), backup %s\n", f.Path, f.BeforeSHA256[:12], f.AfterSHA256[:12], j.Backups[i])
 	}
-	data := renderJSON(fresh)
-	if err := writeFile(filepath.Join(l.appChangeDir(), "applied.json"), data, 0o600, true); err != nil {
+	if err := j.save(l, "files_written"); err != nil {
 		return err
 	}
-	return recreateAppService(p, out)
+	if err := recreateAppServiceFunc(p, out); err != nil {
+		return err
+	}
+	if err := j.save(l, "applied"); err != nil {
+		return err
+	}
+	return writeFile(l.appChangeAppliedFile(), renderJSON(j), 0o600, true)
 }
 
 type bytesWriter interface {
@@ -498,26 +593,21 @@ func recreateAppService(p *Profile, out bytesWriter) error {
 	return cmd.Run()
 }
 
-// RevertAppChange restores the backed-up application files, but only those
-// that still hold exactly the bytes drostctl wrote, and recreates the
-// service with its prior exposure. A file changed since is left alone and
-// reported.
+// RevertAppChange restores the application's files from their preimages,
+// but only files that still hold exactly the bytes drostctl wrote (or
+// already hold their preimage), then recreates the service unless it
+// already publishes its port as before the change. It succeeds only when
+// the files and the published bindings are back; otherwise the journal is
+// kept and the revert can be repeated. A file changed since is left alone
+// and reported.
 func RevertAppChange(p *Profile, out bytesWriter) error {
 	l := p.Layout()
-	data, err := os.ReadFile(filepath.Join(l.appChangeDir(), "applied.json"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	var applied AppChangePlan
-	if err := json.Unmarshal(data, &applied); err != nil {
+	j, err := loadAppJournal(l)
+	if err != nil || j == nil {
 		return err
 	}
 	var problems []string
-	restored := false
-	for i, f := range applied.Files {
+	for i, f := range j.Files {
 		if f.BeforeSHA256 == f.AfterSHA256 {
 			continue
 		}
@@ -534,8 +624,7 @@ func RevertAppChange(p *Profile, out bytesWriter) error {
 			problems = append(problems, f.Path+" changed after cutover; restore it from "+l.appChangeDir()+" yourself")
 			continue
 		}
-		backup := filepath.Join(l.appChangeDir(), fmt.Sprintf("%d-%s.%s.orig", i+1, filepath.Base(f.Path), f.BeforeSHA256[:12]))
-		orig, err := os.ReadFile(backup)
+		orig, err := os.ReadFile(j.backup(l, i))
 		if err != nil || digestBytes(orig) != f.BeforeSHA256 {
 			problems = append(problems, "backup of "+f.Path+" is missing or altered")
 			continue
@@ -544,17 +633,63 @@ func RevertAppChange(p *Profile, out bytesWriter) error {
 		if err := writeFile(f.Path, orig, info.Mode().Perm(), true); err != nil {
 			return err
 		}
-		restored = true
 		fmt.Fprintf(out, "  restored %s (%s)\n", f.Path, f.BeforeSHA256[:12])
-	}
-	if restored {
-		if err := recreateAppService(p, out); err != nil {
-			return err
-		}
 	}
 	if len(problems) > 0 {
 		sort.Strings(problems)
 		return errors.New(strings.Join(problems, "; "))
 	}
-	return os.Rename(filepath.Join(l.appChangeDir(), "applied.json"), filepath.Join(l.appChangeDir(), fmt.Sprintf("reverted-%d.json", time.Now().Unix())))
+	if err := restoreAppExposure(p, j, out); err != nil {
+		return err
+	}
+	stamp := time.Now().Unix()
+	if err := os.Rename(l.appChangeJournalFile(), filepath.Join(l.appChangeDir(), fmt.Sprintf("reverted-%d.json", stamp))); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.Rename(l.appChangeAppliedFile(), filepath.Join(l.appChangeDir(), fmt.Sprintf("reverted-%d-applied.json", stamp))); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return syncDir(l.appChangeDir())
+}
+
+// restoreAppExposure recreates the application service (its files hold
+// their preimage) unless it already publishes its HTTP port as before the
+// change, and waits until it does.
+func restoreAppExposure(p *Profile, j *appChangeJournal, out bytesWriter) error {
+	a := p.Customer.Application
+	back := func(cur []string) bool {
+		if len(j.BeforeBindings) == 0 {
+			// Recorded by an older release: any published binding.
+			return len(cur) > 0
+		}
+		return sameStrings(cur, j.BeforeBindings)
+	}
+	if cur, err := appBindingsFunc(p); err == nil && back(cur) {
+		return nil
+	}
+	if err := recreateAppServiceFunc(p, out); err != nil {
+		return fmt.Errorf("recreate %s/%s with its prior exposure: %w", a.Project, a.Service, err)
+	}
+	var cur []string
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(500 * time.Millisecond) {
+		var err error
+		if cur, err = appBindingsFunc(p); err == nil && back(cur) {
+			fmt.Fprintf(out, "  %s/%s publishes %s again\n", a.Project, a.Service, strings.Join(cur, ", "))
+			return nil
+		}
+		if time.Now().After(deadline) {
+			break
+		}
+	}
+	return fmt.Errorf("%s/%s was recreated but publishes %q, not %q as before the change", a.Project, a.Service, cur, j.BeforeBindings)
+}
+
+func sameStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	x, y := append([]string(nil), a...), append([]string(nil), b...)
+	sort.Strings(x)
+	sort.Strings(y)
+	return reflect.DeepEqual(x, y)
 }

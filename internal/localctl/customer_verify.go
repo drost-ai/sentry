@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -216,29 +217,23 @@ func (p *Profile) sentryListenersPrivate(rep *CustomerVerifyReport) bool {
 }
 
 // probeFormerBindings tries the host bindings the application published
-// before cutover: none may still accept connections.
+// before cutover: none may still accept connections, except one the
+// front door's client listener took over (the same port), which must
+// present the certificate Sentry serves.
 func (p *Profile) probeFormerBindings(rep *CustomerVerifyReport) {
-	data, err := os.ReadFile(filepath.Join(p.Layout().appChangeDir(), "applied.json"))
-	if err != nil {
-		return
-	}
-	var applied AppChangePlan
-	if json.Unmarshal(data, &applied) != nil {
+	j, err := loadAppJournal(p.Layout())
+	if err != nil || j == nil {
 		return
 	}
 	closed := true
 	var tried []string
-	for _, r := range applied.Removed {
-		v := strings.Trim(strings.TrimPrefix(strings.TrimSpace(r), "- "), `"'`)
-		parts := strings.Split(strings.TrimSuffix(v, "/tcp"), ":")
-		if len(parts) < 2 {
+	for _, a := range formerBindingAddrs(j.Removed) {
+		if listenerCovers(p.Customer.FrontDoor.Listen, a) {
+			ok, detail := p.servesSentryCertificate(a)
+			closed = closed && ok
+			tried = append(tried, a+" "+detail)
 			continue
 		}
-		host, port := "127.0.0.1", parts[len(parts)-2]
-		if len(parts) == 3 && parts[0] != "0.0.0.0" {
-			host = parts[0]
-		}
-		a := net.JoinHostPort(host, port)
 		c, err := net.DialTimeout("tcp", a, 2*time.Second)
 		if err == nil {
 			c.Close()
@@ -252,6 +247,62 @@ func (p *Profile) probeFormerBindings(rep *CustomerVerifyReport) {
 		rep.Checks["former_origin_binding_closed"] = closed
 		rep.Details["former_origin_bindings"] = strings.Join(tried, ", ")
 	}
+}
+
+// formerBindingAddrs turns removed Compose port entries ("127.0.0.1:8080:80",
+// "8080:80/tcp") into the host addresses to probe (loopback for a wildcard).
+func formerBindingAddrs(removed []string) []string {
+	var out []string
+	for _, r := range removed {
+		v := strings.Trim(strings.TrimPrefix(strings.TrimSpace(r), "- "), `"'`)
+		parts := strings.Split(strings.TrimSuffix(v, "/tcp"), ":")
+		if len(parts) < 2 {
+			continue
+		}
+		host, port := "127.0.0.1", parts[len(parts)-2]
+		if len(parts) == 3 && parts[0] != "0.0.0.0" && parts[0] != "" {
+			host = parts[0]
+		}
+		out = append(out, net.JoinHostPort(host, port))
+	}
+	return out
+}
+
+// listenerCovers reports whether a listener address accepts connections
+// for addr: the same port, on the same host or on every address.
+func listenerCovers(listen, addr string) bool {
+	lhost, lport, err1 := net.SplitHostPort(listen)
+	host, port, err2 := net.SplitHostPort(addr)
+	if err1 != nil || err2 != nil || lport != port {
+		return false
+	}
+	return lhost == host || lhost == "0.0.0.0" || lhost == "" || lhost == "::"
+}
+
+// servesSentryCertificate reports whether addr answers with the
+// certificate Sentry serves on its staging listener (the front door passes
+// TLS to the gateway), so a binding the front door took over is told apart
+// from an application still reachable there.
+func (p *Profile) servesSentryCertificate(addr string) (bool, string) {
+	want, _, _ := p.servedCertificates()
+	if want == "" {
+		return false, "front door address, but Sentry's served certificate could not be read"
+	}
+	cfg := &tls.Config{ServerName: p.Customer.Application.Hostname, InsecureSkipVerify: true} //nolint:gosec // identity only
+	if cf, kf := p.clientCertificate(); cf != "" {
+		if c, err := tls.LoadX509KeyPair(cf, kf); err == nil {
+			cfg.Certificates = []tls.Certificate{c}
+		}
+	}
+	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 3 * time.Second}, "tcp", addr, cfg)
+	if err != nil {
+		return false, "front door address, TLS failed: " + err.Error()
+	}
+	defer conn.Close()
+	if certs := conn.ConnectionState().PeerCertificates; len(certs) > 0 && sha256Hex(certs[0].Raw) == want {
+		return true, "taken over by the front door's client listener (Sentry's certificate)"
+	}
+	return false, "open with a certificate Sentry does not serve"
 }
 
 // verifyAction requests a deny of a unique marker header under the
