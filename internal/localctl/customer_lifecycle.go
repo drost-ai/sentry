@@ -3,8 +3,10 @@ package localctl
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -59,9 +62,13 @@ type Checkpoints struct {
 	// PlatformInputs is the digest of everything else the running
 	// platform read at start: its configuration and the front door
 	// receipt key it reconciles against.
-	PlatformInputs string    `json:"platform_inputs_sha256,omitempty"`
-	Steps          []Step    `json:"steps"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	PlatformInputs string `json:"platform_inputs_sha256,omitempty"`
+	// ServiceInputs are the digests of the files the gateway, the front
+	// door and the restoration path read at start, as they were when each
+	// was last (re)started by prepare.
+	ServiceInputs map[string]string `json:"service_inputs_sha256,omitempty"`
+	Steps         []Step            `json:"steps"`
+	UpdatedAt     time.Time         `json:"updated_at"`
 }
 
 // Step is one recorded step.
@@ -248,9 +255,25 @@ func Prepare(p *Profile, reviewed *Plan, out io.Writer) error {
 		}},
 		{"edge-network", func() (string, error) { return "", p.customerSubnetPreflight() }},
 		{"edge-up", func() (string, error) {
-			return "", composeProjectRun(p.edgeComposeProject(), edgeComposeFile(l, cp.CutoverDone), out, "up", "-d", "--remove-orphans")
+			began := time.Now()
+			file := edgeComposeFile(l, cp.CutoverDone)
+			if err := composeProjectRun(p.edgeComposeProject(), file, out, "up", "-d", "--remove-orphans"); err != nil {
+				return "", err
+			}
+			var done []string
+			for _, svc := range []string{"frontdoor", "restoration"} {
+				d, err := p.restartIfChanged(cp, p.edgeComposeProject(), file, svc, began, out)
+				if err != nil {
+					return "", err
+				}
+				if d != "" {
+					done = append(done, d)
+				}
+			}
+			return strings.Join(done, "; "), nil
 		}},
 		{"runtime-up", func() (string, error) {
+			began := time.Now()
 			if err := composePostgresStart(p, out); err != nil {
 				return "", err
 			}
@@ -272,6 +295,9 @@ func Prepare(p *Profile, reviewed *Plan, out io.Writer) error {
 			if cp.PlatformInputs != "" && cp.PlatformInputs != inputs {
 				why = append(why, "read its changed configuration")
 			}
+			if started, ok := serviceStartedAt(p.Installation, "platform"); ok && started.After(began) {
+				why = nil // (re)created by this step: it read the current inputs
+			}
 			if len(why) > 0 {
 				if err := composeProjectRun(p.composeProject(), composeFile(p), out, "restart", "platform"); err != nil {
 					return "", err
@@ -285,7 +311,17 @@ func Prepare(p *Profile, reviewed *Plan, out io.Writer) error {
 			if err := Reconcile(p, out); err != nil {
 				return "", err
 			}
-			return detail, composeProjectRun(p.composeProject(), composeFile(p), out, "up", "-d", "--remove-orphans", "gateway")
+			if err := composeProjectRun(p.composeProject(), composeFile(p), out, "up", "-d", "--remove-orphans", "gateway"); err != nil {
+				return "", err
+			}
+			d, err := p.restartIfChanged(cp, p.composeProject(), composeFile(p), "gateway", began, out)
+			if err != nil {
+				return "", err
+			}
+			if d != "" {
+				detail = strings.TrimPrefix(detail+"; "+d, "; ")
+			}
+			return detail, nil
 		}},
 		{"tls-current", func() (string, error) { return p.ensureCurrentCertificate(out) }},
 		{"ready", func() (string, error) { return p.customerReady(p.Customer.FrontDoor.StagingListen, 60*time.Second) }},
@@ -737,4 +773,84 @@ func AppChangeFromFile(path string) (*AppChangePlan, error) {
 // SavePlanFile writes a plan for review.
 func SavePlanFile(path string, v any) error {
 	return writeFile(path, renderJSON(v), 0o600, true)
+}
+
+// serviceInputFiles are the files a long-running service reads at start
+// (its TLS files are reloaded from the live directory without a restart).
+func (p *Profile) serviceInputFiles(svc string) []string {
+	l := p.Layout()
+	var files []string
+	topLevel := func(dir string, keep func(string) bool) {
+		entries, _ := os.ReadDir(dir)
+		for _, e := range entries {
+			if !e.IsDir() && keep(e.Name()) {
+				files = append(files, filepath.Join(dir, e.Name()))
+			}
+		}
+	}
+	switch svc {
+	case "gateway":
+		files = append(files, filepath.Join(l.Config, "gateway.json"))
+		topLevel(l.SecretsGateway, func(string) bool { return true })
+	case "frontdoor":
+		files = append(files, filepath.Join(l.edgeConfig(), "frontdoor.json"), l.frontDoorKey())
+		topLevel(l.edgeConfig(), func(n string) bool { return strings.HasPrefix(n, "operator-") })
+	case "restoration":
+		files = append(files, filepath.Join(l.edgeConfig(), "restoration.json"))
+	}
+	sort.Strings(files)
+	return files
+}
+
+// serviceStartedAt returns when an installation's service container last
+// started (tests replace it).
+var serviceStartedAt = func(installation, svc string) (time.Time, bool) {
+	id, err := exec.Command("docker", "ps", "-q", "--filter", "label=ai.drost.sentry.installation="+installation, "--filter", "label=com.docker.compose.service="+svc).Output()
+	ids := strings.Fields(string(id))
+	if err != nil || len(ids) != 1 {
+		return time.Time{}, false
+	}
+	out, err := exec.Command("docker", "inspect", "--format", "{{.State.StartedAt}}", ids[0]).Output()
+	if err != nil {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(string(out)))
+	return t, err == nil
+}
+
+// restartIfChanged restarts a service whose start-time inputs changed
+// since prepare last recorded them: its configuration is a file that apply
+// replaces, and a running container keeps reading the replaced one. A
+// container (re)created during this step (since began) already read the
+// current files. Without a recorded digest (an installation prepared by
+// an earlier drostctl), an input newer than the container's start means it
+// runs on older files.
+func (p *Profile) restartIfChanged(cp *Checkpoints, project, file, svc string, began time.Time, out io.Writer) (string, error) {
+	files := p.serviceInputFiles(svc)
+	h := sha256.New()
+	var newest time.Time
+	for _, f := range files {
+		d, _ := fileDigest(f)
+		h.Write([]byte(f + "\x00" + d + "\n"))
+		if info, err := os.Stat(f); err == nil && info.ModTime().After(newest) {
+			newest = info.ModTime()
+		}
+	}
+	now := hex.EncodeToString(h.Sum(nil))
+	prev := cp.ServiceInputs[svc]
+	if cp.ServiceInputs == nil {
+		cp.ServiceInputs = map[string]string{}
+	}
+	cp.ServiceInputs[svc] = now
+	started, running := serviceStartedAt(p.Installation, svc)
+	if !running || started.After(began) {
+		return "", nil
+	}
+	if (prev != "" && prev != now) || (prev == "" && newest.After(started)) {
+		if err := composeProjectRun(project, file, out, "restart", svc); err != nil {
+			return "", err
+		}
+		return svc + " restarted to read its changed configuration", nil
+	}
+	return "", nil
 }

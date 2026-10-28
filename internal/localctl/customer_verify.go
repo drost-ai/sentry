@@ -420,8 +420,11 @@ func (p *Profile) verifyTwoSources(rep *CustomerVerifyReport, api *apiclient.Cli
 
 // aliasFrontDoorClientAddr is where client containers on a client network
 // reach the front door: its name on that network and its container port.
+// aliasFrontDoorClientAddr is the front door's address on a client
+// network: the application's name, as clients use it (unique to this
+// installation even on a shared network).
 func aliasFrontDoorClientAddr(p *Profile) string {
-	return aliasFrontDoor + ":" + customerFrontDoorPort
+	return p.Customer.Application.Hostname + ":" + customerFrontDoorPort
 }
 
 // linuxDrostctl returns a linux drostctl for the engine's architecture:

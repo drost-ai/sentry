@@ -527,3 +527,95 @@ func TestRemoveRevertsAnInterruptedCutover(t *testing.T) {
 		t.Fatal("the revert's steps are not in the checkpoint log")
 	}
 }
+
+// A same-release configuration change (gateway limits, operator keys) is
+// applied by prepare: the service whose start-time inputs changed is
+// restarted, unless this step just (re)created it; an installation without
+// a recorded digest restarts a service older than its inputs.
+func TestPrepareRestartsServicesWhoseInputsChanged(t *testing.T) {
+	p, err := LoadProfile(writeCustomerProfile(t, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := BuildPlan(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Apply(p, plan, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	var restarts []string
+	oldRun, oldStarted := composeProjectRun, serviceStartedAt
+	composeProjectRun = func(project, _ string, _ io.Writer, args ...string) error {
+		restarts = append(restarts, project+" "+strings.Join(args, " "))
+		return nil
+	}
+	started := time.Now().Add(-time.Hour)
+	serviceStartedAt = func(_, _ string) (time.Time, bool) { return started, true }
+	t.Cleanup(func() { composeProjectRun, serviceStartedAt = oldRun, oldStarted })
+	cp := &Checkpoints{}
+	began := time.Now()
+	// No digest recorded and the configuration is newer than the
+	// container: restart.
+	if d, err := p.restartIfChanged(cp, "proj", "f", "gateway", began, io.Discard); err != nil || d == "" || len(restarts) != 1 {
+		t.Fatalf("unrecorded, older container: %q %v %v", d, err, restarts)
+	}
+	// Recorded and unchanged: nothing.
+	started = time.Now()
+	if d, _ := p.restartIfChanged(cp, "proj", "f", "gateway", began, io.Discard); d != "" || len(restarts) != 1 {
+		t.Fatalf("unchanged: %q %v", d, restarts)
+	}
+	// Changed: restart.
+	gw := filepath.Join(p.Layout().Config, "gateway.json")
+	data, _ := os.ReadFile(gw)
+	os.WriteFile(gw, append(data, ' '), 0o600)
+	started = began.Add(-time.Minute)
+	if d, _ := p.restartIfChanged(cp, "proj", "f", "gateway", began, io.Discard); d == "" || len(restarts) != 2 || !strings.Contains(restarts[1], "restart gateway") {
+		t.Fatalf("changed: %q %v", d, restarts)
+	}
+	// Changed, but the container started during this step: no restart.
+	os.WriteFile(gw, data, 0o600)
+	started = time.Now().Add(time.Second)
+	if d, _ := p.restartIfChanged(cp, "proj", "f", "gateway", began, io.Discard); d != "" || len(restarts) != 2 {
+		t.Fatalf("freshly created: %q %v", d, restarts)
+	}
+	// An operator key added for the front door is an input.
+	files := strings.Join(p.serviceInputFiles("frontdoor"), " ")
+	if !strings.Contains(files, "operator-1.pub") || !strings.Contains(files, "frontdoor.json") {
+		t.Fatalf("front door inputs %s", files)
+	}
+}
+
+// Several installations can share a client network: there each front door
+// answers only to its own installation's names, never the generic alias
+// (found when two qualification installations shared one network and a
+// probe reached the other installation's front door).
+func TestClientNetworkAliasesAreInstallationSpecific(t *testing.T) {
+	p, err := LoadProfile(writeCustomerProfile(t, func(m map[string]any) {
+		m["front_door"].(map[string]any)["client_networks"] = []string{"shared-clients"}
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := renderCustomerEdge(p, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Services map[string]struct {
+			Networks map[string]struct {
+				Aliases []string `json:"aliases"`
+			} `json:"networks"`
+		} `json:"services"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	aliases := strings.Join(doc.Services["frontdoor"].Networks["clients-1"].Aliases, ",")
+	if aliases != "gitea.example.test,gitea-demo-frontdoor" {
+		t.Fatalf("client network aliases %q", aliases)
+	}
+	if got := aliasFrontDoorClientAddr(p); got != "gitea.example.test:8443" {
+		t.Fatalf("two-source probe dials %s", got)
+	}
+}

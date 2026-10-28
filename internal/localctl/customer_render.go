@@ -291,7 +291,10 @@ func renderCustomerEdge(p *Profile, cutover bool) ([]byte, error) {
 	}
 	for i, n := range cp.FrontDoor.ClientNetworks {
 		key := fmt.Sprintf("clients-%d", i+1)
-		fdNets[key] = map[string]any{"aliases": []string{cp.Application.Hostname, aliasFrontDoor}}
+		// A client network can be shared by several installations: the
+		// front door answers there only to names of its own installation
+		// (the generic alias would be ambiguous).
+		fdNets[key] = map[string]any{"aliases": []string{cp.Application.Hostname, p.Installation + "-frontdoor"}}
 		networks[key] = composeNetworkDef{Name: n, External: true}
 	}
 	fd.Networks = fdNets

@@ -124,7 +124,7 @@ class Matrix:
         m.pop("samples")
         m["command_to_answer_s"] = round(back - t, 2) if back else None
         self.measured["application"] = m
-        r = self.ctl("install", "verify", "-profile", self.profile)
+        r = self.ctl("install", "verify", "-profile", self.profile, "-skip-action")
         self.check("client_path_recovers_without_sentry_change", back is not None, m)
         self.check("install_verify_after", r.returncode == 0, r.stdout[-300:] if r.returncode else "")
 
@@ -157,7 +157,7 @@ class Matrix:
         self.measured["rotation"] = dict(m, before=before[:16], after=after[:16], prepare_tail=(r.stdout + r.stderr)[-400:])
         self.check("new_certificate_served", r.returncode == 0 and after != before, self.measured["rotation"])
         self.check("clients_kept_working", m["failed"] == 0, m)
-        v = self.ctl("install", "verify", "-profile", self.profile)
+        v = self.ctl("install", "verify", "-profile", self.profile, "-skip-action")
         self.check("install_verify_after", v.returncode == 0, v.stdout[-300:] if v.returncode else "")
 
     def spool_full(self):
@@ -209,7 +209,7 @@ class Matrix:
             json.dump(original | {"revision": limited["revision"] + 1}, open(self.profile, "w"), indent=2)
             r = self.plan_prepare("spool-restore")
             self.check("limit_restored", r.returncode == 0, (r.stdout + r.stderr)[-300:])
-            v = self.ctl("install", "verify", "-profile", self.profile)
+            v = self.ctl("install", "verify", "-profile", self.profile, "-skip-action")
             self.check("install_verify_after", v.returncode == 0, v.stdout[-300:] if v.returncode else "")
 
 

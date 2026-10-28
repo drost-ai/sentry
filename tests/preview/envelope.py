@@ -77,6 +77,7 @@ def main():
 
     def probe(network, url, connect, count, conc, ip=None, tls=True):
         args = ["docker", "run", "--rm", "--network", network, "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
+                "--user", "%d:%d" % (os.getuid(), os.getgid()),
                 "--label", "ai.drost.sentry.installation=" + inst, "--label", "ai.drost.sentry.component=envelope-client",
                 "-v", os.path.abspath(a.linux_drostctl) + ":/drostctl:ro"]
         if ip:
@@ -110,7 +111,7 @@ def main():
     report["baseline_direct_concurrent"] = probe(app["network"], direct, "%s:%d" % (app["service"], app["port"]), a.count, a.concurrency, tls=False)
     # Every request through Sentry from here on must become evidence.
     since = time.time() - 1
-    report["sentry_sequential"] = probe(a.client_network, through, "sentry-frontdoor:8443", a.count // 4, 1, ip=a.client_ip)
+    report["sentry_sequential"] = probe(a.client_network, through, app["hostname"] + ":8443", a.count // 4, 1, ip=a.client_ip)
 
     # The concurrent run, sampled for resources.
     samples, done = [], threading.Event()
@@ -123,7 +124,7 @@ def main():
                 pass
     th = threading.Thread(target=sampler, daemon=True)
     th.start()
-    report["sentry_concurrent"] = probe(a.client_network, through, "sentry-frontdoor:8443", a.count, a.concurrency, ip=a.client_ip)
+    report["sentry_concurrent"] = probe(a.client_network, through, app["hostname"] + ":8443", a.count, a.concurrency, ip=a.client_ip)
     done.set()
     th.join(timeout=30)
     report["load_stats_samples"] = samples
@@ -171,7 +172,7 @@ def main():
         cursor = page["next_cursor"]
         if not page["events"]:
             break
-    probe(a.client_network, through.rstrip("/") + "/?q=envelope;cat%20/etc/passwd&n=" + str(int(time.time())), "sentry-frontdoor:8443", 1, 1, ip=a.client_ip)
+    probe(a.client_network, through.rstrip("/") + "/?q=envelope;cat%20/etc/passwd&n=" + str(int(time.time())), app["hostname"] + ":8443", 1, 1, ip=a.client_ip)
     esc = None
     deadline = time.time() + 60
     while esc is None and time.time() < deadline:
