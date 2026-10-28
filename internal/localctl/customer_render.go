@@ -257,7 +257,7 @@ func renderCustomerEdge(p *Profile, cutover bool) ([]byte, error) {
 	}
 	for i, n := range cp.FrontDoor.ClientNetworks {
 		key := fmt.Sprintf("clients-%d", i+1)
-		fdNets[key] = map[string]any{}
+		fdNets[key] = map[string]any{"aliases": []string{cp.Application.Hostname, aliasFrontDoor}}
 		networks[key] = composeNetworkDef{Name: n, External: true}
 	}
 	fd.Networks = fdNets

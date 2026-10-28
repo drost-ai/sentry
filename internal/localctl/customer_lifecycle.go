@@ -1,0 +1,594 @@
+package localctl
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/drost-ai/sentry/internal/emergency"
+	"github.com/drost-ai/sentry/internal/release"
+)
+
+// CheckpointsFormat identifies the installation's checkpoint log.
+const CheckpointsFormat = "drost.sentry.install-checkpoints.v1"
+
+// Installation phases.
+const (
+	PhasePlanned     = "planned"
+	PhasePreparing   = "preparing"
+	PhasePrepared    = "prepared"
+	PhaseCuttingOver = "cutting_over"
+	PhaseCutover     = "cutover"
+	PhaseReverted    = "reverted"
+	PhaseStopped     = "stopped"
+	PhaseRemoved     = "removed"
+)
+
+// Checkpoints is the durable progress log of a customer installation. Each
+// step is recorded as started before it runs and done or failed after, so
+// an interrupted command knows which step's outcome is unknown and checks
+// the actual state before repeating it.
+type Checkpoints struct {
+	Format       string `json:"format"`
+	Installation string `json:"installation"`
+	// ReviewedDigest is the plan the operator approved; PlanDigest the same
+	// plan once apply bound the files it generated (TLS material, keys).
+	ReviewedDigest string    `json:"reviewed_plan_digest"`
+	PlanDigest     string    `json:"plan_digest"`
+	Phase          string    `json:"phase"`
+	CutoverDone    bool      `json:"cutover_done"`
+	Steps          []Step    `json:"steps"`
+	UpdatedAt      time.Time `json:"updated_at"`
+}
+
+// Step is one recorded step.
+type Step struct {
+	Operation string    `json:"operation"`
+	Name      string    `json:"name"`
+	State     string    `json:"state"` // started | done | failed | reconciled
+	At        time.Time `json:"at"`
+	Detail    string    `json:"detail,omitempty"`
+}
+
+// LoadCheckpoints reads the checkpoint log (a fresh one when none exists).
+func LoadCheckpoints(p *Profile) (*Checkpoints, error) {
+	data, err := os.ReadFile(p.Layout().checkpointsFile())
+	if errors.Is(err, os.ErrNotExist) {
+		return &Checkpoints{Format: CheckpointsFormat, Installation: p.Installation, Phase: PhasePlanned, Steps: []Step{}}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var c Checkpoints
+	if err := json.Unmarshal(data, &c); err != nil || c.Format != CheckpointsFormat {
+		return nil, fmt.Errorf("checkpoint log %s is unreadable; inspect it before continuing", p.Layout().checkpointsFile())
+	}
+	return &c, nil
+}
+
+func (c *Checkpoints) save(p *Profile) error {
+	c.UpdatedAt = time.Now().UTC()
+	return writeFile(p.Layout().checkpointsFile(), renderJSON(c), 0o600, true)
+}
+
+// unknownOutcome is the step that was started and never finished.
+func (c *Checkpoints) unknownOutcome() *Step {
+	open := map[string]*Step{}
+	for i := range c.Steps {
+		s := &c.Steps[i]
+		key := s.Operation + "/" + s.Name
+		if s.State == "started" {
+			open[key] = s
+		} else {
+			delete(open, key)
+		}
+	}
+	for _, s := range open {
+		return s
+	}
+	return nil
+}
+
+// step runs fn as a recorded step.
+func (c *Checkpoints) step(p *Profile, out io.Writer, op, name string, fn func() (string, error)) error {
+	c.Steps = append(c.Steps, Step{Operation: op, Name: name, State: "started", At: time.Now().UTC()})
+	if err := c.save(p); err != nil {
+		return err
+	}
+	start := time.Now()
+	detail, err := fn()
+	state := "done"
+	if err != nil {
+		state, detail = "failed", err.Error()
+	}
+	c.Steps = append(c.Steps, Step{Operation: op, Name: name, State: state, At: time.Now().UTC(), Detail: detail})
+	if serr := c.save(p); serr != nil && err == nil {
+		err = serr
+	}
+	fmt.Fprintf(out, "  %-8s %-22s %s (%s)\n", op, name, state, time.Since(start).Round(time.Millisecond))
+	return err
+}
+
+// composeProject runs docker compose for one of the installation's own
+// projects with its generated manifest; nothing in the environment or the
+// working directory can change what runs.
+func composeProjectRun(project, manifest string, out io.Writer, args ...string) error {
+	full := append([]string{"compose", "--project-name", project, "-f", manifest, "--env-file", os.DevNull}, args...)
+	cmd := exec.Command("docker", full...)
+	cmd.Stdout, cmd.Stderr = out, out
+	cmd.Env = append(composeEnviron(os.Environ()), "COMPOSE_PROJECT_NAME="+project)
+	return cmd.Run()
+}
+
+// requireCustomerPlan checks a reviewed plan against a fresh one. A plan
+// already applied matches when the reviewed digest is the one approved and
+// the fresh plan is the one apply recorded (apply binds the files it
+// generated, which changes the digest once).
+func requireCustomerPlan(p *Profile, reviewed *Plan, cp *Checkpoints) (*Plan, error) {
+	if err := p.Validate(); err != nil {
+		return nil, err
+	}
+	plan, err := BuildPlan(p)
+	if err != nil {
+		return nil, err
+	}
+	if reviewed == nil {
+		return nil, errors.New("a reviewed plan is required (drostctl install plan -out plan.json, then pass -plan plan.json)")
+	}
+	if reviewed.Digest == plan.Digest || (cp.ReviewedDigest == reviewed.Digest && cp.PlanDigest == plan.Digest) {
+		return plan, nil
+	}
+	return nil, ErrPlanDrift
+}
+
+// Prepare installs and starts Sentry without moving application traffic:
+// it verifies and loads the release, creates local state, starts the edge
+// project (front door on its loopback staging and control ports only, the
+// restoration path idle) and the runtime project, reconciles principals,
+// target configuration and grants, and checks the full path through the
+// staging port. Running it again resumes: every step checks the actual
+// state, so an interrupted step is completed, not duplicated.
+func Prepare(p *Profile, reviewed *Plan, out io.Writer) error {
+	cp, err := LoadCheckpoints(p)
+	if err != nil {
+		return err
+	}
+	plan, err := requireCustomerPlan(p, reviewed, cp)
+	if err != nil {
+		return err
+	}
+	if s := cp.unknownOutcome(); s != nil {
+		fmt.Fprintf(out, "  resuming: step %s/%s started at %s without a recorded outcome; its state is checked before it runs again\n", s.Operation, s.Name, s.At.Format(time.RFC3339))
+		cp.Steps = append(cp.Steps, Step{Operation: s.Operation, Name: s.Name, State: "reconciled", At: time.Now().UTC(), Detail: "outcome unknown after an interruption; re-checked by running the idempotent step"})
+	}
+	if reviewed.Digest == plan.Digest {
+		cp.ReviewedDigest = reviewed.Digest
+	}
+	cp.PlanDigest, cp.Phase = plan.Digest, PhasePreparing
+	if err := cp.save(p); err != nil {
+		return err
+	}
+	r, err := p.release()
+	if err != nil {
+		return err
+	}
+	l := p.Layout()
+	steps := []struct {
+		name string
+		fn   func() (string, error)
+	}{
+		{"verify-release", func() (string, error) {
+			policy, err := p.trustPolicy()
+			if err != nil {
+				return "", err
+			}
+			_, rep, err := release.VerifyDir(p.Resolve(p.Customer.Release.Dir), r.Arch, policy)
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("%s %s (%s), %d files", rep.Version, rep.Class, rep.ClassNote, len(rep.Verified)), nil
+		}},
+		{"load-images", func() (string, error) {
+			policy, err := p.trustPolicy()
+			if err != nil {
+				return "", err
+			}
+			_, loaded, err := release.LoadImages(context.Background(), p.Resolve(p.Customer.Release.Dir), r.Arch, policy)
+			if err != nil {
+				return "", err
+			}
+			var ids []string
+			for _, img := range loaded {
+				ids = append(ids, img.Reference+"="+img.ImageID[:19])
+			}
+			return strings.Join(ids, ", "), nil
+		}},
+		{"apply", func() (string, error) {
+			applied, err := Apply(p, plan, io.Discard)
+			if err != nil {
+				return "", err
+			}
+			cp.PlanDigest = applied.Digest
+			return "plan " + applied.Digest[:16], nil
+		}},
+		{"edge-network", func() (string, error) { return "", p.customerSubnetPreflight() }},
+		{"edge-up", func() (string, error) {
+			return "", composeProjectRun(p.edgeComposeProject(), edgeComposeFile(l, cp.CutoverDone), out, "up", "-d", "--remove-orphans")
+		}},
+		{"runtime-up", func() (string, error) {
+			if err := composePostgresStart(p, out); err != nil {
+				return "", err
+			}
+			if err := composeProjectRun(p.composeProject(), composeFile(p), out, "up", "-d", "platform"); err != nil {
+				return "", err
+			}
+			if err := Reconcile(p, out); err != nil {
+				return "", err
+			}
+			return "", composeProjectRun(p.composeProject(), composeFile(p), out, "up", "-d", "--remove-orphans", "gateway")
+		}},
+		{"ready", func() (string, error) { return p.customerReady(p.Customer.FrontDoor.StagingListen, 60*time.Second) }},
+	}
+	for _, s := range steps {
+		if err := cp.step(p, out, "prepare", s.name, s.fn); err != nil {
+			cp.Phase = PhasePlanned
+			if cp.CutoverDone {
+				cp.Phase = PhaseCutover
+			}
+			cp.save(p)
+			return fmt.Errorf("prepare step %s: %w (run the same command again to resume)", s.name, err)
+		}
+	}
+	cp.Phase = PhasePrepared
+	if cp.CutoverDone {
+		cp.Phase = PhaseCutover
+	}
+	return cp.save(p)
+}
+
+func (p *Profile) trustPolicy() (*release.TrustPolicy, error) {
+	data, err := os.ReadFile(p.Resolve(p.Customer.Release.TrustPolicy))
+	if err != nil {
+		return nil, err
+	}
+	return release.DecodeTrustPolicy(data)
+}
+
+// customerSubnetPreflight refuses an edge subnet that overlaps a Docker
+// network other than this installation's own edge network.
+func (p *Profile) customerSubnetPreflight() error {
+	want := netip.MustParsePrefix(p.Customer.FrontDoor.Subnet)
+	out, err := exec.Command("docker", "network", "ls", "--format", "{{.Name}}").Output()
+	if err != nil {
+		return fmt.Errorf("listing Docker networks: %w", err)
+	}
+	for _, name := range strings.Fields(string(out)) {
+		if name == p.edgeNetworkName() {
+			continue
+		}
+		cfg, err := exec.Command("docker", "network", "inspect", "-f", "{{range .IPAM.Config}}{{.Subnet}} {{end}}", name).Output()
+		if err != nil {
+			continue
+		}
+		for _, s := range strings.Fields(string(cfg)) {
+			if other, err := netip.ParsePrefix(s); err == nil && other.Overlaps(want) {
+				return fmt.Errorf("front_door.subnet %s overlaps Docker network %s (%s); choose another private prefix in the profile; nothing was started", want, name, other)
+			}
+		}
+	}
+	return nil
+}
+
+// customerClient returns an HTTPS client that reaches the application's
+// name at addr, trusting the issuing CA from the profile.
+func (p *Profile) customerClient(addr string, timeout time.Duration) (*http.Client, error) {
+	_, _, ca, _ := p.customerTLSPaths()
+	data, err := os.ReadFile(ca)
+	if err != nil {
+		return nil, err
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(data) {
+		return nil, fmt.Errorf("%s holds no certificate", ca)
+	}
+	tc := &tls.Config{RootCAs: pool, ServerName: p.Customer.Application.Hostname, MinVersion: tls.VersionTLS12}
+	if p.Customer.TLS.ClientAuth == "require" || p.Customer.TLS.ClientAuth == "request" {
+		if cert, err := tls.LoadX509KeyPair(p.Layout().edgeClientCert(), p.Layout().edgeClientKey()); err == nil {
+			tc.Certificates = []tls.Certificate{cert}
+		}
+	}
+	host, port, _ := net.SplitHostPort(addr)
+	if host == "0.0.0.0" || host == "" {
+		addr = net.JoinHostPort("127.0.0.1", port)
+	}
+	return &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Transport: &http.Transport{Proxy: nil, TLSClientConfig: tc, ForceAttemptHTTP2: p.Customer.TLS.HTTP2,
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", addr)
+			}}}, nil
+}
+
+// appURL is the application URL clients use, for path.
+func (p *Profile) appURL(path string) string {
+	a := p.Customer.Application
+	host := a.Hostname
+	if a.ClientPort != 443 {
+		host += ":" + strconv.Itoa(a.ClientPort)
+	}
+	return "https://" + host + path
+}
+
+// customerReady waits until the front door's control answers, the
+// restoration destination presents the reviewed certificate with the
+// declared client authentication, and the application answers through the
+// front door and the gateway at addr.
+func (p *Profile) customerReady(addr string, within time.Duration) (string, error) {
+	deadline := time.Now().Add(within)
+	cp := p.Customer
+	ctl, err := emergency.NewClient("http://" + cp.FrontDoor.ControlListen)
+	if err != nil {
+		return "", err
+	}
+	health := "/"
+	if p.adapter != nil && p.adapter.HealthPath != "" {
+		health = p.adapter.HealthPath
+	}
+	client, err := p.customerClient(addr, 5*time.Second)
+	if err != nil {
+		return "", err
+	}
+	cert, _, _, _ := p.customerTLSPaths()
+	want, err := emergency.CertFileSHA256(cert)
+	if err != nil {
+		return "", err
+	}
+	var last error
+	for time.Now().Before(deadline) {
+		st, err := ctl.Status(context.Background(), true)
+		switch {
+		case err != nil:
+			last = fmt.Errorf("front door control: %w", err)
+		case st.Destination.ProbeError != "":
+			last = fmt.Errorf("restoration path: %s", st.Destination.ProbeError)
+		case st.Destination.CertSHA256 != want:
+			last = fmt.Errorf("restoration path presents %.16s, not the reviewed certificate %.16s", st.Destination.CertSHA256, want)
+		default:
+			req, _ := http.NewRequest(http.MethodGet, p.appURL(health), nil)
+			resp, err := client.Do(req)
+			if err != nil {
+				last = fmt.Errorf("application through the front door: %w", err)
+				break
+			}
+			io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+			resp.Body.Close()
+			if resp.StatusCode >= 500 {
+				last = fmt.Errorf("application through the front door answered %s", resp.Status)
+				break
+			}
+			return fmt.Sprintf("front door %s, restoration path presents the reviewed certificate (client_auth %s), %s answered %d over %s", st.Mode, st.Destination.ClientAuth, health, resp.StatusCode, resp.Proto), nil
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	return "", last
+}
+
+// publishedAppPorts lists the host bindings of the application service's
+// HTTP port, from its running containers.
+func (p *Profile) publishedAppPorts() ([]string, error) {
+	a := p.Customer.Application
+	out, err := exec.Command("docker", "ps", "-q", "--filter", "label=com.docker.compose.project="+a.Project, "--filter", "label=com.docker.compose.service="+a.Service).Output()
+	if err != nil {
+		return nil, err
+	}
+	ids := strings.Fields(string(out))
+	if len(ids) == 0 {
+		return nil, fmt.Errorf("no running container for %s/%s", a.Project, a.Service)
+	}
+	data, err := exec.Command("docker", append([]string{"inspect", "--format", "{{json .NetworkSettings.Ports}}"}, ids...)...).Output()
+	if err != nil {
+		return nil, err
+	}
+	var bindings []string
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var ports map[string][]struct{ HostIP, HostPort string }
+		if json.Unmarshal([]byte(line), &ports) != nil {
+			continue
+		}
+		for _, b := range ports[strconv.Itoa(a.Port)+"/tcp"] {
+			bindings = append(bindings, b.HostIP+":"+b.HostPort)
+		}
+	}
+	return bindings, nil
+}
+
+// conflictsWithListen reports whether the application publishes the port
+// the front door will take, so the order of the cutover steps changes.
+func (p *Profile) conflictsWithListen(bindings []string) bool {
+	lhost, lport, _ := net.SplitHostPort(p.Customer.FrontDoor.Listen)
+	for _, b := range bindings {
+		host, port, _ := net.SplitHostPort(b)
+		if port == lport && (host == lhost || host == "0.0.0.0" || lhost == "0.0.0.0" || host == "" || host == "::") {
+			return true
+		}
+	}
+	return false
+}
+
+// CutoverOptions carry the separately approved application change.
+type CutoverOptions struct {
+	// AppChange is the approved change plan; nil with Manual means the
+	// application's owner removed the published port and cutover only
+	// verifies it.
+	AppChange *AppChangePlan
+	Manual    bool
+}
+
+// Cutover moves client traffic to the front door: the approved
+// application change removes the application's published HTTP port, and
+// the front door's client listener opens. Afterwards the path is verified
+// and no published port of the application's HTTP port may remain. On any
+// failure the application's files and exposure are restored and the client
+// listener closed; evidence and data are kept.
+func Cutover(p *Profile, reviewed *Plan, o CutoverOptions, out io.Writer) error {
+	cp, err := LoadCheckpoints(p)
+	if err != nil {
+		return err
+	}
+	plan, err := requireCustomerPlan(p, reviewed, cp)
+	if err != nil {
+		return err
+	}
+	if cp.PlanDigest != plan.Digest || (cp.Phase != PhasePrepared && cp.Phase != PhaseCutover && cp.Phase != PhaseReverted && cp.Phase != PhaseCuttingOver) {
+		return fmt.Errorf("cutover needs a prepared installation of this plan (phase %s); run drostctl install prepare first", cp.Phase)
+	}
+	if o.AppChange == nil && !o.Manual {
+		return errors.New("cutover needs the approved application change plan (-app-change change.json) or -app-change manual after the owner made the change")
+	}
+	l := p.Layout()
+	before, err := p.publishedAppPorts()
+	if err != nil {
+		return err
+	}
+	cp.Phase = PhaseCuttingOver
+	cp.save(p)
+	appFirst := p.conflictsWithListen(before)
+	edgeUp := func() (string, error) {
+		return "client listener " + p.Customer.FrontDoor.Listen, composeProjectRun(p.edgeComposeProject(), edgeComposeFile(l, true), out, "up", "-d", "--remove-orphans")
+	}
+	appChange := func() (string, error) {
+		if o.Manual {
+			return "made by the application's owner", nil
+		}
+		if err := ApplyAppChange(p, o.AppChange, out); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("removed %s", strings.Join(o.AppChange.Removed, ", ")), nil
+	}
+	steps := []struct {
+		name string
+		fn   func() (string, error)
+	}{{"front-door-listener", edgeUp}, {"application-change", appChange}}
+	if appFirst {
+		steps[0], steps[1] = steps[1], steps[0]
+	}
+	steps = append(steps,
+		struct {
+			name string
+			fn   func() (string, error)
+		}{"origin-closed", func() (string, error) {
+			deadline := time.Now().Add(30 * time.Second)
+			for {
+				now, err := p.publishedAppPorts()
+				if err == nil && len(now) == 0 {
+					return fmt.Sprintf("no published port for container port %d (before: %s)", p.Customer.Application.Port, strings.Join(before, ", ")), nil
+				}
+				if time.Now().After(deadline) {
+					if err != nil {
+						return "", err
+					}
+					return "", fmt.Errorf("the application still publishes %s", strings.Join(now, ", "))
+				}
+				time.Sleep(500 * time.Millisecond)
+			}
+		}},
+		struct {
+			name string
+			fn   func() (string, error)
+		}{"client-path", func() (string, error) { return p.customerReady(p.Customer.FrontDoor.Listen, 60*time.Second) }},
+	)
+	for _, s := range steps {
+		if err := cp.step(p, out, "cutover", s.name, s.fn); err != nil {
+			fmt.Fprintf(out, "  cutover failed at %s; restoring the application's prior exposure\n", s.name)
+			rerr := revertCutover(p, cp, out)
+			if rerr != nil {
+				return fmt.Errorf("cutover step %s: %w; restoring the prior exposure also failed: %v", s.name, err, rerr)
+			}
+			return fmt.Errorf("cutover step %s: %w; the application's prior files and exposure were restored", s.name, err)
+		}
+	}
+	cp.Phase, cp.CutoverDone = PhaseCutover, true
+	return cp.save(p)
+}
+
+// revertCutover restores the application change and closes the client
+// listener.
+func revertCutover(p *Profile, cp *Checkpoints, out io.Writer) error {
+	var errs []error
+	if err := cp.step(p, out, "revert", "application-files", func() (string, error) { return "", RevertAppChange(p, out) }); err != nil {
+		errs = append(errs, err)
+	}
+	if err := cp.step(p, out, "revert", "front-door-listener", func() (string, error) {
+		return "staging and control only", composeProjectRun(p.edgeComposeProject(), edgeComposeFile(p.Layout(), false), out, "up", "-d", "--remove-orphans")
+	}); err != nil {
+		errs = append(errs, err)
+	}
+	cp.Phase, cp.CutoverDone = PhaseReverted, false
+	cp.save(p)
+	return errors.Join(errs...)
+}
+
+// RevertCutover is the operator's rollback of a completed cutover.
+func RevertCutover(p *Profile, out io.Writer) error {
+	cp, err := LoadCheckpoints(p)
+	if err != nil {
+		return err
+	}
+	if !cp.CutoverDone && cp.Phase != PhaseCuttingOver {
+		return errors.New("no cutover to revert")
+	}
+	return revertCutover(p, cp, out)
+}
+
+// StopCustomer stops the runtime project; with edge it also stops the
+// front door (clients then get no answer). Containers are removed; every
+// state directory, key, credential, evidence file and data volume stays.
+func StopCustomer(p *Profile, edge bool, out io.Writer) error {
+	if err := composeProjectRun(p.composeProject(), composeFile(p), out, "down"); err != nil {
+		return err
+	}
+	if edge {
+		cp, _ := LoadCheckpoints(p)
+		file := edgeComposeFile(p.Layout(), cp != nil && cp.CutoverDone)
+		if err := composeProjectRun(p.edgeComposeProject(), file, out, "down"); err != nil {
+			return err
+		}
+	}
+	fmt.Fprintf(out, "stopped; state kept in %s\n", p.Layout().Root)
+	return nil
+}
+
+// AppChangeFromFile reads an approved change plan.
+func AppChangeFromFile(path string) (*AppChangePlan, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	var c AppChangePlan
+	if err := dec.Decode(&c); err != nil {
+		return nil, fmt.Errorf("application change plan: %w", err)
+	}
+	if c.Format != AppChangeFormat || c.Digest != appChangeDigest(&c) {
+		return nil, errors.New("application change plan is not a drostctl change plan or was edited after it was computed")
+	}
+	return &c, nil
+}
+
+// SavePlanFile writes a plan for review.
+func SavePlanFile(path string, v any) error {
+	return writeFile(path, renderJSON(v), 0o600, true)
+}

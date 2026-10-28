@@ -22,6 +22,8 @@ func main() {
 		{Name: "emergency", Summary: "operator emergency restoration through the independent front door (keygen|status|activate|end|audit)", Run: emergencyCmd},
 		{Name: "release", Summary: "verify a release against your trust policy and load its images (verify|load)", Run: releaseCmd},
 		{Name: "profile", Summary: "draft, validate and explain customer profiles; list adapters (draft|validate|adapters)", Run: profileCmd},
+		{Name: "install", Summary: "customer Compose installation from a reviewed plan (plan|prepare|app-change|cutover|revert-cutover|checkpoints|stop)", Run: installCmd},
+		{Name: "probe", Summary: "minimal HTTPS client for qualification client containers (-url -connect -ca [-count] [-header])", Run: probeCmd},
 		{Name: "preview", Summary: "print the frozen customer Compose preview contract (contract [-json])", Run: previewCmd},
 	})
 }
