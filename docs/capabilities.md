@@ -88,3 +88,30 @@ qualification.
 | Evidence | `evidence.preservation` | implemented | SC-11: preservation jobs under a separate preservation key, resumable, honest incomplete outcomes ([evidence storage](evidence-storage.md#preservation-e03)) |
 | Deployment | `deployment.catalog_migration`, `deployment.backup_restore` | implemented | SC-12: copy migration, online backup, fenced restore ([recovery](recovery.md)) |
 | Deployment | `deployment.custody_profiles` | implemented | SC-13: drostctl profiles with PostgreSQL (native, or Compose-managed PostgreSQL 17), archive, key providers and a custodian; preflight before apply changes anything; start refuses edited generated configuration ([custody operations](custody-operations.md)) |
+
+
+## E04 customer Compose preview capabilities
+
+E04 adds two platform capabilities and the customer-facing preview, whose
+own matrix of supported, evaluation, unqualified and unavailable items is
+the frozen [preview contract](preview-contract.md) (`drostctl preview
+contract`). A preview item is `implemented` in engineering when its ticket's
+tests and development-host runs exercise it; it is a supported claim only
+after the supported-platform runs and the independent installations named
+in the [qualification report](qualification/e04-compose-preview.md).
+
+| Area | Capability ID | Status | Ticket / note |
+| --- | --- | --- | --- |
+| API | `api.mcp_stdio_bridge` | implemented | CP-10: `sentry-mcp`, a client-side MCP stdio bridge for one reader or defender principal, advertising only what its grants allow ([agents and MCP](agents-and-mcp.md)) |
+| API | `api.mcp` | unavailable | The platform serves no MCP endpoint; agents use the stdio bridge |
+| Deployment | `deployment.operator_restoration` | implemented | CP-11: operator-signed restoration at the independent front door with the gateway or platform down; the front door's signed audit reconciled into the platform against the recorded receipt key; coverage restored only by a verified closure receipt ([edge and restoration](e04-edge-and-restoration.md)) |
+| Deployment | `deployment.emergency_restoration` | implemented | E02 platform-issued restoration for local profiles, unchanged |
+
+Customer-path tooling, not platform capabilities: verified release
+artifacts with build provenance and builder policy (CP-02, CP-12), pinned
+third-party components with upstream and offline acquisition (CP-03),
+read-only discovery, typed customer profiles and adapters (CP-04), plan,
+prepare, application change, cutover and verification (CP-06, CP-07),
+status, doctor and scanned support bundles (CP-08), release change with a
+bad-binary canary, rollback, removal and purge (CP-09) and agent
+onboarding (CP-10) ([installing Drost Sentry](customer-installation.md)).
