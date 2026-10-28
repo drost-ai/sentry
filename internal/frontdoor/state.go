@@ -316,10 +316,10 @@ func (a *auditLog) close() error {
 	return a.f.Close()
 }
 
-// readAudit returns up to limit raw lines with seq > after and, when upTo
-// is not zero, seq <= upTo, read from the file (so a reader gets exactly
-// the bytes the chain hashes cover).
-func readAudit(path string, after uint64, limit int, upTo uint64) ([]json.RawMessage, uint64, error) {
+// readAudit returns up to limit raw lines with after < seq <= upTo, read
+// from the file (so a reader gets exactly the bytes the chain hashes
+// cover). Tests replace it to pause a read.
+var readAudit = func(path string, after uint64, limit int, upTo uint64) ([]json.RawMessage, uint64, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, 0, err
@@ -340,7 +340,7 @@ func readAudit(path string, after uint64, limit int, upTo uint64) ([]json.RawMes
 		if head.Seq <= after {
 			continue
 		}
-		if len(out) == limit || (upTo > 0 && head.Seq > upTo) {
+		if len(out) == limit || head.Seq > upTo {
 			break
 		}
 		out = append(out, append(json.RawMessage(nil), line...))

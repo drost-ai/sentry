@@ -150,6 +150,11 @@ The E02 rules carry over unchanged:
   as `retired_through_pending`. `drostctl install status` lists the
   pending state as a problem. Once the retry writes it, every surface
   shows the closure, with the receipt the repeated retirement returns.
+  Each answer takes its boundary once, under the state lock: an audit
+  export reads only up to the head it took, and reports that head
+  (`head_seq`, `head_sha256`) and `state_pending` from the same moment,
+  so entries appended while it reads wait for the next request; status
+  samples the audit head together with the pending flag.
 - **Restart rule.** At start an activation in the state file resumes only
   if the audit log holds its `activation_accepted` entry and no
   `retirement_accepted` or `closure` at or above its generation. So a
@@ -186,7 +191,7 @@ retirements are signed; reads hold no secret.
 | `POST /v1/activations` `{"activation": …}` | 200 opened (or already open with this token), 403 refused with the reason, 409 another restoration is open |
 | `POST /v1/retirements` `{"retirement": …}` | 200 with the closure receipt, 403 refused, 503 `pending` (closed here, not yet on disk: repeat it) |
 | `GET /v1/receipts/{restoration_id}` | The committed receipt; 503 `pending` while its closure is not yet written; 404 unknown |
-| `GET /v1/audit?after_seq=N&limit=M` | Audit lines as strings, byte-exact, up to the committed head (`state_pending` when entries of an unwritten change are held back) |
+| `GET /v1/audit?after_seq=N&limit=M` | Audit lines as strings, byte-exact, up to the head published when the request began (the committed head, with `state_pending`, while entries of an unwritten change are held back); `head_seq` and `head_sha256` name that head |
 | `GET /metrics` | Prometheus text; labels are configured gateway names only |
 | `GET /healthz` | Liveness for the Compose health check (`sentry-frontdoor health`) |
 

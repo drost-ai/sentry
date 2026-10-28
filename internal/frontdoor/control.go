@@ -94,22 +94,17 @@ func (s *Server) startControl() error {
 			limit = 1000
 		}
 		s.audit.flush()
-		// The export stops where the committed state does: entries of a
-		// change not yet written wait for its commit.
+		// One published boundary per request, taken under the state lock:
+		// the committed head while a change is unwritten, the current head
+		// otherwise. The scan and every field of the answer come from it,
+		// so entries appended meanwhile wait for the next request.
 		s.mu.Lock()
-		holding, upTo := s.holding, s.holdSeq
+		head, headHash, pending := s.publishedAuditLocked()
 		s.mu.Unlock()
-		if !holding {
-			upTo = 0
-		}
-		lines, last, err := readAudit(s.auditPath, after, limit, upTo)
+		lines, last, err := readAudit(s.auditPath, after, limit, head)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
-		}
-		seq, _, _ := s.audit.position()
-		if holding {
-			seq = upTo
 		}
 		// Lines are served as strings so the bytes the hash chain covers
 		// reach the reader unchanged.
@@ -117,7 +112,7 @@ func (s *Server) startControl() error {
 		for i, l := range lines {
 			out[i] = string(l)
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"lines": out, "last_seq": last, "head_seq": seq, "state_pending": holding})
+		writeJSON(w, http.StatusOK, map[string]any{"lines": out, "last_seq": last, "head_seq": head, "head_sha256": headHash, "state_pending": pending})
 	})
 	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
@@ -233,7 +228,8 @@ func (s *Server) Status(ctx context.Context, probe bool) Status {
 		st.RetiredThroughPending = s.state.RetiredThrough
 	}
 	st.StatePending = s.pendingLocked()
-	holding, holdSeq, holdHash := s.holding, s.holdSeq, s.holdHash
+	// The audit head is sampled with the rest of the committed state.
+	st.AuditHeadSeq, st.AuditHeadHash, _ = s.publishedAuditLocked()
 	now := time.Now()
 	for _, b := range s.backends {
 		st.Gateways = append(st.Gateways, GatewayStatus{Name: b.Name, Addr: b.Addr, Weight: b.Weight, Connections: b.conns.Load(), Down: b.failing || now.Before(b.downUntil), LastError: b.lastError})
@@ -249,11 +245,19 @@ func (s *Server) Status(ctx context.Context, probe bool) Status {
 		}
 	}
 	st.Counters = s.counters()
-	st.AuditHeadSeq, st.AuditHeadHash, st.AuditErrors = s.audit.position()
-	if holding {
-		st.AuditHeadSeq, st.AuditHeadHash = holdSeq, holdHash
-	}
+	_, _, st.AuditErrors = s.audit.position()
 	return st
+}
+
+// publishedAuditLocked is the audit head published now: while a change is
+// not yet written, the head before it began; otherwise the current head.
+// pending says which.
+func (s *Server) publishedAuditLocked() (seq uint64, hash string, pending bool) {
+	if s.holding {
+		return s.holdSeq, s.holdHash, true
+	}
+	seq, hash, _ = s.audit.position()
+	return seq, hash, false
 }
 
 func (s *Server) counters() map[string]int64 {

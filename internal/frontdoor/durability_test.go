@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -467,4 +469,209 @@ func controlText(t *testing.T, h *harness, path string) string {
 	defer res.Body.Close()
 	b, _ := io.ReadAll(res.Body)
 	return string(b)
+}
+
+// pausedAuditRead starts GET /v1/audit and holds it after the handler took
+// its boundary, until release is called; then it returns the answer.
+func (h *harness) pausedAuditRead(query string) (release func() map[string]any) {
+	h.t.Helper()
+	original := readAudit
+	reached, proceed := make(chan struct{}), make(chan struct{})
+	readAudit = func(path string, after uint64, limit int, upTo uint64) ([]json.RawMessage, uint64, error) {
+		close(reached)
+		<-proceed
+		return original(path, after, limit, upTo)
+	}
+	done := make(chan map[string]any, 1)
+	go func() {
+		res, err := http.Get("http://" + h.srv.ControlAddr().String() + "/v1/audit?" + query)
+		if err != nil {
+			done <- nil
+			return
+		}
+		defer res.Body.Close()
+		var body map[string]any
+		json.NewDecoder(res.Body).Decode(&body)
+		done <- body
+	}()
+	<-reached
+	readAudit = original
+	return func() map[string]any {
+		close(proceed)
+		return <-done
+	}
+}
+
+func auditKindsOf(body map[string]any) (kinds []string, maxSeq uint64) {
+	for _, l := range body["lines"].([]any) {
+		var e struct {
+			Kind string `json:"kind"`
+			Seq  uint64 `json:"seq"`
+		}
+		json.Unmarshal([]byte(l.(string)), &e)
+		kinds = append(kinds, e.Kind)
+		maxSeq = max(maxSeq, e.Seq)
+	}
+	return kinds, maxSeq
+}
+
+// CPR3-01: a read that begins while a change is unwritten keeps the
+// committed boundary it took, even when the change commits before the
+// file is read; the next read publishes the change.
+func TestAuditReadBegunDuringAPendingChangeKeepsItsBoundary(t *testing.T) {
+	gw := fakeGateway(t)
+	h := newHarness(t, "none", gw.Addr().String())
+	ctx := context.Background()
+	id := emergency.NewRestorationID()
+	if _, err := h.srv.Activate(ctx, h.activation(1, id, nil)); err != nil {
+		t.Fatal(err)
+	}
+	_, committedHead, _ := h.auditRead()
+	restore := failWrites(t, true, false)
+	ret := h.retirement(1, id)
+	if _, err := h.srv.Retire(ret); !errors.Is(err, ErrPending) {
+		t.Fatalf("retire: %v", err)
+	}
+	release := h.pausedAuditRead("after_seq=0")
+	restore()
+	if _, err := h.srv.Retire(ret); err != nil { // commits now
+		t.Fatal(err)
+	}
+	body := release()
+	kinds, maxSeq := auditKindsOf(body)
+	if body["state_pending"] != true || uint64(body["head_seq"].(float64)) != committedHead || maxSeq > committedHead || strings.Contains(strings.Join(kinds, ","), emergency.AuditClosure) {
+		t.Fatalf("read begun while pending: head %v pending %v max seq %d kinds %v (committed head %d)", body["head_seq"], body["state_pending"], maxSeq, kinds, committedHead)
+	}
+	kinds, head, pending := h.auditRead()
+	if pending || head <= committedHead || !strings.Contains(strings.Join(kinds, ","), emergency.AuditClosure) {
+		t.Fatalf("next read: head %d pending %v kinds %v", head, pending, kinds)
+	}
+}
+
+// Pagination: pages stop at the published head and continue from last_seq;
+// across a pending change they stop at the committed head, and the pages
+// read after the commit carry on from there without a gap.
+func TestAuditPaginationAcrossAPendingChange(t *testing.T) {
+	gw := fakeGateway(t)
+	h := newHarness(t, "none", gw.Addr().String())
+	ctx := context.Background()
+	id := emergency.NewRestorationID()
+	if _, err := h.srv.Activate(ctx, h.activation(1, id, nil)); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ { // restored connections add entries
+		c, _ := h.dial()
+		c.Close()
+	}
+	time.Sleep(200 * time.Millisecond)
+	page := func(after uint64) (uint64, uint64, bool, []string) {
+		resp := controlGet(t, h, fmt.Sprintf("/v1/audit?after_seq=%d&limit=2", after))
+		kinds, _ := auditKindsOf(resp)
+		pending, _ := resp["state_pending"].(bool)
+		return uint64(resp["last_seq"].(float64)), uint64(resp["head_seq"].(float64)), pending, kinds
+	}
+	restore := failWrites(t, true, false)
+	if _, err := h.srv.Retire(h.retirement(1, id)); !errors.Is(err, ErrPending) {
+		t.Fatalf("retire: %v", err)
+	}
+	var seen []string
+	var after, head uint64
+	for {
+		last, hd, pending, kinds := page(after)
+		if !pending {
+			t.Fatal("page while pending says not pending")
+		}
+		head = hd
+		seen = append(seen, kinds...)
+		if len(kinds) == 0 || last >= hd {
+			break
+		}
+		after = last
+	}
+	if strings.Contains(strings.Join(seen, ","), emergency.AuditClosure) || uint64(len(seen)) != head {
+		t.Fatalf("pages while pending: %d entries to head %d: %v", len(seen), head, seen)
+	}
+	restore()
+	deadline := time.Now().Add(5 * time.Second)
+	for h.srv.Status(ctx, false).StatePending && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	after = head
+	for {
+		last, hd, pending, kinds := page(after)
+		if pending {
+			t.Fatal("page after the commit says pending")
+		}
+		seen = append(seen, kinds...)
+		if len(kinds) == 0 || last >= hd {
+			head = hd
+			break
+		}
+		after = last
+	}
+	if uint64(len(seen)) != head || !strings.Contains(strings.Join(seen, ","), emergency.AuditClosure) {
+		t.Fatalf("pages after the commit: %d entries to head %d: %v", len(seen), head, seen)
+	}
+}
+
+// Status and the audit export sample their boundary atomically: under
+// concurrent retirements whose state writes fail and recover, no answer
+// carries entries beyond the head it reports, and a status that is not
+// pending never reports a head the export would withhold.
+func TestStatusAndAuditBoundariesUnderConcurrency(t *testing.T) {
+	gw := fakeGateway(t)
+	h := newHarness(t, "none", gw.Addr().String())
+	ctx := context.Background()
+	stop := make(chan struct{})
+	errs := make(chan string, 100)
+	var wg sync.WaitGroup
+	for r := 0; r < 4; r++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				res, err := http.Get("http://" + h.srv.ControlAddr().String() + "/v1/audit?after_seq=0")
+				if err != nil {
+					continue
+				}
+				var body map[string]any
+				json.NewDecoder(res.Body).Decode(&body)
+				res.Body.Close()
+				if body["lines"] == nil {
+					continue
+				}
+				if _, maxSeq := auditKindsOf(body); maxSeq > uint64(body["head_seq"].(float64)) {
+					errs <- fmt.Sprintf("export line %d beyond head %v", maxSeq, body["head_seq"])
+				}
+				st := h.srv.Status(ctx, false)
+				if !st.StatePending && st.RetiredThroughPending != 0 {
+					errs <- fmt.Sprintf("status not pending with a pending generation: %+v", st)
+				}
+			}
+		}()
+	}
+	for gen := uint64(1); gen <= 5; gen++ {
+		id := emergency.NewRestorationID()
+		if _, err := h.srv.Activate(ctx, h.activation(gen, id, nil)); err != nil {
+			t.Fatal(err)
+		}
+		restore := failWrites(t, true, false)
+		h.srv.Retire(h.retirement(gen, id))
+		time.Sleep(20 * time.Millisecond)
+		restore()
+		if _, err := h.srv.Retire(h.retirement(gen, id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	close(stop)
+	wg.Wait()
+	close(errs)
+	for e := range errs {
+		t.Error(e)
+	}
 }
