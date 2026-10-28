@@ -439,3 +439,44 @@ func TestReleaseChangeRules(t *testing.T) {
 		})
 	}
 }
+
+// Support bundles: public key documents and certificates under the secret
+// directories are not seeded as secrets (a bundle may carry them), private
+// keys and tokens are.
+func TestSecretSeedsSkipPublicMaterial(t *testing.T) {
+	p, err := LoadProfile(writeCustomerProfile(t, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := BuildPlan(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Apply(p, plan, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	l := p.Layout()
+	os.WriteFile(filepath.Join(l.SecretsClients, "agent.token"), []byte("sst_dfn_"+strings.Repeat("Q", 43)+"\n"), 0o600)
+	seeds, err := p.secretSeeds()
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, s := range seeds {
+		names[s.Name] = true
+	}
+	for _, public := range []string{"platform/frontdoor-receipt-key.json"} {
+		for n := range names {
+			if strings.HasSuffix(n, public) {
+				t.Errorf("public %s seeded as a secret", n)
+			}
+		}
+	}
+	found := false
+	for n := range names {
+		found = found || strings.HasSuffix(n, "agent.token")
+	}
+	if !found {
+		t.Errorf("token not seeded: %v", names)
+	}
+}

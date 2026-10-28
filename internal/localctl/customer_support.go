@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/drost-ai/sentry/internal/discovery"
+	"github.com/drost-ai/sentry/internal/emergency"
 	"github.com/drost-ai/sentry/internal/release"
 	"github.com/drost-ai/sentry/internal/supportscan"
 )
@@ -392,6 +393,14 @@ func (p *Profile) secretSeeds() ([]supportscan.Seed, error) {
 				}
 			}
 			if b, _ := pem.Decode(seed.Value); b != nil && strings.Contains(b.Type, "CERTIFICATE") {
+				continue
+			}
+			// A public key document (the front door receipt key the
+			// platform reconciles against) is public by definition.
+			var doc struct {
+				Format string `json:"format"`
+			}
+			if json.Unmarshal(seed.Value, &doc) == nil && doc.Format == emergency.FormatPublicKey {
 				continue
 			}
 			seeds = append(seeds, seed)

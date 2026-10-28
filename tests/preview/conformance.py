@@ -260,8 +260,10 @@ class Run:
             act, self.marker = self.agent_deny(300)
         with self.phase("verify_action"):
             state = self.wait("verification", lambda: (lambda s: s if s in ("verified", "verification_failed", "failed", "denied") else None)(self.mcp.call("sentry_get_action", {"action_id": act["action_id"]})[0]["state"]), 120, 0.3)
-            st, h, _, _ = self.ep.request("GET", self.cfg["health"], headers={self.marker: "1"})
-            st2 = self.ep.request("GET", self.cfg["health"])[0]
+            # The marked request goes to "/": health routes are protected
+            # (no control may affect them).
+            st, h, _, _ = self.ep.request("GET", "/", headers={self.marker: "1"})
+            st2 = self.ep.request("GET", "/")[0]
             self.verified_at = now()
             self.verified_action = {"action_id": act["action_id"], "state": state, "marked_request": st, "sentry_origin": h.get("sentry-origin"), "unmarked_request": st2, "verified_at": iso(self.verified_at)}
             self.require("action_verified_with_effect", state == "verified" and st == 403 and h.get("sentry-origin") == "sentry" and st2 < 500, self.verified_action)
@@ -293,10 +295,10 @@ class Run:
             act, marker = self.agent_deny(20)
             self.wait("verification", lambda: self.mcp.call("sentry_get_action", {"action_id": act["action_id"]})[0]["state"] == "verified", 120, 0.3)
             self.mcp.close()
-            denied = self.ep.request("GET", self.cfg["health"], headers={marker: "1"})[0]
+            denied = self.ep.request("GET", "/", headers={marker: "1"})[0]
             reader = self.client("install-verifier")
             end = self.wait("expiry", lambda: (lambda x: x if x["state"] in ("expired", "reverted") else None)(reader.action(act["action_id"])), 120, 1)
-            after = self.ep.request("GET", self.cfg["health"], headers={marker: "1"})[0]
+            after = self.ep.request("GET", "/", headers={marker: "1"})[0]
             self.check("control_expires_without_agent", denied == 403 and end["state"] == "expired" and after < 400, "denied %d, state %s, after expiry %d" % (denied, end["state"], after))
         # Capture, detection and escalation with no agent connected.
         with self.phase("escalation_without_agent"):
