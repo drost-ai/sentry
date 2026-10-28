@@ -72,14 +72,20 @@ func (s *Server) startControl() error {
 		writeJSON(w, http.StatusOK, map[string]any{"receipt": receipt, "status": s.Status(r.Context(), false)})
 	})
 	mux.HandleFunc("GET /v1/receipts/{id}", func(w http.ResponseWriter, r *http.Request) {
+		// Only a committed closure is published; one held in memory while
+		// its writes are retried is pending, as the retirement itself.
 		s.mu.Lock()
-		receipt, ok := s.state.Receipts[r.PathValue("id")]
+		receipt, ok := s.committed.Receipts[r.PathValue("id")]
+		_, pending := s.state.Receipts[r.PathValue("id")]
 		s.mu.Unlock()
-		if !ok {
+		switch {
+		case ok:
+			writeJSON(w, http.StatusOK, map[string]string{"receipt": receipt})
+		case pending:
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "pending", "message": "the closure is not yet durable on this front door; repeat the retirement once the state directory is writable"})
+		default:
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
-			return
 		}
-		writeJSON(w, http.StatusOK, map[string]string{"receipt": receipt})
 	})
 	mux.HandleFunc("GET /v1/audit", func(w http.ResponseWriter, r *http.Request) {
 		after, _ := strconv.ParseUint(r.URL.Query().Get("after_seq"), 10, 64)
@@ -88,19 +94,30 @@ func (s *Server) startControl() error {
 			limit = 1000
 		}
 		s.audit.flush()
-		lines, last, err := readAudit(s.auditPath, after, limit)
+		// The export stops where the committed state does: entries of a
+		// change not yet written wait for its commit.
+		s.mu.Lock()
+		holding, upTo := s.holding, s.holdSeq
+		s.mu.Unlock()
+		if !holding {
+			upTo = 0
+		}
+		lines, last, err := readAudit(s.auditPath, after, limit, upTo)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
 		seq, _, _ := s.audit.position()
+		if holding {
+			seq = upTo
+		}
 		// Lines are served as strings so the bytes the hash chain covers
 		// reach the reader unchanged.
 		out := make([]string, len(lines))
 		for i, l := range lines {
 			out[i] = string(l)
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"lines": out, "last_seq": last, "head_seq": seq})
+		writeJSON(w, http.StatusOK, map[string]any{"lines": out, "last_seq": last, "head_seq": seq, "state_pending": holding})
 	})
 	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
@@ -166,7 +183,10 @@ type Status struct {
 	AuditErrors    int64               `json:"audit_errors"`
 	// StatePending: restoration state or lifecycle audit entries are held
 	// in memory because writing them failed; they are retried each second.
-	StatePending bool `json:"state_pending,omitempty"`
+	// RetiredThrough and the audit head are the committed ones then, and
+	// RetiredThroughPending the generation retired in memory.
+	StatePending          bool   `json:"state_pending,omitempty"`
+	RetiredThroughPending uint64 `json:"retired_through_pending,omitempty"`
 }
 
 // ActiveStatus describes an open restoration.
@@ -208,8 +228,12 @@ func (s *Server) Status(ctx context.Context, probe bool) Status {
 		st.Mode = "restoration"
 		st.Active = &ActiveStatus{RestorationID: a.RestorationID, Generation: a.Generation, Destination: a.Destination, ExpiresAt: a.ExpiresAt, Connections: len(s.conns), OperatorKeyID: a.KeyID}
 	}
-	st.RetiredThrough = s.state.RetiredThrough
+	st.RetiredThrough = s.committed.RetiredThrough
+	if s.state.RetiredThrough > s.committed.RetiredThrough {
+		st.RetiredThroughPending = s.state.RetiredThrough
+	}
 	st.StatePending = s.pendingLocked()
+	holding, holdSeq, holdHash := s.holding, s.holdSeq, s.holdHash
 	now := time.Now()
 	for _, b := range s.backends {
 		st.Gateways = append(st.Gateways, GatewayStatus{Name: b.Name, Addr: b.Addr, Weight: b.Weight, Connections: b.conns.Load(), Down: b.failing || now.Before(b.downUntil), LastError: b.lastError})
@@ -226,6 +250,9 @@ func (s *Server) Status(ctx context.Context, probe bool) Status {
 	}
 	st.Counters = s.counters()
 	st.AuditHeadSeq, st.AuditHeadHash, st.AuditErrors = s.audit.position()
+	if holding {
+		st.AuditHeadSeq, st.AuditHeadHash = holdSeq, holdHash
+	}
 	return st
 }
 
@@ -267,7 +294,7 @@ func (s *Server) writeMetrics(w io.Writer) {
 	}
 	fmt.Fprintf(&b, "# TYPE sentry_frontdoor_restoration_open gauge\nsentry_frontdoor_restoration_open %d\n", open)
 	fmt.Fprintf(&b, "# TYPE sentry_frontdoor_restoration_connections gauge\nsentry_frontdoor_restoration_connections %d\n", len(s.conns))
-	fmt.Fprintf(&b, "# TYPE sentry_frontdoor_retired_generation gauge\nsentry_frontdoor_retired_generation %d\n", s.state.RetiredThrough)
+	fmt.Fprintf(&b, "# TYPE sentry_frontdoor_retired_generation gauge\nsentry_frontdoor_retired_generation %d\n", s.committed.RetiredThrough)
 	fmt.Fprintf(&b, "# TYPE sentry_frontdoor_gateway_connections_total counter\n")
 	for _, g := range s.backends {
 		fmt.Fprintf(&b, "sentry_frontdoor_gateway_connections_total{gateway=%q} %d\n", g.Name, g.conns.Load())

@@ -385,6 +385,9 @@ func printCustomerStatus(w io.Writer, st *localctl.InstallStatus) {
 	if r.Active != "" {
 		fmt.Fprintf(w, "  OPEN: %s\n", r.Active)
 	}
+	if r.StatePending != "" {
+		fmt.Fprintf(w, "  NOT YET DURABLE: %s\n", r.StatePending)
+	}
 	if r.Reconciliation != "" {
 		fmt.Fprintf(w, "  coverage-loss audit: %d entries at the front door; %s\n", r.AuditHeadSeq, r.Reconciliation)
 	}

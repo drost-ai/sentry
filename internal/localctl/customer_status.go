@@ -115,6 +115,7 @@ type StatusRestoration struct {
 	Mode                string   `json:"mode"`
 	Active              string   `json:"active,omitempty"`
 	RetiredThrough      uint64   `json:"retired_through"`
+	StatePending        string   `json:"state_pending,omitempty"`
 	AuditHeadSeq        uint64   `json:"audit_head_seq"`
 	Destination         string   `json:"destination"`
 	Reconciliation      string   `json:"platform_reconciliation"`
@@ -188,6 +189,13 @@ func CustomerStatus(p *Profile) (*InstallStatus, error) {
 			st.Traffic.FrontDoorMode = fd.Mode
 			st.Traffic.ConnectionsToGW, st.Traffic.Unavailable = fd.Counters["to_gateway"], fd.Counters["unavailable"]
 			st.Restoration = StatusRestoration{Mode: fd.Mode, RetiredThrough: fd.RetiredThrough, AuditHeadSeq: fd.AuditHeadSeq, Destination: "ready", CoverageNotRestored: []string{}}
+			if fd.StatePending {
+				st.Restoration.StatePending = "the front door's restoration state is not yet written to its state directory; it retries every second"
+				if fd.RetiredThroughPending > fd.RetiredThrough {
+					st.Restoration.StatePending += fmt.Sprintf(" (generation %d retired here, not yet committed: its closure receipt is withheld)", fd.RetiredThroughPending)
+				}
+				st.Problems = append(st.Problems, st.Restoration.StatePending+"; check the disk under the front door's state directory, then repeat drostctl emergency end")
+			}
 			if fd.Destination.ProbeError != "" {
 				st.Restoration.Destination = "not ready: " + fd.Destination.ProbeError
 				st.Problems = append(st.Problems, "restoration path not ready: "+fd.Destination.ProbeError)

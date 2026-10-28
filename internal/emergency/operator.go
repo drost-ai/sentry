@@ -45,6 +45,9 @@ type FrontDoorStatus struct {
 	Counters     map[string]int64 `json:"counters"`
 	AuditHeadSeq uint64           `json:"audit_head_seq"`
 	StatePending bool             `json:"state_pending"`
+	// RetiredThroughPending is a generation retired in memory whose state
+	// is not yet written (RetiredThrough is the committed one).
+	RetiredThroughPending uint64 `json:"retired_through_pending"`
 }
 
 // Client talks to a front door's control listener.

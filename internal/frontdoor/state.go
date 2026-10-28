@@ -72,6 +72,21 @@ func (p *persisted) addReceipt(id, receipt string) {
 	}
 }
 
+// clone copies the state, maps and slices included, so a committed copy
+// does not change with the live one.
+func (p persisted) clone() persisted {
+	c := p
+	c.UsedIDs = append([]string(nil), p.UsedIDs...)
+	c.ReceiptOrder = append([]string(nil), p.ReceiptOrder...)
+	if p.Receipts != nil {
+		c.Receipts = make(map[string]string, len(p.Receipts))
+		for k, v := range p.Receipts {
+			c.Receipts[k] = v
+		}
+	}
+	return c
+}
+
 func loadState(path string) (persisted, error) {
 	var p persisted
 	data, err := os.ReadFile(path)
@@ -301,9 +316,10 @@ func (a *auditLog) close() error {
 	return a.f.Close()
 }
 
-// readAudit returns up to limit raw lines with seq > after, read from the
-// file (so a reader gets exactly the bytes the chain hashes cover).
-func readAudit(path string, after uint64, limit int) ([]json.RawMessage, uint64, error) {
+// readAudit returns up to limit raw lines with seq > after and, when upTo
+// is not zero, seq <= upTo, read from the file (so a reader gets exactly
+// the bytes the chain hashes cover).
+func readAudit(path string, after uint64, limit int, upTo uint64) ([]json.RawMessage, uint64, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, 0, err
@@ -324,7 +340,7 @@ func readAudit(path string, after uint64, limit int) ([]json.RawMessage, uint64,
 		if head.Seq <= after {
 			continue
 		}
-		if len(out) == limit {
+		if len(out) == limit || (upTo > 0 && head.Seq > upTo) {
 			break
 		}
 		out = append(out, append(json.RawMessage(nil), line...))

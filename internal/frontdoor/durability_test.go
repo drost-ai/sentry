@@ -3,7 +3,10 @@ package frontdoor
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -306,4 +309,162 @@ func TestActivationWithoutAuditEntryNeverOpens(t *testing.T) {
 	if kinds[len(kinds)-1] != emergency.AuditActivationRefused {
 		t.Fatalf("audit %v", kinds)
 	}
+}
+
+func (h *harness) receiptRead(id string) (int, string) {
+	h.t.Helper()
+	res, err := http.Get("http://" + h.srv.ControlAddr().String() + "/v1/receipts/" + id)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var out struct {
+		Receipt string `json:"receipt"`
+	}
+	json.NewDecoder(res.Body).Decode(&out)
+	return res.StatusCode, out.Receipt
+}
+
+func (h *harness) auditRead() (kinds []string, head uint64, pending bool) {
+	h.t.Helper()
+	resp := controlGet(h.t, h, "/v1/audit?after_seq=0")
+	for _, l := range resp["lines"].([]any) {
+		var e struct {
+			Kind string `json:"kind"`
+		}
+		json.Unmarshal([]byte(l.(string)), &e)
+		kinds = append(kinds, e.Kind)
+	}
+	pending, _ = resp["state_pending"].(bool)
+	return kinds, uint64(resp["head_seq"].(float64)), pending
+}
+
+// CPR2-01: every public surface shows only committed restoration state.
+// With the audit entries written but the state file not, the receipt read
+// is pending, the audit export and the status head stop before the
+// uncommitted retirement and closure, and status reports the committed
+// retired generation with the pending one beside it. Once the retry
+// writes the state, all of them show the closure, with the same receipt
+// the repeated retirement returns.
+func TestPublicSurfacesShowOnlyCommittedRestorationState(t *testing.T) {
+	gw := fakeGateway(t)
+	h := newHarness(t, "none", gw.Addr().String())
+	ctx := context.Background()
+	id := emergency.NewRestorationID()
+	if _, err := h.srv.Activate(ctx, h.activation(1, id, nil)); err != nil {
+		t.Fatal(err)
+	}
+	_, headBefore, _ := h.auditRead()
+	restore := failWrites(t, true, false)
+	ret := h.retirement(1, id)
+	if _, err := h.srv.Retire(ret); !errors.Is(err, ErrPending) {
+		t.Fatalf("retire: %v", err)
+	}
+	if code, receipt := h.receiptRead(id); code != http.StatusServiceUnavailable || receipt != "" {
+		t.Fatalf("receipt read while pending: %d %q", code, receipt)
+	}
+	kinds, head, pending := h.auditRead()
+	if !pending || head != headBefore || strings.Contains(strings.Join(kinds, ","), emergency.AuditClosure) {
+		t.Fatalf("audit export while pending: head %d (before %d) pending %v kinds %v", head, headBefore, pending, kinds)
+	}
+	st := h.srv.Status(ctx, false)
+	if st.RetiredThrough != 0 || st.RetiredThroughPending != 1 || st.AuditHeadSeq != headBefore || !st.StatePending {
+		t.Fatalf("status while pending: %+v", st)
+	}
+	metrics := controlText(t, h, "/metrics")
+	if !strings.Contains(metrics, "sentry_frontdoor_retired_generation 0\n") {
+		t.Fatalf("metrics publish the uncommitted generation:\n%s", metrics)
+	}
+
+	restore()
+	deadline := time.Now().Add(5 * time.Second)
+	for h.srv.Status(ctx, false).StatePending && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	code, receipt := h.receiptRead(id)
+	if code != http.StatusOK || receipt == "" {
+		t.Fatalf("receipt after the retry wrote the state: %d", code)
+	}
+	if again, err := h.srv.Retire(ret); err != nil || again != receipt {
+		t.Fatalf("repeated retirement: same=%v %v", again == receipt, err)
+	}
+	kinds, head, pending = h.auditRead()
+	if pending || head <= headBefore || !strings.Contains(strings.Join(kinds, ","), emergency.AuditClosure) {
+		t.Fatalf("audit export after commit: head %d pending %v kinds %v", head, pending, kinds)
+	}
+	if st := h.srv.Status(ctx, false); st.RetiredThrough != 1 || st.RetiredThroughPending != 0 || st.StatePending {
+		t.Fatalf("status after commit: %+v", st)
+	}
+}
+
+// An expiry whose writes fail is likewise not published until written.
+func TestExpiryReceiptIsPublishedOnlyOnceWritten(t *testing.T) {
+	gw := fakeGateway(t)
+	h := newHarness(t, "none", gw.Addr().String())
+	ctx := context.Background()
+	id := emergency.NewRestorationID()
+	short := h.activation(1, id, func(a *emergency.Activation) {
+		a.IssuedAt = time.Now().Add(-59 * time.Second)
+		a.ExpiresAt = a.IssuedAt.Add(60 * time.Second)
+	})
+	if _, err := h.srv.Activate(ctx, short); err != nil {
+		t.Fatal(err)
+	}
+	restore := failWrites(t, true, true)
+	deadline := time.Now().Add(5 * time.Second)
+	for h.srv.Status(ctx, false).Mode != "sentry" && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if code, _ := h.receiptRead(id); code != http.StatusServiceUnavailable {
+		t.Fatalf("expiry receipt while unwritten: %d", code)
+	}
+	restore()
+	deadline = time.Now().Add(5 * time.Second)
+	for h.srv.Status(ctx, false).StatePending && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	code, receipt := h.receiptRead(id)
+	if cl := h.openReceipt(receipt); code != http.StatusOK || cl.Cause != emergency.CauseExpired {
+		t.Fatalf("expiry receipt after the write: %d %+v", code, cl)
+	}
+}
+
+// At start, a closure the audit log already holds is committed: a restart
+// rebuilds it from the log every time. Its receipt is published even if
+// rewriting the state file at start fails.
+func TestClosureRecordedInTheAuditLogIsPublishedAfterRestart(t *testing.T) {
+	gw := fakeGateway(t)
+	h := newHarness(t, "none", gw.Addr().String())
+	ctx := context.Background()
+	id := emergency.NewRestorationID()
+	if _, err := h.srv.Activate(ctx, h.activation(1, id, nil)); err != nil {
+		t.Fatal(err)
+	}
+	failWrites(t, true, false)
+	if _, err := h.srv.Retire(h.retirement(1, id)); !errors.Is(err, ErrPending) {
+		t.Fatalf("retire: %v", err)
+	}
+	h.srv.Close()
+	h.start() // the state file still cannot be written
+	code, receipt := h.receiptRead(id)
+	if code != http.StatusOK || h.openReceipt(receipt).RestorationID != id {
+		t.Fatalf("audit-recorded closure after restart: %d", code)
+	}
+	if st := h.srv.Status(ctx, false); st.Mode != "sentry" || st.RetiredThrough != 1 {
+		t.Fatalf("status after restart: %+v", st)
+	}
+	if kinds, _, _ := h.auditRead(); !strings.Contains(strings.Join(kinds, ","), emergency.AuditClosure) {
+		t.Fatalf("audit export after restart: %v", kinds)
+	}
+}
+
+func controlText(t *testing.T, h *harness, path string) string {
+	t.Helper()
+	res, err := http.Get("http://" + h.srv.ControlAddr().String() + path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	b, _ := io.ReadAll(res.Body)
+	return string(b)
 }

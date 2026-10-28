@@ -139,6 +139,17 @@ The E02 rules carry over unchanged:
   they are on disk (`drostctl emergency end` keeps the signed retirement
   for that). An expiry that cannot be written closes the path the same
   way and is written by the retry.
+- **What is published.** Only committed restoration state leaves the
+  front door: during operation, a change counts as committed once its
+  audit entries and the state file are both written; at start, what the
+  state file and the audit log already hold. While a change is pending,
+  `GET /v1/receipts/{id}` answers `503 pending` for its closure,
+  `GET /v1/audit` stops at the audit head before the change
+  (`state_pending: true`), and status and metrics report the committed
+  `retired_through` and audit head, with the generation retired in memory
+  as `retired_through_pending`. `drostctl install status` lists the
+  pending state as a problem. Once the retry writes it, every surface
+  shows the closure, with the receipt the repeated retirement returns.
 - **Restart rule.** At start an activation in the state file resumes only
   if the audit log holds its `activation_accepted` entry and no
   `retirement_accepted` or `closure` at or above its generation. So a
@@ -174,8 +185,8 @@ retirements are signed; reads hold no secret.
 | `GET /v1/status[?probe=1]` | `drost.sentry.frontdoor-status.v1`: mode (`sentry` or `restoration`), the open restoration, `retired_through`, the receipt public key, gateways (weights, connections, last dial error), the destination (with `probe=1`: the certificate it presents and whether its client authentication holds), counters, audit head, `state_pending` |
 | `POST /v1/activations` `{"activation": …}` | 200 opened (or already open with this token), 403 refused with the reason, 409 another restoration is open |
 | `POST /v1/retirements` `{"retirement": …}` | 200 with the closure receipt, 403 refused, 503 `pending` (closed here, not yet on disk: repeat it) |
-| `GET /v1/receipts/{restoration_id}` | The stored receipt |
-| `GET /v1/audit?after_seq=N&limit=M` | Audit lines as strings, byte-exact |
+| `GET /v1/receipts/{restoration_id}` | The committed receipt; 503 `pending` while its closure is not yet written; 404 unknown |
+| `GET /v1/audit?after_seq=N&limit=M` | Audit lines as strings, byte-exact, up to the committed head (`state_pending` when entries of an unwritten change are held back) |
 | `GET /metrics` | Prometheus text; labels are configured gateway names only |
 | `GET /healthz` | Liveness for the Compose health check (`sentry-frontdoor health`) |
 
