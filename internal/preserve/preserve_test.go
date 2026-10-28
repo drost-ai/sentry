@@ -146,6 +146,7 @@ func (e *env) open() {
 	st.SetPreservedReader(preserve.NewReader(st, e.reader, e.pkeys))
 	e.ing = ingest.New(st, nil)
 	e.ing.AddExtender(ar.Extend)
+	e.ing.AddExtender(retention.Extend)
 	if _, err := st.RegisterEpoch(e.binding, e.epoch); err != nil {
 		e.t.Fatal(err)
 	}

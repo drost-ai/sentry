@@ -741,6 +741,20 @@ hold `evidence.hold`; nobody else may administer retention.
    checks the record's protection: holds, preservation claims (E03 SC-11)
    and `pending`/`overdue` archive state defer it, and deferred records are
    revisited with a rotating cursor.
+   - **Policy changes.** Each dispatch transaction re-reads the target's
+     current policy. A disabled policy, or a record no longer old enough
+     under the current revision, cancels the planned intent
+     (`superseded at dispatch: …`); a later revision plans the record
+     again. A dispatched intent records the authorizing revision and is
+     past the boundary: disabling retention does not undo it, and its file
+     removal still finishes. While retention is disabled no new segment
+     deletion starts; the segment check waits.
+   - **Late arrivals.** The ingest extender (`retention.Extend`) compares a
+     new record's time index key with the furthest key any cursor reached
+     for its target (`retention_frontier`). A record behind it (a delayed
+     spool replay, a backfill) joins the deferred set, so the next pass
+     plans it once it is eligible and unprotected. Observation times are
+     kept as the producer recorded them.
 
    | Phase | Dispatch transaction | Then |
    | --- | --- | --- |
@@ -790,6 +804,17 @@ Tests:
   visible; lifecycle and versioning drift refuse plans.
 - `TestPublicRetentionAndHolds`: the public flow with role separation,
   audited `evidence_expired` reads and a derived-expiry 410.
+- `TestLeadE03RetentionHonorsPolicyChangeBeforeDispatch`,
+  `TestPolicyChangeBeforeDerivedDispatch`,
+  `TestResumedPlannedWorkFollowsTheCurrentPolicy`: disabling or extending
+  a policy after planning cancels raw and derived intents, including ones
+  resumed after a restart; a later revision plans them again.
+- `TestDispatchedDeletionFinishesAfterPolicyChange`,
+  `TestSegmentDeletionWaitsWhileRetentionIsDisabled`: the dispatched
+  boundary, and segment deletion waiting for an enabled policy.
+- `TestLeadE03RetentionIncludesLateObservations`, `TestLateSpoolReplayExpires`:
+  records delivered after planning passed their observation time expire,
+  on a forward-only clock, through the single and batch commit paths.
 
 All run on bbolt and PostgreSQL.
 

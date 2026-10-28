@@ -152,6 +152,7 @@ func (e *env) open() {
 	st.SetColdReader(archive.NewCold(st, e.reader, e.kp))
 	e.ing = ingest.New(st, nil)
 	e.ing.AddExtender(ar.Extend)
+	e.ing.AddExtender(retention.Extend)
 	if _, err := st.RegisterEpoch(e.binding, e.epoch); err != nil {
 		e.t.Fatal(err)
 	}
@@ -188,9 +189,20 @@ func sum(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:
 func (e *env) commit(uri string, body []byte) string {
 	e.t.Helper()
 	e.seq++
-	at := e.now()
+	rec := e.stage(e.binding, e.epoch, e.seq, e.now(), uri, body)
+	receipt, err := e.st.CommitRecord(e.binding, rec, e.ing.Project)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return receipt.EvidenceID
+}
+
+// stage stages the body of a record of producer b observed at at and
+// returns the record.
+func (e *env) stage(b store.ProducerBinding, epoch string, seq uint64, at time.Time, uri string, body []byte) *contract.ProducerRecord {
+	e.t.Helper()
 	rec := &contract.ProducerRecord{
-		Format: contract.FormatProducerRecord, Identity: contract.EvidenceIdentity{Installation: inst, Target: "demo-web", Producer: "gw-1", Epoch: e.epoch, Sequence: e.seq},
+		Format: contract.FormatProducerRecord, Identity: contract.EvidenceIdentity{Installation: inst, Target: b.Target, Producer: b.Producer, Epoch: epoch, Sequence: seq},
 		Kind: contract.KindHTTPTransaction, CapturePolicy: contract.CapturePolicyRef{Profile: "semantic_full", FailurePolicy: contract.CaptureAvailabilityPreferred, Digest: strings.Repeat("0", 64)},
 		ObservedAt: at, CompletedAt: at, SealedAt: at, Completeness: contract.Completeness{Status: contract.CompletenessComplete},
 		HTTP: &contract.HTTPTransaction{
@@ -203,14 +215,10 @@ func (e *env) commit(uri string, body []byte) string {
 		},
 		Blobs: []contract.BlobRef{{Part: contract.PartRequestBody, SHA256: sum(body), Size: int64(len(body))}},
 	}
-	if _, err := e.st.StageBlob(e.binding, e.epoch, e.seq, contract.PartRequestBody, sum(body), bytes.NewReader(body)); err != nil {
+	if _, err := e.st.StageBlob(b, epoch, seq, contract.PartRequestBody, sum(body), bytes.NewReader(body)); err != nil {
 		e.t.Fatal(err)
 	}
-	receipt, err := e.st.CommitRecord(e.binding, rec, e.ing.Project)
-	if err != nil {
-		e.t.Fatal(err)
-	}
-	return receipt.EvidenceID
+	return rec
 }
 
 // archiveAll seals and commits everything queued.

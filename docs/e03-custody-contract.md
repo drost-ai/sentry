@@ -507,15 +507,30 @@ Deletion runs in three steps:
    committed in one transaction that checks holds, preservation claims and
    pending archive state.
 2. **Dispatch.** The intent is marked `dispatched` before the irreversible
-   operation starts.
+   operation starts. The dispatching transaction re-checks the protections
+   and the target's current policy revision: deletion must still be
+   enabled, and the record must still be old enough under that revision's
+   period for the phase. Otherwise the intent is `cancelled` with the
+   reason, and the record is planned again if a later revision makes it
+   eligible. A dispatched intent records the revision that authorized it.
 3. **Complete.** The object, version or file is removed and the intent is
    marked `done`, or `blocked` with the provider's reason (locked, denied,
    lifecycle conflict).
 
-A hold or preservation claim committed before dispatch cancels the intent.
-A hold requested after dispatch is answered `too_late` with the intent ID,
-or reports the true final result once the deletion completes. A hold is
-never reported as protecting bytes that are already gone.
+A hold, preservation claim or policy revision committed before dispatch
+cancels the intent. A hold requested after dispatch is answered `too_late`
+with the intent ID, or reports the true final result once the deletion
+completes. A hold is never reported as protecting bytes that are already
+gone. A policy revision, including one that disables deletion, does not
+undo a dispatched deletion: its tombstone is committed, and its file or
+version removal finishes. The policy's `status.dispatched` counts those
+still finishing. A new archive segment deletion starts only while a policy
+enables deletion; until then its check waits.
+
+Eligibility is by observation time, whatever the arrival order. A record
+committed after planning passed its observation time (a delayed spool
+replay or backfill) is queued for the next pass at ingestion, and expires
+like any other record.
 
 ### 10.3 Preservation
 

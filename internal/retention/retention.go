@@ -11,13 +11,20 @@
 // Every deletion is a durable intent that moves planned -> dispatched ->
 // done (or blocked, with the provider's reason). Planning checks holds,
 // preservation claims and pending archive state in one transaction; the
-// dispatch transaction checks them again and commits the catalog tombstone
-// with the dispatched state, so a hold committed before dispatch cancels
-// the intent, and a hold requested after it is answered too_late with the
-// intent's true state. Only after dispatch are files and object versions
-// removed; a reader holding a blob file postpones its removal, and a
-// locked or denied object version leaves the intent blocked (retried),
-// never reported done.
+// dispatch transaction checks them again, together with the target's
+// current policy (still enabled, and the record old enough under it), and
+// commits the catalog tombstone with the dispatched state. A hold or a
+// policy change committed before dispatch cancels the intent; a hold
+// requested after it is answered too_late with the intent's true state,
+// and a policy change no longer stops it. Only after dispatch are files
+// and object versions removed; a reader holding a blob file postpones its
+// removal, and a locked or denied object version leaves the intent blocked
+// (retried), never reported done.
+//
+// Planning walks a target's observation time index with a cursor per
+// policy revision. A record that arrives after a cursor passed its
+// observation time (a delayed spool replay, a backfill) joins the deferred
+// set at ingestion (Extend), so it is planned like any other.
 package retention
 
 import (
@@ -52,6 +59,7 @@ const (
 	bucketIntents   = "deletion_intents"           // intent ID -> Intent
 	bucketIntentOf  = "deletion_intent_of"         // kind \x00 subject -> intent ID
 	bucketCursors   = "retention_cursors"          // target \x00 phase \x00 revision -> index key
+	bucketFrontier  = "retention_frontier"         // target \x00 phase -> furthest index key any cursor reached
 	bucketDeferred  = "retention_deferred"         // target \x00 phase \x00 evidence ID -> nil
 	bucketClaims    = "preservation_claims"        // evidence ID \x00 claim -> nil (SC-11)
 	bucketMarks     = "preserved_marks"            // evidence ID -> nil (derived history kept)
@@ -706,8 +714,21 @@ func (s *Service) pass(ctx context.Context, lease work.Lease, target string) (bo
 	}); err != nil {
 		return false, err
 	}
-	if pol == nil || !pol.Enabled {
+	if pol == nil {
 		return false, nil
+	}
+	if !pol.Enabled {
+		// Nothing new is planned. Planned intents are cancelled at their
+		// dispatch check; deletions already dispatched finish.
+		more := false
+		for _, phase := range []string{KindRaw, KindDerived} {
+			full, err := s.dispatchPlanned(ctx, lease, target, phase)
+			if err != nil {
+				return false, err
+			}
+			more = more || full
+		}
+		return more, nil
 	}
 	now := s.st.Now()
 	more := false
@@ -729,9 +750,11 @@ func (s *Service) pass(ctx context.Context, lease work.Lease, target string) (bo
 				return false, err
 			}
 		}
-		if err := s.dispatchPlanned(ctx, lease, pol, phase); err != nil {
+		full, err = s.dispatchPlanned(ctx, lease, target, phase)
+		if err != nil {
 			return false, err
 		}
+		more = more || full
 	}
 	return more, nil
 }
@@ -765,12 +788,39 @@ func (s *Service) planPhase(lease work.Lease, pol *contract.RetentionPolicy, pha
 		if err != nil {
 			return err
 		}
-		if last != after {
-			return tx.PutRaw(bucketCursors, ck, []byte(last))
+		if last == after {
+			return nil
+		}
+		if err := tx.PutRaw(bucketCursors, ck, []byte(last)); err != nil {
+			return err
+		}
+		fk := pol.Target + "\x00" + phase
+		if last > string(tx.GetRaw(bucketFrontier, fk)) {
+			return tx.PutRaw(bucketFrontier, fk, []byte(last))
 		}
 		return nil
 	})
 	return full, err
+}
+
+// Extend is the ingest projection extender. A record whose observation
+// time sorts at or before the furthest point any planning cursor reached
+// for its target arrived late (a delayed spool replay, a backfill): no
+// cursor will visit it, so it joins the phase's deferred set, which every
+// pass revisits, and is planned once it is eligible and unprotected. A
+// record behind the current revision's cursor is already eligible under
+// that revision: the cursor only passes entries at or before its cut.
+func Extend(tx *store.Tx, rec *contract.ProducerRecord, evidenceID string, _ contract.TargetConfig, _ *contract.Observation) error {
+	key := rec.Identity.Target + "\x00" + store.TimeKey(rec.ObservedAt) + "\x00" + evidenceID
+	for _, phase := range []string{KindRaw, KindDerived} {
+		fk := rec.Identity.Target + "\x00" + phase
+		if f := tx.GetRaw(bucketFrontier, fk); f != nil && key <= string(f) {
+			if err := tx.PutRaw(bucketDeferred, fk+"\x00"+evidenceID, []byte("late_arrival")); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // planRecord plans one record's deletion step, or defers it.
@@ -858,11 +908,11 @@ func (s *Service) revisitDeferred(lease work.Lease, pol *contract.RetentionPolic
 }
 
 // dispatchPlanned dispatches the target's planned (and finishes its
-// dispatched) intents of a phase, oldest first.
-func (s *Service) dispatchPlanned(ctx context.Context, lease work.Lease, pol *contract.RetentionPolicy, phase string) error {
+// dispatched) intents of a phase, oldest first. full reports a full batch.
+func (s *Service) dispatchPlanned(ctx context.Context, lease work.Lease, target, phase string) (bool, error) {
 	var pending []Intent
 	if err := s.st.View(func(tx *store.Tx) error {
-		return tx.ForEach(bucketActive, pol.Target+"\x00"+phase+"\x00", "", func(k string, _ []byte) error {
+		return tx.ForEach(bucketActive, target+"\x00"+phase+"\x00", "", func(k string, _ []byte) error {
 			var in Intent
 			if _, err := tx.Get(bucketIntents, k[strings.LastIndexByte(k, 0)+1:], &in); err != nil {
 				return err
@@ -874,28 +924,64 @@ func (s *Service) dispatchPlanned(ctx context.Context, lease work.Lease, pol *co
 			return nil
 		})
 	}); err != nil {
-		return err
+		return false, err
 	}
 	sort.Slice(pending, func(i, j int) bool { return pending[i].CreatedAt.Before(pending[j].CreatedAt) })
 	for _, in := range pending {
 		var err error
 		if phase == KindRaw {
-			err = s.dispatchRaw(lease, pol, in)
+			err = s.dispatchRaw(lease, in)
 		} else {
-			err = s.dispatchDerived(lease, pol, in)
+			err = s.dispatchDerived(lease, in)
 		}
 		if err != nil {
-			return err
+			return false, err
 		}
 	}
-	return nil
+	return len(pending) == passBatch, nil
 }
 
 var errCancelled = errors.New("intent cancelled")
 
+// authorize revalidates a planned intent in the transaction that would
+// dispatch it: the target's current policy must still enable deletion and
+// the record must be old enough under that policy's period for the
+// intent's phase. It returns the authorizing policy, or why the intent is
+// stale. A stale intent's record is ahead of the current revision's
+// cursor (it is not yet eligible, or a later revision starts its own
+// cursor), so it is planned again once it becomes eligible.
+func (s *Service) authorize(tx *store.Tx, in *Intent) (*contract.RetentionPolicy, string, error) {
+	pol, err := policyOf(tx, in.Target)
+	if err != nil {
+		return nil, "", err
+	}
+	if pol == nil || !pol.Enabled {
+		return nil, "retention was disabled before dispatch", nil
+	}
+	period := pol.RawSeconds
+	if in.Kind == KindDerived {
+		period = pol.DerivedSeconds
+	}
+	f, err := tx.RecordFacts(in.Subject)
+	if err != nil {
+		return nil, "", err
+	}
+	if !f.Found || f.ObservedAt.After(s.st.Now().Add(-time.Duration(period)*time.Second)) {
+		return nil, fmt.Sprintf("not eligible under policy revision %d", pol.Revision), nil
+	}
+	return pol, "", nil
+}
+
+// cancelStale cancels a planned intent that its target's current policy
+// no longer authorizes.
+func cancelStale(tx *store.Tx, in *Intent, why string) error {
+	in.State, in.Reason = contract.IntentCancelled, "superseded at dispatch: "+why
+	return putIntent(tx, in, contract.IntentPlanned)
+}
+
 // dispatchRaw commits the raw tombstone with the dispatched state, then
 // removes the blob files (readers postpone it) and marks the intent done.
-func (s *Service) dispatchRaw(lease work.Lease, pol *contract.RetentionPolicy, in Intent) error {
+func (s *Service) dispatchRaw(lease work.Lease, in Intent) error {
 	if in.State == contract.IntentPlanned {
 		err := s.st.Update(func(tx *store.Tx) error {
 			if err := lease.Check(tx); err != nil {
@@ -908,6 +994,13 @@ func (s *Service) dispatchRaw(lease work.Lease, pol *contract.RetentionPolicy, i
 			if cur == nil || cur.ID != in.ID || cur.State != contract.IntentPlanned {
 				return errCancelled
 			}
+			pol, stale, err := s.authorize(tx, cur)
+			if err != nil {
+				return err
+			}
+			if stale != "" {
+				return cancelStale(tx, cur, stale)
+			}
 			why, err := s.blocker(tx, in.Subject)
 			if err != nil {
 				return err
@@ -917,13 +1010,13 @@ func (s *Service) dispatchRaw(lease work.Lease, pol *contract.RetentionPolicy, i
 				if err := putIntent(tx, cur, contract.IntentPlanned); err != nil {
 					return err
 				}
-				return tx.PutRaw(bucketDeferred, pol.Target+"\x00"+KindRaw+"\x00"+in.Subject, []byte(why))
+				return tx.PutRaw(bucketDeferred, in.Target+"\x00"+KindRaw+"\x00"+in.Subject, []byte(why))
 			}
 			blobs, err := tx.ExpireRaw(in.Subject, fmt.Sprintf("retention policy %s revision %d", pol.Target, pol.Revision))
 			if err != nil {
 				return err
 			}
-			cur.State, cur.Blobs = contract.IntentDispatched, blobs
+			cur.State, cur.Blobs, cur.Policy = contract.IntentDispatched, blobs, pol.Revision
 			if err := putIntent(tx, cur, contract.IntentPlanned); err != nil {
 				return err
 			}
@@ -981,7 +1074,7 @@ func (s *Service) custodyExpired(tx *store.Tx, evidenceID string) error {
 
 // dispatchDerived removes a raw-expired record's projections in one
 // transaction that also marks the intent done.
-func (s *Service) dispatchDerived(lease work.Lease, pol *contract.RetentionPolicy, in Intent) error {
+func (s *Service) dispatchDerived(lease work.Lease, in Intent) error {
 	return s.st.Update(func(tx *store.Tx) error {
 		if err := lease.Check(tx); err != nil {
 			return err
@@ -989,6 +1082,13 @@ func (s *Service) dispatchDerived(lease work.Lease, pol *contract.RetentionPolic
 		cur, err := intentOf(tx, KindDerived, in.Subject)
 		if err != nil || cur == nil || cur.ID != in.ID || cur.State != contract.IntentPlanned {
 			return err
+		}
+		pol, stale, err := s.authorize(tx, cur)
+		if err != nil {
+			return err
+		}
+		if stale != "" {
+			return cancelStale(tx, cur, stale)
 		}
 		why, err := s.blockerFor(tx, in.Subject, KindDerived)
 		if err != nil {
@@ -999,7 +1099,7 @@ func (s *Service) dispatchDerived(lease work.Lease, pol *contract.RetentionPolic
 			if err := putIntent(tx, cur, contract.IntentPlanned); err != nil {
 				return err
 			}
-			return tx.PutRaw(bucketDeferred, pol.Target+"\x00"+KindDerived+"\x00"+in.Subject, []byte(why))
+			return tx.PutRaw(bucketDeferred, in.Target+"\x00"+KindDerived+"\x00"+in.Subject, []byte(why))
 		}
 		if err := features.Delete(tx, in.Subject); err != nil {
 			return err
@@ -1010,20 +1110,22 @@ func (s *Service) dispatchDerived(lease work.Lease, pol *contract.RetentionPolic
 		if err := tx.ExpireDerived(in.Subject, fmt.Sprintf("retention policy %s revision %d", pol.Target, pol.Revision)); err != nil {
 			return err
 		}
-		cur.State = contract.IntentDone
+		cur.State, cur.Policy = contract.IntentDone, pol.Revision
 		return putIntent(tx, cur, contract.IntentPlanned)
 	})
 }
 
 // segment deletes a committed segment's exact object and manifest versions
 // once every record in it is raw-expired and none is held or preserved.
+// A new segment deletion needs the target's policy to enable deletion
+// (while it does not, the check waits); one already dispatched finishes.
 // done reports that the item needs no further attempt.
 func (s *Service) segment(ctx context.Context, lease work.Lease, segID string) (bool, error) {
 	var seg *archive.Segment
 	var in *Intent
-	eligible := true
+	eligible, waiting := true, false
 	err := s.st.Update(func(tx *store.Tx) error {
-		eligible = true
+		eligible, waiting = true, false
 		if err := lease.Check(tx); err != nil {
 			return err
 		}
@@ -1041,8 +1143,9 @@ func (s *Service) segment(ctx context.Context, lease work.Lease, segID string) (
 		if err != nil {
 			return err
 		}
-		if pol == nil || !pol.Enabled {
-			eligible = false
+		resume := in != nil && (in.State == contract.IntentDispatched || in.State == contract.IntentBlocked)
+		if !resume && (pol == nil || !pol.Enabled) {
+			eligible, waiting = false, true
 			return nil
 		}
 		for _, ev := range seg.Entries {
@@ -1060,7 +1163,7 @@ func (s *Service) segment(ctx context.Context, lease work.Lease, segID string) (
 			}
 		}
 		prev := ""
-		if in == nil || in.State == contract.IntentCancelled {
+		if !resume {
 			in = &Intent{ID: contract.NewID("dl"), Kind: KindSegment, Target: seg.Target, Subject: segID, Policy: pol.Revision, CreatedAt: s.st.Now()}
 		} else {
 			prev = in.State
@@ -1070,8 +1173,11 @@ func (s *Service) segment(ctx context.Context, lease work.Lease, segID string) (
 		in.State = contract.IntentDispatched
 		return putIntent(tx, in, prev)
 	})
-	if err != nil || seg == nil || !eligible || in == nil || in.State == contract.IntentDone {
-		return true, err
+	if err != nil || waiting {
+		return !waiting, err
+	}
+	if seg == nil || !eligible || in == nil || in.State == contract.IntentDone {
+		return true, nil
 	}
 	reason := ""
 	if s.arch == nil || s.arch.Deleter == nil {

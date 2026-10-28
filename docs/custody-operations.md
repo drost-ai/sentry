@@ -118,6 +118,10 @@ Then:
 - **Holds** (`POST /v1/holds`) protect records. A hold placed after a
   deletion was dispatched says `too_late`; it never claims to protect
   bytes that are gone.
+- **Changing or disabling a policy** (plan and apply a new revision)
+  cancels deletions that were planned but not dispatched. Deletions
+  already dispatched still finish: `status.dispatched` in
+  `GET /v1/retention/policies/{target}` counts them.
 - **Preservation** (`POST /v1/preservation/jobs`) copies an incident's or
   an action's evidence under the preservation key. Routine expiry then
   removes only the routine copies.
