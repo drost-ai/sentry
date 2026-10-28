@@ -238,3 +238,52 @@ func TestCustomerProfileValidation(t *testing.T) {
 		t.Fatalf("override section: %v", err)
 	}
 }
+
+// E04-A22/A23: release changes follow declared paths; a catalog schema
+// downgrade is refused before anything runs.
+func TestReleaseChangeRules(t *testing.T) {
+	path := writeCustomerProfile(t, nil)
+	p, err := LoadProfile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := p.release()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := r.Verified.Manifest
+	cases := []struct {
+		name    string
+		from    AppliedRelease
+		upgrade []string
+		kind    string
+		err     string
+	}{
+		{"upgrade", AppliedRelease{Version: "0.4.0-test.0", ManifestSHA256: "x"}, []string{"0.4.0-test.0"}, "upgrade", ""},
+		{"rollback", AppliedRelease{Version: "0.4.0-test.2", ManifestSHA256: "x", UpgradeFrom: []string{"0.4.0-test.1"}}, nil, "rollback", ""},
+		{"no path", AppliedRelease{Version: "0.3.0", ManifestSHA256: "x"}, nil, "", "does not declare an upgrade path"},
+		{"schema downgrade", AppliedRelease{Version: "0.4.0-test.2", ManifestSHA256: "x", UpgradeFrom: []string{"0.4.0-test.1"}, BboltSchema: m.Compatibility.BboltSchema + 1}, nil, "", "cannot downgrade the catalog"},
+		{"same release", AppliedRelease{Version: m.Version, ManifestSHA256: r.Verified.Digest}, nil, "none", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m.Compatibility.UpgradeFrom = tc.upgrade
+			from := tc.from
+			ch, err := p.releaseChange(&Checkpoints{Release: &from})
+			switch {
+			case tc.err != "":
+				if err == nil || !strings.Contains(err.Error(), tc.err) {
+					t.Fatalf("err %v, want %q", err, tc.err)
+				}
+			case tc.kind == "none":
+				if err != nil || ch != nil {
+					t.Fatalf("same release: %+v %v", ch, err)
+				}
+			default:
+				if err != nil || ch == nil || ch.Kind != tc.kind {
+					t.Fatalf("change %+v %v", ch, err)
+				}
+			}
+		})
+	}
+}
