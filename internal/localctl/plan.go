@@ -124,6 +124,9 @@ func (p *Profile) PlatformConfig() map[string]any {
 		if p.releaseReads(platformFeatureFrontDoors) {
 			cfg["frontdoors"] = []map[string]any{{"target": p.Target.ID, "installation": p.Installation, "receipt_key_file": "../secrets/platform/frontdoor-receipt-key.json"}}
 		}
+		if p.Customer.TLS.ClientAuth == "require" && p.releaseReads(platformFeatureProbeClient) {
+			cfg["probe_client_cert_file"], cfg["probe_client_key_file"] = "../secrets/platform/probe-client.crt", "../secrets/platform/probe-client.key"
+		}
 	}
 	return cfg
 }

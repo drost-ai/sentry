@@ -101,8 +101,14 @@ type CustomerTLS struct {
 	CAFile       string `json:"ca_file,omitempty"`
 	ClientAuth   string `json:"client_auth"`
 	ClientCAFile string `json:"client_ca_file,omitempty"`
-	MinVersion   string `json:"min_version"`
-	HTTP2        bool   `json:"http2"`
+	// ProbeClientCertFile and ProbeClientKeyFile (source files with
+	// client_auth require) are a client certificate the client CA
+	// accepts, which Sentry's independent verification probes present.
+	// local_ca issues one.
+	ProbeClientCertFile string `json:"probe_client_cert_file,omitempty"`
+	ProbeClientKeyFile  string `json:"probe_client_key_file,omitempty"`
+	MinVersion          string `json:"min_version"`
+	HTTP2               bool   `json:"http2"`
 }
 
 // CustomerGateway configures the gateway.
@@ -348,6 +354,28 @@ func (p *Profile) validateCustomer() []error {
 	default:
 		add("tls.client_auth must be none, request or require (declare what the application requires today)")
 	}
+	probe := t.ProbeClientCertFile != "" || t.ProbeClientKeyFile != ""
+	switch {
+	case t.Source == TLSFiles && t.ClientAuth == "require":
+		// Independent verification of every control is a request through
+		// the client path: without a certificate it is refused.
+		for name, f := range map[string]string{"probe_client_cert_file": t.ProbeClientCertFile, "probe_client_key_file": t.ProbeClientKeyFile} {
+			if f == "" {
+				add("tls.%s is required with client_auth require: Sentry's verification probes present it (a client certificate tls.client_ca_file accepts)", name)
+			} else if _, err := os.Stat(p.Resolve(f)); err != nil {
+				add("tls.%s: %v", name, err)
+			}
+		}
+		if t.ProbeClientKeyFile != "" {
+			if info, err := os.Stat(p.Resolve(t.ProbeClientKeyFile)); err == nil && info.Mode().Perm()&0o077 != 0 {
+				add("tls.probe_client_key_file must be readable by its owner only (chmod 600)")
+			}
+		}
+	case probe && t.Source == TLSLocalCA:
+		add("tls.source local_ca issues the probe client certificate; remove probe_client_cert_file and probe_client_key_file")
+	case probe:
+		add("tls.probe_client_cert_file and probe_client_key_file apply only with client_auth require")
+	}
 	if t.MinVersion != "1.2" && t.MinVersion != "1.3" {
 		add("tls.min_version must be 1.2 or 1.3")
 	}
@@ -385,6 +413,11 @@ func (l Layout) frontDoorKey() string    { return filepath.Join(l.edgeKeys(), "f
 func (l Layout) frontDoorPublic() string { return filepath.Join(l.Root, "frontdoor-receipt-key.json") }
 func (l Layout) edgeComposeFile() string { return filepath.Join(l.edgeRoot(), "compose.json") }
 func (l Layout) customerProbeCA() string { return filepath.Join(l.SecretsPlatform, "probe-ca.pem") }
+
+// probeClientCert and probeClientKey are the client certificate the
+// platform's verification probes present (client_auth require).
+func (l Layout) probeClientCert() string { return filepath.Join(l.SecretsPlatform, "probe-client.crt") }
+func (l Layout) probeClientKey() string  { return filepath.Join(l.SecretsPlatform, "probe-client.key") }
 
 // platformFrontDoorKey is the platform's copy of the front door receipt
 // public key, in the directory mounted into the platform container.

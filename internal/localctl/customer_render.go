@@ -27,9 +27,12 @@ type customerRelease struct {
 	Edge     release.Artifact
 }
 
-// platformFeatureFrontDoors is the platform configuration field naming the
-// front door receipt key (platform.ConfigFeatureFrontDoors).
-const platformFeatureFrontDoors = "frontdoors"
+// Optional platform configuration fields drostctl renders only for a
+// release whose platform reads them (platform.ConfigFeature*).
+const (
+	platformFeatureFrontDoors  = "frontdoors"
+	platformFeatureProbeClient = "probe_client_certificate"
+)
 
 // releaseReads reports whether the installation's release lists an
 // optional platform configuration field.
@@ -43,7 +46,7 @@ func (p *Profile) releaseReads(feature string) bool {
 func (p *Profile) platformInputsDigest() string {
 	l := p.Layout()
 	h := sha256.New()
-	for _, f := range []string{filepath.Join(l.Config, "platform.json"), l.platformFrontDoorKey()} {
+	for _, f := range []string{filepath.Join(l.Config, "platform.json"), l.platformFrontDoorKey(), l.probeClientCert(), l.probeClientKey()} {
 		d, _ := fileDigest(f)
 		h.Write([]byte(d + "\n"))
 	}
@@ -391,6 +394,13 @@ func (p *Profile) customerFiles(files map[string][]byte) {
 		if data, err := os.ReadFile(ca); err == nil {
 			files[l.customerProbeCA()] = data
 		}
+		if t := p.Customer.TLS; t.ClientAuth == "require" {
+			for src, dst := range map[string]string{t.ProbeClientCertFile: l.probeClientCert(), t.ProbeClientKeyFile: l.probeClientKey()} {
+				if data, err := os.ReadFile(p.Resolve(src)); err == nil {
+					files[dst] = data
+				}
+			}
+		}
 	}
 	files[l.frontDoorKey()] = nil
 	// The live TLS directory both terminators mount: copies of the source
@@ -463,7 +473,11 @@ func (p *Profile) customerArtifactDigests() (map[string]string, error) {
 		out[map[bool]string{false: "compose-edge-prepared", true: "compose-edge-cutover"}[cutover]] = sha256Hex(m)
 	}
 	cert, key, ca, clientCA := p.customerTLSPaths()
-	for name, f := range map[string]string{"tls_certificate": cert, "tls_key": key, "tls_ca": ca, "tls_client_ca": clientCA} {
+	tlsFiles := map[string]string{"tls_certificate": cert, "tls_key": key, "tls_ca": ca, "tls_client_ca": clientCA}
+	if t := p.Customer.TLS; t.Source == TLSFiles && t.ClientAuth == "require" {
+		tlsFiles["tls_probe_client_certificate"], tlsFiles["tls_probe_client_key"] = p.Resolve(t.ProbeClientCertFile), p.Resolve(t.ProbeClientKeyFile)
+	}
+	for name, f := range tlsFiles {
 		if f == "" {
 			continue
 		}

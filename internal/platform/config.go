@@ -20,13 +20,17 @@ import (
 // ConfigFormat identifies a platform configuration file.
 const ConfigFormat = "drost.sentry.platform-config.v1"
 
-// ConfigFeatureFrontDoors names the optional frontdoors field (E04).
-const ConfigFeatureFrontDoors = "frontdoors"
+// Optional configuration fields added after the format's first release
+// (E04): frontdoors, and probe_client_cert_file with
+// probe_client_key_file.
+const (
+	ConfigFeatureFrontDoors  = "frontdoors"
+	ConfigFeatureProbeClient = "probe_client_certificate"
+)
 
-// ConfigFeatures are the optional configuration fields added after the
-// format's first release that this platform reads; release manifests list
-// them (compatibility.platform_config_features).
-var ConfigFeatures = []string{ConfigFeatureFrontDoors}
+// ConfigFeatures are the optional configuration fields this platform
+// reads; release manifests list them (compatibility.platform_config_features).
+var ConfigFeatures = []string{ConfigFeatureFrontDoors, ConfigFeatureProbeClient}
 
 // Config is the platform process configuration. Relative paths resolve
 // against the configuration file's directory.
@@ -47,7 +51,12 @@ type Config struct {
 	FrontDoors []FrontDoorConfig `json:"frontdoors,omitempty"`
 	// ProbeCAFile replaces the system roots for verification probes to
 	// https gateway listeners (verification is never disabled).
-	ProbeCAFile            string     `json:"probe_ca_file,omitempty"`
+	ProbeCAFile string `json:"probe_ca_file,omitempty"`
+	// ProbeClientCertFile and ProbeClientKeyFile (E04) are the client
+	// certificate verification probes present to a listener that requires
+	// one (client_auth require).
+	ProbeClientCertFile    string     `json:"probe_client_cert_file,omitempty"`
+	ProbeClientKeyFile     string     `json:"probe_client_key_file,omitempty"`
 	TLS                    *TLSConfig `json:"tls,omitempty"`
 	AllowNonLoopbackListen bool       `json:"allow_non_loopback_listen,omitempty"`
 	AdminAllowNonLoopback  bool       `json:"admin_allow_non_loopback,omitempty"`
@@ -118,6 +127,9 @@ func (c *Config) Validate() error {
 		if err := c.Archive.validate(); err != nil {
 			return err
 		}
+	}
+	if (c.ProbeClientCertFile == "") != (c.ProbeClientKeyFile == "") {
+		return errors.New("probe_client_cert_file and probe_client_key_file go together")
 	}
 	seen := map[string]bool{}
 	for _, fd := range c.FrontDoors {

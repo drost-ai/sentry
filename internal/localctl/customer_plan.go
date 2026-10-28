@@ -111,6 +111,9 @@ func (p *Profile) customerPlan() (*CustomerPlan, error) {
 			return nil, err
 		}
 	}
+	if cp.TLS.ClientAuth == "require" && !p.releaseReads(platformFeatureProbeClient) {
+		return nil, fmt.Errorf("tls.client_auth require: release %s's platform cannot present a client certificate to its verification probes (its manifest does not list %s), so no control could be verified; use a later release", m.Version, platformFeatureProbeClient)
+	}
 	if a := p.adapter; a != nil {
 		out.Adapter = map[string]string{"ref": a.Ref(), "owner": a.Owner, "sha256": a.Digest()}
 		out.Application.Settings = a.ApplicationSettings
@@ -137,6 +140,9 @@ func (p *Profile) customerPlan() (*CustomerPlan, error) {
 		"certificate": cert, "issuing_ca": ca, "client_auth": cp.TLS.ClientAuth, "min_version": cp.TLS.MinVersion, "http2": fmt.Sprint(cp.TLS.HTTP2)}
 	if clientCA != "" {
 		out.TLS["client_ca"] = clientCA
+	}
+	if cp.TLS.ClientAuth == "require" {
+		out.TLS["probe_client_certificate"] = l.probeClientCert() + " (presented by Sentry's verification probes on the client path)"
 	}
 	if cp.TLS.Source == TLSLocalCA {
 		out.TLS["note"] = "local test CA issued by drostctl: evaluation only, not for production clients"
@@ -286,6 +292,16 @@ func (p *Profile) applyCustomer(created func(kind, path string)) error {
 					return err
 				}
 				created("tls", l.edgeClientCert())
+			}
+		}
+		if p.Customer.TLS.ClientAuth == "require" {
+			// The platform's verification probes reach the client path
+			// and must present a certificate the client CA accepts.
+			if _, err := os.Stat(l.probeClientCert()); errors.Is(err, os.ErrNotExist) {
+				if err := issueLeaf(ca, caKey, l.probeClientCert(), l.probeClientKey(), false); err != nil {
+					return err
+				}
+				created("tls", l.probeClientCert())
 			}
 		}
 		data, err := os.ReadFile(l.edgeCA())

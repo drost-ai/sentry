@@ -256,6 +256,11 @@ func RemoveCustomer(p *Profile, restoreApp bool, out io.Writer) error {
 		if err := RevertCutover(p, out); err != nil {
 			return err
 		}
+		// The revert recorded its own steps and cleared the cutover:
+		// continue from that record, not the one loaded before it.
+		if cp, err = LoadCheckpoints(p); err != nil {
+			return err
+		}
 	}
 	l := p.Layout()
 	if err := composeProjectRun(p.composeProject(), composeFile(p), out, "down"); err != nil {

@@ -26,6 +26,8 @@ func probeCmd(args []string, stdout, stderr io.Writer) error {
 	caFile := flags.String("ca", "", "CA file")
 	count := flags.Int("count", 1, "requests")
 	header := flags.String("header", "", "extra header name:value")
+	certFile := flags.String("cert", "", "client certificate (an application that requires one)")
+	keyFile := flags.String("key", "", "key of -cert")
 	if err := flags.Parse(args); err != nil {
 		return fmt.Errorf("%w: %v", cli.ErrUsage, err)
 	}
@@ -41,6 +43,13 @@ func probeCmd(args []string, stdout, stderr io.Writer) error {
 		}
 		tc.RootCAs = x509.NewCertPool()
 		tc.RootCAs.AppendCertsFromPEM(data)
+	}
+	if *certFile != "" {
+		cert, err := tls.LoadX509KeyPair(*certFile, *keyFile)
+		if err != nil {
+			return err
+		}
+		tc.Certificates = []tls.Certificate{cert}
 	}
 	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil, TLSClientConfig: tc, DisableKeepAlives: true,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {

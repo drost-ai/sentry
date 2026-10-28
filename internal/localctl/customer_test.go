@@ -2,7 +2,10 @@ package localctl
 
 import (
 	"bytes"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -227,6 +230,59 @@ func TestPlatformConfigFollowsTheReleaseFeatures(t *testing.T) {
 	}
 }
 
+// With client_auth require the platform's verification probes present a
+// client certificate the client CA accepts: local_ca issues one, operator
+// files must name one, and a release whose platform cannot present one is
+// refused at plan time (no control could be verified).
+func TestRequiredClientAuthGivesProbesACertificate(t *testing.T) {
+	require := func(m map[string]any) { m["tls"].(map[string]any)["client_auth"] = "require" }
+	p, err := LoadProfile(writeCustomerProfile(t, require))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := BuildPlan(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Customer.TLS["probe_client_certificate"] == "" {
+		t.Fatal("the plan does not show the probe client certificate")
+	}
+	if _, err := Apply(p, plan, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	pc, err := platform.LoadConfig(filepath.Join(p.Layout().Config, "platform.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pc.ProbeClientCertFile == "" {
+		t.Fatal("platform configuration has no probe client certificate")
+	}
+	pair, err := tls.LoadX509KeyPair(pc.Path(pc.ProbeClientCertFile), pc.Path(pc.ProbeClientKeyFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, _ := x509.ParseCertificate(pair.Certificate[0])
+	caPEM, _ := os.ReadFile(p.Layout().edgeCA())
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(caPEM)
+	if _, err := leaf.Verify(x509.VerifyOptions{Roots: pool, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
+		t.Fatalf("the probe certificate is not accepted by the client CA: %v", err)
+	}
+
+	testPlatformFeatures = []string{platformFeatureFrontDoors}
+	t.Cleanup(func() { testPlatformFeatures = platform.ConfigFeatures })
+	old, err := LoadProfile(writeCustomerProfile(t, require))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := BuildPlan(old); err == nil || !strings.Contains(err.Error(), "cannot present a client certificate") {
+		t.Fatalf("require on a release without probe client certificates: %v", err)
+	}
+	if platformFeatureProbeClient != platform.ConfigFeatureProbeClient {
+		t.Fatal("drostctl and the platform name the probe client feature differently")
+	}
+}
+
 // E04-A10: specific diagnostics before anything is created; no silent
 // fallback to a weaker topology.
 func TestCustomerProfileValidation(t *testing.T) {
@@ -247,6 +303,13 @@ func TestCustomerProfileValidation(t *testing.T) {
 		"require without ca": {func(m map[string]any) {
 			m["tls"] = map[string]any{"source": "files", "cert_file": "x", "key_file": "y", "ca_file": "z", "client_auth": "require", "min_version": "1.2"}
 		}, "needs tls.client_ca_file"},
+		"require without a probe certificate": {func(m map[string]any) {
+			m["tls"] = map[string]any{"source": "files", "cert_file": "x", "key_file": "y", "ca_file": "z", "client_auth": "require", "client_ca_file": "z", "min_version": "1.2"}
+		}, "tls.probe_client_cert_file is required with client_auth require"},
+		"probe certificate with local_ca": {func(m map[string]any) {
+			m["tls"].(map[string]any)["client_auth"] = "require"
+			m["tls"].(map[string]any)["probe_client_cert_file"] = "x"
+		}, "local_ca issues the probe client certificate"},
 		"unknown tls source":  {func(m map[string]any) { m["tls"].(map[string]any)["source"] = "acme" }, "tls.source must be files"},
 		"public platform api": {func(m map[string]any) { m["platform"] = map[string]any{"listen": "0.0.0.0:19080"} }, "loopback"},
 	} {

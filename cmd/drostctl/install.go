@@ -368,6 +368,12 @@ func printCustomerStatus(w io.Writer, st *localctl.InstallStatus) {
 	if r.Active != "" {
 		fmt.Fprintf(w, "  OPEN: %s\n", r.Active)
 	}
+	if r.Reconciliation != "" {
+		fmt.Fprintf(w, "  coverage-loss audit: %d entries at the front door; %s\n", r.AuditHeadSeq, r.Reconciliation)
+	}
+	for _, c := range r.CoverageNotRestored {
+		fmt.Fprintf(w, "  coverage not restored on the platform: %s\n", c)
+	}
 	for _, p := range st.Problems {
 		fmt.Fprintf(w, "problem: %s\n", p)
 	}

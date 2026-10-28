@@ -378,8 +378,13 @@ func (p *Profile) verifyTwoSources(rep *CustomerVerifyReport, api *apiclient.Cli
 	for _, ip := range o.ClientIPs {
 		args := []string{"run", "--rm", "--network", o.ClientNetwork, "--ip", ip, "--label", "ai.drost.sentry.installation=" + p.Installation, "--label", "ai.drost.sentry.component=verify-client",
 			"--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true", "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
-			"-v", literal(bin) + ":/drostctl:ro", "-v", literal(ca) + ":/ca.pem:ro", r.Runtime.Image.Reference,
-			"/drostctl", "probe", "-url", p.appURL(p.adapterHealth()), "-connect", aliasFrontDoorClientAddr(p), "-ca", "/ca.pem", "-count", "3"}
+			"-v", literal(bin) + ":/drostctl:ro", "-v", literal(ca) + ":/ca.pem:ro"}
+		probe := []string{"/drostctl", "probe", "-url", p.appURL(p.adapterHealth()), "-connect", aliasFrontDoorClientAddr(p), "-ca", "/ca.pem", "-count", "3"}
+		if certFile, keyFile := p.clientCertificate(); certFile != "" {
+			args = append(args, "-v", literal(certFile)+":/client.crt:ro", "-v", literal(keyFile)+":/client.key:ro")
+			probe = append(probe, "-cert", "/client.crt", "-key", "/client.key")
+		}
+		args = append(append(args, r.Runtime.Image.Reference), probe...)
 		if out, err := exec.Command("docker", args...).CombinedOutput(); err != nil {
 			errs = append(errs, ip+": "+strings.TrimSpace(string(out)))
 		}

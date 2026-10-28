@@ -48,11 +48,7 @@ func (p *Profile) EmergencyInputs() (*EmergencyInputs, error) {
 	cert, _, ca, _ := p.customerTLSPaths()
 	in := &EmergencyInputs{FrontDoorURL: "http://" + p.Customer.FrontDoor.ControlListen, FrontDoorKeyFile: l.frontDoorPublic(), CertFile: cert,
 		VerifyURL: p.appURL(p.adapterHealth()), VerifyAddr: dialable(addr), VerifyCA: ca}
-	if auth := p.Customer.TLS.ClientAuth; auth == "require" || auth == "request" {
-		if _, err := os.Stat(l.edgeClientCert()); err == nil {
-			in.VerifyClientCert, in.VerifyClientKey = l.edgeClientCert(), l.edgeClientKey()
-		}
-	}
+	in.VerifyClientCert, in.VerifyClientKey = p.clientCertificate()
 	if _, err := os.Stat(in.FrontDoorKeyFile); err != nil {
 		return nil, fmt.Errorf("the front door receipt key recorded at installation: %w (run drostctl install prepare)", err)
 	}

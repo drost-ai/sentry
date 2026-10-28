@@ -417,6 +417,27 @@ func (p *Profile) customerSubnetPreflight() error {
 
 // customerClient returns an HTTPS client that reaches the application's
 // name at addr, trusting the issuing CA from the profile.
+// clientCertificate is the client certificate drostctl presents on the
+// client path when the application asks for one: the qualification client
+// certificate of the local test CA, or with operator files the probe
+// client certificate the profile names ("" when none applies).
+func (p *Profile) clientCertificate() (certFile, keyFile string) {
+	t, l := p.Customer.TLS, p.Layout()
+	if t.ClientAuth != "request" && t.ClientAuth != "require" {
+		return "", ""
+	}
+	if t.Source == TLSFiles {
+		if t.ProbeClientCertFile == "" {
+			return "", ""
+		}
+		return p.Resolve(t.ProbeClientCertFile), p.Resolve(t.ProbeClientKeyFile)
+	}
+	if _, err := os.Stat(l.edgeClientCert()); err != nil {
+		return "", ""
+	}
+	return l.edgeClientCert(), l.edgeClientKey()
+}
+
 func (p *Profile) customerClient(addr string, timeout time.Duration) (*http.Client, error) {
 	_, _, ca, _ := p.customerTLSPaths()
 	data, err := os.ReadFile(ca)
@@ -428,8 +449,8 @@ func (p *Profile) customerClient(addr string, timeout time.Duration) (*http.Clie
 		return nil, fmt.Errorf("%s holds no certificate", ca)
 	}
 	tc := &tls.Config{RootCAs: pool, ServerName: p.Customer.Application.Hostname, MinVersion: tls.VersionTLS12}
-	if p.Customer.TLS.ClientAuth == "require" || p.Customer.TLS.ClientAuth == "request" {
-		if cert, err := tls.LoadX509KeyPair(p.Layout().edgeClientCert(), p.Layout().edgeClientKey()); err == nil {
+	if certFile, keyFile := p.clientCertificate(); certFile != "" {
+		if cert, err := tls.LoadX509KeyPair(certFile, keyFile); err == nil {
 			tc.Certificates = []tls.Certificate{cert}
 		}
 	}
