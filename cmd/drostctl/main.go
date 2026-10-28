@@ -19,6 +19,7 @@ func main() {
 	cli.Main("drostctl", []cli.Command{
 		{Name: "local", Summary: "manage a local foundation from a profile (validate|plan|apply|start|stop|restart|status|verify|recover|restoration)", Run: local},
 		{Name: "emergency", Summary: "operator emergency restoration through the independent front door (keygen|status|activate|end|audit)", Run: emergencyCmd},
+		{Name: "release", Summary: "verify a release against your trust policy and load its images (verify|load)", Run: releaseCmd},
 		{Name: "preview", Summary: "print the frozen customer Compose preview contract (contract [-json])", Run: previewCmd},
 	})
 }

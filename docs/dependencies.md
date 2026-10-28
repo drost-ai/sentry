@@ -42,6 +42,13 @@ binaries" below. Regenerate the linked list with `make deps`.
 | SDK-internal modules | `aws/protocol/eventstream` v1.7.22, `feature/ec2/imds` v1.20.3, `internal/configsources` v1.5.6, `internal/endpoints/v2` v2.8.6, `internal/v4a` v1.5.6, `service/internal/accept-encoding` v1.13.21, `service/internal/checksum` v1.11.7, `service/internal/presigned-url` v1.14.6, `service/internal/s3shared` v1.20.6, `service/signin` v1.10.4, `service/sso` v1.38.4, `service/ssooidc` v1.43.4, `service/sts` v1.51.4 | Apache-2.0 | Required by the clients above | Each module's LICENSE.txt verified (Apache License 2.0). |
 | `github.com/aws/smithy-go` | v1.28.5 | Apache-2.0 | `smithy-go` and its `encoding`, `middleware`, `transport/http`, `ptr`, `waiter`, … packages | Apache-2.0 LICENSE and NOTICE (Copyright Amazon.com, Inc.) verified; `internal/sync/singleflight` and `transport/http/protocol/internal/json/internal/stdlib` carry the Go project's BSD-3-Clause text. |
 
+`sentry-frontdoor` and `sentry-restoration` (E04) link no third-party
+module at all (`internal/architecture.TestEdgeBinariesStayIndependent`).
+Release builds (`scripts/release`, [release artifacts](release-artifacts.md))
+read the reviewed module set from `deploy/dependencies/inventory.json` and
+refuse to package a binary that links anything else; each artifact carries
+the license and notice files of exactly the modules its binaries link.
+
 bbolt and x/sys are linked into `sentry-platform` (catalog) and, from PF-05,
 `sentry-gateway` (producer spool index); `drostctl` and `sentry-fixture` must
 not link them. pgx and its dependencies are linked into `sentry-platform`
