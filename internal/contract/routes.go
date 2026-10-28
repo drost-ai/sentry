@@ -49,6 +49,7 @@ var Routes = []Route{
 	// Discovery and identity.
 	{ID: "getCapabilities", Method: "GET", Path: "/v1/capabilities", Roles: anyRole, Summary: "Discover implemented capabilities, limits and the caller's grants", Response: Capabilities{}, Status: 200, Errors: errs()},
 	{ID: "getHealth", Method: "GET", Path: "/v1/health", Roles: anyRole, Summary: "Component health and coverage as observed by the platform", Response: Health{}, Status: 200, Errors: errs()},
+	{ID: "getMetrics", Method: "GET", Path: "/v1/metrics", Roles: anyRole, Summary: "The caller's health view as Prometheus text metrics (component labels only, bounded by configuration)", Status: 200, RawResponse: true, RawBody: "text/plain; version=0.0.4", Errors: errs()},
 	{ID: "whoami", Method: "GET", Path: "/v1/whoami", Roles: anyRole, Summary: "The authenticated principal and its active grants", Response: Whoami{}, Status: 200, Errors: errs()},
 
 	// Public evidence plane.

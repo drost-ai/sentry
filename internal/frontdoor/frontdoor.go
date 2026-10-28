@@ -80,7 +80,9 @@ type backend struct {
 	current   int
 	downUntil time.Time
 	lastError string
-	conns     atomic.Int64
+	// failing is true from a failed dial until the next successful one.
+	failing bool
+	conns   atomic.Int64
 }
 
 // New loads keys and state and prepares a front door; Start opens its
@@ -377,6 +379,9 @@ func (s *Server) handle(client net.Conn) {
 			continue
 		}
 		b.conns.Add(1)
+		s.mu.Lock()
+		b.failing = false
+		s.mu.Unlock()
 		s.Stats.ToGateway.Add(1)
 		splice(client, up)
 		return
@@ -447,6 +452,7 @@ func (s *Server) markDown(b *backend, err error) {
 	s.mu.Lock()
 	b.downUntil = time.Now().Add(time.Second)
 	b.lastError = err.Error()
+	b.failing = true
 	s.mu.Unlock()
 }
 

@@ -35,6 +35,10 @@ commands:
                   application, TLS, Host and scheme, evidence and client identity, closed origin,
                   and a harmless scoped deny that is verified, observed and released
                   [-client-network NET -client-ips A,B: two client containers on a declared network]
+  status          application path, capture, custody, authority, actions and restoration (-json)
+  doctor          readiness diagnostics with repairs; exits non-zero on an error (-json)
+  support-bundle  -out bundle.tar.gz [-log-lines 400]: summaries and redacted logs for support,
+                  scanned for this installation's secrets before it is kept
   checkpoints     print the installation's checkpoint log
   stop            stop the runtime project (-edge also stops the front door); state is kept
 `
@@ -56,6 +60,7 @@ func installCmd(args []string, stdout, stderr io.Writer) error {
 	clientNet := flags.String("client-network", "", "verify: a client network the front door joined")
 	clientIPs := flags.String("client-ips", "", "verify: client addresses on -client-network, comma separated")
 	skipAction := flags.Bool("skip-action", false, "verify: leave out the scoped deny")
+	logLines := flags.Int("log-lines", 400, "support-bundle: log lines per container")
 	if err := flags.Parse(args[1:]); err != nil {
 		return fmt.Errorf("%w: %v", cli.ErrUsage, err)
 	}
@@ -175,6 +180,52 @@ func installCmd(args []string, stdout, stderr io.Writer) error {
 			return errors.New("verification failed")
 		}
 		return nil
+	case "status":
+		st, err := localctl.CustomerStatus(p)
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			enc := json.NewEncoder(stdout)
+			enc.SetIndent("", "  ")
+			return enc.Encode(st)
+		}
+		printCustomerStatus(stdout, st)
+		return nil
+	case "doctor":
+		checks := localctl.CustomerDoctor(p)
+		failed := false
+		if *asJSON {
+			enc := json.NewEncoder(stdout)
+			enc.SetIndent("", "  ")
+			enc.Encode(checks)
+		}
+		for _, c := range checks {
+			if !*asJSON {
+				fmt.Fprintf(stdout, "%-8s %-28s %s\n", c.Status, c.Check, c.Detail)
+				if c.Repair != "" {
+					fmt.Fprintf(stdout, "         repair: %s\n", c.Repair)
+				}
+			}
+			failed = failed || c.Status == "error"
+		}
+		if failed {
+			return errors.New("doctor found errors")
+		}
+		return nil
+	case "support-bundle":
+		if *out == "" {
+			return fmt.Errorf("%w: -out is required", cli.ErrUsage)
+		}
+		findings, err := localctl.SupportBundle(p, *out, *logLines)
+		for _, f := range findings {
+			fmt.Fprintf(stderr, "withheld: %s: %s\n", f.Path, f.What)
+		}
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "support bundle %s written and scanned: no secret of this installation, key or token format found\n", *out)
+		return nil
 	case "revert-cutover":
 		return localctl.RevertCutover(p, stdout)
 	case "checkpoints":
@@ -247,5 +298,42 @@ func printCustomerPlan(w io.Writer, plan *localctl.Plan) {
 	}
 	for _, r := range plan.Unsupported {
 		fmt.Fprintf(w, "not performed: %s\n", r)
+	}
+}
+
+func printCustomerStatus(w io.Writer, st *localctl.InstallStatus) {
+	i := st.Install
+	fmt.Fprintf(w, "installation %s: phase %s, release %s (%s), profile revision %d (%s), plan %.16s\n", i.Name, i.Phase, i.Release, i.ReleaseClass, i.ProfileRevision, i.ProfileOwner, i.PlanDigest)
+	t := st.Traffic
+	fmt.Fprintf(w, "traffic: clients %s; front door %s; %d connections to the gateway, %d without a route; application %s\n", t.ClientsConnect, t.FrontDoorMode, t.ConnectionsToGW, t.Unavailable, t.ApplicationAnswers)
+	if len(t.OriginPublished) > 0 {
+		fmt.Fprintf(w, "  application publishes %s\n", strings.Join(t.OriginPublished, ", "))
+	}
+	c := st.Capture
+	fmt.Fprintf(w, "capture: policy %s; %d capture gaps in the last hour; gateway spool %d bytes; detector %s\n", c.FailurePolicy, c.CaptureGapsLastHr, c.SpoolBytes, c.Detector)
+	for _, pr := range c.Producers {
+		fmt.Fprintf(w, "  %s\n", pr)
+	}
+	cu := st.Custody
+	fmt.Fprintf(w, "custody: catalog %s; archive %s; state %d bytes, %.1f GiB free\n", cu.Catalog, cu.Archive, cu.StateBytes, cu.FreeDiskGiB)
+	for _, g := range st.Authority.Grants {
+		fmt.Fprintf(w, "grant: %s\n", g)
+	}
+	a := st.Actions
+	fmt.Fprintf(w, "actions: %d active (%d verified, %d applied not yet verified, %d failed verification), %d expiring within 10 minutes\n", a.Active, a.Verified, a.AppliedUnverified, a.VerificationFailed, a.ExpiringWithin10m)
+	fmt.Fprintf(w, "agents: %s\n", st.Agents.Note)
+	for _, l := range st.Agents.LastAction {
+		fmt.Fprintf(w, "  last action by %s\n", l)
+	}
+	r := st.Restoration
+	fmt.Fprintf(w, "restoration: front door mode %s, retired through generation %d, destination %s\n", r.Mode, r.RetiredThrough, r.Destination)
+	if r.Active != "" {
+		fmt.Fprintf(w, "  OPEN: %s\n", r.Active)
+	}
+	for _, p := range st.Problems {
+		fmt.Fprintf(w, "problem: %s\n", p)
+	}
+	if len(st.Problems) == 0 {
+		fmt.Fprintln(w, "no problems found")
 	}
 }

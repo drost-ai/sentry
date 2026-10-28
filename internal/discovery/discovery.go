@@ -324,7 +324,7 @@ func (r *Report) inspectHost(ctx context.Context, run Runner) error {
 	}
 	h.HostClass = hostClass(info.OperatingSystem)
 	if h.HostClass != "docker_desktop_vm" {
-		if free, err := freeGiB(info.DockerRootDir); err == nil {
+		if free, err := FreeGiB(info.DockerRootDir); err == nil {
 			h.FreeDiskGiB = free
 		}
 	}

@@ -184,7 +184,7 @@ func TestRouteTableConsistency(t *testing.T) {
 		}
 		admin := strings.HasPrefix(r.Path, "/v1/admin/")
 		for _, role := range r.Roles {
-			if admin != (role == RoleAdmin) && !(r.ID == "getCapabilities" || r.ID == "getHealth" || r.ID == "whoami") {
+			if admin != (role == RoleAdmin) && !(r.ID == "getCapabilities" || r.ID == "getHealth" || r.ID == "getMetrics" || r.ID == "whoami") {
 				t.Errorf("route %s mixes admin and non-admin roles", r.ID)
 			}
 		}

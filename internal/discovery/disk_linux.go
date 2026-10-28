@@ -2,8 +2,8 @@ package discovery
 
 import "syscall"
 
-// freeGiB is the space available to unprivileged users under path.
-func freeGiB(path string) (float64, error) {
+// FreeGiB is the space available to unprivileged users under path.
+func FreeGiB(path string) (float64, error) {
 	var st syscall.Statfs_t
 	if err := syscall.Statfs(path, &st); err != nil {
 		return 0, err

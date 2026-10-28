@@ -8,6 +8,7 @@ Generated from `internal/contract`; do not edit by hand. Semantics are described
 | --- | --- | --- | --- | --- |
 | GET | `/v1/capabilities` | admin, producer, executor, reader, defender, custodian | 200 | Discover implemented capabilities, limits and the caller's grants |
 | GET | `/v1/health` | admin, producer, executor, reader, defender, custodian | 200 | Component health and coverage as observed by the platform |
+| GET | `/v1/metrics` | admin, producer, executor, reader, defender, custodian | 200 | The caller's health view as Prometheus text metrics (component labels only, bounded by configuration) |
 | GET | `/v1/whoami` | admin, producer, executor, reader, defender, custodian | 200 | The authenticated principal and its active grants |
 | POST | `/v1/observations/query` | reader, defender | 200 | Bounded projected observation query (independent of incidents) |
 | GET | `/v1/observations/{evidence_id}` | reader, defender | 200 | One projected observation |
@@ -156,6 +157,7 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `api.raw_evidence` | api | implemented | Raw envelope and body retrieval require evidence.raw_read and are audited. |
 | `api.work_claims` | api | unavailable | Leased work claims are not implemented; clients consume the event journal. |
 | `api.mcp` | api | unavailable | No MCP transport in E01. |
+| `api.metrics` | api | implemented | GET /v1/metrics (E04): the caller's health view as Prometheus text; any authenticated principal (use a reader without grants for monitoring); the only label is the component name, bounded by configuration. |
 | `identity.machine_tokens` | identity | implemented | Random 256-bit bearer tokens per principal, stored as SHA-256 digests; rotation and revocation persist across restart. |
 | `identity.oidc` | identity | unavailable | No browser/OIDC login in E01. |
 | `actions.gateway_request_deny` | actions | implemented | Expiring metadata-level deny (method, approved exact/prefix route or path handle, header/query presence/equality). |

@@ -111,6 +111,7 @@ var LocalFoundationCapabilities = []CapabilityEntry{
 	{ID: "api.raw_evidence", Area: "api", Status: StatusImplemented, Note: "Raw envelope and body retrieval require evidence.raw_read and are audited."},
 	{ID: "api.work_claims", Area: "api", Status: StatusUnavailable, Note: "Leased work claims are not implemented; clients consume the event journal."},
 	{ID: "api.mcp", Area: "api", Status: StatusUnavailable, Note: "No MCP transport in E01."},
+	{ID: "api.metrics", Area: "api", Status: StatusImplemented, Note: "GET /v1/metrics (E04): the caller's health view as Prometheus text; any authenticated principal (use a reader without grants for monitoring); the only label is the component name, bounded by configuration."},
 	{ID: "identity.machine_tokens", Area: "identity", Status: StatusImplemented, Note: "Random 256-bit bearer tokens per principal, stored as SHA-256 digests; rotation and revocation persist across restart."},
 	{ID: "identity.oidc", Area: "identity", Status: StatusUnavailable, Note: "No browser/OIDC login in E01."},
 	{ID: "actions.gateway_request_deny", Area: "actions", Status: StatusImplemented, Note: "Expiring metadata-level deny (method, approved exact/prefix route or path handle, header/query presence/equality)."},

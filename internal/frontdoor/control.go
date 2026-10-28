@@ -180,8 +180,9 @@ type GatewayStatus struct {
 	Addr        string `json:"addr"`
 	Weight      int    `json:"weight"`
 	Connections int64  `json:"connections_total"`
-	Down        bool   `json:"down"`
-	LastError   string `json:"last_error,omitempty"`
+	// Down is true from a failed dial until a later dial succeeds.
+	Down      bool   `json:"down"`
+	LastError string `json:"last_error,omitempty"`
 }
 
 // DestinationStatus is the restoration destination; with a probe it shows
@@ -205,7 +206,7 @@ func (s *Server) Status(ctx context.Context, probe bool) Status {
 	st.RetiredThrough = s.state.RetiredThrough
 	now := time.Now()
 	for _, b := range s.backends {
-		st.Gateways = append(st.Gateways, GatewayStatus{Name: b.Name, Addr: b.Addr, Weight: b.Weight, Connections: b.conns.Load(), Down: now.Before(b.downUntil), LastError: b.lastError})
+		st.Gateways = append(st.Gateways, GatewayStatus{Name: b.Name, Addr: b.Addr, Weight: b.Weight, Connections: b.conns.Load(), Down: b.failing || now.Before(b.downUntil), LastError: b.lastError})
 	}
 	s.mu.Unlock()
 	d := s.cfg.Destination

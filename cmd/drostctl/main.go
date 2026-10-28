@@ -24,6 +24,7 @@ func main() {
 		{Name: "profile", Summary: "draft, validate and explain customer profiles; list adapters (draft|validate|adapters)", Run: profileCmd},
 		{Name: "install", Summary: "customer Compose installation from a reviewed plan (plan|prepare|app-change|cutover|revert-cutover|checkpoints|stop)", Run: installCmd},
 		{Name: "probe", Summary: "minimal HTTPS client for qualification client containers (-url -connect -ca [-count] [-header])", Run: probeCmd},
+		{Name: "support", Summary: "scan support material for secrets (scan [-seed-dir DIR] PATH...)", Run: supportCmd},
 		{Name: "preview", Summary: "print the frozen customer Compose preview contract (contract [-json])", Run: previewCmd},
 	})
 }
