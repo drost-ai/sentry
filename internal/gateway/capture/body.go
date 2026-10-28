@@ -38,6 +38,15 @@ type bodyTap struct {
 	rc            *http.ResponseController
 	idle          time.Duration
 	drainDeadline atomic.Int64 // unix nanos; 0 when not draining
+	// Once the client body has ended, net/http reads the connection in the
+	// background (to notice the client leaving) and treats any error there,
+	// one caused by a read deadline included, as the connection dying: it
+	// cancels the connection's context but keeps serving it, so every later
+	// request on that kept-alive connection would arrive already canceled.
+	// So the tap sets read deadlines only while its pump may still read the
+	// body; dlMu orders them against the pump's last read.
+	dlMu    sync.Mutex
+	srcDone bool // the client body returned an error or io.EOF
 
 	startOnce sync.Once
 	started   atomic.Bool
@@ -71,7 +80,29 @@ func (t *bodyTap) armDeadline() {
 	if d := t.drainDeadline.Load(); d != 0 && time.Unix(0, d).Before(deadline) {
 		deadline = time.Unix(0, d)
 	}
-	t.rc.SetReadDeadline(deadline)
+	t.setDeadline(t.rc, deadline)
+}
+
+// setDeadline sets the client connection's read deadline unless the body
+// has already ended.
+func (t *bodyTap) setDeadline(rc *http.ResponseController, d time.Time) {
+	t.dlMu.Lock()
+	defer t.dlMu.Unlock()
+	if rc != nil && !t.srcDone {
+		rc.SetReadDeadline(d)
+	}
+}
+
+// srcEnded records the pump's last read. When the body reached its end
+// (net/http has started its background read and cleared the deadline), the
+// tap clears it too: it never sets another on this request.
+func (t *bodyTap) srcEnded(err error) {
+	t.dlMu.Lock()
+	defer t.dlMu.Unlock()
+	t.srcDone = true
+	if err == io.EOF && t.rc != nil {
+		t.rc.SetReadDeadline(time.Time{})
+	}
 }
 
 func (t *bodyTap) start() {
@@ -87,6 +118,9 @@ func (t *bodyTap) pump() {
 		buf := make([]byte, pumpChunk)
 		t.armDeadline()
 		n, err := t.src.Read(buf)
+		if err != nil {
+			t.srcEnded(err)
+		}
 		if n > 0 {
 			t.received.Add(int64(n))
 			t.tee.Write(buf[:n])
@@ -234,29 +268,20 @@ func (t *bodyTap) finish(rc *http.ResponseController, timeout time.Duration, max
 			return endNoBody
 		}
 		if skipUnread {
-			if rc != nil {
-				rc.SetReadDeadline(time.Now())
-			}
+			t.setDeadline(rc, time.Now())
 			return endNotReceived
 		}
 	}
 	t.drainDeadline.Store(time.Now().Add(timeout).UnixNano())
-	if rc != nil {
-		rc.SetReadDeadline(time.Now().Add(timeout))
-	}
+	t.setDeadline(rc, time.Now().Add(timeout))
 	var end string
 	defer func() {
 		t.halt(rc)
-		if rc != nil {
-			if end == endEOF {
-				rc.SetReadDeadline(time.Time{})
-			} else {
-				// The body did not finish: leave an expired deadline so the
-				// server's post-handler discard fails fast and the
-				// connection closes instead of waiting on the client.
-				rc.SetReadDeadline(time.Now())
-			}
-		}
+		// A body that did not finish keeps an expired deadline, so the
+		// server's post-handler discard fails fast and the connection
+		// closes instead of waiting on the client. A body that ended
+		// (even past a drain limit) has no deadline left.
+		t.setDeadline(rc, time.Now())
 	}()
 	end = t.drainLoop(timeout, maxBytes)
 	return end
@@ -310,9 +335,7 @@ func (t *bodyTap) halt(rc *http.ResponseController) {
 	default:
 	}
 	// Unblock a pump waiting on the network, then wait for it.
-	if rc != nil {
-		rc.SetReadDeadline(time.Now())
-	}
+	t.setDeadline(rc, time.Now())
 	select {
 	case <-t.pumpDone:
 	case <-time.After(5 * time.Second):

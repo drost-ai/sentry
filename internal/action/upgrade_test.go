@@ -285,7 +285,7 @@ func TestUnrecognizedCatalogRecordStopsTheUpgrade(t *testing.T) {
 	} else if !strings.Contains(err.Error(), "po_unrecognized") || !strings.Contains(err.Error(), "nothing was changed") {
 		t.Fatalf("refusal: %v", err)
 	}
-	st, err := store.Open(store.Options{Dir: pcfg.Path(pcfg.StateDir), KeyFile: pcfg.Path(pcfg.KeyFile), Installation: pcfg.Installation})
+	st, err := platform.OpenStore(pcfg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

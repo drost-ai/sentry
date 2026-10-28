@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -84,20 +85,59 @@ func TestGeneratedIDs(t *testing.T) {
 
 func TestCursorRoundTripAndForeignRejection(t *testing.T) {
 	c := Cursor{Installation: "local-demo", Sequence: 1234}
-	decoded, err := DecodeCursor("local-demo", c.Encode())
+	decoded, err := DecodeCursor("local-demo", nil, c.Encode())
 	if err != nil || decoded.Sequence != 1234 {
 		t.Fatalf("round trip: %v %v", decoded, err)
 	}
-	if _, err := DecodeCursor("other-install", c.Encode()); !errors.Is(err, ErrMalformedCursor) {
+	if _, err := DecodeCursor("other-install", nil, c.Encode()); !errors.Is(err, ErrMalformedCursor) {
 		t.Fatalf("foreign cursor accepted: %v", err)
 	}
 	for _, bad := range []string{"c1_", "c2_00000000_0000000000000001", "c1_zzzzzzzz_0000000000000001", "c1_" + strings.Repeat("0", 8) + "_xyz", "../../etc"} {
-		if _, err := DecodeCursor("local-demo", bad); err == nil {
+		if _, err := DecodeCursor("local-demo", nil, bad); err == nil {
 			t.Errorf("malformed cursor %q accepted", bad)
 		}
 	}
-	if start, err := DecodeCursor("local-demo", ""); err != nil || start.Sequence != 0 {
+	if start, err := DecodeCursor("local-demo", nil, ""); err != nil || start.Sequence != 0 {
 		t.Fatal("empty cursor must mean the beginning")
+	}
+	// E03: a generation-0 cursor keeps its E01 form; after a restore it
+	// still decodes (as generation 0), and a later generation's cursor is
+	// not accepted by a catalog that was never restored.
+	if c.Encode() != (Cursor{Installation: "local-demo", Sequence: 1234, Generation: 0}).Encode() {
+		t.Fatal("generation 0 cursor changed")
+	}
+	lineage := []string{"rs_first", "rs_second"}
+	if d, err := DecodeCursor("local-demo", lineage, c.Encode()); err != nil || d.Generation != 0 || d.Sequence != 1234 {
+		t.Fatalf("pre-restore cursor after two restores: %+v %v", d, err)
+	}
+	later := Cursor{Installation: "local-demo", Sequence: 9, Generation: 2, Restore: "rs_second"}
+	if d, err := DecodeCursor("local-demo", lineage, later.Encode()); err != nil || d.Generation != 2 || d.Restore != "rs_second" {
+		t.Fatalf("current-generation cursor: %+v %v", d, err)
+	}
+	if d, err := DecodeCursor("local-demo", lineage, (Cursor{Installation: "local-demo", Sequence: 5, Generation: 1, Restore: "rs_first"}).Encode()); err != nil || d.Generation != 1 {
+		t.Fatalf("ancestor-generation cursor: %+v %v", d, err)
+	}
+	if _, err := DecodeCursor("local-demo", lineage[:1], later.Encode()); !errors.Is(err, ErrDiscardedCursor) {
+		t.Fatalf("a cursor from a later generation: %v", err)
+	}
+	// SL-04: the same backup restored twice gives the same generation
+	// number but a different restore; neither accepts the other's cursors,
+	// at any position, and another installation's are still malformed.
+	other := Cursor{Installation: "local-demo", Sequence: 9, Generation: 2, Restore: "rs_second_again"}
+	if other.Encode() == later.Encode() {
+		t.Fatal("two recovery histories share a cursor")
+	}
+	if _, err := DecodeCursor("local-demo", lineage, other.Encode()); !errors.Is(err, ErrDiscardedCursor) {
+		t.Fatalf("a discarded history's cursor: %v", err)
+	}
+	if _, err := DecodeCursor("other-install", lineage, later.Encode()); !errors.Is(err, ErrMalformedCursor) {
+		t.Fatalf("another installation's restored cursor: %v", err)
+	}
+	// A restore cursor of an E03 build before restore incarnations cannot
+	// be placed in a history: it is refused as discarded.
+	legacy := "c1_" + installationTag("local-demo", 1) + "_0000000000000009"
+	if _, err := DecodeCursor("local-demo", lineage, legacy); !errors.Is(err, ErrDiscardedCursor) {
+		t.Fatalf("legacy restore cursor: %v", err)
 	}
 }
 
@@ -481,4 +521,23 @@ func FuzzDecodeActionRequest(f *testing.F) {
 			t.Fatalf("accepted request fails semantic validation: %v", err)
 		}
 	})
+}
+
+// Every journal event type is published in the event schema (E03 added
+// custody.changed, action.reassessment_requested and platform.restored).
+func TestEventTypesArePublished(t *testing.T) {
+	f, _ := reflect.TypeOf(Event{}).FieldByName("Type")
+	enum := strings.TrimPrefix(f.Tag.Get("schema"), "enum=")
+	published := map[string]bool{}
+	for _, v := range strings.Split(enum, "|") {
+		published[v] = true
+	}
+	for _, typ := range EventTypes {
+		if !published[typ] {
+			t.Errorf("event type %s is not in the event schema", typ)
+		}
+	}
+	if len(published) != len(EventTypes) {
+		t.Errorf("event schema lists %d types, EventTypes %d", len(published), len(EventTypes))
+	}
 }

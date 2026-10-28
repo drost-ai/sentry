@@ -19,7 +19,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/drost-ai/sentry/internal/catalog"
+	"github.com/drost-ai/sentry/internal/catalog/pgcat"
 	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/pgtest"
 	"github.com/drost-ai/sentry/internal/seal"
 )
 
@@ -27,10 +30,16 @@ const testInstallation = "local-test"
 
 var binding = ProducerBinding{Principal: "pr_aaaaaaaaaaaaaaaaaaaaaaaaaa", Target: "demo-web", Producer: "gw-1"}
 
+// env is one store's state. With SENTRY_TEST_CATALOG=postgresql the
+// catalog is a fresh database on the test process's real PostgreSQL server
+// (runtimeDSN); the blob directory is still dir/blobs.
 type env struct {
-	dir     string
-	keyFile string
+	dir        string
+	keyFile    string
+	runtimeDSN string
 }
+
+const pgSchema = "sentry_store"
 
 func newEnv(t *testing.T) env {
 	t.Helper()
@@ -43,17 +52,47 @@ func newEnv(t *testing.T) env {
 	if _, err := seal.GenerateKeyFile(keyFile, "test"); err != nil {
 		t.Fatal(err)
 	}
-	return env{dir: dir, keyFile: keyFile}
+	e := env{dir: dir, keyFile: keyFile}
+	if os.Getenv("SENTRY_TEST_CATALOG") == "postgresql" {
+		db := pgtest.Shared(t).NewDatabase(t)
+		if _, err := pgcat.Migrate(context.Background(), pgcat.MigrateOptions{OwnerDSN: db.OwnerDSN, Schema: pgSchema, RuntimeRole: "sentry_runtime", AllowInsecureLocal: true}); err != nil {
+			t.Fatal(err)
+		}
+		e.runtimeDSN = db.RuntimeDSN
+	}
+	return e
+}
+
+func (e env) backend() (catalog.Backend, error) {
+	if e.runtimeDSN == "" {
+		return nil, nil
+	}
+	return pgcat.Open(context.Background(), pgcat.Options{DSN: e.runtimeDSN, Schema: pgSchema, AllowInsecureLocal: true})
+}
+
+func (e env) tryOpen(o Options) (*Store, error) {
+	db, err := e.backend()
+	if err != nil {
+		return nil, err
+	}
+	o.Catalog = db
+	s, err := Open(o)
+	if err != nil && db != nil {
+		db.Close()
+	}
+	return s, err
 }
 
 func (e env) open(t *testing.T, faults *Faults) *Store {
 	t.Helper()
-	s, err := Open(Options{Dir: e.dir, KeyFile: e.keyFile, Installation: testInstallation, Faults: faults})
+	s, err := e.tryOpen(Options{Dir: e.dir, KeyFile: e.keyFile, Installation: testInstallation, Faults: faults})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return s
 }
+
+func (e env) postgres() bool { return e.runtimeDSN != "" }
 
 func digest(b []byte) string {
 	sum := sha256.Sum256(b)
@@ -289,10 +328,10 @@ func TestTamperedEvidenceFailsVerifiedAccess(t *testing.T) {
 	// The wrong key cannot open the store at all.
 	otherKey := filepath.Join(filepath.Dir(e.keyFile), "other.key")
 	seal.GenerateKeyFile(otherKey, "test")
-	if _, err := Open(Options{Dir: e.dir, KeyFile: otherKey, Installation: testInstallation}); err == nil || !strings.Contains(err.Error(), "created with key") {
+	if _, err := e.tryOpen(Options{Dir: e.dir, KeyFile: otherKey, Installation: testInstallation}); err == nil || !strings.Contains(err.Error(), "created with key") {
 		t.Fatalf("wrong key accepted: %v", err)
 	}
-	if _, err := Open(Options{Dir: e.dir, KeyFile: e.keyFile, Installation: "another-install"}); err == nil {
+	if _, err := e.tryOpen(Options{Dir: e.dir, KeyFile: e.keyFile, Installation: "another-install"}); err == nil {
 		t.Fatal("installation mismatch accepted")
 	}
 }
@@ -383,7 +422,7 @@ func TestCrashHelper(t *testing.T) {
 	case "after_record_commit":
 		faults.AfterRecordCommit = func() { kill() }
 	}
-	e := env{dir: os.Getenv("SENTRY_STORE_DIR"), keyFile: os.Getenv("SENTRY_STORE_KEY")}
+	e := env{dir: os.Getenv("SENTRY_STORE_DIR"), keyFile: os.Getenv("SENTRY_STORE_KEY"), runtimeDSN: os.Getenv("SENTRY_STORE_DSN")}
 	s := e.open(t, faults)
 	epoch := os.Getenv("SENTRY_STORE_EPOCH")
 	req := []byte("crash-payload")
@@ -408,7 +447,7 @@ func TestProcessCrashAtDurabilityBoundaries(t *testing.T) {
 			s.RegisterEpoch(binding, epoch)
 			s.Close()
 			cmd := exec.Command(os.Args[0], "-test.run=^TestCrashHelper$", "-test.v")
-			cmd.Env = append(os.Environ(), "SENTRY_STORE_CRASH_POINT="+point, "SENTRY_STORE_DIR="+e.dir, "SENTRY_STORE_KEY="+e.keyFile, "SENTRY_STORE_EPOCH="+epoch)
+			cmd.Env = append(os.Environ(), "SENTRY_STORE_CRASH_POINT="+point, "SENTRY_STORE_DIR="+e.dir, "SENTRY_STORE_KEY="+e.keyFile, "SENTRY_STORE_EPOCH="+epoch, "SENTRY_STORE_DSN="+e.runtimeDSN)
 			out, err := cmd.CombinedOutput()
 			var exitErr *exec.ExitError
 			if !errors.As(err, &exitErr) || exitErr.ProcessState.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
@@ -445,7 +484,7 @@ func TestProcessCrashAtDurabilityBoundaries(t *testing.T) {
 
 func TestJournalCursorsWaitAndRetention(t *testing.T) {
 	e := newEnv(t)
-	s, err := Open(Options{Dir: e.dir, KeyFile: e.keyFile, Installation: testInstallation, JournalRetention: 5})
+	s, err := e.tryOpen(Options{Dir: e.dir, KeyFile: e.keyFile, Installation: testInstallation, JournalRetention: 5})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -530,13 +569,16 @@ func TestSingleOwnerAndPrivateDirectory(t *testing.T) {
 	e := newEnv(t)
 	s := e.open(t, nil)
 	defer s.Close()
-	if _, err := Open(Options{Dir: e.dir, KeyFile: e.keyFile, Installation: testInstallation}); !errors.Is(err, ErrLocked) {
+	if _, err := e.tryOpen(Options{Dir: e.dir, KeyFile: e.keyFile, Installation: testInstallation}); !errors.Is(err, ErrLocked) {
 		t.Fatalf("second owner allowed: %v", err)
 	}
 	open := filepath.Join(t.TempDir(), "open")
 	os.Mkdir(open, 0o755)
 	if _, err := Open(Options{Dir: open, KeyFile: e.keyFile, Installation: testInstallation}); err == nil {
 		t.Fatal("group/other-accessible state directory accepted")
+	}
+	if e.postgres() {
+		return
 	}
 	info, _ := os.Stat(filepath.Join(e.dir, "catalog.db"))
 	if info.Mode().Perm() != 0o600 {
@@ -562,18 +604,31 @@ func TestSeededSecretsStayOutOfStateFiles(t *testing.T) {
 	}
 	s.Close()
 	needles := [][]byte{[]byte(uriMarker), []byte(headerMarker), []byte(bodyMarker), []byte(digest(req)), []byte(digest(resp))}
-	filepath.WalkDir(e.dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		data, _ := os.ReadFile(path)
-		for _, n := range needles {
-			if bytes.Contains(data, n) {
-				t.Errorf("%s contains plaintext marker %q", path, n)
+	dirs := []string{e.dir}
+	if e.postgres() {
+		// The PostgreSQL catalog: its heap, WAL and server log, after a
+		// checkpoint writes everything out.
+		srv := pgtest.Shared(t)
+		srv.Super(t, "postgres", "CHECKPOINT")
+		dirs = append(dirs, srv.Dir, srv.LogPath())
+	}
+	scanned := 0
+	for _, dir := range dirs {
+		filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
 			}
-		}
-		return nil
-	})
+			data, _ := os.ReadFile(path)
+			scanned++
+			for _, n := range needles {
+				if bytes.Contains(data, n) {
+					t.Errorf("%s contains plaintext marker %q", path, n)
+				}
+			}
+			return nil
+		})
+	}
+	t.Logf("scanned %d files under %v", scanned, dirs)
 }
 
 type patternReader struct{ remaining int64 }

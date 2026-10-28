@@ -6,13 +6,15 @@ Generated from `internal/contract`; do not edit by hand. Semantics are described
 
 | Method | Path | Roles | Success | Summary |
 | --- | --- | --- | --- | --- |
-| GET | `/v1/capabilities` | admin, producer, executor, reader, defender | 200 | Discover implemented capabilities, limits and the caller's grants |
-| GET | `/v1/health` | admin, producer, executor, reader, defender | 200 | Component health and coverage as observed by the platform |
-| GET | `/v1/whoami` | admin, producer, executor, reader, defender | 200 | The authenticated principal and its active grants |
+| GET | `/v1/capabilities` | admin, producer, executor, reader, defender, custodian | 200 | Discover implemented capabilities, limits and the caller's grants |
+| GET | `/v1/health` | admin, producer, executor, reader, defender, custodian | 200 | Component health and coverage as observed by the platform |
+| GET | `/v1/whoami` | admin, producer, executor, reader, defender, custodian | 200 | The authenticated principal and its active grants |
 | POST | `/v1/observations/query` | reader, defender | 200 | Bounded projected observation query (independent of incidents) |
 | GET | `/v1/observations/{evidence_id}` | reader, defender | 200 | One projected observation |
-| POST | `/v1/evidence/{evidence_id}/access` | reader, defender | 200 | Audited raw evidence envelope (requires evidence.raw_read) |
-| GET | `/v1/evidence/{evidence_id}/body/{part}` | reader, defender | 200 | Audited decrypted body stream (requires evidence.raw_read) |
+| POST | `/v1/evidence/{evidence_id}/access` | reader, defender | 200 | Audited raw evidence envelope from local custody or the exact archived version (requires evidence.raw_read) |
+| GET | `/v1/evidence/{evidence_id}/body/{part}` | reader, defender | 200 | Audited verified body stream from local custody or the exact archived version (requires evidence.raw_read) |
+| GET | `/v1/evidence/{evidence_id}/custody` | reader, defender | 200 | A record's four custody facts (capture, local durability, archive assurance, availability) and its custody history |
+| GET | `/v1/custody` | reader, defender | 200 | Records of a target in an exceptional custody state (overdue or confirmed_lost), to reconcile missed custody.changed events |
 | GET | `/v1/transactions/{request_id}` | reader, defender | 200 | Projected manifest of a transaction: state, committed segments and gaps (open transactions included) |
 | GET | `/v1/transactions/{request_id}/body/{part}` | reader, defender | 200 | Audited verified bytes of a transaction part, readable while the transaction is open (requires evidence.raw_read) |
 | POST | `/v1/request-features/query` | reader, defender | 200 | Projected request match features with opaque handles |
@@ -24,6 +26,16 @@ Generated from `internal/contract`; do not edit by hand. Semantics are described
 | GET | `/v1/assessments/{assessment_id}` | reader, defender | 200 | One recorded assessment |
 | GET | `/v1/grants` | reader, defender | 200 | The caller's own grants |
 | POST | `/v1/work/claims` | reader, defender | 501 (unavailable) | Leased work claims (unavailable in this build) |
+| POST | `/v1/retention/plans` | custodian | 200 | Dry-run plan of a target's retention policy: impact, scope and bucket checks (nothing is deleted) |
+| GET | `/v1/retention/scope` | custodian | 200 | This installation's retention scope (installation, catalog and archive bucket/prefix) for a target the custodian administers: what a policy names to delete only its own data |
+| GET | `/v1/retention/plans/{plan_id}` | custodian | 200 | A stored retention plan |
+| PUT | `/v1/retention/policies/{target}` | custodian | 200 | Apply a current applicable plan as the target's next retention policy revision |
+| GET | `/v1/retention/policies/{target}` | custodian | 200 | The target's retention policy and its deletion intents by state |
+| POST | `/v1/holds` | custodian, defender | 200 | Protect evidence from retention: each record is held, or too_late with the deletion already started |
+| GET | `/v1/holds/{hold_id}` | custodian, defender | 200 | A hold and its per-record outcome |
+| POST | `/v1/preservation/jobs` | custodian, defender | 200 | Preserve exact evidence (ids, an incident revision or an action's citations) under independent preservation keys |
+| GET | `/v1/preservation/jobs/{job_id}` | custodian, defender | 200 | A preservation job and its per-record outcome |
+| POST | `/v1/holds/{hold_id}/release` | custodian, defender | 200 | End a hold |
 | POST | `/v1/actions/preview` | defender | 200 | Platform-computed impact preview; no side effects |
 | POST | `/v1/actions` | defender | 201 | Request a typed action under a standing grant |
 | GET | `/v1/actions` | reader, defender | 200 | Actions on a target in scope |
@@ -35,6 +47,7 @@ Generated from `internal/contract`; do not edit by hand. Semantics are described
 | GET | `/v1/producer/state` | producer | 200 | Committed sequences per epoch for outbox reconciliation |
 | PUT | `/v1/producer/blobs/{epoch}/{sequence}/{part}` | producer | 200 | Stream one body blob; verified against Sentry-Content-SHA256 before staging |
 | POST | `/v1/producer/records` | producer | 200 | Atomically commit a sealed record (idempotent per identity) |
+| POST | `/v1/producer/record-batches` | producer | 200 | Commit up to 256 records with a durable receipt or a reason per record (E03) |
 | GET | `/v1/executor/policy-set` | executor | 200 | Desired policy set for the executor's target (long-poll) |
 | POST | `/v1/executor/acks` | executor | 204 | Report the installed policy set and per-policy results |
 | POST | `/v1/admin/principals` | admin | 201 | Create a machine principal and issue its token once |
@@ -55,6 +68,7 @@ Generated from `internal/contract`; do not edit by hand. Semantics are described
 | GET | `/v1/admin/targets/{target}/gateways` | admin | 200 | The executors a target's rollout must reach, with their generation |
 | PUT | `/v1/admin/targets/{target}/gateways` | admin | 200 | Replace a target's gateway membership (names the current generation) |
 | GET | `/v1/admin/audit` | admin | 200 | Audited privileged operations and denials |
+| POST | `/v1/admin/backups` | admin | 200 | Online backup: a consistent catalog snapshot, the blob files it references and a manifest naming archive and key responsibilities (written under the platform state directory) |
 | POST | `/v1/admin/recovery/stop-new-actions` | admin | 200 | Stop authorizing new actions on a target |
 | POST | `/v1/admin/recovery/resume-actions` | admin | 200 | Resume authorizing new actions on a target |
 | POST | `/v1/admin/recovery/revoke-controls` | admin | 200 | Revoke every active Sentry-owned control on a target |
@@ -69,6 +83,7 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `action_rate_exceeded` | 429 |
 | `action_state_conflict` | 409 |
 | `actions_suspended` | 403 |
+| `archive_unavailable` | 503 |
 | `capability_not_granted` | 403 |
 | `capability_unavailable` | 501 |
 | `citation_invalid` | 400 |
@@ -78,7 +93,10 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `cursor_invalid` | 400 |
 | `duration_exceeded` | 403 |
 | `evidence_durability_insufficient` | 403 |
+| `evidence_expired` | 410 |
+| `evidence_incomplete` | 403 |
 | `evidence_integrity_failed` | 500 |
+| `evidence_missing` | 410 |
 | `evidence_not_final` | 403 |
 | `evidence_stale` | 403 |
 | `forbidden_role` | 403 |
@@ -92,6 +110,7 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `impact_limit_exceeded` | 403 |
 | `internal_error` | 500 |
 | `invalid_request` | 400 |
+| `key_unavailable` | 503 |
 | `method_not_allowed` | 405 |
 | `mode_not_granted` | 403 |
 | `no_grant` | 403 |
@@ -119,7 +138,7 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `evidence.semantic_http` | evidence | implemented | Semantic HTTP/1.1 request/response/trailer/upgrade capture through the local gateway; header order/casing and transfer framing are not reproduced. |
 | `evidence.encryption_at_rest` | evidence | implemented | AES-256-GCM streaming segments with per-blob data keys wrapped by an external local key file (spool and platform keys are separate). |
 | `evidence.local_durable` | evidence | implemented | Records are local_durable after fsync of blob files and the catalog commit on the single platform host; no survival of host or disk loss is claimed. |
-| `evidence.remote_archive` | evidence | unavailable | No S3/GCS/object archive in E01; archive state is always local_only and remote_committed is never reported. |
+| `evidence.remote_archive` | evidence | unavailable | No qualified off-host archive: evidence.archive_local (E03) is not off-host and evidence.archive_s3 is unqualified until provider qualification (SC-17). Without a configured archive, archive state is local_only; with one, remote_committed is reported only after the commitment proof. |
 | `evidence.incremental_stream_segments` | evidence | implemented | gateway-config v2: transactions open after 250 ms (or larger than one segment) publish an open-stage record, then immutable sealed segments (64 KiB or 500 ms), then a final record whose manifest the platform checks against the committed segments and its own running digest; a gateway restart closes them as abandoned. Readable through the transaction API while open; archive stays local_only. |
 | `evidence.protocol_stream` | evidence | unavailable | Decrypted protocol-stream (pre-parser) capture is not implemented. |
 | `evidence.transport_capture` | evidence | unavailable | Packet capture is not implemented; handshake outcomes are recorded as connection metadata only (evidence.connection_records). |
@@ -169,6 +188,19 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `actions.multi_gateway_rollout` | actions | implemented | Per-executor rollout under admin-managed gateway membership: applied only when every eligible executor acknowledged, reverted only when every one removed, verified through every member; executor-ack v2 fenced by instance and generation. A local correctness fixture, not control-plane HA. |
 | `deployment.edge_profiles` | deployment | implemented | drostctl local-profile v2: direct-tls, proxy-v2 and l7-append (native; proxies are fixture simulations) and direct-tls in Compose with two client containers at declared addresses; plans show TLS, trust, protocol, inspection, recovery and bypass posture and bind certificate digests; verify checks those properties. |
 | `deployment.emergency_restoration` | deployment | implemented | Operator-authorized restoration around failed gateways: the platform records the coverage loss and signs a generation-bound activation for a pre-staged path; ending it yields a retirement the path enforces (closing its connections), and only the path's verified closure receipt restores coverage. Start, end and reissue are repeatable after a lost response. The path executor is operator-owned (reference: a local balancer fixture, a simulation). Traffic on the path is not observed or enforced by Sentry. |
+| `evidence.batch_delivery` | evidence | implemented | POST /v1/producer/record-batches (producer-batch.v1): up to 256 records and 8 MiB, small bodies (<= 64 KiB) inline, larger ones staged by PUT with bounded concurrency; one durable receipt or rejection per record, applied in order under per-record savepoints of one group-committed catalog transaction. Gateways batch when the platform advertises the format and keep each transaction's records in order; a lost response is resent and deduplicated. |
+| `evidence.catalog_postgresql` | evidence | implemented | catalog.backend postgresql (PostgreSQL 17): SERIALIZABLE writes retried whole, schema-owner migrations with checksums, DML-only runtime role, owner lease and generation fence, verified TLS outside local profiles. Blob files stay on the platform host. One active platform; no high-availability claim. |
+| `evidence.durable_work` | evidence | implemented | Catalog outbox work items with fenced worker leases (takeover generation and process generation); the detector is a fenced single owner. Archive, custody and retention workers use them as they land. |
+| `evidence.archive_segments` | evidence | implemented | DSA1 segments (docs/archive-format.md): whole records of one installation, target and class under a fresh 256-bit payload key per segment, wrapped by the key provider with the binding as authenticated context; AES-256-GCM STREAM entries and an encrypted index give bounded single-entry retrieval; corruption, truncation, swaps and binding changes fail verification. Local key ring with rotation; bounded unwrapped-key cache. |
+| `evidence.archive_local` | evidence | implemented | archive.adapter local: a versioned archive directory bound to the installation (never adopted), with the same object-store contract as S3 (conditional create, exact versions, multipart, role separation). Records are queued at commit, sealed into DSA1 segments, uploaded conditionally, verified (exact version size and checksum, index decrypts, manifest read back) and only then marked remote_committed; every crash window reconciles. A local directory is not off-host durability. |
+| `evidence.archive_s3` | evidence | unqualified | archive.adapter s3 through the AWS SDK for Go v2: If-None-Match creates with SHA-256 checksums, exact version IDs, multipart with per-part checksums and recorded upload IDs, adoption only of an identical object, writer/reader/deleter credentials, bucket preflight (versioning, lifecycle, Object Lock). Exercised against the test-only S3/KMS protocol fixture only; Amazon S3 itself needs provider qualification in an authorized AWS environment (SC-17). |
+| `evidence.key_provider_aws_kms` | evidence | unqualified | AWS KMS envelope provider (GenerateDataKey AES_256 / Decrypt with the unit binding as encryption context, DescribeKey preflight; denial, disabled keys and outages are key_unavailable with no fallback). Exercised through the AWS SDK against the test-only S3/KMS protocol fixture only; AWS KMS itself needs provider qualification in an authorized AWS environment (SC-17). |
+| `evidence.custody_status` | evidence | implemented | GET /v1/evidence/{id}/custody: capture, local durability, archive assurance, availability and appended history; GET /v1/custody lists overdue and confirmed_lost records. Overdue is never a loss; loss needs reconciled evidence; recovery appends history. Raw reads serve the same verified bytes locally or, after optional eviction, from the exact archived version, with distinct missing, expired, integrity, key and archive errors, all audited with their source. |
+| `actions.custody_conditions` | actions | implemented | Grant constraints max_archive_pending_seconds, allow_archive_overdue and require_complete_capture beside min_evidence_durability; confirmed_lost never qualifies. Active controls are revalidated on custody changes and pending-age deadlines; withdrawals emit action.reassessment_requested and recovery reinstates nothing. |
+| `evidence.retention` | evidence | implemented | Off until a custodian applies a planned, scope-bound policy per target. Raw, archive-version and derived expiry run as durable intents behind holds, preservation claims and pending archive state; late holds answer too_late; locked or denied versions stay blocked; only catalog-recorded data is deleted. Expired reads answer 410 evidence_expired; tombstones remain. |
+| `evidence.preservation` | evidence | implemented | Jobs snapshot evidence, an incident revision or an action's citations, claim them against retention, copy verified bytes into class preserved under fresh payload keys wrapped by a separate preservation key, prove the copy and only then release the claims; missing or corrupt sources make the job incomplete. Reads fall back to preserved copies after routine expiry. |
+| `deployment.catalog_migration` | deployment | implemented | sentry-platform migrate-plan/migrate-apply: a stopped bbolt catalog and its blobs are copied into a separate, empty PostgreSQL destination under a plan bound to the source inventory; indexes are validated and records authenticated; drift or corruption aborts with the destination emptied and the source unchanged (docs/recovery.md). |
+| `deployment.backup_restore` | deployment | implemented | Online backup (consistent snapshot, referenced blobs, manifest naming archive and key responsibilities) and restore into new state with fences: restore generation and cursor restore points, set revision jump, executor re-registration, retired verifications, fenced emergency restorations, recovery_required (docs/recovery.md). |
 
 ## Schema formats
 
@@ -196,3 +228,5 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 - `drost.sentry.executor-ack.v2`
 - `drost.sentry.gateway-membership.v1`
 - `drost.sentry.request-predicate.v2`
+- `drost.sentry.producer-batch.v1`
+- `drost.sentry.producer-batch-receipt.v1`

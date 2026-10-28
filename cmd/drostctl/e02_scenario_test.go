@@ -51,6 +51,16 @@ func (o *operator) admin(method, path string, body any, out any) int {
 
 func (o *operator) call(token, method, path string, body any, out any) int {
 	o.t.Helper()
+	code, err := o.try(token, method, path, body, out)
+	if err != nil {
+		o.t.Fatal(err)
+	}
+	return code
+}
+
+// try is call that reports a transport error (a platform that is
+// restarting) instead of failing the test.
+func (o *operator) try(token, method, path string, body any, out any) (int, error) {
 	var p map[string]any
 	data, _ := os.ReadFile(o.profile)
 	json.Unmarshal(data, &p)
@@ -67,14 +77,14 @@ func (o *operator) call(token, method, path string, body any, out any) int {
 	}
 	resp, err := operatorHTTP.Do(req)
 	if err != nil {
-		o.t.Fatal(err)
+		return 0, err
 	}
 	defer resp.Body.Close()
 	payload, _ := io.ReadAll(resp.Body)
 	if out != nil {
 		json.Unmarshal(payload, out)
 	}
-	return resp.StatusCode
+	return resp.StatusCode, nil
 }
 
 func (o *operator) pid(name string) int {

@@ -17,7 +17,7 @@ const (
 )
 
 // Roles lists all roles.
-var Roles = []string{RoleAdmin, RoleProducer, RoleExecutor, RoleReader, RoleDefender}
+var Roles = []string{RoleAdmin, RoleProducer, RoleExecutor, RoleReader, RoleDefender, RoleCustodian}
 
 // Grant capabilities. Projected reads of observations, features, incidents
 // and events are implied by any active grant on a target; everything else is
@@ -36,18 +36,24 @@ const (
 )
 
 // GrantCapabilities lists valid capabilities.
-var GrantCapabilities = []string{CapRawRead, CapAssessmentSubmit, CapActionPreview, CapRequestDeny, CapPolicyExemption, CapReleaseOthers, CapSourcePredicate, CapBodyPredicate}
+var GrantCapabilities = []string{CapRawRead, CapAssessmentSubmit, CapActionPreview, CapRequestDeny, CapPolicyExemption, CapReleaseOthers, CapSourcePredicate, CapBodyPredicate, CapRetentionAdminister, CapEvidenceHold}
 
 // readerCapabilities may be granted to reader principals; defender
 // principals may hold any capability.
 var readerCapabilities = map[string]bool{CapRawRead: true}
+
+// custodianCapabilities are the only capabilities of custodian principals
+// (E03); retention administration is a custodian's alone, so it stays
+// separate from raw reads and agent actions. Defenders may also hold
+// evidence.
+var custodianCapabilities = map[string]bool{CapRetentionAdminister: true, CapEvidenceHold: true}
 
 // Principal is an authenticated identity. Tokens are never stored or
 // returned after creation; only a non-secret hint is kept.
 type Principal struct {
 	PrincipalID string     `json:"principal_id" schema:"pattern=^pr_[a-z2-7]{26}$"`
 	Name        string     `json:"name" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
-	Role        string     `json:"role" schema:"enum=admin|producer|executor|reader|defender"`
+	Role        string     `json:"role" schema:"enum=admin|producer|executor|reader|defender|custodian"`
 	Target      string     `json:"target,omitempty" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
 	Producer    string     `json:"producer,omitempty" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
 	Status      string     `json:"status" schema:"enum=active|revoked"`
@@ -64,7 +70,7 @@ type Principal struct {
 // through the API in E01; the single admin is bootstrapped out of band.
 type CreatePrincipalRequest struct {
 	Name     string `json:"name" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
-	Role     string `json:"role" schema:"enum=producer|executor|reader|defender"`
+	Role     string `json:"role" schema:"enum=producer|executor|reader|defender|custodian"`
 	Target   string `json:"target,omitempty" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
 	Producer string `json:"producer,omitempty" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
 }
@@ -80,9 +86,9 @@ func (r *CreatePrincipalRequest) Validate() error {
 		if r.Target == "" || r.Producer != "" {
 			return errors.New("executor principals require target and no producer")
 		}
-	case RoleReader, RoleDefender:
+	case RoleReader, RoleDefender, RoleCustodian:
 		if r.Target != "" || r.Producer != "" {
-			return errors.New("reader and defender scope comes from grants, not the principal")
+			return errors.New("reader, defender and custodian scope comes from grants, not the principal")
 		}
 	}
 	return nil
@@ -120,6 +126,25 @@ type GrantConstraints struct {
 	// MaxBodyInspectBytes (E02) bounds the body clause's max_inspect_bytes;
 	// absent or zero means body clauses are not allowed under this grant.
 	MaxBodyInspectBytes int64 `json:"max_body_inspect_bytes,omitempty" schema:"min=0;max=1048576"`
+	// E03 custody conditions (docs/e03-custody-contract.md section 9).
+	// Absent, each keeps the E01/E02 meaning. They are independent of any
+	// assessment's confidence.
+	//
+	// MaxArchivePendingSeconds: under local_durable, every cited record
+	// still pending or overdue must have waited for archive commitment no
+	// longer than this; active controls are withdrawn when it elapses.
+	MaxArchivePendingSeconds int `json:"max_archive_pending_seconds,omitempty" schema:"min=1;max=604800"`
+	// AllowArchiveOverdue false refuses citing overdue evidence (absent:
+	// true).
+	AllowArchiveOverdue *bool `json:"allow_archive_overdue,omitempty"`
+	// RequireCompleteCapture: every cited record must be a complete
+	// capture.
+	RequireCompleteCapture bool `json:"require_complete_capture,omitempty"`
+}
+
+// OverdueAllowed reports whether overdue evidence may be cited.
+func (c GrantConstraints) OverdueAllowed() bool {
+	return c.AllowArchiveOverdue == nil || *c.AllowArchiveOverdue
 }
 
 // Finality returns the evidence finality the grant requires.
@@ -153,8 +178,8 @@ type GrantSpec struct {
 // Validate performs semantic checks of a grant specification. role is the
 // grantee's role.
 func (g *GrantSpec) Validate(role string) error {
-	if role != RoleReader && role != RoleDefender {
-		return fmt.Errorf("grants apply to reader and defender principals, not %s", role)
+	if role != RoleReader && role != RoleDefender && role != RoleCustodian {
+		return fmt.Errorf("grants apply to reader, defender and custodian principals, not %s", role)
 	}
 	if err := g.Constraints.Validate(); err != nil {
 		return err
@@ -174,6 +199,12 @@ func (g *GrantSpec) Validate(role string) error {
 		}
 		if role == RoleReader && !readerCapabilities[c] {
 			return fmt.Errorf("reader principals cannot hold %s", c)
+		}
+		if role == RoleCustodian && !custodianCapabilities[c] {
+			return fmt.Errorf("custodian principals cannot hold %s", c)
+		}
+		if role == RoleDefender && c == CapRetentionAdminister {
+			return fmt.Errorf("retention administration belongs to custodian principals")
 		}
 	}
 	actions := contains(g.Capabilities, CapRequestDeny) || contains(g.Capabilities, CapPolicyExemption)

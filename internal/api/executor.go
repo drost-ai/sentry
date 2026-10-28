@@ -72,9 +72,20 @@ func (s *Server) RegisterExecutor(svc *action.Service, verifier Verifier) {
 			}
 			wait = n
 		}
-		svc.NotePoll(exec)
+		first := svc.NotePoll(exec)
 		changed := b.wait(exec.Target)
-		if wait > 0 && svc.SetRevision(exec.Target) <= after {
+		cur := svc.SetRevision(exec.Target)
+		if first && !q.Has("incarnation") && after != 0 && after == cur {
+			if err := svc.Rebase(exec.Target, after); err != nil {
+				return nil, err
+			}
+			cur = svc.SetRevision(exec.Target)
+		}
+		// No wait for an executor holding a set this platform did not
+		// distribute: one of another recovery history (E03 executors name
+		// it), or a revision above the current one (a lost history).
+		stale := q.Has("incarnation") && q.Get("incarnation") != s.opts.Store.Incarnation() || after > cur
+		if wait > 0 && !stale && cur <= after {
 			select {
 			case <-changed:
 			case <-time.After(time.Duration(wait) * time.Second):

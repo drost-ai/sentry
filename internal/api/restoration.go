@@ -302,3 +302,41 @@ func coverageEvent(tx *store.Tx, r contract.EmergencyRestoration) error {
 	_, err := tx.AppendEvent(contract.Event{Type: contract.EventCoverageChanged, Target: r.Target, Subject: contract.Subject{Kind: "coverage", ID: r.RestorationID}, Data: data})
 	return err
 }
+
+// FenceRestorations fences, in a restored catalog, every emergency
+// restoration that was active or awaiting closure at the snapshot: it is
+// ended (its retirement is what the path needs), its activation is never
+// returned again and it cannot be reissued. It returns how many were
+// fenced.
+func FenceRestorations(tx *store.Tx, restoreID string) (int, error) {
+	type item struct {
+		key string
+		r   contract.EmergencyRestoration
+	}
+	var items []item
+	if err := tx.ForEach(bucketRestorations, "", "", func(k string, raw []byte) error {
+		var r contract.EmergencyRestoration
+		if err := json.Unmarshal(raw, &r); err != nil {
+			return err
+		}
+		if r.EndedAt == nil || r.Coverage == "closure_pending" {
+			items = append(items, item{k, r})
+		}
+		return nil
+	}); err != nil {
+		return 0, err
+	}
+	now := tx.Store().Now()
+	for _, it := range items {
+		r := it.r
+		if r.EndedAt == nil {
+			r.EndedAt, r.EndReason = &now, "fenced by restore "+restoreID+": an activation from before the restore point is never valid again"
+			r.Coverage = "closure_pending"
+		}
+		r.Activation = ""
+		if err := tx.Put(bucketRestorations, it.key, r); err != nil {
+			return 0, err
+		}
+	}
+	return len(items), nil
+}

@@ -120,6 +120,10 @@ func Resolve(tx *store.Tx, target, handle string) (Resolved, bool, error) {
 }
 
 // Get returns stored features for evidenceID.
+// Delete removes a record's features (retention's derived history; match
+// handles are shared and stay).
+func Delete(tx *store.Tx, evidenceID string) error { return tx.Delete(bucketFeatures, evidenceID) }
+
 func Get(tx *store.Tx, evidenceID string) (contract.RequestFeatures, bool, error) {
 	var f contract.RequestFeatures
 	found, err := tx.Get(bucketFeatures, evidenceID, &f)

@@ -1,0 +1,159 @@
+# Custody operations (E03)
+
+This runbook is for operators of an installation with E03 custody: a
+PostgreSQL catalog, an archive, payload keys, retention, holds,
+preservation, and recovery.
+
+Everything here goes through the public tools: `drostctl`,
+`sentry-platform` and the API. It never deletes user evidence by itself.
+
+The contract is [e03-custody-contract.md](e03-custody-contract.md). Storage
+details are in [evidence-storage.md](evidence-storage.md), and migration
+and restore in [recovery.md](recovery.md).
+
+## Profiles
+
+A local profile (`drost.sentry.local-profile.v1`) gains three optional
+sections:
+
+| Section | Native | Compose |
+| --- | --- | --- |
+| `catalog` | `postgresql` with `runtime_dsn_file` and `owner_dsn_file` (owner-only files you provide; separate roles), `schema`, `runtime_role`. A non-local server requires verified TLS (`sslmode=verify-full`) | `postgresql` with `compose: true`: a `postgres:17.11` service of the project, pinned by digest. Data and socket live in the project's named volumes (kept by stop). No port is published. Apply generates scram passwords; the platform connects as the runtime role over the socket; only the one-off `catalog-migrate` service holds the owner's credentials |
+| `archive` | `adapter: local` (a versioned directory under the state directory, which is not off-host) or `s3` (`bucket`, `prefix`, `region`, and separate `writer`, `reader` and `deleter` credentials as owner-only `credentials_file` or `role_arn`). `keys` and `preservation_keys`: `local` (rings created by apply, never replaced) or `aws-kms` (`key_arn`, `region`; the preservation key must differ) | Same. A `test_only_endpoint` names the test-only S3/KMS protocol fixture and is marked TEST-ONLY in the plan |
+| `clients` | Adds the `custodian` role, whose grants carry only `retention.administer` and `evidence.hold` | Same |
+
+`deploy/compose/engineering-profile.json` is the engineering profile:
+- Compose-managed PostgreSQL;
+- a local archive with separate archive and preservation rings;
+- a custodian client.
+
+It runs as its own Compose project and image (`drost-sentry-<installation>`),
+so it shares nothing with another installation.
+
+### Plan, apply and start
+
+```sh
+drostctl local plan  -profile P -out plan.json  # review: catalog, archive, keys, credentials files, processes
+drostctl local apply -profile P -plan plan.json
+drostctl local start -profile P
+drostctl local verify -profile P
+```
+
+- **The plan** shows the catalog backend and transport, the archive
+  location, key providers and credential files. It shows references only,
+  never secret values. The plan digest binds the generated configurations,
+  the Compose manifest and the build inputs.
+- **Apply** refuses, before changing anything:
+  - missing or group-readable credential or DSN files;
+  - shared role credentials;
+  - an S3 archive without separate roles;
+  - a preservation key equal to the archive key;
+  - a changed profile.
+
+  It creates the key rings, migrates a native PostgreSQL schema as its
+  owner, and runs `sentry-platform preflight`. The preflight checks
+  catalog reachability, the archive bucket (versioning Enabled, no
+  lifecycle rule shorter than the archive's needs) and the key providers.
+- **Start** refuses an edited generated configuration or manifest
+  (drift). In Compose it brings PostgreSQL up, waits for it, migrates the
+  schema (idempotent) and only then starts the platform.
+
+### Customer-provided services
+
+- **PostgreSQL**: a native profile references your database by two DSN
+  files, one for the runtime role and one for the schema owner. Use
+  `sslmode=verify-full` with your CA for a non-local server. The server
+  must run with `fsync=on` and `full_page_writes=on` (start and
+  `preflight` refuse it otherwise). Sentry's sessions never commit
+  asynchronously: a `synchronous_commit=off` default for the role or the
+  database is overridden on its connections. Keep the WAL on storage that
+  honours flushes (on macOS, `wal_sync_method=fsync_writethrough`).
+- **S3 bucket**: reference your bucket with `region`, `bucket`, `prefix`
+  and three role credentials. Sentry never creates, reconfigures or
+  deletes buckets, keys or roles.
+- **KMS key**: reference it by `key_arn`.
+- **Permissions**: the IAM policy per role is in
+  [aws-environment-plan.md](aws-environment-plan.md).
+
+Amazon S3 and KMS stay **unqualified** until
+`scripts/qualify-aws-provider.sh` runs under an explicit authorization
+(E03 SC-17).
+
+## Archive outage
+
+While the archive is unreachable:
+- Live capture and local durability continue.
+- Records stay `pending`, and `overdue` after `archive.overdue_after_s`.
+  Overdue is not a loss.
+- Health reports the archive `degraded`.
+- Grants with `max_archive_pending_seconds` or
+  `allow_archive_overdue: false` withdraw the controls they no longer
+  support and emit `action.reassessment_requested`.
+
+Nothing is deleted. When the archive returns, segments resume from their
+recorded state and commit; the custody history shows `recovered`.
+
+If a segment is reported `conflict`, a different object exists at its key:
+- It is left untouched.
+- Its records are archived again under a new segment.
+- Investigate who wrote the object.
+
+## Key rotation and key loss
+
+- **Local rings.** Add the next key with a new file `archive-<n+1>.key`;
+  new segments use the newest key. Old keys must stay as long as segments
+  wrapped by them exist.
+- **KMS.** Rotate the key in KMS (same ARN). Never schedule a key's
+  deletion while archived or preserved data needs it.
+- **Unavailable key provider.** Reads of evicted records answer
+  `key_unavailable`, and archiving pauses. Restoring access resumes both.
+- **Preserved data** uses the separate preservation key: losing routine
+  keys does not affect it.
+
+## Retention, holds and preservation
+
+Deletion is off until a custodian applies a policy:
+1. `GET /v1/retention/scope?target=…` returns this installation's scope
+   (installation, catalog ID, archive bucket and prefix). The policy must
+   name it, so a policy never reaches another installation's data.
+2. `POST /v1/retention/plans` (dry run, with that scope).
+3. `PUT /v1/retention/policies/{target}` with the plan ID.
+
+Then:
+- **Holds** (`POST /v1/holds`) protect records. A hold placed after a
+  deletion was dispatched says `too_late`; it never claims to protect
+  bytes that are gone.
+- **Changing or disabling a policy** (plan and apply a new revision)
+  cancels deletions that were planned but not dispatched. Deletions
+  already dispatched still finish: `status.dispatched` in
+  `GET /v1/retention/policies/{target}` counts them.
+- **Preservation** (`POST /v1/preservation/jobs`) copies an incident's or
+  an action's evidence under the preservation key. Routine expiry then
+  removes only the routine copies.
+- **Locked or denied archive versions** keep their deletion `blocked` and
+  visible in `GET /v1/retention/policies/{target}`.
+
+## Backup, restore and migration
+
+- **Backup**: `drostctl local backup -profile P -reason text`. Copy the
+  backup directory off the host. Back up the bucket (versioned) and the
+  key material separately.
+- **Restore**: `sentry-platform restore -config NEW -backup DIR`, into new
+  state only. Confirm with `drostctl local recover -op resume-actions`
+  after review.
+- **Migration** bbolt → PostgreSQL: `sentry-platform migrate-plan` and
+  `migrate-apply`, with the source stopped and kept.
+
+Details are in [recovery.md](recovery.md).
+
+## Stop and recover
+
+- `drostctl local stop` stops processes or containers. It keeps evidence,
+  keys, credentials, the archive directory and the Compose named volumes
+  (`docker compose down` without `-v`).
+- `drostctl local recover -op stop-new-actions|resume-actions|revoke-controls|restore-policy-set`
+  works as in E01/E02.
+
+No `drostctl` command deletes evidence, volumes or key material. Removing
+an installation's state is a deliberate operator action outside these
+tools.

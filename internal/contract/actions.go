@@ -688,6 +688,13 @@ type PolicySet struct {
 	// MembershipGeneration (v2 executors) is the gateway membership the set
 	// was built under; acknowledgments must name it.
 	MembershipGeneration uint64 `json:"membership_generation,omitempty"`
+	// Incarnation (E03) identifies the platform's recovery history: the
+	// restore ID of its latest restore, absent before any. Set revisions
+	// are comparable only within one incarnation: one backup restored
+	// twice reuses revision numbers for different sets. An executor
+	// installs a set of another incarnation whatever its revision, and
+	// acknowledges with it.
+	Incarnation string `json:"restore_incarnation,omitempty" schema:"maxLength=64"`
 }
 
 // PolicyApplyResult is the executor's per-policy installation result.
@@ -714,11 +721,15 @@ type ExecutorAck struct {
 	MembershipGeneration uint64              `json:"membership_generation,omitempty"`
 	TrustRule            string              `json:"trust_rule,omitempty" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
 	TrustRevision        int                 `json:"trust_revision,omitempty" schema:"min=1"`
+	// Incarnation (E03, v2 only) is the acknowledged set's
+	// restore_incarnation; an acknowledgment naming another recovery
+	// history is stale.
+	Incarnation string `json:"restore_incarnation,omitempty" schema:"maxLength=64"`
 }
 
 // Validate requires the v2 fields in v2 and forbids them in v1.
 func (a *ExecutorAck) Validate() error {
-	v2 := a.Instance != nil || a.MembershipGeneration != 0 || a.TrustRule != "" || a.TrustRevision != 0
+	v2 := a.Instance != nil || a.MembershipGeneration != 0 || a.TrustRule != "" || a.TrustRevision != 0 || a.Incarnation != ""
 	switch {
 	case a.Format == FormatExecutorAckV2 && (a.Instance == nil || a.TrustRule == "" || a.TrustRevision == 0):
 		return errors.New("executor-ack v2 names the executor instance and its trust rule and revision")

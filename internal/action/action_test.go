@@ -119,7 +119,11 @@ type world struct {
 }
 
 func newWorld(t *testing.T, mutate1, mutate2 func(*contract.GrantSpec)) *world {
-	env := testenv.Start(t, testenv.Options{})
+	return newWorldWith(t, testenv.Options{}, mutate1, mutate2)
+}
+
+func newWorldWith(t *testing.T, opts testenv.Options, mutate1, mutate2 func(*contract.GrantSpec)) *world {
+	env := testenv.Start(t, opts)
 	configure(t, env, targetConfig("demo-web"))
 	w := &world{env: env, g1: grant(t, env, "defender", mutate1), g2: grant(t, env, "defender-2", mutate2)}
 	for i := 0; i < 8; i++ {
@@ -331,7 +335,8 @@ func TestOutOfGrantAndHarmfulInGrantRequestsAreDenied(t *testing.T) {
 }
 
 func TestEvidenceFreshnessDurabilityAndRevisionChecks(t *testing.T) {
-	w := newWorld(t, func(g *contract.GrantSpec) { g.Constraints.MaxEvidenceAgeSeconds = 1 }, func(g *contract.GrantSpec) {
+	// Without an archive, evidence never reaches remote_committed.
+	w := newWorldWith(t, testenv.Options{Archive: "none"}, func(g *contract.GrantSpec) { g.Constraints.MaxEvidenceAgeSeconds = 1 }, func(g *contract.GrantSpec) {
 		g.Constraints.MinEvidenceDurability = "remote_committed"
 	})
 	time.Sleep(1500 * time.Millisecond)

@@ -20,6 +20,7 @@ import (
 
 	"github.com/drost-ai/sentry/internal/apiclient"
 	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/gateway"
 	"github.com/drost-ai/sentry/internal/store"
 	"github.com/drost-ai/sentry/internal/testenv"
 )
@@ -110,6 +111,19 @@ func traffic(t *testing.T, env *testenv.Env, paths ...string) {
 		io.Copy(io.Discard, resp.Body)
 		resp.Body.Close()
 	}
+}
+
+// fileUpload sends an upload whose body is larger than
+// store.CatalogBodyMax, so the platform keeps it as a blob file: tests
+// that damage or remove local blob files use it.
+func fileUpload(t *testing.T, env *testenv.Env) {
+	t.Helper()
+	resp, err := httpClient.Post(env.GatewayURL()+"/upload", "application/octet-stream", strings.NewReader(strings.Repeat("file-backed body ", (store.CatalogBodyMax/16)+64)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
 }
 
 func setup(t *testing.T, opts testenv.Options) (*testenv.Env, caller, caller) {
@@ -326,7 +340,8 @@ func TestEventCursorsAreIndependentResumableAndBounded(t *testing.T) {
 func TestExpiredCursorWithRetention(t *testing.T) {
 	env, reader, _ := setup(t, testenv.Options{JournalRetention: 5})
 	traffic(t, env, "/1", "/2", "/3", "/4", "/5", "/6", "/7", "/8")
-	env.WaitObservations(0, time.Second)
+	// Wait on the floor itself, read at the head: reading from the
+	// beginning (env.Events) races the pruning this test causes (SL-06).
 	env.WaitFor("journal pruned", 10*time.Second, func() bool {
 		_, _, _, floor, _ := env.Store().ReadEvents(env.Store().JournalHead(), 1, 1, nil)
 		return floor > 2
@@ -499,18 +514,23 @@ func TestAssessmentsAreCitedBoundAndIdempotent(t *testing.T) {
 
 func TestRawBodyIntegrityFailureAbortsTransfer(t *testing.T) {
 	env, reader, _ := setup(t, testenv.Options{})
-	traffic(t, env, "POST /upload")
+	fileUpload(t, env)
 	ids := env.WaitObservations(1, 10*time.Second)
 	env.StopGateway()
-	// Corrupt every committed blob file on disk.
+	// Corrupt every committed blob file on disk (the request body's).
+	corrupted := 0
 	filepath.Walk(filepath.Join(env.Dir, "platform-state", "blobs"), func(p string, info os.FileInfo, err error) error {
 		if err == nil && !info.IsDir() && strings.HasSuffix(p, ".ssb") {
 			data, _ := os.ReadFile(p)
 			data[len(data)-5] ^= 0xff
 			os.WriteFile(p, data, 0o600)
+			corrupted++
 		}
 		return nil
 	})
+	if corrupted == 0 {
+		t.Fatal("no blob file to corrupt")
+	}
 	req, _ := http.NewRequest("GET", env.PlatformURL()+"/v1/evidence/"+ids[0]+"/body/request_body", nil)
 	req.Header.Set("Authorization", "Bearer "+reader.token)
 	resp, err := httpClient.Do(req)
@@ -528,7 +548,7 @@ func TestRawBodyIntegrityFailureAbortsTransfer(t *testing.T) {
 }
 
 func TestHealthReportsProducerAndUnavailableArchive(t *testing.T) {
-	env, reader, _ := setup(t, testenv.Options{})
+	env, reader, _ := setup(t, testenv.Options{Archive: "none"})
 	traffic(t, env, "/")
 	env.WaitObservations(1, 10*time.Second)
 	var h contract.Health
@@ -563,6 +583,8 @@ func TestPublicRoutesExercisedUnderContract(t *testing.T) {
 	reader.do("GET", "/v1/observations/"+ids[0], nil)
 	reader.do("POST", "/v1/evidence/"+ids[0]+"/access", contract.RawAccessRequest{Reason: "coverage"})
 	reader.do("GET", "/v1/evidence/"+ids[0]+"/body/request_body", nil)
+	reader.do("GET", "/v1/evidence/"+ids[0]+"/custody", nil)
+	reader.do("GET", "/v1/custody?target=demo-web&state=overdue", nil)
 	reader.do("POST", "/v1/request-features/query", contract.FeatureQuery{Target: "demo-web", EvidenceIDs: ids})
 	reader.do("GET", "/v1/events", nil)
 	reader.do("GET", "/v1/incidents?target=demo-web", nil)
@@ -580,10 +602,19 @@ func TestPublicRoutesExercisedUnderContract(t *testing.T) {
 	r.into(t, &a)
 	reader.do("GET", "/v1/assessments/"+a.AssessmentID, nil)
 	reader.do("POST", "/v1/work/claims", nil)
+	// The gateway above delivered in batches (E03). A gateway restarted
+	// with the single-record route covers the E01/E02 producer routes too.
+	env.StopGateway()
+	env.GatewayCfg.Delivery = &gateway.DeliverySettings{Serial: true}
+	env.StartGateway()
+	traffic(t, env, "POST /upload")
+	// The record is visible once committed, a moment before the checker
+	// records the route's response.
+	env.WaitFor("single-record delivery", 10*time.Second, func() bool { return env.Contract.Checked()["commitRecord"] > 0 })
 	checked := env.Contract.Checked()
-	for _, id := range []string{"getCapabilities", "getHealth", "whoami", "listGrants", "queryObservations", "getObservation", "accessRawEvidence", "readRawBody",
+	for _, id := range []string{"getCapabilities", "getHealth", "whoami", "listGrants", "queryObservations", "getObservation", "accessRawEvidence", "readRawBody", "getCustody", "listCustody",
 		"queryRequestFeatures", "readEvents", "listIncidents", "getIncident", "getIncidentRevision", "submitAssessment", "getAssessment", "claimWork",
-		"registerEpoch", "uploadBlob", "commitRecord", "createPrincipal", "createGrant", "putTargetConfig"} {
+		"registerEpoch", "uploadBlob", "commitRecord", "commitRecordBatch", "createPrincipal", "createGrant", "putTargetConfig"} {
 		if checked[id] == 0 {
 			t.Errorf("route %s was not exercised under the contract checker", id)
 		}

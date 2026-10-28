@@ -10,21 +10,27 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/drost-ai/sentry/internal/action"
 	"github.com/drost-ai/sentry/internal/api"
+	"github.com/drost-ai/sentry/internal/archive"
 	"github.com/drost-ai/sentry/internal/auth"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/detect"
 	"github.com/drost-ai/sentry/internal/features"
 	"github.com/drost-ai/sentry/internal/ingest"
+	"github.com/drost-ai/sentry/internal/keys"
+	"github.com/drost-ai/sentry/internal/preserve"
+	"github.com/drost-ai/sentry/internal/retention"
 	"github.com/drost-ai/sentry/internal/seal"
 	"github.com/drost-ai/sentry/internal/store"
 	"github.com/drost-ai/sentry/internal/verify"
 	"github.com/drost-ai/sentry/internal/version"
+	"github.com/drost-ai/sentry/internal/work"
 )
 
 // Platform is an assembled platform instance.
@@ -37,7 +43,12 @@ type Platform struct {
 	Detector *detect.Detector
 	Actions  *action.Service
 	Verifier *verify.Verifier
-	Log      *slog.Logger
+	Archive  *ArchiveRuntime
+	// Retention administers retention policies and holds (E03).
+	Retention *retention.Service
+	// Preservation runs preservation jobs (nil without preservation keys).
+	Preservation *preserve.Service
+	Log          *slog.Logger
 
 	background  []func(ctx context.Context)
 	extraHealth func(targets []string, all bool) []contract.ComponentHealth
@@ -52,12 +63,12 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 	if logger == nil {
 		logger = slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	}
-	st, err := store.Open(store.Options{Dir: cfg.Path(cfg.StateDir), KeyFile: cfg.Path(cfg.KeyFile), Installation: cfg.Installation, JournalRetention: cfg.JournalRetention})
+	st, err := OpenStore(cfg, logger)
 	if err != nil {
 		return nil, err
 	}
 	rep := st.Recovery()
-	logger.Info("catalog opened", "installation", cfg.Installation, "records", rep.Records, "journal_head", rep.JournalHead, "removed_temp_files", rep.RemovedTempFiles, "removed_orphan_blobs", rep.RemovedOrphanBlobs, "pending_staged_blobs", rep.PendingStaged)
+	logger.Info("catalog opened", "installation", cfg.Installation, "catalog", st.Catalog(), "records", rep.Records, "journal_head", rep.JournalHead, "removed_temp_files", rep.RemovedTempFiles, "removed_orphan_blobs", rep.RemovedOrphanBlobs, "pending_staged_blobs", rep.PendingStaged)
 	a := auth.New(st)
 	digest, err := readDigest(cfg.Path(cfg.AdminTokenDigestFile))
 	if err != nil {
@@ -78,9 +89,54 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 		}
 		activationKey = k.Subkey(seal.PurposeActivation)
 	}
-	p.API = api.New(api.Options{Store: st, Auth: a, Logger: logger, AdminAllowNonLoopback: cfg.AdminAllowNonLoopback, Build: version.Get("sentry-platform").String(), ActivationKey: activationKey})
+	p.API = api.New(api.Options{Store: st, Auth: a, Logger: logger, AdminAllowNonLoopback: cfg.AdminAllowNonLoopback, Build: version.Get("sentry-platform").String(), ActivationKey: activationKey, Custody: archive.CustodyView{}, Preserved: preserve.IsPreserved})
 	p.Ingest = ingest.New(st, logger)
 	p.Ingest.AddExtender(features.Extender)
+	// A record arriving behind retention's planning cursor joins its
+	// deferred set.
+	p.Ingest.AddExtender(retention.Extend)
+	st.AddTargetPrefetcher(retention.Prefetch)
+	if p.Archive, err = p.openArchive(cfg, logger); err != nil {
+		st.Close()
+		return nil, err
+	}
+	if p.Archive != nil {
+		ar := p.Archive.Archiver
+		p.Ingest.AddExtender(ar.Extend)
+		if n, err := archive.IndexPending(st); err != nil {
+			st.Close()
+			return nil, err
+		} else if n > 0 {
+			logger.Info("archive pending index built", "records", n)
+		}
+		if n, err := ar.Recover(); err != nil {
+			st.Close()
+			return nil, err
+		} else if n > 0 {
+			logger.Info("archive segments resumed", "segments", n)
+		}
+		p.AddBackground(ar.Run)
+		for _, r := range ar.Runners() {
+			p.AddBackground(r.Run)
+		}
+		st.SetColdReader(archive.NewCold(st, p.Archive.Reader, p.Archive.Cache))
+		p.AddBackground(func(ctx context.Context) {
+			t := time.NewTicker(10 * time.Minute)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					if n, err := ar.CleanupUploads(ctx); err != nil {
+						logger.Warn("archive upload cleanup failed", "error", err.Error())
+					} else if n > 0 {
+						logger.Info("archive orphan uploads aborted", "uploads", n)
+					}
+				}
+			}
+		})
+	}
 	p.Ingest.Register(p.API)
 	p.Detector = detect.New(st, logger)
 	p.AddBackground(p.Detector.Run)
@@ -98,6 +154,34 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 	}
 	p.API.RegisterActions(p.Actions)
 	p.AddBackground(func(ctx context.Context) { p.Actions.RunExpiry(ctx, time.Second) })
+	p.AddBackground(p.Actions.RevalidationRunner().Run)
+	var retArchive *retention.Archive
+	if p.Archive != nil {
+		retArchive = &retention.Archive{Writer: p.Archive.Writer, Deleter: p.Archive.Deleter}
+		if cfg.Archive.S3 != nil {
+			retArchive.Bucket, retArchive.Prefix = cfg.Archive.S3.Bucket, cfg.Archive.S3.Prefix
+		}
+	}
+	p.Retention = retention.New(st, retArchive, logger)
+	p.AddBackground(p.Retention.Runner().Run)
+	p.API.RegisterRetention(p.Retention)
+	p.API.RegisterBackup(func() (contract.BackupManifest, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		defer cancel()
+		return p.Backup(ctx)
+	})
+	if p.Archive != nil && p.Archive.Preservation != nil {
+		pkeys := keys.NewCache(p.Archive.Preservation, 64, 5*time.Minute)
+		st.SetPreservedReader(preserve.NewReader(st, p.Archive.Reader, pkeys))
+		if p.Preservation, err = preserve.New(st, p.Archive.Writer, p.Archive.Reader, pkeys, filepath.Join(cfg.Path(cfg.StateDir), "preservation-staging"), logger); err != nil {
+			st.Close()
+			return nil, err
+		}
+		p.AddBackground(p.Preservation.Runner().Run)
+		p.API.RegisterPreservation(p.Preservation)
+	} else {
+		p.API.RegisterPreservation(nil)
+	}
 	var verifier api.Verifier
 	if cfg.ProbeKeyFile != "" {
 		probeKey, err := seal.LoadKeyFile(cfg.Path(cfg.ProbeKeyFile))
@@ -132,6 +216,25 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 			}
 		}
 	})
+	// Staging files and unreferenced blob files left by failed uploads are
+	// collected while running, never under an upload or a reader
+	// (docs/e03-custody-contract.md section 7).
+	p.AddBackground(func(ctx context.Context) {
+		t := time.NewTicker(10 * time.Minute)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if rep, err := p.Store.CollectOrphans(time.Hour); err != nil {
+					logger.Warn("blob collection failed", "error", err.Error())
+				} else if rep.RemovedOrphans+rep.RemovedStaging > 0 {
+					logger.Info("blob collection", "report", rep)
+				}
+			}
+		}
+	})
 	p.extraHealth = p.executorHealth
 	p.API.SetHealthSource(p.health)
 	return p, nil
@@ -161,7 +264,33 @@ func (p *Platform) health(targets []string, all bool) []contract.ComponentHealth
 		det.Status = "degraded"
 	}
 	out = append(out, det)
-	out = append(out, contract.ComponentHealth{Component: "archive", Status: "unavailable", Detail: "no remote archive in this profile; evidence is local_only"})
+	if p.Archive == nil {
+		out = append(out, contract.ComponentHealth{Component: "archive", Status: "unavailable", Detail: "no archive in this profile; evidence is local_only"})
+	} else {
+		var as archive.Stats
+		p.Store.View(func(tx *store.Tx) error { as, _ = archive.Overview(tx, now, 100000); return nil })
+		c := contract.ComponentHealth{Component: "archive", Status: "ok", LastSeen: &now, Detail: truncate(fmt.Sprintf("%s adapter: %d records pending (oldest %s), %d active, %d committed, %d conflict segments",
+			p.Archive.Kind, as.Pending, as.OldestPending.Round(time.Second), as.Active, as.Committed, as.Conflicts), 256)}
+		if as.OldestPending > p.Archive.Archiver.Config().OverdueAfter || as.Conflicts > 0 {
+			c.Status = "degraded"
+		}
+		out = append(out, c)
+	}
+	cat := p.Store.Catalog()
+	out = append(out, contract.ComponentHealth{Component: "catalog", Status: "ok", LastSeen: &now, Detail: truncate(fmt.Sprintf("%s %s (%s)", cat.Kind, cat.Version, cat.Isolation), 256)})
+	var queues []work.QueueStats
+	p.Store.View(func(tx *store.Tx) error { queues, _ = work.Overview(tx, now, 10000); return nil })
+	if len(queues) > 8 {
+		queues = queues[:8] // the health document holds at most 32 components
+	}
+	for _, q := range queues {
+		c := contract.ComponentHealth{Component: "work:" + q.Queue, Status: "ok", LastSeen: &now,
+			Detail: truncate(fmt.Sprintf("%s lane: %d items, %d due, oldest due %s, max attempts %d", q.Lane, q.Depth, q.Due, q.OldestDue.Round(time.Second), q.MaxRetry), 256)}
+		if q.OldestDue > 5*time.Minute {
+			c.Status = "degraded"
+		}
+		out = append(out, c)
+	}
 	inScope := map[string]bool{}
 	for _, t := range targets {
 		inScope[t] = true
@@ -281,7 +410,7 @@ func (p *Platform) Serve(ctx context.Context, ln net.Listener) error {
 // RecoverAdmin replaces the admin credential digest. It requires exclusive
 // access to the catalog, so the platform must be stopped.
 func RecoverAdmin(cfg *Config, digestFile string) error {
-	st, err := store.Open(store.Options{Dir: cfg.Path(cfg.StateDir), KeyFile: cfg.Path(cfg.KeyFile), Installation: cfg.Installation})
+	st, err := OpenStore(cfg, nil)
 	if err != nil {
 		return err
 	}
@@ -292,4 +421,11 @@ func RecoverAdmin(cfg *Config, digestFile string) error {
 	}
 	_, err = auth.New(st).BootstrapAdmin(digest, true)
 	return err
+}
+
+func truncate(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
 }

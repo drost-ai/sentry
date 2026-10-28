@@ -16,6 +16,7 @@ transaction as encrypted semantic evidence. Implemented in
 | Large uploads/downloads with bounded memory | implemented | `TestLargeTransfersStreamWithBoundedMemory` |
 | Prefix-consumed request bodies (upstream answers early) | implemented; remainder drained for evidence, never forwarded | `TestPrefixConsumedBodyIsDrainedAndAccounted` |
 | Client abort, stalled body, drain limits | implemented; incomplete with explicit termination | `TestClientAbortIsRecordedIncomplete`, `TestStalledBodyIsBoundedByIdleTimeout`, `TestDrainTimeLimitIsExplicit`, `TestGoClientStoppingUploadIsRecordedAsAbort` |
+| Kept-alive connections after a drained or denied body | implemented; the connection stays usable | `TestDrainedDenyKeepsTheConnectionUsable`, `TestCanceledArrivalIsServedAndClosesTheConnection` |
 | HTTP/1.1 Upgrade (101) relay | implemented; both directions recorded; tested with a synthetic echo protocol | `TestUpgradedConnectionIsRelayedAndCaptured` |
 | Local TLS with an operator certificate | implemented; locally observed TLS recorded | `TestLocalTLSListenerRecordsObservedTLSAndOffersOnlyHTTP1` |
 | Upstream failure | implemented; Sentry-originated 502 | `TestUpstreamFailureIsSentryOriginated` |
@@ -59,10 +60,20 @@ and idle limits bound how long a hostile client can hold a connection; when
 they trigger, the record is incomplete and says why. Already-forwarded bytes
 are never claimed undone.
 
-Two `net/http` behaviors are handled explicitly: the gateway enables HTTP/1
-full duplex so it may keep receiving a body after a response has started, and
-it leaves an expired read deadline when a body ends incomplete so the server's
-post-handler discard cannot wait on a stalled client. The upstream transport
+Three `net/http` behaviors are handled explicitly. The gateway enables HTTP/1
+full duplex so it may keep receiving a body after a response has started. It
+leaves an expired read deadline when a body ends incomplete so the server's
+post-handler discard cannot wait on a stalled client. Once a body has ended it
+sets no read deadline at all: `net/http` then reads the connection in the
+background, and any failure there (a deadline included) cancels the
+connection's context while the connection stays open, so every later request
+on it would start canceled (seen in E03 SC-14 as Sentry 502s on one kept-alive
+connection; `TestDrainedDenyKeepsTheConnectionUsable`,
+`TestBodyTapLeavesNoDeadlineAfterTheBodyEnds`). Should a request still arrive
+on a canceled HTTP/1 connection, it is served without that cancellation and
+the connection is closed after it (`Connection: close`, recorded as the
+response modification `connection_close_after_canceled_arrival`;
+`TestCanceledArrivalIsServedAndClosesTheConnection`). The upstream transport
 buffers up to 4 KiB of request body before writing, so a trickling client is
 forwarded in bursts; the idle limit bounds the case where it stalls entirely.
 

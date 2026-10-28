@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"time"
 
 	"github.com/drost-ai/sentry/internal/contract"
 )
@@ -39,6 +40,13 @@ type Config struct {
 	AllowNonLoopbackListen bool       `json:"allow_non_loopback_listen,omitempty"`
 	AdminAllowNonLoopback  bool       `json:"admin_allow_non_loopback,omitempty"`
 	JournalRetention       uint64     `json:"journal_retention_events,omitempty"`
+	// Catalog (E03) selects the catalog backend (default bbolt).
+	Catalog *CatalogConfig `json:"catalog,omitempty"`
+	// Archive (E03) enables archival into encrypted segments.
+	Archive *ArchiveConfig `json:"archive,omitempty"`
+	// Clock replaces the wall clock of the catalog (tests only; never read
+	// from configuration files).
+	Clock func() time.Time `json:"-"`
 
 	dir string
 }
@@ -80,6 +88,16 @@ func (c *Config) Validate() error {
 	}
 	if c.StateDir == "" || c.KeyFile == "" || c.AdminTokenDigestFile == "" {
 		return errors.New("state_dir, key_file and admin_token_sha256_file are required")
+	}
+	if c.Catalog != nil {
+		if err := c.Catalog.validate(); err != nil {
+			return err
+		}
+	}
+	if c.Archive != nil {
+		if err := c.Archive.validate(); err != nil {
+			return err
+		}
 	}
 	return ValidateListen(c.Listen, c.AllowNonLoopbackListen)
 }

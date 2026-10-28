@@ -12,7 +12,7 @@ same facts at `GET /v1/capabilities` once PF-02/PF-07 land.
 | Build | Clean public build, reviewed dependencies, boundary tests | implemented | PF-01 |
 | Contracts | Versioned schemas, OpenAPI, examples, canonical identity and canonicalization | implemented | PF-02 (`api/`, `schemas/`, [api.md](api.md)); served by the platform from PF-07 |
 | Evidence | Encrypted local-durable evidence, journal, checkpoints, crash recovery | implemented (library) | PF-03 ([evidence-storage](evidence-storage.md)); served through the API from PF-05/PF-07 |
-| Evidence | Remote archive commit (S3/GCS) | unavailable | E03 |
+| Evidence | Remote archive commit (S3/GCS) | unavailable | `evidence.remote_archive`: no qualified off-host archive yet. E03 adds the local archive adapter (not off-host) and an S3 adapter that stays unqualified until SC-17; see the E03 table below |
 | Identity | Admin/producer/reader/defender/executor principals, tokens, standing grants | implemented | PF-04 ([identity-and-grants](identity-and-grants.md)) |
 | Identity | OIDC console login | unavailable | Later |
 | Capture | Semantic HTTP/1.1 capture through a real gateway, streams, upgrades, local TLS, capture-failure policies | implemented | PF-05 ([gateway-capture](gateway-capture.md)) |
@@ -62,3 +62,29 @@ instead of being accepted and ignored.
 | Deployment | `deployment.emergency_restoration` | implemented | EC-11: operator-authorized restoration path with coverage-loss records; generation-bound activations retired at the path executor, coverage restored only by its closure receipt, `drostctl local restoration` (EC-14); start, end and reissue repeatable after a lost response or token file (EL2-02) (reference path executor: local load balancer fixture) |
 | Deployment | `deployment.edge_profiles` | implemented | EC-12: drostctl edge profiles ([edge deployment](edge-deployment.md)) |
 
+
+## E03 custody capabilities
+
+E03 adds the custody contracts in
+[e03-custody-contract.md](e03-custody-contract.md). Rows start
+`unavailable` and move to `implemented` (engineering profile) only when
+their ticket's tests exercise them. The AWS S3 and KMS adapters stay
+`unqualified` until provider qualification (SC-17) runs in an explicitly
+authorized AWS environment. An S3/KMS protocol fixture is not AWS
+qualification.
+
+| Area | Capability ID | Status | Ticket / note |
+| --- | --- | --- | --- |
+| Evidence | `evidence.batch_delivery` | implemented | SC-05: batched commits with inline small bodies, per-record receipts ([evidence storage](evidence-storage.md#batched-delivery-e03)) |
+| Evidence | `evidence.catalog_postgresql` | implemented | SC-03: PostgreSQL catalog backend ([evidence storage](evidence-storage.md#postgresql-catalog-e03)) |
+| Evidence | `evidence.durable_work` | implemented | SC-04: outbox work and fenced leases ([evidence storage](evidence-storage.md#durable-work-and-leases-e03)) |
+| Evidence | `evidence.archive_segments` | implemented | SC-06: DSA1 encrypted indexed segments, local key ring, key cache ([archive format](archive-format.md)) |
+| Evidence | `evidence.archive_local` | implemented | SC-07: local versioned archive adapter and the archiver ([evidence storage](evidence-storage.md#archival-e03)) |
+| Evidence | `evidence.archive_s3` | unqualified | SC-07: S3 adapter, exercised against the test-only protocol fixture; AWS proof is SC-17 |
+| Evidence | `evidence.key_provider_aws_kms` | unqualified | SC-06: AWS KMS envelope adapter, exercised against the test-only protocol fixture; AWS proof is SC-17 |
+| Evidence | `evidence.custody_status` | implemented | SC-08: custody status and history, exception listing, verified retrieval before and after local eviction, distinct retrieval errors, audited sources ([evidence storage](evidence-storage.md#custody-assurance-and-retrieval-e03)) |
+| Actions | `actions.custody_conditions` | implemented | SC-09: grant custody conditions, revalidation on custody changes, reassessment events ([actions](actions.md#evidence-custody-conditions-e03)) |
+| Evidence | `evidence.retention` | implemented | SC-10: custodian-applied scoped policies, holds, deletion intents and tombstones ([evidence storage](evidence-storage.md#retention-and-holds-e03)) |
+| Evidence | `evidence.preservation` | implemented | SC-11: preservation jobs under a separate preservation key, resumable, honest incomplete outcomes ([evidence storage](evidence-storage.md#preservation-e03)) |
+| Deployment | `deployment.catalog_migration`, `deployment.backup_restore` | implemented | SC-12: copy migration, online backup, fenced restore ([recovery](recovery.md)) |
+| Deployment | `deployment.custody_profiles` | implemented | SC-13: drostctl profiles with PostgreSQL (native, or Compose-managed PostgreSQL 17), archive, key providers and a custodian; preflight before apply changes anything; start refuses edited generated configuration ([custody operations](custody-operations.md)) |

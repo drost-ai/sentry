@@ -444,6 +444,24 @@
         ],
         "type": "object"
       },
+      "ApplyRetentionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "plan_id": {
+            "pattern": "^rp_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 256,
+            "type": "string"
+          }
+        },
+        "required": [
+          "plan_id",
+          "reason"
+        ],
+        "type": "object"
+      },
       "Assessment": {
         "additionalProperties": false,
         "properties": {
@@ -457,7 +475,11 @@
           },
           "archive_state_at_submission": {
             "enum": [
-              "local_only"
+              "local_only",
+              "pending",
+              "remote_committed",
+              "overdue",
+              "confirmed_lost"
             ],
             "type": "string"
           },
@@ -715,7 +737,8 @@
           "outcome": {
             "enum": [
               "allowed",
-              "denied"
+              "denied",
+              "failed"
             ],
             "type": "string"
           },
@@ -734,6 +757,14 @@
           "sequence": {
             "minimum": 0,
             "type": "integer"
+          },
+          "source": {
+            "enum": [
+              "local",
+              "archive",
+              "preserved"
+            ],
+            "type": "string"
           },
           "subject": {
             "maxLength": 64,
@@ -771,6 +802,129 @@
         "required": [
           "entries",
           "next"
+        ],
+        "type": "object"
+      },
+      "BackupManifest": {
+        "additionalProperties": false,
+        "properties": {
+          "archive_segments": {
+            "items": {
+              "maxLength": 1024,
+              "type": "string"
+            },
+            "maxItems": 1000000,
+            "type": "array"
+          },
+          "backup_id": {
+            "pattern": "^bk_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "blob_files": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "catalog_id": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "catalog_kind": {
+            "maxLength": 32,
+            "type": "string"
+          },
+          "directory": {
+            "maxLength": 1024,
+            "type": "string"
+          },
+          "duration_ms": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "format": {
+            "enum": [
+              "drost.sentry.backup-manifest.v1"
+            ],
+            "type": "string"
+          },
+          "installation": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "inventory": {
+            "$ref": "#/components/schemas/CatalogInventory"
+          },
+          "journal_head": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "key_references": {
+            "items": {
+              "maxLength": 1024,
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
+          "pending_archive": {
+            "items": {
+              "pattern": "^ev1_[0-9a-f]{32}$",
+              "type": "string"
+            },
+            "maxItems": 1000000,
+            "type": "array"
+          },
+          "platform_key_id": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "responsibilities": {
+            "items": {
+              "maxLength": 512,
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
+          "schema_version": {
+            "maxLength": 16,
+            "type": "string"
+          },
+          "snapshot_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "archive_segments",
+          "backup_id",
+          "blob_files",
+          "catalog_id",
+          "catalog_kind",
+          "duration_ms",
+          "format",
+          "installation",
+          "inventory",
+          "journal_head",
+          "key_references",
+          "pending_archive",
+          "platform_key_id",
+          "responsibilities",
+          "schema_version",
+          "snapshot_at"
+        ],
+        "type": "object"
+      },
+      "BackupRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
         ],
         "type": "object"
       },
@@ -845,6 +999,39 @@
           "truncated",
           "window_end",
           "window_start"
+        ],
+        "type": "object"
+      },
+      "BatchResult": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/RecordError"
+          },
+          "evidence_id": {
+            "pattern": "^ev1_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "index": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "receipt": {
+            "$ref": "#/components/schemas/RecordReceipt"
+          },
+          "status": {
+            "enum": [
+              "committed",
+              "duplicate",
+              "rejected"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "index",
+          "status"
         ],
         "type": "object"
       },
@@ -1705,6 +1892,79 @@
         ],
         "type": "object"
       },
+      "CatalogInventory": {
+        "additionalProperties": false,
+        "properties": {
+          "blob_bytes": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "blob_files": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "blob_inventory_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "buckets": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "maxProperties": 256,
+            "type": "object"
+          },
+          "catalog_id": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "catalog_sha256": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "content_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "counters": {
+            "additionalProperties": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxProperties": 256,
+            "type": "object"
+          },
+          "installation": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "kind": {
+            "maxLength": 32,
+            "type": "string"
+          },
+          "location": {
+            "maxLength": 1024,
+            "type": "string"
+          },
+          "schema_version": {
+            "maxLength": 16,
+            "type": "string"
+          }
+        },
+        "required": [
+          "blob_bytes",
+          "blob_files",
+          "blob_inventory_sha256",
+          "buckets",
+          "content_sha256",
+          "counters",
+          "installation",
+          "kind",
+          "location",
+          "schema_version"
+        ],
+        "type": "object"
+      },
       "Citations": {
         "additionalProperties": false,
         "properties": {
@@ -2237,7 +2497,8 @@
               "producer",
               "executor",
               "reader",
-              "defender"
+              "defender",
+              "custodian"
             ],
             "type": "string"
           },
@@ -2249,6 +2510,223 @@
         "required": [
           "name",
           "role"
+        ],
+        "type": "object"
+      },
+      "CustodyArchive": {
+        "additionalProperties": false,
+        "properties": {
+          "class": {
+            "maxLength": 32,
+            "type": "string"
+          },
+          "committed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "object_version_id": {
+            "maxLength": 1024,
+            "type": "string"
+          },
+          "pending_seconds": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "queued_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "segment_id": {
+            "pattern": "^sg_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "local_only",
+              "pending",
+              "remote_committed",
+              "overdue",
+              "confirmed_lost"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
+      "CustodyAvailability": {
+        "additionalProperties": false,
+        "properties": {
+          "expired_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "local_copy": {
+            "type": "boolean"
+          },
+          "local_evicted_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "sources": {
+            "items": {
+              "enum": [
+                "local",
+                "archive",
+                "preserved"
+              ],
+              "type": "string"
+            },
+            "maxItems": 3,
+            "type": "array"
+          },
+          "state": {
+            "enum": [
+              "available",
+              "missing",
+              "expired"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "local_copy",
+          "sources",
+          "state"
+        ],
+        "type": "object"
+      },
+      "CustodyPage": {
+        "additionalProperties": false,
+        "properties": {
+          "next": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/CustodyStatus"
+            },
+            "maxItems": 200,
+            "type": "array"
+          }
+        },
+        "required": [
+          "records"
+        ],
+        "type": "object"
+      },
+      "CustodyRevision": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "segment_id": {
+            "pattern": "^sg_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "local_only",
+              "pending",
+              "remote_committed",
+              "overdue",
+              "confirmed_lost"
+            ],
+            "type": "string"
+          },
+          "transition": {
+            "enum": [
+              "queued",
+              "committed",
+              "overdue",
+              "lost",
+              "recovered",
+              "expired"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "revision",
+          "state",
+          "transition"
+        ],
+        "type": "object"
+      },
+      "CustodyStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "archive": {
+            "$ref": "#/components/schemas/CustodyArchive"
+          },
+          "availability": {
+            "$ref": "#/components/schemas/CustodyAvailability"
+          },
+          "capture": {
+            "$ref": "#/components/schemas/Completeness"
+          },
+          "durability": {
+            "$ref": "#/components/schemas/Durability"
+          },
+          "durability_domain": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "evidence_id": {
+            "pattern": "^ev1_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "drost.sentry.custody-status.v1"
+            ],
+            "type": "string"
+          },
+          "history": {
+            "items": {
+              "$ref": "#/components/schemas/CustodyRevision"
+            },
+            "maxItems": 256,
+            "type": "array"
+          },
+          "identity": {
+            "$ref": "#/components/schemas/EvidenceIdentity"
+          },
+          "reported_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "target": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "archive",
+          "availability",
+          "capture",
+          "durability",
+          "durability_domain",
+          "evidence_id",
+          "format",
+          "history",
+          "identity",
+          "reported_at",
+          "target"
         ],
         "type": "object"
       },
@@ -2275,7 +2753,11 @@
         "properties": {
           "archive": {
             "enum": [
-              "local_only"
+              "local_only",
+              "pending",
+              "remote_committed",
+              "overdue",
+              "confirmed_lost"
             ],
             "type": "string"
           },
@@ -2545,7 +3027,10 @@
               "action.transitioned",
               "policy_set.changed",
               "grant.changed",
-              "coverage.changed"
+              "coverage.changed",
+              "custody.changed",
+              "action.reassessment_requested",
+              "platform.restored"
             ],
             "type": "string"
           }
@@ -2653,6 +3138,10 @@
           "membership_generation": {
             "minimum": 0,
             "type": "integer"
+          },
+          "restore_incarnation": {
+            "maxLength": 64,
+            "type": "string"
           },
           "results": {
             "items": {
@@ -3145,9 +3634,17 @@
       "GrantConstraints": {
         "additionalProperties": false,
         "properties": {
+          "allow_archive_overdue": {
+            "type": "boolean"
+          },
           "max_actions_per_hour": {
             "maximum": 1000,
             "minimum": 0,
+            "type": "integer"
+          },
+          "max_archive_pending_seconds": {
+            "maximum": 604800,
+            "minimum": 1,
             "type": "integer"
           },
           "max_benign_label_matches": {
@@ -3203,6 +3700,9 @@
               "allow"
             ],
             "type": "string"
+          },
+          "require_complete_capture": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -3677,6 +4177,133 @@
         ],
         "type": "object"
       },
+      "Hold": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "drost.sentry.hold.v1"
+            ],
+            "type": "string"
+          },
+          "hold_id": {
+            "pattern": "^hd_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "principal": {
+            "pattern": "^pr_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/HoldOutcome"
+            },
+            "maxItems": 256,
+            "type": "array"
+          },
+          "released_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "active",
+              "released"
+            ],
+            "type": "string"
+          },
+          "target": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "created_at",
+          "format",
+          "hold_id",
+          "principal",
+          "reason",
+          "records",
+          "state",
+          "target"
+        ],
+        "type": "object"
+      },
+      "HoldOutcome": {
+        "additionalProperties": false,
+        "properties": {
+          "evidence_id": {
+            "pattern": "^ev1_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "intent_id": {
+            "pattern": "^dl_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "intent_state": {
+            "enum": [
+              "dispatched",
+              "done",
+              "blocked"
+            ],
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "held",
+              "too_late"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "evidence_id",
+          "outcome"
+        ],
+        "type": "object"
+      },
+      "HoldRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "evidence_ids": {
+            "items": {
+              "pattern": "^ev1_[0-9a-f]{32}$",
+              "type": "string"
+            },
+            "maxItems": 256,
+            "minItems": 1,
+            "type": "array"
+          },
+          "idempotency_key": {
+            "pattern": "^[A-Za-z0-9._-]{8,128}$",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "target": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "evidence_ids",
+          "idempotency_key",
+          "reason",
+          "target"
+        ],
+        "type": "object"
+      },
       "ImpactPreview": {
         "additionalProperties": false,
         "properties": {
@@ -3797,7 +4424,11 @@
         "properties": {
           "archive": {
             "enum": [
-              "local_only"
+              "local_only",
+              "pending",
+              "remote_committed",
+              "overdue",
+              "confirmed_lost"
             ],
             "type": "string"
           },
@@ -4034,6 +4665,39 @@
         },
         "required": [
           "state"
+        ],
+        "type": "object"
+      },
+      "InlineBlob": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "items": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxLength": 87384,
+            "type": "array"
+          },
+          "part": {
+            "enum": [
+              "request_body",
+              "response_body",
+              "upgrade_client_to_server",
+              "upgrade_server_to_client"
+            ],
+            "type": "string"
+          },
+          "record": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "data",
+          "part",
+          "record"
         ],
         "type": "object"
       },
@@ -4673,6 +5337,10 @@
           "protected": {
             "$ref": "#/components/schemas/ProtectedScope"
           },
+          "restore_incarnation": {
+            "maxLength": 64,
+            "type": "string"
+          },
           "server_time": {
             "format": "date-time",
             "type": "string"
@@ -4695,6 +5363,172 @@
           "server_time",
           "set_revision",
           "target"
+        ],
+        "type": "object"
+      },
+      "PreservationJob": {
+        "additionalProperties": false,
+        "properties": {
+          "action_id": {
+            "pattern": "^ac_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "completed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "drost.sentry.preservation-job.v1"
+            ],
+            "type": "string"
+          },
+          "incident_id": {
+            "pattern": "^in_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "incident_revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "job_id": {
+            "pattern": "^pv_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "open_transactions": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "policy_revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reason": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/PreservedRecord"
+            },
+            "maxItems": 256,
+            "type": "array"
+          },
+          "requester": {
+            "pattern": "^pr_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "running",
+              "complete",
+              "incomplete"
+            ],
+            "type": "string"
+          },
+          "target": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "created_at",
+          "format",
+          "job_id",
+          "open_transactions",
+          "policy_revision",
+          "reason",
+          "records",
+          "requester",
+          "state",
+          "target"
+        ],
+        "type": "object"
+      },
+      "PreservationRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "action_id": {
+            "pattern": "^ac_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "evidence_ids": {
+            "items": {
+              "pattern": "^ev1_[0-9a-f]{32}$",
+              "type": "string"
+            },
+            "maxItems": 256,
+            "type": "array"
+          },
+          "idempotency_key": {
+            "pattern": "^[A-Za-z0-9._-]{8,128}$",
+            "type": "string"
+          },
+          "incident_id": {
+            "pattern": "^in_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "incident_revision": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "reason": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "target": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "idempotency_key",
+          "reason",
+          "target"
+        ],
+        "type": "object"
+      },
+      "PreservedRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "evidence_id": {
+            "pattern": "^ev1_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "segment_id": {
+            "pattern": "^sg_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "local",
+              "archive",
+              "preserved"
+            ],
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "pending",
+              "preserved",
+              "missing",
+              "unpreservable"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "evidence_id",
+          "state"
         ],
         "type": "object"
       },
@@ -4758,7 +5592,8 @@
               "producer",
               "executor",
               "reader",
-              "defender"
+              "defender",
+              "custodian"
             ],
             "type": "string"
           },
@@ -4887,6 +5722,60 @@
           "probe_id",
           "sentry_decision",
           "status"
+        ],
+        "type": "object"
+      },
+      "ProducerBatch": {
+        "additionalProperties": false,
+        "properties": {
+          "blobs": {
+            "items": {
+              "$ref": "#/components/schemas/InlineBlob"
+            },
+            "maxItems": 1024,
+            "type": "array"
+          },
+          "format": {
+            "enum": [
+              "drost.sentry.producer-batch.v1"
+            ],
+            "type": "string"
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/ProducerRecord"
+            },
+            "maxItems": 256,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "format",
+          "records"
+        ],
+        "type": "object"
+      },
+      "ProducerBatchReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "format": {
+            "enum": [
+              "drost.sentry.producer-batch-receipt.v1"
+            ],
+            "type": "string"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/BatchResult"
+            },
+            "maxItems": 256,
+            "type": "array"
+          }
+        },
+        "required": [
+          "format",
+          "results"
         ],
         "type": "object"
       },
@@ -5242,17 +6131,58 @@
         ],
         "type": "object"
       },
+      "RecordError": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "pattern": "^[a-z_]{3,64}$",
+            "type": "string"
+          },
+          "details": {
+            "additionalProperties": {
+              "maxLength": 256,
+              "type": "string"
+            },
+            "maxProperties": 16,
+            "type": "object"
+          },
+          "message": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "violations": {
+            "items": {
+              "$ref": "#/components/schemas/FieldViolation"
+            },
+            "maxItems": 16,
+            "type": "array"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "type": "object"
+      },
       "RecordReceipt": {
         "additionalProperties": false,
         "properties": {
           "archive": {
             "enum": [
-              "local_only"
+              "local_only",
+              "pending",
+              "remote_committed",
+              "overdue",
+              "confirmed_lost"
             ],
             "type": "string"
           },
           "duplicate": {
             "type": "boolean"
+          },
+          "durability_domain": {
+            "maxLength": 128,
+            "type": "string"
           },
           "evidence_id": {
             "pattern": "^ev1_[0-9a-f]{32}$",
@@ -5353,6 +6283,19 @@
           "reason": {
             "maxLength": 256,
             "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "type": "object"
+      },
+      "ReleaseHoldRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "maxLength": 256,
             "type": "string"
           }
         },
@@ -5553,6 +6496,333 @@
           "confirmed_at",
           "confirmed_by",
           "connections_closed"
+        ],
+        "type": "object"
+      },
+      "RetentionClass": {
+        "additionalProperties": false,
+        "properties": {
+          "class": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "dependency": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "location": {
+            "maxLength": 128,
+            "type": "string"
+          }
+        },
+        "required": [
+          "class",
+          "dependency",
+          "location"
+        ],
+        "type": "object"
+      },
+      "RetentionImpact": {
+        "additionalProperties": false,
+        "properties": {
+          "archive_pending": {
+            "type": "integer"
+          },
+          "derived_eligible": {
+            "type": "integer"
+          },
+          "held": {
+            "type": "integer"
+          },
+          "preserved": {
+            "type": "integer"
+          },
+          "raw_bytes": {
+            "type": "integer"
+          },
+          "raw_eligible": {
+            "type": "integer"
+          },
+          "scanned": {
+            "type": "integer"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "archive_pending",
+          "derived_eligible",
+          "held",
+          "preserved",
+          "raw_bytes",
+          "raw_eligible",
+          "scanned",
+          "truncated"
+        ],
+        "type": "object"
+      },
+      "RetentionPlan": {
+        "additionalProperties": false,
+        "properties": {
+          "classes": {
+            "items": {
+              "$ref": "#/components/schemas/RetentionClass"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
+          "computed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "drost.sentry.retention-plan.v1"
+            ],
+            "type": "string"
+          },
+          "impact": {
+            "$ref": "#/components/schemas/RetentionImpact"
+          },
+          "plan_id": {
+            "pattern": "^rp_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/RetentionPolicySpec"
+          },
+          "policy_digest": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "problems": {
+            "items": {
+              "maxLength": 256,
+              "type": "string"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
+          "state": {
+            "enum": [
+              "applicable",
+              "refused"
+            ],
+            "type": "string"
+          },
+          "valid_until": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "maxLength": 256,
+              "type": "string"
+            },
+            "maxItems": 16,
+            "type": "array"
+          }
+        },
+        "required": [
+          "classes",
+          "computed_at",
+          "format",
+          "impact",
+          "plan_id",
+          "policy",
+          "policy_digest",
+          "problems",
+          "state",
+          "valid_until",
+          "warnings"
+        ],
+        "type": "object"
+      },
+      "RetentionPlanRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "policy": {
+            "$ref": "#/components/schemas/RetentionPolicySpec"
+          }
+        },
+        "required": [
+          "policy"
+        ],
+        "type": "object"
+      },
+      "RetentionPolicy": {
+        "additionalProperties": false,
+        "properties": {
+          "applied_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "applied_by": {
+            "pattern": "^pr_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "derived_seconds": {
+            "maximum": 315360000,
+            "minimum": 60,
+            "type": "integer"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "format": {
+            "enum": [
+              "drost.sentry.retention-policy.v1"
+            ],
+            "type": "string"
+          },
+          "note": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "plan_id": {
+            "pattern": "^rp_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "raw_seconds": {
+            "maximum": 315360000,
+            "minimum": 60,
+            "type": "integer"
+          },
+          "revision": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/RetentionScope"
+          },
+          "status": {
+            "$ref": "#/components/schemas/RetentionStatus"
+          },
+          "target": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "applied_at",
+          "applied_by",
+          "derived_seconds",
+          "enabled",
+          "format",
+          "plan_id",
+          "raw_seconds",
+          "revision",
+          "scope",
+          "status",
+          "target"
+        ],
+        "type": "object"
+      },
+      "RetentionPolicySpec": {
+        "additionalProperties": false,
+        "properties": {
+          "derived_seconds": {
+            "maximum": 315360000,
+            "minimum": 60,
+            "type": "integer"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "format": {
+            "enum": [
+              "drost.sentry.retention-policy.v1"
+            ],
+            "type": "string"
+          },
+          "note": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "raw_seconds": {
+            "maximum": 315360000,
+            "minimum": 60,
+            "type": "integer"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/RetentionScope"
+          },
+          "target": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "derived_seconds",
+          "enabled",
+          "format",
+          "raw_seconds",
+          "scope",
+          "target"
+        ],
+        "type": "object"
+      },
+      "RetentionScope": {
+        "additionalProperties": false,
+        "properties": {
+          "archive_bucket": {
+            "maxLength": 255,
+            "type": "string"
+          },
+          "archive_prefix": {
+            "maxLength": 1024,
+            "type": "string"
+          },
+          "catalog_id": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "installation": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "catalog_id",
+          "installation"
+        ],
+        "type": "object"
+      },
+      "RetentionStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "blocked": {
+            "type": "integer"
+          },
+          "blocked_reasons": {
+            "items": {
+              "maxLength": 256,
+              "type": "string"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
+          "cancelled": {
+            "type": "integer"
+          },
+          "dispatched": {
+            "type": "integer"
+          },
+          "done": {
+            "type": "integer"
+          },
+          "planned": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "blocked",
+          "blocked_reasons",
+          "cancelled",
+          "dispatched",
+          "done",
+          "planned"
         ],
         "type": "object"
       },
@@ -6006,7 +7276,8 @@
               "action",
               "policy_set",
               "grant",
-              "coverage"
+              "coverage",
+              "platform"
             ],
             "type": "string"
           },
@@ -6381,7 +7652,11 @@
         "properties": {
           "archive": {
             "enum": [
-              "local_only"
+              "local_only",
+              "pending",
+              "remote_committed",
+              "overdue",
+              "confirmed_lost"
             ],
             "type": "string"
           },
@@ -6910,6 +8185,7 @@
               "capability_not_granted",
               "duration_exceeded",
               "evidence_durability_insufficient",
+              "evidence_incomplete",
               "evidence_not_final",
               "evidence_stale",
               "forbidden_role",
@@ -7776,6 +9052,137 @@
           }
         ],
         "summary": "Audited privileged operations and denials",
+        "tags": [
+          "admin"
+        ],
+        "x-sentry-roles": [
+          "admin"
+        ]
+      }
+    },
+    "/v1/admin/backups": {
+      "post": {
+        "operationId": "createBackup",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BackupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupManifest"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request",
+              "schema_violation"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "x-error-codes": [
+              "service_unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Online backup: a consistent catalog snapshot, the blob files it references and a manifest naming archive and key responsibilities (written under the platform state directory)",
         "tags": [
           "admin"
         ],
@@ -10939,6 +12346,141 @@
           "producer",
           "executor",
           "reader",
+          "defender",
+          "custodian"
+        ]
+      }
+    },
+    "/v1/custody": {
+      "get": {
+        "operationId": "listCustody",
+        "parameters": [
+          {
+            "description": "Target in scope",
+            "in": "query",
+            "name": "target",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "overdue or confirmed_lost",
+            "in": "query",
+            "name": "state",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Page token from a previous response",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "1-200 (default 50)",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustodyPage"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role",
+              "target_out_of_scope"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "query_too_large"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Records of a target in an exceptional custody state (overdue or confirmed_lost), to reconcile missed custody.changed events",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "reader",
           "defender"
         ]
       }
@@ -11190,6 +12732,20 @@
               "not_found"
             ]
           },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Gone",
+            "x-error-codes": [
+              "evidence_expired",
+              "evidence_missing"
+            ]
+          },
           "413": {
             "content": {
               "application/json": {
@@ -11226,7 +12782,22 @@
             },
             "description": "Internal Server Error",
             "x-error-codes": [
+              "evidence_integrity_failed",
               "internal_error"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "x-error-codes": [
+              "archive_unavailable",
+              "key_unavailable"
             ]
           }
         },
@@ -11235,7 +12806,7 @@
             "bearerToken": []
           }
         ],
-        "summary": "Audited raw evidence envelope (requires evidence.raw_read)",
+        "summary": "Audited raw evidence envelope from local custody or the exact archived version (requires evidence.raw_read)",
         "tags": [
           "public"
         ],
@@ -11338,6 +12909,154 @@
               "not_found"
             ]
           },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Gone",
+            "x-error-codes": [
+              "evidence_expired",
+              "evidence_missing"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "evidence_integrity_failed",
+              "internal_error"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "x-error-codes": [
+              "archive_unavailable",
+              "key_unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Audited verified body stream from local custody or the exact archived version (requires evidence.raw_read)",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "reader",
+          "defender"
+        ]
+      }
+    },
+    "/v1/evidence/{evidence_id}/custody": {
+      "get": {
+        "operationId": "getCustody",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evidence_id",
+            "required": true,
+            "schema": {
+              "pattern": "^ev1_[0-9a-f]{32}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustodyStatus"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Gone",
+            "x-error-codes": [
+              "evidence_expired"
+            ]
+          },
           "500": {
             "content": {
               "application/json": {
@@ -11357,7 +13076,7 @@
             "bearerToken": []
           }
         ],
-        "summary": "Audited decrypted body stream (requires evidence.raw_read)",
+        "summary": "A record's four custody facts (capture, local durability, archive assurance, availability) and its custody history",
         "tags": [
           "public"
         ],
@@ -11516,6 +13235,15 @@
             "required": false,
             "schema": {
               "type": "integer"
+            }
+          },
+          {
+            "description": "restore_incarnation of the installed set (E03); another value returns at once",
+            "in": "query",
+            "name": "incarnation",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           },
           {
@@ -11743,6 +13471,379 @@
           "producer",
           "executor",
           "reader",
+          "defender",
+          "custodian"
+        ]
+      }
+    },
+    "/v1/holds": {
+      "post": {
+        "operationId": "placeHold",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HoldRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Hold"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "citation_invalid",
+              "invalid_request",
+              "schema_violation"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "capability_not_granted",
+              "forbidden_role",
+              "no_grant",
+              "target_out_of_scope"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Protect evidence from retention: each record is held, or too_late with the deletion already started",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "custodian",
+          "defender"
+        ]
+      }
+    },
+    "/v1/holds/{hold_id}": {
+      "get": {
+        "operationId": "getHold",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "hold_id",
+            "required": true,
+            "schema": {
+              "pattern": "^hd_[a-z2-7]{26}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Hold"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "A hold and its per-record outcome",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "custodian",
+          "defender"
+        ]
+      }
+    },
+    "/v1/holds/{hold_id}/release": {
+      "post": {
+        "operationId": "releaseHold",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "hold_id",
+            "required": true,
+            "schema": {
+              "pattern": "^hd_[a-z2-7]{26}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReleaseHoldRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Hold"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request",
+              "schema_violation"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "End a hold",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "custodian",
           "defender"
         ]
       }
@@ -12283,6 +14384,19 @@
               "not_found"
             ]
           },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Gone",
+            "x-error-codes": [
+              "evidence_expired"
+            ]
+          },
           "500": {
             "content": {
               "application/json": {
@@ -12308,6 +14422,275 @@
         ],
         "x-sentry-roles": [
           "reader",
+          "defender"
+        ]
+      }
+    },
+    "/v1/preservation/jobs": {
+      "post": {
+        "operationId": "createPreservation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreservationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreservationJob"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "citation_invalid",
+              "invalid_request",
+              "schema_violation"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "capability_not_granted",
+              "forbidden_role",
+              "no_grant",
+              "target_out_of_scope"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large",
+              "query_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Implemented",
+            "x-error-codes": [
+              "capability_unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Preserve exact evidence (ids, an incident revision or an action's citations) under independent preservation keys",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "custodian",
+          "defender"
+        ]
+      }
+    },
+    "/v1/preservation/jobs/{job_id}": {
+      "get": {
+        "operationId": "getPreservation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "pattern": "^pv_[a-z2-7]{26}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreservationJob"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Implemented",
+            "x-error-codes": [
+              "capability_unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "A preservation job and its per-record outcome",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "custodian",
           "defender"
         ]
       }
@@ -12598,6 +14981,137 @@
           }
         ],
         "summary": "Register a new producer epoch",
+        "tags": [
+          "producer"
+        ],
+        "x-sentry-roles": [
+          "producer"
+        ]
+      }
+    },
+    "/v1/producer/record-batches": {
+      "post": {
+        "operationId": "commitRecordBatch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProducerBatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProducerBatchReceipt"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request",
+              "schema_violation"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Implemented",
+            "x-error-codes": [
+              "capability_unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Commit up to 256 records with a durable receipt or a reason per record (E03)",
         "tags": [
           "producer"
         ],
@@ -12898,6 +15412,19 @@
               "not_found"
             ]
           },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Gone",
+            "x-error-codes": [
+              "evidence_expired"
+            ]
+          },
           "413": {
             "content": {
               "application/json": {
@@ -12951,6 +15478,593 @@
         "x-sentry-roles": [
           "reader",
           "defender"
+        ]
+      }
+    },
+    "/v1/retention/plans": {
+      "post": {
+        "operationId": "planRetention",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetentionPlanRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetentionPlan"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request",
+              "policy_invalid",
+              "schema_violation"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "capability_not_granted",
+              "forbidden_role",
+              "no_grant",
+              "target_out_of_scope"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Dry-run plan of a target's retention policy: impact, scope and bucket checks (nothing is deleted)",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "custodian"
+        ]
+      }
+    },
+    "/v1/retention/plans/{plan_id}": {
+      "get": {
+        "operationId": "getRetentionPlan",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "plan_id",
+            "required": true,
+            "schema": {
+              "pattern": "^rp_[a-z2-7]{26}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetentionPlan"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "A stored retention plan",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "custodian"
+        ]
+      }
+    },
+    "/v1/retention/policies/{target}": {
+      "get": {
+        "operationId": "getRetentionPolicy",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "target",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetentionPolicy"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "capability_not_granted",
+              "forbidden_role",
+              "no_grant",
+              "target_out_of_scope"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "The target's retention policy and its deletion intents by state",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "custodian"
+        ]
+      },
+      "put": {
+        "operationId": "applyRetention",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "target",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApplyRetentionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetentionPolicy"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request",
+              "policy_invalid",
+              "schema_violation"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "capability_not_granted",
+              "forbidden_role",
+              "no_grant",
+              "target_out_of_scope"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict",
+            "x-error-codes": [
+              "preview_invalid"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Apply a current applicable plan as the target's next retention policy revision",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "custodian"
+        ]
+      }
+    },
+    "/v1/retention/scope": {
+      "get": {
+        "operationId": "getRetentionScope",
+        "parameters": [
+          {
+            "description": "Target the caller administers retention for",
+            "in": "query",
+            "name": "target",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetentionScope"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "capability_not_granted",
+              "forbidden_role",
+              "no_grant",
+              "target_out_of_scope"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "This installation's retention scope (installation, catalog and archive bucket/prefix) for a target the custodian administers: what a policy names to delete only its own data",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "custodian"
         ]
       }
     },
@@ -13191,6 +16305,20 @@
               "not_found"
             ]
           },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Gone",
+            "x-error-codes": [
+              "evidence_expired",
+              "evidence_missing"
+            ]
+          },
           "416": {
             "content": {
               "application/json": {
@@ -13214,7 +16342,22 @@
             },
             "description": "Internal Server Error",
             "x-error-codes": [
+              "evidence_integrity_failed",
               "internal_error"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "x-error-codes": [
+              "archive_unavailable",
+              "key_unavailable"
             ]
           }
         },
@@ -13301,7 +16444,8 @@
           "producer",
           "executor",
           "reader",
-          "defender"
+          "defender",
+          "custodian"
         ]
       }
     },

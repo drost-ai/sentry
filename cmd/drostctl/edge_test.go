@@ -40,6 +40,7 @@ func writeEdgeProfile(t *testing.T, dir, binDir, name string, mutate func(map[st
 			g.(map[string]any)["listen"] = fmt.Sprintf("127.0.0.1:%d", freePort(t))
 		}
 	}
+	testCatalog(t, dir, p)
 	if mutate != nil {
 		mutate(p)
 	}

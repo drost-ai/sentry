@@ -48,6 +48,10 @@ type Profile struct {
 	Clients      []ClientProfile `json:"clients"`
 	// Edge (v2 profiles) declares the E02 edge profile.
 	Edge *EdgeProfile `json:"edge,omitempty"`
+	// Catalog (E03) selects the catalog backend (default bbolt).
+	Catalog *CatalogProfile `json:"catalog,omitempty"`
+	// Archive (E03) enables archival and preservation.
+	Archive *ArchiveProfile `json:"archive,omitempty"`
 
 	path string
 }
@@ -193,6 +197,8 @@ func (p *Profile) Validate() error {
 	if p.Gateway.CaptureFailurePolicy != contract.CaptureAvailabilityPreferred && p.Gateway.CaptureFailurePolicy != contract.CaptureEvidenceRequired {
 		errs = append(errs, errors.New("gateway.capture_failure_policy must be availability_preferred or evidence_required"))
 	}
+	errs = append(errs, p.validateCatalog()...)
+	errs = append(errs, p.validateArchive()...)
 	cfg := p.TargetConfig("")
 	if err := contract.ValidateDocument(cfg); len(err) > 0 {
 		errs = append(errs, fmt.Errorf("target: %v", err))
@@ -205,8 +211,8 @@ func (p *Profile) Validate() error {
 			errs = append(errs, fmt.Errorf("client name %q is invalid or duplicated", c.Name))
 		}
 		names[c.Name] = true
-		if c.Role != contract.RoleReader && c.Role != contract.RoleDefender {
-			errs = append(errs, fmt.Errorf("client %s role must be reader or defender", c.Name))
+		if c.Role != contract.RoleReader && c.Role != contract.RoleDefender && c.Role != contract.RoleCustodian {
+			errs = append(errs, fmt.Errorf("client %s role must be reader, defender or custodian", c.Name))
 		}
 		if c.Grant != nil {
 			spec := p.GrantSpec(c, "pr_aaaaaaaaaaaaaaaaaaaaaaaaaa")

@@ -1,0 +1,297 @@
+{
+  "$defs": {
+    "Completeness": {
+      "additionalProperties": false,
+      "properties": {
+        "reasons": {
+          "items": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "status": {
+          "enum": [
+            "complete",
+            "incomplete"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "type": "object"
+    },
+    "CustodyArchive": {
+      "additionalProperties": false,
+      "properties": {
+        "class": {
+          "maxLength": 32,
+          "type": "string"
+        },
+        "committed_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "object_version_id": {
+          "maxLength": 1024,
+          "type": "string"
+        },
+        "pending_seconds": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "queued_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "segment_id": {
+          "pattern": "^sg_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "local_only",
+            "pending",
+            "remote_committed",
+            "overdue",
+            "confirmed_lost"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "type": "object"
+    },
+    "CustodyAvailability": {
+      "additionalProperties": false,
+      "properties": {
+        "expired_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "local_copy": {
+          "type": "boolean"
+        },
+        "local_evicted_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "sources": {
+          "items": {
+            "enum": [
+              "local",
+              "archive",
+              "preserved"
+            ],
+            "type": "string"
+          },
+          "maxItems": 3,
+          "type": "array"
+        },
+        "state": {
+          "enum": [
+            "available",
+            "missing",
+            "expired"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "local_copy",
+        "sources",
+        "state"
+      ],
+      "type": "object"
+    },
+    "CustodyRevision": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "reason": {
+          "maxLength": 256,
+          "type": "string"
+        },
+        "revision": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "segment_id": {
+          "pattern": "^sg_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "local_only",
+            "pending",
+            "remote_committed",
+            "overdue",
+            "confirmed_lost"
+          ],
+          "type": "string"
+        },
+        "transition": {
+          "enum": [
+            "queued",
+            "committed",
+            "overdue",
+            "lost",
+            "recovered",
+            "expired"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "revision",
+        "state",
+        "transition"
+      ],
+      "type": "object"
+    },
+    "CustodyStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "archive": {
+          "$ref": "#/$defs/CustodyArchive"
+        },
+        "availability": {
+          "$ref": "#/$defs/CustodyAvailability"
+        },
+        "capture": {
+          "$ref": "#/$defs/Completeness"
+        },
+        "durability": {
+          "$ref": "#/$defs/Durability"
+        },
+        "durability_domain": {
+          "maxLength": 128,
+          "type": "string"
+        },
+        "evidence_id": {
+          "pattern": "^ev1_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "format": {
+          "enum": [
+            "drost.sentry.custody-status.v1"
+          ],
+          "type": "string"
+        },
+        "history": {
+          "items": {
+            "$ref": "#/$defs/CustodyRevision"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
+        "identity": {
+          "$ref": "#/$defs/EvidenceIdentity"
+        },
+        "reported_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "target": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "archive",
+        "availability",
+        "capture",
+        "durability",
+        "durability_domain",
+        "evidence_id",
+        "format",
+        "history",
+        "identity",
+        "reported_at",
+        "target"
+      ],
+      "type": "object"
+    },
+    "Durability": {
+      "additionalProperties": false,
+      "properties": {
+        "archive": {
+          "enum": [
+            "local_only",
+            "pending",
+            "remote_committed",
+            "overdue",
+            "confirmed_lost"
+          ],
+          "type": "string"
+        },
+        "local_durable_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "producer_sealed_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "producer_sealed",
+            "local_durable"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "archive",
+        "producer_sealed_at",
+        "state"
+      ],
+      "type": "object"
+    },
+    "EvidenceIdentity": {
+      "additionalProperties": false,
+      "properties": {
+        "epoch": {
+          "pattern": "^[0-9a-z]{16,32}$",
+          "type": "string"
+        },
+        "installation": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        },
+        "producer": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        },
+        "sequence": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "target": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "epoch",
+        "installation",
+        "producer",
+        "sequence",
+        "target"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:drost:sentry:schema:custody-status.v1",
+  "$ref": "#/$defs/CustodyStatus",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

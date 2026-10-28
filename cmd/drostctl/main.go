@@ -31,6 +31,8 @@ commands:
   status     processes, drift and platform health (JSON)
   verify     send a marked synthetic request and confirm capture end to end (JSON)
   recover    operator recovery: -op stop-new-actions|resume-actions|revoke-controls|restore-policy-set -reason text [-set-revision N]
+  backup     online backup through the running platform: -reason text (prints the manifest; the backup is written
+             under the platform state directory's backups/; archived objects and key material are backed up separately)
   restoration  emergency restoration around failed gateways (docs/gateway-policies.md):
              -op preflight                      the emergency key check to compare with the path executor's
              -op start -gateways a,b -reason text [-duration S] -out FILE   writes the activation to FILE
@@ -142,6 +144,17 @@ func local(args []string, stdout, stderr io.Writer) error {
 			return errors.New("verification failed")
 		}
 		return nil
+	case "backup":
+		if *reason == "" {
+			return fmt.Errorf("%w: backup needs -reason", cli.ErrUsage)
+		}
+		m, err := localctl.Backup(p, *reason)
+		if err != nil {
+			return err
+		}
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(m)
 	case "recover":
 		if *op == "" || *reason == "" {
 			return fmt.Errorf("%w: recover needs -op and -reason", cli.ErrUsage)
@@ -196,6 +209,19 @@ func printPlan(w io.Writer, plan *localctl.Plan) {
 			}
 			fmt.Fprintf(w, "%s %s %s\n", verb, name, digest)
 		}
+	}
+	if c := plan.Catalog; c != nil {
+		fmt.Fprintf(w, "catalog: %s%s (%s)\n", c.Backend, map[bool]string{true: " schema " + c.Schema, false: ""}[c.Schema != ""], c.Note)
+	}
+	if a := plan.Archive; a != nil {
+		fmt.Fprintf(w, "archive: %s at %s; keys: %s\n", a.Adapter, a.Location, a.Keys)
+		if a.PreservationKeys != "" {
+			fmt.Fprintf(w, "  preservation keys: %s\n", a.PreservationKeys)
+		}
+		for _, f := range a.Credentials {
+			fmt.Fprintf(w, "  credentials file: %s\n", f)
+		}
+		fmt.Fprintf(w, "  %s\n", a.Note)
 	}
 	if e := plan.Edge; e != nil {
 		fmt.Fprintf(w, "edge profile %s; clients connect to %s\n", e.Profile, e.ClientsConnect)

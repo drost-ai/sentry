@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -14,14 +15,18 @@ import (
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/features"
 	"github.com/drost-ai/sentry/internal/store"
+	"github.com/drost-ai/sentry/internal/work"
 )
 
 const (
-	checkpointName    = "detector"
-	bucketHead        = "incident_head"
-	bucketRevisions   = "incident_revisions"
-	bucketBySource    = "incident_by_source"
-	bucketByTarget    = "incident_by_target"
+	checkpointName  = "detector"
+	bucketHead      = "incident_head"
+	bucketRevisions = "incident_revisions"
+	bucketBySource  = "incident_by_source"
+	bucketByTarget  = "incident_by_target"
+	// bucketByEvidence maps an incident's bounded evidence references to
+	// the incident, so custody changes find the incidents they affect.
+	bucketByEvidence  = "incident_by_evidence"
 	bucketSourceState = "detector_source_state"
 	bucketTxRules     = "detector_transaction_rules"
 	incidentIdle      = 30 * time.Minute
@@ -84,6 +89,9 @@ type incidentState struct {
 	ResponseGaps  bool                    `json:"response_gaps"`
 	// PartialEvidence: some findings came from transactions still open.
 	PartialEvidence bool `json:"partial_evidence,omitempty"`
+	// Archive (E03) is the weakest archive assurance of the incident's
+	// evidence references (empty: local_only, as every E01/E02 incident).
+	Archive string `json:"archive,omitempty"`
 }
 
 type failure struct {
@@ -95,21 +103,54 @@ type sourceState struct {
 	Recent []failure `json:"recent_failures"`
 }
 
-// Detector is the journal consumer.
+// Detector is the journal consumer. One detector is active at a time: it
+// holds the "detector" lease, and every batch's consequences commit only
+// while that lease is current (E03 SC-04), so a stalled or replaced
+// detector can never commit incidents or escalations after a newer one
+// took over.
 type Detector struct {
 	store *store.Store
 	log   *slog.Logger
 	now   func() time.Time
 	// OnEscalation observes escalations (tests, metrics).
 	OnEscalation func(contract.EscalationEventData)
+
+	owner string
+	lease *work.Lease
 }
+
+// LeaseName is the detector's lease.
+const LeaseName = "detector"
+
+// LeaseTTL bounds how long a stalled detector keeps the role.
+const LeaseTTL = 30 * time.Second
 
 // New creates a detector.
 func New(st *store.Store, log *slog.Logger) *Detector {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Detector{store: st, log: log, now: st.Now}
+	return &Detector{store: st, log: log, now: st.Now, owner: "detector/" + contract.NewID("wk")}
+}
+
+// holdLease acquires or renews the detector lease.
+func (d *Detector) holdLease() error {
+	if d.lease != nil && time.Until(d.lease.ExpiresAt) > LeaseTTL/2 && d.store.Now().Before(d.lease.ExpiresAt) {
+		return nil
+	}
+	var l work.Lease
+	var err error
+	if d.lease != nil {
+		l, err = work.Renew(d.store, *d.lease, LeaseTTL)
+	} else {
+		l, err = work.Acquire(d.store, LeaseName, d.owner, LeaseTTL)
+	}
+	if err != nil {
+		d.lease = nil
+		return err
+	}
+	d.lease = &l
+	return nil
 }
 
 // Run processes observations until ctx ends.
@@ -146,15 +187,24 @@ func (d *Detector) Lag() uint64 {
 // ProcessAvailable processes one batch; it returns the number of journal
 // events consumed (including ones that needed no work).
 func (d *Detector) ProcessAvailable() (int, error) {
+	if err := d.holdLease(); err != nil {
+		return 0, err
+	}
+	lease := *d.lease
 	var checkpoint uint64
 	d.store.View(func(tx *store.Tx) error { checkpoint = tx.Checkpoint(checkpointName); return nil })
 	events, last, _, floor, err := d.store.ReadEvents(checkpoint, batchSize, 4096, func(e *contract.Event) bool {
-		return e.Type == contract.EventObservationRecorded
+		return e.Type == contract.EventObservationRecorded || e.Type == contract.EventCustodyChanged
 	})
 	if err == store.ErrCursorExpired {
 		// Retention pruned past the checkpoint: resume at the floor and say so.
 		d.log.Warn("detector checkpoint below journal floor; resuming at floor", "checkpoint", checkpoint, "floor", floor)
-		return 1, d.store.Update(func(tx *store.Tx) error { return tx.SetCheckpoint(checkpointName, floor) })
+		return 1, d.store.Update(func(tx *store.Tx) error {
+			if err := lease.Check(tx); err != nil {
+				return err
+			}
+			return tx.SetCheckpoint(checkpointName, floor)
+		})
 	}
 	if err != nil {
 		return 0, err
@@ -162,23 +212,54 @@ func (d *Detector) ProcessAvailable() (int, error) {
 	if last == checkpoint {
 		return 0, nil
 	}
-	inputs := make([]*Input, 0, len(events))
+	// Observations are evaluated by the rules; a custody change only
+	// revises the assurance of incidents citing the record (it is never
+	// evaluated as new evidence).
+	type step struct {
+		in      *Input
+		custody string
+	}
+	inputs := make([]step, 0, len(events))
 	for _, ev := range events {
+		if ev.Type == contract.EventCustodyChanged {
+			inputs = append(inputs, step{custody: ev.Subject.ID})
+			continue
+		}
 		in, err := d.load(ev.Subject.ID)
 		if err != nil {
 			return 0, err
 		}
 		if in != nil {
-			inputs = append(inputs, in)
+			inputs = append(inputs, step{in: in})
 		}
 	}
 	var escalations []contract.EscalationEventData
-	err = d.store.Update(func(tx *store.Tx) error {
+	// Grouped with concurrent ingest commits: one catalog sync for both.
+	err = d.store.UpdateGrouped(func(tx *store.Tx) error {
+		escalations = escalations[:0] // a retried transaction starts over
+		if err := lease.Check(tx); err != nil {
+			return err
+		}
 		if tx.Checkpoint(checkpointName) != checkpoint {
 			return fmt.Errorf("detector checkpoint moved concurrently")
 		}
-		for _, in := range inputs {
-			esc, err := d.apply(tx, in)
+		// Custody changes arrive by the thousand when a segment commits:
+		// read their incident links in one round trip (PostgreSQL).
+		var custody []string
+		for _, st := range inputs {
+			if st.custody != "" {
+				custody = append(custody, st.custody)
+			}
+		}
+		tx.Prefetch(bucketByEvidence, custody)
+		for _, st := range inputs {
+			if st.custody != "" {
+				if err := d.custodyChanged(tx, st.custody); err != nil {
+					return err
+				}
+				continue
+			}
+			esc, err := d.apply(tx, st.in)
 			if err != nil {
 				return err
 			}
@@ -188,6 +269,9 @@ func (d *Detector) ProcessAvailable() (int, error) {
 		}
 		return tx.SetCheckpoint(checkpointName, last)
 	})
+	if errors.Is(err, work.ErrLeaseLost) {
+		d.lease = nil
+	}
 	if err != nil {
 		return 0, err
 	}
@@ -379,8 +463,16 @@ func (d *Detector) apply(tx *store.Tx, in *Input) (*contract.EscalationEventData
 		inc.EvidenceCount++
 		if len(inc.Evidence) < maxIncidentEvents {
 			inc.Evidence = append(inc.Evidence, in.EvidenceID)
+			if err := tx.PutRaw(bucketByEvidence, in.EvidenceID, []byte(inc.IncidentID)); err != nil {
+				return nil, err
+			}
 		}
 	}
+	archive, err := weakestArchive(tx, inc.Evidence)
+	if err != nil {
+		return nil, err
+	}
+	inc.Archive = archive
 	if in.ObservedAt.After(inc.LastObserved) {
 		inc.LastObserved = in.ObservedAt
 	}
@@ -424,13 +516,81 @@ func (d *Detector) apply(tx *store.Tx, in *Input) (*contract.EscalationEventData
 		IncidentID: inc.IncidentID, Revision: inc.Revision, Reason: reason, Severity: inc.Severity,
 		SourceObservedAt: in.ObservedAt, LocalDurableAt: in.LocalDurableAt, EscalatedAt: now,
 		ObservedToEscMS: nonNegative(now.Sub(in.ObservedAt).Milliseconds()), DurableToEscMS: nonNegative(now.Sub(in.LocalDurableAt).Milliseconds()),
-		Archive: contract.ArchiveLocalOnly,
+		Archive: archiveOf(inc),
 	}
 	edata, _ := json.Marshal(esc)
 	if _, err := tx.AppendEvent(contract.Event{Type: contract.EventEscalationRaised, Target: in.Target, Subject: contract.Subject{Kind: "incident", ID: inc.IncidentID, Revision: inc.Revision}, Data: edata}); err != nil {
 		return nil, err
 	}
 	return &esc, nil
+}
+
+// archiveRank orders archive assurance from weakest to strongest.
+var archiveRank = map[string]int{
+	contract.ArchiveLost: 0, contract.ArchiveLocalOnly: 1, contract.ArchiveOverdue: 2,
+	contract.ArchivePending: 3, contract.ArchiveCommitted: 4,
+}
+
+func archiveOf(inc *incidentState) string {
+	if inc.Archive == "" {
+		return contract.ArchiveLocalOnly
+	}
+	return inc.Archive
+}
+
+// weakestArchive is the weakest archive assurance among evidence.
+func weakestArchive(tx *store.Tx, evidence []string) (string, error) {
+	weakest := ""
+	for _, id := range evidence {
+		obs, found, err := tx.Observation(id)
+		if err != nil {
+			return "", err
+		}
+		if !found {
+			continue // expired derived history: no assurance to weigh
+		}
+		state := contract.ArchiveLocalOnly
+		if obs.Durability.Archive != "" {
+			state = obs.Durability.Archive
+		}
+		if r, ok := archiveRank[state]; ok && (weakest == "" || r < archiveRank[weakest]) {
+			weakest = state
+		}
+	}
+	if weakest == "" {
+		weakest = contract.ArchiveLocalOnly
+	}
+	return weakest, nil
+}
+
+// custodyChanged revises the archive assurance of the incident citing a
+// record whose custody changed. It is an envelope revision (no new
+// material revision, no escalation, no re-evaluation of the record).
+func (d *Detector) custodyChanged(tx *store.Tx, evidenceID string) error {
+	id := tx.GetRaw(bucketByEvidence, evidenceID)
+	if id == nil {
+		return nil
+	}
+	var inc incidentState
+	found, err := tx.Get(bucketHead, string(id), &inc)
+	if err != nil || !found {
+		return err
+	}
+	archive, err := weakestArchive(tx, inc.Evidence)
+	if err != nil {
+		return err
+	}
+	if archive == archiveOf(&inc) {
+		return nil
+	}
+	inc.Archive = archive
+	inc.Envelope++
+	if err := tx.Put(bucketHead, inc.IncidentID, inc); err != nil {
+		return err
+	}
+	data, _ := json.Marshal(map[string]any{"incident_id": inc.IncidentID, "revision": inc.Revision, "envelope_revision": inc.Envelope, "material": false, "severity": inc.Severity, "archive": archive})
+	_, err = tx.AppendEvent(contract.Event{Type: contract.EventIncidentRevised, Target: inc.Target, Subject: contract.Subject{Kind: "incident", ID: inc.IncidentID, Revision: inc.Revision}, Data: data})
+	return err
 }
 
 func onlyReflection(findings []Finding) bool {
@@ -536,7 +696,7 @@ func (d *Detector) revision(inc *incidentState) contract.IncidentRevision {
 		Classes: inc.Classes, Signals: signals, Evidence: append([]string{}, inc.Evidence...), EvidenceCount: inc.EvidenceCount,
 		Uncertainties: uncertainties, UnavailablePlane: UnavailablePlanes,
 		Timing:  contract.IncidentTiming{FirstObservedAt: inc.FirstObserved, LastObservedAt: inc.LastObserved, LocalDurableAt: inc.LocalDurable, RevisedAt: d.now()},
-		Archive: contract.ArchiveLocalOnly,
+		Archive: archiveOf(inc),
 	}
 	semantic := rev
 	semantic.Timing.RevisedAt = time.Time{}

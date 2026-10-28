@@ -22,18 +22,28 @@ const (
 	EventPolicySetChanged    = "policy_set.changed"
 	EventGrantChanged        = "grant.changed"
 	EventCoverageChanged     = "coverage.changed"
+	// EventCustodyChanged (E03) records a change of a record's archive
+	// assurance or availability; it is never a new observation.
+	EventCustodyChanged = "custody.changed"
+	// EventReassessmentRequested (E03) tells the external agent that the
+	// platform withdrew one of its active controls because the control's
+	// authority or evidence conditions no longer hold.
+	EventReassessmentRequested = "action.reassessment_requested"
+	// EventPlatformRestored (E03) records that the platform was restored
+	// from a backup: events after the restore point were lost.
+	EventPlatformRestored = "platform.restored"
 )
 
 // EventTypes lists every type in a stable order.
 var EventTypes = []string{
 	EventObservationRecorded, EventCaptureGap, EventIncidentRevised, EventEscalationRaised,
 	EventAssessmentRecorded, EventActionTransitioned, EventPolicySetChanged, EventGrantChanged,
-	EventCoverageChanged,
+	EventCoverageChanged, EventCustodyChanged, EventReassessmentRequested, EventPlatformRestored,
 }
 
 // Subject identifies what an event is about.
 type Subject struct {
-	Kind     string `json:"kind" schema:"enum=observation|incident|assessment|action|policy_set|grant|coverage"`
+	Kind     string `json:"kind" schema:"enum=observation|incident|assessment|action|policy_set|grant|coverage|platform"`
 	ID       string `json:"id" schema:"maxLength=64"`
 	Revision int    `json:"revision,omitempty" schema:"min=0"`
 }
@@ -45,7 +55,7 @@ type Event struct {
 	Format     string          `json:"format" schema:"enum=drost.sentry.event.v1"`
 	EventID    string          `json:"event_id" schema:"pattern=^je_[0-9a-f]{16}$"`
 	Sequence   uint64          `json:"sequence" schema:"min=1"`
-	Type       string          `json:"type" schema:"enum=observation.recorded|capture.gap|incident.revised|escalation.raised|assessment.recorded|action.transitioned|policy_set.changed|grant.changed|coverage.changed"`
+	Type       string          `json:"type" schema:"enum=observation.recorded|capture.gap|incident.revised|escalation.raised|assessment.recorded|action.transitioned|policy_set.changed|grant.changed|coverage.changed|custody.changed|action.reassessment_requested|platform.restored"`
 	Target     string          `json:"target" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
 	RecordedAt time.Time       `json:"recorded_at"`
 	Subject    Subject         `json:"subject"`
@@ -84,7 +94,7 @@ type EscalationEventData struct {
 	EscalatedAt      time.Time `json:"escalated_at"`
 	ObservedToEscMS  int64     `json:"observed_to_escalation_ms" schema:"min=0"`
 	DurableToEscMS   int64     `json:"durable_to_escalation_ms" schema:"min=0"`
-	Archive          string    `json:"archive" schema:"enum=local_only"`
+	Archive          string    `json:"archive" schema:"enum=local_only|pending|remote_committed|overdue|confirmed_lost"`
 }
 
 // ActionEventData is carried by action.transitioned events.
@@ -94,4 +104,39 @@ type ActionEventData struct {
 	To       string `json:"to" schema:"maxLength=32"`
 	Owner    string `json:"owner" schema:"pattern=^pr_[a-z2-7]{26}$"`
 	Reason   string `json:"reason,omitempty" schema:"maxLength=256"`
+}
+
+// Custody transitions (E03, docs/e03-custody-contract.md section 8.4).
+const (
+	CustodyQueued    = "queued"
+	CustodyCommitted = "committed"
+	CustodyOverdue   = "overdue"
+	CustodyLost      = "lost"
+	CustodyRecovered = "recovered"
+	CustodyExpired   = "expired"
+)
+
+// CustodyRevision is one appended custody fact of a record.
+type CustodyRevision struct {
+	Revision   int       `json:"revision" schema:"min=1"`
+	State      string    `json:"state" schema:"enum=local_only|pending|remote_committed|overdue|confirmed_lost"`
+	Transition string    `json:"transition" schema:"enum=queued|committed|overdue|lost|recovered|expired"`
+	At         time.Time `json:"at"`
+	SegmentID  string    `json:"segment_id,omitempty" schema:"pattern=^sg_[a-z2-7]{26}$"`
+	Reason     string    `json:"reason,omitempty" schema:"maxLength=256"`
+}
+
+// ReassessmentEventData is carried by action.reassessment_requested.
+type ReassessmentEventData struct {
+	ActionID    string   `json:"action_id" schema:"pattern=^ac_[a-z2-7]{26}$"`
+	Owner       string   `json:"owner" schema:"pattern=^pr_[a-z2-7]{26}$"`
+	GrantID     string   `json:"grant_id,omitempty" schema:"pattern=^gr_[a-z2-7]{26}$"`
+	Reason      string   `json:"reason" schema:"maxLength=256"`
+	EvidenceIDs []string `json:"evidence_ids" schema:"maxItems=64;itemPattern=^ev1_[0-9a-f]{32}$"`
+}
+
+// CustodyEventData is carried by custody.changed events.
+type CustodyEventData struct {
+	EvidenceID string `json:"evidence_id" schema:"pattern=^ev1_[0-9a-f]{32}$"`
+	CustodyRevision
 }

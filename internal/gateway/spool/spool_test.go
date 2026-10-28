@@ -89,8 +89,20 @@ func TestAbandonedAndOrphanedCapturesBecomeGaps(t *testing.T) {
 	dir, key := paths(t)
 	s := newSpool(t, dir, key)
 	// An in-flight capture that never sealed (process crash mid-request).
-	c := s.NewCapture()
+	c := s.TrackedCapture()
 	io.WriteString(c.Writer(contract.PartRequestBody), "in flight")
+	// An in-flight capture that had not captured any byte yet (E03 SC-05:
+	// counted through its marker).
+	s.TrackedCapture()
+	// A tracked capture that sealed leaves no marker behind.
+	sealed := s.TrackedCapture()
+	stopSealer, sealerDone := make(chan struct{}), make(chan struct{})
+	go func() { s.Run(stopSealer); close(sealerDone) }()
+	if _, err := s.Seal(sealed, gapRecord()); err != nil {
+		t.Fatal(err)
+	}
+	close(stopSealer)
+	<-sealerDone
 	// A sealed-directory file with no committed record (crash between
 	// rename and the sealing transaction).
 	os.WriteFile(filepath.Join(dir, "sealed", "orphanid.request_body.ssb"), []byte("x"), 0o600)
@@ -98,7 +110,7 @@ func TestAbandonedAndOrphanedCapturesBecomeGaps(t *testing.T) {
 
 	s = newSpool(t, dir, key)
 	st := s.Stats()
-	if st.AbandonedOnOpen != 1 || st.OrphansOnOpen != 1 || st.GapRequests != 2 {
+	if st.AbandonedOnOpen != 2 || st.OrphansOnOpen != 1 || st.GapRequests != 3 {
 		t.Fatalf("recovery stats %+v", st)
 	}
 	entries, _ := os.ReadDir(filepath.Join(dir, "open"))
@@ -110,8 +122,8 @@ func TestAbandonedAndOrphanedCapturesBecomeGaps(t *testing.T) {
 	go func() { s.Run(stop); close(done) }()
 	close(stop) // drains and flushes gaps
 	<-done
-	p, err := s.NextPending(0)
-	if err != nil || p == nil || p.Record.Kind != contract.KindCaptureGap || p.Record.Gap.Reason != GapAbandoned || p.Record.Gap.Requests != 2 {
+	p, err := s.NextPending(1)
+	if err != nil || p == nil || p.Record.Kind != contract.KindCaptureGap || p.Record.Gap.Reason != GapAbandoned || p.Record.Gap.Requests != 3 {
 		t.Fatalf("gap record %+v %v", p, err)
 	}
 	if p.Record.Completeness.Status != contract.CompletenessIncomplete {
@@ -132,4 +144,12 @@ func TestSpoolRefusesForeignIdentityOrKey(t *testing.T) {
 	if _, err := Open(Options{Dir: dir, KeyFile: other, Installation: "local-test", Target: "demo-web", Producer: "gw-1"}); err == nil {
 		t.Fatal("spool reopened with another key")
 	}
+}
+
+// gapRecord is a minimal record the sealer accepts (a capture gap).
+func gapRecord() contract.ProducerRecord {
+	now := time.Now().UTC()
+	return contract.ProducerRecord{Format: contract.FormatProducerRecordV2, Kind: contract.KindCaptureGap, ObservedAt: now, CompletedAt: now,
+		Completeness: contract.Completeness{Status: contract.CompletenessIncomplete, Reasons: []string{"capture_gap:test"}},
+		Gap:          &contract.CaptureGap{Reason: GapWriteErr, FirstAt: now, LastAt: now, Requests: 1}, Blobs: []contract.BlobRef{}}
 }

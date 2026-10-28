@@ -322,7 +322,9 @@ func TestLiveUploadMemoryIsBounded(t *testing.T) {
 	if testing.Short() {
 		t.Skip("large transfer")
 	}
-	env := testenv.Start(t, testenv.Options{Listeners: v2Listener})
+	// No archive: the in-process S3 fixture would hold the archived
+	// segment in the heap this test measures.
+	env := testenv.Start(t, testenv.Options{Listeners: v2Listener, Archive: "none"})
 	runtime.GC()
 	var base runtime.MemStats
 	runtime.ReadMemStats(&base)

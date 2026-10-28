@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,6 +25,7 @@ import (
 	"github.com/drost-ai/sentry/internal/seal"
 	"github.com/drost-ai/sentry/internal/store"
 	"github.com/drost-ai/sentry/internal/testenv"
+	"github.com/drost-ai/sentry/internal/work"
 )
 
 var client = &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{Proxy: nil}}
@@ -73,7 +76,9 @@ func incident(t *testing.T, env *testenv.Env, id string) contract.IncidentRevisi
 }
 
 func TestLiveEscalationMaterialAndEnvelopeRevisions(t *testing.T) {
-	env := testenv.Start(t, testenv.Options{})
+	// No archive: archive commitments would add envelope revisions
+	// (covered by api TestIncidentAssuranceFollowsCustody).
+	env := testenv.Start(t, testenv.Options{Archive: "none"})
 	for _, p := range []string{"/", "/api/search?q=hello", "/api/items/1", "/healthz", "/api/search?q=o%27reilly"} {
 		get(t, env, p)
 	}
@@ -367,5 +372,86 @@ func TestDeterministicReplayAndRestartStability(t *testing.T) {
 	}
 	if len(restarted) != len(uninterrupted) {
 		t.Fatalf("restart produced %d entries, uninterrupted %d", len(restarted), len(uninterrupted))
+	}
+}
+
+// E03-A10 (SC-04): one detector is active. A second detector in the same
+// process waits while the first holds the lease; once it takes the role
+// over (the first stalled past its lease), the first can no longer commit
+// incidents, escalations or its checkpoint, and every observation is
+// processed exactly once.
+func TestStalledDetectorIsFencedAfterTakeover(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "state")
+	os.Mkdir(dir, 0o700)
+	keyFile := filepath.Join(root, "k")
+	seal.GenerateKeyFile(keyFile, "test")
+	clock := time.Date(2026, 10, 26, 20, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	now := func() time.Time { mu.Lock(); defer mu.Unlock(); return clock }
+	st, err := store.Open(store.Options{Dir: dir, KeyFile: keyFile, Installation: "local-test", Clock: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ing := ingest.New(st, nil)
+	b := store.ProducerBinding{Principal: "pr_aaaaaaaaaaaaaaaaaaaaaaaaaa", Target: "demo-web", Producer: "gw-1"}
+	epoch := "bbbbbbbbbbbbbbbbbbbbbbbbbb"
+	st.RegisterEpoch(b, epoch)
+	commit := func(seq int) {
+		at := now()
+		rec := &contract.ProducerRecord{
+			Format: contract.FormatProducerRecord, Identity: contract.EvidenceIdentity{Installation: "local-test", Target: "demo-web", Producer: "gw-1", Epoch: epoch, Sequence: uint64(seq)},
+			Kind: contract.KindHTTPTransaction, CapturePolicy: contract.CapturePolicyRef{Profile: "semantic_full", FailurePolicy: contract.CaptureAvailabilityPreferred, Digest: strings.Repeat("0", 64)},
+			ObservedAt: at, CompletedAt: at, SealedAt: at, Completeness: contract.Completeness{Status: contract.CompletenessComplete},
+			HTTP: &contract.HTTPTransaction{
+				ClientIdentity: contract.ClientIdentity{Method: "direct", TrustRule: "direct-edge-v1", IP: "192.0.2.9"},
+				Connection:     contract.Connection{PeerIP: "192.0.2.9"},
+				Request:        contract.HTTPRequest{Method: "GET", Scheme: "http", RequestURI: "/download?file=../../etc/passwd", Headers: map[string][]string{}, Body: body(t, st, b, epoch, seq, contract.PartRequestBody, "")},
+				Response:       contract.HTTPResponse{Status: 200, Origin: contract.OriginUpstream, Headers: map[string][]string{}, Body: body(t, st, b, epoch, seq, contract.PartResponseBody, "")},
+				Decision:       contract.PolicyDecision{Disposition: contract.DispositionForwarded, Canonicalization: contract.CanonicalizationVersion},
+			},
+			Blobs: []contract.BlobRef{},
+		}
+		if _, err := st.CommitRecord(b, rec, ing.Project); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkpoint := func() uint64 {
+		var cp uint64
+		st.View(func(tx *store.Tx) error { cp = tx.Checkpoint("detector"); return nil })
+		return cp
+	}
+	first, second := detect.New(st, nil), detect.New(st, nil)
+	commit(1)
+	if n, err := first.ProcessAvailable(); err != nil || n == 0 {
+		t.Fatalf("first detector: %d %v", n, err)
+	}
+	commit(2)
+	if _, err := second.ProcessAvailable(); !errors.Is(err, work.ErrLeaseHeld) {
+		t.Fatalf("second detector ran while the first held the lease: %v", err)
+	}
+	mu.Lock()
+	clock = clock.Add(detect.LeaseTTL + time.Second) // the first stalls past its lease
+	mu.Unlock()
+	if n, err := second.ProcessAvailable(); err != nil || n == 0 {
+		t.Fatalf("second detector after the first's lease expired: %d %v", n, err)
+	}
+	cp := checkpoint()
+	commit(3)
+	if n, err := first.ProcessAvailable(); !errors.Is(err, work.ErrLeaseLost) || n != 0 {
+		t.Fatalf("stalled detector committed after the takeover: %d %v", n, err)
+	}
+	if checkpoint() != cp {
+		t.Fatal("stalled detector moved the checkpoint")
+	}
+	if n, err := second.ProcessAvailable(); err != nil || n == 0 {
+		t.Fatalf("current detector: %d %v", n, err)
+	}
+	for n := 1; n > 0; {
+		n, _ = second.ProcessAvailable() // past the detector's own events
+	}
+	if checkpoint() != st.JournalHead() {
+		t.Fatalf("checkpoint %d head %d", checkpoint(), st.JournalHead())
 	}
 }

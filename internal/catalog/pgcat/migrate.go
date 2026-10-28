@@ -1,0 +1,291 @@
+package pgcat
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// migration is one versioned schema step. Its checksum (SHA-256 of the
+// statements) is recorded when applied; a database whose recorded checksum
+// differs from this binary's is refused.
+type migration struct {
+	version int
+	name    string
+	stmts   []string // {{schema}} is replaced by the quoted schema
+}
+
+// migrations are applied in order, each in its own transaction under the
+// migration fence.
+var migrations = []migration{
+	{1, "catalog key space", []string{
+		`CREATE TABLE {{schema}}.catalog_entries (
+			bucket text COLLATE "C" NOT NULL,
+			key bytea NOT NULL,
+			value bytea NOT NULL,
+			PRIMARY KEY (bucket, key))`,
+		`CREATE TABLE {{schema}}.catalog_counters (
+			bucket text COLLATE "C" PRIMARY KEY,
+			value bigint NOT NULL CHECK (value >= 0))`,
+		`CREATE TABLE {{schema}}.catalog_owner (
+			id int PRIMARY KEY CHECK (id = 1),
+			generation bigint NOT NULL,
+			owner text NOT NULL,
+			acquired_at timestamptz NOT NULL)`,
+		`INSERT INTO {{schema}}.catalog_owner VALUES (1, 0, 'none', now())`,
+	}},
+}
+
+// SchemaVersion is the newest catalog schema this binary knows.
+var SchemaVersion = migrations[len(migrations)-1].version
+
+func (m migration) checksum() string {
+	h := sha256.Sum256([]byte(strings.Join(m.stmts, ";\n")))
+	return hex.EncodeToString(h[:])
+}
+
+// MigrateOptions configure Migrate.
+type MigrateOptions struct {
+	// OwnerDSN connects as the schema-owner role (never the runtime role).
+	OwnerDSN string
+	Schema   string
+	// RuntimeRole is granted data access (SELECT, INSERT, UPDATE, DELETE
+	// on the catalog tables) and nothing else.
+	RuntimeRole        string
+	AllowInsecureLocal bool
+}
+
+// MigrationReport describes what Migrate did.
+type MigrationReport struct {
+	Schema  string `json:"schema"`
+	From    int    `json:"from_version"`
+	To      int    `json:"to_version"`
+	Applied []int  `json:"applied"`
+}
+
+var roleRE = schemaRE
+
+// Migrate creates or upgrades the catalog schema as the schema owner. It
+// holds an exclusive migration fence (a transaction-level advisory lock)
+// for each step, refuses a database whose schema is newer than this binary
+// or whose applied steps differ from this binary's, and applies each
+// missing step in its own transaction: a failed step leaves the schema at
+// the previous version.
+func Migrate(ctx context.Context, o MigrateOptions) (MigrationReport, error) {
+	rep := MigrationReport{Schema: o.Schema, To: SchemaVersion}
+	if !ValidSchema(o.Schema) || !roleRE.MatchString(o.RuntimeRole) {
+		return rep, errors.New("postgresql catalog: invalid schema or runtime role name")
+	}
+	cfg, _, err := parseConfig(o.OwnerDSN, o.AllowInsecureLocal)
+	if err != nil {
+		return rep, err
+	}
+	enforceDurable(cfg, nil)
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return rep, safeError("connect", err)
+	}
+	defer pool.Close()
+	var owner string
+	if err := pool.QueryRow(ctx, "SELECT current_user").Scan(&owner); err != nil {
+		return rep, safeError("connect", err)
+	}
+	if owner == o.RuntimeRole {
+		return rep, errors.New("postgresql catalog: the schema owner and the runtime role must be different roles")
+	}
+	q := quoteIdent(o.Schema)
+	fence := lockKey("migrate:" + o.Schema)
+	step := func(fn func(pgx.Tx) error) error {
+		tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+		if err != nil {
+			return safeError("migrate", err)
+		}
+		defer tx.Rollback(context.Background())
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", fence); err != nil {
+			return safeError("migration fence", err)
+		}
+		if err := fn(tx); err != nil {
+			return err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return safeError("migrate", err)
+		}
+		return nil
+	}
+	// The schema and the version table.
+	if err := step(func(tx pgx.Tx) error {
+		var exists bool
+		if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1)", o.Schema).Scan(&exists); err != nil {
+			return safeError("migrate", err)
+		}
+		if exists {
+			var nspOwner string
+			if err := tx.QueryRow(ctx, "SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = $1", o.Schema).Scan(&nspOwner); err != nil {
+				return safeError("migrate", err)
+			}
+			if nspOwner != owner {
+				return fmt.Errorf("postgresql catalog: schema %s is owned by %s, not by the connecting schema owner", o.Schema, nspOwner)
+			}
+		}
+		for _, s := range []string{
+			"CREATE SCHEMA IF NOT EXISTS " + q,
+			"REVOKE ALL ON SCHEMA " + q + " FROM PUBLIC",
+			"CREATE TABLE IF NOT EXISTS " + q + ".schema_migrations (version int PRIMARY KEY, name text NOT NULL, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now(), applied_by text NOT NULL DEFAULT current_user)",
+		} {
+			if _, err := tx.Exec(ctx, s); err != nil {
+				return safeError("migrate", err)
+			}
+		}
+		return nil
+	}); err != nil {
+		return rep, err
+	}
+	applied, err := appliedVersions(ctx, pool, o.Schema)
+	if err != nil {
+		return rep, err
+	}
+	if err := compareApplied(applied); err != nil {
+		return rep, err
+	}
+	rep.From = len(applied)
+	for _, m := range migrations {
+		if _, done := applied[m.version]; done {
+			continue
+		}
+		m := m
+		if err := step(func(tx pgx.Tx) error {
+			// Re-check under the fence: another migrator may have applied it.
+			var n int
+			if err := tx.QueryRow(ctx, "SELECT count(*) FROM "+q+".schema_migrations WHERE version = $1", m.version).Scan(&n); err != nil {
+				return safeError("migrate", err)
+			}
+			if n > 0 {
+				return nil
+			}
+			for _, s := range m.stmts {
+				if _, err := tx.Exec(ctx, strings.ReplaceAll(s, "{{schema}}", q)); err != nil {
+					return safeError(fmt.Sprintf("migration %d (%s)", m.version, m.name), err)
+				}
+			}
+			_, err := tx.Exec(ctx, "INSERT INTO "+q+".schema_migrations (version, name, checksum) VALUES ($1, $2, $3)", m.version, m.name, m.checksum())
+			if err != nil {
+				return safeError("migrate", err)
+			}
+			rep.Applied = append(rep.Applied, m.version)
+			return nil
+		}); err != nil {
+			return rep, err
+		}
+	}
+	// Runtime grants: data access only. The runtime role cannot create,
+	// alter, drop or truncate anything in the schema.
+	if err := step(func(tx pgx.Tx) error {
+		r := quoteIdent(o.RuntimeRole)
+		for _, s := range []string{
+			"GRANT USAGE ON SCHEMA " + q + " TO " + r,
+			"REVOKE CREATE ON SCHEMA " + q + " FROM " + r,
+			"REVOKE ALL ON ALL TABLES IN SCHEMA " + q + " FROM " + r,
+			"GRANT SELECT, INSERT, UPDATE, DELETE ON " + q + ".catalog_entries, " + q + ".catalog_counters TO " + r,
+			"GRANT SELECT, UPDATE ON " + q + ".catalog_owner TO " + r,
+			"GRANT SELECT ON " + q + ".schema_migrations TO " + r,
+		} {
+			if _, err := tx.Exec(ctx, s); err != nil {
+				return safeError("grant", err)
+			}
+		}
+		return nil
+	}); err != nil {
+		return rep, err
+	}
+	return rep, nil
+}
+
+func appliedVersions(ctx context.Context, q interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}, schema string) (map[int]string, error) {
+	rows, err := q.Query(ctx, "SELECT version, checksum FROM "+quoteIdent(schema)+".schema_migrations ORDER BY version")
+	if err != nil {
+		return nil, safeError("schema version", err)
+	}
+	defer rows.Close()
+	out := map[int]string{}
+	for rows.Next() {
+		var v int
+		var sum string
+		if err := rows.Scan(&v, &sum); err != nil {
+			return nil, safeError("schema version", err)
+		}
+		out[v] = sum
+	}
+	return out, rows.Err()
+}
+
+// compareApplied refuses a database with a step this binary does not know
+// (a newer schema) or whose applied step differs from this binary's.
+func compareApplied(applied map[int]string) error {
+	known := map[int]migration{}
+	for _, m := range migrations {
+		known[m.version] = m
+	}
+	for v, sum := range applied {
+		m, ok := known[v]
+		if !ok {
+			return fmt.Errorf("postgresql catalog: schema version %d is newer than this binary supports (%d); refusing to use it", v, SchemaVersion)
+		}
+		if m.checksum() != sum {
+			return fmt.Errorf("postgresql catalog: applied schema step %d differs from this binary's definition; refusing to use it", v)
+		}
+	}
+	return nil
+}
+
+func checkSchemaVersion(ctx context.Context, pool *pgxpool.Pool, schema string) error {
+	applied, err := appliedVersions(ctx, pool, schema)
+	if err != nil {
+		var e *Error
+		if errors.As(err, &e) && e.Code == "42P01" {
+			return fmt.Errorf("postgresql catalog: schema %s is not initialized; run the migration as the schema owner first", schema)
+		}
+		return err
+	}
+	if err := compareApplied(applied); err != nil {
+		return err
+	}
+	if len(applied) < len(migrations) {
+		return fmt.Errorf("postgresql catalog: schema %s is at version %d; this binary needs %d (run the migration as the schema owner)", schema, len(applied), SchemaVersion)
+	}
+	return nil
+}
+
+// checkRuntimeRole refuses to run as the schema owner or as a role that
+// can change the schema.
+func checkRuntimeRole(ctx context.Context, pool *pgxpool.Pool, schema string) error {
+	var user string
+	var super, nspOwner, canCreate bool
+	err := pool.QueryRow(ctx, `SELECT current_user, r.rolsuper,
+			COALESCE((SELECT pg_get_userbyid(nspowner) = current_user FROM pg_namespace WHERE nspname = $1), false),
+			COALESCE(has_schema_privilege(current_user, $1, 'CREATE'), false)
+		FROM pg_roles r WHERE r.rolname = current_user`, schema).Scan(&user, &super, &nspOwner, &canCreate)
+	if err != nil {
+		var pgErr *Error
+		if e := safeError("runtime role", err); errors.As(e, &pgErr) && pgErr.Code == "3F000" {
+			return fmt.Errorf("postgresql catalog: schema %s does not exist; run the migration first", schema)
+		}
+		return safeError("runtime role", err)
+	}
+	switch {
+	case super:
+		return errors.New("postgresql catalog: the runtime role must not be a superuser")
+	case nspOwner:
+		return errors.New("postgresql catalog: the runtime role owns the catalog schema; use a separate schema-owner role for migrations")
+	case canCreate:
+		return errors.New("postgresql catalog: the runtime role can create objects in the catalog schema; revoke CREATE")
+	}
+	return nil
+}

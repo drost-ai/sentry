@@ -26,14 +26,41 @@ type ExecutorStatus struct {
 }
 
 // NotePoll records that an executor is polling (before any long-poll wait),
-// so health reflects a connected executor even while nothing changes.
-func (s *Service) NotePoll(exec contract.Principal) {
+// so health reflects a connected executor even while nothing changes. It
+// reports whether this is the executor's first contact with a restored
+// catalog's recovery history: a restore clears every executor's status, and
+// a set is handed out only after this record exists.
+func (s *Service) NotePoll(exec contract.Principal) (first bool) {
 	s.store.Update(func(tx *store.Tx) error {
 		var st ExecutorStatus
-		tx.Get(bucketExecutors, exec.PrincipalID, &st)
+		found, _ := tx.Get(bucketExecutors, exec.PrincipalID, &st)
+		first = !found && s.store.Incarnation() != ""
 		st.Principal, st.Target, st.LastPoll = exec.PrincipalID, exec.Target, s.now()
 		return tx.Put(bucketExecutors, exec.PrincipalID, st)
 	})
+	return first
+}
+
+// Rebase advances target's set revision by one, with the same controls, if
+// it is still after. An executor first polling a restored catalog while
+// holding a set at its current revision got that set from another
+// recovery history (one backup restored twice reuses revision numbers),
+// and an executor that does not name incarnations (before E03) installs a
+// set only when its revision changes.
+func (s *Service) Rebase(target string, after uint64) error {
+	ch := changed{}
+	err := s.store.Update(func(tx *store.Tx) error {
+		var st setState
+		if _, err := tx.Get(bucketSets, target, &st); err != nil || st.Revision != after {
+			return err
+		}
+		_, err := s.bumpSet(tx, target, ch)
+		return err
+	})
+	if err == nil {
+		s.notify(ch)
+	}
+	return err
 }
 
 // Dispatch builds the executor's desired set and records which controls
@@ -64,6 +91,23 @@ func (s *Service) Dispatch(exec contract.Principal) (contract.PolicySet, error) 
 		return nil
 	})
 	return set, err
+}
+
+// boundToHistory refuses an acknowledgment that is not bound to the
+// platform's recovery history inc (the restore ID of its latest restore,
+// "" for a platform never restored).
+func boundToHistory(ack contract.ExecutorAck, inc string) error {
+	switch {
+	case inc == "" && ack.Incarnation == "":
+		return nil
+	case inc == "":
+		return contract.Errorf(contract.ErrStaleRevision, "acknowledgment is for a set of a restored recovery history (%s); this platform was never restored", ack.Incarnation).WithDetail("reason", "other_recovery_history")
+	case ack.Format != contract.FormatExecutorAckV2 || ack.Incarnation == "":
+		return contract.Errorf(contract.ErrStaleRevision, "the platform was restored (recovery history %s): acknowledgments must be executor-ack v2 naming restore_incarnation %q; an executor that cannot (before E03) must be upgraded", inc, inc).WithDetail("reason", "restore_incarnation_required")
+	case ack.Incarnation != inc:
+		return contract.Errorf(contract.ErrStaleRevision, "acknowledgment is for a set of another recovery history (%s); the platform continues %s", ack.Incarnation, inc).WithDetail("reason", "other_recovery_history")
+	}
+	return nil
 }
 
 // AckOutcome lists actions whose state changed because of an ack.
@@ -98,6 +142,17 @@ func (s *Service) Ack(exec contract.Principal, ack contract.ExecutorAck) (AckOut
 		if _, err := tx.Get(bucketSets, exec.Target, &current); err != nil {
 			return err
 		}
+		// A set of another recovery history (one backup restored twice)
+		// may carry the same revision number with other content, so every
+		// acknowledgment to a restored platform must name the history of
+		// the set it acknowledges: executor-ack v2 with the set's
+		// restore_incarnation. An acknowledgment that cannot (executor-ack
+		// v1, or v2 without it: an executor before E03, or a receipt
+		// delayed from before the restore) is refused whether or not the
+		// executor has polled since, and so is one naming another history.
+		if err := boundToHistory(ack, s.store.Incarnation()); err != nil {
+			return err
+		}
 		if ack.SetRevision > current.Revision {
 			return contract.Errorf(contract.ErrConflict, "acknowledged set revision %d does not exist", ack.SetRevision)
 		}
@@ -111,8 +166,10 @@ func (s *Service) Ack(exec contract.Principal, ack contract.ExecutorAck) (AckOut
 			return contract.Errorf(contract.ErrConflict, "target %s has gateway membership; acknowledgments must be executor-ack v2", exec.Target)
 		case member && !isMember(m, exec.PrincipalID):
 			return contract.Errorf(contract.ErrConflict, "executor %s is not an eligible gateway of target %s (membership generation %d)", exec.PrincipalID, exec.Target, m.Generation)
-		case ack.Format == contract.FormatExecutorAckV2 && ack.MembershipGeneration != m.Generation:
+		case ack.Format == contract.FormatExecutorAckV2 && member && ack.MembershipGeneration != m.Generation:
 			return contract.Errorf(contract.ErrStaleRevision, "acknowledgment names membership generation %d; the current generation is %d", ack.MembershipGeneration, m.Generation)
+		case ack.Format == contract.FormatExecutorAckV2 && !member && ack.MembershipGeneration != 0:
+			return contract.Errorf(contract.ErrStaleRevision, "acknowledgment names membership generation %d; target %s has no gateway membership", ack.MembershipGeneration, exec.Target)
 		}
 		if ack.Instance != nil {
 			if err := fenceInstance(tx, exec.PrincipalID, *ack.Instance); err != nil {
@@ -253,6 +310,7 @@ func (s *Service) Ack(exec contract.Principal, ack contract.ExecutorAck) (AckOut
 func (s *Service) MarkUnacknowledged() (int, error) {
 	n := 0
 	err := s.store.Update(func(tx *store.Tx) error {
+		n = 0 // a retried transaction starts over
 		now := s.now()
 		return tx.ForEach(bucketActive, "", "", func(k string, _ []byte) error {
 			rec, err := getAction(tx, k[indexByte(k, 0)+1:])
@@ -348,6 +406,7 @@ func PolicyOfTx(tx *store.Tx, a contract.Action) (contract.GatewayPolicy, bool, 
 // current scope still needs verifying.
 func (s *Service) RecordVerification(id string, v contract.Verification, release bool) (requeue bool, err error) {
 	err = s.store.Update(func(tx *store.Tx) error {
+		requeue = false // a retried transaction starts over
 		rec, err := getAction(tx, id)
 		if err != nil || rec == nil {
 			return err

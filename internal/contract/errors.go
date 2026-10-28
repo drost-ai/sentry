@@ -56,7 +56,14 @@ const (
 	ErrEvidenceIntegrity     ErrorCode = "evidence_integrity_failed"
 	ErrRangeUnavailable      ErrorCode = "range_not_committed"
 	ErrEvidenceNotFinal      ErrorCode = "evidence_not_final"
-	ErrInternal              ErrorCode = "internal_error"
+	// Retrieval (E03, docs/e03-custody-contract.md section 8.5).
+	ErrEvidenceExpired    ErrorCode = "evidence_expired"
+	ErrEvidenceMissing    ErrorCode = "evidence_missing"
+	ErrKeyUnavailable     ErrorCode = "key_unavailable"
+	ErrArchiveUnavailable ErrorCode = "archive_unavailable"
+	// ErrEvidenceIncomplete (E03): the grant requires complete captures.
+	ErrEvidenceIncomplete ErrorCode = "evidence_incomplete"
+	ErrInternal           ErrorCode = "internal_error"
 )
 
 // StatusFor maps an error code to its HTTP status.
@@ -69,7 +76,7 @@ func StatusFor(code ErrorCode) int {
 	case ErrForbiddenRole, ErrNoGrant, ErrGrantScope, ErrGrantMismatch, ErrGrantRevoked, ErrGrantExpired,
 		ErrCapabilityNotGranted, ErrRawReadNotGranted, ErrTargetOutOfScope, ErrProtectedTarget,
 		ErrModeNotGranted, ErrDurationExceeded, ErrImpactExceeded, ErrImpactInsufficient,
-		ErrEvidenceStale, ErrEvidenceDurability, ErrEvidenceNotFinal, ErrOwnershipConflict, ErrActionsSuspended:
+		ErrEvidenceStale, ErrEvidenceDurability, ErrEvidenceNotFinal, ErrEvidenceIncomplete, ErrOwnershipConflict, ErrActionsSuspended:
 		return http.StatusForbidden
 	case ErrNotFound:
 		return http.StatusNotFound
@@ -77,7 +84,7 @@ func StatusFor(code ErrorCode) int {
 		return http.StatusMethodNotAllowed
 	case ErrConflict, ErrIdentityConflict, ErrIdempotencyConflict, ErrStaleRevision, ErrActionState, ErrPreviewInvalid:
 		return http.StatusConflict
-	case ErrCursorExpired:
+	case ErrCursorExpired, ErrEvidenceExpired, ErrEvidenceMissing:
 		return http.StatusGone
 	case ErrPayloadTooLarge, ErrQueryTooLarge:
 		return http.StatusRequestEntityTooLarge
@@ -91,7 +98,7 @@ func StatusFor(code ErrorCode) int {
 		return http.StatusNotImplemented
 	case ErrRangeUnavailable:
 		return http.StatusRequestedRangeNotSatisfiable
-	case ErrUnavailable:
+	case ErrUnavailable, ErrKeyUnavailable, ErrArchiveUnavailable:
 		return http.StatusServiceUnavailable
 	case ErrEvidenceIntegrity:
 		// Stored evidence failed authentication or digest verification; the
@@ -114,6 +121,7 @@ func AllErrorCodes() []ErrorCode {
 		ErrImpactExceeded, ErrImpactInsufficient, ErrPreviewInvalid, ErrConcurrencyExceeded,
 		ErrRateExceeded, ErrModeNotGranted, ErrOwnershipConflict, ErrActionState,
 		ErrActionsSuspended, ErrCapabilityUnavailable, ErrUnavailable, ErrEvidenceIntegrity, ErrInternal, ErrRangeUnavailable, ErrEvidenceNotFinal,
+		ErrEvidenceExpired, ErrEvidenceMissing, ErrKeyUnavailable, ErrArchiveUnavailable, ErrEvidenceIncomplete,
 	}
 }
 

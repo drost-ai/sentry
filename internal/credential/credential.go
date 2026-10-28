@@ -11,11 +11,12 @@ import (
 )
 
 var rolePrefix = map[string]string{
-	"admin":    "adm",
-	"producer": "prd",
-	"executor": "exe",
-	"reader":   "rdr",
-	"defender": "dfn",
+	"admin":     "adm",
+	"producer":  "prd",
+	"executor":  "exe",
+	"reader":    "rdr",
+	"defender":  "dfn",
+	"custodian": "cst",
 }
 
 // NewToken returns a fresh 256-bit token for role and its SHA-256 digest.

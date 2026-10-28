@@ -1,6 +1,9 @@
 package action
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -10,6 +13,7 @@ import (
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/store"
 	"github.com/drost-ai/sentry/internal/targets"
+	"github.com/drost-ai/sentry/internal/work"
 )
 
 // SetRevision returns the current desired-set revision of target.
@@ -70,7 +74,7 @@ func revalidate(tx *store.Tx, rec *actionRecord, cfg contract.TargetConfig, now 
 	if rec.AuthorizedAt != nil {
 		decided = *rec.AuthorizedAt
 	}
-	if apiErr := checkEvidence(tx, g, req, decided); apiErr != nil {
+	if apiErr := checkEvidence(tx, g, req, decided, now); apiErr != nil {
 		return "cited evidence no longer satisfies the current grant revision: " + apiErr.Message, nil
 	}
 	if apiErr := clauseCapabilities(g, req.Predicate()); apiErr != nil {
@@ -233,6 +237,19 @@ func (s *Service) reconcile(tx *store.Tx, target string, force bool, ch changed)
 		if err := s.transition(tx, rec, contract.StateRevoking, "platform", rec.EndReason); err != nil {
 			return nil, err
 		}
+		// The external agent decides what to do next; the platform never
+		// reinstates the control (recovered evidence needs a new request).
+		var cited []string
+		if rec.Request != nil {
+			cited = rec.Request.Citations.EvidenceIDs
+		}
+		data, _ := json.Marshal(contract.ReassessmentEventData{ActionID: rec.ActionID, Owner: rec.Owner, GrantID: rec.GrantID, Reason: truncate(rec.EndReason, 256), EvidenceIDs: append([]string{}, cited...)})
+		if _, err := tx.AppendEvent(contract.Event{Type: contract.EventReassessmentRequested, Target: target, Subject: contract.Subject{Kind: "action", ID: rec.ActionID}, Data: data}); err != nil {
+			return nil, err
+		}
+	}
+	if err := s.scheduleCustodyDeadline(tx, target, keep, now); err != nil {
+		return nil, err
 	}
 	if len(invalid) > 0 || force {
 		if _, err := s.bumpSet(tx, target, ch); err != nil {
@@ -240,6 +257,88 @@ func (s *Service) reconcile(tx *store.Tx, target string, force bool, ch changed)
 		}
 	}
 	return keep, nil
+}
+
+// scheduleCustodyDeadline queues the target's next revalidation at the
+// earliest instant a kept control's pending-age condition would lapse
+// (max_archive_pending_seconds), so the control is withdrawn when its
+// evidence has waited too long rather than at the next unrelated change.
+func (s *Service) scheduleCustodyDeadline(tx *store.Tx, target string, keep []*actionRecord, now time.Time) error {
+	var next time.Time
+	for _, rec := range keep {
+		if rec.Request == nil || rec.GrantID == "" {
+			continue
+		}
+		g, found, err := auth.CurrentGrant(tx, rec.GrantID)
+		if err != nil {
+			return err
+		}
+		if !found || g.Constraints.MaxArchivePendingSeconds <= 0 || g.Constraints.MinEvidenceDurability == contract.ArchiveCommitted {
+			continue
+		}
+		for _, id := range rec.Request.Citations.EvidenceIDs {
+			obs, found, err := tx.Observation(id)
+			if err != nil {
+				return err
+			}
+			if !found || (obs.Durability.Archive != contract.ArchivePending && obs.Durability.Archive != contract.ArchiveOverdue) {
+				continue
+			}
+			since, err := pendingSince(tx, obs)
+			if err != nil {
+				return err
+			}
+			at := since.Add(time.Duration(g.Constraints.MaxArchivePendingSeconds)*time.Second + time.Second)
+			if next.IsZero() || at.Before(next) {
+				next = at
+			}
+		}
+	}
+	if next.IsZero() {
+		return nil
+	}
+	if next.Before(now) {
+		next = now
+	}
+	return work.Enqueue(tx, work.QueueRevalidate, work.LaneControl, target, next, nil)
+}
+
+// RevalidationRunner revalidates targets queued by custody changes and
+// pending-age deadlines (control lane, its own lease).
+func (s *Service) RevalidationRunner() *work.Runner {
+	return &work.Runner{Store: s.store, Name: "revalidator", Owner: "revalidator/" + contract.NewID("wk"), Queue: work.QueueRevalidate, ScanEvery: time.Second, Handle: s.revalidateTarget, Log: s.log}
+}
+
+func (s *Service) revalidateTarget(_ context.Context, lease work.Lease, it work.Item) error {
+	ch := changed{}
+	err := s.store.Update(func(tx *store.Tx) error {
+		for k := range ch {
+			delete(ch, k)
+		}
+		if err := lease.Check(tx); err != nil {
+			return err
+		}
+		cur, err := work.Get(tx, it.Queue, it.Key)
+		if err != nil || cur == nil || cur.DueAt.After(s.now()) {
+			return err
+		}
+		if err := work.Complete(tx, *cur); err != nil {
+			return err
+		}
+		active := false
+		if err := s.forActive(tx, it.Key, func(*actionRecord) error { active = true; return store.ErrStop }); err != nil && !errors.Is(err, store.ErrStop) {
+			return err
+		}
+		if !active {
+			return nil
+		}
+		_, err = s.reconcile(tx, it.Key, false, ch)
+		return err
+	})
+	if err == nil {
+		s.notify(ch)
+	}
+	return err
 }
 
 // Reconcile revalidates the active controls on targets inside an authority
@@ -310,6 +409,7 @@ func (s *Service) PolicySet(target string) (contract.PolicySet, error) {
 		if len(m.Gateways) > 0 {
 			out.MembershipGeneration = m.Generation
 		}
+		out.Incarnation = s.store.Incarnation()
 		if out.GeneratedAt.IsZero() {
 			out.GeneratedAt = now
 		}

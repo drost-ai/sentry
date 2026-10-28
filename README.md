@@ -29,6 +29,22 @@ Both acceptances cover declared local profiles. Production custody, customer
 release packaging, provider/Kubernetes deployment and AI judgment remain
 unqualified. The independent contract clients are deterministic test harnesses.
 
+## Evidence custody (implemented; final qualification tracked)
+
+E03 adds PostgreSQL alongside the local bbolt catalog, bounded durable
+producer delivery, encrypted archive segments, local and S3/KMS adapters,
+custody-aware grants, scoped retention, independent preservation, and
+migration/backup/restore tooling. The two remaining code-review findings
+were independently verified closed at `4598492`.
+
+The final consolidated E03 qualification handoff is still pending at this
+integration checkpoint. Actual AWS S3/KMS qualification is a separate gate;
+the local archive and protocol fixtures do not prove off-host AWS durability.
+E04 packages the platform for customer Compose applications.
+
+- [Custody operations](docs/custody-operations.md): configuration, storage and recovery.
+- [E03 qualification](docs/qualification/e03-evidence-custody.md): checked heads, independent review and outstanding gates.
+
 - [Development](docs/development.md): build and test commands.
 - [Local deployment](docs/local-deployment.md): `drostctl local` lifecycle, native demo (`scripts/demo-native.sh`) and Linux Compose.
 - [Architecture](docs/architecture.md): components, authority and package boundaries.

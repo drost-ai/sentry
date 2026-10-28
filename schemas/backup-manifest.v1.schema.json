@@ -1,0 +1,189 @@
+{
+  "$defs": {
+    "BackupManifest": {
+      "additionalProperties": false,
+      "properties": {
+        "archive_segments": {
+          "items": {
+            "maxLength": 1024,
+            "type": "string"
+          },
+          "maxItems": 1000000,
+          "type": "array"
+        },
+        "backup_id": {
+          "pattern": "^bk_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "blob_files": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "catalog_id": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "catalog_kind": {
+          "maxLength": 32,
+          "type": "string"
+        },
+        "directory": {
+          "maxLength": 1024,
+          "type": "string"
+        },
+        "duration_ms": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "format": {
+          "enum": [
+            "drost.sentry.backup-manifest.v1"
+          ],
+          "type": "string"
+        },
+        "installation": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "inventory": {
+          "$ref": "#/$defs/CatalogInventory"
+        },
+        "journal_head": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "key_references": {
+          "items": {
+            "maxLength": 1024,
+            "type": "string"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
+        "pending_archive": {
+          "items": {
+            "pattern": "^ev1_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "maxItems": 1000000,
+          "type": "array"
+        },
+        "platform_key_id": {
+          "maxLength": 128,
+          "type": "string"
+        },
+        "responsibilities": {
+          "items": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
+        "schema_version": {
+          "maxLength": 16,
+          "type": "string"
+        },
+        "snapshot_at": {
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      "required": [
+        "archive_segments",
+        "backup_id",
+        "blob_files",
+        "catalog_id",
+        "catalog_kind",
+        "duration_ms",
+        "format",
+        "installation",
+        "inventory",
+        "journal_head",
+        "key_references",
+        "pending_archive",
+        "platform_key_id",
+        "responsibilities",
+        "schema_version",
+        "snapshot_at"
+      ],
+      "type": "object"
+    },
+    "CatalogInventory": {
+      "additionalProperties": false,
+      "properties": {
+        "blob_bytes": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "blob_files": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "blob_inventory_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "buckets": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "maxProperties": 256,
+          "type": "object"
+        },
+        "catalog_id": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "catalog_sha256": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "content_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "counters": {
+          "additionalProperties": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxProperties": 256,
+          "type": "object"
+        },
+        "installation": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "kind": {
+          "maxLength": 32,
+          "type": "string"
+        },
+        "location": {
+          "maxLength": 1024,
+          "type": "string"
+        },
+        "schema_version": {
+          "maxLength": 16,
+          "type": "string"
+        }
+      },
+      "required": [
+        "blob_bytes",
+        "blob_files",
+        "blob_inventory_sha256",
+        "buckets",
+        "content_sha256",
+        "counters",
+        "installation",
+        "kind",
+        "location",
+        "schema_version"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:drost:sentry:schema:backup-manifest.v1",
+  "$ref": "#/$defs/BackupManifest",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

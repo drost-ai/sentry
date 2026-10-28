@@ -8,11 +8,39 @@ Implemented in `internal/gateway/executor` (gateway side), `internal/policy`
 
 The gateway's executor holds only an executor credential bound to one
 target. It never receives defender or admin credentials and never opens the
-platform catalog. It long-polls `GET /v1/executor/policy-set?after=&wait=`,
-validates every policy (format, target, compiled predicate, expiry) and
-installs the whole set atomically in a local table; invalid policies are
-rejected (reported, not installed). It then reports what it installed with
+platform catalog. It long-polls
+`GET /v1/executor/policy-set?after=&incarnation=&wait=`, validates every
+policy (format, target, compiled predicate, expiry) and installs the whole
+set atomically in a local table; invalid policies are rejected (reported,
+not installed). It then reports what it installed with
 `POST /v1/executor/acks`.
+
+Set revisions are comparable only within one recovery history. A restored
+platform (E03) names its history in every set (`restore_incarnation`, the
+restore ID). The executor sends the installed set's incarnation with each
+poll, the platform answers at once when it differs, and the executor
+installs a set of another incarnation whatever its revision: restoring one
+backup twice reuses revision numbers for different sets. Acknowledgments
+are bound to the history the same way. An E03 executor acknowledges a set
+that carries `restore_incarnation` with executor-ack v2 naming it, with or
+without gateway membership. A restored platform accepts only such
+acknowledgments, naming its own history. Everything else is refused with
+`stale_revision`, whether or not the executor has polled since:
+- executor-ack v1, or v2 without the field (`reason`
+  `restore_incarnation_required`), for example a receipt delayed from
+  before the restore;
+- an acknowledgment naming another history (`other_recovery_history`).
+
+A platform never restored accepts v1 and v2 as in E02, and refuses an
+acknowledgment naming a restored history.
+
+**Pre-E03 executors after a restore.** They cannot name a history, so a
+restored platform never counts their acknowledgments; the refusal says
+the executor must be upgraded. Upgrade the gateway to an E03 build. To
+limit enforcement of the discarded history meanwhile, when such an
+executor's first poll of the restored history claims exactly the current
+revision, the platform advances the set by one revision (same controls),
+so the executor installs it.
 
 ## Enforcement in the request path
 

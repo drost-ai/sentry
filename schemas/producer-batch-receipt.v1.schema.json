@@ -1,0 +1,156 @@
+{
+  "$defs": {
+    "BatchResult": {
+      "additionalProperties": false,
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/RecordError"
+        },
+        "evidence_id": {
+          "pattern": "^ev1_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "index": {
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "receipt": {
+          "$ref": "#/$defs/RecordReceipt"
+        },
+        "status": {
+          "enum": [
+            "committed",
+            "duplicate",
+            "rejected"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "index",
+        "status"
+      ],
+      "type": "object"
+    },
+    "FieldViolation": {
+      "additionalProperties": false,
+      "properties": {
+        "message": {
+          "maxLength": 256,
+          "type": "string"
+        },
+        "path": {
+          "maxLength": 256,
+          "type": "string"
+        }
+      },
+      "required": [
+        "message",
+        "path"
+      ],
+      "type": "object"
+    },
+    "ProducerBatchReceipt": {
+      "additionalProperties": false,
+      "properties": {
+        "format": {
+          "enum": [
+            "drost.sentry.producer-batch-receipt.v1"
+          ],
+          "type": "string"
+        },
+        "results": {
+          "items": {
+            "$ref": "#/$defs/BatchResult"
+          },
+          "maxItems": 256,
+          "type": "array"
+        }
+      },
+      "required": [
+        "format",
+        "results"
+      ],
+      "type": "object"
+    },
+    "RecordError": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "pattern": "^[a-z_]{3,64}$",
+          "type": "string"
+        },
+        "details": {
+          "additionalProperties": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "maxProperties": 16,
+          "type": "object"
+        },
+        "message": {
+          "maxLength": 512,
+          "type": "string"
+        },
+        "violations": {
+          "items": {
+            "$ref": "#/$defs/FieldViolation"
+          },
+          "maxItems": 16,
+          "type": "array"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "RecordReceipt": {
+      "additionalProperties": false,
+      "properties": {
+        "archive": {
+          "enum": [
+            "local_only",
+            "pending",
+            "remote_committed",
+            "overdue",
+            "confirmed_lost"
+          ],
+          "type": "string"
+        },
+        "duplicate": {
+          "type": "boolean"
+        },
+        "durability_domain": {
+          "maxLength": 128,
+          "type": "string"
+        },
+        "evidence_id": {
+          "pattern": "^ev1_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "journal_sequence": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "local_durable_at": {
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      "required": [
+        "archive",
+        "duplicate",
+        "evidence_id",
+        "journal_sequence",
+        "local_durable_at"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:drost:sentry:schema:producer-batch-receipt.v1",
+  "$ref": "#/$defs/ProducerBatchReceipt",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

@@ -29,6 +29,7 @@ func main() {
 		{Name: "proxy-v2-sender", Summary: "relay connections to a gateway with a PROXY v2 header naming each client (simulation of a PROXY-v2 load balancer)", Run: proxySender},
 		{Name: "l7-proxy", Summary: "reverse-proxy to a gateway, appending the client to one X-Forwarded-For line with an origin token (simulation of an authenticated L7 proxy)", Run: l7Proxy},
 		{Name: "client", Summary: "send marked requests to a URL and print the outcomes as JSON (two-source fixture clients)", Run: client},
+		{Name: "s3kms", Summary: "TEST-ONLY S3 and KMS protocol fixture (SigV4, versions, multipart, conditional writes, faults); not AWS and not a storage product", Run: s3kms},
 	})
 }
 
@@ -158,4 +159,42 @@ func serve(args []string, stdout, _ io.Writer) error {
 	appSrv.Shutdown(shutdown)
 	inSrv.Shutdown(shutdown)
 	return nil
+}
+
+func s3kms(args []string, stdout, _ io.Writer) error {
+	flags := flag.NewFlagSet("s3kms", flag.ContinueOnError)
+	listen := flags.String("listen", "127.0.0.1:18300", "listen address (loopback unless allow-non-loopback)")
+	cfgPath := flags.String("config", "", "fixture configuration (drost.sentry.s3kms-fixture.v1)")
+	nonLoopback := flags.Bool("allow-non-loopback", false, "allow a non-loopback listen address (isolated container networks only)")
+	if err := flags.Parse(args); err != nil || *cfgPath == "" {
+		return fmt.Errorf("%w: -config is required", cli.ErrUsage)
+	}
+	data, err := os.ReadFile(*cfgPath)
+	if err != nil {
+		return err
+	}
+	var cfg fixture.ObjectStoreConfig
+	dec := json.NewDecoder(strings.NewReader(string(data)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&cfg); err != nil {
+		return fmt.Errorf("fixture config: %w", err)
+	}
+	if !*nonLoopback {
+		host, _, err := net.SplitHostPort(*listen)
+		if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() {
+			return errors.New("s3kms listens on loopback unless -allow-non-loopback is set")
+		}
+	}
+	store, err := fixture.NewObjectStore(cfg)
+	if err != nil {
+		return err
+	}
+	ln, err := net.Listen("tcp", *listen)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "TEST-ONLY S3/KMS protocol fixture listening on %s (not AWS; not a storage product)\n", ln.Addr())
+	go store.Serve(ln)
+	runUntilSignal()
+	return ln.Close()
 }

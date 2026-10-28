@@ -54,7 +54,9 @@ is sealed at write time:
 ## Catalog and publication
 
 `catalog.db` (bbolt v1.5.0, mode `0600`, exclusive file lock so a second
-process cannot open it) plus `blobs/<shard>/<blob_id>.ssb`.
+process cannot open it) plus `blobs/<shard>/<blob_id>.ssb`. Small bodies
+delivered inside batches are stored sealed in the catalog instead (see
+[Batched delivery](#batched-delivery-e03)).
 
 1. **Stage** (`PUT /v1/producer/blobs/{epoch}/{sequence}/{part}`): the body is
    streamed into `blobs/staging/<id>.tmp` through the sealing writer, its
@@ -184,6 +186,711 @@ build it finds all four in `catalog.db` and the path in the gateway cache.
 - Optional retention (`JournalRetention`) prunes the oldest events and raises
   the floor; reading below the floor is `cursor_expired`. The native profile
   keeps all events by default.
+
+## Catalog backends and blob ownership (E03)
+
+The catalog is a transactional key-value contract (`internal/catalog`):
+ordered byte keys in named buckets, per-bucket counters, read-only snapshot
+transactions and serializable read-write transactions. `internal/store`
+builds every platform operation on it, so each backend runs the same code
+and passes the same conformance suite (`internal/catalog/catalogtest`). The
+local profile's backend is bbolt (`internal/catalog/boltcat`), unchanged in
+behavior. The engineering profile's backend is PostgreSQL
+(`internal/catalog/pgcat`, below). See the
+[custody contract](e03-custody-contract.md#5-catalog-backends).
+
+- **Write overlay.** A transaction buffers its writes and applies them, in
+  key order, when its function returns.
+  - Reads see the transaction's own writes, and scans merge them in key
+    order.
+  - `Tx.Savepoint` and `Tx.RollbackTo` discard part of a transaction
+    (writes, counters and OnCommit callbacks) on any backend.
+  - A failed backend read fails the whole transaction, so it can never be
+    taken for an absent key (`TestBackendReadErrorsFailTheTransaction`).
+- **Counters.** Counters live in a `\x00counters` bucket. A catalog written
+  by an E01/E02 build keeps its bbolt bucket sequences (journal head, audit
+  sequence) as the starting values.
+- **Schema version 2.** At first open, the E03 build converts a
+  `schema_version` 1 catalog once, in one transaction. It records a random
+  `catalog_id` and claims the catalog's own blob directory; no existing
+  value is rewritten. E01/E02 builds refuse version 2 ("unsupported
+  catalog schema version"), so they never run on custody state they would
+  ignore (`TestSchemaOneCatalogIsConvertedOnce`).
+- **Blob ownership.** `blobs/OWNER.json` (`drost.sentry.blob-owner.v1`,
+  mode 0600) binds the blob directory to the installation and catalog ID.
+  The store refuses to open if:
+  - a new catalog finds a blob directory that already holds evidence;
+  - the marker names another catalog;
+  - a catalog that claimed its directory finds the marker missing.
+
+  A new catalog therefore never adopts, collects or deletes another
+  catalog's blobs (`TestBlobDirectoryOwnership`).
+- **Leases and runtime collection.** A blob is in flight from its staging
+  file's creation until its catalog row commits or the upload fails, and
+  leased while a reader has it open (`OpenBody`, `BlobPrefix`). The platform
+  collects old (≥ 1 h) staging files and unreferenced blob files every
+  10 minutes, skipping any that are in flight or being read
+  (`TestCollectOrphansSparesReferencedBusyAndYoungFiles`). Start-up recovery
+  still runs before anything is served.
+
+### PostgreSQL catalog (E03)
+
+`catalog.backend: postgresql` in the platform configuration runs the same
+platform on a PostgreSQL 17 database:
+
+```json
+"catalog": {"backend": "postgresql",
+            "postgresql": {"dsn_file": "secrets/catalog.dsn", "schema": "sentry_demo"}}
+```
+
+- **Connection.** `dsn_file` is an owner-only file holding the runtime
+  role's connection string; the configuration never holds it, and no log or
+  error repeats it. Errors carry the operation, SQLSTATE and server message
+  only (`TestConnectionErrorsAndTransportRule`). A server reached over TCP
+  needs `sslmode=verify-full` with a CA file. Without it the platform refuses
+  to connect, unless `allow_insecure_local` is set and the server is on a
+  Unix socket or loopback address.
+- **Migration roles.** The schema is created and upgraded by the schema
+  owner, not by the platform:
+  `sentry-platform migrate-catalog -config … -owner-dsn-file … -runtime-role …`.
+  Each versioned step runs in its own transaction under an advisory-lock
+  migration fence and records its checksum. A database at a newer version,
+  or with a changed step, is refused unchanged. A failing step leaves the
+  previous version.
+- **Runtime role.** The runtime role gets `SELECT, INSERT, UPDATE, DELETE`
+  on the catalog tables only. It cannot create, alter, drop or truncate
+  anything, and the platform refuses to run as the schema owner or as a
+  superuser (`TestMigrationsAndRoles`).
+- **Transactions.**
+  - Read-write transactions run `SERIALIZABLE` and are retried whole after
+    a serialization failure or deadlock (up to 12 attempts).
+  - Within the platform, they are also serialized, as with bbolt: nearly
+    every write appends to the journal, so concurrent writers would mostly
+    retry each other. Throughput comes from batching, not parallel writers.
+  - Reads run `REPEATABLE READ READ ONLY` concurrently with the writer.
+  - Writes are buffered by the transaction and sent in one statement per
+    kind at commit. Reads go to the server, so a transaction caches what it
+    read (up to 4,096 keys; never in place of its own writes) and the
+    transactions that read many known rows read them in one statement
+    each (`Tx.Prefetch`): a record batch's record, staged-blob, blob,
+    transaction, custody and queue rows; a segment commit's custody,
+    observation and queue rows; the detector's incident links for a batch
+    of custody changes. Measured on the Linux reference (SC-14): at 100
+    requests/s the single writer was otherwise held by about one round
+    trip per row, and observed -> local_durable p95 fell from 462 ms to
+    171 ms.
+  - The journal stays gap-free in commit order
+    (`TestJournalOrderUnderConcurrentCommitsAndFailures` runs on both
+    backends).
+- **Ownership.**
+  - Opening the catalog takes the installation's advisory lock (a second
+    platform gets "catalog is locked") and increments the owner generation.
+  - Every write re-reads the generation `FOR SHARE`. A process whose
+    ownership moved to another one can never commit again
+    (`TestStaleOwnerIsFenced`).
+  - If the lease connection drops (for example, on a database restart),
+    writes pause until the lease is re-established with an unchanged
+    generation (`TestDatabaseRestartPausesAndResumesTheOwner`).
+- **Durability domain.** A commit returns only after the server flushed
+  its WAL: `synchronous_commit=off` from the DSN, role or database is
+  replaced by `on` on every connection, a transaction on a session that is
+  still asynchronous refuses to commit (`ErrAsyncCommit`), and a server
+  with `fsync=off` or `full_page_writes=off` is refused at open
+  (`TestDurableCommitOverridesRoleAndDatabaseSettings`,
+  `TestAsyncSessionRefusesToCommit`, `TestServerDurabilityPrerequisites`,
+  `TestLeadE03DurableCatalogRejectsOrOverridesAsyncCommit`). The tests run
+  with `fsync=on`, `synchronous_commit=on` and, on macOS,
+  `wal_sync_method=fsync_writethrough`. Blob files stay on the platform
+  host: a PostgreSQL catalog does not replicate them.
+- **Test harness.** `internal/pgtest` starts a real server for tests:
+  initdb, SCRAM passwords, separate owner, runtime and unrelated roles, and
+  one database per test. A watchdog stops the server and removes its
+  directory when the test process exits, however it ends.
+  - `SENTRY_TEST_CATALOG=postgresql` runs the platform test suites (store,
+    API, gateway, actions, drostctl scenarios) on it.
+  - `SENTRY_POSTGRES_REQUIRED=1` makes a missing server a failure.
+  - `TestSeededSecretsStayOutOfStateFiles` also scans the server's heap,
+    WAL and log after a checkpoint.
+
+## Durable work and leases (E03)
+
+`internal/work` is the platform's outbox and lease layer
+([custody contract](e03-custody-contract.md#6-durable-work-leases-and-fences)).
+
+- **Outbox.** A work item (`queue`, `key`, lane, due time, attempts, last
+  error, payload) is a catalog row written in the transaction of the state
+  change that causes it. A rolled-back change leaves no work. Enqueueing
+  the same key again keeps one item and moves it earlier.
+- **Discovery.** A worker (`work.Runner`) scans due items at start, after
+  every wakeup and periodically, so a lost wakeup or a crashed process
+  delays work but never loses it
+  (`TestStaleWorkerCannotCommitAfterTakeover`, last part). A failing item
+  is retried with backoff (1 s doubling to 5 min) and records its cause,
+  without blocking other due items
+  (`TestRunnerRetriesWithoutBlockingOtherItems`).
+- **Lanes.** Control work (verification, revalidation, custody
+  reconciliation) and bulk work (archival, retention) are separate lanes
+  with separate workers. Queue depth, due count and oldest due age are
+  reported per queue.
+- **Leases and fences.** A lease names the current owner of a worker role
+  and carries a generation that increases on every takeover. A worker runs
+  `Lease.Check` in the same transaction as each consequence it commits.
+  - A worker that stalled past its lease may still finish external I/O,
+    but it cannot commit after a newer owner took over. The newer owner
+    reconciles the effect; it does not assume the effect failed.
+  - A lease also records the catalog's open generation, which increments
+    every time a process opens the catalog. A new process takes over the
+    leases of an earlier process at once: that process can no longer
+    commit anything (bbolt's file lock, the PostgreSQL owner fence).
+- **Detector.** The detector holds the `detector` lease. A second detector
+  waits, and a detector replaced after stalling cannot commit incidents,
+  escalations or its checkpoint (`TestStalledDetectorIsFencedAfterTakeover`).
+- **Verification.** Verification results are fenced by the scope they
+  observed (E02 EC-14: effective policy, executor instances, membership
+  generation), not by a worker lease. A result recorded after its scope
+  changed is kept as `superseded_verification` and promotes nothing.
+  Verification due work is found from the catalog (`action.Service.Due`)
+  at start and every 30 s.
+
+## Batched delivery (E03)
+
+The E02 producer delivered one record at a time: one blob upload and one
+record commit, each waiting for the platform's syncs. That limited a
+two-gateway foundation to about 21 records/s, and queueing behind those
+round trips is what made 64 KiB uploads slow (the
+[baseline](e03-custody-contract.md#143-baseline-e02-serial-delivery-measured-before-any-change)).
+When the platform advertises `drost.sentry.producer-batch.v1` (capability
+`evidence.batch_delivery`), the gateway delivers in batches:
+
+- **Window.** The producer reads up to `delivery.max_window_records` (1024)
+  sealed records ahead.
+- **Bodies.**
+  - Bodies of at most 64 KiB travel inside the batch.
+  - Larger bodies are staged first with `PUT /v1/producer/blobs/…`,
+    streamed from the sealed spool file, at most
+    `delivery.max_in_flight_uploads` (8) and `delivery.max_in_flight_bytes`
+    (32 MiB) at a time.
+- **Commits.** One batch is committed at a time: up to 256 records and
+  8 MiB, sent as soon as the previous commit returns. A record joins a
+  batch only after the earlier records of its own transaction (open, then
+  segments, then final), so a large upload delays only its own
+  transaction.
+- **Platform side.**
+  - Inline bodies of at most 16 KiB (`store.CatalogBodyMax`) are sealed
+    (SSB1, the same bytes a blob file would hold, bound to the record's
+    identity and part) and stored in the catalog's `blob_bodies` bucket by
+    the staging transaction itself: no file, and durable with that
+    transaction (E03 SC-14).
+  - Larger inline bodies are sealed into their own files (concurrently,
+    at most 16 at a time), made durable together with their directory
+    entries (below) and renamed; then all of the batch's bodies are
+    recorded as staged in one group-committed transaction. No staging row
+    refers to bytes that are not durable when it commits.
+  - The records are then applied in order, each under its own savepoint
+    of one group-committed transaction. Concurrent batches from several
+    gateways share that transaction and its sync.
+  - The answer, sent only after the commit is durable, lists `committed`
+    (with the receipt), `duplicate` (with the original receipt) or
+    `rejected` (with the reason) for each record, in order.
+- **Retirement.** A record leaves the spool only after a `committed` or
+  `duplicate` result for it.
+  - A transport error or 5xx is an unknown outcome: the whole batch is
+    sent again and deduplicated (`TestProducerOutageAndLostReceiptDoNot
+    Duplicate`, batched and serial).
+  - A rejection with reason `epoch_unregistered` (re-register) or
+    `blob_not_staged` (upload again) is retried. Any other rejection is
+    kept in the spool as rejected, as before.
+- **Exact outcomes.** One batch can mix new, duplicate, conflicting,
+  malformed, unstaged and out-of-binding records. Each gets exactly its
+  own outcome, nothing of a rejected record commits, and replaying the
+  batch adds no journal event (`TestMixedBatchHasExactPerRecordOutcomes`).
+- **Receipts.** A receipt names its durability domain
+  (`catalog=bbolt;blobs=platform-host` or `catalog=postgresql;…`).
+- **Fallback.** A platform that does not advertise batches gets the E02
+  single-record route; `delivery.serial: true` forces it for comparisons.
+
+**Syncing sets of files (`internal/durable`).** The gateway's sealer and
+the platform's inline staging make a set of files, and the directory
+entries that name them after their renames, durable together. Each member
+is still on stable storage before any result is reported.
+- **macOS:** `fsync(2)` on each file, the renames, `fsync(2)` on each
+  directory, then one `F_FULLFSYNC`. It asks the drive to flush its whole
+  cache, which covers the files and the directory entries. Before E03,
+  the sealer issued one full-cache flush per captured file, one after
+  another; that is what delayed sealing by seconds under a burst.
+- **Linux:** each file and directory gets its own `fsync`, issued
+  concurrently.
+
+Nothing refers to a file before that flush returns. A file renamed but not
+yet flushed when the process stops has no committed catalog row (platform)
+or spool record (gateway): the platform's orphan collection removes it,
+and the gateway removes it at open and counts the capture in its
+`abandoned_in_flight` gap.
+
+**Why small bodies live in the catalog.** Under a sustained stream of
+small requests, each body file costs a create, writes, a rename and a
+directory entry. Measured on the development Mac (SC-14), those
+file-system metadata operations dominated the platform's batch commit
+(about 11 ms per body when processed one after another, and still
+200–250 ms per batch when processed concurrently). Bodies of at most
+16 KiB stored in the catalog take part in the staging transaction's sync
+instead. Larger bodies stay files, so the catalog does not grow by large
+values.
+
+A catalog-stored body is read, verified, prefixed, backed up (inside the
+catalog snapshot), migrated (with the catalog), evicted and expired
+exactly like a file. Eviction and raw expiry delete it in their own
+transaction. `ValidateIndexes` reports a committed catalog body that is
+missing (`blob_body`). `TestCatalogStoredBodies` covers each of these.
+
+**Capture accounting.** Every captured client request leaves a marker in
+the spool's `open/` directory until its record is sealed. A gateway that
+dies counts each unsealed capture, including one that captured no body
+byte, in an `abandoned_in_flight` capture gap when it restarts. The
+availability-preferred policy forwards a response before its capture is
+durable, so a gateway crash can lose captures of answered requests; the
+gap reports them.
+
+`TestBatchedDeliverySurvivesProcessKills` exercises both crashes on a
+two-gateway native foundation of real processes:
+- Killing the platform mid-delivery: every one of the 300 answered
+  requests has exactly one final record, found by its request ID.
+- Killing a gateway mid-burst: every answered request either has its
+  final record or is counted in that gateway's `abandoned_in_flight` gap,
+  and no producer sequence is skipped or committed twice.
+
+## Archive keys and segments (E03)
+
+Archive custody uses its own key layer (`internal/keys`) and segment format
+([archive format](archive-format.md)). The local evidence keys above are not
+reused.
+
+- **Payload keys.** Every archive segment (and later every preservation
+  unit) gets a fresh 256-bit payload key from the selected provider. The
+  wrapped form is stored with the unit, bound to the installation, target,
+  class, unit ID and format. A wrapped key copied to another binding does
+  not unwrap.
+- **Local provider.**
+  - A key-ring directory (mode 0700) of owner-only `archive-<n>.key`
+    files, separate from the platform evidence key.
+  - The newest file wraps new keys and every file unwraps its own, so
+    rotation adds a file and old segments stay readable
+    (`TestLocalKeyRotationAndCache`). A removed version makes its
+    segments `key_unavailable`.
+  - It is selected explicitly, never as a fallback for KMS.
+- **AWS KMS provider** (`internal/keys/awskms`, *unqualified*):
+  - Keys come from `GenerateDataKey` (AES_256) and `Decrypt` with the unit
+    binding as encryption context; `DescribeKey` is the preflight.
+  - Denied, disabled, missing or throttled keys and unreachable service
+    are `key_unavailable` with the service's error code as the reason. A
+    ciphertext or context that does not authenticate is a mismatch.
+    Nothing falls back.
+  - It is exercised through the AWS SDK for Go v2, with Signature Version
+    4, against the test-only protocol fixture
+    (`TestKMSEnvelopeAgainstProtocolFixture`):
+    - role separation (a reader role cannot generate keys)
+    - encryption-context conditions per credential
+    - disable and re-enable of the key
+    - injected outages
+
+    Behavior against AWS KMS itself is unproven until the provider
+    qualification (E03 SC-17) runs in an authorized AWS environment.
+- **Key cache.** Unwrapped keys are cached in process memory: at most 256
+  keys, each for at most 5 minutes. Entries are keyed by the exact wrapped
+  key and binding, so a cached key is never served for another binding.
+  `Purge` drops them all. Cached keys can reach swap or a core dump while
+  held, and zeroization is not guaranteed.
+- **Test-only S3/KMS protocol fixture** (`sentry-fixture s3kms`,
+  `internal/fixture/objstore.go`):
+  - A separate process that speaks the subset of the S3 REST and KMS JSON
+    APIs the adapters use, written from the public API documentation with
+    the standard library only.
+  - It verifies every request's SigV4 signature, region, time and signed
+    payload hash (`TestObjectStoreAuthenticatesRequests` uses an
+    independent signer), and enforces per-credential actions, key
+    prefixes, KMS keys and encryption-context conditions.
+  - It keeps object versions in memory and injects faults through a
+    token-protected control API.
+  - It is not Amazon S3 or KMS, not a storage product, and its results are
+    not AWS qualification.
+
+## Archival (E03)
+
+`archive` in the platform configuration enables archival (`internal/archive`).
+The live path never waits for it: detection, escalation and actions read
+records as soon as they are locally durable.
+
+```json
+"archive": {"adapter": "s3",
+  "s3": {"bucket": "…", "prefix": "<installation>/", "region": "…",
+         "writer": {"credentials": "static_file", "credentials_file": "…"},
+         "reader": {…}, "deleter": {…}},
+  "keys": {"provider": "aws-kms", "aws_kms": {"key_arn": "…", "region": "…", "credentials": {…}}}}
+```
+
+(`adapter: local` with `local.dir`, and `keys.provider: local` with
+`local_ring_dir`, select the engineering adapters.)
+
+1. **Queue.** The record's commit transaction marks it `pending`, appends
+   custody revision 1 (`queued`) and adds an outbox item. The receipt says
+   `archive: pending`.
+2. **Seal.** The archiver holds the `archiver` lease. It groups due items
+   by target and class into a segment, sealed when it holds 4096 records
+   or 64 MiB, or when its oldest record has waited 30 s. Claiming the
+   records and creating the segment row (`building`) is one transaction.
+   - The segment file is written with a fresh payload key; envelopes and
+     bodies are read verified from local custody.
+   - It is synced, and the row becomes `sealed` with its size and SHA-256
+     (or the composite checksum for multipart).
+   - A record whose local bytes fail verification is never archived in
+     part: it is recorded as skipped and queued again.
+3. **Upload.** The segment is created conditionally (`If-None-Match: *`)
+   under the opaque key `seg/<segment_id>.dsa`.
+   - Above 16 MiB it is uploaded in multipart. The upload ID is recorded
+     before parts are sent, so a restart lists the parts and resumes.
+   - An existing object at the key (a lost response) is adopted only if
+     its size and checksum are the sealed segment's. Anything else is a
+     conflict: the object is left alone, the segment is marked
+     `conflict`, and its records are archived again under a new segment.
+4. **Proof.** Before any record is committed:
+   - the exact version is checked for the sealed size and checksum;
+   - its index is read and decrypted through the reader role, and must
+     list every record;
+   - the manifest (`manifests/<segment_id>.json`, keyed digests only) is
+     published conditionally and read back byte for byte.
+5. **Commit.** One lease-checked transaction marks the segment committed.
+   Each record becomes `remote_committed` with the exact version, a
+   custody revision and a `custody.changed` event. No observation is
+   re-recorded and detection does not run again.
+
+Every step is a recorded state, so a crash is reconciled from the catalog
+and the store. `TestArchiveCrashWindowsReconcile` covers in-process
+failures and `TestArchiveProcessKilledAtEachWindow` real SIGKILL of the
+archiver process, each after seal, after upload, after the manifest and
+before the catalog commit. In every case each record commits once, with one
+object version and one manifest.
+
+Further tests, mostly on both the local adapter and the S3 adapter against
+the test-only fixture:
+- `TestArchiveLostResponsesAndConflicts`: lost upload responses and
+  planted conflicting objects.
+- `TestArchiveMultipartResumeAndOrphanCleanup`: multipart resume after
+  part failures, and orphan uploads aborted only under the installation's
+  prefix.
+- `TestStaleArchiverCannotCommit`: a stale archiver cannot commit.
+- `TestArchiveKeepsSeededValuesEncrypted`: seeded values never reach
+  object keys, manifests, the fixture log or the catalog.
+
+Bounds, roles and preflight:
+- **Roles.** The writer creates objects and uploads; it cannot delete.
+  The reader reads and decrypts; the deleter (retention) is separate.
+- **Local copies.** The local copy of every record is kept until its
+  commitment is durable. `archive.evict_local_after_s` (optional) then
+  evicts it ([custody](#custody-assurance-and-retrieval-e03)); retention
+  (E03 SC-10) decides expiry.
+- **Preflight.** At start the platform refuses an incompatible bucket
+  before writing anything: versioning not Enabled, or a lifecycle rule
+  that expires objects under the archive prefix. It also refuses a KMS key
+  that is not an enabled encrypt/decrypt key.
+- **Cleanup.** Orphan multipart uploads under the installation's `seg/`
+  prefix are aborted every 10 minutes.
+- **Health.** The archive component reports pending records and their
+  oldest age, and active, committed and conflicting segments. Pending
+  records are read from an index ordered by queue time
+  (`custody_pending`, kept with each custody write; built once at start
+  for state from an earlier E03 build), so health costs the same whether
+  the catalog holds a thousand records or millions. `ValidateIndexes`
+  checks the index both ways (E03 SC-14).
+- **Trace (diagnostics).** `archive.trace: true` appends one line per
+  committed segment to `archive-trace.jsonl` in the state directory:
+  record count, plaintext, object and manifest bytes, multipart parts,
+  first and last queue times, build/seal/upload/commit times, and the
+  cumulative object-store requests and bytes and key-provider calls
+  counted at the adapters. It holds no evidence content, keys or object
+  names. The SC-14 envelope harness derives requests and bytes per 1,000
+  requests from it.
+- **Segment writes.** A segment is built through a 1 MiB buffer and the
+  local adapter copies versions in 1 MiB writes: a segment of thousands
+  of small records is a few large writes, not one write per frame.
+- **Qualification.** The local adapter is a directory on the platform
+  host and is not off-host durability. The S3 adapter's behavior against
+  Amazon S3 is unqualified until E03 SC-17.
+
+## Custody assurance and retrieval (E03)
+
+Each record has four separate custody facts, and
+`GET /v1/evidence/{evidence_id}/custody` (`drost.sentry.custody-status.v1`)
+reports them to any principal that can read the observation:
+
+| Fact | Field |
+| --- | --- |
+| Capture completeness | `capture` (the observation's completeness) |
+| Local durability | `durability`, `durability_domain` |
+| Archive assurance | `archive` (state, class, queued/committed times, pending seconds, segment and exact object version) and `history` |
+| Availability | `availability` (`available`, `missing` or `expired`; sources `local`, `archive`; `local_copy`, `local_evicted_at`) |
+
+### Assurance history
+
+The custody history only appends. Each revision records its time, reason
+and segment, and every revision after the first appends a `custody.changed`
+event. The first (`queued`) revision is carried by `observation.recorded`
+with `archive: pending`.
+
+Custody reconciliation is control-lane work under its own lease
+(`custody-reconciler`), separate from bulk archival:
+
+| Transition | When |
+| --- | --- |
+| `overdue` | Pending longer than `archive.overdue_after_s` (default 600). It is a timeout, never a loss claim |
+| `lost` (`confirmed_lost`) | Only with evidence. Either no committed copy exists and the local copy is missing or fails verification (reported by the segment build), or the store reports the exact archived version not found (seen on a read, then confirmed by HEAD) and no verified local copy remains. An unreachable store or key proves nothing |
+| `recovered` | A later commitment after `overdue` or `lost`, or a restored local copy that verifies (re-checked every `archive.lost_recheck_s`, default 3600; the record is archived again) |
+| `queued` again | The archived version is gone but the local copy still verifies |
+
+Recovery never re-records the observation or re-runs detection. An
+incident's `archive` is the weakest assurance among its evidence
+references. A custody change revises it as an envelope update
+(`incident.revised` with `material: false`, no escalation); immutable
+material revisions keep the value they had.
+
+`GET /v1/custody?target=&state=overdue|confirmed_lost` lists exceptional
+records from an index, so a client that missed `custody.changed` events
+(for example past journal retention) reconciles from catalog state.
+
+### Local eviction and retrieval
+
+With `archive.evict_local_after_s`, the archive evictor removes a committed
+record's local bytes after that delay: its sealed envelope leaves the
+catalog row and its blob files are deleted. The row keeps identity, sizes
+and keyed digests. A blob being read postpones its eviction. A reader that
+looked a record up just before eviction falls back to the archive.
+
+The raw-read routes are unchanged:
+- `POST /v1/evidence/{id}/access`
+- `GET /v1/evidence/{id}/body/{part}`
+- `GET /v1/transactions/{request_id}/body/{part}`
+
+They return the same bytes under the same evidence ID from local custody,
+or from the exact archived version after eviction. An archived read works
+like this:
+1. It opens the committed segment version and authenticates its header,
+   trailer and index. The payload key is unwrapped through the key cache.
+2. It streams the entry with one ranged read, authenticated frame by frame
+   and checked against the entry digest.
+3. The store checks the result again: the envelope against the catalog's
+   keyed digest, each body against the record's SHA-256 and size.
+
+Unverified bytes are never served as complete: a failure mid-stream aborts
+the transfer. Opened segment indexes are cached in memory for at most a
+minute (32 entries). They hold the unwrapped payload key and entry digests.
+An impact preview cannot read the archive inside its transaction, so it
+counts an evicted record as matched and indeterminate.
+
+| Outcome | HTTP | Code |
+| --- | --- | --- |
+| Not in the caller's scope | 404 | `not_found` |
+| No raw-read capability | 403 | `raw_read_not_granted` |
+| Expired by retention | 410 | `evidence_expired` |
+| Required copy missing or lost | 410 | `evidence_missing` |
+| Integrity failure | 500 | `evidence_integrity_failed` |
+| Key provider unavailable or denied | 503 | `key_unavailable` |
+| Archive unreachable or denying reads, no local copy | 503 | `archive_unavailable` |
+
+Every allowed raw read is audited with its source (`local`, `archive`).
+Every allowed read that then fails is audited again with outcome `failed`
+and its code.
+
+Tests:
+- `TestRetrievalBeforeAndAfterLocalEviction`, local and S3: identical
+  records and bytes before upload, after commitment and after eviction.
+- `TestColdReadFailuresAreDistinct`: outage, denial, key unavailability,
+  corruption and a missing version are distinct. Only the reconciled
+  missing version becomes `confirmed_lost`.
+- `TestCustodyOverdueLostAndRecovered`: history
+  `queued,overdue,lost,recovered,committed`, no second observation.
+- `TestPublicRetrievalAcrossCustody`,
+  `TestPublicReadAfterRecoveredLoss` and
+  `TestIncidentAssuranceFollowsCustody`: the same through the public API,
+  with audit sources, cross-scope and wrong-role denials.
+
+## Retention and holds (E03)
+
+Deletion is off until a **custodian** applies a retention policy for a
+target (`internal/retention`). `custodian` is a principal role whose grants
+carry only `retention.administer` and `evidence.hold`, so retention
+administration stays apart from raw reads and agent actions. Defenders may
+hold `evidence.hold`; nobody else may administer retention.
+
+1. **Plan.** `POST /v1/retention/plans` (`drost.sentry.retention-plan.v1`)
+   is a dry run. The policy (`drost.sentry.retention-policy.v1`) has:
+   - `raw_seconds` and `derived_seconds`, each 60 s to 10 years (evaluation
+     presets 7 and 30 days), with derived at least raw;
+   - `enabled`;
+   - `scope`: installation, catalog ID, archive bucket and prefix, as
+     `GET /v1/retention/scope?target=…` returns them to a custodian of
+     the target.
+
+   The plan reports what would expire now (bounded scan) and declares each
+   data class's retention dependency. It is `refused` when:
+   - the scope is not this installation's (a predecessor's or foreign
+     data is never adopted);
+   - the bucket is incompatible: versioning not Enabled, or a lifecycle
+     rule that expires archive versions earlier than the raw period.
+
+   Object Lock and missing deleter credentials are warnings.
+2. **Apply.** `PUT /v1/retention/policies/{target}` with a current
+   applicable `plan_id` makes the next policy revision. It is audited.
+   `GET` returns the policy with its intents by state and the blocked
+   reasons.
+3. **Expire.** The retention worker (bulk lane, lease `retention`) walks
+   the target's observation time index with a cursor per phase and policy
+   revision. Each deletion is a durable intent: `planned`, then
+   `dispatched`, then `done`, or `blocked` with the reason. Every phase
+   checks the record's protection: holds, preservation claims (E03 SC-11)
+   and `pending`/`overdue` archive state defer it, and deferred records are
+   revisited with a rotating cursor.
+   - **Policy changes.** Each dispatch transaction re-reads the target's
+     current policy. A disabled policy, or a record no longer old enough
+     under the current revision, cancels the planned intent
+     (`superseded at dispatch: …`); a later revision plans the record
+     again. A dispatched intent records the authorizing revision and is
+     past the boundary: disabling retention does not undo it, and its file
+     removal still finishes. While retention is disabled no new segment
+     deletion starts; the segment check waits.
+   - **Late arrivals.** The ingest extender (`retention.Extend`) compares a
+     new record's time index key with the furthest key any cursor reached
+     for its target (`retention_frontier`). A record behind it (a delayed
+     spool replay, a backfill) joins the deferred set, so the next pass
+     plans it once it is eligible and unprotected. Observation times are
+     kept as the producer recorded them.
+
+   | Phase | Dispatch transaction | Then |
+   | --- | --- | --- |
+   | Raw (after `raw_seconds`) | Re-checks protection, drops the sealed envelope from the record row, marks the blob rows expired and appends an `expired` custody revision | Blob files are removed. A reader holding one postpones its removal; it finishes reading verified bytes first. Reads answer `410 evidence_expired`; custody availability says `expired` |
+   | Archive segment | Runs when every record of a committed segment is raw-expired and none is protected | Deletes the segment's exact object and manifest versions with the deleter role. Locked or denied versions leave the intent `blocked`, retried, never `done`. A version already absent counts as deleted |
+   | Derived (after `derived_seconds`) | Removes the observation and its time index entry, request features, the transaction row, blob and custody rows | A minimal tombstone stays (evidence ID, target, kind, time, reason); the observation answers `410 evidence_expired` |
+
+**Holds.** `POST /v1/holds` (`drost.sentry.hold.v1`, idempotent per key)
+reports an outcome per record:
+- `held`: any planned deletion of the record was cancelled in the same
+  transaction.
+- `too_late`: an irreversible step had already been dispatched. The
+  response names the intent and its state. A hold never reports absent
+  bytes as protected.
+
+`POST /v1/holds/{id}/release` ends a hold, and its records become eligible
+again.
+
+**Only owned data is deleted.** Retention deletes only records, blob files
+and exact object versions recorded in this catalog, through the archive's
+prefix-scoped deleter role. Writers cannot delete. Retention never lists
+and deletes, so another installation's prefix and unknown objects under
+this one (a predecessor's) stay.
+
+**Data classes and their dependencies** (also in every plan):
+
+| Class | Retention |
+| --- | --- |
+| Raw: record envelope, local blobs | Routine raw period; protected records wait |
+| Archive: segment and manifest versions | When every record is raw-expired and none is protected |
+| Derived: observations, features, transaction and custody rows | Derived-history period, after raw expiry |
+| Incidents, actions, assessments, audit, journal | Not deleted by routine retention (the journal has its own floor) |
+| Gateway spool | Removed by the gateway after a durable receipt |
+| Key cache, opened segment indexes | In memory with a bounded time to live |
+| Backups, PostgreSQL WAL and free pages, bbolt free pages, snapshots | Operator-managed. Deleting rows makes no erasure claim |
+
+Tests:
+- `TestScopedExpiry`: off by default; foreign-scope plans refused; dry
+  run; raw, segment-version and derived expiry; foreign and predecessor
+  objects kept; restart.
+- `TestHoldsReadersAndPendingArchive`: a hold before dispatch cancels; a
+  hold after dispatch is `too_late`; a reader postpones file removal
+  across a restart; archive-pending records wait for commitment.
+- `TestConcurrentHoldsNeverClaimAbsentBytes`: holds racing passes; no
+  record is both held and expired.
+- `TestLockedDeniedAndDrift`: locked and denied versions stay blocked and
+  visible; lifecycle and versioning drift refuse plans.
+- `TestPublicRetentionAndHolds`: the public flow with role separation,
+  audited `evidence_expired` reads and a derived-expiry 410.
+- `TestLeadE03RetentionHonorsPolicyChangeBeforeDispatch`,
+  `TestPolicyChangeBeforeDerivedDispatch`,
+  `TestResumedPlannedWorkFollowsTheCurrentPolicy`: disabling or extending
+  a policy after planning cancels raw and derived intents, including ones
+  resumed after a restart; a later revision plans them again.
+- `TestDispatchedDeletionFinishesAfterPolicyChange`,
+  `TestSegmentDeletionWaitsWhileRetentionIsDisabled`: the dispatched
+  boundary, and segment deletion waiting for an enabled policy.
+- `TestLeadE03RetentionIncludesLateObservations`, `TestLateSpoolReplayExpires`:
+  records delivered after planning passed their observation time expire,
+  on a forward-only clock, through the single and batch commit paths.
+
+All run on bbolt and PostgreSQL.
+
+## Preservation (E03)
+
+A preservation job (`POST /v1/preservation/jobs`,
+`drost.sentry.preservation-job.v1`; principals with `evidence.hold`)
+keeps selected evidence useful after routine retention (`internal/preserve`).
+
+**Selection.** A job names exactly one of:
+- evidence IDs;
+- an exact incident revision (its evidence references);
+- an action (its request's citations).
+
+The job snapshots the selection when it is created, with the requester,
+reason and the target's retention policy revision. Records of
+transactions still open are counted (`open_transactions`): only their
+committed records are preserved.
+
+**Claims.** In the creation transaction every record gets a preservation
+claim through retention. Any planned deletion is cancelled. A record whose
+routine deletion was already dispatched or done is reported `missing`
+with the reason, unless an earlier preserved copy exists. Claims keep the
+records from routine expiry until the job reaches a final state.
+
+**Copy.** The job runs under lease `preserver`:
+1. Each record's exact envelope and bodies are read verified from wherever
+   they remain: local custody, the archive, or an earlier preserved copy.
+2. They are written into a DSA1 segment of class `preserved` under a fresh
+   payload key. The key is wrapped by the **separate preservation key
+   provider** (`archive.preservation_keys`), never the routine one.
+3. The segment is created conditionally (`preserved/<segment>.dsa`) and
+   proven: exact version size and checksum, a decryptable index listing
+   every record, and a manifest (`preserved-manifests/`, keyed digests)
+   read back.
+4. One transaction records the preserved copies, marks the records
+   preserved and releases the claims.
+
+A crash or failure at any step leaves the claims in place and resumes from
+the recorded segment state. A different object at the key abandons the
+segment and seals a new one; nothing is overwritten.
+
+**Outcomes.** A record whose bytes are gone is `missing`, and one whose
+retained copy fails verification is `unpreservable`. Either makes the job
+`incomplete`, and nothing unverified is copied. A store or key outage is
+retried.
+
+**After routine expiry.** A preserved record keeps its derived history
+(observation, features) while its routine raw copies expire under policy.
+Raw reads then answer from the preserved copy, verified against the
+record's digest MAC kept with it, through the same public routes and audit
+(`source: preserved`). Custody availability lists `preserved` as a source.
+Preserved copies are not deleted by routine retention in E03.
+
+**Independence.** The preservation key ring (or KMS key) must differ from
+the routine one. Keeping preserved data therefore keeps no key that
+unwraps routine payload keys, and losing the routine key or routine
+copies does not affect preserved data. Without
+`archive.preservation_keys`, the preservation routes answer
+`capability_unavailable`.
+
+Tests:
+- `TestPreservedCopiesAreIndependent`: equal bytes after routine expiry
+  and without the routine key ring; the preservation key cannot unwrap a
+  routine payload key.
+- `TestPreservationResumesAndReportsMissingSources`: interruptions after
+  seal, upload and before commit while retention runs; one preserved copy;
+  an expired source reported `missing`.
+- `TestCorruptSourceIsUnpreservable`.
 
 ## Producer epochs
 

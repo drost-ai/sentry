@@ -13,7 +13,11 @@
         },
         "archive_state_at_submission": {
           "enum": [
-            "local_only"
+            "local_only",
+            "pending",
+            "remote_committed",
+            "overdue",
+            "confirmed_lost"
           ],
           "type": "string"
         },

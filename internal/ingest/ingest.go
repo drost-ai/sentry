@@ -4,6 +4,10 @@
 package ingest
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
 	"log/slog"
 	"regexp"
 
@@ -95,6 +99,157 @@ func (s *Service) Register(srv *api.Server) {
 		}
 		return s.store.CommitRecord(b, &rec, s.Project)
 	})
+	srv.Handle("commitRecordBatch", func(c *api.Call) (any, error) {
+		b, err := binding(c)
+		if err != nil {
+			return nil, err
+		}
+		return s.CommitBatch(b, c.Request.Body)
+	})
+}
+
+// batchEnvelope is a producer batch whose records are decoded one by one,
+// so a malformed record is rejected alone instead of failing its batch.
+type batchEnvelope struct {
+	Format  string                `json:"format"`
+	Records []json.RawMessage     `json:"records"`
+	Blobs   []contract.InlineBlob `json:"blobs,omitempty"`
+}
+
+// CommitBatch commits a producer batch (docs/e03-custody-contract.md
+// section 4.2): every record is decoded and validated on its own, the valid
+// ones are committed in order under per-record savepoints of one
+// group-committed catalog transaction, and the result lists a durable
+// receipt or a rejection for each record, in request order.
+func (s *Service) CommitBatch(b store.ProducerBinding, body io.Reader) (contract.ProducerBatchReceipt, error) {
+	out := contract.ProducerBatchReceipt{Format: contract.FormatProducerBatchReceipt, Results: []contract.BatchResult{}}
+	data, err := io.ReadAll(io.LimitReader(body, contract.MaxBatchBytes+1))
+	if err != nil {
+		return out, contract.Errorf(contract.ErrInvalidRequest, "could not read request body")
+	}
+	if len(data) > contract.MaxBatchBytes {
+		return out, contract.Errorf(contract.ErrPayloadTooLarge, "batch exceeds %d bytes", contract.MaxBatchBytes)
+	}
+	var env batchEnvelope
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&env); err != nil || env.Format != contract.FormatProducerBatch {
+		return out, contract.Errorf(contract.ErrSchemaViolation, "body is not a %s document", contract.FormatProducerBatch)
+	}
+	if len(env.Records) == 0 || len(env.Records) > contract.MaxBatchRecords {
+		return out, contract.Errorf(contract.ErrSchemaViolation, "a batch holds 1 to %d records", contract.MaxBatchRecords)
+	}
+	if len(env.Blobs) > 4*contract.MaxBatchRecords {
+		return out, contract.Errorf(contract.ErrSchemaViolation, "a batch holds at most %d inline blobs", 4*contract.MaxBatchRecords)
+	}
+	recs := make([]*contract.ProducerRecord, len(env.Records))
+	results := make([]contract.BatchResult, len(env.Records))
+	var valid []*contract.ProducerRecord
+	var validIdx []int
+	for i, raw := range env.Records {
+		results[i] = contract.BatchResult{Index: i}
+		var rec contract.ProducerRecord
+		err := contract.DecodeBytes(raw, &rec)
+		if err == nil {
+			err = requireRecordCapabilities(&rec)
+		}
+		if err == nil {
+			results[i].EvidenceID = rec.Identity.EvidenceID()
+			recs[i] = &rec
+			valid = append(valid, &rec)
+			validIdx = append(validIdx, i)
+			continue
+		}
+		reject(&results[i], err)
+	}
+	if err := s.stageInline(b, env.Blobs, recs, results); err != nil {
+		return out, err
+	}
+	valid, validIdx = valid[:0], validIdx[:0]
+	for i, rec := range recs {
+		if rec != nil && results[i].Status == "" {
+			valid = append(valid, rec)
+			validIdx = append(validIdx, i)
+		}
+	}
+	if len(valid) > 0 {
+		committed, err := s.store.CommitRecords(b, valid, s.Project)
+		if err != nil {
+			return out, err
+		}
+		for j, r := range committed {
+			res := &results[validIdx[j]]
+			if r.Err != nil {
+				reject(res, r.Err)
+				continue
+			}
+			receipt := r.Receipt
+			res.Receipt, res.Status = &receipt, contract.BatchCommitted
+			if receipt.Duplicate {
+				res.Status = contract.BatchDuplicate
+			}
+		}
+	}
+	out.Results = results
+	return out, nil
+}
+
+// stageInline stages a batch's inline bodies together (store.StageBlobs).
+// Each must belong to a valid record of the batch that references that part
+// with that size; a body that cannot be staged rejects its record.
+func (s *Service) stageInline(b store.ProducerBinding, blobs []contract.InlineBlob, recs []*contract.ProducerRecord, results []contract.BatchResult) error {
+	if len(blobs) == 0 {
+		return nil
+	}
+	var inputs []store.InlineBlob
+	var owners []int
+	for _, ib := range blobs {
+		if ib.Record < 0 || ib.Record >= len(recs) {
+			return contract.Errorf(contract.ErrSchemaViolation, "inline blob names record %d, outside the batch", ib.Record)
+		}
+		rec := recs[ib.Record]
+		if rec == nil || results[ib.Record].Status != "" {
+			continue // the record was already rejected
+		}
+		var ref *contract.BlobRef
+		for i := range rec.Blobs {
+			if rec.Blobs[i].Part == ib.Part {
+				ref = &rec.Blobs[i]
+			}
+		}
+		if ref == nil || ref.Size != int64(len(ib.Data)) || len(ib.Data) > contract.MaxInlineBlobBytes {
+			reject(&results[ib.Record], contract.Errorf(contract.ErrInvalidRequest, "inline blob %s does not match a blob of its record (or exceeds %d bytes)", ib.Part, contract.MaxInlineBlobBytes))
+			continue
+		}
+		inputs = append(inputs, store.InlineBlob{Epoch: rec.Identity.Epoch, Seq: rec.Identity.Sequence, Part: ib.Part, SHA256: ref.SHA256, Data: ib.Data})
+		owners = append(owners, ib.Record)
+	}
+	if len(inputs) == 0 {
+		return nil
+	}
+	staged, err := s.store.StageBlobs(b, inputs)
+	if err != nil {
+		return err
+	}
+	for i, r := range staged {
+		if r.Err != nil && results[owners[i]].Status == "" {
+			reject(&results[owners[i]], r.Err)
+		}
+	}
+	return nil
+}
+
+func reject(res *contract.BatchResult, err error) {
+	res.Status = contract.BatchRejected
+	var apiErr *contract.APIError
+	if !errors.As(err, &apiErr) {
+		apiErr = contract.Errorf(contract.ErrInternal, "record could not be committed")
+	}
+	v := apiErr.Violations
+	if len(v) > 16 {
+		v = v[:16]
+	}
+	res.Error = &contract.RecordError{Code: apiErr.Code, Message: apiErr.Message, Violations: v, Details: apiErr.Details}
 }
 
 // requireRecordCapabilities refuses record kinds and stages whose

@@ -88,8 +88,30 @@ type Config struct {
 	// segment_interval_ms (default 500), then the final record. Enabled by
 	// default on v2; disabled: true keeps one record per transaction.
 	Live *LiveSettings `json:"live,omitempty"`
+	// Diagnostics are opt-in measurement outputs.
+	Diagnostics *Diagnostics `json:"diagnostics,omitempty"`
+	// Delivery bounds batched delivery to the platform (E03); absent
+	// fields take the defaults (docs/e03-custody-contract.md section 4.3).
+	Delivery *DeliverySettings `json:"delivery,omitempty"`
 
 	dir string
+}
+
+// DeliverySettings bound the producer's batched delivery. serial forces one
+// record at a time (comparison runs only).
+type DeliverySettings struct {
+	MaxInFlightUploads int   `json:"max_in_flight_uploads,omitempty"`
+	MaxInFlightBytes   int64 `json:"max_in_flight_bytes,omitempty"`
+	MaxBatchRecords    int   `json:"max_batch_records,omitempty"`
+	MaxWindowRecords   int   `json:"max_window_records,omitempty"`
+	Serial             bool  `json:"serial,omitempty"`
+}
+
+// Diagnostics: delivery_trace appends one line per delivered record to
+// delivery-trace.jsonl in the state directory (owner-only): its sequence,
+// evidence ID, kind, sizes and stage timestamps, never evidence content.
+type Diagnostics struct {
+	DeliveryTrace bool `json:"delivery_trace,omitempty"`
 }
 
 // ListenerConfig is one v2 listener. allowed_senders (proxy_v2) and
@@ -246,6 +268,12 @@ func (c *Config) Validate() error {
 	}
 	if len(c.TrustedProxies) > 0 {
 		return errors.New("top-level trusted_proxies is not supported: forwarded headers are untrusted claims unless a v2 l7_trusted listener authenticates the proxy")
+	}
+	if d := c.Delivery; d != nil {
+		if d.MaxInFlightUploads < 0 || d.MaxInFlightUploads > 64 || d.MaxInFlightBytes < 0 || (d.MaxInFlightBytes > 0 && d.MaxInFlightBytes < 1<<20) || d.MaxInFlightBytes > 1<<30 ||
+			d.MaxBatchRecords < 0 || d.MaxBatchRecords > contract.MaxBatchRecords || d.MaxWindowRecords < 0 || d.MaxWindowRecords > 65536 {
+			return errors.New("delivery: max_in_flight_uploads 0-64, max_in_flight_bytes 1 MiB-1 GiB, max_batch_records 0-256, max_window_records 0-65536 (0 takes the default)")
+		}
 	}
 	if err := c.validateListeners(); err != nil {
 		return err
@@ -409,6 +437,7 @@ type Gateway struct {
 	stopSealer chan struct{}
 	sealerDone chan struct{}
 	closeOnce  sync.Once
+	traceFile  *os.File
 
 	// Connection layer (E02): one spec per configured listener, and the
 	// registry that links accepted connections to their metadata.
@@ -549,6 +578,25 @@ func Open(cfg *Config, opts Options) (*Gateway, error) {
 	}
 	g.registry = listener.NewRegistry(sp.RecordConnection)
 	g.Producer = producer.New(sp, apiclient.New(cfg.PlatformURL, producerToken, opts.PlatformTransport), logger)
+	if d := cfg.Delivery; d != nil {
+		g.Producer.Config = producer.Config{MaxInFlightUploads: d.MaxInFlightUploads, MaxInFlightBytes: d.MaxInFlightBytes, MaxBatchRecords: d.MaxBatchRecords, MaxWindowRecords: d.MaxWindowRecords}
+		g.Producer.Serial = d.Serial
+	}
+	if cfg.Diagnostics != nil && cfg.Diagnostics.DeliveryTrace {
+		f, err := os.OpenFile(filepath.Join(cfg.Path(cfg.StateDir), "delivery-trace.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			sp.Close()
+			return nil, err
+		}
+		g.traceFile = f
+		var mu sync.Mutex
+		g.Producer.OnTrace = func(tr producer.Trace) {
+			line, _ := json.Marshal(tr)
+			mu.Lock()
+			f.Write(append(line, '\n'))
+			mu.Unlock()
+		}
+	}
 	if cfg.ExecutorTokenFile != "" {
 		token, err := apiclient.ReadTokenFile(cfg.Path(cfg.ExecutorTokenFile))
 		if err != nil {
@@ -730,6 +778,9 @@ func (g *Gateway) Close() error {
 		close(g.stopSealer)
 		<-g.sealerDone
 		err = g.Spool.Close()
+		if g.traceFile != nil {
+			g.traceFile.Close()
+		}
 	})
 	return err
 }

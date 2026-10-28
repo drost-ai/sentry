@@ -1,27 +1,30 @@
-// Package store is the platform's single-owner local catalog and encrypted
-// evidence store. It is backed by one bbolt database file plus a directory of
-// sealed blob files, both owned by exactly one sentry-platform process (bbolt
-// holds an exclusive file lock).
+// Package store is the platform's single-owner catalog and encrypted
+// evidence store: a transactional catalog (internal/catalog: bbolt in the
+// local profile, PostgreSQL in the engineering profile) plus a directory of
+// sealed blob files on the platform host, both owned by exactly one
+// sentry-platform process (bbolt holds an exclusive file lock; PostgreSQL an
+// owner lease and generation fence).
 //
-// Durability meaning (local profile):
+// Durability meaning:
 //
 //   - A blob is staged only after its sealed file is fsync'd, renamed into
 //     place and its directory fsync'd. Staged blobs are invisible to readers.
-//   - A record is local_durable when the bbolt transaction that publishes it
-//     commits. bbolt fsyncs on commit (fdatasync on Linux; File.Sync, i.e.
-//     F_FULLFSYNC, on macOS). The same transaction appends the journal event,
-//     so the live stream never shows uncommitted state.
-//   - Nothing survives loss of the host or its disk. There is no replication
-//     and no remote archive; archive state is always local_only.
+//   - A record is local_durable when the catalog transaction that publishes
+//     it is durable (bbolt fsyncs on commit: fdatasync on Linux, File.Sync,
+//     i.e. F_FULLFSYNC, on macOS; PostgreSQL per its commit configuration).
+//     The same transaction appends the journal event, so the live stream
+//     never shows uncommitted state.
+//   - Blob files live on the platform host. A PostgreSQL catalog does not
+//     replicate them; nothing survives loss of the host's disk unless an
+//     archive committed it (docs/e03-custody-contract.md).
 //
 // The Tx type gives other platform packages (auth, detect, action)
 // transactional access to named buckets so each state change and its journal
-// event commit atomically. The bucket/JSON interface is the migration seam to
-// a later PostgreSQL catalog.
+// event commit atomically, on any backend.
 package store
 
 import (
-	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/binary"
@@ -38,8 +41,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"go.etcd.io/bbolt"
-
+	"github.com/drost-ai/sentry/internal/catalog"
+	"github.com/drost-ai/sentry/internal/catalog/boltcat"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/seal"
 )
@@ -56,15 +59,24 @@ const (
 	bucketObsTime      = "obs_by_time"
 	bucketStaged       = "staged_blobs"
 	bucketBlobs        = "blobs"
-	bucketEpochs       = "producer_epochs"
+	// bucketBodies holds small bodies stored in the catalog instead of a
+	// file: blob ID -> the same sealed bytes a blob file would hold.
+	bucketBodies = "blob_bodies"
+	bucketEpochs = "producer_epochs"
 )
 
-// SchemaVersion of the catalog layout. Open refuses unknown versions.
-const SchemaVersion = 1
+// SchemaVersion of the catalog layout. Open refuses unknown versions and
+// converts version 1 (E01/E02) once (docs/e03-custody-contract.md section
+// 14.4).
+const SchemaVersion = 2
 
 // Options configure Open.
 type Options struct {
-	Dir              string
+	// Dir holds the blob directory and, for the local profile, catalog.db.
+	Dir string
+	// Catalog is an opened catalog backend; nil opens bbolt at
+	// Dir/catalog.db. The store owns it and closes it on Close.
+	Catalog          catalog.Backend
 	KeyFile          string
 	Installation     string
 	Clock            func() time.Time
@@ -90,11 +102,13 @@ type RecoveryReport struct {
 	Records            int    `json:"records"`
 	JournalHead        uint64 `json:"journal_head"`
 	JournalFloor       uint64 `json:"journal_floor"`
+	// UpgradedFrom is the schema version converted at this open (0: none).
+	UpgradedFrom int `json:"upgraded_from_schema,omitempty"`
 }
 
 // Store is the open catalog.
 type Store struct {
-	db        *bbolt.DB
+	db        catalog.Backend
 	dir       string
 	key       *seal.Key
 	mac       []byte
@@ -110,10 +124,24 @@ type Store struct {
 	nested atomic.Pointer[func(stack string)]
 	txMu   sync.Mutex
 	inTx   map[uint64]int
+
+	catalogID    string
+	openGen      uint64
+	ownerPending bool
+	leases       blobLeases
+	group        grouper
+	// prefetchers read, at the start of a record batch's transaction, the
+	// rows their projections will read for those records (AddPrefetcher).
+	prefetchers []func(*Tx, []string)
+	// targetPrefetchers do the same per target (AddTargetPrefetcher).
+	targetPrefetchers []func(*Tx, []string)
+	cold              ColdReader
+	preserved         PreservedReader
+	lineage           atomic.Pointer[[]string]
 }
 
 // ErrLocked is returned when another process owns the catalog.
-var ErrLocked = errors.New("catalog is locked by another process (single-owner store)")
+var ErrLocked = catalog.ErrLocked
 
 // Open opens or initializes the store in opts.Dir.
 func Open(opts Options) (*Store, error) {
@@ -135,12 +163,13 @@ func Open(opts Options) (*Store, error) {
 			return nil, err
 		}
 	}
-	db, err := bbolt.Open(filepath.Join(opts.Dir, "catalog.db"), 0o600, &bbolt.Options{Timeout: time.Second})
-	if err != nil {
-		if errors.Is(err, bbolt.ErrTimeout) {
-			return nil, ErrLocked
+	db := opts.Catalog
+	if db == nil {
+		bdb, err := boltcat.Open(filepath.Join(opts.Dir, "catalog.db"))
+		if err != nil {
+			return nil, err
 		}
-		return nil, err
+		db = bdb
 	}
 	clock := opts.Clock
 	if clock == nil {
@@ -162,40 +191,84 @@ func Open(opts Options) (*Store, error) {
 }
 
 func (s *Store) initMeta() error {
-	return s.db.Update(func(tx *bbolt.Tx) error {
-		b, err := tx.CreateBucketIfNotExists([]byte(bucketMeta))
-		if err != nil {
-			return err
-		}
-		if v := b.Get([]byte("installation")); v != nil {
+	// A new catalog must not adopt an existing blob directory (another
+	// catalog's evidence), so look before creating anything.
+	blobsEmpty, err := blobDirEmpty(filepath.Join(s.dir, "blobs"))
+	if err != nil {
+		return err
+	}
+	return s.update(func(tx *Tx) error {
+		if v := tx.GetRaw(bucketMeta, "installation"); v != nil {
 			if string(v) != s.inst {
 				return fmt.Errorf("store belongs to installation %q, not %q", v, s.inst)
 			}
-		} else if err := b.Put([]byte("installation"), []byte(s.inst)); err != nil {
+		} else if err := tx.PutRaw(bucketMeta, "installation", []byte(s.inst)); err != nil {
 			return err
 		}
-		if v := b.Get([]byte("key_id")); v != nil {
+		if v := tx.GetRaw(bucketMeta, "key_id"); v != nil {
 			if string(v) != s.key.ID() {
 				return fmt.Errorf("store was created with key %s; the configured key is %s", v, s.key.ID())
 			}
-		} else if err := b.Put([]byte("key_id"), []byte(s.key.ID())); err != nil {
+		} else if err := tx.PutRaw(bucketMeta, "key_id", []byte(s.key.ID())); err != nil {
 			return err
 		}
-		if v := b.Get([]byte("schema_version")); v != nil {
-			if string(v) != fmt.Sprint(SchemaVersion) {
-				return fmt.Errorf("unsupported catalog schema version %s", v)
+		switch v := tx.GetRaw(bucketMeta, "schema_version"); {
+		case v == nil:
+			// New catalog.
+			if !blobsEmpty {
+				return fmt.Errorf("blob directory %s already holds evidence of another catalog; a new catalog never adopts it (restore or migrate instead)", filepath.Join(s.dir, "blobs"))
 			}
-		} else if err := b.Put([]byte("schema_version"), []byte(fmt.Sprint(SchemaVersion))); err != nil {
+			if err := s.newCatalogID(tx); err != nil {
+				return err
+			}
+		case string(v) == "1":
+			// E01/E02 catalog: its blob directory is its own (same state
+			// directory). Convert once: record a catalog ID and mark the
+			// blob directory for it.
+			if err := s.newCatalogID(tx); err != nil {
+				return err
+			}
+			s.recovery.UpgradedFrom = 1
+		case string(v) == fmt.Sprint(SchemaVersion):
+		default:
+			return fmt.Errorf("unsupported catalog schema version %s", v)
+		}
+		if err := tx.PutRaw(bucketMeta, "schema_version", []byte(fmt.Sprint(SchemaVersion))); err != nil {
 			return err
 		}
+		// Every open of the catalog is a new process generation: work
+		// leases held by an earlier generation belong to a process that can
+		// no longer commit (bbolt's file lock, the PostgreSQL owner fence),
+		// so a new process takes them over at once.
+		gen, err := tx.NextSequence("store_opens")
+		if err != nil {
+			return err
+		}
+		s.openGen = gen
+		s.catalogID = string(tx.GetRaw(bucketMeta, "catalog_id"))
+		if points, err := tx.RestorePoints(); err == nil {
+			s.setLineage(points)
+		}
+		s.ownerPending = tx.GetRaw(bucketMeta, "blob_owner_pending") != nil
 		return nil
 	})
 }
 
+func (s *Store) newCatalogID(tx *Tx) error {
+	if err := tx.PutRaw(bucketMeta, "catalog_id", []byte(contract.NewID("ct"))); err != nil {
+		return err
+	}
+	return tx.PutRaw(bucketMeta, "blob_owner_pending", []byte("1"))
+}
+
 // recover removes incomplete staging files and blob files that no catalog
 // entry references (crash between rename and the staging transaction; such
-// blobs were never acknowledged to the producer).
+// blobs were never acknowledged to the producer). It runs only on the blob
+// directory this catalog owns.
 func (s *Store) recover() error {
+	if err := s.claimBlobDir(); err != nil {
+		return err
+	}
 	staging := filepath.Join(s.dir, "blobs", "staging")
 	entries, err := os.ReadDir(staging)
 	if err != nil {
@@ -208,20 +281,26 @@ func (s *Store) recover() error {
 		s.recovery.RemovedTempFiles++
 	}
 	known := map[string]bool{}
-	err = s.db.View(func(tx *bbolt.Tx) error {
-		if b := tx.Bucket([]byte(bucketBlobs)); b != nil {
-			if err := b.ForEach(func(k, _ []byte) error { known[string(k)] = true; return nil }); err != nil {
+	err = s.View(func(tx *Tx) error {
+		// A file whose row says its local copy was evicted or expired is a
+		// removal postponed past its transaction (CollectOrphans).
+		if err := tx.ForEach(bucketBlobs, "", "", func(k string, raw []byte) error {
+			var m blobMeta
+			if err := json.Unmarshal(raw, &m); err != nil {
 				return err
 			}
+			known[k] = m.State != "evicted" && m.State != "expired"
+			return nil
+		}); err != nil {
+			return err
 		}
-		if b := tx.Bucket([]byte(bucketStaged)); b != nil {
-			s.recovery.PendingStaged = b.Stats().KeyN
+		if err := tx.ForEach(bucketStaged, "", "", func(string, []byte) error { s.recovery.PendingStaged++; return nil }); err != nil {
+			return err
 		}
-		if b := tx.Bucket([]byte(bucketRecords)); b != nil {
-			s.recovery.Records = b.Stats().KeyN
+		if err := tx.ForEach(bucketRecords, "", "", func(string, []byte) error { s.recovery.Records++; return nil }); err != nil {
+			return err
 		}
-		s.recovery.JournalHead = headOf(tx)
-		s.recovery.JournalFloor = floorOf(tx)
+		s.recovery.JournalHead, s.recovery.JournalFloor = tx.Head()
 		return nil
 	})
 	if err != nil {
@@ -252,8 +331,117 @@ func (s *Store) recover() error {
 	return nil
 }
 
-// Close releases the catalog lock.
-func (s *Store) Close() error { return s.db.Close() }
+// Blob directory ownership (docs/e03-custody-contract.md section 7). The
+// marker binds the blob directory to this catalog; a catalog never manages
+// (stages into, collects orphans of, or deletes from) a directory it does
+// not own.
+const (
+	ownerFile       = "OWNER.json"
+	formatBlobOwner = "drost.sentry.blob-owner.v1"
+)
+
+type blobOwner struct {
+	Format       string    `json:"format"`
+	Installation string    `json:"installation"`
+	CatalogID    string    `json:"catalog_id"`
+	ClaimedAt    time.Time `json:"claimed_at"`
+}
+
+// blobDirEmpty reports whether dir holds no evidence: no owner marker and
+// no blob file in any shard (staging leftovers do not count).
+func blobDirEmpty(dir string) (bool, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false, err
+	}
+	for _, e := range entries {
+		switch {
+		case e.Name() == "staging":
+		case !e.IsDir():
+			return false, nil
+		default:
+			files, err := os.ReadDir(filepath.Join(dir, e.Name()))
+			if err != nil {
+				return false, err
+			}
+			if len(files) > 0 {
+				return false, nil
+			}
+		}
+	}
+	return true, nil
+}
+
+// claimBlobDir checks the blob directory's owner marker, writing it once
+// for a new or converted catalog. The catalog records that a marker is due
+// (blob_owner_pending) in the transaction that creates its ID, so a crash
+// between the two writes is completed at the next open.
+func (s *Store) claimBlobDir() error {
+	dir := filepath.Join(s.dir, "blobs")
+	path := filepath.Join(dir, ownerFile)
+	data, err := os.ReadFile(path)
+	switch {
+	case err == nil:
+		var o blobOwner
+		if json.Unmarshal(data, &o) != nil || o.Format != formatBlobOwner {
+			return fmt.Errorf("blob directory owner marker %s is not valid", path)
+		}
+		if o.Installation != s.inst || o.CatalogID != s.catalogID {
+			return fmt.Errorf("blob directory %s belongs to catalog %s of installation %q, not to this catalog (%s); refusing to manage it", dir, o.CatalogID, o.Installation, s.catalogID)
+		}
+	case errors.Is(err, os.ErrNotExist):
+		if !s.ownerPending {
+			return fmt.Errorf("blob directory %s has no owner marker for catalog %s; refusing to manage it", dir, s.catalogID)
+		}
+		marker, _ := json.Marshal(blobOwner{Format: formatBlobOwner, Installation: s.inst, CatalogID: s.catalogID, ClaimedAt: s.clock()})
+		tmp := filepath.Join(dir, "staging", ownerFile+".tmp")
+		if err := os.WriteFile(tmp, append(marker, '\n'), 0o600); err != nil {
+			return err
+		}
+		f, err := os.Open(tmp)
+		if err != nil {
+			return err
+		}
+		serr := f.Sync()
+		f.Close()
+		if serr != nil {
+			return serr
+		}
+		if err := os.Rename(tmp, path); err != nil {
+			return err
+		}
+		if err := syncDir(dir); err != nil {
+			return err
+		}
+	default:
+		return err
+	}
+	if s.ownerPending {
+		if err := s.update(func(tx *Tx) error { return tx.Delete(bucketMeta, "blob_owner_pending") }); err != nil {
+			return err
+		}
+		s.ownerPending = false
+	}
+	return nil
+}
+
+// OpenGeneration increases with every open of the catalog (each platform
+// process start).
+func (s *Store) OpenGeneration() uint64 { return s.openGen }
+
+// CatalogID is the random identity of this catalog (bound to its blob
+// directory and recorded in backups and migrations).
+func (s *Store) CatalogID() string { return s.catalogID }
+
+// Catalog describes the catalog backend.
+func (s *Store) Catalog() catalog.Description { return s.db.Describe() }
+
+// Close stops the group committer (after the calls already queued) and
+// releases the catalog lock.
+func (s *Store) Close() error {
+	s.stopGrouper()
+	return s.db.Close()
+}
 
 // Recovery returns what Open repaired.
 func (s *Store) Recovery() RecoveryReport { return s.recovery }
@@ -283,20 +471,11 @@ func (s *Store) MAC(parts ...[]byte) string {
 	return hex.EncodeToString(m.Sum(nil))
 }
 
-// Tx is a catalog transaction.
-type Tx struct {
-	tx       *bbolt.Tx
-	s        *Store
-	appended bool
-	onCommit []func()
-}
-
-// OnCommit registers f to run after the read-write transaction commits
-// (never if it rolls back). Use it to wake waiters about committed state.
-func (t *Tx) OnCommit(f func()) { t.onCommit = append(t.onCommit, f) }
-
 // Update runs fn in a read-write transaction. Journal waiters are notified
-// and OnCommit callbacks run after a successful commit.
+// and OnCommit callbacks run after a successful commit. A backend that
+// retries a serialization failure (PostgreSQL) runs fn again on a fresh
+// Tx: fn must not have effects outside its transaction, and must assign
+// (not accumulate into) any result variables it shares with its caller.
 //
 // Code running inside fn must use its Tx and never open another
 // transaction: a nested Update deadlocks, and a nested View can wait behind
@@ -304,21 +483,27 @@ func (t *Tx) OnCommit(f func()) { t.onCommit = append(t.onCommit, f) }
 // remaps the file under an exclusive lock when it grows).
 func (s *Store) Update(fn func(*Tx) error) error {
 	defer s.enterTx()()
-	var appended bool
-	var commit []func()
-	err := s.db.Update(func(btx *bbolt.Tx) error {
-		t := &Tx{tx: btx, s: s}
+	return s.update(fn)
+}
+
+func (s *Store) update(fn func(*Tx) error) error {
+	var last *Tx
+	err := s.db.Update(context.Background(), func(btx catalog.Tx) error {
+		t := newTx(s, btx)
+		last = t
 		if err := fn(t); err != nil {
+			if t.err != nil {
+				return t.err
+			}
 			return err
 		}
-		appended, commit = t.appended, t.onCommit
-		return nil
+		return t.flush()
 	})
-	if err == nil {
-		if appended {
+	if err == nil && last != nil {
+		if last.appended {
 			s.notify()
 		}
-		for _, f := range commit {
+		for _, f := range last.onCommit {
 			f()
 		}
 	}
@@ -329,7 +514,18 @@ func (s *Store) Update(fn func(*Tx) error) error {
 // applies.
 func (s *Store) View(fn func(*Tx) error) error {
 	defer s.enterTx()()
-	return s.db.View(func(btx *bbolt.Tx) error { return fn(&Tx{tx: btx, s: s}) })
+	return s.view(fn)
+}
+
+func (s *Store) view(fn func(*Tx) error) error {
+	return s.db.View(context.Background(), func(btx catalog.Tx) error {
+		t := newTx(s, btx)
+		err := fn(t)
+		if t.err != nil {
+			return t.err
+		}
+		return err
+	})
 }
 
 // DetectNestedTx installs fn to be called with the goroutine's stack when a
@@ -364,132 +560,6 @@ func (s *Store) enterTx() func() {
 		}
 		s.txMu.Unlock()
 	}
-}
-
-// Store returns the owning store.
-func (t *Tx) Store() *Store { return t.s }
-
-// Writable reports whether t can modify state.
-func (t *Tx) Writable() bool { return t.tx.Writable() }
-
-func (t *Tx) bucket(name string, create bool) (*bbolt.Bucket, error) {
-	if b := t.tx.Bucket([]byte(name)); b != nil {
-		return b, nil
-	}
-	if !create {
-		return nil, nil
-	}
-	return t.tx.CreateBucketIfNotExists([]byte(name))
-}
-
-// Get decodes the JSON value at bucket/key into out.
-func (t *Tx) Get(bucket, key string, out any) (bool, error) {
-	raw := t.GetRaw(bucket, key)
-	if raw == nil {
-		return false, nil
-	}
-	return true, json.Unmarshal(raw, out)
-}
-
-// GetRaw returns the raw value (valid only during the transaction).
-func (t *Tx) GetRaw(bucket, key string) []byte {
-	b, _ := t.bucket(bucket, false)
-	if b == nil {
-		return nil
-	}
-	return b.Get([]byte(key))
-}
-
-// Put stores v as JSON.
-func (t *Tx) Put(bucket, key string, v any) error {
-	data, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
-	return t.PutRaw(bucket, key, data)
-}
-
-// PutRaw stores raw bytes.
-func (t *Tx) PutRaw(bucket, key string, data []byte) error {
-	b, err := t.bucket(bucket, true)
-	if err != nil {
-		return err
-	}
-	return b.Put([]byte(key), data)
-}
-
-// Delete removes bucket/key.
-func (t *Tx) Delete(bucket, key string) error {
-	b, err := t.bucket(bucket, false)
-	if err != nil || b == nil {
-		return err
-	}
-	return b.Delete([]byte(key))
-}
-
-// ErrStop ends a ForEach scan early without error.
-var ErrStop = errors.New("stop iteration")
-
-// ForEach scans keys with prefix in ascending order, starting after the key
-// `after` when non-empty.
-func (t *Tx) ForEach(bucket, prefix, after string, fn func(key string, raw []byte) error) error {
-	b, _ := t.bucket(bucket, false)
-	if b == nil {
-		return nil
-	}
-	c := b.Cursor()
-	var k, v []byte
-	if after != "" {
-		k, v = c.Seek([]byte(after))
-		if k != nil && string(k) == after {
-			k, v = c.Next()
-		}
-	} else {
-		k, v = c.Seek([]byte(prefix))
-	}
-	for ; k != nil && bytes.HasPrefix(k, []byte(prefix)); k, v = c.Next() {
-		if err := fn(string(k), v); err != nil {
-			if errors.Is(err, ErrStop) {
-				return nil
-			}
-			return err
-		}
-	}
-	return nil
-}
-
-// ForEachReverse scans keys with prefix in descending order.
-func (t *Tx) ForEachReverse(bucket, prefix string, fn func(key string, raw []byte) error) error {
-	b, _ := t.bucket(bucket, false)
-	if b == nil {
-		return nil
-	}
-	c := b.Cursor()
-	upper := append([]byte(prefix), 0xff)
-	k, v := c.Seek(upper)
-	if k == nil {
-		k, v = c.Last()
-	} else {
-		k, v = c.Prev()
-	}
-	for ; k != nil && bytes.HasPrefix(k, []byte(prefix)); k, v = c.Prev() {
-		if err := fn(string(k), v); err != nil {
-			if errors.Is(err, ErrStop) {
-				return nil
-			}
-			return err
-		}
-	}
-	return nil
-}
-
-// NextSequence returns the next value of a per-bucket counter.
-func (t *Tx) NextSequence(bucket string) (uint64, error) {
-	b, err := t.bucket(bucket, true)
-	if err != nil {
-		return 0, err
-	}
-	return b.NextSequence()
 }
 
 // Checkpoint returns a named consumer checkpoint.

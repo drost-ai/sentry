@@ -45,8 +45,18 @@ const (
 	EventIDPattern       = `^je_[0-9a-f]{16}$`
 	RequestIDPattern     = `^rq_[a-z2-7]{26}$`
 	RestorationIDPattern = `^er_[a-z2-7]{26}$`
-	IdempotencyPattern   = `^[A-Za-z0-9._:-]{8,128}$`
-	TokenPattern         = `^sst_[a-z]{2,10}_[A-Za-z0-9_-]{43}$`
+	// E03 custody identifiers.
+	CatalogIDPattern      = `^ct_[a-z2-7]{26}$`
+	SegmentIDPattern      = `^sg_[a-z2-7]{26}$`
+	PreservationIDPattern = `^pv_[a-z2-7]{26}$`
+	HoldIDPattern         = `^hd_[a-z2-7]{26}$`
+	DeletionIDPattern     = `^dl_[a-z2-7]{26}$`
+	RetentionPlanPattern  = `^rp_[a-z2-7]{26}$`
+	BackupIDPattern       = `^bk_[a-z2-7]{26}$`
+	MigrationIDPattern    = `^mg_[a-z2-7]{26}$`
+	WorkIDPattern         = `^wk_[a-z2-7]{26}$`
+	IdempotencyPattern    = `^[A-Za-z0-9._:-]{8,128}$`
+	TokenPattern          = `^sst_[a-z]{2,10}_[A-Za-z0-9_-]{43}$`
 )
 
 var (
@@ -67,6 +77,15 @@ var (
 		"mh": regexp.MustCompile(HandlePattern),
 		"rq": regexp.MustCompile(RequestIDPattern),
 		"er": regexp.MustCompile(RestorationIDPattern),
+		"ct": regexp.MustCompile(CatalogIDPattern),
+		"sg": regexp.MustCompile(SegmentIDPattern),
+		"pv": regexp.MustCompile(PreservationIDPattern),
+		"hd": regexp.MustCompile(HoldIDPattern),
+		"dl": regexp.MustCompile(DeletionIDPattern),
+		"rp": regexp.MustCompile(RetentionPlanPattern),
+		"bk": regexp.MustCompile(BackupIDPattern),
+		"mg": regexp.MustCompile(MigrationIDPattern),
+		"wk": regexp.MustCompile(WorkIDPattern),
 	}
 )
 
@@ -192,43 +211,112 @@ func NewEpoch() string {
 // EventID formats a journal sequence as a public event identifier.
 func EventID(sequence uint64) string { return fmt.Sprintf("je_%016x", sequence) }
 
-// Cursor is a resumable position in the event journal. The encoded form is
-// "c1_" + 8 hex characters binding the installation + "_" + 16 hex sequence
-// digits. It identifies the last event the client has consumed.
+// Cursor is a resumable position in the event journal. It identifies the
+// last event the client has consumed. A catalog never restored issues
+// "c1_" + 8 hex characters binding the installation + "_" + 16 hex
+// sequence digits (the E01/E02 form). After a restore it issues "c2_" + the
+// same installation tag + "_" + 16 hex characters binding the restore that
+// began the current generation (its incarnation identity) + "_" + the
+// sequence, so the same position of two recovery histories (one backup
+// restored twice) has two cursors.
 type Cursor struct {
 	Installation string
 	Sequence     uint64
+	// Generation is the catalog restore generation the cursor was issued
+	// in (E03): 0 for a catalog never restored, so E01/E02 cursors are
+	// unchanged.
+	Generation int
+	// Restore is the restore ID that began Generation ("" for generation
+	// 0).
+	Restore string
 }
 
-func installationTag(installation string) string {
+func installationTag(installation string, generation int) string {
+	if generation > 0 {
+		installation = fmt.Sprintf("%s#restore-%d", installation, generation)
+	}
 	sum := domainHash("drost.sentry.cursor.v1", installation)
 	return hex.EncodeToString(sum[:4])
 }
 
+func lineageTag(installation, restore string) string {
+	sum := domainHash("drost.sentry.cursor-lineage.v1", installation, restore)
+	return hex.EncodeToString(sum[:8])
+}
+
 // Encode returns the opaque cursor string.
 func (c Cursor) Encode() string {
-	return fmt.Sprintf("c1_%s_%016x", installationTag(c.Installation), c.Sequence)
+	if c.Generation == 0 {
+		return fmt.Sprintf("c1_%s_%016x", installationTag(c.Installation, 0), c.Sequence)
+	}
+	return fmt.Sprintf("c2_%s_%s_%016x", installationTag(c.Installation, 0), lineageTag(c.Installation, c.Restore), c.Sequence)
 }
 
 // ErrMalformedCursor is returned for malformed or foreign cursors.
 var ErrMalformedCursor = errors.New("cursor is malformed or belongs to a different installation")
 
-// DecodeCursor parses a cursor issued by installation. The empty string is the
-// beginning of the journal.
-func DecodeCursor(installation, s string) (Cursor, error) {
+// ErrDiscardedCursor is returned for a cursor of this installation that
+// was issued in a recovery history the catalog does not continue: after a
+// restore the catalog did not descend from (the same backup restored
+// again, or another restored copy), or by an E03 build before restore
+// incarnations, whose restore cursors cannot be told apart.
+var ErrDiscardedCursor = errors.New("cursor was issued in a recovery history this catalog does not continue")
+
+func hexField(s string, n int) bool {
+	if len(s) != n {
+		return false
+	}
+	for _, c := range s {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// DecodeCursor parses a cursor issued by installation, whose catalog's
+// restores are lineage, oldest first (lineage[g-1] began generation g; the
+// current generation is len(lineage)). A cursor of an earlier generation
+// of this lineage is returned with that generation: the caller checks it
+// against the later restore points. The empty string is the beginning of
+// the journal in the current generation.
+func DecodeCursor(installation string, lineage []string, s string) (Cursor, error) {
+	current := Cursor{Installation: installation, Generation: len(lineage)}
+	if len(lineage) > 0 {
+		current.Restore = lineage[len(lineage)-1]
+	}
 	if s == "" {
-		return Cursor{Installation: installation}, nil
+		return current, nil
 	}
+	// Only the encoding Encode produces (lowercase hex) is accepted: one
+	// position has one cursor string.
 	parts := strings.Split(s, "_")
-	if len(parts) != 3 || parts[0] != "c1" || len(parts[1]) != 8 || len(parts[2]) != 16 {
+	n := len(parts)
+	if n < 3 || n > 4 || n == 3 && parts[0] != "c1" || n == 4 && parts[0] != "c2" || !hexField(parts[1], 8) || !hexField(parts[n-1], 16) || n == 4 && !hexField(parts[2], 16) {
 		return Cursor{}, ErrMalformedCursor
 	}
-	if parts[1] != installationTag(installation) {
-		return Cursor{}, ErrMalformedCursor
-	}
-	seq, err := strconv.ParseUint(parts[2], 16, 64)
+	seq, err := strconv.ParseUint(parts[n-1], 16, 64)
 	if err != nil {
 		return Cursor{}, ErrMalformedCursor
 	}
-	return Cursor{Installation: installation, Sequence: seq}, nil
+	if n == 4 {
+		if parts[1] != installationTag(installation, 0) {
+			return Cursor{}, ErrMalformedCursor
+		}
+		for g := len(lineage); g >= 1; g-- {
+			if parts[2] == lineageTag(installation, lineage[g-1]) {
+				return Cursor{Installation: installation, Sequence: seq, Generation: g, Restore: lineage[g-1]}, nil
+			}
+		}
+		return Cursor{}, ErrDiscardedCursor
+	}
+	if parts[1] == installationTag(installation, 0) {
+		return Cursor{Installation: installation, Sequence: seq}, nil
+	}
+	for g := len(lineage); g >= 1; g-- {
+		if parts[1] == installationTag(installation, g) {
+			return Cursor{}, ErrDiscardedCursor
+		}
+	}
+	return Cursor{}, ErrMalformedCursor
 }

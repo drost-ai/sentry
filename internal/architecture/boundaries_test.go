@@ -24,6 +24,35 @@ var allowedModules = map[string]bool{
 	modulePath:         true,
 	"go.etcd.io/bbolt": true,
 	"golang.org/x/sys": true,
+	// PostgreSQL catalog (E03 SC-03): pgx and its own dependencies.
+	"github.com/jackc/pgx/v5":        true,
+	"github.com/jackc/pgpassfile":    true,
+	"github.com/jackc/pgservicefile": true,
+	"github.com/jackc/puddle/v2":     true,
+	"golang.org/x/sync":              true,
+	"golang.org/x/text":              true,
+	// S3 archive and KMS key adapters (E03 SC-06/SC-07): the AWS SDK for
+	// Go v2 modules and smithy-go, all Apache-2.0 (docs/dependencies.md);
+	// sentry-platform only.
+	"github.com/aws/aws-sdk-go-v2":                                  true,
+	"github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream":         true,
+	"github.com/aws/aws-sdk-go-v2/config":                           true,
+	"github.com/aws/aws-sdk-go-v2/credentials":                      true,
+	"github.com/aws/aws-sdk-go-v2/feature/ec2/imds":                 true,
+	"github.com/aws/aws-sdk-go-v2/internal/configsources":           true,
+	"github.com/aws/aws-sdk-go-v2/internal/endpoints/v2":            true,
+	"github.com/aws/aws-sdk-go-v2/internal/v4a":                     true,
+	"github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding": true,
+	"github.com/aws/aws-sdk-go-v2/service/internal/checksum":        true,
+	"github.com/aws/aws-sdk-go-v2/service/internal/presigned-url":   true,
+	"github.com/aws/aws-sdk-go-v2/service/internal/s3shared":        true,
+	"github.com/aws/aws-sdk-go-v2/service/kms":                      true,
+	"github.com/aws/aws-sdk-go-v2/service/s3":                       true,
+	"github.com/aws/aws-sdk-go-v2/service/signin":                   true,
+	"github.com/aws/aws-sdk-go-v2/service/sso":                      true,
+	"github.com/aws/aws-sdk-go-v2/service/ssooidc":                  true,
+	"github.com/aws/aws-sdk-go-v2/service/sts":                      true,
+	"github.com/aws/smithy-go":                                      true,
 }
 
 // forbiddenFragments catch model/provider SDKs, agent orchestration and the
@@ -127,11 +156,20 @@ var authorityBoundaries = map[string][]string{
 		modulePath + "/internal/action",
 		modulePath + "/internal/detect",
 		modulePath + "/internal/platform",
+		modulePath + "/internal/catalog",
+		modulePath + "/internal/archive",
+		"github.com/jackc/pgx/v5",
+		"github.com/aws/aws-sdk-go-v2",
 	},
 	"./cmd/drostctl": {
 		modulePath + "/internal/store",
 		modulePath + "/internal/gateway",
+		modulePath + "/internal/catalog",
 		"go.etcd.io/bbolt",
+		"github.com/jackc/pgx/v5",
+		"github.com/aws/aws-sdk-go-v2",
+		modulePath + "/internal/archive",
+		modulePath + "/internal/keys",
 	},
 }
 

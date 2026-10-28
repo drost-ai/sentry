@@ -1,18 +1,24 @@
 package store
 
 import (
+	"bytes"
+	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/drost-ai/sentry/internal/catalog"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/seal"
 )
@@ -44,6 +50,8 @@ type blobMeta struct {
 	State       string     `json:"state"` // staged | committed
 	StagedAt    time.Time  `json:"staged_at"`
 	CommittedAt *time.Time `json:"committed_at,omitempty"`
+	// Catalog: the sealed bytes are in bucketBodies, not a file.
+	Catalog bool `json:"catalog,omitempty"`
 }
 
 type committedBlob struct {
@@ -68,6 +76,14 @@ type recordEntry struct {
 	Envelope       []byte                    `json:"envelope"`
 	Blobs          []committedBlob           `json:"blobs"`
 	JournalSeq     uint64                    `json:"journal_seq"`
+	// EvictedAt is set when the local bytes were evicted after archival
+	// (the envelope is then empty and the blob files are gone).
+	EvictedAt *time.Time `json:"evicted_at,omitempty"`
+	// ExpiredAt is set when retention expired the raw bytes, and
+	// DerivedExpiredAt when it removed the projections (E03 SC-10).
+	ExpiredAt        *time.Time `json:"expired_at,omitempty"`
+	DerivedExpiredAt *time.Time `json:"derived_expired_at,omitempty"`
+	ExpiryReason     string     `json:"expiry_reason,omitempty"`
 }
 
 var shaRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -166,6 +182,7 @@ func (s *Store) StageBlob(b ProducerBinding, epoch string, seq uint64, part, exp
 	}
 
 	blobID := contract.NewID("bl")
+	defer s.leases.inFlight(blobID)()
 	tmp := filepath.Join(s.dir, "blobs", "staging", blobID+".tmp")
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -204,16 +221,18 @@ func (s *Store) StageBlob(b ProducerBinding, epoch string, seq uint64, part, exp
 		}
 	}
 	final := s.blobPath(blobID)
-	if err := os.MkdirAll(filepath.Dir(final), 0o700); err != nil {
-		os.Remove(tmp)
-		return contract.BlobReceipt{}, err
-	}
-	if err := os.Rename(tmp, final); err != nil {
+	created, err := placeBlob(tmp, final)
+	if err != nil {
 		os.Remove(tmp)
 		return contract.BlobReceipt{}, err
 	}
 	if err := syncDir(filepath.Dir(final)); err != nil {
 		return contract.BlobReceipt{}, err
+	}
+	if created {
+		if err := syncDir(filepath.Dir(filepath.Dir(final))); err != nil {
+			return contract.BlobReceipt{}, err
+		}
 	}
 	if s.faults != nil && s.faults.AfterBlobRename != nil {
 		if err := s.faults.AfterBlobRename(); err != nil {
@@ -223,25 +242,10 @@ func (s *Store) StageBlob(b ProducerBinding, epoch string, seq uint64, part, exp
 	size := w.Size()
 	receipt := contract.BlobReceipt{BlobID: blobID, Part: part, SHA256: expectedSHA, Size: size}
 	var raced *contract.BlobReceipt
-	err = s.Update(func(tx *Tx) error {
-		var existing stagedBlob
-		if found, err := tx.Get(bucketStaged, stagedKey(evidenceID, part), &existing); err != nil {
-			return err
-		} else if found {
-			if existing.ShaMAC != shaMAC {
-				return contract.Errorf(contract.ErrIdentityConflict, "different content was already staged for this identity and part")
-			}
-			raced = &contract.BlobReceipt{BlobID: existing.BlobID, Part: part, SHA256: expectedSHA, Size: existing.Size, Existing: true}
-			return nil
-		}
-		if tx.GetRaw(bucketRecords, evidenceID) != nil {
-			return contract.Errorf(contract.ErrIdentityConflict, "record already committed for this identity")
-		}
-		now := s.clock()
-		if err := tx.Put(bucketStaged, stagedKey(evidenceID, part), stagedBlob{BlobID: blobID, ShaMAC: shaMAC, Size: size, StagedAt: now}); err != nil {
-			return err
-		}
-		return tx.Put(bucketBlobs, blobID, blobMeta{EvidenceID: evidenceID, Part: part, Size: size, State: "staged", StagedAt: now})
+	err = s.UpdateGrouped(func(tx *Tx) error {
+		var err error
+		raced, err = tx.stageRow(evidenceID, part, expectedSHA, shaMAC, blobID, size, false)
+		return err
 	})
 	if err != nil || raced != nil {
 		os.Remove(final)
@@ -251,6 +255,29 @@ func (s *Store) StageBlob(b ProducerBinding, epoch string, seq uint64, part, exp
 		return contract.BlobReceipt{}, err
 	}
 	return receipt, nil
+}
+
+// stageRow records a synced blob file as staged for evidenceID/part. If the
+// same content is already staged (a concurrent upload won), it returns that
+// receipt and the caller removes its own file.
+func (t *Tx) stageRow(evidenceID, part, sha, shaMAC, blobID string, size int64, catalog bool) (*contract.BlobReceipt, error) {
+	var existing stagedBlob
+	if found, err := t.Get(bucketStaged, stagedKey(evidenceID, part), &existing); err != nil {
+		return nil, err
+	} else if found {
+		if existing.ShaMAC != shaMAC {
+			return nil, contract.Errorf(contract.ErrIdentityConflict, "different content was already staged for this identity and part")
+		}
+		return &contract.BlobReceipt{BlobID: existing.BlobID, Part: part, SHA256: sha, Size: existing.Size, Existing: true}, nil
+	}
+	if t.GetRaw(bucketRecords, evidenceID) != nil {
+		return nil, contract.Errorf(contract.ErrIdentityConflict, "record already committed for this identity")
+	}
+	now := t.s.clock()
+	if err := t.Put(bucketStaged, stagedKey(evidenceID, part), stagedBlob{BlobID: blobID, ShaMAC: shaMAC, Size: size, StagedAt: now}); err != nil {
+		return nil, err
+	}
+	return nil, t.Put(bucketBlobs, blobID, blobMeta{EvidenceID: evidenceID, Part: part, Size: size, State: "staged", StagedAt: now, Catalog: catalog})
 }
 
 func (s *Store) existingBlob(b ProducerBinding, epoch, evidenceID, part, sha, shaMAC string) (contract.BlobReceipt, bool, error) {
@@ -299,20 +326,148 @@ type Projector func(tx *Tx, rec *contract.ProducerRecord, evidenceID string) (co
 // Committing an identical record again returns the original receipt with
 // duplicate=true; different content for the same identity is rejected.
 func (s *Store) CommitRecord(b ProducerBinding, rec *contract.ProducerRecord, project Projector) (contract.RecordReceipt, error) {
-	if rec.Identity.Installation != s.inst {
-		return contract.RecordReceipt{}, contract.Errorf(contract.ErrTargetOutOfScope, "record names a different installation")
-	}
-	if rec.Identity.Target != b.Target || rec.Identity.Producer != b.Producer {
-		return contract.RecordReceipt{}, contract.Errorf(contract.ErrTargetOutOfScope, "producer credential is not bound to this target/producer")
-	}
-	evidenceID := rec.Identity.EvidenceID()
-	canonical, err := json.Marshal(rec)
+	res, err := s.CommitRecords(b, []*contract.ProducerRecord{rec}, project)
 	if err != nil {
 		return contract.RecordReceipt{}, err
 	}
-	digestMAC := s.MAC([]byte("record"), canonical)
+	return res[0].Receipt, res[0].Err
+}
+
+// CommitResult is one record's outcome in CommitRecords: a durable receipt
+// or the contract error that rejected it.
+type CommitResult struct {
+	Receipt contract.RecordReceipt
+	Err     error
+}
+
+// CommitRecords commits records in order within one catalog transaction
+// (group-committed with concurrent callers). Each record runs under its own
+// savepoint: a record rejected with a contract error (identity conflict,
+// transaction order, unregistered epoch, missing blob) rolls back only its
+// own writes and is reported in its result; any other failure fails the
+// whole call and commits nothing. The results are returned only after the
+// transaction is durable.
+// prepared is a record of a batch ready to commit (or its error).
+type prepared struct {
+	evidenceID, digestMAC string
+	canonical             []byte
+	err                   error
+}
+
+func (s *Store) CommitRecords(b ProducerBinding, recs []*contract.ProducerRecord, project Projector) ([]CommitResult, error) {
+	preps := make([]prepared, len(recs))
+	for i, rec := range recs {
+		switch {
+		case rec.Identity.Installation != s.inst:
+			preps[i].err = contract.Errorf(contract.ErrTargetOutOfScope, "record names a different installation")
+		case rec.Identity.Target != b.Target || rec.Identity.Producer != b.Producer:
+			preps[i].err = contract.Errorf(contract.ErrTargetOutOfScope, "producer credential is not bound to this target/producer")
+		default:
+			canonical, err := json.Marshal(rec)
+			if err != nil {
+				return nil, err
+			}
+			preps[i] = prepared{evidenceID: rec.Identity.EvidenceID(), canonical: canonical, digestMAC: s.MAC([]byte("record"), canonical)}
+		}
+	}
+	results := make([]CommitResult, len(recs))
+	err := s.UpdateGrouped(func(tx *Tx) error {
+		tx.prefetchCommit(recs, preps)
+		for i, rec := range recs {
+			results[i] = CommitResult{}
+			if preps[i].err != nil {
+				results[i].Err = preps[i].err
+				continue
+			}
+			sp := tx.Savepoint()
+			receipt, err := tx.commitRecord(b, rec, project, preps[i].evidenceID, preps[i].canonical, preps[i].digestMAC)
+			if err != nil {
+				var apiErr *contract.APIError
+				if errors.As(err, &apiErr) && tx.err == nil {
+					tx.RollbackTo(sp)
+					results[i].Err = err
+					continue
+				}
+				return err
+			}
+			results[i].Receipt = receipt
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if s.faults != nil && s.faults.AfterRecordCommit != nil {
+		for _, r := range results {
+			if r.Err == nil && !r.Receipt.Duplicate {
+				s.faults.AfterRecordCommit()
+			}
+		}
+	}
+	return results, nil
+}
+
+// AddPrefetcher registers fn to read, at the start of a record batch's
+// transaction, the rows a projection will read for the batch's evidence
+// IDs (Tx.Prefetch). Register before records are committed.
+func (s *Store) AddPrefetcher(fn func(tx *Tx, evidenceIDs []string)) {
+	s.prefetchers = append(s.prefetchers, fn)
+}
+
+// AddTargetPrefetcher registers fn to read, at the start of a record
+// batch's transaction, the rows a projection reads per target for the
+// batch's targets. Register before records are committed.
+func (s *Store) AddTargetPrefetcher(fn func(tx *Tx, targets []string)) {
+	s.targetPrefetchers = append(s.targetPrefetchers, fn)
+}
+
+// prefetchCommit reads the rows committing the batch will read, a few
+// round trips for the whole batch instead of several per record where the
+// backend reads in batches (PostgreSQL); elsewhere it does nothing.
+func (t *Tx) prefetchCommit(recs []*contract.ProducerRecord, preps []prepared) {
+	if _, ok := t.btx.(catalog.BatchReader); !ok {
+		return
+	}
+	var ids, staged, txs, targets []string
+	for i, rec := range recs {
+		if preps[i].err != nil {
+			continue
+		}
+		ids = append(ids, preps[i].evidenceID)
+		if !slices.Contains(targets, rec.Identity.Target) {
+			targets = append(targets, rec.Identity.Target)
+		}
+		for _, p := range []string{contract.PartRequestBody, contract.PartResponseBody, contract.PartUpgradeClient, contract.PartUpgradeServer} {
+			staged = append(staged, stagedKey(preps[i].evidenceID, p))
+		}
+		if rec.HTTP != nil && rec.HTTP.RequestID != "" {
+			txs = append(txs, txKey(rec.Identity.Target, rec.HTTP.RequestID))
+		}
+	}
+	t.Prefetch(bucketRecords, ids)
+	t.Prefetch(bucketStaged, staged)
+	t.Prefetch(bucketTransactions, txs)
+	var blobs []string
+	for _, k := range staged {
+		var sb stagedBlob
+		if raw := t.reads[bucketStaged][k]; raw != nil && json.Unmarshal(raw, &sb) == nil {
+			blobs = append(blobs, sb.BlobID)
+		}
+	}
+	t.Prefetch(bucketBlobs, blobs)
+	for _, fn := range t.s.prefetchers {
+		fn(t, ids)
+	}
+	for _, fn := range t.s.targetPrefetchers {
+		fn(t, targets)
+	}
+}
+
+// commitRecord publishes one record inside tx (see CommitRecords).
+func (t *Tx) commitRecord(b ProducerBinding, rec *contract.ProducerRecord, project Projector, evidenceID string, canonical []byte, digestMAC string) (contract.RecordReceipt, error) {
+	s, tx := t.s, t
 	var receipt contract.RecordReceipt
-	err = s.Update(func(tx *Tx) error {
+	err := func() error {
 		var epoch contract.ProducerEpoch
 		if found, err := tx.Get(bucketEpochs, epochKey(b, rec.Identity.Epoch), &epoch); err != nil {
 			return err
@@ -326,7 +481,11 @@ func (s *Store) CommitRecord(b ProducerBinding, rec *contract.ProducerRecord, pr
 			if existing.DigestMAC != digestMAC {
 				return contract.Errorf(contract.ErrIdentityConflict, "a different record was already committed for this identity")
 			}
-			receipt = contract.RecordReceipt{EvidenceID: evidenceID, JournalSeq: existing.JournalSeq, LocalDurableAt: existing.LocalDurableAt, Archive: contract.ArchiveLocalOnly, Duplicate: true}
+			archive := contract.ArchiveLocalOnly
+			if obs, found, err := tx.Observation(evidenceID); err == nil && found && obs.Durability.Archive != "" {
+				archive = obs.Durability.Archive
+			}
+			receipt = contract.RecordReceipt{EvidenceID: evidenceID, JournalSeq: existing.JournalSeq, LocalDurableAt: existing.LocalDurableAt, Archive: archive, Duplicate: true, Domain: s.DurabilityDomain()}
 			return nil
 		}
 		referenced := map[string]bool{}
@@ -387,7 +546,13 @@ func (s *Store) CommitRecord(b ProducerBinding, rec *contract.ProducerRecord, pr
 		obs.CompletedAt = rec.CompletedAt
 		obs.Completeness = rec.Completeness
 		obs.CapturePolicy = rec.CapturePolicy
-		obs.Durability = contract.Durability{State: contract.DurabilityLocalDurable, Archive: contract.ArchiveLocalOnly, ProducerSealed: rec.SealedAt, LocalDurable: &now}
+		// A projection extender (the archive) may have set the record's
+		// initial archive state; without one it is local_only.
+		archive := obs.Durability.Archive
+		if archive == "" {
+			archive = contract.ArchiveLocalOnly
+		}
+		obs.Durability = contract.Durability{State: contract.DurabilityLocalDurable, Archive: archive, ProducerSealed: rec.SealedAt, LocalDurable: &now}
 		obs.JournalSeq = event.Sequence
 		if err := tx.Put(bucketObservations, evidenceID, obs); err != nil {
 			return err
@@ -437,16 +602,17 @@ func (s *Store) CommitRecord(b ProducerBinding, rec *contract.ProducerRecord, pr
 				return err
 			}
 		}
-		receipt = contract.RecordReceipt{EvidenceID: evidenceID, JournalSeq: event.Sequence, LocalDurableAt: now, Archive: contract.ArchiveLocalOnly}
+		receipt = contract.RecordReceipt{EvidenceID: evidenceID, JournalSeq: event.Sequence, LocalDurableAt: now, Archive: archive, Domain: s.DurabilityDomain()}
 		return nil
-	})
-	if err != nil {
-		return contract.RecordReceipt{}, err
-	}
-	if s.faults != nil && s.faults.AfterRecordCommit != nil && !receipt.Duplicate {
-		s.faults.AfterRecordCommit()
-	}
-	return receipt, nil
+	}()
+	return receipt, err
+}
+
+// DurabilityDomain names what makes a committed record durable: the catalog
+// backend and the platform host's blob files (a database commit does not
+// replicate them).
+func (s *Store) DurabilityDomain() string {
+	return "catalog=" + s.db.Describe().Kind + ";blobs=platform-host"
 }
 
 // ErrIntegrity wraps any authentication/digest failure of stored evidence.
@@ -454,6 +620,8 @@ var ErrIntegrity = errors.New("stored evidence failed integrity verification")
 
 // RecordMeta is non-sensitive catalog metadata about a record.
 type RecordMeta struct {
+	// Source is where the envelope was read from (local or archive).
+	Source         string
 	EvidenceID     string
 	Target         string
 	Kind           string
@@ -489,6 +657,12 @@ func (t *Tx) RawRecord(evidenceID string) (*contract.ProducerRecord, RecordMeta,
 	if !found {
 		return nil, RecordMeta{}, os.ErrNotExist
 	}
+	if entry.ExpiredAt != nil {
+		return nil, RecordMeta{}, ErrExpired
+	}
+	if entry.EvictedAt != nil {
+		return nil, RecordMeta{}, ErrEvicted
+	}
 	plain, err := seal.OpenBytes(t.s.key, envelopeContext(evidenceID), entry.Envelope, MaxEnvelopeBytes)
 	if err != nil {
 		return nil, RecordMeta{}, fmt.Errorf("%w: envelope: %v", ErrIntegrity, err)
@@ -510,13 +684,91 @@ func (t *Tx) RawRecord(evidenceID string) (*contract.ProducerRecord, RecordMeta,
 	return &rec, meta, nil
 }
 
-// RawRecord is the non-transactional form of Tx.RawRecord.
+// RecordEnvelope returns the verified plaintext envelope of a committed
+// record: the exact canonical bytes committed (its digest MAC is checked).
+func (t *Tx) RecordEnvelope(evidenceID string) ([]byte, error) {
+	var entry recordEntry
+	found, err := t.Get(bucketRecords, evidenceID, &entry)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, os.ErrNotExist
+	}
+	if entry.ExpiredAt != nil {
+		return nil, ErrExpired
+	}
+	if entry.EvictedAt != nil {
+		return nil, ErrEvicted
+	}
+	plain, err := seal.OpenBytes(t.s.key, envelopeContext(evidenceID), entry.Envelope, MaxEnvelopeBytes)
+	if err != nil {
+		return nil, fmt.Errorf("%w: envelope: %v", ErrIntegrity, err)
+	}
+	if t.s.MAC([]byte("record"), plain) != entry.DigestMAC {
+		return nil, fmt.Errorf("%w: envelope digest mismatch", ErrIntegrity)
+	}
+	return plain, nil
+}
+
+// RecordDigestMAC is the keyed digest of a committed record's envelope.
+func (t *Tx) RecordDigestMAC(evidenceID string) (string, bool, error) {
+	var entry recordEntry
+	found, err := t.Get(bucketRecords, evidenceID, &entry)
+	return entry.DigestMAC, found, err
+}
+
+// SetArchiveState updates a committed record's projected archive state.
+func (t *Tx) SetArchiveState(evidenceID, state string) error {
+	obs, found, err := t.Observation(evidenceID)
+	if err != nil || !found {
+		return err
+	}
+	obs.Durability.Archive = state
+	return t.Put(bucketObservations, evidenceID, obs)
+}
+
+// RawRecord is the non-transactional form of Tx.RawRecord. An evicted
+// record is read from the archive (outside any transaction) and verified
+// against the catalog's digest MAC; meta.Source says which.
 func (s *Store) RawRecord(evidenceID string) (rec *contract.ProducerRecord, meta RecordMeta, err error) {
+	var entry recordEntry
 	err = s.View(func(tx *Tx) error {
 		rec, meta, err = tx.RawRecord(evidenceID)
+		if errors.Is(err, ErrEvicted) {
+			_, err = tx.Get(bucketRecords, evidenceID, &entry)
+			if err == nil {
+				err = ErrEvicted
+			}
+		}
 		return err
 	})
-	return rec, meta, err
+	if err == nil {
+		meta.Source = SourceLocal
+		return rec, meta, nil
+	}
+	if errors.Is(err, ErrEvicted) {
+		rec, err = s.coldRecord(entry)
+	}
+	if err != nil {
+		if !fallbackToPreserved(err) {
+			return nil, RecordMeta{}, err
+		}
+		prec, _, perr := s.preservedRecord(evidenceID)
+		if perr != nil {
+			return nil, RecordMeta{}, err
+		}
+		meta = RecordMeta{EvidenceID: evidenceID, Target: prec.Identity.Target, Kind: prec.Kind, ObservedAt: prec.ObservedAt, Source: SourcePreserved}
+		for _, b := range prec.Blobs {
+			meta.Parts = append(meta.Parts, b.Part)
+		}
+		return prec, meta, nil
+	}
+	meta = RecordMeta{EvidenceID: evidenceID, Target: entry.Target, Kind: entry.Kind, ObservedAt: entry.ObservedAt, LocalDurableAt: entry.LocalDurableAt, JournalSeq: entry.JournalSeq, Source: SourceArchive}
+	for _, b := range entry.Blobs {
+		meta.Parts = append(meta.Parts, b.Part)
+	}
+	return rec, meta, nil
 }
 
 // BodyReader streams a decrypted blob and verifies its digest and size at
@@ -524,14 +776,33 @@ func (s *Store) RawRecord(evidenceID string) (rec *contract.ProducerRecord, meta
 // callers can abort rather than present unverified bytes as complete.
 type BodyReader struct {
 	f        *os.File
+	release  func()
 	r        *seal.Reader
 	sha      string
 	size     int64
 	Size     int64
 	verified bool
+	// Source is where the bytes come from (local or archive).
+	Source string
+	// cold reads (archive): the stream, its own digest and count.
+	cold      io.ReadCloser
+	coldHash  hash.Hash
+	coldCount int64
 }
 
 func (b *BodyReader) Read(p []byte) (int, error) {
+	if b.cold != nil {
+		n, err := b.cold.Read(p)
+		b.coldHash.Write(p[:n])
+		b.coldCount += int64(n)
+		if err == io.EOF {
+			if b.coldCount != b.size || subtle.ConstantTimeCompare([]byte(hex.EncodeToString(b.coldHash.Sum(nil))), []byte(b.sha)) != 1 {
+				return n, fmt.Errorf("%w: archived body digest mismatch", ErrIntegrity)
+			}
+			b.verified = true
+		}
+		return n, err
+	}
 	n, err := b.r.Read(p)
 	if err == io.EOF {
 		if b.r.Size() != b.size || subtle.ConstantTimeCompare([]byte(b.r.Digest()), []byte(b.sha)) != 1 {
@@ -549,18 +820,79 @@ func (b *BodyReader) Read(p []byte) (int, error) {
 // Verified reports whether the full body was read and verified.
 func (b *BodyReader) Verified() bool { return b.verified }
 
-// Close releases the file.
-func (b *BodyReader) Close() error { return b.f.Close() }
+// Close releases the file and its reader lease.
+func (b *BodyReader) Close() error {
+	if b.release != nil {
+		b.release()
+	}
+	if b.cold != nil {
+		return b.cold.Close()
+	}
+	if b.f == nil {
+		return nil // a body stored in the catalog
+	}
+	return b.f.Close()
+}
+
+// catalogBody returns a blob's sealed bytes when the catalog holds them
+// (nil for a blob file).
+func (s *Store) catalogBody(blobID string) ([]byte, error) {
+	var sealed []byte
+	err := s.View(func(tx *Tx) error {
+		if raw := tx.GetRaw(bucketBodies, blobID); raw != nil {
+			sealed = append([]byte(nil), raw...)
+		}
+		return nil
+	})
+	return sealed, err
+}
 
 // OpenBody opens one committed body part for verified streaming.
 func (s *Store) OpenBody(evidenceID, part string) (*BodyReader, error) {
-	rec, _, err := s.RawRecord(evidenceID)
+	rec, meta, err := s.RawRecord(evidenceID)
 	if err != nil {
 		return nil, err
 	}
+	if meta.Source == SourcePreserved {
+		return s.preservedBody(evidenceID, part, rec)
+	}
+	b, err := s.openBody(evidenceID, part, rec)
+	if err != nil && fallbackToPreserved(err) && s.preserved != nil {
+		if pb, perr := s.preservedBody(evidenceID, part, rec); perr == nil {
+			return pb, nil
+		}
+	}
+	return b, err
+}
+
+// preservedBody opens a part from the record's preserved copy.
+func (s *Store) preservedBody(evidenceID, part string, rec *contract.ProducerRecord) (*BodyReader, error) {
+	var expected *contract.BlobRef
+	for i := range rec.Blobs {
+		if rec.Blobs[i].Part == part {
+			expected = &rec.Blobs[i]
+		}
+	}
+	if expected == nil {
+		return nil, os.ErrNotExist
+	}
+	if s.preserved == nil {
+		return nil, fmt.Errorf("%w: no preserved copy", ErrCopyMissing)
+	}
+	r, err := s.preserved.OpenPart(context.Background(), evidenceID, part)
+	if err != nil {
+		return nil, err
+	}
+	return &BodyReader{cold: r, coldHash: sha256.New(), sha: expected.SHA256, size: expected.Size, Size: expected.Size, Source: SourcePreserved}, nil
+}
+
+func (s *Store) openBody(evidenceID, part string, rec *contract.ProducerRecord) (*BodyReader, error) {
 	var entry recordEntry
 	if err := s.View(func(tx *Tx) error { _, err := tx.Get(bucketRecords, evidenceID, &entry); return err }); err != nil {
 		return nil, err
+	}
+	if entry.EvictedAt != nil {
+		return s.coldBody(evidenceID, part, rec)
 	}
 	var blobID string
 	for _, b := range entry.Blobs {
@@ -577,16 +909,75 @@ func (s *Store) OpenBody(evidenceID, part string) (*BodyReader, error) {
 	if blobID == "" || expected == nil {
 		return nil, os.ErrNotExist
 	}
+	release := s.leases.reading(blobID)
+	if sealed, err := s.catalogBody(blobID); err != nil {
+		release()
+		return nil, err
+	} else if sealed != nil {
+		r, err := seal.Open(bytes.NewReader(sealed), s.key, blobContext(evidenceID, part))
+		if err != nil {
+			release()
+			return nil, fmt.Errorf("%w: %v", ErrIntegrity, err)
+		}
+		return &BodyReader{release: release, r: r, sha: expected.SHA256, size: expected.Size, Size: expected.Size, Source: SourceLocal}, nil
+	}
 	f, err := os.Open(s.blobPath(blobID))
+	if errors.Is(err, os.ErrNotExist) {
+		release()
+		// The record may have been expired or evicted after it was looked
+		// up; otherwise its only copy is missing.
+		var now recordEntry
+		if verr := s.View(func(tx *Tx) error { _, err := tx.Get(bucketRecords, evidenceID, &now); return err }); verr == nil {
+			switch {
+			case now.ExpiredAt != nil:
+				return nil, ErrExpired
+			case now.EvictedAt != nil:
+				return s.coldBody(evidenceID, part, rec)
+			}
+		}
+		return nil, fmt.Errorf("%w: the local blob file is missing", ErrCopyMissing)
+	}
 	if err != nil {
+		release()
 		return nil, fmt.Errorf("%w: blob file: %v", ErrIntegrity, err)
 	}
 	r, err := seal.Open(f, s.key, blobContext(evidenceID, part))
 	if err != nil {
+		release()
 		f.Close()
 		return nil, fmt.Errorf("%w: %v", ErrIntegrity, err)
 	}
-	return &BodyReader{f: f, r: r, sha: expected.SHA256, size: expected.Size, Size: expected.Size}, nil
+	return &BodyReader{f: f, release: release, r: r, sha: expected.SHA256, size: expected.Size, Size: expected.Size, Source: SourceLocal}, nil
+}
+
+// coldBody opens an evicted record's part from the archive, verified
+// against the record's own digest and size at EOF.
+func (s *Store) coldBody(evidenceID, part string, rec *contract.ProducerRecord) (*BodyReader, error) {
+	var expected *contract.BlobRef
+	for i := range rec.Blobs {
+		if rec.Blobs[i].Part == part {
+			expected = &rec.Blobs[i]
+		}
+	}
+	if expected == nil {
+		return nil, os.ErrNotExist
+	}
+	if s.cold == nil {
+		return nil, fmt.Errorf("%w: the record was evicted and no archive is configured", ErrCopyMissing)
+	}
+	r, err := s.cold.OpenPart(context.Background(), evidenceID, part)
+	if err != nil {
+		return nil, err
+	}
+	return &BodyReader{cold: r, coldHash: sha256.New(), sha: expected.SHA256, size: expected.Size, Size: expected.Size, Source: SourceArchive}, nil
+}
+
+func (s *Store) localCopy(evidenceID string) (present bool, evictedAt *time.Time, err error) {
+	err = s.View(func(tx *Tx) error {
+		present, evictedAt, err = tx.LocalCopy(evidenceID)
+		return err
+	})
+	return present, evictedAt, err
 }
 
 // VerifyRecord authenticates the envelope and every body of a record.
@@ -671,24 +1062,6 @@ func (s *Store) QueryObservations(q ObservationScan) (out []contract.Observation
 	return out, next, scanned, err
 }
 
-// forEachFrom scans keys with prefix starting at (inclusive) from.
-func (t *Tx) forEachFrom(bucket, prefix, from string, fn func(string, []byte) error) error {
-	b, _ := t.bucket(bucket, false)
-	if b == nil {
-		return nil
-	}
-	c := b.Cursor()
-	for k, v := c.Seek([]byte(from)); k != nil && strings.HasPrefix(string(k), prefix); k, v = c.Next() {
-		if err := fn(string(k), v); err != nil {
-			if errors.Is(err, ErrStop) {
-				return nil
-			}
-			return err
-		}
-	}
-	return nil
-}
-
 func syncDir(dir string) error {
 	d, err := os.Open(dir)
 	if err != nil {
@@ -715,6 +1088,12 @@ func (t *Tx) BlobPrefix(evidenceID, part string, max int) ([]byte, error) {
 		if found, err := t.Get(bucketRecords, evidenceID, &entry); err != nil {
 			return nil, err
 		} else if found {
+			if entry.ExpiredAt != nil {
+				return nil, ErrExpired
+			}
+			if entry.EvictedAt != nil {
+				return nil, ErrEvicted
+			}
 			for _, b := range entry.Blobs {
 				if b.Part == part {
 					blobID = b.BlobID
@@ -725,12 +1104,19 @@ func (t *Tx) BlobPrefix(evidenceID, part string, max int) ([]byte, error) {
 	if blobID == "" {
 		return nil, os.ErrNotExist
 	}
-	f, err := os.Open(t.s.blobPath(blobID))
-	if err != nil {
-		return nil, fmt.Errorf("%w: blob file: %v", ErrIntegrity, err)
+	defer t.s.leases.reading(blobID)()
+	var src io.Reader
+	if sealed := t.GetRaw(bucketBodies, blobID); sealed != nil {
+		src = bytes.NewReader(append([]byte(nil), sealed...))
+	} else {
+		f, err := os.Open(t.s.blobPath(blobID))
+		if err != nil {
+			return nil, fmt.Errorf("%w: blob file: %v", ErrIntegrity, err)
+		}
+		defer f.Close()
+		src = f
 	}
-	defer f.Close()
-	r, err := seal.Open(f, t.s.key, blobContext(evidenceID, part))
+	r, err := seal.Open(src, t.s.key, blobContext(evidenceID, part))
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrIntegrity, err)
 	}
@@ -741,13 +1127,22 @@ func (t *Tx) BlobPrefix(evidenceID, part string, max int) ([]byte, error) {
 	return buf, nil
 }
 
-// BodyPrefix is BlobPrefix outside a transaction.
+// BodyPrefix is BlobPrefix outside a transaction; an evicted record's
+// prefix is read from the archive (authenticated frame by frame).
 func (s *Store) BodyPrefix(evidenceID, part string, max int) (out []byte, err error) {
 	err = s.View(func(tx *Tx) error {
 		out, err = tx.BlobPrefix(evidenceID, part, max)
 		return err
 	})
-	return out, err
+	if !errors.Is(err, ErrEvicted) {
+		return out, err
+	}
+	body, err := s.OpenBody(evidenceID, part)
+	if err != nil {
+		return nil, err
+	}
+	defer body.Close()
+	return io.ReadAll(io.LimitReader(body, int64(max)))
 }
 
 // AllProducerEpochs lists every registered producer epoch.

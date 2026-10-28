@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 
-	"go.etcd.io/bbolt"
-
 	"github.com/drost-ai/sentry/internal/contract"
 )
 
@@ -17,11 +15,7 @@ const metaJournalFloor = "journal_floor"
 // transaction. The event becomes visible exactly when the transaction (and
 // therefore the state change it describes) commits.
 func (t *Tx) AppendEvent(e contract.Event) (contract.Event, error) {
-	b, err := t.bucket(bucketJournal, true)
-	if err != nil {
-		return e, err
-	}
-	seq, err := b.NextSequence()
+	seq, err := t.NextSequence(bucketJournal)
 	if err != nil {
 		return e, err
 	}
@@ -33,12 +27,12 @@ func (t *Tx) AppendEvent(e contract.Event) (contract.Event, error) {
 	if err != nil {
 		return e, err
 	}
-	if err := b.Put([]byte(seqKey(seq)), data); err != nil {
+	if err := t.PutRaw(bucketJournal, seqKey(seq), data); err != nil {
 		return e, err
 	}
 	t.appended = true
 	if t.s.retention > 0 {
-		if err := t.pruneJournal(b, seq); err != nil {
+		if err := t.pruneJournal(seq); err != nil {
 			return e, err
 		}
 	}
@@ -47,11 +41,11 @@ func (t *Tx) AppendEvent(e contract.Event) (contract.Event, error) {
 
 // pruneJournal keeps at most retention events, raising the floor. Pruning is
 // bounded per append so a transaction never does unbounded work.
-func (t *Tx) pruneJournal(b *bbolt.Bucket, head uint64) error {
-	floor := floorOf(t.tx)
+func (t *Tx) pruneJournal(head uint64) error {
+	_, floor := t.Head()
 	for removed := 0; head-floor > t.s.retention && removed < 64; removed++ {
 		floor++
-		if err := b.Delete([]byte(seqKey(floor))); err != nil {
+		if err := t.Delete(bucketJournal, seqKey(floor)); err != nil {
 			return err
 		}
 	}
@@ -60,26 +54,14 @@ func (t *Tx) pruneJournal(b *bbolt.Bucket, head uint64) error {
 	return t.PutRaw(bucketMeta, metaJournalFloor, v[:])
 }
 
-func headOf(tx *bbolt.Tx) uint64 {
-	if b := tx.Bucket([]byte(bucketJournal)); b != nil {
-		return b.Sequence()
+// Head returns the last journal sequence and the pruning floor (events
+// with seq <= floor are gone).
+func (t *Tx) Head() (head, floor uint64) {
+	if v := t.GetRaw(bucketMeta, metaJournalFloor); len(v) == 8 {
+		floor = binary.BigEndian.Uint64(v)
 	}
-	return 0
+	return t.Sequence(bucketJournal), floor
 }
-
-// floorOf returns the highest pruned sequence (events with seq <= floor are
-// gone).
-func floorOf(tx *bbolt.Tx) uint64 {
-	if b := tx.Bucket([]byte(bucketMeta)); b != nil {
-		if v := b.Get([]byte(metaJournalFloor)); len(v) == 8 {
-			return binary.BigEndian.Uint64(v)
-		}
-	}
-	return 0
-}
-
-// Head returns the last journal sequence and the pruning floor.
-func (t *Tx) Head() (head, floor uint64) { return headOf(t.tx), floorOf(t.tx) }
 
 // ErrCursorExpired means the requested position was pruned.
 var ErrCursorExpired = errors.New("journal position has been pruned")
@@ -91,8 +73,9 @@ var ErrCursorAhead = errors.New("journal position is beyond the head")
 // keep, scanning at most scanLimit events. It returns the sequence of the
 // last scanned event so callers can advance past filtered-out events.
 func (s *Store) ReadEvents(after uint64, limit, scanLimit int, keep func(*contract.Event) bool) (events []contract.Event, lastScanned, head, floor uint64, err error) {
-	err = s.db.View(func(tx *bbolt.Tx) error {
-		head, floor = headOf(tx), floorOf(tx)
+	err = s.view(func(tx *Tx) error {
+		events = nil
+		head, floor = tx.Head()
 		lastScanned = after
 		if after < floor {
 			return ErrCursorExpired
@@ -100,13 +83,8 @@ func (s *Store) ReadEvents(after uint64, limit, scanLimit int, keep func(*contra
 		if after > head {
 			return ErrCursorAhead
 		}
-		b := tx.Bucket([]byte(bucketJournal))
-		if b == nil {
-			return nil
-		}
-		c := b.Cursor()
 		scanned := 0
-		for k, v := c.Seek([]byte(seqKey(after + 1))); k != nil; k, v = c.Next() {
+		return tx.forEachFrom(bucketJournal, "", seqKey(after+1), func(_ string, v []byte) error {
 			var e contract.Event
 			if err := json.Unmarshal(v, &e); err != nil {
 				return err
@@ -116,14 +94,14 @@ func (s *Store) ReadEvents(after uint64, limit, scanLimit int, keep func(*contra
 			if keep == nil || keep(&e) {
 				events = append(events, e)
 				if len(events) == limit {
-					break
+					return ErrStop
 				}
 			}
 			if scanned >= scanLimit {
-				break
+				return ErrStop
 			}
-		}
-		return nil
+			return nil
+		})
 	})
 	return events, lastScanned, head, floor, err
 }
@@ -131,7 +109,7 @@ func (s *Store) ReadEvents(after uint64, limit, scanLimit int, keep func(*contra
 // JournalHead returns the current head sequence.
 func (s *Store) JournalHead() uint64 {
 	var head uint64
-	_ = s.db.View(func(tx *bbolt.Tx) error { head = headOf(tx); return nil })
+	_ = s.view(func(tx *Tx) error { head, _ = tx.Head(); return nil })
 	return head
 }
 

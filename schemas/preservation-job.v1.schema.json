@@ -1,0 +1,129 @@
+{
+  "$defs": {
+    "PreservationJob": {
+      "additionalProperties": false,
+      "properties": {
+        "action_id": {
+          "pattern": "^ac_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "completed_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "created_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "format": {
+          "enum": [
+            "drost.sentry.preservation-job.v1"
+          ],
+          "type": "string"
+        },
+        "incident_id": {
+          "pattern": "^in_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "incident_revision": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "job_id": {
+          "pattern": "^pv_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "open_transactions": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "policy_revision": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reason": {
+          "maxLength": 256,
+          "type": "string"
+        },
+        "records": {
+          "items": {
+            "$ref": "#/$defs/PreservedRecord"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
+        "requester": {
+          "pattern": "^pr_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "running",
+            "complete",
+            "incomplete"
+          ],
+          "type": "string"
+        },
+        "target": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "created_at",
+        "format",
+        "job_id",
+        "open_transactions",
+        "policy_revision",
+        "reason",
+        "records",
+        "requester",
+        "state",
+        "target"
+      ],
+      "type": "object"
+    },
+    "PreservedRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "evidence_id": {
+          "pattern": "^ev1_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "reason": {
+          "maxLength": 256,
+          "type": "string"
+        },
+        "segment_id": {
+          "pattern": "^sg_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "local",
+            "archive",
+            "preserved"
+          ],
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "pending",
+            "preserved",
+            "missing",
+            "unpreservable"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "evidence_id",
+        "state"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:drost:sentry:schema:preservation-job.v1",
+  "$ref": "#/$defs/PreservationJob",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

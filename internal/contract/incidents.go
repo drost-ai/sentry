@@ -82,7 +82,7 @@ type IncidentRevision struct {
 	Uncertainties    []string       `json:"uncertainties" schema:"maxItems=16;itemMaxLength=96"`
 	UnavailablePlane []string       `json:"unavailable_planes" schema:"maxItems=8;itemMaxLength=32"`
 	Timing           IncidentTiming `json:"timing"`
-	Archive          string         `json:"archive" schema:"enum=local_only"`
+	Archive          string         `json:"archive" schema:"enum=local_only|pending|remote_committed|overdue|confirmed_lost"`
 	Digest           string         `json:"digest" schema:"pattern=^[0-9a-f]{64}$"`
 }
 
@@ -256,7 +256,7 @@ type Assessment struct {
 	Summary          string    `json:"summary" schema:"maxLength=4096"`
 	AgentName        string    `json:"agent_name" schema:"maxLength=64"`
 	AgentVersion     string    `json:"agent_version" schema:"maxLength=32"`
-	ArchiveAtSubmit  string    `json:"archive_state_at_submission" schema:"enum=local_only"`
+	ArchiveAtSubmit  string    `json:"archive_state_at_submission" schema:"enum=local_only|pending|remote_committed|overdue|confirmed_lost"`
 	RecordedAt       time.Time `json:"recorded_at"`
 	ClaimNotice      string    `json:"claim_notice" schema:"maxLength=256"`
 }

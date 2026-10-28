@@ -2,6 +2,7 @@ package action
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/netip"
@@ -84,6 +85,31 @@ func computeImpact(tx *store.Tx, cfg contract.TargetConfig, in impactInput, now 
 			return store.ErrStop
 		}
 		rec, _, err := tx.RawRecord(obs.EvidenceID)
+		if errors.Is(err, store.ErrEvicted) {
+			// The record's bytes were evicted to the archive, which a
+			// transaction cannot read: its outcome is unknown, so it
+			// counts as matched and indeterminate (a wider impact
+			// estimate, never a narrower one).
+			prev.Baseline.Considered++
+			prev.Baseline.Indeterminate++
+			prev.Baseline.Matched++
+			if obs.ObservedAt.After(newest) {
+				newest = obs.ObservedAt
+			}
+			for _, id := range obs.HTTP.RouteIDs {
+				ri := routeTotals[id]
+				if ri == nil {
+					ri = &contract.RouteImpact{RouteID: id}
+					routeTotals[id] = ri
+				}
+				ri.Total++
+				ri.Matched++
+			}
+			if obs.Source != nil {
+				sources[obs.Source.Key] = true
+			}
+			return nil
+		}
 		if err != nil {
 			return err
 		}

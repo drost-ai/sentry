@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -11,9 +12,11 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/drost-ai/sentry/internal/cli"
+	"github.com/drost-ai/sentry/internal/migrate"
 	"github.com/drost-ai/sentry/internal/platform"
 )
 
@@ -22,6 +25,12 @@ func main() {
 		{Name: "serve", Summary: "run the platform API and background services", Run: serve},
 		{Name: "check-config", Summary: "validate a platform configuration file", Run: checkConfig},
 		{Name: "recover-admin", Summary: "replace the admin credential (platform must be stopped)", Run: recoverAdmin},
+		{Name: "migrate-catalog", Summary: "create or upgrade the PostgreSQL catalog schema as the schema owner", Run: migrateCatalog},
+		{Name: "migrate-plan", Summary: "plan a copy migration of a stopped bbolt platform into a separate PostgreSQL destination", Run: migratePlan},
+		{Name: "migrate-apply", Summary: "apply a migration plan (the source is never modified)", Run: migrateApply},
+		{Name: "restore", Summary: "restore a backup into new, empty state and fence it", Run: restore},
+		{Name: "init-archive-keys", Summary: "create the local archive and preservation key rings the configuration names (existing rings are kept)", Run: initArchiveKeys},
+		{Name: "preflight", Summary: "check the catalog, archive bucket and key providers of a stopped installation (writes nothing)", Run: preflight},
 	})
 }
 
@@ -87,4 +96,127 @@ func recoverAdmin(args []string, stdout, _ io.Writer) error {
 	}
 	_, err = fmt.Fprintln(stdout, "admin credential replaced; the previous admin token no longer authenticates")
 	return err
+}
+
+func migrateCatalog(args []string, stdout, _ io.Writer) error {
+	flags, path, _ := configFlag("migrate-catalog", args)
+	ownerDSN := flags.String("owner-dsn-file", "", "owner-only file with the schema owner's PostgreSQL connection string")
+	runtimeRole := flags.String("runtime-role", "", "PostgreSQL role the platform runs as (granted data access only)")
+	if err := flags.Parse(args); err != nil {
+		return fmt.Errorf("%w: %v", cli.ErrUsage, err)
+	}
+	if *ownerDSN == "" || *runtimeRole == "" {
+		return fmt.Errorf("%w: -owner-dsn-file and -runtime-role are required", cli.ErrUsage)
+	}
+	cfg, err := platform.LoadConfig(*path)
+	if err != nil {
+		return err
+	}
+	rep, err := platform.MigrateCatalog(cfg, *ownerDSN, *runtimeRole)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(stdout, "catalog schema %s at version %d (applied %v)\n", rep.Schema, rep.To, rep.Applied)
+	return err
+}
+
+func writeJSON(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
+}
+
+func migratePlan(args []string, stdout, _ io.Writer) error {
+	flags := flag.NewFlagSet("migrate-plan", flag.ContinueOnError)
+	src := flags.String("config", "", "source platform configuration (bbolt catalog; the platform must be stopped)")
+	dst := flags.String("to", "", "destination platform configuration (postgresql catalog, separate state directory)")
+	out := flags.String("out", "", "plan file to write")
+	if err := flags.Parse(args); err != nil {
+		return fmt.Errorf("%w: %v", cli.ErrUsage, err)
+	}
+	if *src == "" || *dst == "" || *out == "" {
+		return fmt.Errorf("%w: -config, -to and -out are required", cli.ErrUsage)
+	}
+	plan, err := platform.PlanMigration(context.Background(), *src, *dst)
+	if err != nil {
+		return err
+	}
+	if err := migrate.WritePlan(*out, plan); err != nil {
+		return err
+	}
+	if err := writeJSON(stdout, plan); err != nil {
+		return err
+	}
+	if plan.State != "applicable" {
+		return fmt.Errorf("the migration plan was refused")
+	}
+	return nil
+}
+
+func migrateApply(args []string, stdout, _ io.Writer) error {
+	flags := flag.NewFlagSet("migrate-apply", flag.ContinueOnError)
+	planPath := flags.String("plan", "", "migration plan file")
+	if err := flags.Parse(args); err != nil {
+		return fmt.Errorf("%w: %v", cli.ErrUsage, err)
+	}
+	if *planPath == "" {
+		return fmt.Errorf("%w: -plan is required", cli.ErrUsage)
+	}
+	rep, err := platform.ApplyMigration(context.Background(), *planPath)
+	if werr := writeJSON(stdout, rep); werr != nil && err == nil {
+		err = werr
+	}
+	return err
+}
+
+func restore(args []string, stdout, _ io.Writer) error {
+	flags, path, _ := configFlag("restore", args)
+	backup := flags.String("backup", "", "backup directory (with manifest.json)")
+	if err := flags.Parse(args); err != nil {
+		return fmt.Errorf("%w: %v", cli.ErrUsage, err)
+	}
+	if *path == "" || *backup == "" {
+		return fmt.Errorf("%w: -config and -backup are required", cli.ErrUsage)
+	}
+	rep, err := platform.Restore(context.Background(), *backup, *path)
+	if werr := writeJSON(stdout, rep); werr != nil && err == nil {
+		err = werr
+	}
+	return err
+}
+
+func initArchiveKeys(args []string, stdout, _ io.Writer) error {
+	flags, path, _ := configFlag("init-archive-keys", args)
+	if err := flags.Parse(args); err != nil {
+		return fmt.Errorf("%w: %v", cli.ErrUsage, err)
+	}
+	cfg, err := platform.LoadConfig(*path)
+	if err != nil {
+		return err
+	}
+	refs, err := platform.InitArchiveKeys(cfg)
+	if err != nil {
+		return err
+	}
+	if len(refs) == 0 {
+		refs = []string{"no local key rings configured"}
+	}
+	_, err = fmt.Fprintln(stdout, strings.Join(refs, "; "))
+	return err
+}
+
+func preflight(args []string, stdout, _ io.Writer) error {
+	flags, path, _ := configFlag("preflight", args)
+	if err := flags.Parse(args); err != nil {
+		return fmt.Errorf("%w: %v", cli.ErrUsage, err)
+	}
+	cfg, err := platform.LoadConfig(*path)
+	if err != nil {
+		return err
+	}
+	rep := platform.Preflight(cfg)
+	if err := writeJSON(stdout, rep); err != nil {
+		return err
+	}
+	return rep.Err()
 }

@@ -382,9 +382,17 @@
     "GrantConstraints": {
       "additionalProperties": false,
       "properties": {
+        "allow_archive_overdue": {
+          "type": "boolean"
+        },
         "max_actions_per_hour": {
           "maximum": 1000,
           "minimum": 0,
+          "type": "integer"
+        },
+        "max_archive_pending_seconds": {
+          "maximum": 604800,
+          "minimum": 1,
           "type": "integer"
         },
         "max_benign_label_matches": {
@@ -440,6 +448,9 @@
             "allow"
           ],
           "type": "string"
+        },
+        "require_complete_capture": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -524,7 +535,8 @@
             "producer",
             "executor",
             "reader",
-            "defender"
+            "defender",
+            "custodian"
           ],
           "type": "string"
         },

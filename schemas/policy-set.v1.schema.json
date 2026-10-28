@@ -315,6 +315,10 @@
         "protected": {
           "$ref": "#/$defs/ProtectedScope"
         },
+        "restore_incarnation": {
+          "maxLength": 64,
+          "type": "string"
+        },
         "server_time": {
           "format": "date-time",
           "type": "string"

@@ -354,5 +354,5 @@ type TransactionView struct {
 	OpenDurableAt   *time.Time        `json:"open_durable_at,omitempty"`
 	FinalizedAt     *time.Time        `json:"finalized_at,omitempty"`
 	Parts           []TransactionPart `json:"parts" schema:"maxItems=4"`
-	Archive         string            `json:"archive" schema:"enum=local_only"`
+	Archive         string            `json:"archive" schema:"enum=local_only|pending|remote_committed|overdue|confirmed_lost"`
 }

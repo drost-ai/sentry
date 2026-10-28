@@ -99,6 +99,12 @@ func (p *Profile) PlatformConfig() map[string]any {
 		cfg["allow_non_loopback_listen"] = true
 		cfg["admin_allow_non_loopback"] = true
 	}
+	if c := p.platformCatalogConfig(); c != nil {
+		cfg["catalog"] = c
+	}
+	if a := p.platformArchiveConfig(); a != nil {
+		cfg["archive"] = a
+	}
 	if e := p.edge(); e != nil {
 		if e.TLS != nil {
 			cfg["probe_ca_file"] = "../secrets/platform/edge-ca.pem"
@@ -168,7 +174,11 @@ type Plan struct {
 	// the reviewed plan shows every service, privilege, mount and port.
 	ComposeManifest json.RawMessage `json:"compose_manifest,omitempty"`
 	// Edge (v2 profiles) is the edge posture the plan installs.
-	Edge        *EdgePlan         `json:"edge,omitempty"`
+	Edge *EdgePlan `json:"edge,omitempty"`
+	// Catalog is the catalog backend and its secret references.
+	Catalog *CatalogPlan `json:"catalog"`
+	// Archive (E03) is the archive and key provider references.
+	Archive     *ArchivePlan      `json:"archive,omitempty"`
 	StateDir    string            `json:"state_dir"`
 	Resources   []PlannedResource `json:"resources"`
 	Processes   []PlannedProcess  `json:"processes"`
@@ -229,7 +239,7 @@ func BuildPlan(p *Profile) (*Plan, error) {
 		return nil, err
 	}
 	plan := &Plan{Format: PlanFormat, Installation: p.Installation, Mode: p.Mode, Profile: p.Path(), ProfileDigest: p.Digest(),
-		Binaries: map[string]string{}, StateDir: p.Layout().Root}
+		Binaries: map[string]string{}, StateDir: p.Layout().Root, Catalog: p.catalogPlan(), Archive: p.archivePlan()}
 	if p.Mode == ModeNative {
 		for _, b := range Binaries {
 			d, err := fileDigest(filepath.Join(p.Bins(), b))
@@ -405,6 +415,9 @@ func Apply(p *Profile, reviewed *Plan, out io.Writer) (*Plan, error) {
 	if reviewed != nil && reviewed.Digest != plan.Digest {
 		return nil, ErrPlanDrift
 	}
+	if err := errors.Join(p.catalogPreflight(), p.archivePreflight()); err != nil {
+		return nil, fmt.Errorf("%w (nothing was changed)", err)
+	}
 	if p.Mode == ModeNative {
 		checks := []struct {
 			bin string
@@ -452,6 +465,9 @@ func Apply(p *Profile, reviewed *Plan, out io.Writer) (*Plan, error) {
 			return nil, err
 		}
 	}
+	if err := p.preparePostgres(created); err != nil {
+		return nil, err
+	}
 	keys := []struct{ path, purpose string }{
 		{filepath.Join(l.SecretsPlatform, "platform.key"), "platform-evidence"},
 		{filepath.Join(l.SecretsGateway, "spool.key"), "gateway-spool"},
@@ -462,6 +478,16 @@ func Apply(p *Profile, reviewed *Plan, out io.Writer) (*Plan, error) {
 	}
 	for _, g := range p.extraGateways() {
 		keys = append(keys, struct{ path, purpose string }{filepath.Join(l.gatewaySecrets(g.Producer), "spool.key"), "gateway-spool"})
+	}
+	// Local archive and preservation key rings: the first key of a ring
+	// that has none (rotation adds the next one; none is ever replaced).
+	for _, ring := range p.localRings() {
+		if entries, _ := filepath.Glob(filepath.Join(ring, "archive-*.key")); len(entries) == 0 {
+			if err := os.MkdirAll(ring, 0o700); err != nil {
+				return nil, err
+			}
+			keys = append(keys, struct{ path, purpose string }{filepath.Join(ring, "archive-1.key"), "archive-key-ring"})
+		}
 	}
 	for _, k := range keys {
 		if _, err := os.Stat(k.path); errors.Is(err, os.ErrNotExist) {
@@ -530,6 +556,12 @@ func Apply(p *Profile, reviewed *Plan, out io.Writer) (*Plan, error) {
 		} else {
 			fmt.Fprintf(out, "  updated config %s\n", path)
 		}
+	}
+	if err := p.migrateCatalog(out); err != nil {
+		return nil, err
+	}
+	if err := p.prepareArchive(out); err != nil {
+		return nil, err
 	}
 	if p.edge() != nil {
 		// Generated TLS material now exists: record its digests, so a later
