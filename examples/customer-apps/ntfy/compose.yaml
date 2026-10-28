@@ -1,0 +1,31 @@
+# Example customer application: ntfy, unmodified upstream image.
+# This file stands in for a customer's existing Compose project. Sentry does
+# not own it; drostctl only reads it during discovery and changes it only
+# through a separately reviewed change plan bound to this file's digest.
+# The declared user's password hash is a synthetic qualification value
+# (password "synthetic-e04-password"); replace it for any other use.
+name: ntfy-example
+
+services:
+  ntfy:
+    image: docker.io/binwiederhier/ntfy:v2.30.0@sha256:8563a39da2f5a47360618b2ab9200239c76b37f4145f6d627d9ab4368abd23f0
+    command: ["serve"]
+    restart: unless-stopped
+    environment:
+      NTFY_BASE_URL: https://ntfy.example.test:8443
+      NTFY_LISTEN_HTTP: ":8080"
+      NTFY_CACHE_FILE: /var/lib/ntfy/cache.db
+      NTFY_AUTH_FILE: /var/lib/ntfy/auth.db
+      NTFY_AUTH_DEFAULT_ACCESS: deny-all
+      NTFY_AUTH_USERS: "qual-user:$$2a$$10$$086Cfw6W3Pm9G3fsusg1UO91KYZrvGBGQS75N5I.8Zq16Z2zxJkiq:user"
+      NTFY_AUTH_ACCESS: "qual-user:qual-*:rw"
+      NTFY_ATTACHMENT_CACHE_DIR: /var/lib/ntfy/attachments
+      NTFY_ATTACHMENT_FILE_SIZE_LIMIT: 16M
+      NTFY_ENABLE_LOGIN: "true"
+    volumes:
+      - ntfy-data:/var/lib/ntfy
+    ports:
+      - "127.0.0.1:8080:8080"
+
+volumes:
+  ntfy-data:

@@ -1,0 +1,312 @@
+{
+  "format": "drost.sentry.preview-contract.v1",
+  "contract_version": "2026-10-28.1",
+  "frozen_on": "2026-10-28",
+  "baseline": {
+    "commit": "1f91e6166af95fedfd864953a66345fa769a7a16",
+    "e03_status": "E03 local engineering scope accepted at code 4598492; real AWS provider qualification (SC-17) has not run and remains a separate gate"
+  },
+  "profile": {
+    "id": "compose-preview",
+    "summary": "One Linux Docker Engine/Compose host running an existing customer web application behind an independent L4 front door and the Sentry TLS gateway, with the platform, encrypted local custody and a pre-staged operator restoration path",
+    "hosts": 1,
+    "control_plane_instances": 1,
+    "host_failure": "not survived: the front door, gateway, platform and local custody share the host; recovery from host loss is a restore from operator backups onto a new host",
+    "docker_trust": "Docker and host administrators are inside the trusted computing base; no isolation from them is claimed"
+  },
+  "host_classes": [
+    {
+      "id": "linux_host",
+      "description": "Linux installed on physical hardware or a cloud instance, Docker Engine running natively",
+      "runtime_evidence": true,
+      "support_claim": true
+    },
+    {
+      "id": "linux_vm",
+      "description": "Linux guest on a hypervisor (KVM, Hyper-V, VMware, Parallels and similar), Docker Engine running natively in the guest; reported as a VM",
+      "runtime_evidence": true,
+      "support_claim": true
+    },
+    {
+      "id": "docker_desktop_vm",
+      "description": "The Linux VM managed by Docker Desktop on macOS or Windows",
+      "runtime_evidence": true,
+      "support_claim": false
+    },
+    {
+      "id": "emulated",
+      "description": "Foreign-architecture user-space emulation (QEMU binfmt, Rosetta)",
+      "runtime_evidence": false,
+      "support_claim": false
+    },
+    {
+      "id": "cross_build",
+      "description": "Built for an architecture without being run on it",
+      "runtime_evidence": false,
+      "support_claim": false
+    }
+  ],
+  "platforms": [
+    {
+      "id": "linux-amd64",
+      "role": "primary",
+      "os": "linux",
+      "arch": "amd64",
+      "kernel_min": "5.15",
+      "docker_engine": {"min": "27.3.1", "below": "30.0.0"},
+      "compose": {"min": "2.24.2", "below": "3.0.0"},
+      "docker_mode": "rootful",
+      "cgroup": "v2",
+      "storage_drivers": ["overlay2"],
+      "address_family": "ipv4",
+      "eligible_host_classes": ["linux_host", "linux_vm"],
+      "distributions": "a distribution is claimed only after a recorded run on it; other distributions meeting these requirements are eligible but unqualified"
+    },
+    {
+      "id": "linux-arm64",
+      "role": "secondary",
+      "os": "linux",
+      "arch": "arm64",
+      "kernel_min": "5.15",
+      "docker_engine": {"min": "27.3.1", "below": "30.0.0"},
+      "compose": {"min": "2.24.2", "below": "3.0.0"},
+      "docker_mode": "rootful",
+      "cgroup": "v2",
+      "storage_drivers": ["overlay2"],
+      "address_family": "ipv4",
+      "eligible_host_classes": ["linux_host", "linux_vm"],
+      "distributions": "a distribution is claimed only after a recorded run on it; other distributions meeting these requirements are eligible but unqualified"
+    }
+  ],
+  "capacity": {
+    "min_cpus": 2,
+    "min_memory_mib": 4096,
+    "min_free_disk_gib": 20,
+    "recommended_cpus": 4,
+    "recommended_memory_mib": 8192,
+    "note": "Requirements for Sentry plus one qualification application on the host; the customer application's own needs are added. Evidence volume growth depends on traffic and retention and is the operator's capacity decision"
+  },
+  "capabilities": [
+    {"id": "deployment.verified_artifacts", "area": "deployment", "scope": "preview", "ticket": "CP-02", "note": "Versioned linux/amd64 and linux/arm64 CLI archives and OCI images, verified against an independently configured trust policy before execution or loading"},
+    {"id": "deployment.dependency_manifest", "area": "deployment", "scope": "preview", "ticket": "CP-03", "note": "Pinned dependency identities, ownership, delivery mode and component obligations; online, cache and offline acquisition with the same identities"},
+    {"id": "deployment.discovery", "area": "deployment", "scope": "preview", "ticket": "CP-04", "note": "Read-only discovery of the host, Compose projects, services, networks, published ports, TLS, storage and existing installations"},
+    {"id": "deployment.customer_profiles", "area": "deployment", "scope": "preview", "ticket": "CP-04", "note": "Typed, versioned customer profiles with secret references and owned adapter manifests; no Sentry fixture in a customer deployment"},
+    {"id": "deployment.reference_front_door", "area": "deployment", "scope": "preview", "ticket": "CP-05", "note": "Independently operated L4 TCP front door sending restricted PROXY v2 to the Sentry gateway; no HTTP parsing or normalization"},
+    {"id": "deployment.plan_prepare_cutover", "area": "deployment", "scope": "preview", "ticket": "CP-06", "note": "Reviewed plans binding every material input; checkpointed, idempotent prepare; separately authorized cutover"},
+    {"id": "deployment.app_change_plans", "area": "deployment", "scope": "preview", "ticket": "CP-06", "note": "Customer application changes only through an owner-approved change plan bound to the recorded source digest"},
+    {"id": "deployment.closed_origin_bypass", "area": "deployment", "scope": "preview", "ticket": "CP-07", "note": "Application published ports and alternate origin routes closed for the declared perimeter, checked by inspection and probes"},
+    {"id": "deployment.operator_diagnostics", "area": "deployment", "scope": "preview", "ticket": "CP-08", "note": "Human and JSON status, doctor diagnostics, metrics and privacy-safe support bundles"},
+    {"id": "deployment.upgrade_rollback", "area": "deployment", "scope": "preview", "ticket": "CP-09", "note": "N-1 to N upgrade keeping customer overrides and authority; binary rollback only between compatible formats; data restore separate"},
+    {"id": "deployment.scoped_removal", "area": "deployment", "scope": "preview", "ticket": "CP-09", "note": "Stop and uninstall remove only identified Sentry-owned runtime resources; purge is a separate reviewed operation"},
+    {"id": "deployment.emergency_restoration", "area": "deployment", "scope": "preview", "ticket": "CP-11", "platform_capability": "deployment.emergency_restoration", "note": "Operator-authorized TLS restoration path, pre-staged, usable with the gateway or platform down; coverage loss recorded outside the platform"},
+    {"id": "deployment.local_evaluation_profiles", "area": "deployment", "scope": "evaluation", "platform_capability": "deployment.compose_dev", "note": "Existing drostctl local profiles (local-profile v1/v2, native and Compose, fixture application) stay supported for local evaluation and development"},
+    {"id": "deployment.direct_tls_without_front_door", "area": "deployment", "scope": "evaluation", "note": "Clients connecting to the gateway directly have no pre-staged restoration path; local evaluation only"},
+    {"id": "deployment.l7_proxy_in_front", "area": "deployment", "scope": "evaluation", "platform_capability": "capture.trusted_l7_header", "note": "One trusted L7 proxy in front of Sentry is exercised only with a local fixture; not part of the customer preview"},
+    {"id": "deployment.customer_operated_l4", "area": "deployment", "scope": "unavailable", "note": "A customer or provider L4 load balancer in place of the reference front door needs its own adapter proposal and qualification"},
+    {"id": "deployment.private_ingress_upstream", "area": "deployment", "scope": "unqualified", "note": "Forwarding to an existing cleartext private ingress instead of the application service is eligible but not exercised in E04"},
+    {"id": "deployment.upstream_tls", "area": "deployment", "scope": "unqualified", "note": "Verified TLS from the gateway to the application exists (E02) but no E04 qualification application uses it"},
+    {"id": "deployment.docker_desktop_host", "area": "deployment", "scope": "unavailable", "note": "Docker Desktop is a development environment, not a supported customer host"},
+    {"id": "deployment.rootless_docker", "area": "deployment", "scope": "unavailable", "note": "Rootless Docker and Podman are not supported"},
+    {"id": "deployment.non_linux_host", "area": "deployment", "scope": "unavailable", "note": "Windows and macOS hosts are not supported"},
+    {"id": "deployment.multi_host", "area": "deployment", "scope": "unavailable", "note": "No multi-host, high-availability control plane or host-failure survival"},
+    {"id": "deployment.kubernetes", "area": "deployment", "scope": "unavailable", "platform_capability": "deployment.kubernetes", "note": "Kubernetes and workload containment are E06"},
+    {"id": "deployment.cloud_load_balancer", "area": "deployment", "scope": "unavailable", "note": "No cloud load balancer, CDN or managed ingress is qualified"},
+    {"id": "deployment.acme", "area": "deployment", "scope": "unavailable", "note": "No ACME, DNS or certificate issuance; the operator supplies certificate files"},
+    {"id": "deployment.official_hosted_release", "area": "deployment", "scope": "unavailable", "note": "Official hosted CI signing and attestations require an authorized hosted run; local test-key and customer-built bundles are labeled evaluation artifacts"},
+    {"id": "capture.semantic_http", "area": "capture", "scope": "preview", "platform_capability": "evidence.semantic_http", "note": "Full semantic HTTP capture with truthful completeness; no wire-exact claim, hidden body cap or sampling"},
+    {"id": "capture.tls_gateway", "area": "capture", "scope": "preview", "platform_capability": "capture.tls_direct_edge", "note": "TLS terminated by the Sentry gateway with operator-supplied certificate files, rotation and declared client-certificate requirements"},
+    {"id": "capture.http2", "area": "capture", "scope": "preview", "platform_capability": "capture.http2", "note": "HTTP/2 over TLS at the gateway"},
+    {"id": "capture.proxy_protocol_v2", "area": "capture", "scope": "preview", "platform_capability": "capture.proxy_protocol_v2", "note": "Restricted PROXY v2 from the reference front door only; socket peer and asserted source kept as distinct evidence"},
+    {"id": "capture.http_upgrade", "area": "capture", "scope": "preview", "platform_capability": "capture.http_upgrade", "note": "HTTP/1.1 Upgrade (WebSocket) relayed and both directions recorded"},
+    {"id": "capture.streaming_responses", "area": "capture", "scope": "preview", "platform_capability": "evidence.incremental_stream_segments", "note": "Long-lived streaming responses (server-sent events, newline-delimited JSON) captured as live segments"},
+    {"id": "capture.http3", "area": "capture", "scope": "unavailable", "platform_capability": "capture.http3", "note": "HTTP/3 and QUIC are not offered"},
+    {"id": "capture.h2c", "area": "capture", "scope": "unavailable", "platform_capability": "capture.h2c", "note": "Cleartext HTTP/2 is not offered"},
+    {"id": "capture.ipv6", "area": "capture", "scope": "unqualified", "platform_capability": "capture.ipv6", "note": "IPv4 only; IPv6 is parsed but not qualified"},
+    {"id": "capture.protocol_stream", "area": "capture", "scope": "unavailable", "platform_capability": "evidence.protocol_stream", "note": "No pre-parser decrypted stream or packet capture"},
+    {"id": "evidence.catalog_bbolt", "area": "evidence", "scope": "preview", "platform_capability": "evidence.local_durable", "note": "Embedded bbolt catalog on the platform host"},
+    {"id": "evidence.catalog_postgresql_owned", "area": "evidence", "scope": "preview", "platform_capability": "evidence.catalog_postgresql", "note": "PostgreSQL 17.11 run by the installation from the pinned image"},
+    {"id": "evidence.catalog_postgresql_customer", "area": "evidence", "scope": "preview", "platform_capability": "evidence.catalog_postgresql", "note": "Customer-supplied PostgreSQL 17, adopted by reference and never re-owned; non-local servers need verify-full TLS"},
+    {"id": "evidence.archive_local", "area": "evidence", "scope": "preview", "platform_capability": "evidence.archive_local", "note": "Local versioned archive on the same host; not off-host durability"},
+    {"id": "evidence.retention", "area": "evidence", "scope": "preview", "platform_capability": "evidence.retention", "note": "Opt-in custodian-applied retention policies and holds"},
+    {"id": "evidence.archive_s3", "area": "evidence", "scope": "unqualified", "platform_capability": "evidence.archive_s3", "note": "S3 archive adapter; unqualified until E03 SC-17 runs in an authorized AWS environment"},
+    {"id": "evidence.key_provider_aws_kms", "area": "evidence", "scope": "unqualified", "platform_capability": "evidence.key_provider_aws_kms", "note": "AWS KMS key provider; unqualified until E03 SC-17"},
+    {"id": "evidence.remote_archive", "area": "evidence", "scope": "unavailable", "platform_capability": "evidence.remote_archive", "note": "No qualified off-host archive"},
+    {"id": "actions.gateway_request_deny", "area": "actions", "scope": "preview", "platform_capability": "actions.gateway_request_deny", "note": "Expiring scoped deny under standing grants, verified by independent probes and the application-side effect"},
+    {"id": "actions.source_predicate", "area": "actions", "scope": "preview", "platform_capability": "actions.source_predicate", "note": "Source-scoped controls over front-door-asserted client identities"},
+    {"id": "actions.workload_containment", "area": "actions", "scope": "unavailable", "platform_capability": "actions.workload_containment", "note": "E06"},
+    {"id": "actions.interim_hold", "area": "actions", "scope": "unavailable", "platform_capability": "actions.interim_hold", "note": "No automatic hold while an agent investigates"},
+    {"id": "api.http_public", "area": "api", "scope": "preview", "platform_capability": "api.events_cursor", "note": "Public HTTP API for evidence, events, assessments, previews, actions and verification"},
+    {"id": "api.mcp_stdio", "area": "api", "scope": "preview", "ticket": "CP-10", "platform_capability": "api.mcp", "pending": true, "note": "MCP stdio bridge over the public HTTP API, one configured principal per bridge process"},
+    {"id": "api.mcp_remote", "area": "api", "scope": "unavailable", "note": "A shared remotely reachable MCP service is not offered"},
+    {"id": "telemetry.node_sensors", "area": "telemetry", "scope": "unavailable", "platform_capability": "evidence.kernel_process_flow_audit", "note": "Kernel, process, flow and audit sensors are E05"},
+    {"id": "agents.ai_reasoning", "area": "agents", "scope": "unavailable", "platform_capability": "agents.ai_reasoning", "note": "Sentry contains no model, prompt or reasoning; agents are external principals and their judgment is evaluated in E07"}
+  ],
+  "topologies": [
+    {
+      "id": "reference-l4",
+      "scope": "preview",
+      "path": ["client", "sentry-frontdoor (L4, PROXY v2)", "sentry-gateway (TLS, HTTP capture, enforcement)", "application service on its Compose network"],
+      "client_identity": "PROXY v2 source asserted by the reference front door, restricted to its address; the socket peer is kept as separate evidence",
+      "perimeter": "Only the front door publishes host ports for the application; the application and the gateway's PROXY v2 listener publish none"
+    },
+    {
+      "id": "operator-restoration",
+      "scope": "preview",
+      "path": ["client", "sentry-frontdoor (L4)", "sentry-restoration (TLS, same certificate and client-auth requirements)", "application service on its Compose network"],
+      "client_identity": "Not observed by Sentry: traffic on this path is outside capture and enforcement and is recorded as coverage loss",
+      "perimeter": "Active only under an operator activation with an expiry; never activated automatically on a capture fault"
+    },
+    {
+      "id": "direct-tls",
+      "scope": "evaluation",
+      "path": ["client", "sentry-gateway (TLS)", "application"],
+      "client_identity": "Socket peer",
+      "perimeter": "No restoration path; local evaluation profiles only"
+    },
+    {
+      "id": "customer-l4",
+      "scope": "unavailable",
+      "path": ["client", "customer or provider load balancer", "sentry-gateway"],
+      "client_identity": "Requires an adapter that restricts PROXY v2 to the customer's balancer",
+      "perimeter": "Not qualified"
+    }
+  ],
+  "protocols": {
+    "client_side": ["HTTP/1.1 over TLS", "HTTP/2 over TLS (ALPN h2)", "WebSocket over HTTP/1.1 Upgrade", "Server-sent events and other long-lived HTTP/1.1 or HTTP/2 responses"],
+    "unavailable": ["HTTP/3 and QUIC", "Cleartext HTTP/2 (h2c)", "WebSocket over HTTP/2 (RFC 8441)", "Cleartext HTTP from clients", "IPv6 (unqualified)"],
+    "tls": {"termination": "sentry-gateway (normal path) and sentry-restoration (operator path)", "min_versions": ["1.2", "1.3"], "client_auth": ["none", "request", "require"], "certificates": "Operator-supplied files referenced by path, owner-only; a labeled local qualification CA is available for evaluation only"}
+  },
+  "storage": [
+    {"id": "bbolt", "scope": "preview", "owner": "installation", "note": "Catalog file and sealed blobs under the installation's state volume"},
+    {"id": "postgresql-owned", "scope": "preview", "owner": "installation", "image": "docker.io/library/postgres:17.11-bookworm@sha256:858bb5e98eed02eb8cafbcdc007f9a65d1b613972028944a8ec2133ccaf80d27", "note": "Run by the installation's own Compose project; its volume is installation data and survives stop, rollback and uninstall"},
+    {"id": "postgresql-customer", "scope": "preview", "owner": "customer", "note": "Customer PostgreSQL 17 referenced by an owner-only DSN file; never created, migrated destructively, re-owned or removed by drostctl"},
+    {"id": "archive-local", "scope": "preview", "owner": "installation", "note": "Same-host archive directory; not off-host"},
+    {"id": "archive-s3", "scope": "unqualified", "owner": "customer", "note": "E03 SC-17 gate"}
+  ],
+  "capture_policy": {
+    "required_choice": true,
+    "values": ["availability_preferred", "capture_required"],
+    "note": "The operator chooses the gateway capture-failure policy explicitly in the profile. Neither value activates the restoration path; emergency restoration is a separate operator action"
+  },
+  "ownership": [
+    {"class": "sentry_owned", "examples": "Sentry services, networks, generated configuration, state volumes, owned PostgreSQL", "method": "Generated typed structures, ownership manifest, reviewed plans"},
+    {"class": "customer_owned", "examples": "Application, its volumes, database, ingress and existing networks", "method": "Read or reused by explicit reference; changed only by a separately reviewed change plan; never silently adopted or removed"},
+    {"class": "customer_values", "examples": "Domains, routes, upstream identity, certificates, retention, grants", "method": "Versioned profile with secret references, schema and upgrade rules"},
+    {"class": "supported_adapter", "examples": "Reference front door, application profiles", "method": "Named owner, pinned version, declared capabilities and privileges, conformance command"},
+    {"class": "unsupported", "examples": "Anything outside the matrix", "method": "Specific unsupported result before mutation, or a separately scoped adapter proposal"}
+  ],
+  "applications": [
+    {
+      "id": "gitea",
+      "name": "Gitea",
+      "project": "https://github.com/go-gitea/gitea",
+      "release": "v28.1.0",
+      "released_on": "2026-10-06",
+      "image": "docker.io/gitea/gitea:28.1.0-rootless",
+      "index_digest": "sha256:b1a90409ae9afcd5a5725404c3639da7245248848b99e35332968891290b953e",
+      "platform_digests": {
+        "linux/amd64": "sha256:a68557a8b1572e87fba119b6a9b93fa244f6cd3fa3609fb08018e197be639335",
+        "linux/arm64": "sha256:5a495e6645e37740d05348f88a90952e1d67a335bd54bb5fa1a4a5dd207a5f9e"
+      },
+      "license": "MIT",
+      "license_review": "LICENSE at tag v28.1.0 read: MIT (Copyright 2016 The Gitea Authors, 2015 The Gogs Authors). The image is Alpine 3.24.2 based and carries OS packages under their own licenses (including GPL-2.0-only, GPL-3.0-or-later and LGPL); Drost does not redistribute this image",
+      "acquisition": "direct_upstream",
+      "modified": false,
+      "service_port": 3000,
+      "behaviors": ["session_auth", "api", "upload", "download"],
+      "exercise": "Form login with CSRF token and session cookie, authenticated pages, REST API with basic or token authentication, release asset upload (multipart) and download with digest comparison, links generated from Host and scheme",
+      "example": "examples/customer-apps/gitea/compose.yaml"
+    },
+    {
+      "id": "ntfy",
+      "name": "ntfy",
+      "project": "https://github.com/binwiederhier/ntfy",
+      "release": "v2.30.0",
+      "released_on": "2026-10-12",
+      "image": "docker.io/binwiederhier/ntfy:v2.30.0",
+      "index_digest": "sha256:8563a39da2f5a47360618b2ab9200239c76b37f4145f6d627d9ab4368abd23f0",
+      "platform_digests": {
+        "linux/amd64": "sha256:fbdc720484cca95d544d50f76ad9e62d6e2f8a6912860e4afcf5210ae4764077",
+        "linux/arm64": "sha256:dd5cb099293378bb84d269975ad4f9bde5644a4af14a0d19224e4f28908fa694"
+      },
+      "license": "Apache-2.0 OR GPL-2.0-only",
+      "license_review": "Dual licensed: LICENSE (Apache-2.0) and LICENSE.GPLv2 at tag v2.30.0 read; image label org.opencontainers.image.licenses \"Apache-2.0, GPL-2.0\"; the Apache-2.0 option is the one relied on. The image is Alpine 3.24.2 based with 16 OS packages under their own licenses; Drost does not redistribute this image",
+      "acquisition": "direct_upstream",
+      "modified": false,
+      "service_port": 8080,
+      "behaviors": ["token_auth", "api", "upload", "download", "streaming", "websocket"],
+      "exercise": "Access tokens issued through the account API, publish and poll API, attachment upload and download with digest comparison, newline-delimited JSON and server-sent event subscriptions, WebSocket subscription",
+      "example": "examples/customer-apps/ntfy/compose.yaml"
+    }
+  ],
+  "required_behaviors": ["session_auth", "api", "upload", "download", "streaming"],
+  "budgets": {
+    "ready_to_verified_action_max_seconds": 1800,
+    "active_human_max_seconds": 600,
+    "independent_fresh_installs_required": 3,
+    "applications_covered_required": 2,
+    "core_source_edits_allowed": 0,
+    "undocumented_privileged_commands_allowed": 0,
+    "builder_interventions_allowed": 0,
+    "clock_starts": "environment_ready: the declared prerequisites are present and the operator holds the declared permissions",
+    "clock_stops": "verified_action: a scoped platform action reached the verified state and its effect was observed independently at the application",
+    "excluded_waits_reported": true,
+    "relaxation": "none: a run over budget is recorded as a failed run, with every wait, attempt and intervention retained",
+    "builder_rehearsals": "Builder rehearsals are engineering evidence (CP-14/CP-15) and never count as independent installs (CP-17)"
+  },
+  "prerequisites": [
+    "An eligible Linux host (platforms, capacity) with the operator able to run docker (equivalent to root on that host)",
+    "The customer application running as a Compose project on that host",
+    "TLS certificate and private key files for the application's hostname, readable only by the operator, plus a client CA file when client certificates are required",
+    "The publisher trust policy (public key and allowed artifact classes) obtained independently of the artifact download",
+    "Network access to the artifact location and the pinned upstream registries, or an offline bundle already on the host",
+    "Client name resolution for the application's hostname to the front door address"
+  ],
+  "ledger": {
+    "format": "drost.sentry.install-ledger.v1",
+    "required_fields": [
+      "run_id",
+      "run_class",
+      "operator",
+      "application",
+      "platform",
+      "host_class",
+      "environment",
+      "contract_version",
+      "artifacts",
+      "environment_ready_at",
+      "verified_action_at",
+      "finished_at",
+      "phases",
+      "ready_to_verified_seconds",
+      "total_elapsed_seconds",
+      "active_human_seconds",
+      "prerequisite_wait_seconds",
+      "download_wait_seconds",
+      "approval_wait_seconds",
+      "attempts",
+      "failures",
+      "interventions",
+      "core_source_edits",
+      "undocumented_privileged_commands",
+      "builder_interventions",
+      "support_contacts",
+      "resources_owned",
+      "resources_preserved",
+      "verified_action",
+      "budget_result"
+    ],
+    "run_classes": ["independent", "builder_rehearsal"],
+    "phase_kinds": ["active_human", "automated", "wait_prerequisite", "wait_download", "wait_approval"],
+    "phases": ["obtain_artifacts", "verify_artifacts", "discover", "draft_profile", "review_plan", "approve_plan", "prepare", "review_app_change", "approve_app_change", "cutover", "verify_install", "onboard_agent", "scoped_action", "verify_action"]
+  },
+  "separate_gates": [
+    {"id": "e03-sc17-aws", "owner": "E03 SC-17", "status": "open", "note": "Real AWS S3/KMS provider qualification; needs explicit authorization of account, region, prefix, permissions, cost and cleanup"},
+    {"id": "hosted-ci-signing", "owner": "E04 CP-12 / release", "status": "open", "note": "Official hosted CI execution, signing identity and attestations; local runs and test keys do not satisfy it"},
+    {"id": "legal-publication", "owner": "Drost", "status": "open", "note": "Final BSL, SDK, trademark and contribution terms; no license is granted by this repository"},
+    {"id": "independent-install", "owner": "E04 CP-17", "status": "open", "note": "Three independently operated fresh installs across both applications"},
+    {"id": "node-sensors", "owner": "E05", "status": "open", "note": "Kernel, process, flow and audit sensors"},
+    {"id": "kubernetes-containment", "owner": "E06", "status": "open", "note": "Kubernetes deployment and workload containment"},
+    {"id": "ai-evaluation", "owner": "E07", "status": "open", "note": "Actual customer and commercial AI agent evaluation; deterministic clients prove the platform milestone only"}
+  ]
+}

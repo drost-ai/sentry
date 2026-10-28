@@ -16,7 +16,10 @@ import (
 )
 
 func main() {
-	cli.Main("drostctl", []cli.Command{{Name: "local", Summary: "manage a local foundation from a profile (validate|plan|apply|start|stop|restart|status|verify|recover|restoration)", Run: local}})
+	cli.Main("drostctl", []cli.Command{
+		{Name: "local", Summary: "manage a local foundation from a profile (validate|plan|apply|start|stop|restart|status|verify|recover|restoration)", Run: local},
+		{Name: "preview", Summary: "print the frozen customer Compose preview contract (contract [-json])", Run: previewCmd},
+	})
 }
 
 const usage = `usage: drostctl local <command> -profile <profile.json> [flags]
