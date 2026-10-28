@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -317,6 +318,70 @@ func TestOnlineBackupAndFencedRestore(t *testing.T) {
 	env.AdminClient().Do(context.Background(), "GET", "/v1/admin/audit?limit=500", nil, &page)
 	if len(page.Entries) < auditBefore {
 		t.Fatalf("audit lost entries from before the snapshot: %d < %d", len(page.Entries), auditBefore)
+	}
+}
+
+// E03-A32 (SC-12, SL-03): an online backup without an archive whose only
+// copy of a body is missing or fails verification is refused, audited as
+// failed and leaves no backup directory; it succeeds once the body is
+// intact again.
+func TestBackupRefusesMissingOrCorruptPayloads(t *testing.T) {
+	env := testenv.Start(t, testenv.Options{Archive: "none"})
+	world(t, env)
+	var files []string
+	filepath.WalkDir(filepath.Join(env.PlatformCfg.Path(env.PlatformCfg.StateDir), "blobs"), func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(p, ".ssb") {
+			files = append(files, p)
+		}
+		return nil
+	})
+	if len(files) == 0 {
+		t.Fatal("no blob files")
+	}
+	backup := func() error {
+		var m contract.BackupManifest
+		return env.AdminClient().Do(context.Background(), "POST", "/v1/admin/backups", contract.BackupRequest{Reason: "verification test"}, &m)
+	}
+	leftovers := func() []os.DirEntry {
+		entries, _ := os.ReadDir(env.PlatformCfg.BackupDir())
+		return entries
+	}
+	data, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	damaged := append([]byte(nil), data...)
+	damaged[len(damaged)/2] ^= 1
+	os.WriteFile(files[0], damaged, 0o600)
+	if err := backup(); err == nil || !strings.Contains(err.Error(), "fail verification") {
+		t.Fatalf("backup with a corrupt body: %v", err)
+	}
+	os.WriteFile(files[0], data, 0o600)
+	moved := filepath.Join(t.TempDir(), "moved.ssb")
+	os.Rename(files[0], moved)
+	if err := backup(); err == nil || !strings.Contains(err.Error(), "1 of") || !strings.Contains(err.Error(), "missing") {
+		t.Fatalf("backup with a missing body: %v", err)
+	}
+	if n := len(leftovers()); n != 0 {
+		t.Fatalf("%d incomplete backup directories left", n)
+	}
+	var page contract.AuditPage
+	env.AdminClient().Do(context.Background(), "GET", "/v1/admin/audit?limit=500", nil, &page)
+	failed := 0
+	for _, a := range page.Entries {
+		if a.Operation == "platform.backup" && a.Outcome == "failed" {
+			failed++
+		}
+	}
+	if failed != 2 {
+		t.Fatalf("%d failed backups audited", failed)
+	}
+	os.Rename(moved, files[0])
+	if err := backup(); err != nil {
+		t.Fatalf("backup with intact bodies: %v", err)
+	}
+	if n := len(leftovers()); n != 1 {
+		t.Fatalf("%d backup directories", n)
 	}
 }
 

@@ -41,11 +41,14 @@ type SnapshotSource struct {
 // Backup writes a consistent snapshot of the running catalog (one read
 // transaction) into dir/catalog.snapshot.db, copies the blob files it
 // references (holding reader leases so retention or eviction cannot
-// remove them meanwhile) and writes the manifest last.
-func Backup(ctx context.Context, src SnapshotSource, dir string) (BackupManifest, error) {
+// remove them meanwhile), verifies every local payload the snapshot
+// requires against the copies and writes the manifest last. A backup with
+// a missing or unverifiable payload fails and leaves nothing in dir: only
+// a directory with a manifest is a recovery point.
+func Backup(ctx context.Context, src SnapshotSource, dir string) (m BackupManifest, err error) {
 	start := time.Now()
 	st := src.Store
-	m := BackupManifest{Format: FormatBackupManifest, BackupID: contract.NewID("bk"), Installation: st.Installation(), CatalogID: st.CatalogID(), CatalogKind: st.Catalog().Kind,
+	m = BackupManifest{Format: FormatBackupManifest, BackupID: contract.NewID("bk"), Installation: st.Installation(), CatalogID: st.CatalogID(), CatalogKind: st.Catalog().Kind,
 		KeyID: st.KeyID(), PendingArchive: []string{}, ArchiveSegments: []string{}, KeyReferences: append([]string{}, src.Keys...),
 		Responsibilities: []string{
 			"archived segment versions stay in the object store: back up or replicate the bucket (with versioning) separately",
@@ -59,6 +62,11 @@ func Backup(ctx context.Context, src SnapshotSource, dir string) (BackupManifest
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return m, err
 	}
+	defer func() {
+		if err != nil {
+			os.RemoveAll(dir) // it was empty: only this backup's files
+		}
+	}()
 	dst, err := boltcat.Open(filepath.Join(dir, snapshotFile))
 	if err != nil {
 		return m, err
@@ -98,9 +106,16 @@ func Backup(ctx context.Context, src SnapshotSource, dir string) (BackupManifest
 		return m, err
 	}
 	m.Inventory, err = Inspect(ctx, snap, filepath.Join(dir, blobsDir))
+	var check store.PayloadCheck
+	if err == nil {
+		check, err = st.VerifyPayloads(ctx, snap, filepath.Join(dir, blobsDir))
+	}
 	snap.Close()
 	if err != nil {
 		return m, err
+	}
+	if err := check.Err(); err != nil {
+		return m, fmt.Errorf("backup is incomplete: %w", err)
 	}
 	m.SchemaVersion = m.Inventory.SchemaVersion
 	sort.Strings(m.PendingArchive)

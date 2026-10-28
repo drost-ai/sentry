@@ -209,6 +209,12 @@ func (s *Store) EvictLocal(evidenceID string, allow func(tx *Tx) error) error {
 		return err
 	}
 	for _, b := range blobs {
+		// A reader that leased the file after the eviction committed, or a
+		// backup establishing its snapshot, keeps it; orphan collection
+		// removes it later.
+		if !s.leases.removable(b.BlobID) {
+			continue
+		}
 		if err := os.Remove(s.blobPath(b.BlobID)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}

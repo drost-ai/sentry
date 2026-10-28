@@ -280,7 +280,16 @@ func (s *Store) recover() error {
 	}
 	known := map[string]bool{}
 	err = s.View(func(tx *Tx) error {
-		if err := tx.ForEach(bucketBlobs, "", "", func(k string, _ []byte) error { known[k] = true; return nil }); err != nil {
+		// A file whose row says its local copy was evicted or expired is a
+		// removal postponed past its transaction (CollectOrphans).
+		if err := tx.ForEach(bucketBlobs, "", "", func(k string, raw []byte) error {
+			var m blobMeta
+			if err := json.Unmarshal(raw, &m); err != nil {
+				return err
+			}
+			known[k] = m.State != "evicted" && m.State != "expired"
+			return nil
+		}); err != nil {
 			return err
 		}
 		if err := tx.ForEach(bucketStaged, "", "", func(string, []byte) error { s.recovery.PendingStaged++; return nil }); err != nil {

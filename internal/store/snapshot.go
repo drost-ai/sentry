@@ -2,21 +2,36 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
+	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/drost-ai/sentry/internal/catalog"
+	"github.com/drost-ai/sentry/internal/seal"
 )
 
 // Snapshots and validation (E03 SC-12, docs/e03-custody-contract.md
 // section 11).
 
 // Snapshot runs fn in one read transaction with the raw catalog
-// transaction and every bucket it holds (a consistent backup).
+// transaction and every bucket it holds (a consistent backup). From before
+// the transaction begins until fn returns no blob file is removed:
+// retention, eviction and orphan collection postpone removals, so a file
+// that a blob row committed in the snapshot names is still there when fn
+// leases it (LeaseCommittedBlobs), even if a later transaction expired or
+// evicted it.
 func (s *Store) Snapshot(ctx context.Context, fn func(tx *Tx, raw catalog.Tx, buckets []string) error) error {
+	release := s.leases.snapshot()
+	defer release()
 	return s.View(func(tx *Tx) error {
 		buckets, err := catalog.ListBuckets(tx.btx)
 		if err != nil {
@@ -290,3 +305,113 @@ func (t *Tx) BeginRestoreGeneration(p RestorePoint) (int, error) {
 // RestoreGeneration is the catalog's current restore generation (0 for a
 // catalog never restored).
 func (s *Store) RestoreGeneration() int { return int(s.restoreGen.Load()) }
+
+// PayloadCheck is the result of verifying the local payloads a catalog
+// snapshot requires (VerifyPayloads).
+type PayloadCheck struct {
+	// Required counts the snapshot's blob rows in state committed.
+	Required int
+	// Files and Catalog count the verified ones held as files and in the
+	// catalog; Bytes is their plaintext size.
+	Files, Catalog int
+	Bytes          int64
+	// Missing and Corrupt name failing payloads as "blob ID (evidence
+	// ID part)", sorted, at most 64 each; MissingCount and CorruptCount
+	// count all of them.
+	Missing, Corrupt           []string
+	MissingCount, CorruptCount int
+}
+
+// Err describes an incomplete check (nil when every payload verified).
+func (c PayloadCheck) Err() error {
+	if c.MissingCount == 0 && c.CorruptCount == 0 {
+		return nil
+	}
+	return fmt.Errorf("%d of %d required local payloads are missing and %d fail verification (missing: %s; failing: %s)",
+		c.MissingCount, c.Required, c.CorruptCount, strings.Join(c.Missing, ", "), strings.Join(c.Corrupt, ", "))
+}
+
+// VerifyPayloads checks every local payload a catalog snapshot requires,
+// as the snapshot itself records them: each blob row in state committed
+// must have its sealed bytes, in the snapshot's catalog or as a file
+// under blobDir (laid out as this store's blob directory), and they must
+// authenticate under this store's key with the recorded size and keyed
+// digest. Evicted and expired payloads are not required.
+func (s *Store) VerifyPayloads(ctx context.Context, snap catalog.Backend, blobDir string) (PayloadCheck, error) {
+	var c PayloadCheck
+	note := func(list *[]string, n *int, id string, m blobMeta) {
+		if *n++; len(*list) < 64 {
+			*list = append(*list, fmt.Sprintf("%s (%s %s)", id, m.EvidenceID, m.Part))
+		}
+	}
+	err := snap.View(ctx, func(tx catalog.Tx) error {
+		return tx.Scan(bucketBlobs, catalog.ScanOptions{}, func(k, raw []byte) error {
+			var m blobMeta
+			if err := json.Unmarshal(raw, &m); err != nil {
+				return err
+			}
+			if m.State != "committed" {
+				return nil
+			}
+			c.Required++
+			id := string(k)
+			digest, err := tx.Get(bucketMeta, []byte("blobsha/"+id))
+			if err != nil {
+				return err
+			}
+			var src io.Reader
+			if m.Catalog {
+				sealed, err := tx.Get(bucketBodies, k)
+				if err != nil {
+					return err
+				}
+				if sealed == nil {
+					note(&c.Missing, &c.MissingCount, id, m)
+					return nil
+				}
+				src = strings.NewReader(string(sealed))
+			} else {
+				f, err := os.Open(filepath.Join(blobDir, id[3:5], id+".ssb"))
+				if errors.Is(err, fs.ErrNotExist) {
+					note(&c.Missing, &c.MissingCount, id, m)
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+				defer f.Close()
+				src = f
+			}
+			n, sum, err := s.openSealed(src, blobContext(m.EvidenceID, m.Part))
+			if err != nil || n != m.Size || digest == nil || s.MAC([]byte("blob-sha"), []byte(sum)) != string(digest) {
+				note(&c.Corrupt, &c.CorruptCount, id, m)
+				return nil
+			}
+			if m.Catalog {
+				c.Catalog++
+			} else {
+				c.Files++
+			}
+			c.Bytes += n
+			return ctx.Err()
+		})
+	})
+	sort.Strings(c.Missing)
+	sort.Strings(c.Corrupt)
+	return c, err
+}
+
+// openSealed authenticates a sealed stream to its end and returns its
+// plaintext size and SHA-256 (hex).
+func (s *Store) openSealed(src io.Reader, context string) (int64, string, error) {
+	r, err := seal.Open(src, s.key, context)
+	if err != nil {
+		return 0, "", err
+	}
+	h := sha256.New()
+	n, err := io.Copy(h, r)
+	if err != nil {
+		return n, "", err
+	}
+	return n, hex.EncodeToString(h.Sum(nil)), nil
+}

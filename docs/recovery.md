@@ -69,8 +69,20 @@ for an online backup (`POST /v1/admin/backups`, audited). It contains:
 - a consistent catalog snapshot (one read transaction, written as a
   portable bbolt file);
 - the blob files the snapshot references, held under reader leases so
-  retention and eviction cannot remove them during the copy;
-- `manifest.json` (`drost.sentry.backup-manifest.v1`).
+  retention and eviction cannot remove them during the copy. From before
+  the snapshot transaction begins until the leases are held, no blob file
+  is removed at all: a record expired or evicted after the snapshot began
+  keeps its file until the backup has it (the removal finishes later);
+- `manifest.json` (`drost.sentry.backup-manifest.v1`), written last.
+
+Before writing the manifest, the backup verifies every local payload the
+snapshot requires against the copies: each blob row the snapshot has in
+state `committed` (not evicted or expired) must have its sealed bytes, as
+a copied file or in the snapshot's catalog, authenticate under the
+platform key with its recorded size and keyed digest. If any is missing
+or fails, the backup fails (`503 unavailable`, audited as `failed`), the
+error names the payloads, and the directory is removed. Only a directory
+with a manifest is a recovery point.
 
 The manifest records:
 - the snapshot time and journal head;

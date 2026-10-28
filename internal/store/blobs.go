@@ -17,6 +17,9 @@ type blobLeases struct {
 	mu       sync.Mutex
 	inflight map[string]int
 	readers  map[string]int
+	// snapshots counts backups establishing their snapshot (Snapshot):
+	// meanwhile no blob file is removed.
+	snapshots int
 }
 
 func (l *blobLeases) hold(m *map[string]int, id string) func() {
@@ -48,6 +51,31 @@ func (l *blobLeases) busy(id string) bool {
 	return l.inflight[id] > 0 || l.readers[id] > 0
 }
 
+// snapshot holds back every blob file removal until release.
+func (l *blobLeases) snapshot() func() {
+	l.mu.Lock()
+	l.snapshots++
+	l.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			l.mu.Lock()
+			l.snapshots--
+			l.mu.Unlock()
+		})
+	}
+}
+
+// removable reports whether blob id's file may be removed now: it is not
+// in flight or being read, and no backup is establishing its snapshot.
+// Every removal of a blob file a catalog row named checks it after the
+// transaction that ended the row's need for it committed.
+func (l *blobLeases) removable(id string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.snapshots == 0 && l.inflight[id] == 0 && l.readers[id] == 0
+}
+
 // Readers returns how many readers hold blob id open.
 func (s *Store) Readers(id string) int {
 	s.leases.mu.Lock()
@@ -65,8 +93,10 @@ type CollectReport struct {
 // CollectOrphans removes, from this catalog's own blob directory, staging
 // files and unreferenced blob files older than minAge that are neither in
 // flight nor being read. A blob file is unreferenced when no catalog blob
-// row names it (it was never acknowledged to a producer). Open performs
-// the same recovery before serving; this is the running form.
+// row names it (it was never acknowledged to a producer), or its row says
+// its local copy was evicted or expired (a removal postponed past the
+// transaction that recorded it). Open performs the same recovery before
+// serving; this is the running form.
 func (s *Store) CollectOrphans(minAge time.Duration) (CollectReport, error) {
 	var rep CollectReport
 	cutoff := s.clock().Add(-minAge)
@@ -118,7 +148,10 @@ func (s *Store) CollectOrphans(minAge time.Duration) (CollectReport, error) {
 		if err := s.View(func(tx *Tx) error {
 			orphans = orphans[:0]
 			for _, id := range candidates {
-				if tx.GetRaw(bucketBlobs, id) == nil {
+				var m blobMeta
+				if found, err := tx.Get(bucketBlobs, id, &m); err != nil {
+					return err
+				} else if !found || m.State == "evicted" || m.State == "expired" {
 					orphans = append(orphans, id)
 				}
 			}
@@ -127,7 +160,7 @@ func (s *Store) CollectOrphans(minAge time.Duration) (CollectReport, error) {
 			return rep, err
 		}
 		for _, id := range orphans {
-			if s.leases.busy(id) {
+			if !s.leases.removable(id) {
 				rep.SkippedBusy++
 				continue
 			}

@@ -112,10 +112,11 @@ func (t *Tx) ExpireRaw(evidenceID, reason string) ([]string, error) {
 }
 
 // RemoveBlobFiles removes expired blob files that nobody is reading; it
-// returns the IDs postponed because a reader holds them.
+// returns the IDs postponed because a reader holds them or a backup is
+// establishing its snapshot.
 func (s *Store) RemoveBlobFiles(ids []string) (busy []string, err error) {
 	for _, id := range ids {
-		if s.leases.busy(id) {
+		if !s.leases.removable(id) {
 			busy = append(busy, id)
 			continue
 		}

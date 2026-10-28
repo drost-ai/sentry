@@ -583,6 +583,13 @@ like any other record.
 
   Raw archive objects and key material are separate responsibilities,
   named in the manifest. The snapshot time is the recovery point.
+
+  No blob file is removed while a backup establishes its snapshot and
+  leases. The manifest is written only after every local payload the
+  snapshot requires (each blob row in state `committed`, as a file or in
+  the catalog) was copied and authenticated with its size and keyed
+  digest; otherwise the backup fails, names the payloads and leaves no
+  backup directory.
 - **Restore.** Restore always creates new state:
   - It increments the installation's restore generation.
   - Every executor instance must re-register.
