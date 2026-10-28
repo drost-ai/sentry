@@ -82,3 +82,21 @@ func TestObjectStoreAuthenticatesRequests(t *testing.T) {
 		}
 	}
 }
+
+func TestResourcePatterns(t *testing.T) {
+	for _, c := range []struct {
+		pattern, key string
+		want         bool
+	}{
+		{"q/*/seg/*", "q/run-1/case/seg/a.dsa", true},
+		{"q/*/seg/*", "q/run-1/case/not-seg/a", false},
+		{"q/*/seg/*", "q/seg/a", false},
+		{"q/*", "q/", true},
+		{"q/exact", "q/exact", true},
+		{"q/exact", "q/exact2", false},
+	} {
+		if got := resourceMatch(c.pattern, c.key); got != c.want {
+			t.Errorf("%s ~ %s = %v", c.pattern, c.key, got)
+		}
+	}
+}

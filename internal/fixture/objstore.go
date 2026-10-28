@@ -88,6 +88,34 @@ type ObjectStoreCredential struct {
 	KMSKeys   []string `json:"kms_keys,omitempty"`
 	// RequireContext must be present in every KMS encryption context.
 	RequireContext map[string]string `json:"require_context,omitempty"`
+	// Resources narrows object actions to object-key patterns, as IAM
+	// resource ARNs do: an action listed here is allowed only on a key
+	// matching one of its patterns ('*' matches any run of characters,
+	// '/' included). Actions not listed are limited by Prefix alone.
+	Resources map[string][]string `json:"resources,omitempty"`
+}
+
+// resourceMatch reports whether key matches an IAM-style pattern.
+func resourceMatch(pattern, key string) bool {
+	for {
+		star := strings.IndexByte(pattern, '*')
+		if star < 0 {
+			return pattern == key
+		}
+		if !strings.HasPrefix(key, pattern[:star]) {
+			return false
+		}
+		key, pattern = key[star:], pattern[star+1:]
+		if pattern == "" {
+			return true
+		}
+		for i := 0; i <= len(key); i++ {
+			if resourceMatch(pattern, key[i:]) {
+				return true
+			}
+		}
+		return false
+	}
 }
 
 // ObjectStoreKMSKey is one symmetric KMS key.
@@ -329,6 +357,16 @@ func (o *ObjectStore) serveS3(w http.ResponseWriter, r *http.Request, cred Objec
 	if !bucketConfig && !strings.HasPrefix(scoped, cred.Prefix) {
 		fail(403, "AccessDenied", "outside the credential's prefix")
 		return
+	}
+	if patterns, ok := cred.Resources[action]; ok && key != "" {
+		matched := false
+		for _, p := range patterns {
+			matched = matched || resourceMatch(p, key)
+		}
+		if !matched {
+			fail(403, "AccessDenied", "credential may not "+action+" on this key")
+			return
+		}
 	}
 	var drop bool
 	if f := o.takeFault(op, key); f != nil {

@@ -11,6 +11,11 @@ resources. The account owner (or their infrastructure tooling) creates the
 resources below. Sentry's runner only uses them, within the prefix and
 operations listed.
 
+**Status.** The runner and its tests are implemented, and a local
+rehearsal against the test-only S3/KMS fixture passes (section 7). The
+fixture enforces the policies of section 2. No run against AWS has
+happened, so E03-A43 and E03-A44 remain unqualified until one does.
+
 ## 1. Values to authorize
 
 | Item | Value | Notes |
@@ -18,29 +23,39 @@ operations listed.
 | AWS account ID | **to authorize** | A sandbox account or isolated test account; not a production account |
 | Region | **to authorize** (e.g. `us-west-2`) | One region; multi-region is out of scope |
 | Archive bucket | **to authorize** (e.g. `drost-sentry-e03-qual-<account>`) | General purpose, versioning **enabled**, default SSE-S3 or SSE-KMS, Block Public Access on, no lifecycle rules on the prefix, Object Lock **off** |
-| Lock-test bucket (optional) | **to authorize** or omitted | Only if lock behavior is to be tested: a separate disposable bucket created by the owner with Object Lock enabled at creation (irreversible for that bucket). Tests write only governance-mode retention of ≤1 day on test objects |
-| Resource prefix | `sentry-e03-qual/<run-id>/` | Every object the runner writes is under this prefix; `<run-id>` is generated per run |
-| KMS key | **to authorize** (key ARN) | Symmetric `SYMMETRIC_DEFAULT`, customer managed, created by the owner; Sentry never schedules deletion or changes its policy |
-| Second KMS key (denial tests) | **to authorize** (key ARN) | A key the writer role may use and the owner can disable/re-enable during the denial test, or the test uses a grant revocation instead |
+| Resource prefix | **to authorize** (e.g. `sentry-e03-qual/`) | The runner writes only under `<prefix><run-id>/`; `<run-id>` is generated per run |
+| Installation | `sentry-e03-qual` (fixed) | The KMS encryption-context value the policies require |
+| KMS key | **to authorize** (key ARN) | Symmetric `SYMMETRIC_DEFAULT`, customer managed, created by the owner; Sentry never schedules deletion or changes its policy or state |
+| Denial-test KMS key | **to authorize** (key ARN) | A key that none of the four roles may use. The denial case expects `key_unavailable` from it; nobody changes a key during the run |
 | IAM roles | Four roles below, created by the owner | Assumed by the runner with `sts:AssumeRole`; trust policy limited to the runner principal |
-| Spend ceiling | **to authorize** (suggested USD 5 per run) | Estimate below; an AWS Budget alert on the account is recommended |
-| Run window | **to authorize** | Date/time range (PT) in which runs may occur |
-| Cleanup scope | Objects and versions under the run prefix; incomplete multipart uploads under the run prefix | Never the bucket, other prefixes, keys or roles |
+| Spend ceiling | **to authorize** (suggested USD 5 per run; the runner refuses more than USD 50) | Enforced by the runner's meter (section 4); an AWS Budget alert on the account is recommended |
+| Run window | **to authorize** | RFC 3339 start and end times with an offset. Requests after the end are refused, except cleanup |
+| Cleanup scope | Objects and versions under `<prefix><run-id>/`; incomplete multipart uploads under it | Never the bucket, other prefixes, keys or roles |
 | Who may approve | **to authorize** | The account owner, named |
 
 ## 2. Roles and least-privilege policies
 
 `<bucket>`, `<prefix>`, `<key-arn>` and `<installation>` are substituted
-from section 1. Where S3 cannot scope an action to a prefix by resource,
-the `s3:prefix` condition key is used. These are the narrow exceptions:
+from section 1.
 
+**Production and qualification paths.** The platform's archive writes
+under one archive prefix: `<archive prefix>seg/`, `manifests/`,
+`preserved/` and `preserved-manifests/`. The qualification runner gives
+each case its own store prefix, `<prefix><run-id>/<case>/`, so object
+statements use `<prefix>*/seg/*` and similar patterns. In an S3 resource
+ARN, `*` also matches `/`. A production policy replaces `<prefix>*/` with
+the archive prefix.
+
+Where S3 cannot scope an action to a prefix by resource, the `s3:prefix`
+condition key is used. These are the narrow exceptions:
 - `ListBucketVersions` and `ListBucketMultipartUploads` are bucket-level
   actions.
-- `GetBucketVersioning`, `GetLifecycleConfiguration` and
-  `GetBucketObjectLockConfiguration` are bucket-configuration reads that
-  cannot be prefix-scoped. They are read-only.
+- `GetBucketVersioning`, `GetLifecycleConfiguration`,
+  `GetBucketObjectLockConfiguration` and `GetEncryptionConfiguration` are
+  bucket-configuration reads that cannot be prefix-scoped. They are
+  read-only.
 
-### 2.1 Archive writer (platform archive worker)
+### 2.1 Archive writer (platform archive and preservation workers)
 
 ```json
 {
@@ -48,9 +63,10 @@ the `s3:prefix` condition key is used. These are the narrow exceptions:
   "Statement": [
     {"Sid": "WriteSegmentsAndManifests", "Effect": "Allow",
      "Action": ["s3:PutObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"],
-     "Resource": ["arn:aws:s3:::<bucket>/<prefix>seg/*", "arn:aws:s3:::<bucket>/<prefix>manifests/*"]},
+     "Resource": ["arn:aws:s3:::<bucket>/<prefix>*/seg/*", "arn:aws:s3:::<bucket>/<prefix>*/manifests/*",
+                  "arn:aws:s3:::<bucket>/<prefix>*/preserved/*", "arn:aws:s3:::<bucket>/<prefix>*/preserved-manifests/*"]},
     {"Sid": "ReadBack", "Effect": "Allow",
-     "Action": ["s3:GetObject", "s3:GetObjectVersion", "s3:GetObjectAttributes", "s3:GetObjectVersionAttributes"],
+     "Action": ["s3:GetObject", "s3:GetObjectVersion"],
      "Resource": ["arn:aws:s3:::<bucket>/<prefix>*"]},
     {"Sid": "ListOwnPrefix", "Effect": "Allow",
      "Action": ["s3:ListBucketVersions", "s3:ListBucketMultipartUploads", "s3:ListBucket"],
@@ -60,18 +76,21 @@ the `s3:prefix` condition key is used. These are the narrow exceptions:
      "Action": ["s3:GetBucketVersioning", "s3:GetLifecycleConfiguration", "s3:GetBucketObjectLockConfiguration", "s3:GetEncryptionConfiguration"],
      "Resource": "arn:aws:s3:::<bucket>"},
     {"Sid": "DataKeys", "Effect": "Allow",
-     "Action": ["kms:GenerateDataKey", "kms:Decrypt", "kms:DescribeKey"],
+     "Action": ["kms:GenerateDataKey", "kms:Decrypt"],
      "Resource": "<key-arn>",
-     "Condition": {"StringEquals": {"kms:EncryptionContext:installation": "<installation>"}}}
+     "Condition": {"StringEquals": {"kms:EncryptionContext:installation": "<installation>"}}},
+    {"Sid": "DescribeKey", "Effect": "Allow", "Action": ["kms:DescribeKey"], "Resource": "<key-arn>"}
   ]
 }
 ```
 
-The writer has no `s3:DeleteObject`, `s3:DeleteObjectVersion`,
-`s3:PutBucket*`, `s3:PutLifecycleConfiguration`, `s3:PutObjectRetention`,
-`s3:BypassGovernanceRetention`, `kms:CreateKey`, `kms:ScheduleKeyDeletion`,
-`kms:DisableKey` or `kms:PutKeyPolicy`. (`kms:DescribeKey` is not
-restricted by encryption context; it is read-only.)
+Multipart creation, part upload and completion are authorized by
+`s3:PutObject`. The writer has no `s3:DeleteObject`,
+`s3:DeleteObjectVersion`, `s3:PutBucket*`, `s3:PutLifecycleConfiguration`,
+`s3:PutObjectRetention`, `s3:BypassGovernanceRetention`, `kms:CreateKey`,
+`kms:ScheduleKeyDeletion`, `kms:DisableKey` or `kms:PutKeyPolicy`, and no
+permission on the denial-test key. It cannot write outside the four
+object paths, even inside the prefix.
 
 ### 2.2 Archive reader (platform read path)
 
@@ -80,11 +99,16 @@ restricted by encryption context; it is read-only.)
   "Version": "2012-10-17",
   "Statement": [
     {"Effect": "Allow", "Action": ["s3:GetObject", "s3:GetObjectVersion"], "Resource": "arn:aws:s3:::<bucket>/<prefix>*"},
+    {"Effect": "Allow", "Action": ["s3:ListBucketVersions"], "Resource": "arn:aws:s3:::<bucket>",
+     "Condition": {"StringLike": {"s3:prefix": ["<prefix>*"]}}},
     {"Effect": "Allow", "Action": ["kms:Decrypt"], "Resource": "<key-arn>",
      "Condition": {"StringEquals": {"kms:EncryptionContext:installation": "<installation>"}}}
   ]
 }
 ```
+
+The reader can list versions under the prefix. It cannot write, delete or
+generate data keys.
 
 ### 2.3 Retention deleter (platform retention worker, separate credentials)
 
@@ -100,54 +124,115 @@ restricted by encryption context; it is read-only.)
 ```
 
 The deleter cannot read or decrypt evidence, cannot bypass governance
-retention and cannot delete outside the prefix.
+retention and cannot delete outside the prefix. The runner's cleanup uses
+it.
 
 ### 2.4 Qualification observer (runner assertions only)
 
-Read-only `s3:ListBucketVersions` (prefix condition) and
-`s3:GetObjectVersionAttributes` under the prefix, used to check the
-expected versions exist after each step. It holds no `kms:*` permission.
-The negative tests also use it to confirm that a forbidden operation
-attempted by another role left no change.
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {"Effect": "Allow", "Action": ["s3:ListBucketVersions"], "Resource": "arn:aws:s3:::<bucket>",
+     "Condition": {"StringLike": {"s3:prefix": ["<prefix>*"]}}}
+  ]
+}
+```
 
-## 3. Expected writes and operations per run
+The runner uses the observer to:
+- list the run's versions after each case;
+- record the owned-resource manifest before cleanup;
+- confirm that a denied operation changed nothing;
+- show the prefix empty after cleanup.
 
-| Step | Operations (approximate) |
+It cannot read, write, delete or use keys; the role-separation case checks
+that.
+
+## 3. What a run does
+
+Every case runs inside `<prefix><run-id>/<case>/`. The negative cases try
+forbidden operations there too, so a permission broader than authorized
+can only create objects that cleanup removes. The case then fails and the
+observer's listing names them.
+
+| Case (test) | What it proves | Acceptance |
+| --- | --- | --- |
+| `TestObjectStoreContractOnS3` | The shared object-store contract on S3: conditional create, exact versions, checksums, ranged reads, multipart create, list, complete and abort, and role separation | E03-A43 |
+| `TestBucketPreflight` | The bucket's versioning, lifecycle, Object Lock and encryption read through preflight; the authorized bucket is compatible | E03-A43 |
+| `TestKMSKeysAndDenial` | Context-bound data keys. The reader can only decrypt; a data key does not unwrap under another binding; the denial-test key is `key_unavailable`; the authorized key keeps working | E03-A43, E03-A44 |
+| `TestRoleSeparation` | Writer: cannot delete, cannot write outside `seg/` or `manifests/`. Reader: cannot write. Deleter and observer: cannot read. Observer: cannot delete. The observer's listing shows that only the written object exists | E03-A44 |
+| `TestArchivePipelineOnS3` | The platform's archiver on a real store: 300 synthetic 48 KiB records sealed into 2 segments (single and multipart uploads) under the KMS key, committed with exact versions after read-back, then evicted locally. All are read back through the reader role and verified. Reports local-durable to remote-committed timing | E03-A43 |
+| `TestUploadReconciliationOnS3` | An abandoned multipart upload (a crashed attempt) is aborted by the archive's reconciliation | E03-A43 |
+| `TestRetentionAndPreservationOnS3` | Two of six records are preserved into new `preserved/` segments under a separate preservation key (a local key ring). Routine retention then deletes the routine segment's exact object and manifest versions with the deleter role. Preserved copies stay readable; the rest read as expired | E03-A44 |
+
+Requests and bytes, from the local rehearsal (`--rehearse`, section 7).
+Against AWS, the SDK's retries, role assumption and signing calls add a
+few:
+
+| Class | Requests |
 | --- | --- |
-| Preflight | 4 bucket-configuration reads, 1 `DescribeKey` |
-| Archive 2,000 synthetic records into segments | About 10 segment PUTs (≤ 64 MiB each, ≤ 0.7 GiB total), 10 manifest PUTs, 30 HEAD/GET read-backs, about 10 `GenerateDataKey` and 10 `Decrypt` |
-| Multipart and crash reconciliation | 3 multipart uploads of 3 × 16 MiB parts, 1 deliberately abandoned then aborted |
-| Conditional and conflict tests | About 20 conditional PUTs (some refused with 412) |
-| Exact-version retrieval | About 50 ranged GETs |
-| Role-separation negatives | About 10 denied calls (no state change) |
-| Key denial and recovery | About 10 KMS calls while access is removed and then restored |
-| Lifecycle/lock inspection | Configuration reads; the optional lock bucket gets 2 objects with 1-day governance retention |
-| Retention and preservation | Delete about 20 owned versions under the run prefix; preserve 5 records (new segments) |
-| Cleanup | Delete every version and delete marker under the run prefix (retention deleter role), abort incomplete uploads under it, and list again to prove the prefix is empty |
+| PUT, COPY, POST and LIST | about 41 |
+| GET, HEAD and other | about 670 (cold reads range-read each record) |
+| DELETE (free) | about 19 |
+| KMS | about 14 |
+| Bytes written | about 26 MB, all deleted at the end |
 
-## 4. Cost estimate inputs
+Then cleanup:
+- aborts incomplete uploads under the run prefix (writer);
+- deletes every version and delete marker under it (deleter);
+- lists it empty (observer).
 
-The runner reports actual request counts and byte-hours. Price inputs are
-supplied at run time (`--price-put-per-1000`, `--price-get-per-1000`,
-`--price-gb-month`, `--price-kms-per-10000`) rather than embedded, because
-prices vary by region and change over time. At typical list prices the
-workload above is a few US cents of requests plus storage that is deleted
-within the run window. The authorized spend ceiling still applies, and the
-runner aborts if its own estimate would exceed it.
+## 4. Cost estimate and bounds
+
+Price inputs are supplied at run time, because prices vary by region and
+change over time:
+- `--price-put-per-1000` (USD per 1,000 PUT, COPY, POST or LIST requests);
+- `--price-get-per-1000` (USD per 1,000 GET, HEAD or other requests);
+- `--price-gb-month` (USD per GB-month stored);
+- `--price-kms-per-10000` (USD per 10,000 KMS requests).
+
+`--execute` refuses to start without all four. Every request of every role
+goes through the run's meter (`internal/awsqual`). The meter classifies
+it, counts it per role, and accrues stored byte-hours from the bytes put.
+Before sending a request, it estimates the run's cost: the requests so
+far, the storage so far, and the storage now held until the end of the
+window, plus a reserve of 16 LIST-class requests for cleanup.
+
+Unless the run is cleaning up, it refuses the request when:
+- that estimate would exceed the authorized spend ceiling;
+- the run window has ended;
+- the run has sent 20,000 requests.
+
+A refused request fails its case. Cleanup always runs and is always
+allowed. A rehearsal at a USD 0.0002 ceiling refused 32 requests, ended at
+an estimated USD 0.00014 and left the prefix empty. At typical list prices
+a full run is well under one US cent of requests, plus storage deleted
+within minutes. AWS billing is authoritative; the meter's storage figure
+is an upper bound.
 
 ## 5. Evidence the run produces
 
-- Exact code commit, adapter configuration (without secrets), the IAM
-  policy documents as applied, and the owned-resource manifest (every
-  object key and version written).
-- For each acceptance case (E03-A43, E03-A44): the requests and the
-  provider's responses (status, request IDs, version IDs, checksums), with
-  account IDs and ARNs redacted in the public report.
-- Explicit raw-versus-remote acknowledgment timing.
-- The post-cleanup listing showing the prefix is empty.
+`WORK/reports/`:
 
-## 6. What is out of scope
+| File | Contents |
+| --- | --- |
+| `commit.txt` | The exact code commit |
+| `tests.log` | The raw test log |
+| `preflight.json` | Bucket configuration as read |
+| `kms.json`, `roles.json` | Outcomes, the role-separation versions and anything found broader than authorized |
+| `pipeline.json` | Segments and exact versions, timing (p50, p95 and max from local-durable to remote-committed), read sources |
+| `uploads.json` | The reconciliation outcome |
+| `retention-preservation.json` | Preserved and expired counts, and the deleted versions |
+| `owned-resources.json` | Every object version the run wrote, listed by the observer before cleanup |
+| `costs.json` | Requests per class and role, bytes, GB-hours, the estimate, the prices, the ceiling and refused requests |
+| `cleanup.json` | Aborted uploads and the observer's post-cleanup count (0) |
 
+`WORK` also keeps a copy of the authorization. With the raw log, it names
+the account and ARNs; redact them before anything is published.
+
+## 6. What is out of scope or not covered
+
+Out of scope:
 - RDS, multi-region availability and replication.
 - Provisioning infrastructure (buckets, keys and roles are created by the
   owner).
@@ -155,6 +240,20 @@ runner aborts if its own estimate would exceed it.
 - Production data and real customer keys.
 
 These need a separate authorization and plan.
+
+Not covered by this runner, so they stay qualified only against the
+test-only fixture:
+- **Object Lock on AWS.** Real lock behavior needs a separate disposable
+  bucket with Object Lock enabled at creation, so it is not part of this
+  plan. Lock and denial outcomes for retention are covered against the
+  fixture (`TestLockedDeniedAndDrift`).
+- **KMS access removed and restored on the same key.** That needs an owner
+  action during the run. The runner uses a separate key the roles may not
+  use, and shows the authorized key unaffected.
+- **Process kills at each archive crash window.** These are covered
+  against the fixture with real processes
+  (`TestArchiveProcessKilledAtEachWindow`).
+- **Scale.** The run archives about 14 MiB, not a production volume.
 
 ## 7. Runner
 
@@ -165,20 +264,28 @@ with every value marked `TO AUTHORIZE` filled in by the account owner.
 ```sh
 scripts/qualify-aws-provider.sh AUTH.json WORK            # validate only: no AWS call
 SENTRY_AWS_QUALIFICATION_CONFIRM=<sha256 of AUTH.json> \
-scripts/qualify-aws-provider.sh AUTH.json WORK --execute  # run, then clean up the run prefix
+scripts/qualify-aws-provider.sh AUTH.json WORK --execute \
+  --price-put-per-1000 N --price-get-per-1000 N --price-gb-month N --price-kms-per-10000 N
+scripts/qualify-aws-provider.sh --rehearse WORK [--ceiling USD]  # local fixture: no AWS call
 ```
 
-- **Validation** (the default) checks the file, refuses placeholders,
-  shared role ARNs, an archive key equal to the denial-test key, a ceiling
-  above USD 50 and a window that is not open. It prints the file's SHA-256
-  and exits without calling AWS.
-- **Execution** needs that SHA-256 in `SENTRY_AWS_QUALIFICATION_CONFIRM`,
-  so it runs exactly the reviewed file. It runs the `awsqual` test package
-  (`internal/awsqual`, build tag `awsqual`) role by role, writes only
-  under `bucket/prefix/run-id/`, then deletes every version and delete
-  marker there and lists the prefix again to show it is empty.
-- **Reports** land in `WORK/reports`. `WORK` also keeps a copy of the
-  authorization and the raw test log, which name the account and ARNs:
-  redact those before anything is published (section 5).
+- **Validation** (the default) checks the file. It refuses placeholders,
+  shared role ARNs, a denial-test key equal to the archive key, a ceiling
+  above USD 50, window times that are not RFC 3339, and a window that is
+  not open. It prints the file's SHA-256 and exits without calling AWS.
+- **Execution** needs:
+  - that SHA-256 in `SENTRY_AWS_QUALIFICATION_CONFIRM`, so it runs
+    exactly the reviewed file;
+  - the four prices.
+
+  It runs the `awsqual` test package (`internal/awsqual`, build tag
+  `awsqual`) role by role behind the meter, writes only under
+  `bucket/prefix/run-id/`, and then cleans up.
+- **Rehearsal** runs the same tests against the test-only S3/KMS fixture
+  in process. The fixture's four credentials enforce the policies of
+  section 2, including the writer's object paths and the KMS context
+  condition. It calls no AWS API, and its reports have the same shape.
+  Without price flags it uses sample prices. `--ceiling` lowers the
+  ceiling to show a bounded run.
 
 Having AWS credentials on the machine authorizes nothing.
