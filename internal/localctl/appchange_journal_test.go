@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakeEngine stands in for Docker in application change tests: the
@@ -22,6 +23,10 @@ type fakeEngine struct {
 	app          []string // bindings the application's container publishes
 	recreateErr  error
 	calls        []string
+	// startup is how many HTTP attempts after a recreation the application
+	// still resets (it publishes its port before it listens); -1: never
+	// answers.
+	startup, attempts int
 }
 
 var portEntry = regexp.MustCompile(`"?(127\.0\.0\.1|0\.0\.0\.0):(\d+):\d+"?`)
@@ -55,6 +60,7 @@ func installFakeEngine(t *testing.T, listen string, p *Profile) *fakeEngine {
 	oldRecreate, oldBindings, oldRun := recreateAppServiceFunc, appBindingsFunc, composeProjectRun
 	recreateAppServiceFunc = func(p *Profile, _ bytesWriter) error {
 		e.calls = append(e.calls, "app-recreate")
+		e.attempts = 0
 		if e.recreateErr != nil {
 			e.app = nil
 			return e.recreateErr
@@ -68,6 +74,17 @@ func installFakeEngine(t *testing.T, listen string, p *Profile) *fakeEngine {
 		return nil
 	}
 	appBindingsFunc = func(*Profile) ([]string, error) { return append([]string(nil), e.app...), nil }
+	oldAnswers := appAnswersFunc
+	appAnswersFunc = func(_ *Profile, b string) error {
+		e.attempts++
+		if !contains(e.app, b) {
+			return errors.New("connection refused")
+		}
+		if e.startup < 0 || e.attempts <= e.startup {
+			return errors.New("connection reset by peer")
+		}
+		return nil
+	}
 	composeProjectRun = func(project, manifest string, _ io.Writer, args ...string) error {
 		if !strings.Contains(project, "-edge") {
 			return nil
@@ -84,8 +101,19 @@ func installFakeEngine(t *testing.T, listen string, p *Profile) *fakeEngine {
 		e.listenerOpen = false
 		return nil
 	}
-	t.Cleanup(func() { recreateAppServiceFunc, appBindingsFunc, composeProjectRun = oldRecreate, oldBindings, oldRun })
+	t.Cleanup(func() {
+		recreateAppServiceFunc, appBindingsFunc, composeProjectRun, appAnswersFunc = oldRecreate, oldBindings, oldRun, oldAnswers
+	})
 	return e
+}
+
+func contains(list []string, v string) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
 }
 
 // TestMain keeps every test in this package off the real Docker engine
@@ -95,6 +123,7 @@ func TestMain(m *testing.M) {
 	e := &fakeEngine{listen: "0.0.0.0:8443"}
 	recreateAppServiceFunc = func(p *Profile, _ bytesWriter) error { e.app = e.declared(p); return nil }
 	appBindingsFunc = func(*Profile) ([]string, error) { return e.app, nil }
+	appAnswersFunc = func(*Profile, string) error { return nil }
 	ComposeConfigFunc = fixtureComposeConfig
 	os.Exit(m.Run())
 }
@@ -536,5 +565,44 @@ func TestApplicationEnvironmentDriftInvalidatesThePlans(t *testing.T) {
 	}
 	if err := ApplyAppChange(p, change2, io.Discard); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A revert is complete only when the application answers HTTP on its
+// restored bindings, not when its port is merely published (Linux run 5:
+// a check right after the revert met ntfy still starting behind its
+// published port). A slow start is waited for; an application that never
+// answers leaves the revert incomplete and repeatable.
+func TestRevertWaitsUntilTheApplicationAnswers(t *testing.T) {
+	composeFromFiles(t)
+	p, files := twoFileProfile(t, "127.0.0.1:3000")
+	e := installFakeEngine(t, "127.0.0.1:3000", p)
+	before := readAll(t, files)
+	approved, _ := PlanAppChange(p)
+	if err := ApplyAppChange(p, approved, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	composeProjectRun(p.edgeComposeProject(), edgeComposeFile(p.Layout(), true), io.Discard)
+	(&Checkpoints{Format: CheckpointsFormat, Installation: p.Installation, Phase: PhaseCutover, CutoverDone: true}).save(p)
+
+	e.startup = -1
+	wait := appAnswerWait
+	appAnswerWait = time.Second
+	t.Cleanup(func() { appAnswerWait = wait })
+	if err := RevertCutover(p, io.Discard); err == nil || !strings.Contains(err.Error(), "does not answer") {
+		t.Fatalf("revert with an application that never answers: %v", err)
+	}
+	if cp, _ := LoadCheckpoints(p); cp.Phase != PhaseReverting {
+		t.Fatalf("phase %s", cp.Phase)
+	}
+	e.startup = 3 // resets three times after its recreation, then answers
+	if err := RevertCutover(p, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if cp, _ := LoadCheckpoints(p); cp.Phase != PhaseReverted || e.attempts <= 3 {
+		t.Fatalf("phase %s after %d attempts", cp.Phase, e.attempts)
+	}
+	if !sameFiles(readAll(t, files), before) {
+		t.Fatal("files not restored")
 	}
 }

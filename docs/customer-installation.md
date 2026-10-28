@@ -165,7 +165,8 @@ before. The front door may take over the very port your service
 published (for example `127.0.0.1:8080` for both): cutover then changes
 your service first, and a revert closes the front door's client listener
 before your service takes the port back. A revert counts as complete
-only when your files and your service's published port are back; until
+only when your files and your service's published port are back and your
+service answers HTTP there again (it is given 60 seconds to start); until
 then `status` shows the phase `reverting`, the revert can be repeated, and
 `prepare` and `cutover` wait for it. If your service cannot be started
 again while the front door held its port, the front door's listener is

@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -543,7 +545,32 @@ func (j *appChangeJournal) save(l Layout, state string) error {
 var (
 	recreateAppServiceFunc = recreateAppService
 	appBindingsFunc        = func(p *Profile) ([]string, error) { return p.publishedAppPorts() }
+	appAnswersFunc         = appAnswers
+	// appAnswerWait bounds the wait for the restored application.
+	appAnswerWait = 60 * time.Second
 )
+
+// appAnswers reports whether the application answers HTTP on a host
+// binding it publishes (a wildcard binding is tried on loopback). A
+// published port accepts connections before the application listens
+// behind it; only an HTTP answer, whatever its status, shows the service
+// is back.
+func appAnswers(p *Profile, binding string) error {
+	host, port, err := net.SplitHostPort(binding)
+	if err != nil {
+		return err
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	c := &http.Client{Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := c.Get("http://" + net.JoinHostPort(host, port) + p.adapterHealth())
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	return nil
+}
 
 // ApplyAppChange writes the approved edit (each file only if it still has
 // the reviewed bytes) and recreates only the application service. Before
@@ -708,7 +735,7 @@ func restoreAppExposure(p *Profile, j *appChangeJournal, out bytesWriter) error 
 		return sameStrings(cur, j.BeforeBindings)
 	}
 	if cur, err := appBindingsFunc(p); err == nil && back(cur) {
-		return nil
+		return waitAppAnswers(p, cur, out)
 	}
 	if err := recreateAppServiceFunc(p, out); err != nil {
 		return fmt.Errorf("recreate %s/%s with its prior exposure: %w", a.Project, a.Service, err)
@@ -718,13 +745,35 @@ func restoreAppExposure(p *Profile, j *appChangeJournal, out bytesWriter) error 
 		var err error
 		if cur, err = appBindingsFunc(p); err == nil && back(cur) {
 			fmt.Fprintf(out, "  %s/%s publishes %s again\n", a.Project, a.Service, strings.Join(cur, ", "))
-			return nil
+			return waitAppAnswers(p, cur, out)
 		}
 		if time.Now().After(deadline) {
 			break
 		}
 	}
 	return fmt.Errorf("%s/%s was recreated but publishes %q, not %q as before the change", a.Project, a.Service, cur, j.BeforeBindings)
+}
+
+// waitAppAnswers waits until the application answers HTTP on every
+// restored binding: a revert is complete when clients reach the service
+// as before, not when its port is merely published.
+func waitAppAnswers(p *Profile, bindings []string, out bytesWriter) error {
+	a := p.Customer.Application
+	for _, b := range bindings {
+		var last error
+		deadline := time.Now().Add(appAnswerWait)
+		for {
+			if last = appAnswersFunc(p, b); last == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				return fmt.Errorf("%s/%s publishes %s again but does not answer HTTP there within %s: %v (repeat the revert once it does)", a.Project, a.Service, b, appAnswerWait, last)
+			}
+			time.Sleep(250 * time.Millisecond)
+		}
+	}
+	fmt.Fprintf(out, "  %s/%s answers on %s\n", a.Project, a.Service, strings.Join(bindings, ", "))
+	return nil
 }
 
 func sameStrings(a, b []string) bool {
