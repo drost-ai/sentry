@@ -118,7 +118,11 @@ for the human; never improvise around it.
 - **Upgrade or rollback.** On instruction: verify the new release (step
   1), the human updates `release.dir` and `revision`, then steps 6 and 7.
   A refused release change (no upgrade path, a catalog schema downgrade, a
-  failed canary) is STOP: nothing was changed.
+  failed canary) is STOP: nothing was changed. A plan whose release change says
+  `planned_maintenance` (the front door is recreated: up to 30 seconds
+  without new connections, established connections closed) is shown to
+  the human, who confirms the maintenance window before step 7; without
+  that confirmation, STOP.
 - **Certificate rotation.** The human places the files; steps 6 and 7.
 - **Outage.** Report `install status` (front door cannot reach the
   gateway, platform unreachable) and `emergency status`. Restoration is

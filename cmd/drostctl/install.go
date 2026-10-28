@@ -287,7 +287,11 @@ func printCustomerPlan(w io.Writer, plan *localctl.Plan) {
 	r := c.Release
 	fmt.Fprintf(w, "release %s (%s: %s), source %s, linux/%s\n  runtime image %s (%s)\n  edge image %s (%s)\n", r.Version, r.Class, r.ClassNote, r.SourceCommit[:12], r.Arch, r.RuntimeImage, r.RuntimeID[:19], r.EdgeImage, r.EdgeID[:19])
 	if rc := c.ReleaseChange; rc != nil {
-		fmt.Fprintf(w, "release change: %s %s -> %s\n  schema: %s\n  canary: %s\n  downtime: %s\n  data: %s\n", rc.Kind, rc.From, rc.To, rc.Schema, rc.Canary, rc.Downtime, rc.DataNote)
+		maintenance := ""
+		if rc.PlannedMaintenance {
+			maintenance = fmt.Sprintf(" [PLANNED MAINTENANCE: front door recreated, client outage budget %d s]", rc.ClientOutageBudgetSeconds)
+		}
+		fmt.Fprintf(w, "release change: %s %s -> %s%s\n  schema: %s\n  canary: %s\n  downtime: %s\n  data: %s\n", rc.Kind, rc.From, rc.To, maintenance, rc.Schema, rc.Canary, rc.Downtime, rc.DataNote)
 	}
 	fmt.Fprintf(w, "adapter %s (owner %s)\n", c.Adapter["ref"], c.Adapter["owner"])
 	a := c.Application

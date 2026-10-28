@@ -229,9 +229,16 @@ names the path (the release must list the installed version in
 running installation changes, a canary gateway of the new release must
 serve the application and commit evidence; a bad binary stops there with
 nothing changed. Grants, controls, evidence and the profile carry over.
-If the edge image changed, the front door is recreated: clients see a
-short gap on the client listener (seconds; measured on the development
-host in the qualification report). Settings that survive an upgrade are
+**An upgrade that changes the edge image is planned maintenance.** The
+plan says so (`front_door_recreated`, `planned_maintenance`): the front
+door and the restoration path are recreated, so the client listener
+answers no new connection while they restart (at most 30 seconds on the
+qualified Linux host; the qualification report has the measured
+intervals), every established client connection is closed, and an
+emergency restoration cannot be opened during that interval. Schedule it
+in a maintenance window. When the edge image is unchanged, the front door
+keeps running and holds new connections while the gateway restarts;
+established connections through the old gateway are closed. Settings that survive an upgrade are
 listed in [the profile reference](customer-profile-reference.md#what-survives-upgrades).
 
 ### Rollback

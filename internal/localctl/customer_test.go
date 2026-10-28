@@ -440,6 +440,42 @@ func TestReleaseChangeRules(t *testing.T) {
 	}
 }
 
+// CPR-05: a release change that changes the edge image (or from a record
+// that does not name it) recreates the front door: the plan says so, marks
+// it planned maintenance with the outage budget, and never claims the
+// front door keeps running; with the same edge image it does keep running.
+func TestReleaseChangeStatesFrontDoorRecreation(t *testing.T) {
+	p, err := LoadProfile(writeCustomerProfile(t, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := p.release()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Verified.Manifest.Compatibility.UpgradeFrom = []string{"0.4.0-test.0"}
+	for _, tc := range []struct {
+		name, edge string
+		recreated  bool
+	}{
+		{"edge image changes", "sha256:" + strings.Repeat("0", 64), true},
+		{"edge image not recorded", "", true},
+		{"same edge image", r.Edge.Image.ConfigDigest, false},
+	} {
+		ch, err := p.releaseChange(&Checkpoints{Release: &AppliedRelease{Version: "0.4.0-test.0", ManifestSHA256: "x", EdgeImage: tc.edge}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		keeps := strings.Contains(ch.Downtime, "front door, its state and the restoration path keep running")
+		if ch.FrontDoorRecreated != tc.recreated || ch.PlannedMaintenance != tc.recreated || keeps == tc.recreated {
+			t.Fatalf("%s: %+v", tc.name, ch)
+		}
+		if tc.recreated && (ch.ClientOutageBudgetSeconds != 30 || !strings.Contains(ch.Downtime, "every established client connection is closed")) {
+			t.Fatalf("%s: budget or connection loss not stated: %+v", tc.name, ch)
+		}
+	}
+}
+
 // Support bundles: public key documents and certificates under the secret
 // directories are not seeded as secrets (a bundle may carry them), private
 // keys and tokens are.

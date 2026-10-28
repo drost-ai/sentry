@@ -24,6 +24,9 @@ type AppliedRelease struct {
 	PostgresSchema int      `json:"postgresql_catalog_schema"`
 	UpgradeFrom    []string `json:"upgrade_from"`
 	RuntimeImage   string   `json:"runtime_image_config"`
+	// EdgeImage is the front door and restoration path image (absent in
+	// records of earlier releases).
+	EdgeImage string `json:"edge_image_config,omitempty"`
 }
 
 // ReleaseChange is the plan's view of a release change.
@@ -35,7 +38,18 @@ type ReleaseChange struct {
 	Schema   string `json:"schema"`
 	Downtime string `json:"downtime"`
 	DataNote string `json:"data"`
+	// FrontDoorRecreated: the edge image changes (or the running one is
+	// not recorded), so the front door and the restoration path restart;
+	// the change is planned maintenance with ClientOutageBudgetSeconds.
+	FrontDoorRecreated        bool `json:"front_door_recreated"`
+	PlannedMaintenance        bool `json:"planned_maintenance"`
+	ClientOutageBudgetSeconds int  `json:"client_outage_budget_seconds,omitempty"`
 }
+
+// UpgradeOutageBudget is the longest a release change that recreates the
+// front door may leave the client listener without an answer on the
+// reference Linux host; qualification fails a longer one.
+const UpgradeOutageBudget = 30 * time.Second
 
 // releaseChange compares the applied release with the profile's.
 func (p *Profile) releaseChange(cp *Checkpoints) (*ReleaseChange, error) {
@@ -80,7 +94,13 @@ func (p *Profile) releaseChange(cp *Checkpoints) (*ReleaseChange, error) {
 	}
 	ch.Schema = schema() + map[bool]string{true: " (unchanged)", false: " (the new platform migrates forward at start; rollback below it is refused)"}[m.Compatibility.BboltSchema == from.BboltSchema && m.Compatibility.PostgresSchema == from.PostgresSchema]
 	ch.Canary = "a canary gateway of " + m.Version + " runs in its own project against the running platform and must forward and commit evidence before the running installation is changed"
-	ch.Downtime = "the gateway and platform containers are recreated: connections through the front door are refused for a few seconds (clients retry); the front door, its state and the restoration path keep running"
+	ch.FrontDoorRecreated = from.EdgeImage == "" || from.EdgeImage != r.Edge.Image.ConfigDigest
+	if ch.FrontDoorRecreated {
+		ch.PlannedMaintenance, ch.ClientOutageBudgetSeconds = true, int(UpgradeOutageBudget/time.Second)
+		ch.Downtime = fmt.Sprintf("planned maintenance: the edge image changes, so the front door and the restoration path are recreated. While they restart the client listener answers no new connection (at most %d s on the qualified Linux host), every established client connection is closed, and an emergency restoration cannot be opened. The gateway and platform containers are recreated as well. Run it in a maintenance window", ch.ClientOutageBudgetSeconds)
+	} else {
+		ch.Downtime = "the gateway and platform containers are recreated; the front door, its state and the restoration path keep running. New connections wait at the front door while the gateway restarts (up to 15 s); established connections through the old gateway are closed"
+	}
 	ch.DataNote = "evidence, keys, credentials, grants and active controls stay; the profile and its overrides are unchanged; restoring data is a separate operation (drostctl install restore)"
 	return ch, nil
 }
@@ -92,7 +112,7 @@ func (p *Profile) appliedRelease() (*AppliedRelease, error) {
 	}
 	m := r.Verified.Manifest
 	return &AppliedRelease{Version: m.Version, ManifestSHA256: r.Verified.Digest, BboltSchema: m.Compatibility.BboltSchema, PostgresSchema: m.Compatibility.PostgresSchema,
-		UpgradeFrom: m.Compatibility.UpgradeFrom, RuntimeImage: r.Runtime.Image.ConfigDigest}, nil
+		UpgradeFrom: m.Compatibility.UpgradeFrom, RuntimeImage: r.Runtime.Image.ConfigDigest, EdgeImage: r.Edge.Image.ConfigDigest}, nil
 }
 
 // Canary layout.
