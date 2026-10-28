@@ -1,0 +1,735 @@
+package frontdoor
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/drost-ai/sentry/internal/emergency"
+	"github.com/drost-ai/sentry/internal/gateway/listener"
+)
+
+// Errors returned to the control API.
+var (
+	ErrRefused  = errors.New("refused")
+	ErrConflict = errors.New("conflict")
+)
+
+// Server is a running front door.
+type Server struct {
+	cfg       *Config
+	log       *slog.Logger
+	operators *emergency.Verifier
+	signer    *emergency.Signer
+	audit     *auditLog
+	statePath string
+	auditPath string
+
+	mu       sync.Mutex
+	state    persisted
+	active   *emergency.Activation
+	expiry   *time.Timer
+	conns    map[net.Conn]uint64 // established restoration connections -> generation
+	backends []*backend
+
+	clientsMu sync.Mutex
+	clients   map[net.Conn]struct{} // every open client connection, closed at shutdown
+
+	listeners []net.Listener
+	control   *controlServer
+	wg        sync.WaitGroup
+	done      chan struct{}
+	sem       chan struct{}
+
+	auditBudget atomic.Int64
+	auditDrops  atomic.Int64
+
+	Stats Stats
+}
+
+// Stats are the front door's counters.
+type Stats struct {
+	Accepted            atomic.Int64
+	ToGateway           atomic.Int64
+	ToRestoration       atomic.Int64
+	Unavailable         atomic.Int64
+	CapacityRefused     atomic.Int64
+	ActivationsRefused  atomic.Int64
+	RetirementsRefused  atomic.Int64
+	StateErrors         atomic.Int64
+	RestorationsOpened  atomic.Int64
+	RestorationsClosed  atomic.Int64
+	ConnectionsClosedAt atomic.Int64
+}
+
+type backend struct {
+	Backend
+	current   int
+	downUntil time.Time
+	lastError string
+	conns     atomic.Int64
+}
+
+// New loads keys and state and prepares a front door; Start opens its
+// listeners.
+func New(cfg *Config, log *slog.Logger) (*Server, error) {
+	if log == nil {
+		log = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	var keys []emergency.PublicKey
+	for _, f := range cfg.OperatorKeyFiles {
+		k, err := emergency.LoadPublicKey(cfg.Path(f))
+		if err != nil {
+			return nil, fmt.Errorf("operator key: %w", err)
+		}
+		keys = append(keys, k)
+	}
+	operators, err := emergency.NewVerifier(emergency.RoleOperator, keys...)
+	if err != nil {
+		return nil, fmt.Errorf("operator keys: %w", err)
+	}
+	signer, err := emergency.LoadKey(emergency.RoleFrontDoor, cfg.Path(cfg.ReceiptKeyFile))
+	if err != nil {
+		return nil, fmt.Errorf("receipt key: %w", err)
+	}
+	stateDir := cfg.Path(cfg.StateDir)
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return nil, err
+	}
+	s := &Server{cfg: cfg, log: log, operators: operators, signer: signer,
+		statePath: filepath.Join(stateDir, "state.json"), auditPath: filepath.Join(stateDir, "audit.jsonl"),
+		conns: map[net.Conn]uint64{}, clients: map[net.Conn]struct{}{}, done: make(chan struct{}), sem: make(chan struct{}, cfg.maxConnections())}
+	if s.state, err = loadState(s.statePath); err != nil {
+		return nil, err
+	}
+	if s.audit, err = openAudit(s.auditPath, signer, cfg.Installation, cfg.Target); err != nil {
+		return nil, err
+	}
+	s.setBackends(cfg.Gateways)
+	return s, nil
+}
+
+// Signer returns the front door's receipt key (its public half is what the
+// platform and the operator verify receipts and audit entries with).
+func (s *Server) Signer() *emergency.Signer { return s.signer }
+
+func (s *Server) setBackends(gws []Backend) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prev := map[string]*backend{}
+	for _, b := range s.backends {
+		prev[b.Name] = b
+	}
+	s.backends = nil
+	for _, g := range gws {
+		nb := &backend{Backend: g}
+		if p := prev[g.Name]; p != nil {
+			nb.conns.Store(p.conns.Load())
+		}
+		s.backends = append(s.backends, nb)
+	}
+}
+
+// Start resumes persisted state, records the start and opens the client
+// and control listeners.
+func (s *Server) Start() error {
+	detail := map[string]any{"retired_through": s.state.RetiredThrough, "receipt_key_id": s.signer.KeyID}
+	if s.audit.recovery != "" {
+		detail["audit_recovery"] = s.audit.recovery
+	}
+	if err := s.audit.append(emergency.AuditStarted, "", 0, detail, true); err != nil {
+		return fmt.Errorf("audit log: %w", err)
+	}
+	if err := s.resume(); err != nil {
+		return err
+	}
+	for _, lc := range s.cfg.Listeners {
+		ln, err := net.Listen("tcp", lc.Listen)
+		if err != nil {
+			s.Close()
+			return fmt.Errorf("listener %s: %w", lc.ID, err)
+		}
+		s.listeners = append(s.listeners, ln)
+		s.wg.Add(1)
+		go s.serve(ln)
+	}
+	if err := s.startControl(); err != nil {
+		s.Close()
+		return err
+	}
+	s.wg.Add(2)
+	go s.flushLoop()
+	go s.auditRefillLoop()
+	return nil
+}
+
+// resume re-arms a persisted activation or closes it as expired.
+func (s *Server) resume() error {
+	if s.state.Active == "" {
+		return nil
+	}
+	var a emergency.Activation
+	if err := s.operators.Open(emergency.ActivationPrefix, s.state.Active, &a); err != nil {
+		// The operator key changed under a persisted activation: the path
+		// stays closed and its generation retired.
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.state.Active = ""
+		return s.saveLocked()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !time.Now().Before(a.ExpiresAt) {
+		s.active = &a
+		s.closeLocked(emergency.CauseExpired, map[string]any{"expired_while_stopped": true, "expired_at": a.ExpiresAt})
+		return nil
+	}
+	s.active = &a
+	s.armExpiryLocked()
+	s.log.Warn("restoration path resumed after restart", "restoration_id", a.RestorationID, "generation", a.Generation, "expires_at", a.ExpiresAt)
+	return nil
+}
+
+// Close stops the listeners and the control API. Established connections
+// end with the process.
+func (s *Server) Close() error {
+	select {
+	case <-s.done:
+		return nil
+	default:
+	}
+	close(s.done)
+	for _, ln := range s.listeners {
+		ln.Close()
+	}
+	if s.control != nil {
+		s.control.close()
+	}
+	s.mu.Lock()
+	if s.expiry != nil {
+		s.expiry.Stop()
+	}
+	for c := range s.conns {
+		c.Close()
+	}
+	s.mu.Unlock()
+	s.clientsMu.Lock()
+	for c := range s.clients {
+		c.Close()
+	}
+	s.clientsMu.Unlock()
+	s.wg.Wait()
+	return s.audit.close()
+}
+
+// ListenerAddrs returns the bound client listener addresses.
+func (s *Server) ListenerAddrs() []net.Addr {
+	var out []net.Addr
+	for _, ln := range s.listeners {
+		out = append(out, ln.Addr())
+	}
+	return out
+}
+
+func (s *Server) flushLoop() {
+	defer s.wg.Done()
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-s.done:
+			return
+		case <-t.C:
+			s.audit.flush()
+		}
+	}
+}
+
+// auditRefillLoop refills the per-second connection audit budget and
+// records how many restored connections were only counted.
+func (s *Server) auditRefillLoop() {
+	defer s.wg.Done()
+	s.auditBudget.Store(int64(s.cfg.connAuditPerSecond()))
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	var summarized time.Time
+	for {
+		select {
+		case <-s.done:
+			if n := s.auditDrops.Swap(0); n > 0 {
+				s.audit.append(emergency.AuditConnectionsSummary, "", 0, map[string]any{"unrecorded_connections": n}, true)
+			}
+			return
+		case now := <-t.C:
+			s.auditBudget.Store(int64(s.cfg.connAuditPerSecond()))
+			if now.Sub(summarized) >= 10*time.Second {
+				if n := s.auditDrops.Swap(0); n > 0 {
+					s.mu.Lock()
+					id, gen := "", uint64(0)
+					if s.active != nil {
+						id, gen = s.active.RestorationID, s.active.Generation
+					}
+					s.mu.Unlock()
+					s.audit.append(emergency.AuditConnectionsSummary, id, gen, map[string]any{"unrecorded_connections": n}, false)
+				}
+				summarized = now
+			}
+		}
+	}
+}
+
+func (s *Server) dialTimeout() time.Duration {
+	if s.cfg.DialTimeoutMS == 0 {
+		return 2 * time.Second
+	}
+	return time.Duration(s.cfg.DialTimeoutMS) * time.Millisecond
+}
+
+func (s *Server) serve(ln net.Listener) {
+	defer s.wg.Done()
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			select {
+			case <-s.done:
+				return
+			default:
+			}
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				continue
+			}
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+			continue
+		}
+		s.Stats.Accepted.Add(1)
+		select {
+		case s.sem <- struct{}{}:
+		default:
+			s.Stats.CapacityRefused.Add(1)
+			c.Close()
+			continue
+		}
+		s.clientsMu.Lock()
+		s.clients[c] = struct{}{}
+		s.clientsMu.Unlock()
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			defer func() { <-s.sem }()
+			defer func() {
+				s.clientsMu.Lock()
+				delete(s.clients, c)
+				s.clientsMu.Unlock()
+			}()
+			s.handle(c)
+		}()
+	}
+}
+
+// handle routes one client connection: to the restoration destination
+// while an activation is open, otherwise to a gateway with a PROXY v2
+// header. With no reachable route the connection is closed: the front door
+// speaks no HTTP or TLS.
+func (s *Server) handle(client net.Conn) {
+	defer client.Close()
+	s.mu.Lock()
+	active := s.active
+	s.mu.Unlock()
+	if active != nil && time.Now().Before(active.ExpiresAt) {
+		s.handleRestoration(client, active)
+		return
+	}
+	src, _ := netip.ParseAddrPort(client.RemoteAddr().String())
+	dst, _ := netip.ParseAddrPort(client.LocalAddr().String())
+	header := listener.EncodeProxyV2(netip.AddrPortFrom(src.Addr().Unmap(), src.Port()), netip.AddrPortFrom(dst.Addr().Unmap(), dst.Port()))
+	tried := map[*backend]bool{}
+	for {
+		b := s.pick(tried)
+		if b == nil {
+			break
+		}
+		tried[b] = true
+		up, err := net.DialTimeout("tcp", b.Addr, s.dialTimeout())
+		if err != nil {
+			s.markDown(b, err)
+			continue
+		}
+		if _, err := up.Write(header); err != nil {
+			up.Close()
+			s.markDown(b, err)
+			continue
+		}
+		b.conns.Add(1)
+		s.Stats.ToGateway.Add(1)
+		splice(client, up)
+		return
+	}
+	s.Stats.Unavailable.Add(1)
+}
+
+func (s *Server) handleRestoration(client net.Conn, a *emergency.Activation) {
+	up, err := net.DialTimeout("tcp", s.cfg.Destination.Addr, s.dialTimeout())
+	if err != nil {
+		s.Stats.Unavailable.Add(1)
+		return
+	}
+	// The connection lives only under this activation: it is registered
+	// before any byte moves, and closing the path closes it.
+	s.mu.Lock()
+	open := s.active != nil && s.active.Generation == a.Generation
+	if open {
+		s.conns[client] = a.Generation
+	}
+	s.mu.Unlock()
+	if !open {
+		up.Close()
+		s.Stats.Unavailable.Add(1)
+		return
+	}
+	s.Stats.ToRestoration.Add(1)
+	started := time.Now().UTC()
+	in, out := splice(client, up)
+	s.mu.Lock()
+	delete(s.conns, client)
+	s.mu.Unlock()
+	if s.auditBudget.Add(-1) >= 0 {
+		src, _ := netip.ParseAddrPort(client.RemoteAddr().String())
+		s.audit.append(emergency.AuditConnection, a.RestorationID, a.Generation, map[string]any{
+			"client_ip": src.Addr().Unmap().String(), "client_port": src.Port(), "started_at": started, "ended_at": time.Now().UTC(),
+			"bytes_from_client": in, "bytes_to_client": out, "captured_by_sentry": false}, false)
+	} else {
+		s.auditDrops.Add(1)
+	}
+}
+
+// pick returns the next gateway by smooth weighted round robin, skipping
+// tried and recently failed ones.
+func (s *Server) pick(tried map[*backend]bool) *backend {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	total := 0
+	var best *backend
+	for _, b := range s.backends {
+		if b.Weight <= 0 || tried[b] || now.Before(b.downUntil) {
+			continue
+		}
+		b.current += b.Weight
+		total += b.Weight
+		if best == nil || b.current > best.current {
+			best = b
+		}
+	}
+	if best != nil {
+		best.current -= total
+	}
+	return best
+}
+
+func (s *Server) markDown(b *backend, err error) {
+	s.mu.Lock()
+	b.downUntil = time.Now().Add(time.Second)
+	b.lastError = err.Error()
+	s.mu.Unlock()
+}
+
+// splice copies both directions until both end and returns the bytes
+// copied from a to b and from b to a.
+func splice(a, b net.Conn) (int64, int64) {
+	defer b.Close()
+	var ab, ba int64
+	var wg sync.WaitGroup
+	wg.Add(2)
+	cp := func(dst, src net.Conn, n *int64) {
+		defer wg.Done()
+		*n, _ = io.Copy(dst, src)
+		if cw, ok := dst.(interface{ CloseWrite() error }); ok {
+			cw.CloseWrite()
+		} else {
+			dst.Close()
+		}
+	}
+	go cp(b, a, &ab)
+	go cp(a, b, &ba)
+	wg.Wait()
+	return ab, ba
+}
+
+// Activate opens the restoration path under an operator activation. The
+// same activation again is accepted without change; any other while one
+// is open is a conflict.
+func (s *Server) Activate(ctx context.Context, token string) (*emergency.Activation, error) {
+	var a emergency.Activation
+	refuse := func(err error) (*emergency.Activation, error) {
+		s.Stats.ActivationsRefused.Add(1)
+		s.audit.append(emergency.AuditActivationRefused, a.RestorationID, a.Generation, map[string]any{"reason": err.Error()}, true)
+		return nil, fmt.Errorf("%w: %v", ErrRefused, err)
+	}
+	if err := s.operators.Open(emergency.ActivationPrefix, token, &a); err != nil {
+		return refuse(err)
+	}
+	if err := a.Validate(); err != nil {
+		return refuse(err)
+	}
+	d := s.cfg.Destination
+	switch {
+	case a.Installation != s.cfg.Installation || a.Target != s.cfg.Target:
+		return refuse(errors.New("activation is for another installation or target"))
+	case a.Destination != d.ID:
+		return refuse(fmt.Errorf("activation names destination %q, this front door's is %q", a.Destination, d.ID))
+	case a.ClientAuth != d.ClientAuth:
+		return refuse(fmt.Errorf("activation requires client_auth %s, the destination is configured for %s", a.ClientAuth, d.ClientAuth))
+	case d.CertSHA256 != "" && a.CertSHA256 != d.CertSHA256:
+		return refuse(errors.New("activation binds a certificate other than the configured destination certificate"))
+	case !time.Now().Before(a.ExpiresAt):
+		return refuse(errors.New("activation expired"))
+	}
+	s.mu.Lock()
+	if s.active != nil {
+		same := s.active.RestorationID == a.RestorationID && s.active.Generation == a.Generation
+		cur := *s.active
+		s.mu.Unlock()
+		if same {
+			return &cur, nil
+		}
+		s.Stats.ActivationsRefused.Add(1)
+		return nil, fmt.Errorf("%w: restoration %s generation %d is open; end it first", ErrConflict, cur.RestorationID, cur.Generation)
+	}
+	switch {
+	case a.Generation <= s.state.RetiredThrough:
+		s.mu.Unlock()
+		return refuse(fmt.Errorf("generation %d is at or below the retired generation %d", a.Generation, s.state.RetiredThrough))
+	case s.state.used(a.RestorationID):
+		s.mu.Unlock()
+		return refuse(errors.New("restoration_id was already used here"))
+	}
+	s.mu.Unlock()
+	// The destination must present the bound certificate and enforce the
+	// declared client authentication before any client is sent there.
+	observed, err := ProbeDestination(ctx, d.Addr, d.ClientAuth, s.dialTimeout())
+	if err != nil {
+		return refuse(fmt.Errorf("restoration destination check: %w", err))
+	}
+	if observed != a.CertSHA256 {
+		return refuse(fmt.Errorf("restoration destination presents certificate %s, the activation binds %s", observed[:16], a.CertSHA256[:16]))
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.active != nil || a.Generation <= s.state.RetiredThrough || s.state.used(a.RestorationID) {
+		s.Stats.ActivationsRefused.Add(1)
+		return nil, fmt.Errorf("%w: the restoration state changed during the destination check", ErrConflict)
+	}
+	next := s.state
+	next.Active = token
+	next.UsedIDs = append([]string(nil), s.state.UsedIDs...)
+	next.markUsed(a.RestorationID)
+	if err := saveState(s.statePath, next); err != nil {
+		s.Stats.StateErrors.Add(1)
+		return nil, fmt.Errorf("persist activation (path stays closed): %w", err)
+	}
+	if err := s.audit.append(emergency.AuditActivationAccepted, a.RestorationID, a.Generation, map[string]any{
+		"destination": a.Destination, "client_auth": a.ClientAuth, "cert_sha256": a.CertSHA256, "reason": a.Reason,
+		"issued_at": a.IssuedAt, "expires_at": a.ExpiresAt, "operator_key_id": a.KeyID}, true); err != nil {
+		s.state = next
+		s.state.Active = ""
+		saveState(s.statePath, s.state)
+		s.Stats.StateErrors.Add(1)
+		return nil, fmt.Errorf("audit activation (path stays closed): %w", err)
+	}
+	s.state = next
+	s.active = &a
+	s.armExpiryLocked()
+	s.Stats.RestorationsOpened.Add(1)
+	s.log.Warn("restoration path open: new connections bypass Sentry capture and enforcement", "restoration_id", a.RestorationID, "generation", a.Generation, "expires_at", a.ExpiresAt)
+	cur := a
+	return &cur, nil
+}
+
+func (s *Server) armExpiryLocked() {
+	if s.expiry != nil {
+		s.expiry.Stop()
+	}
+	gen := s.active.Generation
+	s.expiry = time.AfterFunc(time.Until(s.active.ExpiresAt), func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.active != nil && s.active.Generation == gen {
+			s.closeLocked(emergency.CauseExpired, nil)
+		}
+	})
+}
+
+// Retire enforces an operator retirement: the generation and every older
+// one can no longer activate, an open restoration at or below it closes
+// with its connections, and the closure receipt is returned (the same
+// receipt for a repeated retirement).
+func (s *Server) Retire(token string) (string, error) {
+	var r emergency.Retirement
+	refuse := func(err error) (string, error) {
+		s.Stats.RetirementsRefused.Add(1)
+		s.audit.append(emergency.AuditRetirementRefused, r.RestorationID, r.Generation, map[string]any{"reason": err.Error()}, true)
+		return "", fmt.Errorf("%w: %v", ErrRefused, err)
+	}
+	if err := s.operators.Open(emergency.RetirementPrefix, token, &r); err != nil {
+		return refuse(err)
+	}
+	if err := r.Validate(); err != nil {
+		return refuse(err)
+	}
+	if r.Installation != s.cfg.Installation || r.Target != s.cfg.Target {
+		return refuse(errors.New("retirement is for another installation or target"))
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.active != nil && s.active.Generation <= r.Generation {
+		if s.active.RestorationID != r.RestorationID && s.active.Generation == r.Generation {
+			s.Stats.RetirementsRefused.Add(1)
+			return "", fmt.Errorf("%w: retirement names generation %d with another restoration", ErrRefused, r.Generation)
+		}
+		s.audit.append(emergency.AuditRetirementAccepted, r.RestorationID, r.Generation, map[string]any{"retired_at": r.RetiredAt, "operator_key_id": r.KeyID}, true)
+		receipt := s.closeLocked(emergency.CauseRetired, nil)
+		if r.Generation > s.state.RetiredThrough {
+			s.state.RetiredThrough = r.Generation
+			s.saveLocked()
+		}
+		return receipt, nil
+	}
+	if receipt, ok := s.state.Receipts[r.RestorationID]; ok {
+		if r.Generation > s.state.RetiredThrough {
+			s.state.RetiredThrough = r.Generation
+			s.saveLocked()
+		}
+		return receipt, nil
+	}
+	// Never open here: the path is closed for it and stays closed.
+	receipt, err := s.signer.Sign(emergency.ClosurePrefix, emergency.Closure{Installation: r.Installation, Target: r.Target,
+		RestorationID: r.RestorationID, Generation: r.Generation, Cause: emergency.CauseRetired, ClosedAt: time.Now().UTC(), KeyID: s.signer.KeyID})
+	if err != nil {
+		return "", err
+	}
+	s.state.RetiredThrough = max(s.state.RetiredThrough, r.Generation)
+	s.state.markUsed(r.RestorationID)
+	s.state.addReceipt(r.RestorationID, receipt)
+	s.audit.append(emergency.AuditRetirementAccepted, r.RestorationID, r.Generation, map[string]any{"retired_at": r.RetiredAt, "operator_key_id": r.KeyID, "was_open": false}, true)
+	s.audit.append(emergency.AuditClosure, r.RestorationID, r.Generation, map[string]any{"cause": emergency.CauseRetired, "connections_closed": 0, "receipt": receipt}, true)
+	return receipt, s.saveLocked()
+}
+
+// closeLocked closes the open restoration, its established connections,
+// retires its generation and records the closure receipt.
+func (s *Server) closeLocked(cause string, extra map[string]any) string {
+	a := s.active
+	s.active = nil
+	if s.expiry != nil {
+		s.expiry.Stop()
+		s.expiry = nil
+	}
+	n := 0
+	for c := range s.conns {
+		c.Close()
+		delete(s.conns, c)
+		n++
+	}
+	receipt, err := s.signer.Sign(emergency.ClosurePrefix, emergency.Closure{Installation: a.Installation, Target: a.Target,
+		RestorationID: a.RestorationID, Generation: a.Generation, Cause: cause, ClosedAt: time.Now().UTC(), ConnectionsClosed: n, KeyID: s.signer.KeyID})
+	if err != nil {
+		s.log.Error("sign closure receipt", "error", err)
+	}
+	s.state.Active = ""
+	s.state.RetiredThrough = max(s.state.RetiredThrough, a.Generation)
+	s.state.addReceipt(a.RestorationID, receipt)
+	detail := map[string]any{"cause": cause, "connections_closed": n, "receipt": receipt}
+	for k, v := range extra {
+		detail[k] = v
+	}
+	if err := s.audit.append(emergency.AuditClosure, a.RestorationID, a.Generation, detail, true); err != nil {
+		s.Stats.StateErrors.Add(1)
+	}
+	s.saveLocked()
+	s.Stats.RestorationsClosed.Add(1)
+	s.Stats.ConnectionsClosedAt.Add(int64(n))
+	s.log.Warn("restoration path closed; new connections go through Sentry", "restoration_id", a.RestorationID, "generation", a.Generation, "cause", cause, "connections_closed", n)
+	return receipt
+}
+
+func (s *Server) saveLocked() error {
+	if err := saveState(s.statePath, s.state); err != nil {
+		s.Stats.StateErrors.Add(1)
+		s.log.Error("persist front door state", "error", err)
+		return err
+	}
+	return nil
+}
+
+// ProbeDestination connects to a restoration destination over TLS and
+// returns the SHA-256 of the leaf certificate it presents. With
+// clientAuth "require" it also confirms that a client without a
+// certificate is refused, so the path cannot open with weaker
+// authentication than declared.
+func ProbeDestination(ctx context.Context, addr, clientAuth string, timeout time.Duration) (string, error) {
+	var leaf []byte
+	d := &tls.Dialer{NetDialer: &net.Dialer{Timeout: timeout}, Config: &tls.Config{
+		// The certificate is pinned by the activation, not checked by
+		// name: the probe runs inside the host's private network.
+		InsecureSkipVerify: true, //nolint:gosec
+		MinVersion:         tls.VersionTLS12,
+		NextProtos:         []string{"http/1.1"},
+		// The server certificate arrives before the client's; keep it so
+		// it is known even when a missing client certificate ends a TLS
+		// 1.2 handshake.
+		VerifyPeerCertificate: func(raw [][]byte, _ [][]*x509.Certificate) error {
+			if len(raw) > 0 {
+				leaf = append([]byte(nil), raw[0]...)
+			}
+			return nil
+		},
+	}}
+	ctx, cancel := context.WithTimeout(ctx, timeout+time.Second)
+	defer cancel()
+	conn, err := d.DialContext(ctx, "tcp", addr)
+	fingerprint := func() (string, error) {
+		if leaf == nil {
+			return "", errors.New("destination presented no certificate")
+		}
+		sum := sha256.Sum256(leaf)
+		return hex.EncodeToString(sum[:]), nil
+	}
+	if err != nil {
+		if clientAuth == "require" && leaf != nil {
+			// TLS 1.2: the handshake itself refused the client without a
+			// certificate.
+			return fingerprint()
+		}
+		return "", err
+	}
+	defer conn.Close()
+	if clientAuth == "require" {
+		// TLS 1.3: the server checks the client certificate after the
+		// handshake and answers its absence with an alert.
+		conn.SetReadDeadline(time.Now().Add(timeout))
+		var b [1]byte
+		_, rerr := conn.Read(b[:])
+		var ne net.Error
+		if rerr == nil || (errors.As(rerr, &ne) && ne.Timeout()) {
+			return "", errors.New("destination accepted a client without a certificate although client_auth require is declared")
+		}
+	}
+	return fingerprint()
+}

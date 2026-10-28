@@ -180,6 +180,52 @@ var fixtureAllowed = []string{
 	modulePath + "/internal/version",
 }
 
+// edgeAllowed are the only Sentry packages the front door and the
+// restoration path may link (E04 CP-05). They must keep working while the
+// gateway or the platform is down or broken, so they share no gateway
+// runtime, platform, catalog, API client or credential code, and they link
+// no third-party module: only listener parsing (PROXY v2), certificate
+// files and the restoration authority.
+var edgeAllowed = map[string][]string{
+	"./cmd/sentry-frontdoor": {
+		modulePath + "/cmd/sentry-frontdoor",
+		modulePath + "/internal/frontdoor",
+		modulePath + "/internal/emergency",
+		modulePath + "/internal/gateway/listener",
+		modulePath + "/internal/contract",
+		modulePath + "/internal/schema",
+		modulePath + "/internal/cli",
+		modulePath + "/internal/version",
+	},
+	"./cmd/sentry-restoration": {
+		modulePath + "/cmd/sentry-restoration",
+		modulePath + "/internal/restorepath",
+		modulePath + "/internal/tlsfiles",
+		modulePath + "/internal/cli",
+		modulePath + "/internal/version",
+	},
+}
+
+func TestEdgeBinariesStayIndependent(t *testing.T) {
+	for binary, allowedPrefixes := range edgeAllowed {
+		for _, dep := range listDeps(t, binary) {
+			if dep.module != modulePath {
+				t.Errorf("%s links non-module dependency %s", binary, dep.importPath)
+				continue
+			}
+			allowed := false
+			for _, prefix := range allowedPrefixes {
+				if dep.importPath == prefix || strings.HasPrefix(dep.importPath, prefix+"/") {
+					allowed = true
+				}
+			}
+			if !allowed {
+				t.Errorf("%s links %s, outside its independence boundary", binary, dep.importPath)
+			}
+		}
+	}
+}
+
 func TestBinaryAuthorityBoundaries(t *testing.T) {
 	for binary, forbidden := range authorityBoundaries {
 		for _, dep := range listDeps(t, binary) {
