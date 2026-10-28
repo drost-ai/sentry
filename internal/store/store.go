@@ -133,9 +133,11 @@ type Store struct {
 	// prefetchers read, at the start of a record batch's transaction, the
 	// rows their projections will read for those records (AddPrefetcher).
 	prefetchers []func(*Tx, []string)
-	cold        ColdReader
-	preserved   PreservedReader
-	lineage     atomic.Pointer[[]string]
+	// targetPrefetchers do the same per target (AddTargetPrefetcher).
+	targetPrefetchers []func(*Tx, []string)
+	cold              ColdReader
+	preserved         PreservedReader
+	lineage           atomic.Pointer[[]string]
 }
 
 // ErrLocked is returned when another process owns the catalog.

@@ -147,6 +147,7 @@ func (e *env) open() {
 	e.ing = ingest.New(st, nil)
 	e.ing.AddExtender(ar.Extend)
 	e.ing.AddExtender(retention.Extend)
+	st.AddTargetPrefetcher(retention.Prefetch)
 	if _, err := st.RegisterEpoch(e.binding, e.epoch); err != nil {
 		e.t.Fatal(err)
 	}

@@ -859,3 +859,35 @@ in-place conversion.
     `action.reassessment_requested` and `platform.restored`, and subject
     kind `platform`. `TestEventTypesArePublished` keeps the schema in step
     with the journal.
+- 2026-10-27 (SC-18 review 0be05f2, corrections SL-01–SL-07):
+  - Retention dispatch re-reads the target's current policy in the
+    transaction that dispatches. A disabled policy, or a record no longer
+    old enough under the current revision, cancels the planned intent
+    (`superseded at dispatch: …`). A dispatched intent records its
+    authorizing revision and finishes whatever later revisions say.
+    While retention is disabled, a new segment deletion waits.
+  - Late arrivals: ingestion defers a record whose time index key sorts
+    at or before the furthest key any planning cursor reached
+    (`retention_frontier`), so it expires like any other.
+  - PostgreSQL commits wait for the WAL flush:
+    - `synchronous_commit=off` from the DSN, role or database is replaced
+      by `on` on every connection;
+    - a transaction on an asynchronous session refuses to commit;
+    - a server with `fsync=off` or `full_page_writes=off` is refused at
+      open.
+
+    `catalog.Description` gains `durability`.
+  - Backup verifies every local payload its snapshot requires before
+    writing the manifest; otherwise it fails and leaves no directory. No
+    blob file is removed while a snapshot is established.
+  - Restore incarnations. The restore ID identifies a recovery history:
+    - Cursors issued after a restore take the form
+      `c2_<installation tag>_<restore tag>_<sequence>`, and a cursor of
+      another history is `cursor_expired`.
+    - Policy sets carry `restore_incarnation`, which the executor sends
+      back as `incarnation` and v2 acknowledgments name.
+    - After a restore, an acknowledgment before the executor's first poll
+      is `stale_revision`.
+  - The AWS qualification runner is metered and bounded, and has pipeline,
+    reconciliation, retention and preservation cases and a local
+    rehearsal ([aws-environment-plan.md](aws-environment-plan.md)).

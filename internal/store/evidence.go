@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -413,6 +414,13 @@ func (s *Store) AddPrefetcher(fn func(tx *Tx, evidenceIDs []string)) {
 	s.prefetchers = append(s.prefetchers, fn)
 }
 
+// AddTargetPrefetcher registers fn to read, at the start of a record
+// batch's transaction, the rows a projection reads per target for the
+// batch's targets. Register before records are committed.
+func (s *Store) AddTargetPrefetcher(fn func(tx *Tx, targets []string)) {
+	s.targetPrefetchers = append(s.targetPrefetchers, fn)
+}
+
 // prefetchCommit reads the rows committing the batch will read, a few
 // round trips for the whole batch instead of several per record where the
 // backend reads in batches (PostgreSQL); elsewhere it does nothing.
@@ -420,12 +428,15 @@ func (t *Tx) prefetchCommit(recs []*contract.ProducerRecord, preps []prepared) {
 	if _, ok := t.btx.(catalog.BatchReader); !ok {
 		return
 	}
-	var ids, staged, txs []string
+	var ids, staged, txs, targets []string
 	for i, rec := range recs {
 		if preps[i].err != nil {
 			continue
 		}
 		ids = append(ids, preps[i].evidenceID)
+		if !slices.Contains(targets, rec.Identity.Target) {
+			targets = append(targets, rec.Identity.Target)
+		}
 		for _, p := range []string{contract.PartRequestBody, contract.PartResponseBody, contract.PartUpgradeClient, contract.PartUpgradeServer} {
 			staged = append(staged, stagedKey(preps[i].evidenceID, p))
 		}
@@ -446,6 +457,9 @@ func (t *Tx) prefetchCommit(recs []*contract.ProducerRecord, preps []prepared) {
 	t.Prefetch(bucketBlobs, blobs)
 	for _, fn := range t.s.prefetchers {
 		fn(t, ids)
+	}
+	for _, fn := range t.s.targetPrefetchers {
+		fn(t, targets)
 	}
 }
 

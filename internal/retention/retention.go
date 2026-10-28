@@ -803,6 +803,16 @@ func (s *Service) planPhase(lease work.Lease, pol *contract.RetentionPolicy, pha
 	return full, err
 }
 
+// Prefetch reads the frontier rows Extend reads for a record batch's
+// targets in one round trip (Store.AddTargetPrefetcher).
+func Prefetch(tx *store.Tx, targets []string) {
+	keys := make([]string, 0, 2*len(targets))
+	for _, t := range targets {
+		keys = append(keys, t+"\x00"+KindRaw, t+"\x00"+KindDerived)
+	}
+	tx.Prefetch(bucketFrontier, keys)
+}
+
 // Extend is the ingest projection extender. A record whose observation
 // time sorts at or before the furthest point any planning cursor reached
 // for its target arrived late (a delayed spool replay, a backfill): no

@@ -95,6 +95,7 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 	// A record arriving behind retention's planning cursor joins its
 	// deferred set.
 	p.Ingest.AddExtender(retention.Extend)
+	st.AddTargetPrefetcher(retention.Prefetch)
 	if p.Archive, err = p.openArchive(cfg, logger); err != nil {
 		st.Close()
 		return nil, err
