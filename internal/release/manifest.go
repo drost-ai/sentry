@@ -105,9 +105,14 @@ type Compatibility struct {
 	BboltSchema          int      `json:"bbolt_catalog_schema"`
 	PostgresSchema       int      `json:"postgresql_catalog_schema"`
 	FrontDoorStateFormat string   `json:"frontdoor_audit_format"`
-	UpgradeFrom          []string `json:"upgrade_from"`
-	MinDockerEngine      string   `json:"min_docker_engine"`
-	MinCompose           string   `json:"min_compose"`
+	// PlatformConfigFeatures are the optional platform configuration
+	// fields this release's platform reads (for example "frontdoors").
+	// drostctl renders a field only for a release that lists it, so a
+	// rollback to an older platform never meets a field it would refuse.
+	PlatformConfigFeatures []string `json:"platform_config_features,omitempty"`
+	UpgradeFrom            []string `json:"upgrade_from"`
+	MinDockerEngine        string   `json:"min_docker_engine"`
+	MinCompose             string   `json:"min_compose"`
 }
 
 // Artifact is one installable file.

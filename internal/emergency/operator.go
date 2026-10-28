@@ -42,7 +42,8 @@ type FrontDoorStatus struct {
 		CertSHA256 string `json:"observed_cert_sha256"`
 		ProbeError string `json:"probe_error"`
 	} `json:"destination"`
-	Counters map[string]int64 `json:"counters"`
+	Counters     map[string]int64 `json:"counters"`
+	AuditHeadSeq uint64           `json:"audit_head_seq"`
 }
 
 // Client talks to a front door's control listener.
@@ -134,12 +135,18 @@ func (c *Client) Retire(ctx context.Context, token string) (string, error) {
 
 // Audit reads raw audit lines after seq, exactly as the chain hashes them.
 func (c *Client) Audit(ctx context.Context, after uint64) ([][]byte, uint64, error) {
+	return c.AuditLines(ctx, after, 1000)
+}
+
+// AuditLines reads at most limit (1 to 1000) audit lines after a sequence
+// number, byte-exact, and the log's head.
+func (c *Client) AuditLines(ctx context.Context, after uint64, limit int) ([][]byte, uint64, error) {
 	var out struct {
 		Lines   []string `json:"lines"`
 		LastSeq uint64   `json:"last_seq"`
 		HeadSeq uint64   `json:"head_seq"`
 	}
-	err := c.do(ctx, http.MethodGet, fmt.Sprintf("/v1/audit?after_seq=%d&limit=1000", after), nil, &out)
+	err := c.do(ctx, http.MethodGet, fmt.Sprintf("/v1/audit?after_seq=%d&limit=%d", after, limit), nil, &out)
 	lines := make([][]byte, len(out.Lines))
 	for i, l := range out.Lines {
 		lines[i] = []byte(l)
@@ -189,6 +196,10 @@ type ActivateOptions struct {
 	VerifyURL  string
 	VerifyAddr string
 	VerifyCA   string
+	// VerifyClientCert and VerifyClientKey are presented when the
+	// application requires a client certificate.
+	VerifyClientCert string
+	VerifyClientKey  string
 }
 
 // ActivateResult reports an activation.
@@ -263,7 +274,15 @@ func Activate(ctx context.Context, c *Client, o ActivateOptions) (*ActivateResul
 	os.Remove(o.PendingFile)
 	res.RestorationID, res.Generation, res.ExpiresAt = pend.RestorationID, pend.Generation, pend.ExpiresAt
 	if o.VerifyURL != "" {
-		code, err := VerifyThrough(ctx, o.VerifyURL, o.VerifyAddr, o.VerifyCA, 60*time.Second)
+		var certs []tls.Certificate
+		if o.VerifyClientCert != "" {
+			cert, err := tls.LoadX509KeyPair(o.VerifyClientCert, o.VerifyClientKey)
+			if err != nil {
+				return res, fmt.Errorf("restoration path opened; verification client certificate: %w", err)
+			}
+			certs = append(certs, cert)
+		}
+		code, err := VerifyThrough(ctx, o.VerifyURL, o.VerifyAddr, o.VerifyCA, 60*time.Second, certs...)
 		if err != nil {
 			return res, fmt.Errorf("restoration path opened but traffic did not verify: %w", err)
 		}
@@ -365,12 +384,12 @@ func writePending(path string, data []byte) error {
 // VerifyThrough requests verifyURL over TLS through addr (the front door's
 // client address), verifying the server against caFile and the URL's host
 // name, until it answers without a 5xx status or the deadline passes.
-func VerifyThrough(ctx context.Context, verifyURL, addr, caFile string, within time.Duration) (int, error) {
+func VerifyThrough(ctx context.Context, verifyURL, addr, caFile string, within time.Duration, clientCerts ...tls.Certificate) (int, error) {
 	u, err := url.Parse(verifyURL)
 	if err != nil || u.Scheme != "https" {
 		return 0, errors.New("verify URL must be https")
 	}
-	tc := &tls.Config{ServerName: u.Hostname(), MinVersion: tls.VersionTLS12}
+	tc := &tls.Config{ServerName: u.Hostname(), MinVersion: tls.VersionTLS12, Certificates: clientCerts}
 	if caFile != "" {
 		data, err := os.ReadFile(caFile)
 		if err != nil {

@@ -276,6 +276,23 @@ func TestGatewayFailoverAndNoRoute(t *testing.T) {
 	if line != "closed" || h.srv.Stats.Unavailable.Load() == 0 {
 		t.Fatalf("no route: %q unavailable=%d", line, h.srv.Stats.Unavailable.Load())
 	}
+	// Connections closed for want of a route are neither captured nor
+	// served: the audit log counts them (at the latest at shutdown).
+	h.srv.Close()
+	file, _ := os.ReadFile(filepath.Join(h.dir, "state", "audit.jsonl"))
+	entries, err := h.receiptVerifier().VerifyChain(bytes.Split(bytes.TrimSuffix(file, []byte("\n")), []byte("\n")), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := entries[len(entries)-1]
+	var d struct {
+		Closed  int    `json:"connections_closed"`
+		LastErr string `json:"last_error"`
+	}
+	json.Unmarshal(last.Detail, &d)
+	if last.Kind != emergency.AuditRouteUnavailable || d.Closed != 1 || !strings.HasPrefix(d.LastErr, "gw-") {
+		t.Fatalf("route_unavailable entry %s %s", last.Kind, last.Detail)
+	}
 }
 
 func TestActivationRetirementAndRestart(t *testing.T) {

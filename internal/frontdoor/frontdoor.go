@@ -55,9 +55,20 @@ type Server struct {
 	sem       chan struct{}
 
 	auditBudget atomic.Int64
-	auditDrops  atomic.Int64
+	// dropsMu guards drops: restored connections beyond the recording
+	// budget, counted per restoration generation, and unrouted:
+	// connections closed because no route was reachable.
+	dropsMu  sync.Mutex
+	drops    map[dropKey]int64
+	unrouted int64
+	lastErr  string
 
 	Stats Stats
+}
+
+type dropKey struct {
+	id  string
+	gen uint64
 }
 
 // Stats are the front door's counters.
@@ -74,6 +85,9 @@ type Stats struct {
 	RestorationsOpened  atomic.Int64
 	RestorationsClosed  atomic.Int64
 	ConnectionsClosedAt atomic.Int64
+	// UnrecordedConnections are restored connections beyond the per-second
+	// recording budget, counted in summaries instead of itemized.
+	UnrecordedConnections atomic.Int64
 }
 
 type backend struct {
@@ -262,7 +276,8 @@ func (s *Server) flushLoop() {
 }
 
 // auditRefillLoop refills the per-second connection audit budget and
-// records how many restored connections were only counted.
+// records how many restored connections were only counted, and how many
+// client connections were closed for want of any route.
 func (s *Server) auditRefillLoop() {
 	defer s.wg.Done()
 	s.auditBudget.Store(int64(s.cfg.connAuditPerSecond()))
@@ -272,26 +287,54 @@ func (s *Server) auditRefillLoop() {
 	for {
 		select {
 		case <-s.done:
-			if n := s.auditDrops.Swap(0); n > 0 {
-				s.audit.append(emergency.AuditConnectionsSummary, "", 0, map[string]any{"unrecorded_connections": n}, true)
-			}
+			s.summarize(true)
 			return
 		case now := <-t.C:
 			s.auditBudget.Store(int64(s.cfg.connAuditPerSecond()))
 			if now.Sub(summarized) >= 10*time.Second {
-				if n := s.auditDrops.Swap(0); n > 0 {
-					s.mu.Lock()
-					id, gen := "", uint64(0)
-					if s.active != nil {
-						id, gen = s.active.RestorationID, s.active.Generation
-					}
-					s.mu.Unlock()
-					s.audit.append(emergency.AuditConnectionsSummary, id, gen, map[string]any{"unrecorded_connections": n}, false)
-				}
+				s.summarize(false)
 				summarized = now
 			}
 		}
 	}
+}
+
+// summarize appends the counted-only connections of each restoration and
+// the connections closed without a route since the last summary.
+func (s *Server) summarize(sync bool) {
+	s.dropsMu.Lock()
+	drops, unrouted, lastErr := s.drops, s.unrouted, s.lastErr
+	s.drops, s.unrouted, s.lastErr = nil, 0, ""
+	s.dropsMu.Unlock()
+	for k, n := range drops {
+		s.audit.append(emergency.AuditConnectionsSummary, k.id, k.gen, map[string]any{"unrecorded_connections": n}, sync)
+	}
+	if unrouted > 0 {
+		// Not captured and not served: no gateway (and no open
+		// restoration) took these connections.
+		s.audit.append(emergency.AuditRouteUnavailable, "", 0, map[string]any{"connections_closed": unrouted, "last_error": lastErr}, sync)
+	}
+}
+
+// countUnrouted counts a client connection closed without a route;
+// errText says why (empty: the failing gateways' last dial errors).
+func (s *Server) countUnrouted(errText string) {
+	s.Stats.Unavailable.Add(1)
+	if errText == "" {
+		s.mu.Lock()
+		for _, b := range s.backends {
+			if b.failing && b.lastError != "" {
+				errText = b.Name + ": " + b.lastError
+			}
+		}
+		s.mu.Unlock()
+	}
+	s.dropsMu.Lock()
+	s.unrouted++
+	if errText != "" {
+		s.lastErr = errText
+	}
+	s.dropsMu.Unlock()
 }
 
 func (s *Server) dialTimeout() time.Duration {
@@ -402,13 +445,13 @@ func (s *Server) handle(client net.Conn) {
 		}
 		s.Stats.Held.Add(1)
 	}
-	s.Stats.Unavailable.Add(1)
+	s.countUnrouted("")
 }
 
 func (s *Server) handleRestoration(client net.Conn, a *emergency.Activation) {
 	up, err := net.DialTimeout("tcp", s.cfg.Destination.Addr, s.dialTimeout())
 	if err != nil {
-		s.Stats.Unavailable.Add(1)
+		s.countUnrouted("restoration destination: " + err.Error())
 		return
 	}
 	// The connection lives only under this activation: it is registered
@@ -436,7 +479,13 @@ func (s *Server) handleRestoration(client net.Conn, a *emergency.Activation) {
 			"client_ip": src.Addr().Unmap().String(), "client_port": src.Port(), "started_at": started, "ended_at": time.Now().UTC(),
 			"bytes_from_client": in, "bytes_to_client": out, "captured_by_sentry": false}, false)
 	} else {
-		s.auditDrops.Add(1)
+		s.dropsMu.Lock()
+		if s.drops == nil {
+			s.drops = map[dropKey]int64{}
+		}
+		s.drops[dropKey{a.RestorationID, a.Generation}]++
+		s.dropsMu.Unlock()
+		s.Stats.UnrecordedConnections.Add(1)
 	}
 }
 

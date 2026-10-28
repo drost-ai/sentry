@@ -19,7 +19,7 @@ And once per release:
 
 | File | Holds |
 | --- | --- |
-| `release-manifest.json` | `drost.sentry.release-manifest.v1`: version, source commit and whether the tree was clean, toolchain and flags, compatibility (API version, profile and plan formats, catalog schema versions, front door audit format, releases it upgrades from, minimum Docker Engine and Compose), every artifact with its SHA-256, size and executables, every image's config and manifest digests and layer diff IDs, the bound documents, and the publisher (id, class, key id) |
+| `release-manifest.json` | `drost.sentry.release-manifest.v1`: version, source commit and whether the tree was clean, toolchain and flags, compatibility (API version, profile and plan formats, catalog schema versions, front door audit format, the optional platform configuration fields its platform reads (`platform_config_features`, for example `frontdoors`; drostctl renders such a field only for a release that lists it, so a rollback never hands an older platform a field it refuses), releases it upgrades from, minimum Docker Engine and Compose), every artifact with its SHA-256, size and executables, every image's config and manifest digests and layer diff IDs, the bound documents, and the publisher (id, class, key id) |
 | `release-manifest.json.sig` | Raw 64-byte Ed25519 signature over the exact manifest bytes |
 | `publisher-key.pem` | The signing key's public half, for reference only: trust comes from your policy, not from this file |
 | `sbom.spdx.json` | SPDX 2.3: every artifact by digest, the Go modules each contains (purl, license) and the Go standard library |

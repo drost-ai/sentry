@@ -205,6 +205,15 @@ func CustomerDoctor(p *Profile) []DoctorCheck {
 		} else {
 			add("front-door", "ok", "mode "+st.Traffic.FrontDoorMode+", restoration path "+st.Restoration.Destination, "")
 		}
+		switch {
+		case st.Restoration.Reconciliation == "":
+		case strings.HasPrefix(st.Restoration.Reconciliation, "not available"), strings.HasPrefix(st.Restoration.Reconciliation, "unknown"):
+			add("coverage-reconciliation", "warning", st.Restoration.Reconciliation, "Keep the front door audit log; reconcile it when the platform supports it (drostctl emergency reconcile)")
+		case len(st.Restoration.CoverageNotRestored) > 0 && st.Restoration.Active == "":
+			add("coverage-reconciliation", "error", "coverage not restored on the platform: "+strings.Join(st.Restoration.CoverageNotRestored, "; "), "drostctl emergency reconcile -profile PROFILE (docs/customer-installation.md#emergency-restoration)")
+		default:
+			add("coverage-reconciliation", "ok", st.Restoration.Reconciliation, "")
+		}
 		for _, c := range st.Components {
 			if c.Status == "degraded" {
 				add("platform:"+c.Component, "warning", c.Detail, "See docs/customer-installation.md#status")

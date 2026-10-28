@@ -255,7 +255,7 @@ Minimum 2 CPUs, 4096 MiB memory and 20 GiB free disk; recommended 4 CPUs and 819
 | `deployment.operator_diagnostics` | preview | CP-08 | — | Human and JSON status, doctor diagnostics, metrics and privacy-safe support bundles |
 | `deployment.upgrade_rollback` | preview | CP-09 | — | N-1 to N upgrade keeping customer overrides and authority; binary rollback only between compatible formats; data restore separate |
 | `deployment.scoped_removal` | preview | CP-09 | — | Stop and uninstall remove only identified Sentry-owned runtime resources; purge is a separate reviewed operation |
-| `deployment.emergency_restoration` | preview | CP-11 | `deployment.emergency_restoration` | Operator-authorized TLS restoration path, pre-staged, usable with the gateway or platform down; coverage loss recorded outside the platform |
+| `deployment.emergency_restoration` | preview | CP-11 | `deployment.operator_restoration` | Operator-authorized TLS restoration path, pre-staged, usable with the gateway or platform down; coverage loss recorded outside the platform and reconciled into it on return |
 | `capture.semantic_http` | preview | — | `evidence.semantic_http` | Full semantic HTTP capture with truthful completeness; no wire-exact claim, hidden body cap or sampling |
 | `capture.tls_gateway` | preview | — | `capture.tls_direct_edge` | TLS terminated by the Sentry gateway with operator-supplied certificate files, rotation and declared client-certificate requirements |
 | `capture.http2` | preview | — | `capture.http2` | HTTP/2 over TLS at the gateway |

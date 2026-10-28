@@ -256,6 +256,12 @@ func (p *Profile) applyCustomer(created func(kind, path string)) error {
 		}
 		created("public-key", l.frontDoorPublic())
 	}
+	if have, err := os.ReadFile(l.platformFrontDoorKey()); err != nil || string(have) != string(pub) {
+		if err := writeFile(l.platformFrontDoorKey(), pub, 0o600, true); err != nil {
+			return err
+		}
+		created("public-key", l.platformFrontDoorKey())
+	}
 	if p.Customer.TLS.Source == TLSLocalCA {
 		if err := os.MkdirAll(l.edgeTLSDir(), 0o700); err != nil {
 			return err

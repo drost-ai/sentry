@@ -55,9 +55,13 @@ type Checkpoints struct {
 	Release *AppliedRelease `json:"release,omitempty"`
 	// ProbeCA is the digest of the CA file the running platform trusts for
 	// its verification probes (it reads it at start).
-	ProbeCA   string    `json:"probe_ca_sha256,omitempty"`
-	Steps     []Step    `json:"steps"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ProbeCA string `json:"probe_ca_sha256,omitempty"`
+	// PlatformInputs is the digest of everything else the running
+	// platform read at start: its configuration and the front door
+	// receipt key it reconciles against.
+	PlatformInputs string    `json:"platform_inputs_sha256,omitempty"`
+	Steps          []Step    `json:"steps"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 // Step is one recorded step.
@@ -251,19 +255,31 @@ func Prepare(p *Profile, reviewed *Plan, out io.Writer) error {
 			if err := composeProjectRun(p.composeProject(), composeFile(p), out, "up", "-d", "platform"); err != nil {
 				return "", err
 			}
-			// The platform reads its probe CA at start: a changed CA (a
-			// certificate from another issuer) needs a platform restart, or
-			// verification probes would distrust the new certificate.
+			// The platform reads its probe CA, its configuration and the
+			// front door receipt key at start: a change (a certificate from
+			// another issuer, a new configuration field) needs a platform
+			// restart, or verification probes would distrust the new
+			// certificate and reconciliation would use the old key.
 			detail := ""
-			if ca, err := fileDigest(p.Layout().customerProbeCA()); err == nil {
-				if cp.ProbeCA != "" && cp.ProbeCA != ca {
-					if err := composeProjectRun(p.composeProject(), composeFile(p), out, "restart", "platform"); err != nil {
-						return "", err
-					}
-					detail = "platform restarted to trust the new issuing CA"
+			ca, _ := fileDigest(p.Layout().customerProbeCA())
+			inputs := p.platformInputsDigest()
+			var why []string
+			if ca != "" && cp.ProbeCA != "" && cp.ProbeCA != ca {
+				why = append(why, "trust the new issuing CA")
+			}
+			if cp.PlatformInputs != "" && cp.PlatformInputs != inputs {
+				why = append(why, "read its changed configuration")
+			}
+			if len(why) > 0 {
+				if err := composeProjectRun(p.composeProject(), composeFile(p), out, "restart", "platform"); err != nil {
+					return "", err
 				}
+				detail = "platform restarted to " + strings.Join(why, " and ")
+			}
+			if ca != "" {
 				cp.ProbeCA = ca
 			}
+			cp.PlatformInputs = inputs
 			if err := Reconcile(p, out); err != nil {
 				return "", err
 			}

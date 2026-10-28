@@ -215,6 +215,7 @@ func TestE04RestorationPrototypeWithRealProcesses(t *testing.T) {
 	}
 
 	// Operator restoration, signed offline, verified through the path.
+	outageFrom := time.Now().UTC()
 	out, err := emergencyCLI(t, bin, "activate", "-frontdoor", control, "-key", filepath.Join(op, "operator.key"), "-cert", filepath.Join(edge, "server.crt"),
 		"-reason", "gateway and platform down (prototype drill)", "-duration", "600",
 		"-verify-url", "https://localhost/api/search?q=restored", "-verify-addr", fdAddr, "-verify-ca", caFile)
@@ -251,6 +252,7 @@ func TestE04RestorationPrototypeWithRealProcesses(t *testing.T) {
 	if _, err := emergency.VerifyThrough(ctx, "https://localhost/", fdAddr, caFile, time.Second); err == nil {
 		t.Fatal("restoration path still answered after retirement")
 	}
+	outageTo := time.Now().UTC()
 
 	// Sentry returns: traffic goes through the gateway again.
 	if out, err := drostctl(t, bin, "start", "-profile", profile); err != nil {
@@ -273,6 +275,69 @@ func TestE04RestorationPrototypeWithRealProcesses(t *testing.T) {
 	if !strings.Contains(out, `"captured_by_sentry": false`) {
 		t.Errorf("restored connection not recorded as uncaptured:\n%s", out)
 	}
+
+	// CP-11: the returned platform reconciles the front door's log
+	// against the receipt key its configuration records. The local
+	// profile predates the frontdoors field, so the platform is restarted
+	// here with a copy of its configuration that adds it.
+	killProcess(t, state, "platform")
+	var pcfg map[string]any
+	data, _ = os.ReadFile(filepath.Join(state, "config", "platform.json"))
+	json.Unmarshal(data, &pcfg)
+	os.WriteFile(filepath.Join(state, "secrets", "platform", "frontdoor-receipt-key.json"), fdPub, 0o600)
+	pcfg["frontdoors"] = []map[string]any{{"target": "demo-web", "installation": "edge-proxy-v2", "receipt_key_file": "../secrets/platform/frontdoor-receipt-key.json"}}
+	data, _ = json.Marshal(pcfg)
+	patched := filepath.Join(state, "config", "platform-reconcile.json")
+	os.WriteFile(patched, data, 0o600)
+	t.Cleanup(func() { os.Remove(patched) })
+	startProcess(t, work, filepath.Join(bin, "sentry-platform"), "serve", "-config", patched)
+	adminToken, err := apiclient.ReadTokenFile(filepath.Join(state, "secrets", "clients", "admin.token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := apiclient.New(platformURL, adminToken, nil)
+	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		var h contract.Health
+		if admin.Do(ctx, "GET", "/v1/health", nil, &h) == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("platform did not return")
+		}
+	}
+	fdc, err := emergency.NewClient(control)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines, _, err := fdc.AuditLines(ctx, 0, 500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	imp := contract.FrontDoorAuditImport{LogID: emergency.LineSHA256(lines[0])}
+	for _, l := range lines {
+		imp.Lines = append(imp.Lines, string(l))
+	}
+	var rec contract.FrontDoorReconciliation
+	if err := admin.Do(ctx, "POST", "/v1/admin/targets/demo-web/frontdoor-audit", imp, &rec); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.Restorations) != 1 {
+		t.Fatalf("reconciliation %+v", rec)
+	}
+	or := rec.Restorations[0]
+	if or.RestorationID != act.RestorationID || or.Coverage != "restored" || or.Closure == nil || or.Closure.Cause != emergency.CauseRetired || or.Closure.ConnectionsClosed != end.ConnectionsClosed ||
+		or.Traffic.RecordedConnections < 2 || or.Traffic.CapturedBySentry || or.FrontDoorKeyID != fdKey.KeyID {
+		t.Fatalf("reconciled restoration %+v", or)
+	}
+	// Traffic on the restoration path is counted, never evidence.
+	var page contract.ObservationPage
+	if err := reader.Do(ctx, "POST", "/v1/observations/query", contract.ObservationQuery{Target: "demo-web", Since: &outageFrom, Until: &outageTo, Limit: 200}, &page); err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Observations) != 0 {
+		t.Fatalf("%d observations during the restoration", len(page.Observations))
+	}
+	t.Logf("reconciled: %d restored connections, %d bytes to clients, coverage %s", or.Traffic.RecordedConnections, or.Traffic.BytesToClients, or.Coverage)
 }
 
 // heldConnection is a TLS connection through the front door kept open

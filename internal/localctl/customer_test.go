@@ -17,6 +17,10 @@ import (
 	"github.com/drost-ai/sentry/internal/restorepath"
 )
 
+// testPlatformFeatures are the optional platform configuration fields the
+// test release declares.
+var testPlatformFeatures = platform.ConfigFeatures
+
 // testCustomerRelease writes a signed release with runtime and edge image
 // archives for arm64 and amd64 and a trust policy accepting it.
 func testCustomerRelease(t *testing.T, dir string) string {
@@ -29,7 +33,8 @@ func testCustomerRelease(t *testing.T, dir string) string {
 	created := time.Date(2026, 10, 28, 0, 0, 0, 0, time.UTC)
 	m := &release.Manifest{Format: release.ManifestFormat, Product: "drost-sentry", Version: "0.4.0-test.1", Channel: "evaluation",
 		Source: release.Source{Repository: "r", Commit: strings.Repeat("c", 40), CommitTime: created, TreeClean: true}, Build: release.Build{Builder: release.Builder{Kind: "local"}},
-		Publisher: release.Publisher{ID: "test-publisher", Class: release.ClassLocalTest, KeyID: s.KeyID}}
+		Compatibility: release.Compatibility{PlatformConfigFeatures: testPlatformFeatures},
+		Publisher:     release.Publisher{ID: "test-publisher", Class: release.ClassLocalTest, KeyID: s.KeyID}}
 	for _, arch := range []string{"amd64", "arm64"} {
 		for _, name := range []string{"runtime", "edge", "cli"} {
 			var buf bytes.Buffer
@@ -158,8 +163,19 @@ func TestCustomerProfilePlanAndRendering(t *testing.T) {
 	if len(gw.Listeners) != 1 || gw.Listeners[0].Kind != "proxy_v2" || strings.Join(gw.Listeners[0].AllowedSenders, ",") != "10.213.90.10/32" || gw.Upstream != "http://gitea:3000" {
 		t.Fatalf("gateway listener %+v upstream %s", gw.Listeners, gw.Upstream)
 	}
-	if _, err := platform.LoadConfig(filepath.Join(l.Config, "platform.json")); err != nil {
+	pc, err := platform.LoadConfig(filepath.Join(l.Config, "platform.json"))
+	if err != nil {
 		t.Fatalf("platform config: %v", err)
+	}
+	// The platform reconciles the front door's audit against the receipt
+	// key recorded at apply (CP-11).
+	if len(pc.FrontDoors) != 1 || pc.FrontDoors[0].Target != "gitea" || pc.FrontDoors[0].Installation != "gitea-demo" {
+		t.Fatalf("platform front doors %+v", pc.FrontDoors)
+	}
+	if pk, err := emergency.LoadPublicKey(pc.Path(pc.FrontDoors[0].ReceiptKeyFile)); err != nil || pk.Role != emergency.RoleFrontDoor {
+		t.Fatalf("platform front door key: %v", err)
+	} else if fd, _ := emergency.LoadPublicKey(l.frontDoorPublic()); fd.KeyID != pk.KeyID {
+		t.Fatal("the platform trusts another front door key than the one recorded")
 	}
 	for _, f := range []string{composeFile(p), edgeComposeFile(l, false), edgeComposeFile(l, true)} {
 		data, err := os.ReadFile(f)
@@ -191,6 +207,23 @@ func TestCustomerProfilePlanAndRendering(t *testing.T) {
 	json.Unmarshal(stored, &applied)
 	if again.Digest != applied.Digest {
 		t.Fatal("plan drifted right after apply")
+	}
+}
+
+// A release whose platform does not read the frontdoors field (before
+// CP-11) gets a configuration without it, so a rollback to it starts.
+func TestPlatformConfigFollowsTheReleaseFeatures(t *testing.T) {
+	testPlatformFeatures = nil
+	t.Cleanup(func() { testPlatformFeatures = platform.ConfigFeatures })
+	p, err := LoadProfile(writeCustomerProfile(t, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := p.PlatformConfig()["frontdoors"]; ok {
+		t.Fatal("frontdoors rendered for a release that does not declare it")
+	}
+	if platformFeatureFrontDoors != platform.ConfigFeatureFrontDoors {
+		t.Fatal("drostctl and the platform name the frontdoors feature differently")
 	}
 }
 

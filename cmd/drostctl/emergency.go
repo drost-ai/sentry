@@ -8,11 +8,13 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/drost-ai/sentry/internal/cli"
 	"github.com/drost-ai/sentry/internal/emergency"
+	"github.com/drost-ai/sentry/internal/localctl"
 )
 
 const emergencyUsage = `usage: drostctl emergency <command> [flags]
@@ -22,6 +24,10 @@ commands need the operator restoration key, not a platform credential, and
 work while the gateway or the platform is down. Traffic on the restoration
 path is not captured or enforced by Sentry; the front door records it as
 coverage loss. Nothing activates the path automatically.
+
+With -profile CUSTOMER-PROFILE the front door URL, its receipt key, the
+reviewed certificate and the verification request come from the
+installation; the operator supplies -key and -reason.
 
 commands:
   keygen    create the operator restoration key: -key FILE (owner-only) -public FILE
@@ -33,8 +39,12 @@ commands:
             completed by running it again (the signed activation is kept in -pending until confirmed)
   end       retire the open restoration and verify the closure receipt:
             -frontdoor URL -key FILE [-frontdoor-key FILE] [-pending FILE]
+            with -profile, then check the return to Sentry (a request through the client path becomes
+            evidence) and reconcile the front door audit into the platform
   audit     print the front door's coverage-loss audit log after verifying its signatures and chain:
             -frontdoor URL -frontdoor-key FILE [-after N]
+  reconcile import the front door's audit log into the platform, which verifies it against the
+            front door key recorded at installation (-profile; needs the platform)
 `
 
 func emergencyCmd(args []string, stdout, stderr io.Writer) error {
@@ -58,8 +68,32 @@ func emergencyCmd(args []string, stdout, stderr io.Writer) error {
 	verifyAddr := flags.String("verify-addr", "", "the front door's client address for -verify-url")
 	verifyCA := flags.String("verify-ca", "", "CA file for -verify-url")
 	after := flags.Uint64("after", 0, "audit entries after this sequence number (audit)")
+	verifyCert := flags.String("verify-cert", "", "client certificate for -verify-url when the application requires one")
+	verifyKey := flags.String("verify-key", "", "key of -verify-cert")
+	profilePath := flags.String("profile", "", "customer profile: take the front door, keys, certificate and verification from the installation")
 	if err := flags.Parse(args[1:]); err != nil {
 		return fmt.Errorf("%w: %v", cli.ErrUsage, err)
+	}
+	var profile *localctl.Profile
+	if *profilePath != "" {
+		p, err := localctl.LoadProfile(*profilePath)
+		if err != nil {
+			return err
+		}
+		in, err := p.EmergencyInputs()
+		if err != nil {
+			return err
+		}
+		profile = p
+		for _, f := range []struct {
+			dst *string
+			val string
+		}{{fdURL, in.FrontDoorURL}, {fdKeyFile, in.FrontDoorKeyFile}, {certFile, in.CertFile}, {verifyURL, in.VerifyURL}, {verifyAddr, in.VerifyAddr},
+			{verifyCA, in.VerifyCA}, {verifyCert, in.VerifyClientCert}, {verifyKey, in.VerifyClientKey}} {
+			if *f.dst == "" {
+				*f.dst = f.val
+			}
+		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -78,6 +112,16 @@ func emergencyCmd(args []string, stdout, stderr io.Writer) error {
 			return err
 		}
 		return enc.Encode(map[string]string{"key_id": s.KeyID, "key_file": *keyFile, "public_file": *publicFile})
+	}
+	if sub == "reconcile" {
+		if profile == nil {
+			return fmt.Errorf("%w: reconcile needs -profile", cli.ErrUsage)
+		}
+		res, err := localctl.ReconcileFrontDoor(ctx, profile)
+		if res != nil {
+			enc.Encode(res)
+		}
+		return err
 	}
 	if *fdURL == "" {
 		return fmt.Errorf("%w: -frontdoor is required", cli.ErrUsage)
@@ -123,7 +167,7 @@ func emergencyCmd(args []string, stdout, stderr io.Writer) error {
 		}
 		res, err := emergency.Activate(ctx, client, emergency.ActivateOptions{Signer: s, CertFile: *certFile, Reason: *reason,
 			Duration: time.Duration(*duration) * time.Second, PendingFile: pendingFile("activation"),
-			VerifyURL: *verifyURL, VerifyAddr: *verifyAddr, VerifyCA: *verifyCA})
+			VerifyURL: *verifyURL, VerifyAddr: *verifyAddr, VerifyCA: *verifyCA, VerifyClientCert: *verifyCert, VerifyClientKey: *verifyKey})
 		if res != nil {
 			enc.Encode(res)
 		}
@@ -137,7 +181,20 @@ func emergencyCmd(args []string, stdout, stderr io.Writer) error {
 		if err != nil {
 			return err
 		}
-		return enc.Encode(res)
+		if profile == nil {
+			return enc.Encode(res)
+		}
+		// The deliberate return to Sentry: capture of new traffic, then
+		// the platform's record of the restoration.
+		ret, err := localctl.ReturnToSentry(ctx, profile)
+		enc.Encode(map[string]any{"retirement": res, "return_to_sentry": ret})
+		if err != nil {
+			return err
+		}
+		if len(ret.Problems) > 0 {
+			return fmt.Errorf("restoration closed; return to Sentry not complete: %s", strings.Join(ret.Problems, "; "))
+		}
+		return nil
 	case "audit":
 		if fdKey == nil {
 			return fmt.Errorf("%w: audit needs -frontdoor-key (the key recorded at installation, not the one the front door reports)", cli.ErrUsage)

@@ -101,13 +101,16 @@ type StatusAgents struct {
 	LastAction []string `json:"last_action_by_principal"`
 }
 
-// StatusRestoration is the emergency path.
+// StatusRestoration is the emergency path and the platform's
+// reconciliation of the front door's coverage-loss audit.
 type StatusRestoration struct {
-	Mode           string `json:"mode"`
-	Active         string `json:"active,omitempty"`
-	RetiredThrough uint64 `json:"retired_through"`
-	AuditHeadSeq   uint64 `json:"audit_head_seq"`
-	Destination    string `json:"destination"`
+	Mode                string   `json:"mode"`
+	Active              string   `json:"active,omitempty"`
+	RetiredThrough      uint64   `json:"retired_through"`
+	AuditHeadSeq        uint64   `json:"audit_head_seq"`
+	Destination         string   `json:"destination"`
+	Reconciliation      string   `json:"platform_reconciliation"`
+	CoverageNotRestored []string `json:"platform_coverage_not_restored"`
 }
 
 func dirBytes(root string) int64 {
@@ -166,7 +169,7 @@ func CustomerStatus(p *Profile) (*InstallStatus, error) {
 		if fd, err := ctl.Status(context.Background(), true); err == nil {
 			st.Traffic.FrontDoorMode = fd.Mode
 			st.Traffic.ConnectionsToGW, st.Traffic.Unavailable = fd.Counters["to_gateway"], fd.Counters["unavailable"]
-			st.Restoration = StatusRestoration{Mode: fd.Mode, RetiredThrough: fd.RetiredThrough, Destination: "ready"}
+			st.Restoration = StatusRestoration{Mode: fd.Mode, RetiredThrough: fd.RetiredThrough, AuditHeadSeq: fd.AuditHeadSeq, Destination: "ready", CoverageNotRestored: []string{}}
 			if fd.Destination.ProbeError != "" {
 				st.Restoration.Destination = "not ready: " + fd.Destination.ProbeError
 				st.Problems = append(st.Problems, "restoration path not ready: "+fd.Destination.ProbeError)
@@ -260,6 +263,9 @@ func CustomerStatus(p *Profile) (*InstallStatus, error) {
 			}
 		}
 		sort.Strings(st.Authority.Grants)
+	}
+	if st.Traffic.FrontDoorMode != "unreachable" && st.Traffic.FrontDoorMode != "" {
+		p.restorationReconciliation(ctx, st, st.Restoration.RetiredThrough)
 	}
 	if reader, err := p.readerClient(); err == nil {
 		since := time.Now().UTC().Add(-time.Hour)

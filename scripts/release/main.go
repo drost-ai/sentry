@@ -36,6 +36,7 @@ import (
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/emergency"
 	"github.com/drost-ai/sentry/internal/localctl"
+	"github.com/drost-ai/sentry/internal/platform"
 	"github.com/drost-ai/sentry/internal/release"
 	"github.com/drost-ai/sentry/internal/store"
 )
@@ -143,15 +144,16 @@ func run() error {
 		Build: release.Build{GoVersion: toolchain, Flags: append([]string{"CGO_ENABLED=0", "GOTOOLCHAIN=" + toolchain}, flags...),
 			Builder: release.Builder{Kind: "local", ID: builderID()}, Reproducible: true},
 		Compatibility: release.Compatibility{
-			APIVersion:           contract.APIVersion,
-			ProfileFormats:       []string{localctl.ProfileFormat, localctl.ProfileFormatV2},
-			PlanFormats:          []string{localctl.PlanFormat},
-			BboltSchema:          store.SchemaVersion,
-			PostgresSchema:       pgcat.SchemaVersion,
-			FrontDoorStateFormat: emergency.FormatAudit,
-			UpgradeFrom:          splitList(*upgradeFrom),
-			MinDockerEngine:      "27.3.1",
-			MinCompose:           "2.24.2",
+			APIVersion:             contract.APIVersion,
+			ProfileFormats:         []string{localctl.ProfileFormat, localctl.ProfileFormatV2},
+			PlanFormats:            []string{localctl.PlanFormat},
+			BboltSchema:            store.SchemaVersion,
+			PostgresSchema:         pgcat.SchemaVersion,
+			FrontDoorStateFormat:   emergency.FormatAudit,
+			PlatformConfigFeatures: platform.ConfigFeatures,
+			UpgradeFrom:            splitList(*upgradeFrom),
+			MinDockerEngine:        "27.3.1",
+			MinCompose:             "2.24.2",
 		},
 		Publisher: release.Publisher{ID: *publisher, Class: *class, KeyID: signer.KeyID},
 	}

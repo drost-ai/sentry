@@ -237,7 +237,7 @@ func (s *Server) counters() map[string]int64 {
 		"restorations_opened":  s.Stats.RestorationsOpened.Load(),
 		"restorations_closed":  s.Stats.RestorationsClosed.Load(),
 		"connections_closed":   s.Stats.ConnectionsClosedAt.Load(),
-		"unrecorded_conn_logs": s.auditDrops.Load(),
+		"unrecorded_conn_logs": s.Stats.UnrecordedConnections.Load(),
 	}
 }
 

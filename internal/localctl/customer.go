@@ -385,8 +385,14 @@ func (l Layout) frontDoorKey() string    { return filepath.Join(l.edgeKeys(), "f
 func (l Layout) frontDoorPublic() string { return filepath.Join(l.Root, "frontdoor-receipt-key.json") }
 func (l Layout) edgeComposeFile() string { return filepath.Join(l.edgeRoot(), "compose.json") }
 func (l Layout) customerProbeCA() string { return filepath.Join(l.SecretsPlatform, "probe-ca.pem") }
-func (l Layout) tlsLive() string         { return filepath.Join(l.Root, "tls-live") }
-func (l Layout) appChangeDir() string    { return filepath.Join(l.Root, "app-change") }
+
+// platformFrontDoorKey is the platform's copy of the front door receipt
+// public key, in the directory mounted into the platform container.
+func (l Layout) platformFrontDoorKey() string {
+	return filepath.Join(l.SecretsPlatform, "frontdoor-receipt-key.json")
+}
+func (l Layout) tlsLive() string      { return filepath.Join(l.Root, "tls-live") }
+func (l Layout) appChangeDir() string { return filepath.Join(l.Root, "app-change") }
 
 // checkpointsFile sits next to the state directory, not inside it, so
 // recording progress never changes what the reviewed plan describes.

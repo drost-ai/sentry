@@ -49,6 +49,8 @@ type harness struct {
 	logs       *syncBuffer
 	adminToken string
 	remoteAddr string
+	frontDoors map[string]*FrontDoorTrust
+	logID      string
 }
 
 type fakeClock struct {
@@ -89,7 +91,7 @@ func (h *harness) start() {
 		t.Fatal(err)
 	}
 	h.logs = &syncBuffer{}
-	h.server = New(Options{Store: st, Auth: h.auth, Logger: slog.New(slog.NewJSONHandler(h.logs, nil))})
+	h.server = New(Options{Store: st, Auth: h.auth, Logger: slog.New(slog.NewJSONHandler(h.logs, nil)), FrontDoors: h.frontDoors})
 	registerExtra(h)
 	h.http = httptest.NewServer(h.server.Handler())
 }

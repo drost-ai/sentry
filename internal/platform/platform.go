@@ -21,6 +21,7 @@ import (
 	"github.com/drost-ai/sentry/internal/auth"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/detect"
+	"github.com/drost-ai/sentry/internal/emergency"
 	"github.com/drost-ai/sentry/internal/features"
 	"github.com/drost-ai/sentry/internal/ingest"
 	"github.com/drost-ai/sentry/internal/keys"
@@ -89,7 +90,18 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 		}
 		activationKey = k.Subkey(seal.PurposeActivation)
 	}
-	p.API = api.New(api.Options{Store: st, Auth: a, Logger: logger, AdminAllowNonLoopback: cfg.AdminAllowNonLoopback, Build: version.Get("sentry-platform").String(), ActivationKey: activationKey, Custody: archive.CustodyView{}, Preserved: preserve.IsPreserved})
+	frontDoors := map[string]*api.FrontDoorTrust{}
+	for _, fd := range cfg.FrontDoors {
+		key, err := emergency.LoadPublicKey(cfg.Path(fd.ReceiptKeyFile))
+		if err == nil {
+			frontDoors[fd.Target], err = api.NewFrontDoorTrust(fd.Installation, key)
+		}
+		if err != nil {
+			st.Close()
+			return nil, fmt.Errorf("front door of target %s: %w", fd.Target, err)
+		}
+	}
+	p.API = api.New(api.Options{Store: st, Auth: a, Logger: logger, AdminAllowNonLoopback: cfg.AdminAllowNonLoopback, Build: version.Get("sentry-platform").String(), ActivationKey: activationKey, Custody: archive.CustodyView{}, Preserved: preserve.IsPreserved, FrontDoors: frontDoors})
 	p.Ingest = ingest.New(st, logger)
 	p.Ingest.AddExtender(features.Extender)
 	// A record arriving behind retention's planning cursor joins its

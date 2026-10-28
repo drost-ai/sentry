@@ -118,6 +118,12 @@ func (p *Profile) PlatformConfig() map[string]any {
 	}
 	if p.customer() {
 		cfg["probe_ca_file"] = "../secrets/platform/probe-ca.pem"
+		// The front door's audit is reconciled against the receipt key
+		// recorded here, by a platform that reads the field (an older
+		// release's platform would refuse it).
+		if p.releaseReads(platformFeatureFrontDoors) {
+			cfg["frontdoors"] = []map[string]any{{"target": p.Target.ID, "installation": p.Installation, "receipt_key_file": "../secrets/platform/frontdoor-receipt-key.json"}}
+		}
 	}
 	return cfg
 }

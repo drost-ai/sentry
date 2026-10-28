@@ -163,13 +163,22 @@ retirements are signed; reads hold no secret.
 ### 4.4 Operator commands
 
 ```text
-drostctl emergency keygen   -key operator.key -public operator.pub
-drostctl emergency status   -frontdoor http://127.0.0.1:PORT [-probe]
-drostctl emergency activate -frontdoor URL -key operator.key -cert app.crt -reason TEXT [-duration S]
-                            [-verify-url https://app.example/health -verify-addr HOST:PORT -verify-ca ca.pem]
-drostctl emergency end      -frontdoor URL -key operator.key -frontdoor-key frontdoor.pub
-drostctl emergency audit    -frontdoor URL -frontdoor-key frontdoor.pub
+drostctl emergency keygen    -key operator.key -public operator.pub
+drostctl emergency status    -frontdoor http://127.0.0.1:PORT [-probe]
+drostctl emergency activate  -frontdoor URL -key operator.key -cert app.crt -reason TEXT [-duration S]
+                             [-verify-url https://app.example/health -verify-addr HOST:PORT -verify-ca ca.pem
+                              -verify-cert client.crt -verify-key client.key]
+drostctl emergency end       -frontdoor URL -key operator.key -frontdoor-key frontdoor.pub
+drostctl emergency audit     -frontdoor URL -frontdoor-key frontdoor.pub
+drostctl emergency reconcile -profile customer-profile.json
 ```
+
+With `-profile customer-profile.json` every command takes the front door
+control URL, the front door receipt key recorded at installation, the
+reviewed certificate, the verification request through the address
+clients use (and the qualification client certificate when the
+application requires one) from the installation; the operator supplies
+only `-key` and `-reason`.
 
 `activate` reads the front door (with a destination probe), refuses when a
 restoration is open or the destination presents another certificate than
@@ -181,13 +190,55 @@ application through the front door until it answers without a 5xx. It
 reports `command_to_verified_traffic_seconds`. `end` signs the retirement
 of the open restoration (also kept pending until confirmed) and verifies
 the closure receipt against the front door key recorded at installation.
+With `-profile`, `end` then checks the return to Sentry deliberately: the
+front door routes to the gateway, a request through the client path
+becomes local-durable evidence with the client identity the front door
+asserted, and the front door audit is reconciled into the platform
+(section 5.1); it fails while any of that is incomplete.
 
 Measured on the CP-05 prototype (`TestE04RestorationPrototypeWithRealProcesses`,
 native processes on the development Mac, gateway and platform killed with
 SIGKILL): 0.025 s from the operator command to a verified 200 through the
 restoration path. The 60-second goal (contract) is from the operator's
 command; detecting the failure and deciding to restore are operator time
-and are reported separately.
+and are reported separately. Compose drills on an installed customer
+application are in the qualification report.
+
+### 4.5 Procedure
+
+The one supported restoration procedure for a customer installation:
+
+1. **Detect.** `drostctl install status -profile P` (or `doctor`) reports
+   the front door unable to reach the gateway (`gateways_down`,
+   `connections_without_route`), the gateway or platform container down,
+   and the application not answering through the client path. Nothing
+   restores traffic by itself (section 6).
+2. **Decide and restore.** `drostctl emergency activate -profile P -key
+   operator.key -reason "..." [-duration 900]`. The command returns when
+   the application answers through the restoration path, with the
+   measured command-to-traffic time. Clients keep the same address, the
+   same certificate and the same client-certificate requirement; the
+   application's own logins and authorization still apply. Sentry
+   captures and enforces nothing on this path.
+3. **Repair Sentry** while the path is open (`drostctl install status`,
+   `doctor`, restart or roll back the runtime: `drostctl install prepare`,
+   `drostctl install prepare -release DIR` for a rollback).
+4. **Return.** `drostctl emergency end -profile P -key operator.key`:
+   new connections go to the gateway, established restoration connections
+   are closed, the closure receipt is verified, a request is confirmed as
+   captured evidence and the front door audit is reconciled. If the
+   platform is still down, end the restoration without `-profile` (it
+   needs only the front door) and run `drostctl emergency reconcile
+   -profile P` when the platform is back.
+5. Expiry ends the restoration without any command: at `expires_at` the
+   front door closes the path and its connections, also when it was
+   stopped across that time. Reconcile afterwards as in step 4.
+
+Assumptions that must hold: the host, Docker and the front door's edge
+project are running; the restoration path container is healthy (status
+shows `restoration path ready`); the operator holds the restoration key
+and reaches the host. A failed host or a failed front door is not
+covered by this procedure.
 
 ## 5. Coverage-loss audit
 
@@ -200,21 +251,72 @@ The front door appends `drost.sentry.frontdoor-audit.v1` entries to
   by the front door key. `VerifyChain` checks signatures, numbering and
   chaining; any edited, removed or reordered entry fails.
 - Kinds: `frontdoor_started`, `activation_accepted`, `activation_refused`,
-  `retirement_accepted`, `retirement_refused`, `closure`,
-  `restored_connection` (client address and port, start and end, bytes in
-  each direction, `captured_by_sentry: false`) and
-  `restored_connections_summary` (connections beyond the per-second
-  recording budget, default 50/s, counted rather than itemized).
+  `retirement_accepted`, `retirement_refused`, `closure` (with the signed
+  closure receipt), `restored_connection` (client address and port, start
+  and end, bytes in each direction, `captured_by_sentry: false`),
+  `restored_connections_summary` (restored connections of one restoration
+  beyond the per-second recording budget, default 50/s, counted rather
+  than itemized) and `route_unavailable` (client connections the front
+  door closed because neither a gateway nor an open restoration could take
+  them, counted per 10 seconds with the last dial error: neither captured
+  nor served).
 - Lifecycle entries are synced before the operation returns; connection
   entries within one second. A torn final line from a crash is cut at the
   next start and reported in that start entry.
 
+### 5.1 Reconciliation into the platform
+
 The audit log is the coverage-loss record while the platform is down.
-When the platform returns, the operator reconciles it into the platform
-(CP-11): the platform verifies the chain and receipts against the recorded
-front door key, records the restoration interval as lost coverage, and
-marks it restored only with a verified closure receipt. Bypassed traffic
-is never turned into captured evidence.
+When it is back, `drostctl emergency reconcile -profile P` (also run by
+`end -profile`) imports it:
+`POST /v1/admin/targets/{target}/frontdoor-audit` with a document of
+`log_id` and `lines` (byte-exact, at most 500 per request; see
+`FrontDoorAuditImport` in `api/openapi.json`).
+
+- **Trust.** The platform verifies every entry and every closure receipt
+  against the front door receipt key in its own configuration
+  (`frontdoors[].receipt_key_file`, the public key drostctl recorded at
+  installation and copied into the platform's secrets), never against a
+  key an import or a front door presents. Entries must name the configured
+  installation and the target. Anything that does not verify refuses the
+  whole request; nothing is applied.
+- **Position.** A log is identified by `log_id`, the SHA-256 of its first
+  line, so a front door that lost its state and started a new log is a new
+  log, never confused with the reconciled one. The platform keeps its head
+  per log (sequence and line hash). An import continues at head + 1, or
+  starts at or before the head and contains the head line, whose hash must
+  match; lines up to the head are skipped, so a request repeated after a
+  lost response changes nothing. A gap or a different history is
+  `conflict`. drostctl first checks that the front door still holds the
+  head entry byte for byte and reports a changed or truncated log instead
+  of skipping it.
+- **Records.** Each `activation_accepted` becomes a
+  `drost.sentry.operator-restoration.v1` record with coverage `lost` from
+  the activation time: installation, generation, destination, client
+  authentication, the bound certificate digest, reason, operator and front
+  door key ids, issue, activation and expiry times. `retirement_accepted`
+  makes it `closure_pending`; a `closure` whose receipt verifies and
+  matches the entry (restoration, generation, cause, connections closed)
+  makes it `restored`, keeping the receipt, the cause (`retired` or
+  `expired`, and `expired_while_stopped`) and the connections closed.
+  Each coverage change is journaled as `coverage.changed` (subject
+  `coverage`, the `rs_` identifier, `origin: operator_frontdoor`).
+- **Traffic.** Restored connections are counted on the record (recorded
+  and unrecorded connections, bytes each way, first start and last end)
+  with `captured_by_sentry: false`. No observation, transaction or other
+  evidence is created from the audit: bypassed traffic is never reported
+  as captured. `route_unavailable` counts are kept per log as
+  `unrouted_connections`.
+- **Reads.** `GET .../frontdoor-audit[?log_id=]` returns the head and the
+  target's restorations not yet restored; `GET
+  .../operator-restorations` lists the records. `drostctl install status`
+  shows how far the platform has reconciled and the coverage not restored;
+  it reports a problem when the front door has retired a generation the
+  platform does not know, and `doctor` names the repair.
+
+A platform from a release that does not list `frontdoors` in its
+`platform_config_features` cannot reconcile; status says so and the
+front door keeps the log until a later release reconciles it.
 
 ## 6. Failure and trust boundaries
 
@@ -239,11 +341,13 @@ is never turned into captured evidence.
 
 | Format | Version | Readers / writers | Notes |
 | --- | --- | --- | --- |
-| Restoration tokens | `dsea2.`/`dser2.`/`dsec2.` (new) | `sentry-frontdoor`, `drostctl emergency`, platform reconciliation (CP-11) | E02 `dsea1.`/`dser1.`/`dsec1.` HMAC tokens are unchanged and used only by local profiles; neither format is accepted as the other |
+| Restoration tokens | `dsea2.`/`dser2.`/`dsec2.` (new) | `sentry-frontdoor`, `drostctl emergency`, platform reconciliation | E02 `dsea1.`/`dser1.`/`dsec1.` HMAC tokens are unchanged and used only by local profiles; neither format is accepted as the other |
 | Signing key / public key files | `drost.sentry.signing-key.v1`, `drost.sentry.public-key.v1` (new) | drostctl, front door | Role-tagged; a key of one role never loads as another |
 | Front door configuration | `drost.sentry.frontdoor-config.v1` (new) | `sentry-frontdoor` | Generated by drostctl and bound to the plan |
 | Front door state | `state.json` (unversioned, owner-only, strict decoding) | `sentry-frontdoor` only | Survives front door upgrades within the preview; a reader refuses unknown fields |
-| Front door audit | `drost.sentry.frontdoor-audit.v1` (new) | front door (writer), drostctl and platform (readers) | Append-only; never rewritten except cutting a torn final line |
+| Front door audit | `drost.sentry.frontdoor-audit.v1` (new) | front door (writer), drostctl and platform (readers) | Append-only; never rewritten except cutting a torn final line. `route_unavailable` and per-restoration summaries were added in CP-11; readers skip kinds they do not know |
+| Audit import, records | `FrontDoorAuditImport` request, `drost.sentry.operator-restoration.v1`, `drost.sentry.frontdoor-reconciliation.v1` (new) | platform API, drostctl | Published in the API reference; E02 `drost.sentry.emergency-restoration.v1` records are unchanged and separate |
+| Platform configuration `frontdoors` | optional field of `drost.sentry.platform-config.v1` (new) | platform | Rendered only for releases listing `frontdoors` in `platform_config_features` |
 | Front door status | `drost.sentry.frontdoor-status.v1` (new) | drostctl | Readers ignore unknown fields |
 | Restoration path configuration | `drost.sentry.restoration-config.v1` (new) | `sentry-restoration` | Generated by drostctl |
 | Gateway TLS configuration | unchanged | gateway, restoration path | The certificate-file code moved to `internal/tlsfiles`; behavior and JSON fields are identical |

@@ -1,11 +1,14 @@
 package localctl
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -22,6 +25,29 @@ type customerRelease struct {
 	Arch     string
 	Runtime  release.Artifact
 	Edge     release.Artifact
+}
+
+// platformFeatureFrontDoors is the platform configuration field naming the
+// front door receipt key (platform.ConfigFeatureFrontDoors).
+const platformFeatureFrontDoors = "frontdoors"
+
+// releaseReads reports whether the installation's release lists an
+// optional platform configuration field.
+func (p *Profile) releaseReads(feature string) bool {
+	r, err := p.release()
+	return err == nil && slices.Contains(r.Verified.Manifest.Compatibility.PlatformConfigFeatures, feature)
+}
+
+// platformInputsDigest digests the platform's configuration and the front
+// door receipt key copy ("" parts for missing files).
+func (p *Profile) platformInputsDigest() string {
+	l := p.Layout()
+	h := sha256.New()
+	for _, f := range []string{filepath.Join(l.Config, "platform.json"), l.platformFrontDoorKey()} {
+		d, _ := fileDigest(f)
+		h.Write([]byte(d + "\n"))
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // EngineArch, when set, replaces the Docker engine query (tests).
