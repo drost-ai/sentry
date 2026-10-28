@@ -186,6 +186,15 @@ verified, observed to stop marked requests while others pass, and
 released. `-client-network NET -client-ips A,B` additionally proves two
 distinct client sources from containers on a network you declared.
 
+Each full `verify` applies one scoped action under the
+`install-verifier`'s standing grant, which allows six actions an hour
+(its `max_actions_per_hour`). A seventh full verify within the hour is
+refused with `429 action_rate_exceeded`: that is the grant's authority
+working, and verification does not relax it. `-skip-action` runs every
+other check without an action; its report says `partial`, because it
+does not show enforcement afresh. Use it for repeated checks, and a full
+`verify` after any change that matters to enforcement.
+
 ## 7. Agents (optional)
 
 Sentry needs no agent: capture, detection, escalation and custody run

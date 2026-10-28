@@ -47,7 +47,10 @@ type CustomerVerifyReport struct {
 	Checks       map[string]bool   `json:"checks"`
 	Details      map[string]string `json:"details"`
 	Timings      map[string]string `json:"timings"`
-	At           time.Time         `json:"at"`
+	// Partial says what a passing report does not prove: with -skip-action
+	// no scoped action was applied, so enforcement was not shown afresh.
+	Partial string    `json:"partial,omitempty"`
+	At      time.Time `json:"at"`
 }
 
 func nonce() string {
@@ -177,6 +180,9 @@ func VerifyCustomer(p *Profile, o CustomerVerifyOptions) (*CustomerVerifyReport,
 	// 5. A harmless scoped action with an observed effect.
 	if !o.SkipAction && len(evidence) > 0 {
 		p.verifyAction(rep, api, get, evidence[0])
+	}
+	if o.SkipAction {
+		rep.Partial = "no scoped action (-skip-action): the path, identity, evidence and closed origin were checked; enforcement was not shown afresh"
 	}
 	rep.Passed = len(rep.Checks) > 0
 	for _, ok := range rep.Checks {
