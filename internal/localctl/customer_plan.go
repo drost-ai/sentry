@@ -41,6 +41,9 @@ type CustomerPlan struct {
 	ReleaseChange *ReleaseChange `json:"release_change,omitempty"`
 	Coverage      []string       `json:"coverage_limits"`
 	Grants        []string       `json:"standing_grants"`
+	// Dependencies are the pinned third-party components, how they are
+	// acquired and who owns them (CP-03).
+	Dependencies []string `json:"dependencies"`
 }
 
 // CustomerReleasePlan identifies the verified release.
@@ -111,6 +114,9 @@ func (p *Profile) customerPlan() (*CustomerPlan, error) {
 			return nil, err
 		}
 	}
+	if out.Dependencies, err = p.dependencyPlan(); err != nil {
+		return nil, err
+	}
 	if cp.TLS.ClientAuth == "require" && !p.releaseReads(platformFeatureProbeClient) {
 		return nil, fmt.Errorf("tls.client_auth require: release %s's platform cannot present a client certificate to its verification probes (its manifest does not list %s), so no control could be verified; use a later release", m.Version, platformFeatureProbeClient)
 	}
@@ -171,6 +177,7 @@ func (p *Profile) customerPlan() (*CustomerPlan, error) {
 	}
 	out.Prepare = []string{
 		"load the verified runtime and edge images (drostctl release load semantics) if the engine does not hold them",
+		"acquire and verify the pinned third-party components listed under dependencies (by digest; never a tag or a later version)",
 		"start " + p.edgeComposeProject() + ": front door on the staging and control ports only, restoration path idle",
 		"start " + p.composeProject() + ": platform, then reconcile principals, target configuration and standing grants, then the gateway",
 		"verify through the staging port: TLS by the gateway, the application answers, evidence committed, client identity from the front door's PROXY v2",

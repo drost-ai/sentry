@@ -317,7 +317,7 @@ func printCustomerPlan(w io.Writer, plan *localctl.Plan) {
 		name  string
 		items []string
 	}{{"owned", c.Ownership.Owned}, {"joined, not owned", c.Ownership.Joined}, {"changed only by approved change plan", c.Ownership.Changed}, {"untouched", c.Ownership.Untouched},
-		{"privilege", c.Privileges}, {"prepare", c.Prepare}, {"cutover", c.Cutover}, {"rollback", c.Rollback}, {"coverage", c.Coverage}} {
+		{"privilege", c.Privileges}, {"prepare", c.Prepare}, {"cutover", c.Cutover}, {"rollback", c.Rollback}, {"dependencies", c.Dependencies}, {"coverage", c.Coverage}} {
 		for _, it := range section.items {
 			fmt.Fprintf(w, "%s: %s\n", section.name, it)
 		}

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/drost-ai/sentry/internal/deps"
 	"github.com/drost-ai/sentry/internal/emergency"
 	"github.com/drost-ai/sentry/internal/frontdoor"
 	"github.com/drost-ai/sentry/internal/gateway"
@@ -280,6 +281,61 @@ func TestRequiredClientAuthGivesProbesACertificate(t *testing.T) {
 	}
 	if platformFeatureProbeClient != platform.ConfigFeatureProbeClient {
 		t.Fatal("drostctl and the platform name the probe client feature differently")
+	}
+}
+
+// E04-A06/A07: a Compose-managed catalog runs the pinned PostgreSQL image
+// only under its verified local tag with pull_policy never, and the plan
+// states the pin, the acquisition route, ownership and obligations.
+func TestComposePostgresRunsOnlyTheVerifiedPin(t *testing.T) {
+	path := writeCustomerProfile(t, func(m map[string]any) {
+		m["catalog"] = map[string]any{"backend": "postgresql", "postgresql": map[string]any{"schema": "sentry_catalog", "runtime_role": "sentry_runtime", "compose": true}}
+		m["dependencies"] = map[string]any{"acquisition": "offline"}
+	})
+	p, err := LoadProfile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := BuildPlan(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _ := deps.Decode(deps.Builtin())
+	c, plat, _ := m.Find("postgresql", "arm64")
+	text := strings.Join(plan.Customer.Dependencies, "\n")
+	for _, want := range []string{c.PullReference(plat), plat.ConfigDigest, "acquisition offline", "owned by this installation", "Drost redistribution: not offered"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("plan dependencies lack %q:\n%s", want, text)
+		}
+	}
+	if plan.Artifacts["dependency-manifest"] == "" {
+		t.Error("the plan does not bind the dependency manifest")
+	}
+	data, err := renderCustomerRuntime(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Services map[string]composeService `json:"services"`
+	}
+	json.Unmarshal(data, &doc)
+	pg := doc.Services["postgres"]
+	if pg.Image != c.LocalReference(plat) || pg.PullPolicy != "never" {
+		t.Fatalf("postgres service runs %q with pull policy %q", pg.Image, pg.PullPolicy)
+	}
+	// The local evaluation profiles' pin is the same image.
+	if !strings.HasSuffix(composePostgresImage, "@"+c.IndexDigest) {
+		t.Fatalf("local profiles pin %s, the dependency manifest %s", composePostgresImage, c.IndexDigest)
+	}
+
+	bad := writeCustomerProfile(t, func(m map[string]any) { m["dependencies"] = map[string]any{"acquisition": "latest"} })
+	if p, err := LoadProfile(bad); err == nil {
+		if err := p.Validate(); err == nil || !strings.Contains(err.Error(), "dependencies.acquisition") {
+			t.Fatalf("acquisition latest: %v", err)
+		}
 	}
 }
 

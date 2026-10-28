@@ -236,6 +236,7 @@ func Prepare(p *Profile, reviewed *Plan, out io.Writer) error {
 			}
 			return p.runCanary(out)
 		}},
+		{"dependencies", func() (string, error) { return p.ensureDependencies(out) }},
 		{"apply", func() (string, error) {
 			applied, err := Apply(p, plan, io.Discard)
 			if err != nil {

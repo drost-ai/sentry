@@ -16,6 +16,7 @@ import (
 
 	"github.com/drost-ai/sentry/internal/adapters"
 	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/deps"
 	"github.com/drost-ai/sentry/internal/emergency"
 )
 
@@ -47,6 +48,18 @@ type CustomerProfile struct {
 	BodyInspection *contract.BodyInspectionPolicy `json:"body_inspection,omitempty"`
 	Target         CustomerTarget                 `json:"target"`
 	Clients        []ClientProfile                `json:"clients"`
+	// Dependencies says how third-party components the installation runs
+	// (the PostgreSQL image of a Compose-managed catalog) are acquired.
+	Dependencies *CustomerDependencies `json:"dependencies,omitempty"`
+}
+
+// CustomerDependencies selects the acquisition of pinned third-party
+// components: upstream (default) pulls a missing one from its origin by
+// digest; offline never contacts a registry and loads a missing one from
+// CacheDir (made with drostctl deps fetch), or stops.
+type CustomerDependencies struct {
+	Acquisition string `json:"acquisition,omitempty"`
+	CacheDir    string `json:"cache_dir,omitempty"`
 }
 
 // CustomerRelease names the verified release the installation runs.
@@ -353,6 +366,16 @@ func (p *Profile) validateCustomer() []error {
 		}
 	default:
 		add("tls.client_auth must be none, request or require (declare what the application requires today)")
+	}
+	if d := cp.Dependencies; d != nil {
+		if d.Acquisition != "" && d.Acquisition != deps.ModeUpstream && d.Acquisition != deps.ModeOffline {
+			add("dependencies.acquisition must be %s or %s", deps.ModeUpstream, deps.ModeOffline)
+		}
+		if d.CacheDir != "" {
+			if info, err := os.Stat(p.Resolve(d.CacheDir)); err != nil || !info.IsDir() {
+				add("dependencies.cache_dir %s is not a directory", d.CacheDir)
+			}
+		}
 	}
 	probe := t.ProbeClientCertFile != "" || t.ProbeClientKeyFile != ""
 	switch {

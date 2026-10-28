@@ -34,6 +34,7 @@ import (
 
 	"github.com/drost-ai/sentry/internal/catalog/pgcat"
 	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/deps"
 	"github.com/drost-ai/sentry/internal/emergency"
 	"github.com/drost-ai/sentry/internal/localctl"
 	"github.com/drost-ai/sentry/internal/platform"
@@ -310,6 +311,15 @@ func run() error {
 	}
 	inventoryBytes, _ := os.ReadFile(filepath.Join(root, "deploy", "dependencies", "inventory.json"))
 	if err := addDoc(m, *out, "dependency-inventory", "dependency-inventory.json", inventoryBytes); err != nil {
+		return err
+	}
+	// The third-party components installations run (pinned by digest,
+	// with delivery routes and obligations); drostctl installs of this
+	// release follow this copy.
+	if _, err := deps.Decode(deps.Builtin()); err != nil {
+		return err
+	}
+	if err := addDoc(m, *out, "runtime-dependencies", "runtime-dependencies.json", deps.Builtin()); err != nil {
 		return err
 	}
 	if err := m.Validate(); err != nil {

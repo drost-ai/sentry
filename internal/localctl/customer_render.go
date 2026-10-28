@@ -230,11 +230,18 @@ func renderCustomerRuntime(p *Profile) ([]byte, error) {
 		base.Networks = []string{"runtime"}
 		var pgServices map[string]composeService
 		pgServices, volumes = p.composePostgresServices(base, func(host, container, mode string) string { return mountSpec(host, container, mode) })
+		pgImage, pgPlatform, err := p.dependencyImage("postgresql")
+		if err != nil {
+			return nil, err
+		}
 		for name, svc := range pgServices {
 			svc.Labels = customerLabels(p, name)
 			svc.Networks = []string{"runtime"}
 			if name == "postgres" {
 				svc.Restart = "unless-stopped"
+				// The verified local tag of the pinned image: Compose
+				// never pulls it (prepare step dependencies acquires it).
+				svc.Image, svc.PullPolicy = pgImage.LocalReference(pgPlatform), "never"
 			} else {
 				svc.Restart = ""
 			}
@@ -471,6 +478,9 @@ func (p *Profile) customerArtifactDigests() (map[string]string, error) {
 			return nil, err
 		}
 		out[map[bool]string{false: "compose-edge-prepared", true: "compose-edge-cutover"}[cutover]] = sha256Hex(m)
+	}
+	if _, data, _, err := p.dependencyManifest(); err == nil {
+		out["dependency-manifest"] = sha256Hex(data)
 	}
 	cert, key, ca, clientCA := p.customerTLSPaths()
 	tlsFiles := map[string]string{"tls_certificate": cert, "tls_key": key, "tls_ca": ca, "tls_client_ca": clientCA}

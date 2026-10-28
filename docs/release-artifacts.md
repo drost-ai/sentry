@@ -24,6 +24,7 @@ And once per release:
 | `publisher-key.pem` | The signing key's public half, for reference only: trust comes from your policy, not from this file |
 | `sbom.spdx.json` | SPDX 2.3: every artifact by digest, the Go modules each contains (purl, license) and the Go standard library |
 | `dependency-inventory.json` | The reviewed dependency inventory the build enforced ([dependencies](dependencies.md)) |
+| `runtime-dependencies.json` | The third-party components installations of this release run (`drost.sentry.dependency-manifest.v1`): each pinned by platform manifest and configuration digest, with licenses, delivery routes and ownership ([dependencies](dependencies.md#runtime-components-of-customer-installations-e04-cp-03)) |
 
 Images are single-layer `scratch` images holding only the static binaries
 and license texts; the archives contain both an OCI image layout and the

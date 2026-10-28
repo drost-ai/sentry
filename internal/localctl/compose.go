@@ -37,7 +37,10 @@ type composeIPAM struct {
 }
 
 type composeService struct {
-	Image       string            `json:"image"`
+	Image string `json:"image"`
+	// PullPolicy never: a customer installation runs third-party images
+	// only after drostctl acquired and verified them (E04 CP-03).
+	PullPolicy  string            `json:"pull_policy,omitempty"`
 	Build       *composeBuild     `json:"build,omitempty"`
 	User        string            `json:"user,omitempty"`
 	ReadOnly    bool              `json:"read_only"`
