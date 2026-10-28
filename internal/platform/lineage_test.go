@@ -144,3 +144,72 @@ func TestRepeatedRestoreKeepsHistoriesApart(t *testing.T) {
 		t.Fatalf("legacy executor's second poll: %d %s", r.status, r.body)
 	}
 }
+
+// E03-A33 (SC-12, SL-04): rolling back to an older snapshot after a
+// restore of a newer one. The newer history's cursors are refused whatever
+// their position; the original history's cursors stay valid up to the
+// older snapshot and are refused past it.
+func TestOlderSnapshotRollbackRefusesNewerHistoryCursors(t *testing.T) {
+	env := testenv.Start(t, testenv.Options{Archive: "none"})
+	world(t, env)
+	pg := env.PlatformCfg.Catalog != nil && env.PlatformCfg.Catalog.Backend == "postgresql"
+	backup := func(reason string) contract.BackupManifest {
+		var m contract.BackupManifest
+		if err := env.AdminClient().Do(context.Background(), "POST", "/v1/admin/backups", contract.BackupRequest{Reason: reason}, &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	restore := func(n int, m contract.BackupManifest) {
+		dsn := fmt.Sprintf("rollback-%d.dsn", n)
+		if pg {
+			db := pgtest.Shared(t).NewDatabase(t)
+			if _, err := pgcat.Migrate(context.Background(), pgcat.MigrateOptions{OwnerDSN: db.OwnerDSN, Schema: "sentry_restored", RuntimeRole: "sentry_runtime", AllowInsecureLocal: true}); err != nil {
+				t.Fatal(err)
+			}
+			os.WriteFile(filepath.Join(env.Dir, "secrets", dsn), []byte(db.RuntimeDSN), 0o600)
+		}
+		path := writeConfig(t, env, fmt.Sprintf("rollback-%d.json", n), func(c *platform.Config) {
+			c.StateDir = filepath.Join(env.Dir, fmt.Sprintf("rollback-state-%d", n))
+			if pg {
+				c.Catalog = &platform.CatalogConfig{Backend: "postgresql", PostgreSQL: &platform.PostgreSQLConfig{DSNFile: "secrets/" + dsn, Schema: "sentry_restored", AllowInsecureLocal: true}}
+			}
+		})
+		if rep, err := platform.Restore(context.Background(), m.Directory, path); err != nil {
+			t.Fatalf("restore %d: %+v %v", n, rep, err)
+		}
+		cfg, err := platform.LoadConfig(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		env.PlatformCfg = cfg
+		env.StartPlatform()
+	}
+	before := drain(t, env)
+	older := backup("older")
+	get(t, env, "/api/search?q=after-the-older-snapshot")
+	env.WaitTransactions(11, 10*time.Second)
+	original := drain(t, env)
+	newer := backup("newer")
+	env.StopPlatform()
+
+	restore(1, newer)
+	get(t, env, "/api/search?q=newer-history")
+	env.WaitTransactions(12, 10*time.Second)
+	newerHistory := drain(t, env)
+	env.StopPlatform()
+
+	restore(2, older)
+	if _, r := events(t, env, newerHistory); r.code() != contract.ErrCursorExpired {
+		t.Fatalf("the newer history's cursor after the rollback: %d %s", r.status, r.body)
+	}
+	if _, r := events(t, env, original); r.code() != contract.ErrCursorExpired {
+		t.Fatalf("an original cursor past the older snapshot: %d %s", r.status, r.body)
+	}
+	if _, r := events(t, env, before); r.status != 200 {
+		t.Fatalf("an original cursor before the older snapshot: %d %s", r.status, r.body)
+	}
+	if got := env.Platform.Store.RestoreGeneration(); got != 1 {
+		t.Fatalf("restore generation after the rollback: %d", got)
+	}
+}
