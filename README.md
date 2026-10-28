@@ -37,10 +37,10 @@ custody-aware grants, scoped retention, independent preservation, and
 migration/backup/restore tooling. The two remaining code-review findings
 were independently verified closed at `4598492`.
 
-The final consolidated E03 qualification handoff is still pending at this
-integration checkpoint. Actual AWS S3/KMS qualification is a separate gate;
-the local archive and protocol fixtures do not prove off-host AWS durability.
-E04 packages the platform for customer Compose applications.
+The consolidated E03 handoff at `4598492` has now been reviewed and its
+local engineering scope accepted. Actual AWS S3/KMS qualification remains
+a separate gate; local archives and protocol fixtures do not prove off-host
+AWS durability. E04 packages the platform for customer Compose applications.
 
 - [Custody operations](docs/custody-operations.md): configuration, storage and recovery.
 - [E03 qualification](docs/qualification/e03-evidence-custody.md): checked heads, independent review and outstanding gates.
