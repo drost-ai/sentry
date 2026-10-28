@@ -1,8 +1,8 @@
 # Sentry platform architecture
 
-This describes the accepted E01 platform foundation and E02 edge platform.
-The implemented profiles are for local development and evaluation; production
-and Kubernetes qualification remain later work.
+This describes the accepted E01/E02 local platform and the reviewed E03
+custody implementation. Final E03 qualification is tracked separately from
+its code-review closure; production, AWS and Kubernetes claims remain gated.
 
 ## Architecture overview
 
@@ -12,8 +12,8 @@ and Kubernetes qualification remain later work.
 
 The diagram combines the implemented local foundation with the intended
 customer traffic placement. Dashed customer edge components require further
-qualification; the footer distinguishes the accepted local edge from later
-custody and Kubernetes work. The gateway uses Go's `net/http`,
+qualification; the footer distinguishes implemented storage from the customer preview
+and Kubernetes work ahead. The gateway uses Go's `net/http`,
 `httputil.ReverseProxy` and `crypto/tls`. E02 qualified semantic HTTP/1.1 and
 HTTP/2 capture, live evidence segments, authenticated proxy attribution, bounded
 body policies and multiple gateway instances. The isolated Caddy prototype
@@ -39,13 +39,15 @@ flowchart LR
     Exec -- executor credential --> API
     subgraph PP[sentry-platform process]
         API[Public + producer + executor + admin API]
-        API --> Store[(Encrypted evidence + bbolt catalog)]
+        API --> Store[(Encrypted evidence + PostgreSQL or bbolt catalog)]
         Store --> Detect[Deterministic detection consumer]
         Detect --> Store
         API --> Actions[Action authorization + ledger]
         Actions --> Store
         Verifier[Verification prober]
+        Store --> Archiver[Durable archive work]
     end
+    Archiver --> Archive[(Encrypted local archive / S3 adapter)]
     Verifier -- signed probe --> GW
     Defender[External defender client] -- defender credential --> API
     Admin[drostctl] -- admin credential --> API

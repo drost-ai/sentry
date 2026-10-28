@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1800" height="1420" viewBox="0 0 1800 1420" role="img" aria-labelledby="title description">
   <title id="title">Drost Sentry architecture — traffic, evidence and agent-directed enforcement</title>
-  <desc id="description">The Sentry gateway forwards application traffic and captures encrypted evidence. The platform stores evidence, detects signals, exposes APIs, validates delegated authority and distributes policies. An external Drost or customer AI agent investigates and requests actions through the same public API. The operator uses drostctl to manage profiles and grants. Solid Sentry boxes represent the accepted E01 and E02 local platform; dashed customer edge topology still requires provider qualification. The footer distinguishes the accepted edge from planned custody and Kubernetes work. The gateway uses Go net/http and ReverseProxy. Caddy was evaluated separately and is not a shipped runtime dependency.</desc>
+  <desc id="description">The Sentry gateway forwards application traffic and captures encrypted evidence. The platform stores evidence, detects signals, exposes APIs, validates delegated authority and distributes policies. An external Drost or customer AI agent investigates and requests actions through the same public API. The operator uses drostctl to manage profiles and grants. Solid Sentry boxes show the local platform with reviewed E03 custody implementation; final qualification remains tracked separately. Dashed customer edge topology requires provider qualification. The footer distinguishes implemented custody from the next customer preview and Kubernetes work. The gateway uses Go net/http and ReverseProxy. Caddy was evaluated separately and is not a shipped runtime dependency.</desc>
   <defs>
     <marker id="arrow-blue" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto" markerUnits="userSpaceOnUse"><path d="M1 1 L11 6 L1 11 Z" fill="#3866d8"/></marker>
     <marker id="arrow-teal" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto" markerUnits="userSpaceOnUse"><path d="M1 1 L11 6 L1 11 Z" fill="#0b8f86"/></marker>
@@ -23,8 +23,8 @@
   <text x="137" y="66" fill="#172b49" font-size="33" font-weight="700">DROST SENTRY</text>
   <text x="137" y="99" fill="#627188" font-size="23" font-weight="400">Observe → escalate → agents decide → enforce</text>
   <rect x="1468" y="42" width="272" height="26" rx="13" fill="#e7eefb"/>
-  <text x="1604.0" y="60" fill="#3866d8" font-size="11" font-weight="700" text-anchor="middle">E01 + E02 · LOCAL ACCEPTED</text>
-  <text x="1740" y="99" fill="#627188" font-size="15" font-weight="400" text-anchor="end">Platform architecture · 26 Oct 2026</text>
+  <text x="1604.0" y="60" fill="#3866d8" font-size="11" font-weight="700" text-anchor="middle">E01–E03 · LOCAL PLATFORM</text>
+  <text x="1740" y="99" fill="#627188" font-size="15" font-weight="400" text-anchor="end">Platform architecture · 27 Oct 2026</text>
   <rect x="60" y="125" width="1680" height="47" rx="10" fill="#eaf0fa"/>
   <text x="80" y="155" fill="#172b49" font-size="19" font-weight="400">The platform captures, authorizes and executes. External AI agents investigate and choose defensive actions.</text>
   <path d="M60 201 H102" class="flow" stroke="#3866d8" style="stroke-width:2.5" marker-end="url(#arrow-blue)"/>
@@ -120,7 +120,7 @@
   <rect x="464" y="820" width="302" height="215" rx="12" fill="#e6f5f1" stroke="#bee1d9" stroke-width="1.5"/>
   <text x="486" y="855" fill="#0b8f86" font-size="22" font-weight="700">Evidence + catalog</text>
   <text x="486" y="889" fill="#627188" font-size="17" font-weight="400">Encrypted raw evidence</text>
-  <text x="486" y="920" fill="#627188" font-size="17" font-weight="400">bbolt catalog and journal</text>
+  <text x="486" y="920" fill="#627188" font-size="17" font-weight="400">PostgreSQL / bbolt catalog</text>
   <text x="486" y="951" fill="#627188" font-size="17" font-weight="400">Incidents and assessments</text>
   <text x="486" y="982" fill="#627188" font-size="17" font-weight="400">Stable IDs and recovery</text>
   <rect x="796" y="820" width="320" height="90" rx="12" fill="#f1f5fb" stroke="#d5dfea" stroke-width="1.5"/>
@@ -156,16 +156,16 @@
   </g>
   <g aria-label="Accepted local edge and planned production capabilities">
   <rect x="60" y="1172" width="1680" height="174" rx="16" fill="#eff2f7" stroke="#b7c2d2" stroke-width="1.5" stroke-dasharray="7 5"/>
-  <text x="82" y="1205" fill="#627188" font-size="14" font-weight="700">ACCEPTED LOCAL CAPABILITIES AND NEXT EPICS</text>
-  <text x="82" y="1245" fill="#3866d8" font-size="18" font-weight="700">E02 · LOCAL EDGE ACCEPTED</text>
-  <text x="82" y="1275" fill="#627188" font-size="15" font-weight="400">HTTP/2 · trusted proxies · live stream evidence</text>
-  <text x="82" y="1298" fill="#627188" font-size="15" font-weight="400">Body-aware policies · multi-gateway rollout</text>
-  <text x="82" y="1321" fill="#627188" font-size="15" font-weight="400">Go net/http shipped; Caddy prototype only.</text>
+  <text x="82" y="1205" fill="#627188" font-size="14" font-weight="700">IMPLEMENTED CUSTODY AND NEXT DELIVERY EPICS</text>
+  <text x="82" y="1245" fill="#3866d8" font-size="18" font-weight="700">E03 · CUSTODY IMPLEMENTED</text>
+  <text x="82" y="1275" fill="#627188" font-size="15" font-weight="400">PostgreSQL + encrypted local archive</text>
+  <text x="82" y="1298" fill="#627188" font-size="15" font-weight="400">Retention · preservation · backup / restore</text>
+  <text x="82" y="1321" fill="#627188" font-size="15" font-weight="400">S3 / KMS adapters: provider proof pending.</text>
   <path d="M610 1230 V1326" class="flow" stroke="#cad3df" style="stroke-width:1.5"/>
-  <text x="640" y="1245" fill="#0b8f86" font-size="18" font-weight="700">E03 · PLANNED CUSTODY</text>
-  <text x="640" y="1275" fill="#627188" font-size="15" font-weight="400">PostgreSQL + customer-owned object storage</text>
-  <text x="640" y="1298" fill="#627188" font-size="15" font-weight="400">S3 first; GCS later · retention and preservation</text>
-  <text x="640" y="1321" fill="#627188" font-size="15" font-weight="400">Local bbolt / encrypted files are implemented today.</text>
+  <text x="640" y="1245" fill="#0b8f86" font-size="18" font-weight="700">E04 · NEXT: CUSTOMER PREVIEW</text>
+  <text x="640" y="1275" fill="#627188" font-size="15" font-weight="400">Installable bundle + guided Compose setup</text>
+  <text x="640" y="1298" fill="#627188" font-size="15" font-weight="400">Versioned config · upgrades and recovery</text>
+  <text x="640" y="1321" fill="#627188" font-size="15" font-weight="400">Public agent onboarding · install qualification.</text>
   <path d="M1175 1230 V1326" class="flow" stroke="#cad3df" style="stroke-width:1.5"/>
   <text x="1205" y="1245" fill="#7652c8" font-size="18" font-weight="700">E05 / E06 · PLANNED KUBERNETES</text>
   <text x="1205" y="1275" fill="#627188" font-size="15" font-weight="400">Node / runtime / flow / audit sensors</text>
