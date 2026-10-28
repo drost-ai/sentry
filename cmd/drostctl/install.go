@@ -341,7 +341,14 @@ func printCustomerPlan(w io.Writer, plan *localctl.Plan) {
 
 func printCustomerStatus(w io.Writer, st *localctl.InstallStatus) {
 	i := st.Install
-	fmt.Fprintf(w, "installation %s: phase %s, release %s (%s), profile revision %d (%s), plan %.16s\n", i.Name, i.Phase, i.Release, i.ReleaseClass, i.ProfileRevision, i.ProfileOwner, i.PlanDigest)
+	rel := i.Release
+	if i.ReleaseClass != "" {
+		rel += " (" + i.ReleaseClass + ")"
+	}
+	fmt.Fprintf(w, "installation %s: phase %s, release %s, profile revision %d (%s), plan %.16s\n", i.Name, i.Phase, rel, i.ProfileRevision, i.ProfileOwner, i.PlanDigest)
+	if i.ProfileRelease != "" {
+		fmt.Fprintf(w, "  the profile names release %s (not prepared)\n", i.ProfileRelease)
+	}
 	t := st.Traffic
 	fmt.Fprintf(w, "traffic: clients %s; front door %s; %d connections to the gateway, %d without a route; application %s\n", t.ClientsConnect, t.FrontDoorMode, t.ConnectionsToGW, t.Unavailable, t.ApplicationAnswers)
 	if len(t.OriginPublished) > 0 {

@@ -40,16 +40,20 @@ type InstallStatus struct {
 
 // StatusInstall identifies what runs.
 type StatusInstall struct {
-	Name            string   `json:"name"`
-	Phase           string   `json:"phase"`
-	ProfileRevision int      `json:"profile_revision"`
-	ProfileOwner    string   `json:"profile_owner"`
-	Release         string   `json:"release"`
-	ReleaseClass    string   `json:"release_class"`
-	PlanDigest      string   `json:"applied_plan_digest"`
-	ProfileDrift    bool     `json:"profile_drift"`
-	ArtifactDrift   []string `json:"artifact_drift"`
-	UnknownStep     string   `json:"interrupted_step,omitempty"`
+	Name            string `json:"name"`
+	Phase           string `json:"phase"`
+	ProfileRevision int    `json:"profile_revision"`
+	ProfileOwner    string `json:"profile_owner"`
+	// Release is the release the installation last prepared successfully
+	// (what runs); ProfileRelease the one the profile names when that
+	// differs (a change not yet prepared, or refused).
+	Release        string   `json:"release"`
+	ReleaseClass   string   `json:"release_class"`
+	ProfileRelease string   `json:"profile_release,omitempty"`
+	PlanDigest     string   `json:"applied_plan_digest"`
+	ProfileDrift   bool     `json:"profile_drift"`
+	ArtifactDrift  []string `json:"artifact_drift"`
+	UnknownStep    string   `json:"interrupted_step,omitempty"`
 }
 
 // StatusTraffic is the application path.
@@ -146,7 +150,14 @@ func CustomerStatus(p *Profile) (*InstallStatus, error) {
 	} else {
 		st.Problems = append(st.Problems, "release: "+err.Error())
 	}
+	if cp.Release != nil && cp.Release.Version != st.Install.Release {
+		st.Install.ProfileRelease, st.Install.Release, st.Install.ReleaseClass = st.Install.Release, cp.Release.Version, ""
+		st.Problems = append(st.Problems, fmt.Sprintf("the installation runs release %s; the profile names %s, which is not prepared (an earlier prepare may have refused it: drostctl install checkpoints)", cp.Release.Version, st.Install.ProfileRelease))
+	}
 	if owned, err := LoadOwned(p); err == nil {
+		// The plan apply last bound (the checkpoints name the plan of a
+		// prepare in progress, which a refused one leaves behind).
+		st.Install.PlanDigest = owned.PlanDigest
 		st.Install.ProfileDrift = owned.ProfileDigest != p.Digest()
 		if current, err := p.customerArtifactDigests(); err == nil {
 			for name, want := range owned.Artifacts {
