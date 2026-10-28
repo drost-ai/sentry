@@ -2,6 +2,7 @@ package contract
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"testing"
 )
@@ -47,19 +48,27 @@ func FuzzDecodeCustodyDocuments(f *testing.F) {
 // current one and encodes back to the same string (E03 SC-12 restore
 // generations).
 func FuzzDecodeCursor(f *testing.F) {
-	for _, c := range []Cursor{{Installation: "inst", Sequence: 7}, {Installation: "inst", Generation: 2, Sequence: 1 << 40}} {
+	lineage := func(gen uint8) []string {
+		var out []string
+		for g := 1; g <= int(gen%8); g++ {
+			out = append(out, fmt.Sprintf("rs_restore%d", g))
+		}
+		return out
+	}
+	for _, c := range []Cursor{{Installation: "inst", Sequence: 7}, {Installation: "inst", Generation: 2, Restore: "rs_restore2", Sequence: 1 << 40}} {
 		f.Add(uint8(c.Generation), c.Encode())
 	}
 	f.Add(uint8(0), "c1_zzzzzzzz_0000000000000001")
 	f.Add(uint8(3), "")
+	f.Add(uint8(1), (Cursor{Installation: "inst", Generation: 1, Restore: "rs_other", Sequence: 9}).Encode())
 	f.Fuzz(func(t *testing.T, gen uint8, s string) {
-		generation := int(gen % 8)
-		c, err := DecodeCursor("inst", generation, s)
+		l := lineage(gen)
+		c, err := DecodeCursor("inst", l, s)
 		if err != nil || s == "" {
 			return
 		}
-		if c.Installation != "inst" || c.Generation > generation {
-			t.Fatalf("accepted %q as %+v at generation %d", s, c, generation)
+		if c.Installation != "inst" || c.Generation > len(l) || c.Generation > 0 && c.Restore != l[c.Generation-1] {
+			t.Fatalf("accepted %q as %+v with lineage %v", s, c, l)
 		}
 		if c.Encode() != s {
 			t.Fatalf("%q decoded to %+v, which encodes as %q", s, c, c.Encode())

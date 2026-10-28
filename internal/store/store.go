@@ -135,7 +135,7 @@ type Store struct {
 	prefetchers []func(*Tx, []string)
 	cold        ColdReader
 	preserved   PreservedReader
-	restoreGen  atomic.Int64
+	lineage     atomic.Pointer[[]string]
 }
 
 // ErrLocked is returned when another process owns the catalog.
@@ -245,7 +245,7 @@ func (s *Store) initMeta() error {
 		s.openGen = gen
 		s.catalogID = string(tx.GetRaw(bucketMeta, "catalog_id"))
 		if points, err := tx.RestorePoints(); err == nil {
-			s.restoreGen.Store(int64(len(points)))
+			s.setLineage(points)
 		}
 		s.ownerPending = tx.GetRaw(bucketMeta, "blob_owner_pending") != nil
 		return nil

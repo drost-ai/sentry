@@ -409,6 +409,7 @@ func (s *Service) PolicySet(target string) (contract.PolicySet, error) {
 		if len(m.Gateways) > 0 {
 			out.MembershipGeneration = m.Generation
 		}
+		out.Incarnation = s.store.Incarnation()
 		if out.GeneratedAt.IsZero() {
 			out.GeneratedAt = now
 		}

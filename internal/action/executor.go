@@ -26,14 +26,41 @@ type ExecutorStatus struct {
 }
 
 // NotePoll records that an executor is polling (before any long-poll wait),
-// so health reflects a connected executor even while nothing changes.
-func (s *Service) NotePoll(exec contract.Principal) {
+// so health reflects a connected executor even while nothing changes. It
+// reports whether this is the executor's first contact with a restored
+// catalog's recovery history: a restore clears every executor's status, and
+// a set is handed out only after this record exists.
+func (s *Service) NotePoll(exec contract.Principal) (first bool) {
 	s.store.Update(func(tx *store.Tx) error {
 		var st ExecutorStatus
-		tx.Get(bucketExecutors, exec.PrincipalID, &st)
+		found, _ := tx.Get(bucketExecutors, exec.PrincipalID, &st)
+		first = !found && s.store.Incarnation() != ""
 		st.Principal, st.Target, st.LastPoll = exec.PrincipalID, exec.Target, s.now()
 		return tx.Put(bucketExecutors, exec.PrincipalID, st)
 	})
+	return first
+}
+
+// Rebase advances target's set revision by one, with the same controls, if
+// it is still after. An executor first polling a restored catalog while
+// holding a set at its current revision got that set from another
+// recovery history (one backup restored twice reuses revision numbers),
+// and an executor that does not name incarnations (before E03) installs a
+// set only when its revision changes.
+func (s *Service) Rebase(target string, after uint64) error {
+	ch := changed{}
+	err := s.store.Update(func(tx *store.Tx) error {
+		var st setState
+		if _, err := tx.Get(bucketSets, target, &st); err != nil || st.Revision != after {
+			return err
+		}
+		_, err := s.bumpSet(tx, target, ch)
+		return err
+	})
+	if err == nil {
+		s.notify(ch)
+	}
+	return err
 }
 
 // Dispatch builds the executor's desired set and records which controls
@@ -97,6 +124,22 @@ func (s *Service) Ack(exec contract.Principal, ack contract.ExecutorAck) (AckOut
 		var current setState
 		if _, err := tx.Get(bucketSets, exec.Target, &current); err != nil {
 			return err
+		}
+		// A set of another recovery history (one backup restored twice)
+		// may carry the same revision number with other content. A restore
+		// clears every executor's status and a set is handed out only after
+		// a poll records it, so an acknowledgment before that is of a set
+		// this history did not distribute; a v2 acknowledgment also names
+		// its set's incarnation.
+		inc := s.store.Incarnation()
+		var polled ExecutorStatus
+		if found, err := tx.Get(bucketExecutors, exec.PrincipalID, &polled); err != nil {
+			return err
+		} else if !found && inc != "" {
+			return contract.Errorf(contract.ErrStaleRevision, "executor %s has not fetched a policy set since restore %s; fetch the current set before acknowledging", exec.PrincipalID, inc)
+		}
+		if ack.Incarnation != "" && ack.Incarnation != inc {
+			return contract.Errorf(contract.ErrStaleRevision, "acknowledgment is for a set of another recovery history (%s); the platform continues %q", ack.Incarnation, inc)
 		}
 		if ack.SetRevision > current.Revision {
 			return contract.Errorf(contract.ErrConflict, "acknowledged set revision %d does not exist", ack.SetRevision)

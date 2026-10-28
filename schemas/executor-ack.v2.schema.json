@@ -25,6 +25,10 @@
           "minimum": 0,
           "type": "integer"
         },
+        "restore_incarnation": {
+          "maxLength": 64,
+          "type": "string"
+        },
         "results": {
           "items": {
             "$ref": "#/$defs/PolicyApplyResult"

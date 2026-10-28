@@ -260,7 +260,10 @@ func (s *Store) EachLocalRecord(fn func(evidenceID string) error) error {
 }
 
 // RestorePoint records one restore: the snapshot it came from and the
-// journal head at the snapshot (events after it were lost).
+// journal head at the snapshot (events after it were lost). RestoreID is
+// unique per restore: it is the incarnation identity of the recovery
+// history the restore began, so restoring one backup twice gives two
+// histories with the same generation number but different restore IDs.
 type RestorePoint struct {
 	Generation  int       `json:"generation"`
 	RestoreID   string    `json:"restore_id"`
@@ -288,9 +291,17 @@ func (t *Tx) RestorePoints() ([]RestorePoint, error) {
 // restore generation. Cursors issued before it stay valid up to its
 // journal head; beyond it they are refused as expired.
 func (t *Tx) BeginRestoreGeneration(p RestorePoint) (int, error) {
+	if p.RestoreID == "" {
+		return 0, errors.New("a restore point needs its restore ID")
+	}
 	points, err := t.RestorePoints()
 	if err != nil {
 		return 0, err
+	}
+	for _, q := range points {
+		if q.RestoreID == p.RestoreID {
+			return 0, fmt.Errorf("restore %s is already recorded", p.RestoreID)
+		}
 	}
 	p.Generation, p.RestoredAt = len(points)+1, t.s.clock()
 	points = append(points, p)
@@ -298,13 +309,40 @@ func (t *Tx) BeginRestoreGeneration(p RestorePoint) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	t.s.restoreGen.Store(int64(p.Generation))
+	t.OnCommit(func() { t.s.setLineage(points) })
 	return p.Generation, t.PutRaw(bucketMeta, metaRestorePoints, data)
+}
+
+func (s *Store) setLineage(points []RestorePoint) {
+	lineage := make([]string, len(points))
+	for i, p := range points {
+		lineage[i] = p.RestoreID
+	}
+	s.lineage.Store(&lineage)
 }
 
 // RestoreGeneration is the catalog's current restore generation (0 for a
 // catalog never restored).
-func (s *Store) RestoreGeneration() int { return int(s.restoreGen.Load()) }
+func (s *Store) RestoreGeneration() int { return len(s.RestoreLineage()) }
+
+// RestoreLineage lists the restore IDs of the catalog's restores, oldest
+// first: the recovery history it continues (RestoreLineage()[g-1] began
+// generation g).
+func (s *Store) RestoreLineage() []string {
+	if l := s.lineage.Load(); l != nil {
+		return append([]string(nil), (*l)...)
+	}
+	return nil
+}
+
+// Incarnation identifies the catalog's current recovery history: the
+// restore ID of its latest restore ("" for a catalog never restored).
+func (s *Store) Incarnation() string {
+	if l := s.lineage.Load(); l != nil && len(*l) > 0 {
+		return (*l)[len(*l)-1]
+	}
+	return ""
+}
 
 // PayloadCheck is the result of verifying the local payloads a catalog
 // snapshot requires (VerifyPayloads).

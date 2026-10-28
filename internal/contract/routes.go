@@ -120,7 +120,7 @@ var Routes = []Route{
 
 	// Executor plane.
 	{ID: "getPolicySet", Method: "GET", Path: "/v1/executor/policy-set", Roles: []string{RoleExecutor}, Summary: "Desired policy set for the executor's target (long-poll)", Response: PolicySet{}, Status: 200,
-		Query:  []QueryParamDoc{{Name: "after", Description: "Return when the set revision exceeds this value", Type: "integer"}, {Name: "wait", Description: "Seconds to wait (0-30)", Type: "integer"}},
+		Query:  []QueryParamDoc{{Name: "after", Description: "Return when the set revision exceeds this value", Type: "integer"}, {Name: "incarnation", Description: "restore_incarnation of the installed set (E03); another value returns at once", Type: "string"}, {Name: "wait", Description: "Seconds to wait (0-30)", Type: "integer"}},
 		Errors: errs()},
 	{ID: "ackPolicySet", Method: "POST", Path: "/v1/executor/acks", Roles: []string{RoleExecutor}, Summary: "Report the installed policy set and per-policy results", Request: ExecutorAck{}, Status: 204, Errors: errs(ErrCapabilityUnavailable, ErrSchemaViolation, ErrConflict, ErrStaleRevision)},
 

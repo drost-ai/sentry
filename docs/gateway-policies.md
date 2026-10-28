@@ -8,11 +8,31 @@ Implemented in `internal/gateway/executor` (gateway side), `internal/policy`
 
 The gateway's executor holds only an executor credential bound to one
 target. It never receives defender or admin credentials and never opens the
-platform catalog. It long-polls `GET /v1/executor/policy-set?after=&wait=`,
-validates every policy (format, target, compiled predicate, expiry) and
-installs the whole set atomically in a local table; invalid policies are
-rejected (reported, not installed). It then reports what it installed with
+platform catalog. It long-polls
+`GET /v1/executor/policy-set?after=&incarnation=&wait=`, validates every
+policy (format, target, compiled predicate, expiry) and installs the whole
+set atomically in a local table; invalid policies are rejected (reported,
+not installed). It then reports what it installed with
 `POST /v1/executor/acks`.
+
+Set revisions are comparable only within one recovery history. A restored
+platform (E03) names its history in every set (`restore_incarnation`, the
+restore ID). The executor sends the installed set's incarnation with each
+poll, the platform answers at once when it differs, and the executor
+installs a set of another incarnation whatever its revision: restoring one
+backup twice reuses revision numbers for different sets. Acknowledgments
+are fenced the same way:
+- A restore clears every executor's status, and only a poll recreates it.
+  An acknowledgment before the executor's first poll of the restored
+  history is refused with `stale_revision`. Without this, a pending
+  acknowledgment of the old history's set could count as one of the new.
+- An executor-ack v2 also names its set's incarnation, and another one is
+  `stale_revision`.
+
+A pre-E03 executor does not name incarnations. When its first poll of a
+restored history claims exactly the current revision, the platform
+advances the set by one revision (same controls), so the executor installs
+it.
 
 ## Enforcement in the request path
 

@@ -117,10 +117,10 @@ fences it in one transaction before anything serves it:
 
 | Fence | Effect |
 | --- | --- |
-| Restore generation | Recorded with the restore point (backup ID, snapshot time, journal head). `platform.restored` is appended for every target |
-| Event cursors | Issued before the restore, they stay valid up to the restore point. Past it they answer `410 cursor_expired` naming the restore point, never continuing into reused sequence numbers |
-| Desired policy sets | Every target's set revision jumps by 2^20, so gateways install the restored set. Controls created after the snapshot drop off them |
-| Executors | Their instances and acknowledgments are cleared, so they register again. Every stored verification's scope changes, so it is retired to `superseded_verification` and redone |
+| Restore generation and incarnation | Recorded with the restore point (restore ID, backup ID, snapshot time, journal head). The restore ID is unique per restore and identifies the recovery history it begins: restoring one backup twice gives two histories with the same generation number and different restore IDs. `platform.restored` is appended for every target |
+| Event cursors | Cursors issued after a restore name its restore ID (`c2_` form). Ones issued earlier in this history stay valid up to each later restore point. Past it they answer `410 cursor_expired` naming the restore point, never continuing into reused sequence numbers. A cursor of a history this platform does not continue (the other restore of the same backup, a discarded restore) answers `410 cursor_expired` whatever its position |
+| Desired policy sets | Every target's set revision jumps by 2^20, so gateways install the restored set. Controls created after the snapshot drop off them. Sets carry `restore_incarnation`; an executor holding another history's set installs this one whatever the revision numbers ([gateway-policies.md](gateway-policies.md)) |
+| Executors | Their instances, acknowledgments and status are cleared, so they register again. An acknowledgment before an executor's first poll of the restored history is `stale_revision`. Every stored verification's scope changes, so it is retired to `superseded_verification` and redone |
 | Emergency restorations | Active or awaiting closure: ended with their retirement. Their activations are never returned again and they cannot be reissued |
 | New actions | A target with active controls starts in `recovery_required` (new actions stopped) until an operator confirms with `drostctl local recover -op resume-actions` |
 

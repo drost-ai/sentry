@@ -318,8 +318,15 @@ func (s *Server) readEvents(c *Call) (any, error) {
 			types[t] = true
 		}
 	}
-	generation := s.opts.Store.RestoreGeneration()
-	cursor, err := contract.DecodeCursor(s.opts.Store.Installation(), generation, query.Get("cursor"))
+	lineage := s.opts.Store.RestoreLineage()
+	generation := len(lineage)
+	cursor, err := contract.DecodeCursor(s.opts.Store.Installation(), lineage, query.Get("cursor"))
+	if errors.Is(err, contract.ErrDiscardedCursor) {
+		// Its positions may name different events here (one backup
+		// restored twice): never continue it.
+		return nil, contract.Errorf(contract.ErrCursorExpired, "the cursor was issued in a recovery history this platform does not continue (a discarded restore, or another copy restored from the same backup); resume from the beginning or from a cursor issued since restore %s", s.opts.Store.Incarnation()).
+			WithDetail("restore_id", s.opts.Store.Incarnation())
+	}
 	if err != nil {
 		return nil, contract.Errorf(contract.ErrCursorInvalid, "cursor is malformed or belongs to another installation")
 	}
@@ -383,6 +390,9 @@ func (s *Server) readEvents(c *Call) (any, error) {
 		events = []contract.Event{}
 	}
 	next := contract.Cursor{Installation: s.opts.Store.Installation(), Sequence: last, Generation: generation}
+	if generation > 0 {
+		next.Restore = lineage[generation-1]
+	}
 	return contract.EventPage{Events: events, NextCursor: next.Encode(), HeadSequence: head, FloorSeq: floor, Waited: waited}, nil
 }
 

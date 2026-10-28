@@ -591,7 +591,11 @@ like any other record.
   digest; otherwise the backup fails, names the payloads and leaves no
   backup directory.
 - **Restore.** Restore always creates new state:
-  - It increments the installation's restore generation.
+  - It increments the installation's restore generation and records the
+    restore's unique ID, the incarnation identity of the recovery history
+    it begins. Event cursors and policy sets name it, so two restores of
+    one backup never accept each other's cursors or acknowledgments
+    ([recovery.md](recovery.md)).
   - Every executor instance must re-register.
   - Producer epochs continue.
   - Expired controls expire.

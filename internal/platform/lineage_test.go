@@ -1,0 +1,146 @@
+package platform_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/drost-ai/sentry/internal/catalog/pgcat"
+	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/pgtest"
+	"github.com/drost-ai/sentry/internal/platform"
+	"github.com/drost-ai/sentry/internal/testenv"
+)
+
+// protect replaces demo-web's protected routes, which advances its set
+// revision by one.
+func protect(t *testing.T, env *testenv.Env, path string) {
+	t.Helper()
+	var cfg contract.TargetConfig
+	if err := env.AdminClient().Do(context.Background(), "GET", "/v1/admin/targets/demo-web", nil, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg.ProtectedRoutes = []contract.RouteDef{{ID: "health", Op: "exact", Path: "/healthz"}, {ID: "extra", Op: "exact", Path: path}}
+	if err := env.AdminClient().Do(context.Background(), "PUT", "/v1/admin/targets/demo-web", cfg, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// E03-A33 (SC-12, SL-04): one backup restored twice gives two recovery
+// histories with the same generation number. Each restore has its own
+// incarnation: the second refuses the first's event cursors whatever
+// their position, and a gateway holding the first history's policy set,
+// at the very revision number the second reaches with other content,
+// installs the second's set instead of keeping its own, and its pending
+// acknowledgment of the first's set is not taken as one of the second's.
+func TestRepeatedRestoreKeepsHistoriesApart(t *testing.T) {
+	env := testenv.Start(t, testenv.Options{Archive: "none"})
+	g, probe := world(t, env)
+	if r := act(t, env, g, probe, "x-synthetic-scanner", "lineage-key-0001"); r.status != 201 {
+		t.Fatalf("action %d %s", r.status, r.body)
+	}
+	var m contract.BackupManifest
+	if err := env.AdminClient().Do(context.Background(), "POST", "/v1/admin/backups", contract.BackupRequest{Reason: "lineage test"}, &m); err != nil {
+		t.Fatal(err)
+	}
+	env.StopPlatform()
+	pg := env.PlatformCfg.Catalog != nil && env.PlatformCfg.Catalog.Backend == "postgresql"
+	restore := func(n int) string {
+		dsn := fmt.Sprintf("lineage-%d.dsn", n)
+		if pg {
+			db := pgtest.Shared(t).NewDatabase(t)
+			if _, err := pgcat.Migrate(context.Background(), pgcat.MigrateOptions{OwnerDSN: db.OwnerDSN, Schema: "sentry_restored", RuntimeRole: "sentry_runtime", AllowInsecureLocal: true}); err != nil {
+				t.Fatal(err)
+			}
+			os.WriteFile(filepath.Join(env.Dir, "secrets", dsn), []byte(db.RuntimeDSN), 0o600)
+		}
+		path := writeConfig(t, env, fmt.Sprintf("lineage-%d.json", n), func(c *platform.Config) {
+			c.StateDir = filepath.Join(env.Dir, fmt.Sprintf("lineage-state-%d", n))
+			if pg {
+				c.Catalog = &platform.CatalogConfig{Backend: "postgresql", PostgreSQL: &platform.PostgreSQLConfig{DSNFile: "secrets/" + dsn, Schema: "sentry_restored", AllowInsecureLocal: true}}
+			}
+		})
+		if rep, err := platform.Restore(context.Background(), m.Directory, path); err != nil {
+			t.Fatalf("restore %d: %+v %v", n, rep, err)
+		}
+		cfg, err := platform.LoadConfig(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		env.PlatformCfg = cfg
+		env.StartPlatform()
+		return env.Platform.Store.Incarnation()
+	}
+	installed := func(what string, inc string, rev uint64) {
+		t.Helper()
+		env.WaitFor(what, 20*time.Second, func() bool {
+			r, _ := env.Gateway.Executor.Installed()
+			return env.Gateway.Executor.Incarnation() == inc && r == rev
+		})
+	}
+
+	// History A: the gateway installs its set after three changes.
+	incA := restore(1)
+	for i := 0; i < 3; i++ {
+		protect(t, env, fmt.Sprintf("/a-only-%d", i))
+	}
+	revA := env.Platform.Actions.SetRevision("demo-web")
+	installed("history A's set", incA, revA)
+	get(t, env, "/api/search?q=history-a")
+	env.WaitTransactions(11, 10*time.Second)
+	cursorA := drain(t, env)
+	genA := env.Platform.Store.RestoreGeneration()
+	env.StopGateway()
+	env.StopPlatform()
+
+	// History B, from the same backup: the same generation, another
+	// incarnation, and three different changes reach revision revA.
+	incB := restore(2)
+	if incB == incA || incB == "" || env.Platform.Store.RestoreGeneration() != genA {
+		t.Fatalf("incarnations %q and %q, generations %d and %d", incA, incB, genA, env.Platform.Store.RestoreGeneration())
+	}
+	for i := 0; i < 3; i++ {
+		protect(t, env, fmt.Sprintf("/b-only-%d", i))
+	}
+	if rev := env.Platform.Actions.SetRevision("demo-web"); rev != revA {
+		t.Fatalf("history B reached revision %d, not %d", rev, revA)
+	}
+	if _, r := events(t, env, cursorA); r.code() != contract.ErrCursorExpired {
+		t.Fatalf("history A's cursor in history B: %d %s", r.status, r.body)
+	}
+	// An acknowledgment of history A's set at that revision (sent before
+	// the executor fetched anything from history B) is stale here.
+	now := time.Now()
+	staleAck := contract.ExecutorAck{Format: contract.FormatExecutorAck, Target: "demo-web", SetRevision: revA, AppliedAt: now, GatewayClock: now, Results: []contract.PolicyApplyResult{}}
+	if r := do(t, env, env.Tokens["gw-1-executor"], "POST", "/v1/executor/acks", staleAck); r.code() != contract.ErrStaleRevision {
+		t.Fatalf("history A's acknowledgment in history B: %d %s", r.status, r.body)
+	}
+	// The gateway restarts with history A's set cached and its
+	// acknowledgment pending.
+	env.StartGateway()
+	installed("history B's set", incB, revA)
+	if _, r := events(t, env, ""); r.status != 200 {
+		t.Fatalf("events from the beginning: %d %s", r.status, r.body)
+	}
+	// An executor that does not name incarnations (before E03), first
+	// polling this history with history A's revision, is given a new
+	// revision of this history's set, which it installs.
+	var legacy contract.IssuedCredential
+	if err := env.AdminClient().Do(context.Background(), "POST", "/v1/admin/principals", contract.CreatePrincipalRequest{Name: "legacy-executor", Role: contract.RoleExecutor, Target: "demo-web"}, &legacy); err != nil {
+		t.Fatal(err)
+	}
+	r := do(t, env, legacy.Token, "GET", fmt.Sprintf("/v1/executor/policy-set?after=%d&wait=0", revA), nil)
+	var set contract.PolicySet
+	json.Unmarshal(r.body, &set)
+	if r.status != 200 || set.SetRevision != revA+1 || set.Incarnation != incB {
+		t.Fatalf("legacy executor's first poll: %d %s", r.status, r.body)
+	}
+	if r := do(t, env, legacy.Token, "GET", fmt.Sprintf("/v1/executor/policy-set?after=%d&wait=0", revA+1), nil); r.status != 200 || !strings.Contains(string(r.body), fmt.Sprintf(`"set_revision":%d`, revA+1)) {
+		t.Fatalf("legacy executor's second poll: %d %s", r.status, r.body)
+	}
+}

@@ -47,10 +47,11 @@ type activePolicy struct {
 }
 
 type table struct {
-	revision  uint64
-	protected policy.Protected
-	denies    []activePolicy
-	exempts   []activePolicy
+	revision    uint64
+	incarnation string
+	protected   policy.Protected
+	denies      []activePolicy
+	exempts     []activePolicy
 }
 
 // Stats are executor counters.
@@ -180,7 +181,7 @@ func (e *Executor) LoadCache() error {
 // local windows so a restart cannot extend them.
 func (e *Executor) build(set contract.PolicySet, deadlines map[string][2]time.Time) (*table, []contract.PolicyApplyResult) {
 	now := e.now()
-	t := &table{revision: set.SetRevision, protected: policy.Protected{Routes: set.Protected.Routes, Methods: set.Protected.Methods}}
+	t := &table{revision: set.SetRevision, incarnation: set.Incarnation, protected: policy.Protected{Routes: set.Protected.Routes, Methods: set.Protected.Methods}}
 	var results []contract.PolicyApplyResult
 	for _, p := range set.Policies {
 		res := contract.PolicyApplyResult{PolicyID: p.PolicyID, Revision: p.Revision, ActionID: p.ActionID, Result: "applied"}
@@ -418,6 +419,10 @@ func (e *Executor) Installed() (uint64, int) {
 	return t.revision, n
 }
 
+// Incarnation returns the recovery history (restore incarnation) of the
+// installed set ("" before any restore).
+func (e *Executor) Incarnation() string { return e.current.Load().incarnation }
+
 // Run syncs with the platform until ctx ends.
 func (e *Executor) Run(ctx context.Context) {
 	backoff := 200 * time.Millisecond
@@ -432,8 +437,9 @@ func (e *Executor) Run(ctx context.Context) {
 				}
 			}
 		}
-		after := e.current.Load().revision
-		set, err := e.client.PolicySet(ctx, after, 25*time.Second)
+		cur := e.current.Load()
+		after := cur.revision
+		set, err := e.client.PolicySet(ctx, after, cur.incarnation, 25*time.Second)
 		if err != nil {
 			e.Stats.Connected.Store(false)
 			if ctx.Err() == nil {
@@ -451,7 +457,9 @@ func (e *Executor) Run(ctx context.Context) {
 		}
 		backoff = 200 * time.Millisecond
 		e.Stats.Connected.Store(true)
-		if set.SetRevision == after && !e.pendingAck.Load() && e.lastSet.Load() != nil {
+		// A set of another recovery history replaces the installed one
+		// whatever its revision.
+		if set.SetRevision == after && set.Incarnation == cur.incarnation && !e.pendingAck.Load() && e.lastSet.Load() != nil {
 			continue
 		}
 		results, err := e.Apply(set)
@@ -475,6 +483,7 @@ func (e *Executor) ack(ctx context.Context, set contract.PolicySet, results []co
 		inst := e.instance
 		ack.Format, ack.Instance, ack.MembershipGeneration = contract.FormatExecutorAckV2, &inst, set.MembershipGeneration
 		ack.TrustRule, ack.TrustRevision = e.trustRule, e.trustRev
+		ack.Incarnation = set.Incarnation
 	}
 	err := e.client.Ack(ctx, ack)
 	if err == nil {

@@ -90,7 +90,11 @@ existence oracle; naming an out-of-scope target explicitly returns
   restarts is required (incidents `in_`, match handles `mh_`).
 - **Event IDs** are `je_` + the 16-hex-digit journal sequence. **Cursors** are
   `c1_<8 hex installation tag>_<16 hex sequence>`; a cursor from another
-  installation is `cursor_invalid`.
+  installation is `cursor_invalid`. A restored platform (E03) issues
+  `c2_<8 hex installation tag>_<16 hex restore tag>_<16 hex sequence>`,
+  bound to the restore that began its recovery history. A cursor of a
+  history it does not continue (one backup restored twice, a discarded
+  restore) is `cursor_expired`, whatever its position.
 
 ## Durability and completeness
 

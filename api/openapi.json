@@ -3139,6 +3139,10 @@
             "minimum": 0,
             "type": "integer"
           },
+          "restore_incarnation": {
+            "maxLength": 64,
+            "type": "string"
+          },
           "results": {
             "items": {
               "$ref": "#/components/schemas/PolicyApplyResult"
@@ -5332,6 +5336,10 @@
           },
           "protected": {
             "$ref": "#/components/schemas/ProtectedScope"
+          },
+          "restore_incarnation": {
+            "maxLength": 64,
+            "type": "string"
           },
           "server_time": {
             "format": "date-time",
@@ -13227,6 +13235,15 @@
             "required": false,
             "schema": {
               "type": "integer"
+            }
+          },
+          {
+            "description": "restore_incarnation of the installed set (E03); another value returns at once",
+            "in": "query",
+            "name": "incarnation",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           },
           {

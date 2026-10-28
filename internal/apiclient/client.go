@@ -171,9 +171,9 @@ func (c *Client) CommitRecordBatch(ctx context.Context, batch json.RawMessage) (
 }
 
 // PolicySet long-polls the executor's desired policy set.
-func (c *Client) PolicySet(ctx context.Context, after uint64, wait time.Duration) (contract.PolicySet, error) {
+func (c *Client) PolicySet(ctx context.Context, after uint64, incarnation string, wait time.Duration) (contract.PolicySet, error) {
 	var out contract.PolicySet
-	path := "/v1/executor/policy-set?after=" + strconv.FormatUint(after, 10) + "&wait=" + strconv.Itoa(int(wait.Seconds()))
+	path := "/v1/executor/policy-set?after=" + strconv.FormatUint(after, 10) + "&incarnation=" + url.QueryEscape(incarnation) + "&wait=" + strconv.Itoa(int(wait.Seconds()))
 	return out, c.Do(ctx, "GET", path, nil, &out)
 }
 
