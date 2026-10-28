@@ -184,7 +184,7 @@ class Drill:
 
     def reviewed_cert_sha(self):
         tls = self.p["tls"]
-        path = tls.get("cert_file") or os.path.join(self.state, "edge", "tls", "server.crt")
+        path = tls.get("cert_file") or os.path.join(self.state, "secrets", "gateway", "tls", "server.crt")
         pem = open(path).read()
         start = pem.index("-----BEGIN CERTIFICATE-----")
         end = pem.index("-----END CERTIFICATE-----", start) + len("-----END CERTIFICATE-----")
@@ -271,6 +271,31 @@ def client_view(d, t_fault, t_cmd):
         d.measured["fault_to_operator_command_seconds"] = round(t_cmd - t_fault, 2)
 
 
+def active_token(d):
+    """The open activation as the front door persisted it (its state
+    directory is on the host), kept to replay it later."""
+    try:
+        return json.load(open(os.path.join(d.state, "edge", "frontdoor-state", "state.json"))).get("active", "")
+    except (OSError, ValueError) as e:
+        d.notes.append("front door state not readable from the host: %s" % e)
+        return ""
+
+
+def replay(d, token, act):
+    """Send an old activation again through drostctl's pending-token path
+    (the way an interrupted command re-sends it)."""
+    pending = os.path.join(d.dir, "replayed-activation.pending")
+    with open(pending, "w") as f:
+        json.dump({"kind": "activation", "token": token, "restoration_id": act["restoration_id"], "generation": act["generation"], "expires_at": act["expires_at"]}, f)
+    os.chmod(pending, 0o600)
+    try:
+        rc, res, err, _ = d.activate("replay of an ended restoration", 60, pending=pending)
+    finally:
+        if os.path.exists(pending):
+            os.remove(pending)
+    return rc, res, err
+
+
 def restoration_window(d, rid):
     for r in d.operator_restorations():
         if r["restoration_id"] == rid:
@@ -332,6 +357,7 @@ def gateway_crash_loop(d):
         time.sleep(1)
         client_view(d, t_fault, t_cmd)
 
+        token = active_token(d)
         d.auth_preserved("restored_")
         held = d.held_connection()
 
@@ -370,6 +396,11 @@ def gateway_crash_loop(d):
         d.check("return_to_sentry", rc == 0 and ret.get("evidence_id") and not ret.get("problems"), ret or err)
         time.sleep(2)
         d.check("traffic_through_sentry_after_return", d.count(t_end + 1, time.time(), True) > 0 and d.fd_status().get("mode") == "sentry")
+        if token:
+            # The retired activation has not expired; replaying it cannot
+            # reopen the path.
+            rc, _, err = replay(d, token, act)
+            d.check("retired_activation_refused", rc != 0 and "retired" in err and d.fd_status().get("mode") == "sentry", err[-300:])
 
         rec = restoration_window(d, rid)
         d.check("platform_record_restored", rec and rec["coverage"] == "restored" and rec["closure"]["cause"] == "retired" and not rec["traffic"]["captured_by_sentry"]
@@ -398,7 +429,7 @@ def platform_outage(d):
         d.docker("stop", "-t", "10", plat)
 
         def detected():
-            hits = [p for p in d.status().get("problems", []) if "platform" in p]
+            hits = [p for p in d.status().get("problems", []) if p.startswith("platform unreachable")]
             return hits or None
         hits = d.wait_for("detection", detected, 120)
         t_detect = d.mark("detected_by_status")
@@ -420,11 +451,7 @@ def platform_outage(d):
         d.measured["command_wall_seconds"] = round(secs, 3)
         d.check("within_60_seconds_of_command", act and 0 < act.get("command_to_verified_traffic_seconds", 999) <= 60, act)
         rid, gen, expires = act["restoration_id"], act["generation"], parse_time(act["expires_at"])
-        token = ""
-        try:
-            token = json.load(open(os.path.join(d.state, "edge", "frontdoor-state", "state.json"))).get("active", "")
-        except (OSError, ValueError) as e:
-            d.notes.append("front door state not readable from the host: %s" % e)
+        token = active_token(d)
         d.auth_preserved("restored_")
 
         # The front door restarts while the restoration is open: it resumes.
@@ -453,20 +480,14 @@ def platform_outage(d):
         detail = closures[-1]["detail"] if closures else {}
         d.check("closure_recorded_expired", detail.get("cause") == "expired" and detail.get("expired_while_stopped") is True, detail)
         if token:
-            pending = os.path.join(d.dir, "stale-activation.pending")
-            with open(pending, "w") as f:
-                json.dump({"kind": "activation", "token": token, "restoration_id": rid, "generation": gen, "expires_at": act["expires_at"]}, f)
-            os.chmod(pending, 0o600)
-            rc, res, err, _ = d.activate("stale replay", 60, pending=pending)
-            if os.path.exists(pending):
-                os.remove(pending)
-            d.check("stale_activation_refused", rc != 0 and d.fd_status().get("mode") == "sentry", err[-300:])
+            rc, _, err = replay(d, token, act)
+            d.check("expired_activation_refused", rc != 0 and d.fd_status().get("mode") == "sentry", err[-300:])
 
         # The platform returns: custody of what the gateway spooled, and
         # reconciliation of the restoration.
         t_ret = d.mark("platform_started")
         d.docker("start", plat)
-        back = d.wait_for("platform", lambda: (lambda st: st if not any("platform" in p for p in st.get("problems", [])) and st.get("platform_components") else None)(d.status()), 120)
+        back = d.wait_for("platform", lambda: (lambda st: st if not any(p.startswith("platform unreachable") for p in st.get("problems", [])) and st.get("platform_components") else None)(d.status()), 120)
         d.check("platform_back", back)
         rc, out, err, _ = d.ctl("emergency", "reconcile", "-profile", d.profile)
         rec_doc = first_json(out) or {}
