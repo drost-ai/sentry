@@ -47,12 +47,14 @@ type Checkpoints struct {
 	Installation string `json:"installation"`
 	// ReviewedDigest is the plan the operator approved; PlanDigest the same
 	// plan once apply bound the files it generated (TLS material, keys).
-	ReviewedDigest string    `json:"reviewed_plan_digest"`
-	PlanDigest     string    `json:"plan_digest"`
-	Phase          string    `json:"phase"`
-	CutoverDone    bool      `json:"cutover_done"`
-	Steps          []Step    `json:"steps"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	ReviewedDigest string `json:"reviewed_plan_digest"`
+	PlanDigest     string `json:"plan_digest"`
+	Phase          string `json:"phase"`
+	CutoverDone    bool   `json:"cutover_done"`
+	// Release is the release the installation last prepared successfully.
+	Release   *AppliedRelease `json:"release,omitempty"`
+	Steps     []Step          `json:"steps"`
+	UpdatedAt time.Time       `json:"updated_at"`
 }
 
 // Step is one recorded step.
@@ -186,6 +188,10 @@ func Prepare(p *Profile, reviewed *Plan, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	change, err := p.releaseChange(cp)
+	if err != nil {
+		return err
+	}
 	l := p.Layout()
 	steps := []struct {
 		name string
@@ -216,6 +222,12 @@ func Prepare(p *Profile, reviewed *Plan, out io.Writer) error {
 				ids = append(ids, img.Reference+"="+img.ImageID[:19])
 			}
 			return strings.Join(ids, ", "), nil
+		}},
+		{"canary", func() (string, error) {
+			if change == nil {
+				return "no release change", nil
+			}
+			return p.runCanary(out)
 		}},
 		{"apply", func() (string, error) {
 			applied, err := Apply(p, plan, io.Discard)
@@ -257,6 +269,9 @@ func Prepare(p *Profile, reviewed *Plan, out io.Writer) error {
 	cp.Phase = PhasePrepared
 	if cp.CutoverDone {
 		cp.Phase = PhaseCutover
+	}
+	if cp.Release, err = p.appliedRelease(); err != nil {
+		return err
 	}
 	return cp.save(p)
 }

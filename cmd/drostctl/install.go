@@ -39,6 +39,12 @@ commands:
   doctor          readiness diagnostics with repairs; exits non-zero on an error (-json)
   support-bundle  -out bundle.tar.gz [-log-lines 400]: summaries and redacted logs for support,
                   scanned for this installation's secrets before it is kept
+  remove          remove the runtime and edge projects and their networks; keeps state, evidence,
+                  keys and data volumes (-restore-application reverts a cutover first)
+  purge           -confirm NAME: after remove, delete the state directory and data volumes
+  backup          -reason TEXT: online backup through the platform (written under the state directory)
+  recover         -op stop-new-actions|resume-actions|revoke-controls|restore-policy-set -reason TEXT
+                  [-set-revision N]: operator recovery; policy rollback needs no gateway restart
   checkpoints     print the installation's checkpoint log
   stop            stop the runtime project (-edge also stops the front door); state is kept
 `
@@ -61,6 +67,11 @@ func installCmd(args []string, stdout, stderr io.Writer) error {
 	clientIPs := flags.String("client-ips", "", "verify: client addresses on -client-network, comma separated")
 	skipAction := flags.Bool("skip-action", false, "verify: leave out the scoped deny")
 	logLines := flags.Int("log-lines", 400, "support-bundle: log lines per container")
+	restoreApp := flags.Bool("restore-application", false, "remove: revert a cutover first")
+	confirm := flags.String("confirm", "", "purge: the installation name")
+	reason := flags.String("reason", "", "backup, recover: audited reason")
+	op := flags.String("op", "", "recover: operation")
+	setRev := flags.Uint64("set-revision", 0, "recover restore-policy-set: revision")
 	if err := flags.Parse(args[1:]); err != nil {
 		return fmt.Errorf("%w: %v", cli.ErrUsage, err)
 	}
@@ -226,6 +237,30 @@ func installCmd(args []string, stdout, stderr io.Writer) error {
 		}
 		fmt.Fprintf(stdout, "support bundle %s written and scanned: no secret of this installation, key or token format found\n", *out)
 		return nil
+	case "remove":
+		return localctl.RemoveCustomer(p, *restoreApp, stdout)
+	case "purge":
+		return localctl.PurgeCustomer(p, *confirm, stdout)
+	case "backup":
+		if *reason == "" {
+			return fmt.Errorf("%w: backup needs -reason", cli.ErrUsage)
+		}
+		m, err := localctl.Backup(p, *reason)
+		if err != nil {
+			return err
+		}
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(m)
+	case "recover":
+		if *op == "" || *reason == "" {
+			return fmt.Errorf("%w: recover needs -op and -reason", cli.ErrUsage)
+		}
+		res, err := localctl.Recover(p, *op, *reason, *setRev)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(stdout).Encode(res)
 	case "revert-cutover":
 		return localctl.RevertCutover(p, stdout)
 	case "checkpoints":
@@ -248,6 +283,9 @@ func printCustomerPlan(w io.Writer, plan *localctl.Plan) {
 	fmt.Fprintf(w, "plan %s for installation %s (profile revision %d, owner %s)\n", plan.Digest[:16], plan.Installation, c.Revision, c.Owner)
 	r := c.Release
 	fmt.Fprintf(w, "release %s (%s: %s), source %s, linux/%s\n  runtime image %s (%s)\n  edge image %s (%s)\n", r.Version, r.Class, r.ClassNote, r.SourceCommit[:12], r.Arch, r.RuntimeImage, r.RuntimeID[:19], r.EdgeImage, r.EdgeID[:19])
+	if rc := c.ReleaseChange; rc != nil {
+		fmt.Fprintf(w, "release change: %s %s -> %s\n  schema: %s\n  canary: %s\n  downtime: %s\n  data: %s\n", rc.Kind, rc.From, rc.To, rc.Schema, rc.Canary, rc.Downtime, rc.DataNote)
+	}
 	fmt.Fprintf(w, "adapter %s (owner %s)\n", c.Adapter["ref"], c.Adapter["owner"])
 	a := c.Application
 	fmt.Fprintf(w, "application %s/%s at %s on network %s, hostname %s\n", a.Project, a.Service, a.Upstream, a.Network, a.Hostname)

@@ -36,8 +36,11 @@ type CustomerPlan struct {
 	Cutover     []string            `json:"cutover_steps"`
 	Rollback    []string            `json:"rollback_steps"`
 	Downtime    string              `json:"downtime"`
-	Coverage    []string            `json:"coverage_limits"`
-	Grants      []string            `json:"standing_grants"`
+	// ReleaseChange describes an upgrade or rollback of a prepared
+	// installation (nil for a first installation or the same release).
+	ReleaseChange *ReleaseChange `json:"release_change,omitempty"`
+	Coverage      []string       `json:"coverage_limits"`
+	Grants        []string       `json:"standing_grants"`
 }
 
 // CustomerReleasePlan identifies the verified release.
@@ -102,6 +105,11 @@ func (p *Profile) customerPlan() (*CustomerPlan, error) {
 			ClassNote: release.ClassNote(m.Publisher.Class), SourceCommit: m.Source.Commit, Arch: r.Arch,
 			RuntimeImage: r.Runtime.Image.Reference, RuntimeID: r.Runtime.Image.ConfigDigest, EdgeImage: r.Edge.Image.Reference, EdgeID: r.Edge.Image.ConfigDigest},
 		Projects: map[string]string{"runtime": p.composeProject(), "edge": p.edgeComposeProject(), "application": cp.Application.Project},
+	}
+	if cp, err := LoadCheckpoints(p); err == nil {
+		if out.ReleaseChange, err = p.releaseChange(cp); err != nil {
+			return nil, err
+		}
 	}
 	if a := p.adapter; a != nil {
 		out.Adapter = map[string]string{"ref": a.Ref(), "owner": a.Owner, "sha256": a.Digest()}
