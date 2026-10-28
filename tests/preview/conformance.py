@@ -174,6 +174,41 @@ class Run:
             raise Failed("expected one %s container, found %r" % (component, names))
         return names[0]
 
+    def origin_status(self):
+        import urllib.request
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:%d%s" % (self.a.app_port, self.cfg["health"]), timeout=5) as r:
+                return r.status
+        except Exception as e:  # noqa: BLE001
+            return str(e)[:120]
+
+    def phase_of_install(self):
+        r = self.ctl("install", "status", "-profile", self.profile, "-json", ok=False)
+        return ((first_json(r.stdout) or {}).get("installation") or {}).get("phase")
+
+    # The operator's rollback of a cutover and a fresh cutover after it. On
+    # the same port (--client-port equal to --app-port) the front door holds
+    # the application's former binding, so the revert must release it
+    # before the application takes it back.
+    def revert_drill(self):
+        a = self.a
+        with self.phase("revert_cutover"):
+            r = self.ctl("install", "revert-cutover", "-profile", self.profile, ok=False)
+            origin, phase = self.origin_status(), self.phase_of_install()
+            self.check("revert_restores_application", r.returncode == 0 and origin == 200 and phase == "reverted",
+                       {"exit": r.returncode, "origin": origin, "phase": phase, "same_port": a.client_port == a.app_port, "tail": (r.stdout + r.stderr)[-400:]})
+            again = self.ctl("install", "revert-cutover", "-profile", self.profile, ok=False)
+            self.check("repeated_revert_is_refused_truthfully", again.returncode != 0 and "no cutover to revert" in again.stderr and self.origin_status() == 200,
+                       (again.stdout + again.stderr)[-200:])
+        with self.phase("cutover_again"):
+            change = os.path.join(self.work, "change-again.json")
+            self.ctl("install", "app-change", "-profile", self.profile, "-out", change)
+            self.ctl("install", "cutover", "-profile", self.profile, "-plan", os.path.join(self.work, "plan.json"), "-app-change", change)
+            r = self.ctl("install", "verify", "-profile", self.profile, "-skip-action", ok=False)
+            v = first_json(r.stdout) or {}
+            self.check("cutover_again_verified", r.returncode == 0 and v.get("checks") and all(v["checks"].values()),
+                       {"checks": v.get("checks"), "former_bindings": (v.get("details") or {}).get("former_origin_bindings")})
+
     # The stand-in customer application (a prerequisite, not installation).
     def start_application(self):
         src = open(os.path.join(REPO, "examples", "customer-apps", self.a.app, "compose.yaml")).read()
@@ -225,7 +260,7 @@ class Run:
             r = self.ctl("profile", "draft", "-project", self.app_project, "-installation", self.name, "-owner", a.operator, "-hostname", self.hostname,
                          "-release", a.release, "-trust-policy", a.trust_policy, "-operator-key", os.path.join(self.work, "operator", "operator.pub"),
                          "-tls-source", "local_ca", "-client-auth", self.cfg["client_auth"], "-capture-policy", self.cfg["capture"], "-catalog", self.cfg["catalog"],
-                         "-listen", "0.0.0.0:%d" % a.client_port, "-staging-listen", "127.0.0.1:%d" % a.staging_port, "-control-listen", "127.0.0.1:%d" % a.control_port,
+                         "-listen", "%s:%d" % (a.listen_host, a.client_port), "-staging-listen", "127.0.0.1:%d" % a.staging_port, "-control-listen", "127.0.0.1:%d" % a.control_port,
                          "-platform-listen", "127.0.0.1:%d" % a.platform_port, "-subnet", a.subnet, "-out", self.profile)
             self.check("profile_drafted", os.path.exists(self.profile), r.stdout[-300:])
             self.ctl("profile", "validate", "-profile", self.profile)
@@ -328,6 +363,8 @@ class Run:
             res = getattr(apps, a.app)(self.ep, self.cfg["user"], PASSWORD)
             failed = [k for k, v in res.items() if not v["passed"]]
             self.check("application_behaviors_through_sentry", not failed, failed or sorted(res))
+        if a.revert_drill:
+            self.revert_drill()
         if a.upgrade_release:
             for label, rel in (("upgrade", a.upgrade_release), ("rollback", a.release)):
                 with self.phase(label):
@@ -439,6 +476,8 @@ def main():
     ap.add_argument("--control-port", type=int, default=19580)
     ap.add_argument("--platform-port", type=int, default=19180)
     ap.add_argument("--app-port", type=int, default=13000)
+    ap.add_argument("--listen-host", default="0.0.0.0", help="host address of the front door's client listener")
+    ap.add_argument("--revert-drill", action="store_true", help="revert the cutover, repeat the revert, cut over again (same port: --client-port equal to --app-port)")
     ap.add_argument("--subnet", default="10.213.92.0/28")
     ap.add_argument("--keep", action="store_true", help="leave the installation and application running")
     a = ap.parse_args()

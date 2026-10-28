@@ -8,9 +8,10 @@
 #   tests/preview/qualify-host.sh OUT RELEASE_DIR UPGRADE_RELEASE_DIR TRUST_POLICY DROSTCTL SENTRY_MCP
 #
 # OUT receives, per run: the environment manifest (drostctl discover), the
-# conformance ledgers and reports for Gitea and ntfy, the restoration
-# drills, the failure matrix and the latency/capture envelope. Every run is
-# kept, failed ones included. Only resources the runs create are stopped;
+# conformance ledgers and reports for Gitea and ntfy (ntfy with the front
+# door on the application's own port), the restoration drills, the failure
+# matrix, the latency/capture envelope and the client interruption of
+# upgrades and rollbacks. Every run is kept, failed ones included. Only resources the runs create are stopped;
 # nothing is purged.
 set -u
 out=${1:?usage: qualify-host.sh OUT RELEASE UPGRADE_RELEASE TRUST_POLICY DROSTCTL SENTRY_MCP}
@@ -25,11 +26,15 @@ run() { name=$1; shift; echo "[$(stamp)] $name"; "$@" >"$out/$name.json" 2>"$out
 "$drostctl" release verify -dir "$rel" -policy "$policy" -arch all >"$out/release-verify.json"
 
 # The public journey on both applications, each on its own ports.
+# Gitea: the front door on its own port; ntfy: the front door takes over
+# the application's own loopback binding (the same port), the topology
+# where the cutover and its revert must release the port in order. Both
+# revert the cutover, repeat the revert and cut over again.
 run conformance-gitea python3 "$here/conformance.py" --drostctl "$drostctl" --mcp "$mcp" --release "$rel" --trust-policy "$policy" \
-	--upgrade-release "$up" --app gitea --work "$out/work-gitea" --operator "${OPERATOR:-builder}" --run-class "${RUN_CLASS:-builder_rehearsal}" --keep
+	--upgrade-release "$up" --app gitea --work "$out/work-gitea" --operator "${OPERATOR:-builder}" --run-class "${RUN_CLASS:-builder_rehearsal}" --keep --revert-drill
 run conformance-ntfy python3 "$here/conformance.py" --drostctl "$drostctl" --mcp "$mcp" --release "$rel" --trust-policy "$policy" \
-	--upgrade-release "$up" --app ntfy --work "$out/work-ntfy" --operator "${OPERATOR:-builder}" --run-class "${RUN_CLASS:-builder_rehearsal}" --keep \
-	--client-port 9543 --staging-port 28543 --control-port 29580 --platform-port 29180 --app-port 18080 --subnet 10.213.93.0/28
+	--upgrade-release "$up" --app ntfy --work "$out/work-ntfy" --operator "${OPERATOR:-builder}" --run-class "${RUN_CLASS:-builder_rehearsal}" --keep --revert-drill \
+	--listen-host 127.0.0.1 --client-port 9543 --app-port 9543 --staging-port 28543 --control-port 29580 --platform-port 29180 --subnet 10.213.93.0/28
 echo "The conformance runs end with an uninstall; the drills below run on a fresh install of each application (--keep leaves the application running)."
 
 # Reinstall each application from its preserved state, joined to an
@@ -76,6 +81,13 @@ run envelope-gitea python3 "$here/envelope.py" --drostctl "$drostctl" --linux-dr
 # shellcheck disable=SC2086
 run envelope-ntfy python3 "$here/envelope.py" --drostctl "$drostctl" --linux-drostctl "${LINUX_DROSTCTL:-$drostctl}" --profile "$n/customer-profile.json" \
 	--client-network "$clients" --client-ip 10.213.98.22 --ca "$nca" $ncert
+
+# Release changes that recreate the front door: three upgrades and three
+# rollbacks per application with continuous clients; over 30 s without an
+# answer fails (lead decision on CPR-05).
+run upgrade-outage-gitea python3 "$here/upgrade_outage.py" --drostctl "$drostctl" --profile "$g/customer-profile.json" --ca "$gca" --to "$up" --back "$rel" --runs 3
+# shellcheck disable=SC2086
+run upgrade-outage-ntfy python3 "$here/upgrade_outage.py" --drostctl "$drostctl" --profile "$n/customer-profile.json" --ca "$nca" $ncert --to "$up" --back "$rel" --runs 3
 
 # Uninstall, keeping every byte of state and the applications' data.
 run uninstall-gitea "$drostctl" install remove -profile "$g/customer-profile.json" -restore-application
