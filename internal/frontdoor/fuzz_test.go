@@ -1,6 +1,7 @@
 package frontdoor
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -19,6 +20,24 @@ func FuzzLoadConfig(f *testing.F) {
 		if err == nil {
 			if c.Validate() != nil || len(c.Gateways) == 0 || c.Destination.ID == "" {
 				t.Fatalf("loaded an invalid configuration: %+v", c)
+			}
+		}
+	})
+}
+
+// FuzzReadMarks: arbitrary audit lines never panic the restart reading of
+// the restoration lifecycle, and a retirement or closure it records never
+// lowers the retired generation it reports.
+func FuzzReadMarks(f *testing.F) {
+	f.Add([]byte(`{"kind":"activation_accepted","restoration_id":"r1","generation":3}` + "\n" + `{"kind":"closure","restoration_id":"r1","generation":3,"detail":{"receipt":"dsec2.x"}}`))
+	f.Add([]byte(`{"kind":"retirement_accepted","generation":18446744073709551615}`))
+	f.Add([]byte("{\"kind\":\"closure\"\n\x00"))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		lines := bytes.Split(data, []byte("\n"))
+		m := readMarks(lines)
+		for _, c := range m.closures {
+			if c.generation > m.retiredThrough {
+				t.Fatalf("closure of generation %d above retired_through %d", c.generation, m.retiredThrough)
 			}
 		}
 	})

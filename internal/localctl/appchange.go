@@ -498,7 +498,16 @@ func (j *appChangeJournal) backup(l Layout, i int) string {
 		return j.Backups[i]
 	}
 	f := j.Files[i]
-	return filepath.Join(l.appChangeDir(), fmt.Sprintf("%d-%s.%s.orig", i+1, filepath.Base(f.Path), f.BeforeSHA256[:12]))
+	return filepath.Join(l.appChangeDir(), fmt.Sprintf("%d-%s.%s.orig", i+1, filepath.Base(f.Path), prefix12(f.BeforeSHA256)))
+}
+
+// prefix12 shortens a digest for names and messages; a journal is read
+// back from disk, so a short value must not panic.
+func prefix12(d string) string {
+	if len(d) > 12 {
+		return d[:12]
+	}
+	return d
 }
 
 // loadAppJournal returns the recorded application change, nil when none
@@ -667,7 +676,7 @@ func RevertAppChange(p *Profile, out bytesWriter) error {
 		if err := writeFile(f.Path, orig, info.Mode().Perm(), true); err != nil {
 			return err
 		}
-		fmt.Fprintf(out, "  restored %s (%s)\n", f.Path, f.BeforeSHA256[:12])
+		fmt.Fprintf(out, "  restored %s (%s)\n", f.Path, prefix12(f.BeforeSHA256))
 	}
 	if len(problems) > 0 {
 		sort.Strings(problems)
