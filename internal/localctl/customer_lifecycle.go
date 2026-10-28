@@ -135,7 +135,8 @@ func (c *Checkpoints) step(p *Profile, out io.Writer, op, name string, fn func()
 // composeProject runs docker compose for one of the installation's own
 // projects with its generated manifest; nothing in the environment or the
 // working directory can change what runs.
-func composeProjectRun(project, manifest string, out io.Writer, args ...string) error {
+// composeProjectRun runs docker compose for one project (tests replace it).
+var composeProjectRun = func(project, manifest string, out io.Writer, args ...string) error {
 	full := append([]string{"compose", "--project-name", project, "-f", manifest, "--env-file", os.DevNull}, args...)
 	cmd := exec.Command("docker", full...)
 	cmd.Stdout, cmd.Stderr = out, out

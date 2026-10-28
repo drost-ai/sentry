@@ -264,9 +264,12 @@ class Run:
             # (no control may affect them).
             st, h, _, _ = self.ep.request("GET", "/", headers={self.marker: "1"})
             st2 = self.ep.request("GET", "/")[0]
-            self.verified_at = now()
-            self.verified_action = {"action_id": act["action_id"], "state": state, "marked_request": st, "sentry_origin": h.get("sentry-origin"), "unmarked_request": st2, "verified_at": iso(self.verified_at)}
+            t = now()
+            self.verified_action = {"action_id": act["action_id"], "state": state, "marked_request": st, "sentry_origin": h.get("sentry-origin"), "unmarked_request": st2, "observed_at": iso(t)}
             self.require("action_verified_with_effect", state == "verified" and st == 403 and h.get("sentry-origin") == "sentry" and st2 < 500, self.verified_action)
+            # The budget clock stops only at a verified action with its
+            # effect observed at the application.
+            self.verified_at = t
         self.after_budget()
 
     def agent_deny(self, duration):

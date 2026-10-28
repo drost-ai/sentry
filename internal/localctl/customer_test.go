@@ -480,3 +480,50 @@ func TestSecretSeedsSkipPublicMaterial(t *testing.T) {
 		t.Errorf("token not seeded: %v", names)
 	}
 }
+
+// An interrupted cutover (phase cutting_over) is reverted by remove like a
+// completed one, and refused without -restore-application.
+func TestRemoveRevertsAnInterruptedCutover(t *testing.T) {
+	p, err := LoadProfile(writeCustomerProfile(t, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls []string
+	old := composeProjectRun
+	composeProjectRun = func(project, manifest string, _ io.Writer, args ...string) error {
+		calls = append(calls, project+" "+filepath.Base(manifest)+" "+strings.Join(args, " "))
+		return nil
+	}
+	t.Cleanup(func() { composeProjectRun = old })
+	cp, err := LoadCheckpoints(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp.Phase = PhaseCuttingOver
+	if err := cp.save(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveCustomer(p, false, io.Discard); err == nil || !strings.Contains(err.Error(), "-restore-application") {
+		t.Fatalf("remove during an interrupted cutover: %v", err)
+	}
+	if len(calls) != 0 {
+		t.Fatalf("refused remove ran %v", calls)
+	}
+	if err := RemoveCustomer(p, true, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) < 3 || !strings.Contains(calls[0], "compose.prepared.json up") {
+		t.Fatalf("the revert (front door back to staging) must precede removal: %v", calls)
+	}
+	cp, _ = LoadCheckpoints(p)
+	if cp.Phase != PhaseRemoved || cp.CutoverDone {
+		t.Fatalf("after remove: phase %s cutover %v", cp.Phase, cp.CutoverDone)
+	}
+	reverted := false
+	for _, s := range cp.Steps {
+		reverted = reverted || (s.Operation == "revert" && s.Name == "application-files" && s.State == "done")
+	}
+	if !reverted {
+		t.Fatal("the revert's steps are not in the checkpoint log")
+	}
+}

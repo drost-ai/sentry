@@ -241,9 +241,11 @@ func RemoveCustomer(p *Profile, restoreApp bool, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if cp.CutoverDone {
+	// An interrupted cutover may already have changed the application's
+	// files: it is reverted like a completed one.
+	if cp.CutoverDone || cp.Phase == PhaseCuttingOver {
 		if !restoreApp {
-			return errors.New("clients reach the application through this installation's front door: remove with -restore-application (reverts the application change first) or revert the cutover yourself")
+			return errors.New("clients reach the application through this installation's front door (or a cutover was interrupted): remove with -restore-application (reverts the application change first) or revert the cutover yourself")
 		}
 		if err := RevertCutover(p, out); err != nil {
 			return err
