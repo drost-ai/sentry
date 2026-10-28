@@ -126,6 +126,9 @@ func TestMain(m *testing.M) {
 	}
 	meter = &awsqual.Meter{Prices: prices, CeilingUSD: auth.SpendCeilingUSD, WindowEnd: end, MaxRequests: 20000}
 	code := m.Run()
+	// From here requests are cleanup: never refused, so a run stopped at a
+	// bound still records what it wrote and removes it.
+	meter.Cleanup()
 	// Every version the run wrote, listed with the observer role before
 	// cleanup.
 	if vs, err := list(observer); err == nil {
@@ -134,7 +137,6 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "owned-resource listing:", err)
 		code = 1
 	}
-	meter.Cleanup()
 	if err := cleanup(); err != nil {
 		fmt.Fprintln(os.Stderr, "CLEANUP FAILED:", err)
 		code = 1
