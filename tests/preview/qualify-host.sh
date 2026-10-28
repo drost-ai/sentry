@@ -7,6 +7,9 @@
 #
 #   tests/preview/qualify-host.sh OUT RELEASE_DIR UPGRADE_RELEASE_DIR TRUST_POLICY DROSTCTL SENTRY_MCP
 #
+# GITEA_APP_PORT moves the Gitea stand-in's own port (default 13000) when
+# an earlier run's application still holds it.
+#
 # OUT receives, per run: the environment manifest (drostctl discover), the
 # conformance ledgers and reports for Gitea and ntfy (ntfy with the front
 # door on the application's own port), the restoration drills, the failure
@@ -31,7 +34,8 @@ run() { name=$1; shift; echo "[$(stamp)] $name"; "$@" >"$out/$name.json" 2>"$out
 # where the cutover and its revert must release the port in order. Both
 # revert the cutover, repeat the revert and cut over again.
 run conformance-gitea python3 "$here/conformance.py" --drostctl "$drostctl" --mcp "$mcp" --release "$rel" --trust-policy "$policy" \
-	--upgrade-release "$up" --app gitea --work "$out/work-gitea" --operator "${OPERATOR:-builder}" --run-class "${RUN_CLASS:-builder_rehearsal}" --keep --revert-drill
+	--upgrade-release "$up" --app gitea --work "$out/work-gitea" --operator "${OPERATOR:-builder}" --run-class "${RUN_CLASS:-builder_rehearsal}" --keep --revert-drill \
+	--app-port "${GITEA_APP_PORT:-13000}"
 run conformance-ntfy python3 "$here/conformance.py" --drostctl "$drostctl" --mcp "$mcp" --release "$rel" --trust-policy "$policy" \
 	--upgrade-release "$up" --app ntfy --work "$out/work-ntfy" --operator "${OPERATOR:-builder}" --run-class "${RUN_CLASS:-builder_rehearsal}" --keep --revert-drill \
 	--listen-host 127.0.0.1 --client-port 9543 --app-port 9543 --staging-port 28543 --control-port 29580 --platform-port 29180 --subnet 10.213.93.0/28
