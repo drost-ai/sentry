@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 
 	"github.com/drost-ai/sentry/internal/cli"
 	"github.com/drost-ai/sentry/internal/preview"
@@ -38,4 +39,9 @@ func previewCmd(args []string, stdout, stderr io.Writer) error {
 	}
 	_, err = io.WriteString(stdout, c.RenderMarkdown())
 	return err
+}
+
+// writeFileOwnerOnly writes data to path readable only by its owner.
+func writeFileOwnerOnly(path string, data []byte) error {
+	return os.WriteFile(path, data, 0o600)
 }

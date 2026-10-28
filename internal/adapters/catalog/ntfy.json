@@ -1,0 +1,56 @@
+{
+  "format": "drost.sentry.adapter.v1",
+  "id": "ntfy",
+  "version": 1,
+  "kind": "application",
+  "owner": "Drost Sentry preview qualification (E04)",
+  "description": "ntfy served by its own HTTP listener on its Compose network, including long-lived JSON, server-sent event and WebSocket subscriptions. The adapter supplies presets only.",
+  "qualified": [
+    {
+      "application": "ntfy",
+      "release": "2.30.0",
+      "image": "docker.io/binwiederhier/ntfy:v2.30.0@sha256:8563a39da2f5a47360618b2ab9200239c76b37f4145f6d627d9ab4368abd23f0",
+      "platforms": ["linux/amd64", "linux/arm64"]
+    }
+  ],
+  "service_port": 8080,
+  "health_path": "/v1/health",
+  "privileges": [],
+  "application_settings": [
+    "NTFY_BASE_URL must be https://<hostname>[:<client port>] so attachment links use the path through Sentry"
+  ],
+  "target": {
+    "routes": [
+      {"id": "root", "match": "exact", "path": "/"},
+      {"id": "api", "match": "prefix", "path": "/v1/"},
+      {"id": "files", "match": "prefix", "path": "/file/"},
+      {"id": "topics", "match": "prefix", "path": "/"}
+    ],
+    "protected_routes": [
+      {"id": "health", "match": "exact", "path": "/v1/health"}
+    ],
+    "protected_methods": ["OPTIONS"],
+    "safe_value_headers": ["content-type", "accept"],
+    "limits": {
+      "max_active_controls": 8,
+      "max_actions_per_hour": 60,
+      "max_total_impact_fraction": 0.5,
+      "max_unknown_impact_controls": 0,
+      "min_baseline_samples": 5,
+      "max_baseline_age_seconds": 3600,
+      "baseline_window_seconds": 3600,
+      "max_baseline_samples": 5000
+    },
+    "samples": [
+      {"id": "home", "label": "benign", "method": "GET", "path": "/", "probe_after_apply": false},
+      {"id": "health-canary", "label": "canary", "method": "GET", "path": "/v1/health", "probe_after_apply": false}
+    ]
+  },
+  "body_inspection": {
+    "max_inspect_bytes": 65536,
+    "allow_indeterminate_pass": false,
+    "allow_body_probes": true,
+    "max_body_previews_per_hour": 60
+  },
+  "conformance": "python3 tests/preview/conformance.py --app ntfy --profile <profile.json>"
+}

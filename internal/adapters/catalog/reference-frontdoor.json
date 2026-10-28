@@ -1,0 +1,27 @@
+{
+  "format": "drost.sentry.adapter.v1",
+  "id": "reference-frontdoor",
+  "version": 1,
+  "kind": "edge",
+  "owner": "Drost Sentry (E04)",
+  "description": "The independently operated L4 front door (sentry-frontdoor) and the pre-staged TLS restoration path (sentry-restoration), as their own Compose project with their own state and keys (docs/e04-edge-and-restoration.md).",
+  "qualified": [
+    {
+      "application": "drost-sentry-edge",
+      "release": "this release",
+      "image": "drost-sentry-edge (from the verified release)",
+      "platforms": ["linux/amd64", "linux/arm64"]
+    }
+  ],
+  "service_port": 0,
+  "health_path": "",
+  "privileges": [
+    "publishes the declared client port on the declared host address",
+    "publishes the front door control port on host loopback only",
+    "joins the application's existing network (restoration path only), without changing it",
+    "creates and owns the private edge network with the declared subnet",
+    "runs as the installing user, read-only root file system, no capabilities, no privilege escalation"
+  ],
+  "application_settings": [],
+  "conformance": "go test ./cmd/drostctl -run TestE04RestorationPrototypeWithRealProcesses (engineering); drostctl emergency activate/end drills (docs/e04-edge-and-restoration.md)"
+}

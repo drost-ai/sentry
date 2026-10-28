@@ -1,0 +1,37 @@
+{
+  "format": "drost.sentry.adapter.v1",
+  "id": "generic-http",
+  "version": 1,
+  "kind": "application",
+  "owner": "Drost Sentry (E04)",
+  "description": "Any HTTP/1.1 or HTTP/2-capable application served in plaintext on its Compose network. One catch-all route; the customer profile should replace the target section with its own routes, protected routes and samples.",
+  "qualified": [],
+  "service_port": 0,
+  "health_path": "/",
+  "privileges": [],
+  "application_settings": [
+    "Links, redirects and cookies must be generated for the hostname and https scheme clients use"
+  ],
+  "target": {
+    "routes": [
+      {"id": "app", "match": "prefix", "path": "/"}
+    ],
+    "protected_routes": [],
+    "protected_methods": ["OPTIONS"],
+    "safe_value_headers": ["content-type", "accept"],
+    "limits": {
+      "max_active_controls": 8,
+      "max_actions_per_hour": 60,
+      "max_total_impact_fraction": 0.5,
+      "max_unknown_impact_controls": 0,
+      "min_baseline_samples": 5,
+      "max_baseline_age_seconds": 3600,
+      "baseline_window_seconds": 3600,
+      "max_baseline_samples": 5000
+    },
+    "samples": [
+      {"id": "home", "label": "benign", "method": "GET", "path": "/", "probe_after_apply": false}
+    ]
+  },
+  "conformance": "python3 tests/preview/conformance.py --app generic --profile <profile.json>"
+}

@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/drost-ai/sentry/internal/adapters"
 	"github.com/drost-ai/sentry/internal/contract"
 )
 
@@ -52,8 +53,15 @@ type Profile struct {
 	Catalog *CatalogProfile `json:"catalog,omitempty"`
 	// Archive (E03) enables archival and preservation.
 	Archive *ArchiveProfile `json:"archive,omitempty"`
+	// Customer (E04) is the customer Compose preview profile this profile
+	// was mapped from (see customer.go); nil for local profiles.
+	Customer *CustomerProfile `json:"-"`
 
-	path string
+	path           string
+	customerDigest string
+	adapter        *adapters.Adapter
+	rel            *customerRelease
+	relErr         error
 }
 
 // PlatformProfile configures the platform listener (host-visible address).
@@ -106,6 +114,16 @@ func LoadProfile(path string) (*Profile, error) {
 	if err != nil {
 		return nil, err
 	}
+	var head struct {
+		Format string `json:"format"`
+	}
+	if json.Unmarshal(data, &head) == nil && head.Format == CustomerProfileFormat {
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			return nil, err
+		}
+		return loadCustomerProfile(data, abs)
+	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	var p Profile
@@ -126,8 +144,12 @@ func (p *Profile) Dir() string { return filepath.Dir(p.path) }
 // Path is the profile's absolute path.
 func (p *Profile) Path() string { return p.path }
 
-// Digest identifies the profile content.
+// Digest identifies the profile content (a customer profile by its exact
+// bytes).
 func (p *Profile) Digest() string {
+	if p.Customer != nil {
+		return p.customerDigest
+	}
 	data, _ := json.Marshal(p)
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
@@ -161,6 +183,13 @@ func loopbackListen(name, addr string) error {
 // reported before mutation.
 func (p *Profile) Validate() error {
 	var errs []error
+	if p.Customer != nil {
+		errs = append(errs, p.validateCustomer()...)
+		errs = append(errs, p.validateCatalog()...)
+		errs = append(errs, p.validateArchive()...)
+		errs = append(errs, p.validateTargetAndClients()...)
+		return errors.Join(errs...)
+	}
 	switch {
 	case p.Format == ProfileFormatV2:
 		errs = append(errs, p.validateEdge()...)
@@ -199,6 +228,14 @@ func (p *Profile) Validate() error {
 	}
 	errs = append(errs, p.validateCatalog()...)
 	errs = append(errs, p.validateArchive()...)
+	errs = append(errs, p.validateTargetAndClients()...)
+	return errors.Join(errs...)
+}
+
+// validateTargetAndClients checks the target configuration and the client
+// principals and grants.
+func (p *Profile) validateTargetAndClients() []error {
+	var errs []error
 	cfg := p.TargetConfig("")
 	if err := contract.ValidateDocument(cfg); len(err) > 0 {
 		errs = append(errs, fmt.Errorf("target: %v", err))
@@ -223,7 +260,7 @@ func (p *Profile) Validate() error {
 			}
 		}
 	}
-	return errors.Join(errs...)
+	return errs
 }
 
 // TargetConfig renders the target configuration for the platform. probeURL

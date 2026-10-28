@@ -63,6 +63,9 @@ type Addresses struct {
 
 // Addresses computes the addresses for the profile's mode.
 func (p *Profile) Addresses() Addresses {
+	if p.customer() {
+		return p.customerAddresses()
+	}
 	a := Addresses{HostPlatformURL: "http://" + p.Platform.Listen, HostGatewayURL: "http://" + p.Gateway.Listen, HostIntrospectURL: "http://" + p.Fixture.IntrospectionListen}
 	scheme := "http://"
 	if e := p.edge(); e != nil && e.TLS != nil {
@@ -113,6 +116,9 @@ func (p *Profile) PlatformConfig() map[string]any {
 			cfg["emergency_key_file"] = "../secrets/platform/emergency.key"
 		}
 	}
+	if p.customer() {
+		cfg["probe_ca_file"] = "../secrets/platform/probe-ca.pem"
+	}
 	return cfg
 }
 
@@ -134,7 +140,10 @@ func (p *Profile) GatewayConfig() map[string]any {
 		cfg["allow_non_loopback_upstream"] = true
 	}
 	if p.edge() != nil {
-		return p.gatewayConfigV2(cfg, a)
+		cfg = p.gatewayConfigV2(cfg, a)
+		if p.customer() {
+			p.customerGatewayTLS(cfg)
+		}
 	}
 	return cfg
 }
@@ -178,7 +187,9 @@ type Plan struct {
 	// Catalog is the catalog backend and its secret references.
 	Catalog *CatalogPlan `json:"catalog"`
 	// Archive (E03) is the archive and key provider references.
-	Archive     *ArchivePlan      `json:"archive,omitempty"`
+	Archive *ArchivePlan `json:"archive,omitempty"`
+	// Customer (E04) is the customer installation's reviewable posture.
+	Customer    *CustomerPlan     `json:"customer,omitempty"`
 	StateDir    string            `json:"state_dir"`
 	Resources   []PlannedResource `json:"resources"`
 	Processes   []PlannedProcess  `json:"processes"`
@@ -218,7 +229,9 @@ func (p *Profile) files() map[string][]byte {
 		filepath.Join(l.Config, "platform.json"):               renderJSON(p.PlatformConfig()),
 		filepath.Join(l.Config, "gateway.json"):                renderJSON(p.GatewayConfig()),
 	}
-	if p.Mode == ModeCompose {
+	if p.customer() {
+		p.customerFiles(files)
+	} else if p.Mode == ModeCompose {
 		files[composeFile(p)] = renderComposeManifest(p)
 	}
 	if e := p.edge(); e != nil && e.Recovery.EmergencyKey {
@@ -248,6 +261,18 @@ func BuildPlan(p *Profile) (*Plan, error) {
 			}
 			plan.Binaries[b] = d
 		}
+	} else if p.customer() {
+		artifacts, err := p.customerArtifactDigests()
+		if err != nil {
+			return nil, err
+		}
+		plan.Artifacts = artifacts
+		if plan.ComposeManifest, err = renderCustomerRuntime(p); err != nil {
+			return nil, err
+		}
+		if plan.Customer, err = p.customerPlan(); err != nil {
+			return nil, err
+		}
 	} else {
 		artifacts, err := composeArtifacts(p)
 		if err != nil {
@@ -256,7 +281,7 @@ func BuildPlan(p *Profile) (*Plan, error) {
 		plan.Artifacts = artifacts
 		plan.ComposeManifest = renderComposeManifest(p)
 	}
-	if p.edge() != nil {
+	if p.edge() != nil && !p.customer() {
 		var tlsArtifacts map[string]string
 		plan.Edge, tlsArtifacts = p.edgePlan()
 		if len(tlsArtifacts) > 0 && plan.Artifacts == nil {
@@ -266,7 +291,7 @@ func BuildPlan(p *Profile) (*Plan, error) {
 			plan.Artifacts[k] = v
 		}
 	}
-	for _, d := range append(p.Layout().dirs(), p.extraDirs()...) {
+	for _, d := range append(append(p.Layout().dirs(), p.extraDirs()...), p.customerDirList()...) {
 		action := "create"
 		if info, err := os.Stat(d); err == nil {
 			if !info.IsDir() {
@@ -306,6 +331,8 @@ func BuildPlan(p *Profile) (*Plan, error) {
 			{Name: "gateway", Binary: filepath.Join(p.Bins(), "sentry-gateway"), Args: []string{"serve", "-config", filepath.Join(l.Config, "gateway.json")}, Listen: []string{a.GatewayListen}},
 		}
 		plan.Processes = append(plan.Processes, p.edgeProcesses()...)
+	} else if p.customer() {
+		plan.Processes = p.customerProcesses()
 	} else {
 		plan.Processes = []PlannedProcess{{Name: "compose", Binary: "docker", Args: []string{"compose", "--project-name", p.composeProject(), "-f", composeFile(p), "--env-file", os.DevNull, "up", "-d", "--build"}, Listen: []string{p.Platform.Listen, p.Gateway.Listen, p.Fixture.IntrospectionListen}}}
 	}
@@ -328,7 +355,11 @@ func BuildPlan(p *Profile) (*Plan, error) {
 		plan.Reconcile = append(plan.Reconcile, item)
 	}
 	plan.Unsupported = []string{"no host firewall, systemd, DNS, certificate or cloud changes", "no changes to other Docker networks or containers", "no Kubernetes resources"}
-	if p.edge() != nil {
+	if p.customer() {
+		plan.Unsupported = append(plan.Unsupported, "no ACME or certificate issuance (tls.source files is the operator's certificate; local_ca is a labeled local test CA)",
+			"HTTP/3, h2c, IPv6, rootless Docker and Docker Desktop are not part of the preview", "no application image or source change; application Compose files change only through an approved change plan",
+			"no automatic traffic restoration: the restoration path opens only under an operator activation")
+	} else if p.edge() != nil {
 		plan.Unsupported = append(plan.Unsupported, "no ACME or certificate management (local_ca is a local test CA)", "HTTP/3, h2c and IPv6 are not offered or qualified",
 			"proxy fixtures are simulations; no provider load balancer, CDN or ingress is configured")
 	}
@@ -454,7 +485,7 @@ func Apply(p *Profile, reviewed *Plan, out io.Writer) (*Plan, error) {
 		owned.Created = append(owned.Created, PlannedResource{Kind: kind, Path: path, Action: "create"})
 		fmt.Fprintf(out, "  created %s %s\n", kind, path)
 	}
-	for _, d := range append(l.dirs(), p.extraDirs()...) {
+	for _, d := range append(append(l.dirs(), p.extraDirs()...), p.customerDirList()...) {
 		if _, err := os.Stat(d); errors.Is(err, os.ErrNotExist) {
 			if err := os.MkdirAll(d, 0o700); err != nil {
 				return nil, err
@@ -518,7 +549,11 @@ func Apply(p *Profile, reviewed *Plan, out io.Writer) (*Plan, error) {
 			created("key", probeDst)
 		}
 	}
-	if err := p.applyEdge(created); err != nil {
+	if p.customer() {
+		if err := p.applyCustomer(created); err != nil {
+			return nil, err
+		}
+	} else if err := p.applyEdge(created); err != nil {
 		return nil, err
 	}
 	adminToken := filepath.Join(l.SecretsClients, "admin.token")
@@ -563,7 +598,7 @@ func Apply(p *Profile, reviewed *Plan, out io.Writer) (*Plan, error) {
 	if err := p.prepareArchive(out); err != nil {
 		return nil, err
 	}
-	if p.edge() != nil {
+	if p.edge() != nil || p.customer() {
 		// Generated TLS material now exists: record its digests, so a later
 		// change to it is drift.
 		if plan, err = BuildPlan(p); err != nil {

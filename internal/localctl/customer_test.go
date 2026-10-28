@@ -1,0 +1,240 @@
+package localctl
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/drost-ai/sentry/internal/emergency"
+	"github.com/drost-ai/sentry/internal/frontdoor"
+	"github.com/drost-ai/sentry/internal/gateway"
+	"github.com/drost-ai/sentry/internal/platform"
+	"github.com/drost-ai/sentry/internal/release"
+	"github.com/drost-ai/sentry/internal/restorepath"
+)
+
+// testCustomerRelease writes a signed release with runtime and edge image
+// archives for arm64 and amd64 and a trust policy accepting it.
+func testCustomerRelease(t *testing.T, dir string) string {
+	t.Helper()
+	keyPath := filepath.Join(t.TempDir(), "publisher.key")
+	if err := release.GenerateSigningKey(keyPath); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := release.LoadSigner(keyPath, "test-publisher")
+	created := time.Date(2026, 10, 28, 0, 0, 0, 0, time.UTC)
+	m := &release.Manifest{Format: release.ManifestFormat, Product: "drost-sentry", Version: "0.4.0-test.1", Channel: "evaluation",
+		Source: release.Source{Repository: "r", Commit: strings.Repeat("c", 40), CommitTime: created, TreeClean: true}, Build: release.Build{Builder: release.Builder{Kind: "local"}},
+		Publisher: release.Publisher{ID: "test-publisher", Class: release.ClassLocalTest, KeyID: s.KeyID}}
+	for _, arch := range []string{"amd64", "arm64"} {
+		for _, name := range []string{"runtime", "edge", "cli"} {
+			var buf bytes.Buffer
+			a := release.Artifact{Name: name, OS: "linux", Arch: arch, Kind: release.KindCLIArchive}
+			if name == "cli" {
+				release.WriteTarGz(&buf, []release.File{{Path: "bin/drostctl", Mode: 0o755, Data: []byte("x")}}, created)
+			} else {
+				img, err := release.WriteImageArchive(&buf, "drost-sentry-"+name+":0.4.0-test.1-"+arch, arch, created, []release.File{{Path: "sentry/" + name, Mode: 0o755, Data: []byte(name)}}, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				a.Kind, a.Image = release.KindOCIImage, img
+			}
+			a.File = name + "_" + arch + ".tar"
+			a.SHA256, a.Size = release.SHA256Hex(buf.Bytes()), int64(buf.Len())
+			os.WriteFile(filepath.Join(dir, a.File), buf.Bytes(), 0o644)
+			m.Artifacts = append(m.Artifacts, a)
+		}
+	}
+	mb := m.Encode()
+	os.WriteFile(filepath.Join(dir, release.ManifestFile), mb, 0o644)
+	os.WriteFile(filepath.Join(dir, release.SignatureFile), s.Sign(mb), 0o644)
+	policy, _ := json.Marshal(release.TrustPolicy{Format: release.TrustPolicyFormat, Publishers: []release.TrustedPublisher{s.TrustedPublisher([]string{release.ClassLocalTest}, "")}})
+	path := filepath.Join(t.TempDir(), "trust-policy.json")
+	os.WriteFile(path, policy, 0o644)
+	return path
+}
+
+// writeCustomerProfile writes a customer profile for the Gitea example in
+// a temporary directory and returns its path.
+func writeCustomerProfile(t *testing.T, mutate func(map[string]any)) string {
+	t.Helper()
+	EngineArch = func() (string, error) { return "arm64", nil }
+	t.Cleanup(func() { EngineArch = nil })
+	dir := t.TempDir()
+	rel := filepath.Join(dir, "release")
+	os.Mkdir(rel, 0o755)
+	policy := testCustomerRelease(t, rel)
+	op, err := emergency.GenerateKey(emergency.RoleOperator, filepath.Join(dir, "operator.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, _ := json.Marshal(op.Public())
+	os.WriteFile(filepath.Join(dir, "operator.pub"), pub, 0o644)
+	compose := filepath.Join(dir, "app-compose.yaml")
+	os.WriteFile(compose, []byte("services:\n  gitea:\n    image: gitea\n    ports:\n      - \"127.0.0.1:3000:3000\"\n"), 0o644)
+	m := map[string]any{
+		"format": CustomerProfileFormat, "revision": 1, "owner": "platform team", "installation": "gitea-demo", "state_dir": "state",
+		"release":     map[string]any{"dir": "release", "trust_policy": policy},
+		"application": map[string]any{"compose_project": "gitea-example", "service": "gitea", "port": 3000, "network": "gitea-example_default", "compose_files": []string{compose}, "working_dir": dir, "hostname": "gitea.example.test", "client_port": 8443},
+		"adapter":     "gitea@1",
+		"front_door":  map[string]any{"listen": "0.0.0.0:8443", "staging_listen": "127.0.0.1:18443", "control_listen": "127.0.0.1:19480", "subnet": "10.213.90.0/28", "trust_revision": 1, "operator_keys": []string{"operator.pub"}},
+		"tls":         map[string]any{"source": "local_ca", "client_auth": "none", "min_version": "1.2", "http2": true},
+		"platform":    map[string]any{"listen": "127.0.0.1:19080"},
+		"gateway":     map[string]any{"producer": "gw-1", "capture_failure_policy": "availability_preferred"},
+		"target":      map[string]any{"id": "gitea"},
+		"clients": []any{map[string]any{"name": "agent", "role": "defender", "grant": map[string]any{
+			"capabilities": []string{"evidence.raw_read", "assessment.submit", "action.preview", "action.gateway.request_deny"}, "modes": []string{"simulate", "enforce"},
+			"constraints": map[string]any{"max_duration_seconds": 900, "max_concurrent_actions": 3, "max_actions_per_hour": 30, "max_impact_fraction": 0.3, "max_benign_label_matches": 0,
+				"on_insufficient_baseline": "deny", "min_evidence_durability": "local_durable", "max_evidence_age_seconds": 1800, "max_predicate_conditions": 6}}}},
+	}
+	if mutate != nil {
+		mutate(m)
+	}
+	data, _ := json.MarshalIndent(m, "", "  ")
+	path := filepath.Join(dir, "customer-profile.json")
+	os.WriteFile(path, data, 0o600)
+	return path
+}
+
+// E04-A09/A14: a customer profile maps onto typed generated projects; every
+// rendered configuration decodes with the component's own strict loader.
+func TestCustomerProfilePlanAndRendering(t *testing.T) {
+	path := writeCustomerProfile(t, nil)
+	p, err := LoadProfile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := BuildPlan(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp := plan.Customer
+	if cp == nil || cp.Release.Class != release.ClassLocalTest || cp.Release.Arch != "arm64" || cp.FrontDoor.Address != "10.213.90.10" || cp.Adapter["ref"] != "gitea@1" {
+		t.Fatalf("customer plan %+v", cp)
+	}
+	for _, key := range []string{"release-manifest", "image-runtime", "image-edge", "adapter-gitea", "app-compose-1", "operator-key-1", "compose-runtime", "compose-edge-prepared", "compose-edge-cutover"} {
+		if plan.Artifacts[key] == "" {
+			t.Errorf("plan does not bind %s", key)
+		}
+	}
+	var out bytes.Buffer
+	if _, err := Apply(p, plan, &out); err != nil {
+		t.Fatalf("apply: %v\n%s", err, out.String())
+	}
+	l := p.Layout()
+	fdPath := filepath.Join(l.edgeConfig(), "frontdoor.json")
+	// The front door loads its rendered configuration (keys are mounted at
+	// container paths, so check the decoded fields here).
+	data, _ := os.ReadFile(fdPath)
+	var fdc frontdoor.Config
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&fdc); err != nil {
+		t.Fatal(err)
+	}
+	if err := fdc.Validate(); err != nil {
+		t.Fatalf("front door config: %v", err)
+	}
+	if fdc.Gateways[0].Addr != "sentry-gateway:18443" || fdc.Destination.Addr != "sentry-restoration:9443" || len(fdc.OperatorKeyFiles) != 1 {
+		t.Fatalf("front door config %+v", fdc)
+	}
+	if _, err := os.Stat(filepath.Join(l.edgeConfig(), "operator-1.pub")); err != nil {
+		t.Fatal("operator key not installed in the edge configuration")
+	}
+	if _, err := restorepath.LoadConfig(filepath.Join(l.edgeConfig(), "restoration.json")); err != nil {
+		t.Fatalf("restoration config: %v", err)
+	}
+	gw, err := gateway.LoadConfig(filepath.Join(l.Config, "gateway.json"))
+	if err != nil {
+		t.Fatalf("gateway config: %v", err)
+	}
+	if len(gw.Listeners) != 1 || gw.Listeners[0].Kind != "proxy_v2" || strings.Join(gw.Listeners[0].AllowedSenders, ",") != "10.213.90.10/32" || gw.Upstream != "http://gitea:3000" {
+		t.Fatalf("gateway listener %+v upstream %s", gw.Listeners, gw.Upstream)
+	}
+	if _, err := platform.LoadConfig(filepath.Join(l.Config, "platform.json")); err != nil {
+		t.Fatalf("platform config: %v", err)
+	}
+	for _, f := range []string{composeFile(p), edgeComposeFile(l, false), edgeComposeFile(l, true)} {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, banned := range []string{`"build"`, "env_file", "extends", "include", "privileged", "fixture", "network_mode"} {
+			if bytes.Contains(data, []byte(banned)) {
+				t.Errorf("%s contains %s", filepath.Base(f), banned)
+			}
+		}
+	}
+	prepared, _ := os.ReadFile(edgeComposeFile(l, false))
+	cutover, _ := os.ReadFile(edgeComposeFile(l, true))
+	if bytes.Contains(prepared, []byte("0.0.0.0:8443")) || !bytes.Contains(cutover, []byte(`"0.0.0.0:8443:8443"`)) {
+		t.Fatal("the client listener must appear only in the cutover rendering")
+	}
+	if pk, err := emergency.LoadPublicKey(l.frontDoorPublic()); err != nil || pk.Role != emergency.RoleFrontDoor {
+		t.Fatalf("front door public key: %v", err)
+	}
+	// The plan recorded at apply binds the generated TLS files; a fresh
+	// plan matches it.
+	again, err := BuildPlan(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, _ := os.ReadFile(filepath.Join(l.Root, "plan.json"))
+	var applied Plan
+	json.Unmarshal(stored, &applied)
+	if again.Digest != applied.Digest {
+		t.Fatal("plan drifted right after apply")
+	}
+}
+
+// E04-A10: specific diagnostics before anything is created; no silent
+// fallback to a weaker topology.
+func TestCustomerProfileValidation(t *testing.T) {
+	for name, tc := range map[string]struct {
+		mutate func(map[string]any)
+		want   string
+	}{
+		"no capture choice": {func(m map[string]any) { m["gateway"].(map[string]any)["capture_failure_policy"] = "" }, "must be chosen explicitly"},
+		"no operator key":   {func(m map[string]any) { m["front_door"].(map[string]any)["operator_keys"] = []string{} }, "operator restoration public key"},
+		"public control":    {func(m map[string]any) { m["front_door"].(map[string]any)["control_listen"] = "0.0.0.0:19480" }, "never published beyond the host"},
+		"public staging":    {func(m map[string]any) { m["front_door"].(map[string]any)["staging_listen"] = "0.0.0.0:18443" }, "staging_listen must be a host loopback"},
+		"ipv6 listen":       {func(m map[string]any) { m["front_door"].(map[string]any)["listen"] = "[::]:443" }, "IPv6 is not qualified"},
+		"public subnet":     {func(m map[string]any) { m["front_door"].(map[string]any)["subnet"] = "8.8.8.0/28" }, "private IPv4 network prefix"},
+		"unknown adapter":   {func(m map[string]any) { m["adapter"] = "wordpress@1" }, "not in this release's catalog"},
+		"adapter port":      {func(m map[string]any) { m["application"].(map[string]any)["port"] = 8080 }, "expects service port 3000"},
+		"no release":        {func(m map[string]any) { m["release"] = map[string]any{"dir": "", "trust_policy": ""} }, "verified release images"},
+		"no owner":          {func(m map[string]any) { m["owner"] = "" }, "who owns this customization"},
+		"require without ca": {func(m map[string]any) {
+			m["tls"] = map[string]any{"source": "files", "cert_file": "x", "key_file": "y", "ca_file": "z", "client_auth": "require", "min_version": "1.2"}
+		}, "needs tls.client_ca_file"},
+		"unknown tls source":  {func(m map[string]any) { m["tls"].(map[string]any)["source"] = "acme" }, "tls.source must be files"},
+		"public platform api": {func(m map[string]any) { m["platform"] = map[string]any{"listen": "0.0.0.0:19080"} }, "loopback"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := writeCustomerProfile(t, tc.mutate)
+			p, err := LoadProfile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = p.Validate()
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("validate: %v, want %q", err, tc.want)
+			}
+			if _, err := os.Stat(filepath.Join(filepath.Dir(path), "state")); err == nil {
+				t.Fatal("state created before validation passed")
+			}
+		})
+	}
+	// Unknown fields are refused: no arbitrary override sections.
+	path := writeCustomerProfile(t, func(m map[string]any) { m["compose_override"] = map[string]any{"services": map[string]any{}} })
+	if _, err := LoadProfile(path); err == nil || !strings.Contains(err.Error(), "unknown field") {
+		t.Fatalf("override section: %v", err)
+	}
+}
