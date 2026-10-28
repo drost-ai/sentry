@@ -340,7 +340,8 @@ func TestEventCursorsAreIndependentResumableAndBounded(t *testing.T) {
 func TestExpiredCursorWithRetention(t *testing.T) {
 	env, reader, _ := setup(t, testenv.Options{JournalRetention: 5})
 	traffic(t, env, "/1", "/2", "/3", "/4", "/5", "/6", "/7", "/8")
-	env.WaitObservations(0, time.Second)
+	// Wait on the floor itself, read at the head: reading from the
+	// beginning (env.Events) races the pruning this test causes (SL-06).
 	env.WaitFor("journal pruned", 10*time.Second, func() bool {
 		_, _, _, floor, _ := env.Store().ReadEvents(env.Store().JournalHead(), 1, 1, nil)
 		return floor > 2
