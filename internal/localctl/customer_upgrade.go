@@ -2,13 +2,9 @@ package localctl
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
-	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -190,17 +186,13 @@ func (p *Profile) runCanary(out io.Writer) (string, error) {
 		return "", fmt.Errorf("canary gateway did not publish its port: %w", err)
 	}
 	addr := strings.TrimSpace(string(portOut))
-	_, _, ca, _ := p.customerTLSPaths()
-	pem, err := os.ReadFile(ca)
+	// The canary is reached like the client path: the issuing CA, the
+	// application's name and, when the application requires one, the
+	// installation's client certificate.
+	client, err := p.customerClient(addr, 5*time.Second)
 	if err != nil {
 		return "", err
 	}
-	pool := x509.NewCertPool()
-	pool.AppendCertsFromPEM(pem)
-	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: nil, TLSClientConfig: &tls.Config{RootCAs: pool, ServerName: p.Customer.Application.Hostname},
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "tcp", addr)
-		}}}
 	since := time.Now().UTC().Add(-time.Second)
 	var served int
 	var last error
