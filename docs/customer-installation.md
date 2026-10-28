@@ -238,7 +238,11 @@ coverage loss. `end` closes the path and its connections, verifies the
 closure receipt, confirms a request is captured again and reconciles the
 front door's audit into the platform (`drostctl emergency reconcile` does
 that alone, for example after an expiry). Nothing opens the path
-automatically.
+automatically. If the front door cannot write its state
+directory, `end` reports the retirement as pending: the path is already
+closed, but no receipt is issued until the retirement is on disk. Free
+the disk and run the same `end` command again; it repeats the signed
+retirement it kept.
 
 ### Backup and recovery
 

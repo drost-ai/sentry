@@ -44,6 +44,7 @@ type FrontDoorStatus struct {
 	} `json:"destination"`
 	Counters     map[string]int64 `json:"counters"`
 	AuditHeadSeq uint64           `json:"audit_head_seq"`
+	StatePending bool             `json:"state_pending"`
 }
 
 // Client talks to a front door's control listener.
@@ -343,6 +344,10 @@ func End(ctx context.Context, c *Client, o EndOptions) (*EndResult, error) {
 	}
 	receipt, err := c.Retire(ctx, pend.Token)
 	if err != nil {
+		var ce *ControlError
+		if errors.As(err, &ce) && ce.Kind == "pending" {
+			return nil, fmt.Errorf("%w; the retirement is kept in %s: run the same end command again once the front door's state directory is writable", err, o.PendingFile)
+		}
 		return nil, err
 	}
 	key := st.ReceiptKey

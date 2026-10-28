@@ -26,6 +26,10 @@ import (
 var (
 	ErrRefused  = errors.New("refused")
 	ErrConflict = errors.New("conflict")
+	// ErrPending: the restoration is closed on the running front door, but
+	// its retirement is not yet on disk; the same retirement, repeated,
+	// returns the receipt once it is.
+	ErrPending = errors.New("pending")
 )
 
 // Server is a running front door.
@@ -38,12 +42,17 @@ type Server struct {
 	statePath string
 	auditPath string
 
-	mu       sync.Mutex
-	state    persisted
-	active   *emergency.Activation
-	expiry   *time.Timer
-	conns    map[net.Conn]uint64 // established restoration connections -> generation
-	backends []*backend
+	mu    sync.Mutex
+	state persisted
+	// stateDirty: state holds changes the state file does not have yet;
+	// backlog: lifecycle audit entries not yet written. Both are retried
+	// every second and before a retirement is acknowledged.
+	stateDirty bool
+	backlog    []lifecycleEntry
+	active     *emergency.Activation
+	expiry     *time.Timer
+	conns      map[net.Conn]uint64 // established restoration connections -> generation
+	backends   []*backend
 
 	clientsMu sync.Mutex
 	clients   map[net.Conn]struct{} // every open client connection, closed at shutdown
@@ -69,6 +78,13 @@ type Server struct {
 type dropKey struct {
 	id  string
 	gen uint64
+}
+
+type lifecycleEntry struct {
+	kind   string
+	id     string
+	gen    uint64
+	detail map[string]any
 }
 
 // Stats are the front door's counters.
@@ -135,8 +151,27 @@ func New(cfg *Config, log *slog.Logger) (*Server, error) {
 	if s.audit, err = openAudit(s.auditPath, signer, cfg.Installation, cfg.Target); err != nil {
 		return nil, err
 	}
+	s.reconcileAudit()
 	s.setBackends(cfg.Gateways)
 	return s, nil
+}
+
+// reconcileAudit brings the state up to the retirements and closures the
+// audit log recorded but a failed state write lost: their generations stay
+// retired and their receipts are served again. The state file is
+// rewritten at start.
+func (s *Server) reconcileAudit() {
+	m := s.audit.marks
+	if m.retiredThrough > s.state.RetiredThrough {
+		for id, c := range m.closures {
+			if c.generation > s.state.RetiredThrough && c.receipt != "" {
+				s.state.markUsed(id)
+				s.state.addReceipt(id, c.receipt)
+			}
+		}
+		s.state.RetiredThrough = m.retiredThrough
+		s.stateDirty = true
+	}
 }
 
 // Signer returns the front door's receipt key (its public half is what the
@@ -193,8 +228,17 @@ func (s *Server) Start() error {
 	return nil
 }
 
-// resume re-arms a persisted activation or closes it as expired.
+// resume re-arms a persisted activation or closes it as expired. An
+// activation resumes only if the audit log holds its acceptance and no
+// retirement or closure of its generation.
 func (s *Server) resume() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer func() {
+		if err := s.durableLocked(); err != nil {
+			s.log.Error("front door state not written at start; retrying", "error", err)
+		}
+	}()
 	if s.state.Active == "" {
 		return nil
 	}
@@ -202,13 +246,31 @@ func (s *Server) resume() error {
 	if err := s.operators.Open(emergency.ActivationPrefix, s.state.Active, &a); err != nil {
 		// The operator key changed under a persisted activation: the path
 		// stays closed and its generation retired.
-		s.mu.Lock()
-		defer s.mu.Unlock()
 		s.state.Active = ""
 		return s.saveLocked()
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	switch {
+	case a.Generation <= s.state.RetiredThrough:
+		// Retired before the stop, but the state write failed: it stays
+		// closed. Without a recorded closure, the closure is recorded now.
+		if _, ok := s.state.Receipts[a.RestorationID]; ok {
+			s.state.Active = ""
+			s.stateDirty = true
+			return nil
+		}
+		s.active = &a
+		s.closeLocked(emergency.CauseRetired, map[string]any{"recovered_at_start": true})
+		return nil
+	case s.audit.marks.accepted[a.RestorationID] != a.Generation:
+		// Its acceptance never reached the audit log, so the activation was
+		// refused and the path never opened: it stays closed.
+		s.state.Active = ""
+		s.state.RetiredThrough = max(s.state.RetiredThrough, a.Generation)
+		s.stateDirty = true
+		s.lifecycleLocked(emergency.AuditActivationRefused, a.RestorationID, a.Generation,
+			map[string]any{"reason": "activation not recorded in the audit log; the path stays closed", "at_start": true})
+		return nil
+	}
 	if !time.Now().Before(a.ExpiresAt) {
 		s.active = &a
 		s.closeLocked(emergency.CauseExpired, map[string]any{"expired_while_stopped": true, "expired_at": a.ExpiresAt})
@@ -219,6 +281,47 @@ func (s *Server) resume() error {
 	s.log.Warn("restoration path resumed after restart", "restoration_id", a.RestorationID, "generation", a.Generation, "expires_at", a.ExpiresAt)
 	return nil
 }
+
+// lifecycleLocked appends a restoration lifecycle entry, synced. One that
+// cannot be written is kept, in order, and retried before the next
+// retirement is acknowledged.
+func (s *Server) lifecycleLocked(kind, id string, gen uint64, detail map[string]any) {
+	if len(s.backlog) == 0 {
+		if s.audit.append(kind, id, gen, detail, true) == nil {
+			return
+		}
+		s.Stats.StateErrors.Add(1)
+	}
+	if detail == nil {
+		detail = map[string]any{}
+	}
+	detail["occurred_at"] = time.Now().UTC()
+	s.backlog = append(s.backlog, lifecycleEntry{kind, id, gen, detail})
+}
+
+// durableLocked writes what is held only in memory: lifecycle audit
+// entries first, then the state file. Nil means both are on disk.
+func (s *Server) durableLocked() error {
+	for len(s.backlog) > 0 {
+		e := s.backlog[0]
+		if err := s.audit.append(e.kind, e.id, e.gen, e.detail, true); err != nil {
+			s.Stats.StateErrors.Add(1)
+			return fmt.Errorf("audit log: %w", err)
+		}
+		s.backlog = s.backlog[1:]
+	}
+	if s.stateDirty {
+		if err := writeState(s.statePath, s.state); err != nil {
+			s.Stats.StateErrors.Add(1)
+			return fmt.Errorf("state file: %w", err)
+		}
+		s.stateDirty = false
+	}
+	return nil
+}
+
+// pendingLocked reports whether anything is held only in memory.
+func (s *Server) pendingLocked() bool { return s.stateDirty || len(s.backlog) > 0 }
 
 // Close stops the listeners and the control API. Established connections
 // end with the process.
@@ -271,6 +374,13 @@ func (s *Server) flushLoop() {
 			return
 		case <-t.C:
 			s.audit.flush()
+			s.mu.Lock()
+			if s.pendingLocked() {
+				if err := s.durableLocked(); err == nil {
+					s.log.Warn("front door restoration state written after an earlier failure")
+				}
+			}
+			s.mu.Unlock()
 		}
 	}
 }
@@ -607,20 +717,27 @@ func (s *Server) Activate(ctx context.Context, token string) (*emergency.Activat
 		s.Stats.ActivationsRefused.Add(1)
 		return nil, fmt.Errorf("%w: the restoration state changed during the destination check", ErrConflict)
 	}
+	// Lifecycle entries that could not be written come first.
+	if err := s.durableLocked(); err != nil {
+		return nil, fmt.Errorf("earlier restoration state not yet written (path stays closed): %w", err)
+	}
 	next := s.state
 	next.Active = token
 	next.UsedIDs = append([]string(nil), s.state.UsedIDs...)
 	next.markUsed(a.RestorationID)
-	if err := saveState(s.statePath, next); err != nil {
+	if err := writeState(s.statePath, next); err != nil {
 		s.Stats.StateErrors.Add(1)
 		return nil, fmt.Errorf("persist activation (path stays closed): %w", err)
 	}
 	if err := s.audit.append(emergency.AuditActivationAccepted, a.RestorationID, a.Generation, map[string]any{
 		"destination": a.Destination, "client_auth": a.ClientAuth, "cert_sha256": a.CertSHA256, "reason": a.Reason,
 		"issued_at": a.IssuedAt, "expires_at": a.ExpiresAt, "operator_key_id": a.KeyID}, true); err != nil {
+		// Without its acceptance in the audit log a restart does not
+		// resume it either, even if this rewrite fails.
 		s.state = next
 		s.state.Active = ""
-		saveState(s.statePath, s.state)
+		s.stateDirty = true
+		s.durableLocked()
 		s.Stats.StateErrors.Add(1)
 		return nil, fmt.Errorf("audit activation (path stays closed): %w", err)
 	}
@@ -650,7 +767,12 @@ func (s *Server) armExpiryLocked() {
 // Retire enforces an operator retirement: the generation and every older
 // one can no longer activate, an open restoration at or below it closes
 // with its connections, and the closure receipt is returned (the same
-// receipt for a repeated retirement).
+// receipt for a repeated retirement). The receipt is returned only once
+// the retirement is on disk: its audit entries, then the state file the
+// front door restarts from. Until then the path stays closed here and the
+// result is ErrPending; a restart in between keeps it closed from the
+// audit entries, or, if those were not written either, resumes it (the
+// retirement was never acknowledged).
 func (s *Server) Retire(token string) (string, error) {
 	var r emergency.Retirement
 	refuse := func(err error) (string, error) {
@@ -674,20 +796,16 @@ func (s *Server) Retire(token string) (string, error) {
 			s.Stats.RetirementsRefused.Add(1)
 			return "", fmt.Errorf("%w: retirement names generation %d with another restoration", ErrRefused, r.Generation)
 		}
-		s.audit.append(emergency.AuditRetirementAccepted, r.RestorationID, r.Generation, map[string]any{"retired_at": r.RetiredAt, "operator_key_id": r.KeyID}, true)
-		receipt := s.closeLocked(emergency.CauseRetired, nil)
-		if r.Generation > s.state.RetiredThrough {
-			s.state.RetiredThrough = r.Generation
-			s.saveLocked()
-		}
-		return receipt, nil
+		s.lifecycleLocked(emergency.AuditRetirementAccepted, r.RestorationID, r.Generation, map[string]any{"retired_at": r.RetiredAt, "operator_key_id": r.KeyID})
+		s.state.RetiredThrough = max(s.state.RetiredThrough, r.Generation)
+		return s.acknowledgeLocked(s.closeLocked(emergency.CauseRetired, nil))
 	}
 	if receipt, ok := s.state.Receipts[r.RestorationID]; ok {
 		if r.Generation > s.state.RetiredThrough {
 			s.state.RetiredThrough = r.Generation
-			s.saveLocked()
+			s.stateDirty = true
 		}
-		return receipt, nil
+		return s.acknowledgeLocked(receipt)
 	}
 	// Never open here: the path is closed for it and stays closed.
 	receipt, err := s.signer.Sign(emergency.ClosurePrefix, emergency.Closure{Installation: r.Installation, Target: r.Target,
@@ -695,16 +813,27 @@ func (s *Server) Retire(token string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	s.lifecycleLocked(emergency.AuditRetirementAccepted, r.RestorationID, r.Generation, map[string]any{"retired_at": r.RetiredAt, "operator_key_id": r.KeyID, "was_open": false})
+	s.lifecycleLocked(emergency.AuditClosure, r.RestorationID, r.Generation, map[string]any{"cause": emergency.CauseRetired, "connections_closed": 0, "receipt": receipt})
 	s.state.RetiredThrough = max(s.state.RetiredThrough, r.Generation)
 	s.state.markUsed(r.RestorationID)
 	s.state.addReceipt(r.RestorationID, receipt)
-	s.audit.append(emergency.AuditRetirementAccepted, r.RestorationID, r.Generation, map[string]any{"retired_at": r.RetiredAt, "operator_key_id": r.KeyID, "was_open": false}, true)
-	s.audit.append(emergency.AuditClosure, r.RestorationID, r.Generation, map[string]any{"cause": emergency.CauseRetired, "connections_closed": 0, "receipt": receipt}, true)
-	return receipt, s.saveLocked()
+	s.stateDirty = true
+	return s.acknowledgeLocked(receipt)
+}
+
+// acknowledgeLocked returns a closure receipt once everything behind it is
+// on disk, and ErrPending otherwise.
+func (s *Server) acknowledgeLocked(receipt string) (string, error) {
+	if err := s.durableLocked(); err != nil {
+		return "", fmt.Errorf("%w: the restoration is closed on this front door, but its retirement is not yet durable (%v); repeat the retirement", ErrPending, err)
+	}
+	return receipt, nil
 }
 
 // closeLocked closes the open restoration, its established connections,
-// retires its generation and records the closure receipt.
+// retires its generation and records the closure receipt, writing the
+// closure to disk when it can (durableLocked is retried otherwise).
 func (s *Server) closeLocked(cause string, extra map[string]any) string {
 	a := s.active
 	s.active = nil
@@ -726,14 +855,15 @@ func (s *Server) closeLocked(cause string, extra map[string]any) string {
 	s.state.Active = ""
 	s.state.RetiredThrough = max(s.state.RetiredThrough, a.Generation)
 	s.state.addReceipt(a.RestorationID, receipt)
+	s.stateDirty = true
 	detail := map[string]any{"cause": cause, "connections_closed": n, "receipt": receipt}
 	for k, v := range extra {
 		detail[k] = v
 	}
-	if err := s.audit.append(emergency.AuditClosure, a.RestorationID, a.Generation, detail, true); err != nil {
-		s.Stats.StateErrors.Add(1)
+	s.lifecycleLocked(emergency.AuditClosure, a.RestorationID, a.Generation, detail)
+	if err := s.durableLocked(); err != nil {
+		s.log.Error("restoration closed here but not yet written; retrying", "restoration_id", a.RestorationID, "error", err)
 	}
-	s.saveLocked()
 	s.Stats.RestorationsClosed.Add(1)
 	s.Stats.ConnectionsClosedAt.Add(int64(n))
 	s.log.Warn("restoration path closed; new connections go through Sentry", "restoration_id", a.RestorationID, "generation", a.Generation, "cause", cause, "connections_closed", n)
@@ -741,8 +871,8 @@ func (s *Server) closeLocked(cause string, extra map[string]any) string {
 }
 
 func (s *Server) saveLocked() error {
-	if err := saveState(s.statePath, s.state); err != nil {
-		s.Stats.StateErrors.Add(1)
+	s.stateDirty = true
+	if err := s.durableLocked(); err != nil {
 		s.log.Error("persist front door state", "error", err)
 		return err
 	}

@@ -132,6 +132,8 @@ func writeErr(w http.ResponseWriter, err error) {
 		code, kind = http.StatusForbidden, "refused"
 	case errors.Is(err, ErrConflict):
 		code, kind = http.StatusConflict, "conflict"
+	case errors.Is(err, ErrPending):
+		code, kind = http.StatusServiceUnavailable, "pending"
 	}
 	writeJSON(w, code, map[string]string{"error": kind, "message": err.Error()})
 }
@@ -162,6 +164,9 @@ type Status struct {
 	AuditHeadSeq   uint64              `json:"audit_head_seq"`
 	AuditHeadHash  string              `json:"audit_head_sha256"`
 	AuditErrors    int64               `json:"audit_errors"`
+	// StatePending: restoration state or lifecycle audit entries are held
+	// in memory because writing them failed; they are retried each second.
+	StatePending bool `json:"state_pending,omitempty"`
 }
 
 // ActiveStatus describes an open restoration.
@@ -204,6 +209,7 @@ func (s *Server) Status(ctx context.Context, probe bool) Status {
 		st.Active = &ActiveStatus{RestorationID: a.RestorationID, Generation: a.Generation, Destination: a.Destination, ExpiresAt: a.ExpiresAt, Connections: len(s.conns), OperatorKeyID: a.KeyID}
 	}
 	st.RetiredThrough = s.state.RetiredThrough
+	st.StatePending = s.pendingLocked()
 	now := time.Now()
 	for _, b := range s.backends {
 		st.Gateways = append(st.Gateways, GatewayStatus{Name: b.Name, Addr: b.Addr, Weight: b.Weight, Connections: b.conns.Load(), Down: b.failing || now.Before(b.downUntil), LastError: b.lastError})

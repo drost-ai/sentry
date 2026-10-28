@@ -89,6 +89,13 @@ func loadState(path string) (persisted, error) {
 	return p, nil
 }
 
+// writeState and auditWrite are the front door's two writes to disk; tests
+// replace them to fail on demand.
+var (
+	writeState = saveState
+	auditWrite = func(f *os.File, b []byte) (int, error) { return f.Write(b) }
+)
+
 func writeFileSync(path string, data []byte) error {
 	tmp := path + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
@@ -131,6 +138,7 @@ func saveState(path string, p persisted) error {
 type auditLog struct {
 	mu       sync.Mutex
 	f        *os.File
+	size     int64 // bytes of complete entries; a failed append is cut back to it
 	signer   *emergency.Signer
 	inst     string
 	target   string
@@ -139,6 +147,55 @@ type auditLog struct {
 	dirty    bool
 	errors   int64
 	recovery string
+	// marks is the restoration lifecycle the log held when it was opened.
+	marks auditMarks
+}
+
+// auditMarks summarizes the restoration lifecycle an audit log records:
+// the activations it accepted, the highest generation a retirement or
+// closure ended, and the closures with their receipts. The lifecycle
+// entries are synced before the state file is written, so at a restart
+// they show a retirement whose state write failed (and an activation whose
+// own entry never made it to disk, which therefore never opened).
+type auditMarks struct {
+	accepted       map[string]uint64 // restoration ID -> generation
+	retiredThrough uint64
+	closures       map[string]auditClosure
+}
+
+type auditClosure struct {
+	generation uint64
+	receipt    string
+}
+
+func readMarks(lines [][]byte) auditMarks {
+	m := auditMarks{accepted: map[string]uint64{}, closures: map[string]auditClosure{}}
+	for _, line := range lines {
+		if !bytes.Contains(line, []byte(`_accepted"`)) && !bytes.Contains(line, []byte(`"closure"`)) {
+			continue
+		}
+		var e struct {
+			Kind          string `json:"kind"`
+			RestorationID string `json:"restoration_id"`
+			Generation    uint64 `json:"generation"`
+			Detail        struct {
+				Receipt string `json:"receipt"`
+			} `json:"detail"`
+		}
+		if json.Unmarshal(line, &e) != nil {
+			continue
+		}
+		switch e.Kind {
+		case emergency.AuditActivationAccepted:
+			m.accepted[e.RestorationID] = e.Generation
+		case emergency.AuditRetirementAccepted:
+			m.retiredThrough = max(m.retiredThrough, e.Generation)
+		case emergency.AuditClosure:
+			m.retiredThrough = max(m.retiredThrough, e.Generation)
+			m.closures[e.RestorationID] = auditClosure{e.Generation, e.Detail.Receipt}
+		}
+	}
+	return m
 }
 
 func openAudit(path string, signer *emergency.Signer, inst, target string) (*auditLog, error) {
@@ -167,8 +224,10 @@ func openAudit(path string, signer *emergency.Signer, inst, target string) (*aud
 		f.Close()
 		return nil, err
 	}
+	a.size = int64(end)
+	var lines [][]byte
 	if end > 0 {
-		lines := bytes.Split(bytes.TrimSuffix(data, []byte("\n")), []byte("\n"))
+		lines = bytes.Split(bytes.TrimSuffix(data, []byte("\n")), []byte("\n"))
 		last := lines[len(lines)-1]
 		var e emergency.AuditEntry
 		if err := json.Unmarshal(last, &e); err != nil {
@@ -177,6 +236,7 @@ func openAudit(path string, signer *emergency.Signer, inst, target string) (*aud
 		}
 		a.seq, a.prev = e.Seq, emergency.LineSHA256(last)
 	}
+	a.marks = readMarks(lines)
 	return a, nil
 }
 
@@ -197,11 +257,16 @@ func (a *auditLog) append(kind, restorationID string, generation uint64, detail 
 	if err != nil {
 		return err
 	}
-	if _, err := a.f.Write(append(line, '\n')); err != nil {
+	if _, err := auditWrite(a.f, append(line, '\n')); err != nil {
+		// Cut a partial entry so the chain continues from the last
+		// complete one.
+		a.f.Truncate(a.size)
+		a.f.Seek(a.size, io.SeekStart)
 		a.errors++
 		return err
 	}
 	a.seq, a.prev = e.Seq, emergency.LineSHA256(line)
+	a.size += int64(len(line) + 1)
 	if sync {
 		a.dirty = false
 		if err := a.f.Sync(); err != nil {

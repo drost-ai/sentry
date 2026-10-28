@@ -128,8 +128,27 @@ The E02 rules carry over unchanged:
   and the `activation_accepted` audit entry are synced before the first
   connection is routed; if either write fails the path stays closed.
   Closing: routing stops and established restoration connections are
-  closed first (fail closed), then the retired generation, the receipt
-  and the `closure` entry are persisted.
+  closed first (fail closed), then the `retirement_accepted` and
+  `closure` audit entries are synced, then the state file with the
+  retired generation and the receipt.
+- **Acknowledgement.** A retirement returns its receipt only after both
+  writes succeeded. If either failed, the path is closed on the running
+  front door but the answer is `503 pending`, without a receipt;
+  `status` shows `state_pending`. The front door retries the writes every
+  second, and the same retirement, repeated, returns the receipt once
+  they are on disk (`drostctl emergency end` keeps the signed retirement
+  for that). An expiry that cannot be written closes the path the same
+  way and is written by the retry.
+- **Restart rule.** At start an activation in the state file resumes only
+  if the audit log holds its `activation_accepted` entry and no
+  `retirement_accepted` or `closure` at or above its generation. So a
+  retirement whose audit entries were written but whose state write
+  failed stays closed after a restart: its closure is restored from the
+  audit log (or recorded then) and its receipt is served again. An
+  activation whose acceptance never reached the audit log was refused and
+  does not open (`activation_refused` with `at_start`). A retirement of
+  which neither write reached the disk was never acknowledged, and a
+  restart resumes that restoration until the operator repeats it.
 - **Expiry.** At `expires_at` the path closes with cause `expired`. An
   activation found in the state file at start resumes until its expiry,
   or, if it expired while the front door was stopped, is closed at once
@@ -152,9 +171,9 @@ retirements are signed; reads hold no secret.
 
 | Request | Effect |
 | --- | --- |
-| `GET /v1/status[?probe=1]` | `drost.sentry.frontdoor-status.v1`: mode (`sentry` or `restoration`), the open restoration, `retired_through`, the receipt public key, gateways (weights, connections, last dial error), the destination (with `probe=1`: the certificate it presents and whether its client authentication holds), counters, audit head |
+| `GET /v1/status[?probe=1]` | `drost.sentry.frontdoor-status.v1`: mode (`sentry` or `restoration`), the open restoration, `retired_through`, the receipt public key, gateways (weights, connections, last dial error), the destination (with `probe=1`: the certificate it presents and whether its client authentication holds), counters, audit head, `state_pending` |
 | `POST /v1/activations` `{"activation": …}` | 200 opened (or already open with this token), 403 refused with the reason, 409 another restoration is open |
-| `POST /v1/retirements` `{"retirement": …}` | 200 with the closure receipt, 403 refused |
+| `POST /v1/retirements` `{"retirement": …}` | 200 with the closure receipt, 403 refused, 503 `pending` (closed here, not yet on disk: repeat it) |
 | `GET /v1/receipts/{restoration_id}` | The stored receipt |
 | `GET /v1/audit?after_seq=N&limit=M` | Audit lines as strings, byte-exact |
 | `GET /metrics` | Prometheus text; labels are configured gateway names only |
