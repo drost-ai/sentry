@@ -356,6 +356,9 @@ func printCustomerStatus(w io.Writer, st *localctl.InstallStatus) {
 	if i.ProfileRelease != "" {
 		fmt.Fprintf(w, "  the profile names release %s (not prepared)\n", i.ProfileRelease)
 	}
+	if h := i.HostSupport; h != nil {
+		fmt.Fprintf(w, "host support: %s (%s)\n", h.Level, h.Statement)
+	}
 	t := st.Traffic
 	fmt.Fprintf(w, "traffic: clients %s; front door %s; %d connections to the gateway, %d without a route; application %s\n", t.ClientsConnect, t.FrontDoorMode, t.ConnectionsToGW, t.Unavailable, t.ApplicationAnswers)
 	if len(t.OriginPublished) > 0 {

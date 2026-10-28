@@ -151,7 +151,9 @@ natively, inside the frozen [Docker Engine and Compose ranges](#platforms).
 A platform/version/distribution combination is claimed as supported only
 after a recorded run on it; an eligible combination without a run is
 reported as `eligible, unqualified`, and an ineligible one is refused
-before any change.
+before any change. What this release's runs actually cover, per platform and
+exact host tuple (built, development-tested, builder- or
+customer-qualified), is the [support matrix](support-matrix.md).
 
 Every run is labeled with its [host class](#host-classes):
 

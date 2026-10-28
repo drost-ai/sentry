@@ -10,7 +10,8 @@
       "application": "gitea",
       "release": "28.1.0",
       "image": "docker.io/gitea/gitea:28.1.0-rootless@sha256:b1a90409ae9afcd5a5725404c3639da7245248848b99e35332968891290b953e",
-      "platforms": ["linux/amd64", "linux/arm64"]
+      "platforms": ["linux/amd64"],
+      "evidence": "builder_qualified on linux/amd64 (Ubuntu 22.04.3, Docker 27.3.1, Compose 2.24.2); linux/arm64 built and development-tested only; independent acceptance pending"
     }
   ],
   "service_port": 3000,

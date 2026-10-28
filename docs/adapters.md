@@ -13,13 +13,16 @@ lists the catalog of the release you run.
 
 | Adapter | Kind | Owner | Qualified with | Application settings you make |
 | --- | --- | --- | --- | --- |
-| `gitea@1` | application | Drost Sentry preview qualification | Gitea 28.1.0 rootless (`docker.io/gitea/gitea:28.1.0-rootless@sha256:b1a90409…953e`), linux/amd64 and linux/arm64; service port 3000, health `/api/healthz` | `ROOT_URL` = `https://<hostname>[:<client port>]/`; `COOKIE_SECURE` true |
-| `ntfy@1` | application | Drost Sentry preview qualification | ntfy v2.30.0 (`docker.io/binwiederhier/ntfy:v2.30.0@sha256:8563a39d…23f0`), linux/amd64 and linux/arm64; service port 8080, health `/v1/health`; JSON, server-sent event and WebSocket subscriptions | `NTFY_BASE_URL` = `https://<hostname>[:<client port>]` |
+| `gitea@1` | application | Drost Sentry preview qualification | Gitea 28.1.0 rootless (`docker.io/gitea/gitea:28.1.0-rootless@sha256:b1a90409…953e`) on linux/amd64, builder-qualified on the tuple in the [support matrix](support-matrix.md) (linux/arm64: built and development-tested only, not qualified); service port 3000, health `/api/healthz` | `ROOT_URL` = `https://<hostname>[:<client port>]/`; `COOKIE_SECURE` true |
+| `ntfy@1` | application | Drost Sentry preview qualification | ntfy v2.30.0 (`docker.io/binwiederhier/ntfy:v2.30.0@sha256:8563a39d…23f0`) on linux/amd64, builder-qualified on the tuple in the [support matrix](support-matrix.md) (linux/arm64: built and development-tested only, not qualified); service port 8080, health `/v1/health`; JSON, server-sent event and WebSocket subscriptions | `NTFY_BASE_URL` = `https://<hostname>[:<client port>]` |
 | `generic-http@1` | application | Drost Sentry | Not qualified with any application: one catch-all route; replace the profile's `target` section with your routes, protected routes and samples | Links, redirects and cookies use the client hostname and `https` |
 | `reference-frontdoor@1` | edge | Drost Sentry | The release's own front door and restoration path | — (privileges: publishes the client port on the declared address and the control port on loopback, joins the application network for the restoration path only, owns the edge network, runs unprivileged with a read-only root file system) |
 
-"Qualified with" names the exact application release, image and platforms
-a recorded qualification run exercised (see the qualification report).
+"Qualified with" names the exact application release, image and platform
+a recorded qualification run exercised, and at which level (each
+adapter's `qualified[].evidence`; the exact host tuples are in the
+[support matrix](support-matrix.md)). No combination is
+customer-qualified yet: the runs are the builder's.
 Other versions of the same application are expected to work when their
 HTTP behavior is the same, but are not qualified; `install verify` is the
 check on your installation.

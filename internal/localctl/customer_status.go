@@ -15,6 +15,7 @@ import (
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/discovery"
 	"github.com/drost-ai/sentry/internal/emergency"
+	"github.com/drost-ai/sentry/internal/preview"
 )
 
 // StatusFormat identifies a customer installation status report.
@@ -54,6 +55,9 @@ type StatusInstall struct {
 	ProfileDrift   bool     `json:"profile_drift"`
 	ArtifactDrift  []string `json:"artifact_drift"`
 	UnknownStep    string   `json:"interrupted_step,omitempty"`
+	// HostSupport is the host's place in the release's support matrix
+	// (built, eligible, development-tested or qualified on this tuple).
+	HostSupport *preview.HostSupport `json:"host_support,omitempty"`
 }
 
 // StatusTraffic is the application path.
@@ -141,6 +145,9 @@ func CustomerStatus(p *Profile) (*InstallStatus, error) {
 		return nil, err
 	}
 	st.Install = StatusInstall{Name: p.Installation, Phase: cp.Phase, ProfileRevision: p.Customer.Revision, ProfileOwner: p.Customer.Owner, PlanDigest: cp.PlanDigest, ArtifactDrift: []string{}}
+	if e, err := discovery.HostEligibility(context.Background()); err == nil {
+		st.Install.HostSupport = e.Support
+	}
 	if s := cp.unknownOutcome(); s != nil {
 		st.Install.UnknownStep = s.Operation + "/" + s.Name
 		st.Problems = append(st.Problems, "step "+st.Install.UnknownStep+" has no recorded outcome: run the same command again")

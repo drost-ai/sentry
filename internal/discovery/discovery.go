@@ -71,10 +71,14 @@ type Eligibility struct {
 	Platform        string   `json:"platform"`
 	Status          string   `json:"status"` // eligible_unqualified | development_only | ineligible
 	Reasons         []string `json:"reasons"`
+	// Support places the host in the release's support matrix: built,
+	// eligible, development-tested or qualified on this exact tuple.
+	Support *preview.HostSupport `json:"support,omitempty"`
 }
 
-// Eligibility statuses. A combination is "qualified" only in the
-// qualification report, after a recorded run; discovery never claims it.
+// Eligibility statuses: whether the host meets the contract. What evidence
+// covers it is Eligibility.Support, from the release's support matrix: a
+// combination is qualified only on a tuple a recorded run used.
 const (
 	StatusEligibleUnqualified = "eligible_unqualified"
 	StatusDevelopmentOnly     = "development_only"
@@ -204,6 +208,17 @@ func DockerRunner(ctx context.Context, args ...string) ([]byte, error) {
 		return out, fmt.Errorf("docker %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
 	}
 	return out, nil
+}
+
+// HostEligibility inspects the engine and places the host against the
+// contract and the support matrix, without looking at projects.
+func HostEligibility(ctx context.Context) (*Eligibility, error) {
+	r := &Report{Format: Format, At: time.Now().UTC(), Diagnostics: []Diagnostic{}}
+	if err := r.inspectHost(ctx, DockerRunner); err != nil {
+		return nil, err
+	}
+	r.evaluate()
+	return &r.Eligibility, nil
 }
 
 // Discover inspects the host. It returns an error only when the Docker
@@ -438,7 +453,12 @@ func (r *Report) evaluate() {
 		ineligible("capacity.disk", fmt.Sprintf("%.1f GiB free under %s; the preview needs %d", h.FreeDiskGiB, h.DockerRootDir, capa.MinFreeDiskGiB), "Free disk space or move the Docker root")
 	}
 	if e.Status == StatusEligibleUnqualified {
-		r.add("info", "platform.eligible", "host", fmt.Sprintf("%s, Docker %s, Compose %s on a %s: eligible; a combination is qualified only by a recorded run (docs/qualification)", e.Platform, h.DockerVersion, h.ComposeVersion, h.HostClass), "")
+		r.add("info", "platform.eligible", "host", fmt.Sprintf("%s, Docker %s, Compose %s on a %s: meets the preview contract", e.Platform, h.DockerVersion, h.ComposeVersion, h.HostClass), "")
+	}
+	if m, err := preview.LoadSupport(); err == nil {
+		s := m.ForHost(e.Platform, h.OperatingSys, h.DockerVersion, h.ComposeVersion, h.HostClass, e.Status == StatusEligibleUnqualified)
+		e.Support = &s
+		r.add("info", "platform.support", "host", "support: "+s.Statement+" (docs/support-matrix.md)", "")
 	}
 	r.Eligibility = e
 }

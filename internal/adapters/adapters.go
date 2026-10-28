@@ -56,12 +56,15 @@ type Adapter struct {
 	digest string
 }
 
-// Qualified is a combination the adapter was qualified with.
+// Qualified is a combination the adapter was qualified with: Platforms
+// lists only platforms a recorded run qualified it on, and Evidence says
+// at which level of the support matrix (docs/support-matrix.md).
 type Qualified struct {
 	Application string   `json:"application"`
 	Release     string   `json:"release"`
 	Image       string   `json:"image"`
 	Platforms   []string `json:"platforms"`
+	Evidence    string   `json:"evidence,omitempty"`
 }
 
 // TargetPreset is the target configuration an application adapter

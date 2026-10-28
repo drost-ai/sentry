@@ -45,6 +45,33 @@ func TestApplicationAdaptersMatchThePreviewContract(t *testing.T) {
 	}
 }
 
+// CPR-06: an adapter claims qualification only on platforms the release's
+// support matrix qualifies (builder or customer), never on one that is
+// only built or development-tested.
+func TestAdapterQualificationMatchesTheSupportMatrix(t *testing.T) {
+	m, err := preview.LoadSupport()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range []string{"gitea@1", "ntfy@1", "reference-frontdoor@1"} {
+		a, err := Lookup(ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, q := range a.Qualified {
+			if q.Evidence == "" {
+				t.Errorf("%s: no evidence level", ref)
+			}
+			for _, pl := range q.Platforms {
+				ps, ok := m.Platform(strings.ReplaceAll(pl, "/", "-"))
+				if !ok || ps.Qualification == "none" {
+					t.Errorf("%s claims %s, which the support matrix does not qualify", ref, pl)
+				}
+			}
+		}
+	}
+}
+
 func TestLookupRefusesUnknownVersions(t *testing.T) {
 	if _, err := Lookup("gitea@2"); !errors.Is(err, ErrUnknown) {
 		t.Fatalf("gitea@2: %v", err)

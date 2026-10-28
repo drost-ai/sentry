@@ -10,7 +10,8 @@
       "application": "ntfy",
       "release": "2.30.0",
       "image": "docker.io/binwiederhier/ntfy:v2.30.0@sha256:8563a39da2f5a47360618b2ab9200239c76b37f4145f6d627d9ab4368abd23f0",
-      "platforms": ["linux/amd64", "linux/arm64"]
+      "platforms": ["linux/amd64"],
+      "evidence": "builder_qualified on linux/amd64 (Ubuntu 22.04.3, Docker 27.3.1, Compose 2.24.2); linux/arm64 built and development-tested only; independent acceptance pending"
     }
   ],
   "service_port": 8080,

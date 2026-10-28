@@ -50,6 +50,9 @@ func printDiscovery(w io.Writer, r *discovery.Report, project string) {
 		fmt.Fprintf(w, ", %.1f GiB free", h.FreeDiskGiB)
 	}
 	fmt.Fprintf(w, "\neligibility (contract %s): %s\n", r.Eligibility.ContractVersion, r.Eligibility.Status)
+	if sup := r.Eligibility.Support; sup != nil {
+		fmt.Fprintf(w, "support: %s (%s)\n", sup.Level, sup.Statement)
+	}
 	for _, p := range r.Projects {
 		if project != "" && p.Name != project {
 			continue

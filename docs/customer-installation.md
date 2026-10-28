@@ -17,11 +17,18 @@ pre-staged restoration path lets you serve clients if Sentry fails.
 
 ## Before you start
 
-**Host.** Linux with Docker Engine 27.3.1 or later (below 30) and Compose
-v2.24.2 or later (below 3), linux/amd64 (primary) or linux/arm64; at
-least 2 CPUs, 4 GiB memory and 20 GiB free disk for Sentry and its state,
-beyond what your application needs. Docker Desktop and emulated platforms
-run for development only and never back a support claim.
+**Host.** Eligible: Linux with Docker Engine 27.3.1 or later (below 30)
+and Compose v2.24.2 or later (below 3), linux/amd64 (primary) or
+linux/arm64; at least 2 CPUs, 4 GiB memory and 20 GiB free disk for
+Sentry and its state, beyond what your application needs. Eligible is not
+tested: the only combination this release was qualified on (by the
+builder) is linux/amd64, Ubuntu 22.04.3, Docker Engine 27.3.1, Compose
+2.24.2. linux/arm64 is built but not qualified on any Linux host, and
+other eligible versions and distributions are unqualified until a
+recorded run covers them; see the [support matrix](support-matrix.md).
+`drostctl discover` reports where your host stands. Docker Desktop and
+emulated platforms run for development only and never back a support
+claim.
 
 **Your application.** One Compose project with one HTTP service that
 listens in plaintext on its Compose network (Sentry must be the first TLS
@@ -73,8 +80,10 @@ drostctl discover -project YOUR_COMPOSE_PROJECT -json
 ```
 
 Read-only. It reports the host (Docker and Compose versions, host class,
-architecture, capacity), whether the platform is
-`eligible_unqualified`, `development_only` or `ineligible`, your project's
+architecture, capacity), whether the host meets the contract
+(`eligible_unqualified`, `development_only` or `ineligible`), where it
+stands in the [support matrix](support-matrix.md) (`support`: the tested
+tuple it matches, or eligible and unqualified), your project's
 services, networks and published ports, any existing Sentry installation,
 and diagnostics with a code, a message and a repair. Fix every
 `unsupported` or `error` diagnostic first; there is no fallback topology.
