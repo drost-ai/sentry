@@ -229,6 +229,18 @@ func capability(m map[string]any, id string) map[string]any {
 	panic("no capability " + id)
 }
 
+// The capture-failure choices are exactly the gateway's policies.
+func TestCapturePolicyValuesAreTheGatewayPolicies(t *testing.T) {
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{contract.CaptureAvailabilityPreferred, contract.CaptureEvidenceRequired}
+	if strings.Join(c.CapturePolicy.Values, ",") != strings.Join(want, ",") {
+		t.Fatalf("capture policy values %v, want %v", c.CapturePolicy.Values, want)
+	}
+}
+
 func TestVersionRanges(t *testing.T) {
 	c, err := Load()
 	if err != nil {

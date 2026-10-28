@@ -185,7 +185,7 @@
   ],
   "capture_policy": {
     "required_choice": true,
-    "values": ["availability_preferred", "capture_required"],
+    "values": ["availability_preferred", "evidence_required"],
     "note": "The operator chooses the gateway capture-failure policy explicitly in the profile. Neither value activates the restoration path; emergency restoration is a separate operator action"
   },
   "ownership": [

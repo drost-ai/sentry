@@ -325,7 +325,7 @@ TLS terminates at sentry-gateway (normal path) and sentry-restoration (operator 
 | `archive-local` | preview | installation | Same-host archive directory; not off-host |
 | `archive-s3` | unqualified | customer | E03 SC-17 gate |
 
-Capture-failure policy: one of `availability_preferred` or `capture_required`, chosen explicitly. The operator chooses the gateway capture-failure policy explicitly in the profile. Neither value activates the restoration path; emergency restoration is a separate operator action.
+Capture-failure policy: one of `availability_preferred` or `evidence_required`, chosen explicitly. The operator chooses the gateway capture-failure policy explicitly in the profile. Neither value activates the restoration path; emergency restoration is a separate operator action.
 
 ### Ownership
 
@@ -403,5 +403,11 @@ Run classes `independent`, `builder_rehearsal`; phase kinds `active_human`, `aut
 
 ## Amendments
 
-None. An amendment is added here with its date, reason and the evidence
-that prompted it; it never silently changes a frozen budget or claim.
+An amendment is added here with its date, reason and the evidence that
+prompted it; it never silently changes a frozen budget or claim.
+
+- **2026-10-28 (before any measurement).** The second capture-failure
+  policy value was written as `capture_required`; the gateway's existing
+  policy is named `evidence_required`. The value is corrected to the
+  existing name and a test now ties the contract's values to the gateway's
+  constants. No claim, scope or budget changed.
