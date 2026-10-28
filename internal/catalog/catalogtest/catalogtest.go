@@ -95,7 +95,7 @@ func pointOperations(t *testing.T, f Factory) {
 	if _, ok := get(t, b, "b", "k"); ok {
 		t.Fatal("deleted key still present")
 	}
-	if d := b.Describe(); d.Kind == "" || d.Isolation == "" {
+	if d := b.Describe(); d.Kind == "" || d.Isolation == "" || d.Durability == "" {
 		t.Fatalf("description %+v", d)
 	}
 }

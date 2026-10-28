@@ -62,7 +62,12 @@ drostctl local verify -profile P
 
 - **PostgreSQL**: a native profile references your database by two DSN
   files, one for the runtime role and one for the schema owner. Use
-  `sslmode=verify-full` with your CA for a non-local server.
+  `sslmode=verify-full` with your CA for a non-local server. The server
+  must run with `fsync=on` and `full_page_writes=on` (start and
+  `preflight` refuse it otherwise). Sentry's sessions never commit
+  asynchronously: a `synchronous_commit=off` default for the role or the
+  database is overridden on its connections. Keep the WAL on storage that
+  honours flushes (on macOS, `wal_sync_method=fsync_writethrough`).
 - **S3 bucket**: reference your bucket with `region`, `bucket`, `prefix`
   and three role credentials. Sentry never creates, reconfigures or
   deletes buckets, keys or roles.

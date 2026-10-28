@@ -86,6 +86,7 @@ func Migrate(ctx context.Context, o MigrateOptions) (MigrationReport, error) {
 	if err != nil {
 		return rep, err
 	}
+	enforceDurable(cfg, nil)
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return rep, safeError("connect", err)

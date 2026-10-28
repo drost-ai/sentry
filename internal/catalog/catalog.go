@@ -34,6 +34,8 @@ type Description struct {
 	Version   string `json:"version"`   // library or server version
 	Isolation string `json:"isolation"` // read-write isolation
 	Location  string `json:"location"`  // path or host/database/schema, never credentials
+	// Durability says what a successful commit guarantees.
+	Durability string `json:"durability"`
 }
 
 // Tx is one transaction. Keys and values passed in are not retained after

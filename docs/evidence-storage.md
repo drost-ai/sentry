@@ -291,8 +291,15 @@ platform on a PostgreSQL 17 database:
   - If the lease connection drops (for example, on a database restart),
     writes pause until the lease is re-established with an unchanged
     generation (`TestDatabaseRestartPausesAndResumesTheOwner`).
-- **Durability domain.** A commit is as durable as the server's settings.
-  The tests run with `fsync=on`, `synchronous_commit=on` and, on macOS,
+- **Durability domain.** A commit returns only after the server flushed
+  its WAL: `synchronous_commit=off` from the DSN, role or database is
+  replaced by `on` on every connection, a transaction on a session that is
+  still asynchronous refuses to commit (`ErrAsyncCommit`), and a server
+  with `fsync=off` or `full_page_writes=off` is refused at open
+  (`TestDurableCommitOverridesRoleAndDatabaseSettings`,
+  `TestAsyncSessionRefusesToCommit`, `TestServerDurabilityPrerequisites`,
+  `TestLeadE03DurableCatalogRejectsOrOverridesAsyncCommit`). The tests run
+  with `fsync=on`, `synchronous_commit=on` and, on macOS,
   `wal_sync_method=fsync_writethrough`. Blob files stay on the platform
   host: a PostgreSQL catalog does not replicate them.
 - **Test harness.** `internal/pgtest` starts a real server for tests:

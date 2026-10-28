@@ -66,7 +66,7 @@ func Preflight(cfg *Config) PreflightReport {
 	case db == nil:
 		rep.Catalog = "bbolt (state directory " + cfg.Path(cfg.StateDir) + ")"
 	default:
-		rep.Catalog = db.Describe().Kind + " " + db.Describe().Location
+		rep.Catalog = db.Describe().Kind + " " + db.Describe().Location + "; " + db.Describe().Durability
 		if _, err := migrate.Entries(ctx, db); err != nil {
 			rep.Problems = append(rep.Problems, "catalog read: "+err.Error())
 		}

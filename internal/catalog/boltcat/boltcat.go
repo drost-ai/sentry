@@ -63,7 +63,7 @@ func (b *Backend) DB() *bbolt.DB { return b.db }
 
 // Describe reports the backend.
 func (b *Backend) Describe() catalog.Description {
-	return catalog.Description{Kind: "bbolt", Version: "go.etcd.io/bbolt v1.5.0", Isolation: "single writer (serial)", Location: b.path}
+	return catalog.Description{Kind: "bbolt", Version: "go.etcd.io/bbolt v1.5.0", Isolation: "single writer (serial)", Location: b.path, Durability: "file synced before a commit returns"}
 }
 
 // Close releases the file lock.

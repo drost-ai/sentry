@@ -256,9 +256,24 @@ The queue wait is published in delivery measurements.
   - A database whose schema version is newer than the binary, or whose
     applied migration checksum differs, is refused unchanged.
   - The runtime role cannot run migrations.
-- **Durability domain.** A PostgreSQL commit makes catalog rows as durable
-  as that server's configuration (`synchronous_commit=on`, `fsync=on`).
-  It does not replicate the platform host's blob files.
+- **Durability domain.** A PostgreSQL commit reported to Sentry has its
+  WAL flushed on the server, and producer receipts rely on it. The catalog
+  enforces this:
+  - Each connection's effective `synchronous_commit` is checked when it
+    opens, including after a reconnect. `off`, whether it comes from the
+    DSN, the role or the database, is replaced by `on`. `local`,
+    `remote_write`, `on` and `remote_apply` all wait for the local flush
+    and are kept.
+  - Every read-write transaction reads the setting with its owner check,
+    in the same round trip, and refuses to commit while it is `off`.
+  - Opening the catalog (start, `preflight`, migration tooling) refuses a
+    server running with `fsync=off` or `full_page_writes=off`.
+
+  The operator still owns the server's storage: a `wal_sync_method`
+  that does not flush the device cache (macOS without
+  `fsync_writethrough`), or a volume that acknowledges writes it has not
+  persisted, is outside what a session can check.
+  A PostgreSQL commit does not replicate the platform host's blob files.
   `durability.domain` names both: for example
   `catalog=postgresql,blobs=platform-host`.
 - **Availability.** PostgreSQL availability is separate from application

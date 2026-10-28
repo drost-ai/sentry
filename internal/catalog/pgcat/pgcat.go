@@ -14,6 +14,14 @@
 // transaction, so concurrent writers would mostly retry each other).
 // Read transactions run REPEATABLE READ READ ONLY on one snapshot.
 //
+// Durability: a successful commit is reported as locally durable (producer
+// receipts retire spool copies on it), so commits wait for the server's WAL
+// flush. Every connection's synchronous_commit=off, whether it comes from
+// the DSN, the role or the database, is replaced by on when the connection
+// opens; every read-write transaction reads the setting with its owner
+// check and refuses to commit while it is off; and Open refuses a server
+// running with fsync or full_page_writes off.
+//
 // Ownership: Open takes the installation's session advisory lock on a
 // dedicated connection and increments the owner generation. Every
 // read-write transaction reads the owner row FOR SHARE and refuses to
@@ -128,6 +136,62 @@ func parseConfig(dsn string, allowLocal bool) (*pgxpool.Config, string, error) {
 	return cfg, location, nil
 }
 
+// ErrAsyncCommit refuses a commit that would be acknowledged before its WAL
+// is flushed.
+var ErrAsyncCommit = errors.New("postgresql catalog: synchronous_commit is off on this connection; a commit would be reported durable before it is")
+
+// durableCommit makes conn's commits wait for the WAL flush: an effective
+// synchronous_commit of off is replaced by on for the session. The other
+// values (local, remote_write, on, remote_apply) all wait for the local
+// flush and are kept. It reports whether it replaced the setting.
+func durableCommit(ctx context.Context, conn *pgx.Conn) (bool, error) {
+	var v string
+	if err := conn.QueryRow(ctx, "SHOW synchronous_commit").Scan(&v); err != nil {
+		return false, safeError("durability", err)
+	}
+	if v != "off" {
+		return false, nil
+	}
+	if _, err := conn.Exec(ctx, "SET synchronous_commit TO on"); err != nil {
+		return true, safeError("durability", err)
+	}
+	if err := conn.QueryRow(ctx, "SHOW synchronous_commit").Scan(&v); err != nil {
+		return true, safeError("durability", err)
+	}
+	if v == "off" {
+		return true, ErrAsyncCommit
+	}
+	return true, nil
+}
+
+// enforceDurable applies durableCommit to every pooled connection as it
+// opens (including after a reconnect), logging once that it overrode a
+// configured setting.
+func enforceDurable(cfg *pgxpool.Config, log *slog.Logger) {
+	var once sync.Once
+	cfg.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		replaced, err := durableCommit(ctx, conn)
+		if replaced && log != nil {
+			once.Do(func() {
+				log.Warn("postgresql catalog: synchronous_commit=off (from the connection string, role or database) is replaced by on; catalog commits are reported durable only after the WAL flush")
+			})
+		}
+		return err
+	}
+}
+
+// checkServerDurability refuses a server whose commits are not crash-safe
+// whatever a session sets.
+func checkServerDurability(fsync, fullPageWrites string) error {
+	switch {
+	case fsync != "on":
+		return errors.New("postgresql catalog: the server runs with fsync=off, so a committed transaction can be lost in a crash; the catalog promises durable commits and refuses it (set fsync=on)")
+	case fullPageWrites != "on":
+		return errors.New("postgresql catalog: the server runs with full_page_writes=off, so a crash can leave torn pages; the catalog promises durable commits and refuses it (set full_page_writes=on)")
+	}
+	return nil
+}
+
 func isLoopback(host string) bool {
 	if host == "localhost" {
 		return true
@@ -196,6 +260,7 @@ func Open(ctx context.Context, o Options) (*Backend, error) {
 		o.Log = slog.Default()
 	}
 	b := &Backend{schema: o.Schema, quoted: quoteIdent(o.Schema), location: location + "/" + o.Schema, stop: make(chan struct{}), stopped: make(chan struct{}), log: o.Log}
+	enforceDurable(cfg, o.Log)
 	b.pool, err = pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, safeError("connect", err)
@@ -207,8 +272,12 @@ func Open(ctx context.Context, o Options) (*Backend, error) {
 		}
 		return nil, err
 	}
-	if err := b.pool.QueryRow(ctx, "SHOW server_version").Scan(&b.version); err != nil {
+	var fsync, fullPageWrites string
+	if err := b.pool.QueryRow(ctx, "SELECT current_setting('server_version'), current_setting('fsync'), current_setting('full_page_writes')").Scan(&b.version, &fsync, &fullPageWrites); err != nil {
 		return fail(safeError("connect", err))
+	}
+	if err := checkServerDurability(fsync, fullPageWrites); err != nil {
+		return fail(err)
 	}
 	if err := checkRuntimeRole(ctx, b.pool, o.Schema); err != nil {
 		return fail(err)
@@ -220,6 +289,10 @@ func Open(ctx context.Context, o Options) (*Backend, error) {
 	b.lockConn, err = pgx.ConnectConfig(ctx, cfg.ConnConfig)
 	if err != nil {
 		return fail(safeError("owner lease", err))
+	}
+	// The owner generation is committed on this connection.
+	if _, err := durableCommit(ctx, b.lockConn); err != nil {
+		return fail(err)
 	}
 	var got bool
 	if err := b.lockConn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", lockKey(o.Schema)).Scan(&got); err != nil {
@@ -273,6 +346,10 @@ func (b *Backend) reacquire(ctx context.Context) {
 	if err != nil {
 		return
 	}
+	if _, err := durableCommit(ctx, conn); err != nil {
+		conn.Close(ctx)
+		return
+	}
 	var got bool
 	var gen int64
 	if conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", lockKey(b.schema)).Scan(&got) != nil || !got {
@@ -307,7 +384,8 @@ func (b *Backend) Retries() int64 { return b.retries.Load() }
 
 // Describe reports the backend without credentials.
 func (b *Backend) Describe() catalog.Description {
-	return catalog.Description{Kind: "postgresql", Version: b.version, Isolation: "serializable (whole-transaction retry; writes serialized in process)", Location: b.location}
+	return catalog.Description{Kind: "postgresql", Version: b.version, Isolation: "serializable (whole-transaction retry; writes serialized in process)", Location: b.location,
+		Durability: "WAL flushed before a commit returns (synchronous_commit off is refused or replaced; server fsync and full_page_writes on)"}
 }
 
 // Close releases the owner lease and the pool. It is idempotent.
@@ -375,7 +453,8 @@ func (b *Backend) attempt(ctx context.Context, fn func(catalog.Tx) error) error 
 	}
 	defer tx.Rollback(context.Background())
 	var gen int64
-	if err := tx.QueryRow(ctx, "SELECT generation FROM "+b.quoted+".catalog_owner WHERE id = 1 FOR SHARE").Scan(&gen); err != nil {
+	var commit string
+	if err := tx.QueryRow(ctx, "SELECT generation, current_setting('synchronous_commit') FROM "+b.quoted+".catalog_owner WHERE id = 1 FOR SHARE").Scan(&gen, &commit); err != nil {
 		if retryable(err) {
 			return err
 		}
@@ -384,6 +463,9 @@ func (b *Backend) attempt(ctx context.Context, fn func(catalog.Tx) error) error 
 	if gen != b.generation {
 		b.fenced.Store(true)
 		return catalog.ErrFenced
+	}
+	if commit == "off" {
+		return ErrAsyncCommit
 	}
 	t := &ptx{ctx: ctx, tx: tx, b: b, writable: true}
 	if err := fn(t); err != nil {
