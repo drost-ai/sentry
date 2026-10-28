@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -95,5 +97,76 @@ func TestMeterBoundsAndReport(t *testing.T) {
 	}
 	if (Prices{PutPer1000: 1}).Valid() == nil {
 		t.Fatal("incomplete prices accepted")
+	}
+}
+
+// SC-17 preparation (SL2-02): storage dominates. A write is admitted only
+// if the storage it adds, held to the end of the window, fits; the write
+// that would cross the ceiling is refused before it is counted or sent, and
+// a smaller one still fits.
+func TestMeterReservesStorageBeforeAdmission(t *testing.T) {
+	now := time.Date(2026, 10, 27, 12, 0, 0, 0, time.UTC)
+	// USD 0.73 per GB-month over 730 hours: USD 0.001 per GiB-hour. The
+	// cleanup reserve is 16 PUTs at USD 0.000005.
+	m := &Meter{Prices: Prices{PutPer1000: 0.005, GetPer1000: 0.0004, GBMonth: 0.73, KMSPer10000: 0.03, HoursInMonth: 730}, CeilingUSD: 0.0006, WindowEnd: now.Add(time.Hour), MaxRequests: 100, Now: func() time.Time { return now }}
+	put := func(n int64) error {
+		r := httptest.NewRequest("PUT", "http://fixture.invalid/q/run/seg/a.dsa", nil)
+		r.ContentLength = n
+		return m.admit("writer", r)
+	}
+	// 256 MiB for an hour: USD 0.00025 plus the PUT and the reserve.
+	if err := put(256 << 20); err != nil {
+		t.Fatal(err)
+	}
+	// Another 512 MiB would take the projection to USD 0.00075.
+	if err := put(512 << 20); !errors.Is(err, ErrCeiling) {
+		t.Fatalf("a write crossing the ceiling: %v", err)
+	}
+	if err := put(128 << 20); err != nil {
+		t.Fatalf("a write that fits: %v", err)
+	}
+	if got := m.estimate(now, ""); got > m.CeilingUSD {
+		t.Fatalf("admitted writes project USD %.6f over the USD %.6f ceiling", got, m.CeilingUSD)
+	}
+	// A write of unknown length cannot be reserved; in cleanup nothing is
+	// refused.
+	if err := put(-1); !errors.Is(err, ErrCeiling) || !strings.Contains(err.Error(), "unknown length") {
+		t.Fatalf("a write of unknown length: %v", err)
+	}
+	m.Cleanup()
+	if err := put(1 << 30); err != nil {
+		t.Fatalf("cleanup refused: %v", err)
+	}
+	if rep := m.Report(); rep.Requests[ClassPut] != 3 || rep.BytesPut != (256+128+1024)<<20 {
+		t.Fatalf("report %+v", rep)
+	}
+}
+
+// SC-17 preparation (SL2-02): concurrent writers cannot together overshoot
+// the ceiling: admission and reservation are one step.
+func TestMeterConcurrentAdmission(t *testing.T) {
+	now := time.Date(2026, 10, 27, 12, 0, 0, 0, time.UTC)
+	m := &Meter{Prices: Prices{PutPer1000: 0.005, GetPer1000: 0.0004, GBMonth: 0.73, KMSPer10000: 0.03, HoursInMonth: 730}, CeilingUSD: 0.002, WindowEnd: now.Add(time.Hour), MaxRequests: 10000, Now: func() time.Time { return now }}
+	var wg sync.WaitGroup
+	var admitted atomic.Int64
+	for i := 0; i < 64; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 16; j++ {
+				r := httptest.NewRequest("PUT", "http://fixture.invalid/q/run/seg/a.dsa", nil)
+				r.ContentLength = 64 << 20
+				if m.admit("writer", r) == nil {
+					admitted.Add(1)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	got := m.estimate(now, "") + cleanupReserve*m.Prices.PutPer1000/1000
+	// Each 64 MiB write projects USD 0.0000625 of storage plus USD 0.000005
+	// for its PUT.
+	if got > m.CeilingUSD || admitted.Load() == 0 || m.estimate(now, ClassPut)+64.0/1024*0.001+cleanupReserve*m.Prices.PutPer1000/1000 <= m.CeilingUSD {
+		t.Fatalf("%d admitted: projection USD %.6f against USD %.6f", admitted.Load(), got, m.CeilingUSD)
 	}
 }

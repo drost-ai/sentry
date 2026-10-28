@@ -121,9 +121,13 @@ func (m *Meter) cost(counts map[string]int, byteHours float64) float64 {
 }
 
 // estimate is the run's cost so far plus the storage of what is stored now
-// until the end of the window, with extra added to the request counts
+// until the end of the window, with a request of class extra added (m.mu
+// held).
+func (m *Meter) estimate(now time.Time, extra string) float64 { return m.estimateWith(now, extra, 0) }
+
+// estimateWith is estimate with a candidate request that stores extraBytes
 // (m.mu held).
-func (m *Meter) estimate(now time.Time, extra string) float64 {
+func (m *Meter) estimateWith(now time.Time, extra string, extraBytes int64) float64 {
 	counts := map[string]int{}
 	for k, v := range m.counts {
 		counts[k] = v
@@ -133,18 +137,34 @@ func (m *Meter) estimate(now time.Time, extra string) float64 {
 	}
 	projected := m.byteHours
 	if rest := m.WindowEnd.Sub(now); rest > 0 {
-		projected += float64(m.stored) * rest.Hours()
+		projected += float64(m.stored+extraBytes) * rest.Hours()
 	}
 	return m.cost(counts, projected)
 }
 
-// admit records a request of role, or refuses it.
+// stores is how many bytes a request adds to the run's storage: the body
+// of a PUT (an object or a multipart part), -1 when its length is unknown.
+func stores(r *http.Request, class string) int64 {
+	if class != ClassPut || r.Method != http.MethodPut {
+		return 0
+	}
+	return r.ContentLength
+}
+
+// admit records a request of role, or refuses it. The check and the
+// reservation are one critical section: a request is admitted only if the
+// estimate including it (its price, the storage it adds until the end of
+// the window, and the cleanup reserve) stays within the ceiling, and it is
+// then counted and its bytes reserved before it is sent. A request that
+// fails afterwards stays counted, and a retry is a new request: the
+// accounting errs high.
 func (m *Meter) admit(role string, r *http.Request) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := m.now()
 	m.accrue(now)
 	class := Classify(r)
+	bytes := stores(r, class)
 	total := 0
 	for _, n := range m.counts {
 		total += n
@@ -156,8 +176,10 @@ func (m *Meter) admit(role string, r *http.Request) error {
 			why = "the authorized run window has ended"
 		case m.MaxRequests > 0 && total >= m.MaxRequests:
 			why = fmt.Sprintf("the run's request cap (%d) is reached", m.MaxRequests)
-		case m.estimate(now, class)+cleanupReserve*m.Prices.PutPer1000/1000 > m.CeilingUSD:
-			why = fmt.Sprintf("the estimated cost would exceed the spend ceiling of USD %.2f", m.CeilingUSD)
+		case bytes < 0:
+			why = "a write of unknown length cannot be reserved against the ceiling"
+		case m.estimateWith(now, class, bytes)+cleanupReserve*m.Prices.PutPer1000/1000 > m.CeilingUSD:
+			why = fmt.Sprintf("the estimated cost would exceed the spend ceiling of USD %g", m.CeilingUSD)
 		}
 		if why != "" {
 			if len(m.refused) < 32 {
@@ -174,9 +196,9 @@ func (m *Meter) admit(role string, r *http.Request) error {
 		m.byRole[role] = map[string]int{}
 	}
 	m.byRole[role][class]++
-	if class == ClassPut && r.ContentLength > 0 && r.Method == http.MethodPut {
-		m.putBytes += r.ContentLength
-		m.stored += r.ContentLength
+	if bytes > 0 {
+		m.putBytes += bytes
+		m.stored += bytes
 	}
 	return nil
 }

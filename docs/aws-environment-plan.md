@@ -194,9 +194,18 @@ change over time:
 `--execute` refuses to start without all four. Every request of every role
 goes through the run's meter (`internal/awsqual`). The meter classifies
 it, counts it per role, and accrues stored byte-hours from the bytes put.
-Before sending a request, it estimates the run's cost: the requests so
-far, the storage so far, and the storage now held until the end of the
-window, plus a reserve of 16 LIST-class requests for cleanup.
+Before sending a request, it estimates the run's cost with the request
+included:
+- the requests so far plus this one;
+- the storage so far;
+- the storage now held, plus the bytes this request writes (a PUT or a
+  multipart part), until the end of the window;
+- a reserve of 16 LIST-class requests for cleanup.
+
+Admission and reservation are one step under one lock, so concurrent
+requests cannot together overshoot. A write of unknown length is refused.
+A request that fails after admission stays counted, and a retry is a new
+request: the accounting errs high.
 
 Unless the run is cleaning up, it refuses the request when:
 - that estimate would exceed the authorized spend ceiling;
