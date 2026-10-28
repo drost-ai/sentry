@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/metrics"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -649,9 +650,30 @@ func (p *patternReader) Read(b []byte) (int, error) {
 
 // TestLargeBodyStreamsWithBoundedMemory stages and reads back 192 MiB without
 // buffering it, sampling live heap usage throughout.
+// The measurement runs in its own test process, so nothing else in this
+// package's process allocates during it, and asserts on the live heap
+// (runtime/metrics /gc/heap/live:bytes, what a GC found reachable): a
+// streaming path retains little whatever the CPU contention. HeapInuse,
+// which also counts garbage a starved GC has not reclaimed yet, is logged
+// only. (Under full-suite load it once reached 62.7 MiB while the live
+// heap stayed small.)
 func TestLargeBodyStreamsWithBoundedMemory(t *testing.T) {
 	if testing.Short() {
 		t.Skip("large body")
+	}
+	if os.Getenv("SENTRY_STORE_MEMORY_PROCESS") != "1" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestLargeBodyStreamsWithBoundedMemory$", "-test.v", "-test.count=1")
+		cmd.Env = append(os.Environ(), "SENTRY_STORE_MEMORY_PROCESS=1")
+		out, err := cmd.CombinedOutput()
+		for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+			if strings.Contains(line, "MiB") || strings.Contains(line, "FAIL") || strings.Contains(line, "store_test.go") {
+				t.Log(strings.TrimSpace(line))
+			}
+		}
+		if err != nil {
+			t.Fatalf("isolated measurement: %v", err)
+		}
+		return
 	}
 	e := newEnv(t)
 	s := e.open(t, nil)
@@ -663,7 +685,12 @@ func TestLargeBodyStreamsWithBoundedMemory(t *testing.T) {
 	io.Copy(h, &patternReader{remaining: size})
 	sum := hex.EncodeToString(h.Sum(nil))
 
-	var peak atomic.Uint64
+	var peak, peakLive atomic.Uint64
+	live := func() uint64 {
+		m := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
+		metrics.Read(m)
+		return m[0].Value.Uint64()
+	}
 	stop := make(chan struct{})
 	go func() {
 		var ms runtime.MemStats
@@ -677,11 +704,15 @@ func TestLargeBodyStreamsWithBoundedMemory(t *testing.T) {
 			if ms.HeapInuse > peak.Load() {
 				peak.Store(ms.HeapInuse)
 			}
+			if l := live(); l > peakLive.Load() {
+				peakLive.Store(l)
+			}
 		}
 	}()
 	runtime.GC()
 	var base runtime.MemStats
 	runtime.ReadMemStats(&base)
+	baseLive := live()
 	start := time.Now()
 	if _, err := s.StageBlob(binding, epoch, 1, contract.PartRequestBody, sum, &patternReader{remaining: size}); err != nil {
 		t.Fatal(err)
@@ -706,10 +737,16 @@ func TestLargeBodyStreamsWithBoundedMemory(t *testing.T) {
 	if err != nil || n != size || !body.Verified() {
 		t.Fatalf("read back %d bytes: %v", n, err)
 	}
+	runtime.GC() // the last cycle's live heap covers the read path
+	if l := live(); l > peakLive.Load() {
+		peakLive.Store(l)
+	}
 	growth := int64(peak.Load()) - int64(base.HeapInuse)
-	t.Logf("192 MiB body: stage %v, verified read %v, peak heap growth %.1f MiB", stageTime.Round(time.Millisecond), readTime.Round(time.Millisecond), float64(growth)/(1<<20))
-	if growth > 32<<20 {
-		t.Fatalf("heap grew %d bytes", growth)
+	liveGrowth := int64(peakLive.Load()) - int64(baseLive)
+	t.Logf("192 MiB body: stage %v, verified read %v, peak live heap growth %.1f MiB (heap in use, garbage included: %.1f MiB)",
+		stageTime.Round(time.Millisecond), readTime.Round(time.Millisecond), float64(liveGrowth)/(1<<20), float64(growth)/(1<<20))
+	if liveGrowth > 32<<20 {
+		t.Fatalf("live heap grew %d bytes", liveGrowth)
 	}
 }
 
