@@ -21,18 +21,26 @@ restore ID). The executor sends the installed set's incarnation with each
 poll, the platform answers at once when it differs, and the executor
 installs a set of another incarnation whatever its revision: restoring one
 backup twice reuses revision numbers for different sets. Acknowledgments
-are fenced the same way:
-- A restore clears every executor's status, and only a poll recreates it.
-  An acknowledgment before the executor's first poll of the restored
-  history is refused with `stale_revision`. Without this, a pending
-  acknowledgment of the old history's set could count as one of the new.
-- An executor-ack v2 also names its set's incarnation, and another one is
-  `stale_revision`.
+are bound to the history the same way. An E03 executor acknowledges a set
+that carries `restore_incarnation` with executor-ack v2 naming it, with or
+without gateway membership. A restored platform accepts only such
+acknowledgments, naming its own history. Everything else is refused with
+`stale_revision`, whether or not the executor has polled since:
+- executor-ack v1, or v2 without the field (`reason`
+  `restore_incarnation_required`), for example a receipt delayed from
+  before the restore;
+- an acknowledgment naming another history (`other_recovery_history`).
 
-A pre-E03 executor does not name incarnations. When its first poll of a
-restored history claims exactly the current revision, the platform
-advances the set by one revision (same controls), so the executor installs
-it.
+A platform never restored accepts v1 and v2 as in E02, and refuses an
+acknowledgment naming a restored history.
+
+**Pre-E03 executors after a restore.** They cannot name a history, so a
+restored platform never counts their acknowledgments; the refusal says
+the executor must be upgraded. Upgrade the gateway to an E03 build. To
+limit enforcement of the discarded history meanwhile, when such an
+executor's first poll of the restored history claims exactly the current
+revision, the platform advances the set by one revision (same controls),
+so the executor installs it.
 
 ## Enforcement in the request path
 

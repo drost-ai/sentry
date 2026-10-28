@@ -477,9 +477,11 @@ func (e *Executor) ack(ctx context.Context, set contract.PolicySet, results []co
 	}
 	now := e.now()
 	ack := contract.ExecutorAck{Format: contract.FormatExecutorAck, Target: e.target, SetRevision: set.SetRevision, AppliedAt: now, GatewayClock: now, Results: results}
-	if set.MembershipGeneration > 0 {
+	if set.MembershipGeneration > 0 || set.Incarnation != "" {
 		// A target with gateway membership counts this executor's
-		// acknowledgment per instance and generation (executor-ack v2).
+		// acknowledgment per instance and generation, and a restored
+		// platform accepts only acknowledgments that name the set's
+		// recovery history (executor-ack v2).
 		inst := e.instance
 		ack.Format, ack.Instance, ack.MembershipGeneration = contract.FormatExecutorAckV2, &inst, set.MembershipGeneration
 		ack.TrustRule, ack.TrustRevision = e.trustRule, e.trustRev

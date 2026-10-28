@@ -93,6 +93,23 @@ func (s *Service) Dispatch(exec contract.Principal) (contract.PolicySet, error) 
 	return set, err
 }
 
+// boundToHistory refuses an acknowledgment that is not bound to the
+// platform's recovery history inc (the restore ID of its latest restore,
+// "" for a platform never restored).
+func boundToHistory(ack contract.ExecutorAck, inc string) error {
+	switch {
+	case inc == "" && ack.Incarnation == "":
+		return nil
+	case inc == "":
+		return contract.Errorf(contract.ErrStaleRevision, "acknowledgment is for a set of a restored recovery history (%s); this platform was never restored", ack.Incarnation).WithDetail("reason", "other_recovery_history")
+	case ack.Format != contract.FormatExecutorAckV2 || ack.Incarnation == "":
+		return contract.Errorf(contract.ErrStaleRevision, "the platform was restored (recovery history %s): acknowledgments must be executor-ack v2 naming restore_incarnation %q; an executor that cannot (before E03) must be upgraded", inc, inc).WithDetail("reason", "restore_incarnation_required")
+	case ack.Incarnation != inc:
+		return contract.Errorf(contract.ErrStaleRevision, "acknowledgment is for a set of another recovery history (%s); the platform continues %s", ack.Incarnation, inc).WithDetail("reason", "other_recovery_history")
+	}
+	return nil
+}
+
 // AckOutcome lists actions whose state changed because of an ack.
 type AckOutcome struct {
 	Applied  []string
@@ -126,20 +143,15 @@ func (s *Service) Ack(exec contract.Principal, ack contract.ExecutorAck) (AckOut
 			return err
 		}
 		// A set of another recovery history (one backup restored twice)
-		// may carry the same revision number with other content. A restore
-		// clears every executor's status and a set is handed out only after
-		// a poll records it, so an acknowledgment before that is of a set
-		// this history did not distribute; a v2 acknowledgment also names
-		// its set's incarnation.
-		inc := s.store.Incarnation()
-		var polled ExecutorStatus
-		if found, err := tx.Get(bucketExecutors, exec.PrincipalID, &polled); err != nil {
+		// may carry the same revision number with other content, so every
+		// acknowledgment to a restored platform must name the history of
+		// the set it acknowledges: executor-ack v2 with the set's
+		// restore_incarnation. An acknowledgment that cannot (executor-ack
+		// v1, or v2 without it: an executor before E03, or a receipt
+		// delayed from before the restore) is refused whether or not the
+		// executor has polled since, and so is one naming another history.
+		if err := boundToHistory(ack, s.store.Incarnation()); err != nil {
 			return err
-		} else if !found && inc != "" {
-			return contract.Errorf(contract.ErrStaleRevision, "executor %s has not fetched a policy set since restore %s; fetch the current set before acknowledging", exec.PrincipalID, inc)
-		}
-		if ack.Incarnation != "" && ack.Incarnation != inc {
-			return contract.Errorf(contract.ErrStaleRevision, "acknowledgment is for a set of another recovery history (%s); the platform continues %q", ack.Incarnation, inc)
 		}
 		if ack.SetRevision > current.Revision {
 			return contract.Errorf(contract.ErrConflict, "acknowledged set revision %d does not exist", ack.SetRevision)
@@ -154,8 +166,10 @@ func (s *Service) Ack(exec contract.Principal, ack contract.ExecutorAck) (AckOut
 			return contract.Errorf(contract.ErrConflict, "target %s has gateway membership; acknowledgments must be executor-ack v2", exec.Target)
 		case member && !isMember(m, exec.PrincipalID):
 			return contract.Errorf(contract.ErrConflict, "executor %s is not an eligible gateway of target %s (membership generation %d)", exec.PrincipalID, exec.Target, m.Generation)
-		case ack.Format == contract.FormatExecutorAckV2 && ack.MembershipGeneration != m.Generation:
+		case ack.Format == contract.FormatExecutorAckV2 && member && ack.MembershipGeneration != m.Generation:
 			return contract.Errorf(contract.ErrStaleRevision, "acknowledgment names membership generation %d; the current generation is %d", ack.MembershipGeneration, m.Generation)
+		case ack.Format == contract.FormatExecutorAckV2 && !member && ack.MembershipGeneration != 0:
+			return contract.Errorf(contract.ErrStaleRevision, "acknowledgment names membership generation %d; target %s has no gateway membership", ack.MembershipGeneration, exec.Target)
 		}
 		if ack.Instance != nil {
 			if err := fenceInstance(tx, exec.PrincipalID, *ack.Instance); err != nil {

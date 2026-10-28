@@ -127,6 +127,47 @@ func TestRepeatedRestoreKeepsHistoriesApart(t *testing.T) {
 	if _, r := events(t, env, ""); r.status != 200 {
 		t.Fatalf("events from the beginning: %d %s", r.status, r.body)
 	}
+	// The gateway's own acknowledgment, executor-ack v2 naming history B,
+	// was accepted.
+	gw := env.Principals["gw-1-executor"].PrincipalID
+	env.WaitFor("the gateway's acknowledgment of history B's set", 10*time.Second, func() bool {
+		for _, st := range env.Platform.Actions.Executors() {
+			if st.Principal == gw && st.AckedSet == revA && st.LastAck.After(env.Platform.Store.Now().Add(-time.Minute)) {
+				return true
+			}
+		}
+		return false
+	})
+	// SL2-01: delayed receipts that do not name history B are refused
+	// although the executor has polled history B: polling binds nothing.
+	inst := env.Gateway.Executor.Instance()
+	receipt := func(format, incarnation string) contract.ExecutorAck {
+		now := time.Now()
+		a := contract.ExecutorAck{Format: format, Target: "demo-web", SetRevision: revA, AppliedAt: now, GatewayClock: now, Results: []contract.PolicyApplyResult{}}
+		if format == contract.FormatExecutorAckV2 {
+			a.Instance, a.TrustRule, a.TrustRevision, a.Incarnation = &inst, contract.DirectTrustRule, 1, incarnation
+		}
+		return a
+	}
+	for _, c := range []struct {
+		name   string
+		ack    contract.ExecutorAck
+		reason string
+	}{
+		{"v1 (no history)", receipt(contract.FormatExecutorAck, ""), "restore_incarnation_required"},
+		{"v2 without a history", receipt(contract.FormatExecutorAckV2, ""), "restore_incarnation_required"},
+		{"v2 naming history A", receipt(contract.FormatExecutorAckV2, incA), "other_recovery_history"},
+	} {
+		r := do(t, env, env.Tokens["gw-1-executor"], "POST", "/v1/executor/acks", c.ack)
+		var body contract.ErrorBody
+		json.Unmarshal(r.body, &body)
+		if r.code() != contract.ErrStaleRevision || body.Error.Details["reason"] != c.reason {
+			t.Fatalf("delayed receipt %s after polling history B: %d %s", c.name, r.status, r.body)
+		}
+	}
+	if r := do(t, env, env.Tokens["gw-1-executor"], "POST", "/v1/executor/acks", receipt(contract.FormatExecutorAckV2, incB)); r.status/100 != 2 {
+		t.Fatalf("a receipt naming history B: %d %s", r.status, r.body)
+	}
 	// An executor that does not name incarnations (before E03), first
 	// polling this history with history A's revision, is given a new
 	// revision of this history's set, which it installs.
@@ -142,6 +183,13 @@ func TestRepeatedRestoreKeepsHistoriesApart(t *testing.T) {
 	}
 	if r := do(t, env, legacy.Token, "GET", fmt.Sprintf("/v1/executor/policy-set?after=%d&wait=0", revA+1), nil); r.status != 200 || !strings.Contains(string(r.body), fmt.Sprintf(`"set_revision":%d`, revA+1)) {
 		t.Fatalf("legacy executor's second poll: %d %s", r.status, r.body)
+	}
+	// Its acknowledgments cannot name the history, so a restored platform
+	// refuses them and says the executor must be upgraded.
+	at := time.Now()
+	r = do(t, env, legacy.Token, "POST", "/v1/executor/acks", contract.ExecutorAck{Format: contract.FormatExecutorAck, Target: "demo-web", SetRevision: revA + 1, AppliedAt: at, GatewayClock: at, Results: []contract.PolicyApplyResult{}})
+	if r.code() != contract.ErrStaleRevision || !strings.Contains(string(r.body), "upgraded") {
+		t.Fatalf("legacy executor's acknowledgment: %d %s", r.status, r.body)
 	}
 }
 

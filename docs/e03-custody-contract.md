@@ -886,8 +886,20 @@ in-place conversion.
       another history is `cursor_expired`.
     - Policy sets carry `restore_incarnation`, which the executor sends
       back as `incarnation` and v2 acknowledgments name.
-    - After a restore, an acknowledgment before the executor's first poll
-      is `stale_revision`.
+    - A restored platform accepts only executor-ack v2 naming its
+      `restore_incarnation`; E03 executors send v2 for every set that
+      carries one, with or without membership. Executor-ack v1, v2
+      without the field, or another history is `stale_revision`
+      (`reason` `restore_incarnation_required` or
+      `other_recovery_history`), whether or not the executor has polled.
+      Pre-E03 executors must be upgraded to be counted after a restore.
   - The AWS qualification runner is metered and bounded, and has pipeline,
     reconciliation, retention and preservation cases and a local
     rehearsal ([aws-environment-plan.md](aws-environment-plan.md)).
+- 2026-10-27 (SC-18 review e7b849f, corrections SL2-01 and SL2-02):
+  - SL2-01: acknowledgments to a restored platform must be executor-ack v2
+    naming its `restore_incarnation`; the earlier "executor has polled"
+    guard is removed. A v2 acknowledgment for a target without membership
+    names membership generation 0.
+  - SL2-02: the AWS runner's meter reserves an incoming write's storage,
+    to the end of the window, before admitting it.
