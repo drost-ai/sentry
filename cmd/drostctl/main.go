@@ -18,6 +18,7 @@ import (
 func main() {
 	cli.Main("drostctl", []cli.Command{
 		{Name: "local", Summary: "manage a local foundation from a profile (validate|plan|apply|start|stop|restart|status|verify|recover|restoration)", Run: local},
+		{Name: "agent", Summary: "onboard external agents: principals, standing grants, HTTP and MCP connection files (create|list|rotate|revoke|test)", Run: agentCmd},
 		{Name: "discover", Summary: "read-only discovery of the host and a Compose application (-project NAME [-json])", Run: discoverCmd},
 		{Name: "emergency", Summary: "operator emergency restoration through the independent front door (keygen|status|activate|end|audit)", Run: emergencyCmd},
 		{Name: "release", Summary: "verify a release against your trust policy and load its images (verify|load)", Run: releaseCmd},

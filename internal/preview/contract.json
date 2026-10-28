@@ -136,7 +136,7 @@
     {"id": "actions.workload_containment", "area": "actions", "scope": "unavailable", "platform_capability": "actions.workload_containment", "note": "E06"},
     {"id": "actions.interim_hold", "area": "actions", "scope": "unavailable", "platform_capability": "actions.interim_hold", "note": "No automatic hold while an agent investigates"},
     {"id": "api.http_public", "area": "api", "scope": "preview", "platform_capability": "api.events_cursor", "note": "Public HTTP API for evidence, events, assessments, previews, actions and verification"},
-    {"id": "api.mcp_stdio", "area": "api", "scope": "preview", "ticket": "CP-10", "platform_capability": "api.mcp", "pending": true, "note": "MCP stdio bridge over the public HTTP API, one configured principal per bridge process"},
+    {"id": "api.mcp_stdio", "area": "api", "scope": "preview", "ticket": "CP-10", "platform_capability": "api.mcp_stdio_bridge", "note": "MCP stdio bridge over the public HTTP API, one configured principal per bridge process"},
     {"id": "api.mcp_remote", "area": "api", "scope": "unavailable", "note": "A shared remotely reachable MCP service is not offered"},
     {"id": "telemetry.node_sensors", "area": "telemetry", "scope": "unavailable", "platform_capability": "evidence.kernel_process_flow_audit", "note": "Kernel, process, flow and audit sensors are E05"},
     {"id": "agents.ai_reasoning", "area": "agents", "scope": "unavailable", "platform_capability": "agents.ai_reasoning", "note": "Sentry contains no model, prompt or reasoning; agents are external principals and their judgment is evaluated in E07"}

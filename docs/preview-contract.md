@@ -270,7 +270,7 @@ Minimum 2 CPUs, 4096 MiB memory and 20 GiB free disk; recommended 4 CPUs and 819
 | `actions.gateway_request_deny` | preview | — | `actions.gateway_request_deny` | Expiring scoped deny under standing grants, verified by independent probes and the application-side effect |
 | `actions.source_predicate` | preview | — | `actions.source_predicate` | Source-scoped controls over front-door-asserted client identities |
 | `api.http_public` | preview | — | `api.events_cursor` | Public HTTP API for evidence, events, assessments, previews, actions and verification |
-| `api.mcp_stdio` | preview (pending CP-10) | CP-10 | `api.mcp` | MCP stdio bridge over the public HTTP API, one configured principal per bridge process |
+| `api.mcp_stdio` | preview | CP-10 | `api.mcp_stdio_bridge` | MCP stdio bridge over the public HTTP API, one configured principal per bridge process |
 | `deployment.local_evaluation_profiles` | evaluation | — | `deployment.compose_dev` | Existing drostctl local profiles (local-profile v1/v2, native and Compose, fixture application) stay supported for local evaluation and development |
 | `deployment.direct_tls_without_front_door` | evaluation | — | — | Clients connecting to the gateway directly have no pre-staged restoration path; local evaluation only |
 | `deployment.l7_proxy_in_front` | evaluation | — | `capture.trusted_l7_header` | One trusted L7 proxy in front of Sentry is exercised only with a local fixture; not part of the customer preview |

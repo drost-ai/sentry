@@ -156,7 +156,8 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `api.request_features` | api | implemented | Projected metadata features with approved route IDs and opaque target-scoped value handles. |
 | `api.raw_evidence` | api | implemented | Raw envelope and body retrieval require evidence.raw_read and are audited. |
 | `api.work_claims` | api | unavailable | Leased work claims are not implemented; clients consume the event journal. |
-| `api.mcp` | api | unavailable | No MCP transport in E01. |
+| `api.mcp` | api | unavailable | The platform serves no MCP endpoint (no remote MCP); agents use the client-side stdio bridge, api.mcp_stdio_bridge. |
+| `api.mcp_stdio_bridge` | api | implemented | E04: sentry-mcp, run by the agent's MCP client, maps the public API onto MCP tools for one configured reader or defender principal, advertising only what its grants allow; no administration, retention, shell or fetch tools (docs/agents-and-mcp.md). |
 | `api.metrics` | api | implemented | GET /v1/metrics (E04): the caller's health view as Prometheus text; any authenticated principal (use a reader without grants for monitoring); the only label is the component name, bounded by configuration. |
 | `identity.machine_tokens` | identity | implemented | Random 256-bit bearer tokens per principal, stored as SHA-256 digests; rotation and revocation persist across restart. |
 | `identity.oidc` | identity | unavailable | No browser/OIDC login in E01. |

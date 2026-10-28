@@ -44,7 +44,7 @@ const toolchain = "go1.27.3"
 
 // Binaries by artifact.
 var (
-	cliBinaries     = []string{"drostctl"}
+	cliBinaries     = []string{"drostctl", "sentry-mcp"}
 	runtimeBinaries = []string{"sentry-platform", "sentry-gateway"}
 	edgeBinaries    = []string{"sentry-frontdoor", "sentry-restoration"}
 )

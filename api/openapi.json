@@ -5613,7 +5613,7 @@
             "type": "string"
           },
           "token_hint": {
-            "pattern": "^sst_[a-z]{2,10}_[A-Za-z0-9_-]{4}$",
+            "pattern": "^sst_[a-z]{2,10}_([A-Za-z0-9_-]{4}|[*]{4})$",
             "type": "string"
           }
         },

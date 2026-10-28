@@ -49,6 +49,26 @@ read the reviewed module set from `deploy/dependencies/inventory.json` and
 refuse to package a binary that links anything else; each artifact carries
 the license and notice files of exactly the modules its binaries link.
 
+### MCP stdio bridge (E04 CP-10), `sentry-mcp` only
+
+Reviewed 2026-10-28 at these exact versions (archives from the Go module
+proxy; `internal/architecture.TestMCPBridgeBoundary` keeps them out of every
+other binary). Versions are the newest release at least two weeks old on
+that date.
+
+| Module | Version (published) | SPDX | Archive hash (`go.sum` h1) | Review |
+| --- | --- | --- | --- | --- |
+| `github.com/modelcontextprotocol/go-sdk` | v1.8.0 (2026-09-04) | Apache-2.0 AND MIT | `h1:KIvahhYqwtbeniWVPs3TcXEA7b8jEtwfBpOTAI+Urx4=` | The official MCP Go SDK. Its LICENSE states the project's transition: new and relicensed contributions under Apache-2.0, contributions not yet relicensed under MIT; both texts are in the file and ship with the binary. Documentation is CC-BY-4.0 and is not linked. Negotiates MCP 2026-07-28, 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05. |
+| `github.com/google/jsonschema-go` | v0.4.3 (2026-04-17) | MIT | `h1:/DBOLZTfDow7pe2GmaJNhltueGTtDKICi8V8p+DQPd0=` | Tool schema types and validation in the SDK. |
+| `github.com/segmentio/encoding` | v0.5.4 (2026-03-10) | MIT | `h1:OW1VRern8Nw6ITAtwSZ7Idrl3MXCFwXHPgqESYfvNt0=` | JSON codec used by the SDK. |
+| `github.com/segmentio/asm` | v1.1.3 (2021-12-08) | MIT | `h1:WM03sfUOENvvKexOLp+pCqgb/WDjsi7EK8gIsICtzhc=` | Required by segmentio/encoding (Go assembly, no cgo). |
+| `github.com/yosida95/uritemplate/v3` | v3.0.2 (2022-04-19) | BSD-3-Clause | `h1:Ed3Oyj9yrmi9087+NczuL5BwkIc4wvTb5zIM+UJPGz4=` | URI templates (MCP resources; the bridge offers none). |
+| `golang.org/x/oauth2` | v0.35.0 (2026-01-12) | BSD-3-Clause | `h1:Mv2mzuHuZuY2+bkyWXIHMfhNdJAdwW3FuWeCPYN5GVQ=` | Linked through the SDK's auth helpers; the stdio bridge performs no OAuth. |
+| `golang.org/x/time` | v0.15.0 (2026-02-11) | BSD-3-Clause | `h1:bbrp8t3bGUeFOx08pvsMYRTCVSMk89u4tKbNOZbp88U=` | Rate limiting inside the SDK. |
+
+The SDK's `go.mod` also lists golang-jwt, go-cmp and x/tools for its own
+auth, tests and tools; they are not compiled into `sentry-mcp`.
+
 bbolt and x/sys are linked into `sentry-platform` (catalog) and, from PF-05,
 `sentry-gateway` (producer spool index); `drostctl` and `sentry-fixture` must
 not link them. pgx and its dependencies are linked into `sentry-platform`

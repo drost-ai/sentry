@@ -51,17 +51,20 @@ var custodianCapabilities = map[string]bool{CapRetentionAdminister: true, CapEvi
 // Principal is an authenticated identity. Tokens are never stored or
 // returned after creation; only a non-secret hint is kept.
 type Principal struct {
-	PrincipalID string     `json:"principal_id" schema:"pattern=^pr_[a-z2-7]{26}$"`
-	Name        string     `json:"name" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
-	Role        string     `json:"role" schema:"enum=admin|producer|executor|reader|defender|custodian"`
-	Target      string     `json:"target,omitempty" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
-	Producer    string     `json:"producer,omitempty" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
-	Status      string     `json:"status" schema:"enum=active|revoked"`
-	TokenHint   string     `json:"token_hint" schema:"pattern=^sst_[a-z]{2,10}_[A-Za-z0-9_-]{4}$"`
-	CreatedAt   time.Time  `json:"created_at"`
-	RotatedAt   *time.Time `json:"rotated_at,omitempty"`
-	RevokedAt   *time.Time `json:"revoked_at,omitempty"`
-	Credential  int        `json:"credential_generation" schema:"min=1"`
+	PrincipalID string `json:"principal_id" schema:"pattern=^pr_[a-z2-7]{26}$"`
+	Name        string `json:"name" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	Role        string `json:"role" schema:"enum=admin|producer|executor|reader|defender|custodian"`
+	Target      string `json:"target,omitempty" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	Producer    string `json:"producer,omitempty" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	Status      string `json:"status" schema:"enum=active|revoked"`
+	// TokenHint is the token's prefix and last four characters, or four
+	// asterisks for the admin credential, whose token the platform never
+	// stores (E04: the pattern now admits that masked form).
+	TokenHint  string     `json:"token_hint" schema:"pattern=^sst_[a-z]{2,10}_([A-Za-z0-9_-]{4}|[*]{4})$"`
+	CreatedAt  time.Time  `json:"created_at"`
+	RotatedAt  *time.Time `json:"rotated_at,omitempty"`
+	RevokedAt  *time.Time `json:"revoked_at,omitempty"`
+	Credential int        `json:"credential_generation" schema:"min=1"`
 }
 
 // CreatePrincipalRequest is an admin request to create a machine principal.
