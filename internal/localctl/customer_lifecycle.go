@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -240,6 +241,7 @@ func Prepare(p *Profile, reviewed *Plan, out io.Writer) error {
 			}
 			return "", composeProjectRun(p.composeProject(), composeFile(p), out, "up", "-d", "--remove-orphans", "gateway")
 		}},
+		{"tls-current", func() (string, error) { return p.ensureCurrentCertificate(out) }},
 		{"ready", func() (string, error) { return p.customerReady(p.Customer.FrontDoor.StagingListen, 60*time.Second) }},
 	}
 	for _, s := range steps {
@@ -265,6 +267,80 @@ func (p *Profile) trustPolicy() (*release.TrustPolicy, error) {
 		return nil, err
 	}
 	return release.DecodeTrustPolicy(data)
+}
+
+// servedCertificates returns the SHA-256 of the certificate the gateway
+// presents (through the staging listener) and the one the restoration path
+// presents (through the front door's destination probe).
+func (p *Profile) servedCertificates() (gateway, restoration string, err error) {
+	host, port, _ := net.SplitHostPort(p.Customer.FrontDoor.StagingListen)
+	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 3 * time.Second}, "tcp", net.JoinHostPort(host, port),
+		&tls.Config{ServerName: p.Customer.Application.Hostname, InsecureSkipVerify: true}) //nolint:gosec // identity only
+	if err == nil {
+		if certs := conn.ConnectionState().PeerCertificates; len(certs) > 0 {
+			gateway = sha256Hex(certs[0].Raw)
+		}
+		conn.Close()
+	}
+	ctl, cerr := emergency.NewClient("http://" + p.Customer.FrontDoor.ControlListen)
+	if cerr != nil {
+		return gateway, "", cerr
+	}
+	st, serr := ctl.Status(context.Background(), true)
+	if serr == nil {
+		restoration = st.Destination.CertSHA256
+	}
+	return gateway, restoration, errors.Join(err, serr)
+}
+
+// ensureCurrentCertificate confirms that the gateway and the restoration
+// path present the certificate apply installed. Both reload replaced files
+// by themselves within a second; when the engine's file sharing does not
+// propagate a replacement (seen with Docker Desktop's VM), the component
+// that still presents the old certificate is restarted and that is
+// recorded. The restoration path carries no traffic unless activated; a
+// gateway restart interrupts its connections for a few seconds.
+func (p *Profile) ensureCurrentCertificate(out io.Writer) (string, error) {
+	want, err := emergency.CertFileSHA256(filepath.Join(p.Layout().tlsLive(), "server.crt"))
+	if err != nil {
+		return "", err
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	var gw, rs string
+	for {
+		gw, rs, _ = p.servedCertificates()
+		if (gw == want && rs == want) || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	if gw == want && rs == want {
+		return "gateway and restoration path present " + want[:16], nil
+	}
+	var restarted []string
+	if rs != want {
+		if err := composeProjectRun(p.edgeComposeProject(), edgeComposeFile(p.Layout(), p.cutoverDone()), out, "restart", "restoration"); err != nil {
+			return "", err
+		}
+		restarted = append(restarted, "restoration")
+	}
+	if gw != want {
+		if err := composeProjectRun(p.composeProject(), composeFile(p), out, "restart", "gateway"); err != nil {
+			return "", err
+		}
+		restarted = append(restarted, "gateway")
+	}
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(500 * time.Millisecond) {
+		if gw, rs, _ = p.servedCertificates(); gw == want && rs == want {
+			return fmt.Sprintf("restarted %s: the engine did not propagate the replaced certificate files to the running container; now presenting %s", strings.Join(restarted, " and "), want[:16]), nil
+		}
+	}
+	return "", fmt.Errorf("after restarting %s the gateway presents %.16s and the restoration path %.16s, not the installed certificate %.16s", strings.Join(restarted, " and "), gw, rs, want)
+}
+
+func (p *Profile) cutoverDone() bool {
+	cp, err := LoadCheckpoints(p)
+	return err == nil && cp.CutoverDone
 }
 
 // customerSubnetPreflight refuses an edge subnet that overlaps a Docker

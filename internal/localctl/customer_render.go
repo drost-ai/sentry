@@ -182,16 +182,14 @@ func renderCustomerRuntime(p *Profile) ([]byte, error) {
 
 	gateway := hardened(p, r.Runtime.Image.Reference, "gateway")
 	gateway.Command = []string{"/sentry/sentry-gateway", "serve", "-config", "/state/config/gateway.json"}
-	cert, key, _, clientCA := p.customerTLSPaths()
+	// The live certificate directory, not single files: a single-file bind
+	// mount keeps the replaced file's inode, so a rotation would never be
+	// seen; files renamed into a mounted directory are.
 	gateway.Volumes = []string{
 		mountSpec(filepath.Join(l.Config, "gateway.json"), "/state/config/gateway.json", "ro"),
 		mountSpec(l.SecretsGateway, "/state/secrets/gateway", "ro"),
 		mountSpec(l.GatewayState, "/state/gateway-state", ""),
-		mountSpec(cert, "/state/edge-tls/server.crt", "ro"),
-		mountSpec(key, "/state/edge-tls/server.key", "ro"),
-	}
-	if clientCA != "" {
-		gateway.Volumes = append(gateway.Volumes, mountSpec(clientCA, "/state/edge-tls/client-ca.pem", "ro"))
+		mountSpec(l.tlsLive(), "/state/edge-tls", "ro"),
 	}
 	gateway.Networks = map[string]map[string]any{"runtime": {"aliases": []string{aliasGateway}}, "edge": {"aliases": []string{aliasGateway}}, "app": {}}
 	gateway.DependsOn = []string{"platform"}
@@ -265,14 +263,9 @@ func renderCustomerEdge(p *Profile, cutover bool) ([]byte, error) {
 
 	rs := hardened(p, r.Edge.Image.Reference, "restoration")
 	rs.Command = []string{"/sentry/sentry-restoration", "serve", "-config", "/edge/config/restoration.json"}
-	cert, key, _, clientCA := p.customerTLSPaths()
 	rs.Volumes = []string{
 		mountSpec(filepath.Join(l.edgeConfig(), "restoration.json"), "/edge/config/restoration.json", "ro"),
-		mountSpec(cert, "/edge/tls/server.crt", "ro"),
-		mountSpec(key, "/edge/tls/server.key", "ro"),
-	}
-	if clientCA != "" {
-		rs.Volumes = append(rs.Volumes, mountSpec(clientCA, "/edge/tls/client-ca.pem", "ro"))
+		mountSpec(l.tlsLive(), "/edge/tls", "ro"),
 	}
 	rs.Networks = map[string]map[string]any{"edge": {"aliases": []string{aliasRestoration}}, "app": {}}
 	rs.Healthcheck = &composeHealthcheck{Test: []string{"CMD", "/sentry/sentry-restoration", "health", "-url", "http://127.0.0.1:" + customerRestoreHealth + "/healthz"}, Interval: "5s", Timeout: "3s", Retries: 3}
@@ -374,6 +367,19 @@ func (p *Profile) customerFiles(files map[string][]byte) {
 		}
 	}
 	files[l.frontDoorKey()] = nil
+	// The live TLS directory both terminators mount: copies of the source
+	// files, replaced atomically by apply, so a rotation is a reviewed plan
+	// whose apply the running gateway and restoration path pick up without
+	// a restart.
+	cert, key, _, clientCA := p.customerTLSPaths()
+	for src, name := range map[string]string{cert: "server.crt", key: "server.key", clientCA: "client-ca.pem"} {
+		if src == "" {
+			continue
+		}
+		if data, err := os.ReadFile(src); err == nil {
+			files[filepath.Join(l.tlsLive(), name)] = data
+		}
+	}
 }
 
 // operatorKeyIDs lists the operator keys the front door will trust.

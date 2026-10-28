@@ -111,7 +111,11 @@ func installCmd(args []string, stdout, stderr io.Writer) error {
 			}
 			return err
 		}
-		fmt.Fprintln(stdout, "prepared: Sentry is running and verified through the staging port; client traffic has not moved")
+		if cp, err := localctl.LoadCheckpoints(p); err == nil && cp.CutoverDone {
+			fmt.Fprintln(stdout, "prepared: Sentry is running and verified; the client listener stays as cut over")
+		} else {
+			fmt.Fprintln(stdout, "prepared: Sentry is running and verified through the staging port; client traffic has not moved")
+		}
 		return nil
 	case "app-change":
 		c, err := localctl.PlanAppChange(p)

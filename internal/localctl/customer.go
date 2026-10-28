@@ -385,6 +385,7 @@ func (l Layout) frontDoorKey() string    { return filepath.Join(l.edgeKeys(), "f
 func (l Layout) frontDoorPublic() string { return filepath.Join(l.Root, "frontdoor-receipt-key.json") }
 func (l Layout) edgeComposeFile() string { return filepath.Join(l.edgeRoot(), "compose.json") }
 func (l Layout) customerProbeCA() string { return filepath.Join(l.SecretsPlatform, "probe-ca.pem") }
+func (l Layout) tlsLive() string         { return filepath.Join(l.Root, "tls-live") }
 func (l Layout) appChangeDir() string    { return filepath.Join(l.Root, "app-change") }
 
 // checkpointsFile sits next to the state directory, not inside it, so
@@ -401,7 +402,7 @@ func (p *Profile) customerDirList() []string {
 }
 
 func (l Layout) customerDirs() []string {
-	return []string{l.edgeRoot(), l.edgeConfig(), l.edgeKeys(), l.edgeState(), l.appChangeDir()}
+	return []string{l.edgeRoot(), l.edgeConfig(), l.edgeKeys(), l.edgeState(), l.appChangeDir(), l.tlsLive()}
 }
 
 // operatorKeyName is the file name an operator public key gets in the
