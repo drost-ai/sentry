@@ -59,6 +59,11 @@ func (s *Server) scopedObservation(tx *store.Tx, scope auth.Scope, evidenceID st
 		return obs, err
 	}
 	if !found {
+		// A sensor record (E05) is served by the sensor routes; an HTTP
+		// route says so explicitly rather than misreading it.
+		if err := sensorEvidenceError(tx, scope, evidenceID); err != nil {
+			return obs, err
+		}
 		// Derived history expired: the tombstone says so to principals in
 		// its target's scope (no cross-target disclosure).
 		if tomb, err := tx.RecordTombstone(evidenceID); err != nil {
@@ -357,6 +362,13 @@ func (s *Server) readEvents(c *Call) (any, error) {
 			return nil, err
 		}
 	}
+	if len(types) == 0 {
+		// An unfiltered read returns the E01-E04 event types only; sensor
+		// events (E05) are read by naming them.
+		for _, t := range contract.LegacyEventTypes {
+			types[t] = true
+		}
+	}
 	keep := func(e *contract.Event) bool {
 		if target != "" && e.Target != target {
 			return false
@@ -364,7 +376,7 @@ func (s *Server) readEvents(c *Call) (any, error) {
 		if !scope.CoversTarget(e.Target) {
 			return false
 		}
-		return len(types) == 0 || types[e.Type]
+		return types[e.Type]
 	}
 	read := func() ([]contract.Event, uint64, uint64, uint64, error) {
 		return s.opts.Store.ReadEvents(cursor.Sequence, limit, eventScanLimit, keep)

@@ -30,7 +30,8 @@ type QueryParamDoc struct {
 var (
 	publicRoles    = []string{RoleReader, RoleDefender}
 	defenderRoles  = []string{RoleDefender}
-	anyRole        = []string{RoleAdmin, RoleProducer, RoleExecutor, RoleReader, RoleDefender, RoleCustodian}
+	anyRole        = []string{RoleAdmin, RoleProducer, RoleExecutor, RoleReader, RoleDefender, RoleCustodian, RoleSensor}
+	sensorRoles    = []string{RoleSensor}
 	custodianRoles = []string{RoleCustodian}
 	holdRoles      = []string{RoleCustodian, RoleDefender}
 	adminRoles     = []string{RoleAdmin}
@@ -54,10 +55,10 @@ var Routes = []Route{
 
 	// Public evidence plane.
 	{ID: "queryObservations", Method: "POST", Path: "/v1/observations/query", Roles: publicRoles, Summary: "Bounded projected observation query (independent of incidents)", Request: ObservationQuery{}, Response: ObservationPage{}, Status: 200, Errors: errs(ErrSchemaViolation, ErrNoGrant, ErrTargetOutOfScope, ErrQueryTooLarge)},
-	{ID: "getObservation", Method: "GET", Path: "/v1/observations/{evidence_id}", Roles: publicRoles, Summary: "One projected observation", Response: Observation{}, Status: 200, Errors: errs(ErrNotFound, ErrInvalidRequest, ErrEvidenceExpired)},
-	{ID: "accessRawEvidence", Method: "POST", Path: "/v1/evidence/{evidence_id}/access", Roles: publicRoles, Summary: "Audited raw evidence envelope from local custody or the exact archived version (requires evidence.raw_read)", Request: RawAccessRequest{}, Response: RawEvidence{}, Status: 200, Errors: errs(append([]ErrorCode{ErrRawReadNotGranted, ErrNotFound}, retrievalErrors...)...)},
-	{ID: "readRawBody", Method: "GET", Path: "/v1/evidence/{evidence_id}/body/{part}", Roles: publicRoles, Summary: "Audited verified body stream from local custody or the exact archived version (requires evidence.raw_read)", Status: 200, RawResponse: true, RawBody: "application/octet-stream", Errors: errs(append([]ErrorCode{ErrRawReadNotGranted, ErrNotFound}, retrievalErrors...)...)},
-	{ID: "getCustody", Method: "GET", Path: "/v1/evidence/{evidence_id}/custody", Roles: publicRoles, Summary: "A record's four custody facts (capture, local durability, archive assurance, availability) and its custody history", Response: CustodyStatus{}, Status: 200, Errors: errs(ErrNotFound, ErrInvalidRequest, ErrEvidenceExpired)},
+	{ID: "getObservation", Method: "GET", Path: "/v1/observations/{evidence_id}", Roles: publicRoles, Summary: "One projected observation", Response: Observation{}, Status: 200, Errors: errs(ErrSensorEvidence, ErrNotFound, ErrInvalidRequest, ErrEvidenceExpired)},
+	{ID: "accessRawEvidence", Method: "POST", Path: "/v1/evidence/{evidence_id}/access", Roles: publicRoles, Summary: "Audited raw evidence envelope from local custody or the exact archived version (requires evidence.raw_read)", Request: RawAccessRequest{}, Response: RawEvidence{}, Status: 200, Errors: errs(append([]ErrorCode{ErrSensorEvidence, ErrRawReadNotGranted, ErrNotFound}, retrievalErrors...)...)},
+	{ID: "readRawBody", Method: "GET", Path: "/v1/evidence/{evidence_id}/body/{part}", Roles: publicRoles, Summary: "Audited verified body stream from local custody or the exact archived version (requires evidence.raw_read)", Status: 200, RawResponse: true, RawBody: "application/octet-stream", Errors: errs(append([]ErrorCode{ErrSensorEvidence, ErrRawReadNotGranted, ErrNotFound}, retrievalErrors...)...)},
+	{ID: "getCustody", Method: "GET", Path: "/v1/evidence/{evidence_id}/custody", Roles: publicRoles, Summary: "A record's four custody facts (capture, local durability, archive assurance, availability) and its custody history", Response: CustodyStatus{}, Status: 200, Errors: errs(ErrSensorEvidence, ErrNotFound, ErrInvalidRequest, ErrEvidenceExpired)},
 	{ID: "listCustody", Method: "GET", Path: "/v1/custody", Roles: publicRoles, Summary: "Records of a target in an exceptional custody state (overdue or confirmed_lost), to reconcile missed custody.changed events", Response: CustodyPage{}, Status: 200,
 		Query:  []QueryParamDoc{{Name: "target", Description: "Target in scope", Type: "string", Required: true}, {Name: "state", Description: "overdue or confirmed_lost", Type: "string", Required: true}, {Name: "after", Description: "Page token from a previous response", Type: "string"}, {Name: "limit", Description: "1-200 (default 50)", Type: "integer"}},
 		Errors: errs(ErrInvalidRequest, ErrTargetOutOfScope, ErrQueryTooLarge)},
@@ -66,7 +67,7 @@ var Routes = []Route{
 	{ID: "readTransactionBody", Method: "GET", Path: "/v1/transactions/{request_id}/body/{part}", Roles: publicRoles, Summary: "Audited verified bytes of a transaction part, readable while the transaction is open (requires evidence.raw_read)", Status: 200, RawResponse: true, RawBody: "application/octet-stream",
 		Query:  []QueryParamDoc{{Name: "target", Description: "Target in scope", Type: "string", Required: true}, {Name: "offset", Description: "First byte (default 0)", Type: "integer"}, {Name: "length", Description: "Bytes to read (default: to the end of the contiguous committed prefix)", Type: "integer"}},
 		Errors: errs(append([]ErrorCode{ErrRawReadNotGranted, ErrNotFound, ErrRangeUnavailable, ErrTargetOutOfScope}, retrievalErrors...)...)},
-	{ID: "queryRequestFeatures", Method: "POST", Path: "/v1/request-features/query", Roles: publicRoles, Summary: "Projected request match features with opaque handles", Request: FeatureQuery{}, Response: FeaturePage{}, Status: 200, Errors: errs(ErrSchemaViolation, ErrNotFound, ErrQueryTooLarge, ErrTargetOutOfScope, ErrEvidenceExpired)},
+	{ID: "queryRequestFeatures", Method: "POST", Path: "/v1/request-features/query", Roles: publicRoles, Summary: "Projected request match features with opaque handles", Request: FeatureQuery{}, Response: FeaturePage{}, Status: 200, Errors: errs(ErrSensorEvidence, ErrSchemaViolation, ErrNotFound, ErrQueryTooLarge, ErrTargetOutOfScope, ErrEvidenceExpired)},
 	{ID: "readEvents", Method: "GET", Path: "/v1/events", Roles: publicRoles, Summary: "Resumable durable event journal (long-poll with wait)", Response: EventPage{}, Status: 200,
 		Query: []QueryParamDoc{
 			{Name: "cursor", Description: "Cursor returned by a previous read; empty starts at the beginning of retained history", Type: "string"},
@@ -118,6 +119,20 @@ var Routes = []Route{
 	{ID: "uploadBlob", Method: "PUT", Path: "/v1/producer/blobs/{epoch}/{sequence}/{part}", Roles: []string{RoleProducer}, Summary: "Stream one body blob; verified against Sentry-Content-SHA256 before staging", Response: BlobReceipt{}, Status: 200, RawBody: "application/octet-stream", Errors: errs(ErrInvalidRequest, ErrIdentityConflict, ErrConflict)},
 	{ID: "commitRecord", Method: "POST", Path: "/v1/producer/records", Roles: []string{RoleProducer}, Summary: "Atomically commit a sealed record (idempotent per identity)", Request: ProducerRecord{}, Response: RecordReceipt{}, Status: 200, Errors: errs(ErrCapabilityUnavailable, ErrSchemaViolation, ErrIdentityConflict, ErrConflict, ErrTargetOutOfScope)},
 	{ID: "commitRecordBatch", Method: "POST", Path: "/v1/producer/record-batches", Roles: []string{RoleProducer}, Summary: "Commit up to 256 records with a durable receipt or a reason per record (E03)", Request: ProducerBatch{}, Response: ProducerBatchReceipt{}, Status: 200, Errors: errs(ErrCapabilityUnavailable, ErrSchemaViolation)},
+
+	// Sensor plane (E05, docs/e05-sensor-contract.md).
+	{ID: "registerSensorEpoch", Method: "POST", Path: "/v1/sensor-producer/epochs", Roles: sensorRoles, Summary: "Register a new sensor producer epoch", Request: ProducerEpochRequest{}, Response: ProducerEpoch{}, Status: 200, Errors: errs(ErrSchemaViolation, ErrConflict, ErrSensorScope)},
+	{ID: "sensorProducerState", Method: "GET", Path: "/v1/sensor-producer/state", Roles: sensorRoles, Summary: "Committed sensor sequences per epoch for outbox reconciliation", Response: ProducerState{}, Status: 200, Errors: errs()},
+	{ID: "commitSensorBatch", Method: "POST", Path: "/v1/sensor-producer/record-batches", Roles: sensorRoles, Summary: "Commit up to 500 sealed sensor records with a durable receipt or a reason per record", Request: SensorBatch{}, Response: ProducerBatchReceipt{}, Status: 200, Errors: errs(ErrSchemaViolation, ErrSensorScope)},
+	{ID: "getOwnSensorSource", Method: "GET", Path: "/v1/sensor-producer/source", Roles: sensorRoles, Summary: "The calling sensor's registered source (target, cluster, node and kinds)", Response: SensorSource{}, Status: 200, Errors: errs(ErrNotFound)},
+	{ID: "querySensorObservations", Method: "POST", Path: "/v1/sensor/observations/query", Roles: publicRoles, Summary: "Bounded projected sensor observation query (process, file, flow, log, audit, inventory, gaps, heartbeats)", Request: SensorQuery{}, Response: SensorObservationPage{}, Status: 200, Errors: errs(ErrSchemaViolation, ErrNoGrant, ErrTargetOutOfScope, ErrQueryTooLarge, ErrCursorInvalid)},
+	{ID: "getSensorObservation", Method: "GET", Path: "/v1/sensor/observations/{evidence_id}", Roles: publicRoles, Summary: "One projected sensor observation", Response: SensorObservation{}, Status: 200, Errors: errs(ErrNotFound, ErrInvalidRequest, ErrEvidenceExpired)},
+	{ID: "accessSensorEvidence", Method: "POST", Path: "/v1/sensor/evidence/{evidence_id}/access", Roles: publicRoles, Summary: "Audited raw sensor record (source bytes included) from local custody or the archived version (requires evidence.raw_read)", Request: RawAccessRequest{}, Response: SensorRawEvidence{}, Status: 200, Errors: errs(append([]ErrorCode{ErrRawReadNotGranted, ErrNotFound}, retrievalErrors...)...)},
+	{ID: "getSensorCoverage", Method: "GET", Path: "/v1/sensor/coverage", Roles: publicRoles, Summary: "Per-node, per-plane sensor coverage of a target with recent history", Response: SensorCoverage{}, Status: 200,
+		Query: []QueryParamDoc{{Name: "target", Description: "Target in scope", Type: "string", Required: true}}, Errors: errs(ErrInvalidRequest, ErrTargetOutOfScope, ErrNoGrant)},
+	{ID: "registerSensorSource", Method: "POST", Path: "/v1/admin/sensor-sources", Roles: adminRoles, Summary: "Register a sensor source: the target, cluster incarnation, node and record kinds a sensor producer may submit", Request: SensorSourceRequest{}, Response: SensorSource{}, Status: 200, Errors: errs(ErrSchemaViolation, ErrConflict, ErrNotFound)},
+	{ID: "listSensorSources", Method: "GET", Path: "/v1/admin/sensor-sources", Roles: adminRoles, Summary: "Registered sensor sources of a target", Response: SensorSourceList{}, Status: 200,
+		Query: []QueryParamDoc{{Name: "target", Description: "Target", Type: "string", Required: true}}, Errors: errs(ErrInvalidRequest)},
 
 	// Executor plane.
 	{ID: "getPolicySet", Method: "GET", Path: "/v1/executor/policy-set", Roles: []string{RoleExecutor}, Summary: "Desired policy set for the executor's target (long-poll)", Response: PolicySet{}, Status: 200,

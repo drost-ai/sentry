@@ -784,6 +784,143 @@
         ],
         "type": "object"
       },
+      "AuditEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "audit_id": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "authorization_decision": {
+            "maxLength": 32,
+            "type": "string"
+          },
+          "has_request_object": {
+            "type": "boolean"
+          },
+          "has_response_object": {
+            "type": "boolean"
+          },
+          "impersonated_user": {
+            "$ref": "#/components/schemas/AuditUser"
+          },
+          "level": {
+            "enum": [
+              "Metadata",
+              "Request",
+              "RequestResponse"
+            ],
+            "type": "string"
+          },
+          "object": {
+            "$ref": "#/components/schemas/AuditObjectRef"
+          },
+          "original": {
+            "contentEncoding": "base64",
+            "maxLength": 1398104,
+            "type": "string"
+          },
+          "original_truncated": {
+            "type": "boolean"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/ProviderDelivery"
+          },
+          "request_received_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "request_uri": {
+            "maxLength": 8192,
+            "type": "string"
+          },
+          "response_code": {
+            "maximum": 599,
+            "minimum": 100,
+            "type": "integer"
+          },
+          "source_ips": {
+            "items": {
+              "maxLength": 45,
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
+          "stage": {
+            "enum": [
+              "RequestReceived",
+              "ResponseStarted",
+              "ResponseComplete",
+              "Panic"
+            ],
+            "type": "string"
+          },
+          "stage_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "user": {
+            "$ref": "#/components/schemas/AuditUser"
+          },
+          "user_agent": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "verb": {
+            "maxLength": 32,
+            "type": "string"
+          }
+        },
+        "required": [
+          "audit_id",
+          "has_request_object",
+          "has_response_object",
+          "level",
+          "object",
+          "original",
+          "original_truncated",
+          "stage",
+          "stage_at",
+          "user",
+          "verb"
+        ],
+        "type": "object"
+      },
+      "AuditObjectRef": {
+        "additionalProperties": false,
+        "properties": {
+          "api_group": {
+            "maxLength": 253,
+            "type": "string"
+          },
+          "api_version": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 253,
+            "type": "string"
+          },
+          "namespace": {
+            "maxLength": 63,
+            "type": "string"
+          },
+          "resource": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "subresource": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "uid": {
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "AuditPage": {
         "additionalProperties": false,
         "properties": {
@@ -802,6 +939,114 @@
         "required": [
           "entries",
           "next"
+        ],
+        "type": "object"
+      },
+      "AuditSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "audit_id": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "authorization_decision": {
+            "maxLength": 32,
+            "type": "string"
+          },
+          "groups": {
+            "items": {
+              "maxLength": 256,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "has_request_or_response_object": {
+            "type": "boolean"
+          },
+          "impersonated_username": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "level": {
+            "enum": [
+              "Metadata",
+              "Request",
+              "RequestResponse"
+            ],
+            "type": "string"
+          },
+          "object": {
+            "$ref": "#/components/schemas/AuditObjectRef"
+          },
+          "provider": {
+            "enum": [
+              "cloudwatch_logs"
+            ],
+            "type": "string"
+          },
+          "response_code": {
+            "type": "integer"
+          },
+          "source_ips": {
+            "items": {
+              "maxLength": 45,
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
+          "stage": {
+            "enum": [
+              "RequestReceived",
+              "ResponseStarted",
+              "ResponseComplete",
+              "Panic"
+            ],
+            "type": "string"
+          },
+          "username": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "verb": {
+            "maxLength": 32,
+            "type": "string"
+          }
+        },
+        "required": [
+          "audit_id",
+          "has_request_or_response_object",
+          "level",
+          "object",
+          "stage",
+          "username",
+          "verb"
+        ],
+        "type": "object"
+      },
+      "AuditUser": {
+        "additionalProperties": false,
+        "properties": {
+          "groups": {
+            "items": {
+              "maxLength": 256,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "uid": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "username": {
+            "maxLength": 256,
+            "type": "string"
+          }
+        },
+        "required": [
+          "username"
         ],
         "type": "object"
       },
@@ -2481,6 +2726,40 @@
         ],
         "type": "object"
       },
+      "CoverageInterval": {
+        "additionalProperties": false,
+        "properties": {
+          "from": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "verified",
+              "available",
+              "degraded",
+              "stale",
+              "unavailable",
+              "unsupported",
+              "not_configured"
+            ],
+            "type": "string"
+          },
+          "to": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "state"
+        ],
+        "type": "object"
+      },
       "CreatePrincipalRequest": {
         "additionalProperties": false,
         "properties": {
@@ -2498,7 +2777,8 @@
               "executor",
               "reader",
               "defender",
-              "custodian"
+              "custodian",
+              "sensor"
             ],
             "type": "string"
           },
@@ -3030,7 +3310,10 @@
               "coverage.changed",
               "custody.changed",
               "action.reassessment_requested",
-              "platform.restored"
+              "platform.restored",
+              "sensor.recorded",
+              "sensor.coverage_changed",
+              "sensor.custody_changed"
             ],
             "type": "string"
           }
@@ -3392,6 +3675,151 @@
         "required": [
           "message",
           "path"
+        ],
+        "type": "object"
+      },
+      "FileAccess": {
+        "additionalProperties": false,
+        "properties": {
+          "access": {
+            "enum": [
+              "read",
+              "write",
+              "read_write",
+              "exec",
+              "other"
+            ],
+            "type": "string"
+          },
+          "errno": {
+            "maximum": 4095,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "mode": {
+            "pattern": "^[-a-zA-Z]{10}$",
+            "type": "string"
+          },
+          "new_path": {
+            "maxLength": 4096,
+            "type": "string"
+          },
+          "operation": {
+            "enum": [
+              "open",
+              "permission_check",
+              "rename",
+              "unlink",
+              "truncate",
+              "chmod"
+            ],
+            "type": "string"
+          },
+          "path": {
+            "maxLength": 4096,
+            "type": "string"
+          },
+          "path_bytes": {
+            "contentEncoding": "base64",
+            "maxLength": 5464,
+            "type": "string"
+          },
+          "path_kind": {
+            "enum": [
+              "process_supplied",
+              "kernel_resolved"
+            ],
+            "type": "string"
+          },
+          "process": {
+            "$ref": "#/components/schemas/ProcessRef"
+          },
+          "result": {
+            "enum": [
+              "allowed",
+              "refused",
+              "error",
+              "unknown"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation",
+          "path",
+          "path_kind",
+          "process",
+          "result"
+        ],
+        "type": "object"
+      },
+      "FileSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "access": {
+            "enum": [
+              "read",
+              "write",
+              "read_write",
+              "exec",
+              "other"
+            ],
+            "type": "string"
+          },
+          "errno": {
+            "type": "integer"
+          },
+          "exec_id": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "new_path": {
+            "maxLength": 4096,
+            "type": "string"
+          },
+          "operation": {
+            "enum": [
+              "open",
+              "permission_check",
+              "rename",
+              "unlink",
+              "truncate",
+              "chmod"
+            ],
+            "type": "string"
+          },
+          "path": {
+            "maxLength": 4096,
+            "type": "string"
+          },
+          "path_kind": {
+            "enum": [
+              "process_supplied",
+              "kernel_resolved"
+            ],
+            "type": "string"
+          },
+          "pid": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "result": {
+            "enum": [
+              "allowed",
+              "refused",
+              "error",
+              "unknown"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "exec_id",
+          "operation",
+          "path",
+          "path_kind",
+          "pid",
+          "result"
         ],
         "type": "object"
       },
@@ -4778,12 +5206,9 @@
         "additionalProperties": false,
         "properties": {
           "data": {
-            "items": {
-              "minimum": 0,
-              "type": "integer"
-            },
+            "contentEncoding": "base64",
             "maxLength": 87384,
-            "type": "array"
+            "type": "string"
           },
           "part": {
             "enum": [
@@ -4804,6 +5229,124 @@
           "data",
           "part",
           "record"
+        ],
+        "type": "object"
+      },
+      "InventoryContainer": {
+        "additionalProperties": false,
+        "properties": {
+          "container_id": {
+            "pattern": "^containerd://[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "finished_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "image_digest": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "init": {
+            "type": "boolean"
+          },
+          "name": {
+            "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+            "type": "string"
+          },
+          "restart_count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "init",
+          "name",
+          "restart_count"
+        ],
+        "type": "object"
+      },
+      "InventoryRevision": {
+        "additionalProperties": false,
+        "properties": {
+          "boot_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "change": {
+            "enum": [
+              "added",
+              "modified",
+              "deleted",
+              "relist_snapshot"
+            ],
+            "type": "string"
+          },
+          "containers": {
+            "items": {
+              "$ref": "#/components/schemas/InventoryContainer"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "deletion_timestamp": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "name": {
+            "pattern": "^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$",
+            "type": "string"
+          },
+          "namespace": {
+            "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+            "type": "string"
+          },
+          "node_name": {
+            "pattern": "^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$",
+            "type": "string"
+          },
+          "object": {
+            "enum": [
+              "pod",
+              "node",
+              "namespace"
+            ],
+            "type": "string"
+          },
+          "owner": {
+            "$ref": "#/components/schemas/OwnerRef"
+          },
+          "phase": {
+            "maxLength": 32,
+            "type": "string"
+          },
+          "pod_ips": {
+            "items": {
+              "maxLength": 45,
+              "type": "string"
+            },
+            "maxItems": 4,
+            "type": "array"
+          },
+          "resource_version": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "uid": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "change",
+          "name",
+          "object",
+          "resource_version",
+          "uid"
         ],
         "type": "object"
       },
@@ -4920,6 +5463,252 @@
         "required": [
           "id",
           "kind"
+        ],
+        "type": "object"
+      },
+      "LogFileRef": {
+        "additionalProperties": false,
+        "properties": {
+          "device": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "generation": {
+            "pattern": "^lg_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "inode": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "length": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "path": {
+            "maxLength": 1024,
+            "type": "string"
+          }
+        },
+        "required": [
+          "device",
+          "generation",
+          "inode",
+          "length",
+          "offset",
+          "path"
+        ],
+        "type": "object"
+      },
+      "LogFragment": {
+        "additionalProperties": false,
+        "properties": {
+          "chunk_index": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "content": {
+            "contentEncoding": "base64",
+            "maxLength": 87384,
+            "type": "string"
+          },
+          "file": {
+            "$ref": "#/components/schemas/LogFileRef"
+          },
+          "last_chunk": {
+            "type": "boolean"
+          },
+          "line_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "malformed": {
+            "type": "boolean"
+          },
+          "stream": {
+            "enum": [
+              "stdout",
+              "stderr",
+              "unknown"
+            ],
+            "type": "string"
+          },
+          "tag": {
+            "enum": [
+              "F",
+              "P"
+            ],
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "chunk_index",
+          "content",
+          "file",
+          "last_chunk",
+          "malformed",
+          "stream"
+        ],
+        "type": "object"
+      },
+      "LogRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "complete": {
+            "type": "boolean"
+          },
+          "first_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "fragments": {
+            "items": {
+              "pattern": "^ev1_[0-9a-f]{32}$",
+              "type": "string"
+            },
+            "maxItems": 256,
+            "minItems": 1,
+            "type": "array"
+          },
+          "last_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "length": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "stream": {
+            "enum": [
+              "stdout",
+              "stderr"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "complete",
+          "first_at",
+          "fragments",
+          "last_at",
+          "length",
+          "sha256",
+          "stream"
+        ],
+        "type": "object"
+      },
+      "LogSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "bytes": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "chunk_index": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "complete": {
+            "type": "boolean"
+          },
+          "fragments": {
+            "items": {
+              "pattern": "^ev1_[0-9a-f]{32}$",
+              "type": "string"
+            },
+            "maxItems": 256,
+            "type": "array"
+          },
+          "generation": {
+            "pattern": "^lg_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "last_chunk": {
+            "type": "boolean"
+          },
+          "malformed": {
+            "type": "boolean"
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "path": {
+            "maxLength": 1024,
+            "type": "string"
+          },
+          "stream": {
+            "enum": [
+              "stdout",
+              "stderr",
+              "unknown"
+            ],
+            "type": "string"
+          },
+          "tag": {
+            "enum": [
+              "F",
+              "P"
+            ],
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bytes",
+          "complete",
+          "last_chunk",
+          "malformed",
+          "stream"
+        ],
+        "type": "object"
+      },
+      "NodeCoverage": {
+        "additionalProperties": false,
+        "properties": {
+          "cluster": {
+            "pattern": "^kc_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "node_name": {
+            "maxLength": 253,
+            "type": "string"
+          },
+          "node_uid": {
+            "maxLength": 36,
+            "type": "string"
+          },
+          "planes": {
+            "items": {
+              "$ref": "#/components/schemas/PlaneCoverage"
+            },
+            "maxItems": 6,
+            "type": "array"
+          },
+          "producer": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cluster",
+          "planes",
+          "producer"
         ],
         "type": "object"
       },
@@ -5333,6 +6122,29 @@
         ],
         "type": "object"
       },
+      "OwnerRef": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "pattern": "^[A-Za-z][A-Za-z0-9]{0,62}$",
+            "type": "string"
+          },
+          "name": {
+            "pattern": "^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$",
+            "type": "string"
+          },
+          "uid": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "name",
+          "uid"
+        ],
+        "type": "object"
+      },
       "PartManifest": {
         "additionalProperties": false,
         "properties": {
@@ -5439,6 +6251,145 @@
         "required": [
           "op",
           "value"
+        ],
+        "type": "object"
+      },
+      "PlaneCoverage": {
+        "additionalProperties": false,
+        "properties": {
+          "gaps": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "history": {
+            "items": {
+              "$ref": "#/components/schemas/CoverageInterval"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "last_event_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "last_heartbeat_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "loss_uncertain": {
+            "type": "boolean"
+          },
+          "lost_known": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "plane": {
+            "enum": [
+              "process",
+              "file",
+              "flow",
+              "log",
+              "audit",
+              "inventory"
+            ],
+            "type": "string"
+          },
+          "probe_verified_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "verified",
+              "available",
+              "degraded",
+              "stale",
+              "unavailable",
+              "unsupported",
+              "not_configured"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "gaps",
+          "history",
+          "loss_uncertain",
+          "lost_known",
+          "plane",
+          "state"
+        ],
+        "type": "object"
+      },
+      "PlaneStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "backlog_records": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "counter_epoch": {
+            "pattern": "^[0-9a-z]{8,32}$",
+            "type": "string"
+          },
+          "events_total": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "last_event_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "loss_known": {
+            "type": "boolean"
+          },
+          "lost_total": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "plane": {
+            "enum": [
+              "process",
+              "file",
+              "flow",
+              "log",
+              "audit",
+              "inventory"
+            ],
+            "type": "string"
+          },
+          "probe_verified_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "available",
+              "degraded",
+              "unavailable",
+              "disabled",
+              "denied",
+              "unsupported"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "backlog_records",
+          "counter_epoch",
+          "events_total",
+          "loss_known",
+          "lost_total",
+          "plane",
+          "state"
         ],
         "type": "object"
       },
@@ -5873,7 +6824,8 @@
               "executor",
               "reader",
               "defender",
-              "custodian"
+              "custodian",
+              "sensor"
             ],
             "type": "string"
           },
@@ -6002,6 +6954,230 @@
           "probe_id",
           "sentry_decision",
           "status"
+        ],
+        "type": "object"
+      },
+      "ProcessExec": {
+        "additionalProperties": false,
+        "properties": {
+          "acquisition": {
+            "enum": [
+              "kernel_event",
+              "procfs_scan"
+            ],
+            "type": "string"
+          },
+          "argv": {
+            "contentEncoding": "base64",
+            "maxLength": 174764,
+            "type": "string"
+          },
+          "argv_form": {
+            "enum": [
+              "exact_nul_separated",
+              "collector_joined_lossy",
+              "unavailable"
+            ],
+            "type": "string"
+          },
+          "argv_truncated": {
+            "type": "boolean"
+          },
+          "auid": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "binary_bytes": {
+            "contentEncoding": "base64",
+            "maxLength": 5464,
+            "type": "string"
+          },
+          "capabilities_effective": {
+            "items": {
+              "pattern": "^[A-Z_]{1,40}$",
+              "type": "string"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "cwd": {
+            "contentEncoding": "base64",
+            "maxLength": 5464,
+            "type": "string"
+          },
+          "flags": {
+            "items": {
+              "pattern": "^[A-Za-z]{1,32}$",
+              "type": "string"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
+          "parent": {
+            "$ref": "#/components/schemas/ProcessRef"
+          },
+          "pid_namespace": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "process": {
+            "$ref": "#/components/schemas/ProcessRef"
+          },
+          "runtime_helper": {
+            "type": "boolean"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "uid": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "acquisition",
+          "argv_form",
+          "argv_truncated",
+          "process",
+          "runtime_helper"
+        ],
+        "type": "object"
+      },
+      "ProcessExit": {
+        "additionalProperties": false,
+        "properties": {
+          "outcome_known": {
+            "type": "boolean"
+          },
+          "process": {
+            "$ref": "#/components/schemas/ProcessRef"
+          },
+          "signal": {
+            "pattern": "^SIG[A-Z0-9+-]{1,16}$",
+            "type": "string"
+          },
+          "status": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "outcome_known",
+          "process"
+        ],
+        "type": "object"
+      },
+      "ProcessRef": {
+        "additionalProperties": false,
+        "properties": {
+          "binary": {
+            "maxLength": 4096,
+            "type": "string"
+          },
+          "exec_id": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "pid": {
+            "maximum": 4194304,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "exec_id",
+          "pid"
+        ],
+        "type": "object"
+      },
+      "ProcessSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "acquisition": {
+            "enum": [
+              "kernel_event",
+              "procfs_scan"
+            ],
+            "type": "string"
+          },
+          "argv_bytes": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "argv_form": {
+            "enum": [
+              "exact_nul_separated",
+              "collector_joined_lossy",
+              "unavailable"
+            ],
+            "type": "string"
+          },
+          "argv_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "argv_truncated": {
+            "type": "boolean"
+          },
+          "binary": {
+            "maxLength": 4096,
+            "type": "string"
+          },
+          "binary_name": {
+            "maxLength": 255,
+            "type": "string"
+          },
+          "exec_id": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "flags": {
+            "items": {
+              "pattern": "^[A-Za-z]{1,32}$",
+              "type": "string"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
+          "outcome_known": {
+            "type": "boolean"
+          },
+          "parent_exec_id": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "parent_pid": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pid": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "runtime_helper": {
+            "type": "boolean"
+          },
+          "signal": {
+            "maxLength": 24,
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "uid": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "argv_bytes",
+          "argv_truncated",
+          "exec_id",
+          "outcome_known",
+          "pid",
+          "runtime_helper"
         ],
         "type": "object"
       },
@@ -6265,6 +7441,41 @@
         "required": [
           "id",
           "kind"
+        ],
+        "type": "object"
+      },
+      "ProviderDelivery": {
+        "additionalProperties": false,
+        "properties": {
+          "event_id": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "log_group": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "log_stream": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "region": {
+            "pattern": "^[a-z]{2}(-[a-z]+)+-[0-9]$",
+            "type": "string"
+          },
+          "service": {
+            "enum": [
+              "cloudwatch_logs"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "log_group",
+          "log_stream",
+          "region",
+          "service"
         ],
         "type": "object"
       },
@@ -7334,6 +8545,755 @@
         ],
         "type": "object"
       },
+      "SensorBatch": {
+        "additionalProperties": false,
+        "properties": {
+          "format": {
+            "enum": [
+              "drost.sentry.sensor-batch.v1"
+            ],
+            "type": "string"
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/SensorRecord"
+            },
+            "maxItems": 500,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "format",
+          "records"
+        ],
+        "type": "object"
+      },
+      "SensorCoverage": {
+        "additionalProperties": false,
+        "properties": {
+          "format": {
+            "enum": [
+              "drost.sentry.sensor-coverage.v1"
+            ],
+            "type": "string"
+          },
+          "generated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/NodeCoverage"
+            },
+            "maxItems": 1000,
+            "type": "array"
+          },
+          "target": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "format",
+          "generated_at",
+          "sources",
+          "target"
+        ],
+        "type": "object"
+      },
+      "SensorGapInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "count_known": {
+            "type": "boolean"
+          },
+          "detail": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "first_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "last_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "plane": {
+            "enum": [
+              "process",
+              "file",
+              "flow",
+              "log",
+              "audit",
+              "inventory"
+            ],
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "source_unavailable",
+              "source_disabled",
+              "permission_denied",
+              "kernel_drop",
+              "parser_loss",
+              "filtered",
+              "export_loss",
+              "transport_loss",
+              "spool_capacity",
+              "enrichment_failed",
+              "attribution_expired",
+              "counter_reset",
+              "collector_restart",
+              "log_truncated",
+              "log_unread_generation_lost",
+              "log_deleted",
+              "audit_stage_missing",
+              "watch_relist",
+              "source_stalled"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "count",
+          "count_known",
+          "first_at",
+          "last_at",
+          "plane",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "SensorHeartbeatInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "interval_seconds": {
+            "maximum": 300,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "planes": {
+            "items": {
+              "$ref": "#/components/schemas/PlaneStatus"
+            },
+            "maxItems": 6,
+            "minItems": 1,
+            "type": "array"
+          },
+          "spool_max_bytes": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "spool_used_bytes": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "interval_seconds",
+          "planes",
+          "spool_max_bytes",
+          "spool_used_bytes"
+        ],
+        "type": "object"
+      },
+      "SensorObservation": {
+        "additionalProperties": false,
+        "properties": {
+          "audit": {
+            "$ref": "#/components/schemas/AuditSummary"
+          },
+          "completeness": {
+            "$ref": "#/components/schemas/Completeness"
+          },
+          "durability": {
+            "$ref": "#/components/schemas/Durability"
+          },
+          "evidence_id": {
+            "pattern": "^ev1_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "file": {
+            "$ref": "#/components/schemas/FileSummary"
+          },
+          "format": {
+            "enum": [
+              "drost.sentry.sensor-observation.v1"
+            ],
+            "type": "string"
+          },
+          "gap": {
+            "$ref": "#/components/schemas/SensorGapInfo"
+          },
+          "heartbeat": {
+            "$ref": "#/components/schemas/SensorHeartbeatInfo"
+          },
+          "identity": {
+            "$ref": "#/components/schemas/EvidenceIdentity"
+          },
+          "inventory": {
+            "$ref": "#/components/schemas/InventoryRevision"
+          },
+          "journal_sequence": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "process_exec",
+              "process_exit",
+              "file_access",
+              "socket_event",
+              "log_fragment",
+              "log_record",
+              "k8s_audit",
+              "inventory_revision",
+              "sensor_gap",
+              "sensor_heartbeat"
+            ],
+            "type": "string"
+          },
+          "log": {
+            "$ref": "#/components/schemas/LogSummary"
+          },
+          "plane": {
+            "enum": [
+              "process",
+              "file",
+              "flow",
+              "log",
+              "audit",
+              "inventory"
+            ],
+            "type": "string"
+          },
+          "process": {
+            "$ref": "#/components/schemas/ProcessSummary"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/SensorScope"
+          },
+          "socket": {
+            "$ref": "#/components/schemas/SocketEvent"
+          },
+          "source": {
+            "$ref": "#/components/schemas/SensorSourceRef"
+          },
+          "target": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "times": {
+            "$ref": "#/components/schemas/SensorTimes"
+          },
+          "uncertainties": {
+            "items": {
+              "maxLength": 64,
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
+          "workload": {
+            "$ref": "#/components/schemas/WorkloadRef"
+          }
+        },
+        "required": [
+          "completeness",
+          "durability",
+          "evidence_id",
+          "format",
+          "identity",
+          "journal_sequence",
+          "kind",
+          "scope",
+          "source",
+          "target",
+          "times"
+        ],
+        "type": "object"
+      },
+      "SensorObservationPage": {
+        "additionalProperties": false,
+        "properties": {
+          "next_cursor": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "observations": {
+            "items": {
+              "$ref": "#/components/schemas/SensorObservation"
+            },
+            "maxItems": 500,
+            "type": "array"
+          },
+          "scanned": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "observations",
+          "scanned"
+        ],
+        "type": "object"
+      },
+      "SensorQuery": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "audit_id": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "container_id": {
+            "pattern": "^containerd://[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "exec_id": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "kinds": {
+            "items": {
+              "pattern": "^(process_exec|process_exit|file_access|socket_event|log_fragment|log_record|k8s_audit|inventory_revision|sensor_gap|sensor_heartbeat)$",
+              "type": "string"
+            },
+            "maxItems": 10,
+            "type": "array"
+          },
+          "limit": {
+            "maximum": 500,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "node_uid": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "planes": {
+            "items": {
+              "pattern": "^(process|file|flow|log|audit|inventory)$",
+              "type": "string"
+            },
+            "maxItems": 6,
+            "type": "array"
+          },
+          "pod_uid": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "since": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "target": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "until": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "type": "object"
+      },
+      "SensorRawEvidence": {
+        "additionalProperties": false,
+        "properties": {
+          "access_audit_id": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "durability": {
+            "$ref": "#/components/schemas/Durability"
+          },
+          "evidence_id": {
+            "pattern": "^ev1_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "drost.sentry.sensor-raw-evidence.v1"
+            ],
+            "type": "string"
+          },
+          "record": {
+            "$ref": "#/components/schemas/SensorRecord"
+          },
+          "verified": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "access_audit_id",
+          "durability",
+          "evidence_id",
+          "format",
+          "record",
+          "verified"
+        ],
+        "type": "object"
+      },
+      "SensorRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "completeness": {
+            "$ref": "#/components/schemas/Completeness"
+          },
+          "file_access": {
+            "$ref": "#/components/schemas/FileAccess"
+          },
+          "format": {
+            "enum": [
+              "drost.sentry.sensor-record.v1"
+            ],
+            "type": "string"
+          },
+          "identity": {
+            "$ref": "#/components/schemas/EvidenceIdentity"
+          },
+          "inventory_revision": {
+            "$ref": "#/components/schemas/InventoryRevision"
+          },
+          "k8s_audit": {
+            "$ref": "#/components/schemas/AuditEvent"
+          },
+          "kind": {
+            "enum": [
+              "process_exec",
+              "process_exit",
+              "file_access",
+              "socket_event",
+              "log_fragment",
+              "log_record",
+              "k8s_audit",
+              "inventory_revision",
+              "sensor_gap",
+              "sensor_heartbeat"
+            ],
+            "type": "string"
+          },
+          "log_fragment": {
+            "$ref": "#/components/schemas/LogFragment"
+          },
+          "log_record": {
+            "$ref": "#/components/schemas/LogRecord"
+          },
+          "process_exec": {
+            "$ref": "#/components/schemas/ProcessExec"
+          },
+          "process_exit": {
+            "$ref": "#/components/schemas/ProcessExit"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/SensorScope"
+          },
+          "sensor_gap": {
+            "$ref": "#/components/schemas/SensorGapInfo"
+          },
+          "sensor_heartbeat": {
+            "$ref": "#/components/schemas/SensorHeartbeatInfo"
+          },
+          "socket_event": {
+            "$ref": "#/components/schemas/SocketEvent"
+          },
+          "source": {
+            "$ref": "#/components/schemas/SensorSourceInfo"
+          },
+          "times": {
+            "$ref": "#/components/schemas/SensorTimes"
+          },
+          "workload": {
+            "$ref": "#/components/schemas/WorkloadRef"
+          }
+        },
+        "required": [
+          "completeness",
+          "format",
+          "identity",
+          "kind",
+          "scope",
+          "source",
+          "times"
+        ],
+        "type": "object"
+      },
+      "SensorScope": {
+        "additionalProperties": false,
+        "properties": {
+          "boot_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "cluster": {
+            "pattern": "^kc_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "node_name": {
+            "pattern": "^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$",
+            "type": "string"
+          },
+          "node_uid": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cluster"
+        ],
+        "type": "object"
+      },
+      "SensorSource": {
+        "additionalProperties": false,
+        "properties": {
+          "cluster": {
+            "pattern": "^kc_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "drost.sentry.sensor-source.v1"
+            ],
+            "type": "string"
+          },
+          "kinds": {
+            "items": {
+              "pattern": "^(process_exec|process_exit|file_access|socket_event|log_fragment|log_record|k8s_audit|inventory_revision|sensor_gap|sensor_heartbeat)$",
+              "type": "string"
+            },
+            "maxItems": 10,
+            "minItems": 1,
+            "type": "array"
+          },
+          "node_name": {
+            "pattern": "^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$",
+            "type": "string"
+          },
+          "node_uid": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "planes": {
+            "items": {
+              "pattern": "^(process|file|flow|log|audit|inventory)$",
+              "type": "string"
+            },
+            "maxItems": 6,
+            "minItems": 1,
+            "type": "array"
+          },
+          "producer": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "target": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cluster",
+          "created_at",
+          "format",
+          "kinds",
+          "planes",
+          "producer",
+          "target"
+        ],
+        "type": "object"
+      },
+      "SensorSourceInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "collector": {
+            "enum": [
+              "tetragon",
+              "sentry-cri",
+              "sentry-audit",
+              "sentry-cloudwatch",
+              "sentry-inventory",
+              "sentry-sensor"
+            ],
+            "type": "string"
+          },
+          "collector_version": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "hook": {
+            "pattern": "^[a-z_]{1,32}:[A-Za-z0-9_./-]{1,96}$",
+            "type": "string"
+          },
+          "native_id": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "policy_revision": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "collector",
+          "collector_version",
+          "native_id",
+          "policy_revision"
+        ],
+        "type": "object"
+      },
+      "SensorSourceList": {
+        "additionalProperties": false,
+        "properties": {
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/SensorSource"
+            },
+            "maxItems": 10000,
+            "type": "array"
+          }
+        },
+        "required": [
+          "sources"
+        ],
+        "type": "object"
+      },
+      "SensorSourceRef": {
+        "additionalProperties": false,
+        "properties": {
+          "collector": {
+            "enum": [
+              "tetragon",
+              "sentry-cri",
+              "sentry-audit",
+              "sentry-cloudwatch",
+              "sentry-inventory",
+              "sentry-sensor"
+            ],
+            "type": "string"
+          },
+          "collector_version": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "hook": {
+            "maxLength": 130,
+            "type": "string"
+          },
+          "native_id": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "policy_revision": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "collector",
+          "collector_version",
+          "native_id",
+          "policy_revision"
+        ],
+        "type": "object"
+      },
+      "SensorSourceRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "cluster": {
+            "pattern": "^kc_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "kinds": {
+            "items": {
+              "pattern": "^(process_exec|process_exit|file_access|socket_event|log_fragment|log_record|k8s_audit|inventory_revision|sensor_gap|sensor_heartbeat)$",
+              "type": "string"
+            },
+            "maxItems": 10,
+            "minItems": 1,
+            "type": "array"
+          },
+          "node_name": {
+            "pattern": "^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$",
+            "type": "string"
+          },
+          "node_uid": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "producer": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "target": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cluster",
+          "kinds",
+          "producer",
+          "target"
+        ],
+        "type": "object"
+      },
+      "SensorTimes": {
+        "additionalProperties": false,
+        "properties": {
+          "exported_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "observed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "occurred_clock": {
+            "enum": [
+              "node_realtime",
+              "apiserver",
+              "provider",
+              "unknown"
+            ],
+            "type": "string"
+          },
+          "provider_available_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "sealed_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "observed_at",
+          "occurred_clock",
+          "sealed_at"
+        ],
+        "type": "object"
+      },
       "Signal": {
         "additionalProperties": false,
         "properties": {
@@ -7402,6 +9362,89 @@
           "rule_id",
           "rule_version",
           "severity"
+        ],
+        "type": "object"
+      },
+      "SocketEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "address_view": {
+            "enum": [
+              "socket_pre_nat"
+            ],
+            "type": "string"
+          },
+          "cookie": {
+            "pattern": "^[0-9]{1,20}$",
+            "type": "string"
+          },
+          "direction": {
+            "enum": [
+              "outbound",
+              "inbound",
+              "unknown"
+            ],
+            "type": "string"
+          },
+          "family": {
+            "enum": [
+              "inet",
+              "inet6"
+            ],
+            "type": "string"
+          },
+          "local_addr": {
+            "maxLength": 45,
+            "type": "string"
+          },
+          "local_port": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "new_state": {
+            "pattern": "^TCP_[A-Z_]{2,16}$",
+            "type": "string"
+          },
+          "old_state": {
+            "pattern": "^TCP_[A-Z_]{2,16}$",
+            "type": "string"
+          },
+          "process": {
+            "$ref": "#/components/schemas/ProcessRef"
+          },
+          "protocol": {
+            "enum": [
+              "tcp",
+              "udp"
+            ],
+            "type": "string"
+          },
+          "remote_addr": {
+            "maxLength": 45,
+            "type": "string"
+          },
+          "remote_port": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "semantics": {
+            "enum": [
+              "connect_attempt",
+              "state_change",
+              "accept",
+              "close"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "address_view",
+          "direction",
+          "family",
+          "protocol",
+          "remote_addr",
+          "remote_port",
+          "semantics"
         ],
         "type": "object"
       },
@@ -8308,6 +10351,64 @@
         "required": [
           "grants",
           "principal"
+        ],
+        "type": "object"
+      },
+      "WorkloadRef": {
+        "additionalProperties": false,
+        "properties": {
+          "attribution": {
+            "enum": [
+              "observed",
+              "metadata_derived",
+              "unresolved"
+            ],
+            "type": "string"
+          },
+          "container_id": {
+            "pattern": "^containerd://[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "container_name": {
+            "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+            "type": "string"
+          },
+          "namespace": {
+            "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+            "type": "string"
+          },
+          "namespace_uid": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "owner": {
+            "$ref": "#/components/schemas/OwnerRef"
+          },
+          "pod_name": {
+            "pattern": "^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$",
+            "type": "string"
+          },
+          "pod_uid": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "no_container",
+              "container_unknown",
+              "metadata_expired",
+              "host_process",
+              "outside_scope"
+            ],
+            "type": "string"
+          },
+          "restart_count": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "attribution"
         ],
         "type": "object"
       }
@@ -10999,6 +13100,240 @@
         ]
       }
     },
+    "/v1/admin/sensor-sources": {
+      "get": {
+        "operationId": "listSensorSources",
+        "parameters": [
+          {
+            "description": "Target",
+            "in": "query",
+            "name": "target",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SensorSourceList"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Registered sensor sources of a target",
+        "tags": [
+          "admin"
+        ],
+        "x-sentry-roles": [
+          "admin"
+        ]
+      },
+      "post": {
+        "operationId": "registerSensorSource",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SensorSourceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SensorSource"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request",
+              "schema_violation"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict",
+            "x-error-codes": [
+              "conflict"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Register a sensor source: the target, cluster incarnation, node and record kinds a sensor producer may submit",
+        "tags": [
+          "admin"
+        ],
+        "x-sentry-roles": [
+          "admin"
+        ]
+      }
+    },
     "/v1/admin/targets/{target}": {
       "get": {
         "operationId": "getTargetConfig",
@@ -13065,7 +15400,8 @@
           "executor",
           "reader",
           "defender",
-          "custodian"
+          "custodian",
+          "sensor"
         ]
       }
     },
@@ -13450,6 +15786,19 @@
               "not_found"
             ]
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict",
+            "x-error-codes": [
+              "sensor_evidence"
+            ]
+          },
           "410": {
             "content": {
               "application/json": {
@@ -13627,6 +15976,19 @@
               "not_found"
             ]
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict",
+            "x-error-codes": [
+              "sensor_evidence"
+            ]
+          },
           "410": {
             "content": {
               "application/json": {
@@ -13760,6 +16122,19 @@
             "description": "Not Found",
             "x-error-codes": [
               "not_found"
+            ]
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict",
+            "x-error-codes": [
+              "sensor_evidence"
             ]
           },
           "410": {
@@ -14190,7 +16565,8 @@
           "executor",
           "reader",
           "defender",
-          "custodian"
+          "custodian",
+          "sensor"
         ]
       }
     },
@@ -14973,7 +17349,8 @@
           "executor",
           "reader",
           "defender",
-          "custodian"
+          "custodian",
+          "sensor"
         ]
       }
     },
@@ -15174,6 +17551,19 @@
             "description": "Not Found",
             "x-error-codes": [
               "not_found"
+            ]
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict",
+            "x-error-codes": [
+              "sensor_evidence"
             ]
           },
           "410": {
@@ -16204,6 +18594,19 @@
               "not_found"
             ]
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict",
+            "x-error-codes": [
+              "sensor_evidence"
+            ]
+          },
           "410": {
             "content": {
               "application/json": {
@@ -16860,6 +19263,916 @@
         ]
       }
     },
+    "/v1/sensor-producer/epochs": {
+      "post": {
+        "operationId": "registerSensorEpoch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProducerEpochRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProducerEpoch"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request",
+              "schema_violation"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role",
+              "sensor_scope_violation"
+            ]
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict",
+            "x-error-codes": [
+              "conflict"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Register a new sensor producer epoch",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "sensor"
+        ]
+      }
+    },
+    "/v1/sensor-producer/record-batches": {
+      "post": {
+        "operationId": "commitSensorBatch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SensorBatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProducerBatchReceipt"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request",
+              "schema_violation"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role",
+              "sensor_scope_violation"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Commit up to 500 sealed sensor records with a durable receipt or a reason per record",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "sensor"
+        ]
+      }
+    },
+    "/v1/sensor-producer/source": {
+      "get": {
+        "operationId": "getOwnSensorSource",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SensorSource"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "The calling sensor's registered source (target, cluster, node and kinds)",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "sensor"
+        ]
+      }
+    },
+    "/v1/sensor-producer/state": {
+      "get": {
+        "operationId": "sensorProducerState",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProducerState"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Committed sensor sequences per epoch for outbox reconciliation",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "sensor"
+        ]
+      }
+    },
+    "/v1/sensor/coverage": {
+      "get": {
+        "operationId": "getSensorCoverage",
+        "parameters": [
+          {
+            "description": "Target in scope",
+            "in": "query",
+            "name": "target",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SensorCoverage"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role",
+              "no_grant",
+              "target_out_of_scope"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Per-node, per-plane sensor coverage of a target with recent history",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "reader",
+          "defender"
+        ]
+      }
+    },
+    "/v1/sensor/evidence/{evidence_id}/access": {
+      "post": {
+        "operationId": "accessSensorEvidence",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evidence_id",
+            "required": true,
+            "schema": {
+              "pattern": "^ev1_[0-9a-f]{32}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RawAccessRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SensorRawEvidence"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request",
+              "schema_violation"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role",
+              "raw_read_not_granted"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Gone",
+            "x-error-codes": [
+              "evidence_expired",
+              "evidence_missing"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "evidence_integrity_failed",
+              "internal_error"
+            ]
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "x-error-codes": [
+              "archive_unavailable",
+              "key_unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Audited raw sensor record (source bytes included) from local custody or the archived version (requires evidence.raw_read)",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "reader",
+          "defender"
+        ]
+      }
+    },
+    "/v1/sensor/observations/query": {
+      "post": {
+        "operationId": "querySensorObservations",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SensorQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SensorObservationPage"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "cursor_invalid",
+              "invalid_request",
+              "schema_violation"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role",
+              "no_grant",
+              "target_out_of_scope"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large",
+              "query_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Bounded projected sensor observation query (process, file, flow, log, audit, inventory, gaps, heartbeats)",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "reader",
+          "defender"
+        ]
+      }
+    },
+    "/v1/sensor/observations/{evidence_id}": {
+      "get": {
+        "operationId": "getSensorObservation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evidence_id",
+            "required": true,
+            "schema": {
+              "pattern": "^ev1_[0-9a-f]{32}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SensorObservation"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Gone",
+            "x-error-codes": [
+              "evidence_expired"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "One projected sensor observation",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "reader",
+          "defender"
+        ]
+      }
+    },
     "/v1/transactions/{request_id}": {
       "get": {
         "operationId": "getTransaction",
@@ -17237,7 +20550,8 @@
           "executor",
           "reader",
           "defender",
-          "custodian"
+          "custodian",
+          "sensor"
         ]
       }
     },

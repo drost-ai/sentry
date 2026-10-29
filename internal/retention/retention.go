@@ -259,39 +259,48 @@ func (s *Service) impact(tx *store.Tx, spec contract.RetentionPolicySpec, now ti
 	}
 	rawCut := now.Add(-time.Duration(spec.RawSeconds) * time.Second)
 	derivedCut := now.Add(-time.Duration(spec.DerivedSeconds) * time.Second)
-	err := tx.ObservationIndex(spec.Target, "", rawCut, func(_ string, id string) error {
-		if im.Scanned++; im.Scanned > 100000 {
-			im.Truncated = true
-			return store.ErrStop
+	var err error
+	for _, index := range recordIndexes {
+		if im.Truncated {
+			break
 		}
-		f, err := tx.RecordFacts(id)
-		if err != nil || !f.Found {
-			return err
-		}
-		why, err := s.blocker(tx, id)
+		err = tx.RecordIndex(index, spec.Target, "", rawCut, func(_ string, id string) error {
+			if im.Scanned++; im.Scanned > 100000 {
+				im.Truncated = true
+				return store.ErrStop
+			}
+			f, err := tx.RecordFacts(id)
+			if err != nil || !f.Found {
+				return err
+			}
+			why, err := s.blocker(tx, id)
+			if err != nil {
+				return err
+			}
+			switch why {
+			case "held":
+				im.Held++
+				return nil
+			case "preserved":
+				im.Preserved++
+				return nil
+			case "archive_pending":
+				im.ArchivePending++
+				return nil
+			}
+			if f.Tombstone == nil {
+				im.RawEligible++
+				im.RawBytes += f.Bytes
+			}
+			if !f.ObservedAt.After(derivedCut) {
+				im.DerivedEligible++
+			}
+			return nil
+		})
 		if err != nil {
-			return err
+			break
 		}
-		switch why {
-		case "held":
-			im.Held++
-			return nil
-		case "preserved":
-			im.Preserved++
-			return nil
-		case "archive_pending":
-			im.ArchivePending++
-			return nil
-		}
-		if f.Tombstone == nil {
-			im.RawEligible++
-			im.RawBytes += f.Bytes
-		}
-		if !f.ObservedAt.After(derivedCut) {
-			im.DerivedEligible++
-		}
-		return nil
-	})
+	}
 	return im, err
 }
 
@@ -737,11 +746,13 @@ func (s *Service) pass(ctx context.Context, lease work.Lease, target string) (bo
 		if phase == KindDerived {
 			cut = now.Add(-time.Duration(pol.DerivedSeconds) * time.Second)
 		}
-		full, err := s.planPhase(lease, pol, phase, cut)
-		if err != nil {
-			return false, err
+		for _, index := range recordIndexes {
+			full, err := s.planPhase(lease, pol, phase, index, cut)
+			if err != nil {
+				return false, err
+			}
+			more = more || full
 		}
-		more = more || full
 		if err := s.revisitDeferred(lease, pol, phase, cut); err != nil {
 			return false, err
 		}
@@ -750,13 +761,26 @@ func (s *Service) pass(ctx context.Context, lease work.Lease, target string) (bo
 				return false, err
 			}
 		}
-		full, err = s.dispatchPlanned(ctx, lease, target, phase)
+		full, err := s.dispatchPlanned(ctx, lease, target, phase)
 		if err != nil {
 			return false, err
 		}
 		more = more || full
 	}
 	return more, nil
+}
+
+// recordIndexes are the record time indexes retention plans over: producer
+// records' observations and (E05) sensor records. Each has its own cursor
+// and frontier; the observation index keeps the E03 key names, so existing
+// planning state stays valid.
+var recordIndexes = []string{store.IndexObservations, store.IndexSensor}
+
+func indexSuffix(index string) string {
+	if index == store.IndexSensor {
+		return "\x00sensor"
+	}
+	return ""
 }
 
 func cursorKey(target, phase string, revision int) string {
@@ -766,17 +790,17 @@ func cursorKey(target, phase string, revision int) string {
 // planPhase creates intents for the next batch of index entries up to cut,
 // deferring records that something protects, in one transaction with the
 // cursor.
-func (s *Service) planPhase(lease work.Lease, pol *contract.RetentionPolicy, phase string, cut time.Time) (bool, error) {
+func (s *Service) planPhase(lease work.Lease, pol *contract.RetentionPolicy, phase, index string, cut time.Time) (bool, error) {
 	full := false
 	err := s.st.Update(func(tx *store.Tx) error {
 		full = false
 		if err := lease.Check(tx); err != nil {
 			return err
 		}
-		ck := cursorKey(pol.Target, phase, pol.Revision)
+		ck := cursorKey(pol.Target, phase, pol.Revision) + indexSuffix(index)
 		after := string(tx.GetRaw(bucketCursors, ck))
 		last, n := after, 0
-		err := tx.ObservationIndex(pol.Target, after, cut, func(key, id string) error {
+		err := tx.RecordIndex(index, pol.Target, after, cut, func(key, id string) error {
 			if n == passBatch {
 				full = true
 				return store.ErrStop
@@ -794,7 +818,7 @@ func (s *Service) planPhase(lease work.Lease, pol *contract.RetentionPolicy, pha
 		if err := tx.PutRaw(bucketCursors, ck, []byte(last)); err != nil {
 			return err
 		}
-		fk := pol.Target + "\x00" + phase
+		fk := pol.Target + "\x00" + phase + indexSuffix(index)
 		if last > string(tx.GetRaw(bucketFrontier, fk)) {
 			return tx.PutRaw(bucketFrontier, fk, []byte(last))
 		}
@@ -806,9 +830,11 @@ func (s *Service) planPhase(lease work.Lease, pol *contract.RetentionPolicy, pha
 // Prefetch reads the frontier rows Extend reads for a record batch's
 // targets in one round trip (Store.AddTargetPrefetcher).
 func Prefetch(tx *store.Tx, targets []string) {
-	keys := make([]string, 0, 2*len(targets))
+	keys := make([]string, 0, 4*len(targets))
 	for _, t := range targets {
-		keys = append(keys, t+"\x00"+KindRaw, t+"\x00"+KindDerived)
+		for _, index := range recordIndexes {
+			keys = append(keys, t+"\x00"+KindRaw+indexSuffix(index), t+"\x00"+KindDerived+indexSuffix(index))
+		}
 	}
 	tx.Prefetch(bucketFrontier, keys)
 }
@@ -821,10 +847,19 @@ func Prefetch(tx *store.Tx, targets []string) {
 // record behind the current revision's cursor is already eligible under
 // that revision: the cursor only passes entries at or before its cut.
 func Extend(tx *store.Tx, rec *contract.ProducerRecord, evidenceID string, _ contract.TargetConfig, _ *contract.Observation) error {
-	key := rec.Identity.Target + "\x00" + store.TimeKey(rec.ObservedAt) + "\x00" + evidenceID
+	return deferLate(tx, store.IndexObservations, rec.Identity.Target, rec.ObservedAt, evidenceID)
+}
+
+// ExtendSensor is Extend for sensor records (store.SensorHook).
+func ExtendSensor(tx *store.Tx, rec *contract.SensorRecord, evidenceID string, _ *contract.SensorObservation) error {
+	return deferLate(tx, store.IndexSensor, rec.Identity.Target, rec.Times.ObservedAt, evidenceID)
+}
+
+func deferLate(tx *store.Tx, index, target string, observed time.Time, evidenceID string) error {
+	key := target + "\x00" + store.TimeKey(observed) + "\x00" + evidenceID
 	for _, phase := range []string{KindRaw, KindDerived} {
-		fk := rec.Identity.Target + "\x00" + phase
-		if f := tx.GetRaw(bucketFrontier, fk); f != nil && key <= string(f) {
+		fk := target + "\x00" + phase
+		if f := tx.GetRaw(bucketFrontier, fk+indexSuffix(index)); f != nil && key <= string(f) {
 			if err := tx.PutRaw(bucketDeferred, fk+"\x00"+evidenceID, []byte("late_arrival")); err != nil {
 				return err
 			}

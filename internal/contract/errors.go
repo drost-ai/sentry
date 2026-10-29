@@ -63,7 +63,12 @@ const (
 	ErrArchiveUnavailable ErrorCode = "archive_unavailable"
 	// ErrEvidenceIncomplete (E03): the grant requires complete captures.
 	ErrEvidenceIncomplete ErrorCode = "evidence_incomplete"
-	ErrInternal           ErrorCode = "internal_error"
+	// E05: a sensor evidence ID asked of an HTTP-record route (served by
+	// the /v1/sensor routes instead), and a sensor record outside its
+	// producer's registered sensor source.
+	ErrSensorEvidence ErrorCode = "sensor_evidence"
+	ErrSensorScope    ErrorCode = "sensor_scope_violation"
+	ErrInternal       ErrorCode = "internal_error"
 )
 
 // StatusFor maps an error code to its HTTP status.
@@ -76,13 +81,14 @@ func StatusFor(code ErrorCode) int {
 	case ErrForbiddenRole, ErrNoGrant, ErrGrantScope, ErrGrantMismatch, ErrGrantRevoked, ErrGrantExpired,
 		ErrCapabilityNotGranted, ErrRawReadNotGranted, ErrTargetOutOfScope, ErrProtectedTarget,
 		ErrModeNotGranted, ErrDurationExceeded, ErrImpactExceeded, ErrImpactInsufficient,
-		ErrEvidenceStale, ErrEvidenceDurability, ErrEvidenceNotFinal, ErrEvidenceIncomplete, ErrOwnershipConflict, ErrActionsSuspended:
+		ErrEvidenceStale, ErrEvidenceDurability, ErrEvidenceNotFinal, ErrEvidenceIncomplete, ErrOwnershipConflict, ErrActionsSuspended,
+		ErrSensorScope:
 		return http.StatusForbidden
 	case ErrNotFound:
 		return http.StatusNotFound
 	case ErrMethodNotAllowed:
 		return http.StatusMethodNotAllowed
-	case ErrConflict, ErrIdentityConflict, ErrIdempotencyConflict, ErrStaleRevision, ErrActionState, ErrPreviewInvalid:
+	case ErrConflict, ErrIdentityConflict, ErrIdempotencyConflict, ErrStaleRevision, ErrActionState, ErrPreviewInvalid, ErrSensorEvidence:
 		return http.StatusConflict
 	case ErrCursorExpired, ErrEvidenceExpired, ErrEvidenceMissing:
 		return http.StatusGone
@@ -122,6 +128,7 @@ func AllErrorCodes() []ErrorCode {
 		ErrRateExceeded, ErrModeNotGranted, ErrOwnershipConflict, ErrActionState,
 		ErrActionsSuspended, ErrCapabilityUnavailable, ErrUnavailable, ErrEvidenceIntegrity, ErrInternal, ErrRangeUnavailable, ErrEvidenceNotFinal,
 		ErrEvidenceExpired, ErrEvidenceMissing, ErrKeyUnavailable, ErrArchiveUnavailable, ErrEvidenceIncomplete,
+		ErrSensorEvidence, ErrSensorScope,
 	}
 }
 

@@ -1,0 +1,179 @@
+{
+  "$defs": {
+    "CoverageInterval": {
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "reason": {
+          "maxLength": 256,
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "verified",
+            "available",
+            "degraded",
+            "stale",
+            "unavailable",
+            "unsupported",
+            "not_configured"
+          ],
+          "type": "string"
+        },
+        "to": {
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "state"
+      ],
+      "type": "object"
+    },
+    "NodeCoverage": {
+      "additionalProperties": false,
+      "properties": {
+        "cluster": {
+          "pattern": "^kc_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "node_name": {
+          "maxLength": 253,
+          "type": "string"
+        },
+        "node_uid": {
+          "maxLength": 36,
+          "type": "string"
+        },
+        "planes": {
+          "items": {
+            "$ref": "#/$defs/PlaneCoverage"
+          },
+          "maxItems": 6,
+          "type": "array"
+        },
+        "producer": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "cluster",
+        "planes",
+        "producer"
+      ],
+      "type": "object"
+    },
+    "PlaneCoverage": {
+      "additionalProperties": false,
+      "properties": {
+        "gaps": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "history": {
+          "items": {
+            "$ref": "#/$defs/CoverageInterval"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
+        "last_event_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "last_heartbeat_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "loss_uncertain": {
+          "type": "boolean"
+        },
+        "lost_known": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "plane": {
+          "enum": [
+            "process",
+            "file",
+            "flow",
+            "log",
+            "audit",
+            "inventory"
+          ],
+          "type": "string"
+        },
+        "probe_verified_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "reason": {
+          "maxLength": 256,
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "verified",
+            "available",
+            "degraded",
+            "stale",
+            "unavailable",
+            "unsupported",
+            "not_configured"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "gaps",
+        "history",
+        "loss_uncertain",
+        "lost_known",
+        "plane",
+        "state"
+      ],
+      "type": "object"
+    },
+    "SensorCoverage": {
+      "additionalProperties": false,
+      "properties": {
+        "format": {
+          "enum": [
+            "drost.sentry.sensor-coverage.v1"
+          ],
+          "type": "string"
+        },
+        "generated_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "sources": {
+          "items": {
+            "$ref": "#/$defs/NodeCoverage"
+          },
+          "maxItems": 1000,
+          "type": "array"
+        },
+        "target": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "format",
+        "generated_at",
+        "sources",
+        "target"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:drost:sentry:schema:sensor-coverage.v1",
+  "$ref": "#/$defs/SensorCoverage",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

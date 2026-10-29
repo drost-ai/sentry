@@ -76,23 +76,48 @@ func fallbackToPreserved(err error) bool {
 	return errors.Is(err, ErrExpired) || errors.Is(err, ErrCopyMissing) || errors.Is(err, ErrArchiveUnavailable) || errors.Is(err, ErrKeyUnavailable) || errors.Is(err, ErrEvicted)
 }
 
-// preservedRecord reads and verifies a preserved envelope.
-func (s *Store) preservedRecord(evidenceID string) (*contract.ProducerRecord, []byte, error) {
+// preservedEnvelope reads and verifies a preserved envelope's plaintext.
+func (s *Store) preservedEnvelope(evidenceID string) ([]byte, error) {
 	if s.preserved == nil {
-		return nil, nil, fmt.Errorf("%w: no preserved copy", ErrCopyMissing)
+		return nil, fmt.Errorf("%w: no preserved copy", ErrCopyMissing)
 	}
 	plain, mac, err := s.preserved.Envelope(context.Background(), evidenceID)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if subtle.ConstantTimeCompare([]byte(s.MAC([]byte("record"), plain)), []byte(mac)) != 1 {
-		return nil, nil, fmt.Errorf("%w: preserved envelope digest mismatch", ErrIntegrity)
+		return nil, fmt.Errorf("%w: preserved envelope digest mismatch", ErrIntegrity)
+	}
+	return plain, nil
+}
+
+// decodeProducerEnvelope decodes a producer record envelope, refusing a
+// sensor record rather than misreading it.
+func decodeProducerEnvelope(plain []byte, evidenceID, where string) (*contract.ProducerRecord, error) {
+	var head struct {
+		Format string `json:"format"`
+	}
+	if json.Unmarshal(plain, &head) == nil && head.Format == contract.FormatSensorRecord {
+		return nil, ErrSensorRecord
 	}
 	var rec contract.ProducerRecord
 	if err := json.Unmarshal(plain, &rec); err != nil || rec.Identity.EvidenceID() != evidenceID {
-		return nil, nil, fmt.Errorf("%w: preserved envelope decode", ErrIntegrity)
+		return nil, fmt.Errorf("%w: %s envelope decode", ErrIntegrity, where)
 	}
-	return &rec, plain, nil
+	return &rec, nil
+}
+
+// preservedRecord reads and verifies a preserved producer record envelope.
+func (s *Store) preservedRecord(evidenceID string) (*contract.ProducerRecord, []byte, error) {
+	plain, err := s.preservedEnvelope(evidenceID)
+	if err != nil {
+		return nil, nil, err
+	}
+	rec, err := decodeProducerEnvelope(plain, evidenceID, "preserved")
+	if err != nil {
+		return nil, nil, err
+	}
+	return rec, plain, nil
 }
 
 // EnvelopeBytes returns a record's exact verified envelope plaintext from
@@ -129,7 +154,7 @@ func (s *Store) EnvelopeBytes(evidenceID string) ([]byte, string, error) {
 	if !fallbackToPreserved(err) {
 		return nil, "", err
 	}
-	if _, p, perr := s.preservedRecord(evidenceID); perr == nil {
+	if p, perr := s.preservedEnvelope(evidenceID); perr == nil {
 		return p, SourcePreserved, nil
 	}
 	return nil, "", err
@@ -234,9 +259,5 @@ func (s *Store) coldRecord(entry recordEntry) (*contract.ProducerRecord, error) 
 	if subtle.ConstantTimeCompare([]byte(s.MAC([]byte("record"), plain)), []byte(entry.DigestMAC)) != 1 {
 		return nil, fmt.Errorf("%w: archived envelope digest mismatch", ErrIntegrity)
 	}
-	var rec contract.ProducerRecord
-	if err := json.Unmarshal(plain, &rec); err != nil || rec.Identity.EvidenceID() != entry.EvidenceID {
-		return nil, fmt.Errorf("%w: archived envelope decode", ErrIntegrity)
-	}
-	return &rec, nil
+	return decodeProducerEnvelope(plain, entry.EvidenceID, "archived")
 }

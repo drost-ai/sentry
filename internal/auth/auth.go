@@ -160,6 +160,24 @@ func (a *Service) Authenticate(token string) (contract.Principal, error) {
 	return out, err
 }
 
+// ProducerPrincipalExists reports whether an active producer principal is
+// bound to target and producer (sensor sources may not reuse its name).
+func (a *Service) ProducerPrincipalExists(tx *store.Tx, target, producer string) (bool, error) {
+	exists := false
+	err := tx.ForEach(bucketPrincipals, "", "", func(_ string, raw []byte) error {
+		var rec principalRecord
+		if err := json.Unmarshal(raw, &rec); err != nil {
+			return err
+		}
+		if rec.Status == "active" && rec.Role == contract.RoleProducer && rec.Target == target && rec.Producer == producer {
+			exists = true
+			return store.ErrStop
+		}
+		return nil
+	})
+	return exists, err
+}
+
 // CreatePrincipal creates a machine principal and returns its token once.
 func (a *Service) CreatePrincipal(admin contract.Principal, req contract.CreatePrincipalRequest) (contract.IssuedCredential, error) {
 	token, digest := NewToken(req.Role)
@@ -182,6 +200,17 @@ func (a *Service) CreatePrincipal(admin contract.Principal, req contract.CreateP
 		}
 		if dup {
 			return contract.Errorf(contract.ErrConflict, "an active principal named %s already exists", req.Name)
+		}
+		// Producer and sensor producers share one evidence identity space
+		// per target (E05): a sensor credential needs its registered sensor
+		// source, and a producer may not take a sensor source's name.
+		switch src, err := tx.SensorSource(req.Target, req.Producer); {
+		case err != nil:
+			return err
+		case req.Role == contract.RoleSensor && src == nil:
+			return contract.Errorf(contract.ErrConflict, "register sensor source %s for target %s before creating its credential", req.Producer, req.Target)
+		case req.Role == contract.RoleProducer && src != nil:
+			return contract.Errorf(contract.ErrConflict, "producer name %s is a registered sensor source of target %s", req.Producer, req.Target)
 		}
 		rec := principalRecord{
 			Principal: contract.Principal{

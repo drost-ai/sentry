@@ -371,6 +371,26 @@ func (a *Archiver) Extend(tx *store.Tx, rec *contract.ProducerRecord, evidenceID
 	return work.Enqueue(tx, QueueRecords, work.LaneBulk, evidenceID, now, recordItem{Target: rec.Identity.Target, Class: a.cfg.Class, Bytes: size})
 }
 
+// ExtendSensor is Extend for sensor records (store.SensorHook): the
+// envelope is the record's only part.
+func (a *Archiver) ExtendSensor(tx *store.Tx, rec *contract.SensorRecord, evidenceID string, obs *contract.SensorObservation) error {
+	now := a.st.Now()
+	c := Custody{EvidenceID: evidenceID, Target: rec.Identity.Target, Class: a.cfg.Class, State: contract.ArchivePending, QueuedAt: now,
+		History: []contract.CustodyRevision{{Revision: 1, State: contract.ArchivePending, Transition: contract.CustodyQueued, At: now}}}
+	if found, err := tx.Get(bucketCustody, evidenceID, &Custody{}); err != nil || found {
+		return err
+	}
+	if err := putCustody(tx, &c); err != nil {
+		return err
+	}
+	obs.Durability.Archive = contract.ArchivePending
+	tx.OnCommit(a.Wake)
+	if err := work.Enqueue(tx, QueueCustody, work.LaneControl, evidenceID, now.Add(a.cfg.OverdueAfter), nil); err != nil {
+		return err
+	}
+	return work.Enqueue(tx, QueueRecords, work.LaneBulk, evidenceID, now, recordItem{Target: rec.Identity.Target, Class: a.cfg.Class})
+}
+
 type recordItem struct {
 	Target string `json:"target"`
 	Class  string `json:"class"`
@@ -1234,7 +1254,15 @@ func appendRevision(tx *store.Tx, c *Custody, state, transition, segmentID, reas
 	if err != nil {
 		return err
 	}
-	_, err = tx.AppendEvent(contract.Event{Type: contract.EventCustodyChanged, Target: c.Target, Subject: contract.Subject{Kind: "observation", ID: c.EvidenceID}, Data: data})
+	eventType := contract.EventCustodyChanged
+	if sensor, err := tx.IsSensorRecord(c.EvidenceID); err != nil {
+		return err
+	} else if sensor {
+		// Sensor records' custody changes are opt-in (E05), like their
+		// records, so an E01-E04 client never meets a sensor evidence ID.
+		eventType = contract.EventSensorCustody
+	}
+	_, err = tx.AppendEvent(contract.Event{Type: eventType, Target: c.Target, Subject: contract.Subject{Kind: "observation", ID: c.EvidenceID}, Data: data})
 	return err
 }
 
@@ -1269,11 +1297,11 @@ func (a *Archiver) manifest(seg *Segment, opened *segment.Segment) ([]byte, erro
 			if err != nil {
 				return err
 			}
-			obs, _, err := tx.Observation(ev)
+			identity, _, _, err := tx.RecordIdentity(ev)
 			if err != nil {
 				return err
 			}
-			me := ManifestEntry{EvidenceID: ev, Identity: obs.Identity, DigestMAC: mac}
+			me := ManifestEntry{EvidenceID: ev, Identity: identity, DigestMAC: mac}
 			for _, e := range byRecord[ev] {
 				me.Parts = append(me.Parts, ManifestPart{Part: e.Part, Size: e.Size, MAC: a.st.MAC([]byte("archive-part"), []byte(ev), []byte(e.Part), []byte(e.SHA256))})
 			}

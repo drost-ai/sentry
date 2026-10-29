@@ -56,6 +56,13 @@ var PublishedSchemas = map[string]any{
 	"hold.v1.schema.json":                   Hold{},
 	"preservation-job.v1.schema.json":       PreservationJob{},
 	"backup-manifest.v1.schema.json":        BackupManifest{},
+	// E05 sensor evidence.
+	"sensor-record.v1.schema.json":       SensorRecord{},
+	"sensor-batch.v1.schema.json":        SensorBatch{},
+	"sensor-observation.v1.schema.json":  SensorObservation{},
+	"sensor-raw-evidence.v1.schema.json": SensorRawEvidence{},
+	"sensor-source.v1.schema.json":       SensorSource{},
+	"sensor-coverage.v1.schema.json":     SensorCoverage{},
 }
 
 // StandaloneSchema returns the published schema document for a file name.

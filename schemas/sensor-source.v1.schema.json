@@ -1,0 +1,70 @@
+{
+  "$defs": {
+    "SensorSource": {
+      "additionalProperties": false,
+      "properties": {
+        "cluster": {
+          "pattern": "^kc_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "created_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "format": {
+          "enum": [
+            "drost.sentry.sensor-source.v1"
+          ],
+          "type": "string"
+        },
+        "kinds": {
+          "items": {
+            "pattern": "^(process_exec|process_exit|file_access|socket_event|log_fragment|log_record|k8s_audit|inventory_revision|sensor_gap|sensor_heartbeat)$",
+            "type": "string"
+          },
+          "maxItems": 10,
+          "minItems": 1,
+          "type": "array"
+        },
+        "node_name": {
+          "pattern": "^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$",
+          "type": "string"
+        },
+        "node_uid": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "planes": {
+          "items": {
+            "pattern": "^(process|file|flow|log|audit|inventory)$",
+            "type": "string"
+          },
+          "maxItems": 6,
+          "minItems": 1,
+          "type": "array"
+        },
+        "producer": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        },
+        "target": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "cluster",
+        "created_at",
+        "format",
+        "kinds",
+        "planes",
+        "producer",
+        "target"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:drost:sentry:schema:sensor-source.v1",
+  "$ref": "#/$defs/SensorSource",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

@@ -143,6 +143,9 @@ func (g *Generator) schemaFor(t reflect.Type, tags map[string]string) Schema {
 		s = Schema{"type": "string", "format": "date-time"}
 	case t == rawType:
 		s = Schema{}
+	case t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Uint8:
+		// encoding/json writes a byte slice as one standard base64 string.
+		s = Schema{"type": "string", "contentEncoding": "base64"}
 	default:
 		switch t.Kind() {
 		case reflect.String:

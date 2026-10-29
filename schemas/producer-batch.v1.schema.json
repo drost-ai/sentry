@@ -923,12 +923,9 @@
       "additionalProperties": false,
       "properties": {
         "data": {
-          "items": {
-            "minimum": 0,
-            "type": "integer"
-          },
+          "contentEncoding": "base64",
           "maxLength": 87384,
-          "type": "array"
+          "type": "string"
         },
         "part": {
           "enum": [

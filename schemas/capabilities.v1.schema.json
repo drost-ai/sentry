@@ -536,7 +536,8 @@
             "executor",
             "reader",
             "defender",
-            "custodian"
+            "custodian",
+            "sensor"
           ],
           "type": "string"
         },

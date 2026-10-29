@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -193,6 +194,12 @@ func TestRouteTableConsistency(t *testing.T) {
 		}
 		if strings.HasPrefix(r.Path, "/v1/executor/") && (len(r.Roles) != 1 || r.Roles[0] != RoleExecutor) {
 			t.Errorf("executor route %s must be executor-only", r.ID)
+		}
+		if strings.HasPrefix(r.Path, "/v1/sensor-producer/") && (len(r.Roles) != 1 || r.Roles[0] != RoleSensor) {
+			t.Errorf("sensor producer route %s must be sensor-only", r.ID)
+		}
+		if slices.Contains(r.Roles, RoleSensor) && !strings.HasPrefix(r.Path, "/v1/sensor-producer/") && !slices.Equal(r.Roles, anyRole) {
+			t.Errorf("route %s admits sensors outside the sensor producer plane", r.ID)
 		}
 	}
 }

@@ -17,6 +17,7 @@ var rolePrefix = map[string]string{
 	"reader":    "rdr",
 	"defender":  "dfn",
 	"custodian": "cst",
+	"sensor":    "sns",
 }
 
 // NewToken returns a fresh 256-bit token for role and its SHA-256 digest.

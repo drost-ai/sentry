@@ -14,10 +14,14 @@ const (
 	RoleExecutor = "executor"
 	RoleReader   = "reader"
 	RoleDefender = "defender"
+	// RoleSensor (E05) submits sensor records for one target under its
+	// registered sensor source; it cannot use the HTTP producer routes,
+	// read evidence, assess or act.
+	RoleSensor = "sensor"
 )
 
 // Roles lists all roles.
-var Roles = []string{RoleAdmin, RoleProducer, RoleExecutor, RoleReader, RoleDefender, RoleCustodian}
+var Roles = []string{RoleAdmin, RoleProducer, RoleExecutor, RoleReader, RoleDefender, RoleCustodian, RoleSensor}
 
 // Grant capabilities. Projected reads of observations, features, incidents
 // and events are implied by any active grant on a target; everything else is
@@ -53,7 +57,7 @@ var custodianCapabilities = map[string]bool{CapRetentionAdminister: true, CapEvi
 type Principal struct {
 	PrincipalID string `json:"principal_id" schema:"pattern=^pr_[a-z2-7]{26}$"`
 	Name        string `json:"name" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
-	Role        string `json:"role" schema:"enum=admin|producer|executor|reader|defender|custodian"`
+	Role        string `json:"role" schema:"enum=admin|producer|executor|reader|defender|custodian|sensor"`
 	Target      string `json:"target,omitempty" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
 	Producer    string `json:"producer,omitempty" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
 	Status      string `json:"status" schema:"enum=active|revoked"`
@@ -73,7 +77,7 @@ type Principal struct {
 // through the API in E01; the single admin is bootstrapped out of band.
 type CreatePrincipalRequest struct {
 	Name     string `json:"name" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
-	Role     string `json:"role" schema:"enum=producer|executor|reader|defender|custodian"`
+	Role     string `json:"role" schema:"enum=producer|executor|reader|defender|custodian|sensor"`
 	Target   string `json:"target,omitempty" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
 	Producer string `json:"producer,omitempty" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
 }
@@ -81,9 +85,9 @@ type CreatePrincipalRequest struct {
 // Validate performs cross-field checks.
 func (r *CreatePrincipalRequest) Validate() error {
 	switch r.Role {
-	case RoleProducer:
+	case RoleProducer, RoleSensor:
 		if r.Target == "" || r.Producer == "" {
-			return errors.New("producer principals require target and producer")
+			return errors.New("producer and sensor principals require target and producer")
 		}
 	case RoleExecutor:
 		if r.Target == "" || r.Producer != "" {

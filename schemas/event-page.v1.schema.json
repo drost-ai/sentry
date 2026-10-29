@@ -42,7 +42,10 @@
             "coverage.changed",
             "custody.changed",
             "action.reassessment_requested",
-            "platform.restored"
+            "platform.restored",
+            "sensor.recorded",
+            "sensor.coverage_changed",
+            "sensor.custody_changed"
           ],
           "type": "string"
         }

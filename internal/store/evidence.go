@@ -64,7 +64,10 @@ type committedBlob struct {
 // plaintext request content and no plaintext body digests: the envelope
 // (which contains both) is sealed.
 type recordEntry struct {
-	EvidenceID     string                    `json:"evidence_id"`
+	EvidenceID string `json:"evidence_id"`
+	// Format is the record's format when it is not a producer record
+	// (E05: sensor records); empty for every E01-E04 record.
+	Format         string                    `json:"format,omitempty"`
 	Identity       contract.EvidenceIdentity `json:"identity"`
 	Kind           string                    `json:"kind"`
 	Target         string                    `json:"target"`
@@ -660,6 +663,9 @@ func (t *Tx) RawRecord(evidenceID string) (*contract.ProducerRecord, RecordMeta,
 	if entry.ExpiredAt != nil {
 		return nil, RecordMeta{}, ErrExpired
 	}
+	if entry.Format != "" {
+		return nil, RecordMeta{}, ErrSensorRecord
+	}
 	if entry.EvictedAt != nil {
 		return nil, RecordMeta{}, ErrEvicted
 	}
@@ -711,6 +717,14 @@ func (t *Tx) RecordEnvelope(evidenceID string) ([]byte, error) {
 	return plain, nil
 }
 
+// RecordIdentity returns a committed record's evidence identity and
+// format from its catalog row (any format).
+func (t *Tx) RecordIdentity(evidenceID string) (contract.EvidenceIdentity, string, bool, error) {
+	var entry recordEntry
+	found, err := t.Get(bucketRecords, evidenceID, &entry)
+	return entry.Identity, entry.Format, found, err
+}
+
 // RecordDigestMAC is the keyed digest of a committed record's envelope.
 func (t *Tx) RecordDigestMAC(evidenceID string) (string, bool, error) {
 	var entry recordEntry
@@ -718,11 +732,15 @@ func (t *Tx) RecordDigestMAC(evidenceID string) (string, bool, error) {
 	return entry.DigestMAC, found, err
 }
 
-// SetArchiveState updates a committed record's projected archive state.
+// SetArchiveState updates a committed record's projected archive state
+// (an HTTP observation or, E05, a sensor observation).
 func (t *Tx) SetArchiveState(evidenceID, state string) error {
 	obs, found, err := t.Observation(evidenceID)
-	if err != nil || !found {
+	if err != nil {
 		return err
+	}
+	if !found {
+		return t.SetSensorArchiveState(evidenceID, state)
 	}
 	obs.Durability.Archive = state
 	return t.Put(bucketObservations, evidenceID, obs)

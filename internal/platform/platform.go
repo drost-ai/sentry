@@ -28,6 +28,7 @@ import (
 	"github.com/drost-ai/sentry/internal/preserve"
 	"github.com/drost-ai/sentry/internal/retention"
 	"github.com/drost-ai/sentry/internal/seal"
+	"github.com/drost-ai/sentry/internal/sensors"
 	"github.com/drost-ai/sentry/internal/store"
 	"github.com/drost-ai/sentry/internal/verify"
 	"github.com/drost-ai/sentry/internal/version"
@@ -41,6 +42,7 @@ type Platform struct {
 	Auth     *auth.Service
 	API      *api.Server
 	Ingest   *ingest.Service
+	Sensors  *ingest.SensorService
 	Detector *detect.Detector
 	Actions  *action.Service
 	Verifier *verify.Verifier
@@ -150,6 +152,16 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 		})
 	}
 	p.Ingest.Register(p.API)
+	// Sensor records (E05) share custody: archive queueing, retention
+	// lateness and coverage run in each record's commit transaction.
+	p.Sensors = ingest.NewSensor(st, logger)
+	p.Sensors.AddHook(retention.ExtendSensor)
+	if p.Archive != nil {
+		p.Sensors.AddHook(p.Archive.Archiver.ExtendSensor)
+	}
+	p.Sensors.AddHook(sensors.Hook)
+	p.Sensors.Register(p.API)
+	p.API.RegisterSensor()
 	p.Detector = detect.New(st, logger)
 	p.AddBackground(p.Detector.Run)
 	p.API.RegisterEvidence(p.Detector)

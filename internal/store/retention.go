@@ -2,6 +2,8 @@ package store
 
 import (
 	"errors"
+
+	"github.com/drost-ai/sentry/internal/contract"
 	"os"
 	"strings"
 	"time"
@@ -145,7 +147,11 @@ func (t *Tx) ExpireDerived(evidenceID, reason string) error {
 	if entry.DerivedExpiredAt != nil {
 		return nil
 	}
-	if obs, found, err := t.Observation(evidenceID); err != nil {
+	if entry.Format == contract.FormatSensorRecord {
+		if err := t.expireSensorDerived(entry); err != nil {
+			return err
+		}
+	} else if obs, found, err := t.Observation(evidenceID); err != nil {
 		return err
 	} else if found {
 		if obs.HTTP != nil && obs.HTTP.RequestID != "" {
@@ -166,7 +172,7 @@ func (t *Tx) ExpireDerived(evidenceID, reason string) error {
 		}
 	}
 	now := t.s.clock()
-	tomb := recordEntry{EvidenceID: entry.EvidenceID, Target: entry.Target, Kind: entry.Kind, ObservedAt: entry.ObservedAt,
+	tomb := recordEntry{EvidenceID: entry.EvidenceID, Format: entry.Format, Target: entry.Target, Kind: entry.Kind, ObservedAt: entry.ObservedAt,
 		ExpiredAt: entry.ExpiredAt, DerivedExpiredAt: &now, ExpiryReason: reason}
 	return t.Put(bucketRecords, evidenceID, tomb)
 }

@@ -6,10 +6,10 @@ Generated from `internal/contract`; do not edit by hand. Semantics are described
 
 | Method | Path | Roles | Success | Summary |
 | --- | --- | --- | --- | --- |
-| GET | `/v1/capabilities` | admin, producer, executor, reader, defender, custodian | 200 | Discover implemented capabilities, limits and the caller's grants |
-| GET | `/v1/health` | admin, producer, executor, reader, defender, custodian | 200 | Component health and coverage as observed by the platform |
-| GET | `/v1/metrics` | admin, producer, executor, reader, defender, custodian | 200 | The caller's health view as Prometheus text metrics (component labels only, bounded by configuration) |
-| GET | `/v1/whoami` | admin, producer, executor, reader, defender, custodian | 200 | The authenticated principal and its active grants |
+| GET | `/v1/capabilities` | admin, producer, executor, reader, defender, custodian, sensor | 200 | Discover implemented capabilities, limits and the caller's grants |
+| GET | `/v1/health` | admin, producer, executor, reader, defender, custodian, sensor | 200 | Component health and coverage as observed by the platform |
+| GET | `/v1/metrics` | admin, producer, executor, reader, defender, custodian, sensor | 200 | The caller's health view as Prometheus text metrics (component labels only, bounded by configuration) |
+| GET | `/v1/whoami` | admin, producer, executor, reader, defender, custodian, sensor | 200 | The authenticated principal and its active grants |
 | POST | `/v1/observations/query` | reader, defender | 200 | Bounded projected observation query (independent of incidents) |
 | GET | `/v1/observations/{evidence_id}` | reader, defender | 200 | One projected observation |
 | POST | `/v1/evidence/{evidence_id}/access` | reader, defender | 200 | Audited raw evidence envelope from local custody or the exact archived version (requires evidence.raw_read) |
@@ -49,6 +49,16 @@ Generated from `internal/contract`; do not edit by hand. Semantics are described
 | PUT | `/v1/producer/blobs/{epoch}/{sequence}/{part}` | producer | 200 | Stream one body blob; verified against Sentry-Content-SHA256 before staging |
 | POST | `/v1/producer/records` | producer | 200 | Atomically commit a sealed record (idempotent per identity) |
 | POST | `/v1/producer/record-batches` | producer | 200 | Commit up to 256 records with a durable receipt or a reason per record (E03) |
+| POST | `/v1/sensor-producer/epochs` | sensor | 200 | Register a new sensor producer epoch |
+| GET | `/v1/sensor-producer/state` | sensor | 200 | Committed sensor sequences per epoch for outbox reconciliation |
+| POST | `/v1/sensor-producer/record-batches` | sensor | 200 | Commit up to 500 sealed sensor records with a durable receipt or a reason per record |
+| GET | `/v1/sensor-producer/source` | sensor | 200 | The calling sensor's registered source (target, cluster, node and kinds) |
+| POST | `/v1/sensor/observations/query` | reader, defender | 200 | Bounded projected sensor observation query (process, file, flow, log, audit, inventory, gaps, heartbeats) |
+| GET | `/v1/sensor/observations/{evidence_id}` | reader, defender | 200 | One projected sensor observation |
+| POST | `/v1/sensor/evidence/{evidence_id}/access` | reader, defender | 200 | Audited raw sensor record (source bytes included) from local custody or the archived version (requires evidence.raw_read) |
+| GET | `/v1/sensor/coverage` | reader, defender | 200 | Per-node, per-plane sensor coverage of a target with recent history |
+| POST | `/v1/admin/sensor-sources` | admin | 200 | Register a sensor source: the target, cluster incarnation, node and record kinds a sensor producer may submit |
+| GET | `/v1/admin/sensor-sources` | admin | 200 | Registered sensor sources of a target |
 | GET | `/v1/executor/policy-set` | executor | 200 | Desired policy set for the executor's target (long-poll) |
 | POST | `/v1/executor/acks` | executor | 204 | Report the installed policy set and per-policy results |
 | POST | `/v1/admin/principals` | admin | 201 | Create a machine principal and issue its token once |
@@ -129,6 +139,8 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `range_not_committed` | 416 |
 | `raw_read_not_granted` | 403 |
 | `schema_violation` | 400 |
+| `sensor_evidence` | 409 |
+| `sensor_scope_violation` | 403 |
 | `service_unavailable` | 503 |
 | `stale_revision` | 409 |
 | `target_out_of_scope` | 403 |
