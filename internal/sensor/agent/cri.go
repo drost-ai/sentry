@@ -190,6 +190,15 @@ func (a *Agent) readCRI(ctx context.Context, cf *criFile) (int, error) {
 			targets = append(targets, t)
 		}
 	}
+	// Invalid fragments are dropped before the derivation indexes them.
+	valid := recs[:0:0]
+	var validTargets []*target
+	for i, r := range recs {
+		if len(a.keepValid([]*contract.SensorRecord{r})) == 1 {
+			valid, validTargets = append(valid, r), append(validTargets, targets[i])
+		}
+	}
+	recs, targets = valid, validTargets
 	// Derive may run more than once (a full spool is retried): each run
 	// starts from the committed chains; the last run's result is the one
 	// committed.

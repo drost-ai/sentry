@@ -9405,11 +9405,11 @@
             "type": "integer"
           },
           "new_state": {
-            "pattern": "^TCP_[A-Z_]{2,16}$",
+            "pattern": "^TCP_[A-Z0-9_]{2,16}$",
             "type": "string"
           },
           "old_state": {
-            "pattern": "^TCP_[A-Z_]{2,16}$",
+            "pattern": "^TCP_[A-Z0-9_]{2,16}$",
             "type": "string"
           },
           "owner_joined_by_cookie": {

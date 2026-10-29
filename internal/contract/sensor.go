@@ -399,8 +399,8 @@ type SocketEvent struct {
 	RemotePort  uint16      `json:"remote_port"`
 	AddressView string      `json:"address_view" schema:"enum=socket_pre_nat"`
 	Direction   string      `json:"direction" schema:"enum=outbound|inbound|unknown"`
-	OldState    string      `json:"old_state,omitempty" schema:"pattern=^TCP_[A-Z_]{2,16}$"`
-	NewState    string      `json:"new_state,omitempty" schema:"pattern=^TCP_[A-Z_]{2,16}$"`
+	OldState    string      `json:"old_state,omitempty" schema:"pattern=^TCP_[A-Z0-9_]{2,16}$"`
+	NewState    string      `json:"new_state,omitempty" schema:"pattern=^TCP_[A-Z0-9_]{2,16}$"`
 	// Cookie is the kernel socket cookie: one socket's identity on that
 	// node and boot, linking its attempt, state changes and close.
 	Cookie string `json:"cookie,omitempty" schema:"pattern=^[0-9]{1,20}$"`

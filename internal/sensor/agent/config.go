@@ -80,6 +80,11 @@ type TetragonConfig struct {
 	// PolicyFiles are the observation policies in force (digested into the
 	// policy revision; their content is operator-owned).
 	PolicyFiles []string `json:"policy_files,omitempty"`
+	// PolicyPlanes maps an observation policy's name to the plane it
+	// serves, so the collector's missed-probe counters (labelled by
+	// policy) lower only that plane; Tetragon's own sensors are the
+	// process plane. Probes of unmapped policies lower every kernel plane.
+	PolicyPlanes map[string]string `json:"policy_planes,omitempty"`
 }
 
 // CRIConfig locates container logs.
@@ -176,6 +181,8 @@ func (c *Config) Validate() error {
 		return errors.New("the audit log is read by a cluster-scoped agent (scope: cluster)")
 	case c.Scope != ScopeCluster && c.NodeName == "":
 		return errors.New("node_name is required (or NODE_NAME from the downward API)")
+	case c.Tetragon != nil && !kernelPlanes(c.Tetragon.PolicyPlanes):
+		return errors.New("tetragon.policy_planes maps policies to process, file or flow")
 	case c.CRI != nil && c.CRI.PodLogRoot == "":
 		return errors.New("cri.pod_log_root is required (normally /var/log/pods)")
 	case c.StateDir == "" || c.SpoolKeyFile == "":
@@ -202,6 +209,15 @@ func (c *Config) Validate() error {
 		}
 	}
 	return nil
+}
+
+func kernelPlanes(m map[string]string) bool {
+	for _, p := range m {
+		if p != contract.PlaneProcess && p != contract.PlaneFile && p != contract.PlaneFlow {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *Config) attributionWait() time.Duration {

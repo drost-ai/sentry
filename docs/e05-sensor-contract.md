@@ -249,6 +249,14 @@ One agent per node (DaemonSet), outside the application's containers:
   `lost_total` is the collector's own loss counter; losses the agent
   establishes (undecodable lines, expired attribution, rejected records,
   missing audit stages) are stated once, by gap records with their counts.
+  Tetragon's missed-probe counters name their policy: the agent charges
+  them to the plane the policy serves (`tetragon.policy_planes`; Tetragon's
+  own sensors are the process plane), and node-wide loss (ring buffers,
+  export) and probes of unmapped policies to every kernel plane. Before a
+  record is sealed the agent applies the platform's own decoding (schema
+  and semantic checks); a record that fails it is a mapping defect, stated
+  as a counted `parser_loss` gap of its plane and logged, never sealed and
+  then rejected after delivery.
 
 The same binary runs once per cluster with `scope: cluster` to read the
 API server audit log (a Deployment on a control-plane node, with its own

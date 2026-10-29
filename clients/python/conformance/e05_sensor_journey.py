@@ -68,8 +68,11 @@ class Journey:
             for p in src["planes"]:
                 states.setdefault(p["plane"], []).append(p["state"])
         self.report["coverage"] = states
+        # A plane is covered when some source reports it running, including
+        # degraded (it lost events and says so); stale sources (stopped or
+        # retired) and unavailable or unconfigured planes do not count.
         for plane in self.args.planes.split(","):
-            covered = [s for s in states.get(plane, []) if s in ("verified", "available")]
+            covered = [s for s in states.get(plane, []) if s in ("verified", "available", "degraded")]
             self.check("coverage:" + plane, covered, states=states.get(plane, []))
 
     def incident(self):

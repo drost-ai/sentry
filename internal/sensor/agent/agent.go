@@ -60,9 +60,9 @@ type Agent struct {
 
 	mu             sync.Mutex
 	stats          map[string]*planeStats
-	collector      LossSample // last collector loss sample
-	collectorBase  LossSample // first sample in this counter epoch
-	collectorLost  uint64
+	collector      LossSample        // last collector loss sample
+	collectorBase  LossSample        // first sample in this counter epoch
+	collectorLost  map[string]uint64 // since the agent's counter epoch, by plane ("" every plane)
 	synced         bool
 	inventoryState string
 	inventoryWhy   string
@@ -299,9 +299,59 @@ func (a *Agent) noteGap(plane, reason string, first, last time.Time, count int64
 	st.lastLoss = last
 }
 
+// schemaCheck applies the platform's own decoding (the published
+// sensor-record schema and its semantic checks) to a record before it is
+// sealed, with the identity the spool would give it.
+func (a *Agent) schemaCheck(r *contract.SensorRecord) error {
+	c := *r
+	c.Format = contract.FormatSensorRecord
+	c.Identity = contract.EvidenceIdentity{Installation: a.cfg.Installation, Target: r.Identity.Target, Producer: "schema-check", Epoch: "0123456789abcdefgh", Sequence: 1}
+	if c.Times.SealedAt.IsZero() {
+		c.Times.SealedAt = c.Times.ObservedAt
+	}
+	data, err := json.Marshal(&c)
+	if err != nil {
+		return err
+	}
+	var back contract.SensorRecord
+	return contract.DecodeBytes(data, &back)
+}
+
+// keepValid drops records the platform would always refuse (a mapping bug,
+// not a transport fault): each is stated as a parser-loss gap of its plane
+// and logged, instead of being sealed and rejected for good after
+// delivery.
+func (a *Agent) keepValid(recs []*contract.SensorRecord) []*contract.SensorRecord {
+	kept := recs[:0:0]
+	for _, r := range recs {
+		err := a.schemaCheck(r)
+		if err == nil {
+			kept = append(kept, r)
+			continue
+		}
+		detail := err.Error()
+		var apiErr *contract.APIError
+		if errors.As(err, &apiErr) && len(apiErr.Violations) > 0 {
+			detail += " at " + apiErr.Violations[0].Path + ": " + apiErr.Violations[0].Message
+		}
+		a.log.Error("sensor record failed the sensor-record schema; not sealed", "kind", r.Kind, "error", detail)
+		plane := r.Plane()
+		if plane == "" {
+			plane = contract.PlaneProcess
+		}
+		now := a.clock()
+		a.noteGap(plane, contract.GapParserLoss, now, now, 1, true, "records that failed the sensor-record schema: "+detail)
+	}
+	return kept
+}
+
 // commit seals records with the spool changes, retrying while the spool is
-// full (the caller's source stays unread meanwhile).
+// full (the caller's source stays unread meanwhile). Without a derivation
+// (whose indices name the records) invalid records are dropped first.
 func (a *Agent) commit(ctx context.Context, recs []*contract.SensorRecord, ch spool.Changes) error {
+	if ch.Derive == nil {
+		recs = a.keepValid(recs)
+	}
 	for {
 		_, err := a.sp.CommitChanges(recs, ch)
 		if !errors.Is(err, spool.ErrFull) {
@@ -515,7 +565,7 @@ func (a *Agent) heartbeat(t *target, now time.Time) *contract.SensorRecord {
 			}
 			// Collector-side loss is node-wide: it cannot be attributed to
 			// one target's workloads, so every target on the node states it.
-			ps.LostTotal += a.collectorLost
+			ps.LostTotal += a.collectorLost[""] + a.collectorLost[p]
 		case contract.PlaneLog:
 			ps.State, ps.Reason = a.sourceState[p], a.sourceWhy[p]
 			if ps.State == "" {
@@ -829,7 +879,7 @@ func (a *Agent) scrapeCollector(ctx context.Context) {
 	tick := time.NewTicker(5 * time.Second)
 	defer tick.Stop()
 	for {
-		s := readLoss(ctx, a.cfg.Tetragon.MetricsURL)
+		s := readLoss(ctx, a.cfg.Tetragon.MetricsURL, a.cfg.Tetragon.PolicyPlanes)
 		now := a.clock()
 		a.mu.Lock()
 		switch {
@@ -852,10 +902,18 @@ func (a *Agent) scrapeCollector(ctx context.Context) {
 				a.collectorBase = s
 			}
 			if s.Lost > a.collector.Lost {
-				a.collectorLost = s.Lost - a.collectorBase.Lost
-				for _, p := range []string{contract.PlaneProcess, contract.PlaneFile, contract.PlaneFlow} {
-					a.stats[p].lastLoss = now
+				lost := map[string]uint64{}
+				for k, v := range s.ByPlane {
+					if b := a.collectorBase.ByPlane[k]; v > b {
+						lost[k] = v - b
+					}
 				}
+				for _, p := range []string{contract.PlaneProcess, contract.PlaneFile, contract.PlaneFlow} {
+					if lost[""]+lost[p] > a.collectorLost[""]+a.collectorLost[p] {
+						a.stats[p].lastLoss = now
+					}
+				}
+				a.collectorLost = lost
 			}
 			a.collector = s
 		}

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"log/slog"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,7 +23,7 @@ import (
 // transitions are published under the owner seen at connect, including
 // the failed attempt's SYN_SENT -> CLOSE.
 func TestStateChangesJoinTheirSocketOwner(t *testing.T) {
-	a := &Agent{cfg: &Config{Tetragon: &TetragonConfig{Version: "v1.7.1"}}, log: slog.New(slog.NewTextHandler(testWriter{t}, nil)), clock: time.Now,
+	a := &Agent{cfg: &Config{Installation: "e05-qual", Tetragon: &TetragonConfig{Version: "v1.7.1"}}, log: slog.New(slog.NewTextHandler(testWriter{t}, nil)), clock: time.Now,
 		inv: kube.NewInventory(), stats: map[string]*planeStats{}, nodeUID: nodeUID, nodeName: "e05-conv-worker", cluster: contract.ClusterIncarnation("c", kubeSystem),
 		policyRev: "0000000000000000000000000000000000000000000000000000000000000000"}
 	for _, p := range contract.SensorPlanes {
@@ -50,6 +51,11 @@ func TestStateChangesJoinTheirSocketOwner(t *testing.T) {
 	got := map[key]int{}
 	for _, r := range recs {
 		s := r.Socket
+		// Every record passes the platform's own decoding (TCP_FIN_WAIT1
+		// once failed its state pattern and was rejected after delivery).
+		if err := a.schemaCheck(r); err != nil {
+			t.Fatalf("%s %s: %v", s.Semantics, s.NewState, err)
+		}
 		if r.Workload == nil || r.Workload.PodUID != clientPod {
 			t.Fatalf("flow record attributed to %+v", r.Workload)
 		}
@@ -78,5 +84,33 @@ func TestStateChangesJoinTheirSocketOwner(t *testing.T) {
 	}
 	if a.unjoinedStates != 2 {
 		t.Fatalf("unjoined state changes: %d, want the server socket's 2", a.unjoinedStates)
+	}
+}
+
+// A record the platform would always refuse is not sealed: it is a counted
+// parser-loss gap of its plane.
+func TestSchemaInvalidRecordsBecomeGaps(t *testing.T) {
+	a := &Agent{cfg: &Config{Installation: "e05-qual"}, log: slog.New(slog.NewTextHandler(testWriter{t}, nil)), clock: time.Now, stats: map[string]*planeStats{}}
+	for _, p := range contract.SensorPlanes {
+		a.stats[p] = &planeStats{}
+	}
+	tg := &target{cfg: TargetConfig{Target: "e05-app"}}
+	a.nodeUID, a.cluster, a.policyRev = nodeUID, contract.ClusterIncarnation("c", kubeSystem), strings.Repeat("0", 64)
+	now := time.Now()
+	good := a.base(tg, contract.SensorSocket, now, &now, contract.ClockNodeRealtime)
+	good.Source.Collector, good.Source.NativeID = "tetragon", "n1"
+	good.Workload = &contract.WorkloadRef{Attribution: contract.AttributionMetadata, Namespace: "e05-app-a", PodUID: clientPod}
+	good.Socket = &contract.SocketEvent{Semantics: contract.SocketStateChange, Protocol: "tcp", Family: "inet", RemoteAddr: "10.96.55.68", RemotePort: 80,
+		AddressView: "socket_pre_nat", Direction: "unknown", OldState: "TCP_ESTABLISHED", NewState: "TCP_FIN_WAIT1"}
+	bad := *good
+	badSock := *good.Socket
+	badSock.NewState = "established"
+	bad.Socket = &badSock
+	kept := a.keepValid([]*contract.SensorRecord{good, &bad})
+	if len(kept) != 1 || kept[0] != good {
+		t.Fatalf("kept %d records", len(kept))
+	}
+	if len(a.gaps) != 1 || a.gaps[0].plane != contract.PlaneFlow || a.gaps[0].reason != contract.GapParserLoss || a.gaps[0].count != 1 || !strings.Contains(a.gaps[0].detail, "new_state") {
+		t.Fatalf("gaps %+v", a.gaps)
 	}
 }
