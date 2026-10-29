@@ -1,0 +1,1672 @@
+{
+ "format": "drost.sentry.collector-inventory.v1",
+ "reviewed_on": "2026-10-29",
+ "component": "tetragon",
+ "version": "v1.7.1",
+ "role": "kernel collector for the process, file and flow planes (a separate program; Sentry reads its JSON export and metrics and loads observation-only policies the operator owns)",
+ "acquisition": {
+  "route": "direct_customer_acquisition",
+  "detail": "The customer installs Tetragon from quay.io by the pinned digests (Helm chart cilium/tetragon 1.7.1 values in deploy/sensor/tetragon-values.yaml); Drost does not host, ship or rebuild it.",
+  "drost_redistribution": "not offered: the image carries GPL-2.0/GPL-3.0/LGPL Alpine packages, GPL-only BPF objects and an MPL-2.0 Go module, and ships no license or notice files; redistribution would need corresponding-source fulfilment and notices (a legal gate)"
+ },
+ "images": [
+  {
+   "name": "quay.io/cilium/tetragon",
+   "index_digest": "sha256:afc9458ba4bc3f2795da3df6b03d88ce50e175ac3903027de8036e2046b84a02",
+   "linux_amd64_config": "sha256:1d3ace6733095b6ea731edb429a7166972a126a55e9ffcda4bcacbd6249f79af",
+   "files": 652,
+   "base": "Alpine 3.24.1",
+   "license_files_in_image": [],
+   "os_packages": [
+    {
+     "name": "alpine-baselayout",
+     "version": "3.7.2-r1",
+     "license": "GPL-2.0-only",
+     "origin": "alpine-baselayout"
+    },
+    {
+     "name": "alpine-baselayout-data",
+     "version": "3.7.2-r1",
+     "license": "GPL-2.0-only",
+     "origin": "alpine-baselayout"
+    },
+    {
+     "name": "alpine-keys",
+     "version": "2.6-r0",
+     "license": "MIT",
+     "origin": "alpine-keys"
+    },
+    {
+     "name": "alpine-release",
+     "version": "3.24.1-r0",
+     "license": "MIT",
+     "origin": "alpine-base"
+    },
+    {
+     "name": "apk-tools",
+     "version": "3.0.6-r0",
+     "license": "GPL-2.0-only",
+     "origin": "apk-tools"
+    },
+    {
+     "name": "bash",
+     "version": "5.3.9-r1",
+     "license": "GPL-3.0-or-later",
+     "origin": "bash"
+    },
+    {
+     "name": "busybox",
+     "version": "1.37.0-r31",
+     "license": "GPL-2.0-only",
+     "origin": "busybox"
+    },
+    {
+     "name": "busybox-binsh",
+     "version": "1.37.0-r31",
+     "license": "GPL-2.0-only",
+     "origin": "busybox"
+    },
+    {
+     "name": "ca-certificates-bundle",
+     "version": "20260611-r0",
+     "license": "MPL-2.0 AND MIT",
+     "origin": "ca-certificates"
+    },
+    {
+     "name": "iproute2",
+     "version": "7.0.0-r0",
+     "license": "GPL-2.0-or-later",
+     "origin": "iproute2"
+    },
+    {
+     "name": "iproute2-minimal",
+     "version": "7.0.0-r0",
+     "license": "GPL-2.0-or-later",
+     "origin": "iproute2"
+    },
+    {
+     "name": "iproute2-ss",
+     "version": "7.0.0-r0",
+     "license": "GPL-2.0-or-later",
+     "origin": "iproute2"
+    },
+    {
+     "name": "iproute2-tc",
+     "version": "7.0.0-r0",
+     "license": "GPL-2.0-or-later",
+     "origin": "iproute2"
+    },
+    {
+     "name": "libapk",
+     "version": "3.0.6-r0",
+     "license": "GPL-2.0-only",
+     "origin": "apk-tools"
+    },
+    {
+     "name": "libcap2",
+     "version": "2.78-r0",
+     "license": "BSD-3-Clause OR GPL-2.0-only",
+     "origin": "libcap"
+    },
+    {
+     "name": "libcrypto3",
+     "version": "3.5.7-r0",
+     "license": "Apache-2.0",
+     "origin": "openssl"
+    },
+    {
+     "name": "libelf",
+     "version": "0.195-r0",
+     "license": "GPL-3.0-or-later AND ( GPL-2.0-or-later OR LGPL-3.0-or-later )",
+     "origin": "elfutils"
+    },
+    {
+     "name": "libmnl",
+     "version": "1.0.5-r2",
+     "license": "LGPL-2.1-or-later",
+     "origin": "libmnl"
+    },
+    {
+     "name": "libncursesw",
+     "version": "6.6_p20260516-r0",
+     "license": "X11",
+     "origin": "ncurses"
+    },
+    {
+     "name": "libssl3",
+     "version": "3.5.7-r0",
+     "license": "Apache-2.0",
+     "origin": "openssl"
+    },
+    {
+     "name": "libxtables",
+     "version": "1.8.13-r0",
+     "license": "GPL-2.0-or-later",
+     "origin": "iptables"
+    },
+    {
+     "name": "musl",
+     "version": "1.2.6-r2",
+     "license": "MIT",
+     "origin": "musl"
+    },
+    {
+     "name": "musl-utils",
+     "version": "1.2.6-r2",
+     "license": "MIT AND BSD-2-Clause AND GPL-2.0-or-later",
+     "origin": "musl"
+    },
+    {
+     "name": "ncurses-terminfo-base",
+     "version": "6.6_p20260516-r0",
+     "license": "X11",
+     "origin": "ncurses"
+    },
+    {
+     "name": "readline",
+     "version": "8.3.3-r1",
+     "license": "GPL-3.0-or-later",
+     "origin": "readline"
+    },
+    {
+     "name": "scanelf",
+     "version": "1.3.9-r1",
+     "license": "GPL-2.0-only",
+     "origin": "pax-utils"
+    },
+    {
+     "name": "ssl_client",
+     "version": "1.37.0-r31",
+     "license": "GPL-2.0-only",
+     "origin": "busybox"
+    },
+    {
+     "name": "zlib",
+     "version": "1.3.2-r0",
+     "license": "Zlib",
+     "origin": "zlib"
+    },
+    {
+     "name": "zstd-libs",
+     "version": "1.5.7-r2",
+     "license": "BSD-3-Clause OR GPL-2.0-or-later",
+     "origin": "zstd"
+    }
+   ],
+   "executables": [
+    {
+     "path": "/bin/bash",
+     "bytes": 789472,
+     "sha256": "4f1116dffe86666baf79f8d253da19779ce425153018424c85c15daaee6767c7"
+    },
+    {
+     "path": "/bin/busybox",
+     "bytes": 804616,
+     "sha256": "01a989eb4d1d04b0d146c790ac536abd88f374ec74a2e110c58910b840d42045"
+    },
+    {
+     "path": "/sbin/apk",
+     "bytes": 115096,
+     "sha256": "080ee6db0c5ad0f4e5497de64c6396f8e911191215c762eddb497f2783bde6c4"
+    },
+    {
+     "path": "/sbin/bridge",
+     "bytes": 102576,
+     "sha256": "df51788c317a27bd075054121764526826f2b857149aad0d65dbd75b2c29c987"
+    },
+    {
+     "path": "/sbin/dpll",
+     "bytes": 43480,
+     "sha256": "7fff4f0104921bd02678feafd4ae604ba33384edae4e0b0b455ead79c886f41b"
+    },
+    {
+     "path": "/sbin/genl",
+     "bytes": 108808,
+     "sha256": "11b97cfc91072783665a43df340f1795db7c65688ec5449602c8efcedcf00bba"
+    },
+    {
+     "path": "/sbin/ifstat",
+     "bytes": 34864,
+     "sha256": "225c486d1873f705c9d180987e2ff95564dd200c2df0593091db581329b1543d"
+    },
+    {
+     "path": "/sbin/ip",
+     "bytes": 614992,
+     "sha256": "e1dda654a37bde522e3564b3992132dd1810b6414bf2498279cc92c356b5587a"
+    },
+    {
+     "path": "/sbin/lnstat",
+     "bytes": 18696,
+     "sha256": "d23d4d726ee91d69e15c8a01f6b6819b8357acd6bb4407ddfe4be2be679ecb27"
+    },
+    {
+     "path": "/sbin/netshaper",
+     "bytes": 30880,
+     "sha256": "58ecaf8818b55fbb10c41060da28ed0b48e9c401668bf7698a23f02bbde95f70"
+    },
+    {
+     "path": "/sbin/nstat",
+     "bytes": 26512,
+     "sha256": "107d2e169996e5dbeb66210a7d911edf3c52bc273d5aa1a4c2dfc590dd25820c"
+    },
+    {
+     "path": "/sbin/rtacct",
+     "bytes": 24488,
+     "sha256": "dd78cac945e2fc650e3ed51f358d86b3d8f16ba107427f665d6cd33965c2b36f"
+    },
+    {
+     "path": "/sbin/rtmon",
+     "bytes": 104648,
+     "sha256": "a0daf7f93a1b48e7845f0e704fec7b78bd7686de360744400925f36a97377770"
+    },
+    {
+     "path": "/sbin/ss",
+     "bytes": 98816,
+     "sha256": "f1960cf123681684657944a5460f0fe4ee0c89e19079f3c66af34d42fdb23ef4"
+    },
+    {
+     "path": "/sbin/tc",
+     "bytes": 495120,
+     "sha256": "40d1c6f089f23cdd55bc042ffdf0fe0f88b48caa1c37c6f7425cf58428c3f890"
+    },
+    {
+     "path": "/usr/bin/bpftool",
+     "bytes": 2404464,
+     "sha256": "bf2d50f8e76603265a007e6e8499989bb59b1da37b41e4733b62e3420e0bdb7a"
+    },
+    {
+     "path": "/usr/bin/getconf",
+     "bytes": 22344,
+     "sha256": "791a3ce37940d766b4242a006a2978210decc40e035bb385c643553fc278ead0"
+    },
+    {
+     "path": "/usr/bin/getent",
+     "bytes": 18480,
+     "sha256": "f225def553bce0cb435ff78686b9272c2f4dd0e34ebe3d79855e775a66d9c6ef"
+    },
+    {
+     "path": "/usr/bin/gops",
+     "bytes": 3858594,
+     "sha256": "1c6dee28e98ea9285252cda508b87c5462eebd67fda1df57be5976a6647c9e8b"
+    },
+    {
+     "path": "/usr/bin/iconv",
+     "bytes": 14152,
+     "sha256": "7a7306c6836018449ed373f110b25dd2eb7cc263e5fe9259f9964a280630c567"
+    },
+    {
+     "path": "/usr/bin/scanelf",
+     "bytes": 67504,
+     "sha256": "beebb8f7be5cdcf5a2d12a5eb78736ff65b361396da4a47fd4d2b7d76ca40251"
+    },
+    {
+     "path": "/usr/bin/ssl_client",
+     "bytes": 14384,
+     "sha256": "8b23a9dbfea3da8c6da65b93c0fc6d979a82245c17c40d8fbf94d531263b98b4"
+    },
+    {
+     "path": "/usr/bin/tetra",
+     "bytes": 53506210,
+     "sha256": "958a77860894dd7279a518e6cfbe2979b58ba5d71b9aedf26fb740386de563ae"
+    },
+    {
+     "path": "/usr/bin/tetragon",
+     "bytes": 60674210,
+     "sha256": "b57a1d49d08b80d0ab1938b62dfcdc34883fc592ecffd24109075dc03e478c9a"
+    }
+   ]
+  },
+  {
+   "name": "quay.io/cilium/tetragon-operator",
+   "index_digest": "sha256:cd8b71f6860e4b969c195baa52ddf337505098157e0123577f2db3328b591379",
+   "linux_amd64_config": "sha256:2564992d5dda232ff23fea7fb5d507010a3f37b8d639a814c04b96c4780e9705",
+   "files": 2,
+   "base": "scratch-like (one static binary)",
+   "license_files_in_image": [],
+   "os_packages": [],
+   "executables": [
+    {
+     "path": "/usr/bin/tetragon-operator",
+     "bytes": 54694050,
+     "sha256": "7dc92821a08b41efd6e68e3c620a07987e2b5fbc6dae42dd9da66514bd61ed97"
+    }
+   ]
+  }
+ ],
+ "bpf_objects": {
+  "location": "/var/lib/tetragon/*.o in quay.io/cilium/tetragon",
+  "count": 94,
+  "licenses": {
+   "Dual BSD/GPL": 83,
+   "GPL": 7,
+   "none": 4
+  },
+  "objects": [
+   {
+    "name": "bpf_alignchecker.o",
+    "license_section": null,
+    "sha256": "644a4147070a2e7a9965722b060fa54dd8c9b1e8bc7629e52be66e736942a238"
+   },
+   {
+    "name": "bpf_cgroup_mkdir.o",
+    "license_section": "GPL",
+    "sha256": "6db1aacdf24683752c68ac997652e833a541c1a612cf68c60d2e31faf520d90c"
+   },
+   {
+    "name": "bpf_cgroup_mkdir_v511.o",
+    "license_section": "GPL",
+    "sha256": "7acba19619fb39910d47b240669e46df45f5931489504fe3d946bae5bcf2ccdc"
+   },
+   {
+    "name": "bpf_cgroup.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "86b882756e021fa0b4cd75293a462c304b0c7d65523907d35bf1c71bddb2a332"
+   },
+   {
+    "name": "bpf_cgroup_release.o",
+    "license_section": "GPL",
+    "sha256": "43464947c8ab0e6447100803f204df6f76232e6d23163ddf04603ead6c4e33a1"
+   },
+   {
+    "name": "bpf_cgroup_release_v511.o",
+    "license_section": "GPL",
+    "sha256": "2f5e6a68e50d78762f761112f8412cef92a9adde7b5e70ccca3cf5018539d26f"
+   },
+   {
+    "name": "bpf_cgroup_rmdir.o",
+    "license_section": "GPL",
+    "sha256": "16c36461585366f6e1a9cc072b41c01bdbe32ba58a9a7c25c9ab82316fa2cf62"
+   },
+   {
+    "name": "bpf_cgroup_rmdir_v511.o",
+    "license_section": "GPL",
+    "sha256": "afb1007f9347b075c189eaff7854a4939448e6970592ab3b69bf88dca579482a"
+   },
+   {
+    "name": "bpf_cgtracker.o",
+    "license_section": "GPL",
+    "sha256": "687f29b26a733efb8bad38a6927cee27e86719c56077dfc073853024db9de9d2"
+   },
+   {
+    "name": "bpf_enforcer.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "7e23820d3e53ccfc36565bc4b44b24b5f36e6cca0ec41fe7c1e27312a141a826"
+   },
+   {
+    "name": "bpf_execve_bprm_commit_creds.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "e34941346969fdffc865f506643982b4384eafdb862727fa454c7f8b6f529769"
+   },
+   {
+    "name": "bpf_execve_event.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "f8dd31ed4445cbd9a63a258e4bddcf4810f66a896e94f0a356742921a97ec404"
+   },
+   {
+    "name": "bpf_execve_event_v310.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "46eb07a3443923ad6c70807eded2484e1efa9becc02db02551ee9e38d06217f0"
+   },
+   {
+    "name": "bpf_execve_event_v511.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "ffa5ff4b7d54e0d85d51f759c664baf3dae28751ddbe16ae6bfefcd255a944a5"
+   },
+   {
+    "name": "bpf_execve_event_v53.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "92774df0c2aa5b72010cc99fc148f957c8b939002374c6633adf423e327d749b"
+   },
+   {
+    "name": "bpf_execve_event_v61.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "6afe2b22096984a722204dfd5aabbb81b20c05b6a77b81e22dcc13315d7a7a6d"
+   },
+   {
+    "name": "bpf_execve_map_update.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "82708df3fa8e859f09d043988864b1da36a8491be9448360e5f86ffe7f948be3"
+   },
+   {
+    "name": "bpf_execve_map_update_v511.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "34b609ab31074ee767bf447bd214f25e43a82786fb5d5107b15ca0a3ee7adeec"
+   },
+   {
+    "name": "bpf_execve_map_update_v53.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "fbae430e31cd74bacda7291d2cfde0e923e305de0bfdb0a1728b185e2f0e053a"
+   },
+   {
+    "name": "bpf_execve_map_update_v61.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "34b609ab31074ee767bf447bd214f25e43a82786fb5d5107b15ca0a3ee7adeec"
+   },
+   {
+    "name": "bpf_exit.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "f06bd8b38e450a3247323c32e577c12bcdcdc516e4db2c8e93baac467f034b44"
+   },
+   {
+    "name": "bpf_exit_v310.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "f06bd8b38e450a3247323c32e577c12bcdcdc516e4db2c8e93baac467f034b44"
+   },
+   {
+    "name": "bpf_exit_v511.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "c8b77e5508af5c218d1889f9e0f72abdfe773529da3948a01e9473d1883ed70e"
+   },
+   {
+    "name": "bpf_fmodret_enforcer.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "e0342db095bb653cb475efdc5362a96eb0c60c9150e0c7c49853ef8e4827f67f"
+   },
+   {
+    "name": "bpf_fork.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "ca06f32b2b58db44766ad5b901930dcddaae5a0561fc4be7ae2c1bbf5586ca43"
+   },
+   {
+    "name": "bpf_fork_v310.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "06b40cf4dc11d8f0f51d652d74e6820d5651f930150c4361ad7e694fe0dccd16"
+   },
+   {
+    "name": "bpf_fork_v511.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "9479b1cf820a6b065cda0dd0cf419536197d72e5cb22d60b02c0689375804b13"
+   },
+   {
+    "name": "bpf_generic_fentry.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "6ca24b8a7faad560b9cbda3f010d0bda525286a4fcb9062521974e5aa4ba5ba0"
+   },
+   {
+    "name": "bpf_generic_fentry_v511.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "7f2cc02fd337465488d2c7da2cda3ec805fe78c57cec53cb95dd37bec5741f76"
+   },
+   {
+    "name": "bpf_generic_fentry_v53.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "21fcef636f25891dc9065283cad6c6e0694e7f599f4e915bf5810d6cd16c4788"
+   },
+   {
+    "name": "bpf_generic_fentry_v61.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "0a5f5046179eba535967911f294bbb295545a20868c67eb52c37b880b40ecc3b"
+   },
+   {
+    "name": "bpf_generic_fexit.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "ae082f915432d11cb319967a45ae27271d36ff375bb4e7f8cf6682221ddbf623"
+   },
+   {
+    "name": "bpf_generic_fexit_v511.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "cb4b79f8b1c5dadd255809b27f118b98097569f03d9888a9199e78fe70562325"
+   },
+   {
+    "name": "bpf_generic_fexit_v53.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "90377001ecb178480be2842084250fc4b0e6556664fe6c24629f98a36a2fbe53"
+   },
+   {
+    "name": "bpf_generic_fexit_v61.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "fde273ba5bc382472493f5fb8d2c85f43774d0606c98bd925bb0ded9a877f0ef"
+   },
+   {
+    "name": "bpf_generic_kprobe.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "be1f64e419d74c78040354a5eb2cf50c7c9f8a2dedc1e7147aaf2d4626b66dbe"
+   },
+   {
+    "name": "bpf_generic_kprobe_v511.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "2e2ba5b8b4c53987da9676a26f02543a4e62198c4a565e2de77d80e81d4a2988"
+   },
+   {
+    "name": "bpf_generic_kprobe_v53.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "fa93e99bc9ad41ae2d665d7fe00a636687e01cbe54a953b00cdd4d9cf1e58618"
+   },
+   {
+    "name": "bpf_generic_kprobe_v61.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "1edaf946e892c1c1ee549114b4c8dc5538da8153aac7c860f4e833f2c6ff2a6a"
+   },
+   {
+    "name": "bpf_generic_lsm_core.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "8e34fff47ea425a53d4b5a88a840d55c4442e598512c6ebff5a1e8c4503b9c58"
+   },
+   {
+    "name": "bpf_generic_lsm_core_v511.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "60d72e1e7f406577bea5dee39808a56f3dd8c0e24f45e2903410202873764943"
+   },
+   {
+    "name": "bpf_generic_lsm_core_v61.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "c518cd0b462cccdf20295b11b5987a6497c30bbcf8b47c48cc06c467ecdb6b17"
+   },
+   {
+    "name": "bpf_generic_lsm_ima_bprm_v511.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "fed3b2967254dca9652ebd94da65afd5eab9c2a5af96d64008dd5a169f08eadc"
+   },
+   {
+    "name": "bpf_generic_lsm_ima_bprm_v61.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "abeee1071fab7d026aa57cb3f9eaca933d11d790584c60ff4295394dacfc501c"
+   },
+   {
+    "name": "bpf_generic_lsm_ima_file_v511.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "c3c7e4ccfcbe6949b1503486310771c52c3cef335b588192586efd7fce533d7f"
+   },
+   {
+    "name": "bpf_generic_lsm_ima_file_v61.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "7fa3de48d74b6ce0a549f7786c42dea36ae645bd4f78d02c2baa7e1f5c624052"
+   },
+   {
+    "name": "bpf_generic_lsm_output.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "da3d713da7d58e1db13802b9939a6ede9208cceff997252b1943384005f5145c"
+   },
+   {
+    "name": "bpf_generic_lsm_output_v511.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "9310ff1a3026e6d374f7ad1624f7678d57d6f4d5cc77c65cf968f13f10744733"
+   },
+   {
+    "name": "bpf_generic_lsm_output_v61.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "1567b4de8b144c57450af27b561748f152e13cf50115750dc2f339ae69084f02"
+   },
+   {
+    "name": "bpf_generic_rawtp.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "462fdb5ef0268ad27730a50e277859be473fa5510804bc41c6d11bb58e1e6cd9"
+   },
+   {
+    "name": "bpf_generic_rawtp_v511.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "a0af7ef682eb15ffd576141e6391961d5f7769193c1710a3facc4156baf0d353"
+   },
+   {
+    "name": "bpf_generic_rawtp_v53.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "579c05d578cb911cb15b6c2be33451998d8810d19bea7376e8387ca83ad9ee76"
+   },
+   {
+    "name": "bpf_generic_rawtp_v61.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "158784646b870742d5b74baeaa2671716eab9fbe220eaf21f3e36040db48edff"
+   },
+   {
+    "name": "bpf_generic_retkprobe.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "5dd101b1ba6ac8648737dbe2a09e04f6765819bea2168e0678c0545c02ad61bb"
+   },
+   {
+    "name": "bpf_generic_retkprobe_v511.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "b81eaf80b317f67ca92d6179d9a7383fa9660d9734147536f5f6c86433e1056f"
+   },
+   {
+    "name": "bpf_generic_retkprobe_v53.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "de626ea9857270f8721bd8aab81905c7ab9afd9e1bf73b79bbe6031109ab5e4e"
+   },
+   {
+    "name": "bpf_generic_retkprobe_v61.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "3dde8967a17a90e7dba7c567570efa6e64d2fcdb7981b5596a4134874af9c953"
+   },
+   {
+    "name": "bpf_generic_retuprobe.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "fb19d2b006377d00f706f7deafc18fe6b10586df3b215c9bf3108732e5371fc3"
+   },
+   {
+    "name": "bpf_generic_retuprobe_v511.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "6942651a01cff1339e6fad8b44ff958d5a39d99f469cded2b6500e78ad053be7"
+   },
+   {
+    "name": "bpf_generic_retuprobe_v53.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "38742839c7fa4fe38dfc6ed2e96fbc47e0057b58067d1cf084d68249f78a3cd1"
+   },
+   {
+    "name": "bpf_generic_retuprobe_v61.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "caf287931a4dce2b2bc014bd85378bfd7ca70cb513136d97ccb89249a8bb15ae"
+   },
+   {
+    "name": "bpf_generic_tracepoint.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "ab7a2e21e47aca25ee8544377c5a3df8f4a57f327ac0cc51af90832f2fd77604"
+   },
+   {
+    "name": "bpf_generic_tracepoint_v511.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "c4cf83283a7fb379720f03a19a0b8fae735c59d5026004b944eca9c681b2ea43"
+   },
+   {
+    "name": "bpf_generic_tracepoint_v53.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "e91d2ffcdcf31921033f34f9519d9a3a34c10a873fc4eac28b3b239370806493"
+   },
+   {
+    "name": "bpf_generic_tracepoint_v61.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "f79c935d11bd4de625182f4aef52aec789f8e008da1b478eb73448cd94bbdbbb"
+   },
+   {
+    "name": "bpf_generic_uprobe.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "b7e0b43984a95e2e836a9ca61ead57a1c95072ac99561948dcab421aec3f6636"
+   },
+   {
+    "name": "bpf_generic_uprobe_v511.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "aa8d4ce78094f29be3acc8691b9dab11624af80473f234b27a86cd32761cacbb"
+   },
+   {
+    "name": "bpf_generic_uprobe_v53.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "6b9de7b5b1b10ffc4ff6bcc222ab822f090dc5d7db87fb0ba1e3f1fcb7e184f6"
+   },
+   {
+    "name": "bpf_generic_uprobe_v61.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "71d492a4de5ff52c995c587b56aac455acbf79815166b6c86e2fe49aca207878"
+   },
+   {
+    "name": "bpf_generic_usdt.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "913fe78f065c2dd321ced41d24cbf1d24600b14d197df9bd5078bc73e9b22ab8"
+   },
+   {
+    "name": "bpf_generic_usdt_v511.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "a34dc30659ccc860fe69bddccb55722797b3e7330edbfac5c2f6ccadc120a289"
+   },
+   {
+    "name": "bpf_generic_usdt_v53.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "f55bdb3b37820010e6b44ac01ec3556d16da02076e87482b70e61926ad727943"
+   },
+   {
+    "name": "bpf_generic_usdt_v61.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "1ee9a186a7dcfc291f3946fc93d25d06f49be633013b1321ad3a49ad2d1e15be"
+   },
+   {
+    "name": "bpf_loader.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "237c0efc0e211998d25bbc05e26a26f7216a8d3e7a03efdd3a2f60e236a21b01"
+   },
+   {
+    "name": "bpf_loader_v511.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "0540060809ba8041131edf8d2b37ce7c5e476256c0ca6fa565286b320a1b62c0"
+   },
+   {
+    "name": "bpf_lseek.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "a7d48debccf5b9581f1dc8683293f57d534255c6266882e401c7c068f123d115"
+   },
+   {
+    "name": "bpf_lseek_v511.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "3db9529419b553a6502408216143c9ce6ecc300e64ea02f059336df577a4bcfc"
+   },
+   {
+    "name": "bpf_map_test_p1.o",
+    "license_section": null,
+    "sha256": "08e9cd493d4cd93034510f43fb4454ada4332f37898ddb987e534b3c87a4f127"
+   },
+   {
+    "name": "bpf_map_test_p2.o",
+    "license_section": null,
+    "sha256": "8bcfade3c07a6988273a2d71f6e49b2834fd7928c47a57c71de92494768fe7ad"
+   },
+   {
+    "name": "bpf_map_test_p3.o",
+    "license_section": null,
+    "sha256": "a9a0336dfe9a37c470ad4dcbacf23adb5c925caf2819b1f37c835b86a91b03a6"
+   },
+   {
+    "name": "bpf_multi_enforcer.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "3bf402ae53ae456411203aee090917e4af2f90e9dba96e8dcadf4a630614bceb"
+   },
+   {
+    "name": "bpf_multi_kprobe_v511.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "549617c788d3a5171521af276fd1b82f1d6fb9ba630880e6c41dc76c808c8fa8"
+   },
+   {
+    "name": "bpf_multi_kprobe_v53.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "5ca048b1be05dd1796bd535ef5a4b8d71ebd0899ac992f7ea0a0a9a470c317aa"
+   },
+   {
+    "name": "bpf_multi_kprobe_v61.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "839b6a4f18fec43e3d6d13ce237868ec9cafae837fb9f747a3ffebbf4263d73a"
+   },
+   {
+    "name": "bpf_multi_retkprobe_v511.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "9d42abc74edad39f43f59fb7d881949b65da4ccff7c4e2fff963f71070c35eb5"
+   },
+   {
+    "name": "bpf_multi_retkprobe_v53.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "fd747d613cbccb26044fd03a757e54f7308f3a8fb1c34a10887011826fdfc699"
+   },
+   {
+    "name": "bpf_multi_retkprobe_v61.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "8afb119caf3e80bfc751fd4c340064f05e276190b7a5e8ca46ad8eca1a6087c7"
+   },
+   {
+    "name": "bpf_multi_retuprobe_v511.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "cec6c7e6fdee1699b7973dd5b9c1348ea36bf908c49e2b9410fd2257d87bd902"
+   },
+   {
+    "name": "bpf_multi_retuprobe_v61.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "d152eb1d1db4dabd475765fde4ebec5b01f7bca0cae4ca64cc8a2a6870a48f24"
+   },
+   {
+    "name": "bpf_multi_uprobe_v511.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "258994c5b15aa0324a5d38d1a4e52c26189814ae332541da055d52fecb2ff09e"
+   },
+   {
+    "name": "bpf_multi_uprobe_v61.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "1304e4dbecbe8b0c61417058af06ccfdd1a6a7d8574843532f80a4f3468876cd"
+   },
+   {
+    "name": "bpf_multi_usdt_v511.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "b4c28324290693e15f83a64d13cbcbe2af85efc76aa2f6e40455ed17751da90d"
+   },
+   {
+    "name": "bpf_multi_usdt_v61.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "d9a9fcfcbf49de0057ff9ff051c8a54232e2c24c32d0a0e2ae28378812c10c74"
+   },
+   {
+    "name": "bpf_prog_iter.o",
+    "license_section": "Dual BSD/GPL",
+    "sha256": "21a3a7103ee621b9c6ead96cd86ca1d448004ce9223eeb4d0d78a4706465f874"
+   }
+  ]
+ },
+ "go": {
+  "toolchain": "go1.26.7 (tetragon, tetra, tetragon-operator, gops build info)",
+  "project_license": "Apache-2.0 (Tetragon; its own ./api and ./pkg/k8s modules)",
+  "modules": [
+   {
+    "module": "cel.dev/expr",
+    "version": "v0.25.1",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/antlr4-go/antlr/v4",
+    "version": "v4.13.1",
+    "license": "BSD-3-Clause",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/beorn7/perks",
+    "version": "v1.0.1",
+    "license": "MIT",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/blang/semver/v4",
+    "version": "v4.0.0",
+    "license": "MIT",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/cespare/xxhash/v2",
+    "version": "v2.3.0",
+    "license": "MIT",
+    "files": [
+     "LICENSE.txt"
+    ]
+   },
+   {
+    "module": "github.com/cilium/ebpf",
+    "version": "v0.21.1-0.20260427123516-6bf8ddfd0f0f",
+    "license": "MIT",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/cilium/lumberjack/v2",
+    "version": "v2.4.2",
+    "license": "MIT",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/cpuguy83/go-md2man/v2",
+    "version": "v2.0.6",
+    "license": "MIT",
+    "files": [
+     "LICENSE.md"
+    ]
+   },
+   {
+    "module": "github.com/davecgh/go-spew",
+    "version": "v1.1.2-0.20180830191138-d8f796af33cc",
+    "license": "ISC",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/deckarep/golang-set/v2",
+    "version": "v2.9.0",
+    "license": "MIT",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/emicklei/go-restful/v3",
+    "version": "v3.13.0",
+    "license": "MIT",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/evanphx/json-patch/v5",
+    "version": "v5.9.11",
+    "license": "BSD-3-Clause",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/fatih/color",
+    "version": "v1.19.0",
+    "license": "MIT",
+    "files": [
+     "LICENSE.md"
+    ]
+   },
+   {
+    "module": "github.com/fsnotify/fsnotify",
+    "version": "v1.9.0",
+    "license": "BSD-3-Clause",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/fxamacker/cbor/v2",
+    "version": "v2.9.0",
+    "license": "MIT",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/go-logr/logr",
+    "version": "v1.4.3",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/go-openapi/jsonpointer",
+    "version": "v0.21.0",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/go-openapi/jsonreference",
+    "version": "v0.21.0",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/go-openapi/swag",
+    "version": "v0.23.0",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/go-viper/mapstructure/v2",
+    "version": "v2.5.0",
+    "license": "MIT",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/google/cel-go",
+    "version": "v0.30.0",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/google/gnostic-models",
+    "version": "v0.7.0",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/google/gops",
+    "version": "v0.3.29",
+    "license": "BSD-3-Clause",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/google/uuid",
+    "version": "v1.6.0",
+    "license": "BSD-3-Clause",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/grpc-ecosystem/go-grpc-middleware/providers/prometheus",
+    "version": "v1.1.0",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/grpc-ecosystem/go-grpc-middleware/v2",
+    "version": "v2.3.3",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/hashicorp/golang-lru/v2",
+    "version": "v2.0.7",
+    "license": "MPL-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/josharian/intern",
+    "version": "v1.0.0",
+    "license": "MIT",
+    "files": [
+     "license.md"
+    ]
+   },
+   {
+    "module": "github.com/json-iterator/go",
+    "version": "v1.1.12",
+    "license": "MIT",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/kballard/go-shellquote",
+    "version": "v0.0.0-20180428030007-95032a82bc51",
+    "license": "MIT",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/mailru/easyjson",
+    "version": "v0.7.7",
+    "license": "MIT",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/mattn/go-colorable",
+    "version": "v0.1.14",
+    "license": "MIT",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/mattn/go-isatty",
+    "version": "v0.0.20",
+    "license": "MIT",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/mennanov/fieldmask-utils",
+    "version": "v1.1.4",
+    "license": "MIT",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/modern-go/concurrent",
+    "version": "v0.0.0-20180306012644-bacd9c7ef1dd",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/modern-go/reflect2",
+    "version": "v1.0.3-0.20250322232337-35a7c28c31ee",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/munnerz/goautoneg",
+    "version": "v0.0.0-20191010083416-a7dc8b61c822",
+    "license": "BSD-3-Clause",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/pelletier/go-toml/v2",
+    "version": "v2.2.4",
+    "license": "MIT",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/pkg/errors",
+    "version": "v0.9.1",
+    "license": "BSD-2-Clause",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/pmezard/go-difflib",
+    "version": "v1.0.1-0.20181226105442-5d4384ee4fb2",
+    "license": "BSD-3-Clause",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/prometheus/client_golang",
+    "version": "v1.23.2",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/prometheus/client_model",
+    "version": "v0.6.2",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/prometheus/common",
+    "version": "v0.67.5",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/prometheus/procfs",
+    "version": "v0.20.1",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/russross/blackfriday/v2",
+    "version": "v2.1.0",
+    "license": "BSD-2-Clause",
+    "files": [
+     "LICENSE.txt"
+    ]
+   },
+   {
+    "module": "github.com/sagikazarmark/locafero",
+    "version": "v0.11.0",
+    "license": "MIT",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/shirou/gopsutil/v3",
+    "version": "v3.24.5",
+    "license": "BSD-3-Clause",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/sourcegraph/conc",
+    "version": "v0.3.1-0.20240121214520-5f936abd7ae8",
+    "license": "MIT",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/spf13/afero",
+    "version": "v1.15.0",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE.txt"
+    ]
+   },
+   {
+    "module": "github.com/spf13/cast",
+    "version": "v1.10.0",
+    "license": "MIT",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/spf13/cobra",
+    "version": "v1.10.2",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE.txt"
+    ]
+   },
+   {
+    "module": "github.com/spf13/cobra",
+    "version": "v1.9.1",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE.txt"
+    ]
+   },
+   {
+    "module": "github.com/spf13/pflag",
+    "version": "v1.0.10",
+    "license": "BSD-3-Clause",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/spf13/pflag",
+    "version": "v1.0.6",
+    "license": "BSD-3-Clause",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/spf13/viper",
+    "version": "v1.21.0",
+    "license": "MIT",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/stretchr/testify",
+    "version": "v1.11.1",
+    "license": "MIT",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/subosito/gotenv",
+    "version": "v1.6.0",
+    "license": "MIT",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/tidwall/gjson",
+    "version": "v1.18.0",
+    "license": "MIT",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/tidwall/match",
+    "version": "v1.1.1",
+    "license": "MIT",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/tidwall/pretty",
+    "version": "v1.2.0",
+    "license": "MIT",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/tklauser/go-sysconf",
+    "version": "v0.3.12",
+    "license": "BSD-3-Clause",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/tklauser/numcpus",
+    "version": "v0.6.1",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/vishvananda/netlink",
+    "version": "v1.3.1",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/vishvananda/netns",
+    "version": "v0.0.5",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/x448/float16",
+    "version": "v0.8.4",
+    "license": "MIT",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "github.com/xlab/treeprint",
+    "version": "v1.2.0",
+    "license": "MIT",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "go.mongodb.org/mongo-driver",
+    "version": "v1.17.7",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "go.opentelemetry.io/otel",
+    "version": "v1.44.0",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "go.opentelemetry.io/otel/trace",
+    "version": "v1.44.0",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "go.uber.org/multierr",
+    "version": "v1.11.0",
+    "license": "MIT",
+    "files": [
+     "LICENSE.txt"
+    ]
+   },
+   {
+    "module": "go.yaml.in/yaml/v2",
+    "version": "v2.4.3",
+    "license": "Apache-2.0 AND MIT",
+    "files": [
+     "LICENSE",
+     "LICENSE.libyaml"
+    ]
+   },
+   {
+    "module": "go.yaml.in/yaml/v3",
+    "version": "v3.0.4",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "golang.org/x/exp",
+    "version": "v0.0.0-20251219203646-944ab1f22d93",
+    "license": "BSD-3-Clause",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "golang.org/x/net",
+    "version": "v0.58.0",
+    "license": "BSD-3-Clause",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "golang.org/x/oauth2",
+    "version": "v0.36.0",
+    "license": "BSD-3-Clause",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "golang.org/x/sync",
+    "version": "v0.22.0",
+    "license": "BSD-3-Clause",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "golang.org/x/sys",
+    "version": "v0.30.0",
+    "license": "BSD-3-Clause",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "golang.org/x/sys",
+    "version": "v0.47.0",
+    "license": "BSD-3-Clause",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "golang.org/x/term",
+    "version": "v0.45.0",
+    "license": "BSD-3-Clause",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "golang.org/x/text",
+    "version": "v0.41.0",
+    "license": "BSD-3-Clause",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "golang.org/x/time",
+    "version": "v0.15.0",
+    "license": "BSD-3-Clause",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "gomodules.xyz/jsonpatch/v2",
+    "version": "v2.4.0",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "google.golang.org/genproto",
+    "version": "v0.0.0-20241118233622-e639e219e697",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "google.golang.org/genproto/googleapis/api",
+    "version": "v0.0.0-20260414002931-afd174a4e478",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "google.golang.org/genproto/googleapis/rpc",
+    "version": "v0.0.0-20260414002931-afd174a4e478",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "google.golang.org/grpc",
+    "version": "v1.82.1",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "google.golang.org/protobuf",
+    "version": "v1.36.12-0.20260120151049-f2248ac996af",
+    "license": "BSD-3-Clause",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "gopkg.in/evanphx/json-patch.v4",
+    "version": "v4.13.0",
+    "license": "BSD-3-Clause",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "gopkg.in/inf.v0",
+    "version": "v0.9.1",
+    "license": "BSD-3-Clause",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "gopkg.in/yaml.v3",
+    "version": "v3.0.1",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "k8s.io/api",
+    "version": "v0.36.0",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "k8s.io/apiextensions-apiserver",
+    "version": "v0.36.0",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "k8s.io/apimachinery",
+    "version": "v0.36.0",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "k8s.io/apiserver",
+    "version": "v0.36.0",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "k8s.io/client-go",
+    "version": "v0.36.0",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "k8s.io/component-base",
+    "version": "v0.36.0",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "k8s.io/cri-api",
+    "version": "v0.36.0",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "k8s.io/klog/v2",
+    "version": "v2.140.0",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "k8s.io/kube-openapi",
+    "version": "v0.0.0-20260317180543-43fb72c5454a",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "k8s.io/utils",
+    "version": "v0.0.0-20260210185600-b8788abfbbc2",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "sigs.k8s.io/controller-runtime",
+    "version": "v0.24.0",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "sigs.k8s.io/json",
+    "version": "v0.0.0-20250730193827-2d320260d730",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "sigs.k8s.io/randfill",
+    "version": "v1.0.0",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "sigs.k8s.io/structured-merge-diff/v6",
+    "version": "v6.3.2",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   },
+   {
+    "module": "sigs.k8s.io/yaml",
+    "version": "v1.6.0",
+    "license": "Apache-2.0",
+    "files": [
+     "LICENSE"
+    ]
+   }
+  ]
+ },
+ "obligations": [
+  "Direct customer acquisition (the supported route): the customer obtains the images and chart from upstream under their terms; Sentry ships none of it.",
+  "BPF programs: 83 objects declare 'Dual BSD/GPL', 7 cgroup-tracking objects declare 'GPL' only, 4 helper/test objects declare none; they are loaded into the customer's kernel by Tetragon, not by Sentry.",
+  "Go modules: Apache-2.0, MIT, BSD-2/3-Clause and ISC, plus github.com/hashicorp/golang-lru/v2 v2.0.7 under MPL-2.0 (file-level copyleft).",
+  "OS packages (Alpine 3.24.1): GPL-2.0-only (busybox, apk-tools, alpine-baselayout, scanelf), GPL-2.0-or-later (iproute2, libxtables), GPL-3.0-or-later (bash, readline, libelf), LGPL-2.1-or-later (libmnl), MPL-2.0 AND MIT (ca-certificates), permissive others.",
+  "The images contain no license or notice files: any party that redistributes them must supply notices and source."
+ ],
+ "method": "docker pull by digest (linux/amd64) on the qualification host, docker save, final file system from the layers (whiteouts applied), Alpine package database, ELF executables, readelf -p license on each BPF object, go version -m on the Go binaries, module archives from proxy.golang.org (checksum database verified) and their license files."
+}

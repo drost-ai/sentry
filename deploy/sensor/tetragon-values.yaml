@@ -1,0 +1,36 @@
+# Helm values for Tetragon v1.7.1 (chart cilium/tetragon 1.7.1) as the
+# Drost Sentry node sensor reads it (docs/e05-sensor-contract.md; inventory
+# and license obligations in deploy/dependencies/collector-tetragon-v1.7.1.json).
+#
+# The customer installs Tetragon from upstream under these pins; Drost
+# does not host or ship it. Observation only: these values configure the
+# JSON export Sentry reads and no enforcement; the tracing policies Sentry
+# relies on are observation-only (no Sigkill, Override, Signal or
+# NotifyEnforcer actions) and owned by the operator.
+tetragon:
+  image:
+    override: quay.io/cilium/tetragon@sha256:afc9458ba4bc3f2795da3df6b03d88ce50e175ac3903027de8036e2046b84a02
+  # Process credentials and namespaces in exec events.
+  enableProcessCred: true
+  enableProcessNs: true
+  # The JSON export the node agent follows (hostPath
+  # /var/run/cilium/tetragon/tetragon.log, rotated by Tetragon).
+  exportFilename: tetragon.log
+  exportFilePerm: "600"
+  exportFileMaxSizeMB: 10
+  exportFileMaxBackups: 5
+  exportFileCompress: false
+  # No export rate limit: dropped events would be loss (the agent reports
+  # rate_limit_info as an export_loss gap if one is configured).
+  exportRateLimit: -1
+  # Pod metadata in events (Sentry attributes by its own inventory).
+  enableK8sAPI: true
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: "1", memory: 1Gi}
+tetragonOperator:
+  image:
+    override: quay.io/cilium/tetragon-operator@sha256:cd8b71f6860e4b969c195baa52ddf337505098157e0123577f2db3328b591379
+# Tetragon's gRPC export to other consumers is not used by Sentry.
+export:
+  mode: ""

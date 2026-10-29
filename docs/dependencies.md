@@ -167,6 +167,32 @@ changes them. Installer privileges (Docker access, the owner DSN used by
 the one-off migration) are separate from the runtime credentials the
 platform holds (the runtime role only).
 
+## Kernel collector (E05 sensors)
+
+The node sensor reads Tetragon's JSON export and metrics; Tetragon itself
+is a separate program the customer installs and owns (direct customer
+acquisition from upstream by digest, values in
+[deploy/sensor/tetragon-values.yaml](../deploy/sensor/tetragon-values.yaml)).
+The resolved inventory of the pinned release is
+[deploy/dependencies/collector-tetragon-v1.7.1.json](../deploy/dependencies/collector-tetragon-v1.7.1.json)
+(`drost.sentry.collector-inventory.v1`, reviewed 2026-10-29 from the
+linux/amd64 images pulled by digest):
+
+| Component | Pin | Contents and licenses |
+| --- | --- | --- |
+| `quay.io/cilium/tetragon` | index `sha256:afc9458b…6b84a02`, linux/amd64 configuration `sha256:1d3ace67…249f79af` | Alpine 3.24.1 (29 packages: GPL-2.0-only, GPL-2.0-or-later, GPL-3.0-or-later, LGPL-2.1-or-later, MPL-2.0 AND MIT, MIT, Apache-2.0, BSD, Zlib, X11); `tetragon`, `tetra` (Go 1.26.7; project Apache-2.0); `bpftool`, `gops`; 94 BPF objects (83 `Dual BSD/GPL`, 7 cgroup trackers `GPL`, 4 without a license section); no license or notice files in the image |
+| `quay.io/cilium/tetragon-operator` | index `sha256:cd8b71f6…b591379`, linux/amd64 configuration `sha256:2564992d…80e9705` | one static Go binary (Go 1.26.7) |
+| Go modules of the three Go binaries | 105 modules at the build-info versions | Apache-2.0 (46), MIT (31), BSD-3-Clause (23), BSD-2-Clause (2), ISC (1), Apache-2.0 AND MIT (1), MPL-2.0 (`github.com/hashicorp/golang-lru/v2` v2.0.7) |
+
+**Obligations.** Direct customer acquisition is the supported route:
+Sentry ships none of these files, and the agent only reads Tetragon's
+export and metrics. Drost redistribution is **not offered**: the image
+carries GPL/LGPL packages, GPL-only BPF objects and an MPL-2.0 module and
+ships no notices, so redistribution would need corresponding source and
+notices (a legal gate, as for PostgreSQL above). The sentry-sensor image
+itself contains only the static `sentry-sensor` binary (this repository's
+code, the Go standard library, bbolt and x/sys).
+
 ## Container images (Compose development path)
 
 | Image | Pin | Role | Shipped in runtime image | Review |
