@@ -69,6 +69,16 @@ func (s *Server) getCustody(c *Call) (any, error) {
 	var out contract.CustodyStatus
 	err := s.view(c, func(tx *store.Tx, scope auth.Scope) error {
 		obs, err := s.scopedObservation(tx, scope, c.Param("evidence_id"))
+		var apiErr *contract.APIError
+		if errors.As(err, &apiErr) && apiErr.Code == contract.ErrSensorEvidence {
+			// Custody is format-independent: a sensor record's four facts
+			// come from the same catalog entry.
+			so, serr := s.scopedSensorObservation(tx, scope, c.Param("evidence_id"))
+			if serr != nil {
+				return serr
+			}
+			obs, err = contract.Observation{EvidenceID: so.EvidenceID, Target: so.Target, Identity: so.Identity, Completeness: so.Completeness, Durability: so.Durability}, nil
+		}
 		if err != nil {
 			return err
 		}

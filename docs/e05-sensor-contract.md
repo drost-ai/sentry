@@ -153,8 +153,9 @@ source (section 6).
   evidence ID through the journal. Incidents built on sensor evidence cite
   it by evidence ID (E05 KS-11).
 - HTTP-record routes (`/v1/observations/{id}`, raw access, bodies,
-  custody, features) answer `409 sensor_evidence` for a sensor record
-  instead of misreading it.
+  features) answer `409 sensor_evidence` for a sensor record instead of
+  misreading it. Custody (`/v1/evidence/{id}/custody`) is
+  format-independent and answers for both.
 - The `sensor` role and the `sensor_evidence` and `sensor_scope_violation`
   codes are additions. The published `producer-batch.v1` schema now
   describes inline blob data as the base64 string the wire always carried
@@ -171,7 +172,18 @@ queries and impact baselines never scan them. Retention plans over both
 record indexes with a separate cursor and frontier per index; existing
 cursors keep their keys. Derived expiry removes a sensor record's
 projection and indexes and leaves the ordinary tombstone. Producer-record
-reads refuse a sensor envelope.
+reads refuse a sensor envelope; record verification (restore, migration,
+custody reconciliation) opens a sensor envelope instead, as it has no
+blobs.
+
+A restore keeps sensor evidence up to its recovery point with the same
+IDs and loses what came after it, like producer records; the producer
+state (`/v1/sensor-producer/state`) is the restored history's. An agent
+has already discarded records the platform acknowledged after the
+recovery point, so its next record arrives beyond its epoch's next
+sequence: the platform marks such a record
+`records_before_this_one_not_in_custody` (also after a rejected record)
+and coverage marks that plane's loss uncertain (`producer_sequence_gap`).
 
 ## 6. Producer plane and credentials
 

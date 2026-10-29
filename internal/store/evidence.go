@@ -1001,6 +1001,12 @@ func (s *Store) localCopy(evidenceID string) (present bool, evictedAt *time.Time
 // VerifyRecord authenticates the envelope and every body of a record.
 func (s *Store) VerifyRecord(evidenceID string) error {
 	rec, _, err := s.RawRecord(evidenceID)
+	if errors.Is(err, ErrSensorRecord) {
+		// A sensor record keeps its source bytes in its sealed envelope
+		// (it has no blobs): opening and decoding it verifies it.
+		_, _, err = s.RawSensorRecord(evidenceID)
+		return err
+	}
 	if err != nil {
 		return err
 	}

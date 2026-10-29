@@ -243,6 +243,13 @@ func (t *Tx) commitSensorRecord(b ProducerBinding, rec *contract.SensorRecord, h
 	}
 	now := s.clock()
 	obs := contract.ProjectSensor(rec, p.evidenceID)
+	// A record beyond its epoch's next sequence follows records this
+	// platform does not hold: rejected ones, or ones acknowledged in a
+	// history a restore rolled back. The record says so (the producer
+	// may already have discarded them), and coverage marks the loss.
+	if epoch.CommittedCount > 0 && rec.Identity.Sequence > epoch.LastSequence+1 && len(obs.Uncertainties) < 8 {
+		obs.Uncertainties = append(obs.Uncertainties, contract.UncertainSequenceGap)
+	}
 	data, err := json.Marshal(contract.SensorEventData{EvidenceID: p.evidenceID, Kind: rec.Kind, Plane: obs.Plane, NodeUID: rec.Scope.NodeUID,
 		ObservedAt: rec.Times.ObservedAt, LocalDurableAt: now})
 	if err != nil {

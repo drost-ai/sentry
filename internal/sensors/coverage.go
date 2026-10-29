@@ -63,6 +63,31 @@ func load(tx *store.Tx, target, producer, plane string) (*planeState, error) {
 // (store.SensorHook). It never changes the record or its projection.
 func Hook(tx *store.Tx, rec *contract.SensorRecord, evidenceID string, obs *contract.SensorObservation) error {
 	at := rec.Times.ObservedAt
+	if slices.Contains(obs.Uncertainties, contract.UncertainSequenceGap) {
+		// Records before this one are missing: which planes they served is
+		// unknown, so the loss is uncertain on the planes this record
+		// states.
+		planes := []string{rec.Plane()}
+		if rec.Heartbeat != nil {
+			planes = planes[:0]
+			for _, p := range rec.Heartbeat.Planes {
+				planes = append(planes, p.Plane)
+			}
+		}
+		for _, plane := range planes {
+			if plane == "" {
+				continue
+			}
+			if err := update(tx, rec, plane, at, func(ps *planeState) {
+				ps.LossUncertain = true
+				t := at
+				ps.LastLossAt = &t
+				appendHistory(ps, contract.CoverageInterval{From: at, State: contract.CoverageDegraded, Reason: "producer_sequence_gap"})
+			}); err != nil {
+				return err
+			}
+		}
+	}
 	switch rec.Kind {
 	case contract.SensorHeartbeat:
 		for _, p := range rec.Heartbeat.Planes {

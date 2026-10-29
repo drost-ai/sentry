@@ -270,15 +270,19 @@ func TestSensorLifecycle(t *testing.T) {
 	}
 	st0, _ := LoadState(p)
 	nodeTokens := api.objs["/api/v1/namespaces/e05-sentry-sensor/secrets/sentry-sensor-tokens"]["data"].(map[string]any)
+	// Each producer numbers its records contiguously, as an agent does: a
+	// skipped sequence is a stated loss.
+	seqs := map[string]uint64{}
 	heartbeat := func(src Source, probeAt time.Time) {
 		t.Helper()
+		seqs[src.Producer]++
 		raw, _ := base64.StdEncoding.DecodeString(nodeTokens["token-"+src.Producer].(string))
 		c := apiclient.New(env.PlatformURL(), string(raw), nil)
 		epoch := "epochabcdefghijklm"
 		c.Do(ctx, "POST", "/v1/sensor-producer/epochs", contract.ProducerEpochRequest{Epoch: epoch}, nil)
 		now := time.Now().UTC()
 		hb := contract.SensorRecord{Format: contract.FormatSensorRecord, Kind: contract.SensorHeartbeat,
-			Identity: contract.EvidenceIdentity{Installation: env.Store().Installation(), Target: src.Target, Producer: src.Producer, Epoch: epoch, Sequence: uint64(now.UnixNano())},
+			Identity: contract.EvidenceIdentity{Installation: env.Store().Installation(), Target: src.Target, Producer: src.Producer, Epoch: epoch, Sequence: seqs[src.Producer]},
 			Source:   contract.SensorSourceInfo{Collector: "sentry-sensor", CollectorVersion: "test", PolicyRevision: strings.Repeat("a", 64), NativeID: "hb"},
 			Scope:    contract.SensorScope{Cluster: plan.Facts.Cluster, NodeUID: src.NodeUID, NodeName: src.NodeName},
 			Times:    contract.SensorTimes{OccurredClock: contract.ClockUnknown, ObservedAt: now, SealedAt: now}, Completeness: contract.Completeness{Status: contract.CompletenessComplete},

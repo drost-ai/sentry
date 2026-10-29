@@ -16297,19 +16297,6 @@
               "not_found"
             ]
           },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Conflict",
-            "x-error-codes": [
-              "sensor_evidence"
-            ]
-          },
           "410": {
             "content": {
               "application/json": {
@@ -16342,7 +16329,7 @@
             "bearerToken": []
           }
         ],
-        "summary": "A record's four custody facts (capture, local durability, archive assurance, availability) and its custody history",
+        "summary": "A record's four custody facts (capture, local durability, archive assurance, availability) and its custody history; producer and sensor records alike",
         "tags": [
           "public"
         ],

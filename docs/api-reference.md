@@ -14,7 +14,7 @@ Generated from `internal/contract`; do not edit by hand. Semantics are described
 | GET | `/v1/observations/{evidence_id}` | reader, defender | 200 | One projected observation |
 | POST | `/v1/evidence/{evidence_id}/access` | reader, defender | 200 | Audited raw evidence envelope from local custody or the exact archived version (requires evidence.raw_read) |
 | GET | `/v1/evidence/{evidence_id}/body/{part}` | reader, defender | 200 | Audited verified body stream from local custody or the exact archived version (requires evidence.raw_read) |
-| GET | `/v1/evidence/{evidence_id}/custody` | reader, defender | 200 | A record's four custody facts (capture, local durability, archive assurance, availability) and its custody history |
+| GET | `/v1/evidence/{evidence_id}/custody` | reader, defender | 200 | A record's four custody facts (capture, local durability, archive assurance, availability) and its custody history; producer and sensor records alike |
 | GET | `/v1/custody` | reader, defender | 200 | Records of a target in an exceptional custody state (overdue or confirmed_lost), to reconcile missed custody.changed events |
 | GET | `/v1/transactions/{request_id}` | reader, defender | 200 | Projected manifest of a transaction: state, committed segments and gaps (open transactions included) |
 | GET | `/v1/transactions/{request_id}/body/{part}` | reader, defender | 200 | Audited verified bytes of a transaction part, readable while the transaction is open (requires evidence.raw_read) |

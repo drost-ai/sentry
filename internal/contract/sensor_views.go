@@ -126,11 +126,15 @@ type SensorSourceRef struct {
 
 // Record uncertainty statements.
 const (
-	UncertainClockAhead       = "source_clock_ahead_of_observation"
-	UncertainClockUnknown     = "source_time_unknown"
-	UncertainCallEntryTime    = "occurred_at_is_call_entry_lower_bound"
-	UncertainFileOutcome      = "file_operation_outcome_not_observed"
-	UncertainSocketOwnerJoin  = "socket_owner_joined_by_cookie"
+	UncertainClockAhead      = "source_clock_ahead_of_observation"
+	UncertainClockUnknown    = "source_time_unknown"
+	UncertainCallEntryTime   = "occurred_at_is_call_entry_lower_bound"
+	UncertainFileOutcome     = "file_operation_outcome_not_observed"
+	UncertainSocketOwnerJoin = "socket_owner_joined_by_cookie"
+	// UncertainSequenceGap: the producer's records just before this one
+	// are not in custody (rejected, or acknowledged in a history a restore
+	// rolled back).
+	UncertainSequenceGap      = "records_before_this_one_not_in_custody"
 	UncertainAttribution      = "attribution_unresolved"
 	UncertainArgvLossy        = "arguments_not_exact"
 	UncertainRuntimeHelper    = "container_runtime_helper_process"
