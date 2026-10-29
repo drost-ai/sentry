@@ -254,6 +254,12 @@ One agent per node (DaemonSet), outside the application's containers:
   from the collector's metrics; a policy disabled, deleted or failed to load
   makes its plane `disabled` or `unavailable` while it lasts, and the
   interval is a `source_disabled`/`source_unavailable` gap of unknown count.
+  Events the collector could not associate with a pod (its event cache's
+  `pod_info` failures) are dropped by its export's namespace filter before
+  the agent can read them; the agent states them every 30 s as
+  `enrichment_failed` gaps of unknown extent. On a shared-kernel fixture
+  every node's collector also sees the other nodes' pods, so these gaps
+  are continuous there.
 - **Spool**: an encrypted local spool (bbolt, sealed records) with a byte
   quota, per-target epochs and sequences, deleted only after the platform
   acknowledges a durable commit. When it is full, sources pause (backlog);

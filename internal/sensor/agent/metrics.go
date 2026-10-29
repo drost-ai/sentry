@@ -41,6 +41,11 @@ type LossSample struct {
 	// PolicyStates counts the node's tracing policies by state (enabled,
 	// disabled, error, load_error).
 	PolicyStates map[string]float64
+	// Unassociated counts events the collector could not associate with a
+	// pod (its event cache gave up): "process" for exec and exit, "kprobe"
+	// for policy events (file or flow). Its export drops events without a
+	// pod, so these never reach the export.
+	Unassociated map[string]uint64
 }
 
 // labelValue returns a label's value from a Prometheus label set.
@@ -90,7 +95,7 @@ func readLoss(ctx context.Context, url string, policyPlanes map[string]string) L
 }
 
 func parseLoss(r io.Reader, policyPlanes map[string]string) LossSample {
-	out := LossSample{OK: true, ByPlane: map[string]uint64{}, PolicyMemory: map[string]float64{}, PolicyStates: map[string]float64{}}
+	out := LossSample{OK: true, ByPlane: map[string]uint64{}, PolicyMemory: map[string]float64{}, PolicyStates: map[string]float64{}, Unassociated: map[string]uint64{}}
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
 	for sc.Scan() {
@@ -128,6 +133,17 @@ func parseLoss(r io.Reader, policyPlanes map[string]string) LossSample {
 			continue
 		case "tetragon_tracingpolicy_loaded":
 			out.PolicyStates[labelValue(labels, "state")] = v
+			continue
+		case "tetragon_event_cache_fetch_failures_total":
+			if labelValue(labels, "entry_type") != "pod_info" {
+				continue
+			}
+			switch labelValue(labels, "event_type") {
+			case "PROCESS_EXEC", "PROCESS_EXIT":
+				out.Unassociated["process"] += uint64(v)
+			case "PROCESS_KPROBE", "PROCESS_LSM", "PROCESS_TRACEPOINT", "PROCESS_UPROBE":
+				out.Unassociated["kprobe"] += uint64(v)
+			}
 			continue
 		}
 		for _, c := range tetragonLossCounters {

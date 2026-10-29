@@ -58,24 +58,28 @@ type Agent struct {
 	targets                                       []*target
 	counterEpoch                                  string
 
-	mu             sync.Mutex
-	stats          map[string]*planeStats
-	collector      LossSample              // last collector loss sample
-	collectorBase  LossSample              // first sample in this counter epoch
-	collectorLost  map[string]uint64       // since the agent's counter epoch, by plane ("" every plane)
-	policyDown     map[string]policyOutage // plane -> its observation policy is not loaded
-	synced         bool
-	inventoryState string
-	inventoryWhy   string
-	sourceState    map[string]string // plane -> source state
-	sourceWhy      map[string]string
-	probeNonce     string
-	probePort      int
-	selfPodUID     string // the agent's own pod (downward API), for the log probe
-	sockOwners     map[string]*sockOwner
-	sockOrder      []string
-	unjoinedStates uint64 // state changes whose socket owner was not observed
-	gaps           []gapNote
+	mu            sync.Mutex
+	stats         map[string]*planeStats
+	collector     LossSample              // last collector loss sample
+	collectorBase LossSample              // first sample in this counter epoch
+	collectorLost map[string]uint64       // since the agent's counter epoch, by plane ("" every plane)
+	policyDown    map[string]policyOutage // plane -> its observation policy is not loaded
+	// unassociated accumulates events the collector could not associate
+	// with a pod since unassociatedSince ("process", "kprobe").
+	unassociated      map[string]uint64
+	unassociatedSince time.Time
+	synced            bool
+	inventoryState    string
+	inventoryWhy      string
+	sourceState       map[string]string // plane -> source state
+	sourceWhy         map[string]string
+	probeNonce        string
+	probePort         int
+	selfPodUID        string // the agent's own pod (downward API), for the log probe
+	sockOwners        map[string]*sockOwner
+	sockOrder         []string
+	unjoinedStates    uint64 // state changes whose socket owner was not observed
+	gaps              []gapNote
 }
 
 // policyOutage is an observation policy found not loaded on the node.
@@ -930,9 +934,11 @@ func (a *Agent) resolvePending(ctx context.Context) {
 	}
 }
 
-// scrapeCollector reads the collector's loss counters; a collector restart
-// starts a new baseline (its earlier counters are not read as negative
-// loss) and is stated as a gap of unknown extent.
+// scrapeCollector reads the collector's metrics every 5 s: its loss
+// counters (a restart starts a new baseline, never read as negative loss,
+// and is a gap of unknown extent), its observation policies' state, and
+// the events it could not associate with a pod (found live after a
+// collector restart: its export drops them silently).
 func (a *Agent) scrapeCollector(ctx context.Context) {
 	if a.cfg.Tetragon.MetricsURL == "" {
 		return
@@ -941,49 +947,7 @@ func (a *Agent) scrapeCollector(ctx context.Context) {
 	defer tick.Stop()
 	for {
 		s := readLoss(ctx, a.cfg.Tetragon.MetricsURL, a.cfg.Tetragon.PolicyPlanes)
-		now := a.clock()
-		a.mu.Lock()
-		switch {
-		case !s.OK:
-			for _, p := range []string{contract.PlaneProcess, contract.PlaneFile, contract.PlaneFlow} {
-				if a.sourceState[p] == contract.SourceAvailable {
-					a.sourceState[p], a.sourceWhy[p] = contract.SourceDegraded, "collector metrics unreachable: loss unknown"
-				}
-				a.stats[p].uncertain = true
-			}
-		case a.collectorBase.OK && s.StartTime != a.collectorBase.StartTime:
-			a.collectorBase, a.collector = s, s
-			a.mu.Unlock()
-			for _, p := range []string{contract.PlaneProcess, contract.PlaneFile, contract.PlaneFlow} {
-				a.noteGap(p, contract.GapCollectorRestart, now, now, 0, false, "the collector restarted: events during its restart are unknown")
-			}
-			a.mu.Lock()
-		default:
-			if !a.collectorBase.OK {
-				a.collectorBase = s
-			}
-			if s.Lost > a.collector.Lost {
-				lost := map[string]uint64{}
-				for k, v := range s.ByPlane {
-					if b := a.collectorBase.ByPlane[k]; v > b {
-						lost[k] = v - b
-					}
-				}
-				for _, p := range []string{contract.PlaneProcess, contract.PlaneFile, contract.PlaneFlow} {
-					if lost[""]+lost[p] > a.collectorLost[""]+a.collectorLost[p] {
-						a.stats[p].lastLoss = now
-					}
-				}
-				a.collectorLost = lost
-			}
-			a.collector = s
-		}
-		var notes []gapNote
-		if s.OK {
-			notes = a.checkPolicies(s, now)
-		}
-		a.mu.Unlock()
-		for _, g := range notes {
+		for _, g := range a.observeCollector(s, a.clock()) {
 			a.noteGap(g.plane, g.reason, g.first, g.last, g.count, g.known, g.detail)
 		}
 		select {
@@ -992,4 +956,74 @@ func (a *Agent) scrapeCollector(ctx context.Context) {
 		case <-tick.C:
 		}
 	}
+}
+
+// unassociatedEvery bounds how often unassociated events are stated.
+const unassociatedEvery = 30 * time.Second
+
+// observeCollector folds one collector metrics sample into the agent's
+// account and returns the gaps it establishes: a collector restart, policy
+// outages and events the collector could not associate with a pod.
+func (a *Agent) observeCollector(s LossSample, now time.Time) []gapNote {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	kernel := []string{contract.PlaneProcess, contract.PlaneFile, contract.PlaneFlow}
+	var notes []gapNote
+	switch {
+	case !s.OK:
+		for _, p := range kernel {
+			if a.sourceState[p] == contract.SourceAvailable {
+				a.sourceState[p], a.sourceWhy[p] = contract.SourceDegraded, "collector metrics unreachable: loss unknown"
+			}
+			a.stats[p].uncertain = true
+		}
+		return nil
+	case a.collectorBase.OK && s.StartTime != a.collectorBase.StartTime:
+		a.collectorBase, a.collector = s, s
+		for _, p := range kernel {
+			notes = append(notes, gapNote{plane: p, reason: contract.GapCollectorRestart, first: now, last: now, detail: "the collector restarted: events during its restart are unknown"})
+		}
+	default:
+		if !a.collectorBase.OK {
+			a.collectorBase = s
+		}
+		if s.Lost > a.collector.Lost {
+			lost := map[string]uint64{}
+			for k, v := range s.ByPlane {
+				if b := a.collectorBase.ByPlane[k]; v > b {
+					lost[k] = v - b
+				}
+			}
+			for _, p := range kernel {
+				if lost[""]+lost[p] > a.collectorLost[""]+a.collectorLost[p] {
+					a.stats[p].lastLoss = now
+				}
+			}
+			a.collectorLost = lost
+		}
+		if a.collector.OK {
+			if a.unassociated == nil {
+				a.unassociated = map[string]uint64{}
+			}
+			for k, v := range s.Unassociated {
+				if prev := a.collector.Unassociated[k]; v > prev {
+					a.unassociated[k] += v - prev
+				}
+			}
+		}
+		a.collector = s
+		if a.unassociatedSince.IsZero() {
+			a.unassociatedSince = now
+		}
+		if now.Sub(a.unassociatedSince) >= unassociatedEvery {
+			for plane, key := range map[string]string{contract.PlaneProcess: "process", contract.PlaneFile: "kprobe", contract.PlaneFlow: "kprobe"} {
+				if n := a.unassociated[key]; n > 0 {
+					notes = append(notes, gapNote{plane: plane, reason: contract.GapEnrichmentFailed, first: a.unassociatedSince, last: now,
+						detail: fmt.Sprintf("the collector could not associate %d events with a pod and its export drops them: those of bound namespaces among them are missing (how many is unknown)", n)})
+				}
+			}
+			a.unassociated, a.unassociatedSince = nil, now
+		}
+	}
+	return append(notes, a.checkPolicies(s, now)...)
 }

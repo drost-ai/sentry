@@ -111,3 +111,54 @@ func TestUnloadedPolicyIsStatedOnItsPlane(t *testing.T) {
 		t.Fatalf("no policy metric: %+v", notes)
 	}
 }
+
+// Found live (KS-15 collector restart): after Tetragon restarted on a
+// node it could not associate many events with their pods, and its
+// export's namespace filter dropped them without any loss counter. Its
+// event cache's pod_info failures are stated as enrichment_failed gaps of
+// unknown extent, at most every 30 s; the first sample and a restart
+// start new baselines.
+func TestUnassociatedEventsAreStated(t *testing.T) {
+	a := &Agent{cfg: &Config{Tetragon: &TetragonConfig{}}, stats: map[string]*planeStats{}, sourceState: map[string]string{}, sourceWhy: map[string]string{}}
+	for _, p := range contract.SensorPlanes {
+		a.stats[p] = &planeStats{}
+	}
+	sample := func(start float64, exec, exit, kprobe int) LossSample {
+		m := fmt.Sprintf(`tetragon_event_cache_fetch_failures_total{entry_type="pod_info",event_type="PROCESS_EXEC"} %d
+tetragon_event_cache_fetch_failures_total{entry_type="pod_info",event_type="PROCESS_EXIT"} %d
+tetragon_event_cache_fetch_failures_total{entry_type="pod_info",event_type="PROCESS_KPROBE"} %d
+tetragon_event_cache_fetch_failures_total{entry_type="parent_info",event_type="PROCESS_EXIT"} 99
+process_start_time_seconds %g
+`, exec, exit, kprobe, start)
+		return parseLoss(strings.NewReader(m), nil)
+	}
+	t0 := time.Date(2026, 10, 29, 22, 3, 0, 0, time.UTC)
+	if n := a.observeCollector(sample(1, 500, 500, 100), t0); len(n) != 0 {
+		t.Fatalf("the first sample's totals were stated: %+v", n)
+	}
+	if n := a.observeCollector(sample(1, 510, 530, 100), t0.Add(10*time.Second)); len(n) != 0 {
+		t.Fatalf("stated before the interval: %+v", n)
+	}
+	notes := a.observeCollector(sample(1, 520, 540, 160), t0.Add(30*time.Second))
+	got := map[string]string{}
+	for _, g := range notes {
+		if g.reason != contract.GapEnrichmentFailed || g.known || !g.first.Equal(t0) {
+			t.Fatalf("note %+v", g)
+		}
+		got[g.plane] = g.detail
+	}
+	if !strings.Contains(got[contract.PlaneProcess], " 60 events") || !strings.Contains(got[contract.PlaneFile], " 60 events") || !strings.Contains(got[contract.PlaneFlow], " 60 events") {
+		t.Fatalf("unassociated counts %v", got)
+	}
+	if n := a.observeCollector(sample(1, 520, 540, 160), t0.Add(70*time.Second)); len(n) != 0 {
+		t.Fatalf("no new failures, yet %+v", n)
+	}
+	// A restarted collector: a restart gap, and its counters a new baseline.
+	notes = a.observeCollector(sample(2, 5, 5, 5), t0.Add(80*time.Second))
+	if len(notes) != 3 || notes[0].reason != contract.GapCollectorRestart {
+		t.Fatalf("restart %+v", notes)
+	}
+	if n := a.observeCollector(sample(2, 5, 5, 5), t0.Add(120*time.Second)); len(n) != 0 {
+		t.Fatalf("the restarted collector's totals were stated: %+v", n)
+	}
+}
