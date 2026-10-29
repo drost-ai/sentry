@@ -1,6 +1,7 @@
 package emergency
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -43,8 +44,16 @@ func TestTokenRoundTripAndTampering(t *testing.T) {
 	if err := v.Open(RetirementPrefix, tok, &got); err == nil {
 		t.Fatal("activation opened as a retirement")
 	}
+	// Alter one bit of the signature's first byte: rewriting its last
+	// characters can leave it unchanged (an Ed25519 signature's last byte
+	// is below 0x10, so it is often already zero).
 	body, sig, _ := strings.Cut(strings.TrimPrefix(tok, ActivationPrefix), ".")
-	if err := v.Open(ActivationPrefix, ActivationPrefix+body+"."+sig[:len(sig)-2]+"AA", &got); err == nil {
+	raw, err := base64.RawURLEncoding.DecodeString(sig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw[0] ^= 1
+	if err := v.Open(ActivationPrefix, ActivationPrefix+body+"."+base64.RawURLEncoding.EncodeToString(raw), &got); err == nil {
 		t.Fatal("altered signature verified")
 	}
 	other, _ := GenerateKey(RoleOperator, filepath.Join(t.TempDir(), "other.key"))
