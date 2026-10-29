@@ -667,81 +667,127 @@ func TestPrepareRefusesAnIneligibleHostBeforeAnyChange(t *testing.T) {
 	}
 }
 
-// The edge network is created by prepare with the profile's subnet and
-// stable labels, reused when present (with its subnet checked), joined by
-// both projects as external, and removed by remove after both projects.
-func TestEdgeNetworkIsCreatedOnceAndExternalToBothProjects(t *testing.T) {
+// The runtime and edge networks are created by prepare (the edge network
+// with the profile's subnet) with stable labels, reused when present (the
+// edge subnet checked), joined by the projects as external, and removed by
+// remove after the projects.
+func TestNetworksAreCreatedOnceAndExternalToTheProjects(t *testing.T) {
 	p, err := LoadProfile(writeCustomerProfile(t, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var calls [][]string
-	existing := ""
+	var creates []string
+	existing := map[string]string{}
 	old := edgeNetworkFunc
 	edgeNetworkFunc = func(args ...string) ([]byte, error) {
-		calls = append(calls, args)
+		name := args[len(args)-1]
 		switch args[1] {
 		case "inspect":
-			if existing == "" {
+			sub, ok := existing[name]
+			if !ok {
 				return []byte("Error: No such network"), errors.New("exit status 1")
 			}
-			return []byte(existing + " "), nil
+			return []byte(sub + " "), nil
 		case "create":
+			creates = append(creates, strings.Join(args, " "))
+			existing[name] = "172.30.0.0/16" // Docker's pool when no subnet is given
 			for i, a := range args {
 				if a == "--subnet" {
-					existing = args[i+1]
+					existing[name] = args[i+1]
 				}
 			}
 		}
 		return nil, nil
 	}
 	t.Cleanup(func() { edgeNetworkFunc = old })
-	if detail, err := p.ensureEdgeNetwork(); err != nil || !strings.Contains(detail, "created") {
+	if detail, err := p.ensureNetworks(); err != nil || strings.Count(detail, "created") != 2 {
 		t.Fatalf("first prepare: %q %v", detail, err)
 	}
-	create := strings.Join(calls[len(calls)-1], " ")
-	for _, want := range []string{"--subnet " + p.Customer.FrontDoor.Subnet, "ai.drost.sentry.installation=gitea-demo", "com.docker.compose.network=edge"} {
-		if !strings.Contains(create, want) {
-			t.Fatalf("create %q lacks %q", create, want)
+	all := strings.Join(creates, "\n")
+	for _, want := range []string{"--subnet " + p.Customer.FrontDoor.Subnet, "ai.drost.sentry.component=runtime-network", "ai.drost.sentry.component=edge-network", "com.docker.compose.network=edge", "com.docker.compose.network=runtime"} {
+		if !strings.Contains(all, want) {
+			t.Fatalf("creates lack %q:\n%s", want, all)
 		}
 	}
-	if strings.Contains(create, "ai.drost.sentry.release") {
-		t.Fatal("the network carries a release label")
+	if strings.Contains(all, "ai.drost.sentry.release") {
+		t.Fatal("a network carries a release label")
 	}
-	existing = p.Customer.FrontDoor.Subnet
-	if detail, err := p.ensureEdgeNetwork(); err != nil || !strings.Contains(detail, "present") {
-		t.Fatalf("again: %q %v", detail, err)
+	if detail, err := p.ensureNetworks(); err != nil || strings.Count(detail, "present") != 2 || len(creates) != 2 {
+		t.Fatalf("again: %q %v (%d creates)", detail, err, len(creates))
 	}
-	existing = "10.99.0.0/28"
-	if _, err := p.ensureEdgeNetwork(); err == nil || !strings.Contains(err.Error(), "front_door.subnet") {
+	existing[p.edgeNetworkName()] = "10.99.0.0/28"
+	if _, err := p.ensureNetworks(); err == nil || !strings.Contains(err.Error(), "front_door.subnet") {
 		t.Fatalf("another subnet: %v", err)
 	}
-	for _, cutover := range []bool{false, true} {
-		m, err := renderCustomerEdge(p, cutover)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(string(m), `"name": "drost-sentry-gitea-demo-edge",`) || !regexp.MustCompile(`"name": "drost-sentry-gitea-demo-edge",\s*"external": true`).Match(m) {
-			t.Fatalf("edge project does not join the edge network as external:\n%s", m)
-		}
-	}
-	rt, err := renderCustomerRuntime(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var manifest struct {
+	type manifest struct {
 		Networks map[string]struct {
 			External bool              `json:"external"`
 			Labels   map[string]string `json:"labels"`
 		} `json:"networks"`
 	}
-	if err := json.Unmarshal(rt, &manifest); err != nil {
+	rt, err := renderCustomerRuntime(p)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if n := manifest.Networks["runtime"]; n.External || n.Labels["ai.drost.sentry.component"] != "runtime-network" || n.Labels["ai.drost.sentry.release"] != "" {
-		t.Fatalf("runtime network %+v", n)
+	var m manifest
+	json.Unmarshal(rt, &m)
+	if !m.Networks["runtime"].External || !m.Networks["edge"].External {
+		t.Fatalf("runtime project networks %+v", m.Networks)
 	}
-	if !manifest.Networks["edge"].External {
-		t.Fatal("the runtime project does not join the edge network as external")
+	for _, cutover := range []bool{false, true} {
+		e, err := renderCustomerEdge(p, cutover)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m = manifest{}
+		json.Unmarshal(e, &m)
+		if !m.Networks["edge"].External {
+			t.Fatalf("edge project networks %+v", m.Networks)
+		}
+	}
+}
+
+// A manifest an earlier release wrote (the runtime and edge networks owned,
+// with a release label) is rewritten before Compose runs it: only those two
+// network entries become external; the application and client networks,
+// services and everything else stay as they were; a current manifest is
+// left byte for byte.
+func TestExternalizeNetworksRewritesOnlyOldNetworkEntries(t *testing.T) {
+	dir := t.TempDir()
+	old := `{"name":"drost-sentry-shop-edge","services":{"frontdoor":{"image":"x","labels":{"ai.drost.sentry.release":"0.4.0-rc.15"}}},` +
+		`"networks":{"edge":{"name":"drost-sentry-shop-edge","ipam":{"config":[{"subnet":"10.213.92.0/28"}]},"labels":{"ai.drost.sentry.release":"0.4.0-rc.15"}},` +
+		`"runtime":{"name":"drost-sentry-shop-runtime","labels":{"ai.drost.sentry.release":"0.4.0-rc.15"}},` +
+		`"app":{"name":"shop_default","external":true},"other":{"name":"customer-net"}}}`
+	f := filepath.Join(dir, "compose.json")
+	os.WriteFile(f, []byte(old), 0o600)
+	if err := externalizeNetworks(f); err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	data, _ := os.ReadFile(f)
+	json.Unmarshal(data, &m)
+	nets := m["networks"].(map[string]any)
+	for _, k := range []string{"edge", "runtime"} {
+		d := nets[k].(map[string]any)
+		if d["external"] != true || len(d) != 2 {
+			t.Fatalf("%s: %v", k, d)
+		}
+	}
+	if nets["app"].(map[string]any)["external"] != true || nets["other"].(map[string]any)["external"] != nil {
+		t.Fatalf("other networks changed: %v", nets)
+	}
+	if svc := m["services"].(map[string]any)["frontdoor"].(map[string]any); svc["labels"].(map[string]any)["ai.drost.sentry.release"] != "0.4.0-rc.15" {
+		t.Fatal("a service changed")
+	}
+	p, err := LoadProfile(writeCustomerProfile(t, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, _ := renderCustomerEdge(p, false)
+	g := filepath.Join(dir, "current.json")
+	os.WriteFile(g, current, 0o600)
+	externalizeNetworks(g)
+	if after, _ := os.ReadFile(g); !bytes.Equal(after, current) {
+		t.Fatal("a current manifest was rewritten")
 	}
 }
