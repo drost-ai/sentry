@@ -33,7 +33,7 @@ func TestSupportMatrix(t *testing.T) {
 		if _, ok := m.Levels[tu.Level]; !ok || tu.Level == LevelBuilt || tu.Level == LevelEligible {
 			t.Errorf("%s: level %q", tu.ID, tu.Level)
 		}
-		if ps, _ := m.Platform(tu.Platform); tu.Level == LevelBuilderQualified && ps.Qualification == "none" {
+		if ps, _ := m.Platform(tu.Platform); (tu.Level == LevelBuilderQualified || tu.Level == LevelCustomerQualified) && ps.Qualification == "none" {
 			t.Errorf("%s qualified on a platform the matrix lists as unqualified", tu.ID)
 		}
 	}
@@ -43,7 +43,7 @@ func TestSupportMatrix(t *testing.T) {
 		eligible                         bool
 		level, says                      string
 	}{
-		{"the qualified VM", "linux-amd64", "Ubuntu 22.04.3 LTS", "27.3.1", "2.24.2", "linux_host", true, LevelBuilderQualified, "linux-amd64/ubuntu-22.04.3/docker-27.3.1/compose-2.24.2"},
+		{"the qualified VM", "linux-amd64", "Ubuntu 22.04.3 LTS", "27.3.1", "2.24.2", "linux_host", true, LevelCustomerQualified, "linux-amd64/ubuntu-22.04.3/docker-27.3.1/compose-2.24.2"},
 		{"a newer Docker", "linux-amd64", "Ubuntu 22.04.3 LTS", "28.0.1", "2.24.2", "linux_host", true, LevelEligible, "eligible and unqualified"},
 		{"another distribution", "linux-amd64", "Debian GNU/Linux 12 (bookworm)", "27.3.1", "2.24.2", "linux_vm", true, LevelEligible, "eligible and unqualified"},
 		{"an arm64 Linux host", "linux-arm64", "Ubuntu 22.04.3 LTS", "27.3.1", "2.24.2", "linux_host", true, LevelEligible, "not qualified on any Linux host"},

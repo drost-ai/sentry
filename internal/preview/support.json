@@ -9,7 +9,7 @@
     "customer_qualified": "Independently operated installations on this tuple were accepted by the lead review (CP-17)."
   },
   "platforms": [
-    {"platform": "linux-amd64", "built": true, "development_tested": false, "qualification": "builder_qualified"},
+    {"platform": "linux-amd64", "built": true, "development_tested": false, "qualification": "customer_qualified"},
     {"platform": "linux-arm64", "built": true, "development_tested": true, "qualification": "none"}
   ],
   "tested": [
@@ -25,7 +25,7 @@
         "gitea@1: Gitea 28.1.0-rootless, bbolt catalog, client_auth none, availability_preferred",
         "ntfy@1: ntfy v2.30.0, installation-run PostgreSQL 17.11, client_auth require, evidence_required"
       ],
-      "level": "builder_qualified",
+      "level": "customer_qualified",
       "record": "docs/qualification/e04-runs/cp15/README.md"
     },
     {
