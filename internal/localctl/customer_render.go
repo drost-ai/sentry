@@ -159,6 +159,14 @@ func (p *Profile) customerGatewayTLS(cfg map[string]any) {
 	}
 }
 
+// networkLabels label a network the same in every release: Compose 2.25
+// and later compare a project network's configuration with the one it was
+// created with and try to recreate it on any difference, which fails while
+// another project's containers are attached.
+func networkLabels(p *Profile, component string) map[string]string {
+	return map[string]string{"ai.drost.sentry.installation": p.Installation, "ai.drost.sentry.component": component}
+}
+
 func customerLabels(p *Profile, component string) map[string]string {
 	labels := map[string]string{"ai.drost.sentry.installation": p.Installation, "ai.drost.sentry.component": component}
 	if r, err := p.release(); err == nil {
@@ -252,7 +260,7 @@ func renderCustomerRuntime(p *Profile) ([]byte, error) {
 		services["platform"] = platform
 	}
 	networks := map[string]any{
-		"runtime": composeNetworkDef{Name: p.runtimeNetworkName(), Labels: customerLabels(p, "runtime-network")},
+		"runtime": composeNetworkDef{Name: p.runtimeNetworkName(), Labels: networkLabels(p, "runtime-network")},
 		"edge":    composeNetworkDef{Name: p.edgeNetworkName(), External: true},
 		"app":     composeNetworkDef{Name: cp.Application.Network, External: true},
 	}
@@ -286,7 +294,9 @@ func renderCustomerEdge(p *Profile, cutover bool) ([]byte, error) {
 	}
 	fdNets := map[string]map[string]any{"edge": {"ipv4_address": fdAddr.String(), "aliases": []string{cp.Application.Hostname, aliasFrontDoor}}}
 	networks := map[string]any{
-		"edge": composeNetworkDef{Name: p.edgeNetworkName(), IPAM: &composeIPAM{Config: []map[string]string{{"subnet": cp.FrontDoor.Subnet}}}, Labels: customerLabels(p, "edge-network")},
+		// Created by prepare (step edge-network) and joined by both
+		// projects as external, so no Compose version recreates it.
+		"edge": composeNetworkDef{Name: p.edgeNetworkName(), External: true},
 		"app":  composeNetworkDef{Name: cp.Application.Network, External: true},
 	}
 	for i, n := range cp.FrontDoor.ClientNetworks {

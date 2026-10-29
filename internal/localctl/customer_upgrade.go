@@ -287,6 +287,10 @@ func RemoveCustomer(p *Profile, restoreApp bool, out io.Writer) error {
 	if err := composeProjectRun(p.edgeComposeProject(), edgeComposeFile(l, false), out, "down"); err != nil {
 		return err
 	}
+	// The edge network is external to both projects (prepare creates it).
+	if b, err := edgeNetworkFunc("network", "rm", p.edgeNetworkName()); err != nil && !strings.Contains(string(b), "not found") {
+		return fmt.Errorf("remove network %s: %s", p.edgeNetworkName(), strings.TrimSpace(string(b)))
+	}
 	cp.Phase = PhaseRemoved
 	cp.Steps = append(cp.Steps, Step{Operation: "remove", Name: "projects", State: "done", At: time.Now().UTC(), Detail: "runtime and edge containers and owned networks removed; state, evidence, keys and volumes kept"})
 	if err := cp.save(p); err != nil {

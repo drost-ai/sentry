@@ -264,7 +264,12 @@ func Prepare(p *Profile, reviewed *Plan, out io.Writer) error {
 			cp.PlanDigest = applied.Digest
 			return "plan " + applied.Digest[:16], nil
 		}},
-		{"edge-network", func() (string, error) { return "", p.customerSubnetPreflight() }},
+		{"edge-network", func() (string, error) {
+			if err := p.customerSubnetPreflight(); err != nil {
+				return "", err
+			}
+			return p.ensureEdgeNetwork()
+		}},
 		{"edge-up", func() (string, error) {
 			began := time.Now()
 			file := edgeComposeFile(l, cp.CutoverDone)
@@ -460,6 +465,35 @@ func (p *Profile) hostPreflight(cp *Checkpoints, out io.Writer) error {
 	}
 	fmt.Fprintf(out, "  warning: this host is no longer eligible for the customer preview: %s (drostctl discover lists the repairs)\n", reasons)
 	return nil
+}
+
+// edgeNetworkFunc runs docker for the edge network (tests replace it).
+var edgeNetworkFunc = func(args ...string) ([]byte, error) {
+	return exec.Command("docker", args...).CombinedOutput()
+}
+
+// ensureEdgeNetwork creates the edge network with the profile's subnet
+// when it is absent. Both projects join it as an external network, so
+// Compose never compares or recreates it (an installation from an earlier
+// release keeps the network Compose created). An existing network must
+// have the profile's subnet.
+func (p *Profile) ensureEdgeNetwork() (string, error) {
+	name, want := p.edgeNetworkName(), p.Customer.FrontDoor.Subnet
+	if out, err := edgeNetworkFunc("network", "inspect", "-f", "{{range .IPAM.Config}}{{.Subnet}} {{end}}", name); err == nil {
+		have := strings.Fields(string(out))
+		if len(have) != 1 || have[0] != want {
+			return "", fmt.Errorf("network %s exists with subnet %v, the profile names %s; remove the installation (drostctl install remove) before changing front_door.subnet", name, have, want)
+		}
+		return "network " + name + " (" + want + ") present", nil
+	}
+	if out, err := edgeNetworkFunc("network", "create", "--driver", "bridge", "--subnet", want,
+		"--label", "ai.drost.sentry.installation="+p.Installation, "--label", "ai.drost.sentry.component=edge-network",
+		// What Compose itself labels a project network with, so a CLI that
+		// still declares the network as its own accepts it.
+		"--label", "com.docker.compose.project="+p.edgeComposeProject(), "--label", "com.docker.compose.network=edge", name); err != nil {
+		return "", fmt.Errorf("create network %s: %s", name, strings.TrimSpace(string(out)))
+	}
+	return "network " + name + " (" + want + ") created", nil
 }
 
 // customerSubnetPreflight refuses an edge subnet that overlaps a Docker

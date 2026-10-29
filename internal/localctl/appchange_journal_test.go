@@ -3,6 +3,7 @@ package localctl
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -131,6 +132,14 @@ func TestMain(m *testing.M) {
 		return &discovery.Eligibility{Status: discovery.StatusEligibleUnqualified, Platform: "linux-amd64", Reasons: []string{}}, nil
 	}
 	ComposeConfigFunc = fixtureComposeConfig
+	// No unit test reaches the engine's networks (an installation named
+	// like a test fixture may exist on the developer's engine).
+	edgeNetworkFunc = func(args ...string) ([]byte, error) {
+		if args[1] == "inspect" {
+			return []byte("Error: No such network"), errors.New("exit status 1")
+		}
+		return nil, nil
+	}
 	os.Exit(m.Run())
 }
 
@@ -655,5 +664,84 @@ func TestPrepareRefusesAnIneligibleHostBeforeAnyChange(t *testing.T) {
 	var out bytes.Buffer
 	if err := p.hostPreflight(&Checkpoints{Release: &AppliedRelease{Version: "0.4.0-test.1"}}, &out); err != nil || !strings.Contains(out.String(), "no longer eligible") {
 		t.Fatalf("existing installation: %v %q", err, out.String())
+	}
+}
+
+// The edge network is created by prepare with the profile's subnet and
+// stable labels, reused when present (with its subnet checked), joined by
+// both projects as external, and removed by remove after both projects.
+func TestEdgeNetworkIsCreatedOnceAndExternalToBothProjects(t *testing.T) {
+	p, err := LoadProfile(writeCustomerProfile(t, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls [][]string
+	existing := ""
+	old := edgeNetworkFunc
+	edgeNetworkFunc = func(args ...string) ([]byte, error) {
+		calls = append(calls, args)
+		switch args[1] {
+		case "inspect":
+			if existing == "" {
+				return []byte("Error: No such network"), errors.New("exit status 1")
+			}
+			return []byte(existing + " "), nil
+		case "create":
+			for i, a := range args {
+				if a == "--subnet" {
+					existing = args[i+1]
+				}
+			}
+		}
+		return nil, nil
+	}
+	t.Cleanup(func() { edgeNetworkFunc = old })
+	if detail, err := p.ensureEdgeNetwork(); err != nil || !strings.Contains(detail, "created") {
+		t.Fatalf("first prepare: %q %v", detail, err)
+	}
+	create := strings.Join(calls[len(calls)-1], " ")
+	for _, want := range []string{"--subnet " + p.Customer.FrontDoor.Subnet, "ai.drost.sentry.installation=gitea-demo", "com.docker.compose.network=edge"} {
+		if !strings.Contains(create, want) {
+			t.Fatalf("create %q lacks %q", create, want)
+		}
+	}
+	if strings.Contains(create, "ai.drost.sentry.release") {
+		t.Fatal("the network carries a release label")
+	}
+	existing = p.Customer.FrontDoor.Subnet
+	if detail, err := p.ensureEdgeNetwork(); err != nil || !strings.Contains(detail, "present") {
+		t.Fatalf("again: %q %v", detail, err)
+	}
+	existing = "10.99.0.0/28"
+	if _, err := p.ensureEdgeNetwork(); err == nil || !strings.Contains(err.Error(), "front_door.subnet") {
+		t.Fatalf("another subnet: %v", err)
+	}
+	for _, cutover := range []bool{false, true} {
+		m, err := renderCustomerEdge(p, cutover)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(m), `"name": "drost-sentry-gitea-demo-edge",`) || !regexp.MustCompile(`"name": "drost-sentry-gitea-demo-edge",\s*"external": true`).Match(m) {
+			t.Fatalf("edge project does not join the edge network as external:\n%s", m)
+		}
+	}
+	rt, err := renderCustomerRuntime(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest struct {
+		Networks map[string]struct {
+			External bool              `json:"external"`
+			Labels   map[string]string `json:"labels"`
+		} `json:"networks"`
+	}
+	if err := json.Unmarshal(rt, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if n := manifest.Networks["runtime"]; n.External || n.Labels["ai.drost.sentry.component"] != "runtime-network" || n.Labels["ai.drost.sentry.release"] != "" {
+		t.Fatalf("runtime network %+v", n)
+	}
+	if !manifest.Networks["edge"].External {
+		t.Fatal("the runtime project does not join the edge network as external")
 	}
 }
