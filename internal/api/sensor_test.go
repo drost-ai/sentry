@@ -13,6 +13,7 @@ import (
 
 	"github.com/drost-ai/sentry/internal/apiclient"
 	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/store"
 	"github.com/drost-ai/sentry/internal/testenv"
 )
 
@@ -33,7 +34,7 @@ type sensorFixture struct {
 	seq    uint64
 }
 
-func newSensorFixture(t *testing.T) *sensorFixture {
+func newSensorFixture(t *testing.T, extraKinds ...string) *sensorFixture {
 	t.Helper()
 	clock := &atomic.Int64{}
 	clock.Store(time.Now().UnixNano())
@@ -48,11 +49,11 @@ func newSensorFixture(t *testing.T) *sensorFixture {
 	}
 	var src contract.SensorSource
 	req := contract.SensorSourceRequest{Target: testenv.Target, Producer: "sensor-n1", Cluster: sensorCluster, NodeUID: sensorNode, NodeName: "e05-conv-worker",
-		Kinds: []string{contract.SensorProcessExec, contract.SensorProcessExit, contract.SensorGap, contract.SensorHeartbeat}}
+		Kinds: append([]string{contract.SensorProcessExec, contract.SensorProcessExit, contract.SensorGap, contract.SensorHeartbeat}, extraKinds...)}
 	if err := admin.Do(ctx, "POST", "/v1/admin/sensor-sources", req, &src); err != nil {
 		t.Fatalf("register source: %v", err)
 	}
-	if strings.Join(src.Planes, ",") != "process" {
+	if len(extraKinds) == 0 && strings.Join(src.Planes, ",") != "process" {
 		t.Fatalf("source planes %v", src.Planes)
 	}
 	// A producer's name cannot be taken by a sensor source.
@@ -293,5 +294,121 @@ func TestSensorRecordsEndToEnd(t *testing.T) {
 	// Another target's records are invisible to this grant.
 	if err := defender.Do(ctx, "POST", "/v1/sensor/observations/query", contract.SensorQuery{Target: "other"}, nil); apiCode(err) != contract.ErrTargetOutOfScope && apiCode(err) != contract.ErrNoGrant {
 		t.Fatalf("cross-target query: %v", err)
+	}
+}
+
+// TestSensorSignalsEscalateAndAreCitable is the platform side of the first
+// vertical slice: a shell exec in a workload becomes a cited sensor signal,
+// an escalation and an incident that states its scoped coverage; an
+// external agent's assessment cites it; a refused open is its own signal.
+func TestSensorSignalsEscalateAndAreCitable(t *testing.T) {
+	f := newSensorFixture(t, contract.SensorFileAccess)
+	ctx := context.Background()
+	env := f.env
+	f.commit(f.heartbeat(contract.SourceAvailable, true, 0))
+	shell := f.exec("exec-shell-1", []byte("-c id"))
+	shell.Exec.Process.Binary = "/bin/sh"
+	rec := f.commit(shell)
+	shellID := rec.Results[0].EvidenceID
+
+	admin := env.AdminClient()
+	spec := contract.GrantSpec{Principal: env.Principals["defender"].PrincipalID, Targets: []string{testenv.Target}, Capabilities: []string{contract.CapAssessmentSubmit},
+		Modes: []string{}, Constraints: contract.GrantConstraints{MaxDurationSeconds: 900, MaxConcurrentActions: 1, MaxActionsPerHour: 5, MaxImpactFraction: 0.5,
+			OnInsufficientBaseline: "deny", MinEvidenceDurability: contract.DurabilityLocalDurable, MaxEvidenceAgeSeconds: 600, MaxPredicateConditions: 4}}
+	if err := admin.Do(ctx, "POST", "/v1/admin/grants", spec, nil); err != nil {
+		t.Fatalf("grant: %v", err)
+	}
+	defender := env.Client("defender")
+
+	// The escalation arrives through the ordinary journal.
+	var incidentID string
+	var revision int
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) && incidentID == "" {
+		var page contract.EventPage
+		if err := defender.Do(ctx, "GET", "/v1/events?limit=500&types=escalation.raised", nil, &page); err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range page.Events {
+			var esc contract.EscalationEventData
+			json.Unmarshal(e.Data, &esc)
+			incidentID, revision = esc.IncidentID, esc.Revision
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if incidentID == "" {
+		t.Fatal("no escalation for the shell exec")
+	}
+	var inc contract.IncidentRevision
+	if err := defender.Do(ctx, "GET", "/v1/incidents/"+incidentID, nil, &inc); err != nil {
+		t.Fatal(err)
+	}
+	if inc.RuleSetVersion != "drost.sentry.sensor-rules.v1" || inc.SourceKey != "pod:"+sensorPod || len(inc.Signals) != 1 || inc.Signals[0].RuleID != "sensor.process.shell_in_workload" || inc.Signals[0].Evidence[0] != shellID {
+		t.Fatalf("incident %+v", inc)
+	}
+	scoped := strings.Join(inc.Uncertainties, ",")
+	if !strings.Contains(scoped, "sensor_coverage_is_scoped_per_node_and_plane") || strings.Contains(scoped, "no_process_flow_kernel_or_audit_evidence_in_this_profile") {
+		t.Fatalf("uncertainties %v", inc.Uncertainties)
+	}
+	// Only the process plane has a source here: the others are stated as
+	// not covered.
+	if strings.Contains(strings.Join(inc.UnavailablePlane, ","), "process") || !strings.Contains(strings.Join(inc.UnavailablePlane, ","), "audit") {
+		t.Fatalf("unavailable planes %v", inc.UnavailablePlane)
+	}
+
+	// An external agent's assessment cites the sensor evidence.
+	var as contract.Assessment
+	req := contract.AssessmentRequest{Target: testenv.Target, IdempotencyKey: "sensor-assess-1", IncidentID: incidentID, IncidentRevision: revision, Citations: []string{shellID},
+		Verdict: "benign", Confidence: "high", Summary: "qualification fixture shell", AgentName: "deterministic-test-client", AgentVersion: "1"}
+	if err := defender.Do(ctx, "POST", "/v1/assessments", req, &as); err != nil {
+		t.Fatalf("assessment citing sensor evidence: %v", err)
+	}
+
+	// A refused open is its own signal on the same pod incident.
+	file := f.base(contract.SensorFileAccess)
+	file.File = &contract.FileAccess{Process: contract.ProcessRef{ExecID: "exec-cat", PID: 7}, Operation: contract.FileOpOpen, Path: "/e05-scratch/locked", PathKind: "process_supplied", Result: contract.FileResultRefused, Errno: 13}
+	if r := f.commit(file); r.Results[0].Status != "committed" {
+		t.Fatalf("refused open record: %+v %+v", r.Results[0], r.Results[0].Error)
+	}
+	deadline = time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		defender.Do(ctx, "GET", "/v1/incidents/"+incidentID, nil, &inc)
+		if len(inc.Signals) == 2 {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if len(inc.Signals) != 2 {
+		t.Fatalf("refused open signal: %+v", inc.Signals)
+	}
+
+	// Citation freshness: a sensor record counts by its source occurrence
+	// time; one that occurred long before collection, or states no source
+	// time, never counts as fresh; a source clock ahead of collection never
+	// makes evidence fresher than it was collected.
+	old := f.exec("exec-old", []byte("old"))
+	longAgo := old.Times.ObservedAt.Add(-store.HistoricAfter - time.Minute)
+	old.Times.OccurredAt = &longAgo
+	untimed := f.exec("exec-untimed", []byte("untimed"))
+	untimed.Times.OccurredAt, untimed.Times.OccurredClock = nil, contract.ClockUnknown
+	ahead := f.exec("exec-ahead", []byte("ahead"))
+	future := ahead.Times.ObservedAt.Add(time.Hour)
+	ahead.Times.OccurredAt = &future
+	r := f.commit(old, untimed, ahead)
+	err := env.Store().View(func(tx *store.Tx) error {
+		ce, found, err := tx.CitedEvidence(shellID)
+		if err != nil || !found || !ce.Sensor || ce.Target != testenv.Target || !ce.FreshAt.Equal(*shell.Times.OccurredAt) {
+			t.Fatalf("fresh sensor citation %+v %v %v", ce, found, err)
+		}
+		for i, want := range []time.Time{{}, {}, ahead.Times.ObservedAt} {
+			ce, found, err := tx.CitedEvidence(r.Results[i].EvidenceID)
+			if err != nil || !found || !ce.FreshAt.Equal(want) {
+				t.Fatalf("sensor citation %d freshness %v, want %v (%v %v)", i, ce.FreshAt, want, found, err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

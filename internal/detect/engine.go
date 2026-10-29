@@ -14,6 +14,7 @@ import (
 
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/features"
+	"github.com/drost-ai/sentry/internal/sensors"
 	"github.com/drost-ai/sentry/internal/store"
 	"github.com/drost-ai/sentry/internal/work"
 )
@@ -49,6 +50,12 @@ var baseUncertainties = []string{
 // grouped per connection rather than merged.
 func sourceUncertainty(key string) string {
 	switch {
+	case strings.HasPrefix(key, "pod:"):
+		return "workload_identity_from_container_and_pod_metadata"
+	case strings.HasPrefix(key, "actor:"):
+		return "api_identity_is_an_apiserver_assertion_not_proof_of_who_acted"
+	case strings.HasPrefix(key, "node:"):
+		return "node_activity_not_attributed_to_a_workload"
 	case strings.HasPrefix(key, "client:"):
 		return "source_identity_asserted_by_trusted_proxy_nat_or_shared_addresses_possible"
 	case strings.HasPrefix(key, "unresolved:"):
@@ -92,6 +99,16 @@ type incidentState struct {
 	// Archive (E03) is the weakest archive assurance of the incident's
 	// evidence references (empty: local_only, as every E01/E02 incident).
 	Archive string `json:"archive,omitempty"`
+	// E05: the rule set (empty: the HTTP rule set), whether some evidence
+	// occurred long before collection, sensor-specific uncertainties, and
+	// the target's coverage at the last update (Scoped: the target has
+	// sensor sources and Unavailable lists its planes not currently
+	// covered; otherwise the E01-E04 profile statement applies).
+	RuleSet     string   `json:"rule_set,omitempty"`
+	Historic    bool     `json:"historic,omitempty"`
+	SensorUnc   []string `json:"sensor_uncertainties,omitempty"`
+	Scoped      bool     `json:"coverage_scoped,omitempty"`
+	Unavailable []string `json:"unavailable_planes,omitempty"`
 }
 
 type failure struct {
@@ -194,7 +211,11 @@ func (d *Detector) ProcessAvailable() (int, error) {
 	var checkpoint uint64
 	d.store.View(func(tx *store.Tx) error { checkpoint = tx.Checkpoint(checkpointName); return nil })
 	events, last, _, floor, err := d.store.ReadEvents(checkpoint, batchSize, 4096, func(e *contract.Event) bool {
-		return e.Type == contract.EventObservationRecorded || e.Type == contract.EventCustodyChanged
+		switch e.Type {
+		case contract.EventObservationRecorded, contract.EventCustodyChanged, contract.EventSensorRecorded, contract.EventSensorCustody:
+			return true
+		}
+		return false
 	})
 	if err == store.ErrCursorExpired {
 		// Retention pruned past the checkpoint: resume at the floor and say so.
@@ -221,8 +242,18 @@ func (d *Detector) ProcessAvailable() (int, error) {
 	}
 	inputs := make([]step, 0, len(events))
 	for _, ev := range events {
-		if ev.Type == contract.EventCustodyChanged {
+		if ev.Type == contract.EventCustodyChanged || ev.Type == contract.EventSensorCustody {
 			inputs = append(inputs, step{custody: ev.Subject.ID})
+			continue
+		}
+		if ev.Type == contract.EventSensorRecorded {
+			in, err := d.loadSensor(ev.Subject.ID)
+			if err != nil {
+				return 0, err
+			}
+			if in != nil {
+				inputs = append(inputs, step{in: in})
+			}
 			continue
 		}
 		in, err := d.load(ev.Subject.ID)
@@ -281,6 +312,53 @@ func (d *Detector) ProcessAvailable() (int, error) {
 		}
 	}
 	return int(last - checkpoint), nil
+}
+
+// loadSensor reads a sensor record's projection for the sensor rules.
+// Kinds no rule evaluates produce no input.
+func (d *Detector) loadSensor(evidenceID string) (*Input, error) {
+	obs, found, err := d.store.SensorObservation(evidenceID)
+	if err != nil || !found {
+		return nil, err
+	}
+	switch obs.Kind {
+	case contract.SensorProcessExec, contract.SensorFileAccess, contract.SensorAudit:
+	default:
+		return nil, nil
+	}
+	durable := obs.Times.SealedAt
+	if obs.Durability.LocalDurable != nil {
+		durable = *obs.Durability.LocalDurable
+	}
+	return &Input{EvidenceID: evidenceID, Target: obs.Target, SourceKey: SensorSourceKey(&obs), ObservedAt: obs.Times.ObservedAt, LocalDurableAt: durable,
+		Sensor: &SensorInput{Obs: obs, LocalDurableAt: durable}}, nil
+}
+
+// coverage records the target's sensor coverage on the incident: with
+// sensor sources, the planes not currently verified or available; without
+// any, the E01-E04 profile statement.
+func (d *Detector) coverage(tx *store.Tx, inc *incidentState) error {
+	states, err := sensors.PlaneStates(tx, inc.Target, d.now())
+	if err != nil {
+		return err
+	}
+	if len(states) == 0 {
+		inc.Scoped, inc.Unavailable = false, nil
+		return nil
+	}
+	inc.Scoped, inc.Unavailable = true, []string{}
+	for _, plane := range contract.SensorPlanes {
+		covered := false
+		for _, pc := range states[plane] {
+			if pc.State == contract.CoverageVerified || pc.State == contract.CoverageAvailable {
+				covered = true
+			}
+		}
+		if !covered && len(inc.Unavailable) < 8 {
+			inc.Unavailable = append(inc.Unavailable, plane)
+		}
+	}
+	return nil
 }
 
 // load decrypts what rules need outside the write transaction. Probes and
@@ -378,11 +456,17 @@ func unhex(c byte) byte {
 
 // apply folds one observation into incident state.
 func (d *Detector) apply(tx *store.Tx, in *Input) (*contract.EscalationEventData, error) {
-	findings := Evaluate(in)
-	if burst, ok, err := d.scannerBurst(tx, in); err != nil {
-		return nil, err
-	} else if ok {
-		findings = append(findings, burst)
+	var findings []Finding
+	ruleSet := RuleSetVersion
+	if in.Sensor != nil {
+		findings, ruleSet = EvaluateSensor(in.Sensor), SensorRuleSetVersion
+	} else {
+		findings = Evaluate(in)
+		if burst, ok, err := d.scannerBurst(tx, in); err != nil {
+			return nil, err
+		} else if ok {
+			findings = append(findings, burst)
+		}
 	}
 	// A transaction's stages (open, segments, final) each see the same
 	// request: a rule counts once per transaction, so later stages revise
@@ -427,9 +511,12 @@ func (d *Detector) apply(tx *store.Tx, in *Input) (*contract.EscalationEventData
 	}
 	if inc == nil {
 		inc = &incidentState{
-			IncidentID: contract.DerivedID("in", "drost.sentry.incident.v1", in.Target, in.SourceKey, RuleSetVersion, in.EvidenceID),
+			IncidentID: contract.DerivedID("in", "drost.sentry.incident.v1", in.Target, in.SourceKey, ruleSet, in.EvidenceID),
 			Target:     in.Target, SourceKey: in.SourceKey, Signals: map[string]*signalState{}, FirstObserved: in.ObservedAt,
 			LocalDurable: in.LocalDurableAt,
+		}
+		if ruleSet != RuleSetVersion {
+			inc.RuleSet = ruleSet
 		}
 		reason = "new_incident"
 	}
@@ -481,6 +568,19 @@ func (d *Detector) apply(tx *store.Tx, in *Input) (*contract.EscalationEventData
 	}
 	if in.Partial {
 		inc.PartialEvidence = true
+	}
+	if s := in.Sensor; s != nil {
+		if historic(&s.Obs) {
+			inc.Historic = true
+		}
+		for _, u := range s.Obs.Uncertainties {
+			if !contains(inc.SensorUnc, u) && len(inc.SensorUnc) < 8 {
+				inc.SensorUnc = append(inc.SensorUnc, u)
+			}
+		}
+	}
+	if err := d.coverage(tx, inc); err != nil {
+		return nil, err
 	}
 	inc.Severity, inc.Classes = summarize(inc.Signals)
 	if reason == "" && contract.SeverityRank(inc.Severity) > contract.SeverityRank(prevSeverity) {
@@ -546,12 +646,21 @@ func weakestArchive(tx *store.Tx, evidence []string) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		archiveState := obs.Durability.Archive
 		if !found {
-			continue // expired derived history: no assurance to weigh
+			// A sensor record (E05) has its own projection.
+			sobs, sfound, err := tx.SensorObservation(id)
+			if err != nil {
+				return "", err
+			}
+			if !sfound {
+				continue // expired derived history: no assurance to weigh
+			}
+			archiveState = sobs.Durability.Archive
 		}
 		state := contract.ArchiveLocalOnly
-		if obs.Durability.Archive != "" {
-			state = obs.Durability.Archive
+		if archiveState != "" {
+			state = archiveState
 		}
 		if r, ok := archiveRank[state]; ok && (weakest == "" || r < archiveRank[weakest]) {
 			weakest = state
@@ -676,7 +785,24 @@ func (d *Detector) revision(inc *incidentState) contract.IncidentRevision {
 		s := inc.Signals[id]
 		signals = append(signals, contract.Signal{RuleID: s.RuleID, RuleVersion: s.RuleVersion, Class: s.Class, Severity: s.Severity, Facts: s.Facts, Evidence: s.Evidence, Count: s.Count, FirstSeen: s.FirstSeen, LastSeen: s.LastSeen})
 	}
-	uncertainties := append([]string{sourceUncertainty(inc.SourceKey)}, baseUncertainties...)
+	uncertainties := []string{sourceUncertainty(inc.SourceKey)}
+	unavailable := UnavailablePlanes
+	if inc.Scoped {
+		// The target has sensor sources: coverage is stated per plane from
+		// its sources' committed heartbeats and gaps, not as a profile
+		// constant.
+		uncertainties = append(uncertainties, "sensor_coverage_is_scoped_per_node_and_plane", "rules_are_deterministic_signals_not_conclusions")
+		unavailable = inc.Unavailable
+		if unavailable == nil {
+			unavailable = []string{}
+		}
+	} else {
+		uncertainties = append(uncertainties, baseUncertainties...)
+	}
+	if inc.Historic {
+		uncertainties = append(uncertainties, "some_evidence_occurred_well_before_collection_or_has_no_source_time")
+	}
+	uncertainties = append(uncertainties, inc.SensorUnc...)
 	if inc.ResponseGaps {
 		uncertainties = append(uncertainties, "some_response_bodies_incomplete")
 	}
@@ -690,11 +816,18 @@ func (d *Detector) revision(inc *incidentState) contract.IncidentRevision {
 			uncertainties = append(uncertainties, "consequence_inferred_from_response_content_not_proof_of_execution")
 		}
 	}
+	if len(uncertainties) > 16 {
+		uncertainties = uncertainties[:16]
+	}
+	ruleSet := RuleSetVersion
+	if inc.RuleSet != "" {
+		ruleSet = inc.RuleSet
+	}
 	rev := contract.IncidentRevision{
 		Format: contract.FormatIncidentRevision, IncidentID: inc.IncidentID, Target: inc.Target, Revision: inc.Revision,
-		EnvelopeRevision: inc.Envelope, RuleSetVersion: RuleSetVersion, SourceKey: inc.SourceKey, Severity: inc.Severity,
+		EnvelopeRevision: inc.Envelope, RuleSetVersion: ruleSet, SourceKey: inc.SourceKey, Severity: inc.Severity,
 		Classes: inc.Classes, Signals: signals, Evidence: append([]string{}, inc.Evidence...), EvidenceCount: inc.EvidenceCount,
-		Uncertainties: uncertainties, UnavailablePlane: UnavailablePlanes,
+		Uncertainties: uncertainties, UnavailablePlane: unavailable,
 		Timing:  contract.IncidentTiming{FirstObservedAt: inc.FirstObserved, LastObservedAt: inc.LastObserved, LocalDurableAt: inc.LocalDurable, RevisedAt: d.now()},
 		Archive: archiveOf(inc),
 	}

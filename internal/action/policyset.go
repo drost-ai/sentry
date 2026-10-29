@@ -277,13 +277,14 @@ func (s *Service) scheduleCustodyDeadline(tx *store.Tx, target string, keep []*a
 			continue
 		}
 		for _, id := range rec.Request.Citations.EvidenceIDs {
-			obs, found, err := tx.Observation(id)
+			ce, found, err := tx.CitedEvidence(id)
 			if err != nil {
 				return err
 			}
-			if !found || (obs.Durability.Archive != contract.ArchivePending && obs.Durability.Archive != contract.ArchiveOverdue) {
+			if !found || (ce.Durability.Archive != contract.ArchivePending && ce.Durability.Archive != contract.ArchiveOverdue) {
 				continue
 			}
+			obs := contract.Observation{EvidenceID: id, Target: ce.Target, Durability: ce.Durability}
 			since, err := pendingSince(tx, obs)
 			if err != nil {
 				return err

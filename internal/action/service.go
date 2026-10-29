@@ -939,24 +939,30 @@ func (s *Service) checkCitations(tx *store.Tx, grant contract.Grant, req *contra
 func checkEvidence(tx *store.Tx, grant contract.Grant, req *contract.ActionRequest, at, now time.Time) *contract.APIError {
 	var newest time.Time
 	for _, id := range req.Citations.EvidenceIDs {
-		obs, found, err := tx.Observation(id)
+		// HTTP or sensor (E05) evidence; a sensor record is final, and its
+		// freshness is its source occurrence time (none for historic or
+		// unknown-time evidence).
+		ce, found, err := tx.CitedEvidence(id)
 		if err != nil {
 			return contract.Errorf(contract.ErrInternal, "citation lookup failed")
 		}
-		if !found || obs.Target != req.Target {
+		if !found || ce.Target != req.Target {
 			return contract.Errorf(contract.ErrCitationInvalid, "citation is not evidence of this target").WithDetail("evidence_id", id)
 		}
-		if openEvidence(tx, obs) && grant.Constraints.Finality() != "open" {
+		obs := ce.Observation
+		if ce.Sensor {
+			obs = contract.Observation{EvidenceID: id, Target: ce.Target, Durability: ce.Durability, Completeness: ce.Completeness}
+		} else if openEvidence(tx, obs) && grant.Constraints.Finality() != "open" {
 			return contract.Errorf(contract.ErrEvidenceNotFinal, "cited evidence belongs to a transaction that is still open; the grant requires final evidence (min_evidence_finality: open allows it)").WithDetail("evidence_id", id)
 		}
-		if grant.Constraints.RequireCompleteCapture && obs.Completeness.Status != contract.CompletenessComplete {
-			return contract.Errorf(contract.ErrEvidenceIncomplete, "the grant requires complete captures; this evidence is %s", obs.Completeness.Status).WithDetail("evidence_id", id)
+		if grant.Constraints.RequireCompleteCapture && ce.Completeness.Status != contract.CompletenessComplete {
+			return contract.Errorf(contract.ErrEvidenceIncomplete, "the grant requires complete captures; this evidence is %s", ce.Completeness.Status).WithDetail("evidence_id", id)
 		}
 		if apiErr := checkCustody(tx, grant.Constraints, obs, now); apiErr != nil {
 			return apiErr.WithDetail("evidence_id", id)
 		}
-		if obs.ObservedAt.After(newest) {
-			newest = obs.ObservedAt
+		if ce.FreshAt.After(newest) {
+			newest = ce.FreshAt
 		}
 	}
 	if at.Sub(newest) > time.Duration(grant.Constraints.MaxEvidenceAgeSeconds)*time.Second {

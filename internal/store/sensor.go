@@ -544,3 +544,46 @@ func (t *Tx) validateSensorIndexes(add func(Problem) error) error {
 		return nil
 	})
 }
+
+// CitedEvidence is what citation checks need from a committed record of
+// either format: its target, custody, completeness and the time that
+// counts for freshness (an HTTP record's observation time; a sensor
+// record's source occurrence time, zero when the source states none or the
+// event occurred long before collection, so it can never pass as fresh).
+type CitedEvidence struct {
+	Target       string
+	Durability   contract.Durability
+	Completeness contract.Completeness
+	FreshAt      time.Time
+	Sensor       bool
+	Observation  contract.Observation // the HTTP projection when !Sensor
+}
+
+// HistoricAfter is how long before its collection a sensor event may have
+// occurred and still count as fresh evidence.
+const HistoricAfter = 5 * time.Minute
+
+// CitedEvidence looks a cited evidence ID up in either projection.
+func (t *Tx) CitedEvidence(evidenceID string) (CitedEvidence, bool, error) {
+	obs, found, err := t.Observation(evidenceID)
+	if err != nil {
+		return CitedEvidence{}, false, err
+	}
+	if found {
+		return CitedEvidence{Target: obs.Target, Durability: obs.Durability, Completeness: obs.Completeness, FreshAt: obs.ObservedAt, Observation: obs}, true, nil
+	}
+	sobs, found, err := t.SensorObservation(evidenceID)
+	if err != nil || !found {
+		return CitedEvidence{}, false, err
+	}
+	ce := CitedEvidence{Target: sobs.Target, Durability: sobs.Durability, Completeness: sobs.Completeness, Sensor: true}
+	if o := sobs.Times.OccurredAt; o != nil && sobs.Times.ObservedAt.Sub(*o) <= HistoricAfter {
+		ce.FreshAt = *o
+		if o.After(sobs.Times.ObservedAt) {
+			// A source clock ahead of collection never makes evidence
+			// fresher than it was collected.
+			ce.FreshAt = sobs.Times.ObservedAt
+		}
+	}
+	return ce, true, nil
+}

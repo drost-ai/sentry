@@ -51,6 +51,9 @@ type Input struct {
 	Origin             string
 	Disposition        string
 	ResponseIncomplete bool
+	// Sensor is set for a sensor observation (E05); the HTTP fields are
+	// then empty and the sensor rules apply.
+	Sensor *SensorInput
 }
 
 // Finding is one rule result for one observation.

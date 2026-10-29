@@ -513,11 +513,12 @@ func (s *Server) submitAssessment(c *Call) (any, error) {
 			return err
 		}
 		for _, id := range req.Citations {
-			obs, found, err := tx.Observation(id)
+			// HTTP or sensor (E05) evidence of the target.
+			ce, found, err := tx.CitedEvidence(id)
 			if err != nil {
 				return err
 			}
-			if !found || obs.Target != req.Target {
+			if !found || ce.Target != req.Target {
 				return contract.Errorf(contract.ErrCitationInvalid, "citation is not evidence of this target").WithDetail("evidence_id", id)
 			}
 		}
