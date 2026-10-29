@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"sort"
 	"strings"
@@ -43,6 +44,8 @@ type TargetConfig struct {
 // TetragonConfig locates the node's Tetragon export.
 type TetragonConfig struct {
 	ExportFile string `json:"export_file"`
+	// MetricsURL is the collector's metrics endpoint; "{host_ip}" expands
+	// to HOST_IP from the downward API (a host-network collector).
 	MetricsURL string `json:"metrics_url,omitempty"`
 	Version    string `json:"version"`
 	// PolicyFiles are the observation policies in force (digested into the
@@ -93,7 +96,8 @@ type KubernetesConfig struct {
 }
 
 // LoadConfig reads and validates a configuration file. NODE_NAME in the
-// environment (the downward API) fills an empty node name.
+// environment (the downward API) fills an empty node name, and HOST_IP
+// expands "{host_ip}" in the collector metrics URL.
 func LoadConfig(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -107,6 +111,16 @@ func LoadConfig(path string) (*Config, error) {
 	}
 	if c.NodeName == "" {
 		c.NodeName = os.Getenv("NODE_NAME")
+	}
+	if t := c.Tetragon; t != nil && strings.Contains(t.MetricsURL, "{host_ip}") {
+		ip := os.Getenv("HOST_IP")
+		if net.ParseIP(ip) == nil {
+			return nil, errors.New("tetragon.metrics_url names {host_ip} but HOST_IP is not an IP address")
+		}
+		if strings.Contains(ip, ":") {
+			ip = "[" + ip + "]" // IPv6 in a URL authority
+		}
+		t.MetricsURL = strings.ReplaceAll(t.MetricsURL, "{host_ip}", ip)
 	}
 	return &c, c.Validate()
 }
