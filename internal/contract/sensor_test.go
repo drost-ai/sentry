@@ -201,6 +201,20 @@ func TestSensorProjectionStatesCallEntryTime(t *testing.T) {
 	}
 }
 
+// A file operation whose outcome the hook does not show says so.
+func TestSensorProjectionStatesUnknownFileOutcome(t *testing.T) {
+	r := sensorBase(SensorFileAccess)
+	r.File = &FileAccess{Process: ProcessRef{ExecID: "e1", PID: 7}, Operation: FileOpRename, Path: "/e05-scratch/a", NewPath: "/e05-scratch/ro/x", PathKind: "kernel_resolved", Result: FileResultUnknown}
+	obs := ProjectSensor(&r, r.Identity.EvidenceID())
+	if !strings.Contains(strings.Join(obs.Uncertainties, ","), UncertainFileOutcome) {
+		t.Fatalf("an unobserved outcome was not stated: %v", obs.Uncertainties)
+	}
+	r.File.Result, r.File.Errno = FileResultRefused, 13
+	if obs := ProjectSensor(&r, r.Identity.EvidenceID()); strings.Contains(strings.Join(obs.Uncertainties, ","), UncertainFileOutcome) {
+		t.Fatal("an observed outcome was called unobserved")
+	}
+}
+
 func TestClusterIncarnationChangesWithRecreation(t *testing.T) {
 	ca := strings.Repeat("c", 64)
 	a := ClusterIncarnation(ca, "9d2643e6-2801-41b6-815c-f53dc14edde8")

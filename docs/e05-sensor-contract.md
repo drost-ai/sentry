@@ -271,7 +271,14 @@ verifies the audit plane, and probe entries are never published.
 - **File**: minimum catalog — `open` (process-supplied path, return value),
   `permission_check` (kernel path, requested access, result), `rename`.
   Scoped by observation policy to configured paths; contents never
-  collected.
+  collected. `rename` comes from `security_path_rename`, whose return is
+  the security hook's decision only: the kernel checks permissions and
+  renames afterwards (on e05-conv a rename into a 0555 directory failed
+  with EACCES after the hook returned 0), so a zero return records the
+  attempt with result `unknown` (`file_operation_outcome_not_observed`);
+  a negative return is a refusal. Tetragon v1.7 reports a dentry as a
+  path resolved from the host's root (on a nested node, the outer host's
+  volume path); only its name is used, under the container-view parent.
 - **Flow**: `socket_pre_nat` address view on both dataplanes; Cilium
   datapath verdicts, if added, are a separate semantics. Tetragon times a
   return probe at the call's entry, so an `inet_csk_accept` record carries
@@ -283,7 +290,16 @@ verifies the audit plane, and probe entries are never published.
   time, so such a record is never fresher than it can be shown to be; the
   connection's close and the peer's connect carry completion times. A
   non-blocking accept that finds no connection returns no socket
-  (`AF_UNSPEC`) and is not an event.
+  (`AF_UNSPEC`) and is not an event. Attempts get their result from
+  `tcp_set_state` (`SYN_SENT → ESTABLISHED`, or `SYN_SENT → CLOSE` for a
+  failed attempt). State changes run in softirq and timer context, on
+  behalf of whichever task is current — on e05-conv, whose nodes share
+  one kernel, the server pod's transitions were reported on the client's
+  node under the client's process — so a state change is attributed only
+  by joining its socket cookie to the owner the agent observed at the
+  socket's connect or accept (`owner_joined_by_cookie`,
+  `socket_owner_joined_by_cookie`); a state change of a socket whose
+  owner the agent did not observe is not published.
 - **Logs**: CRI `timestamp stream tag message`; malformed lines kept whole
   with stream `unknown`. Each physical line is one `log_fragment` (a line
   longer than 64 KiB arrives in chunks; the last carries the digest of the

@@ -404,6 +404,11 @@ type SocketEvent struct {
 	// Cookie is the kernel socket cookie: one socket's identity on that
 	// node and boot, linking its attempt, state changes and close.
 	Cookie string `json:"cookie,omitempty" schema:"pattern=^[0-9]{1,20}$"`
+	// OwnerJoined: the process and workload are the socket's owner as
+	// observed at its connect or accept, joined by the cookie, not the
+	// context the event ran in (state changes run in softirq and timer
+	// context, on behalf of whichever task was current).
+	OwnerJoined bool `json:"owner_joined_by_cookie,omitempty"`
 }
 
 func (s *SocketEvent) validate() error {

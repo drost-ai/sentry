@@ -172,6 +172,32 @@ func TestAcceptWithoutASocketIsNoEvent(t *testing.T) {
 	}
 }
 
+// The rename fixture is real e05-conv output of three renames in the
+// client's scratch directory: two the kernel performed and one it refused
+// with EACCES (into a 0555 directory). security_path_rename returned 0 for
+// all three: its return is the security decision, not the rename's
+// outcome, so the outcome is unknown; the names are the container view.
+func TestRenameIsAnAttemptWithoutOutcome(t *testing.T) {
+	data, err := os.ReadFile("testdata/kind-worker-rename.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := [][2]string{{"/e05-scratch/rn-src", "/e05-scratch/rn-dst"}, {"/e05-scratch/locked", "/e05-scratch/locked-moved"}, {"/e05-scratch/rn-dst", "/e05-scratch/ro/x"}}
+	for i, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		ev, err := Parse([]byte(line))
+		if err != nil {
+			t.Fatalf("rename %d: %v", i, err)
+		}
+		f := ev.File
+		if f == nil || f.Operation != contract.FileOpRename || f.Path != want[i][0] || f.NewPath != want[i][1] || f.Result != contract.FileResultUnknown || f.PathKind != "kernel_resolved" {
+			t.Fatalf("rename %d: %+v", i, f)
+		}
+		if strings.Contains(f.Path+f.NewPath, "/var/lib/") {
+			t.Fatalf("a host-side path reached the record: %s -> %s", f.Path, f.NewPath)
+		}
+	}
+}
+
 func TestRuntimeHelpersAndScannedProcesses(t *testing.T) {
 	all := loadFixture(t)
 	evs := clientEvents(all)
@@ -218,12 +244,14 @@ func FuzzParse(f *testing.F) {
 			f.Add([]byte(line))
 		}
 	}
-	accept, err := os.ReadFile("testdata/kind-sensor-accept.jsonl")
-	if err != nil {
-		f.Fatal(err)
-	}
-	for _, line := range strings.Split(strings.TrimSpace(string(accept)), "\n") {
-		f.Add([]byte(line))
+	for _, file := range []string{"testdata/kind-sensor-accept.jsonl", "testdata/kind-worker-rename.jsonl"} {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			f.Fatal(err)
+		}
+		for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+			f.Add([]byte(line))
+		}
 	}
 	f.Fuzz(func(t *testing.T, line []byte) {
 		ev, err := Parse(line)

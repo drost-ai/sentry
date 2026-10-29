@@ -1152,6 +1152,9 @@
           "pattern": "^TCP_[A-Z_]{2,16}$",
           "type": "string"
         },
+        "owner_joined_by_cookie": {
+          "type": "boolean"
+        },
         "process": {
           "$ref": "#/$defs/ProcessRef"
         },

@@ -71,6 +71,9 @@ type Agent struct {
 	probeNonce     string
 	probePort      int
 	selfPodUID     string // the agent's own pod (downward API), for the log probe
+	sockOwners     map[string]*sockOwner
+	sockOrder      []string
+	unjoinedStates uint64 // state changes whose socket owner was not observed
 	gaps           []gapNote
 }
 
@@ -653,6 +656,11 @@ func (a *Agent) mapLines(lines []follow.Line, observed time.Time) ([]*contract.S
 	var recs []*contract.SensorRecord
 	pending := map[string][]byte{}
 	parseLost := int64(0)
+	type parsed struct {
+		line follow.Line
+		ev   *tetragon.Event
+	}
+	var batch []parsed
 	for _, l := range lines {
 		if !l.Last {
 			parseLost++ // an export line longer than the bound is not an event
@@ -666,13 +674,21 @@ func (a *Agent) mapLines(lines []follow.Line, observed time.Time) ([]*contract.S
 			parseLost++
 			continue
 		}
+		batch = append(batch, parsed{l, ev})
+		// Owners first: the export can list a socket's first state change
+		// before its connect.
+		a.rememberSocket(ev)
+	}
+	for _, p := range batch {
+		l, ev := p.line, p.ev
 		if ev.Lost > 0 {
 			for _, p := range []string{contract.PlaneProcess, contract.PlaneFile, contract.PlaneFlow} {
 				a.noteGap(p, contract.GapExportLoss, ev.Time, ev.Time, ev.Lost, true, "collector export rate limit dropped events")
 			}
 			continue
 		}
-		if a.probeEvent(ev, observed) || ev.HostProcess {
+		stateChange := ev.Socket != nil && ev.Socket.Semantics == contract.SocketStateChange
+		if a.probeEvent(ev, observed) || ev.HostProcess && !stateChange {
 			continue
 		}
 		out, resolved, inScope := a.recordsFor(ev, observed)
@@ -698,6 +714,12 @@ func (a *Agent) mapLines(lines []follow.Line, observed time.Time) ([]*contract.S
 // container is not (yet) known; inScope then says whether it may belong to
 // a bound namespace (by the collector's own report) and must wait.
 func (a *Agent) recordsFor(ev *tetragon.Event, observed time.Time) (recs []*contract.SensorRecord, resolved, inScope bool) {
+	if ev.Socket != nil && ev.Socket.Semantics == contract.SocketStateChange {
+		// Attributed by its socket's owner, never by the context it ran
+		// in; it never waits for metadata.
+		return a.joinedStateChange(ev, observed), true, true
+	}
+	a.rememberSocket(ev) // a connect or accept resolved after waiting
 	plane := planeOf(ev.Kind)
 	cl := a.inv.Resolve(ev.ContainerID, ev.ContainerPrefix)
 	if cl == nil {

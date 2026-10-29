@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -327,19 +328,28 @@ func (ev *Event) kprobe(p *process, fn string, args []arg, ret *arg) error {
 		ev.File = &contract.FileAccess{Process: pr, Operation: contract.FileOpPermission, Access: access(*args[1].IntArg), Path: args[0].FileArg.Path,
 			PathKind: "kernel_resolved", Result: result, Errno: errno, Mode: modeOf(args[0].FileArg.Permission)}
 	case "security_path_rename":
-		// security_path_rename(old_dir, old_dentry, new_dir, new_dentry, flags)
-		// with the policy extracting (path old_dir, dentry old, path
-		// new_dir, dentry new).
-		if len(args) < 4 || args[0].PathArg == nil || args[1].DentryArg == nil || args[2].PathArg == nil || args[3].DentryArg == nil {
+		// security_path_rename(old_dir, old_dentry, new_dir, new_dentry,
+		// flags) with the policy extracting (path, dentry, path, dentry).
+		// Tetragon v1.7 reports a dentry as a path resolved from the
+		// host's root (on a nested node, the outer host's volume path), so
+		// only its last element is used, under the container-view parent.
+		if len(args) < 4 || args[0].PathArg == nil || args[2].PathArg == nil {
 			return fmt.Errorf("security_path_rename event lacks its paths")
 		}
+		oldName, newName := dentryName(args[1]), dentryName(args[3])
+		if oldName == "" || newName == "" {
+			return fmt.Errorf("security_path_rename event lacks its names")
+		}
+		// The hook's return is the security decision only: the kernel
+		// checks permissions and performs the rename afterwards, so a
+		// zero return does not show that the rename happened.
 		result, errno := contract.FileResultUnknown, 0
-		if ret != nil && ret.IntArg != nil {
+		if ret != nil && ret.IntArg != nil && *ret.IntArg < 0 {
 			result, errno = errnoResult(*ret.IntArg)
 		}
 		ev.Kind = contract.SensorFileAccess
-		ev.File = &contract.FileAccess{Process: pr, Operation: contract.FileOpRename, Path: joinPath(args[0].PathArg.Path, args[1].DentryArg.Name),
-			NewPath: joinPath(args[2].PathArg.Path, args[3].DentryArg.Name), PathKind: "kernel_resolved", Result: result, Errno: errno}
+		ev.File = &contract.FileAccess{Process: pr, Operation: contract.FileOpRename, Path: joinPath(args[0].PathArg.Path, oldName),
+			NewPath: joinPath(args[2].PathArg.Path, newName), PathKind: "kernel_resolved", Result: result, Errno: errno}
 	case "tcp_connect", "tcp_close", "inet_csk_accept", "tcp_set_state":
 		var s *sockArg
 		switch {
@@ -384,6 +394,18 @@ func (ev *Event) kprobe(p *process, fn string, args []arg, ret *arg) error {
 		return ErrIgnored
 	}
 	return nil
+}
+
+// dentryName is a dentry argument's name: a dentry_arg name, or the last
+// element of the path Tetragon v1.7 reports for it.
+func dentryName(a arg) string {
+	switch {
+	case a.DentryArg != nil && a.DentryArg.Name != "":
+		return a.DentryArg.Name
+	case a.PathArg != nil && a.PathArg.Path != "" && !strings.HasSuffix(a.PathArg.Path, "/"):
+		return path.Base(a.PathArg.Path)
+	}
+	return ""
 }
 
 func joinPath(dir, name string) string {

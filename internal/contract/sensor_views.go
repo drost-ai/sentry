@@ -129,6 +129,8 @@ const (
 	UncertainClockAhead       = "source_clock_ahead_of_observation"
 	UncertainClockUnknown     = "source_time_unknown"
 	UncertainCallEntryTime    = "occurred_at_is_call_entry_lower_bound"
+	UncertainFileOutcome      = "file_operation_outcome_not_observed"
+	UncertainSocketOwnerJoin  = "socket_owner_joined_by_cookie"
 	UncertainAttribution      = "attribution_unresolved"
 	UncertainArgvLossy        = "arguments_not_exact"
 	UncertainRuntimeHelper    = "container_runtime_helper_process"
@@ -196,10 +198,16 @@ func ProjectSensor(r *SensorRecord, evidenceID string) SensorObservation {
 	case SensorFileAccess:
 		f := r.File
 		o.File = &FileSummary{ExecID: f.Process.ExecID, PID: f.Process.PID, Operation: f.Operation, Access: f.Access, Path: f.Path, PathKind: f.PathKind, NewPath: f.NewPath, Result: f.Result, Errno: f.Errno}
+		if f.Result == FileResultUnknown {
+			unc = append(unc, UncertainFileOutcome)
+		}
 	case SensorSocket:
 		s := *r.Socket
 		o.Socket = &s
 		unc = append(unc, UncertainPreNAT)
+		if s.OwnerJoined {
+			unc = append(unc, UncertainSocketOwnerJoin)
+		}
 	case SensorLogFragment:
 		l := r.LogFrag
 		o.Log = &LogSummary{Stream: l.Stream, Tag: l.Tag, Timestamp: l.Timestamp, Malformed: l.Malformed, Bytes: int64(len(l.Content)),
