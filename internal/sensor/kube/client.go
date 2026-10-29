@@ -123,7 +123,15 @@ func IsForbidden(err error) bool {
 	return errors.As(err, &se) && se.Code == http.StatusForbidden
 }
 
+// UserAgent identifies the agent's API requests (and so its entries in the
+// API server's audit log).
+const UserAgent = "drost-sentry-sensor"
+
 func (c *Client) do(ctx context.Context, path string, q url.Values) (*http.Response, error) {
+	return c.doAs(ctx, path, q, UserAgent)
+}
+
+func (c *Client) doAs(ctx context.Context, path string, q url.Values, userAgent string) (*http.Response, error) {
 	u := c.cfg.Server + path
 	if len(q) > 0 {
 		u += "?" + q.Encode()
@@ -133,6 +141,7 @@ func (c *Client) do(ctx context.Context, path string, q url.Values) (*http.Respo
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", userAgent)
 	if tok, err := c.bearer(); err != nil {
 		return nil, err
 	} else if tok != "" {
@@ -156,7 +165,13 @@ func (c *Client) do(ctx context.Context, path string, q url.Values) (*http.Respo
 
 // Get decodes one object.
 func (c *Client) Get(ctx context.Context, path string, out any) error {
-	resp, err := c.do(ctx, path, nil)
+	return c.GetAs(ctx, path, UserAgent, out)
+}
+
+// GetAs is Get with a request-specific user agent (an audit probe marks
+// its request so it can recognize it in the audit log).
+func (c *Client) GetAs(ctx context.Context, path, userAgent string, out any) error {
+	resp, err := c.doAs(ctx, path, nil, userAgent)
 	if err != nil {
 		return err
 	}

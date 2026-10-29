@@ -37,9 +37,38 @@ type TargetConfig struct {
 	// Namespaces whose workloads belong to the target (by name; the
 	// binding revision is the configuration's revision).
 	Namespaces []string `json:"namespaces"`
-	// Planes the target collects (process, file, flow, log, inventory).
+	// Planes the target collects (process, file, flow, log, inventory on
+	// a node; audit in cluster scope).
 	Planes []string `json:"planes"`
+	// AuditClusterScoped also binds audit records of cluster-scoped
+	// objects (cluster roles and bindings, nodes) and non-resource
+	// requests to the target; by default only requests on objects in its
+	// namespaces (or on the namespaces themselves) are.
+	AuditClusterScoped bool `json:"audit_cluster_scoped,omitempty"`
 }
+
+// AuditConfig locates the API server's audit log (cluster scope).
+type AuditConfig struct {
+	LogFile string `json:"log_file"`
+	// PolicyFile is the audit policy in force, digested into the policy
+	// revision: the API server applies it; the agent only states it.
+	PolicyFile string `json:"policy_file,omitempty"`
+	// OmitStages repeats the policy's omitStages. A policy that omits
+	// ResponseComplete never completes a request in the log, so missing
+	// stages are then not reported.
+	OmitStages []string `json:"omit_stages,omitempty"`
+	// APIServerVersion is the source version stated in records.
+	APIServerVersion string `json:"apiserver_version"`
+}
+
+// Agent scopes.
+const (
+	// ScopeNode: one agent per node, kernel and log planes (DaemonSet).
+	ScopeNode = "node"
+	// ScopeCluster: one audit agent per cluster, reading the API server's
+	// audit log; its records name no node.
+	ScopeCluster = "cluster"
+)
 
 // TetragonConfig locates the node's Tetragon export.
 type TetragonConfig struct {
@@ -60,7 +89,9 @@ type CRIConfig struct {
 
 // Config is the agent configuration.
 type Config struct {
-	Format         string          `json:"format"`
+	Format string `json:"format"`
+	// Scope is node (the default) or cluster.
+	Scope          string          `json:"scope,omitempty"`
 	Revision       int             `json:"revision"`
 	Installation   string          `json:"installation"`
 	PlatformURL    string          `json:"platform_url"`
@@ -72,6 +103,7 @@ type Config struct {
 	Targets        []TargetConfig  `json:"targets"`
 	Tetragon       *TetragonConfig `json:"tetragon,omitempty"`
 	CRI            *CRIConfig      `json:"cri,omitempty"`
+	Audit          *AuditConfig    `json:"audit,omitempty"`
 	// ProbeDir is where file probes are written (inside the file
 	// observation policy's scope).
 	ProbeDir string `json:"probe_dir,omitempty"`
@@ -109,7 +141,7 @@ func LoadConfig(path string) (*Config, error) {
 	if err := dec.Decode(&c); err != nil {
 		return nil, fmt.Errorf("sensor agent config: %w", err)
 	}
-	if c.NodeName == "" {
+	if c.NodeName == "" && c.Scope != ScopeCluster {
 		c.NodeName = os.Getenv("NODE_NAME")
 	}
 	if t := c.Tetragon; t != nil && strings.Contains(t.MetricsURL, "{host_ip}") {
@@ -134,7 +166,15 @@ func (c *Config) Validate() error {
 		return errors.New("installation does not match the name grammar")
 	case c.PlatformURL == "":
 		return errors.New("platform_url is required")
-	case c.NodeName == "":
+	case c.Scope != "" && c.Scope != ScopeNode && c.Scope != ScopeCluster:
+		return fmt.Errorf("scope %q is neither node nor cluster", c.Scope)
+	case c.Scope == ScopeCluster && (c.Audit == nil || c.Audit.LogFile == ""):
+		return errors.New("a cluster-scoped agent reads the API server audit log (audit.log_file)")
+	case c.Scope == ScopeCluster && (c.Tetragon != nil || c.CRI != nil || c.NodeName != ""):
+		return errors.New("a cluster-scoped agent has no node, kernel collector or container logs")
+	case c.Scope != ScopeCluster && c.Audit != nil:
+		return errors.New("the audit log is read by a cluster-scoped agent (scope: cluster)")
+	case c.Scope != ScopeCluster && c.NodeName == "":
 		return errors.New("node_name is required (or NODE_NAME from the downward API)")
 	case c.StateDir == "" || c.SpoolKeyFile == "":
 		return errors.New("state_dir and spool_key_file are required")
@@ -151,7 +191,10 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("target %s needs producer, token_file, namespaces and planes", t.Target)
 		}
 		for _, p := range t.Planes {
-			if !contract.IsSensorPlane(p) || p == contract.PlaneAudit {
+			switch {
+			case c.Scope == ScopeCluster && p != contract.PlaneAudit:
+				return fmt.Errorf("target %s: a cluster-scoped agent states the audit plane only, not %q", t.Target, p)
+			case c.Scope != ScopeCluster && (!contract.IsSensorPlane(p) || p == contract.PlaneAudit):
 				return fmt.Errorf("target %s: plane %q is not a node plane", t.Target, p)
 			}
 		}
@@ -173,9 +216,13 @@ func (c *Config) probeInterval() time.Duration {
 	return time.Minute
 }
 
-// expand replaces {node} with the node's short UID.
-func expand(s, nodeUID string) string {
-	return strings.ReplaceAll(s, "{node}", strings.ReplaceAll(nodeUID, "-", "")[:12])
+// expand replaces {node} with the node's short UID and {cluster} with the
+// cluster incarnation's (the first 12 hex digits of each).
+func expand(s, nodeUID, cluster string) string {
+	if nodeUID != "" {
+		s = strings.ReplaceAll(s, "{node}", strings.ReplaceAll(nodeUID, "-", "")[:12])
+	}
+	return strings.ReplaceAll(s, "{cluster}", strings.TrimPrefix(cluster, "kc_")[:12])
 }
 
 // PolicyRevision digests the agent's observation configuration: the
@@ -197,8 +244,19 @@ func (c *Config) PolicyRevision() (string, error) {
 			fmt.Fprintf(h, "policy=%s\n", hex.EncodeToString(s[:]))
 		}
 	}
+	if c.Audit != nil {
+		fmt.Fprintf(h, "apiserver=%s omit=%s\n", c.Audit.APIServerVersion, strings.Join(c.Audit.OmitStages, ","))
+		if c.Audit.PolicyFile != "" {
+			data, err := os.ReadFile(c.Audit.PolicyFile)
+			if err != nil {
+				return "", fmt.Errorf("audit policy %s: %w", c.Audit.PolicyFile, err)
+			}
+			s := sha256.Sum256(data)
+			fmt.Fprintf(h, "audit_policy=%s\n", hex.EncodeToString(s[:]))
+		}
+	}
 	for _, t := range c.Targets {
-		fmt.Fprintf(h, "target=%s namespaces=%s planes=%s\n", t.Target, strings.Join(t.Namespaces, ","), strings.Join(t.Planes, ","))
+		fmt.Fprintf(h, "target=%s namespaces=%s planes=%s cluster_scoped=%v\n", t.Target, strings.Join(t.Namespaces, ","), strings.Join(t.Planes, ","), t.AuditClusterScoped)
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }

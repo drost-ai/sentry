@@ -106,6 +106,43 @@ func TestSensorAuditRecordIsClusterScoped(t *testing.T) {
 	}
 }
 
+// A heartbeat's scope follows its planes: node planes name the node; the
+// audit plane is cluster-scoped; one heartbeat never mixes them.
+func TestSensorHeartbeatScopeFollowsItsPlanes(t *testing.T) {
+	hb := func(nodeUID string, planes ...string) error {
+		r := sensorBase(SensorHeartbeat)
+		r.Workload = nil
+		r.Times.OccurredAt, r.Times.OccurredClock = nil, ClockUnknown
+		r.Scope.NodeUID = nodeUID
+		if nodeUID == "" {
+			r.Scope.NodeName, r.Scope.BootID = "", ""
+		}
+		r.Heartbeat = &SensorHeartbeatInfo{IntervalSeconds: 10}
+		for _, p := range planes {
+			r.Heartbeat.Planes = append(r.Heartbeat.Planes, PlaneStatus{Plane: p, State: SourceAvailable, CounterEpoch: "epoch0001", LossKnown: true})
+		}
+		data, _ := json.Marshal(r)
+		var back SensorRecord
+		return DecodeBytes(data, &back)
+	}
+	node := sensorBase(SensorHeartbeat).Scope.NodeUID
+	for _, c := range []struct {
+		node   string
+		planes []string
+		ok     bool
+	}{
+		{node, []string{PlaneProcess, PlaneInventory}, true},
+		{"", []string{PlaneProcess}, false},
+		{"", []string{PlaneAudit}, true},
+		{node, []string{PlaneAudit}, false},
+		{"", []string{PlaneAudit, PlaneProcess}, false},
+	} {
+		if err := hb(c.node, c.planes...); (err == nil) != c.ok {
+			t.Errorf("heartbeat node=%q planes=%v: %v", c.node, c.planes, err)
+		}
+	}
+}
+
 func TestSensorProjectionDisclosesNoSourceBytes(t *testing.T) {
 	secret := "SENTINEL-arg-value-7d1f"
 	r := execRecord()

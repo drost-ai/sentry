@@ -81,12 +81,14 @@ func EvaluateSensor(in *SensorInput) []Finding {
 		}
 	case contract.SensorAudit:
 		a := o.Audit
-		if a == nil || a.Stage != contract.AuditStageComplete && a.Stage != contract.AuditStageStarted {
+		if a == nil || !decisiveStage(a) {
 			return nil
 		}
 		system := strings.HasPrefix(a.Username, "system:")
 		switch {
-		case a.Object.Resource == "pods" && (a.Object.Subresource == "exec" || a.Object.Subresource == "attach") && a.Verb == "create":
+		case a.Object.Resource == "pods" && (a.Object.Subresource == "exec" || a.Object.Subresource == "attach") && (a.Verb == "create" || a.Verb == "get"):
+			// SPDY clients create the session; WebSocket clients (kubectl
+			// since Kubernetes 1.30) open it with a get upgraded to 101.
 			out = append(out, Finding{RuleID: "sensor.audit.pod_exec_requested", Version: 1, Class: contract.ClassAttempt, Severity: "medium",
 				Facts: auditFacts(a)})
 		case a.Object.Resource == "secrets" && (a.Verb == "get" || a.Verb == "list" || a.Verb == "watch") && !system:
@@ -98,6 +100,29 @@ func EvaluateSensor(in *SensorInput) []Finding {
 		}
 	}
 	return out
+}
+
+// longRunning subresources stream after the response started.
+var longRunning = map[string]bool{"exec": true, "attach": true, "portforward": true, "proxy": true}
+
+// decisiveStage reports whether this stage is where a request's outcome is
+// first known, so each request yields one finding: a long-running request
+// (a watch, an exec session) that succeeded announced itself at
+// ResponseStarted, and its completion adds nothing; one that failed never
+// started, so its completion counts; any other request counts at
+// ResponseComplete (or Panic). With an audit policy that omits
+// ResponseStarted, successful long-running requests are not seen.
+func decisiveStage(a *contract.AuditSummary) bool {
+	long := a.Verb == "watch" || longRunning[a.Object.Subresource]
+	switch a.Stage {
+	case contract.AuditStageStarted:
+		return true
+	case contract.AuditStageComplete:
+		return !long || a.ResponseCode >= 400 || a.ResponseCode == 0
+	case contract.AuditStagePanic:
+		return true
+	}
+	return false
 }
 
 func auditFacts(a *contract.AuditSummary) []contract.Fact {

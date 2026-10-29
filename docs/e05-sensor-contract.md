@@ -245,7 +245,22 @@ One agent per node (DaemonSet), outside the application's containers:
   it.
 - **Heartbeats and probes**: every 10 s per target and plane; probes
   induce a known event from the agent's own container (exec, file, socket,
-  log line) to verify the pipeline on that node.
+  log line) to verify the pipeline on that node. A heartbeat's
+  `lost_total` is the collector's own loss counter; losses the agent
+  establishes (undecodable lines, expired attribution, rejected records,
+  missing audit stages) are stated once, by gap records with their counts.
+
+The same binary runs once per cluster with `scope: cluster` to read the
+API server audit log (a Deployment on a control-plane node, with its own
+cluster-scoped source, credential and producer `…-{cluster}`; RBAC: get
+the `kube-system` namespace only). It has no node, inventory or kernel
+collector; its records and heartbeats name the cluster incarnation and no
+node. Audit requests bind to a target when their object is in one of the
+target's namespaces or is such a namespace; requests on cluster-scoped
+objects and non-resource requests bind only to targets with
+`audit_cluster_scoped`. Its probe is a harmless `get` of `kube-system`
+whose user agent carries a nonce; reading that entry back from the log
+verifies the audit plane, and probe entries are never published.
 
 ## 9. Source semantics
 
@@ -274,7 +289,16 @@ One agent per node (DaemonSet), outside the application's containers:
 - **Audit**: audit ID and stage kept; transport repeats deduplicated by
   (audit ID, stage); request URI, user agent and request/response objects
   are raw only. Default policy is metadata-level and never records Secret
-  bodies.
+  bodies. A request still at `RequestReceived` after 5 minutes of API
+  server time is an `audit_stage_missing` gap (not when the policy omits
+  the later stages). The authorization decision is annotated from
+  `ResponseStarted` on, and a create's `RequestReceived` does not name the
+  object yet. On Kubernetes 1.36 `kubectl exec` is a WebSocket upgrade:
+  verb `get` on `pods/exec`, `101` at `ResponseStarted`. Rules count each
+  request once, at the stage where its outcome is first known
+  (`ResponseStarted` for a successful long-running request, otherwise its
+  completion); a policy that omits `ResponseStarted` hides successful
+  long-running requests from them.
 
 ## 10. Performance envelope
 

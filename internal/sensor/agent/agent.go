@@ -38,8 +38,7 @@ type target struct {
 // planeStats is the agent's node-wide account of one plane.
 type planeStats struct {
 	events    uint64
-	lost      uint64 // exact losses the agent established
-	uncertain bool   // losses of unknown extent occurred
+	uncertain bool // losses of unknown extent occurred
 	lastEvent time.Time
 	probeAt   time.Time
 	lastLoss  time.Time
@@ -89,16 +88,18 @@ func New(ctx context.Context, cfg *Config, kc *kube.Client, log *slog.Logger) (*
 	for _, p := range contract.SensorPlanes {
 		a.stats[p] = &planeStats{}
 	}
-	var node kube.Node
-	if err := kc.Get(ctx, "/api/v1/nodes/"+cfg.NodeName, &node); err != nil {
-		return nil, fmt.Errorf("node %s: %w", cfg.NodeName, err)
-	}
-	if !contract.ValidKubeUID(node.Metadata.UID) {
-		return nil, fmt.Errorf("node UID %q is not a UID", node.Metadata.UID)
-	}
-	a.nodeUID, a.nodeName, a.bootID = node.Metadata.UID, node.Metadata.Name, strings.ToLower(node.Status.NodeInfo.BootID)
-	if !contract.ValidKubeUID(a.bootID) {
-		a.bootID = ""
+	if cfg.Scope != ScopeCluster {
+		var node kube.Node
+		if err := kc.Get(ctx, "/api/v1/nodes/"+cfg.NodeName, &node); err != nil {
+			return nil, fmt.Errorf("node %s: %w", cfg.NodeName, err)
+		}
+		if !contract.ValidKubeUID(node.Metadata.UID) {
+			return nil, fmt.Errorf("node UID %q is not a UID", node.Metadata.UID)
+		}
+		a.nodeUID, a.nodeName, a.bootID = node.Metadata.UID, node.Metadata.Name, strings.ToLower(node.Status.NodeInfo.BootID)
+		if !contract.ValidKubeUID(a.bootID) {
+			a.bootID = ""
+		}
 	}
 	cluster, _, err := kc.ClusterIncarnation(ctx)
 	if err != nil {
@@ -114,11 +115,11 @@ func New(ctx context.Context, cfg *Config, kc *kube.Client, log *slog.Logger) (*
 		return nil, err
 	}
 	for _, tc := range cfg.Targets {
-		t := &target{cfg: tc, producer: expand(tc.Producer, a.nodeUID), ns: map[string]bool{}, planes: map[string]bool{}, wake: make(chan struct{}, 1)}
+		t := &target{cfg: tc, producer: expand(tc.Producer, a.nodeUID, a.cluster), ns: map[string]bool{}, planes: map[string]bool{}, wake: make(chan struct{}, 1)}
 		if !contract.ValidName(t.producer) {
 			return nil, fmt.Errorf("target %s: producer %q is not a name", tc.Target, t.producer)
 		}
-		tok, err := os.ReadFile(expand(tc.TokenFile, a.nodeUID))
+		tok, err := os.ReadFile(expand(tc.TokenFile, a.nodeUID, a.cluster))
 		if err != nil {
 			return nil, fmt.Errorf("target %s sensor credential: %w", tc.Target, err)
 		}
@@ -161,7 +162,7 @@ func platformTransport(caFile string) (http.RoundTripper, error) {
 // Close releases the spool.
 func (a *Agent) Close() error { return a.sp.Close() }
 
-// Identity describes the node the agent runs on.
+// Identity describes the node the agent runs on (none in cluster scope).
 func (a *Agent) Identity() (nodeUID, cluster, bootID string) { return a.nodeUID, a.cluster, a.bootID }
 
 // Run runs the agent until ctx ends.
@@ -176,9 +177,11 @@ func (a *Agent) Run(ctx context.Context) error {
 		wg.Add(1)
 		go func() { defer wg.Done(); fn(ctx) }()
 	}
-	watcher := &kube.Watcher{Client: a.kc, Node: a.nodeName, Inv: a.inv, Clock: a.clock,
-		OnRevision: a.onInventory, OnGap: a.onInventoryGap, OnSynced: func() { a.mu.Lock(); a.synced, a.inventoryState = true, contract.SourceAvailable; a.mu.Unlock() }}
-	run(watcher.Run)
+	if a.cfg.Scope != ScopeCluster {
+		watcher := &kube.Watcher{Client: a.kc, Node: a.nodeName, Inv: a.inv, Clock: a.clock,
+			OnRevision: a.onInventory, OnGap: a.onInventoryGap, OnSynced: func() { a.mu.Lock(); a.synced, a.inventoryState = true, contract.SourceAvailable; a.mu.Unlock() }}
+		run(watcher.Run)
+	}
 	run(a.fanOut)
 	for _, t := range a.targets {
 		t := t
@@ -190,6 +193,10 @@ func (a *Agent) Run(ctx context.Context) error {
 		run(a.resolvePending)
 		run(a.scrapeCollector)
 		run(a.probes)
+	}
+	if a.cfg.Audit != nil {
+		run(a.followAudit)
+		run(a.auditProbes)
 	}
 	wg.Wait()
 	return nil
@@ -276,9 +283,7 @@ func (a *Agent) noteGap(plane, reason string, first, last time.Time, count int64
 	}
 	a.gaps = append(a.gaps, gapNote{plane: plane, reason: reason, first: first, last: last, count: count, known: known, detail: detail})
 	st := a.stats[plane]
-	if known {
-		st.lost += uint64(count)
-	} else {
+	if !known {
 		st.uncertain = true
 	}
 	st.lastLoss = last
@@ -296,7 +301,7 @@ func (a *Agent) commit(ctx context.Context, recs []*contract.SensorRecord, ch sp
 			return err
 		}
 		a.mu.Lock()
-		for _, p := range []string{contract.PlaneProcess, contract.PlaneFile, contract.PlaneFlow, contract.PlaneLog} {
+		for _, p := range []string{contract.PlaneProcess, contract.PlaneFile, contract.PlaneFlow, contract.PlaneLog, contract.PlaneAudit} {
 			if a.sourceState[p] == contract.SourceAvailable {
 				a.sourceState[p], a.sourceWhy[p] = contract.SourceDegraded, "local spool full: source paused (backlog)"
 			}
@@ -401,6 +406,10 @@ func (a *Agent) deliver(ctx context.Context, t *target) {
 		var done []uint64
 		var rejected []uint64
 		reason := ""
+		rejectedPlane := contract.PlaneProcess
+		if a.cfg.Scope == ScopeCluster {
+			rejectedPlane = contract.PlaneAudit
+		}
 		retryEpoch := false
 		for i, res := range receipt.Results {
 			if i >= len(pending) {
@@ -418,10 +427,11 @@ func (a *Agent) deliver(ctx context.Context, t *target) {
 				if res.Error != nil {
 					reason = string(res.Error.Code) + ": " + res.Error.Message
 				}
-				var rec struct {
-					Kind string `json:"kind"`
-				}
+				var rec contract.SensorRecord
 				json.Unmarshal(pending[i].Record, &rec)
+				if p := rec.Plane(); p != "" {
+					rejectedPlane = p
+				}
 				a.log.Error("sensor record permanently rejected", "target", t.cfg.Target, "sequence", pending[i].Seq, "kind", rec.Kind, "reason", reason)
 			}
 		}
@@ -431,7 +441,7 @@ func (a *Agent) deliver(ctx context.Context, t *target) {
 		if len(rejected) > 0 {
 			a.sp.MarkRejected(t.cfg.Target, rejected, reason)
 			now := a.clock()
-			a.noteGap(contract.PlaneProcess, contract.GapExportLoss, now, now, int64(len(rejected)), true, "records the platform rejected: "+reason)
+			a.noteGap(rejectedPlane, contract.GapExportLoss, now, now, int64(len(rejected)), true, "records the platform rejected: "+reason)
 		}
 		if retryEpoch {
 			a.registerEpoch(ctx, t)
@@ -474,7 +484,10 @@ func (a *Agent) heartbeat(t *target, now time.Time) *contract.SensorRecord {
 	})
 	for _, p := range planes {
 		s := a.stats[p]
-		ps := contract.PlaneStatus{Plane: p, CounterEpoch: a.counterEpoch, EventsTotal: s.events, LostTotal: s.lost, LossKnown: !s.uncertain,
+		// LostTotal carries only the collector's own loss counters: losses
+		// the agent established are stated by their gap records (with
+		// their counts), and the platform adds both.
+		ps := contract.PlaneStatus{Plane: p, CounterEpoch: a.counterEpoch, EventsTotal: s.events, LossKnown: !s.uncertain,
 			BacklogRecords: int64(st.Pending[t.cfg.Target])}
 		switch p {
 		case contract.PlaneInventory:
@@ -497,6 +510,11 @@ func (a *Agent) heartbeat(t *target, now time.Time) *contract.SensorRecord {
 			ps.State, ps.Reason = a.sourceState[p], a.sourceWhy[p]
 			if ps.State == "" {
 				ps.State, ps.Reason = contract.SourceUnavailable, "log source not running"
+			}
+		case contract.PlaneAudit:
+			ps.State, ps.Reason = a.sourceState[p], a.sourceWhy[p]
+			if ps.State == "" {
+				ps.State, ps.Reason = contract.SourceUnavailable, "audit log not yet read"
 			}
 		default:
 			ps.State, ps.Reason = contract.SourceUnsupported, "not a node plane of this agent"

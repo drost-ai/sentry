@@ -38,6 +38,10 @@ func TestSensorRules(t *testing.T) {
 		o.Audit = &contract.AuditSummary{Stage: stage, Verb: verb, Username: user, Object: contract.AuditObjectRef{APIGroup: group, Resource: resource, Subresource: sub, Namespace: "app"}}
 		return o
 	}
+	withCode := func(o contract.SensorObservation, code int) contract.SensorObservation {
+		o.Audit.ResponseCode = code
+		return o
+	}
 	cases := []struct {
 		name string
 		obs  contract.SensorObservation
@@ -52,6 +56,11 @@ func TestSensorRules(t *testing.T) {
 		{"refused open", file(contract.FileResultRefused), "sensor.file.access_refused/attempt"},
 		{"allowed open", file(contract.FileResultAllowed), ""},
 		{"pod exec", audit("alice", "create", "", "pods", "exec", contract.AuditStageComplete), "sensor.audit.pod_exec_requested/attempt"},
+		{"pod exec over a websocket", audit("alice", "get", "", "pods", "exec", contract.AuditStageStarted), "sensor.audit.pod_exec_requested/attempt"},
+		{"pod exec session ended", withCode(audit("alice", "get", "", "pods", "exec", contract.AuditStageComplete), 101), ""},
+		{"pod exec refused", withCode(audit("alice", "get", "", "pods", "exec", contract.AuditStageComplete), 403), "sensor.audit.pod_exec_requested/attempt"},
+		{"secret watch started", audit("alice", "watch", "", "secrets", "", contract.AuditStageStarted), "sensor.audit.secret_read/reconnaissance"},
+		{"secret watch ended", withCode(audit("alice", "watch", "", "secrets", "", contract.AuditStageComplete), 200), ""},
 		{"pod exec received only", audit("alice", "create", "", "pods", "exec", contract.AuditStageReceived), ""},
 		{"secret read", audit("alice", "get", "", "secrets", "", contract.AuditStageComplete), "sensor.audit.secret_read/reconnaissance"},
 		{"system secret read", audit("system:serviceaccount:kube-system:x", "list", "", "secrets", "", contract.AuditStageComplete), ""},

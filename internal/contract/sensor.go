@@ -676,14 +676,17 @@ const (
 // source's own, in counter_epoch (a new epoch after a collector restart or
 // counter reset, so a lower value is never read as negative loss).
 type PlaneStatus struct {
-	Plane        string     `json:"plane" schema:"enum=process|file|flow|log|audit|inventory"`
-	State        string     `json:"state" schema:"enum=available|degraded|unavailable|disabled|denied|unsupported"`
-	Reason       string     `json:"reason,omitempty" schema:"maxLength=256"`
-	CounterEpoch string     `json:"counter_epoch" schema:"pattern=^[0-9a-z]{8,32}$"`
-	EventsTotal  uint64     `json:"events_total"`
-	LostTotal    uint64     `json:"lost_total"`
-	LossKnown    bool       `json:"loss_known"`
-	LastEventAt  *time.Time `json:"last_event_at,omitempty"`
+	Plane        string `json:"plane" schema:"enum=process|file|flow|log|audit|inventory"`
+	State        string `json:"state" schema:"enum=available|degraded|unavailable|disabled|denied|unsupported"`
+	Reason       string `json:"reason,omitempty" schema:"maxLength=256"`
+	CounterEpoch string `json:"counter_epoch" schema:"pattern=^[0-9a-z]{8,32}$"`
+	EventsTotal  uint64 `json:"events_total"`
+	// LostTotal is the collector's own loss counter in this counter epoch
+	// (events it reports dropping); losses stated by gap records carry
+	// their counts there and are not repeated here.
+	LostTotal   uint64     `json:"lost_total"`
+	LossKnown   bool       `json:"loss_known"`
+	LastEventAt *time.Time `json:"last_event_at,omitempty"`
 	// ProbeVerifiedAt is the last time an induced probe event was observed
 	// end to end on this plane.
 	ProbeVerifiedAt *time.Time `json:"probe_verified_at,omitempty"`
@@ -775,8 +778,28 @@ func (r *SensorRecord) Validate() error {
 		return err
 	}
 	plane := r.Plane()
-	if (nodePlanes[plane] || r.Kind == SensorHeartbeat) && r.Scope.NodeUID == "" {
+	if nodePlanes[plane] && r.Scope.NodeUID == "" {
 		return fmt.Errorf("%s records are observed on a node and name its UID", r.Kind)
+	}
+	if r.Kind == SensorHeartbeat {
+		// A node agent states node planes and names its node; an audit
+		// source is cluster-scoped and states the audit plane only.
+		node, audit := false, false
+		for _, p := range r.Heartbeat.Planes {
+			if p.Plane == PlaneAudit {
+				audit = true
+			} else {
+				node = true
+			}
+		}
+		switch {
+		case node && audit:
+			return errors.New("a heartbeat states node planes or the audit plane, not both")
+		case audit && r.Scope.NodeUID != "":
+			return errors.New("an audit heartbeat is cluster-scoped and names no node")
+		case !audit && r.Scope.NodeUID == "":
+			return errors.New("a heartbeat of node planes names its node")
+		}
 	}
 	if plane == PlaneAudit && r.Scope.NodeUID != "" {
 		return errors.New("audit records are cluster-scoped and name no node")
