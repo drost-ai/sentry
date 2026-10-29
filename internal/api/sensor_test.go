@@ -290,6 +290,17 @@ func TestSensorRecordsEndToEnd(t *testing.T) {
 	if p.Gaps != 1 || !p.LossUncertain || p.State == contract.CoverageStale {
 		t.Fatalf("coverage after the gap: %+v", p)
 	}
+	// The history keeps the silent interval as stale (it is not carried
+	// as the earlier state across the stop).
+	silent := false
+	for _, iv := range p.History {
+		if iv.State == contract.CoverageStale && iv.To != nil && !iv.From.After(f.now()) {
+			silent = true
+		}
+	}
+	if !silent {
+		t.Fatalf("coverage history lost the silent interval: %+v", p.History)
+	}
 
 	// Another target's records are invisible to this grant.
 	if err := defender.Do(ctx, "POST", "/v1/sensor/observations/query", contract.SensorQuery{Target: "other"}, nil); apiCode(err) != contract.ErrTargetOutOfScope && apiCode(err) != contract.ErrNoGrant {
@@ -380,6 +391,20 @@ func TestSensorSignalsEscalateAndAreCitable(t *testing.T) {
 	}
 	if len(inc.Signals) != 2 {
 		t.Fatalf("refused open signal: %+v", inc.Signals)
+	}
+
+	// An exec from a writable path is a consequence the kernel observed:
+	// the incident does not call it an inference from response content.
+	dropped := f.exec("exec-dropped", []byte("true"))
+	dropped.Exec.Process.Binary = "/tmp/dropped"
+	f.commit(dropped)
+	deadline = time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) && inc.Severity != "high" {
+		defender.Do(ctx, "GET", "/v1/incidents/"+incidentID, nil, &inc)
+		time.Sleep(100 * time.Millisecond)
+	}
+	if inc.Severity != "high" || strings.Contains(strings.Join(inc.Uncertainties, ","), "consequence_inferred_from_response_content") {
+		t.Fatalf("sensor consequence: severity %s uncertainties %v", inc.Severity, inc.Uncertainties)
 	}
 
 	// Citation freshness: a sensor record counts by its source occurrence

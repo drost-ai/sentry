@@ -211,7 +211,10 @@ evidence only:
 Losses accumulate from the source's counters within a counter epoch; a new
 epoch (restart, reset) starts a new baseline and is never read as negative
 loss. A gap record adds its exact count or marks the loss uncertain. A
-bounded history of intervals is kept per plane. HTTP capture coverage is
+bounded history of intervals is kept per plane; when heartbeats resume
+after a silence longer than 30 s, the silent interval is recorded as
+`stale` (staleness is otherwise derived when coverage is read, and the
+history must not carry the earlier state across a stop). HTTP capture coverage is
 independent (`/v1/health`). Stopping one source changes only that
 source's planes.
 

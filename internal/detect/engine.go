@@ -812,7 +812,9 @@ func (d *Detector) revision(inc *incidentState) contract.IncidentRevision {
 		uncertainties = append(uncertainties, "some_signals_from_transactions_still_open_partial_bodies")
 	}
 	for _, c := range inc.Classes {
-		if c == contract.ClassConsequence {
+		// An HTTP consequence is inferred from response content; a sensor
+		// consequence is a kernel-observed event and says so itself.
+		if c == contract.ClassConsequence && inc.RuleSet != SensorRuleSetVersion {
 			uncertainties = append(uncertainties, "consequence_inferred_from_response_content_not_proof_of_execution")
 		}
 	}

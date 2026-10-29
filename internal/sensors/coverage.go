@@ -127,6 +127,15 @@ func applyHeartbeat(tx *store.Tx, rec *contract.SensorRecord, p contract.PlaneSt
 			return
 		}
 		prior := ps.Reported
+		if last := ps.LastHeartbeatAt; last != nil && hb.Sub(*last) > contract.StaleAfter {
+			// The source was silent: staleness is derived when coverage is
+			// read, so the history records the silent interval here, once
+			// heartbeats resume, instead of carrying the earlier state
+			// across it.
+			from := last.Add(contract.StaleAfter)
+			appendHistory(ps, contract.CoverageInterval{From: from, State: contract.CoverageStale, Reason: "no heartbeat since " + last.UTC().Format(time.RFC3339)})
+			prior = ""
+		}
 		ps.LastHeartbeatAt = &hb
 		ps.Reported, ps.Reason = p.State, p.Reason
 		if p.CounterEpoch != ps.CounterEpoch {
