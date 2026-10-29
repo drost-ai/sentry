@@ -135,8 +135,11 @@ func TestMain(m *testing.M) {
 	// No unit test reaches the engine's networks (an installation named
 	// like a test fixture may exist on the developer's engine).
 	edgeNetworkFunc = func(args ...string) ([]byte, error) {
-		if args[1] == "inspect" {
+		switch args[1] {
+		case "inspect":
 			return []byte("Error: No such network"), errors.New("exit status 1")
+		case "create":
+			return []byte(strings.Repeat("0", 64) + "\n"), nil
 		}
 		return nil, nil
 	}
@@ -667,41 +670,23 @@ func TestPrepareRefusesAnIneligibleHostBeforeAnyChange(t *testing.T) {
 	}
 }
 
-// The runtime and edge networks are created by prepare (the edge network
-// with the profile's subnet) with stable labels, reused when present (the
-// edge subnet checked), joined by the projects as external, and removed by
+// The runtime and edge networks are created by prepare, the edge network
+// first and with the profile's subnet, with the owner labels and no release
+// label; their IDs are recorded; they are reused when present (the edge
+// subnet checked), joined by the projects as external, and removed by
 // remove after the projects.
 func TestNetworksAreCreatedOnceAndExternalToTheProjects(t *testing.T) {
 	p, err := LoadProfile(writeCustomerProfile(t, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var creates []string
-	existing := map[string]string{}
-	old := edgeNetworkFunc
-	edgeNetworkFunc = func(args ...string) ([]byte, error) {
-		name := args[len(args)-1]
-		switch args[1] {
-		case "inspect":
-			sub, ok := existing[name]
-			if !ok {
-				return []byte("Error: No such network"), errors.New("exit status 1")
-			}
-			return []byte(sub + " "), nil
-		case "create":
-			creates = append(creates, strings.Join(args, " "))
-			existing[name] = "172.30.0.0/16" // Docker's pool when no subnet is given
-			for i, a := range args {
-				if a == "--subnet" {
-					existing[name] = args[i+1]
-				}
-			}
-		}
-		return nil, nil
-	}
-	t.Cleanup(func() { edgeNetworkFunc = old })
+	f := newFakeNetworks(t)
 	if detail, err := p.ensureNetworks(); err != nil || strings.Count(detail, "created") != 2 {
 		t.Fatalf("first prepare: %q %v", detail, err)
+	}
+	creates := f.mutations()
+	if len(creates) != 2 || !strings.HasSuffix(creates[0], " "+p.edgeNetworkName()) || !strings.HasSuffix(creates[1], " "+p.runtimeNetworkName()) {
+		t.Fatalf("creates (edge first) %q", creates)
 	}
 	all := strings.Join(creates, "\n")
 	for _, want := range []string{"--subnet " + p.Customer.FrontDoor.Subnet, "ai.drost.sentry.component=runtime-network", "ai.drost.sentry.component=edge-network", "com.docker.compose.network=edge", "com.docker.compose.network=runtime"} {
@@ -712,10 +697,14 @@ func TestNetworksAreCreatedOnceAndExternalToTheProjects(t *testing.T) {
 	if strings.Contains(all, "ai.drost.sentry.release") {
 		t.Fatal("a network carries a release label")
 	}
-	if detail, err := p.ensureNetworks(); err != nil || strings.Count(detail, "present") != 2 || len(creates) != 2 {
-		t.Fatalf("again: %q %v (%d creates)", detail, err, len(creates))
+	ids, err := loadNetworkIDs(p.Layout())
+	if err != nil || ids[p.edgeNetworkName()] != f.byName[p.edgeNetworkName()].ID || ids[p.runtimeNetworkName()] != f.byName[p.runtimeNetworkName()].ID {
+		t.Fatalf("recorded %v %v", ids, err)
 	}
-	existing[p.edgeNetworkName()] = "10.99.0.0/28"
+	if detail, err := p.ensureNetworks(); err != nil || strings.Count(detail, "present") != 2 || len(f.mutations()) != 2 {
+		t.Fatalf("again: %q %v (%q)", detail, err, f.mutations())
+	}
+	f.byName[p.edgeNetworkName()].IPAM.Config[0].Subnet = "10.99.0.0/28"
 	if _, err := p.ensureNetworks(); err == nil || !strings.Contains(err.Error(), "front_door.subnet") {
 		t.Fatalf("another subnet: %v", err)
 	}

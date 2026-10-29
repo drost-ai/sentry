@@ -288,13 +288,12 @@ func RemoveCustomer(p *Profile, restoreApp bool, out io.Writer) error {
 		return err
 	}
 	// The networks are external to the projects (prepare creates them).
-	for _, n := range []string{p.edgeNetworkName(), p.runtimeNetworkName()} {
-		if b, err := edgeNetworkFunc("network", "rm", n); err != nil && !strings.Contains(string(b), "not found") {
-			return fmt.Errorf("remove network %s: %s", n, strings.TrimSpace(string(b)))
-		}
+	nets, err := p.removeNetworks(out)
+	if err != nil {
+		return err
 	}
 	cp.Phase = PhaseRemoved
-	cp.Steps = append(cp.Steps, Step{Operation: "remove", Name: "projects", State: "done", At: time.Now().UTC(), Detail: "runtime and edge containers and owned networks removed; state, evidence, keys and volumes kept"})
+	cp.Steps = append(cp.Steps, Step{Operation: "remove", Name: "projects", State: "done", At: time.Now().UTC(), Detail: "runtime and edge containers removed; networks: " + nets + "; state, evidence, keys and volumes kept"})
 	if err := cp.save(p); err != nil {
 		return err
 	}

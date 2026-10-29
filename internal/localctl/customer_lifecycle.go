@@ -470,48 +470,6 @@ func (p *Profile) hostPreflight(cp *Checkpoints, out io.Writer) error {
 	return nil
 }
 
-// edgeNetworkFunc runs docker for the installation's networks (tests
-// replace it).
-var edgeNetworkFunc = func(args ...string) ([]byte, error) {
-	return exec.Command("docker", args...).CombinedOutput()
-}
-
-// ensureNetworks creates the installation's runtime and edge networks when
-// they are absent: the edge network with the profile's subnet, both with
-// stable labels and the labels Compose gives a project network (so a CLI
-// that still declares a network as its own accepts it). The projects join
-// them as external networks, so no Compose version compares or recreates
-// them; Compose 2.25 and later otherwise try to recreate a project network
-// whose configuration changed and fail while containers are attached. An
-// installation from an earlier release keeps the networks Compose created.
-// An existing edge network must have the profile's subnet.
-func (p *Profile) ensureNetworks() (string, error) {
-	var done []string
-	for _, n := range []struct{ name, key, project, subnet string }{
-		{p.runtimeNetworkName(), "runtime", p.composeProject(), ""},
-		{p.edgeNetworkName(), "edge", p.edgeComposeProject(), p.Customer.FrontDoor.Subnet},
-	} {
-		if out, err := edgeNetworkFunc("network", "inspect", "-f", "{{range .IPAM.Config}}{{.Subnet}} {{end}}", n.name); err == nil {
-			if have := strings.Fields(string(out)); n.subnet != "" && (len(have) != 1 || have[0] != n.subnet) {
-				return "", fmt.Errorf("network %s exists with subnet %v, the profile names %s; remove the installation (drostctl install remove) before changing front_door.subnet", n.name, have, n.subnet)
-			}
-			done = append(done, n.name+" present")
-			continue
-		}
-		args := []string{"network", "create", "--driver", "bridge"}
-		if n.subnet != "" {
-			args = append(args, "--subnet", n.subnet)
-		}
-		args = append(args, "--label", "ai.drost.sentry.installation="+p.Installation, "--label", "ai.drost.sentry.component="+n.key+"-network",
-			"--label", "com.docker.compose.project="+n.project, "--label", "com.docker.compose.network="+n.key, n.name)
-		if out, err := edgeNetworkFunc(args...); err != nil {
-			return "", fmt.Errorf("create network %s: %s", n.name, strings.TrimSpace(string(out)))
-		}
-		done = append(done, n.name+" created")
-	}
-	return strings.Join(done, ", "), nil
-}
-
 // externalizeNetworks rewrites, in a manifest an earlier release wrote,
 // the installation's runtime and edge network entries to external ones,
 // leaving everything else as reviewed. Revert, stop and remove run Compose
