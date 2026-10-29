@@ -158,6 +158,10 @@ type renderInput struct {
 	Policies    []Policy
 	PlatformCA  []byte
 	AuditPolicy []byte
+	// PlatformInstallation is the platform's installation ID, which the
+	// agents' sealed records must name (not the profile's installation,
+	// which names drostctl's objects).
+	PlatformInstallation string
 }
 
 // render generates the owned objects from the profile and its inputs.
@@ -173,7 +177,7 @@ func render(p *Profile, in renderInput) []Object {
 
 	hostState := strings.Replace(nodeHostDir, "%s", p.Installation, 1)
 	common := func(cfg *agentConfig) {
-		cfg.Format, cfg.Revision, cfg.Installation, cfg.PlatformURL = agentConfigFormat, 1, p.Installation, p.Platform.URL
+		cfg.Format, cfg.Revision, cfg.Installation, cfg.PlatformURL = agentConfigFormat, 1, in.PlatformInstallation, p.Platform.URL
 		cfg.StateDir, cfg.SpoolKeyFile, cfg.SpoolMaxBytes = stateDir, keyDir+"/spool.key", 256<<20
 		if len(platformCA) > 0 {
 			cfg.PlatformCAFile = confDir + "/platform-ca.pem"

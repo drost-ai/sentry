@@ -203,6 +203,17 @@ func TestSensorLifecycle(t *testing.T) {
 	if kinds["DaemonSet"] != 1 || kinds["Deployment"] != 1 || kinds["ClusterRole"] != 2 || kinds["Secret"] != 0 {
 		t.Fatalf("plan objects %v", kinds)
 	}
+	// The agents seal records under the platform's installation, not the
+	// profile's (which names drostctl's objects).
+	for _, o := range plan.Objects {
+		if o.Kind == "ConfigMap" {
+			var cfg agentConfig
+			json.Unmarshal([]byte(o.Body["data"].(map[string]any)["agent.json"].(string)), &cfg)
+			if cfg.Installation != env.Store().Installation() || plan.Facts.PlatformInstallation != env.Store().Installation() {
+				t.Fatalf("agent installation %q, platform %q", cfg.Installation, env.Store().Installation())
+			}
+		}
+	}
 
 	// An enforcing policy or a foreign object refuses the plan.
 	api.policies["e05-net-observe"] = `{"kprobes":[{"call":"tcp_connect","selectors":[{"matchActions":[{"action":"Sigkill"}]}]}]}`
@@ -368,7 +379,7 @@ func TestRenderedAgentConfigs(t *testing.T) {
 		AuditNamespaces    []string `json:"audit_namespaces,omitempty"`
 		AuditClusterScoped bool     `json:"audit_cluster_scoped,omitempty"`
 	}{Target: "e05-app", Namespaces: []string{"e05-app-a"}, Planes: []string{"process", "flow", "log", "inventory", "audit"}})
-	objs := render(p, renderInput{Policies: []Policy{{Name: "e05-net-observe", Plane: "flow", Spec: json.RawMessage(`{"kprobes":[]}`)}}, PlatformCA: []byte("ca"), AuditPolicy: []byte("policy")})
+	objs := render(p, renderInput{Policies: []Policy{{Name: "e05-net-observe", Plane: "flow", Spec: json.RawMessage(`{"kprobes":[]}`)}}, PlatformCA: []byte("ca"), AuditPolicy: []byte("policy"), PlatformInstallation: "e05-qual"})
 	t.Setenv("NODE_NAME", "e05-conv-worker")
 	t.Setenv("HOST_IP", "10.89.0.2")
 	loaded := 0

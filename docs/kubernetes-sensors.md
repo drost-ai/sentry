@@ -76,7 +76,10 @@ refused; no manifest, value or command can be expressed in it):
 }
 ```
 
-Token files must be owner-only. `file_probe_dir` must lie inside a path a
+`installation` names this sensor installation's objects (labels, cluster
+role names, node state directories); the agents seal records under the
+platform's own installation ID, which discovery reads from the platform's
+capabilities and the plan binds. Token files must be owner-only. `file_probe_dir` must lie inside a path a
 file policy watches (the agent writes its file probe there); without it
 the file plane is reported available, never verified end to end.
 

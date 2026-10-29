@@ -35,17 +35,20 @@ type Source struct {
 
 // Facts are what discovery found (read-only).
 type Facts struct {
-	Context          string            `json:"context"`
-	Server           string            `json:"server"`
-	Cluster          string            `json:"cluster"`
-	KubeSystemUID    string            `json:"kube_system_uid"`
-	APIServerVersion string            `json:"apiserver_version"`
-	Nodes            []Node            `json:"nodes"`
-	Unselected       []string          `json:"unselected_nodes"`
-	Tetragon         []string          `json:"tetragon"` // namespace/name image of each Tetragon DaemonSet
-	Policies         []Policy          `json:"policies"`
-	Ownership        map[string]string `json:"ownership"` // object path -> absent | owned | foreign
-	PodSecurity      map[string]string `json:"pod_security,omitempty"`
+	// PlatformInstallation is the platform's installation ID (sealed
+	// records name it), read from its capabilities.
+	PlatformInstallation string            `json:"platform_installation"`
+	Context              string            `json:"context"`
+	Server               string            `json:"server"`
+	Cluster              string            `json:"cluster"`
+	KubeSystemUID        string            `json:"kube_system_uid"`
+	APIServerVersion     string            `json:"apiserver_version"`
+	Nodes                []Node            `json:"nodes"`
+	Unselected           []string          `json:"unselected_nodes"`
+	Tetragon             []string          `json:"tetragon"` // namespace/name image of each Tetragon DaemonSet
+	Policies             []Policy          `json:"policies"`
+	Ownership            map[string]string `json:"ownership"` // object path -> absent | owned | foreign
+	PodSecurity          map[string]string `json:"pod_security,omitempty"`
 }
 
 // Plan is the reviewable plan: everything apply will do, bound by its
@@ -223,7 +226,7 @@ func ownership(ctx context.Context, p *Profile, k *Kube, path string) (string, s
 
 // readInputs reads the local files a plan binds.
 func readInputs(p *Profile, f *Facts) (renderInput, error) {
-	in := renderInput{Policies: f.Policies}
+	in := renderInput{Policies: f.Policies, PlatformInstallation: f.PlatformInstallation}
 	var err error
 	if p.Platform.CAFile != "" {
 		if in.PlatformCA, err = os.ReadFile(p.Path(p.Platform.CAFile)); err != nil {
@@ -244,6 +247,18 @@ func BuildPlan(ctx context.Context, p *Profile, k *Kube) (*Plan, error) {
 	if err != nil {
 		return nil, err
 	}
+	admin, _, err := Platform(p)
+	if err != nil {
+		return nil, err
+	}
+	var caps contract.Capabilities
+	if err := admin.Do(ctx, "GET", "/v1/capabilities", nil, &caps); err != nil {
+		return nil, fmt.Errorf("platform capabilities: %w", err)
+	}
+	if !contract.ValidName(caps.Installation) {
+		return nil, fmt.Errorf("platform installation %q is not a name", caps.Installation)
+	}
+	f.PlatformInstallation = caps.Installation
 	pl := &Plan{Format: PlanFormat, Installation: p.Installation, ProfileDigest: digestOf(p), Facts: *f, Warnings: []string{},
 		NotPerformed: []string{"no change to Tetragon, its observation policies, the CNI, application images or cluster admission",
 			"no cluster-admin grant; the agents get read-only RBAC (nodes get, pods list/watch, kube-system get)",
