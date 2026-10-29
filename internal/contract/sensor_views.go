@@ -373,11 +373,15 @@ func (r *SensorSourceRequest) Planes() []string {
 
 // Coverage states of one target/node/plane, from strongest to weakest.
 const (
-	CoverageVerified      = "verified"
-	CoverageAvailable     = "available"
-	CoverageDegraded      = "degraded"
-	CoverageStale         = "stale"
-	CoverageUnavailable   = "unavailable"
+	CoverageVerified    = "verified"
+	CoverageAvailable   = "available"
+	CoverageDegraded    = "degraded"
+	CoverageStale       = "stale"
+	CoverageUnavailable = "unavailable"
+	// CoverageDenied: the source lacks a permission it needs (the reason
+	// names it); CoverageDisabled: configured off.
+	CoverageDenied        = "denied"
+	CoverageDisabled      = "disabled"
 	CoverageUnsupported   = "unsupported"
 	CoverageNotConfigured = "not_configured"
 )
@@ -386,14 +390,14 @@ const (
 type CoverageInterval struct {
 	From   time.Time  `json:"from"`
 	To     *time.Time `json:"to,omitempty"`
-	State  string     `json:"state" schema:"enum=verified|available|degraded|stale|unavailable|unsupported|not_configured"`
+	State  string     `json:"state" schema:"enum=verified|available|degraded|stale|unavailable|denied|disabled|unsupported|not_configured"`
 	Reason string     `json:"reason,omitempty" schema:"maxLength=256"`
 }
 
 // PlaneCoverage is the coverage of one plane on one node for a target.
 type PlaneCoverage struct {
 	Plane           string             `json:"plane" schema:"enum=process|file|flow|log|audit|inventory"`
-	State           string             `json:"state" schema:"enum=verified|available|degraded|stale|unavailable|unsupported|not_configured"`
+	State           string             `json:"state" schema:"enum=verified|available|degraded|stale|unavailable|denied|disabled|unsupported|not_configured"`
 	Reason          string             `json:"reason,omitempty" schema:"maxLength=256"`
 	LastHeartbeatAt *time.Time         `json:"last_heartbeat_at,omitempty"`
 	LastEventAt     *time.Time         `json:"last_event_at,omitempty"`

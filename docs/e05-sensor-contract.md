@@ -206,6 +206,8 @@ evidence only:
 | `degraded` | the source reports degradation, or events were lost in the last heartbeat interval |
 | `stale` | no heartbeat for 30 s (heartbeat interval 10 s) |
 | `unavailable` / `unsupported` | as the source reports, with its reason |
+| `denied` | the source lacks a permission it needs (the reason names it, e.g. `pods list: … 403 Forbidden`) |
+| `disabled` | the source reports the plane configured off |
 | `not_configured` | the source is registered for the plane but never reported |
 
 Losses accumulate from the source's counters within a counter epoch; a new

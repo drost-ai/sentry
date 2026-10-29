@@ -18,6 +18,8 @@
             "degraded",
             "stale",
             "unavailable",
+            "denied",
+            "disabled",
             "unsupported",
             "not_configured"
           ],
@@ -123,6 +125,8 @@
             "degraded",
             "stale",
             "unavailable",
+            "denied",
+            "disabled",
             "unsupported",
             "not_configured"
           ],

@@ -483,3 +483,28 @@ func TestRetiredSensorSource(t *testing.T) {
 		t.Fatalf("source list: %+v %v", list, err)
 	}
 }
+
+// A source that lacks a permission says so: its plane's coverage is
+// denied with the reason, not a generic unavailable.
+func TestDeniedSourceCoverage(t *testing.T) {
+	f := newSensorFixture(t)
+	ctx := context.Background()
+	hb := f.heartbeat(contract.SourceDenied, false, 0)
+	hb.Heartbeat.Planes[0].Reason = "pods list: kubernetes API 403 Forbidden"
+	f.commit(hb)
+	admin := f.env.AdminClient()
+	spec := contract.GrantSpec{Principal: f.env.Principals["reader"].PrincipalID, Targets: []string{testenv.Target}, Capabilities: []string{}, Modes: []string{},
+		Constraints: contract.GrantConstraints{MaxDurationSeconds: 900, MaxConcurrentActions: 1, MaxActionsPerHour: 1, MaxImpactFraction: 0.1, OnInsufficientBaseline: "deny",
+			MinEvidenceDurability: contract.DurabilityLocalDurable, MaxEvidenceAgeSeconds: 600, MaxPredicateConditions: 4}}
+	if err := admin.Do(ctx, "POST", "/v1/admin/grants", spec, nil); err != nil {
+		t.Fatal(err)
+	}
+	var cov contract.SensorCoverage
+	if err := f.env.Client("reader").Do(ctx, "GET", "/v1/sensor/coverage?target="+testenv.Target, nil, &cov); err != nil {
+		t.Fatal(err)
+	}
+	p := cov.Sources[0].Planes[0]
+	if p.State != contract.CoverageDenied || !strings.Contains(p.Reason, "403 Forbidden") {
+		t.Fatalf("denied coverage: %+v", p)
+	}
+}

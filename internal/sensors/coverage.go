@@ -178,6 +178,10 @@ func reportedState(s string) string {
 		return contract.CoverageDegraded
 	case contract.SourceUnsupported:
 		return contract.CoverageUnsupported
+	case contract.SourceDenied:
+		return contract.CoverageDenied
+	case contract.SourceDisabled:
+		return contract.CoverageDisabled
 	}
 	return contract.CoverageUnavailable
 }
