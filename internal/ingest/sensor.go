@@ -124,8 +124,8 @@ func (s *SensorService) CommitBatch(b store.ProducerBinding, body io.Reader) (co
 	if err := dec.Decode(&env); err != nil || env.Format != contract.FormatSensorBatch {
 		return out, contract.Errorf(contract.ErrSchemaViolation, "body is not a %s document", contract.FormatSensorBatch)
 	}
-	if len(env.Records) == 0 || len(env.Records) > 500 {
-		return out, contract.Errorf(contract.ErrSchemaViolation, "a sensor batch holds 1 to 500 records")
+	if len(env.Records) == 0 || len(env.Records) > contract.MaxSensorBatchRecords {
+		return out, contract.Errorf(contract.ErrSchemaViolation, "a sensor batch holds 1 to %d records", contract.MaxSensorBatchRecords)
 	}
 	results := make([]contract.BatchResult, len(env.Records))
 	var valid []*contract.SensorRecord

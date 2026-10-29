@@ -846,6 +846,10 @@ func (r *SensorRecord) Validate() error {
 	return nil
 }
 
+// MaxSensorBatchRecords bounds the records of one sensor batch (the
+// schema tag below repeats it).
+const MaxSensorBatchRecords = 500
+
 // SensorBatch is a producer's batch of sealed sensor records.
 type SensorBatch struct {
 	Format  string         `json:"format" schema:"enum=drost.sentry.sensor-batch.v1"`
