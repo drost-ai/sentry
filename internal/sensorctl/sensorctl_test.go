@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/drost-ai/sentry/internal/apiclient"
 	"github.com/drost-ai/sentry/internal/contract"
@@ -156,6 +157,12 @@ func TestSensorLifecycle(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "kubeconfig.json"), string(kcData), 0o600)
 	writeFile(t, filepath.Join(dir, "admin.token"), env.AdminToken, 0o600)
 	writeFile(t, filepath.Join(dir, "verify.token"), env.Tokens["reader"], 0o600)
+	readerGrant := contract.GrantSpec{Principal: env.Principals["reader"].PrincipalID, Targets: []string{"demo-web"}, Capabilities: []string{}, Modes: []string{},
+		Constraints: contract.GrantConstraints{MaxDurationSeconds: 900, MaxConcurrentActions: 1, MaxActionsPerHour: 1, MaxImpactFraction: 0.1, OnInsufficientBaseline: "deny",
+			MinEvidenceDurability: contract.DurabilityLocalDurable, MaxEvidenceAgeSeconds: 600, MaxPredicateConditions: 4}}
+	if err := env.AdminClient().Do(ctx, "POST", "/v1/admin/grants", readerGrant, nil); err != nil {
+		t.Fatal(err)
+	}
 	writeFile(t, filepath.Join(dir, "audit-policy.yaml"), "apiVersion: audit.k8s.io/v1\nkind: Policy\nrules:\n  - level: Metadata\n", 0o600)
 	profile := func(image string, planes string) *Profile {
 		raw := fmt.Sprintf(`{"format":"drost.sentry.sensor-profile.v1","installation":"e05-qual",
@@ -246,6 +253,78 @@ func TestSensorLifecycle(t *testing.T) {
 	env.AdminClient().Do(ctx, "GET", "/v1/admin/sensor-sources?target=demo-web", nil, &sources)
 	if len(sources.Sources) != 3 {
 		t.Fatalf("platform sources: %d", len(sources.Sources))
+	}
+
+	// Verification counts only evidence produced after the change: a
+	// rolled-out workload whose planes were verified before it does not
+	// pass; heartbeats with probes after it do.
+	for path, o := range api.objs {
+		switch {
+		case strings.HasSuffix(path, "/daemonsets/sentry-sensor"):
+			o["metadata"].(map[string]any)["generation"] = 1
+			o["status"] = map[string]any{"observedGeneration": 1, "desiredNumberScheduled": 2, "updatedNumberScheduled": 2, "numberAvailable": 2}
+		case strings.HasSuffix(path, "/deployments/sentry-sensor-audit"):
+			o["metadata"].(map[string]any)["generation"] = 1
+			o["status"] = map[string]any{"observedGeneration": 1, "updatedReplicas": 1, "availableReplicas": 1, "replicas": 1}
+		}
+	}
+	st0, _ := LoadState(p)
+	nodeTokens := api.objs["/api/v1/namespaces/e05-sentry-sensor/secrets/sentry-sensor-tokens"]["data"].(map[string]any)
+	heartbeat := func(src Source, probeAt time.Time) {
+		t.Helper()
+		raw, _ := base64.StdEncoding.DecodeString(nodeTokens["token-"+src.Producer].(string))
+		c := apiclient.New(env.PlatformURL(), string(raw), nil)
+		epoch := "epochabcdefghijklm"
+		c.Do(ctx, "POST", "/v1/sensor-producer/epochs", contract.ProducerEpochRequest{Epoch: epoch}, nil)
+		now := time.Now().UTC()
+		hb := contract.SensorRecord{Format: contract.FormatSensorRecord, Kind: contract.SensorHeartbeat,
+			Identity: contract.EvidenceIdentity{Installation: env.Store().Installation(), Target: src.Target, Producer: src.Producer, Epoch: epoch, Sequence: uint64(now.UnixNano())},
+			Source:   contract.SensorSourceInfo{Collector: "sentry-sensor", CollectorVersion: "test", PolicyRevision: strings.Repeat("a", 64), NativeID: "hb"},
+			Scope:    contract.SensorScope{Cluster: plan.Facts.Cluster, NodeUID: src.NodeUID, NodeName: src.NodeName},
+			Times:    contract.SensorTimes{OccurredClock: contract.ClockUnknown, ObservedAt: now, SealedAt: now}, Completeness: contract.Completeness{Status: contract.CompletenessComplete},
+			Heartbeat: &contract.SensorHeartbeatInfo{IntervalSeconds: 10}}
+		pa := probeAt.UTC()
+		for _, pl := range []string{"process", "file", "flow", "log", "inventory"} {
+			ps := contract.PlaneStatus{Plane: pl, State: contract.SourceAvailable, CounterEpoch: "epoch0001", LossKnown: true}
+			if pl != "inventory" {
+				ps.ProbeVerifiedAt = &pa
+			}
+			hb.Heartbeat.Planes = append(hb.Heartbeat.Planes, ps)
+		}
+		var receipt contract.ProducerBatchReceipt
+		if err := c.Do(ctx, "POST", "/v1/sensor-producer/record-batches", contract.SensorBatch{Format: contract.FormatSensorBatch, Records: []contract.SensorRecord{hb}}, &receipt); err != nil || receipt.Results[0].Status != contract.BatchCommitted {
+			t.Fatalf("heartbeat %s: %v %+v", src.Producer, err, receipt)
+		}
+	}
+	var nodeSources []Source
+	for _, s := range plan.Sources {
+		if s.NodeUID != "" {
+			nodeSources = append(nodeSources, s)
+		}
+	}
+	for _, s := range nodeSources {
+		heartbeat(s, st0.ChangedAt.Add(-time.Minute))
+	}
+	res, err := Verify(ctx, p, k, 0)
+	if err != nil || res.OK {
+		t.Fatalf("verify with probes from before the change: %v %+v", err, res)
+	}
+	for _, vs := range res.Sources {
+		if vs.Node != "" && (vs.OK || !strings.Contains(vs.Planes["process"], "no probe verified since the change")) {
+			t.Fatalf("stale probe accepted: %+v", vs)
+		}
+	}
+	for _, s := range nodeSources {
+		heartbeat(s, time.Now())
+	}
+	res, _ = Verify(ctx, p, k, 0)
+	for _, vs := range res.Sources {
+		if vs.Node != "" && !vs.OK {
+			t.Fatalf("fresh probes not accepted: %+v", vs)
+		}
+		if vs.Node == "" && vs.OK {
+			t.Fatal("the audit source passed without any evidence")
+		}
 	}
 
 	// Re-applying the same plan keeps credentials and keys.

@@ -118,12 +118,15 @@ drostctl sensor remove   -profile sensor.json -confirm
   their credentials; their records stay) and records every object's UID
   and the previous plan in the owner-only state file. Interrupted? Run
   the same apply again: it converges.
-- **verify** passes only when every planned source states each of its
-  planes covered: verified by the agent's own probe where one exists
-  (process, flow, log, audit, and file with `file_probe_dir`), available
-  otherwise. Running pods alone never pass; the output names each failing
-  plane with the platform's reason (export unreadable, permission denied,
-  stale, lost events, …).
+- **verify** passes only when the DaemonSet and Deployment run their
+  current generation everywhere and every planned source states each of
+  its planes covered with evidence produced **after the last apply or
+  rotation**: a heartbeat since then, and a probe verified since then
+  where one exists (process, flow, log, audit, and file with
+  `file_probe_dir`); planes without a probe must be available. Running
+  pods, or coverage the previous agents earned, never pass; the output
+  names each failing plane with the platform's reason (export unreadable,
+  permission denied, stale, lost events, no probe since the change, …).
 - **rotate** issues new sensor credentials, replaces the tokens in the
   Secrets and rolls the agents (a pod-template stamp under its own field
   manager). Old tokens stop working at once; records sealed meanwhile wait

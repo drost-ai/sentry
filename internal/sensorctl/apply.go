@@ -40,13 +40,16 @@ type OwnedProducer struct {
 // State is the local record of what this installation owns (no secret
 // values).
 type State struct {
-	Format       string          `json:"format"`
-	Installation string          `json:"installation"`
-	Cluster      string          `json:"cluster"`
-	PlanDigest   string          `json:"plan_digest"`
-	AppliedAt    time.Time       `json:"applied_at"`
-	Objects      []OwnedObject   `json:"objects"`
-	Producers    []OwnedProducer `json:"producers"`
+	Format       string    `json:"format"`
+	Installation string    `json:"installation"`
+	Cluster      string    `json:"cluster"`
+	PlanDigest   string    `json:"plan_digest"`
+	AppliedAt    time.Time `json:"applied_at"`
+	// ChangedAt is the last apply or rotation: verification accepts only
+	// evidence the agents produced after it.
+	ChangedAt time.Time       `json:"changed_at"`
+	Objects   []OwnedObject   `json:"objects"`
+	Producers []OwnedProducer `json:"producers"`
 	// Previous is the plan applied before this one (for rollback).
 	Previous *Plan `json:"previous,omitempty"`
 	Current  *Plan `json:"current,omitempty"`
@@ -304,6 +307,7 @@ func Apply(ctx context.Context, p *Profile, k *Kube, reviewed *Plan) (*Report, e
 		}
 	}
 	st.AppliedAt = time.Now().UTC()
+	st.ChangedAt = st.AppliedAt
 	if err := saveState(p, st); err != nil {
 		return r, err
 	}
@@ -319,6 +323,7 @@ func conflict(err error) bool {
 // VerifyResult states each planned source's planes.
 type VerifyResult struct {
 	OK      bool              `json:"ok"`
+	Since   time.Time         `json:"since"`
 	Sources []VerifiedSource  `json:"sources"`
 	Rollout map[string]string `json:"rollout"`
 }
@@ -358,21 +363,23 @@ func Verify(ctx context.Context, p *Profile, k *Kube, timeout time.Duration) (*V
 	if err != nil {
 		return nil, err
 	}
+	since := st.ChangedAt
+	if since.IsZero() {
+		since = st.AppliedAt
+	}
 	deadline := time.Now().Add(timeout)
 	for {
-		res := &VerifyResult{OK: true, Rollout: map[string]string{}}
+		res := &VerifyResult{OK: true, Rollout: map[string]string{}, Since: since}
 		for _, o := range st.Objects {
 			if o.Kind != "DaemonSet" && o.Kind != "Deployment" {
 				continue
 			}
-			var w struct {
-				Status map[string]any `json:"status"`
+			done, detail, err := rolledOut(ctx, k, o)
+			if err != nil {
+				detail = err.Error()
 			}
-			if err := k.Get(ctx, o.Path, &w); err != nil {
-				res.Rollout[o.Name], res.OK = err.Error(), false
-				continue
-			}
-			res.Rollout[o.Name] = fmt.Sprintf("%v", w.Status)
+			res.Rollout[o.Name] = detail
+			res.OK = res.OK && done
 		}
 		cov := map[string]contract.SensorCoverage{}
 		for _, op := range st.Producers {
@@ -393,6 +400,15 @@ func Verify(ctx context.Context, p *Profile, k *Kube, timeout time.Duration) (*V
 				for _, pc := range src.Planes {
 					vs.Planes[pc.Plane] = pc.State + ": " + pc.Reason
 					good := pc.State == contract.CoverageVerified || (!probed(p, pc.Plane) && pc.State == contract.CoverageAvailable)
+					// Only evidence produced after the change counts: the
+					// state of the agents before it is no proof of the new
+					// ones.
+					switch {
+					case pc.LastHeartbeatAt == nil || pc.LastHeartbeatAt.Before(since):
+						good, vs.Planes[pc.Plane] = false, pc.State+": no heartbeat since the change at "+since.Format(time.RFC3339)
+					case probed(p, pc.Plane) && (pc.ProbeVerifiedAt == nil || pc.ProbeVerifiedAt.Before(since)):
+						good, vs.Planes[pc.Plane] = false, pc.State+": no probe verified since the change at "+since.Format(time.RFC3339)
+					}
 					if !good {
 						vs.OK = false
 					}
@@ -414,6 +430,45 @@ func Verify(ctx context.Context, p *Profile, k *Kube, timeout time.Duration) (*V
 		case <-time.After(3 * time.Second):
 		}
 	}
+}
+
+// rolledOut reports whether a DaemonSet or Deployment runs its current
+// generation everywhere it should.
+func rolledOut(ctx context.Context, k *Kube, o OwnedObject) (bool, string, error) {
+	var w struct {
+		Metadata struct {
+			Generation int64 `json:"generation"`
+		} `json:"metadata"`
+		Spec struct {
+			Replicas *int64 `json:"replicas"`
+		} `json:"spec"`
+		Status struct {
+			ObservedGeneration     int64 `json:"observedGeneration"`
+			DesiredNumberScheduled int64 `json:"desiredNumberScheduled"`
+			UpdatedNumberScheduled int64 `json:"updatedNumberScheduled"`
+			NumberAvailable        int64 `json:"numberAvailable"`
+			UpdatedReplicas        int64 `json:"updatedReplicas"`
+			AvailableReplicas      int64 `json:"availableReplicas"`
+			Replicas               int64 `json:"replicas"`
+		} `json:"status"`
+	}
+	if err := k.Get(ctx, o.Path, &w); err != nil {
+		return false, "", err
+	}
+	st := w.Status
+	if o.Kind == "DaemonSet" {
+		done := st.ObservedGeneration >= w.Metadata.Generation && st.DesiredNumberScheduled > 0 &&
+			st.UpdatedNumberScheduled == st.DesiredNumberScheduled && st.NumberAvailable == st.DesiredNumberScheduled
+		return done, fmt.Sprintf("generation %d observed %d: %d desired, %d updated, %d available", w.Metadata.Generation, st.ObservedGeneration,
+			st.DesiredNumberScheduled, st.UpdatedNumberScheduled, st.NumberAvailable), nil
+	}
+	want := int64(1)
+	if w.Spec.Replicas != nil {
+		want = *w.Spec.Replicas
+	}
+	done := st.ObservedGeneration >= w.Metadata.Generation && st.UpdatedReplicas == want && st.AvailableReplicas == want && st.Replicas == want
+	return done, fmt.Sprintf("generation %d observed %d: %d wanted, %d updated, %d available, %d running", w.Metadata.Generation, st.ObservedGeneration,
+		want, st.UpdatedReplicas, st.AvailableReplicas, st.Replicas), nil
 }
 
 // Remove deletes the objects this installation recorded (only while their
@@ -522,6 +577,10 @@ func Rotate(ctx context.Context, p *Profile, k *Kube) (*Report, error) {
 			return r, fmt.Errorf("roll %s: %w", o.Name, err)
 		}
 		r.step("%s %s rolled to read the new credentials", o.Kind, o.Name)
+	}
+	st.ChangedAt = time.Now().UTC()
+	if err := saveState(p, st); err != nil {
+		return r, err
 	}
 	r.OK = true
 	return r, nil
