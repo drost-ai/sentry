@@ -21,8 +21,8 @@ pre-staged restoration path lets you serve clients if Sentry fails.
 and Compose v2.24.2 or later (below 3), linux/amd64 (primary) or
 linux/arm64; at least 2 CPUs, 4 GiB memory and 20 GiB free disk for
 Sentry and its state, beyond what your application needs. Eligible is not
-tested: the only combination this release was qualified on (by the
-builder) is linux/amd64, Ubuntu 22.04.3, Docker Engine 27.3.1, Compose
+tested: the only combination independently accepted for this preview
+is linux/amd64, Ubuntu 22.04.3, Docker Engine 27.3.1, Compose
 2.24.2. linux/arm64 is built but not qualified on any Linux host, and
 other eligible versions and distributions are unqualified until a
 recorded run covers them; see the [support matrix](support-matrix.md).

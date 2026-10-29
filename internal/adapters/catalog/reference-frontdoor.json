@@ -11,7 +11,7 @@
       "release": "this release",
       "image": "drost-sentry-edge (from the verified release)",
       "platforms": ["linux/amd64"],
-      "evidence": "builder_qualified on linux/amd64 (Ubuntu 22.04.3, Docker 27.3.1, Compose 2.24.2); linux/arm64 built and development-tested only; independent acceptance pending"
+      "evidence": "customer_qualified on linux/amd64 (Ubuntu 22.04.3, Docker 27.3.1, Compose 2.24.2); linux/arm64 built and development-tested only; independent acceptance recorded in docs/qualification/e04-runs/cp17-final/README.md"
     }
   ],
   "service_port": 0,

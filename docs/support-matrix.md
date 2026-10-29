@@ -15,7 +15,8 @@ anything was actually run on, and at what level. `drostctl discover` and
   ranges, and other distributions, are eligible and unqualified until a
   recorded run covers them.
 - **Customer-qualified** needs independently operated installations
-  accepted by the lead review. No tuple has it yet.
+  accepted by the lead review. The exact Linux/amd64 tuple below now has
+  it; see the [final acceptance record](qualification/e04-runs/cp17-final/README.md).
 
 <!-- BEGIN GENERATED: internal/preview/support.json -->
 
