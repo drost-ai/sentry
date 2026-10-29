@@ -47,6 +47,14 @@
           "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
           "type": "string"
         },
+        "retired_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "retired_reason": {
+          "maxLength": 256,
+          "type": "string"
+        },
         "target": {
           "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
           "type": "string"

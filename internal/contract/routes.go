@@ -131,6 +131,7 @@ var Routes = []Route{
 	{ID: "getSensorCoverage", Method: "GET", Path: "/v1/sensor/coverage", Roles: publicRoles, Summary: "Per-node, per-plane sensor coverage of a target with recent history", Response: SensorCoverage{}, Status: 200,
 		Query: []QueryParamDoc{{Name: "target", Description: "Target in scope", Type: "string", Required: true}}, Errors: errs(ErrInvalidRequest, ErrTargetOutOfScope, ErrNoGrant)},
 	{ID: "registerSensorSource", Method: "POST", Path: "/v1/admin/sensor-sources", Roles: adminRoles, Summary: "Register a sensor source: the target, cluster incarnation, node and record kinds a sensor producer may submit", Request: SensorSourceRequest{}, Response: SensorSource{}, Status: 200, Errors: errs(ErrSchemaViolation, ErrConflict, ErrNotFound)},
+	{ID: "retireSensorSource", Method: "POST", Path: "/v1/admin/sensor-sources/retire", Roles: adminRoles, Summary: "Retire a sensor source: its records stay, new ones are refused, and coverage no longer lists it", Request: SensorSourceRetireRequest{}, Response: SensorSource{}, Status: 200, Errors: errs(ErrSchemaViolation, ErrNotFound)},
 	{ID: "listSensorSources", Method: "GET", Path: "/v1/admin/sensor-sources", Roles: adminRoles, Summary: "Registered sensor sources of a target", Response: SensorSourceList{}, Status: 200,
 		Query: []QueryParamDoc{{Name: "target", Description: "Target", Type: "string", Required: true}}, Errors: errs(ErrInvalidRequest)},
 

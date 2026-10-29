@@ -180,6 +180,9 @@ func checkSensorScope(src *contract.SensorSource, rec *contract.SensorRecord) er
 	if src == nil {
 		return contract.Errorf(contract.ErrSensorScope, "no sensor source is registered for this target and producer").WithDetail("reason", "source_unregistered")
 	}
+	if src.RetiredAt != nil {
+		return contract.Errorf(contract.ErrSensorScope, "the sensor source was retired").WithDetail("reason", "source_retired")
+	}
 	if !slices.Contains(src.Kinds, rec.Kind) {
 		return contract.Errorf(contract.ErrSensorScope, "the sensor source is not registered for %s records", rec.Kind).WithDetail("reason", "kind_not_registered")
 	}

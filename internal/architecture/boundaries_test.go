@@ -210,6 +210,21 @@ var authorityBoundaries = map[string][]string{
 		"github.com/jackc/pgx/v5",
 		"github.com/aws/aws-sdk-go-v2",
 	},
+	// The node and audit agents hold sensor credentials only: they cannot
+	// open the catalog, serve the API, authorize or act.
+	"./cmd/sentry-sensor": {
+		modulePath + "/internal/store",
+		modulePath + "/internal/auth",
+		modulePath + "/internal/api",
+		modulePath + "/internal/action",
+		modulePath + "/internal/detect",
+		modulePath + "/internal/platform",
+		modulePath + "/internal/catalog",
+		modulePath + "/internal/archive",
+		modulePath + "/internal/gateway",
+		"github.com/jackc/pgx/v5",
+		"github.com/aws/aws-sdk-go-v2",
+	},
 	"./cmd/drostctl": {
 		modulePath + "/internal/store",
 		modulePath + "/internal/gateway",

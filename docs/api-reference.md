@@ -58,6 +58,7 @@ Generated from `internal/contract`; do not edit by hand. Semantics are described
 | POST | `/v1/sensor/evidence/{evidence_id}/access` | reader, defender | 200 | Audited raw sensor record (source bytes included) from local custody or the archived version (requires evidence.raw_read) |
 | GET | `/v1/sensor/coverage` | reader, defender | 200 | Per-node, per-plane sensor coverage of a target with recent history |
 | POST | `/v1/admin/sensor-sources` | admin | 200 | Register a sensor source: the target, cluster incarnation, node and record kinds a sensor producer may submit |
+| POST | `/v1/admin/sensor-sources/retire` | admin | 200 | Retire a sensor source: its records stay, new ones are refused, and coverage no longer lists it |
 | GET | `/v1/admin/sensor-sources` | admin | 200 | Registered sensor sources of a target |
 | GET | `/v1/executor/policy-set` | executor | 200 | Desired policy set for the executor's target (long-poll) |
 | POST | `/v1/executor/acks` | executor | 204 | Report the installed policy set and per-policy results |

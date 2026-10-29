@@ -28,6 +28,7 @@ func main() {
 		{Name: "probe", Summary: "minimal HTTPS client for qualification client containers (-url -connect -ca [-cert -key] [-count] [-header])", Run: probeCmd},
 		{Name: "support", Summary: "scan support material for secrets (scan [-seed-dir DIR] PATH...)", Run: supportCmd},
 		{Name: "preview", Summary: "print the frozen customer Compose preview contract (contract [-json])", Run: previewCmd},
+		{Name: "sensor", Summary: "Kubernetes sensor lifecycle from a reviewed plan (validate|discover|plan|apply|verify|status|rotate|remove)", Run: sensorCmd},
 	})
 }
 

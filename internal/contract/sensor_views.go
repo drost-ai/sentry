@@ -305,6 +305,18 @@ type SensorSource struct {
 	Kinds     []string  `json:"kinds" schema:"minItems=1;maxItems=10;itemPattern=^(process_exec|process_exit|file_access|socket_event|log_fragment|log_record|k8s_audit|inventory_revision|sensor_gap|sensor_heartbeat)$"`
 	Planes    []string  `json:"planes" schema:"minItems=1;maxItems=6;itemPattern=^(process|file|flow|log|audit|inventory)$"`
 	CreatedAt time.Time `json:"created_at"`
+	// RetiredAt: the source no longer submits (its producer was replaced
+	// or removed); its records stay, new ones are refused, and coverage no
+	// longer lists it.
+	RetiredAt     *time.Time `json:"retired_at,omitempty"`
+	RetiredReason string     `json:"retired_reason,omitempty" schema:"maxLength=256"`
+}
+
+// SensorSourceRetireRequest is an admin request to retire a sensor source.
+type SensorSourceRetireRequest struct {
+	Target   string `json:"target" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	Producer string `json:"producer" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	Reason   string `json:"reason" schema:"minLength=1;maxLength=256"`
 }
 
 // SensorSourceList lists a target's registered sensor sources.

@@ -437,3 +437,49 @@ func TestSensorSignalsEscalateAndAreCitable(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A retired source keeps its records, leaves coverage, refuses new
+// records, and its producer name is not reused.
+func TestRetiredSensorSource(t *testing.T) {
+	f := newSensorFixture(t)
+	ctx := context.Background()
+	env := f.env
+	first := f.commit(f.heartbeat(contract.SourceAvailable, true, 0))
+	admin := env.AdminClient()
+	var src contract.SensorSource
+	if err := admin.Do(ctx, "POST", "/v1/admin/sensor-sources/retire", contract.SensorSourceRetireRequest{Target: testenv.Target, Producer: "sensor-n1", Reason: "producer replaced"}, &src); err != nil || src.RetiredAt == nil {
+		t.Fatalf("retire: %+v %v", src, err)
+	}
+	var again contract.SensorSource
+	if err := admin.Do(ctx, "POST", "/v1/admin/sensor-sources/retire", contract.SensorSourceRetireRequest{Target: testenv.Target, Producer: "sensor-n1", Reason: "again"}, &again); err != nil || !again.RetiredAt.Equal(*src.RetiredAt) || again.RetiredReason != "producer replaced" {
+		t.Fatalf("retire again: %+v %v", again, err)
+	}
+	var out contract.ProducerBatchReceipt
+	err := f.sensor.Do(ctx, "POST", "/v1/sensor-producer/record-batches", contract.SensorBatch{Format: contract.FormatSensorBatch, Records: []contract.SensorRecord{f.exec("after-retire", []byte("x"))}}, &out)
+	if err != nil || out.Results[0].Status != contract.BatchRejected || out.Results[0].Error.Details["reason"] != "source_retired" {
+		t.Fatalf("record after retirement: %+v %v", out, err)
+	}
+	if err := admin.Do(ctx, "POST", "/v1/admin/sensor-sources", contract.SensorSourceRequest{Target: testenv.Target, Producer: "sensor-n1", Cluster: sensorCluster, NodeUID: sensorNode, NodeName: "e05-conv-worker",
+		Kinds: []string{contract.SensorProcessExec, contract.SensorProcessExit, contract.SensorGap, contract.SensorHeartbeat}}, nil); apiCode(err) != contract.ErrConflict {
+		t.Fatalf("re-registering a retired producer: %v", err)
+	}
+	defender := env.Client("defender")
+	spec := contract.GrantSpec{Principal: env.Principals["defender"].PrincipalID, Targets: []string{testenv.Target}, Capabilities: []string{}, Modes: []string{},
+		Constraints: contract.GrantConstraints{MaxDurationSeconds: 900, MaxConcurrentActions: 1, MaxActionsPerHour: 1, MaxImpactFraction: 0.1, OnInsufficientBaseline: "deny",
+			MinEvidenceDurability: contract.DurabilityLocalDurable, MaxEvidenceAgeSeconds: 600, MaxPredicateConditions: 4}}
+	if err := admin.Do(ctx, "POST", "/v1/admin/grants", spec, nil); err != nil {
+		t.Fatal(err)
+	}
+	var cov contract.SensorCoverage
+	if err := defender.Do(ctx, "GET", "/v1/sensor/coverage?target="+testenv.Target, nil, &cov); err != nil || len(cov.Sources) != 0 {
+		t.Fatalf("coverage lists a retired source: %+v %v", cov.Sources, err)
+	}
+	var obs contract.SensorObservation
+	if err := defender.Do(ctx, "GET", "/v1/sensor/observations/"+first.Results[0].EvidenceID, nil, &obs); err != nil {
+		t.Fatalf("a retired source's record: %v", err)
+	}
+	var list contract.SensorSourceList
+	if err := admin.Do(ctx, "GET", "/v1/admin/sensor-sources?target="+testenv.Target, nil, &list); err != nil || len(list.Sources) != 1 || list.Sources[0].RetiredAt == nil {
+		t.Fatalf("source list: %+v %v", list, err)
+	}
+}

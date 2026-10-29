@@ -24,6 +24,7 @@ func (s *Server) RegisterSensor() {
 	s.Handle("getSensorCoverage", s.getSensorCoverage)
 	s.Handle("registerSensorSource", s.registerSensorSource)
 	s.Handle("listSensorSources", s.listSensorSources)
+	s.Handle("retireSensorSource", s.retireSensorSource)
 }
 
 // scopedSensorObservation loads a sensor observation and hides it unless
@@ -219,6 +220,9 @@ func (s *Server) registerSensorSource(c *Call) (any, error) {
 			return err
 		}
 		if existing != nil {
+			if existing.RetiredAt != nil {
+				return contract.Errorf(contract.ErrConflict, "sensor source %s was retired; register a new producer name", req.Producer)
+			}
 			if existing.Cluster != src.Cluster || existing.NodeUID != src.NodeUID || !sameSet(existing.Kinds, src.Kinds) {
 				return contract.Errorf(contract.ErrConflict, "sensor source %s is registered with different bounds; register a new producer name", req.Producer)
 			}
@@ -241,6 +245,39 @@ func (s *Server) registerSensorSource(c *Call) (any, error) {
 		return tx.Audit(contract.AuditEntry{Principal: c.Principal.PrincipalID, Operation: "sensor_source.register", Target: req.Target, Subject: req.Producer, Outcome: "allowed"})
 	})
 	return src, err
+}
+
+// retireSensorSource retires a source (idempotently): its producer's
+// records stay in custody; later records are refused and coverage no
+// longer lists it. The producer's credential is revoked separately.
+func (s *Server) retireSensorSource(c *Call) (any, error) {
+	var req contract.SensorSourceRetireRequest
+	if err := c.DecodeJSON(&req); err != nil {
+		return nil, err
+	}
+	var out contract.SensorSource
+	err := s.opts.Store.Update(func(tx *store.Tx) error {
+		src, err := tx.SensorSource(req.Target, req.Producer)
+		if err != nil {
+			return err
+		}
+		if src == nil {
+			return notFound()
+		}
+		if src.RetiredAt == nil {
+			now := s.opts.Store.Now()
+			src.RetiredAt, src.RetiredReason = &now, req.Reason
+			if err := tx.PutSensorSource(*src); err != nil {
+				return err
+			}
+			if err := tx.Audit(contract.AuditEntry{Principal: c.Principal.PrincipalID, Operation: "sensor_source.retire", Target: req.Target, Subject: req.Producer, Outcome: "allowed"}); err != nil {
+				return err
+			}
+		}
+		out = *src
+		return nil
+	})
+	return out, err
 }
 
 func (s *Server) listSensorSources(c *Call) (any, error) {

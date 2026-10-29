@@ -58,16 +58,23 @@ type keyFile struct {
 // ErrKeyPermissions is returned when a key file is readable by group/other.
 var ErrKeyPermissions = errors.New("key file must not be accessible by group or other users (chmod 600)")
 
+// NewKeyFileBytes returns a new random key file's content (without its
+// trailing newline) and key ID, for a key kept only in a secret store.
+func NewKeyFileBytes(purpose string) ([]byte, string, error) {
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return nil, "", err
+	}
+	id := keyID(raw[:])
+	data, err := json.Marshal(keyFile{Format: KeyFileFormat, KeyID: id, Key: base64.StdEncoding.EncodeToString(raw[:]), Purpose: purpose})
+	return data, id, err
+}
+
 // GenerateKeyFile creates a new random key file at path with mode 0600. It
 // refuses to overwrite an existing file. purpose is a descriptive label
 // recorded in the file (for example "platform-evidence" or "gateway-spool").
 func GenerateKeyFile(path, purpose string) (string, error) {
-	var raw [32]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return "", err
-	}
-	id := keyID(raw[:])
-	data, err := json.Marshal(keyFile{Format: KeyFileFormat, KeyID: id, Key: base64.StdEncoding.EncodeToString(raw[:]), Purpose: purpose})
+	data, id, err := NewKeyFileBytes(purpose)
 	if err != nil {
 		return "", err
 	}

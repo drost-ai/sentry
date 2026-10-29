@@ -239,6 +239,9 @@ func Coverage(tx *store.Tx, target string, now time.Time) (contract.SensorCovera
 		return out, err
 	}
 	for _, src := range sources {
+		if src.RetiredAt != nil {
+			continue
+		}
 		nc := contract.NodeCoverage{Cluster: src.Cluster, NodeUID: src.NodeUID, NodeName: src.NodeName, Producer: src.Producer, Planes: []contract.PlaneCoverage{}}
 		for _, plane := range contract.SensorPlanes {
 			if !slices.Contains(src.Planes, plane) {

@@ -1,0 +1,403 @@
+package sensorctl
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/drost-ai/sentry/internal/apiclient"
+	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/sensor/agent"
+	"github.com/drost-ai/sentry/internal/testenv"
+)
+
+// fakeAPI is a Kubernetes API server for the lifecycle: discovery reads,
+// server-side apply (UIDs kept across applies) and UID-conditioned
+// deletes.
+type fakeAPI struct {
+	mu       sync.Mutex
+	objs     map[string]map[string]any
+	uids     int
+	nodes    []string
+	policies map[string]string // name -> spec JSON
+}
+
+func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if r.Header.Get("Authorization") != "Bearer kube-admin-token" {
+		w.WriteHeader(401)
+		return
+	}
+	p := r.URL.Path
+	switch {
+	case r.Method == "GET" && p == "/version":
+		fmt.Fprint(w, `{"gitVersion":"v1.36.4"}`)
+	case r.Method == "GET" && p == "/api/v1/namespaces/kube-system":
+		fmt.Fprint(w, `{"metadata":{"name":"kube-system","uid":"9d2643e6-2801-41b6-815c-f53dc14edde8"}}`)
+	case r.Method == "GET" && p == "/api/v1/nodes":
+		var items []string
+		for i, n := range f.nodes {
+			items = append(items, fmt.Sprintf(`{"metadata":{"name":%q,"uid":"%d0000000-0000-4000-8000-000000000000","labels":{"e05":"on"}},"status":{"nodeInfo":{"kernelVersion":"6.8.0","containerRuntimeVersion":"containerd://2.3.4"}}}`, n, i))
+		}
+		fmt.Fprintf(w, `{"items":[%s]}`, strings.Join(items, ","))
+	case r.Method == "GET" && p == "/apis/apps/v1/daemonsets":
+		fmt.Fprint(w, `{"items":[{"metadata":{"namespace":"tetragon","name":"tetragon"},"spec":{"template":{"spec":{"containers":[{"name":"tetragon","image":"quay.io/cilium/tetragon@sha256:afc9"}]}}}}]}`)
+	case r.Method == "GET" && strings.HasPrefix(p, "/apis/cilium.io/v1alpha1/tracingpolicies/"):
+		spec, ok := f.policies[strings.TrimPrefix(p, "/apis/cilium.io/v1alpha1/tracingpolicies/")]
+		if !ok {
+			w.WriteHeader(404)
+			return
+		}
+		fmt.Fprintf(w, `{"spec":%s}`, spec)
+	case r.Method == "GET":
+		o, ok := f.objs[p]
+		if !ok {
+			w.WriteHeader(404)
+			fmt.Fprint(w, `{"reason":"NotFound"}`)
+			return
+		}
+		json.NewEncoder(w).Encode(o)
+	case r.Method == "PATCH" && r.Header.Get("Content-Type") == "application/apply-patch+yaml" && r.URL.Query().Get("fieldManager") == RotationManager:
+		// Another field manager: its fields merge into the object.
+		var patch map[string]any
+		data, _ := io.ReadAll(r.Body)
+		json.Unmarshal(data, &patch)
+		obj, ok := f.objs[p]
+		if !ok {
+			w.WriteHeader(404)
+			return
+		}
+		merge(obj, patch)
+		json.NewEncoder(w).Encode(obj)
+	case r.Method == "PATCH" && r.Header.Get("Content-Type") == "application/apply-patch+yaml" && r.URL.Query().Get("fieldManager") == FieldManager:
+		var obj map[string]any
+		data, _ := io.ReadAll(r.Body)
+		json.Unmarshal(data, &obj)
+		uid := ""
+		if old, ok := f.objs[p]; ok {
+			uid = old["metadata"].(map[string]any)["uid"].(string)
+		} else {
+			f.uids++
+			uid = fmt.Sprintf("uid-%d", f.uids)
+		}
+		obj["metadata"].(map[string]any)["uid"] = uid
+		f.objs[p] = obj
+		json.NewEncoder(w).Encode(obj)
+	case r.Method == "DELETE":
+		o, ok := f.objs[p]
+		if !ok {
+			w.WriteHeader(404)
+			return
+		}
+		var opts struct {
+			Preconditions struct {
+				UID string `json:"uid"`
+			} `json:"preconditions"`
+		}
+		json.NewDecoder(r.Body).Decode(&opts)
+		if opts.Preconditions.UID != o["metadata"].(map[string]any)["uid"] {
+			w.WriteHeader(409)
+			fmt.Fprint(w, `{"reason":"Conflict","message":"precondition failed: UID"}`)
+			return
+		}
+		delete(f.objs, p)
+		fmt.Fprint(w, `{}`)
+	default:
+		w.WriteHeader(405)
+	}
+}
+
+func merge(dst, src map[string]any) {
+	for k, v := range src {
+		if sm, ok := v.(map[string]any); ok {
+			if dm, ok := dst[k].(map[string]any); ok {
+				merge(dm, sm)
+				continue
+			}
+		}
+		dst[k] = v
+	}
+}
+
+func writeFile(t *testing.T, path, data string, mode os.FileMode) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(data), mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestSensorLifecycle runs plan, apply, re-apply, drift, upgrade and
+// removal against a fake API server and a real platform.
+func TestSensorLifecycle(t *testing.T) {
+	env := testenv.Start(t, testenv.Options{NoGateway: true})
+	ctx := context.Background()
+	api := &fakeAPI{objs: map[string]map[string]any{}, nodes: []string{"node-a", "node-b"},
+		policies: map[string]string{"e05-file-observe": `{"kprobes":[{"call":"do_sys_openat2"}]}`, "e05-net-observe": `{"kprobes":[{"call":"tcp_connect"}]}`}}
+	srv := httptest.NewTLSServer(api)
+	defer srv.Close()
+	dir := t.TempDir()
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	kc := map[string]any{"current-context": "e05", "contexts": []any{map[string]any{"name": "e05", "context": map[string]any{"cluster": "c", "user": "u"}}},
+		"clusters": []any{map[string]any{"name": "c", "cluster": map[string]any{"server": srv.URL, "certificate-authority-data": base64.StdEncoding.EncodeToString(ca)}}},
+		"users":    []any{map[string]any{"name": "u", "user": map[string]any{"token": "kube-admin-token"}}}}
+	kcData, _ := json.Marshal(kc)
+	writeFile(t, filepath.Join(dir, "kubeconfig.json"), string(kcData), 0o600)
+	writeFile(t, filepath.Join(dir, "admin.token"), env.AdminToken, 0o600)
+	writeFile(t, filepath.Join(dir, "verify.token"), env.Tokens["reader"], 0o600)
+	writeFile(t, filepath.Join(dir, "audit-policy.yaml"), "apiVersion: audit.k8s.io/v1\nkind: Policy\nrules:\n  - level: Metadata\n", 0o600)
+	profile := func(image string, planes string) *Profile {
+		raw := fmt.Sprintf(`{"format":"drost.sentry.sensor-profile.v1","installation":"e05-qual",
+			"kubernetes":{"kubeconfig":"kubeconfig.json","context":"e05"},
+			"platform":{"url":%q,"admin_token_file":"admin.token","verify_token_file":"verify.token"},
+			"namespace":"e05-sentry-sensor","image":{"reference":%q,"pull_policy":"Never"},
+			"tetragon":{"version":"v1.7.1","export_dir":"/var/run/cilium/tetragon","metrics_port":2112,"policies":{"e05-file-observe":"file","e05-net-observe":"flow"},"file_probe_dir":"/e05-scratch"},
+			"pod_log_root":"/var/log/pods",
+			"audit":{"log_dir":"/var/log/kubernetes/audit","log_file":"audit.log","policy_file":"audit-policy.yaml","apiserver_version":"v1.36.4","node_selector":{"node-role.kubernetes.io/control-plane":""}},
+			"targets":[{"target":"demo-web","namespaces":["e05-app-a"],"planes":[%s]}],
+			"node_selector":{"e05":"on"},"state_file":"sensor-state.json"}`, strings.Replace(env.PlatformURL(), "http://", "https://", 1), image, planes)
+		path := filepath.Join(dir, "profile.json")
+		writeFile(t, path, raw, 0o600)
+		p, err := LoadProfile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The test platform speaks plain HTTP; the profile insists on https.
+		p.Platform.URL = env.PlatformURL()
+		return p
+	}
+	const img1 = "e05-sentry-sensor@sha256:" + "1111111111111111111111111111111111111111111111111111111111111111"
+	const img2 = "e05-sentry-sensor@sha256:" + "2222222222222222222222222222222222222222222222222222222222222222"
+	all := `"process","file","flow","log","inventory","audit"`
+	p := profile(img1, all)
+	k, err := LoadKubeconfig(p.Path(p.Kubernetes.Kubeconfig), p.Kubernetes.Context)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	plan, err := BuildPlan(ctx, p, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Sources) != 3 || plan.Facts.Cluster == "" || len(plan.Facts.Nodes) != 2 || plan.Digest == "" {
+		t.Fatalf("plan: %d sources, facts %+v", len(plan.Sources), plan.Facts)
+	}
+	kinds := map[string]int{}
+	for _, o := range plan.Objects {
+		kinds[o.Kind]++
+		if strings.Contains(fmt.Sprint(o.Body), "sst_") {
+			t.Fatal("a credential reached the plan")
+		}
+	}
+	if kinds["DaemonSet"] != 1 || kinds["Deployment"] != 1 || kinds["ClusterRole"] != 2 || kinds["Secret"] != 0 {
+		t.Fatalf("plan objects %v", kinds)
+	}
+
+	// An enforcing policy or a foreign object refuses the plan.
+	api.policies["e05-net-observe"] = `{"kprobes":[{"call":"tcp_connect","selectors":[{"matchActions":[{"action":"Sigkill"}]}]}]}`
+	if _, err := BuildPlan(ctx, p, k); err == nil || !strings.Contains(err.Error(), "enforcement") {
+		t.Fatalf("an enforcing policy was accepted: %v", err)
+	}
+	api.policies["e05-net-observe"] = `{"kprobes":[{"call":"tcp_connect"}]}`
+	api.objs["/api/v1/namespaces/e05-sentry-sensor/configmaps/sentry-sensor-config"] = map[string]any{"metadata": map[string]any{"uid": "theirs", "labels": map[string]any{}}}
+	if _, err := BuildPlan(ctx, p, k); err == nil || !strings.Contains(err.Error(), "not owned") {
+		t.Fatalf("a foreign object was adopted: %v", err)
+	}
+	delete(api.objs, "/api/v1/namespaces/e05-sentry-sensor/configmaps/sentry-sensor-config")
+
+	rep, err := Apply(ctx, p, k, plan)
+	if err != nil || !rep.OK {
+		t.Fatalf("apply: %v %v", err, rep)
+	}
+	tokens := api.objs["/api/v1/namespaces/e05-sentry-sensor/secrets/sentry-sensor-tokens"]["data"].(map[string]any)
+	audit := api.objs["/api/v1/namespaces/e05-sentry-sensor/secrets/sentry-sensor-audit-token"]["data"].(map[string]any)
+	key := api.objs["/api/v1/namespaces/e05-sentry-sensor/secrets/sentry-sensor-spool-key"]["data"].(map[string]any)["spool.key"]
+	if len(tokens) != 2 || len(audit) != 1 || key == nil {
+		t.Fatalf("secrets: %d node tokens, %d audit tokens, key %v", len(tokens), len(audit), key != nil)
+	}
+	stData, _ := os.ReadFile(p.Path(p.StateFile))
+	info, _ := os.Stat(p.Path(p.StateFile))
+	if strings.Contains(string(stData), "sst_") || info.Mode().Perm() != 0o600 {
+		t.Fatalf("state file holds a credential or is not owner-only (%v)", info.Mode())
+	}
+	var sources contract.SensorSourceList
+	env.AdminClient().Do(ctx, "GET", "/v1/admin/sensor-sources?target=demo-web", nil, &sources)
+	if len(sources.Sources) != 3 {
+		t.Fatalf("platform sources: %d", len(sources.Sources))
+	}
+
+	// Re-applying the same plan keeps credentials and keys.
+	again, err := BuildPlan(ctx, p, k)
+	if err != nil || again.Digest != plan.Digest {
+		t.Fatalf("re-plan: %v (digest changed: %v)", err, again != nil && again.Digest != plan.Digest)
+	}
+	if _, err := Apply(ctx, p, k, again); err != nil {
+		t.Fatal(err)
+	}
+	tokens2 := api.objs["/api/v1/namespaces/e05-sentry-sensor/secrets/sentry-sensor-tokens"]["data"].(map[string]any)
+	key2 := api.objs["/api/v1/namespaces/e05-sentry-sensor/secrets/sentry-sensor-spool-key"]["data"].(map[string]any)["spool.key"]
+	if fmt.Sprint(tokens2) != fmt.Sprint(tokens) || key2 != key {
+		t.Fatal("a re-apply replaced credentials or the spool key")
+	}
+
+	// Rotation: new tokens in the Secret, the old ones refused, the agents
+	// rolled, the plan's fields untouched.
+	oldToken, _ := base64.StdEncoding.DecodeString(tokens2[firstKey(tokens2)].(string))
+	if rot, err := Rotate(ctx, p, k); err != nil || !rot.OK {
+		t.Fatalf("rotate: %v %v", err, rot)
+	}
+	tokens3 := api.objs["/api/v1/namespaces/e05-sentry-sensor/secrets/sentry-sensor-tokens"]["data"].(map[string]any)
+	if fmt.Sprint(tokens3) == fmt.Sprint(tokens2) || len(tokens3) != 2 {
+		t.Fatal("rotation did not replace the tokens")
+	}
+	if err := apiclient.New(env.PlatformURL(), string(oldToken), nil).Do(ctx, "GET", "/v1/whoami", nil, nil); err == nil {
+		t.Fatal("a rotated-out token still authenticates")
+	}
+	dsAfter := fmt.Sprint(api.objs["/apis/apps/v1/namespaces/e05-sentry-sensor/daemonsets/sentry-sensor"])
+	if !strings.Contains(dsAfter, "credentials-rotated-at") || !strings.Contains(dsAfter, img1) {
+		t.Fatal("the DaemonSet was not rolled, or lost its plan fields")
+	}
+
+	// Drift: a node joined since the plan was reviewed.
+	api.nodes = append(api.nodes, "node-c")
+	if _, err := Apply(ctx, p, k, plan); !errors.Is(err, ErrDrift) {
+		t.Fatalf("drift: %v", err)
+	}
+	api.nodes = api.nodes[:2]
+
+	// Upgrade: a new image keeps producers; the previous plan is kept.
+	p2 := profile(img2, all)
+	up, err := BuildPlan(ctx, p2, k)
+	if err != nil || up.Digest == plan.Digest {
+		t.Fatalf("upgrade plan: %v", err)
+	}
+	if _, err := Apply(ctx, p2, k, up); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := LoadState(p2)
+	if st.Previous == nil || st.Previous.Digest != plan.Digest || len(st.Producers) != 3 {
+		t.Fatalf("state after upgrade: previous %v, %d producers", st.Previous != nil, len(st.Producers))
+	}
+	ds := api.objs["/apis/apps/v1/namespaces/e05-sentry-sensor/daemonsets/sentry-sensor"]
+	if !strings.Contains(fmt.Sprint(ds), img2) {
+		t.Fatal("the DaemonSet was not upgraded")
+	}
+
+	// A plane change is a new producer: the old one is retired and its
+	// credential revoked.
+	p3 := profile(img2, `"process","flow","inventory","audit"`)
+	changed, err := BuildPlan(ctx, p3, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Apply(ctx, p3, k, changed); err != nil {
+		t.Fatal(err)
+	}
+	env.AdminClient().Do(ctx, "GET", "/v1/admin/sensor-sources?target=demo-web", nil, &sources)
+	retired := 0
+	for _, s := range sources.Sources {
+		if s.RetiredAt != nil {
+			retired++
+		}
+	}
+	if len(sources.Sources) != 5 || retired != 2 {
+		t.Fatalf("sources after a plane change: %d, %d retired", len(sources.Sources), retired)
+	}
+
+	// Removal deletes exactly the recorded objects and keeps evidence.
+	rm, err := Remove(ctx, p3, k)
+	if err != nil || !rm.OK {
+		t.Fatalf("remove: %v %v", err, rm)
+	}
+	for path := range api.objs {
+		if strings.Contains(path, "e05-sentry-sensor") || strings.Contains(path, "drost-sentry-sensor") {
+			t.Fatalf("left behind: %s", path)
+		}
+	}
+	if _, err := os.Stat(p.Path(p.StateFile)); !os.IsNotExist(err) {
+		t.Fatal("the state file is still active after removal")
+	}
+	var principals contract.PrincipalList
+	env.AdminClient().Do(ctx, "GET", "/v1/admin/principals", nil, &principals)
+	for _, pr := range principals.Principals {
+		if pr.Role == contract.RoleSensor && pr.Status != "revoked" {
+			t.Fatalf("sensor credential %s still active", pr.Name)
+		}
+	}
+}
+
+func firstKey(m map[string]any) string {
+	for k := range m {
+		return k
+	}
+	return ""
+}
+
+// TestRenderedAgentConfigs loads every agent configuration drostctl renders
+// with the agent's own LoadConfig: the mirrored document stays the agent's.
+func TestRenderedAgentConfigs(t *testing.T) {
+	dir := t.TempDir()
+	p := &Profile{Format: ProfileFormat, Installation: "e05-qual", Namespace: "e05-sentry-sensor", PodLogRoot: "/var/log/pods", dir: dir}
+	p.Platform.URL = "https://10.89.0.1:28490"
+	p.Image.Reference, p.Image.PullPolicy = "e05-sentry-sensor@sha256:"+strings.Repeat("1", 64), "Never"
+	p.Tetragon.Version, p.Tetragon.ExportDir, p.Tetragon.MetricsPort = "v1.7.1", "/var/run/cilium/tetragon", 2112
+	p.Tetragon.Policies = map[string]string{"e05-net-observe": "flow"}
+	p.Audit = &struct {
+		LogDir           string            `json:"log_dir"`
+		LogFile          string            `json:"log_file"`
+		PolicyFile       string            `json:"policy_file"`
+		APIServerVersion string            `json:"apiserver_version"`
+		OmitStages       []string          `json:"omit_stages,omitempty"`
+		NodeSelector     map[string]string `json:"node_selector"`
+	}{LogDir: "/var/log/kubernetes/audit", LogFile: "audit.log", APIServerVersion: "v1.36.4", NodeSelector: map[string]string{"a": "b"}}
+	p.Targets = append(p.Targets, struct {
+		Target             string   `json:"target"`
+		Namespaces         []string `json:"namespaces"`
+		Planes             []string `json:"planes"`
+		AuditNamespaces    []string `json:"audit_namespaces,omitempty"`
+		AuditClusterScoped bool     `json:"audit_cluster_scoped,omitempty"`
+	}{Target: "e05-app", Namespaces: []string{"e05-app-a"}, Planes: []string{"process", "flow", "log", "inventory", "audit"}})
+	objs := render(p, renderInput{Policies: []Policy{{Name: "e05-net-observe", Plane: "flow", Spec: json.RawMessage(`{"kprobes":[]}`)}}, PlatformCA: []byte("ca"), AuditPolicy: []byte("policy")})
+	t.Setenv("NODE_NAME", "e05-conv-worker")
+	t.Setenv("HOST_IP", "10.89.0.2")
+	loaded := 0
+	for _, o := range objs {
+		if o.Kind != "ConfigMap" {
+			continue
+		}
+		data := o.Body["data"].(map[string]any)
+		path := filepath.Join(dir, o.Name+".json")
+		writeFile(t, path, data["agent.json"].(string), 0o600)
+		// Policy files named by the configuration are mounted next to it.
+		for name, v := range data {
+			if strings.HasPrefix(name, "policy-") || name == "audit-policy.yaml" {
+				writeFile(t, filepath.Join(dir, name), v.(string), 0o600)
+			}
+		}
+		raw, _ := os.ReadFile(path)
+		fixed := strings.ReplaceAll(string(raw), confDir, dir)
+		writeFile(t, path, fixed, 0o600)
+		cfg, err := agent.LoadConfig(path)
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", o.Name, err, fixed)
+		}
+		if _, err := cfg.PolicyRevision(); err != nil {
+			t.Fatalf("%s policy revision: %v", o.Name, err)
+		}
+		loaded++
+	}
+	if loaded != 2 {
+		t.Fatalf("agent configurations loaded: %d", loaded)
+	}
+}
