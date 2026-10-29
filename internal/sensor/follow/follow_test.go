@@ -309,3 +309,89 @@ func TestTwoRotationsDuringADrainSkipNothing(t *testing.T) {
 		t.Fatalf("after two rotations %q", texts(got))
 	}
 }
+
+// Found live (KS-15 burst, 2026-10-29): the slots to read after a rotated
+// generation were fixed when it ended, so a rotation while they drained
+// renamed the file the queue called "live" and the follower opened the
+// newer live file, skipping a whole generation without a gap.
+func TestRotationWhileDrainingRotatedSlotsSkipsNothing(t *testing.T) {
+	dir, c, opts := setup(t)
+	appendTo(t, opts.Path, "a1\n")
+	f, _ := Open(opts, nil, true)
+	f.Read(10)
+	appendTo(t, opts.Path, "a2\n")
+	os.Rename(opts.Path, filepath.Join(dir, "0.log.20261029-160001"))
+	appendTo(t, opts.Path, "b1\n")
+	os.Rename(opts.Path, filepath.Join(dir, "0.log.20261029-160002"))
+	appendTo(t, opts.Path, "c1\n")
+	var got []Line
+	lines, _, _ := f.Read(1) // a2, still in the first generation
+	got = append(got, lines...)
+	c.Advance(2 * time.Second)
+	lines, _, _ = f.Read(1) // b1: the queue is now the second slot, then live
+	got = append(got, lines...)
+	// The live file rotates while the queued slot is being drained.
+	os.Rename(opts.Path, filepath.Join(dir, "0.log.20261029-160003"))
+	appendTo(t, opts.Path, "d1\n")
+	more, _ := readAll(t, f, c)
+	got = append(got, more...)
+	if texts(got) != "a2|b1|c1|d1" {
+		t.Fatalf("rotation during a drain: %q", texts(got))
+	}
+	if g := f.Gaps(); len(g) != 0 {
+		t.Fatalf("no loss, yet gaps %+v", g)
+	}
+}
+
+// A live file opened from the queue that rotated again before it was
+// opened is not read ahead of the generation renamed in between.
+func TestLiveFileReopenedAfterARotationRace(t *testing.T) {
+	dir, c, opts := setup(t)
+	appendTo(t, opts.Path, "a1\n")
+	f, _ := Open(opts, nil, true)
+	f.Read(10)
+	os.Rename(opts.Path, filepath.Join(dir, "0.log.20261029-160001"))
+	appendTo(t, opts.Path, "b1\n")
+	c.Advance(2 * time.Second)
+	// done() queues [live]; the live file rotates before it is opened.
+	if !f.done() {
+		t.Fatal("the first generation was rotated away")
+	}
+	os.Rename(opts.Path, filepath.Join(dir, "0.log.20261029-160002"))
+	appendTo(t, opts.Path, "c1\n")
+	prev := f.cur
+	if err := f.openNext(); err != nil {
+		t.Fatal(err)
+	}
+	prev.fh.Close()
+	got, _ := readAll(t, f, c)
+	if texts(got) != "b1|c1" {
+		t.Fatalf("after the race %q", texts(got))
+	}
+}
+
+// A generation removed (rotated out) before the follower moved past it is
+// stated as a possible loss, and the generations rotated after it are
+// still read in order.
+func TestPrunedGenerationIsAGapAndItsSuccessorsAreRead(t *testing.T) {
+	dir, c, opts := setup(t)
+	appendTo(t, opts.Path, "a1\n")
+	f, _ := Open(opts, nil, true)
+	f.Read(10)
+	appendTo(t, opts.Path, "a2\n")
+	os.Rename(opts.Path, filepath.Join(dir, "0.log.20261029-160001"))
+	time.Sleep(5 * time.Millisecond)
+	appendTo(t, opts.Path, "b1\n")
+	os.Rename(opts.Path, filepath.Join(dir, "0.log.20261029-160002"))
+	appendTo(t, opts.Path, "c1\n")
+	lines, _, _ := f.Read(1) // a2 through the open descriptor
+	os.Remove(filepath.Join(dir, "0.log.20261029-160001"))
+	more, _ := readAll(t, f, c)
+	if got := texts(append(lines, more...)); got != "a2|b1|c1" {
+		t.Fatalf("after pruning %q", got)
+	}
+	gaps := f.Gaps()
+	if len(gaps) != 1 || gaps[0].Reason != GapUnreadLost {
+		t.Fatalf("pruned generation gaps %+v", gaps)
+	}
+}

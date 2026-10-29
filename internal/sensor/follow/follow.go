@@ -126,6 +126,7 @@ type Follower struct {
 	opts    Options
 	cur     *gen
 	queue   []string // slots to read after the current generation
+	anchor  *gen     // the generation the queue follows
 	gaps    []Gap
 	pending []byte // bytes of a line not yet returned
 	chunk   int
@@ -362,13 +363,30 @@ func (f *Follower) open(path string, offset int64, finished bool) error {
 }
 
 // openNext opens the next queued slot from its start; a slot that cannot
-// be opened is a gap.
+// be opened is a gap. The live file is opened last and checked once open:
+// a generation rotated after the queue was found is read first.
 func (f *Follower) openNext() error {
 	for len(f.queue) > 0 {
 		path := f.queue[0]
 		f.queue = f.queue[1:]
 		err := f.open(path, 0, len(f.queue) > 0)
 		if err == nil {
+			if path == f.opts.Path && f.anchor != nil && f.anchor != f.cur {
+				var later []string
+				for _, p := range f.successors(f.anchor, false) {
+					if fi, err := os.Stat(p); err == nil {
+						if d, in := fileID(fi); d == f.cur.dev && in == f.cur.inode {
+							continue
+						}
+					}
+					later = append(later, p)
+				}
+				if len(later) > 0 {
+					f.cur.fh.Close()
+					f.queue = append(later, f.opts.Path)
+					continue
+				}
+			}
 			return nil
 		}
 		if errors.Is(err, os.ErrNotExist) {
@@ -506,62 +524,90 @@ func (f *Follower) emit(n int, complete, unterminated bool) Line {
 	return l
 }
 
-// done reports whether the current generation is finished: a queued
-// rotated generation at its end, or a live file the path no longer names
-// (after the grace period, so a writer that has not reopened yet is
-// drained), which queues every newer rotated slot and the new live file.
-// A live file truncated in place restarts at its start with a gap.
+// done reports whether the current generation is finished: a rotated
+// generation at its end, or a live file the path no longer names (after
+// the grace period, so a writer that has not reopened yet is drained).
+// The generations rotated after it are found now, not when an earlier
+// generation ended, so rotations during a drain are never skipped. A live
+// file truncated in place restarts at its start with a gap.
 func (f *Follower) done() bool {
 	g := f.cur
-	if g.finished {
-		return true
-	}
-	fi, err := os.Stat(f.opts.Path)
-	if err != nil {
-		return false
-	}
-	dev, inode := fileID(fi)
-	if dev == g.dev && inode == g.inode && !g.compressed {
-		if fi.Size() < g.offset {
-			// Truncated in place (copytruncate): bytes written after our
-			// last read and before the truncation are unknown.
-			f.gaps = append(f.gaps, Gap{Reason: GapTruncated, At: f.opts.Clock(), Detail: fmt.Sprintf("%s shrank below offset %d", filepath.Base(f.opts.Path), g.offset)})
-			g.fh.Close()
-			if err := f.open(f.opts.Path, 0, false); err != nil {
-				f.cur = g
-			}
+	if !g.finished {
+		fi, err := os.Stat(f.opts.Path)
+		if err != nil {
+			return false
 		}
-		return false
-	}
-	if f.opts.Clock().Sub(g.lastByte) < f.opts.Grace {
-		return false
-	}
-	// The generation was rotated away: queue the slots after it (found by
-	// its inode, or by its first bytes in a compressed copy).
-	f.queue = nil
-	after := false
-	mark := Checkpoint{Dev: g.dev, Inode: g.inode, Offset: int64(len(g.prefix)), PrefixSHA: digest(g.prefix)}
-	for _, files := range f.slots() {
-		if after {
-			f.queue = append(f.queue, files[0])
-			continue
-		}
-		for _, p := range files {
-			if pfi, err := os.Stat(p); err == nil {
-				if d, i := fileID(pfi); d == g.dev && i == g.inode {
-					after = true
+		dev, inode := fileID(fi)
+		if dev == g.dev && inode == g.inode && !g.compressed {
+			if fi.Size() < g.offset {
+				// Truncated in place (copytruncate): bytes written after our
+				// last read and before the truncation are unknown.
+				f.gaps = append(f.gaps, Gap{Reason: GapTruncated, At: f.opts.Clock(), Detail: fmt.Sprintf("%s shrank below offset %d", filepath.Base(f.opts.Path), g.offset)})
+				g.fh.Close()
+				if err := f.open(f.opts.Path, 0, false); err != nil {
+					f.cur = g
 				}
 			}
-			if !after && strings.HasSuffix(p, ".gz") && len(g.prefix) > 0 && matches(p, mark) {
-				after = true
+			return false
+		}
+		if f.opts.Clock().Sub(g.lastByte) < f.opts.Grace {
+			return false
+		}
+	}
+	f.anchor = g
+	f.queue = append(f.successors(g, true), f.opts.Path)
+	return true
+}
+
+// successors returns the rotated generations newer than g, oldest first
+// (each slot's preferred file). g is found among the rotated slots by its
+// inode, by its first bytes in a compressed copy, or by its slot name. A
+// generation already removed (rotated out by the rotator's file limit)
+// cannot anchor the order: generations rotated after it may have been
+// removed unread too, which is stated as a gap when report is set, and the
+// remaining ones are ordered by modification time against its own.
+func (f *Follower) successors(g *gen, report bool) []string {
+	slots := f.slots()
+	mark := Checkpoint{Dev: g.dev, Inode: g.inode, Offset: int64(len(g.prefix)), PrefixSHA: digest(g.prefix)}
+	idx := -1
+	for i, files := range slots {
+		for _, p := range files {
+			if pfi, err := os.Stat(p); err == nil {
+				if d, in := fileID(pfi); d == g.dev && in == g.inode {
+					idx = i
+				}
+			}
+			if idx != i && strings.HasSuffix(p, ".gz") && !g.compressed && len(g.prefix) > 0 && matches(p, mark) {
+				idx = i
 			}
 		}
 	}
-	if !after {
-		// The rotated file is already gone (compressed or deleted): no slot
-		// is identifiable as ours, so only the live file follows.
-		f.queue = nil
+	var out []string
+	if idx >= 0 {
+		for _, files := range slots[idx+1:] {
+			out = append(out, files[0])
+		}
+		return out
 	}
-	f.queue = append(f.queue, f.opts.Path)
-	return true
+	if report {
+		f.gaps = append(f.gaps, Gap{Reason: GapUnreadLost, At: f.opts.Clock(),
+			Detail: fmt.Sprintf("generation %s was removed before the follower moved past it; generations rotated after it may have been removed unread", g.id)})
+	}
+	var gm time.Time
+	if fi, err := g.fh.Stat(); err == nil {
+		gm = fi.ModTime()
+	}
+	for _, files := range slots {
+		fi, err := os.Stat(files[0])
+		if err != nil {
+			continue
+		}
+		if d, in := fileID(fi); d == g.dev && in == g.inode {
+			continue
+		}
+		if !fi.ModTime().Before(gm) {
+			out = append(out, files[0])
+		}
+	}
+	return out
 }
