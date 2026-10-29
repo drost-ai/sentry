@@ -8822,7 +8822,7 @@
       "SensorObservationPage": {
         "additionalProperties": false,
         "properties": {
-          "next_cursor": {
+          "next": {
             "maxLength": 256,
             "type": "string"
           },

@@ -99,6 +99,31 @@ class SentryClient:
     def raw_body(self, path):
         return self.request("GET", path, raw=True)
 
+    # Sensor evidence (E05): projections without source bytes, coverage and
+    # audited raw records.
+    def query_sensor(self, target, **filters):
+        body = {"target": target}
+        body.update({k: v for k, v in filters.items() if v is not None})
+        return self.request("POST", "/v1/sensor/observations/query", body)
+
+    def iter_sensor(self, target, limit=100, **filters):
+        after = None
+        while True:
+            page = self.query_sensor(target, limit=limit, after=after, **filters)
+            yield from page["observations"]
+            after = page.get("next")
+            if not after:
+                return
+
+    def sensor_observation(self, evidence_id):
+        return self.request("GET", "/v1/sensor/observations/" + evidence_id)
+
+    def sensor_coverage(self, target):
+        return self.request("GET", "/v1/sensor/coverage", query={"target": target})
+
+    def sensor_raw_access(self, evidence_id, reason):
+        return self.request("POST", f"/v1/sensor/evidence/{evidence_id}/access", {"reason": reason})
+
     def events(self, cursor="", limit=None, wait=None, types=None, target=None):
         query = {"cursor": cursor, "limit": limit, "wait": wait, "target": target}
         if types:

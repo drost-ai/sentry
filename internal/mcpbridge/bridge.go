@@ -419,6 +419,53 @@ func (b *Bridge) Server() *mcp.Server {
 			var x contract.ActionEventList
 			return x, b.api.Do(ctx, http.MethodGet, "/v1/actions/"+url.PathEscape(str(a, "action_id"))+"/events", nil, &x)
 		})
+	// Sensor evidence (E05): the same public routes as HTTP clients use.
+	b.add(s, "sentry_query_sensor_observations", "Query sensor observations (POST /v1/sensor/observations/query, drost.sentry sensor-query): planes, kinds, since/until, node_uid, pod_uid, container_id, exec_id, audit_id, limit, after (a page's next). Projections carry no source bytes. The target defaults to the configured one; limit is capped.",
+		map[string]any{"properties": map[string]any{"query": obj("sensor query document")}},
+		func(ctx context.Context, a map[string]any) (any, error) {
+			q := contract.SensorQuery{}
+			if raw, ok := a["query"].(map[string]any); ok {
+				if err := decode(raw, &q); err != nil {
+					return nil, err
+				}
+			}
+			if q.Target == "" {
+				q.Target = b.cfg.Target
+			}
+			if q.Limit == 0 {
+				q.Limit = b.cfg.maxResults()
+			}
+			if err := b.checkLimit(q.Limit); err != nil {
+				return nil, err
+			}
+			var page contract.SensorObservationPage
+			return page, b.api.Do(ctx, http.MethodPost, "/v1/sensor/observations/query", q, &page)
+		})
+	b.add(s, "sentry_get_sensor_observation", "One sensor observation (GET /v1/sensor/observations/{evidence_id}).", map[string]any{"properties": map[string]any{"evidence_id": id("ev1_ evidence ID")}, "required": []string{"evidence_id"}},
+		func(ctx context.Context, a map[string]any) (any, error) {
+			var o contract.SensorObservation
+			return o, b.api.Do(ctx, http.MethodGet, "/v1/sensor/observations/"+url.PathEscape(str(a, "evidence_id")), nil, &o)
+		})
+	b.add(s, "sentry_sensor_coverage", "Sensor coverage of a target per source (node or cluster) and plane: state, reason, heartbeats, probes, losses, gaps and history (GET /v1/sensor/coverage).",
+		map[string]any{"properties": map[string]any{"target": prop("string", "target (default: configured)")}},
+		func(ctx context.Context, a map[string]any) (any, error) {
+			var c contract.SensorCoverage
+			return c, b.api.Do(ctx, http.MethodGet, "/v1/sensor/coverage?"+url.Values{"target": {b.target(a)}}.Encode(), nil, &c)
+		})
+	if b.granted["evidence.raw_read"] {
+		b.add(s, "sentry_read_raw_sensor_evidence", fmt.Sprintf("Audited raw read of one sensor record (POST /v1/sensor/evidence/{id}/access): the sealed record with its source bytes (argv, log content, audit original line) base64 encoded. Refused when the record exceeds %d bytes. Requires evidence.raw_read.", b.cfg.maxRaw()),
+			map[string]any{"properties": map[string]any{"evidence_id": id("ev1_ evidence ID"), "reason": prop("string", "audited reason")}, "required": []string{"evidence_id", "reason"}},
+			func(ctx context.Context, a map[string]any) (any, error) {
+				var raw json.RawMessage
+				if err := b.api.Do(ctx, http.MethodPost, "/v1/sensor/evidence/"+url.PathEscape(str(a, "evidence_id"))+"/access", map[string]string{"reason": str(a, "reason")}, &raw); err != nil {
+					return nil, err
+				}
+				if int64(len(raw)) > b.cfg.maxRaw() {
+					return nil, &apiclient.Error{Status: http.StatusBadRequest, Body: contract.ErrorDetail{Code: contract.ErrQueryTooLarge, Message: fmt.Sprintf("the raw record is %d bytes, above this bridge's max_raw_bytes %d (the access was audited)", len(raw), b.cfg.maxRaw())}}
+				}
+				return raw, nil
+			})
+	}
 	if b.granted["evidence.raw_read"] {
 		b.add(s, "sentry_read_raw_evidence", fmt.Sprintf("Audited raw read of one evidence record (POST /v1/evidence/{id}/access, then the body part), at most %d bytes of the part, base64 encoded. Requires evidence.raw_read.", b.cfg.maxRaw()),
 			map[string]any{"properties": map[string]any{"evidence_id": id("ev1_ evidence ID"), "reason": prop("string", "audited reason"), "part": prop("string", "request_body or response_body (omit for the record only)"), "max_bytes": prop("integer", "bytes of the part to return")}, "required": []string{"evidence_id", "reason"}},

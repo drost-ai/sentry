@@ -115,7 +115,7 @@ func (s *Server) querySensor(c *Call) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return contract.SensorObservationPage{Observations: obs, NextCursor: next, Scanned: scanned}, nil
+	return contract.SensorObservationPage{Observations: obs, Next: next, Scanned: scanned}, nil
 }
 
 func (s *Server) getSensorObservation(c *Call) (any, error) {

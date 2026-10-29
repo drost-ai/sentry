@@ -287,7 +287,7 @@ func (q *SensorQuery) Validate() error {
 // SensorObservationPage is one page of a sensor query.
 type SensorObservationPage struct {
 	Observations []SensorObservation `json:"observations" schema:"maxItems=500"`
-	NextCursor   string              `json:"next_cursor,omitempty" schema:"maxLength=256"`
+	Next         string              `json:"next,omitempty" schema:"maxLength=256"`
 	Scanned      int                 `json:"scanned" schema:"min=0"`
 }
 

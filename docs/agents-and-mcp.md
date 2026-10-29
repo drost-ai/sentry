@@ -80,7 +80,10 @@ and grants allow:
 | `sentry_get_custody`, `sentry_get_transaction` | `GET /v1/evidence/{id}/custody`, `GET /v1/transactions/{id}` | always |
 | `sentry_list_incidents`, `sentry_get_incident`, `sentry_get_incident_revision`, `sentry_get_assessment` | incident and assessment reads | always |
 | `sentry_list_actions`, `sentry_get_action`, `sentry_get_action_events` | action reads | always |
+| `sentry_query_sensor_observations`, `sentry_get_sensor_observation` | `POST /v1/sensor/observations/query` (planes, kinds, time, node, pod, container, exec ID, audit ID, cursor), `GET /v1/sensor/observations/{id}` | always |
+| `sentry_sensor_coverage` | `GET /v1/sensor/coverage` (per source and plane: state, heartbeats, probes, losses, gaps, history) | always |
 | `sentry_read_raw_evidence` | `POST /v1/evidence/{id}/access`, then one body part, at most `max_raw_bytes` (default 256 KiB) base64 encoded | grant has `evidence.raw_read` |
+| `sentry_read_raw_sensor_evidence` | `POST /v1/sensor/evidence/{id}/access`: the sealed sensor record with its source bytes (argv, log content, audit original), refused above `max_raw_bytes` | grant has `evidence.raw_read` |
 | `sentry_submit_assessment` | `POST /v1/assessments` | defender with `assessment.submit` |
 | `sentry_preview_action` | `POST /v1/actions/preview` | defender with `action.preview` |
 | `sentry_create_action`, `sentry_verify_action`, `sentry_release_action` | `POST /v1/actions`, `/verify`, `/revoke` | defender with an action capability |
