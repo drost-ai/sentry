@@ -219,7 +219,7 @@ evidence only:
 | `stale` | no heartbeat for 30 s (heartbeat interval 10 s) |
 | `unavailable` / `unsupported` | as the source reports, with its reason |
 | `denied` | the source lacks a permission it needs (the reason names it, e.g. `pods list: … 403 Forbidden`) |
-| `disabled` | the source reports the plane configured off |
+| `disabled` | the source reports the plane configured off, or its observation policy disabled on the node (Tetragon reports the policy's programs detached) |
 | `not_configured` | the source is registered for the plane but never reported |
 
 Losses accumulate from the source's counters within a counter epoch; a new
@@ -244,7 +244,16 @@ One agent per node (DaemonSet), outside the application's containers:
   instance) and offset in the same local transaction that seals the
   records they produced, drain a renamed generation before switching,
   recover retained unread generations after a restart and report
-  truncation, deletion and unread rotated generations as gaps.
+  truncation, deletion and unread rotated generations as gaps. The
+  generations to read after one are found when it ends (rotations during a
+  drain are read in order), and a generation the rotator removed before
+  the follower moved past it is a `log_unread_generation_lost` gap of
+  unknown count: the rotator's retained files (Tetragon export: 5 × 10 MB)
+  bound how far a follower may fall behind before losing data.
+- **Observation policies**: the agent reads each configured policy's state
+  from the collector's metrics; a policy disabled, deleted or failed to load
+  makes its plane `disabled` or `unavailable` while it lasts, and the
+  interval is a `source_disabled`/`source_unavailable` gap of unknown count.
 - **Spool**: an encrypted local spool (bbolt, sealed records) with a byte
   quota, per-target epochs and sequences, deleted only after the platform
   acknowledges a durable commit. When it is full, sources pause (backlog);

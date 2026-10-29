@@ -33,6 +33,24 @@ type LossSample struct {
 	ByPlane   map[string]uint64
 	StartTime float64 // the collector process start time (its counter epoch)
 	OK        bool
+	// PolicyMemory is each tracing policy's kernel memory: a policy listed
+	// at 0 has its programs detached (disabled); an absent one is not
+	// loaded. PolicyMetrics is false for a collector without the metric.
+	PolicyMemory  map[string]float64
+	PolicyMetrics bool
+	// PolicyStates counts the node's tracing policies by state (enabled,
+	// disabled, error, load_error).
+	PolicyStates map[string]float64
+}
+
+// labelValue returns a label's value from a Prometheus label set.
+func labelValue(labels, name string) string {
+	_, rest, ok := strings.Cut(","+labels, ","+name+`="`)
+	if !ok {
+		return ""
+	}
+	v, _, _ := strings.Cut(rest, `"`)
+	return v
 }
 
 // basePolicy is Tetragon's own sensors (exec, exit, clone).
@@ -72,7 +90,7 @@ func readLoss(ctx context.Context, url string, policyPlanes map[string]string) L
 }
 
 func parseLoss(r io.Reader, policyPlanes map[string]string) LossSample {
-	out := LossSample{OK: true, ByPlane: map[string]uint64{}}
+	out := LossSample{OK: true, ByPlane: map[string]uint64{}, PolicyMemory: map[string]float64{}, PolicyStates: map[string]float64{}}
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
 	for sc.Scan() {
@@ -100,8 +118,16 @@ func parseLoss(r io.Reader, policyPlanes map[string]string) LossSample {
 		if err != nil {
 			continue
 		}
-		if name == "process_start_time_seconds" {
+		switch name {
+		case "process_start_time_seconds":
 			out.StartTime = v
+			continue
+		case "tetragon_tracingpolicy_kernel_memory_bytes":
+			out.PolicyMetrics = true
+			out.PolicyMemory[labelValue(labels, "policy")] = v
+			continue
+		case "tetragon_tracingpolicy_loaded":
+			out.PolicyStates[labelValue(labels, "state")] = v
 			continue
 		}
 		for _, c := range tetragonLossCounters {

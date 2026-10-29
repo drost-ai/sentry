@@ -60,9 +60,10 @@ type Agent struct {
 
 	mu             sync.Mutex
 	stats          map[string]*planeStats
-	collector      LossSample        // last collector loss sample
-	collectorBase  LossSample        // first sample in this counter epoch
-	collectorLost  map[string]uint64 // since the agent's counter epoch, by plane ("" every plane)
+	collector      LossSample              // last collector loss sample
+	collectorBase  LossSample              // first sample in this counter epoch
+	collectorLost  map[string]uint64       // since the agent's counter epoch, by plane ("" every plane)
+	policyDown     map[string]policyOutage // plane -> its observation policy is not loaded
 	synced         bool
 	inventoryState string
 	inventoryWhy   string
@@ -75,6 +76,12 @@ type Agent struct {
 	sockOrder      []string
 	unjoinedStates uint64 // state changes whose socket owner was not observed
 	gaps           []gapNote
+}
+
+// policyOutage is an observation policy found not loaded on the node.
+type policyOutage struct {
+	policy, state, why string
+	since              time.Time
 }
 
 type gapNote struct {
@@ -557,6 +564,9 @@ func (a *Agent) heartbeat(t *target, now time.Time) *contract.SensorRecord {
 			}
 		case contract.PlaneProcess, contract.PlaneFile, contract.PlaneFlow:
 			ps.State, ps.Reason = a.sourceState[p], a.sourceWhy[p]
+			if d, ok := a.policyDown[p]; ok && (ps.State == contract.SourceAvailable || ps.State == contract.SourceDegraded) {
+				ps.State, ps.Reason = d.state, d.why
+			}
 			if a.cfg.Tetragon == nil {
 				ps.State, ps.Reason = contract.SourceDisabled, "no kernel collector configured"
 			}
@@ -685,6 +695,53 @@ func sleepCtx(ctx context.Context, d time.Duration) {
 	case <-ctx.Done():
 	case <-time.After(d):
 	}
+}
+
+// checkPolicies compares the node's loaded tracing policies with the
+// observation policies of the configured planes (a.mu held). A policy that
+// is disabled, deleted or failed to load leaves its plane collecting
+// nothing: the plane says so while it lasts, and the interval is a gap
+// once the policy is loaded again.
+func (a *Agent) checkPolicies(s LossSample, now time.Time) []gapNote {
+	if !s.PolicyMetrics {
+		return nil
+	}
+	if a.policyDown == nil {
+		a.policyDown = map[string]policyOutage{}
+	}
+	var notes []gapNote
+	for policy, plane := range a.cfg.Tetragon.PolicyPlanes {
+		mem, listed := s.PolicyMemory[policy]
+		loaded := listed && mem > 0
+		down, wasDown := a.policyDown[plane]
+		switch {
+		case !loaded && !wasDown:
+			o := policyOutage{policy: policy, since: now}
+			switch {
+			case listed:
+				o.state, o.why = contract.SourceDisabled, "tracing policy "+policy+" is disabled on this node (its programs are detached)"
+			case s.PolicyStates["error"]+s.PolicyStates["load_error"] > 0:
+				o.state, o.why = contract.SourceUnavailable, "tracing policy "+policy+" is not loaded; the collector reports policies that failed to load"
+			default:
+				o.state, o.why = contract.SourceUnavailable, "tracing policy "+policy+" is not loaded on this node"
+			}
+			a.policyDown[plane] = o
+			reason := contract.GapSourceUnavailable
+			if o.state == contract.SourceDisabled {
+				reason = contract.GapSourceDisabled
+			}
+			notes = append(notes, gapNote{plane: plane, reason: reason, first: now, last: now, detail: o.why + ": its events are not collected"})
+		case loaded && wasDown:
+			delete(a.policyDown, plane)
+			reason := contract.GapSourceUnavailable
+			if down.state == contract.SourceDisabled {
+				reason = contract.GapSourceDisabled
+			}
+			notes = append(notes, gapNote{plane: plane, reason: reason, first: down.since, last: now,
+				detail: "tracing policy " + policy + " was not loaded on this node: events between these times were not collected"})
+		}
+	}
+	return notes
 }
 
 func (a *Agent) setSource(state, why string) {
@@ -917,7 +974,14 @@ func (a *Agent) scrapeCollector(ctx context.Context) {
 			}
 			a.collector = s
 		}
+		var notes []gapNote
+		if s.OK {
+			notes = a.checkPolicies(s, now)
+		}
 		a.mu.Unlock()
+		for _, g := range notes {
+			a.noteGap(g.plane, g.reason, g.first, g.last, g.count, g.known, g.detail)
+		}
 		select {
 		case <-ctx.Done():
 			return
