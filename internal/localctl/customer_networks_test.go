@@ -334,3 +334,53 @@ func TestEdgeSubnetMustNotOverlapAHostRoute(t *testing.T) {
 		}
 	}
 }
+
+// Whatever docker network inspect answers, inspectNetwork does not panic
+// and reports a network only when it is exactly the one asked for.
+func FuzzInspectNetwork(f *testing.F) {
+	f.Add([]byte(`[{"Id":"abc","Name":"drost-sentry-x-edge","Driver":"bridge","Labels":{"a":"b"},"IPAM":{"Config":[{"Subnet":"10.213.90.0/28"}]}}]`), false)
+	f.Add([]byte("[]\nError response from daemon: network drost-sentry-x-edge not found\n"), true)
+	f.Add([]byte(`[{"Id":"","Name":"drost-sentry-x-edge"},{"Id":"b","Name":"y"}]`), false)
+	old := edgeNetworkFunc
+	f.Cleanup(func() { edgeNetworkFunc = old })
+	f.Fuzz(func(t *testing.T, answer []byte, failed bool) {
+		edgeNetworkFunc = func(...string) ([]byte, error) {
+			if failed {
+				return answer, errors.New("exit status 1")
+			}
+			return answer, nil
+		}
+		d, err := inspectNetwork("drost-sentry-x-edge")
+		if d != nil && (err != nil || d.Name != "drost-sentry-x-edge" || d.ID == "") {
+			t.Fatalf("%+v %v", d, err)
+		}
+	})
+}
+
+// Whatever the route table holds, hostRouteOverlap does not panic and
+// names an overlapping route by prefix and interface.
+func FuzzHostRouteOverlap(f *testing.F) {
+	f.Add("Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\neth0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0\n", "172.17.8.0/28")
+	f.Add("x\neth0\tZZ\t0\t0\t0\t0\t0\tFFFFFFFFF\n", "10.0.0.0/8")
+	old := procNetRoute
+	f.Cleanup(func() { procNetRoute = old })
+	dir := f.TempDir()
+	f.Fuzz(func(t *testing.T, table, subnet string) {
+		want, err := netip.ParsePrefix(subnet)
+		if err != nil || !want.Addr().Is4() {
+			return
+		}
+		procNetRoute = filepath.Join(dir, "route")
+		if err := os.WriteFile(procNetRoute, []byte(table), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got := hostRouteOverlap(want)
+		if got == "" {
+			return
+		}
+		pfx, iface, ok := strings.Cut(got, " on ")
+		if r, err := netip.ParsePrefix(pfx); !ok || iface == "" || err != nil || !r.Overlaps(want) {
+			t.Fatalf("%q for %s", got, want)
+		}
+	})
+}
