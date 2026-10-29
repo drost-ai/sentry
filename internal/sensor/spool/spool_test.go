@@ -1,0 +1,161 @@
+package spool
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/seal"
+)
+
+func openSpool(t *testing.T, dir string, max int64) *Spool {
+	t.Helper()
+	keyFile := filepath.Join(filepath.Dir(dir), "spool.key")
+	if _, err := os.Stat(keyFile); err != nil {
+		if _, err := seal.GenerateKeyFile(keyFile, "sensor-spool"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, err := Open(Options{Dir: dir, KeyFile: keyFile, Installation: "inst", Producers: map[string]string{"shop": "sns-node1", "blog": "sns-node1"}, MaxBytes: max})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func exec(target string, argv string) *contract.SensorRecord {
+	now := time.Now().UTC()
+	return &contract.SensorRecord{
+		Identity:     contract.EvidenceIdentity{Target: target},
+		Kind:         contract.SensorProcessExec,
+		Source:       contract.SensorSourceInfo{Collector: "tetragon", CollectorVersion: "v1.7.1", PolicyRevision: strings.Repeat("a", 64), NativeID: "x:exec"},
+		Scope:        contract.SensorScope{Cluster: contract.ClusterIncarnation("ca", "9d2643e6-2801-41b6-815c-f53dc14edde8"), NodeUID: "2e98199c-4708-415c-bb8f-fd7322eb5a14"},
+		Workload:     &contract.WorkloadRef{Attribution: contract.AttributionUnresolved, Reason: "container_unknown"},
+		Times:        contract.SensorTimes{OccurredClock: contract.ClockUnknown, ObservedAt: now},
+		Completeness: contract.Completeness{Status: contract.CompletenessComplete},
+		Exec:         &contract.ProcessExec{Process: contract.ProcessRef{ExecID: "e1", PID: 1}, Acquisition: contract.AcquireKernelEvent, Argv: []byte(argv), ArgvForm: contract.ArgvJoinedLossy},
+	}
+}
+
+func TestCommitAssignsSequencesAndCursorsAtomically(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "spool")
+	s := openSpool(t, dir, 0)
+	ids, err := s.Commit([]*contract.SensorRecord{exec("shop", "a"), exec("blog", "b"), exec("shop", "c")}, map[string][]byte{"tetragon": []byte(`{"offset":42}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids[0].Sequence != 1 || ids[2].Sequence != 2 || ids[1].Sequence != 1 || ids[0].Producer != "sns-node1" || ids[0].Epoch == ids[1].Epoch {
+		t.Fatalf("identities %+v", ids)
+	}
+	epoch := s.Epoch("shop")
+	s.Close()
+	// Reopen: epochs, sequences and the cursor survive.
+	s = openSpool(t, dir, 0)
+	defer s.Close()
+	if s.Epoch("shop") != epoch || string(s.Cursor("tetragon")) != `{"offset":42}` {
+		t.Fatal("state did not survive reopening")
+	}
+	more, _ := s.Commit([]*contract.SensorRecord{exec("shop", "d")}, nil)
+	if more[0].Sequence != 3 {
+		t.Fatalf("sequence after reopen %d", more[0].Sequence)
+	}
+	p, err := s.PendingWindow("shop", 10, 1<<20)
+	if err != nil || len(p) != 3 {
+		t.Fatalf("pending %d %v", len(p), err)
+	}
+	var rec contract.SensorRecord
+	json.Unmarshal(p[1].Record, &rec)
+	if string(rec.Exec.Argv) != "c" || rec.Identity.EvidenceID() != ids[2].EvidenceID() {
+		t.Fatal("pending record does not match")
+	}
+	if err := s.MarkDelivered("shop", []uint64{1, 2}); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := s.PendingWindow("shop", 10, 1<<20); len(p) != 1 || p[0].Seq != 3 {
+		t.Fatalf("after delivery %+v", p)
+	}
+}
+
+func TestSpoolIsEncryptedAtRest(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "spool")
+	s := openSpool(t, dir, 0)
+	if _, err := s.Commit([]*contract.SensorRecord{exec("shop", "--password=SENTINEL-3f9a")}, nil); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	raw, err := os.ReadFile(filepath.Join(dir, "spool.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte("SENTINEL-3f9a")) {
+		t.Fatal("a sensitive argument is in the spool file in plaintext")
+	}
+}
+
+func TestQuotaRefusesWithoutPartialWrites(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "spool")
+	s := openSpool(t, dir, 3200)
+	defer s.Close()
+	if _, err := s.Commit([]*contract.SensorRecord{exec("shop", strings.Repeat("x", 600))}, nil); err != nil {
+		t.Fatal(err)
+	}
+	_, err := s.Commit([]*contract.SensorRecord{exec("shop", strings.Repeat("y", 600)), exec("shop", "z")}, map[string][]byte{"c": []byte("1")})
+	if !errors.Is(err, ErrFull) {
+		t.Fatalf("over quota: %v", err)
+	}
+	if p, _ := s.PendingWindow("shop", 10, 1<<20); len(p) != 1 || s.Cursor("c") != nil {
+		t.Fatal("a refused commit wrote something")
+	}
+	if ids, err := s.Commit([]*contract.SensorRecord{exec("shop", "small")}, nil); err != nil || ids[0].Sequence != 2 {
+		t.Fatalf("sequence after a refused commit: %v %v", ids, err)
+	}
+}
+
+func TestInvalidRecordFailsTheWholeCommit(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "spool")
+	s := openSpool(t, dir, 0)
+	defer s.Close()
+	bad := exec("shop", "a")
+	bad.Scope.NodeUID = ""
+	if _, err := s.Commit([]*contract.SensorRecord{exec("shop", "ok"), bad}, nil); err == nil {
+		t.Fatal("an invalid record was sealed")
+	}
+	if ids, _ := s.Commit([]*contract.SensorRecord{exec("shop", "ok")}, nil); ids[0].Sequence != 1 {
+		t.Fatalf("a failed commit consumed sequences: %d", ids[0].Sequence)
+	}
+}
+
+func TestPendingEventsCommitWithTheCursorAndResolve(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "spool")
+	s := openSpool(t, dir, 0)
+	if _, err := s.CommitChanges(nil, Changes{Cursors: map[string][]byte{"tetragon": []byte("7")}, PendingAdd: map[string][]byte{"0001": []byte(`{"secret":"SENTINEL-77"}`)}}); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	raw, _ := os.ReadFile(filepath.Join(dir, "spool.db"))
+	if bytes.Contains(raw, []byte("SENTINEL-77")) {
+		t.Fatal("a pending event is stored in plaintext")
+	}
+	s = openSpool(t, dir, 0)
+	defer s.Close()
+	ev, keys, err := s.PendingEvents(10)
+	if err != nil || len(keys) != 1 || string(ev["0001"]) != `{"secret":"SENTINEL-77"}` {
+		t.Fatalf("pending after reopen: %v %v", keys, err)
+	}
+	used := s.Stats().UsedBytes
+	if _, err := s.CommitChanges([]*contract.SensorRecord{exec("shop", "resolved")}, Changes{PendingResolve: []string{"0001"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, keys, _ := s.PendingEvents(10); len(keys) != 0 {
+		t.Fatal("a resolved pending event remained")
+	}
+	if s.Stats().UsedBytes <= 0 || s.Stats().UsedBytes == used {
+		t.Fatal("byte accounting did not follow the resolution")
+	}
+}
