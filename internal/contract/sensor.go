@@ -213,8 +213,13 @@ type SensorSourceInfo struct {
 // event readable. A source clock ahead of observation is uncertainty, not a
 // reason to rewrite either time.
 type SensorTimes struct {
-	OccurredAt          *time.Time `json:"occurred_at,omitempty"`
-	OccurredClock       string     `json:"occurred_clock" schema:"enum=node_realtime|apiserver|provider|unknown"`
+	OccurredAt    *time.Time `json:"occurred_at,omitempty"`
+	OccurredClock string     `json:"occurred_clock" schema:"enum=node_realtime|apiserver|provider|unknown"`
+	// OccurredIsCallEntry: occurred_at is when the call that produced the
+	// event was entered (a return probe of a blocking call, such as an
+	// accept that waited for a connection); the event itself happened
+	// between occurred_at and observed_at.
+	OccurredIsCallEntry bool       `json:"occurred_is_call_entry,omitempty"`
 	ExportedAt          *time.Time `json:"exported_at,omitempty"`
 	ProviderAvailableAt *time.Time `json:"provider_available_at,omitempty"`
 	ObservedAt          time.Time  `json:"observed_at"`
@@ -231,6 +236,9 @@ func (t *SensorTimes) validate() error {
 	}
 	if (t.OccurredAt == nil) != (t.OccurredClock == ClockUnknown) {
 		return errors.New("occurred_at is absent exactly when occurred_clock is unknown")
+	}
+	if t.OccurredIsCallEntry && t.OccurredAt == nil {
+		return errors.New("occurred_is_call_entry needs occurred_at")
 	}
 	return nil
 }

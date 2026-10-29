@@ -163,6 +163,10 @@ func TestAcceptWithoutASocketIsNoEvent(t *testing.T) {
 	if err != nil || ev.Socket == nil || ev.Socket.Semantics != contract.SocketAccept || ev.Socket.Family != "inet" || ev.Socket.LocalAddr != "127.0.0.1" || ev.Socket.Direction != "inbound" {
 		t.Fatalf("accepted connection: %+v %v", ev, err)
 	}
+	// Tetragon times the accept's return probe at the call's entry.
+	if !ev.TimeIsCallEntry {
+		t.Fatal("an accept's time is not marked as its call entry")
+	}
 	if _, err := Parse([]byte(lines[1])); !errors.Is(err, ErrIgnored) {
 		t.Fatalf("an accept that returned no socket: %v", err)
 	}

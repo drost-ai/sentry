@@ -688,6 +688,7 @@ func (a *Agent) recordsFor(ev *tetragon.Event, observed time.Time) (recs []*cont
 	occurred := ev.Time
 	for _, t := range targets {
 		r := a.base(t, ev.Kind, observed, &occurred, contract.ClockNodeRealtime)
+		r.Times.OccurredIsCallEntry = ev.TimeIsCallEntry
 		r.Source.Collector, r.Source.CollectorVersion, r.Source.Hook, r.Source.NativeID = "tetragon", a.cfg.Tetragon.Version, ev.Hook, ev.NativeID
 		r.Workload = cl.Workload(contract.AttributionMetadata)
 		r.Exec, r.Exit, r.File, r.Socket = ev.Exec, ev.Exit, ev.File, ev.Socket

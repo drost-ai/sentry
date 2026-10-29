@@ -255,7 +255,17 @@ One agent per node (DaemonSet), outside the application's containers:
   Scoped by observation policy to configured paths; contents never
   collected.
 - **Flow**: `socket_pre_nat` address view on both dataplanes; Cilium
-  datapath verdicts, if added, are a separate semantics.
+  datapath verdicts, if added, are a separate semantics. Tetragon times a
+  return probe at the call's entry, so an `inet_csk_accept` record carries
+  the time the (possibly long-blocking) accept was entered:
+  `occurred_is_call_entry` marks it, the projection states
+  `occurred_at_is_call_entry_lower_bound`, and the accept itself happened
+  between `occurred_at` and `observed_at` (on e05-conv a listener entered
+  at 15:50:00 accepted a connection at 17:36:18). Freshness uses the entry
+  time, so such a record is never fresher than it can be shown to be; the
+  connection's close and the peer's connect carry completion times. A
+  non-blocking accept that finds no connection returns no socket
+  (`AF_UNSPEC`) and is not an event.
 - **Logs**: CRI `timestamp stream tag message`; malformed lines kept whole
   with stream `unknown`.
 - **Audit**: audit ID and stage kept; transport repeats deduplicated by

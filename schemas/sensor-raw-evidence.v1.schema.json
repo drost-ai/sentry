@@ -1162,6 +1162,9 @@
           ],
           "type": "string"
         },
+        "occurred_is_call_entry": {
+          "type": "boolean"
+        },
         "provider_available_at": {
           "format": "date-time",
           "type": "string"

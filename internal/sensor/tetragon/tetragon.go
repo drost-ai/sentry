@@ -21,9 +21,13 @@ import (
 // Event is one export event mapped to a sensor payload. Exactly one of
 // Exec, Exit, File and Socket is set, or Lost for an export loss report.
 type Event struct {
-	Kind     string
-	Time     time.Time // the event's own time (node realtime)
-	NodeName string
+	Kind string
+	Time time.Time // the event's own time (node realtime)
+	// TimeIsCallEntry: Time is when the hooked call was entered, not when
+	// it returned (Tetragon times a return probe at entry, so an accept
+	// that blocked for an hour carries its entry time).
+	TimeIsCallEntry bool
+	NodeName        string
 	// ContainerID is the runtime-qualified container ID when the source
 	// reported it; ContainerPrefix is the cgroup-derived prefix it always
 	// reports for a containerized process.
@@ -364,6 +368,7 @@ func (ev *Event) kprobe(p *process, fn string, args []arg, ret *arg) error {
 			se.Semantics, se.Direction = contract.SocketClose, "unknown"
 		case "inet_csk_accept":
 			se.Semantics, se.Direction = contract.SocketAccept, "inbound"
+			ev.TimeIsCallEntry = true
 		case "tcp_set_state":
 			if len(args) < 2 || args[1].IntArg == nil || tcpStates[*args[1].IntArg] == "" {
 				return fmt.Errorf("tcp_set_state event lacks its new state")

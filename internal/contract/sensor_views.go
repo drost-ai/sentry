@@ -128,6 +128,7 @@ type SensorSourceRef struct {
 const (
 	UncertainClockAhead       = "source_clock_ahead_of_observation"
 	UncertainClockUnknown     = "source_time_unknown"
+	UncertainCallEntryTime    = "occurred_at_is_call_entry_lower_bound"
 	UncertainAttribution      = "attribution_unresolved"
 	UncertainArgvLossy        = "arguments_not_exact"
 	UncertainRuntimeHelper    = "container_runtime_helper_process"
@@ -155,6 +156,9 @@ func ProjectSensor(r *SensorRecord, evidenceID string) SensorObservation {
 		unc = append(unc, UncertainClockUnknown)
 	} else if r.Times.OccurredAt.Sub(r.Times.ObservedAt) > SourceAhead {
 		unc = append(unc, UncertainClockAhead)
+	}
+	if r.Times.OccurredIsCallEntry {
+		unc = append(unc, UncertainCallEntryTime)
 	}
 	if r.Workload != nil && r.Workload.Attribution == AttributionUnresolved {
 		unc = append(unc, UncertainAttribution)

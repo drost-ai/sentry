@@ -149,6 +149,21 @@ func TestSensorProjectionStatesClockUncertainty(t *testing.T) {
 	}
 }
 
+// An accept's return probe is timed at the call's entry: the record keeps
+// that time and states it is a lower bound; the flag needs a source time.
+func TestSensorProjectionStatesCallEntryTime(t *testing.T) {
+	r := execRecord()
+	r.Times.OccurredIsCallEntry = true
+	obs := ProjectSensor(&r, r.Identity.EvidenceID())
+	if !strings.Contains(strings.Join(obs.Uncertainties, ","), UncertainCallEntryTime) || !obs.Times.OccurredIsCallEntry {
+		t.Fatalf("a call-entry time was not stated: %v", obs.Uncertainties)
+	}
+	r.Times.OccurredAt, r.Times.OccurredClock = nil, ClockUnknown
+	if err := r.Times.validate(); err == nil {
+		t.Fatal("occurred_is_call_entry accepted without occurred_at")
+	}
+}
+
 func TestClusterIncarnationChangesWithRecreation(t *testing.T) {
 	ca := strings.Repeat("c", 64)
 	a := ClusterIncarnation(ca, "9d2643e6-2801-41b6-815c-f53dc14edde8")
