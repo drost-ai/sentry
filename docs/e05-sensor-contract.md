@@ -1,0 +1,296 @@
+# E05 sensor evidence contract
+
+This document fixes the contract E05 (Kubernetes runtime, flow, log and
+audit evidence) implements: the collector decision, the sensor record
+format and its compatibility rules, custody, credentials, coverage and the
+node agent. It is amended only with a dated entry in
+[section 13](#13-amendments). What is built and how far each part is
+qualified is reported by the qualification report
+`docs/qualification/e05-kubernetes-sensors.md`; a section here is a
+contract, not a claim that it is qualified.
+
+The product loop is unchanged. Sensors observe workload consequences and
+control-plane activity outside the application's containers; the platform
+makes that evidence durable, reports coverage and escalates; an external
+agent investigates through the public HTTP and MCP interfaces and acts
+under standing grants; the platform enforces grant, target, impact, age,
+ownership and citation limits. Collectors load observation policies only.
+E05 adds no model, prompt or agent runtime, and no response path inside a
+collector. Full Kubernetes product installation, the cloud edge, the
+operator console and workload containment are E06.
+
+## 1. Planes and what each proves
+
+| Plane | Records | Proves | Does not prove |
+| --- | --- | --- | --- |
+| process | `process_exec`, `process_exit` | an exec of an image by a process lifetime (exec identity) in a container, its parent, its exit | which HTTP request (if any) caused it; exact argv when the source reports them lossily |
+| file | `file_access` | a named operation attempted by a process and, when the hook reports it, its result | file contents; that a command line naming a file accessed it |
+| flow | `socket_event` | a socket-layer connect attempt, accept, state change or close, with the addresses the socket held | the pod that answered a Service address; payload; data movement |
+| log | `log_fragment`, `log_record` | the exact bytes a container wrote to its CRI log file, in order, with stream and partial/full markers | anything about lines rotated away or deleted before collection (reported as gaps) |
+| audit | `k8s_audit` | the API server's statement of a request and its stage | the commands run inside an exec session; that a credential was stolen |
+| inventory | `inventory_revision` | an observed revision of a pod, node or namespace's identity and lifetime fields | full specifications (never collected) |
+
+`sensor_gap` and `sensor_heartbeat` belong to the plane they name and carry
+loss and coverage statements.
+
+## 2. Environment and collector decision (KS-01)
+
+### 2.1 Reference engineering profile
+
+| Input | Pinned value (2026-10-29) |
+| --- | --- |
+| Architecture, OS | Linux/amd64 |
+| Kubernetes | 1.36.4 (kind node image `kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed`, kind v0.33.0) |
+| Runtime, cgroups | containerd 2.3.4, cgroup v2 |
+| Node kernel | 6.8.0-138-generic with BTF (`/sys/kernel/btf/vmlinux`) |
+| Conventional dataplane | kindnet with kube-proxy in iptables mode |
+| eBPF dataplane | Cilium v1.20.4 (`quay.io/cilium/cilium@sha256:20fe92e4c86641233a450098c158d2d29085f3419931ab6bf681d2485dedf16e`), kube-proxy replacement |
+| Kernel collector | Tetragon v1.7.1 (`quay.io/cilium/tetragon@sha256:afc9458ba4bc3f2795da3df6b03d88ce50e175ac3903027de8036e2046b84a02`, chart `tetragon-1.7.1.tgz` sha256 `79ec0f7d35b6fcad99ca317348deac136c00b674430c28be17aa818d2015c632`) |
+
+The fixtures are kind clusters on a native Linux host: real kernel, real
+kubelet/containerd, shared kernel between nodes. All nodes of one host
+report the same `boot_id`, so separate-kernel claims (node reboot, kernel
+isolation) are not qualified by them. The first cloud reference is EKS EC2
+with the VPC CNI (KS-18).
+
+### 2.2 Candidates and decision
+
+| Candidate | Process | File | Flow | Loss signal | Licensing | Disposition |
+| --- | --- | --- | --- | --- | --- | --- |
+| Tetragon v1.7.1 (separate program, observation-only TracingPolicies) | kernel exec/exit for short processes, re-exec and orphans, parent exec IDs, exit status | kprobes with return values separate attempt from result (`do_sys_openat2` returned −13 for a refused open); kernel-resolved paths from `security_file_permission` | `tcp_connect` / `tcp_close` / `inet_csk_accept` kprobes and `sock/inet_sock_set_state`; addresses as the socket held them (a Service VIP, before NAT) | Prometheus counters for ring-buffer and export loss | Go user space Apache-2.0; BPF programs `(GPL-2.0-only OR BSD-2-Clause)` with a "Dual BSD/GPL" license section; image based on Alpine 3.24.1 (file inventory in the dependency record) | **Selected** for the process, file and flow planes, subject to the license inventory and the remaining live checks in the qualification report |
+| Netlink process connector + `/proc` | exec/exit without arguments for short processes (racy `/proc` reads) | none | none | `ENOBUFS` only | own code | Rejected: loses the arguments and lifetimes the contract requires |
+| fanotify | none | completed opens only (refused opens never notify) | none | queue overflow event | own code | Rejected for the minimum catalog |
+| Own eBPF programs | exact argv bytes possible | yes | yes | own maps | a new Drost probe needs a deliberate GPL-compatible license decision | Deferred: a material proposal to the lead if exact argv becomes required |
+| Hubble (Cilium) | — | — | datapath flows with verdicts on Cilium only | Hubble lost-events | Apache-2.0 | Optional second flow adapter for the Cilium fixture; never a CNI migration |
+
+Prototype findings that bind the adapter (records retained in the
+qualification workspace):
+
+- **Arguments are lossy.** Tetragon joins arguments with spaces, quotes
+  only arguments containing a space and does not escape quotes; invalid
+  UTF-8 becomes U+FFFD. Records say `argv_form: collector_joined_lossy`
+  and the projection states `arguments_not_exact`. Exact argv is not
+  available from this source.
+- **Runtime helpers are in the pod.** `runc init` (`/proc/self/fd/N
+  init`) and OCI hooks run in the container's cgroup before the workload.
+  They are recorded with `runtime_helper: true`, never as workload
+  activity.
+- **Rename is not seen by open/permission hooks.** File replacement needs
+  its own hook (`security_path_rename`), part of the file catalog.
+- **A failed connect has no close.** `tcp_close` did not fire for a
+  connect that timed out; connection outcomes come from
+  `inet_sock_set_state`.
+- **Socket addresses are pre-NAT.** A connect to a Service records the
+  Service address; which pod answered is not observed.
+
+Collector policy is operator-owned. Sentry ships observation policies
+only: no `matchActions` with `Sigkill`, `Override`, `Signal` or
+`NotifyEnforcer`. An agent cannot submit a collector policy; the platform
+has no route for it. A customer's existing Tetragon with its own policies
+is reported, never modified; Sentry needs a separately scoped
+installation or a compatible export it can read.
+
+### 2.3 Deferred and restricted
+
+Windows, CRI-O, sandboxed runtimes, native ARM nodes, EKS Fargate and GKE
+Autopilot do not inherit standard-node support. IPv6 and UDP flows are
+unqualified until tested. Packet capture is not a sensor plane.
+
+## 3. Sensor records (`drost.sentry.sensor-record.v1`)
+
+### 3.1 Identity
+
+A sensor record has the ordinary evidence identity (installation, target,
+producer, epoch, sequence) and evidence ID `ev1_…`. Within it:
+
+| Field | Meaning |
+| --- | --- |
+| `scope.cluster` | the cluster incarnation `kc_` + SHA-256(domain, CA fingerprint, kube-system namespace UID)[:16]. Recreating a cluster under the same name, context or URL changes it |
+| `scope.node_uid`, `boot_id` | the Kubernetes node object's UID and the boot it was observed in; nested nodes share a boot ID and are still distinct by UID |
+| `workload` | `observed`, `metadata_derived` or `unresolved` (with a reason); pod UID, container instance (runtime ID) and restart count are the identity, names are informational as of the record's time |
+| `source.native_id` | the source's own event identity, kept across retries and replays |
+| `source.policy_revision` | the digest of the observation policy in force |
+| process `exec_id` | the source's process-lifetime identity on that node and boot; a PID is never an identity |
+
+### 3.2 Clocks
+
+`occurred_at` (in `occurred_clock`: `node_realtime`, `apiserver`,
+`provider` or `unknown`), `exported_at`, `provider_available_at`,
+`observed_at` (the earliest Sentry-controlled collection point: the
+adapter reading the source, never a time assigned after batching) and
+`sealed_at` (the local spool seal) are kept separately. The platform adds
+`local_durable_at` and archive custody. A source clock more than 2 s ahead
+of observation is stated as `source_clock_ahead_of_observation`; nothing is
+rewritten.
+
+### 3.3 Bytes
+
+Source bytes are exact base64 fields of the sealed record: argv and cwd,
+non-UTF-8 binary and file paths, CRI log content, original audit lines.
+They are raw evidence (`evidence.raw_read`, audited) and never part of a
+projection. A CRI line longer than 64 KiB is carried as consecutive chunks
+of one line with a whole-line digest on the last chunk; a derived
+`log_record` cites its fragments by evidence ID and carries only their
+length and digest.
+
+### 3.4 Validation
+
+A record carries exactly the section of its kind; node planes name their
+node and state their workload attribution (resolved or not); audit is
+cluster-scoped; times are ordered; refused and error file results carry an
+errno. The platform also holds each record to its producer's registered
+source (section 6).
+
+## 4. Versioning and compatibility
+
+- Sensor records are a separate format with separate projections
+  (`sensor-observation.v1`), raw documents (`sensor-raw-evidence.v1`) and
+  routes under `/v1/sensor/` and `/v1/sensor-producer/`. No producer-record,
+  observation or query enum changes meaning.
+- Journal: `sensor.recorded`, `sensor.coverage_changed` and
+  `sensor.custody_changed` are opt-in. A read without a `types` filter
+  returns E01–E04 types only, so an existing client never meets a sensor
+  evidence ID through the journal. Incidents built on sensor evidence cite
+  it by evidence ID (E05 KS-11).
+- HTTP-record routes (`/v1/observations/{id}`, raw access, bodies,
+  custody, features) answer `409 sensor_evidence` for a sensor record
+  instead of misreading it.
+- The `sensor` role and the `sensor_evidence` and `sensor_scope_violation`
+  codes are additions. The published `producer-batch.v1` schema now
+  describes inline blob data as the base64 string the wire always carried
+  (a generator correction; runtime decoding never used that schema).
+
+## 5. Custody
+
+Sensor records share the record catalog, envelope sealing, producer epochs
+and sequences, the journal, archive custody (segments, manifests,
+commitment, eviction, cold reads), preservation, backups and retention
+with producer records. Their projection, time index (`sensor_by_time`) and
+lookup indexes (node, pod, container, exec, audit) are their own, so HTTP
+queries and impact baselines never scan them. Retention plans over both
+record indexes with a separate cursor and frontier per index; existing
+cursors keep their keys. Derived expiry removes a sensor record's
+projection and indexes and leaves the ordinary tombstone. Producer-record
+reads refuse a sensor envelope.
+
+## 6. Producer plane and credentials
+
+A sensor principal (`role: sensor`, token prefix `sst_sns_`) is bound to
+one target and producer name, like a gateway producer, but can use only
+`/v1/sensor-producer/` routes: epochs, state, its own source and record
+batches. It cannot read evidence, assess, preview or act.
+
+A sensor source (`/v1/admin/sensor-sources`, admin) registers what that
+producer may submit: the cluster incarnation, the node (for node planes)
+and the record kinds. Records naming another cluster, node, kind or plane
+are rejected with `sensor_scope_violation`. Producer and sensor names are
+exclusive per target, because they share one evidence identity space, and
+a source's bounds cannot change once registered.
+
+Node credentials are issued per node. The planned enrollment (KS-04/KS-14)
+lets a node agent exchange its pod's projected service-account token
+(audience `drost-sentry`, bound to the pod and naming its node) for the
+sensor credentials of its own node, verified against the cluster's
+service-account issuer keys registered by the operator. A node agent
+therefore never holds another node's credential.
+
+## 7. Coverage
+
+Coverage is per target, source (node) and plane, derived from committed
+evidence only:
+
+| State | Meaning |
+| --- | --- |
+| `verified` | the source reports the plane available and an induced probe was observed end to end within 10 minutes |
+| `available` | the source reports the plane available; no recent probe |
+| `degraded` | the source reports degradation, or events were lost in the last heartbeat interval |
+| `stale` | no heartbeat for 30 s (heartbeat interval 10 s) |
+| `unavailable` / `unsupported` | as the source reports, with its reason |
+| `not_configured` | the source is registered for the plane but never reported |
+
+Losses accumulate from the source's counters within a counter epoch; a new
+epoch (restart, reset) starts a new baseline and is never read as negative
+loss. A gap record adds its exact count or marks the loss uncertain. A
+bounded history of intervals is kept per plane. HTTP capture coverage is
+independent (`/v1/health`). Stopping one source changes only that
+source's planes.
+
+## 8. Node agent (`sentry-sensor`)
+
+One agent per node (DaemonSet), outside the application's containers:
+
+- **Sources**: the Tetragon JSON export file (process, file, flow); CRI log
+  files under `/var/log/pods` for pods of configured targets; the API
+  server audit log (a control-plane component) or the CloudWatch adapter
+  (EKS); a node-scoped Kubernetes list/watch for pods and the node.
+- **Followers** checkpoint file generation (device, inode, container
+  instance) and offset in the same local transaction that seals the
+  records they produced, drain a renamed generation before switching,
+  recover retained unread generations after a restart and report
+  truncation, deletion and unread rotated generations as gaps.
+- **Spool**: an encrypted local spool (bbolt, sealed records) with a byte
+  quota, per-target epochs and sequences, deleted only after the platform
+  acknowledges a durable commit. When it is full, sources pause (backlog);
+  data a source discards meanwhile is a gap.
+- **Attribution**: container ID → pod lifetime from inventory valid at the
+  record's time; records waiting for metadata are held in a bounded
+  encrypted buffer and published only under an established target
+  binding; expiry produces an `attribution_expired` gap, never a default
+  target.
+- **Target binding**: a target names its namespaces (and optionally pod
+  selectors) by revision; records of other namespaces are not published to
+  it.
+- **Heartbeats and probes**: every 10 s per target and plane; probes
+  induce a known event from the agent's own container (exec, file, socket,
+  log line) to verify the pipeline on that node.
+
+## 9. Source semantics
+
+- **Process**: `kernel_event` acquisition for exec/exit; `procfs_scan` (a
+  process present when the collector started) is not an exec event. Exit
+  status 0 is omitted by the source's encoding and recorded as 0 with the
+  outcome known.
+- **File**: minimum catalog — `open` (process-supplied path, return value),
+  `permission_check` (kernel path, requested access, result), `rename`.
+  Scoped by observation policy to configured paths; contents never
+  collected.
+- **Flow**: `socket_pre_nat` address view on both dataplanes; Cilium
+  datapath verdicts, if added, are a separate semantics.
+- **Logs**: CRI `timestamp stream tag message`; malformed lines kept whole
+  with stream `unknown`.
+- **Audit**: audit ID and stage kept; transport repeats deduplicated by
+  (audit ID, stage); request URI, user agent and request/response objects
+  are raw only. Default policy is metadata-level and never records Secret
+  bodies.
+
+## 10. Performance envelope
+
+Frozen from the E05 qualification method: two workers; 100 process/flow
+metadata events per second per worker plus 256 KiB/s CRI bytes per worker
+for 10 minutes; reference budget 4 vCPU / 8 GiB per worker and for the
+receiver. Objectives: p95 producer-observed → locally durable ≤ 500 ms;
+p95 producer-observed → escalation ≤ 2 s; p95 occurrence → escalation
+≤ 2.5 s for local process, file, flow and completed-log fixtures; a
+1,000-event burst per worker settles within 10 s or is recorded as a
+failed objective. EKS audit delivery is measured separately and is not
+held to these objectives.
+
+## 11. Authority
+
+Sensor credentials submit records only. Observation policy belongs to the
+operator. Existing gateway actions remain the only actions; a sensor
+signal is evidence an external agent may cite under its standing grant,
+subject to the platform's age, durability, impact and ownership checks.
+Historic or unknown-time sensor evidence cannot satisfy a fresh-evidence
+requirement.
+
+## 12. Open items
+
+Tracked in the qualification report: the Cilium fixture, flow tracepoint
+and rename hook qualification, enrollment, the CloudWatch adapter (KS-10,
+actual AWS proof is KS-18), the full license inventory of the collector
+image, and separate-kernel node qualification.
+
+## 13. Amendments
+
+None yet.
