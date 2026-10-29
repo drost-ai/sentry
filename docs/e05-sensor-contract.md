@@ -285,7 +285,21 @@ verifies the audit plane, and probe entries are never published.
   non-blocking accept that finds no connection returns no socket
   (`AF_UNSPEC`) and is not an event.
 - **Logs**: CRI `timestamp stream tag message`; malformed lines kept whole
-  with stream `unknown`.
+  with stream `unknown`. Each physical line is one `log_fragment` (a line
+  longer than 64 KiB arrives in chunks; the last carries the digest of the
+  whole line) with its file generation, offset and length; content is raw
+  only and never projected. containerd splits a long line into `P`
+  fragments of 16 KiB and a closing `F`; such a sequence becomes one
+  derived `log_record` citing its fragments' evidence IDs, with the
+  message's length and digest (sealed in the same local transaction as the
+  fragments and the file cursor, so a crash cannot strand or repeat it); a
+  single `F` line is its own message. Files are found from the inventory
+  (`<root>/<namespace>_<pod>_<uid>/<container>/<restart>.log`, names
+  checked against the Kubernetes grammars), never from log content, and
+  attributed to that container instance; kubelet's rotated generations
+  (`<restart>.log.<YYYYMMDD-HHMMSS>[.gz]`) are drained and recovered by the
+  follower. The log plane's probe is a line the agent writes to its own
+  container log, read back through the runtime's file.
 - **Audit**: audit ID and stage kept; transport repeats deduplicated by
   (audit ID, stage); request URI, user agent and request/response objects
   are raw only. Default policy is metadata-level and never records Secret

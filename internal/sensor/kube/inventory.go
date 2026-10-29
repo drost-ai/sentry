@@ -310,3 +310,25 @@ func (cl *ContainerLife) Workload(attribution string) *contract.WorkloadRef {
 		ContainerID: cl.ContainerID, ContainerName: cl.ContainerName, RestartCount: &restart, Owner: cl.Owner}
 	return w
 }
+
+// Containers returns the known container instances (live and retained),
+// ordered by pod UID, container name and restart count.
+func (inv *Inventory) Containers() []ContainerLife {
+	inv.mu.RLock()
+	defer inv.mu.RUnlock()
+	out := make([]ContainerLife, 0, len(inv.byContainer))
+	for _, cl := range inv.byContainer {
+		out = append(out, *cl)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.PodUID != b.PodUID {
+			return a.PodUID < b.PodUID
+		}
+		if a.ContainerName != b.ContainerName {
+			return a.ContainerName < b.ContainerName
+		}
+		return a.RestartCount < b.RestartCount
+	})
+	return out
+}

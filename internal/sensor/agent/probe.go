@@ -77,6 +77,11 @@ func (a *Agent) probes(ctx context.Context) {
 				c.Close()
 			}
 		}
+		if a.cfg.CRI != nil && a.selfPodUID != "" {
+			// The log probe: a line of the agent's own container log, read
+			// back through the runtime's log file.
+			a.log.Info(ProbeArg + " " + a.probeNonce)
+		}
 		select {
 		case <-ctx.Done():
 			return

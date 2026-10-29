@@ -1,0 +1,233 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"time"
+
+	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/sensor/cri"
+	"github.com/drost-ai/sentry/internal/sensor/follow"
+	"github.com/drost-ai/sentry/internal/sensor/kube"
+	"github.com/drost-ai/sentry/internal/sensor/spool"
+	"github.com/drost-ai/sentry/internal/version"
+)
+
+// criCursor is a container log file's durable position: the follower
+// checkpoint, the physical line in progress and the open partial
+// sequences, committed with the records they produced.
+type criCursor struct {
+	Checkpoint follow.Checkpoint `json:"checkpoint"`
+	Line       cri.LineState     `json:"line"`
+	Chains     cri.Chains        `json:"chains,omitempty"`
+}
+
+// criFile is one followed container log file (one container instance).
+type criFile struct {
+	path, cursor string
+	life         kube.ContainerLife
+	self         bool // the agent's own log, followed only for its probe
+	f            *follow.Follower
+	line         cri.LineState
+	chains       cri.Chains
+	idleSince    time.Time
+}
+
+// criIdleClose is how long a followed file may be missing (its pod gone)
+// before the follower is closed.
+const criIdleClose = 2 * time.Minute
+
+// followCRI follows the container logs of the node's containers in bound
+// namespaces: their paths come from the inventory (pod, UID, container
+// name and restart count), never from log content. Each file's records,
+// derived partial-sequence records and cursor commit together.
+func (a *Agent) followCRI(ctx context.Context) {
+	files := map[string]*criFile{}
+	defer func() {
+		for _, cf := range files {
+			if cf.f != nil {
+				cf.f.Close()
+			}
+		}
+	}()
+	root := a.cfg.CRI.PodLogRoot
+	for ctx.Err() == nil {
+		if _, err := os.Stat(root); err != nil {
+			a.setLogSource(contract.SourceUnavailable, "container log root unreadable: "+err.Error())
+			sleepCtx(ctx, time.Second)
+			continue
+		}
+		a.setLogSource(contract.SourceAvailable, "")
+		a.discoverCRI(files)
+		progress := false
+		for key, cf := range files {
+			n, err := a.readCRI(ctx, cf)
+			if err != nil {
+				// Reopen from the committed cursor on the next pass.
+				a.log.Error("container log read failed", "path", cf.path, "error", err.Error())
+				if cf.f != nil {
+					cf.f.Close()
+				}
+				delete(files, key)
+				continue
+			}
+			progress = progress || n > 0
+			if n == 0 && cf.idle(a.clock()) {
+				cf.f.Close()
+				delete(files, key)
+			}
+		}
+		if !progress {
+			sleepCtx(ctx, 200*time.Millisecond)
+		}
+	}
+}
+
+func (a *Agent) setLogSource(state, why string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.sourceState[contract.PlaneLog], a.sourceWhy[contract.PlaneLog] = state, why
+}
+
+// idle reports whether the file has been missing for criIdleClose.
+func (cf *criFile) idle(now time.Time) bool {
+	if _, err := os.Stat(cf.path); err == nil {
+		cf.idleSince = time.Time{}
+		return false
+	}
+	if cf.idleSince.IsZero() {
+		cf.idleSince = now
+	}
+	return now.Sub(cf.idleSince) > criIdleClose
+}
+
+// discoverCRI opens followers for container instances of bound namespaces
+// (and the agent's own container, for its probe) whose log file exists.
+func (a *Agent) discoverCRI(files map[string]*criFile) {
+	for _, cl := range a.inv.Containers() {
+		self := cl.PodUID == a.selfPodUID && a.selfPodUID != ""
+		if !self && len(a.targetsFor(cl.Namespace, contract.PlaneLog)) == 0 {
+			continue
+		}
+		path, err := cri.LogPath(a.cfg.CRI.PodLogRoot, cl.Namespace, cl.PodName, cl.PodUID, cl.ContainerName, cl.RestartCount)
+		if err != nil {
+			continue
+		}
+		if _, ok := files[path]; ok {
+			continue
+		}
+		if _, err := os.Stat(path); err != nil {
+			continue
+		}
+		cf := &criFile{path: path, cursor: "cri:" + cl.PodUID + "/" + cl.ContainerName + "/" + fmt.Sprint(cl.RestartCount), life: cl, self: self, chains: cri.Chains{}}
+		var cp *follow.Checkpoint
+		if raw := a.sp.Cursor(cf.cursor); raw != nil {
+			var c criCursor
+			if json.Unmarshal(raw, &c) == nil {
+				cp, cf.line = &c.Checkpoint, c.Line
+				if c.Chains != nil {
+					cf.chains = c.Chains
+				}
+			}
+		}
+		f, err := follow.Open(follow.Options{Path: path, Siblings: cri.Siblings, MaxLine: contract.MaxLogChunk, Grace: 2 * time.Second}, cp, true)
+		if err != nil {
+			now := a.clock()
+			a.noteGap(contract.PlaneLog, contract.GapSourceUnavailable, now, now, 0, false, "container log unreadable: "+err.Error())
+			continue
+		}
+		cf.f = f
+		files[path] = cf
+	}
+}
+
+// readCRI reads and commits one batch of a file; it returns the lines read.
+func (a *Agent) readCRI(ctx context.Context, cf *criFile) (int, error) {
+	lines, cp, err := cf.f.Read(256)
+	for _, g := range cf.f.Gaps() {
+		if !cf.self {
+			a.noteGap(contract.PlaneLog, g.Reason, g.At, g.At, 0, false, "container log "+cf.path+": "+g.Detail)
+		}
+	}
+	if err != nil || len(lines) == 0 {
+		return 0, err
+	}
+	observed := a.clock()
+	line := cf.line
+	var recs []*contract.SensorRecord
+	var targets []*target
+	for _, l := range lines {
+		frag, err := line.Fragment(l)
+		if err != nil {
+			return 0, err
+		}
+		if cf.self {
+			if bytes.Contains(frag.Content, []byte(ProbeArg+" "+a.probeNonce)) {
+				a.mu.Lock()
+				if observed.After(a.stats[contract.PlaneLog].probeAt) {
+					a.stats[contract.PlaneLog].probeAt = observed
+				}
+				a.mu.Unlock()
+			}
+			continue
+		}
+		frag.File = contract.LogFileRef{Path: l.Path, Device: l.Dev, Inode: l.Inode, Generation: l.Generation, Offset: l.Start, Length: l.End - l.Start}
+		for _, t := range a.targetsFor(cf.life.Namespace, contract.PlaneLog) {
+			f := frag
+			clock := contract.ClockNodeRealtime
+			if f.Timestamp == nil {
+				clock = contract.ClockUnknown
+			}
+			r := a.base(t, contract.SensorLogFragment, observed, f.Timestamp, clock)
+			r.Source.Collector, r.Source.CollectorVersion, r.Source.Hook = "sentry-cri", version.Version, "cri_log:kubelet"
+			r.Source.NativeID = fmt.Sprintf("%s:%d:%d", l.Generation, l.Start, l.Chunk)
+			r.Workload = cf.life.Workload(contract.AttributionMetadata)
+			r.LogFrag = &f
+			recs = append(recs, r)
+			targets = append(targets, t)
+		}
+	}
+	// Derive may run more than once (a full spool is retried): each run
+	// starts from the committed chains; the last run's result is the one
+	// committed.
+	var chains cri.Chains
+	derive := func(ids []contract.EvidenceIdentity) ([]*contract.SensorRecord, map[string][]byte, error) {
+		chains = cf.chains.Clone()
+		var derived []*contract.SensorRecord
+		for i, r := range recs {
+			lr, err := chains.Add(targets[i].cfg.Target, r.LogFrag, ids[i].EvidenceID())
+			if err != nil || lr == nil {
+				if err != nil {
+					return nil, nil, err
+				}
+				continue
+			}
+			last := lr.LastAt
+			d := a.base(targets[i], contract.SensorLogRecord, observed, &last, contract.ClockNodeRealtime)
+			d.Source.Collector, d.Source.CollectorVersion, d.Source.Hook = "sentry-cri", version.Version, "cri_log:partial_join"
+			d.Source.NativeID = "join:" + lr.Fragments[len(lr.Fragments)-1]
+			d.Workload = r.Workload
+			d.LogRecord = lr
+			if !lr.Complete {
+				d.Completeness = contract.Completeness{Status: contract.CompletenessIncomplete, Reasons: []string{"partial_sequence_split_at_256_fragments"}}
+			}
+			derived = append(derived, d)
+		}
+		raw, err := json.Marshal(criCursor{Checkpoint: cp, Line: line, Chains: chains})
+		return derived, map[string][]byte{cf.cursor: raw}, err
+	}
+	if err := a.commit(ctx, recs, spool.Changes{Derive: derive}); err != nil {
+		return 0, err
+	}
+	cf.line, cf.chains = line, chains
+	if n := len(recs); n > 0 {
+		a.mu.Lock()
+		a.stats[contract.PlaneLog].events += uint64(len(lines))
+		a.stats[contract.PlaneLog].lastEvent = observed
+		a.mu.Unlock()
+	}
+	return len(lines), nil
+}

@@ -70,6 +70,7 @@ type Agent struct {
 	sourceWhy      map[string]string
 	probeNonce     string
 	probePort      int
+	selfPodUID     string // the agent's own pod (downward API), for the log probe
 	gaps           []gapNote
 }
 
@@ -89,6 +90,9 @@ func New(ctx context.Context, cfg *Config, kc *kube.Client, log *slog.Logger) (*
 		a.stats[p] = &planeStats{}
 	}
 	if cfg.Scope != ScopeCluster {
+		if uid := os.Getenv("POD_UID"); contract.ValidKubeUID(uid) {
+			a.selfPodUID = uid
+		}
 		var node kube.Node
 		if err := kc.Get(ctx, "/api/v1/nodes/"+cfg.NodeName, &node); err != nil {
 			return nil, fmt.Errorf("node %s: %w", cfg.NodeName, err)
@@ -193,6 +197,9 @@ func (a *Agent) Run(ctx context.Context) error {
 		run(a.resolvePending)
 		run(a.scrapeCollector)
 		run(a.probes)
+	}
+	if a.cfg.CRI != nil {
+		run(a.followCRI)
 	}
 	if a.cfg.Audit != nil {
 		run(a.followAudit)

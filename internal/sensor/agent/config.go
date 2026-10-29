@@ -176,6 +176,8 @@ func (c *Config) Validate() error {
 		return errors.New("the audit log is read by a cluster-scoped agent (scope: cluster)")
 	case c.Scope != ScopeCluster && c.NodeName == "":
 		return errors.New("node_name is required (or NODE_NAME from the downward API)")
+	case c.CRI != nil && c.CRI.PodLogRoot == "":
+		return errors.New("cri.pod_log_root is required (normally /var/log/pods)")
 	case c.StateDir == "" || c.SpoolKeyFile == "":
 		return errors.New("state_dir and spool_key_file are required")
 	case len(c.Targets) == 0:

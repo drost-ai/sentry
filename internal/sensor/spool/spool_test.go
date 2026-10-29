@@ -159,3 +159,41 @@ func TestPendingEventsCommitWithTheCursorAndResolve(t *testing.T) {
 		t.Fatal("byte accounting did not follow the resolution")
 	}
 }
+
+// Derived records (a log record citing its fragments) are sealed in the
+// fragments' transaction, after them, with cursors naming their
+// identities; a failing derivation writes nothing.
+func TestDerivedRecordsCommitWithTheirSources(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "spool")
+	s := openSpool(t, dir, 0)
+	defer s.Close()
+	derive := func(ids []contract.EvidenceIdentity) ([]*contract.SensorRecord, map[string][]byte, error) {
+		d := exec("shop", ids[0].EvidenceID()+"+"+ids[1].EvidenceID())
+		return []*contract.SensorRecord{d}, map[string][]byte{"cri": []byte(ids[1].EvidenceID())}, nil
+	}
+	ids, err := s.CommitChanges([]*contract.SensorRecord{exec("shop", "p"), exec("shop", "f")}, Changes{Cursors: map[string][]byte{"cri": []byte("before"), "other": []byte("kept")}, Derive: derive})
+	if err != nil || len(ids) != 2 {
+		t.Fatalf("commit %v %v", ids, err)
+	}
+	p, _ := s.PendingWindow("shop", 10, 1<<20)
+	var d contract.SensorRecord
+	json.Unmarshal(p[2].Record, &d)
+	if len(p) != 3 || d.Identity.Sequence != 3 || string(d.Exec.Argv) != ids[0].EvidenceID()+"+"+ids[1].EvidenceID() {
+		t.Fatalf("derived record %d %+v", len(p), d.Identity)
+	}
+	if string(s.Cursor("cri")) != ids[1].EvidenceID() || string(s.Cursor("other")) != "kept" {
+		t.Fatalf("cursors %q %q", s.Cursor("cri"), s.Cursor("other"))
+	}
+	fail := func([]contract.EvidenceIdentity) ([]*contract.SensorRecord, map[string][]byte, error) {
+		return nil, nil, errors.New("no")
+	}
+	if _, err := s.CommitChanges([]*contract.SensorRecord{exec("shop", "x")}, Changes{Cursors: map[string][]byte{"cri": []byte("after")}, Derive: fail}); err == nil {
+		t.Fatal("a failing derivation committed")
+	}
+	if p, _ := s.PendingWindow("shop", 10, 1<<20); len(p) != 3 || string(s.Cursor("cri")) != ids[1].EvidenceID() {
+		t.Fatal("a failing derivation wrote records or cursors")
+	}
+	if more, _ := s.Commit([]*contract.SensorRecord{exec("shop", "y")}, nil); more[0].Sequence != 4 {
+		t.Fatalf("sequence after a failed derivation: %d", more[0].Sequence)
+	}
+}

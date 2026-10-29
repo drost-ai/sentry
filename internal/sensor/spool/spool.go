@@ -170,6 +170,12 @@ type Changes struct {
 	Cursors        map[string][]byte
 	PendingAdd     map[string][]byte // key -> plaintext event
 	PendingResolve []string          // keys published or reported lost
+	// Derive, when set, is called once the batch's identities are
+	// assigned: it returns records that cite them (a log record citing
+	// its fragments) and cursor updates that may name them; both are
+	// sealed in the same transaction, after the batch, overriding Cursors
+	// key by key.
+	Derive func(ids []contract.EvidenceIdentity) ([]*contract.SensorRecord, map[string][]byte, error)
 }
 
 // Commit seals records (each assigned the next sequence of its target's
@@ -183,7 +189,10 @@ func (s *Spool) Commit(recs []*contract.SensorRecord, cursors map[string][]byte)
 // CommitChanges is Commit with pending-event changes in the same
 // transaction.
 func (s *Spool) CommitChanges(recs []*contract.SensorRecord, ch Changes) ([]contract.EvidenceIdentity, error) {
-	cursors := ch.Cursors
+	cursors := map[string][]byte{}
+	for k, v := range ch.Cursors {
+		cursors[k] = v
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.clock().UTC()
@@ -196,7 +205,12 @@ func (s *Spool) CommitChanges(recs []*contract.SensorRecord, ch Changes) ([]cont
 	var out []sealed
 	var added int64
 	next := map[string]uint64{}
-	for i, rec := range recs {
+	all := recs
+	if ch.Derive != nil {
+		all = append([]*contract.SensorRecord(nil), recs...)
+	}
+	for i := 0; i < len(all); i++ {
+		rec := all[i]
 		target := rec.Identity.Target
 		m := s.meta.Targets[target]
 		producer := s.opts.Producers[target]
@@ -233,7 +247,28 @@ func (s *Spool) CommitChanges(recs []*contract.SensorRecord, ch Changes) ([]cont
 		}
 		added += int64(len(data))
 		out = append(out, sealed{target, seq, data})
-		ids[i] = rec.Identity
+		if i < len(recs) {
+			ids[i] = rec.Identity
+		}
+		if i == len(recs)-1 && ch.Derive != nil {
+			derived, dc, err := ch.Derive(ids)
+			if err != nil {
+				return nil, err
+			}
+			all = append(all, derived...)
+			for k, v := range dc {
+				cursors[k] = v
+			}
+		}
+	}
+	if len(recs) == 0 && ch.Derive != nil {
+		derived, dc, err := ch.Derive(nil)
+		if err != nil || len(derived) > 0 {
+			return nil, errors.Join(err, errors.New("sensor spool: derived records need a batch to derive from"))
+		}
+		for k, v := range dc {
+			cursors[k] = v
+		}
 	}
 	pending := map[string][]byte{}
 	for k, v := range ch.PendingAdd {
