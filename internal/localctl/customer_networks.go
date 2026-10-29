@@ -45,11 +45,12 @@ func (p *Profile) ownerLabels(n installationNetwork) [][2]string {
 
 // dockerNetwork is what docker network inspect reports about a network.
 type dockerNetwork struct {
-	ID     string            `json:"Id"`
-	Name   string            `json:"Name"`
-	Driver string            `json:"Driver"`
-	Labels map[string]string `json:"Labels"`
-	IPAM   struct {
+	ID      string            `json:"Id"`
+	Name    string            `json:"Name"`
+	Driver  string            `json:"Driver"`
+	Labels  map[string]string `json:"Labels"`
+	Options map[string]string `json:"Options"`
+	IPAM    struct {
 		Config []struct {
 			Subnet string `json:"Subnet"`
 		} `json:"Config"`
@@ -96,6 +97,27 @@ func (p *Profile) notOwned(n installationNetwork, d *dockerNetwork, recorded str
 		return fmt.Sprintf("it is network %s, not %s, which this installation created or adopted", shortID(d.ID), shortID(recorded))
 	}
 	return ""
+}
+
+// validateNetwork checks ownership and configuration before reuse or a
+// route exemption for this installation's existing edge network.
+func (p *Profile) validateNetwork(n installationNetwork, d *dockerNetwork, recorded string) error {
+	if why := p.notOwned(n, d, recorded); why != "" {
+		return fmt.Errorf("network %s exists and is not this installation's: %s. It was left unchanged and nothing was started; remove it if nothing uses it, or choose another installation name", n.name, why)
+	}
+	if d.Driver != "bridge" {
+		return fmt.Errorf("network %s exists with driver %q, not bridge; remove the installation (drostctl install remove) and prepare again", n.name, d.Driver)
+	}
+	if n.subnet != "" {
+		var have []string
+		for _, c := range d.IPAM.Config {
+			have = append(have, c.Subnet)
+		}
+		if len(have) != 1 || have[0] != n.subnet {
+			return fmt.Errorf("network %s exists with subnet %v, the profile names %s; remove the installation (drostctl install remove) before changing front_door.subnet", n.name, have, n.subnet)
+		}
+	}
+	return nil
 }
 
 func shortID(id string) string {
@@ -165,20 +187,8 @@ func (p *Profile) ensureNetworks() (string, error) {
 		if d == nil {
 			continue
 		}
-		if why := p.notOwned(n, d, ids[n.name]); why != "" {
-			return "", fmt.Errorf("network %s exists and is not this installation's: %s. It was left unchanged and nothing was started; remove it if nothing uses it, or choose another installation name", n.name, why)
-		}
-		if d.Driver != "bridge" {
-			return "", fmt.Errorf("network %s exists with driver %q, not bridge; remove the installation (drostctl install remove) and prepare again", n.name, d.Driver)
-		}
-		if n.subnet != "" {
-			var have []string
-			for _, c := range d.IPAM.Config {
-				have = append(have, c.Subnet)
-			}
-			if len(have) != 1 || have[0] != n.subnet {
-				return "", fmt.Errorf("network %s exists with subnet %v, the profile names %s; remove the installation (drostctl install remove) before changing front_door.subnet", n.name, have, n.subnet)
-			}
+		if err := p.validateNetwork(n, d, ids[n.name]); err != nil {
+			return "", err
 		}
 		found[i] = d
 	}

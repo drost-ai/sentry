@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -60,6 +61,13 @@ func (f *fakeNetworks) run(args ...string) ([]byte, error) {
 		return []byte(msg), errors.New("exit status 1")
 	}
 	switch args[1] {
+	case "ls":
+		var names []string
+		for name := range f.byName {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		return []byte(strings.Join(names, "\n")), nil
 	case "inspect":
 		d, ok := f.byName[name]
 		if !ok {
@@ -297,8 +305,8 @@ func TestRemovalDeletesOnlyOwnedNetworksByID(t *testing.T) {
 // The edge subnet must not overlap a route of the host: the routing table
 // of the Docker-in-Docker engine where an edge subnet on the engine's own
 // uplink (172.17.0.0/16 on eth0) left the platform unreachable, and the
-// qualification VM's. Default routes and Docker's bridges, this
-// installation's edge network among them, do not count.
+// qualification VM's. Without verified metadata, all non-default routes
+// count, including interfaces whose names look like Docker's.
 func TestEdgeSubnetMustNotOverlapAHostRoute(t *testing.T) {
 	const header = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n"
 	dind := header +
@@ -317,8 +325,8 @@ func TestEdgeSubnetMustNotOverlapAHostRoute(t *testing.T) {
 	for _, c := range []struct{ table, subnet, want string }{
 		{dind, "172.17.0.0/16", "172.17.0.0/16 on eth0"},
 		{dind, "172.17.8.0/28", "172.17.0.0/16 on eth0"},
-		{dind, "10.213.95.0/28", ""}, // the edge network's own bridge
-		{dind, "172.18.0.0/16", ""},  // docker0: a Docker network, checked by name
+		{dind, "10.213.95.0/28", "10.213.95.0/28 on br-e41132714fad"}, // the edge network's own bridge
+		{dind, "172.18.0.0/16", "172.18.0.0/16 on docker0"},           // docker0: a Docker network, checked by name
 		{vm, "192.168.86.0/28", "192.168.86.0/24 on enp3s0"},
 		{vm, "10.213.90.0/28", ""},
 		{"", "172.17.0.0/16", ""}, // no table (not Linux)

@@ -508,28 +508,62 @@ func externalizeNetworks(manifest string) error {
 // network other than this installation's own edge network.
 func (p *Profile) customerSubnetPreflight() error {
 	want := netip.MustParsePrefix(p.Customer.FrontDoor.Subnet)
-	if route := hostRouteOverlap(want); route != "" {
-		return fmt.Errorf("front_door.subnet %s overlaps the host's route to %s; choose another private prefix in the profile; nothing was started", want, route)
+	ids, err := loadNetworkIDs(p.Layout())
+	if err != nil {
+		return err
 	}
-	out, err := exec.Command("docker", "network", "ls", "--format", "{{.Name}}").Output()
+	out, err := edgeNetworkFunc("network", "ls", "--format", "{{.Name}}")
 	if err != nil {
 		return fmt.Errorf("listing Docker networks: %w", err)
 	}
+	// Only the validated edge network can overlap want. Other networks
+	// and host routes are checked regardless of their interface names.
+	var exemptions []bridgeRoute
 	for _, name := range strings.Fields(string(out)) {
-		if name == p.edgeNetworkName() {
-			continue
-		}
-		cfg, err := exec.Command("docker", "network", "inspect", "-f", "{{range .IPAM.Config}}{{.Subnet}} {{end}}", name).Output()
+		d, err := inspectNetwork(name)
 		if err != nil {
+			return err
+		}
+		if d == nil {
+			continue
+		} // removed since the listing
+		if name == p.edgeNetworkName() {
+			if err := p.validateNetwork(p.networks()[0], d, ids[name]); err != nil {
+				return err
+			}
+			iface := d.Options["com.docker.network.bridge.name"]
+			if iface == "" {
+				if len(d.ID) < 12 {
+					return fmt.Errorf("network %s has an incomplete Docker ID; cannot identify its bridge", name)
+				}
+				// Docker's default interface for this inspected
+				// user-defined network, not an inference from host names.
+				iface = "br-" + d.ID[:12]
+			}
+			exemptions = append(exemptions, bridgeRoute{iface: iface, subnet: want})
 			continue
 		}
-		for _, s := range strings.Fields(string(cfg)) {
-			if other, err := netip.ParsePrefix(s); err == nil && other.Overlaps(want) {
+		for _, c := range d.IPAM.Config {
+			other, err := netip.ParsePrefix(c.Subnet)
+			if err != nil {
+				return fmt.Errorf("Docker network %s has an unreadable subnet %q", name, c.Subnet)
+			}
+			if other.Overlaps(want) {
 				return fmt.Errorf("front_door.subnet %s overlaps Docker network %s (%s); choose another private prefix in the profile; nothing was started", want, name, other)
 			}
 		}
 	}
+	if route := hostRouteOverlap(want, exemptions...); route != "" {
+		return fmt.Errorf("front_door.subnet %s overlaps the host's route to %s; choose another private prefix in the profile; nothing was started", want, route)
+	}
 	return nil
+}
+
+// bridgeRoute is an exact route of an edge network verified against the
+// installation's ownership record and Docker's network metadata.
+type bridgeRoute struct {
+	iface  string
+	subnet netip.Prefix
 }
 
 // procNetRoute is the kernel's IPv4 routing table (tests replace it).
@@ -537,10 +571,10 @@ var procNetRoute = "/proc/net/route"
 
 // hostRouteOverlap names the first route of the host that overlaps want
 // ("" when none does, or when the table cannot be read, as off Linux).
-// Default routes are skipped, and so are routes through Docker's bridges:
-// Docker's networks are checked by name, this installation's own edge
-// network among them.
-func hostRouteOverlap(want netip.Prefix) string {
+// Default routes are skipped. Any other exemption must match both the
+// interface and exact prefix of a verified edge network. Names such as
+// docker0 or br-lan do not establish ownership.
+func hostRouteOverlap(want netip.Prefix, exemptions ...bridgeRoute) string {
 	data, err := os.ReadFile(procNetRoute)
 	if err != nil {
 		return ""
@@ -548,7 +582,7 @@ func hostRouteOverlap(want netip.Prefix) string {
 	lines := strings.Split(string(data), "\n")
 	for _, line := range lines[1:] {
 		f := strings.Fields(line)
-		if len(f) < 8 || f[0] == "docker0" || strings.HasPrefix(f[0], "br-") {
+		if len(f) < 8 {
 			continue
 		}
 		dst, err1 := strconv.ParseUint(f[1], 16, 32)
@@ -560,6 +594,16 @@ func hostRouteOverlap(want netip.Prefix) string {
 		// on the supported platforms).
 		addr := netip.AddrFrom4([4]byte{byte(dst), byte(dst >> 8), byte(dst >> 16), byte(dst >> 24)})
 		route := netip.PrefixFrom(addr, bits.OnesCount32(uint32(mask))).Masked()
+		exempt := false
+		for _, known := range exemptions {
+			if known.iface == f[0] && known.subnet == route {
+				exempt = true
+				break
+			}
+		}
+		if exempt {
+			continue
+		}
 		if route.Overlaps(want) {
 			return route.String() + " on " + f[0]
 		}
