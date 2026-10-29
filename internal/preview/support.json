@@ -1,0 +1,47 @@
+{
+  "format": "drost.sentry.support-matrix.v1",
+  "contract_version": "2026-10-28.1",
+  "levels": {
+    "built": "Release artifacts are built and verified for the platform. Not evidence that anything runs on it.",
+    "eligible": "The host meets the contract's platform and capacity requirements. A combination nobody ran is eligible but unqualified.",
+    "development_tested": "Ran on a development host (Docker Desktop). Development evidence only; never a support claim.",
+    "builder_qualified": "The full qualification suite passed on this exact tuple, run by the builder. Not yet an independent acceptance.",
+    "customer_qualified": "Independently operated installations on this tuple were accepted by the lead review (CP-17)."
+  },
+  "platforms": [
+    {"platform": "linux-amd64", "built": true, "development_tested": false, "qualification": "customer_qualified"},
+    {"platform": "linux-arm64", "built": true, "development_tested": true, "qualification": "none"}
+  ],
+  "tested": [
+    {
+      "id": "linux-amd64/ubuntu-22.04.3/docker-27.3.1/compose-2.24.2",
+      "platform": "linux-amd64",
+      "operating_system": "Ubuntu 22.04.3 LTS",
+      "kernel": "6.8.0-138-generic",
+      "docker_engine": "27.3.1",
+      "compose": "2.24.2",
+      "host_classes": ["linux_host", "linux_vm"],
+      "applications": [
+        "gitea@1: Gitea 28.1.0-rootless, bbolt catalog, client_auth none, availability_preferred",
+        "ntfy@1: ntfy v2.30.0, installation-run PostgreSQL 17.11, client_auth require, evidence_required"
+      ],
+      "level": "customer_qualified",
+      "record": "docs/qualification/e04-runs/cp15/README.md"
+    },
+    {
+      "id": "linux-arm64/docker-desktop/docker-20.10.14/compose-2.5.0",
+      "platform": "linux-arm64",
+      "operating_system": "Docker Desktop",
+      "kernel": "5.10.104-linuxkit",
+      "docker_engine": "20.10.14",
+      "compose": "2.5.0",
+      "host_classes": ["docker_desktop_vm"],
+      "applications": [
+        "gitea@1: Gitea 28.1.0-rootless",
+        "ntfy@1: ntfy v2.30.0, installation-run PostgreSQL 17.11"
+      ],
+      "level": "development_tested",
+      "record": "docs/qualification/e04-runs/cp15/README.md#development-host"
+    }
+  ]
+}

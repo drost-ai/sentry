@@ -329,7 +329,7 @@ func (c *Config) Validate() error {
 	}
 	for _, lc := range c.ListenerConfigs() {
 		if lc.TLS != nil {
-			if err := lc.TLS.validate(); err != nil {
+			if err := lc.TLS.Validate(); err != nil {
 				return fmt.Errorf("listener %s: %w", lc.ID, err)
 			}
 			if c.Format == ConfigFormat && (lc.TLS.ClientAuth != "" || lc.TLS.HTTP2 != nil || lc.TLS.MinVersion != "" || lc.TLS.ClientCAFile != "") {

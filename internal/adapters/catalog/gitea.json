@@ -1,0 +1,61 @@
+{
+  "format": "drost.sentry.adapter.v1",
+  "id": "gitea",
+  "version": 1,
+  "kind": "application",
+  "owner": "Drost Sentry preview qualification (E04)",
+  "description": "Gitea served by its own HTTP listener on its Compose network. The adapter supplies route, protected-route and sample presets; it changes nothing in the application.",
+  "qualified": [
+    {
+      "application": "gitea",
+      "release": "28.1.0",
+      "image": "docker.io/gitea/gitea:28.1.0-rootless@sha256:b1a90409ae9afcd5a5725404c3639da7245248848b99e35332968891290b953e",
+      "platforms": ["linux/amd64"],
+      "evidence": "customer_qualified on linux/amd64 (Ubuntu 22.04.3, Docker 27.3.1, Compose 2.24.2); linux/arm64 built and development-tested only; independent acceptance recorded in docs/qualification/e04-runs/cp17-final/README.md"
+    }
+  ],
+  "service_port": 3000,
+  "health_path": "/api/healthz",
+  "privileges": [],
+  "application_settings": [
+    "ROOT_URL must be https://<hostname>[:<client port>]/ so links and redirects use the path through Sentry",
+    "COOKIE_SECURE true: sessions are only sent over the TLS connection Sentry terminates"
+  ],
+  "target": {
+    "routes": [
+      {"id": "root", "match": "exact", "path": "/"},
+      {"id": "api", "match": "prefix", "path": "/api/v1/"},
+      {"id": "user", "match": "prefix", "path": "/user/"},
+      {"id": "attachments", "match": "prefix", "path": "/attachments/"},
+      {"id": "assets", "match": "prefix", "path": "/assets/"},
+      {"id": "app", "match": "prefix", "path": "/"}
+    ],
+    "protected_routes": [
+      {"id": "health", "match": "exact", "path": "/api/healthz"}
+    ],
+    "protected_methods": ["OPTIONS"],
+    "safe_value_headers": ["content-type", "accept"],
+    "limits": {
+      "max_active_controls": 8,
+      "max_actions_per_hour": 60,
+      "max_total_impact_fraction": 0.5,
+      "max_unknown_impact_controls": 0,
+      "min_baseline_samples": 5,
+      "max_baseline_age_seconds": 3600,
+      "baseline_window_seconds": 3600,
+      "max_baseline_samples": 5000
+    },
+    "samples": [
+      {"id": "home", "label": "benign", "method": "GET", "path": "/", "probe_after_apply": false},
+      {"id": "api-version", "label": "benign", "method": "GET", "path": "/api/v1/version", "probe_after_apply": false},
+      {"id": "health-canary", "label": "canary", "method": "GET", "path": "/api/healthz", "probe_after_apply": false}
+    ]
+  },
+  "body_inspection": {
+    "max_inspect_bytes": 65536,
+    "allow_indeterminate_pass": false,
+    "allow_body_probes": true,
+    "max_body_previews_per_hour": 60
+  },
+  "conformance": "python3 tests/preview/conformance.py --app gitea --profile <profile.json>"
+}

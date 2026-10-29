@@ -1,8 +1,12 @@
 package api
 
 import (
+	"fmt"
+	"io"
+	"net/http"
 	"reflect"
 	"strconv"
+	"strings"
 
 	"github.com/drost-ai/sentry/internal/action"
 	"github.com/drost-ai/sentry/internal/auth"
@@ -52,27 +56,17 @@ func (s *Server) registerIdentity() {
 			Caller:        &who,
 		}, nil
 	})
-	s.Handle("getHealth", func(c *Call) (any, error) {
-		h := contract.Health{Status: "ok", ServerTime: s.opts.Store.Now(), Components: []contract.ComponentHealth{}}
-		now := s.opts.Store.Now()
-		h.Components = append(h.Components, contract.ComponentHealth{Component: "platform", Status: "ok", LastSeen: &now, Detail: "catalog open (the archive component reports archival)"})
-		if s.health != nil {
-			scope, err := c.Scope()
-			if err != nil {
-				return nil, err
-			}
-			targets := scope.Targets()
-			if c.Principal.Target != "" {
-				targets = append(targets, c.Principal.Target)
-			}
-			h.Components = append(h.Components, s.health(targets, c.Principal.Role == contract.RoleAdmin)...)
+	s.Handle("getHealth", func(c *Call) (any, error) { return s.healthDoc(c) })
+	s.Handle("getMetrics", func(c *Call) (any, error) {
+		h, err := s.healthDoc(c)
+		if err != nil {
+			return nil, err
 		}
-		for _, comp := range h.Components {
-			if comp.Status != "ok" {
-				h.Status = "degraded"
-			}
-		}
-		return h, nil
+		w := c.Writer
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+		w.WriteHeader(http.StatusOK)
+		io.WriteString(w, renderMetrics(h))
+		return nil, nil
 	})
 	s.Handle("listGrants", func(c *Call) (any, error) {
 		var grants []contract.Grant
@@ -317,4 +311,55 @@ func requireTargetCapabilities(cfg contract.TargetConfig) error {
 		return contract.RequireCapability("actions.body_content_patch")
 	}
 	return nil
+}
+
+// healthDoc is the caller's view of component health.
+func (s *Server) healthDoc(c *Call) (contract.Health, error) {
+	h := contract.Health{Status: "ok", ServerTime: s.opts.Store.Now(), Components: []contract.ComponentHealth{}}
+	now := s.opts.Store.Now()
+	h.Components = append(h.Components, contract.ComponentHealth{Component: "platform", Status: "ok", LastSeen: &now, Detail: "catalog open (the archive component reports archival)"})
+	if s.health != nil {
+		scope, err := c.Scope()
+		if err != nil {
+			return h, err
+		}
+		targets := scope.Targets()
+		if c.Principal.Target != "" {
+			targets = append(targets, c.Principal.Target)
+		}
+		h.Components = append(h.Components, s.health(targets, c.Principal.Role == contract.RoleAdmin)...)
+	}
+	for _, comp := range h.Components {
+		if comp.Status != "ok" {
+			h.Status = "degraded"
+		}
+	}
+	return h, nil
+}
+
+// renderMetrics renders a health view as Prometheus text. The only label
+// is the component name (at most 32 per view, named by configuration), so
+// cardinality is bounded; details stay in the health document.
+func renderMetrics(h contract.Health) string {
+	var b strings.Builder
+	b.WriteString("# HELP sentry_component_status Component status as the platform observes it: 1 ok, 0 otherwise (see sentry_component_state).\n# TYPE sentry_component_status gauge\n")
+	for _, c := range h.Components {
+		v := 0
+		if c.Status == "ok" {
+			v = 1
+		}
+		fmt.Fprintf(&b, "sentry_component_status{component=%q} %d\n", c.Component, v)
+	}
+	b.WriteString("# HELP sentry_component_state Component state: 0 ok, 1 degraded, 2 unknown, 3 unavailable.\n# TYPE sentry_component_state gauge\n")
+	for _, c := range h.Components {
+		state := map[string]int{"ok": 0, "degraded": 1, "unknown": 2, "unavailable": 3}[c.Status]
+		fmt.Fprintf(&b, "sentry_component_state{component=%q} %d\n", c.Component, state)
+	}
+	b.WriteString("# HELP sentry_component_last_seen_age_seconds Seconds since the component was last seen (absent when never seen).\n# TYPE sentry_component_last_seen_age_seconds gauge\n")
+	for _, c := range h.Components {
+		if c.LastSeen != nil {
+			fmt.Fprintf(&b, "sentry_component_last_seen_age_seconds{component=%q} %.3f\n", c.Component, h.ServerTime.Sub(*c.LastSeen).Seconds())
+		}
+	}
+	return b.String()
 }

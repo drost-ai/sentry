@@ -42,6 +42,33 @@ binaries" below. Regenerate the linked list with `make deps`.
 | SDK-internal modules | `aws/protocol/eventstream` v1.7.22, `feature/ec2/imds` v1.20.3, `internal/configsources` v1.5.6, `internal/endpoints/v2` v2.8.6, `internal/v4a` v1.5.6, `service/internal/accept-encoding` v1.13.21, `service/internal/checksum` v1.11.7, `service/internal/presigned-url` v1.14.6, `service/internal/s3shared` v1.20.6, `service/signin` v1.10.4, `service/sso` v1.38.4, `service/ssooidc` v1.43.4, `service/sts` v1.51.4 | Apache-2.0 | Required by the clients above | Each module's LICENSE.txt verified (Apache License 2.0). |
 | `github.com/aws/smithy-go` | v1.28.5 | Apache-2.0 | `smithy-go` and its `encoding`, `middleware`, `transport/http`, `ptr`, `waiter`, … packages | Apache-2.0 LICENSE and NOTICE (Copyright Amazon.com, Inc.) verified; `internal/sync/singleflight` and `transport/http/protocol/internal/json/internal/stdlib` carry the Go project's BSD-3-Clause text. |
 
+`sentry-frontdoor` and `sentry-restoration` (E04) link no third-party
+module at all (`internal/architecture.TestEdgeBinariesStayIndependent`).
+Release builds (`scripts/release`, [release artifacts](release-artifacts.md))
+read the reviewed module set from `deploy/dependencies/inventory.json` and
+refuse to package a binary that links anything else; each artifact carries
+the license and notice files of exactly the modules its binaries link.
+
+### MCP stdio bridge (E04 CP-10), `sentry-mcp` only
+
+Reviewed 2026-10-28 at these exact versions (archives from the Go module
+proxy; `internal/architecture.TestMCPBridgeBoundary` keeps them out of every
+other binary). Versions are the newest release at least two weeks old on
+that date.
+
+| Module | Version (published) | SPDX | Archive hash (`go.sum` h1) | Review |
+| --- | --- | --- | --- | --- |
+| `github.com/modelcontextprotocol/go-sdk` | v1.8.0 (2026-09-04) | Apache-2.0 AND MIT | `h1:KIvahhYqwtbeniWVPs3TcXEA7b8jEtwfBpOTAI+Urx4=` | The official MCP Go SDK. Its LICENSE states the project's transition: new and relicensed contributions under Apache-2.0, contributions not yet relicensed under MIT; both texts are in the file and ship with the binary. Documentation is CC-BY-4.0 and is not linked. Negotiates MCP 2026-07-28, 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05. |
+| `github.com/google/jsonschema-go` | v0.4.3 (2026-04-17) | MIT | `h1:/DBOLZTfDow7pe2GmaJNhltueGTtDKICi8V8p+DQPd0=` | Tool schema types and validation in the SDK. |
+| `github.com/segmentio/encoding` | v0.5.4 (2026-03-10) | MIT | `h1:OW1VRern8Nw6ITAtwSZ7Idrl3MXCFwXHPgqESYfvNt0=` | JSON codec used by the SDK. |
+| `github.com/segmentio/asm` | v1.1.3 (2021-12-08) | MIT | `h1:WM03sfUOENvvKexOLp+pCqgb/WDjsi7EK8gIsICtzhc=` | Required by segmentio/encoding (Go assembly, no cgo). |
+| `github.com/yosida95/uritemplate/v3` | v3.0.2 (2022-04-19) | BSD-3-Clause | `h1:Ed3Oyj9yrmi9087+NczuL5BwkIc4wvTb5zIM+UJPGz4=` | URI templates (MCP resources; the bridge offers none). |
+| `golang.org/x/oauth2` | v0.35.0 (2026-01-12) | BSD-3-Clause | `h1:Mv2mzuHuZuY2+bkyWXIHMfhNdJAdwW3FuWeCPYN5GVQ=` | Linked through the SDK's auth helpers; the stdio bridge performs no OAuth. |
+| `golang.org/x/time` | v0.15.0 (2026-02-11) | BSD-3-Clause | `h1:bbrp8t3bGUeFOx08pvsMYRTCVSMk89u4tKbNOZbp88U=` | Rate limiting inside the SDK. |
+
+The SDK's `go.mod` also lists golang-jwt, go-cmp and x/tools for its own
+auth, tests and tools; they are not compiled into `sentry-mcp`.
+
 bbolt and x/sys are linked into `sentry-platform` (catalog) and, from PF-05,
 `sentry-gateway` (producer spool index); `drostctl` and `sentry-fixture` must
 not link them. pgx and its dependencies are linked into `sentry-platform`
@@ -79,6 +106,66 @@ PostgreSQL itself is a separately running server, never linked:
 | --- | --- | --- | --- |
 | `postgres:17.11-bookworm` (Docker official image) | index digest `sha256:858bb5e98eed02eb8cafbcdc007f9a65d1b613972028944a8ec2133ccaf80d27` (published 2026-10-21) | PostgreSQL License for the server; the Debian base image's packages under their own licenses | Engineering Compose profile (`deploy/compose/engineering-profile.json`: the `postgres` service of a compose-managed catalog, rendered with this exact digest) and Linux qualification runs. Pulled by digest at `drostctl local start`; not redistributed by this repository, and no Sentry binary links it. |
 | PostgreSQL on the developer host | Homebrew `postgresql@17` 17.4 here (17.11 is current) | PostgreSQL License | Native test harness only; each run records the server version it used. |
+
+## Runtime components of customer installations (E04 CP-03)
+
+A customer installation can run third-party software Drost does not
+build: today only the PostgreSQL image of a Compose-managed catalog.
+Each such component is pinned in a dependency manifest,
+`drost.sentry.dependency-manifest.v1`
+([internal/deps/runtime-dependencies.json](../internal/deps/runtime-dependencies.json)),
+which every release carries as its signed document `runtime-dependencies`
+and drostctl follows for installations of that release (a release without
+one uses the copy built into drostctl, and the plan says so).
+
+| Component | Pin | Contents and licenses | Owner |
+| --- | --- | --- | --- |
+| `postgresql` | `docker.io/library/postgres` index `sha256:858bb5e9…ccaf80d27` (tag 17.11-bookworm, informational); linux/amd64 manifest `sha256:ec4dfc65…33a94bb`, configuration `sha256:e4bdd2f9…05a52618`; linux/arm64 manifest `sha256:f97ca603…7076f8e`, configuration `sha256:8942ba4a…4bf44559be` | PostgreSQL 17.11 (Debian package 17.11-1.pgdg12+2): PostgreSQL License; gosu 1.19: Apache-2.0; Debian 12 base packages under their own licenses, including GPL-2.0, GPL-3.0 and LGPL-2.1 | The installation, when `catalog.postgresql.compose` is set (its volume is installation data) |
+
+**Acquisition.** Never by tag. `drostctl install prepare` (step
+`dependencies`) makes each required component available under a local
+tag (`drost-sentry-dep-postgresql:17.11-bookworm-<arch>-<config>`) that
+the Compose project runs with `pull_policy: never`, so Compose itself
+fetches nothing:
+
+- an image the engine already holds is used only when its configuration
+  digest is the pinned one;
+- `dependencies.acquisition: upstream` (default) pulls the platform
+  manifest digest from the origin and checks the configuration digest;
+- `dependencies.acquisition: offline` never contacts a registry: a missing
+  component is loaded from `dependencies.cache_dir`, or the step stops
+  with the commands to run. An unavailable or unverifiable pin always
+  stops the operation; nothing is substituted.
+
+**Customer cache (offline hosts).** `drostctl deps fetch -out DIR` pulls
+each pinned platform image by digest from upstream and archives it with
+`docker save` plus an index (`drost.sentry.dependency-cache.v1`). The index
+is a convenience, not a trust root: `drostctl deps verify -cache DIR`
+(no Docker needed) and every load check each archive against the
+manifest itself, as one image whose configuration has the pinned digest,
+platform and architecture and whose every layer hashes to its diff ID.
+`drostctl deps load -cache DIR` loads only a verified archive.
+`drostctl deps status -profile P` shows what the installation requires
+and whether the engine holds it.
+
+**Delivery and obligations.** Direct upstream: the customer obtains the
+image from Docker Hub under its terms. Customer cache: the customer makes
+the copy from upstream and carries it; Drost ships nothing. Drost
+redistribution (hosting or shipping the image in a Drost bundle): **not
+offered**. It would make Drost a distributor of the image's GPL/LGPL
+Debian packages and require version-matched source fulfillment
+(corresponding source for each package at the exact version, kept
+available for the required period). That is a legal gate, not something
+this preview provides; the manifest states it per component.
+
+**Adopted services.** A customer-supplied PostgreSQL 17 (DSN files) is
+not acquired or owned: drostctl never pulls, stops, upgrades, re-owns or
+deletes it, and Sentry uses only its own schema and roles. Docker Engine
+and Compose are the customer's; `drostctl discover` reports their
+versions against the preview's supported range and nothing installs or
+changes them. Installer privileges (Docker access, the owner DSN used by
+the one-off migration) are separate from the runtime credentials the
+platform holds (the runtime role only).
 
 ## Container images (Compose development path)
 

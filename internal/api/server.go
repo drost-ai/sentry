@@ -54,6 +54,9 @@ type Options struct {
 	Custody CustodySource
 	// Preserved reports whether a record has a preserved copy (E03).
 	Preserved func(tx *store.Tx, evidenceID string) bool
+	// FrontDoors are the targets' independent front doors whose audit
+	// logs the platform reconciles (E04), by target.
+	FrontDoors map[string]*FrontDoorTrust
 }
 
 // Server is the API server.
@@ -101,6 +104,7 @@ func New(opts Options) *Server {
 	s.registerIdentity()
 	s.registerAdmin()
 	s.registerRestorations()
+	s.registerOperatorRestorations()
 	return s
 }
 

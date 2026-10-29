@@ -42,6 +42,21 @@ local engineering scope accepted. Actual AWS S3/KMS qualification remains
 a separate gate; local archives and protocol fixtures do not prove off-host
 AWS durability. E04 packages the platform for customer Compose applications.
 
+## Customer Compose preview (E04, in progress)
+
+E04 turns the platform into an installable preview for an existing Docker
+Compose web application on one Linux host: verified artifacts, read-only
+discovery, typed customer profiles, a reviewed plan, an independent L4 front
+door, a pre-staged operator restoration path and public agent onboarding
+(HTTP and an MCP stdio bridge). Its scope, platforms, qualification
+applications and installation budgets were frozen before measurement.
+
+- [Preview contract](docs/preview-contract.md): supported and unavailable capabilities, platforms, applications, budgets and the evidence ledger (`drostctl preview contract`).
+- [Installing Drost Sentry](docs/customer-installation.md): first installation in front of a Compose application, then status, certificates, upgrades, rollback, emergency restoration, backup, retention, support and removal.
+- [Customer profile reference](docs/customer-profile-reference.md), [integration adapters](docs/adapters.md) and the [deployment-agent runbook](docs/deployment-agent-runbook.md).
+- [Release artifacts](docs/release-artifacts.md) (verification, provenance, CI and publication) and [release gates](docs/release-gates.md).
+- [Customer edge and restoration](docs/e04-edge-and-restoration.md), [agents and MCP](docs/agents-and-mcp.md).
+
 - [Custody operations](docs/custody-operations.md): configuration, storage and recovery.
 - [E03 qualification](docs/qualification/e03-evidence-custody.md): checked heads, independent review and outstanding gates.
 

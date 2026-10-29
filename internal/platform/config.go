@@ -20,6 +20,18 @@ import (
 // ConfigFormat identifies a platform configuration file.
 const ConfigFormat = "drost.sentry.platform-config.v1"
 
+// Optional configuration fields added after the format's first release
+// (E04): frontdoors, and probe_client_cert_file with
+// probe_client_key_file.
+const (
+	ConfigFeatureFrontDoors  = "frontdoors"
+	ConfigFeatureProbeClient = "probe_client_certificate"
+)
+
+// ConfigFeatures are the optional configuration fields this platform
+// reads; release manifests list them (compatibility.platform_config_features).
+var ConfigFeatures = []string{ConfigFeatureFrontDoors, ConfigFeatureProbeClient}
+
 // Config is the platform process configuration. Relative paths resolve
 // against the configuration file's directory.
 type Config struct {
@@ -33,9 +45,18 @@ type Config struct {
 	// EmergencyKeyFile (E02) is the key shared with a pre-staged emergency
 	// restoration path; without it restorations cannot be issued.
 	EmergencyKeyFile string `json:"emergency_key_file,omitempty"`
+	// FrontDoors (E04) are the independent front doors whose audit logs
+	// the platform reconciles: the receipt key is the public key recorded
+	// at installation, and only entries signed by it are accepted.
+	FrontDoors []FrontDoorConfig `json:"frontdoors,omitempty"`
 	// ProbeCAFile replaces the system roots for verification probes to
 	// https gateway listeners (verification is never disabled).
-	ProbeCAFile            string     `json:"probe_ca_file,omitempty"`
+	ProbeCAFile string `json:"probe_ca_file,omitempty"`
+	// ProbeClientCertFile and ProbeClientKeyFile (E04) are the client
+	// certificate verification probes present to a listener that requires
+	// one (client_auth require).
+	ProbeClientCertFile    string     `json:"probe_client_cert_file,omitempty"`
+	ProbeClientKeyFile     string     `json:"probe_client_key_file,omitempty"`
 	TLS                    *TLSConfig `json:"tls,omitempty"`
 	AllowNonLoopbackListen bool       `json:"allow_non_loopback_listen,omitempty"`
 	AdminAllowNonLoopback  bool       `json:"admin_allow_non_loopback,omitempty"`
@@ -49,6 +70,14 @@ type Config struct {
 	Clock func() time.Time `json:"-"`
 
 	dir string
+}
+
+// FrontDoorConfig names a target's front door and its receipt key file
+// (drost.sentry.public-key.v1, role frontdoor-receipts).
+type FrontDoorConfig struct {
+	Target         string `json:"target"`
+	Installation   string `json:"installation"`
+	ReceiptKeyFile string `json:"receipt_key_file"`
 }
 
 // TLSConfig enables TLS on the platform listener.
@@ -98,6 +127,19 @@ func (c *Config) Validate() error {
 		if err := c.Archive.validate(); err != nil {
 			return err
 		}
+	}
+	if (c.ProbeClientCertFile == "") != (c.ProbeClientKeyFile == "") {
+		return errors.New("probe_client_cert_file and probe_client_key_file go together")
+	}
+	seen := map[string]bool{}
+	for _, fd := range c.FrontDoors {
+		if !contract.ValidName(fd.Target) || !contract.ValidName(fd.Installation) || fd.ReceiptKeyFile == "" {
+			return errors.New("frontdoors entries need a target, an installation and a receipt_key_file")
+		}
+		if seen[fd.Target] {
+			return fmt.Errorf("frontdoors names target %s twice", fd.Target)
+		}
+		seen[fd.Target] = true
 	}
 	return ValidateListen(c.Listen, c.AllowNonLoopbackListen)
 }

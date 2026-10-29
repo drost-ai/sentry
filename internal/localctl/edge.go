@@ -178,7 +178,7 @@ type EdgeTwoSource struct {
 
 // edge returns the profile's edge section, or nil for a v1 profile.
 func (p *Profile) edge() *EdgeProfile {
-	if p.Format != ProfileFormatV2 {
+	if p.Format != ProfileFormatV2 && p.Customer == nil {
 		return nil
 	}
 	return p.Edge

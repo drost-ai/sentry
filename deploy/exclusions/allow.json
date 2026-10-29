@@ -1,0 +1,8 @@
+{
+  "format": "drost.sentry.exclusion-allowlist.v1",
+  "allow": [
+    {"path": "internal/keys/awskms/awskms_test.go", "kind": "AWS access key id", "reason": "synthetic access key ids (writer, reader and other fixtures numbered 1) of the in-process KMS test fixture; never valid credentials"},
+    {"path": "internal/localctl/catalog_test.go", "kind": "DSN with a password", "reason": "synthetic DSNs whose passwords are the literals the test checks never appear in generated output"},
+    {"path": "internal/supportscan/supportscan_test.go", "kind": "Sentry bearer token", "reason": "a synthetic token (base64 of foobarbaz text) the support scanner must find; never issued by any platform"}
+  ]
+}

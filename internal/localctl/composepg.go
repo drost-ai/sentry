@@ -166,9 +166,12 @@ func composePostgresStart(p *Profile, out io.Writer) error {
 	if err := composeRun(p, out, "exec", "-T", "postgres", "sh", "-c", ensureRuntimeRole, "ensure-runtime-role", p.postgres().RuntimeRole); err != nil {
 		return fmt.Errorf("ensuring the runtime role: %w", err)
 	}
-	// The migration runs from the project's own image: build it first.
-	if err := composeRun(p, out, "build", "platform"); err != nil {
-		return err
+	// The migration runs from the project's own image: build it first
+	// (a customer installation runs the verified release image instead).
+	if !p.customer() {
+		if err := composeRun(p, out, "build", "platform"); err != nil {
+			return err
+		}
 	}
 	return composeRun(p, out, "run", "--rm", "catalog-migrate")
 }

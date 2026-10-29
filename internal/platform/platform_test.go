@@ -13,6 +13,7 @@ import (
 
 	"github.com/drost-ai/sentry/internal/auth"
 	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/emergency"
 	"github.com/drost-ai/sentry/internal/seal"
 )
 
@@ -174,4 +175,55 @@ func TestRouteTableParity(t *testing.T) {
 			t.Errorf("published route %s has no handler and is not marked unavailable", r.ID)
 		}
 	}
+}
+
+// TestFrontDoorReceiptKeyConfiguration loads the front door receipt key
+// the installation recorded; a key of another role, a missing file or a
+// target named twice stops the platform before it serves.
+func TestFrontDoorReceiptKeyConfiguration(t *testing.T) {
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "secrets"), 0o700)
+	os.MkdirAll(filepath.Join(dir, "state"), 0o700)
+	seal.GenerateKeyFile(filepath.Join(dir, "secrets", "platform.key"), "test")
+	_, digest := auth.NewToken(contract.RoleAdmin)
+	os.WriteFile(filepath.Join(dir, "secrets", "admin.token.sha256"), []byte(digest), 0o600)
+	writePub := func(role, name string) string {
+		s, err := emergency.GenerateKey(role, filepath.Join(dir, name+".key"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, _ := json.Marshal(s.Public())
+		os.WriteFile(filepath.Join(dir, "secrets", name+".json"), data, 0o644)
+		return "secrets/" + name + ".json"
+	}
+	fdKey := writePub(emergency.RoleFrontDoor, "frontdoor-receipt-key")
+	opKey := writePub(emergency.RoleOperator, "operator")
+	frontDoors := func(entries ...map[string]any) func(map[string]any) {
+		return func(m map[string]any) { m["frontdoors"] = entries }
+	}
+	entry := func(target, key string) map[string]any {
+		return map[string]any{"target": target, "installation": "local-test", "receipt_key_file": key}
+	}
+	if _, err := LoadConfig(writeConfig(t, dir, frontDoors(entry("web", fdKey), entry("web", fdKey)))); err == nil {
+		t.Fatal("a target named twice was accepted")
+	}
+	for name, key := range map[string]string{"operator key": opKey, "missing file": "secrets/none.json"} {
+		cfg, err := LoadConfig(writeConfig(t, dir, frontDoors(entry("web", key))))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p, err := Open(cfg, nil); err == nil {
+			p.Close()
+			t.Fatalf("%s: platform opened", name)
+		}
+	}
+	cfg, err := LoadConfig(writeConfig(t, dir, frontDoors(entry("web", fdKey))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := Open(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Close()
 }

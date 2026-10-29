@@ -53,6 +53,55 @@ var allowedModules = map[string]bool{
 	"github.com/aws/aws-sdk-go-v2/service/ssooidc":                  true,
 	"github.com/aws/aws-sdk-go-v2/service/sts":                      true,
 	"github.com/aws/smithy-go":                                      true,
+	// MCP stdio bridge (E04 CP-10): the official MCP Go SDK and the modules
+	// it links (docs/dependencies.md); sentry-mcp only.
+	"github.com/modelcontextprotocol/go-sdk": true,
+	"github.com/google/jsonschema-go":        true,
+	"github.com/segmentio/encoding":          true,
+	"github.com/segmentio/asm":               true,
+	"github.com/yosida95/uritemplate/v3":     true,
+	"golang.org/x/oauth2":                    true,
+	"golang.org/x/time":                      true,
+}
+
+// mcpOnlyModules may be linked by sentry-mcp and nothing else.
+var mcpOnlyModules = []string{"github.com/modelcontextprotocol/go-sdk", "github.com/google/jsonschema-go", "github.com/segmentio/encoding",
+	"github.com/segmentio/asm", "github.com/yosida95/uritemplate/v3", "golang.org/x/oauth2", "golang.org/x/time"}
+
+// mcpAllowed are the only Sentry packages the bridge links: the public API
+// client and contract, never administration, deployment or storage code.
+var mcpAllowed = []string{
+	modulePath + "/cmd/sentry-mcp",
+	modulePath + "/internal/mcpbridge",
+	modulePath + "/internal/apiclient",
+	modulePath + "/internal/contract",
+	modulePath + "/internal/schema",
+	modulePath + "/internal/cli",
+	modulePath + "/internal/version",
+}
+
+func TestMCPBridgeBoundary(t *testing.T) {
+	for _, dep := range listDeps(t, "./cmd/sentry-mcp") {
+		if dep.module != modulePath {
+			continue
+		}
+		ok := false
+		for _, prefix := range mcpAllowed {
+			ok = ok || dep.importPath == prefix || strings.HasPrefix(dep.importPath, prefix+"/")
+		}
+		if !ok {
+			t.Errorf("sentry-mcp links %s, outside its boundary", dep.importPath)
+		}
+	}
+	for _, binary := range []string{"./cmd/sentry-platform", "./cmd/sentry-gateway", "./cmd/drostctl", "./cmd/sentry-frontdoor", "./cmd/sentry-restoration", "./cmd/sentry-fixture"} {
+		for _, dep := range listDeps(t, binary) {
+			for _, m := range mcpOnlyModules {
+				if dep.module == m {
+					t.Errorf("%s links %s, which only the MCP bridge may link", binary, dep.importPath)
+				}
+			}
+		}
+	}
 }
 
 // forbiddenFragments catch model/provider SDKs, agent orchestration and the
@@ -178,6 +227,52 @@ var fixtureAllowed = []string{
 	modulePath + "/internal/fixture",
 	modulePath + "/internal/cli",
 	modulePath + "/internal/version",
+}
+
+// edgeAllowed are the only Sentry packages the front door and the
+// restoration path may link (E04 CP-05). They must keep working while the
+// gateway or the platform is down or broken, so they share no gateway
+// runtime, platform, catalog, API client or credential code, and they link
+// no third-party module: only listener parsing (PROXY v2), certificate
+// files and the restoration authority.
+var edgeAllowed = map[string][]string{
+	"./cmd/sentry-frontdoor": {
+		modulePath + "/cmd/sentry-frontdoor",
+		modulePath + "/internal/frontdoor",
+		modulePath + "/internal/emergency",
+		modulePath + "/internal/gateway/listener",
+		modulePath + "/internal/contract",
+		modulePath + "/internal/schema",
+		modulePath + "/internal/cli",
+		modulePath + "/internal/version",
+	},
+	"./cmd/sentry-restoration": {
+		modulePath + "/cmd/sentry-restoration",
+		modulePath + "/internal/restorepath",
+		modulePath + "/internal/tlsfiles",
+		modulePath + "/internal/cli",
+		modulePath + "/internal/version",
+	},
+}
+
+func TestEdgeBinariesStayIndependent(t *testing.T) {
+	for binary, allowedPrefixes := range edgeAllowed {
+		for _, dep := range listDeps(t, binary) {
+			if dep.module != modulePath {
+				t.Errorf("%s links non-module dependency %s", binary, dep.importPath)
+				continue
+			}
+			allowed := false
+			for _, prefix := range allowedPrefixes {
+				if dep.importPath == prefix || strings.HasPrefix(dep.importPath, prefix+"/") {
+					allowed = true
+				}
+			}
+			if !allowed {
+				t.Errorf("%s links %s, outside its independence boundary", binary, dep.importPath)
+			}
+		}
+	}
 }
 
 func TestBinaryAuthorityBoundaries(t *testing.T) {

@@ -21,6 +21,7 @@ import (
 	"github.com/drost-ai/sentry/internal/auth"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/detect"
+	"github.com/drost-ai/sentry/internal/emergency"
 	"github.com/drost-ai/sentry/internal/features"
 	"github.com/drost-ai/sentry/internal/ingest"
 	"github.com/drost-ai/sentry/internal/keys"
@@ -89,7 +90,18 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 		}
 		activationKey = k.Subkey(seal.PurposeActivation)
 	}
-	p.API = api.New(api.Options{Store: st, Auth: a, Logger: logger, AdminAllowNonLoopback: cfg.AdminAllowNonLoopback, Build: version.Get("sentry-platform").String(), ActivationKey: activationKey, Custody: archive.CustodyView{}, Preserved: preserve.IsPreserved})
+	frontDoors := map[string]*api.FrontDoorTrust{}
+	for _, fd := range cfg.FrontDoors {
+		key, err := emergency.LoadPublicKey(cfg.Path(fd.ReceiptKeyFile))
+		if err == nil {
+			frontDoors[fd.Target], err = api.NewFrontDoorTrust(fd.Installation, key)
+		}
+		if err != nil {
+			st.Close()
+			return nil, fmt.Errorf("front door of target %s: %w", fd.Target, err)
+		}
+	}
+	p.API = api.New(api.Options{Store: st, Auth: a, Logger: logger, AdminAllowNonLoopback: cfg.AdminAllowNonLoopback, Build: version.Get("sentry-platform").String(), ActivationKey: activationKey, Custody: archive.CustodyView{}, Preserved: preserve.IsPreserved, FrontDoors: frontDoors})
 	p.Ingest = ingest.New(st, logger)
 	p.Ingest.AddExtender(features.Extender)
 	// A record arriving behind retention's planning cursor joins its
@@ -189,15 +201,10 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 			st.Close()
 			return nil, err
 		}
-		var probeClient *http.Client
-		if cfg.ProbeCAFile != "" {
-			data, err := os.ReadFile(cfg.Path(cfg.ProbeCAFile))
-			pool := x509.NewCertPool()
-			if err != nil || !pool.AppendCertsFromPEM(data) {
-				st.Close()
-				return nil, fmt.Errorf("probe_ca_file: no usable PEM certificates")
-			}
-			probeClient = &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true, TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}}
+		probeClient, err := ProbeHTTPClient(cfg)
+		if err != nil {
+			st.Close()
+			return nil, err
 		}
 		p.Verifier = verify.New(st, p.Actions, probeKey, probeClient, logger)
 		p.AddBackground(p.Verifier.Run)
@@ -428,4 +435,30 @@ func truncate(s string, n int) string {
 		return s[:n]
 	}
 	return s
+}
+
+// ProbeHTTPClient is the HTTP client of the verification prober: nil (the
+// verifier's default) unless the configuration names a probe CA, a probe
+// client certificate or both. Certificates are always verified.
+func ProbeHTTPClient(cfg *Config) (*http.Client, error) {
+	if cfg.ProbeCAFile == "" && cfg.ProbeClientCertFile == "" {
+		return nil, nil
+	}
+	tc := &tls.Config{MinVersion: tls.VersionTLS12}
+	if cfg.ProbeCAFile != "" {
+		data, err := os.ReadFile(cfg.Path(cfg.ProbeCAFile))
+		pool := x509.NewCertPool()
+		if err != nil || !pool.AppendCertsFromPEM(data) {
+			return nil, fmt.Errorf("probe_ca_file: no usable PEM certificates")
+		}
+		tc.RootCAs = pool
+	}
+	if cfg.ProbeClientCertFile != "" {
+		cert, err := tls.LoadX509KeyPair(cfg.Path(cfg.ProbeClientCertFile), cfg.Path(cfg.ProbeClientKeyFile))
+		if err != nil {
+			return nil, fmt.Errorf("probe client certificate: %w", err)
+		}
+		tc.Certificates = []tls.Certificate{cert}
+	}
+	return &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true, TLSClientConfig: tc}}, nil
 }

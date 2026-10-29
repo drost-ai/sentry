@@ -169,22 +169,25 @@ class Scenario:
         return preview, self.defender.create_action(req)
 
     def second_source(self):
-        """A second local IPv4 address that can reach the gateway, or None."""
+        """A real local IPv4 address that can reach the gateway, or None."""
+        candidates = os.environ.get("SENTRY_E02_SOURCE_IPS", "").split(",")
         try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.connect(("192.0.2.1", 9))
-            ip = s.getsockname()[0]
-            s.close()
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect(("192.0.2.1", 9))
+                candidates.append(s.getsockname()[0])
         except OSError:
-            return None
-        if ip.startswith("127."):
-            return None
+            pass
         host, port = self.gateways[next(iter(self.gateways))].rsplit(":", 1)
-        try:
-            socket.create_connection((host, int(port)), timeout=2, source_address=(ip, 0)).close()
-            return ip
-        except OSError:
-            return None
+        for ip in dict.fromkeys(candidates):
+            if not ip or ip.startswith("127."):
+                continue
+            try:
+                socket.inet_pton(socket.AF_INET, ip)
+                with socket.create_connection((host, int(port)), timeout=2, source_address=(ip, 0)):
+                    return ip
+            except OSError:
+                continue
+        return None
 
     # Phases.
     def phase_agent(self):

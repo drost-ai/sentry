@@ -3395,6 +3395,112 @@
         ],
         "type": "object"
       },
+      "FrontDoorAuditImport": {
+        "additionalProperties": false,
+        "properties": {
+          "lines": {
+            "items": {
+              "maxLength": 4096,
+              "minLength": 2,
+              "type": "string"
+            },
+            "maxItems": 500,
+            "minItems": 1,
+            "type": "array"
+          },
+          "log_id": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lines",
+          "log_id"
+        ],
+        "type": "object"
+      },
+      "FrontDoorReconciliation": {
+        "additionalProperties": false,
+        "properties": {
+          "format": {
+            "enum": [
+              "drost.sentry.frontdoor-reconciliation.v1"
+            ],
+            "type": "string"
+          },
+          "frontdoor_key_id": {
+            "pattern": "^fd_[0-9a-f]{16}$",
+            "type": "string"
+          },
+          "frontdoor_starts": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "head_seq": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "head_sha256": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "imported": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "installation": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "log_id": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "refused_activations": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "refused_retirements": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "restorations": {
+            "items": {
+              "$ref": "#/components/schemas/OperatorRestoration"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
+          "target": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "unrouted_connections": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "format",
+          "frontdoor_key_id",
+          "frontdoor_starts",
+          "head_seq",
+          "head_sha256",
+          "imported",
+          "installation",
+          "log_id",
+          "refused_activations",
+          "refused_retirements",
+          "restorations",
+          "target",
+          "unrouted_connections"
+        ],
+        "type": "object"
+      },
       "GatewayMember": {
         "additionalProperties": false,
         "properties": {
@@ -5053,6 +5159,180 @@
         ],
         "type": "object"
       },
+      "OperatorRestoration": {
+        "additionalProperties": false,
+        "properties": {
+          "activated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "audit_first_seq": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "audit_last_seq": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "cert_sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "client_auth": {
+            "enum": [
+              "none",
+              "request",
+              "require"
+            ],
+            "type": "string"
+          },
+          "closure": {
+            "$ref": "#/components/schemas/OperatorRestorationClosure"
+          },
+          "coverage": {
+            "enum": [
+              "lost",
+              "closure_pending",
+              "restored"
+            ],
+            "type": "string"
+          },
+          "destination": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "drost.sentry.operator-restoration.v1"
+            ],
+            "type": "string"
+          },
+          "frontdoor_key_id": {
+            "pattern": "^fd_[0-9a-f]{16}$",
+            "type": "string"
+          },
+          "generation": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "installation": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "issued_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "operator_key_id": {
+            "pattern": "^op_[0-9a-f]{16}$",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "reconciled_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "reconciled_by": {
+            "pattern": "^pr_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "restoration_id": {
+            "pattern": "^rs_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "retired_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "target": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "traffic": {
+            "$ref": "#/components/schemas/RestorationTraffic"
+          }
+        },
+        "required": [
+          "activated_at",
+          "audit_first_seq",
+          "audit_last_seq",
+          "cert_sha256",
+          "client_auth",
+          "coverage",
+          "destination",
+          "expires_at",
+          "format",
+          "frontdoor_key_id",
+          "generation",
+          "installation",
+          "issued_at",
+          "operator_key_id",
+          "reason",
+          "reconciled_at",
+          "reconciled_by",
+          "restoration_id",
+          "target",
+          "traffic"
+        ],
+        "type": "object"
+      },
+      "OperatorRestorationClosure": {
+        "additionalProperties": false,
+        "properties": {
+          "cause": {
+            "enum": [
+              "retired",
+              "expired"
+            ],
+            "type": "string"
+          },
+          "closed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "connections_closed": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "expired_while_stopped": {
+            "type": "boolean"
+          },
+          "receipt": {
+            "maxLength": 2048,
+            "type": "string"
+          }
+        },
+        "required": [
+          "cause",
+          "closed_at",
+          "connections_closed",
+          "receipt"
+        ],
+        "type": "object"
+      },
+      "OperatorRestorationList": {
+        "additionalProperties": false,
+        "properties": {
+          "restorations": {
+            "items": {
+              "$ref": "#/components/schemas/OperatorRestoration"
+            },
+            "maxItems": 100,
+            "type": "array"
+          }
+        },
+        "required": [
+          "restorations"
+        ],
+        "type": "object"
+      },
       "PartManifest": {
         "additionalProperties": false,
         "properties": {
@@ -5613,7 +5893,7 @@
             "type": "string"
           },
           "token_hint": {
-            "pattern": "^sst_[a-z]{2,10}_[A-Za-z0-9_-]{4}$",
+            "pattern": "^sst_[a-z]{2,10}_([A-Za-z0-9_-]{4}|[*]{4})$",
             "type": "string"
           }
         },
@@ -6496,6 +6776,46 @@
           "confirmed_at",
           "confirmed_by",
           "connections_closed"
+        ],
+        "type": "object"
+      },
+      "RestorationTraffic": {
+        "additionalProperties": false,
+        "properties": {
+          "bytes_from_clients": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "bytes_to_clients": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "captured_by_sentry": {
+            "type": "boolean"
+          },
+          "first_connection_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "last_connection_ended_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "recorded_connections": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unrecorded_connections": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "bytes_from_clients",
+          "bytes_to_clients",
+          "captured_by_sentry",
+          "recorded_connections",
+          "unrecorded_connections"
         ],
         "type": "object"
       },
@@ -11753,6 +12073,299 @@
         ]
       }
     },
+    "/v1/admin/targets/{target}/frontdoor-audit": {
+      "get": {
+        "operationId": "getFrontDoorReconciliation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "target",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "SHA-256 of the log's first line",
+            "in": "query",
+            "name": "log_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FrontDoorReconciliation"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Implemented",
+            "x-error-codes": [
+              "capability_unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Where the platform's reconciliation of a front door audit log stands (the most recently imported log, or log_id), with the target's operator restorations not yet restored",
+        "tags": [
+          "admin"
+        ],
+        "x-sentry-roles": [
+          "admin"
+        ]
+      },
+      "post": {
+        "operationId": "importFrontDoorAudit",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "target",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FrontDoorAuditImport"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FrontDoorReconciliation"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request",
+              "schema_violation"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict",
+            "x-error-codes": [
+              "conflict"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Implemented",
+            "x-error-codes": [
+              "capability_unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Reconcile the independent front door's signed audit log (E04): entries are verified against the receipt key in the platform configuration, operator restorations are recorded as lost coverage and restored only by a verified closure receipt; repeated lines are skipped",
+        "tags": [
+          "admin"
+        ],
+        "x-sentry-roles": [
+          "admin"
+        ]
+      }
+    },
     "/v1/admin/targets/{target}/gateways": {
       "get": {
         "operationId": "getGatewayMembership",
@@ -12029,6 +12642,111 @@
           }
         ],
         "summary": "Replace a target's gateway membership (names the current generation)",
+        "tags": [
+          "admin"
+        ],
+        "x-sentry-roles": [
+          "admin"
+        ]
+      }
+    },
+    "/v1/admin/targets/{target}/operator-restorations": {
+      "get": {
+        "operationId": "listOperatorRestorations",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "target",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorRestorationList"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "A target's operator restorations learned from the front door audit log, newest first",
         "tags": [
           "admin"
         ],
@@ -14182,6 +14900,80 @@
         "x-sentry-roles": [
           "reader",
           "defender"
+        ]
+      }
+    },
+    "/v1/metrics": {
+      "get": {
+        "operationId": "getMetrics",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain; version=0.0.4": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "The caller's health view as Prometheus text metrics (component labels only, bounded by configuration)",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "admin",
+          "producer",
+          "executor",
+          "reader",
+          "defender",
+          "custodian"
         ]
       }
     },

@@ -37,7 +37,10 @@ type composeIPAM struct {
 }
 
 type composeService struct {
-	Image       string            `json:"image"`
+	Image string `json:"image"`
+	// PullPolicy never: a customer installation runs third-party images
+	// only after drostctl acquired and verified them (E04 CP-03).
+	PullPolicy  string            `json:"pull_policy,omitempty"`
 	Build       *composeBuild     `json:"build,omitempty"`
 	User        string            `json:"user,omitempty"`
 	ReadOnly    bool              `json:"read_only"`
@@ -50,6 +53,27 @@ type composeService struct {
 	Volumes     []string          `json:"volumes,omitempty"`
 	Ports       []string          `json:"ports,omitempty"`
 	DependsOn   []string          `json:"depends_on,omitempty"`
+	// Customer installations (E04) label every owned resource, restart
+	// with the engine and declare a health check run by the binary itself.
+	Labels      map[string]string   `json:"labels,omitempty"`
+	Restart     string              `json:"restart,omitempty"`
+	Healthcheck *composeHealthcheck `json:"healthcheck,omitempty"`
+}
+
+type composeHealthcheck struct {
+	Test     []string `json:"test"`
+	Interval string   `json:"interval"`
+	Timeout  string   `json:"timeout"`
+	Retries  int      `json:"retries"`
+}
+
+// composeNetworkDef is a named network: owned (with a fixed subnet) or an
+// existing external one the installation joins without owning it.
+type composeNetworkDef struct {
+	Name     string            `json:"name"`
+	External bool              `json:"external,omitempty"`
+	IPAM     *composeIPAM      `json:"ipam,omitempty"`
+	Labels   map[string]string `json:"labels,omitempty"`
 }
 
 type composeBuild struct {

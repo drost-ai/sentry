@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -153,12 +154,32 @@ func TestE02ScenarioAgainstTwoGatewayFoundation(t *testing.T) {
 
 	root, _ := filepath.Abs(filepath.Join("..", ".."))
 	scenarioState := filepath.Join(work, "scenario-state.json")
+	// A VPN's default route need not reach a loopback listener. Supply
+	// existing interface addresses; the independent client binds and
+	// checks reachability, and still requires evidence of two sources.
+	var sourceIPs []string
+	if interfaces, err := net.Interfaces(); err == nil {
+		for _, iface := range interfaces {
+			if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+				continue
+			}
+			addrs, err := iface.Addrs()
+			if err != nil {
+				continue
+			}
+			for _, addr := range addrs {
+				if ip, _, err := net.ParseCIDR(addr.String()); err == nil && ip.To4() != nil && !ip.IsLoopback() {
+					sourceIPs = append(sourceIPs, ip.String())
+				}
+			}
+		}
+	}
 	var reports []phaseReport
 	run := func(phase string) phaseReport {
 		t.Helper()
 		cmd := exec.Command(python, "-I", "-B", filepath.Join(root, "clients", "python", "conformance", "e02_scenario.py"),
 			"--profile", profile, "--state-file", scenarioState, "--phase", phase)
-		cmd.Env = append(os.Environ(), "NO_PROXY=*", "no_proxy=*")
+		cmd.Env = append(os.Environ(), "NO_PROXY=*", "no_proxy=*", "SENTRY_E02_SOURCE_IPS="+strings.Join(sourceIPs, ","))
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
 		out, err := cmd.Output()
