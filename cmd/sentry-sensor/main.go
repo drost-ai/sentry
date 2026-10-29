@@ -1,0 +1,65 @@
+// Command sentry-sensor is the Drost Sentry node sensor agent (E05,
+// docs/e05-sensor-contract.md section 8). It runs on each node hosting
+// protected workloads, outside their containers, and delivers sensor
+// records to the platform under per-target sensor credentials.
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/drost-ai/sentry/internal/sensor/agent"
+	"github.com/drost-ai/sentry/internal/sensor/kube"
+	"github.com/drost-ai/sentry/internal/version"
+)
+
+func main() {
+	if len(os.Args) > 1 && os.Args[1] == agent.ProbeArg {
+		// The process probe: exists only to be observed.
+		return
+	}
+	configPath := flag.String("config", "/etc/drost-sentry/sensor/agent.json", "agent configuration file")
+	showVersion := flag.Bool("version", false, "print the version and exit")
+	flag.Parse()
+	if *showVersion {
+		fmt.Println(version.Get("sentry-sensor").String())
+		return
+	}
+	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	if err := run(*configPath, log); err != nil {
+		log.Error("sentry-sensor stopped", "error", err.Error())
+		os.Exit(1)
+	}
+}
+
+func run(configPath string, log *slog.Logger) error {
+	cfg, err := agent.LoadConfig(configPath)
+	if err != nil {
+		return err
+	}
+	var kc kube.Config
+	if k := cfg.Kubernetes; k != nil {
+		kc = kube.Config{Server: k.Server, TokenFile: k.TokenFile, CAFile: k.CAFile}
+	} else if kc, err = kube.InCluster(); err != nil {
+		return err
+	}
+	client, err := kube.New(kc)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	a, err := agent.New(ctx, cfg, client, log)
+	if err != nil {
+		return err
+	}
+	defer a.Close()
+	node, cluster, boot := a.Identity()
+	log.Info("sentry-sensor started", "version", version.Get("sentry-sensor").String(), "node", cfg.NodeName, "node_uid", node, "cluster", cluster, "boot_id", boot)
+	return a.Run(ctx)
+}

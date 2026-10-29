@@ -1,0 +1,821 @@
+package agent
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/drost-ai/sentry/internal/apiclient"
+	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/sensor/follow"
+	"github.com/drost-ai/sentry/internal/sensor/kube"
+	"github.com/drost-ai/sentry/internal/sensor/spool"
+	"github.com/drost-ai/sentry/internal/sensor/tetragon"
+	"github.com/drost-ai/sentry/internal/version"
+)
+
+type target struct {
+	cfg      TargetConfig
+	producer string
+	client   *apiclient.Client
+	ns       map[string]bool
+	planes   map[string]bool
+	wake     chan struct{}
+}
+
+// planeStats is the agent's node-wide account of one plane.
+type planeStats struct {
+	events    uint64
+	lost      uint64 // exact losses the agent established
+	uncertain bool   // losses of unknown extent occurred
+	lastEvent time.Time
+	probeAt   time.Time
+	lastLoss  time.Time
+}
+
+// Agent is a running node sensor agent.
+type Agent struct {
+	cfg   *Config
+	log   *slog.Logger
+	clock func() time.Time
+
+	kc  *kube.Client
+	inv *kube.Inventory
+	sp  *spool.Spool
+
+	nodeUID, nodeName, bootID, cluster, policyRev string
+	targets                                       []*target
+	counterEpoch                                  string
+
+	mu             sync.Mutex
+	stats          map[string]*planeStats
+	collector      LossSample // last collector loss sample
+	collectorBase  LossSample // first sample in this counter epoch
+	collectorLost  uint64
+	synced         bool
+	inventoryState string
+	inventoryWhy   string
+	sourceState    map[string]string // plane -> source state
+	sourceWhy      map[string]string
+	probeNonce     string
+	probePort      int
+	gaps           []gapNote
+}
+
+type gapNote struct {
+	plane, reason, detail string
+	first, last           time.Time
+	count                 int64
+	known                 bool
+}
+
+// New prepares an agent: it resolves the node and the cluster
+// incarnation, opens the spool and builds the per-target platform clients.
+func New(ctx context.Context, cfg *Config, kc *kube.Client, log *slog.Logger) (*Agent, error) {
+	a := &Agent{cfg: cfg, log: log, clock: time.Now, kc: kc, inv: kube.NewInventory(), stats: map[string]*planeStats{},
+		sourceState: map[string]string{}, sourceWhy: map[string]string{}, counterEpoch: contract.NewEpoch()[:16], probeNonce: contract.NewEpoch()[:12]}
+	for _, p := range contract.SensorPlanes {
+		a.stats[p] = &planeStats{}
+	}
+	var node kube.Node
+	if err := kc.Get(ctx, "/api/v1/nodes/"+cfg.NodeName, &node); err != nil {
+		return nil, fmt.Errorf("node %s: %w", cfg.NodeName, err)
+	}
+	if !contract.ValidKubeUID(node.Metadata.UID) {
+		return nil, fmt.Errorf("node UID %q is not a UID", node.Metadata.UID)
+	}
+	a.nodeUID, a.nodeName, a.bootID = node.Metadata.UID, node.Metadata.Name, strings.ToLower(node.Status.NodeInfo.BootID)
+	if !contract.ValidKubeUID(a.bootID) {
+		a.bootID = ""
+	}
+	cluster, _, err := kc.ClusterIncarnation(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("cluster incarnation: %w", err)
+	}
+	a.cluster = cluster
+	if a.policyRev, err = cfg.PolicyRevision(); err != nil {
+		return nil, err
+	}
+	producers := map[string]string{}
+	transport, err := platformTransport(cfg.PlatformCAFile)
+	if err != nil {
+		return nil, err
+	}
+	for _, tc := range cfg.Targets {
+		t := &target{cfg: tc, producer: expand(tc.Producer, a.nodeUID), ns: map[string]bool{}, planes: map[string]bool{}, wake: make(chan struct{}, 1)}
+		if !contract.ValidName(t.producer) {
+			return nil, fmt.Errorf("target %s: producer %q is not a name", tc.Target, t.producer)
+		}
+		tok, err := os.ReadFile(expand(tc.TokenFile, a.nodeUID))
+		if err != nil {
+			return nil, fmt.Errorf("target %s sensor credential: %w", tc.Target, err)
+		}
+		t.client = apiclient.New(strings.TrimSuffix(cfg.PlatformURL, "/"), strings.TrimSpace(string(tok)), transport)
+		for _, ns := range tc.Namespaces {
+			t.ns[ns] = true
+		}
+		for _, p := range tc.Planes {
+			t.planes[p] = true
+		}
+		producers[tc.Target] = t.producer
+		a.targets = append(a.targets, t)
+	}
+	maxBytes := cfg.SpoolMaxBytes
+	if maxBytes <= 0 {
+		maxBytes = 1 << 30
+	}
+	if a.sp, err = spool.Open(spool.Options{Dir: filepath.Join(cfg.StateDir, "spool"), KeyFile: cfg.SpoolKeyFile, Installation: cfg.Installation, Producers: producers, MaxBytes: maxBytes}); err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
+func platformTransport(caFile string) (http.RoundTripper, error) {
+	tr := &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 4, IdleConnTimeout: 90 * time.Second, ResponseHeaderTimeout: 60 * time.Second}
+	if caFile != "" {
+		pem, err := os.ReadFile(caFile)
+		if err != nil {
+			return nil, fmt.Errorf("platform CA: %w", err)
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pem) {
+			return nil, errors.New("platform CA file holds no certificate")
+		}
+		tr.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+	}
+	return tr, nil
+}
+
+// Close releases the spool.
+func (a *Agent) Close() error { return a.sp.Close() }
+
+// Identity describes the node the agent runs on.
+func (a *Agent) Identity() (nodeUID, cluster, bootID string) { return a.nodeUID, a.cluster, a.bootID }
+
+// Run runs the agent until ctx ends.
+func (a *Agent) Run(ctx context.Context) error {
+	for _, t := range a.targets {
+		if err := a.registerEpoch(ctx, t); err != nil {
+			return err
+		}
+	}
+	var wg sync.WaitGroup
+	run := func(fn func(context.Context)) {
+		wg.Add(1)
+		go func() { defer wg.Done(); fn(ctx) }()
+	}
+	watcher := &kube.Watcher{Client: a.kc, Node: a.nodeName, Inv: a.inv, Clock: a.clock,
+		OnRevision: a.onInventory, OnGap: a.onInventoryGap, OnSynced: func() { a.mu.Lock(); a.synced, a.inventoryState = true, contract.SourceAvailable; a.mu.Unlock() }}
+	run(watcher.Run)
+	run(a.fanOut)
+	for _, t := range a.targets {
+		t := t
+		run(func(ctx context.Context) { a.deliver(ctx, t) })
+	}
+	run(a.heartbeats)
+	if a.cfg.Tetragon != nil {
+		run(a.followTetragon)
+		run(a.resolvePending)
+		run(a.scrapeCollector)
+		run(a.probes)
+	}
+	wg.Wait()
+	return nil
+}
+
+func (a *Agent) registerEpoch(ctx context.Context, t *target) error {
+	epoch := a.sp.Epoch(t.cfg.Target)
+	for {
+		var out contract.ProducerEpoch
+		err := t.client.Do(ctx, "POST", "/v1/sensor-producer/epochs", contract.ProducerEpochRequest{Epoch: epoch}, &out)
+		if err == nil {
+			return nil
+		}
+		var apiErr *apiclient.Error
+		if errors.As(err, &apiErr) && apiErr.Status < 500 && apiErr.Status != http.StatusTooManyRequests {
+			return fmt.Errorf("target %s: registering the sensor epoch was refused: %w", t.cfg.Target, err)
+		}
+		a.log.Warn("sensor epoch registration failed; retrying", "target", t.cfg.Target, "error", err.Error())
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+// targetsFor returns the targets a namespace's workloads belong to.
+func (a *Agent) targetsFor(namespace, plane string) []*target {
+	var out []*target
+	for _, t := range a.targets {
+		if t.ns[namespace] && t.planes[plane] {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func (a *Agent) base(t *target, kind string, observed time.Time, occurred *time.Time, clock string) *contract.SensorRecord {
+	r := &contract.SensorRecord{
+		Identity:     contract.EvidenceIdentity{Target: t.cfg.Target},
+		Kind:         kind,
+		Source:       contract.SensorSourceInfo{Collector: "sentry-sensor", CollectorVersion: version.Version, PolicyRevision: a.policyRev},
+		Scope:        contract.SensorScope{Cluster: a.cluster, NodeUID: a.nodeUID, NodeName: a.nodeName, BootID: a.bootID},
+		Times:        contract.SensorTimes{OccurredAt: occurred, OccurredClock: clock, ObservedAt: observed.UTC()},
+		Completeness: contract.Completeness{Status: contract.CompletenessComplete},
+	}
+	if occurred == nil {
+		r.Times.OccurredClock = contract.ClockUnknown
+	}
+	return r
+}
+
+// gapRecords turns the gaps noted since the last call into one record per
+// target bound to the plane.
+func (a *Agent) gapRecords(now time.Time) []*contract.SensorRecord {
+	a.mu.Lock()
+	notes := a.gaps
+	a.gaps = nil
+	a.mu.Unlock()
+	var out []*contract.SensorRecord
+	for _, g := range notes {
+		for _, t := range a.targets {
+			if !t.planes[g.plane] {
+				continue
+			}
+			r := a.base(t, contract.SensorGap, now, nil, contract.ClockUnknown)
+			r.Source.NativeID = fmt.Sprintf("gap:%s:%s:%d", g.plane, g.reason, g.first.UnixNano())
+			detail := g.detail
+			if len(detail) > 256 {
+				detail = detail[:256]
+			}
+			r.Gap = &contract.SensorGapInfo{Plane: g.plane, Reason: g.reason, FirstAt: g.first.UTC(), LastAt: g.last.UTC(), Count: g.count, CountKnown: g.known, Detail: detail}
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func (a *Agent) noteGap(plane, reason string, first, last time.Time, count int64, known bool, detail string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if last.Before(first) {
+		last = first
+	}
+	a.gaps = append(a.gaps, gapNote{plane: plane, reason: reason, first: first, last: last, count: count, known: known, detail: detail})
+	st := a.stats[plane]
+	if known {
+		st.lost += uint64(count)
+	} else {
+		st.uncertain = true
+	}
+	st.lastLoss = last
+}
+
+// commit seals records with the spool changes, retrying while the spool is
+// full (the caller's source stays unread meanwhile).
+func (a *Agent) commit(ctx context.Context, recs []*contract.SensorRecord, ch spool.Changes) error {
+	for {
+		_, err := a.sp.CommitChanges(recs, ch)
+		if !errors.Is(err, spool.ErrFull) {
+			if err != nil {
+				a.log.Error("sensor spool commit failed", "error", err.Error())
+			}
+			return err
+		}
+		a.mu.Lock()
+		for _, p := range []string{contract.PlaneProcess, contract.PlaneFile, contract.PlaneFlow, contract.PlaneLog} {
+			if a.sourceState[p] == contract.SourceAvailable {
+				a.sourceState[p], a.sourceWhy[p] = contract.SourceDegraded, "local spool full: source paused (backlog)"
+			}
+		}
+		a.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}
+
+// onInventory turns a pod revision of a bound namespace into inventory
+// records.
+func (a *Agent) onInventory(rev contract.InventoryRevision) {
+	targets := a.targetsFor(rev.Namespace, contract.PlaneInventory)
+	if len(targets) == 0 {
+		return
+	}
+	now := a.clock()
+	var recs []*contract.SensorRecord
+	for _, t := range targets {
+		r := a.base(t, contract.SensorInventory, now, nil, contract.ClockUnknown)
+		r.Source.Collector, r.Source.Hook = "sentry-inventory", "watch:pods"
+		r.Source.NativeID = "pod:" + rev.UID + ":" + rev.ResourceVersion + ":" + rev.Change
+		rv := rev
+		r.Inventory = &rv
+		r.Workload = &contract.WorkloadRef{Attribution: contract.AttributionObserved, Namespace: rev.Namespace, PodUID: rev.UID, PodName: rev.Name, Owner: rev.Owner}
+		recs = append(recs, r)
+	}
+	a.mu.Lock()
+	a.stats[contract.PlaneInventory].events++
+	a.stats[contract.PlaneInventory].lastEvent = now
+	a.mu.Unlock()
+	a.commit(context.Background(), recs, spool.Changes{})
+}
+
+func (a *Agent) onInventoryGap(reason string, first, last time.Time, detail string) {
+	a.noteGap(contract.PlaneInventory, reason, first, last, 0, false, detail)
+	a.mu.Lock()
+	if reason == contract.GapPermissionDenied {
+		a.inventoryState, a.inventoryWhy = contract.SourceDenied, detail
+	}
+	a.mu.Unlock()
+}
+
+// fanOut wakes every target's delivery when records were sealed.
+func (a *Agent) fanOut(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-a.sp.Changed():
+			for _, t := range a.targets {
+				select {
+				case t.wake <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}
+}
+
+// deliver sends a target's sealed records in order and removes them on
+// durable receipts.
+func (a *Agent) deliver(ctx context.Context, t *target) {
+	backoff := 200 * time.Millisecond
+	for ctx.Err() == nil {
+		pending, err := a.sp.PendingWindow(t.cfg.Target, 200, 4<<20)
+		if err != nil {
+			a.log.Error("sensor spool read failed", "target", t.cfg.Target, "error", err.Error())
+		}
+		if len(pending) == 0 {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.wake:
+			case <-time.After(time.Second):
+			}
+			continue
+		}
+		batch := struct {
+			Format  string            `json:"format"`
+			Records []json.RawMessage `json:"records"`
+		}{Format: contract.FormatSensorBatch}
+		for _, p := range pending {
+			batch.Records = append(batch.Records, p.Record)
+		}
+		var receipt contract.ProducerBatchReceipt
+		if err := t.client.Do(ctx, "POST", "/v1/sensor-producer/record-batches", batch, &receipt); err != nil {
+			a.log.Warn("sensor batch delivery failed; retrying", "target", t.cfg.Target, "records", len(pending), "error", err.Error())
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(backoff):
+			}
+			backoff = min(backoff*2, 10*time.Second)
+			continue
+		}
+		backoff = 200 * time.Millisecond
+		var done []uint64
+		var rejected []uint64
+		reason := ""
+		retryEpoch := false
+		for i, res := range receipt.Results {
+			if i >= len(pending) {
+				break
+			}
+			switch res.Status {
+			case contract.BatchCommitted, contract.BatchDuplicate:
+				done = append(done, pending[i].Seq)
+			default:
+				if res.Error != nil && res.Error.Details["reason"] == "epoch_unregistered" {
+					retryEpoch = true
+					continue
+				}
+				rejected = append(rejected, pending[i].Seq)
+				if res.Error != nil {
+					reason = string(res.Error.Code) + ": " + res.Error.Message
+				}
+				var rec struct {
+					Kind string `json:"kind"`
+				}
+				json.Unmarshal(pending[i].Record, &rec)
+				a.log.Error("sensor record permanently rejected", "target", t.cfg.Target, "sequence", pending[i].Seq, "kind", rec.Kind, "reason", reason)
+			}
+		}
+		if err := a.sp.MarkDelivered(t.cfg.Target, done); err != nil {
+			a.log.Error("sensor spool update failed", "error", err.Error())
+		}
+		if len(rejected) > 0 {
+			a.sp.MarkRejected(t.cfg.Target, rejected, reason)
+			now := a.clock()
+			a.noteGap(contract.PlaneProcess, contract.GapExportLoss, now, now, int64(len(rejected)), true, "records the platform rejected: "+reason)
+		}
+		if retryEpoch {
+			a.registerEpoch(ctx, t)
+		}
+	}
+}
+
+// heartbeats states each target's planes every interval.
+func (a *Agent) heartbeats(ctx context.Context) {
+	tick := time.NewTicker(contract.HeartbeatInterval)
+	defer tick.Stop()
+	for {
+		now := a.clock()
+		recs := a.gapRecords(now)
+		for _, t := range a.targets {
+			recs = append(recs, a.heartbeat(t, now))
+		}
+		a.commit(ctx, recs, spool.Changes{})
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+func (a *Agent) heartbeat(t *target, now time.Time) *contract.SensorRecord {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	r := a.base(t, contract.SensorHeartbeat, now, nil, contract.ClockUnknown)
+	r.Source.NativeID = "heartbeat:" + a.counterEpoch + ":" + now.UTC().Format(time.RFC3339Nano)
+	st := a.sp.Stats()
+	hb := &contract.SensorHeartbeatInfo{IntervalSeconds: int(contract.HeartbeatInterval / time.Second), SpoolUsedBytes: st.UsedBytes, SpoolMaxBytes: st.MaxBytes}
+	planes := make([]string, 0, len(t.planes))
+	for p := range t.planes {
+		planes = append(planes, p)
+	}
+	sort.Slice(planes, func(i, j int) bool {
+		return slices.Index(contract.SensorPlanes, planes[i]) < slices.Index(contract.SensorPlanes, planes[j])
+	})
+	for _, p := range planes {
+		s := a.stats[p]
+		ps := contract.PlaneStatus{Plane: p, CounterEpoch: a.counterEpoch, EventsTotal: s.events, LostTotal: s.lost, LossKnown: !s.uncertain,
+			BacklogRecords: int64(st.Pending[t.cfg.Target])}
+		switch p {
+		case contract.PlaneInventory:
+			ps.State, ps.Reason = a.inventoryState, a.inventoryWhy
+			if ps.State == "" {
+				ps.State, ps.Reason = contract.SourceUnavailable, "inventory not yet listed"
+			}
+		case contract.PlaneProcess, contract.PlaneFile, contract.PlaneFlow:
+			ps.State, ps.Reason = a.sourceState[p], a.sourceWhy[p]
+			if a.cfg.Tetragon == nil {
+				ps.State, ps.Reason = contract.SourceDisabled, "no kernel collector configured"
+			}
+			if ps.State == "" {
+				ps.State, ps.Reason = contract.SourceUnavailable, "collector export not yet read"
+			}
+			// Collector-side loss is node-wide: it cannot be attributed to
+			// one target's workloads, so every target on the node states it.
+			ps.LostTotal += a.collectorLost
+		case contract.PlaneLog:
+			ps.State, ps.Reason = a.sourceState[p], a.sourceWhy[p]
+			if ps.State == "" {
+				ps.State, ps.Reason = contract.SourceUnavailable, "log source not running"
+			}
+		default:
+			ps.State, ps.Reason = contract.SourceUnsupported, "not a node plane of this agent"
+		}
+		if len(ps.Reason) > 256 {
+			ps.Reason = ps.Reason[:256]
+		}
+		if !s.lastEvent.IsZero() {
+			t := s.lastEvent.UTC()
+			ps.LastEventAt = &t
+		}
+		if !s.probeAt.IsZero() {
+			t := s.probeAt.UTC()
+			ps.ProbeVerifiedAt = &t
+		}
+		hb.Planes = append(hb.Planes, ps)
+	}
+	r.Heartbeat = hb
+	return r
+}
+
+// lumberjackSiblings selects rotated generations named
+// <stem>-<timestamp><ext>[.gz], oldest first.
+func lumberjackSiblings(base string, names []string) []string {
+	ext := filepath.Ext(base)
+	stem := strings.TrimSuffix(base, ext) + "-"
+	var out []string
+	for _, n := range names {
+		trimmed := strings.TrimSuffix(n, ".gz")
+		if strings.HasPrefix(n, stem) && strings.HasSuffix(trimmed, ext) {
+			out = append(out, n)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := strings.TrimSuffix(out[i], ".gz"), strings.TrimSuffix(out[j], ".gz")
+		if a == b {
+			return !strings.HasSuffix(out[i], ".gz")
+		}
+		return a < b
+	})
+	return out
+}
+
+func followerOptions(path string) follow.Options {
+	return follow.Options{Path: path, Siblings: lumberjackSiblings, MaxLine: 4 << 20, Grace: 2 * time.Second}
+}
+
+// followTetragon reads the export, attributes and binds events, and seals
+// records with the follower checkpoint.
+func (a *Agent) followTetragon(ctx context.Context) {
+	const cursorName = "tetragon-export"
+	var f *follow.Follower
+	defer func() {
+		if f != nil {
+			f.Close()
+		}
+	}()
+	for ctx.Err() == nil {
+		if f == nil {
+			var cp *follow.Checkpoint
+			if raw := a.sp.Cursor(cursorName); raw != nil {
+				var c follow.Checkpoint
+				if json.Unmarshal(raw, &c) == nil {
+					cp = &c
+				}
+			}
+			var err error
+			// Without a checkpoint (first start) the live export is read
+			// from its start: starting at its end would lose whatever the
+			// collector wrote before the follower opened. Records keep the
+			// source's own times, so earlier events read as historic.
+			f, err = follow.Open(followerOptions(a.cfg.Tetragon.ExportFile), cp, true)
+			if err != nil {
+				a.setSource(contract.SourceUnavailable, "collector export unreadable: "+err.Error())
+				sleepCtx(ctx, time.Second)
+				f = nil
+				continue
+			}
+			a.setSource(contract.SourceAvailable, "")
+		}
+		lines, cp, err := f.Read(512)
+		for _, g := range f.Gaps() {
+			for _, p := range []string{contract.PlaneProcess, contract.PlaneFile, contract.PlaneFlow} {
+				a.noteGap(p, g.Reason, g.At, g.At, 0, false, "collector export: "+g.Detail)
+			}
+		}
+		if err != nil {
+			a.log.Error("collector export read failed", "error", err.Error())
+		}
+		if len(lines) == 0 {
+			sleepCtx(ctx, 100*time.Millisecond)
+			continue
+		}
+		observed := a.clock()
+		recs, pending := a.mapLines(lines, observed)
+		raw, _ := json.Marshal(cp)
+		if err := a.commit(ctx, recs, spool.Changes{Cursors: map[string][]byte{cursorName: raw}, PendingAdd: pending}); err != nil {
+			// Resume from the committed checkpoint: nothing read since is
+			// lost, it is read again.
+			f.Close()
+			f = nil
+		}
+	}
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) {
+	select {
+	case <-ctx.Done():
+	case <-time.After(d):
+	}
+}
+
+func (a *Agent) setSource(state, why string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, p := range []string{contract.PlaneProcess, contract.PlaneFile, contract.PlaneFlow} {
+		a.sourceState[p], a.sourceWhy[p] = state, why
+	}
+}
+
+type pendingEvent struct {
+	Line     []byte    `json:"line"`
+	Observed time.Time `json:"observed"`
+}
+
+// mapLines maps export lines to records for bound targets; events whose
+// container is not yet known are returned as pending.
+func (a *Agent) mapLines(lines []follow.Line, observed time.Time) ([]*contract.SensorRecord, map[string][]byte) {
+	var recs []*contract.SensorRecord
+	pending := map[string][]byte{}
+	parseLost := int64(0)
+	for _, l := range lines {
+		if !l.Last {
+			parseLost++ // an export line longer than the bound is not an event
+			continue
+		}
+		ev, err := tetragon.Parse(l.Data)
+		if errors.Is(err, tetragon.ErrIgnored) {
+			continue
+		}
+		if err != nil {
+			parseLost++
+			continue
+		}
+		if ev.Lost > 0 {
+			for _, p := range []string{contract.PlaneProcess, contract.PlaneFile, contract.PlaneFlow} {
+				a.noteGap(p, contract.GapExportLoss, ev.Time, ev.Time, ev.Lost, true, "collector export rate limit dropped events")
+			}
+			continue
+		}
+		if a.probeEvent(ev, observed) || ev.HostProcess {
+			continue
+		}
+		out, resolved, inScope := a.recordsFor(ev, observed)
+		switch {
+		case resolved:
+			recs = append(recs, out...)
+		case inScope:
+			key := fmt.Sprintf("%016x-%s", observed.UnixNano(), shortHash(l.Data))
+			data, _ := json.Marshal(pendingEvent{Line: l.Data, Observed: observed})
+			pending[key] = data
+		}
+	}
+	if parseLost > 0 {
+		now := a.clock()
+		for _, p := range []string{contract.PlaneProcess, contract.PlaneFile, contract.PlaneFlow} {
+			a.noteGap(p, contract.GapParserLoss, now, now, parseLost, true, "collector export lines that did not decode")
+		}
+	}
+	return recs, pending
+}
+
+// recordsFor builds an event's records. resolved is false when the
+// container is not (yet) known; inScope then says whether it may belong to
+// a bound namespace (by the collector's own report) and must wait.
+func (a *Agent) recordsFor(ev *tetragon.Event, observed time.Time) (recs []*contract.SensorRecord, resolved, inScope bool) {
+	plane := planeOf(ev.Kind)
+	cl := a.inv.Resolve(ev.ContainerID, ev.ContainerPrefix)
+	if cl == nil {
+		if ev.Namespace != "" && len(a.targetsFor(ev.Namespace, plane)) == 0 {
+			return nil, false, false
+		}
+		return nil, false, true
+	}
+	targets := a.targetsFor(cl.Namespace, plane)
+	if len(targets) == 0 {
+		return nil, true, false
+	}
+	occurred := ev.Time
+	for _, t := range targets {
+		r := a.base(t, ev.Kind, observed, &occurred, contract.ClockNodeRealtime)
+		r.Source.Collector, r.Source.CollectorVersion, r.Source.Hook, r.Source.NativeID = "tetragon", a.cfg.Tetragon.Version, ev.Hook, ev.NativeID
+		r.Workload = cl.Workload(contract.AttributionMetadata)
+		r.Exec, r.Exit, r.File, r.Socket = ev.Exec, ev.Exit, ev.File, ev.Socket
+		recs = append(recs, r)
+	}
+	a.mu.Lock()
+	a.stats[plane].events++
+	if observed.After(a.stats[plane].lastEvent) {
+		a.stats[plane].lastEvent = observed
+	}
+	a.mu.Unlock()
+	return recs, true, true
+}
+
+func planeOf(kind string) string {
+	switch kind {
+	case contract.SensorFileAccess:
+		return contract.PlaneFile
+	case contract.SensorSocket:
+		return contract.PlaneFlow
+	}
+	return contract.PlaneProcess
+}
+
+// resolvePending retries waiting events against the inventory; events
+// still unattributed after the wait are reported as lost attribution.
+func (a *Agent) resolvePending(ctx context.Context) {
+	tick := time.NewTicker(500 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		events, keys, err := a.sp.PendingEvents(1000)
+		if err != nil {
+			a.log.Error("pending events unreadable", "error", err.Error())
+			continue
+		}
+		if len(keys) == 0 {
+			continue
+		}
+		now := a.clock()
+		var recs []*contract.SensorRecord
+		var done []string
+		expired := map[string]int64{}
+		first := map[string]time.Time{}
+		for _, k := range keys {
+			var pe pendingEvent
+			if json.Unmarshal(events[k], &pe) != nil {
+				done = append(done, k)
+				continue
+			}
+			ev, err := tetragon.Parse(pe.Line)
+			if err != nil {
+				done = append(done, k)
+				continue
+			}
+			out, resolved, inScope := a.recordsFor(ev, pe.Observed)
+			switch {
+			case resolved || !inScope:
+				recs = append(recs, out...)
+				done = append(done, k)
+			case now.Sub(pe.Observed) > a.cfg.attributionWait():
+				p := planeOf(ev.Kind)
+				expired[p]++
+				if first[p].IsZero() || pe.Observed.Before(first[p]) {
+					first[p] = pe.Observed
+				}
+				done = append(done, k)
+			}
+		}
+		for p, n := range expired {
+			a.noteGap(p, contract.GapAttributionExpired, first[p], now, n, true, "events whose container was not in the node inventory before the attribution wait expired")
+		}
+		if len(recs) == 0 && len(done) == 0 {
+			continue
+		}
+		a.commit(ctx, recs, spool.Changes{PendingResolve: done})
+	}
+}
+
+// scrapeCollector reads the collector's loss counters; a collector restart
+// starts a new baseline (its earlier counters are not read as negative
+// loss) and is stated as a gap of unknown extent.
+func (a *Agent) scrapeCollector(ctx context.Context) {
+	if a.cfg.Tetragon.MetricsURL == "" {
+		return
+	}
+	tick := time.NewTicker(5 * time.Second)
+	defer tick.Stop()
+	for {
+		s := readLoss(ctx, a.cfg.Tetragon.MetricsURL)
+		now := a.clock()
+		a.mu.Lock()
+		switch {
+		case !s.OK:
+			for _, p := range []string{contract.PlaneProcess, contract.PlaneFile, contract.PlaneFlow} {
+				if a.sourceState[p] == contract.SourceAvailable {
+					a.sourceState[p], a.sourceWhy[p] = contract.SourceDegraded, "collector metrics unreachable: loss unknown"
+				}
+				a.stats[p].uncertain = true
+			}
+		case a.collectorBase.OK && s.StartTime != a.collectorBase.StartTime:
+			a.collectorBase, a.collector = s, s
+			a.mu.Unlock()
+			for _, p := range []string{contract.PlaneProcess, contract.PlaneFile, contract.PlaneFlow} {
+				a.noteGap(p, contract.GapCollectorRestart, now, now, 0, false, "the collector restarted: events during its restart are unknown")
+			}
+			a.mu.Lock()
+		default:
+			if !a.collectorBase.OK {
+				a.collectorBase = s
+			}
+			if s.Lost > a.collector.Lost {
+				a.collectorLost = s.Lost - a.collectorBase.Lost
+				for _, p := range []string{contract.PlaneProcess, contract.PlaneFile, contract.PlaneFlow} {
+					a.stats[p].lastLoss = now
+				}
+			}
+			a.collector = s
+		}
+		a.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
