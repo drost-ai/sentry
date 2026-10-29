@@ -178,6 +178,7 @@ func (h *harness) start() {
 		h.t.Fatal(err)
 	}
 	h.srv = srv
+	liveServer.Store(srv)
 	h.t.Cleanup(func() { srv.Close() })
 }
 

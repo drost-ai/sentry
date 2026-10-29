@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,22 +21,43 @@ import (
 
 var errDiskFull = errors.New("no space left on device (test)")
 
+// liveServer is the harness's running front door (set by harness.start).
+var liveServer atomic.Pointer[Server]
+
+// swapHooks changes the write hooks while the running front door cannot
+// read them: it reads writeState holding its state lock and auditWrite
+// holding the audit lock, taken here in the same order. Without this the
+// retry loop could read a hook while a test swaps it.
+func swapHooks(f func()) {
+	if s := liveServer.Load(); s != nil {
+		s.mu.Lock()
+		s.audit.mu.Lock()
+		defer s.mu.Unlock()
+		defer s.audit.mu.Unlock()
+	}
+	f()
+}
+
 // failWrites makes the state file write, the audit append, or both fail
 // until the returned function restores them.
 func failWrites(t *testing.T, state, audit bool) func() {
 	t.Helper()
-	ws, aw := writeState, auditWrite
-	if state {
-		writeState = func(string, persisted) error { return errDiskFull }
-	}
-	if audit {
-		auditWrite = func(f *os.File, b []byte) (int, error) {
-			// A torn partial entry, as a full disk leaves it.
-			f.Write(b[:len(b)/2])
-			return len(b) / 2, errDiskFull
+	var ws func(string, persisted) error
+	var aw func(*os.File, []byte) (int, error)
+	swapHooks(func() {
+		ws, aw = writeState, auditWrite
+		if state {
+			writeState = func(string, persisted) error { return errDiskFull }
 		}
-	}
-	restore := func() { writeState, auditWrite = ws, aw }
+		if audit {
+			auditWrite = func(f *os.File, b []byte) (int, error) {
+				// A torn partial entry, as a full disk leaves it.
+				f.Write(b[:len(b)/2])
+				return len(b) / 2, errDiskFull
+			}
+		}
+	})
+	restore := func() { swapHooks(func() { writeState, auditWrite = ws, aw }) }
 	t.Cleanup(restore)
 	return restore
 }
@@ -278,15 +300,18 @@ func TestActivationWithoutAuditEntryNeverOpens(t *testing.T) {
 	// The activation's state write succeeds, its audit entry and the
 	// state rewrite that follows fail.
 	restore := failWrites(t, false, true)
-	ws := writeState
+	var ws func(string, persisted) error
 	writes := 0
-	writeState = func(path string, p persisted) error {
-		writes++
-		if writes > 1 {
-			return errDiskFull
+	swapHooks(func() {
+		ws = writeState
+		writeState = func(path string, p persisted) error {
+			writes++
+			if writes > 1 {
+				return errDiskFull
+			}
+			return ws(path, p)
 		}
-		return ws(path, p)
-	}
+	})
 	id := emergency.NewRestorationID()
 	if _, err := h.srv.Activate(ctx, h.activation(1, id, nil)); err == nil {
 		t.Fatal("activation succeeded without its audit entry")
@@ -296,7 +321,7 @@ func TestActivationWithoutAuditEntryNeverOpens(t *testing.T) {
 	}
 	h.srv.Close()
 	restore()
-	writeState = ws
+	swapHooks(func() { writeState = ws })
 	if saved := h.savedState(); saved.Active == "" {
 		t.Fatal("test fixture: the revert reached the state file")
 	}
