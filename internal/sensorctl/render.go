@@ -42,10 +42,22 @@ type agentCRI struct {
 }
 
 type agentAudit struct {
-	LogFile          string   `json:"log_file"`
-	PolicyFile       string   `json:"policy_file,omitempty"`
-	OmitStages       []string `json:"omit_stages,omitempty"`
-	APIServerVersion string   `json:"apiserver_version"`
+	LogFile          string           `json:"log_file,omitempty"`
+	CloudWatch       *agentCloudWatch `json:"cloudwatch,omitempty"`
+	PolicyFile       string           `json:"policy_file,omitempty"`
+	OmitStages       []string         `json:"omit_stages,omitempty"`
+	APIServerVersion string           `json:"apiserver_version"`
+}
+
+type agentCloudWatch struct {
+	Region               string  `json:"region"`
+	LogGroup             string  `json:"log_group"`
+	StreamPrefix         string  `json:"stream_prefix,omitempty"`
+	Endpoint             string  `json:"endpoint,omitempty"`
+	Credentials          string  `json:"credentials"`
+	PollSeconds          int     `json:"poll_seconds,omitempty"`
+	OverlapSeconds       int     `json:"overlap_seconds,omitempty"`
+	MaxRequestsPerSecond float64 `json:"max_requests_per_second,omitempty"`
 }
 
 type agentConfig struct {
@@ -295,15 +307,29 @@ func render(p *Profile, in renderInput) []Object {
 		if len(auditTargets) > 0 {
 			cfg := &agentConfig{Scope: "cluster", Targets: auditTargets, ProbeIntervalSeconds: 30}
 			common(cfg)
-			cfg.Audit = &agentAudit{LogFile: path.Join(a.LogDir, a.LogFile), PolicyFile: confDir + "/audit-policy.yaml", OmitStages: a.OmitStages, APIServerVersion: a.APIServerVersion}
+			cw := a.CloudWatch
+			data := map[string]any{}
+			if cw == nil {
+				cfg.Audit = &agentAudit{LogFile: path.Join(a.LogDir, a.LogFile), PolicyFile: confDir + "/audit-policy.yaml", OmitStages: a.OmitStages, APIServerVersion: a.APIServerVersion}
+				data["audit-policy.yaml"] = string(in.AuditPolicy)
+			} else {
+				// EKS: the provider's group, read with the role granted to
+				// the service account; no host access at all.
+				cfg.Audit = &agentAudit{OmitStages: a.OmitStages, APIServerVersion: a.APIServerVersion, CloudWatch: &agentCloudWatch{Region: cw.Region, LogGroup: cw.LogGroup,
+					StreamPrefix: cw.StreamPrefix, Endpoint: cw.Endpoint, Credentials: cw.Credentials, PollSeconds: cw.PollSeconds, OverlapSeconds: cw.OverlapSeconds, MaxRequestsPerSecond: cw.MaxRequestsPerSecond}}
+			}
 			cfgJSON, _ := json.MarshalIndent(cfg, "", "  ")
-			data := map[string]any{"agent.json": string(cfgJSON), "audit-policy.yaml": string(in.AuditPolicy)}
+			data["agent.json"] = string(cfgJSON)
 			if len(platformCA) > 0 {
 				data["platform-ca.pem"] = string(platformCA)
 			}
 			role := "drost-sentry-sensor-audit-" + p.Installation
+			saMeta := meta(p, "sentry-sensor-audit", ns, "drost-sentry-sensor-audit")
+			if cw != nil && cw.Credentials == "web_identity" {
+				saMeta["annotations"] = map[string]any{"eks.amazonaws.com/role-arn": cw.RoleARN}
+			}
 			add("ServiceAccount", ns, "sentry-sensor-audit", "/api/v1/namespaces/"+ns+"/serviceaccounts/sentry-sensor-audit",
-				map[string]any{"apiVersion": "v1", "kind": "ServiceAccount", "metadata": meta(p, "sentry-sensor-audit", ns, "drost-sentry-sensor-audit")})
+				map[string]any{"apiVersion": "v1", "kind": "ServiceAccount", "metadata": saMeta})
 			add("ClusterRole", "", role, "/apis/rbac.authorization.k8s.io/v1/clusterroles/"+role, map[string]any{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole",
 				"metadata": meta(p, role, "", "drost-sentry-sensor-audit"), "rules": []map[string]any{
 					{"apiGroups": []string{""}, "resources": []string{"namespaces"}, "resourceNames": []string{"kube-system"}, "verbs": []string{"get"}}}})
@@ -312,26 +338,50 @@ func render(p *Profile, in renderInput) []Object {
 				"subjects": []map[string]any{{"kind": "ServiceAccount", "name": "sentry-sensor-audit", "namespace": ns}}})
 			add("ConfigMap", ns, "sentry-sensor-audit-config", "/api/v1/namespaces/"+ns+"/configmaps/sentry-sensor-audit-config",
 				map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": meta(p, "sentry-sensor-audit-config", ns, "drost-sentry-sensor-audit"), "data": data})
+			auditSpec := map[string]any{"serviceAccountName": "sentry-sensor-audit", "automountServiceAccountToken": true, "hostNetwork": false, "hostPID": false,
+				"nodeSelector": a.NodeSelector, "tolerations": controlPlane, "securityContext": podSec}
+			auditCtr := map[string]any{"name": "audit", "image": p.Image.Reference, "imagePullPolicy": p.Image.PullPolicy,
+				"args": []string{"-config", confDir + "/agent.json"}, "securityContext": ctrSec, "resources": resources,
+				"volumeMounts": []map[string]any{
+					{"name": "audit-log", "mountPath": a.LogDir, "readOnly": true},
+					{"name": "state", "mountPath": stateDir},
+					{"name": "config", "mountPath": confDir, "readOnly": true},
+					{"name": "tokens", "mountPath": tokenDir, "readOnly": true},
+					{"name": "spool-key", "mountPath": keyDir, "readOnly": true}}}
+			auditVols := []map[string]any{
+				{"name": "audit-log", "hostPath": map[string]any{"path": a.LogDir, "type": "Directory"}},
+				{"name": "state", "hostPath": map[string]any{"path": hostState + "-audit", "type": "DirectoryOrCreate"}},
+				{"name": "config", "configMap": map[string]any{"name": "sentry-sensor-audit-config", "defaultMode": 0o444}},
+				secretVol("tokens", secretAuditTokens), secretVol("spool-key", secretAuditKey)}
+			if cw != nil {
+				// Non-root, no host path for the log; the spool on the claim
+				// (or, pinned by node_selector, on its node).
+				auditSpec["securityContext"] = map[string]any{"seccompProfile": map[string]any{"type": "RuntimeDefault"}, "runAsNonRoot": true,
+					"runAsUser": 65532, "runAsGroup": 65532, "fsGroup": 65532}
+				delete(auditSpec, "tolerations")
+				if len(a.NodeSelector) == 0 {
+					delete(auditSpec, "nodeSelector")
+				}
+				auditCtr["securityContext"] = map[string]any{"runAsNonRoot": true, "readOnlyRootFilesystem": true, "allowPrivilegeEscalation": false,
+					"privileged": false, "capabilities": map[string]any{"drop": []string{"ALL"}}}
+				auditCtr["volumeMounts"] = auditCtr["volumeMounts"].([]map[string]any)[1:]
+				state := map[string]any{"name": "state", "hostPath": map[string]any{"path": hostState + "-audit", "type": "DirectoryOrCreate"}}
+				if cw.StateClaim != "" {
+					state = map[string]any{"name": "state", "persistentVolumeClaim": map[string]any{"claimName": cw.StateClaim}}
+				}
+				readable := func(name, secret string) map[string]any {
+					return map[string]any{"name": name, "secret": map[string]any{"secretName": secret, "defaultMode": 0o440}}
+				}
+				auditVols = []map[string]any{state, auditVols[2], readable("tokens", secretAuditTokens), readable("spool-key", secretAuditKey)}
+			}
+			auditSpec["containers"] = []map[string]any{auditCtr}
+			auditSpec["volumes"] = auditVols
 			add("Deployment", ns, "sentry-sensor-audit", "/apis/apps/v1/namespaces/"+ns+"/deployments/sentry-sensor-audit", map[string]any{"apiVersion": "apps/v1", "kind": "Deployment",
 				"metadata": meta(p, "sentry-sensor-audit", ns, "drost-sentry-sensor-audit"),
 				"spec": map[string]any{"replicas": 1, "strategy": map[string]any{"type": "Recreate"},
 					"selector": map[string]any{"matchLabels": map[string]any{"app.kubernetes.io/name": "drost-sentry-sensor-audit", "drost.ai/installation": p.Installation}},
 					"template": map[string]any{"metadata": map[string]any{"labels": labels(p, "drost-sentry-sensor-audit"), "annotations": map[string]any{"drost.ai/config-sha256": digestOf(data)}},
-						"spec": map[string]any{"serviceAccountName": "sentry-sensor-audit", "automountServiceAccountToken": true, "hostNetwork": false, "hostPID": false,
-							"nodeSelector": a.NodeSelector, "tolerations": controlPlane, "securityContext": podSec,
-							"containers": []map[string]any{{"name": "audit", "image": p.Image.Reference, "imagePullPolicy": p.Image.PullPolicy,
-								"args": []string{"-config", confDir + "/agent.json"}, "securityContext": ctrSec, "resources": resources,
-								"volumeMounts": []map[string]any{
-									{"name": "audit-log", "mountPath": a.LogDir, "readOnly": true},
-									{"name": "state", "mountPath": stateDir},
-									{"name": "config", "mountPath": confDir, "readOnly": true},
-									{"name": "tokens", "mountPath": tokenDir, "readOnly": true},
-									{"name": "spool-key", "mountPath": keyDir, "readOnly": true}}}},
-							"volumes": []map[string]any{
-								{"name": "audit-log", "hostPath": map[string]any{"path": a.LogDir, "type": "Directory"}},
-								{"name": "state", "hostPath": map[string]any{"path": hostState + "-audit", "type": "DirectoryOrCreate"}},
-								{"name": "config", "configMap": map[string]any{"name": "sentry-sensor-audit-config", "defaultMode": 0o444}},
-								secretVol("tokens", secretAuditTokens), secretVol("spool-key", secretAuditKey)}}}}})
+						"spec": auditSpec}}})
 		}
 	}
 	return objs

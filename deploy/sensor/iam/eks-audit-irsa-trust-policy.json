@@ -1,0 +1,17 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "OnlyTheAuditAgentServiceAccount",
+      "Effect": "Allow",
+      "Principal": {"Federated": "arn:${Partition}:iam::${AccountId}:oidc-provider/${OidcIssuerHostAndPath}"},
+      "Action": "sts:AssumeRoleWithWebIdentity",
+      "Condition": {
+        "StringEquals": {
+          "${OidcIssuerHostAndPath}:sub": "system:serviceaccount:${SensorNamespace}:sentry-sensor-audit",
+          "${OidcIssuerHostAndPath}:aud": "sts.amazonaws.com"
+        }
+      }
+    }
+  ]
+}

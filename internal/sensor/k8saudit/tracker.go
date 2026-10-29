@@ -23,6 +23,10 @@ type Tracker struct {
 	// TrackMissing is false when the audit policy omits the later stages,
 	// so a request is never expected to complete in the log.
 	TrackMissing bool
+	// Wait is how long a request may stay at RequestReceived (default
+	// StageWait); a delayed transport (CloudWatch) adds its delivery
+	// window, since later stages can arrive that much later.
+	Wait time.Duration
 
 	seen      map[string]bool
 	seenOrder []string
@@ -79,7 +83,7 @@ func (t *Tracker) Observe(a *contract.AuditEvent) (repeat bool) {
 }
 
 // Missing removes and counts the requests that stayed at RequestReceived
-// for longer than StageWait of API server time, with the earliest and
+// for longer than Wait of API server time, with the earliest and
 // latest such reception; dropped counts open requests the bound discarded
 // (their outcome is unknown).
 func (t *Tracker) Missing() (n int, first, last time.Time, dropped int) {
@@ -87,7 +91,11 @@ func (t *Tracker) Missing() (n int, first, last time.Time, dropped int) {
 	if !t.TrackMissing || t.latest.IsZero() {
 		return 0, first, last, dropped
 	}
-	cut := t.latest.Add(-StageWait)
+	wait := t.Wait
+	if wait <= 0 {
+		wait = StageWait
+	}
+	cut := t.latest.Add(-wait)
 	kept := t.openOrder[:0]
 	for _, id := range t.openOrder {
 		at, ok := t.open[id]

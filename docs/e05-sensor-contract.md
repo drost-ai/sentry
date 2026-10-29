@@ -385,9 +385,10 @@ requirement.
 ## 12. Open items
 
 Tracked in the qualification report: the Cilium fixture, flow tracepoint
-and rename hook qualification, enrollment, the CloudWatch adapter (KS-10,
-actual AWS proof is KS-18), the full license inventory of the collector
-image, and separate-kernel node qualification.
+and rename hook qualification, enrollment, actual AWS proof of the
+CloudWatch adapter (KS-18; the adapter itself is exercised against a
+test-only fixture), the full license inventory of the collector image,
+and separate-kernel node qualification.
 
 ## 13. Amendments
 

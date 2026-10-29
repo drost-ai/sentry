@@ -233,7 +233,7 @@ func readInputs(p *Profile, f *Facts) (renderInput, error) {
 			return in, fmt.Errorf("platform CA: %w", err)
 		}
 	}
-	if p.Audit != nil {
+	if p.Audit != nil && p.Audit.PolicyFile != "" {
 		if in.AuditPolicy, err = os.ReadFile(p.Path(p.Audit.PolicyFile)); err != nil {
 			return in, fmt.Errorf("audit policy: %w", err)
 		}

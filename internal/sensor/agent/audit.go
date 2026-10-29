@@ -97,20 +97,39 @@ func (a *Agent) setAuditSource(state, why string) {
 	a.sourceState[contract.PlaneAudit], a.sourceWhy[contract.PlaneAudit] = state, why
 }
 
-// mapAudit maps a batch of lines; it returns the records and the stages
-// read, which the caller lets the tracker observe once they are committed.
+// mapAudit maps a batch of audit log lines; it returns the records and the
+// stages read, which the caller lets the tracker observe once they are
+// committed.
 func (a *Agent) mapAudit(lines []follow.Line, observed time.Time, tracker *k8saudit.Tracker) ([]*contract.SensorRecord, []*contract.AuditEvent) {
+	in := make([]auditInput, len(lines))
+	for i, l := range lines {
+		// A line longer than the bound is not an event.
+		in[i] = auditInput{data: l.Data, whole: l.Last}
+	}
+	return a.mapAuditInputs(in, observed, tracker, "sentry-audit", "apiserver_audit:log")
+}
+
+// auditInput is one audit event as its transport delivered it: a log line,
+// or a provider log event with its delivery and availability time.
+type auditInput struct {
+	data      []byte
+	whole     bool
+	provider  *contract.ProviderDelivery
+	available *time.Time
+}
+
+func (a *Agent) mapAuditInputs(in []auditInput, observed time.Time, tracker *k8saudit.Tracker, collector, hook string) ([]*contract.SensorRecord, []*contract.AuditEvent) {
 	var recs []*contract.SensorRecord
 	var stagesRead []*contract.AuditEvent
 	inBatch := map[string]bool{}
 	parseLost, repeats := int64(0), int64(0)
 	var events uint64
-	for _, l := range lines {
-		if !l.Last {
-			parseLost++ // a line longer than the bound is not an event
+	for _, l := range in {
+		if !l.whole {
+			parseLost++
 			continue
 		}
-		ev, err := k8saudit.Parse(l.Data)
+		ev, err := k8saudit.Parse(l.data)
 		if err != nil {
 			parseLost++
 			continue
@@ -125,10 +144,12 @@ func (a *Agent) mapAudit(lines []follow.Line, observed time.Time, tracker *k8sau
 			inBatch[key] = true
 			stagesRead = append(stagesRead, ev.Audit)
 		}
+		ev.Audit.Provider = l.provider
 		for _, t := range a.auditTargets(ev) {
 			occurred := ev.Audit.StageAt
 			r := a.base(t, contract.SensorAudit, observed, &occurred, contract.ClockAPIServer)
-			r.Source.Collector, r.Source.CollectorVersion, r.Source.Hook, r.Source.NativeID = "sentry-audit", a.cfg.Audit.APIServerVersion, "apiserver_audit:log", k8saudit.NativeID(ev.Audit)
+			r.Source.Collector, r.Source.CollectorVersion, r.Source.Hook, r.Source.NativeID = collector, a.cfg.Audit.APIServerVersion, hook, k8saudit.NativeID(ev.Audit)
+			r.Times.ProviderAvailableAt = l.available
 			r.Audit = ev.Audit
 			recs = append(recs, r)
 			events++
@@ -136,7 +157,7 @@ func (a *Agent) mapAudit(lines []follow.Line, observed time.Time, tracker *k8sau
 	}
 	if parseLost > 0 {
 		now := a.clock()
-		a.noteGap(contract.PlaneAudit, contract.GapParserLoss, now, now, parseLost, true, "audit log lines that did not decode as audit.k8s.io/v1 events")
+		a.noteGap(contract.PlaneAudit, contract.GapParserLoss, now, now, parseLost, true, "audit events that did not decode as audit.k8s.io/v1 events")
 	}
 	if repeats > 0 {
 		a.log.Info("audit stages repeated by the transport were not recorded again", "repeats", repeats)

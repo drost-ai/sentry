@@ -447,14 +447,7 @@ func TestRenderedAgentConfigs(t *testing.T) {
 	p.Image.Reference, p.Image.PullPolicy = "e05-sentry-sensor@sha256:"+strings.Repeat("1", 64), "Never"
 	p.Tetragon.Version, p.Tetragon.ExportDir, p.Tetragon.MetricsPort = "v1.7.1", "/var/run/cilium/tetragon", 2112
 	p.Tetragon.Policies = map[string]string{"e05-net-observe": "flow"}
-	p.Audit = &struct {
-		LogDir           string            `json:"log_dir"`
-		LogFile          string            `json:"log_file"`
-		PolicyFile       string            `json:"policy_file"`
-		APIServerVersion string            `json:"apiserver_version"`
-		OmitStages       []string          `json:"omit_stages,omitempty"`
-		NodeSelector     map[string]string `json:"node_selector"`
-	}{LogDir: "/var/log/kubernetes/audit", LogFile: "audit.log", APIServerVersion: "v1.36.4", NodeSelector: map[string]string{"a": "b"}}
+	p.Audit = &AuditSource{LogDir: "/var/log/kubernetes/audit", LogFile: "audit.log", APIServerVersion: "v1.36.4", NodeSelector: map[string]string{"a": "b"}}
 	p.Targets = append(p.Targets, struct {
 		Target             string   `json:"target"`
 		Namespaces         []string `json:"namespaces"`
@@ -493,5 +486,72 @@ func TestRenderedAgentConfigs(t *testing.T) {
 	}
 	if loaded != 2 {
 		t.Fatalf("agent configurations loaded: %d", loaded)
+	}
+}
+
+// The EKS audit agent reads CloudWatch with the role its service account
+// is annotated with: no host path, non-root, the spool on the operator's
+// claim, and an agent configuration the agent itself accepts.
+func TestRenderedCloudWatchAuditAgent(t *testing.T) {
+	dir := t.TempDir()
+	p := &Profile{Format: ProfileFormat, Installation: "e05-eks", Namespace: "drost-sentry", PodLogRoot: "/var/log/pods", dir: dir}
+	p.Platform.URL = "https://sentry.internal:28490"
+	p.Image.Reference, p.Image.PullPolicy = "registry.example/sentry-sensor@sha256:"+strings.Repeat("1", 64), "IfNotPresent"
+	p.Tetragon.Version, p.Tetragon.ExportDir, p.Tetragon.MetricsPort = "v1.7.1", "/var/run/cilium/tetragon", 2112
+	p.Audit = &AuditSource{APIServerVersion: "v1.33.5-eks-113cf36", CloudWatch: &CloudWatchSource{Region: "us-west-2", LogGroup: "/aws/eks/e05/cluster",
+		Credentials: "web_identity", RoleARN: "arn:aws:iam::111122223333:role/drost-sentry-audit-reader", StateClaim: "sentry-audit-state", MaxRequestsPerSecond: 1}}
+	p.Targets = append(p.Targets, struct {
+		Target             string   `json:"target"`
+		Namespaces         []string `json:"namespaces"`
+		Planes             []string `json:"planes"`
+		AuditNamespaces    []string `json:"audit_namespaces,omitempty"`
+		AuditClusterScoped bool     `json:"audit_cluster_scoped,omitempty"`
+	}{Target: "e05-app", Namespaces: []string{"e05-app-a"}, Planes: []string{"process", "audit"}})
+	p.StateFile, p.Kubernetes.Kubeconfig = "state.json", "kubeconfig.json"
+	p.Platform.AdminTokenFile, p.Platform.VerifyTokenFile = "admin.token", "verify.token"
+	if err := p.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	objs := render(p, renderInput{PlatformInstallation: "e05-eks"})
+	var sa, dep, cm map[string]any
+	for _, o := range objs {
+		switch {
+		case o.Kind == "ServiceAccount" && o.Name == "sentry-sensor-audit":
+			sa = o.Body
+		case o.Kind == "Deployment" && o.Name == "sentry-sensor-audit":
+			dep = o.Body
+		case o.Kind == "ConfigMap" && o.Name == "sentry-sensor-audit-config":
+			cm = o.Body
+		}
+	}
+	if ann := sa["metadata"].(map[string]any)["annotations"].(map[string]any); ann["eks.amazonaws.com/role-arn"] != p.Audit.CloudWatch.RoleARN {
+		t.Fatalf("service account annotations %v", ann)
+	}
+	raw, _ := json.Marshal(dep)
+	for _, banned := range []string{"hostPath", `"runAsUser":0`, "tolerations", "audit-policy"} {
+		if strings.Contains(string(raw), banned) {
+			t.Fatalf("the CloudWatch audit Deployment has %s: %s", banned, raw)
+		}
+	}
+	for _, want := range []string{`"claimName":"sentry-audit-state"`, `"runAsNonRoot":true`, `"fsGroup":65532`} {
+		if !strings.Contains(string(raw), want) {
+			t.Fatalf("the CloudWatch audit Deployment lacks %s: %s", want, raw)
+		}
+	}
+	path := filepath.Join(dir, "audit.json")
+	writeFile(t, path, strings.ReplaceAll(cm["data"].(map[string]any)["agent.json"].(string), confDir, dir), 0o600)
+	t.Setenv("HOST_IP", "")
+	cfg, err := agent.LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cw := cfg.Audit.CloudWatch; cw == nil || cw.LogGroup != "/aws/eks/e05/cluster" || cw.Credentials != "web_identity" || cfg.Audit.LogFile != "" {
+		t.Fatalf("agent audit config %+v", cfg.Audit)
+	}
+	// Without a claim or a pinned node the spool would not survive
+	// rescheduling.
+	p.Audit.CloudWatch.StateClaim = ""
+	if err := p.Validate(); err == nil {
+		t.Fatal("a CloudWatch audit agent without durable state validated")
 	}
 }

@@ -14,7 +14,9 @@ What is installed:
   pod lifetimes; delivers sealed records to the platform under one sensor
   credential per node and target.
 - **Audit agent** (the same image, `scope: cluster`, one replica on the
-  API server's node): follows the API server audit log (audit).
+  API server's node): follows the API server audit log (audit); on EKS
+  it reads the cluster's CloudWatch Logs group instead (see
+  [EKS audit](#eks-audit-cloudwatch-logs)).
 
 What is **not** installed or changed: Tetragon itself (the customer
 installs it from upstream, pinned in
@@ -171,6 +173,106 @@ unaffected.
 
 Pod security: hostPath volumes and user 0 need the namespace to admit the
 `privileged` Pod Security level; the plan reports the namespace's labels.
+
+## EKS audit (CloudWatch Logs)
+
+On EKS the API server's audit log is not on any node: EKS delivers audit
+events to the cluster's CloudWatch Logs group `/aws/eks/<cluster>/cluster`
+(streams `kube-apiserver-audit-*`). The audit agent then reads that group
+instead of a file, with a read-only role; nothing else changes for the
+target (records, coverage, signals).
+
+Operator tasks, outside `drostctl` (the policy for the identity that does
+them is [eks-audit-install-policy.json](../deploy/sensor/iam/eks-audit-install-policy.json)):
+
+1. Enable the cluster's `audit` log type (EKS control plane logging) and
+   set the log group's retention to at least a day (the reader re-reads
+   an overlap window and must find a restarted agent's checkpoint still
+   in range).
+2. Create the reader role `drost-sentry/<cluster>-audit-reader` with
+   [eks-audit-runtime-policy.json](../deploy/sensor/iam/eks-audit-runtime-policy.json)
+   (`logs:FilterLogEvents` on that one log group; no other action, no
+   `Resource: "*"`) and either the IRSA trust policy
+   [eks-audit-irsa-trust-policy.json](../deploy/sensor/iam/eks-audit-irsa-trust-policy.json)
+   (bound to the `sentry-sensor-audit` service account of the sensor
+   namespace) or the Pod Identity trust policy
+   [eks-audit-pod-identity-trust-policy.json](../deploy/sensor/iam/eks-audit-pod-identity-trust-policy.json)
+   with an association for that service account.
+3. Create a PersistentVolumeClaim in the sensor namespace for the audit
+   agent's spool and checkpoint (or pin it with `node_selector`).
+
+The profile's `audit` section then names the group instead of a file:
+
+```json
+"audit": {"apiserver_version": "v1.33.5-eks-113cf36",
+          "cloudwatch": {"region": "eu-west-1", "log_group": "/aws/eks/prod-eu/cluster",
+                         "credentials": "web_identity",
+                         "role_arn": "arn:aws:iam::111122223333:role/drost-sentry/prod-eu-audit-reader",
+                         "state_claim": "sentry-audit-state",
+                         "overlap_seconds": 600, "max_requests_per_second": 1}}
+```
+
+`credentials` is `web_identity` (IRSA: the service account is annotated
+with `role_arn`) or `container` (EKS Pod Identity: no annotation; the
+association supplies the role). The rendered audit agent runs as a
+non-root user with no host path, no control-plane toleration and its
+tokens and spool key readable by its group only. It needs egress to the
+regional CloudWatch Logs endpoint (or `endpoint`, an https VPC or FIPS
+endpoint) and, for IRSA, to STS.
+
+What the evidence means:
+
+- **Delayed, best-effort delivery.** AWS delivers control-plane logs
+  within minutes and makes no completeness promise. Each record keeps the
+  API server's stage time (`occurred_at`), CloudWatch's ingestion time
+  (`provider_available_at`) and the agent's receipt (`observed_at`)
+  apart; the local-sensor latency objectives do not apply to EKS audit,
+  and verification of the audit plane through the probe lags by the
+  delivery delay.
+- **Loss is never known.** The provider reports no loss, so the audit
+  plane always states `loss_uncertain`. Each poll re-reads the last
+  `overlap_seconds` (default 600) and drops provider events already
+  delivered by their event IDs; an event delivered later than the overlap
+  after its time is stated as a `transport_loss` gap of unknown count when
+  one is seen; requests with no later stage within 5 minutes plus the
+  overlap are `audit_stage_missing` gaps.
+- **Checkpoint after durability.** The reader's position is committed with
+  the records it produced in one local transaction; a restart re-reads the
+  overlap and records nothing twice.
+- **Budget.** Every `FilterLogEvents` attempt (retries included) counts
+  against `max_requests_per_second` (default 1, at most 5). The account's
+  `FilterLogEvents` quota is shared by every caller in the region; check
+  it in Service Quotas. Throttling backs off with jitter and is stated in
+  the plane's reason; a refusal makes the plane `denied` with AWS's error
+  type, a missing group `unavailable`.
+- **Cost inputs.** CloudWatch charges for ingesting and storing the audit
+  log (the cluster's logging choice) and AWS's request pricing applies to
+  the reader's calls; the request count is bounded by the budget above.
+  Measured request counts and delays come from KS-18, not from this
+  repository's fixture.
+
+The adapter is exercised against a test-only CloudWatch fixture
+(signatures, pagination, throttling, late and repeated events, restart);
+it is **unqualified** on AWS until the authorized EKS run (KS-18):
+`evidence.eks_audit_cloudwatch` in `/v1/capabilities` says so.
+
+The provider check for that run reads only, inside a written authorization
+naming the account, region, the designated group, a group the role must
+not read, the duration and a request cap. From a host or pod holding the
+reader role:
+
+```sh
+SENTRY_E05_EKS_REPORT=eks-audit-run.json SENTRY_E05_EKS_REGION=eu-west-1 \
+SENTRY_E05_EKS_LOG_GROUP=/aws/eks/prod-eu/cluster SENTRY_E05_EKS_NEGATIVE_GROUP=/aws/eks/other/cluster \
+SENTRY_E05_EKS_MINUTES=30 SENTRY_E05_EKS_RPS=0.5 SENTRY_E05_EKS_MAX_REQUESTS=600 \
+  go test ./internal/sensor/cloudwatch -run TestEKSAuditProviderRun -count=1 -v
+```
+
+It checks that the other group is refused, polls with the production
+reader (restarting it from its checkpoint halfway), re-scans the settled
+window to count events never delivered, and writes provider and receipt
+delays, request and throttle counts to the report, which is kept on
+failure too; no credential or event content is written.
 
 ## For a deployment agent
 

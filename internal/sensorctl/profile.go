@@ -57,15 +57,10 @@ type Profile struct {
 	} `json:"tetragon"`
 	// PodLogRoot enables the log plane (kubelet's /var/log/pods).
 	PodLogRoot string `json:"pod_log_root,omitempty"`
-	// Audit enables the cluster-scoped audit agent.
-	Audit *struct {
-		LogDir           string            `json:"log_dir"`
-		LogFile          string            `json:"log_file"`
-		PolicyFile       string            `json:"policy_file"` // local copy of the API server's policy
-		APIServerVersion string            `json:"apiserver_version"`
-		OmitStages       []string          `json:"omit_stages,omitempty"`
-		NodeSelector     map[string]string `json:"node_selector"`
-	} `json:"audit,omitempty"`
+	// Audit enables the cluster-scoped audit agent: it reads the API
+	// server's audit log on its node (log_dir, log_file, node_selector), or
+	// on EKS the cluster's CloudWatch Logs group (cloudwatch).
+	Audit *AuditSource `json:"audit,omitempty"`
 	// Targets bind namespaces to Sentry targets.
 	Targets []struct {
 		Target             string   `json:"target"`
@@ -159,8 +154,21 @@ func (p *Profile) Validate() error {
 		}
 	}
 	if a := p.Audit; a != nil {
-		if !filepath.IsAbs(a.LogDir) || strings.Contains(a.LogFile, "/") || a.LogFile == "" || a.APIServerVersion == "" || len(a.NodeSelector) == 0 || !validSelector(a.NodeSelector) {
+		switch {
+		case a.CloudWatch != nil:
+			if err := a.CloudWatch.validate(); err != nil {
+				return err
+			}
+			if a.LogDir != "" || a.LogFile != "" || a.APIServerVersion == "" {
+				return errors.New("audit.cloudwatch reads the provider, not a log file: drop log_dir/log_file and state apiserver_version (the EKS version)")
+			}
+			if a.CloudWatch.StateClaim == "" && (len(a.NodeSelector) == 0 || !validSelector(a.NodeSelector)) {
+				return errors.New("audit.cloudwatch keeps its spool on a PersistentVolumeClaim (cloudwatch.state_claim) or, pinned by node_selector, on its node")
+			}
+		case !filepath.IsAbs(a.LogDir) || strings.Contains(a.LogFile, "/") || a.LogFile == "" || a.APIServerVersion == "" || len(a.NodeSelector) == 0 || !validSelector(a.NodeSelector):
 			return errors.New("audit needs an absolute log_dir, a log_file name, apiserver_version and a node_selector for the API server's node")
+		case a.PolicyFile == "":
+			return errors.New("audit.policy_file is the API server's audit policy (its digest is stated in records)")
 		}
 	}
 	seen := map[string]bool{}
@@ -200,4 +208,64 @@ func nodePlanes(planes []string) []string {
 		}
 	}
 	return out
+}
+
+// CloudWatchSource is the EKS audit source: the cluster's CloudWatch Logs
+// group, read with the role the operator granted the audit agent's
+// service account (docs/kubernetes-sensors.md, "EKS audit").
+type CloudWatchSource struct {
+	Region       string `json:"region"`
+	LogGroup     string `json:"log_group"`
+	StreamPrefix string `json:"stream_prefix,omitempty"`
+	Endpoint     string `json:"endpoint,omitempty"`
+	// Credentials is web_identity (IRSA: role_arn annotates the service
+	// account) or container (EKS Pod Identity: the association is made in
+	// EKS).
+	Credentials string `json:"credentials"`
+	RoleARN     string `json:"role_arn,omitempty"`
+	// StateClaim is an existing PersistentVolumeClaim for the spool and
+	// checkpoint, so they survive rescheduling.
+	StateClaim           string  `json:"state_claim,omitempty"`
+	PollSeconds          int     `json:"poll_seconds,omitempty"`
+	OverlapSeconds       int     `json:"overlap_seconds,omitempty"`
+	MaxRequestsPerSecond float64 `json:"max_requests_per_second,omitempty"`
+}
+
+var (
+	regionRE  = regexp.MustCompile(`^[a-z]{2}(-[a-z]+)+-[0-9]$`)
+	roleARNRE = regexp.MustCompile(`^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]{1,512}$`)
+)
+
+func (c *CloudWatchSource) validate() error {
+	switch {
+	case !regionRE.MatchString(c.Region):
+		return fmt.Errorf("audit.cloudwatch.region %q is not a region", c.Region)
+	case !strings.HasPrefix(c.LogGroup, "/aws/eks/") || !strings.HasSuffix(c.LogGroup, "/cluster"):
+		return errors.New("audit.cloudwatch.log_group is the cluster's group, /aws/eks/<cluster>/cluster")
+	case c.Credentials == "web_identity" && !roleARNRE.MatchString(c.RoleARN):
+		return errors.New("audit.cloudwatch with web_identity names the IAM role (role_arn) its service account assumes")
+	case c.Credentials == "container" && c.RoleARN != "":
+		return errors.New("audit.cloudwatch with container credentials takes its role from the EKS Pod Identity association, not role_arn")
+	case c.Credentials != "web_identity" && c.Credentials != "container":
+		return errors.New("audit.cloudwatch.credentials is web_identity (IRSA) or container (EKS Pod Identity)")
+	case c.Endpoint != "" && !strings.HasPrefix(c.Endpoint, "https://"):
+		return errors.New("audit.cloudwatch.endpoint must be https")
+	case c.StateClaim != "" && !dnsLabel.MatchString(c.StateClaim):
+		return errors.New("audit.cloudwatch.state_claim is a PersistentVolumeClaim name")
+	case c.PollSeconds < 0 || c.OverlapSeconds < 0 || c.MaxRequestsPerSecond < 0 || c.MaxRequestsPerSecond > 5:
+		return errors.New("audit.cloudwatch limits are non-negative and at most 5 requests per second")
+	}
+	return nil
+}
+
+// AuditSource locates the API server's audit events for the cluster-scoped
+// agent: its audit log on its node, or on EKS its CloudWatch Logs group.
+type AuditSource struct {
+	LogDir           string            `json:"log_dir,omitempty"`
+	LogFile          string            `json:"log_file,omitempty"`
+	PolicyFile       string            `json:"policy_file,omitempty"` // local copy of the API server's policy
+	APIServerVersion string            `json:"apiserver_version"`
+	OmitStages       []string          `json:"omit_stages,omitempty"`
+	NodeSelector     map[string]string `json:"node_selector,omitempty"`
+	CloudWatch       *CloudWatchSource `json:"cloudwatch,omitempty"`
 }

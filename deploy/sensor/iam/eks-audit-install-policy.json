@@ -1,0 +1,36 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "EnableTheClusterAuditLogType",
+      "Effect": "Allow",
+      "Action": ["eks:DescribeCluster", "eks:UpdateClusterConfig", "eks:DescribeUpdate"],
+      "Resource": "arn:${Partition}:eks:${Region}:${AccountId}:cluster/${ClusterName}"
+    },
+    {
+      "Sid": "SetTheAuditLogGroupRetention",
+      "Effect": "Allow",
+      "Action": ["logs:PutRetentionPolicy"],
+      "Resource": "arn:${Partition}:logs:${Region}:${AccountId}:log-group:/aws/eks/${ClusterName}/cluster:*"
+    },
+    {
+      "Sid": "CreateTheReadOnlyAuditReaderRole",
+      "Effect": "Allow",
+      "Action": ["iam:CreateRole", "iam:PutRolePolicy", "iam:GetRole", "iam:TagRole"],
+      "Resource": "arn:${Partition}:iam::${AccountId}:role/drost-sentry/${ClusterName}-audit-reader"
+    },
+    {
+      "Sid": "AssociateThePodIdentity",
+      "Effect": "Allow",
+      "Action": ["eks:CreatePodIdentityAssociation", "eks:DescribePodIdentityAssociation"],
+      "Resource": "arn:${Partition}:eks:${Region}:${AccountId}:cluster/${ClusterName}"
+    },
+    {
+      "Sid": "PassOnlyTheReaderRoleToEks",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": "arn:${Partition}:iam::${AccountId}:role/drost-sentry/${ClusterName}-audit-reader",
+      "Condition": {"StringEquals": {"iam:PassedToService": "pods.eks.amazonaws.com"}}
+    }
+  ]
+}

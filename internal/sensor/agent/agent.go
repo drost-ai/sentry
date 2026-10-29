@@ -212,7 +212,11 @@ func (a *Agent) Run(ctx context.Context) error {
 		run(a.followCRI)
 	}
 	if a.cfg.Audit != nil {
-		run(a.followAudit)
+		if a.cfg.Audit.CloudWatch != nil {
+			run(a.followCloudWatch)
+		} else {
+			run(a.followAudit)
+		}
 		run(a.auditProbes)
 	}
 	wg.Wait()

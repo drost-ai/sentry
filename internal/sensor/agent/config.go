@@ -15,7 +15,9 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -47,9 +49,12 @@ type TargetConfig struct {
 	AuditClusterScoped bool `json:"audit_cluster_scoped,omitempty"`
 }
 
-// AuditConfig locates the API server's audit log (cluster scope).
+// AuditConfig locates the API server's audit events (cluster scope): its
+// audit log file, or, on EKS, the CloudWatch Logs group the control plane
+// delivers them to. Exactly one is set.
 type AuditConfig struct {
-	LogFile string `json:"log_file"`
+	LogFile    string            `json:"log_file,omitempty"`
+	CloudWatch *CloudWatchConfig `json:"cloudwatch,omitempty"`
 	// PolicyFile is the audit policy in force, digested into the policy
 	// revision: the API server applies it; the agent only states it.
 	PolicyFile string `json:"policy_file,omitempty"`
@@ -59,6 +64,84 @@ type AuditConfig struct {
 	OmitStages []string `json:"omit_stages,omitempty"`
 	// APIServerVersion is the source version stated in records.
 	APIServerVersion string `json:"apiserver_version"`
+}
+
+// CloudWatchConfig scopes the EKS audit reader to one region, log group
+// and stream prefix. Reading is the agent's only access: enabling cluster
+// audit logging, the log group and its retention are operator tasks.
+type CloudWatchConfig struct {
+	Region string `json:"region"`
+	// LogGroup is the cluster's group, /aws/eks/<cluster>/cluster.
+	LogGroup string `json:"log_group"`
+	// StreamPrefix defaults to kube-apiserver-audit.
+	StreamPrefix string `json:"stream_prefix,omitempty"`
+	// Endpoint overrides the regional endpoint (a VPC or FIPS endpoint);
+	// https only.
+	Endpoint string `json:"endpoint,omitempty"`
+	// Credentials is web_identity (IRSA), container (EKS Pod Identity) or
+	// environment (development).
+	Credentials string `json:"credentials"`
+	// PollSeconds is the poll interval (default 10).
+	PollSeconds int `json:"poll_seconds,omitempty"`
+	// OverlapSeconds is how far each poll re-reads for late deliveries
+	// (default 600).
+	OverlapSeconds int `json:"overlap_seconds,omitempty"`
+	// MaxRequestsPerSecond is the FilterLogEvents budget, retries included
+	// (default 1; the account's quota is shared by every caller).
+	MaxRequestsPerSecond float64 `json:"max_requests_per_second,omitempty"`
+	// MaxPagesPerPoll bounds one poll (default 20); the rest continues at
+	// the next poll.
+	MaxPagesPerPoll int `json:"max_pages_per_poll,omitempty"`
+}
+
+func (c *CloudWatchConfig) poll() time.Duration {
+	if c.PollSeconds <= 0 {
+		return 10 * time.Second
+	}
+	return time.Duration(c.PollSeconds) * time.Second
+}
+
+func (c *CloudWatchConfig) overlap() time.Duration {
+	if c.OverlapSeconds <= 0 {
+		return 10 * time.Minute
+	}
+	return time.Duration(c.OverlapSeconds) * time.Second
+}
+
+func (c *CloudWatchConfig) rate() float64 {
+	if c.MaxRequestsPerSecond <= 0 {
+		return 1
+	}
+	return c.MaxRequestsPerSecond
+}
+
+func (c *CloudWatchConfig) validate() error {
+	switch {
+	case !regionPattern.MatchString(c.Region):
+		return fmt.Errorf("audit.cloudwatch.region %q is not a region", c.Region)
+	case !strings.HasPrefix(c.LogGroup, "/") || len(c.LogGroup) > 512:
+		return errors.New("audit.cloudwatch.log_group must be the cluster's log group (/aws/eks/<cluster>/cluster)")
+	case c.Endpoint != "" && !strings.HasPrefix(c.Endpoint, "https://") && !loopbackHTTP(c.Endpoint):
+		return errors.New("audit.cloudwatch.endpoint must be https (plain http only to a loopback proxy)")
+	case c.Credentials != "web_identity" && c.Credentials != "container" && c.Credentials != "environment":
+		return errors.New("audit.cloudwatch.credentials is web_identity, container or environment")
+	case c.PollSeconds < 0 || c.OverlapSeconds < 0 || c.MaxRequestsPerSecond < 0 || c.MaxPagesPerPoll < 0:
+		return errors.New("audit.cloudwatch limits must not be negative")
+	case c.MaxRequestsPerSecond > 5:
+		return errors.New("audit.cloudwatch.max_requests_per_second above 5 would take the account's whole default FilterLogEvents quota")
+	}
+	return nil
+}
+
+var regionPattern = regexp.MustCompile(`^[a-z]{2}(-[a-z]+)+-[0-9]$`)
+
+func loopbackHTTP(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "http" {
+		return false
+	}
+	ip := net.ParseIP(u.Hostname())
+	return u.Hostname() == "localhost" || ip != nil && ip.IsLoopback()
 }
 
 // Agent scopes.
@@ -173,8 +256,8 @@ func (c *Config) Validate() error {
 		return errors.New("platform_url is required")
 	case c.Scope != "" && c.Scope != ScopeNode && c.Scope != ScopeCluster:
 		return fmt.Errorf("scope %q is neither node nor cluster", c.Scope)
-	case c.Scope == ScopeCluster && (c.Audit == nil || c.Audit.LogFile == ""):
-		return errors.New("a cluster-scoped agent reads the API server audit log (audit.log_file)")
+	case c.Scope == ScopeCluster && (c.Audit == nil || (c.Audit.LogFile == "") == (c.Audit.CloudWatch == nil)):
+		return errors.New("a cluster-scoped agent reads the API server audit log (audit.log_file) or its CloudWatch Logs group (audit.cloudwatch), one of them")
 	case c.Scope == ScopeCluster && (c.Tetragon != nil || c.CRI != nil || c.NodeName != ""):
 		return errors.New("a cluster-scoped agent has no node, kernel collector or container logs")
 	case c.Scope != ScopeCluster && c.Audit != nil:
@@ -189,6 +272,11 @@ func (c *Config) Validate() error {
 		return errors.New("state_dir and spool_key_file are required")
 	case len(c.Targets) == 0:
 		return errors.New("at least one target is required")
+	}
+	if c.Audit != nil && c.Audit.CloudWatch != nil {
+		if err := c.Audit.CloudWatch.validate(); err != nil {
+			return err
+		}
 	}
 	seen := map[string]bool{}
 	for _, t := range c.Targets {
@@ -264,6 +352,13 @@ func (c *Config) PolicyRevision() (string, error) {
 	}
 	if c.Audit != nil {
 		fmt.Fprintf(h, "apiserver=%s omit=%s\n", c.Audit.APIServerVersion, strings.Join(c.Audit.OmitStages, ","))
+		if cw := c.Audit.CloudWatch; cw != nil {
+			prefix := cw.StreamPrefix
+			if prefix == "" {
+				prefix = "kube-apiserver-audit"
+			}
+			fmt.Fprintf(h, "cloudwatch=%s %s %s\n", cw.Region, cw.LogGroup, prefix)
+		}
 		if c.Audit.PolicyFile != "" {
 			data, err := os.ReadFile(c.Audit.PolicyFile)
 			if err != nil {
