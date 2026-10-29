@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/bits"
 	"net"
 	"net/http"
 	"net/netip"
@@ -501,10 +502,15 @@ func externalizeNetworks(manifest string) error {
 	return writeFile(manifest, renderJSON(m), 0o600, true)
 }
 
-// customerSubnetPreflight refuses an edge subnet that overlaps a Docker
+// customerSubnetPreflight refuses an edge subnet that overlaps a route of
+// the host (Docker accepts an explicit subnet that does, and the host's
+// traffic to that network can then go to the edge bridge) or a Docker
 // network other than this installation's own edge network.
 func (p *Profile) customerSubnetPreflight() error {
 	want := netip.MustParsePrefix(p.Customer.FrontDoor.Subnet)
+	if route := hostRouteOverlap(want); route != "" {
+		return fmt.Errorf("front_door.subnet %s overlaps the host's route to %s; choose another private prefix in the profile; nothing was started", want, route)
+	}
 	out, err := exec.Command("docker", "network", "ls", "--format", "{{.Name}}").Output()
 	if err != nil {
 		return fmt.Errorf("listing Docker networks: %w", err)
@@ -524,6 +530,41 @@ func (p *Profile) customerSubnetPreflight() error {
 		}
 	}
 	return nil
+}
+
+// procNetRoute is the kernel's IPv4 routing table (tests replace it).
+var procNetRoute = "/proc/net/route"
+
+// hostRouteOverlap names the first route of the host that overlaps want
+// ("" when none does, or when the table cannot be read, as off Linux).
+// Default routes are skipped, and so are routes through Docker's bridges:
+// Docker's networks are checked by name, this installation's own edge
+// network among them.
+func hostRouteOverlap(want netip.Prefix) string {
+	data, err := os.ReadFile(procNetRoute)
+	if err != nil {
+		return ""
+	}
+	lines := strings.Split(string(data), "\n")
+	for _, line := range lines[1:] {
+		f := strings.Fields(line)
+		if len(f) < 8 || f[0] == "docker0" || strings.HasPrefix(f[0], "br-") {
+			continue
+		}
+		dst, err1 := strconv.ParseUint(f[1], 16, 32)
+		mask, err2 := strconv.ParseUint(f[7], 16, 32)
+		if err1 != nil || err2 != nil || mask == 0 {
+			continue
+		}
+		// The table holds each address in host byte order (little-endian
+		// on the supported platforms).
+		addr := netip.AddrFrom4([4]byte{byte(dst), byte(dst >> 8), byte(dst >> 16), byte(dst >> 24)})
+		route := netip.PrefixFrom(addr, bits.OnesCount32(uint32(mask))).Masked()
+		if route.Overlaps(want) {
+			return route.String() + " on " + f[0]
+		}
+	}
+	return ""
 }
 
 // customerClient returns an HTTPS client that reaches the application's

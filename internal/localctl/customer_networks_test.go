@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -289,4 +292,45 @@ func TestRemovalDeletesOnlyOwnedNetworksByID(t *testing.T) {
 			t.Fatal("recorded as removed")
 		}
 	})
+}
+
+// The edge subnet must not overlap a route of the host: the routing table
+// of the Docker-in-Docker engine where an edge subnet on the engine's own
+// uplink (172.17.0.0/16 on eth0) left the platform unreachable, and the
+// qualification VM's. Default routes and Docker's bridges, this
+// installation's edge network among them, do not count.
+func TestEdgeSubnetMustNotOverlapAHostRoute(t *testing.T) {
+	const header = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n"
+	dind := header +
+		"eth0\t00000000\t010011AC\t0003\t0\t0\t0\t00000000\t0\t0\t0\n" +
+		"br-e41132714fad\t005FD50A\t00000000\t0001\t0\t0\t0\tF0FFFFFF\t0\t0\t0\n" +
+		"eth0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0\n" +
+		"docker0\t000012AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0\n"
+	vm := header +
+		"enp3s0\t00000000\t0156A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n" +
+		"br-734d916c819e\t005CD50A\t00000000\t0001\t0\t0\t0\tF0FFFFFF\t0\t0\t0\n" +
+		"enp3s0\t0000FEA9\t00000000\t0001\t0\t0\t1000\t0000FFFF\t0\t0\t0\n" +
+		"docker0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0\n" +
+		"enp3s0\t0056A8C0\t00000000\t0001\t0\t0\t100\t00FFFFFF\t0\t0\t0\n"
+	old := procNetRoute
+	t.Cleanup(func() { procNetRoute = old })
+	for _, c := range []struct{ table, subnet, want string }{
+		{dind, "172.17.0.0/16", "172.17.0.0/16 on eth0"},
+		{dind, "172.17.8.0/28", "172.17.0.0/16 on eth0"},
+		{dind, "10.213.95.0/28", ""}, // the edge network's own bridge
+		{dind, "172.18.0.0/16", ""},  // docker0: a Docker network, checked by name
+		{vm, "192.168.86.0/28", "192.168.86.0/24 on enp3s0"},
+		{vm, "10.213.90.0/28", ""},
+		{"", "172.17.0.0/16", ""}, // no table (not Linux)
+	} {
+		procNetRoute = filepath.Join(t.TempDir(), "route")
+		if c.table != "" {
+			if err := os.WriteFile(procNetRoute, []byte(c.table), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := hostRouteOverlap(netip.MustParsePrefix(c.subnet)); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.subnet, got, c.want)
+		}
+	}
 }
