@@ -150,6 +150,24 @@ func TestSocketEventsArePreNAT(t *testing.T) {
 	}
 }
 
+// The accept fixture is real e05-conv output of the sensor's own loopback
+// probe: an accepted connection, then the listener's next non-blocking
+// accept returning no socket (Tetragon reports AF_UNSPEC, "invalid IP").
+func TestAcceptWithoutASocketIsNoEvent(t *testing.T) {
+	data, err := os.ReadFile("testdata/kind-sensor-accept.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	ev, err := Parse([]byte(lines[0]))
+	if err != nil || ev.Socket == nil || ev.Socket.Semantics != contract.SocketAccept || ev.Socket.Family != "inet" || ev.Socket.LocalAddr != "127.0.0.1" || ev.Socket.Direction != "inbound" {
+		t.Fatalf("accepted connection: %+v %v", ev, err)
+	}
+	if _, err := Parse([]byte(lines[1])); !errors.Is(err, ErrIgnored) {
+		t.Fatalf("an accept that returned no socket: %v", err)
+	}
+}
+
 func TestRuntimeHelpersAndScannedProcesses(t *testing.T) {
 	all := loadFixture(t)
 	evs := clientEvents(all)
@@ -195,6 +213,13 @@ func FuzzParse(f *testing.F) {
 		if i%9 == 0 && line != "" {
 			f.Add([]byte(line))
 		}
+	}
+	accept, err := os.ReadFile("testdata/kind-sensor-accept.jsonl")
+	if err != nil {
+		f.Fatal(err)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(accept)), "\n") {
+		f.Add([]byte(line))
 	}
 	f.Fuzz(func(t *testing.T, line []byte) {
 		ev, err := Parse(line)

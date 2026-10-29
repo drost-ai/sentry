@@ -347,6 +347,12 @@ func (ev *Event) kprobe(p *process, fn string, args []arg, ret *arg) error {
 		if s == nil {
 			return fmt.Errorf("%s event lacks its socket", fn)
 		}
+		if fn == "inet_csk_accept" && s.Family == "AF_UNSPEC" {
+			// The accept returned no socket (a non-blocking accept with no
+			// pending connection, as every Go listener does): no
+			// connection was accepted, so there is no event.
+			return ErrIgnored
+		}
 		se, err := socketOf(s, &pr)
 		if err != nil {
 			return err
