@@ -80,8 +80,13 @@ qualification workspace):
 - **A failed connect has no close.** `tcp_close` did not fire for a
   connect that timed out; connection outcomes come from
   `inet_sock_set_state`.
-- **Socket addresses are pre-NAT.** A connect to a Service records the
-  Service address; which pod answered is not observed.
+- **Socket addresses are the socket's own view.** Under kube-proxy (NAT
+  after the connect) a connect to a Service records the Service address
+  and which pod answered is not observed. Under socket-level load
+  balancing (Cilium's kube-proxy replacement, e05-cilium) the connect hook
+  rewrites the destination first: the socket, and the record, hold the
+  chosen backend pod and never the Service address (which Service was
+  meant is not observed).
 
 Collector policy is operator-owned. Sentry ships observation policies
 only: no `matchActions` with `Sigkill`, `Override`, `Signal` or
@@ -316,8 +321,11 @@ verifies the audit plane, and probe entries are never published.
   a negative return is a refusal. Tetragon v1.7 reports a dentry as a
   path resolved from the host's root (on a nested node, the outer host's
   volume path); only its name is used, under the container-view parent.
-- **Flow**: `socket_pre_nat` address view on both dataplanes; Cilium
-  datapath verdicts, if added, are a separate semantics. Tetragon times a
+- **Flow**: `socket_pre_nat` address view on both dataplanes, meaning
+  what the socket held: the Service address under kube-proxy, the backend
+  under Cilium's socket load balancing; a dual-stack listener holds IPv4
+  peers as `::ffff:a.b.c.d`. Cilium datapath verdicts, if added, are a
+  separate semantics. Tetragon times a
   return probe at the call's entry, so an `inet_csk_accept` record carries
   the time the (possibly long-blocking) accept was entered:
   `occurred_is_call_entry` marks it, the projection states

@@ -10,8 +10,9 @@ expected event is scored in a matrix:
   file      a write, a read, a refused read (EACCES) and a rename under the
             file policy's scratch directory
   flow      a cross-node connection to a pod IP, the same through a Service
-            (the socket view is pre-NAT: the Service address), a same-node
-            connection, and the server's accept
+            (the socket's view: the Service address under kube-proxy, the
+            chosen backend under socket-level load balancing), a same-node
+            connection, and the server's accepts
   log       known stdout lines, a line longer than the CRI split (partial
             P fragments) and enough bytes to rotate the container log at
             least once: every written byte is accounted for in order
@@ -252,7 +253,15 @@ class Driver:
         srv_ip = P["server"]["ip"]
         vip = [t for t in self.truth if t["case"] == "flow"][0]["vip"]
         self.expect("flow", "cross-node connect to the server pod", any(r["socket"]["semantics"] == "connect_attempt" and r["socket"]["remote_addr"] == srv_ip and r["socket"]["remote_port"] == 8080 for r in socks))
-        self.expect("flow", "connect through the Service, pre-NAT view", any(r["socket"]["semantics"] == "connect_attempt" and r["socket"]["remote_addr"] == vip and r["socket"]["remote_port"] == 80 for r in socks))
+        connects = [r for r in socks if r["socket"]["semantics"] == "connect_attempt"]
+        if self.a.service_lb == "kube-proxy":
+            # kube-proxy translates after the connect: the socket holds the VIP.
+            self.expect("flow", "connect through the Service holds the VIP (kube-proxy, pre-NAT)", any(r["socket"]["remote_addr"] == vip and r["socket"]["remote_port"] == 80 for r in connects))
+        else:
+            # Socket-level load balancing translates at connect: the socket
+            # holds the chosen backend and never the VIP.
+            self.expect("flow", "connect through the Service holds the backend (socket LB), never the VIP",
+                        sum(1 for r in connects if r["socket"]["remote_addr"] == srv_ip and r["socket"]["remote_port"] == 8080) >= 2 and not any(r["socket"]["remote_addr"] == vip for r in connects))
         near = self.records(pod_uid=P["near"]["uid"], kinds=["socket_event"])
         self.expect("flow", "same-node connect", any(r["socket"]["semantics"] == "connect_attempt" and r["socket"]["remote_addr"] == srv_ip for r in near))
         server = self.records(pod_uid=P["server"]["uid"], kinds=["socket_event"])
@@ -327,6 +336,8 @@ def main():
     p.add_argument("--node-a", required=True)
     p.add_argument("--node-b", required=True)
     p.add_argument("--scratch", required=True, help="a directory the file observation policy watches (mounted as emptyDir)")
+    p.add_argument("--service-lb", choices=["kube-proxy", "socket"], default="kube-proxy",
+                   help="how the dataplane translates Service addresses: kube-proxy (after connect) or socket (at connect, e.g. Cilium kube-proxy replacement)")
     p.add_argument("--sensor-namespace", default="drost-sentry-sensor", help="where the sensor agents run (their logs are checked for residue)")
     p.add_argument("--kubectl", default="kubectl")
     p.add_argument("--kubeconfig", required=True)
