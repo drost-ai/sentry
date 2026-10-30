@@ -2,18 +2,23 @@ package sensorctl
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/drost-ai/sentry/internal/contract"
 )
 
-// PlanFormat identifies a sensor plan.
-const PlanFormat = "drost.sentry.sensor-plan.v1"
+// PlanFormat identifies a sensor plan. Version 2 binds each object's
+// ownership and UID, the source incarnations and the deletions.
+const PlanFormat = "drost.sentry.sensor-plan.v2"
 
 // Node is a node the node agent runs on.
 type Node struct {
@@ -37,19 +42,35 @@ type Source struct {
 type Facts struct {
 	// PlatformInstallation is the platform's installation ID (sealed
 	// records name it), read from its capabilities.
-	PlatformInstallation string            `json:"platform_installation"`
-	Context              string            `json:"context"`
-	Server               string            `json:"server"`
-	Cluster              string            `json:"cluster"`
-	KubeSystemUID        string            `json:"kube_system_uid"`
-	APIServerVersion     string            `json:"apiserver_version"`
-	Nodes                []Node            `json:"nodes"`
-	Unselected           []string          `json:"unselected_nodes"`
-	Tetragon             []string          `json:"tetragon"` // namespace/name image of each Tetragon DaemonSet
-	Policies             []Policy          `json:"policies"`
-	Ownership            map[string]string `json:"ownership"` // object path -> absent | owned | foreign
-	PodSecurity          map[string]string `json:"pod_security,omitempty"`
+	PlatformInstallation string   `json:"platform_installation"`
+	Context              string   `json:"context"`
+	Server               string   `json:"server"`
+	Cluster              string   `json:"cluster"`
+	KubeSystemUID        string   `json:"kube_system_uid"`
+	APIServerVersion     string   `json:"apiserver_version"`
+	Nodes                []Node   `json:"nodes"`
+	Unselected           []string `json:"unselected_nodes"`
+	Tetragon             []string `json:"tetragon"` // namespace/name image of each Tetragon DaemonSet
+	Policies             []Policy `json:"policies"`
+	// Ownership is each planned object's and Secret's state when the plan
+	// was made, with its UID: apply refuses a plan whose objects were
+	// created, replaced or deleted since.
+	Ownership   map[string]Owner  `json:"ownership"`
+	PodSecurity map[string]string `json:"pod_security,omitempty"`
 }
+
+// Owner is an object path's ownership: absent, or owned with its UID.
+// Foreign, replaced and unrecorded objects refuse the plan.
+type Owner struct {
+	State string `json:"state"`
+	UID   string `json:"uid,omitempty"`
+}
+
+// Ownership states.
+const (
+	OwnerAbsent = "absent"
+	OwnerOwned  = "owned"
+)
 
 // Plan is the reviewable plan: everything apply will do, bound by its
 // digest (secret values are never part of it).
@@ -59,11 +80,18 @@ type Plan struct {
 	ProfileDigest string   `json:"profile_digest"`
 	Facts         Facts    `json:"facts"`
 	Sources       []Source `json:"sources"`
-	Secrets       []string `json:"secrets"`
-	Objects       []Object `json:"objects"`
-	Warnings      []string `json:"warnings"`
-	NotPerformed  []string `json:"not_performed"`
-	Digest        string   `json:"digest"`
+	// Incarnations number each target's source set: removal retires a
+	// set, and a reinstall registers the next one (retired producer names
+	// are never reused).
+	Incarnations map[string]int `json:"incarnations"`
+	Secrets      []string       `json:"secrets"`
+	Objects      []Object       `json:"objects"`
+	// Deletes are recorded objects the profile no longer generates: apply
+	// deletes them (UID-checked) and confirms they are gone.
+	Deletes      []OwnedObject `json:"deletes"`
+	Warnings     []string      `json:"warnings"`
+	NotPerformed []string      `json:"not_performed"`
+	Digest       string        `json:"digest"`
 }
 
 // forbiddenActions are enforcement actions an observation policy must not
@@ -102,7 +130,7 @@ func selected(labels, selector map[string]string) bool {
 
 // Discover reads the cluster without changing it.
 func Discover(ctx context.Context, p *Profile, k *Kube) (*Facts, error) {
-	f := &Facts{Context: k.Context, Server: k.Server, Ownership: map[string]string{}}
+	f := &Facts{Context: k.Context, Server: k.Server, Ownership: map[string]Owner{}}
 	var ks struct {
 		Metadata struct {
 			UID string `json:"uid"`
@@ -203,25 +231,129 @@ func Discover(ctx context.Context, p *Profile, k *Kube) (*Facts, error) {
 	return f, nil
 }
 
-// ownership classifies an existing object at path.
-func ownership(ctx context.Context, p *Profile, k *Kube, path string) (string, string, error) {
-	var obj struct {
-		Metadata struct {
-			UID    string            `json:"uid"`
-			Labels map[string]string `json:"labels"`
-		} `json:"metadata"`
+func labelledOurs(p *Profile, m ObjectMeta) bool {
+	return m.Labels["app.kubernetes.io/managed-by"] == "drostctl" && m.Labels["drost.ai/installation"] == p.Installation
+}
+
+// ownership classifies the object at path against the state's record of
+// it (metadata only: a Secret's data is never read here). An object is
+// owned only when it carries this installation's labels and is the very
+// object the state recorded (same UID), or the one a recorded mutation of
+// unknown outcome may have created. Anything else refuses: an object of
+// another owner, a replacement of a recorded object, or one with this
+// installation's labels the state never recorded.
+func ownership(ctx context.Context, p *Profile, k *Kube, st *State, path string) (Owner, error) {
+	var rec *OwnedObject
+	if st != nil {
+		rec = st.object(path)
 	}
-	err := k.Get(ctx, path, &obj)
+	m, err := k.GetMeta(ctx, path)
 	if IsNotFound(err) {
-		return "absent", "", nil
+		return Owner{State: OwnerAbsent}, nil
 	}
 	if err != nil {
-		return "", "", err
+		return Owner{}, err
 	}
-	if obj.Metadata.Labels["app.kubernetes.io/managed-by"] == "drostctl" && obj.Metadata.Labels["drost.ai/installation"] == p.Installation {
-		return "owned", obj.Metadata.UID, nil
+	switch {
+	case !labelledOurs(p, m):
+		return Owner{}, fmt.Errorf("exists and is not owned by installation %s: refusing to adopt it", p.Installation)
+	case rec == nil:
+		return Owner{}, fmt.Errorf("carries installation %s's labels but its state never recorded it (uid %s): refusing to adopt it; delete it or restore the state file", p.Installation, m.UID)
+	case rec.OutcomeUnknown || rec.UID == m.UID:
+		return Owner{State: OwnerOwned, UID: m.UID}, nil
+	default:
+		return Owner{}, fmt.Errorf("was replaced since it was recorded (uid %s, recorded %s): refusing to change an object this installation did not create", m.UID, rec.UID)
 	}
-	return "foreign", obj.Metadata.UID, nil
+}
+
+// ErrContextDrift means the kubeconfig context reaches another cluster
+// than the one the state was recorded on.
+var ErrContextDrift = errors.New("the kubeconfig context reaches another cluster than the state's (context drift)")
+
+func checkCluster(st *State, cluster string) error {
+	if st != nil && st.Cluster != "" && st.Cluster != cluster {
+		return fmt.Errorf("%w: state %s, context %s", ErrContextDrift, st.Cluster, cluster)
+	}
+	return nil
+}
+
+// sourceSuffix binds a producer name to everything that distinguishes its
+// source: the installation, the cluster incarnation, the target, the
+// scope (node or cluster audit), the record kinds (a source's bounds are
+// immutable) and the target's incarnation. Producer names double as the
+// sensor principals' global names and the Secret keys, so two targets,
+// installations or incarnations never share one.
+func sourceSuffix(installation, cluster, target, scope string, kinds []string, incarnation int) string {
+	h := sha256.New()
+	for _, f := range []string{"drost.sentry.sensor-source.v2", installation, cluster, target, scope, strings.Join(kinds, ","), strconv.Itoa(incarnation)} {
+		fmt.Fprintf(h, "%d:%s", len(f), f)
+	}
+	return hex.EncodeToString(h.Sum(nil))[:10]
+}
+
+// nodeProducer and auditProducer are the producer templates the agents
+// expand ({node}: the node UID's first 12 hex digits; {cluster}: the
+// cluster incarnation's).
+func nodeProducer(suffix string) string  { return "sn-{node}-" + suffix }
+func auditProducer(suffix string) string { return "sa-{cluster}-" + suffix }
+
+func expandProducer(tmpl, nodeUID, cluster string) string {
+	if nodeUID != "" {
+		tmpl = strings.ReplaceAll(tmpl, "{node}", strings.ReplaceAll(nodeUID, "-", "")[:12])
+	}
+	return strings.ReplaceAll(tmpl, "{cluster}", strings.TrimPrefix(cluster, "kc_")[:12])
+}
+
+// planSources lists a target's sources for an incarnation.
+func planSources(p *Profile, f *Facts, target string, targetPlanes []string, incarnation int) []Source {
+	var out []Source
+	if planes := nodePlanes(targetPlanes); len(planes) > 0 {
+		kinds := kindsOf(planes)
+		tmpl := nodeProducer(sourceSuffix(p.Installation, f.Cluster, target, "node", kinds, incarnation))
+		for _, n := range f.Nodes {
+			out = append(out, Source{Target: target, Producer: expandProducer(tmpl, n.UID, f.Cluster), NodeUID: n.UID, NodeName: n.Name, Kinds: kinds, Secret: secretTokens})
+		}
+	}
+	if p.Audit != nil && contains(targetPlanes, contract.PlaneAudit) {
+		kinds := kindsOf([]string{contract.PlaneAudit})
+		tmpl := auditProducer(sourceSuffix(p.Installation, f.Cluster, target, "audit", kinds, incarnation))
+		out = append(out, Source{Target: target, Producer: expandProducer(tmpl, "", f.Cluster), Kinds: kinds, Secret: secretAuditTokens})
+	}
+	return out
+}
+
+// maxIncarnation bounds the search for a target's next incarnation.
+const maxIncarnation = 1000
+
+// incarnation is the first incarnation of a target none of whose
+// producer names the platform has retired: re-applying an installation
+// keeps its incarnation; a reinstall after removal takes the next one.
+func incarnation(ctx context.Context, admin interface {
+	Do(ctx context.Context, method, path string, body, out any) error
+}, p *Profile, f *Facts, target string, planes []string) (int, error) {
+	var list contract.SensorSourceList
+	if err := admin.Do(ctx, "GET", "/v1/admin/sensor-sources?target="+url.QueryEscape(target), nil, &list); err != nil {
+		return 0, fmt.Errorf("sensor sources of %s: %w", target, err)
+	}
+	retired := map[string]bool{}
+	for _, s := range list.Sources {
+		if s.RetiredAt != nil {
+			retired[s.Producer] = true
+		}
+	}
+	for n := 1; n <= maxIncarnation; n++ {
+		free := true
+		for _, s := range planSources(p, f, target, planes, n) {
+			if retired[s.Producer] {
+				free = false
+				break
+			}
+		}
+		if free {
+			return n, nil
+		}
+	}
+	return 0, fmt.Errorf("target %s: no free source incarnation below %d", target, maxIncarnation)
 }
 
 // readInputs reads the local files a plan binds.
@@ -247,6 +379,13 @@ func BuildPlan(ctx context.Context, p *Profile, k *Kube) (*Plan, error) {
 	if err != nil {
 		return nil, err
 	}
+	st, err := LoadState(p)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkCluster(st, f.Cluster); err != nil {
+		return nil, err
+	}
 	admin, _, err := Platform(p)
 	if err != nil {
 		return nil, err
@@ -259,10 +398,10 @@ func BuildPlan(ctx context.Context, p *Profile, k *Kube) (*Plan, error) {
 		return nil, fmt.Errorf("platform installation %q is not a name", caps.Installation)
 	}
 	f.PlatformInstallation = caps.Installation
-	pl := &Plan{Format: PlanFormat, Installation: p.Installation, ProfileDigest: digestOf(p), Facts: *f, Warnings: []string{},
+	pl := &Plan{Format: PlanFormat, Installation: p.Installation, ProfileDigest: digestOf(p), Facts: *f, Incarnations: map[string]int{}, Deletes: []OwnedObject{}, Warnings: []string{},
 		NotPerformed: []string{"no change to Tetragon, its observation policies, the CNI, application images or cluster admission",
 			"no cluster-admin grant; the agents get read-only RBAC (nodes get, pods list/watch, kube-system get)",
-			"no deletion; removal is a separate command that deletes only objects whose UID this installation recorded"}}
+			"no deletion except the recorded objects listed under deletes; removal is a separate command, and it keeps the namespace"}}
 	for _, pol := range f.Policies {
 		var spec any
 		json.Unmarshal(pol.Spec, &spec)
@@ -274,18 +413,12 @@ func BuildPlan(ctx context.Context, p *Profile, k *Kube) (*Plan, error) {
 		pl.Warnings = append(pl.Warnings, "no Tetragon DaemonSet (label app.kubernetes.io/name=tetragon) found: the kernel planes will report the export unreadable")
 	}
 	for _, t := range p.Targets {
-		planes := nodePlanes(t.Planes)
-		if len(planes) > 0 {
-			kinds := kindsOf(planes)
-			for _, n := range f.Nodes {
-				pl.Sources = append(pl.Sources, Source{Target: t.Target, Producer: "sn-" + strings.ReplaceAll(n.UID, "-", "")[:12] + "-" + kindsTag(kinds),
-					NodeUID: n.UID, NodeName: n.Name, Kinds: kinds, Secret: secretTokens})
-			}
+		n, err := incarnation(ctx, admin, p, f, t.Target, t.Planes)
+		if err != nil {
+			return nil, err
 		}
-		if p.Audit != nil && contains(t.Planes, contract.PlaneAudit) {
-			kinds := kindsOf([]string{contract.PlaneAudit})
-			pl.Sources = append(pl.Sources, Source{Target: t.Target, Producer: "sa-" + strings.TrimPrefix(f.Cluster, "kc_")[:12] + "-" + kindsTag(kinds), Kinds: kinds, Secret: secretAuditTokens})
-		}
+		pl.Incarnations[t.Target] = n
+		pl.Sources = append(pl.Sources, planSources(p, f, t.Target, t.Planes, n)...)
 	}
 	if len(f.Unselected) > 0 {
 		pl.Warnings = append(pl.Warnings, fmt.Sprintf("nodes outside node_selector have no node agent and report no kernel, log or inventory coverage: %s", strings.Join(f.Unselected, ", ")))
@@ -298,15 +431,36 @@ func BuildPlan(ctx context.Context, p *Profile, k *Kube) (*Plan, error) {
 	if err != nil {
 		return nil, err
 	}
+	in.Cluster, in.Incarnations = f.Cluster, pl.Incarnations
 	pl.Objects = render(p, in)
-	for _, o := range pl.Objects {
-		state, _, err := ownership(ctx, p, k, o.Path)
+	planned := map[string]bool{}
+	classify := func(kind, name, path string) error {
+		planned[path] = true
+		o, err := ownership(ctx, p, k, st, path)
 		if err != nil {
-			return nil, fmt.Errorf("%s %s: %w", o.Kind, o.Name, err)
+			return fmt.Errorf("%s %s %w", kind, name, err)
 		}
-		pl.Facts.Ownership[o.Path] = state
-		if state == "foreign" {
-			return nil, fmt.Errorf("%s %s exists and is not owned by installation %s: refusing to adopt it", o.Kind, o.Name, p.Installation)
+		pl.Facts.Ownership[path] = o
+		return nil
+	}
+	for _, o := range pl.Objects {
+		if err := classify(o.Kind, o.Name, o.Path); err != nil {
+			return nil, err
+		}
+	}
+	for _, name := range pl.Secrets {
+		if err := classify("Secret", name, secretPath(p, name)); err != nil {
+			return nil, err
+		}
+	}
+	// Recorded objects the profile no longer generates (a dropped audit
+	// agent, a changed namespace's contents) are deleted by apply; the
+	// namespace itself is never deleted.
+	if st != nil {
+		for _, o := range st.Objects {
+			if !planned[o.Path] && o.Kind != "Namespace" {
+				pl.Deletes = append(pl.Deletes, o)
+			}
 		}
 	}
 	pl.Digest = planDigest(pl)
@@ -322,11 +476,11 @@ func contains(list []string, v string) bool {
 	return false
 }
 
-// planDigest binds the plan's decisions (not its ownership snapshot, which
-// apply changes).
+// planDigest binds the whole plan, including each object's ownership and
+// UID: an object created, replaced or deleted since the review changes it.
 func planDigest(pl *Plan) string {
 	c := *pl
-	c.Digest, c.Facts.Ownership = "", nil
+	c.Digest = ""
 	return digestOf(c)
 }
 

@@ -132,13 +132,6 @@ func kindsOf(planes []string) []string {
 	return out
 }
 
-// kindsTag distinguishes producers by their kind set: a source's bounds
-// are immutable, so another kind set is another producer.
-func kindsTag(kinds []string) string {
-	s := sha256.Sum256([]byte(strings.Join(kinds, ",")))
-	return hex.EncodeToString(s[:2])
-}
-
 func labels(p *Profile, name string) map[string]any {
 	return map[string]any{"app.kubernetes.io/name": name, "app.kubernetes.io/managed-by": "drostctl", "drost.ai/installation": p.Installation}
 }
@@ -174,6 +167,9 @@ type renderInput struct {
 	// agents' sealed records must name (not the profile's installation,
 	// which names drostctl's objects).
 	PlatformInstallation string
+	// Cluster and Incarnations name the sources (sourceSuffix).
+	Cluster      string
+	Incarnations map[string]int
 }
 
 // render generates the owned objects from the profile and its inputs.
@@ -214,7 +210,7 @@ func render(p *Profile, in renderInput) []Object {
 		if len(planes) == 0 {
 			continue
 		}
-		prod := "sn-{node}-" + kindsTag(kindsOf(planes))
+		prod := nodeProducer(sourceSuffix(p.Installation, in.Cluster, t.Target, "node", kindsOf(planes), in.Incarnations[t.Target]))
 		nodeTargets = append(nodeTargets, agentTarget{Target: t.Target, Producer: prod, TokenFile: tokenDir + "/token-" + prod, Namespaces: t.Namespaces, Planes: planes})
 	}
 	if len(nodeTargets) > 0 {
@@ -303,7 +299,7 @@ func render(p *Profile, in renderInput) []Object {
 			if len(nss) == 0 {
 				nss = t.Namespaces
 			}
-			prod := "sa-{cluster}-" + kindsTag(kindsOf([]string{contract.PlaneAudit}))
+			prod := auditProducer(sourceSuffix(p.Installation, in.Cluster, t.Target, "audit", kindsOf([]string{contract.PlaneAudit}), in.Incarnations[t.Target]))
 			auditTargets = append(auditTargets, agentTarget{Target: t.Target, Producer: prod, TokenFile: tokenDir + "/token-" + prod, Namespaces: nss,
 				Planes: []string{contract.PlaneAudit}, AuditClusterScoped: t.AuditClusterScoped})
 		}

@@ -19,71 +19,6 @@ import (
 	"github.com/drost-ai/sentry/internal/seal"
 )
 
-// StateFormat identifies the local record of an applied installation.
-const StateFormat = "drost.sentry.sensor-state.v1"
-
-// OwnedObject is an object an apply created or updated.
-type OwnedObject struct {
-	Kind      string `json:"kind"`
-	Namespace string `json:"namespace,omitempty"`
-	Name      string `json:"name"`
-	Path      string `json:"path"`
-	UID       string `json:"uid"`
-}
-
-// OwnedProducer is a sensor source and its credential.
-type OwnedProducer struct {
-	Source
-	PrincipalID string `json:"principal_id"`
-}
-
-// State is the local record of what this installation owns (no secret
-// values).
-type State struct {
-	Format       string    `json:"format"`
-	Installation string    `json:"installation"`
-	Cluster      string    `json:"cluster"`
-	PlanDigest   string    `json:"plan_digest"`
-	AppliedAt    time.Time `json:"applied_at"`
-	// ChangedAt is the last apply or rotation: verification accepts only
-	// evidence the agents produced after it.
-	ChangedAt time.Time       `json:"changed_at"`
-	Objects   []OwnedObject   `json:"objects"`
-	Producers []OwnedProducer `json:"producers"`
-	// Previous is the plan applied before this one (for rollback).
-	Previous *Plan `json:"previous,omitempty"`
-	Current  *Plan `json:"current,omitempty"`
-}
-
-// LoadState reads the state file (nil when absent).
-func LoadState(p *Profile) (*State, error) {
-	data, err := os.ReadFile(p.Path(p.StateFile))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var s State
-	if err := json.Unmarshal(data, &s); err != nil {
-		return nil, err
-	}
-	return &s, nil
-}
-
-func saveState(p *Profile, s *State) error {
-	data, err := json.MarshalIndent(s, "", " ")
-	if err != nil {
-		return err
-	}
-	path := p.Path(p.StateFile)
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
-}
-
 // Platform returns admin and verify clients for the profile's platform.
 func Platform(p *Profile) (admin, verify *apiclient.Client, err error) {
 	tr := &http.Transport{Proxy: nil}
@@ -128,15 +63,11 @@ func newSpoolKey() (string, error) {
 }
 
 // secretData reads an owned Secret's data (decoded).
-func secretData(ctx context.Context, k *Kube, ns, name string) (map[string]string, error) {
+func secretData(ctx context.Context, k *Kube, path string) (map[string]string, error) {
 	var s struct {
 		Data map[string]string `json:"data"`
 	}
-	err := k.Get(ctx, "/api/v1/namespaces/"+ns+"/secrets/"+name, &s)
-	if IsNotFound(err) {
-		return map[string]string{}, nil
-	}
-	if err != nil {
+	if err := k.Get(ctx, path, &s); err != nil {
 		return nil, err
 	}
 	out := map[string]string{}
@@ -150,12 +81,16 @@ func secretData(ctx context.Context, k *Kube, ns, name string) (map[string]strin
 	return out, nil
 }
 
+func secretPath(p *Profile, name string) string {
+	return "/api/v1/namespaces/" + p.Namespace + "/secrets/" + name
+}
+
 func secretObject(p *Profile, name string, data map[string]string) Object {
 	enc := map[string]any{}
 	for k, v := range data {
 		enc[k] = base64.StdEncoding.EncodeToString([]byte(v))
 	}
-	return Object{Kind: "Secret", Namespace: p.Namespace, Name: name, Path: "/api/v1/namespaces/" + p.Namespace + "/secrets/" + name,
+	return Object{Kind: "Secret", Namespace: p.Namespace, Name: name, Path: secretPath(p, name),
 		Body: map[string]any{"apiVersion": "v1", "kind": "Secret", "type": "Opaque", "metadata": meta(p, name, p.Namespace, "drost-sentry-sensor"), "data": enc}}
 }
 
@@ -167,12 +102,198 @@ type Report struct {
 
 func (r *Report) step(format string, a ...any) { r.Steps = append(r.Steps, fmt.Sprintf(format, a...)) }
 
-// Apply carries out a reviewed plan: it refuses drift, registers the
-// sources, issues missing sensor credentials into the Secrets (tokens are
-// never written to disk), creates spool keys once, applies the objects,
-// retires sources the plan dropped and records what it owns.
+// mutation records each step of a lifecycle operation in the state before
+// it happens and its result after, so an interrupted operation leaves a
+// record of everything it may have done.
+type mutation struct {
+	ctx context.Context
+	p   *Profile
+	k   *Kube
+	st  *State
+	r   *Report
+}
+
+func (m *mutation) begin(what string) error {
+	m.st.Operation.Step = what
+	return saveState(m.p, m.st)
+}
+
+func (m *mutation) done() error {
+	m.st.Operation.Step = ""
+	return saveState(m.p, m.st)
+}
+
+// put creates or updates one object: create-only when the plan found it
+// absent, UID-conditioned server-side apply when it is owned. The result,
+// or an outcome the API server never confirmed, is recorded before put
+// returns.
+func (m *mutation) put(o Object, owner Owner) (string, error) {
+	if err := m.begin("apply " + o.Kind + " " + o.Name); err != nil {
+		return "", err
+	}
+	var out map[string]any
+	var err error
+	if owner.State == OwnerOwned {
+		out, err = m.k.Apply(m.ctx, o.Path, owner.UID, o.Body)
+	} else {
+		out, err = m.k.Create(m.ctx, o.Path, o.Body)
+	}
+	rec := OwnedObject{Kind: o.Kind, Namespace: o.Namespace, Name: o.Name, Path: o.Path}
+	if err != nil {
+		if OutcomeUnknown(err) {
+			rec.UID, rec.OutcomeUnknown = owner.UID, true
+			m.st.putObject(rec)
+			if serr := m.done(); serr != nil {
+				err = errors.Join(err, serr)
+			}
+		}
+		return "", fmt.Errorf("%s %s: %w", o.Kind, o.Name, err)
+	}
+	md, _ := out["metadata"].(map[string]any)
+	rec.UID, _ = md["uid"].(string)
+	rec.OutcomeUnknown = rec.UID == ""
+	m.st.putObject(rec)
+	if err := m.done(); err != nil {
+		return "", err
+	}
+	m.r.step("applied %s %s (uid %s)", o.Kind, o.Name, rec.UID)
+	return rec.UID, nil
+}
+
+// requestDelete asks for the deletion of a recorded object (UID-checked)
+// and marks it deleting. A record of unknown outcome is first resolved by
+// the object's labels. It reports false when the record is settled
+// without a deletion (already gone, or the object at its path is not
+// this installation's).
+func (m *mutation) requestDelete(o *OwnedObject) (bool, error) {
+	if o.OutcomeUnknown {
+		md, err := m.k.GetMeta(m.ctx, o.Path)
+		switch {
+		case IsNotFound(err):
+			m.r.step("%s %s was never created", o.Kind, o.Name)
+			return false, nil
+		case err != nil:
+			return false, err
+		case !labelledOurs(m.p, md):
+			m.r.step("%s %s exists but is not this installation's: left alone", o.Kind, o.Name)
+			return false, nil
+		}
+		o.UID, o.OutcomeUnknown = md.UID, false
+	}
+	if o.Deleting {
+		return true, nil
+	}
+	if err := m.begin("delete " + o.Kind + " " + o.Name); err != nil {
+		return false, err
+	}
+	err := m.k.Delete(m.ctx, o.Path, o.UID)
+	switch {
+	case err == nil:
+		o.Deleting = true
+		m.r.step("deletion of %s %s (uid %s) accepted", o.Kind, o.Name, o.UID)
+	case IsNotFound(err):
+		m.r.step("%s %s was already gone", o.Kind, o.Name)
+		return false, m.done()
+	case IsConflict(err):
+		m.r.step("%s %s was replaced by an object this installation did not record: left alone", o.Kind, o.Name)
+		return false, m.done()
+	case OutcomeUnknown(err):
+		o.Deleting = true // confirmed below either way
+	default:
+		return false, fmt.Errorf("delete %s %s: %w", o.Kind, o.Name, err)
+	}
+	return true, m.done()
+}
+
+// removeGrace bounds how long one lifecycle command waits for accepted
+// deletions to complete; deletions still pending are reported and the
+// next command confirms them.
+var removeGrace = 5 * time.Second
+
+// confirmDeleted waits up to removeGrace for the deleting objects to be
+// gone and drops each confirmed one from the state; it returns those still
+// present.
+func (m *mutation) confirmDeleted(paths []string) ([]OwnedObject, error) {
+	deadline := time.Now().Add(removeGrace)
+	for {
+		var pending []OwnedObject
+		for _, path := range paths {
+			o := m.st.object(path)
+			if o == nil {
+				continue
+			}
+			gone, err := m.k.Gone(m.ctx, o.Path, o.UID)
+			if err != nil {
+				return nil, err
+			}
+			if gone {
+				m.r.step("%s %s is gone", o.Kind, o.Name)
+				m.st.dropObject(o.Path)
+				continue
+			}
+			pending = append(pending, *o)
+		}
+		if err := saveState(m.p, m.st); err != nil {
+			return nil, err
+		}
+		if len(pending) == 0 || time.Now().After(deadline) {
+			return pending, nil
+		}
+		select {
+		case <-m.ctx.Done():
+			return pending, m.ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
+func pendingNames(objs []OwnedObject) string {
+	var out []string
+	for _, o := range objs {
+		out = append(out, o.Kind+" "+o.Name)
+	}
+	return strings.Join(out, ", ")
+}
+
+// principalBinding checks that an existing principal is the sensor
+// credential of exactly this source before it is reused or rotated.
+func principalBinding(pr contract.Principal, target, producer string) error {
+	if pr.Role != contract.RoleSensor || pr.Target != target || pr.Producer != producer {
+		return fmt.Errorf("principal %s (%s) is bound to role %s, target %s, producer %s, not to sensor source %s/%s: refusing to reuse or rotate it",
+			pr.Name, pr.PrincipalID, pr.Role, pr.Target, pr.Producer, target, producer)
+	}
+	return nil
+}
+
+func activePrincipals(ctx context.Context, admin *apiclient.Client) (map[string]contract.Principal, map[string]contract.Principal, error) {
+	var list contract.PrincipalList
+	if err := admin.Do(ctx, "GET", "/v1/admin/principals", nil, &list); err != nil {
+		return nil, nil, fmt.Errorf("platform principals: %w", err)
+	}
+	byName, byID := map[string]contract.Principal{}, map[string]contract.Principal{}
+	for _, pr := range list.Principals {
+		byID[pr.PrincipalID] = pr
+		if pr.Status == "active" {
+			byName[pr.Name] = pr
+		}
+	}
+	return byName, byID, nil
+}
+
+// Apply carries out a reviewed plan. It refuses drift (the cluster, the
+// profile, the platform's sources or any planned object's ownership and
+// UID changed since the review), takes the installation's lock, records
+// its intent before the first side effect and each result after it, and
+// creates absent objects create-only and updates owned ones only while
+// their UID matches. An interrupted apply is resumed by planning and
+// applying again, or undone by remove.
 func Apply(ctx context.Context, p *Profile, k *Kube, reviewed *Plan) (*Report, error) {
 	r := &Report{}
+	unlock, err := lockState(p)
+	if err != nil {
+		return r, err
+	}
+	defer unlock()
 	now, err := BuildPlan(ctx, p, k)
 	if err != nil {
 		return r, err
@@ -188,131 +309,207 @@ func Apply(ctx context.Context, p *Profile, k *Kube, reviewed *Plan) (*Report, e
 	if err != nil {
 		return r, err
 	}
-	if prev != nil && prev.Cluster != now.Facts.Cluster {
-		return r, fmt.Errorf("the state file belongs to cluster %s, this is %s", prev.Cluster, now.Facts.Cluster)
-	}
-	st := &State{Format: StateFormat, Installation: p.Installation, Cluster: now.Facts.Cluster, PlanDigest: now.Digest, Current: now}
+	st := &State{Format: StateFormat, Installation: p.Installation, Cluster: now.Facts.Cluster}
+	var prevProducers []OwnedProducer
 	if prev != nil {
-		st.Previous = prev.Current
-		if prev.PlanDigest == now.Digest {
-			st.Previous = prev.Previous
-		}
+		st.Objects = append([]OwnedObject(nil), prev.Objects...)
+		st.Producers = append([]OwnedProducer(nil), prev.Producers...)
+		prevProducers = prev.Producers
+		st.Previous, st.Current = prev.Previous, prev.Current
+		st.AppliedAt, st.ChangedAt, st.PlanDigest = prev.AppliedAt, prev.ChangedAt, prev.PlanDigest
 	}
-	// The namespace first (Secrets live in it).
-	applyObj := func(o Object) error {
-		out, err := k.Apply(ctx, o.Path, o.Body)
-		if err != nil {
-			return fmt.Errorf("%s %s: %w", o.Kind, o.Name, err)
-		}
-		uid, _ := out["metadata"].(map[string]any)["uid"].(string)
-		st.Objects = append(st.Objects, OwnedObject{Kind: o.Kind, Namespace: o.Namespace, Name: o.Name, Path: o.Path, UID: uid})
-		r.step("applied %s %s (uid %s)", o.Kind, o.Name, uid)
-		return nil
-	}
-	if err := applyObj(now.Objects[0]); err != nil {
+	if err := begin(p, st, "apply", now.Digest); err != nil {
 		return r, err
 	}
-	// Sources and credentials.
-	var principals contract.PrincipalList
-	if err := admin.Do(ctx, "GET", "/v1/admin/principals", nil, &principals); err != nil {
-		return r, fmt.Errorf("platform principals: %w", err)
+	m := &mutation{ctx: ctx, p: p, k: k, st: st, r: r}
+	if err := applyPlan(m, admin, now, prevProducers); err != nil {
+		if ferr := finish(p, st, OpFailed, err); ferr != nil {
+			err = errors.Join(err, ferr)
+		}
+		r.step("apply stopped: %v; the state records every step taken: plan and apply again to resume, or remove", err)
+		return r, err
 	}
-	byName := map[string]contract.Principal{}
-	for _, pr := range principals.Principals {
-		byName[pr.Name] = pr
+	if st.Current != nil && st.Current.Digest != now.Digest {
+		st.Previous = st.Current
+	}
+	st.Current, st.PlanDigest = now, now.Digest
+	st.AppliedAt = time.Now().UTC()
+	st.ChangedAt = st.AppliedAt
+	if err := finish(p, st, OpComplete, nil); err != nil {
+		return r, err
+	}
+	r.OK = true
+	return r, nil
+}
+
+func applyPlan(m *mutation, admin *apiclient.Client, pl *Plan, prevProducers []OwnedProducer) error {
+	ctx, p, k, st, r := m.ctx, m.p, m.k, m.st, m.r
+	// The namespace first (Secrets live in it).
+	if _, err := m.put(pl.Objects[0], pl.Facts.Ownership[pl.Objects[0].Path]); err != nil {
+		return err
+	}
+	// Sources and credentials. A principal of the same name is reused or
+	// rotated only when it is this very source's sensor credential.
+	byName, _, err := activePrincipals(ctx, admin)
+	if err != nil {
+		return err
 	}
 	tokens := map[string]map[string]string{}
 	for _, name := range []string{secretTokens, secretAuditTokens} {
-		if tokens[name], err = secretData(ctx, k, p.Namespace, name); err != nil {
-			return r, err
+		tokens[name] = map[string]string{}
+		if o, ok := pl.Facts.Ownership[secretPath(p, name)]; ok && o.State == OwnerOwned {
+			if tokens[name], err = secretData(ctx, k, secretPath(p, name)); err != nil {
+				return fmt.Errorf("secret %s: %w", name, err)
+			}
 		}
 	}
-	for _, s := range now.Sources {
-		req := contract.SensorSourceRequest{Target: s.Target, Producer: s.Producer, Cluster: now.Facts.Cluster, NodeUID: s.NodeUID, NodeName: s.NodeName, Kinds: s.Kinds}
+	keep := map[string]map[string]string{secretTokens: {}, secretAuditTokens: {}}
+	for _, s := range pl.Sources {
+		// The source is recorded before it is registered, so an
+		// interruption never leaves a registration the state does not name.
+		if st.producer(s.Target, s.Producer) == nil {
+			st.putProducer(OwnedProducer{Source: s})
+		}
+		if err := m.begin("register source " + s.Target + "/" + s.Producer); err != nil {
+			return err
+		}
+		req := contract.SensorSourceRequest{Target: s.Target, Producer: s.Producer, Cluster: pl.Facts.Cluster, NodeUID: s.NodeUID, NodeName: s.NodeName, Kinds: s.Kinds}
 		if err := admin.Do(ctx, "POST", "/v1/admin/sensor-sources", req, nil); err != nil {
-			return r, fmt.Errorf("register source %s: %w", s.Producer, err)
+			return fmt.Errorf("register source %s: %w", s.Producer, err)
 		}
 		key := "token-" + s.Producer
 		pr, exists := byName[s.Producer]
+		if exists {
+			if err := principalBinding(pr, s.Target, s.Producer); err != nil {
+				return err
+			}
+		}
 		var issued contract.IssuedCredential
 		switch {
-		case exists && pr.Status == "active" && tokens[s.Secret][key] != "":
+		case exists && tokens[s.Secret][key] != "":
 			r.step("source %s: registered, credential kept", s.Producer)
-		case exists && pr.Status == "active":
+		case exists:
 			if err := admin.Do(ctx, "POST", "/v1/admin/principals/"+pr.PrincipalID+"/rotate", nil, &issued); err != nil {
-				return r, fmt.Errorf("rotate %s: %w", s.Producer, err)
+				return fmt.Errorf("rotate %s: %w", s.Producer, err)
 			}
-			tokens[s.Secret][key] = issued.Token
 			r.step("source %s: registered, credential rotated (its token was not in the Secret)", s.Producer)
 		default:
 			if err := admin.Do(ctx, "POST", "/v1/admin/principals", contract.CreatePrincipalRequest{Name: s.Producer, Role: contract.RoleSensor, Target: s.Target, Producer: s.Producer}, &issued); err != nil {
-				return r, fmt.Errorf("credential %s: %w", s.Producer, err)
+				return fmt.Errorf("credential %s: %w", s.Producer, err)
 			}
-			tokens[s.Secret][key], pr = issued.Token, issued.Principal
 			r.step("source %s: registered, credential issued", s.Producer)
 		}
 		if issued.Principal.PrincipalID != "" {
-			pr = issued.Principal
+			pr, tokens[s.Secret][key] = issued.Principal, issued.Token
 		}
-		st.Producers = append(st.Producers, OwnedProducer{Source: s, PrincipalID: pr.PrincipalID})
+		keep[s.Secret][key] = tokens[s.Secret][key]
+		st.putProducer(OwnedProducer{Source: s, PrincipalID: pr.PrincipalID})
+		if err := m.done(); err != nil {
+			return err
+		}
 	}
-	// Secrets: tokens, and spool keys created once and never replaced.
-	for _, name := range now.Secrets {
+	// Secrets: the tokens of the planned sources only, and spool keys
+	// created once and never replaced.
+	for _, name := range pl.Secrets {
+		owner := pl.Facts.Ownership[secretPath(p, name)]
 		var data map[string]string
 		switch name {
 		case secretTokens, secretAuditTokens:
-			data = tokens[name]
+			data = keep[name]
 		default:
-			if data, err = secretData(ctx, k, p.Namespace, name); err != nil {
-				return r, err
+			data = map[string]string{}
+			if owner.State == OwnerOwned {
+				if data, err = secretData(ctx, k, secretPath(p, name)); err != nil {
+					return fmt.Errorf("secret %s: %w", name, err)
+				}
 			}
 			if data["spool.key"] == "" {
 				key, err := newSpoolKey()
 				if err != nil {
-					return r, err
+					return err
 				}
 				data = map[string]string{"spool.key": key}
 				r.step("secret %s: spool key generated", name)
 			}
 		}
-		if err := applyObj(secretObject(p, name, data)); err != nil {
-			return r, err
+		if _, err := m.put(secretObject(p, name, data), owner); err != nil {
+			return err
 		}
 	}
-	for _, o := range now.Objects[1:] {
-		if err := applyObj(o); err != nil {
-			return r, err
+	for _, o := range pl.Objects[1:] {
+		if _, err := m.put(o, pl.Facts.Ownership[o.Path]); err != nil {
+			return err
 		}
+	}
+	// Recorded objects the profile no longer generates.
+	var deleting []string
+	for _, d := range pl.Deletes {
+		o := st.object(d.Path)
+		if o == nil {
+			continue
+		}
+		requested, err := m.requestDelete(o)
+		if err != nil {
+			return err
+		}
+		if requested {
+			deleting = append(deleting, o.Path)
+		} else {
+			st.dropObject(o.Path)
+		}
+	}
+	if pending, err := m.confirmDeleted(deleting); err != nil {
+		return err
+	} else if len(pending) > 0 {
+		r.step("still being deleted (finalizers or background deletion): %s; the next apply or remove confirms them", pendingNames(pending))
 	}
 	// Producers the plan no longer has: retire their sources and revoke
 	// their credentials (their records stay).
-	if prev != nil {
-		keep := map[string]bool{}
-		for _, s := range now.Sources {
-			keep[s.Target+"/"+s.Producer] = true
+	planned := map[string]bool{}
+	for _, s := range pl.Sources {
+		planned[s.Target+"/"+s.Producer] = true
+	}
+	for _, op := range prevProducers {
+		if planned[op.Target+"/"+op.Producer] {
+			continue
 		}
-		for _, op := range prev.Producers {
-			if keep[op.Target+"/"+op.Producer] {
-				continue
-			}
-			if err := admin.Do(ctx, "POST", "/v1/admin/sensor-sources/retire", contract.SensorSourceRetireRequest{Target: op.Target, Producer: op.Producer, Reason: "drostctl sensor apply: no longer in the plan"}, nil); err != nil {
-				return r, fmt.Errorf("retire %s: %w", op.Producer, err)
-			}
-			if op.PrincipalID != "" {
-				if err := admin.Do(ctx, "POST", "/v1/admin/principals/"+op.PrincipalID+"/revoke", contract.RevokeRequest{Reason: "drostctl sensor apply: producer retired"}, nil); err != nil && !conflict(err) {
-					return r, fmt.Errorf("revoke %s: %w", op.Producer, err)
-				}
-			}
-			r.step("source %s: retired, credential revoked (records kept)", op.Producer)
+		if err := retireProducer(m, admin, op, "drostctl sensor apply: no longer in the plan"); err != nil {
+			return err
 		}
 	}
-	st.AppliedAt = time.Now().UTC()
-	st.ChangedAt = st.AppliedAt
-	if err := saveState(p, st); err != nil {
-		return r, err
+	return nil
+}
+
+// retireProducer retires a source and revokes its credential (records
+// stay), then drops it from the state.
+func retireProducer(m *mutation, admin *apiclient.Client, op OwnedProducer, reason string) error {
+	if err := m.begin("retire source " + op.Target + "/" + op.Producer); err != nil {
+		return err
 	}
-	r.OK = true
-	return r, nil
+	if err := admin.Do(m.ctx, "POST", "/v1/admin/sensor-sources/retire", contract.SensorSourceRetireRequest{Target: op.Target, Producer: op.Producer, Reason: reason}, nil); err != nil && !conflict(err) {
+		return fmt.Errorf("retire %s: %w", op.Producer, err)
+	}
+	if op.PrincipalID == "" {
+		// Recorded before its credential was issued: find it by name.
+		byName, _, err := activePrincipals(m.ctx, admin)
+		if err != nil {
+			return err
+		}
+		if pr, ok := byName[op.Producer]; ok {
+			if err := principalBinding(pr, op.Target, op.Producer); err != nil {
+				return err
+			}
+			op.PrincipalID = pr.PrincipalID
+		}
+	}
+	if op.PrincipalID != "" {
+		if err := admin.Do(m.ctx, "POST", "/v1/admin/principals/"+op.PrincipalID+"/revoke", contract.RevokeRequest{Reason: reason}, nil); err != nil && !conflict(err) {
+			return fmt.Errorf("revoke %s: %w", op.Producer, err)
+		}
+	}
+	m.st.dropProducer(op.Target, op.Producer)
+	m.r.step("source %s: retired, credential revoked (records kept)", op.Producer)
+	return m.done()
 }
 
 func conflict(err error) bool {
@@ -351,13 +548,31 @@ func probed(p *Profile, plane string) bool {
 	return false
 }
 
+// loadApplied reads the state of an applied (not removed) installation and
+// checks that the context still reaches its cluster.
+func loadApplied(ctx context.Context, p *Profile, k *Kube) (*State, error) {
+	st, err := LoadState(p)
+	if err != nil {
+		return nil, err
+	}
+	if st == nil || st.Removed {
+		return nil, errors.New("nothing applied: no state file")
+	}
+	cluster, err := k.ClusterIncarnation(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return st, checkCluster(st, cluster)
+}
+
 // Verify waits up to timeout for every planned source to state each of its
 // planes covered (verified where a probe exists, available otherwise):
-// healthy pods alone do not pass.
+// healthy pods alone do not pass, nor do workloads replaced since they were
+// recorded.
 func Verify(ctx context.Context, p *Profile, k *Kube, timeout time.Duration) (*VerifyResult, error) {
-	st, err := LoadState(p)
-	if err != nil || st == nil {
-		return nil, errors.Join(err, errors.New("nothing applied: no state file"))
+	st, err := loadApplied(ctx, p, k)
+	if err != nil {
+		return nil, err
 	}
 	_, verify, err := Platform(p)
 	if err != nil {
@@ -432,12 +647,14 @@ func Verify(ctx context.Context, p *Profile, k *Kube, timeout time.Duration) (*V
 	}
 }
 
-// rolledOut reports whether a DaemonSet or Deployment runs its current
-// generation everywhere it should.
+// rolledOut reports whether a recorded DaemonSet or Deployment (the very
+// object recorded: same UID) runs its current generation everywhere it
+// should.
 func rolledOut(ctx context.Context, k *Kube, o OwnedObject) (bool, string, error) {
 	var w struct {
 		Metadata struct {
-			Generation int64 `json:"generation"`
+			UID        string `json:"uid"`
+			Generation int64  `json:"generation"`
 		} `json:"metadata"`
 		Spec struct {
 			Replicas *int64 `json:"replicas"`
@@ -455,6 +672,9 @@ func rolledOut(ctx context.Context, k *Kube, o OwnedObject) (bool, string, error
 	if err := k.Get(ctx, o.Path, &w); err != nil {
 		return false, "", err
 	}
+	if w.Metadata.UID != o.UID {
+		return false, fmt.Sprintf("replaced: uid %s, recorded %s", w.Metadata.UID, o.UID), nil
+	}
 	st := w.Status
 	if o.Kind == "DaemonSet" {
 		done := st.ObservedGeneration >= w.Metadata.Generation && st.DesiredNumberScheduled > 0 &&
@@ -471,117 +691,249 @@ func rolledOut(ctx context.Context, k *Kube, o OwnedObject) (bool, string, error
 		want, st.UpdatedReplicas, st.AvailableReplicas, st.Replicas), nil
 }
 
-// Remove deletes the objects this installation recorded (only while their
-// UIDs still match), retires its sources and revokes its credentials.
-// Evidence on the platform and the agents' node state directories are
-// kept; the report names them.
+// Remove deletes the objects this installation recorded (each only while
+// its UID still matches) and confirms they are gone, then retires its
+// sources and revokes their credentials. It keeps all evidence on the
+// platform, the agents' state directories on the nodes and the namespace,
+// which may hold objects this installation does not own; the report names
+// them. Deletions still in progress (finalizers, background deletion)
+// leave the state in place and fail the command: running remove again
+// resumes it.
 func Remove(ctx context.Context, p *Profile, k *Kube) (*Report, error) {
 	r := &Report{}
-	st, err := LoadState(p)
-	if err != nil || st == nil {
-		return r, errors.Join(err, errors.New("nothing applied: no state file"))
+	unlock, err := lockState(p)
+	if err != nil {
+		return r, err
+	}
+	defer unlock()
+	st, err := loadApplied(ctx, p, k)
+	if err != nil {
+		return r, err
 	}
 	admin, _, err := Platform(p)
 	if err != nil {
 		return r, err
 	}
-	for i := len(st.Objects) - 1; i >= 0; i-- {
-		o := st.Objects[i]
-		if o.Kind == "Namespace" {
-			continue // last, below
-		}
-		switch err := k.Delete(ctx, o.Path, o.UID); {
-		case err == nil:
-			r.step("deleted %s %s (uid %s)", o.Kind, o.Name, o.UID)
-		case IsNotFound(err):
-			r.step("%s %s was already gone", o.Kind, o.Name)
-		default:
-			return r, fmt.Errorf("delete %s %s: %w (a changed UID means it is no longer ours: nothing was deleted)", o.Kind, o.Name, err)
-		}
+	archive, err := json.MarshalIndent(st, "", " ")
+	if err != nil {
+		return r, err
 	}
-	for _, o := range st.Objects {
-		if o.Kind == "Namespace" {
-			if err := k.Delete(ctx, o.Path, o.UID); err != nil && !IsNotFound(err) {
-				return r, fmt.Errorf("delete namespace %s: %w", o.Name, err)
-			}
-			r.step("deleted Namespace %s (uid %s)", o.Name, o.UID)
-		}
+	if err := begin(p, st, "remove", ""); err != nil {
+		return r, err
 	}
-	for _, op := range st.Producers {
-		if err := admin.Do(ctx, "POST", "/v1/admin/sensor-sources/retire", contract.SensorSourceRetireRequest{Target: op.Target, Producer: op.Producer, Reason: "drostctl sensor remove"}, nil); err != nil {
-			return r, fmt.Errorf("retire %s: %w", op.Producer, err)
+	m := &mutation{ctx: ctx, p: p, k: k, st: st, r: r}
+	err = removeInstallation(m, admin, archive)
+	switch {
+	case errors.Is(err, ErrPendingDeletion):
+		if ferr := finish(p, st, OpPendingDeletion, err); ferr != nil {
+			err = errors.Join(err, ferr)
 		}
-		if op.PrincipalID != "" {
-			if err := admin.Do(ctx, "POST", "/v1/admin/principals/"+op.PrincipalID+"/revoke", contract.RevokeRequest{Reason: "drostctl sensor remove"}, nil); err != nil && !conflict(err) {
-				return r, fmt.Errorf("revoke %s: %w", op.Producer, err)
-			}
+		return r, err
+	case err != nil:
+		if ferr := finish(p, st, OpFailed, err); ferr != nil {
+			err = errors.Join(err, ferr)
 		}
-		r.step("source %s: retired, credential revoked (records kept)", op.Producer)
-	}
-	r.step("kept: all evidence on the platform; the agents' state directories on the nodes (%s, %s-audit)", strings.Replace(nodeHostDir, "%s", p.Installation, 1), strings.Replace(nodeHostDir, "%s", p.Installation, 1))
-	if err := os.Rename(p.Path(p.StateFile), p.Path(p.StateFile)+".removed-"+time.Now().UTC().Format("20060102T150405Z")); err != nil {
+		r.step("remove stopped: %v; the state records every step taken: run remove again to resume", err)
 		return r, err
 	}
 	r.OK = true
 	return r, nil
 }
 
+// ErrPendingDeletion means accepted deletions have not completed yet:
+// running remove again confirms them and continues.
+var ErrPendingDeletion = errors.New("objects are still being deleted")
+
+func removeInstallation(m *mutation, admin *apiclient.Client, archive []byte) error {
+	p, st, r := m.p, m.st, m.r
+	var deleting []string
+	for i := len(st.Objects) - 1; i >= 0; i-- {
+		o := &st.Objects[i]
+		if o.Kind == "Namespace" {
+			continue
+		}
+		requested, err := m.requestDelete(o)
+		if err != nil {
+			return err
+		}
+		if requested {
+			deleting = append(deleting, o.Path)
+		}
+	}
+	// Records settled without a deletion leave the state.
+	kept := st.Objects[:0]
+	for _, o := range st.Objects {
+		if o.Kind == "Namespace" || o.Deleting {
+			kept = append(kept, o)
+		}
+	}
+	st.Objects = kept
+	pending, err := m.confirmDeleted(deleting)
+	if err != nil {
+		return err
+	}
+	if len(pending) > 0 {
+		r.step("still being deleted: %s (finalizers or background deletion); sources and credentials are untouched until they are gone", pendingNames(pending))
+		return fmt.Errorf("%w: %s: run remove again to confirm", ErrPendingDeletion, pendingNames(pending))
+	}
+	for _, op := range append([]OwnedProducer(nil), st.Producers...) {
+		if err := retireProducer(m, admin, op, "drostctl sensor remove"); err != nil {
+			return err
+		}
+	}
+	r.step("kept: all evidence on the platform; records still in the agents' spools when they stopped were not delivered (their credentials are revoked); the agents' state directories on the nodes (%s, %s-audit)",
+		strings.Replace(nodeHostDir, "%s", p.Installation, 1), strings.Replace(nodeHostDir, "%s", p.Installation, 1))
+	for _, o := range st.Objects {
+		if o.Kind == "Namespace" {
+			r.step("kept: namespace %s (uid %s): it may hold objects this installation does not own; delete it yourself once it holds nothing you need", o.Name, o.UID)
+		}
+	}
+	stamp := time.Now().UTC()
+	if err := writeDurable(p.Path(p.StateFile)+".removed-"+stamp.Format("20060102T150405Z"), archive); err != nil {
+		return err
+	}
+	st.Removed, st.RemovedAt, st.PlanDigest = true, &stamp, ""
+	return finish(p, st, OpComplete, nil)
+}
+
 // RotationManager owns only the rollout stamp a rotation writes, so it
 // never takes fields of the reviewed plan.
 const RotationManager = "drostctl-sensor-rotation"
 
-// Rotate issues new credentials for every recorded producer, replaces the
-// tokens in the Secrets and rolls the agents (a pod-template stamp written
-// under its own field manager); the previous tokens stop working at once,
-// and records sealed meanwhile wait in the agents' spools.
+// Rotate issues new credentials for every recorded producer (each checked
+// to be that source's sensor credential), replaces the tokens in the
+// recorded Secrets and rolls the recorded agents (a pod-template stamp
+// written under its own field manager), every write conditioned on the
+// recorded UID. The previous tokens stop working at once; records sealed
+// meanwhile wait in the agents' spools.
 func Rotate(ctx context.Context, p *Profile, k *Kube) (*Report, error) {
 	r := &Report{}
-	st, err := LoadState(p)
-	if err != nil || st == nil {
-		return r, errors.Join(err, errors.New("nothing applied: no state file"))
+	unlock, err := lockState(p)
+	if err != nil {
+		return r, err
+	}
+	defer unlock()
+	st, err := loadApplied(ctx, p, k)
+	if err != nil {
+		return r, err
 	}
 	admin, _, err := Platform(p)
 	if err != nil {
 		return r, err
 	}
-	tokens := map[string]map[string]string{}
-	for _, op := range st.Producers {
-		if tokens[op.Secret] == nil {
-			if tokens[op.Secret], err = secretData(ctx, k, p.Namespace, op.Secret); err != nil {
-				return r, err
-			}
-		}
-		var issued contract.IssuedCredential
-		if err := admin.Do(ctx, "POST", "/v1/admin/principals/"+op.PrincipalID+"/rotate", nil, &issued); err != nil {
-			return r, fmt.Errorf("rotate %s: %w", op.Producer, err)
-		}
-		tokens[op.Secret]["token-"+op.Producer] = issued.Token
-		r.step("credential of %s rotated", op.Producer)
+	if err := begin(p, st, "rotate", ""); err != nil {
+		return r, err
 	}
-	stamp := time.Now().UTC().Format(time.RFC3339)
-	for name, data := range tokens {
-		o := secretObject(p, name, data)
-		if _, err := k.Apply(ctx, o.Path, o.Body); err != nil {
-			return r, fmt.Errorf("secret %s: %w", name, err)
+	m := &mutation{ctx: ctx, p: p, k: k, st: st, r: r}
+	if err := rotate(m, admin); err != nil {
+		if ferr := finish(p, st, OpFailed, err); ferr != nil {
+			err = errors.Join(err, ferr)
 		}
-		r.step("secret %s updated", name)
-	}
-	for _, o := range st.Objects {
-		if o.Kind != "DaemonSet" && o.Kind != "Deployment" {
-			continue
-		}
-		apiVersion := "apps/v1"
-		patch := map[string]any{"apiVersion": apiVersion, "kind": o.Kind, "metadata": map[string]any{"name": o.Name, "namespace": o.Namespace},
-			"spec": map[string]any{"template": map[string]any{"metadata": map[string]any{"annotations": map[string]any{"drost.ai/credentials-rotated-at": stamp}}}}}
-		if _, err := k.applyAs(ctx, o.Path, patch, RotationManager); err != nil {
-			return r, fmt.Errorf("roll %s: %w", o.Name, err)
-		}
-		r.step("%s %s rolled to read the new credentials", o.Kind, o.Name)
+		return r, err
 	}
 	st.ChangedAt = time.Now().UTC()
-	if err := saveState(p, st); err != nil {
+	if err := finish(p, st, OpComplete, nil); err != nil {
 		return r, err
 	}
 	r.OK = true
 	return r, nil
+}
+
+func rotate(m *mutation, admin *apiclient.Client) error {
+	ctx, p, k, st, r := m.ctx, m.p, m.k, m.st, m.r
+	_, byID, err := activePrincipals(ctx, admin)
+	if err != nil {
+		return err
+	}
+	secrets := map[string]*OwnedObject{}
+	for _, op := range st.Producers {
+		if secrets[op.Secret] != nil {
+			continue
+		}
+		rec := st.object(secretPath(p, op.Secret))
+		if rec == nil || rec.UID == "" || rec.OutcomeUnknown {
+			return fmt.Errorf("secret %s is not recorded with its UID: apply again before rotating", op.Secret)
+		}
+		secrets[op.Secret] = rec
+	}
+	for _, op := range st.Producers {
+		pr, ok := byID[op.PrincipalID]
+		if !ok || pr.Status != "active" {
+			return fmt.Errorf("the credential of %s (%s) is not an active principal: apply again before rotating", op.Producer, op.PrincipalID)
+		}
+		if err := principalBinding(pr, op.Target, op.Producer); err != nil {
+			return err
+		}
+	}
+	// Every object the rotation writes must still be the recorded one
+	// before any credential changes (the writes are UID-conditioned too):
+	// a refused Secret write after the rotation would leave the agents
+	// with revoked tokens.
+	check := func(o OwnedObject) error {
+		md, err := k.GetMeta(ctx, o.Path)
+		if err != nil {
+			return fmt.Errorf("%s %s: %w", o.Kind, o.Name, err)
+		}
+		if !labelledOurs(p, md) || md.UID != o.UID {
+			return fmt.Errorf("%s %s is not the recorded object (uid %s, recorded %s): refusing to rotate", o.Kind, o.Name, md.UID, o.UID)
+		}
+		return nil
+	}
+	for _, rec := range secrets {
+		if err := check(*rec); err != nil {
+			return err
+		}
+	}
+	for _, o := range st.Objects {
+		if o.Kind == "DaemonSet" || o.Kind == "Deployment" {
+			if err := check(o); err != nil {
+				return err
+			}
+		}
+	}
+	tokens := map[string]map[string]string{}
+	for name := range secrets {
+		tokens[name] = map[string]string{}
+	}
+	for _, op := range st.Producers {
+		if err := m.begin("rotate credential " + op.Producer); err != nil {
+			return err
+		}
+		var issued contract.IssuedCredential
+		if err := admin.Do(ctx, "POST", "/v1/admin/principals/"+op.PrincipalID+"/rotate", nil, &issued); err != nil {
+			return fmt.Errorf("rotate %s: %w", op.Producer, err)
+		}
+		tokens[op.Secret]["token-"+op.Producer] = issued.Token
+		r.step("credential of %s rotated", op.Producer)
+	}
+	names := make([]string, 0, len(secrets))
+	for name := range secrets {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		rec := secrets[name]
+		if _, err := m.put(secretObject(p, name, tokens[name]), Owner{State: OwnerOwned, UID: rec.UID}); err != nil {
+			return err
+		}
+	}
+	stamp := time.Now().UTC().Format(time.RFC3339)
+	for _, o := range st.Objects {
+		if o.Kind != "DaemonSet" && o.Kind != "Deployment" {
+			continue
+		}
+		if err := m.begin("roll " + o.Kind + " " + o.Name); err != nil {
+			return err
+		}
+		patch := map[string]any{"apiVersion": "apps/v1", "kind": o.Kind, "metadata": map[string]any{"name": o.Name, "namespace": o.Namespace},
+			"spec": map[string]any{"template": map[string]any{"metadata": map[string]any{"annotations": map[string]any{"drost.ai/credentials-rotated-at": stamp}}}}}
+		if _, err := k.applyAs(ctx, o.Path, o.UID, patch, RotationManager); err != nil {
+			return fmt.Errorf("roll %s: %w", o.Name, err)
+		}
+		r.step("%s %s rolled to read the new credentials", o.Kind, o.Name)
+		if err := m.done(); err != nil {
+			return err
+		}
+	}
+	return nil
 }

@@ -91,13 +91,19 @@ func LoadProfile(path string) (*Profile, error) {
 	if err != nil {
 		return nil, err
 	}
+	return ParseProfile(data, filepath.Dir(path))
+}
+
+// ParseProfile decodes and validates a profile whose relative paths
+// resolve against dir.
+func ParseProfile(data []byte, dir string) (*Profile, error) {
 	var p Profile
 	dec := json.NewDecoder(strings.NewReader(string(data)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&p); err != nil {
 		return nil, fmt.Errorf("sensor profile: %w", err)
 	}
-	p.dir = filepath.Dir(path)
+	p.dir = dir
 	return &p, p.Validate()
 }
 

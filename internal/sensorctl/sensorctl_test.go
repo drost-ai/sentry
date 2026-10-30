@@ -32,6 +32,9 @@ type fakeAPI struct {
 	uids     int
 	nodes    []string
 	policies map[string]string // name -> spec JSON
+	// kubeSystemUID names the cluster incarnation (a default when empty);
+	// changing it is another cluster behind the same context.
+	kubeSystemUID string
 }
 
 func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -46,7 +49,11 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == "GET" && p == "/version":
 		fmt.Fprint(w, `{"gitVersion":"v1.36.4"}`)
 	case r.Method == "GET" && p == "/api/v1/namespaces/kube-system":
-		fmt.Fprint(w, `{"metadata":{"name":"kube-system","uid":"9d2643e6-2801-41b6-815c-f53dc14edde8"}}`)
+		uid := f.kubeSystemUID
+		if uid == "" {
+			uid = "9d2643e6-2801-41b6-815c-f53dc14edde8"
+		}
+		fmt.Fprintf(w, `{"metadata":{"name":"kube-system","uid":%q}}`, uid)
 	case r.Method == "GET" && p == "/api/v1/nodes":
 		var items []string
 		for i, n := range f.nodes {
@@ -80,18 +87,47 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(404)
 			return
 		}
+		if want, _ := patch["metadata"].(map[string]any)["uid"].(string); want != obj["metadata"].(map[string]any)["uid"] {
+			w.WriteHeader(422)
+			fmt.Fprint(w, `{"reason":"Invalid","message":"metadata.uid: field is immutable"}`)
+			return
+		}
 		merge(obj, patch)
+		json.NewEncoder(w).Encode(obj)
+	case r.Method == "POST" && r.URL.Query().Get("fieldManager") == FieldManager:
+		// Create-only: an existing object of the name is a conflict.
+		var obj map[string]any
+		data, _ := io.ReadAll(r.Body)
+		json.Unmarshal(data, &obj)
+		md := obj["metadata"].(map[string]any)
+		path := p + "/" + md["name"].(string)
+		if _, ok := f.objs[path]; ok {
+			w.WriteHeader(409)
+			fmt.Fprint(w, `{"reason":"AlreadyExists","message":"already exists"}`)
+			return
+		}
+		f.uids++
+		md["uid"] = fmt.Sprintf("uid-%d", f.uids)
+		f.objs[path] = obj
+		w.WriteHeader(201)
 		json.NewEncoder(w).Encode(obj)
 	case r.Method == "PATCH" && r.Header.Get("Content-Type") == "application/apply-patch+yaml" && r.URL.Query().Get("fieldManager") == FieldManager:
 		var obj map[string]any
 		data, _ := io.ReadAll(r.Body)
 		json.Unmarshal(data, &obj)
-		uid := ""
-		if old, ok := f.objs[p]; ok {
-			uid = old["metadata"].(map[string]any)["uid"].(string)
-		} else {
-			f.uids++
-			uid = fmt.Sprintf("uid-%d", f.uids)
+		old, ok := f.objs[p]
+		if !ok {
+			w.WriteHeader(404)
+			fmt.Fprint(w, `{"reason":"NotFound"}`)
+			return
+		}
+		// The UID is immutable: an applied UID other than the object's is
+		// refused, as the API server does.
+		uid := old["metadata"].(map[string]any)["uid"].(string)
+		if want, _ := obj["metadata"].(map[string]any)["uid"].(string); want != "" && want != uid {
+			w.WriteHeader(422)
+			fmt.Fprint(w, `{"reason":"Invalid","message":"metadata.uid: field is immutable"}`)
+			return
 		}
 		obj["metadata"].(map[string]any)["uid"] = uid
 		f.objs[p] = obj
@@ -331,10 +367,17 @@ func TestSensorLifecycle(t *testing.T) {
 		}
 	}
 
-	// Re-applying the same plan keeps credentials and keys.
+	// Re-planning after the apply decides the same; its ownership now
+	// binds every created object's UID (so its digest differs), and
+	// re-applying it keeps credentials and keys.
 	again, err := BuildPlan(ctx, p, k)
-	if err != nil || again.Digest != plan.Digest {
-		t.Fatalf("re-plan: %v (digest changed: %v)", err, again != nil && again.Digest != plan.Digest)
+	if err != nil || again.Digest == plan.Digest || fmt.Sprint(again.Sources) != fmt.Sprint(plan.Sources) || len(again.Objects) != len(plan.Objects) {
+		t.Fatalf("re-plan: %v", err)
+	}
+	for path, o := range again.Facts.Ownership {
+		if o.State != OwnerOwned || o.UID == "" {
+			t.Fatalf("re-plan ownership of %s: %+v", path, o)
+		}
 	}
 	if _, err := Apply(ctx, p, k, again); err != nil {
 		t.Fatal(err)
@@ -380,7 +423,7 @@ func TestSensorLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, _ := LoadState(p2)
-	if st.Previous == nil || st.Previous.Digest != plan.Digest || len(st.Producers) != 3 {
+	if st.Previous == nil || st.Previous.Digest != again.Digest || len(st.Producers) != 3 {
 		t.Fatalf("state after upgrade: previous %v, %d producers", st.Previous != nil, len(st.Producers))
 	}
 	ds := api.objs["/apis/apps/v1/namespaces/e05-sentry-sensor/daemonsets/sentry-sensor"]
@@ -409,18 +452,29 @@ func TestSensorLifecycle(t *testing.T) {
 		t.Fatalf("sources after a plane change: %d, %d retired", len(sources.Sources), retired)
 	}
 
-	// Removal deletes exactly the recorded objects and keeps evidence.
+	// Removal deletes exactly the recorded objects, keeps the namespace
+	// (it may hold objects the installation does not own) and evidence,
+	// and leaves a removed state.
 	rm, err := Remove(ctx, p3, k)
 	if err != nil || !rm.OK {
 		t.Fatalf("remove: %v %v", err, rm)
 	}
 	for path := range api.objs {
+		if path == "/api/v1/namespaces/e05-sentry-sensor" {
+			continue
+		}
 		if strings.Contains(path, "e05-sentry-sensor") || strings.Contains(path, "drost-sentry-sensor") {
 			t.Fatalf("left behind: %s", path)
 		}
 	}
-	if _, err := os.Stat(p.Path(p.StateFile)); !os.IsNotExist(err) {
-		t.Fatal("the state file is still active after removal")
+	if _, ok := api.objs["/api/v1/namespaces/e05-sentry-sensor"]; !ok {
+		t.Fatal("removal deleted the namespace")
+	}
+	if st, err := LoadState(p); err != nil || st == nil || !st.Removed || len(st.Producers) != 0 || len(st.Objects) != 1 {
+		t.Fatalf("state after removal: %v %+v", err, st)
+	}
+	if archived, _ := filepath.Glob(p.Path(p.StateFile) + ".removed-*"); len(archived) != 1 {
+		t.Fatalf("archived states: %v", archived)
 	}
 	var principals contract.PrincipalList
 	env.AdminClient().Do(ctx, "GET", "/v1/admin/principals", nil, &principals)

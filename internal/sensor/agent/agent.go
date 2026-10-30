@@ -89,6 +89,9 @@ type policyOutage struct {
 }
 
 type gapNote struct {
+	// target limits the gap to one target (empty: every target with the
+	// plane, for losses of the shared source).
+	target                string
 	plane, reason, detail string
 	first, last           time.Time
 	count                 int64
@@ -157,6 +160,24 @@ func New(ctx context.Context, cfg *Config, kc *kube.Client, log *slog.Logger) (*
 	}
 	if a.sp, err = spool.Open(spool.Options{Dir: filepath.Join(cfg.StateDir, "spool"), KeyFile: cfg.SpoolKeyFile, Installation: cfg.Installation, Producers: producers, MaxBytes: maxBytes}); err != nil {
 		return nil, err
+	}
+	// Records sealed under a target's previous producer (its planes
+	// changed, or the installation was reinstalled) could not be delivered
+	// with the new producer's credential: the spool settled them, and they
+	// are stated as a loss of known count.
+	now := a.clock()
+	for target, settled := range a.sp.Settled() {
+		for plane, n := range settled.ByPlane {
+			if plane == "" {
+				plane = contract.PlaneProcess
+				if cfg.Scope == ScopeCluster {
+					plane = contract.PlaneAudit
+				}
+			}
+			a.noteTargetGap(target, plane, contract.GapExportLoss, now, now, n, true,
+				"records sealed under producer "+settled.Producer+", which this node no longer uses (planes changed or reinstalled): not deliverable")
+		}
+		log.Warn("sensor records of a previous producer settled as a stated loss", "target", target, "producer", settled.Producer, "records", settled.Total())
 	}
 	return a, nil
 }
@@ -284,7 +305,7 @@ func (a *Agent) gapRecords(now time.Time) []*contract.SensorRecord {
 	var out []*contract.SensorRecord
 	for _, g := range notes {
 		for _, t := range a.targets {
-			if !t.planes[g.plane] {
+			if !t.planes[g.plane] || (g.target != "" && g.target != t.cfg.Target) {
 				continue
 			}
 			r := a.base(t, contract.SensorGap, now, nil, contract.ClockUnknown)
@@ -301,12 +322,18 @@ func (a *Agent) gapRecords(now time.Time) []*contract.SensorRecord {
 }
 
 func (a *Agent) noteGap(plane, reason string, first, last time.Time, count int64, known bool, detail string) {
+	a.noteTargetGap("", plane, reason, first, last, count, known, detail)
+}
+
+// noteTargetGap records a loss of one target's records (target empty:
+// every target with the plane).
+func (a *Agent) noteTargetGap(target, plane, reason string, first, last time.Time, count int64, known bool, detail string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if last.Before(first) {
 		last = first
 	}
-	a.gaps = append(a.gaps, gapNote{plane: plane, reason: reason, first: first, last: last, count: count, known: known, detail: detail})
+	a.gaps = append(a.gaps, gapNote{target: target, plane: plane, reason: reason, first: first, last: last, count: count, known: known, detail: detail})
 	st := a.stats[plane]
 	if !known {
 		st.uncertain = true
@@ -521,7 +548,7 @@ func (a *Agent) deliver(ctx context.Context, t *target) {
 		if len(rejected) > 0 {
 			a.sp.MarkRejected(t.cfg.Target, rejected, reason)
 			now := a.clock()
-			a.noteGap(rejectedPlane, contract.GapExportLoss, now, now, int64(len(rejected)), true, "records the platform rejected: "+reason)
+			a.noteTargetGap(t.cfg.Target, rejectedPlane, contract.GapExportLoss, now, now, int64(len(rejected)), true, "records the platform rejected: "+reason)
 		}
 		if retryEpoch {
 			a.registerEpoch(ctx, t)

@@ -30,7 +30,13 @@ commands:
   verify     wait until every planned source states its planes covered (-timeout 3m) (JSON)
   status     owned objects, their UIDs and rollout, and current coverage (JSON)
   rotate     issue new sensor credentials into the Secrets and roll the agents
-  remove     delete the recorded objects (UID-checked), retire sources, revoke credentials (-confirm)
+  remove     delete the recorded objects (UID-checked) and confirm they are gone, then retire
+             sources and revoke credentials (-confirm; -wait 2m for pending deletions); the
+             namespace is kept
+
+Lifecycle commands that change anything take the installation's lock (next to its state file)
+and record each step there first: an interrupted apply resumes with plan and apply, or is
+undone with remove.
 `
 
 func sensorCmd(args []string, stdout, stderr io.Writer) error {
@@ -46,6 +52,7 @@ func sensorCmd(args []string, stdout, stderr io.Writer) error {
 	planPath := flags.String("plan", "", "apply: the reviewed plan")
 	timeout := flags.Duration("timeout", 3*time.Minute, "verify: how long to wait")
 	confirm := flags.Bool("confirm", false, "remove: confirm the deletion of the recorded objects")
+	wait := flags.Duration("wait", 2*time.Minute, "remove: how long to keep confirming deletions still in progress")
 	if err := flags.Parse(args[1:]); err != nil {
 		return fmt.Errorf("%w: %v", cli.ErrUsage, err)
 	}
@@ -135,24 +142,45 @@ func sensorCmd(args []string, stdout, stderr io.Writer) error {
 	case "remove":
 		if !*confirm {
 			st, err := sensorctl.LoadState(p)
-			if err != nil || st == nil {
+			if err != nil || st == nil || st.Removed {
 				return errors.Join(err, errors.New("nothing applied"))
 			}
-			fmt.Fprintln(stdout, "remove would delete (UID-checked):")
+			fmt.Fprintln(stdout, "remove would delete (UID-checked) and confirm the deletion of:")
 			for _, o := range st.Objects {
-				fmt.Fprintf(stdout, "  %s %s/%s uid %s\n", o.Kind, o.Namespace, o.Name, o.UID)
+				switch {
+				case o.Kind == "Namespace":
+				case o.OutcomeUnknown:
+					fmt.Fprintf(stdout, "  %s %s/%s (outcome unknown: deleted only if it carries this installation's labels)\n", o.Kind, o.Namespace, o.Name)
+				default:
+					fmt.Fprintf(stdout, "  %s %s/%s uid %s\n", o.Kind, o.Namespace, o.Name, o.UID)
+				}
 			}
-			fmt.Fprintln(stdout, "and retire these sources and revoke their credentials (their records stay):")
+			fmt.Fprintln(stdout, "then retire these sources and revoke their credentials (their records stay):")
 			for _, pr := range st.Producers {
 				fmt.Fprintf(stdout, "  %s/%s\n", pr.Target, pr.Producer)
 			}
+			for _, o := range st.Objects {
+				if o.Kind == "Namespace" {
+					fmt.Fprintf(stdout, "and keep namespace %s (uid %s), which may hold objects this installation does not own\n", o.Name, o.UID)
+				}
+			}
 			return fmt.Errorf("%w: run again with -confirm to remove", cli.ErrUsage)
 		}
-		rep, err := sensorctl.Remove(ctx, p, k)
-		for _, s := range rep.Steps {
-			fmt.Fprintln(stdout, s)
+		deadline := time.Now().Add(*wait)
+		for {
+			rep, err := sensorctl.Remove(ctx, p, k)
+			for _, s := range rep.Steps {
+				fmt.Fprintln(stdout, s)
+			}
+			if !errors.Is(err, sensorctl.ErrPendingDeletion) || time.Now().After(deadline) {
+				return err
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(5 * time.Second):
+			}
 		}
-		return err
 	}
 	return fmt.Errorf("%w: unknown sensor command %q", cli.ErrUsage, cmd)
 }

@@ -223,6 +223,12 @@ func LoadConfig(path string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	return ParseConfig(data)
+}
+
+// ParseConfig decodes and validates an agent configuration document,
+// expanding NODE_NAME and HOST_IP from the environment as LoadConfig does.
+func ParseConfig(data []byte) (*Config, error) {
 	var c Config
 	dec := json.NewDecoder(strings.NewReader(string(data)))
 	dec.DisallowUnknownFields()

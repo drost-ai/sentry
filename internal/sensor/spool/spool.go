@@ -59,6 +59,9 @@ type Options struct {
 type targetMeta struct {
 	Epoch   string `json:"epoch"`
 	LastSeq uint64 `json:"last_sequence"`
+	// Producer is the producer the epoch's records are sealed under
+	// (empty in spools written before it was recorded).
+	Producer string `json:"producer,omitempty"`
 }
 
 type meta struct {
@@ -77,6 +80,8 @@ type Spool struct {
 	meta  meta
 	wake  chan struct{}
 	clock func() time.Time
+	// settled: records Open moved out of an outbox (Settled).
+	settled map[string]Settled
 }
 
 // Open opens (or creates) the spool in dir, sealing with the key file.
@@ -98,7 +103,7 @@ func Open(opts Options) (*Spool, error) {
 	if opts.Clock == nil {
 		opts.Clock = time.Now
 	}
-	s := &Spool{db: db, key: key, opts: opts, wake: make(chan struct{}, 1), clock: opts.Clock}
+	s := &Spool{db: db, key: key, opts: opts, wake: make(chan struct{}, 1), clock: opts.Clock, settled: map[string]Settled{}}
 	err = db.Update(func(tx *bbolt.Tx) error {
 		for _, b := range []string{bucketMeta, bucketCursors, bucketRejected, bucketPending} {
 			if _, err := tx.CreateBucketIfNotExists([]byte(b)); err != nil {
@@ -113,13 +118,46 @@ func Open(opts Options) (*Spool, error) {
 		if s.meta.Targets == nil {
 			s.meta.Targets = map[string]*targetMeta{}
 		}
-		for target := range opts.Producers {
-			if s.meta.Targets[target] == nil {
-				s.meta.Targets[target] = &targetMeta{Epoch: contract.NewEpoch()}
-			}
-			if _, err := tx.CreateBucketIfNotExists([]byte(recordsPrefix + target)); err != nil {
+		for target, producer := range opts.Producers {
+			b, err := tx.CreateBucketIfNotExists([]byte(recordsPrefix + target))
+			if err != nil {
 				return err
 			}
+			m := s.meta.Targets[target]
+			if m == nil {
+				s.meta.Targets[target] = &targetMeta{Epoch: contract.NewEpoch(), Producer: producer}
+				continue
+			}
+			if m.Producer == producer {
+				continue
+			}
+			// A target's producer changes when its planes change or the
+			// installation is reinstalled. Records still pending under the
+			// old producer cannot be delivered with the new one's
+			// credential: they are settled (moved out of the outbox with
+			// their reason, counted for the agent to state as a loss)
+			// while the old epoch can still open them, and the new
+			// producer starts its own epoch. A spool written before the
+			// producer was recorded is judged by its oldest pending record.
+			old := m.Producer
+			if old == "" {
+				first, found, err := s.oldestProducer(b, target, m)
+				if err != nil {
+					return err
+				}
+				if !found || first == producer {
+					m.Producer = producer
+					continue
+				}
+				old = first
+			}
+			settled, err := s.settle(tx, b, target, m, "sealed under producer "+old+", which this node no longer uses (planes changed or reinstalled)")
+			if err != nil {
+				return err
+			}
+			settled.Producer = old
+			s.settled[target] = settled
+			s.meta.Targets[target] = &targetMeta{Epoch: contract.NewEpoch(), Producer: producer}
 		}
 		return s.putMeta(tx)
 	})
@@ -128,6 +166,80 @@ func Open(opts Options) (*Spool, error) {
 		return nil, err
 	}
 	return s, nil
+}
+
+// Settled are records Open moved out of a target's outbox because they
+// were sealed under the target's previous producer.
+type Settled struct {
+	Producer string `json:"producer"`
+	// ByPlane counts them per plane ("" for records that name none).
+	ByPlane map[string]int64 `json:"by_plane"`
+}
+
+// Total is the number of settled records.
+func (s Settled) Total() int64 {
+	var n int64
+	for _, c := range s.ByPlane {
+		n += c
+	}
+	return n
+}
+
+// Settled returns, per target, the records Open settled.
+func (s *Spool) Settled() map[string]Settled { return s.settled }
+
+// oldestProducer reads the producer of a target's oldest pending record.
+func (s *Spool) oldestProducer(b *bbolt.Bucket, target string, m *targetMeta) (string, bool, error) {
+	k, v := b.Cursor().First()
+	if k == nil {
+		return "", false, nil
+	}
+	plain, err := seal.OpenBytes(s.key, sealContext(target, m.Epoch, binary.BigEndian.Uint64(k)), v, MaxRecordBytes)
+	if err != nil {
+		return "", false, fmt.Errorf("sensor spool record %d failed authentication: %w", binary.BigEndian.Uint64(k), err)
+	}
+	var rec contract.SensorRecord
+	if err := json.Unmarshal(plain, &rec); err != nil {
+		return "", false, err
+	}
+	return rec.Identity.Producer, true, nil
+}
+
+// settle moves every pending record of a target out of its outbox into
+// the rejected records with reason, counting them per plane.
+func (s *Spool) settle(tx *bbolt.Tx, b *bbolt.Bucket, target string, m *targetMeta, reason string) (Settled, error) {
+	out := Settled{ByPlane: map[string]int64{}}
+	var keys [][]byte
+	err := b.ForEach(func(k, v []byte) error {
+		seq := binary.BigEndian.Uint64(k)
+		plain, err := seal.OpenBytes(s.key, sealContext(target, m.Epoch, seq), v, MaxRecordBytes)
+		if err != nil {
+			return fmt.Errorf("sensor spool record %d failed authentication: %w", seq, err)
+		}
+		var rec contract.SensorRecord
+		json.Unmarshal(plain, &rec)
+		out.ByPlane[rec.Plane()]++
+		s.meta.UsedBytes -= int64(len(v))
+		s.meta.Rejected++
+		keys = append(keys, append([]byte(nil), k...))
+		return nil
+	})
+	if err != nil {
+		return out, err
+	}
+	rb := tx.Bucket([]byte(bucketRejected))
+	for _, k := range keys {
+		if err := b.Delete(k); err != nil {
+			return out, err
+		}
+		if err := rb.Put([]byte(fmt.Sprintf("%s/%016x", target, binary.BigEndian.Uint64(k))), []byte(reason)); err != nil {
+			return out, err
+		}
+	}
+	if s.meta.UsedBytes < 0 {
+		s.meta.UsedBytes = 0
+	}
+	return out, nil
 }
 
 func (s *Spool) putMeta(tx *bbolt.Tx) error {

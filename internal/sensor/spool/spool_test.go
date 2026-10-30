@@ -197,3 +197,87 @@ func TestDerivedRecordsCommitWithTheirSources(t *testing.T) {
 		t.Fatalf("sequence after a failed derivation: %d", more[0].Sequence)
 	}
 }
+
+func openWith(t *testing.T, dir string, producers map[string]string) *Spool {
+	t.Helper()
+	keyFile := filepath.Join(filepath.Dir(dir), "spool.key")
+	if _, err := os.Stat(keyFile); err != nil {
+		if _, err := seal.GenerateKeyFile(keyFile, "sensor-spool"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, err := Open(Options{Dir: dir, KeyFile: keyFile, Installation: "inst", Producers: producers})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// A target whose producer changed (its planes changed, or a reinstall)
+// cannot deliver records sealed under the old producer: Open settles them
+// out of the outbox with counts per plane, and the new producer starts its
+// own epoch at sequence 1; other targets are untouched.
+func TestOpenSettlesRecordsOfAPreviousProducer(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "spool")
+	s := openWith(t, dir, map[string]string{"shop": "sn-old", "blog": "sn-blog"})
+	if _, err := s.Commit([]*contract.SensorRecord{exec("shop", "a"), exec("shop", "b"), exec("blog", "c")}, nil); err != nil {
+		t.Fatal(err)
+	}
+	oldEpoch := s.Epoch("shop")
+	s.Close()
+
+	s = openWith(t, dir, map[string]string{"shop": "sn-new", "blog": "sn-blog"})
+	defer s.Close()
+	got := s.Settled()
+	if len(got) != 1 || got["shop"].Producer != "sn-old" || got["shop"].ByPlane[contract.PlaneProcess] != 2 || got["shop"].Total() != 2 {
+		t.Fatalf("settled %+v", got)
+	}
+	if p, _ := s.PendingWindow("shop", 10, 1<<20); len(p) != 0 {
+		t.Fatalf("records of the old producer still pending: %d", len(p))
+	}
+	if p, _ := s.PendingWindow("blog", 10, 1<<20); len(p) != 1 {
+		t.Fatalf("another target's records were touched: %d", len(p))
+	}
+	ids, err := s.Commit([]*contract.SensorRecord{exec("shop", "d")}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids[0].Producer != "sn-new" || ids[0].Sequence != 1 || ids[0].Epoch == oldEpoch {
+		t.Fatalf("the new producer did not start its own epoch: %+v", ids[0])
+	}
+	if st := s.Stats(); st.Rejected != 2 {
+		t.Fatalf("settled records not accounted: %+v", st)
+	}
+}
+
+// A spool written before the producer was recorded is judged by its
+// oldest pending record: the same producer keeps its epoch, another is
+// settled.
+func TestOpenJudgesUnrecordedProducerByItsRecords(t *testing.T) {
+	for _, tc := range []struct {
+		producer string
+		settled  bool
+	}{{"sn-a", false}, {"sn-b", true}} {
+		dir := filepath.Join(t.TempDir(), "spool")
+		s := openWith(t, dir, map[string]string{"shop": "sn-a"})
+		if _, err := s.Commit([]*contract.SensorRecord{exec("shop", "a")}, nil); err != nil {
+			t.Fatal(err)
+		}
+		epoch := s.Epoch("shop")
+		// As written by an agent that did not record the producer.
+		s.mu.Lock()
+		s.meta.Targets["shop"].Producer = ""
+		err := s.db.Update(s.putMeta)
+		s.mu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Close()
+		s = openWith(t, dir, map[string]string{"shop": tc.producer})
+		pending, _ := s.PendingWindow("shop", 10, 1<<20)
+		if _, settled := s.Settled()["shop"]; settled != tc.settled || (s.Epoch("shop") == epoch) == tc.settled || (len(pending) == 0) != tc.settled {
+			t.Fatalf("producer %s: settled %v, epoch kept %v, pending %d", tc.producer, settled, s.Epoch("shop") == epoch, len(pending))
+		}
+		s.Close()
+	}
+}

@@ -26,10 +26,13 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/drost-ai/sentry/internal/contract"
 )
 
-// Kube is the operator's Kubernetes API client: reads, server-side apply
-// and UID-conditioned deletes, nothing else.
+// Kube is the operator's Kubernetes API client: reads, create-only
+// creates, UID-conditioned server-side apply and UID-conditioned deletes,
+// nothing else.
 type Kube struct {
 	Server, Context string
 	// CAFingerprint is the SHA-256 of the API server CA (DER): with the
@@ -93,9 +96,15 @@ func LoadKubeconfig(path, contextName string) (*Kube, error) {
 	if err != nil {
 		return nil, err
 	}
+	return ParseKubeconfig(data, contextName)
+}
+
+// ParseKubeconfig connects with the named context of a kubeconfig in JSON
+// form (see LoadKubeconfig).
+func ParseKubeconfig(data []byte, contextName string) (*Kube, error) {
 	var kc kubeconfig
 	if err := json.Unmarshal(data, &kc); err != nil {
-		return nil, fmt.Errorf("kubeconfig %s is not JSON (produce it with `kubectl config view --raw --minify --flatten -o json`): %w", path, err)
+		return nil, fmt.Errorf("kubeconfig is not JSON (produce it with `kubectl config view --raw --minify --flatten -o json`): %w", err)
 	}
 	if contextName == "" {
 		contextName = kc.CurrentContext
@@ -111,6 +120,7 @@ func LoadKubeconfig(path, contextName string) (*Kube, error) {
 	}
 	k := &Kube{Context: contextName}
 	var caPEM []byte
+	var err error
 	for _, c := range kc.Clusters {
 		if c.Name == clusterName {
 			k.Server = strings.TrimSuffix(c.Cluster.Server, "/")
@@ -187,12 +197,39 @@ func IsForbidden(err error) bool {
 	return errors.As(err, &ae) && ae.Code == http.StatusForbidden
 }
 
+// IsConflict reports a 409 (an object already exists, or a precondition
+// failed).
+func IsConflict(err error) bool {
+	var ae *APIError
+	return errors.As(err, &ae) && ae.Code == http.StatusConflict
+}
+
+// OutcomeUnknown reports whether a failed mutation may still have taken
+// effect: no response, or a server-side failure after the request was
+// accepted. Client errors (4xx) are definite refusals.
+func OutcomeUnknown(err error) bool {
+	var ae *APIError
+	if !errors.As(err, &ae) {
+		return true
+	}
+	return ae.Code >= 500
+}
+
+// metadataAccept asks the API server for an object's metadata only
+// (PartialObjectMetadata): ownership checks of Secrets never receive their
+// data.
+const metadataAccept = "application/json;as=PartialObjectMetadata;g=meta.k8s.io;v=v1,application/json"
+
 func (k *Kube) do(ctx context.Context, method, path, ctype string, body []byte, out any) error {
+	return k.doAccept(ctx, method, path, ctype, "application/json", body, out)
+}
+
+func (k *Kube) doAccept(ctx context.Context, method, path, ctype, accept string, body []byte, out any) error {
 	req, err := http.NewRequestWithContext(ctx, method, k.Server+path, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Accept", accept)
 	req.Header.Set("User-Agent", FieldManager)
 	if ctype != "" {
 		req.Header.Set("Content-Type", ctype)
@@ -228,15 +265,61 @@ func (k *Kube) Get(ctx context.Context, path string, out any) error {
 	return k.do(ctx, http.MethodGet, path, "", nil, out)
 }
 
-// Apply server-side applies an object at its path (forcing drostctl's
-// field ownership: the caller has already refused objects drostctl does
-// not own) and returns the stored object.
-func (k *Kube) Apply(ctx context.Context, path string, obj map[string]any) (map[string]any, error) {
-	return k.applyAs(ctx, path, obj, FieldManager)
+// ObjectMeta is the part of an object's metadata ownership checks read.
+type ObjectMeta struct {
+	UID               string            `json:"uid"`
+	Labels            map[string]string `json:"labels"`
+	DeletionTimestamp *time.Time        `json:"deletionTimestamp"`
 }
 
-func (k *Kube) applyAs(ctx context.Context, path string, obj map[string]any, manager string) (map[string]any, error) {
+// GetMeta reads an object's metadata only.
+func (k *Kube) GetMeta(ctx context.Context, path string) (ObjectMeta, error) {
+	var obj struct {
+		Metadata ObjectMeta `json:"metadata"`
+	}
+	err := k.doAccept(ctx, http.MethodGet, path, "", metadataAccept, nil, &obj)
+	return obj.Metadata, err
+}
+
+// Create creates the object at path and fails with a conflict if any
+// object of that name exists: the API server, not an earlier read, fences
+// an object someone else created meanwhile.
+func (k *Kube) Create(ctx context.Context, path string, obj map[string]any) (map[string]any, error) {
 	body, err := json.Marshal(obj)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	q := url.Values{"fieldManager": {FieldManager}}
+	return out, k.do(ctx, http.MethodPost, path[:strings.LastIndexByte(path, '/')]+"?"+q.Encode(), "application/json", body, &out)
+}
+
+// Apply server-side applies an existing object at its path. uid is the
+// object's recorded UID: it goes into the applied metadata, so the API
+// server refuses the change (the UID is immutable) when the object was
+// replaced since it was recorded. drostctl's field ownership is forced:
+// the caller has already refused objects drostctl does not own.
+func (k *Kube) Apply(ctx context.Context, path, uid string, obj map[string]any) (map[string]any, error) {
+	return k.applyAs(ctx, path, uid, obj, FieldManager)
+}
+
+func (k *Kube) applyAs(ctx context.Context, path, uid string, obj map[string]any, manager string) (map[string]any, error) {
+	if uid == "" {
+		return nil, errors.New("server-side apply needs the object's recorded UID")
+	}
+	withUID := map[string]any{}
+	for key, v := range obj {
+		withUID[key] = v
+	}
+	md := map[string]any{}
+	if m, ok := obj["metadata"].(map[string]any); ok {
+		for key, v := range m {
+			md[key] = v
+		}
+	}
+	md["uid"] = uid
+	withUID["metadata"] = md
+	body, err := json.Marshal(withUID)
 	if err != nil {
 		return nil, err
 	}
@@ -245,8 +328,33 @@ func (k *Kube) applyAs(ctx context.Context, path string, obj map[string]any, man
 	return out, k.do(ctx, http.MethodPatch, path+"?"+q.Encode(), "application/apply-patch+yaml", body, &out)
 }
 
-// Delete deletes the object at path only if it still has uid.
+// Delete asks for the deletion of the object at path only if it still has
+// uid. An accepted request is not a completed deletion (finalizers and
+// background deletion may keep the object): callers confirm absence.
 func (k *Kube) Delete(ctx context.Context, path, uid string) error {
 	body, _ := json.Marshal(map[string]any{"apiVersion": "v1", "kind": "DeleteOptions", "propagationPolicy": "Background", "preconditions": map[string]string{"uid": uid}})
 	return k.do(ctx, http.MethodDelete, path, "application/json", body, nil)
+}
+
+// Gone reports whether the object recorded with uid no longer exists at
+// path (absent, or replaced by another object of the same name).
+func (k *Kube) Gone(ctx context.Context, path, uid string) (bool, error) {
+	m, err := k.GetMeta(ctx, path)
+	if IsNotFound(err) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return m.UID != uid, nil
+}
+
+// ClusterIncarnation names the cluster the context reaches: the API
+// server CA and the kube-system namespace UID.
+func (k *Kube) ClusterIncarnation(ctx context.Context) (string, error) {
+	m, err := k.GetMeta(ctx, "/api/v1/namespaces/kube-system")
+	if err != nil {
+		return "", fmt.Errorf("kube-system: %w", err)
+	}
+	return contract.ClusterIncarnation(k.CAFingerprint, m.UID), nil
 }

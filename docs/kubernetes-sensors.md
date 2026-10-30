@@ -104,47 +104,85 @@ drostctl sensor remove   -profile sensor.json -confirm
   DaemonSets and images, the configured observation policies, pod
   security labels and the ownership of every object a plan would touch.
 - **plan** lists the sources it registers (one per node and target for the
-  node planes, one per target for audit; a producer name carries a tag of
-  its record kinds, so another kind set is another producer), the Secrets
-  by name (tokens and spool keys are created at apply and never appear in
-  a plan, a state file or a log), the generated objects and warnings, and
-  binds them with a digest. An existing object the installation does not
-  own (labels `app.kubernetes.io/managed-by=drostctl`,
-  `drost.ai/installation=<installation>`) refuses the plan.
+  node planes, one per target for audit), the Secrets by name (tokens and
+  spool keys are created at apply and never appear in a plan, a state file
+  or a log), the generated objects, the recorded objects the profile no
+  longer generates (`deletes`) and warnings, and binds them, with every
+  object's and Secret's ownership and UID, by a digest. A producer name
+  (`sn-<node>-<suffix>`, `sa-<cluster>-<suffix>`) is also its sensor
+  principal's name and Secret key; the suffix digests the installation,
+  the cluster incarnation, the target, the record kinds and the target's
+  incarnation, so two targets or installations never share one. Ownership
+  is read as metadata only (a Secret's data is never read to plan). An
+  object refuses the plan when another owner has it, when it replaced an
+  object the state recorded (another UID), or when it carries this
+  installation's labels (`app.kubernetes.io/managed-by=drostctl`,
+  `drost.ai/installation=<installation>`) but the state never recorded it.
 - **apply** recomputes the plan and refuses any difference from the
   reviewed digest (drift: a node joined, a policy changed, the profile
-  changed). It registers the sources, keeps existing credentials and
-  issues missing ones into the Secrets, creates spool keys once (never
-  replaced), applies the objects with server-side apply (field manager
-  `drostctl-sensor`), retires sources the plan no longer has (and revokes
-  their credentials; their records stay) and records every object's UID
-  and the previous plan in the owner-only state file. Interrupted? Run
-  the same apply again: it converges.
-- **verify** passes only when the DaemonSet and Deployment run their
-  current generation everywhere and every planned source states each of
-  its planes covered with evidence produced **after the last apply or
-  rotation**: a heartbeat since then, and a probe verified since then
-  where one exists (process, flow, log, audit, and file with
-  `file_probe_dir`); planes without a probe must be available. Running
-  pods, or coverage the previous agents earned, never pass; the output
-  names each failing plane with the platform's reason (export unreadable,
-  permission denied, stale, lost events, no probe since the change, …).
-- **rotate** issues new sensor credentials, replaces the tokens in the
-  Secrets and rolls the agents (a pod-template stamp under its own field
-  manager). Old tokens stop working at once; records sealed meanwhile wait
-  in the agents' encrypted spools and are delivered after the roll.
+  changed, an object was created, replaced or deleted since the review).
+  It takes the installation's lock, records the operation in the state
+  file before its first side effect and every result after it, then
+  registers the sources, reuses or rotates an existing principal only when
+  it is that very source's sensor credential, issues missing credentials
+  into the Secrets, creates spool keys once (never replaced), creates
+  absent objects create-only and updates owned ones with server-side apply
+  (field manager `drostctl-sensor`) conditioned on their recorded UID,
+  deletes the `deletes` (UID-checked, confirming they are gone) and
+  retires sources the plan no longer has (and revokes their credentials;
+  their records stay). The state file keeps the previous plan.
+- **Interrupted operations.** Every change is recorded before it is made
+  (`operation` in the state file, with the step in flight); a request that
+  got no definite answer is recorded with its outcome unknown and resolved
+  by the object's labels next time. Plan and apply again to resume (the
+  credentials and keys already created are kept), or remove to undo.
+  Lifecycle commands that change anything hold an exclusive lock next to
+  the state file; a second one fails instead of interleaving.
+- **verify** passes only when the DaemonSet and Deployment (the very
+  objects recorded, by UID) run their current generation everywhere and
+  every planned source states each of its planes covered with evidence
+  produced **after the last apply or rotation**: a heartbeat since then,
+  and a probe verified since then where one exists (process, flow, log,
+  audit, and file with `file_probe_dir`); planes without a probe must be
+  available. Running pods, or coverage the previous agents earned, never
+  pass; the output names each failing plane with the platform's reason
+  (export unreadable, permission denied, stale, lost events, no probe since
+  the change, …).
+- **rotate** checks that every recorded credential is its source's sensor
+  principal and that the recorded Secrets and workloads are still the
+  recorded objects before anything changes, then issues new sensor
+  credentials, replaces the tokens in the Secrets and rolls the agents (a
+  pod-template stamp under its own field manager), each write conditioned
+  on the recorded UID. Old tokens stop working at once; records sealed
+  meanwhile wait in the agents' encrypted spools and are delivered after
+  the roll.
 - **upgrade** is a new image digest in the profile: plan, review, apply.
   The DaemonSet rolls one node at a time; producers, spools and
   checkpoints are kept, so delivery resumes where it stopped.
 - **rollback** is the previous profile, planned and applied again; the
   state file keeps the previous plan for comparison.
-- **remove** (with `-confirm`; without it, it prints what it would do)
-  deletes exactly the recorded objects, each only while its UID still
-  matches, retires the sources and revokes the credentials. Kept: all
-  evidence on the platform and the agents' state directories on the nodes
-  (`/var/lib/drost-sentry/sensor-<installation>[-audit]`, holding spools
-  and checkpoints; delete them yourself if the installation will not
-  return).
+- **remove** (with `-confirm`; without it, it prints what it would delete
+  and keep) asks for the deletion of exactly the recorded objects, each
+  only while its UID still matches, and confirms they are gone before it
+  retires the sources and revokes the credentials. An accepted deletion
+  is not a finished one (finalizers, background deletion): while any
+  object remains, remove keeps the sources, credentials and state and
+  fails, and running it again resumes (`-wait`, default 2 minutes, keeps
+  confirming). Kept: all evidence on the platform; the **namespace**,
+  which may hold objects the installation does not own (delete it
+  yourself once it holds nothing you need); and the agents' state
+  directories on the nodes (`/var/lib/drost-sentry/sensor-<installation>[-audit]`,
+  holding spools and checkpoints). Records still in a spool when its agent
+  stopped are not delivered. The state file is archived
+  (`<state>.removed-<time>`) and replaced by a removed state that records
+  the kept namespace.
+- **reinstall** after a removal is plan and apply with the same profile:
+  removed sources' names are never reused, so each target takes its next
+  incarnation (new producer names; old records keep theirs). A node agent
+  that finds records sealed under a target's previous producer in its
+  spool settles them as a stated loss of known count (`export_loss`) and
+  starts the new producer's own epoch; the same happens when a target's
+  planes change.
 
 ## Privileges
 
