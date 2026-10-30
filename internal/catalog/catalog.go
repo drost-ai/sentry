@@ -28,6 +28,19 @@ type Backend interface {
 	Close() error
 }
 
+// Size is a catalog's footprint: Bytes on disk and the part holding live
+// data (InUse). A bbolt file never shrinks; its freed pages are reused, so
+// InUse is what grows with retained evidence.
+type Size struct {
+	Bytes int64 `json:"bytes"`
+	InUse int64 `json:"in_use_bytes"`
+}
+
+// Sizer is implemented by backends that can report their Size.
+type Sizer interface {
+	Size(ctx context.Context) (Size, error)
+}
+
 // Description identifies a backend for health, logs and reports.
 type Description struct {
 	Kind      string `json:"kind"`      // bbolt | postgresql

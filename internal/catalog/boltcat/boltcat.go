@@ -28,9 +28,11 @@ type Backend struct {
 	path string
 }
 
-// Open opens or creates the catalog file at path (mode 0600).
+// Open opens or creates the catalog file at path (mode 0600). The
+// freelist is kept as a map: allocation stays cheap however many pages
+// retention has freed (the on-disk format is the same).
 func Open(path string) (*Backend, error) {
-	db, err := bbolt.Open(path, 0o600, &bbolt.Options{Timeout: time.Second})
+	db, err := bbolt.Open(path, 0o600, &bbolt.Options{Timeout: time.Second, FreelistType: bbolt.FreelistMapType})
 	if err != nil {
 		if errors.Is(err, bbolt.ErrTimeout) {
 			return nil, catalog.ErrLocked
@@ -68,6 +70,16 @@ func (b *Backend) Describe() catalog.Description {
 
 // Close releases the file lock.
 func (b *Backend) Close() error { return b.db.Close() }
+
+// Size reports the file's size and the part not on the freelist.
+func (b *Backend) Size(context.Context) (catalog.Size, error) {
+	fi, err := os.Stat(b.path)
+	if err != nil {
+		return catalog.Size{}, err
+	}
+	free := int64(b.db.Stats().FreeAlloc)
+	return catalog.Size{Bytes: fi.Size(), InUse: max(fi.Size()-free, 0)}, nil
+}
 
 // Update runs fn in a read-write transaction.
 func (b *Backend) Update(ctx context.Context, fn func(catalog.Tx) error) error {

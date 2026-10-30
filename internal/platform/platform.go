@@ -37,6 +37,11 @@ import (
 
 // Platform is an assembled platform instance.
 type Platform struct {
+	// SensorCatalogLimit is the bbolt catalog's development limit for
+	// sensor evidence, set at Open from the configuration (0: no limit,
+	// the PostgreSQL production profile).
+	SensorCatalogLimit int64
+
 	Config   *Config
 	Store    *store.Store
 	Auth     *auth.Service
@@ -155,6 +160,13 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 	// Sensor records (E05) share custody: archive queueing, retention
 	// lateness and coverage run in each record's commit transaction.
 	p.Sensors = ingest.NewSensor(st, logger)
+	if st.Catalog().Kind == "bbolt" {
+		p.SensorCatalogLimit = cfg.SensorCatalogLimitBytes
+		if p.SensorCatalogLimit == 0 {
+			p.SensorCatalogLimit = defaultSensorCatalogLimit()
+		}
+		p.Sensors.Admit = p.admitSensorBatch
+	}
 	p.Sensors.AddHook(retention.ExtendSensor)
 	if p.Archive != nil {
 		p.Sensors.AddHook(p.Archive.Archiver.ExtendSensor)
@@ -296,7 +308,17 @@ func (p *Platform) health(targets []string, all bool) []contract.ComponentHealth
 		out = append(out, c)
 	}
 	cat := p.Store.Catalog()
-	out = append(out, contract.ComponentHealth{Component: "catalog", Status: "ok", LastSeen: &now, Detail: truncate(fmt.Sprintf("%s %s (%s)", cat.Kind, cat.Version, cat.Isolation), 256)})
+	cc := contract.ComponentHealth{Component: "catalog", Status: "ok", LastSeen: &now, Detail: truncate(fmt.Sprintf("%s %s (%s)", cat.Kind, cat.Version, cat.Isolation), 256)}
+	if size, ok, _ := p.Store.CatalogSize(context.Background()); ok {
+		cc.Detail = truncate(fmt.Sprintf("%s %s (%s): %s live of %s on disk, %d commits", cat.Kind, cat.Version, cat.Isolation, gib(size.InUse), gib(size.Bytes), p.Store.Commits()), 256)
+		if p.SensorCatalogLimit > 0 {
+			cc.Detail = truncate(cc.Detail+fmt.Sprintf("; development profile, sensor evidence limit %s", gib(p.SensorCatalogLimit)), 256)
+			if size.InUse > p.SensorCatalogLimit {
+				cc.Status = "degraded"
+			}
+		}
+	}
+	out = append(out, cc)
 	var queues []work.QueueStats
 	p.Store.View(func(tx *store.Tx) error { queues, _ = work.Overview(tx, now, 10000); return nil })
 	if len(queues) > 8 {

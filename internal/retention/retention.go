@@ -972,16 +972,14 @@ func (s *Service) dispatchPlanned(ctx context.Context, lease work.Lease, target,
 		return false, err
 	}
 	sort.Slice(pending, func(i, j int) bool { return pending[i].CreatedAt.Before(pending[j].CreatedAt) })
-	for _, in := range pending {
-		var err error
-		if phase == KindRaw {
-			err = s.dispatchRaw(lease, in)
-		} else {
-			err = s.dispatchDerived(lease, in)
-		}
-		if err != nil {
-			return false, err
-		}
+	var err error
+	if phase == KindRaw {
+		err = s.dispatchRaw(lease, pending)
+	} else {
+		err = s.dispatchDerived(lease, pending)
+	}
+	if err != nil {
+		return false, err
 	}
 	return len(pending) == passBatch, nil
 }
@@ -1024,81 +1022,120 @@ func cancelStale(tx *store.Tx, in *Intent, why string) error {
 	return putIntent(tx, in, contract.IntentPlanned)
 }
 
-// dispatchRaw commits the raw tombstone with the dispatched state, then
-// removes the blob files (readers postpone it) and marks the intent done.
-func (s *Service) dispatchRaw(lease work.Lease, in Intent) error {
-	if in.State == contract.IntentPlanned {
-		err := s.st.Update(func(tx *store.Tx) error {
-			if err := lease.Check(tx); err != nil {
-				return err
-			}
-			cur, err := intentOf(tx, KindRaw, in.Subject)
-			if err != nil {
-				return err
-			}
-			if cur == nil || cur.ID != in.ID || cur.State != contract.IntentPlanned {
-				return errCancelled
-			}
-			pol, stale, err := s.authorize(tx, cur)
-			if err != nil {
-				return err
-			}
-			if stale != "" {
-				return cancelStale(tx, cur, stale)
-			}
-			why, err := s.blocker(tx, in.Subject)
-			if err != nil {
-				return err
-			}
-			if why != "" {
-				cur.State, cur.Reason = contract.IntentCancelled, "protected at dispatch: "+why
-				if err := putIntent(tx, cur, contract.IntentPlanned); err != nil {
-					return err
-				}
-				return tx.PutRaw(bucketDeferred, in.Target+"\x00"+KindRaw+"\x00"+in.Subject, []byte(why))
-			}
-			blobs, err := tx.ExpireRaw(in.Subject, fmt.Sprintf("retention policy %s revision %d", pol.Target, pol.Revision))
-			if err != nil {
-				return err
-			}
-			cur.State, cur.Blobs, cur.Policy = contract.IntentDispatched, blobs, pol.Revision
-			if err := putIntent(tx, cur, contract.IntentPlanned); err != nil {
-				return err
-			}
-			in = *cur
-			return s.custodyExpired(tx, in.Subject)
-		})
-		if errors.Is(err, errCancelled) {
-			return nil
+// dispatchRaw dispatches a pass's raw intents: one transaction commits
+// each still-authorized, unprotected record's raw tombstone with its
+// intent's dispatched state (an intent its record no longer qualifies for
+// is cancelled or deferred, as one at a time would be), then the blob
+// files are removed (readers postpone them) and one transaction marks the
+// intents done. A pass's deletions share their commits instead of costing
+// two each, which kept retention below sensor ingest rates (KS-19 Q-01).
+func (s *Service) dispatchRaw(lease work.Lease, intents []Intent) error {
+	var dispatched []Intent
+	err := s.st.Update(func(tx *store.Tx) error {
+		dispatched = dispatched[:0]
+		if err := lease.Check(tx); err != nil {
+			return err
 		}
+		for _, in := range intents {
+			switch in.State {
+			case contract.IntentDispatched:
+				dispatched = append(dispatched, in) // its files remain from an earlier pass
+				continue
+			case contract.IntentPlanned:
+			default:
+				continue
+			}
+			d, err := s.dispatchRawTx(tx, in)
+			if errors.Is(err, errCancelled) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if d != nil {
+				dispatched = append(dispatched, *d)
+			}
+		}
+		return nil
+	})
+	if err != nil || len(dispatched) == 0 {
+		return err
+	}
+	busy := map[string][]string{}
+	for _, in := range dispatched {
+		b, err := s.st.RemoveBlobFiles(in.Blobs)
 		if err != nil {
 			return err
 		}
-		if in.State != contract.IntentDispatched {
-			return nil
-		}
-	}
-	busy, err := s.st.RemoveBlobFiles(in.Blobs)
-	if err != nil {
-		return err
+		busy[in.ID] = b
 	}
 	return s.st.Update(func(tx *store.Tx) error {
 		if err := lease.Check(tx); err != nil {
 			return err
 		}
-		cur, err := intentOf(tx, KindRaw, in.Subject)
-		if err != nil || cur == nil || cur.ID != in.ID {
-			return err
+		for _, in := range dispatched {
+			cur, err := intentOf(tx, KindRaw, in.Subject)
+			if err != nil {
+				return err
+			}
+			if cur == nil || cur.ID != in.ID {
+				continue
+			}
+			prev := cur.State
+			cur.Blobs = busy[in.ID]
+			if len(cur.Blobs) == 0 {
+				cur.State, cur.Reason = contract.IntentDone, ""
+			} else {
+				cur.Reason = fmt.Sprintf("%d blob files are being read; removal postponed", len(cur.Blobs))
+			}
+			if err := putIntent(tx, cur, prev); err != nil {
+				return err
+			}
 		}
-		prev := cur.State
-		cur.Blobs = busy
-		if len(busy) == 0 {
-			cur.State, cur.Reason = contract.IntentDone, ""
-		} else {
-			cur.Reason = fmt.Sprintf("%d blob files are being read; removal postponed", len(busy))
-		}
-		return putIntent(tx, cur, prev)
+		return nil
 	})
+}
+
+// dispatchRawTx dispatches one planned raw intent inside tx: it revalidates
+// the intent against the current policy and the record's protections and
+// commits the raw tombstone with the dispatched state. It returns the
+// dispatched intent, nil when the intent was cancelled or deferred, or
+// errCancelled when another pass changed it.
+func (s *Service) dispatchRawTx(tx *store.Tx, in Intent) (*Intent, error) {
+	cur, err := intentOf(tx, KindRaw, in.Subject)
+	if err != nil {
+		return nil, err
+	}
+	if cur == nil || cur.ID != in.ID || cur.State != contract.IntentPlanned {
+		return nil, errCancelled
+	}
+	pol, stale, err := s.authorize(tx, cur)
+	if err != nil {
+		return nil, err
+	}
+	if stale != "" {
+		return nil, cancelStale(tx, cur, stale)
+	}
+	why, err := s.blocker(tx, in.Subject)
+	if err != nil {
+		return nil, err
+	}
+	if why != "" {
+		cur.State, cur.Reason = contract.IntentCancelled, "protected at dispatch: "+why
+		if err := putIntent(tx, cur, contract.IntentPlanned); err != nil {
+			return nil, err
+		}
+		return nil, tx.PutRaw(bucketDeferred, in.Target+"\x00"+KindRaw+"\x00"+in.Subject, []byte(why))
+	}
+	blobs, err := tx.ExpireRaw(in.Subject, fmt.Sprintf("retention policy %s revision %d", pol.Target, pol.Revision))
+	if err != nil {
+		return nil, err
+	}
+	cur.State, cur.Blobs, cur.Policy = contract.IntentDispatched, blobs, pol.Revision
+	if err := putIntent(tx, cur, contract.IntentPlanned); err != nil {
+		return nil, err
+	}
+	return cur, s.custodyExpired(tx, in.Subject)
 }
 
 // custodyExpired appends the expired custody revision and queues the
@@ -1117,47 +1154,56 @@ func (s *Service) custodyExpired(tx *store.Tx, evidenceID string) error {
 	return work.Enqueue(tx, Queue, work.LaneBulk, "s:"+c.SegmentID, s.st.Now(), nil)
 }
 
-// dispatchDerived removes a raw-expired record's projections in one
-// transaction that also marks the intent done.
-func (s *Service) dispatchDerived(lease work.Lease, in Intent) error {
+// dispatchDerived removes a pass's raw-expired records' projections in one
+// transaction that also marks their intents done.
+func (s *Service) dispatchDerived(lease work.Lease, intents []Intent) error {
 	return s.st.Update(func(tx *store.Tx) error {
 		if err := lease.Check(tx); err != nil {
 			return err
 		}
-		cur, err := intentOf(tx, KindDerived, in.Subject)
-		if err != nil || cur == nil || cur.ID != in.ID || cur.State != contract.IntentPlanned {
-			return err
-		}
-		pol, stale, err := s.authorize(tx, cur)
-		if err != nil {
-			return err
-		}
-		if stale != "" {
-			return cancelStale(tx, cur, stale)
-		}
-		why, err := s.blockerFor(tx, in.Subject, KindDerived)
-		if err != nil {
-			return err
-		}
-		if why != "" {
-			cur.State, cur.Reason = contract.IntentCancelled, "protected at dispatch: "+why
-			if err := putIntent(tx, cur, contract.IntentPlanned); err != nil {
+		for _, in := range intents {
+			if err := s.dispatchDerivedTx(tx, in); err != nil {
 				return err
 			}
-			return tx.PutRaw(bucketDeferred, in.Target+"\x00"+KindDerived+"\x00"+in.Subject, []byte(why))
 		}
-		if err := features.Delete(tx, in.Subject); err != nil {
-			return err
-		}
-		if err := archive.DeleteCustody(tx, in.Subject); err != nil {
-			return err
-		}
-		if err := tx.ExpireDerived(in.Subject, fmt.Sprintf("retention policy %s revision %d", pol.Target, pol.Revision)); err != nil {
-			return err
-		}
-		cur.State, cur.Policy = contract.IntentDone, pol.Revision
-		return putIntent(tx, cur, contract.IntentPlanned)
+		return nil
 	})
+}
+
+func (s *Service) dispatchDerivedTx(tx *store.Tx, in Intent) error {
+	cur, err := intentOf(tx, KindDerived, in.Subject)
+	if err != nil || cur == nil || cur.ID != in.ID || cur.State != contract.IntentPlanned {
+		return err
+	}
+	pol, stale, err := s.authorize(tx, cur)
+	if err != nil {
+		return err
+	}
+	if stale != "" {
+		return cancelStale(tx, cur, stale)
+	}
+	why, err := s.blockerFor(tx, in.Subject, KindDerived)
+	if err != nil {
+		return err
+	}
+	if why != "" {
+		cur.State, cur.Reason = contract.IntentCancelled, "protected at dispatch: "+why
+		if err := putIntent(tx, cur, contract.IntentPlanned); err != nil {
+			return err
+		}
+		return tx.PutRaw(bucketDeferred, in.Target+"\x00"+KindDerived+"\x00"+in.Subject, []byte(why))
+	}
+	if err := features.Delete(tx, in.Subject); err != nil {
+		return err
+	}
+	if err := archive.DeleteCustody(tx, in.Subject); err != nil {
+		return err
+	}
+	if err := tx.ExpireDerived(in.Subject, fmt.Sprintf("retention policy %s revision %d", pol.Target, pol.Revision)); err != nil {
+		return err
+	}
+	cur.State, cur.Policy = contract.IntentDone, pol.Revision
+	return putIntent(tx, cur, contract.IntentPlanned)
 }
 
 // segment deletes a committed segment's exact object and manifest versions

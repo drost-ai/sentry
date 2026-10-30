@@ -388,6 +388,15 @@ func (b *Backend) Describe() catalog.Description {
 		Durability: "WAL flushed before a commit returns (synchronous_commit off is refused or replaced; server fsync and full_page_writes on)"}
 }
 
+// Size reports the catalog schema's tables, indexes and TOAST on disk;
+// PostgreSQL reuses the space VACUUM frees, so both figures are the same.
+func (b *Backend) Size(ctx context.Context) (catalog.Size, error) {
+	var n int64
+	err := b.pool.QueryRow(ctx, `SELECT coalesce(sum(pg_total_relation_size(c.oid)), 0)::bigint FROM pg_class c
+		JOIN pg_namespace ns ON ns.oid = c.relnamespace WHERE ns.nspname = $1 AND c.relkind IN ('r', 'm')`, b.schema).Scan(&n)
+	return catalog.Size{Bytes: n, InUse: n}, err
+}
+
 // Close releases the owner lease and the pool. It is idempotent.
 func (b *Backend) Close() error {
 	first := false

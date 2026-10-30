@@ -374,14 +374,24 @@ paused. Larger export and log retention, or a larger spool quota, extend how
 long an outage can last without loss.
 
 Node sensors write many more records than HTTP capture: at that envelope
-(~750 sensor records/s) a bbolt catalog grew about 34 GB per hour. Once
-the catalog outgrew the host's memory, commits slowed about fourfold and
-both sensor and HTTP evidence reached durability late (nothing was lost).
-The platform's retention commits each deletion separately, slower than
-that ingest, and every deletion enlarges the free-page list that bbolt
-rewrites on each commit, so on bbolt it does not bound the catalog at
-sensor volume. Watch the catalog's size against the host's memory, and
-do not rely on bbolt retention to hold it there.
+(~750 sensor records/s) a catalog grows tens of gigabytes an hour, so the
+catalog backend is part of the supported profile:
+
+- **Development profile: the bbolt catalog.** The envelope met its
+  objectives while the catalog fitted in the host's memory and missed
+  them once it outgrew it (commits slowed about fourfold). The platform
+  enforces this: once the catalog's live data passes
+  `sensor_catalog_limit_bytes` (platform configuration; default 75% of
+  the host's memory) it refuses sensor batches (`service_unavailable`,
+  naming the limit), the agents keep them in their spools and coverage
+  shows the outage; HTTP evidence is unaffected. `/v1/health` reports the
+  catalog's live and on-disk size, commits and the limit, and turns
+  `degraded` past it.
+- **Production profile: the PostgreSQL catalog with retention.** Sensor
+  evidence is bounded by the targets' retention policies, which delete in
+  batches (one pass's records share their commits), so deletion keeps pace
+  with sensor ingest. See the qualification report for the measured
+  steady-retention run.
 
 ## Conformance check
 

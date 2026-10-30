@@ -20380,6 +20380,19 @@
             "x-error-codes": [
               "internal_error"
             ]
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "x-error-codes": [
+              "service_unavailable"
+            ]
           }
         },
         "security": [

@@ -26,11 +26,13 @@ const ConfigFormat = "drost.sentry.platform-config.v1"
 const (
 	ConfigFeatureFrontDoors  = "frontdoors"
 	ConfigFeatureProbeClient = "probe_client_certificate"
+	// ConfigFeatureSensorCatalogLimit is sensor_catalog_limit_bytes.
+	ConfigFeatureSensorCatalogLimit = "sensor_catalog_limit"
 )
 
 // ConfigFeatures are the optional configuration fields this platform
 // reads; release manifests list them (compatibility.platform_config_features).
-var ConfigFeatures = []string{ConfigFeatureFrontDoors, ConfigFeatureProbeClient}
+var ConfigFeatures = []string{ConfigFeatureFrontDoors, ConfigFeatureProbeClient, ConfigFeatureSensorCatalogLimit}
 
 // Config is the platform process configuration. Relative paths resolve
 // against the configuration file's directory.
@@ -61,6 +63,13 @@ type Config struct {
 	AllowNonLoopbackListen bool       `json:"allow_non_loopback_listen,omitempty"`
 	AdminAllowNonLoopback  bool       `json:"admin_allow_non_loopback,omitempty"`
 	JournalRetention       uint64     `json:"journal_retention_events,omitempty"`
+	// SensorCatalogLimitBytes is the bbolt catalog's development limit for
+	// sensor evidence: beyond this much live data the platform refuses
+	// sensor batches (the agents keep them and state the outage). Default:
+	// 75% of the host's memory (E05 measured the envelope met with the
+	// catalog within memory and missed beyond it). PostgreSQL catalogs,
+	// the sensor production profile, have no such limit.
+	SensorCatalogLimitBytes int64 `json:"sensor_catalog_limit_bytes,omitempty"`
 	// Catalog (E03) selects the catalog backend (default bbolt).
 	Catalog *CatalogConfig `json:"catalog,omitempty"`
 	// Archive (E03) enables archival into encrypted segments.
@@ -111,6 +120,9 @@ func LoadConfig(path string) (*Config, error) {
 func (c *Config) Validate() error {
 	if c.Format != ConfigFormat {
 		return fmt.Errorf("platform config format must be %s", ConfigFormat)
+	}
+	if c.SensorCatalogLimitBytes != 0 && c.SensorCatalogLimitBytes < 1<<30 {
+		return errors.New("sensor_catalog_limit_bytes must be at least 1 GiB")
 	}
 	if !contract.ValidName(c.Installation) {
 		return errors.New("installation must match the name grammar")

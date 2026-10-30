@@ -24,6 +24,9 @@ type SensorService struct {
 	store *store.Store
 	log   *slog.Logger
 	hooks []store.SensorHook
+	// Admit, when set, is asked before each batch is committed; its error
+	// refuses the batch (the agent keeps it in its spool and retries).
+	Admit func() error
 }
 
 // NewSensor creates the sensor producer service.
@@ -111,6 +114,11 @@ type sensorBatchEnvelope struct {
 // request order.
 func (s *SensorService) CommitBatch(b store.ProducerBinding, body io.Reader) (contract.ProducerBatchReceipt, error) {
 	out := contract.ProducerBatchReceipt{Format: contract.FormatProducerBatchReceipt, Results: []contract.BatchResult{}}
+	if s.Admit != nil {
+		if err := s.Admit(); err != nil {
+			return out, err
+		}
+	}
 	data, err := io.ReadAll(io.LimitReader(body, MaxSensorBatchBytes+1))
 	if err != nil {
 		return out, contract.Errorf(contract.ErrInvalidRequest, "could not read request body")

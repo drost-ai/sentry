@@ -108,6 +108,8 @@ type RecoveryReport struct {
 
 // Store is the open catalog.
 type Store struct {
+	// commits counts committed write transactions (capacity diagnostics).
+	commits   atomic.Uint64
 	db        catalog.Backend
 	dir       string
 	key       *seal.Key
@@ -436,6 +438,16 @@ func (s *Store) CatalogID() string { return s.catalogID }
 // Catalog describes the catalog backend.
 func (s *Store) Catalog() catalog.Description { return s.db.Describe() }
 
+// CatalogSize reports the catalog's footprint when the backend can.
+func (s *Store) CatalogSize(ctx context.Context) (catalog.Size, bool, error) {
+	sz, ok := s.db.(catalog.Sizer)
+	if !ok {
+		return catalog.Size{}, false, nil
+	}
+	size, err := sz.Size(ctx)
+	return size, err == nil, err
+}
+
 // Close stops the group committer (after the calls already queued) and
 // releases the catalog lock.
 func (s *Store) Close() error {
@@ -499,6 +511,9 @@ func (s *Store) update(fn func(*Tx) error) error {
 		}
 		return t.flush()
 	})
+	if err == nil {
+		s.commits.Add(1)
+	}
 	if err == nil && last != nil {
 		if last.appended {
 			s.notify()
@@ -509,6 +524,10 @@ func (s *Store) update(fn func(*Tx) error) error {
 	}
 	return err
 }
+
+// Commits returns the number of write transactions committed since the
+// store was opened.
+func (s *Store) Commits() uint64 { return s.commits.Load() }
 
 // View runs fn in a read-only transaction. The nesting rule of Update
 // applies.

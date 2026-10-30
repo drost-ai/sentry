@@ -759,3 +759,30 @@ func TestHoldCancelsPlannedDeletion(t *testing.T) {
 		t.Fatalf("released record: %v", err)
 	}
 }
+
+// A pass's deletions share their commits: expiring hundreds of records
+// takes a handful of write transactions, not two or three per record
+// (KS-19 Q-01: per-record commits kept retention below sensor ingest).
+func TestDeletionsShareCommits(t *testing.T) {
+	e := newEnv(t)
+	const n = 250 // one pass (passBatch is 256)
+	var ids []string
+	for i := 0; i < n; i++ {
+		ids = append(ids, e.commit(fmt.Sprintf("/batch/%d", i), []byte("x")))
+	}
+	e.archiveAll()
+	e.apply(e.spec(time.Hour, time.Hour))
+	e.advance(2 * time.Hour)
+	before := e.st.Commits()
+	e.run()
+	commits := e.st.Commits() - before
+	for _, id := range ids {
+		if err := e.readErr(id); err == nil {
+			t.Fatalf("%s survived its retention period", id)
+		}
+	}
+	t.Logf("%d records expired with %d commits", n, commits)
+	if commits > n/10 {
+		t.Fatalf("%d records took %d commits", n, commits)
+	}
+}
