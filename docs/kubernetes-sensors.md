@@ -275,6 +275,39 @@ window to count events never delivered, and writes provider and receipt
 delays, request and throttle counts to the report, which is kept on
 failure too; no credential or event content is written.
 
+## Conformance check
+
+`clients/python/conformance/e05_conformance.py` checks an installation
+end to end with ground truth (standard library Python and `kubectl`). In
+one bound namespace it creates harmless busybox pods of its own (label
+`e05-conformance=<run>`) on two nodes, performs known actions and reads
+the evidence back through the public API only:
+
+- process exec and exit with status 0 and 3, sharing their exec IDs;
+- a scratch-file write, read, refused read (EACCES) and rename under a
+  directory the file policy watches;
+- cross-node, Service (pre-NAT view) and same-node connections and the
+  server's accepts (a dual-stack listener holds IPv4 peers as
+  `::ffff:a.b.c.d`);
+- container log bytes accounted exactly across kubelet rotations,
+  including a long line split into partial fragments;
+- a pods/exec request, a Secret read and a RoleBinding change in the
+  audit plane;
+- nothing from a pod in an unbound namespace; inventory revisions of
+  every bound pod.
+
+```sh
+python3 clients/python/conformance/e05_conformance.py --platform https://sentry.internal:28490 \
+  --ca platform-ca.pem --token verify.token --target shop --namespace shop --other-namespace sandbox \
+  --node-a node-1 --node-b node-2 --scratch /var/lib/shop-watch/probe --kubeconfig kubeconfig.json \
+  --environment "<cluster, runtime, CNI, kernel>" --report conformance.json
+```
+
+It changes nothing it did not create and prints the cleanup command for
+its own objects; the report holds identifiers, counts and times only. On
+nested nodes that share a kernel (kind) it proves the event paths on a
+real kernel and runtime, not node isolation or reboot.
+
 ## For a deployment agent
 
 A deployment agent (a person or an automated assistant acting for the
