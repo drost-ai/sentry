@@ -409,6 +409,24 @@ func (f *Follower) openNext() error {
 	return os.ErrNotExist
 }
 
+// Drained reports whether everything written so far has been returned:
+// the current generation is the live file (not rotated away), at its end,
+// with no rotated generation queued and no partial line pending. A read
+// that returned nothing does not mean this: it may be waiting out the
+// grace period between generations.
+func (f *Follower) Drained() bool {
+	g := f.cur
+	if g == nil || g.finished || g.compressed || len(f.queue) > 0 || len(f.pending) > 0 {
+		return false
+	}
+	fi, err := os.Stat(f.opts.Path)
+	if err != nil {
+		return false
+	}
+	dev, inode := fileID(fi)
+	return dev == g.dev && inode == g.inode && fi.Size() <= g.offset
+}
+
 // Checkpoint is the position after the last returned line.
 func (f *Follower) Checkpoint() Checkpoint {
 	g := f.cur

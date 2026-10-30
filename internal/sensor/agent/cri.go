@@ -75,10 +75,11 @@ func (a *Agent) followCRI(ctx context.Context) {
 
 // criPass opens followers for new container logs and reads each once; it
 // reports whether any line was read. A follower is released when its
-// container has finished and its log is read to the end (found live: the
-// agent kept every completed pod's log open, and its memory grew with
-// them until the kernel killed it), or when its file has been gone for
-// criIdleClose. A released log stays released for the agent's lifetime; a
+// container has finished and its log is drained to the end of the live
+// file (found live: the agent kept every completed pod's log open, and its
+// memory grew with them until the kernel killed it; and a pass that read
+// nothing between rotated generations is not the end: releasing then lost
+// the rest silently), or when its file has been gone for criIdleClose. A released log stays released for the agent's lifetime; a
 // restarted agent reads it from its cursor once more and releases it.
 func (a *Agent) criPass(ctx context.Context, files map[string]*criFile, released map[string]bool) bool {
 	a.discoverCRI(files, released)
@@ -97,7 +98,7 @@ func (a *Agent) criPass(ctx context.Context, files map[string]*criFile, released
 		progress = progress || n > 0
 		now := a.clock()
 		switch {
-		case n == 0 && !cf.self && cf.life.FinishedAt != nil && now.Sub(*cf.life.FinishedAt) > criFinishedClose:
+		case n == 0 && !cf.self && cf.life.FinishedAt != nil && now.Sub(*cf.life.FinishedAt) > criFinishedClose && cf.f.Drained():
 			cf.f.Close()
 			delete(files, key)
 			released[key] = true

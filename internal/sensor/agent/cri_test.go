@@ -229,9 +229,10 @@ func TestFinishedContainerLogIsReleased(t *testing.T) {
 	}
 	os.WriteFile(filepath.Join(logDir, "0.log"), fixture, 0o640)
 	now := time.Now()
-	a := &Agent{cfg: &Config{CRI: &CRIConfig{PodLogRoot: root}}, inv: kube.NewInventory(), sp: sp, clock: func() time.Time { return now },
+	a := &Agent{cfg: &Config{Installation: "inst", CRI: &CRIConfig{PodLogRoot: root}}, inv: kube.NewInventory(), sp: sp, clock: func() time.Time { return now },
 		log: slog.New(slog.NewTextHandler(testWriter{t}, nil)), counterEpoch: "epoch00000000001", stats: map[string]*planeStats{}, sourceState: map[string]string{}, sourceWhy: map[string]string{},
 		targets: []*target{{cfg: TargetConfig{Target: "demo"}, producer: "sns-a", ns: map[string]bool{"e05-app-a": true}, planes: map[string]bool{contract.PlaneLog: true}}}}
+	a.cluster, a.nodeUID, a.nodeName, a.policyRev = contract.ClusterIncarnation(strings.Repeat("c", 64), kubeSystem), nodeUID, "e05-conv-worker", strings.Repeat("a", 64)
 	for _, p := range contract.SensorPlanes {
 		a.stats[p] = &planeStats{}
 	}
@@ -275,5 +276,72 @@ func TestFinishedContainerLogIsReleased(t *testing.T) {
 	a.criPass(ctx, files, released)
 	if len(files) != 1 {
 		t.Fatalf("recently finished container: %d followers", len(files))
+	}
+}
+
+// Found live (KS-15 spool pressure): the follower of a finished container
+// whose log rotated while the follower was paused read nothing in one
+// pass (the grace period between generations) and was released then,
+// losing the newer generation silently. It is released only once drained.
+func TestRotatedFinishedLogIsReadBeforeRelease(t *testing.T) {
+	dir := t.TempDir()
+	key := filepath.Join(dir, "spool.key")
+	if _, err := seal.GenerateKeyFile(key, "sensor-spool"); err != nil {
+		t.Fatal(err)
+	}
+	sp, err := spool.Open(spool.Options{Dir: filepath.Join(dir, "spool"), KeyFile: key, Installation: "inst", Producers: map[string]string{"demo": "sns-a"}, MaxBytes: 64 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sp.Close()
+	logDir := filepath.Join(dir, "pods", "e05-app-a_e05-logger_"+loggerPod, "logger")
+	os.MkdirAll(logDir, 0o755)
+	logFile := filepath.Join(logDir, "0.log")
+	os.WriteFile(logFile, []byte("2026-10-29T18:45:00.000000000Z stdout F before the rotation\n"), 0o640)
+	now := time.Now()
+	a := &Agent{cfg: &Config{Installation: "inst", CRI: &CRIConfig{PodLogRoot: filepath.Join(dir, "pods")}}, inv: kube.NewInventory(), sp: sp, clock: func() time.Time { return now },
+		log: slog.New(slog.NewTextHandler(testWriter{t}, nil)), counterEpoch: "epoch00000000001", stats: map[string]*planeStats{}, sourceState: map[string]string{}, sourceWhy: map[string]string{},
+		targets: []*target{{cfg: TargetConfig{Target: "demo"}, producer: "sns-a", ns: map[string]bool{"e05-app-a": true}, planes: map[string]bool{contract.PlaneLog: true}}}}
+	a.cluster, a.nodeUID, a.nodeName, a.policyRev = contract.ClusterIncarnation(strings.Repeat("c", 64), kubeSystem), nodeUID, "e05-conv-worker", strings.Repeat("a", 64)
+	for _, p := range contract.SensorPlanes {
+		a.stats[p] = &planeStats{}
+	}
+	state := func(finished *time.Time) map[string]any {
+		if finished == nil {
+			return map[string]any{"running": map[string]any{"startedAt": now.Add(-time.Hour).Format(time.RFC3339)}}
+		}
+		return map[string]any{"terminated": map[string]any{"startedAt": now.Add(-time.Hour).Format(time.RFC3339), "finishedAt": finished.Format(time.RFC3339), "containerID": loggerCtr}}
+	}
+	apply := func(rv string, finished *time.Time) {
+		raw, _ := json.Marshal(map[string]any{"metadata": map[string]any{"uid": loggerPod, "name": "e05-logger", "namespace": "e05-app-a", "resourceVersion": rv},
+			"spec": map[string]any{"nodeName": "e05-conv-worker"}, "status": map[string]any{"phase": "Running",
+				"containerStatuses": []map[string]any{{"name": "logger", "containerID": loggerCtr, "state": state(finished)}}}})
+		var p kube.Pod
+		json.Unmarshal(raw, &p)
+		a.inv.Apply(kube.PodEvent{Type: "MODIFIED", Pod: p}, now)
+	}
+	ctx := context.Background()
+	files, released := map[string]*criFile{}, map[string]bool{}
+	apply("1", nil)
+	for i := 0; i < 5 && a.criPass(ctx, files, released); i++ {
+	}
+	if len(files) != 1 {
+		t.Fatalf("running container: %d followers", len(files))
+	}
+	// The log rotates, then the container finishes (long ago by the time
+	// the follower looks again).
+	os.Rename(logFile, filepath.Join(logDir, "0.log.20261029-184557"))
+	os.WriteFile(logFile, []byte("2026-10-29T18:46:00.000000000Z stdout F after the rotation\n"), 0o640)
+	finished := now.Add(-time.Minute)
+	apply("2", &finished)
+	read := 0
+	for i := 0; i < 50 && len(files) == 1; i++ {
+		if a.criPass(ctx, files, released) {
+			read++
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if len(files) != 0 || len(released) != 1 || read == 0 {
+		t.Fatalf("rotated finished log: %d followers, %d released, %d passes read lines", len(files), len(released), read)
 	}
 }

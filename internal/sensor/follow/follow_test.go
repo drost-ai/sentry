@@ -395,3 +395,41 @@ func TestPrunedGenerationIsAGapAndItsSuccessorsAreRead(t *testing.T) {
 		t.Fatalf("pruned generation gaps %+v", gaps)
 	}
 }
+
+// Drained is true only at the end of the live file: not mid-file, not with
+// a rotated generation still to read, not while a read returns nothing in
+// the grace period between generations.
+func TestDrainedOnlyAtTheEndOfTheLiveFile(t *testing.T) {
+	dir, c, opts := setup(t)
+	appendTo(t, opts.Path, "a1\na2\n")
+	f, _ := Open(opts, nil, true)
+	if f.Drained() {
+		t.Fatal("drained before reading")
+	}
+	f.Read(1)
+	if f.Drained() {
+		t.Fatal("drained mid-file")
+	}
+	f.Read(10)
+	if !f.Drained() {
+		t.Fatal("not drained at the end of the live file")
+	}
+	appendTo(t, opts.Path, "a3\n")
+	os.Rename(opts.Path, filepath.Join(dir, "0.log.20261029-160001"))
+	appendTo(t, opts.Path, "b1\n")
+	if f.Drained() {
+		t.Fatal("drained with unread bytes and a rotation")
+	}
+	lines, _, _ := f.Read(10) // a3; the rotation waits for the grace period
+	if len(lines) != 1 || f.Drained() {
+		t.Fatalf("after a3: %q drained=%v", texts(lines), f.Drained())
+	}
+	if lines, _, _ = f.Read(10); len(lines) != 0 || f.Drained() {
+		t.Fatalf("within the grace period: %q drained=%v", texts(lines), f.Drained())
+	}
+	c.Advance(2 * time.Second)
+	lines, _, _ = f.Read(10)
+	if texts(lines) != "b1" || !f.Drained() {
+		t.Fatalf("after the grace period: %q drained=%v", texts(lines), f.Drained())
+	}
+}
