@@ -17,6 +17,7 @@ import (
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/seal"
 	"github.com/drost-ai/sentry/internal/sensor/kube"
+	"github.com/drost-ai/sentry/internal/sensor/spool"
 	"github.com/drost-ai/sentry/internal/testenv"
 )
 
@@ -200,5 +201,79 @@ func TestAgentFollowsContainerLogs(t *testing.T) {
 	}
 	if n != 9 {
 		t.Fatalf("fragments after rotation and restart: %d, want 9", n)
+	}
+}
+
+// Found live (KS-15): the agent kept a follower (and its read buffer) open
+// for every completed pod's container log until the pod was deleted; with
+// a few hundred completed pods on the node its memory reached its limit
+// and the kernel killed it. A finished container's log is read to its end
+// and then released, and not reopened during the agent's lifetime.
+func TestFinishedContainerLogIsReleased(t *testing.T) {
+	dir := t.TempDir()
+	key := filepath.Join(dir, "spool.key")
+	if _, err := seal.GenerateKeyFile(key, "sensor-spool"); err != nil {
+		t.Fatal(err)
+	}
+	sp, err := spool.Open(spool.Options{Dir: filepath.Join(dir, "spool"), KeyFile: key, Installation: "inst", Producers: map[string]string{"demo": "sns-a"}, MaxBytes: 64 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sp.Close()
+	root := filepath.Join(dir, "pods")
+	logDir := filepath.Join(root, "e05-app-a_e05-logger_"+loggerPod, "logger")
+	os.MkdirAll(logDir, 0o755)
+	fixture, err := os.ReadFile("../cri/testdata/e05-logger-0.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(logDir, "0.log"), fixture, 0o640)
+	now := time.Now()
+	a := &Agent{cfg: &Config{CRI: &CRIConfig{PodLogRoot: root}}, inv: kube.NewInventory(), sp: sp, clock: func() time.Time { return now },
+		log: slog.New(slog.NewTextHandler(testWriter{t}, nil)), counterEpoch: "epoch00000000001", stats: map[string]*planeStats{}, sourceState: map[string]string{}, sourceWhy: map[string]string{},
+		targets: []*target{{cfg: TargetConfig{Target: "demo"}, producer: "sns-a", ns: map[string]bool{"e05-app-a": true}, planes: map[string]bool{contract.PlaneLog: true}}}}
+	for _, p := range contract.SensorPlanes {
+		a.stats[p] = &planeStats{}
+	}
+	pod := func(rv string, finished *time.Time) kube.Pod {
+		state := map[string]any{"running": map[string]any{"startedAt": now.Add(-time.Hour).Format(time.RFC3339)}}
+		if finished != nil {
+			state = map[string]any{"terminated": map[string]any{"startedAt": now.Add(-time.Hour).Format(time.RFC3339), "finishedAt": finished.Format(time.RFC3339), "containerID": loggerCtr}}
+		}
+		raw, _ := json.Marshal(map[string]any{"metadata": map[string]any{"uid": loggerPod, "name": "e05-logger", "namespace": "e05-app-a", "resourceVersion": rv},
+			"spec": map[string]any{"nodeName": "e05-conv-worker"}, "status": map[string]any{"phase": "Running",
+				"containerStatuses": []map[string]any{{"name": "logger", "containerID": loggerCtr, "state": state}}}})
+		var p kube.Pod
+		if err := json.Unmarshal(raw, &p); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	a.inv.Apply(kube.PodEvent{Type: "ADDED", Pod: pod("1", nil)}, now)
+	files, released := map[string]*criFile{}, map[string]bool{}
+	ctx := context.Background()
+	for i := 0; i < 20 && a.criPass(ctx, files, released); i++ {
+	}
+	if len(files) != 1 {
+		t.Fatalf("running container: %d followers", len(files))
+	}
+	// Finished a minute ago: read to the end, then released.
+	finished := now.Add(-time.Minute)
+	a.inv.Apply(kube.PodEvent{Type: "MODIFIED", Pod: pod("2", &finished)}, now)
+	a.criPass(ctx, files, released)
+	if len(files) != 0 || len(released) != 1 {
+		t.Fatalf("finished container: %d followers, %d released", len(files), len(released))
+	}
+	a.criPass(ctx, files, released)
+	if len(files) != 0 {
+		t.Fatal("a released log was reopened")
+	}
+	// Just finished: kept open for the runtime's last writes.
+	files, released = map[string]*criFile{}, map[string]bool{}
+	recent := now.Add(-5 * time.Second)
+	a.inv.Apply(kube.PodEvent{Type: "MODIFIED", Pod: pod("3", &recent)}, now)
+	a.criPass(ctx, files, released)
+	if len(files) != 1 {
+		t.Fatalf("recently finished container: %d followers", len(files))
 	}
 }

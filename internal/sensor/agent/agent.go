@@ -447,10 +447,10 @@ func (a *Agent) deliver(ctx context.Context, t *target) {
 	backoff := 200 * time.Millisecond
 	for ctx.Err() == nil {
 		// Up to the platform's batch bounds (500 records, 16 MiB with
-		// framing): after an outage the backlog drains one acknowledged
-		// batch at a time, in sequence order (found live: 200-record
-		// batches drained a 2-minute outage's backlog barely faster than
-		// new records arrived).
+		// framing), one acknowledged batch at a time in sequence order.
+		// After an outage the drain is bounded by the platform's commit
+		// cost per record, not by the batch size (KS-15: 200- and
+		// 500-record batches drained at the same rate).
 		pending, err := a.sp.PendingWindow(t.cfg.Target, contract.MaxSensorBatchRecords, 12<<20)
 		if err != nil {
 			a.log.Error("sensor spool read failed", "target", t.cfg.Target, "error", err.Error())

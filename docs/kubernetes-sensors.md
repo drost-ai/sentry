@@ -157,6 +157,7 @@ The node agent (DaemonSet, every selected node incl. control-plane nodes):
 | Process | user 0 (the export and container logs are root-owned `0600`/`0640`), all capabilities dropped, no privilege escalation, read-only root file system, `RuntimeDefault` seccomp, no host network or PID namespace |
 | Network | the platform URL (TLS, verified against `platform.ca_file`); Tetragon's metrics on the node's IP |
 | Secrets | its own sensor tokens and spool key (mode `0400`) |
+| Resources | requests 50m CPU / 64 MiB, limits 500m / 256 MiB, `GOMEMLIMIT` 200 MiB; spool quota 256 MiB under the state directory. Memory scales with the node's running containers in bound namespaces (a finished container's log is released once read) |
 
 The audit agent (one replica on the API server's node): RBAC `get` the
 `kube-system` namespace only; host paths: the audit log directory

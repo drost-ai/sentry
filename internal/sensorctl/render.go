@@ -199,6 +199,9 @@ func render(p *Profile, in renderInput) []Object {
 	ctrSec := map[string]any{"runAsUser": 0, "runAsGroup": 0, "runAsNonRoot": false, "readOnlyRootFilesystem": true, "allowPrivilegeEscalation": false,
 		"privileged": false, "capabilities": map[string]any{"drop": []string{"ALL"}}}
 	resources := map[string]any{"requests": map[string]any{"cpu": "50m", "memory": "64Mi"}, "limits": map[string]any{"cpu": "500m", "memory": "256Mi"}}
+	// The Go runtime collects harder near this soft limit, below the
+	// container's 256Mi, instead of growing into the kernel's OOM kill.
+	memLimit := map[string]any{"name": "GOMEMLIMIT", "value": "200MiB"}
 	controlPlane := []map[string]any{{"key": "node-role.kubernetes.io/control-plane", "operator": "Exists", "effect": "NoSchedule"}}
 	secretVol := func(name, secret string) map[string]any {
 		return map[string]any{"name": name, "secret": map[string]any{"secretName": secret, "defaultMode": 0o400}}
@@ -275,7 +278,7 @@ func render(p *Profile, in renderInput) []Object {
 				"env": []map[string]any{
 					{"name": "NODE_NAME", "valueFrom": map[string]any{"fieldRef": map[string]any{"fieldPath": "spec.nodeName"}}},
 					{"name": "HOST_IP", "valueFrom": map[string]any{"fieldRef": map[string]any{"fieldPath": "status.hostIP"}}},
-					{"name": "POD_UID", "valueFrom": map[string]any{"fieldRef": map[string]any{"fieldPath": "metadata.uid"}}}},
+					{"name": "POD_UID", "valueFrom": map[string]any{"fieldRef": map[string]any{"fieldPath": "metadata.uid"}}}, memLimit},
 				"securityContext": ctrSec, "resources": resources, "volumeMounts": mounts}},
 			"volumes": vols}
 		if len(p.NodeSelector) > 0 {
@@ -341,7 +344,7 @@ func render(p *Profile, in renderInput) []Object {
 			auditSpec := map[string]any{"serviceAccountName": "sentry-sensor-audit", "automountServiceAccountToken": true, "hostNetwork": false, "hostPID": false,
 				"nodeSelector": a.NodeSelector, "tolerations": controlPlane, "securityContext": podSec}
 			auditCtr := map[string]any{"name": "audit", "image": p.Image.Reference, "imagePullPolicy": p.Image.PullPolicy,
-				"args": []string{"-config", confDir + "/agent.json"}, "securityContext": ctrSec, "resources": resources,
+				"args": []string{"-config", confDir + "/agent.json"}, "env": []map[string]any{memLimit}, "securityContext": ctrSec, "resources": resources,
 				"volumeMounts": []map[string]any{
 					{"name": "audit-log", "mountPath": a.LogDir, "readOnly": true},
 					{"name": "state", "mountPath": stateDir},

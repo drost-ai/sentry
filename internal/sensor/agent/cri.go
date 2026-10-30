@@ -40,12 +40,18 @@ type criFile struct {
 // before the follower is closed.
 const criIdleClose = 2 * time.Minute
 
+// criFinishedClose is how long after its container finished a log read to
+// its end is kept open (for the runtime's last writes) before its follower
+// is released.
+const criFinishedClose = 30 * time.Second
+
 // followCRI follows the container logs of the node's containers in bound
 // namespaces: their paths come from the inventory (pod, UID, container
 // name and restart count), never from log content. Each file's records,
 // derived partial-sequence records and cursor commit together.
 func (a *Agent) followCRI(ctx context.Context) {
 	files := map[string]*criFile{}
+	released := map[string]bool{}
 	defer func() {
 		for _, cf := range files {
 			if cf.f != nil {
@@ -61,29 +67,46 @@ func (a *Agent) followCRI(ctx context.Context) {
 			continue
 		}
 		a.setLogSource(contract.SourceAvailable, "")
-		a.discoverCRI(files)
-		progress := false
-		for key, cf := range files {
-			n, err := a.readCRI(ctx, cf)
-			if err != nil {
-				// Reopen from the committed cursor on the next pass.
-				a.log.Error("container log read failed", "path", cf.path, "error", err.Error())
-				if cf.f != nil {
-					cf.f.Close()
-				}
-				delete(files, key)
-				continue
-			}
-			progress = progress || n > 0
-			if n == 0 && cf.idle(a.clock()) {
-				cf.f.Close()
-				delete(files, key)
-			}
-		}
-		if !progress {
+		if !a.criPass(ctx, files, released) {
 			sleepCtx(ctx, 200*time.Millisecond)
 		}
 	}
+}
+
+// criPass opens followers for new container logs and reads each once; it
+// reports whether any line was read. A follower is released when its
+// container has finished and its log is read to the end (found live: the
+// agent kept every completed pod's log open, and its memory grew with
+// them until the kernel killed it), or when its file has been gone for
+// criIdleClose. A released log stays released for the agent's lifetime; a
+// restarted agent reads it from its cursor once more and releases it.
+func (a *Agent) criPass(ctx context.Context, files map[string]*criFile, released map[string]bool) bool {
+	a.discoverCRI(files, released)
+	progress := false
+	for key, cf := range files {
+		n, err := a.readCRI(ctx, cf)
+		if err != nil {
+			// Reopen from the committed cursor on the next pass.
+			a.log.Error("container log read failed", "path", cf.path, "error", err.Error())
+			if cf.f != nil {
+				cf.f.Close()
+			}
+			delete(files, key)
+			continue
+		}
+		progress = progress || n > 0
+		now := a.clock()
+		switch {
+		case n == 0 && !cf.self && cf.life.FinishedAt != nil && now.Sub(*cf.life.FinishedAt) > criFinishedClose:
+			cf.f.Close()
+			delete(files, key)
+			released[key] = true
+		case n == 0 && cf.idle(now):
+			cf.f.Close()
+			delete(files, key)
+		}
+	}
+	return progress
 }
 
 func (a *Agent) setLogSource(state, why string) {
@@ -105,8 +128,9 @@ func (cf *criFile) idle(now time.Time) bool {
 }
 
 // discoverCRI opens followers for container instances of bound namespaces
-// (and the agent's own container, for its probe) whose log file exists.
-func (a *Agent) discoverCRI(files map[string]*criFile) {
+// (and the agent's own container, for its probe) whose log file exists and
+// was not released, and refreshes the lifetimes of those already open.
+func (a *Agent) discoverCRI(files map[string]*criFile, released map[string]bool) {
 	for _, cl := range a.inv.Containers() {
 		self := cl.PodUID == a.selfPodUID && a.selfPodUID != ""
 		if !self && len(a.targetsFor(cl.Namespace, contract.PlaneLog)) == 0 {
@@ -116,7 +140,11 @@ func (a *Agent) discoverCRI(files map[string]*criFile) {
 		if err != nil {
 			continue
 		}
-		if _, ok := files[path]; ok {
+		if cf, ok := files[path]; ok {
+			cf.life = cl
+			continue
+		}
+		if released[path] {
 			continue
 		}
 		if _, err := os.Stat(path); err != nil {
