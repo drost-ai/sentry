@@ -25,13 +25,13 @@ tetragon:
   exportRateLimit: -1
   # Pod metadata in events (Sentry attributes by its own inventory).
   enableK8sAPI: true
-  # Tetragon keeps processes in an LRU cache and evicts exited ones only
-  # once it is full, so its heap grows with the node's process churn until
-  # then. Measured on the qualification fixtures (KS-19): ~61,000 entries
-  # held a ~340 MB heap, and with Go's default GC headroom its memory
-  # reached the 1 GiB limit and the kernel killed it. GOMEMLIMIT holds the
-  # heap under the limit; the cache size is stated so the two stay sized
-  # together (raise both, or neither).
+  # Tetragon's heap grows with its process cache (up to processCacheSize
+  # entries). Measured on the qualification fixtures (KS-19): a cache of
+  # ~61,000 entries held a ~340 MB heap, and with Go's default GC headroom
+  # Tetragon reached the 1 GiB limit and the kernel killed it. GOMEMLIMIT
+  # holds the heap under the limit (a full cache then peaked at 395-476
+  # MiB); the cache size is stated so the two stay sized together (raise
+  # both, or neither).
   processCacheSize: 65536
   extraEnv:
     - name: GOMEMLIMIT

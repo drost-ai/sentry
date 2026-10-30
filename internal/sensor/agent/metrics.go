@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -125,7 +126,11 @@ func parseLoss(r io.Reader, policyPlanes map[string]string) LossSample {
 		}
 		switch name {
 		case "process_start_time_seconds":
-			out.StartTime = v
+			// A start time that is not one (NaN never equals itself) would
+			// read as a restart on every sample.
+			if v > 0 && !math.IsInf(v, 0) {
+				out.StartTime = v
+			}
 			continue
 		case "tetragon_tracingpolicy_kernel_memory_bytes":
 			out.PolicyMetrics = true

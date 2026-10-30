@@ -407,6 +407,25 @@ func (a *Agent) keepValid(recs []*contract.SensorRecord) []*contract.SensorRecor
 	return kept
 }
 
+// Degradations an agent states while their cause lasts: each is cleared
+// when it ends (found live, KS-19: one unanswered metrics scrape during a
+// collector restart left every kernel plane degraded until the agent
+// restarted).
+const (
+	whySpoolFull          = "local spool full: source paused (backlog)"
+	whyMetricsUnreachable = "collector metrics unreachable: loss unknown"
+)
+
+// endDegradation returns the planes degraded for why to available (a.mu
+// held); a plane degraded for another reason since keeps that state.
+func (a *Agent) endDegradation(why string) {
+	for p, state := range a.sourceState {
+		if state == contract.SourceDegraded && a.sourceWhy[p] == why {
+			a.sourceState[p], a.sourceWhy[p] = contract.SourceAvailable, ""
+		}
+	}
+}
+
 // commit seals records with the spool changes, retrying while the spool is
 // full (the caller's source stays unread meanwhile). Without a derivation
 // (whose indices name the records) invalid records are dropped first.
@@ -414,18 +433,22 @@ func (a *Agent) commit(ctx context.Context, recs []*contract.SensorRecord, ch sp
 	if ch.Derive == nil {
 		recs = a.keepValid(recs)
 	}
-	for {
+	for paused := false; ; paused = true {
 		_, err := a.sp.CommitChanges(recs, ch)
 		if !errors.Is(err, spool.ErrFull) {
 			if err != nil {
 				a.log.Error("sensor spool commit failed", "error", err.Error())
+			} else if paused {
+				a.mu.Lock()
+				a.endDegradation(whySpoolFull)
+				a.mu.Unlock()
 			}
 			return err
 		}
 		a.mu.Lock()
 		for _, p := range []string{contract.PlaneProcess, contract.PlaneFile, contract.PlaneFlow, contract.PlaneLog, contract.PlaneAudit} {
 			if a.sourceState[p] == contract.SourceAvailable {
-				a.sourceState[p], a.sourceWhy[p] = contract.SourceDegraded, "local spool full: source paused (backlog)"
+				a.sourceState[p], a.sourceWhy[p] = contract.SourceDegraded, whySpoolFull
 			}
 		}
 		a.mu.Unlock()
@@ -1123,17 +1146,35 @@ func (a *Agent) collectorCursorValue() []byte {
 	return raw
 }
 
-// restartGaps states a collector restart on the kernel planes: its events
-// from when the previous collector was last seen until the new one started
-// (or now, when its start is not within that span) are unknown.
-func restartGaps(seen time.Time, start float64, now time.Time, detail string) []gapNote {
-	first, last := seen, now
+// CollectorRestart compares the collector cursor a previous agent on the
+// node left (nil when there is none) with the collector sampled now (its
+// process start time): when they differ, the collector restarted while no
+// agent watched it, and its events from first to last are unknown.
+func CollectorRestart(cursor []byte, start float64, now time.Time) (first, last time.Time, restarted bool) {
+	var prev collectorMark
+	if cursor == nil || json.Unmarshal(cursor, &prev) != nil || prev.SeenAt.IsZero() || prev.StartTime == start {
+		return time.Time{}, time.Time{}, false
+	}
+	first, last = restartSpan(prev.SeenAt, start, now)
+	return first, last, true
+}
+
+// restartSpan is a restart's extent: from when the previous collector was
+// last seen until the new one started, or now when its start is not within
+// that span.
+func restartSpan(seen time.Time, start float64, now time.Time) (first, last time.Time) {
+	first, last = seen, now
 	if first.IsZero() || first.After(now) {
 		first = now
 	}
 	if st := time.Unix(0, int64(start*1e9)); st.After(first) && st.Before(now) {
 		last = st
 	}
+	return first, last
+}
+
+// restartGaps states a collector restart on the kernel planes.
+func restartGaps(first, last time.Time, detail string) []gapNote {
 	var notes []gapNote
 	for _, p := range []string{contract.PlaneProcess, contract.PlaneFile, contract.PlaneFlow} {
 		notes = append(notes, gapNote{plane: p, reason: contract.GapCollectorRestart, first: first, last: last, detail: detail})
@@ -1149,17 +1190,21 @@ func (a *Agent) observeCollector(s LossSample, now time.Time) []gapNote {
 	defer a.mu.Unlock()
 	kernel := []string{contract.PlaneProcess, contract.PlaneFile, contract.PlaneFlow}
 	var notes []gapNote
+	if s.OK {
+		a.endDegradation(whyMetricsUnreachable)
+	}
 	switch {
 	case !s.OK:
 		for _, p := range kernel {
 			if a.sourceState[p] == contract.SourceAvailable {
-				a.sourceState[p], a.sourceWhy[p] = contract.SourceDegraded, "collector metrics unreachable: loss unknown"
+				a.sourceState[p], a.sourceWhy[p] = contract.SourceDegraded, whyMetricsUnreachable
 			}
 			a.stats[p].uncertain = true
 		}
 		return nil
 	case a.collectorBase.OK && s.StartTime != a.collectorBase.StartTime:
-		notes = restartGaps(a.collectorSeen, s.StartTime, now, "the collector restarted: events during its restart are unknown")
+		first, last := restartSpan(a.collectorSeen, s.StartTime, now)
+		notes = restartGaps(first, last, "the collector restarted: events during its restart are unknown")
 		a.collectorBase, a.collector, a.collectorSeen = s, s, now
 	default:
 		if !a.collectorBase.OK {
@@ -1168,14 +1213,12 @@ func (a *Agent) observeCollector(s LossSample, now time.Time) []gapNote {
 			// (KS-19): Tetragon was killed on every node while the agents
 			// were replaced, and the new agents' first samples were the
 			// restarted collectors, so no restart was stated.
-			var prev collectorMark
+			var cursor []byte
 			if a.sp != nil {
-				if raw := a.sp.Cursor(collectorCursor); raw != nil {
-					json.Unmarshal(raw, &prev)
-				}
+				cursor = a.sp.Cursor(collectorCursor)
 			}
-			if !prev.SeenAt.IsZero() && prev.StartTime != s.StartTime {
-				notes = restartGaps(prev.SeenAt, s.StartTime, now, "the collector restarted while no agent watched it: events from when it was last seen until it started again are unknown")
+			if first, last, ok := CollectorRestart(cursor, s.StartTime, now); ok {
+				notes = restartGaps(first, last, "the collector restarted while no agent watched it: events from when it was last seen until it started again are unknown")
 			}
 		}
 		a.collectorSeen = now

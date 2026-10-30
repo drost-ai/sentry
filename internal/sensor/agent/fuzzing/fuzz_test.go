@@ -1,7 +1,10 @@
 package fuzzing
 
 import (
+	"encoding/json"
+	"math"
 	"testing"
+	"time"
 
 	"github.com/drost-ai/sentry/internal/sensor/agent"
 )
@@ -24,6 +27,33 @@ func FuzzParseConfig(f *testing.F) {
 		}
 		if c.Audit == nil || (c.Audit.LogFile == "") == (c.Audit.CloudWatch == nil) {
 			t.Fatalf("accepted a cluster agent without exactly one audit source: %+v", c.Audit)
+		}
+	})
+}
+
+// The collector cursor is read back from the node's spool by the next
+// agent: any cursor and any sampled start time give no restart or a
+// restart whose span is ordered and ends by now, and the collector a
+// cursor names is never a restart of itself.
+func FuzzCollectorRestart(f *testing.F) {
+	f.Add([]byte(`{"start_time":1761752500.25,"seen_at":"2026-10-30T21:36:30Z"}`), 1761860220.5, int64(1761860250))
+	f.Add([]byte(`{"start_time":1761752500.25,"seen_at":"2026-10-30T21:36:30Z"}`), 1761752500.25, int64(1761860250))
+	f.Add([]byte(`{"seen_at":"9999-12-31T23:59:59Z"}`), 0.0, int64(0))
+	f.Add([]byte(`null`), math.MaxFloat64, int64(-1))
+	f.Fuzz(func(t *testing.T, cursor []byte, start float64, nowUnix int64) {
+		now := time.Unix(nowUnix, 0)
+		first, last, ok := agent.CollectorRestart(cursor, start, now)
+		var named struct {
+			StartTime float64 `json:"start_time"`
+		}
+		if ok && json.Unmarshal(cursor, &named) == nil && named.StartTime == start {
+			t.Fatalf("the collector the cursor names (%v) read as restarted", start)
+		}
+		if !ok {
+			return
+		}
+		if first.After(last) || last.After(now) {
+			t.Fatalf("span %v..%v, now %v", first, last, now)
 		}
 	})
 }

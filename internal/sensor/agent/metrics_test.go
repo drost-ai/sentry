@@ -1,8 +1,11 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -233,8 +236,102 @@ func TestCollectorRestartAcrossAgentRestarts(t *testing.T) {
 		t.Fatalf("watched restart %+v", notes)
 	}
 	persist(c)
+	// A start time that is not one is no collector identity.
+	if s := parseLoss(strings.NewReader("process_start_time_seconds NaN\n"), nil); s.StartTime != 0 {
+		t.Fatalf("NaN start time kept: %v", s.StartTime)
+	}
 	var mark collectorMark
 	if err := json.Unmarshal(sp.Cursor(collectorCursor), &mark); err != nil || !mark.SeenAt.Equal(t0.Add(160*time.Second)) || time.Unix(0, int64(mark.StartTime*1e9)).Sub(again).Abs() > time.Millisecond {
 		t.Fatalf("cursor %+v %v", mark, err)
+	}
+}
+
+// Found live (KS-19): a degradation lasts as long as its cause. One
+// unanswered metrics scrape (the collector restarting) left every kernel
+// plane degraded until the agent restarted; a full spool did the same once
+// it had room again. Each now ends with its cause, and a plane degraded
+// for another reason keeps it.
+func TestDegradationEndsWithItsCause(t *testing.T) {
+	dir := t.TempDir()
+	key := filepath.Join(dir, "spool.key")
+	if _, err := seal.GenerateKeyFile(key, "sensor-spool"); err != nil {
+		t.Fatal(err)
+	}
+	sp, err := spool.Open(spool.Options{Dir: filepath.Join(dir, "spool"), KeyFile: key, Installation: "inst", Producers: map[string]string{"demo": "sn-a"}, MaxBytes: 16 << 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sp.Close()
+	tg := &target{cfg: TargetConfig{Target: "demo"}, producer: "sn-a", planes: map[string]bool{contract.PlaneProcess: true, contract.PlaneFile: true, contract.PlaneFlow: true}}
+	a := &Agent{cfg: &Config{Installation: "inst", Tetragon: &TetragonConfig{}}, sp: sp, log: slog.New(slog.NewTextHandler(testWriter{t}, nil)), clock: time.Now,
+		cluster: "kc_" + strings.Repeat("ab", 16), nodeUID: nodeUID, nodeName: "e05-conv-worker", targets: []*target{tg}, policyRev: strings.Repeat("c", 64),
+		counterEpoch: "epoch00000000001", stats: map[string]*planeStats{}, sourceState: map[string]string{}, sourceWhy: map[string]string{}}
+	for _, p := range contract.SensorPlanes {
+		a.stats[p] = &planeStats{}
+		a.sourceState[p] = contract.SourceAvailable
+	}
+	state := func(p string) string {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.sourceState[p] + ": " + a.sourceWhy[p]
+	}
+	ok := parseLoss(strings.NewReader("process_start_time_seconds 1761752500\n"), nil)
+	a.observeCollector(ok, time.Now())
+	a.observeCollector(LossSample{}, time.Now())
+	if st := state(contract.PlaneFile); st != contract.SourceDegraded+": "+whyMetricsUnreachable {
+		t.Fatalf("metrics unreachable: %s", st)
+	}
+	a.mu.Lock()
+	a.sourceWhy[contract.PlaneFlow] = "another reason"
+	a.mu.Unlock()
+	a.observeCollector(ok, time.Now())
+	if st := state(contract.PlaneFile); st != contract.SourceAvailable+": " {
+		t.Fatalf("metrics answered again, yet %s", st)
+	}
+	if st := state(contract.PlaneFlow); st != contract.SourceDegraded+": another reason" {
+		t.Fatalf("a degradation of another cause was cleared: %s", st)
+	}
+	a.mu.Lock()
+	a.sourceState[contract.PlaneFlow], a.sourceWhy[contract.PlaneFlow] = contract.SourceAvailable, ""
+	a.mu.Unlock()
+
+	// Fill the spool, then commit once more: the planes are paused until
+	// delivered records make room, and available again after.
+	for {
+		if _, err := sp.Commit([]*contract.SensorRecord{a.heartbeat(tg, time.Now())}, nil); errors.Is(err, spool.ErrFull) {
+			break
+		} else if err != nil {
+			t.Fatal(err)
+		}
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- a.commit(context.Background(), []*contract.SensorRecord{a.heartbeat(tg, time.Now())}, spool.Changes{})
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for state(contract.PlaneProcess) != contract.SourceDegraded+": "+whySpoolFull {
+		if time.Now().After(deadline) {
+			t.Fatalf("spool full: %s", state(contract.PlaneProcess))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	pending, err := sp.PendingWindow("demo", 1000, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seqs []uint64
+	for _, p := range pending {
+		seqs = append(seqs, p.Seq)
+	}
+	if err := sp.MarkDelivered("demo", seqs); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{contract.PlaneProcess, contract.PlaneFile, contract.PlaneFlow} {
+		if st := state(p); st != contract.SourceAvailable+": " {
+			t.Fatalf("the spool has room again, yet %s is %s", p, st)
+		}
 	}
 }

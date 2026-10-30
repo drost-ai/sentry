@@ -387,16 +387,17 @@ process; process probes, which are new executions, still arrived), and
 `drostctl sensor rotate`, which restarts the agents, cleared it. Re-run
 `drostctl sensor verify` after any Tetragon restart.
 
-Tetragon's memory grows with the node's process churn until its process
-cache (`processCacheSize`, 65,536 entries) is full: it evicts exited
-processes only then. On the kind fixtures, where each Tetragon sees every
-process of the shared host kernel, the cache held about 61,000 entries
-after seven hours with a ~340 MB heap, and with Go's default GC headroom
-Tetragon reached its 1 GiB limit and was killed on all three nodes of one
-cluster at once (the kernel's OOM kill; nested kind reported it to the
-kubelet as `Error`, exit 137). The pinned values set `GOMEMLIMIT=768MiB`
-under that limit; keep the limit, `GOMEMLIMIT` and the cache size sized
-together.
+Tetragon's memory grows with its process cache (`processCacheSize`, up to
+65,536 entries), which grows with the node's process churn. On the kind
+fixtures, where each Tetragon sees every process of the shared host
+kernel, the cache held about 61,000 entries after seven hours with a
+~340 MB heap, and with Go's default GC headroom Tetragon reached its 1 GiB
+limit and was killed on all three nodes of one cluster at once (the
+kernel's OOM kill; nested kind reported it to the kubelet as `Error`, exit
+137). The pinned values set `GOMEMLIMIT=768MiB` under that limit: with it,
+150,000 host executions in five minutes filled every fixture node's cache
+(58,000–65,536 entries) and Tetragon peaked at 395–476 MiB. Keep the limit,
+`GOMEMLIMIT` and the cache size sized together.
 
 Node sensors write many more records than HTTP capture: at that envelope
 (~750 sensor records/s) a catalog grows tens of gigabytes an hour, so the
