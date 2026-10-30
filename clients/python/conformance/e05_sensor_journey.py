@@ -102,9 +102,12 @@ class Journey:
         exec_id, container = ex["process"]["exec_id"], ex["workload"].get("container_id")
         by_exec = list(self.inv.iter_sensor(self.args.target, exec_id=exec_id))
         kinds = sorted({o["kind"] for o in by_exec})
+        # The exec ID finds the lifetime's own records and its children's
+        # execs (their parent exec ID).
+        children = [o for o in by_exec if o["kind"] == "process_exec" and o["process"].get("parent_exec_id") == exec_id and o["process"]["exec_id"] != exec_id]
         self.check("relations:exec_id_observed", "process_exec" in kinds and all(
             (o.get("process") or {}).get("exec_id") == exec_id or (o.get("file") or {}).get("exec_id") == exec_id or
-            ((o.get("socket") or {}).get("process") or {}).get("exec_id") == exec_id for o in by_exec), kinds=kinds)
+            ((o.get("socket") or {}).get("process") or {}).get("exec_id") == exec_id or o in children for o in by_exec), kinds=kinds, children=len(children))
         since = self.args.since
         pod_records = list(self.inv.iter_sensor(self.args.target, pod_uid=self.args.pod, since=since))
         planes = {}

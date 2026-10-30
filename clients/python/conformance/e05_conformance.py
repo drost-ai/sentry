@@ -55,6 +55,25 @@ def ts(s):
     return v + (float(m.group(7)) if m.group(7) else 0.0)
 
 
+def holds(obj, needle):
+    """Whether any string in a JSON value holds needle, as text or as
+    base64-encoded bytes."""
+    import base64
+    import binascii
+    if isinstance(obj, dict):
+        return any(holds(v, needle) for v in obj.values())
+    if isinstance(obj, list):
+        return any(holds(v, needle) for v in obj)
+    if isinstance(obj, str):
+        if needle.decode() in obj:
+            return True
+        try:
+            return needle in base64.b64decode(obj, validate=True)
+        except (binascii.Error, ValueError):
+            return False
+    return False
+
+
 def rfc(t):
     return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)) + ".%06dZ" % int((t % 1) * 1e6)
 
@@ -63,6 +82,8 @@ class Driver:
     def __init__(self, args):
         self.a = args
         self.run = args.run_id
+        # Residue markers: written where only raw custody may hold them.
+        self.marker = "e05c-residue-" + args.run_id + "-" + os.urandom(6).hex()
         self.client = SentryClient(args.platform, read_token(args.token))
         if args.ca:
             import ssl
@@ -133,7 +154,7 @@ class Driver:
         # operations, connections; it waits 20 s first so its pod is known.
         work = "e05c-work-" + self.run
         sd = a.scratch.rstrip("/")
-        script = ("sleep 20; /bin/true; /bin/sh -c 'exit 3'; "
+        script = (f"sleep 20; /bin/true; /bin/sh -c 'exit 3'; /bin/echo argv-{self.marker} > /dev/null; "
                   f"echo e05c > {sd}/f-{self.run}; cat {sd}/f-{self.run} > /dev/null; "
                   f"echo locked > {sd}/l-{self.run}; chmod 000 {sd}/l-{self.run}; cat {sd}/l-{self.run} 2>/dev/null; "
                   f"mv {sd}/f-{self.run} {sd}/g-{self.run}; "
@@ -153,7 +174,7 @@ class Driver:
         chunk = self.log_bytes // 1000 // 3
         writes = "; sleep 20; ".join(f"i=0; while [ $i -lt {chunk} ]; do echo $L; i=$((i+1)); done" for _ in range(3))
         self.log_bytes = chunk * 3 * 1000
-        self.pod(ns, logw, a.node_a, f"sleep 20; echo e05c-first; head -c 40000 /dev/zero | tr '\\000' 'L'; echo; "
+        self.pod(ns, logw, a.node_a, f"sleep 20; echo e05c-first; echo log-{self.marker}; head -c 40000 /dev/zero | tr '\\000' 'L'; echo; "
                                      f"L={line}; {writes}; echo e05c-last; sleep 30")
         # The unbound namespace does the same process and connection.
         iso = "e05c-iso-" + self.run
@@ -169,13 +190,13 @@ class Driver:
                   client_node=a.node_a, server_node=a.node_b)
         # CRI fragments carry a line's content without the newline the
         # runtime strips.
-        self.note("log", "e05c-first, a 40,000-byte line, %d 999-byte lines, e05c-last" % (self.log_bytes // 1000), bytes_written=10 + 40000 + (self.log_bytes // 1000) * 999 + 9)
+        self.note("log", "e05c-first, a 40,000-byte line, %d 999-byte lines, e05c-last" % (self.log_bytes // 1000), bytes_written=10 + len("log-" + self.marker) + 40000 + (self.log_bytes // 1000) * 999 + 9)
         # Audit: an exec request, a Secret read, a RoleBinding change.
         time.sleep(25)
         self.kubectl("-n", ns, "exec", work, "--", "/bin/true", check=False)
         self.note("audit", "pods/exec into the worker", pod=work)
         sec = "e05c-secret-" + self.run
-        self.kubectl("-n", ns, "create", "secret", "generic", sec, "--from-literal=k=not-sensitive")
+        self.kubectl("-n", ns, "create", "secret", "generic", sec, "--from-literal=k=secret-" + self.marker)
         self.kubectl("-n", ns, "label", "secret", sec, "e05-conformance=" + self.run)
         self.kubectl("-n", ns, "get", "secret", sec, "-o", "name")
         self.note("audit", "Secret create and get", secret=sec)
@@ -265,6 +286,18 @@ class Driver:
         mine = {r["inventory"]["uid"] for r in inv if r["inventory"]["uid"] in {p["uid"] for k, p in P.items() if k != "iso"}}
         self.expect("inventory", "revisions of every bound pod", len(mine) == 4, pods=len(mine))
         self.report["latency_occurred_to_durable"] = {"process": self.latency(procs), "file": self.latency(files), "flow": self.latency(socks), "log": self.latency(logs)}
+        # Residue: no projection of the window and no agent log holds a
+        # marker (raw custody may, behind evidence.raw_read).
+        projected = json.dumps(self.records()) + json.dumps([self.client.sensor_observation(r["evidence_id"]) for r in audits[:50]])
+        agent_logs = ""
+        for line in self.kubectl("-n", self.a.sensor_namespace, "get", "pods", "-o", "name").split():
+            agent_logs += self.kubectl("-n", self.a.sensor_namespace, "logs", line, "--since=30m", check=False)
+        self.expect("residue", "no marker in projections or agent logs", self.marker not in projected and self.marker not in agent_logs,
+                    projected_bytes=len(projected), agent_log_bytes=len(agent_logs))
+        # Positive control: the marker did reach custody (an audited raw read).
+        first = sorted(logs, key=lambda r: r["times"].get("occurred_at") or "")[:3]
+        raws = [self.client.sensor_raw_access(r["evidence_id"], "E05 conformance residue control") for r in first]
+        self.expect("residue", "the marker is in raw custody (audited read)", any(holds(x, ("log-" + self.marker).encode()) for x in raws), fragments_read=len(first))
         cov = self.client.sensor_coverage(self.a.target)
         self.report["coverage"] = {(s.get("node_name") or "cluster"): {p["plane"]: p["state"] for p in s["planes"]} for s in cov["sources"]}
 
@@ -294,6 +327,7 @@ def main():
     p.add_argument("--node-a", required=True)
     p.add_argument("--node-b", required=True)
     p.add_argument("--scratch", required=True, help="a directory the file observation policy watches (mounted as emptyDir)")
+    p.add_argument("--sensor-namespace", default="drost-sentry-sensor", help="where the sensor agents run (their logs are checked for residue)")
     p.add_argument("--kubectl", default="kubectl")
     p.add_argument("--kubeconfig", required=True)
     p.add_argument("--context")

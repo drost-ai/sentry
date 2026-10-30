@@ -110,7 +110,7 @@ producer, epoch, sequence) and evidence ID `ev1_…`. Within it:
 | `workload` | `observed`, `metadata_derived` or `unresolved` (with a reason); pod UID, container instance (runtime ID) and restart count are the identity, names are informational as of the record's time |
 | `source.native_id` | the source's own event identity, kept across retries and replays |
 | `source.policy_revision` | the digest of the observation policy in force |
-| process `exec_id` | the source's process-lifetime identity on that node and boot; a PID is never an identity |
+| process `exec_id` | the source's process-lifetime identity on that node and boot; a PID is never an identity. A query by `exec_id` returns the lifetime's own records and its children's execs (by their parent exec ID) |
 
 ### 3.2 Clocks
 

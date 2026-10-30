@@ -294,7 +294,11 @@ the evidence back through the public API only:
 - a pods/exec request, a Secret read and a RoleBinding change in the
   audit plane;
 - nothing from a pod in an unbound namespace; inventory revisions of
-  every bound pod.
+  every bound pod;
+- residue: unique markers written into a Secret value, a process argument
+  and a log line appear in no projection and no agent log, and are in raw
+  custody (one audited raw read as the control). `--sensor-namespace`
+  names where the agents run.
 
 ```sh
 python3 clients/python/conformance/e05_conformance.py --platform https://sentry.internal:28490 \
