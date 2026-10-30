@@ -169,6 +169,17 @@ func (s *Server) serve(route contract.Route, h Handler, w http.ResponseWriter, r
 		}
 		s.log.Info("request", "request_id", c.RequestID, "route", route.ID, "principal", c.Principal.PrincipalID, "status", c.status, "duration_ms", time.Since(start).Milliseconds())
 	}()
+	if route.Credential != "" {
+		// The handler authenticates the caller by the credential in the
+		// request (a service-account token); there is no principal yet.
+		value, err := h(c)
+		if err != nil {
+			s.writeError(c, err)
+			return
+		}
+		s.writeJSON(c, route.Status, value)
+		return
+	}
 	principal, err := s.authenticate(r)
 	if err != nil {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="sentry"`)

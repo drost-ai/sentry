@@ -23,7 +23,7 @@ const agentConfigFormat = "drost.sentry.sensor-agent-config.v1"
 type agentTarget struct {
 	Target             string   `json:"target"`
 	Producer           string   `json:"producer"`
-	TokenFile          string   `json:"token_file"`
+	TokenFile          string   `json:"token_file,omitempty"`
 	Namespaces         []string `json:"namespaces"`
 	Planes             []string `json:"planes"`
 	AuditClusterScoped bool     `json:"audit_cluster_scoped,omitempty"`
@@ -60,22 +60,28 @@ type agentCloudWatch struct {
 	MaxRequestsPerSecond float64 `json:"max_requests_per_second,omitempty"`
 }
 
+type agentEnrollment struct {
+	Binding   string `json:"binding"`
+	TokenFile string `json:"token_file"`
+}
+
 type agentConfig struct {
-	Format               string         `json:"format"`
-	Scope                string         `json:"scope,omitempty"`
-	Revision             int            `json:"revision"`
-	Installation         string         `json:"installation"`
-	PlatformURL          string         `json:"platform_url"`
-	PlatformCAFile       string         `json:"platform_ca_file,omitempty"`
-	StateDir             string         `json:"state_dir"`
-	SpoolKeyFile         string         `json:"spool_key_file"`
-	SpoolMaxBytes        int64          `json:"spool_max_bytes"`
-	Targets              []agentTarget  `json:"targets"`
-	Tetragon             *agentTetragon `json:"tetragon,omitempty"`
-	CRI                  *agentCRI      `json:"cri,omitempty"`
-	Audit                *agentAudit    `json:"audit,omitempty"`
-	ProbeDir             string         `json:"probe_dir,omitempty"`
-	ProbeIntervalSeconds int            `json:"probe_interval_seconds,omitempty"`
+	Format               string           `json:"format"`
+	Scope                string           `json:"scope,omitempty"`
+	Revision             int              `json:"revision"`
+	Installation         string           `json:"installation"`
+	PlatformURL          string           `json:"platform_url"`
+	PlatformCAFile       string           `json:"platform_ca_file,omitempty"`
+	StateDir             string           `json:"state_dir"`
+	SpoolKeyFile         string           `json:"spool_key_file"`
+	SpoolMaxBytes        int64            `json:"spool_max_bytes"`
+	Targets              []agentTarget    `json:"targets"`
+	Tetragon             *agentTetragon   `json:"tetragon,omitempty"`
+	CRI                  *agentCRI        `json:"cri,omitempty"`
+	Audit                *agentAudit      `json:"audit,omitempty"`
+	Enrollment           *agentEnrollment `json:"enrollment,omitempty"`
+	ProbeDir             string           `json:"probe_dir,omitempty"`
+	ProbeIntervalSeconds int              `json:"probe_interval_seconds,omitempty"`
 }
 
 // Object is one Kubernetes object drostctl owns: its API path and body.
@@ -89,14 +95,21 @@ type Object struct {
 
 // Paths inside the agent containers.
 const (
-	confDir     = "/etc/drost-sentry/sensor"
-	tokenDir    = "/etc/drost-sentry/sensor-tokens"
-	keyDir      = "/etc/drost-sentry/sensor-key"
-	stateDir    = "/var/lib/drost-sentry/sensor"
-	nodeHostDir = "/var/lib/drost-sentry/sensor-%s" // per installation on the node
+	confDir  = "/etc/drost-sentry/sensor"
+	tokenDir = "/etc/drost-sentry/sensor-tokens"
+	// enrollDir holds the node agent's projected service-account token.
+	enrollDir = "/var/run/secrets/drost-sentry"
+	// nodeServiceAccount is the node agents' service account (the
+	// enrollment binding names it).
+	nodeServiceAccount = "sentry-sensor"
+	keyDir             = "/etc/drost-sentry/sensor-key"
+	stateDir           = "/var/lib/drost-sentry/sensor"
+	nodeHostDir        = "/var/lib/drost-sentry/sensor-%s" // per installation on the node
 )
 
-// Secret names (created at apply, never in a plan).
+// Secret names (created at apply, never in a plan). sentry-sensor-tokens
+// held every node's token before node agents enrolled; an apply deletes it
+// from installations that recorded it.
 const (
 	secretTokens      = "sentry-sensor-tokens"
 	secretSpoolKey    = "sentry-sensor-spool-key"
@@ -211,10 +224,12 @@ func render(p *Profile, in renderInput) []Object {
 			continue
 		}
 		prod := nodeProducer(sourceSuffix(p.Installation, in.Cluster, t.Target, "node", kindsOf(planes), in.Incarnations[t.Target]))
-		nodeTargets = append(nodeTargets, agentTarget{Target: t.Target, Producer: prod, TokenFile: tokenDir + "/token-" + prod, Namespaces: t.Namespaces, Planes: planes})
+		nodeTargets = append(nodeTargets, agentTarget{Target: t.Target, Producer: prod, Namespaces: t.Namespaces, Planes: planes})
 	}
 	if len(nodeTargets) > 0 {
-		cfg := &agentConfig{Targets: nodeTargets}
+		// The node agent holds no credential file: it enrolls with its
+		// pod's projected service-account token.
+		cfg := &agentConfig{Targets: nodeTargets, Enrollment: &agentEnrollment{Binding: p.Installation, TokenFile: enrollDir + "/token"}}
 		common(cfg)
 		cfg.Tetragon = &agentTetragon{ExportFile: path.Join(p.Tetragon.ExportDir, "tetragon.log"), MetricsURL: "http://{host_ip}:" + strconv.Itoa(p.Tetragon.MetricsPort) + "/metrics",
 			Version: p.Tetragon.Version, PolicyPlanes: p.Tetragon.Policies}
@@ -252,13 +267,17 @@ func render(p *Profile, in renderInput) []Object {
 			{"name": "tetragon-export", "mountPath": p.Tetragon.ExportDir, "readOnly": true},
 			{"name": "state", "mountPath": stateDir},
 			{"name": "config", "mountPath": confDir, "readOnly": true},
-			{"name": "tokens", "mountPath": tokenDir, "readOnly": true},
+			{"name": "enrollment", "mountPath": enrollDir, "readOnly": true},
 			{"name": "spool-key", "mountPath": keyDir, "readOnly": true}}
 		vols := []map[string]any{
 			{"name": "tetragon-export", "hostPath": map[string]any{"path": p.Tetragon.ExportDir, "type": "Directory"}},
 			{"name": "state", "hostPath": map[string]any{"path": hostState, "type": "DirectoryOrCreate"}},
 			{"name": "config", "configMap": map[string]any{"name": "sentry-sensor-config", "defaultMode": 0o444}},
-			secretVol("tokens", secretTokens), secretVol("spool-key", secretSpoolKey)}
+			// A token bound to the pod and naming its node, for the
+			// platform's audience only; the kubelet renews it.
+			{"name": "enrollment", "projected": map[string]any{"defaultMode": 0o400, "sources": []map[string]any{
+				{"serviceAccountToken": map[string]any{"audience": contract.SensorEnrollmentAudience, "expirationSeconds": 600, "path": "token"}}}}},
+			secretVol("spool-key", secretSpoolKey)}
 		if p.PodLogRoot != "" {
 			mounts = append(mounts, map[string]any{"name": "pod-logs", "mountPath": p.PodLogRoot, "readOnly": true})
 			vols = append(vols, map[string]any{"name": "pod-logs", "hostPath": map[string]any{"path": p.PodLogRoot, "type": "Directory"}})

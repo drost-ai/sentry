@@ -35,7 +35,12 @@ type Source struct {
 	NodeUID  string   `json:"node_uid,omitempty"`
 	NodeName string   `json:"node_name,omitempty"`
 	Kinds    []string `json:"kinds"`
-	Secret   string   `json:"secret"` // the Secret holding its token
+	// Secret holds the token of a cluster source (the audit agent's).
+	Secret string `json:"secret,omitempty"`
+	// Enrollment is the binding a node source's agent enrolls through:
+	// its credential is issued only to a pod on its node, never
+	// distributed.
+	Enrollment string `json:"enrollment,omitempty"`
 }
 
 // Facts are what discovery found (read-only).
@@ -57,6 +62,11 @@ type Facts struct {
 	// created, replaced or deleted since.
 	Ownership   map[string]Owner  `json:"ownership"`
 	PodSecurity map[string]string `json:"pod_security,omitempty"`
+	// ServiceAccountIssuer and ServiceAccountKeys are the cluster's
+	// service-account token issuer and its public keys: the platform
+	// verifies node agents' enrollment tokens with them.
+	ServiceAccountIssuer string         `json:"service_account_issuer"`
+	ServiceAccountKeys   []contract.JWK `json:"service_account_keys"`
 }
 
 // Owner is an object path's ownership: absent, or owned with its UID.
@@ -213,6 +223,25 @@ func Discover(ctx context.Context, p *Profile, k *Kube) (*Facts, error) {
 		}
 		f.Policies = append(f.Policies, Policy{Name: name, Plane: p.Tetragon.Policies[name], Spec: tp.Spec})
 	}
+	// The service-account issuer and its keys (published to authenticated
+	// clients by default).
+	var oidc struct {
+		Issuer  string `json:"issuer"`
+		JWKSURI string `json:"jwks_uri"`
+	}
+	if err := k.Get(ctx, "/.well-known/openid-configuration", &oidc); err != nil {
+		return nil, fmt.Errorf("service-account issuer discovery: %w", err)
+	}
+	var jwks struct {
+		Keys []contract.JWK `json:"keys"`
+	}
+	if err := k.Get(ctx, "/openid/v1/jwks", &jwks); err != nil {
+		return nil, fmt.Errorf("service-account issuer keys: %w", err)
+	}
+	if oidc.Issuer == "" || len(jwks.Keys) == 0 {
+		return nil, errors.New("the API server publishes no service-account issuer or keys: node agents cannot enroll")
+	}
+	f.ServiceAccountIssuer, f.ServiceAccountKeys = oidc.Issuer, jwks.Keys
 	var nsObj struct {
 		Metadata struct {
 			Labels map[string]string `json:"labels"`
@@ -311,7 +340,7 @@ func planSources(p *Profile, f *Facts, target string, targetPlanes []string, inc
 		kinds := kindsOf(planes)
 		tmpl := nodeProducer(sourceSuffix(p.Installation, f.Cluster, target, "node", kinds, incarnation))
 		for _, n := range f.Nodes {
-			out = append(out, Source{Target: target, Producer: expandProducer(tmpl, n.UID, f.Cluster), NodeUID: n.UID, NodeName: n.Name, Kinds: kinds, Secret: secretTokens})
+			out = append(out, Source{Target: target, Producer: expandProducer(tmpl, n.UID, f.Cluster), NodeUID: n.UID, NodeName: n.Name, Kinds: kinds, Enrollment: p.Installation})
 		}
 	}
 	if p.Audit != nil && contains(targetPlanes, contract.PlaneAudit) {
@@ -423,7 +452,7 @@ func BuildPlan(ctx context.Context, p *Profile, k *Kube) (*Plan, error) {
 	if len(f.Unselected) > 0 {
 		pl.Warnings = append(pl.Warnings, fmt.Sprintf("nodes outside node_selector have no node agent and report no kernel, log or inventory coverage: %s", strings.Join(f.Unselected, ", ")))
 	}
-	pl.Secrets = []string{secretTokens, secretSpoolKey}
+	pl.Secrets = []string{secretSpoolKey}
 	if p.Audit != nil {
 		pl.Secrets = append(pl.Secrets, secretAuditTokens, secretAuditKey)
 	}

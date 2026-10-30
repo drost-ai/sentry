@@ -82,6 +82,9 @@ type State struct {
 	Previous  *Plan      `json:"previous,omitempty"`
 	Current   *Plan      `json:"current,omitempty"`
 	Operation *Operation `json:"operation,omitempty"`
+	// Enrollment is the platform enrollment binding this installation
+	// registered for its node agents.
+	Enrollment string `json:"enrollment,omitempty"`
 	// Removed marks a removed installation: its sources are retired and
 	// Objects holds only what removal keeps (the namespace, which may hold
 	// objects this installation does not own).

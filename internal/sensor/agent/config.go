@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -28,6 +29,16 @@ import (
 // ConfigFormat identifies the agent configuration document.
 const ConfigFormat = "drost.sentry.sensor-agent-config.v1"
 
+// EnrollmentConfig makes a node agent exchange its pod's projected
+// service-account token (audience drost-sentry) for the credentials of its
+// own node's sources through an enrollment binding; it keeps them in memory
+// only and enrolls again when the platform refuses them
+// (docs/e05-sensor-contract.md section 6).
+type EnrollmentConfig struct {
+	Binding   string `json:"binding"`
+	TokenFile string `json:"token_file"`
+}
+
 // TargetConfig binds a target to namespaces on this node.
 type TargetConfig struct {
 	Target string `json:"target"`
@@ -35,7 +46,8 @@ type TargetConfig struct {
 	// expands to the first 12 hex digits of the node UID.
 	Producer string `json:"producer"`
 	// TokenFile holds the sensor credential; "{node}" expands as above.
-	TokenFile string `json:"token_file"`
+	// Empty when the agent enrolls (Config.Enrollment).
+	TokenFile string `json:"token_file,omitempty"`
 	// Namespaces whose workloads belong to the target (by name; the
 	// binding revision is the configuration's revision).
 	Namespaces []string `json:"namespaces"`
@@ -192,6 +204,9 @@ type Config struct {
 	Tetragon       *TetragonConfig `json:"tetragon,omitempty"`
 	CRI            *CRIConfig      `json:"cri,omitempty"`
 	Audit          *AuditConfig    `json:"audit,omitempty"`
+	// Enrollment makes a node agent obtain its targets' credentials by
+	// enrolling instead of reading token files.
+	Enrollment *EnrollmentConfig `json:"enrollment,omitempty"`
 	// ProbeDir is where file probes are written (inside the file
 	// observation policy's scope).
 	ProbeDir string `json:"probe_dir,omitempty"`
@@ -278,6 +293,10 @@ func (c *Config) Validate() error {
 		return errors.New("state_dir and spool_key_file are required")
 	case len(c.Targets) == 0:
 		return errors.New("at least one target is required")
+	case c.Enrollment != nil && c.Scope == ScopeCluster:
+		return errors.New("only a node agent enrolls (the audit agent reads its credential file)")
+	case c.Enrollment != nil && (!contract.ValidName(c.Enrollment.Binding) || !filepath.IsAbs(c.Enrollment.TokenFile)):
+		return errors.New("enrollment needs a binding name and the absolute path of the projected service-account token")
 	}
 	if c.Audit != nil && c.Audit.CloudWatch != nil {
 		if err := c.Audit.CloudWatch.validate(); err != nil {
@@ -290,8 +309,11 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("target %q is invalid or repeated", t.Target)
 		}
 		seen[t.Target] = true
-		if t.Producer == "" || t.TokenFile == "" || len(t.Namespaces) == 0 || len(t.Planes) == 0 {
-			return fmt.Errorf("target %s needs producer, token_file, namespaces and planes", t.Target)
+		if t.Producer == "" || len(t.Namespaces) == 0 || len(t.Planes) == 0 {
+			return fmt.Errorf("target %s needs producer, namespaces and planes", t.Target)
+		}
+		if (t.TokenFile == "") == (c.Enrollment == nil) {
+			return fmt.Errorf("target %s: a token_file, or enrollment instead of token files, one of them", t.Target)
 		}
 		for _, p := range t.Planes {
 			switch {

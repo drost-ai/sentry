@@ -30,6 +30,11 @@ const (
 	bucketSensorIndex = "sensor_index"
 	// bucketSensorSources: target \0 producer -> contract.SensorSource.
 	bucketSensorSources = "sensor_sources"
+	// bucketSensorEnrollments: binding -> contract.SensorEnrollment.
+	bucketSensorEnrollments = "sensor_enrollments"
+	// bucketSensorEnrolled: binding \0 node UID -> EnrolledPod (the last
+	// pod that enrolled the node).
+	bucketSensorEnrolled = "sensor_enrolled_pods"
 )
 
 // Sensor lookup dimensions.
@@ -107,6 +112,93 @@ func (t *Tx) ProducerNameInUse(target, producer string) bool {
 // PutSensorSource registers (or re-registers, unchanged) a sensor source.
 func (t *Tx) PutSensorSource(src contract.SensorSource) error {
 	return t.Put(bucketSensorSources, src.Target+"\x00"+src.Producer, src)
+}
+
+// SensorEnrollment returns an enrollment binding.
+func (t *Tx) SensorEnrollment(binding string) (*contract.SensorEnrollment, error) {
+	var e contract.SensorEnrollment
+	found, err := t.Get(bucketSensorEnrollments, binding, &e)
+	if err != nil || !found {
+		return nil, err
+	}
+	return &e, nil
+}
+
+// SensorEnrollments lists the enrollment bindings.
+func (t *Tx) SensorEnrollments() ([]contract.SensorEnrollment, error) {
+	out := []contract.SensorEnrollment{}
+	err := t.ForEach(bucketSensorEnrollments, "", "", func(_ string, raw []byte) error {
+		var e contract.SensorEnrollment
+		if err := json.Unmarshal(raw, &e); err != nil {
+			return err
+		}
+		out = append(out, e)
+		return nil
+	})
+	return out, err
+}
+
+// PutSensorEnrollment registers or replaces an enrollment binding.
+func (t *Tx) PutSensorEnrollment(e contract.SensorEnrollment) error {
+	return t.Put(bucketSensorEnrollments, e.Binding, e)
+}
+
+// DeleteSensorEnrollment removes an enrollment binding and its nodes'
+// enrollment records.
+func (t *Tx) DeleteSensorEnrollment(binding string) error {
+	var keys []string
+	if err := t.ForEach(bucketSensorEnrolled, binding+"\x00", "", func(k string, _ []byte) error {
+		keys = append(keys, k)
+		return nil
+	}); err != nil {
+		return err
+	}
+	for _, k := range keys {
+		if err := t.Delete(bucketSensorEnrolled, k); err != nil {
+			return err
+		}
+	}
+	return t.Delete(bucketSensorEnrollments, binding)
+}
+
+// EnrolledPod is the last pod that enrolled a node through a binding.
+type EnrolledPod struct {
+	PodUID     string    `json:"pod_uid"`
+	PodName    string    `json:"pod_name"`
+	IssuedAt   time.Time `json:"issued_at"` // its token's iat
+	EnrolledAt time.Time `json:"enrolled_at"`
+}
+
+// EnrolledPod returns the last pod that enrolled nodeUID through binding.
+func (t *Tx) EnrolledPod(binding, nodeUID string) (*EnrolledPod, error) {
+	var p EnrolledPod
+	found, err := t.Get(bucketSensorEnrolled, binding+"\x00"+nodeUID, &p)
+	if err != nil || !found {
+		return nil, err
+	}
+	return &p, nil
+}
+
+// PutEnrolledPod records the pod that enrolled nodeUID through binding.
+func (t *Tx) PutEnrolledPod(binding, nodeUID string, p EnrolledPod) error {
+	return t.Put(bucketSensorEnrolled, binding+"\x00"+nodeUID, p)
+}
+
+// EnrollableSources lists the active node sources of nodeUID in cluster
+// registered for enrollment through binding, across targets.
+func (t *Tx) EnrollableSources(binding, cluster, nodeUID string) ([]contract.SensorSource, error) {
+	var out []contract.SensorSource
+	err := t.ForEach(bucketSensorSources, "", "", func(_ string, raw []byte) error {
+		var src contract.SensorSource
+		if err := json.Unmarshal(raw, &src); err != nil {
+			return err
+		}
+		if src.Enrollment == binding && src.Cluster == cluster && src.NodeUID == nodeUID && src.RetiredAt == nil {
+			out = append(out, src)
+		}
+		return nil
+	})
+	return out, err
 }
 
 // SensorHook runs in the commit transaction of each new sensor record

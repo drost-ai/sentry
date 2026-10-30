@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/drost-ai/sentry/internal/apiclient"
@@ -29,10 +30,12 @@ import (
 type target struct {
 	cfg      TargetConfig
 	producer string
-	client   *apiclient.Client
-	ns       map[string]bool
-	planes   map[string]bool
-	wake     chan struct{}
+	// client holds the target's sensor credential; an enrolling agent
+	// replaces it when it enrolls again.
+	client atomic.Pointer[apiclient.Client]
+	ns     map[string]bool
+	planes map[string]bool
+	wake   chan struct{}
 }
 
 // planeStats is the agent's node-wide account of one plane.
@@ -49,6 +52,10 @@ type Agent struct {
 	cfg   *Config
 	log   *slog.Logger
 	clock func() time.Time
+
+	transport  http.RoundTripper
+	enrollMu   sync.Mutex
+	enrolledAt time.Time
 
 	kc  *kube.Client
 	inv *kube.Inventory
@@ -135,16 +142,19 @@ func New(ctx context.Context, cfg *Config, kc *kube.Client, log *slog.Logger) (*
 	if err != nil {
 		return nil, err
 	}
+	a.transport = transport
 	for _, tc := range cfg.Targets {
 		t := &target{cfg: tc, producer: expand(tc.Producer, a.nodeUID, a.cluster), ns: map[string]bool{}, planes: map[string]bool{}, wake: make(chan struct{}, 1)}
 		if !contract.ValidName(t.producer) {
 			return nil, fmt.Errorf("target %s: producer %q is not a name", tc.Target, t.producer)
 		}
-		tok, err := os.ReadFile(expand(tc.TokenFile, a.nodeUID, a.cluster))
-		if err != nil {
-			return nil, fmt.Errorf("target %s sensor credential: %w", tc.Target, err)
+		if cfg.Enrollment == nil {
+			tok, err := os.ReadFile(expand(tc.TokenFile, a.nodeUID, a.cluster))
+			if err != nil {
+				return nil, fmt.Errorf("target %s sensor credential: %w", tc.Target, err)
+			}
+			t.client.Store(apiclient.New(strings.TrimSuffix(cfg.PlatformURL, "/"), strings.TrimSpace(string(tok)), transport))
 		}
-		t.client = apiclient.New(strings.TrimSuffix(cfg.PlatformURL, "/"), strings.TrimSpace(string(tok)), transport)
 		for _, ns := range tc.Namespaces {
 			t.ns[ns] = true
 		}
@@ -206,6 +216,11 @@ func (a *Agent) Identity() (nodeUID, cluster, bootID string) { return a.nodeUID,
 
 // Run runs the agent until ctx ends.
 func (a *Agent) Run(ctx context.Context) error {
+	if a.cfg.Enrollment != nil {
+		if err := a.enroll(ctx); err != nil {
+			return err
+		}
+	}
 	for _, t := range a.targets {
 		if err := a.registerEpoch(ctx, t); err != nil {
 			return err
@@ -252,9 +267,13 @@ func (a *Agent) registerEpoch(ctx context.Context, t *target) error {
 	epoch := a.sp.Epoch(t.cfg.Target)
 	for {
 		var out contract.ProducerEpoch
-		err := t.client.Do(ctx, "POST", "/v1/sensor-producer/epochs", contract.ProducerEpochRequest{Epoch: epoch}, &out)
+		err := t.client.Load().Do(ctx, "POST", "/v1/sensor-producer/epochs", contract.ProducerEpochRequest{Epoch: epoch}, &out)
 		if err == nil {
 			return nil
+		}
+		if refusedCredential(err) && a.cfg.Enrollment != nil {
+			a.reenroll(ctx)
+			continue
 		}
 		var apiErr *apiclient.Error
 		if errors.As(err, &apiErr) && apiErr.Status < 500 && apiErr.Status != http.StatusTooManyRequests {
@@ -499,7 +518,10 @@ func (a *Agent) deliver(ctx context.Context, t *target) {
 			batch.Records = append(batch.Records, p.Record)
 		}
 		var receipt contract.ProducerBatchReceipt
-		if err := t.client.Do(ctx, "POST", "/v1/sensor-producer/record-batches", batch, &receipt); err != nil {
+		if err := t.client.Load().Do(ctx, "POST", "/v1/sensor-producer/record-batches", batch, &receipt); err != nil {
+			if refusedCredential(err) {
+				a.reenroll(ctx)
+			}
 			a.log.Warn("sensor batch delivery failed; retrying", "target", t.cfg.Target, "records", len(pending), "error", err.Error())
 			select {
 			case <-ctx.Done():
@@ -553,6 +575,85 @@ func (a *Agent) deliver(ctx context.Context, t *target) {
 		if retryEpoch {
 			a.registerEpoch(ctx, t)
 		}
+	}
+}
+
+// refusedCredential reports whether the platform refused the credential
+// itself (rotated by a newer enrollment or a rotation, or revoked).
+func refusedCredential(err error) bool {
+	var apiErr *apiclient.Error
+	return errors.As(err, &apiErr) && apiErr.Status == http.StatusUnauthorized
+}
+
+// enroll exchanges the pod's projected service-account token for the
+// targets' credentials, retrying until it succeeds or ctx ends.
+func (a *Agent) enroll(ctx context.Context) error {
+	backoff := 2 * time.Second
+	for {
+		err := a.enrollOnce(ctx)
+		if err == nil {
+			return nil
+		}
+		a.log.Warn("sensor enrollment failed; retrying", "error", err.Error())
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(backoff):
+		}
+		backoff = min(backoff*2, time.Minute)
+	}
+}
+
+// enrollOnce enrolls and installs the credential of every target; it
+// refuses an answer for another node or one lacking a target's producer.
+// The credentials stay in memory only.
+func (a *Agent) enrollOnce(ctx context.Context) error {
+	a.enrollMu.Lock()
+	defer a.enrollMu.Unlock()
+	tok, err := os.ReadFile(a.cfg.Enrollment.TokenFile)
+	if err != nil {
+		return fmt.Errorf("projected service-account token: %w", err)
+	}
+	url := strings.TrimSuffix(a.cfg.PlatformURL, "/")
+	var res contract.SensorEnrollResult
+	req := contract.SensorEnrollRequest{Binding: a.cfg.Enrollment.Binding, Token: strings.TrimSpace(string(tok))}
+	if err := apiclient.New(url, "", a.transport).Do(ctx, "POST", "/v1/sensor-enrollment", req, &res); err != nil {
+		return fmt.Errorf("enrollment through %s: %w", a.cfg.Enrollment.Binding, err)
+	}
+	if res.NodeUID != a.nodeUID {
+		return fmt.Errorf("enrollment answered for node %s, this agent runs on %s", res.NodeUID, a.nodeUID)
+	}
+	tokens := map[string]string{}
+	for _, c := range res.Credentials {
+		tokens[c.Target+"/"+c.Producer] = c.Token
+	}
+	for _, t := range a.targets {
+		if tokens[t.cfg.Target+"/"+t.producer] == "" {
+			return fmt.Errorf("enrollment issued no credential for target %s producer %s (is the installation applied?)", t.cfg.Target, t.producer)
+		}
+	}
+	for _, t := range a.targets {
+		t.client.Store(apiclient.New(url, tokens[t.cfg.Target+"/"+t.producer], a.transport))
+	}
+	a.enrolledAt = a.clock()
+	a.log.Info("sensor enrolled", "binding", res.Binding, "node", res.NodeName, "pod", res.PodUID, "credentials", len(res.Credentials))
+	return nil
+}
+
+// reenroll enrolls again after the platform refused a credential, at most
+// once every 10 seconds.
+func (a *Agent) reenroll(ctx context.Context) {
+	if a.cfg.Enrollment == nil {
+		return
+	}
+	a.enrollMu.Lock()
+	recent := !a.enrolledAt.IsZero() && a.clock().Sub(a.enrolledAt) < 10*time.Second
+	a.enrollMu.Unlock()
+	if recent {
+		return
+	}
+	if err := a.enrollOnce(ctx); err != nil {
+		a.log.Warn("sensor re-enrollment failed", "error", err.Error())
 	}
 }
 

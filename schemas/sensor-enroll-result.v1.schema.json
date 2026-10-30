@@ -1,0 +1,90 @@
+{
+  "$defs": {
+    "SensorCredential": {
+      "additionalProperties": false,
+      "properties": {
+        "principal_id": {
+          "pattern": "^pr_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "producer": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        },
+        "target": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        },
+        "token": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "principal_id",
+        "producer",
+        "target",
+        "token"
+      ],
+      "type": "object"
+    },
+    "SensorEnrollResult": {
+      "additionalProperties": false,
+      "properties": {
+        "binding": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        },
+        "cluster": {
+          "pattern": "^kc_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "credentials": {
+          "items": {
+            "$ref": "#/$defs/SensorCredential"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "type": "array"
+        },
+        "format": {
+          "enum": [
+            "drost.sentry.sensor-enroll-result.v1"
+          ],
+          "type": "string"
+        },
+        "node_name": {
+          "pattern": "^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$",
+          "type": "string"
+        },
+        "node_uid": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "notice": {
+          "maxLength": 256,
+          "type": "string"
+        },
+        "pod_uid": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "binding",
+        "cluster",
+        "credentials",
+        "format",
+        "node_name",
+        "node_uid",
+        "notice",
+        "pod_uid"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:drost:sentry:schema:sensor-enroll-result.v1",
+  "$ref": "#/$defs/SensorEnrollResult",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

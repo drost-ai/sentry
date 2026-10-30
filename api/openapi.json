@@ -5374,6 +5374,65 @@
         ],
         "type": "object"
       },
+      "JWK": {
+        "additionalProperties": false,
+        "properties": {
+          "alg": {
+            "enum": [
+              "RS256",
+              "ES256"
+            ],
+            "type": "string"
+          },
+          "crv": {
+            "enum": [
+              "P-256"
+            ],
+            "type": "string"
+          },
+          "e": {
+            "maxLength": 16,
+            "pattern": "^[A-Za-z0-9_-]*$",
+            "type": "string"
+          },
+          "kid": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "kty": {
+            "enum": [
+              "RSA",
+              "EC"
+            ],
+            "type": "string"
+          },
+          "n": {
+            "maxLength": 1400,
+            "pattern": "^[A-Za-z0-9_-]*$",
+            "type": "string"
+          },
+          "use": {
+            "enum": [
+              "sig"
+            ],
+            "type": "string"
+          },
+          "x": {
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9_-]*$",
+            "type": "string"
+          },
+          "y": {
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9_-]*$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kty"
+        ],
+        "type": "object"
+      },
       "LabeledImpact": {
         "additionalProperties": false,
         "properties": {
@@ -8606,6 +8665,229 @@
         ],
         "type": "object"
       },
+      "SensorCredential": {
+        "additionalProperties": false,
+        "properties": {
+          "principal_id": {
+            "pattern": "^pr_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "producer": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "target": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "token": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "principal_id",
+          "producer",
+          "target",
+          "token"
+        ],
+        "type": "object"
+      },
+      "SensorEnrollRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "binding": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "service_account_token": {
+            "maxLength": 16384,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "binding",
+          "service_account_token"
+        ],
+        "type": "object"
+      },
+      "SensorEnrollResult": {
+        "additionalProperties": false,
+        "properties": {
+          "binding": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "cluster": {
+            "pattern": "^kc_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "credentials": {
+            "items": {
+              "$ref": "#/components/schemas/SensorCredential"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "type": "array"
+          },
+          "format": {
+            "enum": [
+              "drost.sentry.sensor-enroll-result.v1"
+            ],
+            "type": "string"
+          },
+          "node_name": {
+            "pattern": "^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$",
+            "type": "string"
+          },
+          "node_uid": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "notice": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "pod_uid": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "binding",
+          "cluster",
+          "credentials",
+          "format",
+          "node_name",
+          "node_uid",
+          "notice",
+          "pod_uid"
+        ],
+        "type": "object"
+      },
+      "SensorEnrollment": {
+        "additionalProperties": false,
+        "properties": {
+          "audience": {
+            "enum": [
+              "drost-sentry"
+            ],
+            "type": "string"
+          },
+          "binding": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "cluster": {
+            "pattern": "^kc_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "drost.sentry.sensor-enrollment.v1"
+            ],
+            "type": "string"
+          },
+          "issuer": {
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          },
+          "keys": {
+            "items": {
+              "$ref": "#/components/schemas/JWK"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "type": "array"
+          },
+          "namespace": {
+            "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "service_account": {
+            "pattern": "^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "audience",
+          "binding",
+          "cluster",
+          "format",
+          "issuer",
+          "keys",
+          "namespace",
+          "revision",
+          "service_account",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "SensorEnrollmentList": {
+        "additionalProperties": false,
+        "properties": {
+          "enrollments": {
+            "items": {
+              "$ref": "#/components/schemas/SensorEnrollment"
+            },
+            "maxItems": 1000,
+            "type": "array"
+          }
+        },
+        "required": [
+          "enrollments"
+        ],
+        "type": "object"
+      },
+      "SensorEnrollmentRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "cluster": {
+            "pattern": "^kc_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "issuer": {
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          },
+          "keys": {
+            "items": {
+              "$ref": "#/components/schemas/JWK"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "type": "array"
+          },
+          "namespace": {
+            "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+            "type": "string"
+          },
+          "service_account": {
+            "pattern": "^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cluster",
+          "issuer",
+          "keys",
+          "namespace",
+          "service_account"
+        ],
+        "type": "object"
+      },
       "SensorGapInfo": {
         "additionalProperties": false,
         "properties": {
@@ -9071,6 +9353,10 @@
             "format": "date-time",
             "type": "string"
           },
+          "enrollment": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
           "format": {
             "enum": [
               "drost.sentry.sensor-source.v1"
@@ -9230,6 +9516,10 @@
         "properties": {
           "cluster": {
             "pattern": "^kc_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "enrollment": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
             "type": "string"
           },
           "kinds": {
@@ -13134,6 +13424,312 @@
           }
         ],
         "summary": "Stop authorizing new actions on a target",
+        "tags": [
+          "admin"
+        ],
+        "x-sentry-roles": [
+          "admin"
+        ]
+      }
+    },
+    "/v1/admin/sensor-enrollments": {
+      "get": {
+        "operationId": "listSensorEnrollments",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SensorEnrollmentList"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Registered enrollment bindings",
+        "tags": [
+          "admin"
+        ],
+        "x-sentry-roles": [
+          "admin"
+        ]
+      }
+    },
+    "/v1/admin/sensor-enrollments/{binding}": {
+      "delete": {
+        "operationId": "deleteSensorEnrollment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "binding",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Remove an enrollment binding: its node agents can no longer enroll (credentials already issued stay until their sources are retired or rotated)",
+        "tags": [
+          "admin"
+        ],
+        "x-sentry-roles": [
+          "admin"
+        ]
+      },
+      "put": {
+        "operationId": "putSensorEnrollment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "binding",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SensorEnrollmentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SensorEnrollment"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request",
+              "schema_violation"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Register how one installation's node agents enroll: the cluster, its service-account issuer and public keys, and the agents' service account",
         "tags": [
           "admin"
         ],
@@ -19421,6 +20017,132 @@
         "x-sentry-roles": [
           "custodian"
         ]
+      }
+    },
+    "/v1/sensor-enrollment": {
+      "post": {
+        "operationId": "enrollSensor",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SensorEnrollRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SensorEnrollResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request",
+              "schema_violation"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role"
+            ]
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict",
+            "x-error-codes": [
+              "conflict"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [],
+        "summary": "A node agent exchanges its pod's projected service-account token (audience drost-sentry, bound to the pod and naming its node) for the credentials of its own node's sources; each enrollment rotates them",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-credential": "service_account_token",
+        "x-sentry-roles": []
       }
     },
     "/v1/sensor-producer/epochs": {

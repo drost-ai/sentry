@@ -19,6 +19,7 @@ import (
 
 	"github.com/drost-ai/sentry/internal/apiclient"
 	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/satoken/satokentest"
 	"github.com/drost-ai/sentry/internal/sensor/agent"
 	"github.com/drost-ai/sentry/internal/testenv"
 )
@@ -35,6 +36,32 @@ type fakeAPI struct {
 	// kubeSystemUID names the cluster incarnation (a default when empty);
 	// changing it is another cluster behind the same context.
 	kubeSystemUID string
+	// issuer signs the cluster's service-account tokens (created on first
+	// use).
+	issuer *satokentest.Issuer
+}
+
+// saIssuer is the fake cluster's service-account token issuer.
+func (f *fakeAPI) saIssuer() *satokentest.Issuer {
+	if f.issuer == nil {
+		f.issuer = satokentest.NewRSA("https://kubernetes.default.svc.cluster.local", "fake-sa-key")
+	}
+	return f.issuer
+}
+
+// projectedToken is the token the kubelet projects into a node agent pod
+// on node (by name) of the fake cluster.
+func (f *fakeAPI) projectedToken(namespace, node string, podUID string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	uid := ""
+	for i, n := range f.nodes {
+		if n == node {
+			uid = fmt.Sprintf("%d0000000-0000-4000-8000-000000000000", i)
+		}
+	}
+	pod := satokentest.Pod{Namespace: namespace, ServiceAccount: "sentry-sensor", PodName: "sentry-sensor-" + node, PodUID: podUID, NodeName: node, NodeUID: uid}
+	return f.saIssuer().Token(pod, contract.SensorEnrollmentAudience, time.Now().Add(-time.Minute), 10*time.Minute, nil)
 }
 
 func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -46,6 +73,10 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	p := r.URL.Path
 	switch {
+	case r.Method == "GET" && p == "/.well-known/openid-configuration":
+		fmt.Fprintf(w, `{"issuer":%q,"jwks_uri":"https://kubernetes.default.svc/openid/v1/jwks"}`, f.saIssuer().URL)
+	case r.Method == "GET" && p == "/openid/v1/jwks":
+		json.NewEncoder(w).Encode(map[string]any{"keys": []contract.JWK{f.saIssuer().JWK()}})
 	case r.Method == "GET" && p == "/version":
 		fmt.Fprint(w, `{"gitVersion":"v1.36.4"}`)
 	case r.Method == "GET" && p == "/api/v1/namespaces/kube-system":
@@ -274,11 +305,21 @@ func TestSensorLifecycle(t *testing.T) {
 	if err != nil || !rep.OK {
 		t.Fatalf("apply: %v %v", err, rep)
 	}
-	tokens := api.objs["/api/v1/namespaces/e05-sentry-sensor/secrets/sentry-sensor-tokens"]["data"].(map[string]any)
+	// No node credential is distributed: node agents enroll. Only the audit
+	// agent's own credential is in a Secret, mounted by it alone.
+	if _, ok := api.objs["/api/v1/namespaces/e05-sentry-sensor/secrets/sentry-sensor-tokens"]; ok {
+		t.Fatal("a Secret of node credentials was created")
+	}
 	audit := api.objs["/api/v1/namespaces/e05-sentry-sensor/secrets/sentry-sensor-audit-token"]["data"].(map[string]any)
 	key := api.objs["/api/v1/namespaces/e05-sentry-sensor/secrets/sentry-sensor-spool-key"]["data"].(map[string]any)["spool.key"]
-	if len(tokens) != 2 || len(audit) != 1 || key == nil {
-		t.Fatalf("secrets: %d node tokens, %d audit tokens, key %v", len(tokens), len(audit), key != nil)
+	if len(audit) != 1 || key == nil {
+		t.Fatalf("secrets: %d audit tokens, key %v", len(audit), key != nil)
+	}
+	var enrollments contract.SensorEnrollmentList
+	env.AdminClient().Do(ctx, "GET", "/v1/admin/sensor-enrollments", nil, &enrollments)
+	if len(enrollments.Enrollments) != 1 || enrollments.Enrollments[0].Binding != "e05-qual" || enrollments.Enrollments[0].Issuer != api.saIssuer().URL ||
+		enrollments.Enrollments[0].ServiceAccount != "sentry-sensor" || enrollments.Enrollments[0].Namespace != "e05-sentry-sensor" {
+		t.Fatalf("enrollment: %+v", enrollments)
 	}
 	stData, _ := os.ReadFile(p.Path(p.StateFile))
 	info, _ := os.Stat(p.Path(p.StateFile))
@@ -305,15 +346,30 @@ func TestSensorLifecycle(t *testing.T) {
 		}
 	}
 	st0, _ := LoadState(p)
-	nodeTokens := api.objs["/api/v1/namespaces/e05-sentry-sensor/secrets/sentry-sensor-tokens"]["data"].(map[string]any)
+	// Each node's agent enrolls with its pod's projected token and receives
+	// its own node's credential only.
+	nodeTokens := map[string]string{}
+	enroll := func(node, podUID string) {
+		t.Helper()
+		var res contract.SensorEnrollResult
+		if err := apiclient.New(env.PlatformURL(), "", nil).Do(ctx, "POST", "/v1/sensor-enrollment",
+			contract.SensorEnrollRequest{Binding: "e05-qual", Token: api.projectedToken("e05-sentry-sensor", node, podUID)}, &res); err != nil {
+			t.Fatalf("enroll %s: %v", node, err)
+		}
+		if len(res.Credentials) != 1 || res.NodeName != node {
+			t.Fatalf("node %s received %+v", node, res.Credentials)
+		}
+		nodeTokens[res.Credentials[0].Producer] = res.Credentials[0].Token
+	}
+	enroll("node-a", "a0000000-0000-4000-8000-00000000000a")
+	enroll("node-b", "b0000000-0000-4000-8000-00000000000b")
 	// Each producer numbers its records contiguously, as an agent does: a
 	// skipped sequence is a stated loss.
 	seqs := map[string]uint64{}
 	heartbeat := func(src Source, probeAt time.Time) {
 		t.Helper()
 		seqs[src.Producer]++
-		raw, _ := base64.StdEncoding.DecodeString(nodeTokens["token-"+src.Producer].(string))
-		c := apiclient.New(env.PlatformURL(), string(raw), nil)
+		c := apiclient.New(env.PlatformURL(), nodeTokens[src.Producer], nil)
 		epoch := "epochabcdefghijklm"
 		c.Do(ctx, "POST", "/v1/sensor-producer/epochs", contract.ProducerEpochRequest{Epoch: epoch}, nil)
 		now := time.Now().UTC()
@@ -382,24 +438,41 @@ func TestSensorLifecycle(t *testing.T) {
 	if _, err := Apply(ctx, p, k, again); err != nil {
 		t.Fatal(err)
 	}
-	tokens2 := api.objs["/api/v1/namespaces/e05-sentry-sensor/secrets/sentry-sensor-tokens"]["data"].(map[string]any)
+	audit2 := api.objs["/api/v1/namespaces/e05-sentry-sensor/secrets/sentry-sensor-audit-token"]["data"].(map[string]any)
 	key2 := api.objs["/api/v1/namespaces/e05-sentry-sensor/secrets/sentry-sensor-spool-key"]["data"].(map[string]any)["spool.key"]
-	if fmt.Sprint(tokens2) != fmt.Sprint(tokens) || key2 != key {
+	if fmt.Sprint(audit2) != fmt.Sprint(audit) || key2 != key {
 		t.Fatal("a re-apply replaced credentials or the spool key")
 	}
+	for producer, tok := range nodeTokens {
+		if err := apiclient.New(env.PlatformURL(), tok, nil).Do(ctx, "GET", "/v1/whoami", nil, nil); err != nil {
+			t.Fatalf("a re-apply invalidated the enrolled credential of %s", producer)
+		}
+	}
 
-	// Rotation: new tokens in the Secret, the old ones refused, the agents
-	// rolled, the plan's fields untouched.
-	oldToken, _ := base64.StdEncoding.DecodeString(tokens2[firstKey(tokens2)].(string))
+	// Rotation: a new audit token in its Secret, the old one refused, the
+	// agents rolled (the node agents' re-enrollment rotates theirs), the
+	// plan's fields untouched.
+	oldToken, _ := base64.StdEncoding.DecodeString(audit2[firstKey(audit2)].(string))
 	if rot, err := Rotate(ctx, p, k); err != nil || !rot.OK {
 		t.Fatalf("rotate: %v %v", err, rot)
 	}
-	tokens3 := api.objs["/api/v1/namespaces/e05-sentry-sensor/secrets/sentry-sensor-tokens"]["data"].(map[string]any)
-	if fmt.Sprint(tokens3) == fmt.Sprint(tokens2) || len(tokens3) != 2 {
-		t.Fatal("rotation did not replace the tokens")
+	audit3 := api.objs["/api/v1/namespaces/e05-sentry-sensor/secrets/sentry-sensor-audit-token"]["data"].(map[string]any)
+	if fmt.Sprint(audit3) == fmt.Sprint(audit2) || len(audit3) != 1 {
+		t.Fatal("rotation did not replace the audit token")
 	}
 	if err := apiclient.New(env.PlatformURL(), string(oldToken), nil).Do(ctx, "GET", "/v1/whoami", nil, nil); err == nil {
 		t.Fatal("a rotated-out token still authenticates")
+	}
+	before := map[string]string{}
+	for k, v := range nodeTokens {
+		before[k] = v
+	}
+	enroll("node-a", "a1000000-0000-4000-8000-00000000000a") // the rolled agent's new pod
+	for producer, tok := range before {
+		works := apiclient.New(env.PlatformURL(), tok, nil).Do(ctx, "GET", "/v1/whoami", nil, nil) == nil
+		if (nodeTokens[producer] != tok) == works {
+			t.Fatalf("after the new pod enrolled, the old credential of %s works: %v", producer, works)
+		}
 	}
 	dsAfter := fmt.Sprint(api.objs["/apis/apps/v1/namespaces/e05-sentry-sensor/daemonsets/sentry-sensor"])
 	if !strings.Contains(dsAfter, "credentials-rotated-at") || !strings.Contains(dsAfter, img1) {
@@ -482,6 +555,55 @@ func TestSensorLifecycle(t *testing.T) {
 		if pr.Role == contract.RoleSensor && pr.Status != "revoked" {
 			t.Fatalf("sensor credential %s still active", pr.Name)
 		}
+	}
+	env.AdminClient().Do(ctx, "GET", "/v1/admin/sensor-enrollments", nil, &enrollments)
+	if len(enrollments.Enrollments) != 0 {
+		t.Fatalf("the enrollment outlived the removal: %+v", enrollments)
+	}
+}
+
+// The node agent holds no credential: its DaemonSet mounts no token
+// Secret, only a projected service-account token for the platform's
+// audience, and its configuration enrolls instead of naming token files.
+func TestRenderedNodeAgentHoldsNoCredential(t *testing.T) {
+	p := &Profile{Format: ProfileFormat, Installation: "e05-qual", Namespace: "e05-sentry-sensor", dir: t.TempDir()}
+	p.Platform.URL = "https://10.89.0.1:28490"
+	p.Image.Reference, p.Image.PullPolicy = "e05-sentry-sensor@sha256:"+strings.Repeat("1", 64), "Never"
+	p.Tetragon.Version, p.Tetragon.ExportDir, p.Tetragon.MetricsPort = "v1.7.1", "/var/run/cilium/tetragon", 2112
+	p.Targets = append(p.Targets, struct {
+		Target             string   `json:"target"`
+		Namespaces         []string `json:"namespaces"`
+		Planes             []string `json:"planes"`
+		AuditNamespaces    []string `json:"audit_namespaces,omitempty"`
+		AuditClusterScoped bool     `json:"audit_cluster_scoped,omitempty"`
+	}{Target: "e05-app", Namespaces: []string{"e05-app-a"}, Planes: []string{"process", "inventory"}})
+	var ds, cm map[string]any
+	for _, o := range render(p, renderInput{PlatformInstallation: "e05-qual", Cluster: "kc_" + strings.Repeat("0", 32)}) {
+		switch o.Kind {
+		case "DaemonSet":
+			ds = o.Body
+		case "ConfigMap":
+			cm = o.Body
+		}
+	}
+	spec := ds["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
+	projected := false
+	for _, v := range spec["volumes"].([]map[string]any) {
+		if sec, ok := v["secret"].(map[string]any); ok && sec["secretName"] != secretSpoolKey {
+			t.Fatalf("the node agent mounts Secret %v", sec["secretName"])
+		}
+		if pr, ok := v["projected"].(map[string]any); ok {
+			sat := pr["sources"].([]map[string]any)[0]["serviceAccountToken"].(map[string]any)
+			projected = sat["audience"] == contract.SensorEnrollmentAudience && sat["expirationSeconds"] == 600
+		}
+	}
+	if !projected {
+		t.Fatal("no projected token for the platform's audience")
+	}
+	var cfg agentConfig
+	json.Unmarshal([]byte(cm["data"].(map[string]any)["agent.json"].(string)), &cfg)
+	if cfg.Enrollment == nil || cfg.Enrollment.Binding != "e05-qual" || cfg.Targets[0].TokenFile != "" {
+		t.Fatalf("agent configuration: enrollment %+v, token file %q", cfg.Enrollment, cfg.Targets[0].TokenFile)
 	}
 }
 

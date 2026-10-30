@@ -19,7 +19,11 @@ func ReferenceMarkdown() string {
 		if r.Unavailable {
 			status = "501 (unavailable)"
 		}
-		fmt.Fprintf(&b, "| %s | `%s` | %s | %s | %s |\n", r.Method, r.Path, strings.Join(r.Roles, ", "), status, r.Summary)
+		roles := strings.Join(r.Roles, ", ")
+		if r.Credential != "" {
+			roles = "(" + strings.ReplaceAll(r.Credential, "_", " ") + ")"
+		}
+		fmt.Fprintf(&b, "| %s | `%s` | %s | %s | %s |\n", r.Method, r.Path, roles, status, r.Summary)
 	}
 	b.WriteString("\n## Error codes\n\nEvery error response is `{\"error\": {\"code\", \"message\", \"request_id\", \"violations\"?, \"details\"?}}`.\n\n| Code | HTTP status |\n| --- | --- |\n")
 	codes := AllErrorCodes()

@@ -300,15 +300,18 @@ type SensorObservationPage struct {
 // and the record kinds it may submit. A sensor principal can submit only
 // within its registration; registration is an operator (admin) act.
 type SensorSource struct {
-	Format    string    `json:"format" schema:"enum=drost.sentry.sensor-source.v1"`
-	Target    string    `json:"target" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
-	Producer  string    `json:"producer" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
-	Cluster   string    `json:"cluster" schema:"pattern=^kc_[0-9a-f]{32}$"`
-	NodeUID   string    `json:"node_uid,omitempty" schema:"pattern=^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"`
-	NodeName  string    `json:"node_name,omitempty" schema:"pattern=^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$"`
-	Kinds     []string  `json:"kinds" schema:"minItems=1;maxItems=10;itemPattern=^(process_exec|process_exit|file_access|socket_event|log_fragment|log_record|k8s_audit|inventory_revision|sensor_gap|sensor_heartbeat)$"`
-	Planes    []string  `json:"planes" schema:"minItems=1;maxItems=6;itemPattern=^(process|file|flow|log|audit|inventory)$"`
-	CreatedAt time.Time `json:"created_at"`
+	Format   string   `json:"format" schema:"enum=drost.sentry.sensor-source.v1"`
+	Target   string   `json:"target" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	Producer string   `json:"producer" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	Cluster  string   `json:"cluster" schema:"pattern=^kc_[0-9a-f]{32}$"`
+	NodeUID  string   `json:"node_uid,omitempty" schema:"pattern=^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"`
+	NodeName string   `json:"node_name,omitempty" schema:"pattern=^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$"`
+	Kinds    []string `json:"kinds" schema:"minItems=1;maxItems=10;itemPattern=^(process_exec|process_exit|file_access|socket_event|log_fragment|log_record|k8s_audit|inventory_revision|sensor_gap|sensor_heartbeat)$"`
+	Planes   []string `json:"planes" schema:"minItems=1;maxItems=6;itemPattern=^(process|file|flow|log|audit|inventory)$"`
+	// Enrollment names the binding a node source's agent enrolls through
+	// (its credential is then issued only to a pod on its node).
+	Enrollment string    `json:"enrollment,omitempty" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	CreatedAt  time.Time `json:"created_at"`
 	// RetiredAt: the source no longer submits (its producer was replaced
 	// or removed); its records stay, new ones are refused, and coverage no
 	// longer lists it.
@@ -336,12 +339,18 @@ type SensorSourceRequest struct {
 	NodeUID  string   `json:"node_uid,omitempty" schema:"pattern=^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"`
 	NodeName string   `json:"node_name,omitempty" schema:"pattern=^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$"`
 	Kinds    []string `json:"kinds" schema:"minItems=1;maxItems=10;itemPattern=^(process_exec|process_exit|file_access|socket_event|log_fragment|log_record|k8s_audit|inventory_revision|sensor_gap|sensor_heartbeat)$"`
+	// Enrollment, for a node source, names the enrollment binding its
+	// agent enrolls through instead of holding a distributed credential.
+	Enrollment string `json:"enrollment,omitempty" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
 }
 
 // Validate checks that the kinds form a coherent source: node planes need
 // a node, audit needs none, and every plane the source reports on is one it
 // submits records for.
 func (r *SensorSourceRequest) Validate() error {
+	if r.Enrollment != "" && r.NodeUID == "" {
+		return errors.New("only a node source enrolls (enrollment needs node_uid)")
+	}
 	planes := r.Planes()
 	if len(planes) == 0 {
 		return errors.New("a source submits records of at least one plane")

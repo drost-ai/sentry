@@ -172,8 +172,13 @@ func TestRouteTableConsistency(t *testing.T) {
 			t.Errorf("duplicate endpoint %s", key)
 		}
 		endpoints[key] = true
-		if !strings.HasPrefix(r.Path, "/v1/") || len(r.Roles) == 0 || r.Status == 0 || r.Summary == "" {
+		// A route is called by roles with a bearer token, or (sensor
+		// enrollment) with its own credential in the body: one or the other.
+		if !strings.HasPrefix(r.Path, "/v1/") || (len(r.Roles) == 0) == (r.Credential == "") || r.Status == 0 || r.Summary == "" {
 			t.Errorf("route %s is incomplete", r.ID)
+		}
+		if r.Credential != "" && r.Credential != CredentialServiceAccountToken {
+			t.Errorf("route %s has unknown credential %q", r.ID, r.Credential)
 		}
 		for _, p := range PathParams(r.Path) {
 			if _, ok := pathParamSchemas[p]; !ok {

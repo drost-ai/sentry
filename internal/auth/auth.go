@@ -271,6 +271,50 @@ func (a *Service) RotatePrincipal(admin contract.Principal, principalID string) 
 	return issued, err
 }
 
+// RotateSensorCredentials rotates, inside tx, the active sensor principal
+// bound to each source (sensor enrollment) and returns the new tokens; the
+// previous tokens stop working in the same transaction. Sources without
+// an active sensor principal are returned in missing.
+func (a *Service) RotateSensorCredentials(tx *store.Tx, sources []contract.SensorSource) (creds []contract.SensorCredential, missing []string, err error) {
+	byBinding := map[string]principalRecord{}
+	err = tx.ForEach(bucketPrincipals, "", "", func(_ string, raw []byte) error {
+		var rec principalRecord
+		if err := json.Unmarshal(raw, &rec); err != nil {
+			return err
+		}
+		if rec.Status == "active" && rec.Role == contract.RoleSensor {
+			byBinding[rec.Target+"\x00"+rec.Producer] = rec
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	now := a.s.Now()
+	for _, src := range sources {
+		rec, ok := byBinding[src.Target+"\x00"+src.Producer]
+		if !ok {
+			missing = append(missing, src.Target+"/"+src.Producer)
+			continue
+		}
+		token, digest := NewToken(rec.Role)
+		if err := tx.Delete(bucketTokenIndex, rec.TokenSHA256); err != nil {
+			return nil, nil, err
+		}
+		rec.TokenSHA256, rec.TokenHint = digest, hint(token)
+		rec.Credential++
+		rec.RotatedAt = &now
+		if err := tx.Put(bucketPrincipals, rec.PrincipalID, rec); err != nil {
+			return nil, nil, err
+		}
+		if err := tx.PutRaw(bucketTokenIndex, digest, []byte(rec.PrincipalID)); err != nil {
+			return nil, nil, err
+		}
+		creds = append(creds, contract.SensorCredential{Target: src.Target, Producer: src.Producer, PrincipalID: rec.PrincipalID, Token: token})
+	}
+	return creds, missing, nil
+}
+
 // RevokePrincipal revokes a principal and removes its token. onRevoke, when
 // set, runs in the same transaction (the action service revalidates the
 // principal's active controls there).

@@ -118,6 +118,17 @@ drostctl sensor remove   -profile sensor.json -confirm
   object the state recorded (another UID), or when it carries this
   installation's labels (`app.kubernetes.io/managed-by=drostctl`,
   `drost.ai/installation=<installation>`) but the state never recorded it.
+- **enrollment.** Node agents never receive a credential from drostctl.
+  Apply registers an enrollment binding named after the installation with
+  the cluster's service-account issuer and keys (read by discover from the
+  API server's `/.well-known/openid-configuration` and `/openid/v1/jwks`;
+  a key rotation by the cluster shows up as plan drift, and applying the
+  new plan registers the new keys) and the node agents' service account.
+  Each node agent exchanges its pod's projected token for its own node's
+  credentials (see the contract, section 6). Kubernetes 1.30 or later is
+  required (projected tokens name their node). Installations applied
+  before enrollment recorded a Secret of every node's tokens; the next
+  apply deletes it.
 - **apply** recomputes the plan and refuses any difference from the
   reviewed digest (drift: a node joined, a policy changed, the profile
   changed, an object was created, replaced or deleted since the review).
@@ -150,12 +161,13 @@ drostctl sensor remove   -profile sensor.json -confirm
   the change, …).
 - **rotate** checks that every recorded credential is its source's sensor
   principal and that the recorded Secrets and workloads are still the
-  recorded objects before anything changes, then issues new sensor
-  credentials, replaces the tokens in the Secrets and rolls the agents (a
-  pod-template stamp under its own field manager), each write conditioned
-  on the recorded UID. Old tokens stop working at once; records sealed
-  meanwhile wait in the agents' encrypted spools and are delivered after
-  the roll.
+  recorded objects before anything changes, then issues a new audit-agent
+  credential into its Secret and rolls the agents (a pod-template stamp
+  under its own field manager), each write conditioned on the recorded
+  UID. Node agents hold no credential file: each new pod enrolls, which
+  rotates its node's credentials. Old tokens stop working at once; records
+  sealed meanwhile wait in the agents' encrypted spools and are delivered
+  after the roll.
 - **upgrade** is a new image digest in the profile: plan, review, apply.
   The DaemonSet rolls one node at a time; producers, spools and
   checkpoints are kept, so delivery resumes where it stopped.
@@ -194,7 +206,7 @@ The node agent (DaemonSet, every selected node incl. control-plane nodes):
 | Host paths | Tetragon export directory (read-only); `pod_log_root` (read-only, when the log plane is on); `/var/lib/drost-sentry/sensor-<installation>` (its spool and checkpoints) |
 | Process | user 0 (the export and container logs are root-owned `0600`/`0640`), all capabilities dropped, no privilege escalation, read-only root file system, `RuntimeDefault` seccomp, no host network or PID namespace |
 | Network | the platform URL (TLS, verified against `platform.ca_file`); Tetragon's metrics on the node's IP |
-| Secrets | its own sensor tokens and spool key (mode `0400`) |
+| Credentials | none on disk or in a Secret: it enrolls with a projected service-account token (audience `drost-sentry`, 10-minute lifetime, renewed by the kubelet) and holds its own node's sensor credentials in memory; the spool key Secret (mode `0400`) |
 | Resources | requests 50m CPU / 64 MiB, limits 500m / 256 MiB, `GOMEMLIMIT` 200 MiB; spool quota 256 MiB under the state directory. Memory scales with the node's running containers in bound namespaces (a finished container's log is released once read) |
 
 The audit agent (one replica on the API server's node): RBAC `get` the

@@ -57,12 +57,14 @@ var PublishedSchemas = map[string]any{
 	"preservation-job.v1.schema.json":       PreservationJob{},
 	"backup-manifest.v1.schema.json":        BackupManifest{},
 	// E05 sensor evidence.
-	"sensor-record.v1.schema.json":       SensorRecord{},
-	"sensor-batch.v1.schema.json":        SensorBatch{},
-	"sensor-observation.v1.schema.json":  SensorObservation{},
-	"sensor-raw-evidence.v1.schema.json": SensorRawEvidence{},
-	"sensor-source.v1.schema.json":       SensorSource{},
-	"sensor-coverage.v1.schema.json":     SensorCoverage{},
+	"sensor-record.v1.schema.json":        SensorRecord{},
+	"sensor-batch.v1.schema.json":         SensorBatch{},
+	"sensor-observation.v1.schema.json":   SensorObservation{},
+	"sensor-raw-evidence.v1.schema.json":  SensorRawEvidence{},
+	"sensor-source.v1.schema.json":        SensorSource{},
+	"sensor-coverage.v1.schema.json":      SensorCoverage{},
+	"sensor-enrollment.v1.schema.json":    SensorEnrollment{},
+	"sensor-enroll-result.v1.schema.json": SensorEnrollResult{},
 }
 
 // StandaloneSchema returns the published schema document for a file name.
@@ -79,6 +81,7 @@ var pathParamSchemas = map[string]schema.Schema{
 	"principal_id":   {"type": "string", "pattern": PrincipalIDPattern},
 	"grant_id":       {"type": "string", "pattern": GrantIDPattern},
 	"target":         {"type": "string", "pattern": NamePattern},
+	"binding":        {"type": "string", "pattern": NamePattern},
 	"epoch":          {"type": "string", "pattern": EpochPattern},
 	"sequence":       {"type": "integer", "minimum": 1},
 	"part":           {"type": "string", "enum": []any{PartRequestBody, PartResponseBody, PartUpgradeClient, PartUpgradeServer}},
@@ -126,6 +129,12 @@ func OpenAPI(version string) schema.Schema {
 			"tags":           []any{plane(route.Path)},
 			"security":       []any{schema.Schema{"bearerToken": []any{}}},
 			"x-sentry-roles": stringsToAny(route.Roles),
+		}
+		if route.Credential != "" {
+			// Authenticated by a credential in the request body, not a
+			// bearer token.
+			op["security"] = []any{}
+			op["x-sentry-credential"] = route.Credential
 		}
 		var params []any
 		for _, name := range PathParams(route.Path) {

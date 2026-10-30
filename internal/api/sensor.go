@@ -25,6 +25,10 @@ func (s *Server) RegisterSensor() {
 	s.Handle("registerSensorSource", s.registerSensorSource)
 	s.Handle("listSensorSources", s.listSensorSources)
 	s.Handle("retireSensorSource", s.retireSensorSource)
+	s.Handle("putSensorEnrollment", s.putSensorEnrollment)
+	s.Handle("listSensorEnrollments", s.listSensorEnrollments)
+	s.Handle("deleteSensorEnrollment", s.deleteSensorEnrollment)
+	s.Handle("enrollSensor", s.enrollSensor)
 }
 
 // scopedSensorObservation loads a sensor observation and hides it unless
@@ -213,8 +217,17 @@ func (s *Server) registerSensorSource(c *Call) (any, error) {
 		return nil, err
 	}
 	src := contract.SensorSource{Format: contract.FormatSensorSource, Target: req.Target, Producer: req.Producer, Cluster: req.Cluster,
-		NodeUID: req.NodeUID, NodeName: req.NodeName, Kinds: req.Kinds, Planes: req.Planes(), CreatedAt: s.opts.Store.Now()}
+		NodeUID: req.NodeUID, NodeName: req.NodeName, Kinds: req.Kinds, Planes: req.Planes(), Enrollment: req.Enrollment, CreatedAt: s.opts.Store.Now()}
 	err := s.opts.Store.Update(func(tx *store.Tx) error {
+		if req.Enrollment != "" {
+			b, err := tx.SensorEnrollment(req.Enrollment)
+			if err != nil {
+				return err
+			}
+			if b == nil || b.Cluster != req.Cluster {
+				return contract.Errorf(contract.ErrConflict, "enrollment %s is not registered for cluster %s", req.Enrollment, req.Cluster)
+			}
+		}
 		existing, err := tx.SensorSource(req.Target, req.Producer)
 		if err != nil {
 			return err
@@ -223,7 +236,7 @@ func (s *Server) registerSensorSource(c *Call) (any, error) {
 			if existing.RetiredAt != nil {
 				return contract.Errorf(contract.ErrConflict, "sensor source %s was retired; register a new producer name", req.Producer)
 			}
-			if existing.Cluster != src.Cluster || existing.NodeUID != src.NodeUID || !sameSet(existing.Kinds, src.Kinds) {
+			if existing.Cluster != src.Cluster || existing.NodeUID != src.NodeUID || existing.Enrollment != src.Enrollment || !sameSet(existing.Kinds, src.Kinds) {
 				return contract.Errorf(contract.ErrConflict, "sensor source %s is registered with different bounds; register a new producer name", req.Producer)
 			}
 			src = *existing

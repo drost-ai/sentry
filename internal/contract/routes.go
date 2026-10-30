@@ -17,6 +17,10 @@ type Route struct {
 	Unavailable bool   // documented route that fails with capability_unavailable
 	RawBody     string // media type of a streamed (non-JSON) body, request or response
 	RawResponse bool   // response is a raw byte stream
+	// Credential is how the caller authenticates when it is not a bearer
+	// token (CredentialServiceAccountToken: the handler verifies a
+	// service-account token in the body; Roles is empty).
+	Credential string
 }
 
 // QueryParamDoc documents a query string parameter.
@@ -131,6 +135,10 @@ var Routes = []Route{
 	{ID: "getSensorCoverage", Method: "GET", Path: "/v1/sensor/coverage", Roles: publicRoles, Summary: "Per-node, per-plane sensor coverage of a target with recent history", Response: SensorCoverage{}, Status: 200,
 		Query: []QueryParamDoc{{Name: "target", Description: "Target in scope", Type: "string", Required: true}}, Errors: errs(ErrInvalidRequest, ErrTargetOutOfScope, ErrNoGrant)},
 	{ID: "registerSensorSource", Method: "POST", Path: "/v1/admin/sensor-sources", Roles: adminRoles, Summary: "Register a sensor source: the target, cluster incarnation, node and record kinds a sensor producer may submit", Request: SensorSourceRequest{}, Response: SensorSource{}, Status: 200, Errors: errs(ErrSchemaViolation, ErrConflict, ErrNotFound)},
+	{ID: "putSensorEnrollment", Method: "PUT", Path: "/v1/admin/sensor-enrollments/{binding}", Roles: adminRoles, Summary: "Register how one installation's node agents enroll: the cluster, its service-account issuer and public keys, and the agents' service account", Request: SensorEnrollmentRequest{}, Response: SensorEnrollment{}, Status: 200, Errors: errs(ErrSchemaViolation, ErrInvalidRequest)},
+	{ID: "listSensorEnrollments", Method: "GET", Path: "/v1/admin/sensor-enrollments", Roles: adminRoles, Summary: "Registered enrollment bindings", Response: SensorEnrollmentList{}, Status: 200, Errors: errs()},
+	{ID: "deleteSensorEnrollment", Method: "DELETE", Path: "/v1/admin/sensor-enrollments/{binding}", Roles: adminRoles, Summary: "Remove an enrollment binding: its node agents can no longer enroll (credentials already issued stay until their sources are retired or rotated)", Status: 204, Errors: errs(ErrNotFound)},
+	{ID: "enrollSensor", Method: "POST", Path: "/v1/sensor-enrollment", Credential: CredentialServiceAccountToken, Summary: "A node agent exchanges its pod's projected service-account token (audience drost-sentry, bound to the pod and naming its node) for the credentials of its own node's sources; each enrollment rotates them", Request: SensorEnrollRequest{}, Response: SensorEnrollResult{}, Status: 200, Errors: errs(ErrSchemaViolation, ErrUnauthenticated, ErrConflict)},
 	{ID: "retireSensorSource", Method: "POST", Path: "/v1/admin/sensor-sources/retire", Roles: adminRoles, Summary: "Retire a sensor source: its records stay, new ones are refused, and coverage no longer lists it", Request: SensorSourceRetireRequest{}, Response: SensorSource{}, Status: 200, Errors: errs(ErrSchemaViolation, ErrNotFound)},
 	{ID: "listSensorSources", Method: "GET", Path: "/v1/admin/sensor-sources", Roles: adminRoles, Summary: "Registered sensor sources of a target", Response: SensorSourceList{}, Status: 200,
 		Query: []QueryParamDoc{{Name: "target", Description: "Target", Type: "string", Required: true}}, Errors: errs(ErrInvalidRequest)},

@@ -348,22 +348,41 @@ func applyPlan(m *mutation, admin *apiclient.Client, pl *Plan, prevProducers []O
 	if _, err := m.put(pl.Objects[0], pl.Facts.Ownership[pl.Objects[0].Path]); err != nil {
 		return err
 	}
+	// The enrollment binding: node agents exchange their pods' projected
+	// service-account tokens, verified with the cluster issuer's keys, for
+	// their own node's credentials.
+	enrolls := false
+	for _, s := range pl.Sources {
+		enrolls = enrolls || s.Enrollment != ""
+	}
+	if enrolls {
+		if err := m.begin("register enrollment " + p.Installation); err != nil {
+			return err
+		}
+		req := contract.SensorEnrollmentRequest{Cluster: pl.Facts.Cluster, Issuer: pl.Facts.ServiceAccountIssuer, Keys: pl.Facts.ServiceAccountKeys,
+			Namespace: p.Namespace, ServiceAccount: nodeServiceAccount}
+		if err := admin.Do(ctx, "PUT", "/v1/admin/sensor-enrollments/"+p.Installation, req, nil); err != nil {
+			return fmt.Errorf("register enrollment %s: %w", p.Installation, err)
+		}
+		st.Enrollment = p.Installation
+		r.step("enrollment %s registered: node agents of service account %s/%s enroll with issuer %s", p.Installation, p.Namespace, nodeServiceAccount, pl.Facts.ServiceAccountIssuer)
+		if err := m.done(); err != nil {
+			return err
+		}
+	}
 	// Sources and credentials. A principal of the same name is reused or
 	// rotated only when it is this very source's sensor credential.
 	byName, _, err := activePrincipals(ctx, admin)
 	if err != nil {
 		return err
 	}
-	tokens := map[string]map[string]string{}
-	for _, name := range []string{secretTokens, secretAuditTokens} {
-		tokens[name] = map[string]string{}
-		if o, ok := pl.Facts.Ownership[secretPath(p, name)]; ok && o.State == OwnerOwned {
-			if tokens[name], err = secretData(ctx, k, secretPath(p, name)); err != nil {
-				return fmt.Errorf("secret %s: %w", name, err)
-			}
+	tokens := map[string]map[string]string{secretAuditTokens: {}}
+	if o, ok := pl.Facts.Ownership[secretPath(p, secretAuditTokens)]; ok && o.State == OwnerOwned {
+		if tokens[secretAuditTokens], err = secretData(ctx, k, secretPath(p, secretAuditTokens)); err != nil {
+			return fmt.Errorf("secret %s: %w", secretAuditTokens, err)
 		}
 	}
-	keep := map[string]map[string]string{secretTokens: {}, secretAuditTokens: {}}
+	keep := map[string]map[string]string{secretAuditTokens: {}}
 	for _, s := range pl.Sources {
 		// The source is recorded before it is registered, so an
 		// interruption never leaves a registration the state does not name.
@@ -373,7 +392,7 @@ func applyPlan(m *mutation, admin *apiclient.Client, pl *Plan, prevProducers []O
 		if err := m.begin("register source " + s.Target + "/" + s.Producer); err != nil {
 			return err
 		}
-		req := contract.SensorSourceRequest{Target: s.Target, Producer: s.Producer, Cluster: pl.Facts.Cluster, NodeUID: s.NodeUID, NodeName: s.NodeName, Kinds: s.Kinds}
+		req := contract.SensorSourceRequest{Target: s.Target, Producer: s.Producer, Cluster: pl.Facts.Cluster, NodeUID: s.NodeUID, NodeName: s.NodeName, Kinds: s.Kinds, Enrollment: s.Enrollment}
 		if err := admin.Do(ctx, "POST", "/v1/admin/sensor-sources", req, nil); err != nil {
 			return fmt.Errorf("register source %s: %w", s.Producer, err)
 		}
@@ -386,6 +405,16 @@ func applyPlan(m *mutation, admin *apiclient.Client, pl *Plan, prevProducers []O
 		}
 		var issued contract.IssuedCredential
 		switch {
+		case s.Enrollment != "" && exists:
+			r.step("source %s: registered for enrollment, credential kept", s.Producer)
+		case s.Enrollment != "":
+			// Created here, handed out only by enrollment to a pod on the
+			// source's node: drostctl never keeps the token.
+			if err := admin.Do(ctx, "POST", "/v1/admin/principals", contract.CreatePrincipalRequest{Name: s.Producer, Role: contract.RoleSensor, Target: s.Target, Producer: s.Producer}, &issued); err != nil {
+				return fmt.Errorf("credential %s: %w", s.Producer, err)
+			}
+			pr, issued.Token = issued.Principal, ""
+			r.step("source %s: registered for enrollment, credential created (issued to its node's agent when it enrolls)", s.Producer)
 		case exists && tokens[s.Secret][key] != "":
 			r.step("source %s: registered, credential kept", s.Producer)
 		case exists:
@@ -399,10 +428,12 @@ func applyPlan(m *mutation, admin *apiclient.Client, pl *Plan, prevProducers []O
 			}
 			r.step("source %s: registered, credential issued", s.Producer)
 		}
-		if issued.Principal.PrincipalID != "" {
-			pr, tokens[s.Secret][key] = issued.Principal, issued.Token
+		if s.Secret != "" {
+			if issued.Principal.PrincipalID != "" {
+				pr, tokens[s.Secret][key] = issued.Principal, issued.Token
+			}
+			keep[s.Secret][key] = tokens[s.Secret][key]
 		}
-		keep[s.Secret][key] = tokens[s.Secret][key]
 		st.putProducer(OwnedProducer{Source: s, PrincipalID: pr.PrincipalID})
 		if err := m.done(); err != nil {
 			return err
@@ -414,7 +445,7 @@ func applyPlan(m *mutation, admin *apiclient.Client, pl *Plan, prevProducers []O
 		owner := pl.Facts.Ownership[secretPath(p, name)]
 		var data map[string]string
 		switch name {
-		case secretTokens, secretAuditTokens:
+		case secretAuditTokens:
 			data = keep[name]
 		default:
 			data = map[string]string{}
@@ -781,6 +812,20 @@ func removeInstallation(m *mutation, admin *apiclient.Client, archive []byte) er
 			return err
 		}
 	}
+	if st.Enrollment != "" {
+		if err := m.begin("remove enrollment " + st.Enrollment); err != nil {
+			return err
+		}
+		var ae *apiclient.Error
+		if err := admin.Do(m.ctx, "DELETE", "/v1/admin/sensor-enrollments/"+st.Enrollment, nil, nil); err != nil && !(errors.As(err, &ae) && ae.Status == http.StatusNotFound) {
+			return fmt.Errorf("remove enrollment %s: %w", st.Enrollment, err)
+		}
+		r.step("enrollment %s removed: no node agent can enroll through it", st.Enrollment)
+		st.Enrollment = ""
+		if err := m.done(); err != nil {
+			return err
+		}
+	}
 	r.step("kept: all evidence on the platform; records still in the agents' spools when they stopped were not delivered (their credentials are revoked); the agents' state directories on the nodes (%s, %s-audit)",
 		strings.Replace(nodeHostDir, "%s", p.Installation, 1), strings.Replace(nodeHostDir, "%s", p.Installation, 1))
 	for _, o := range st.Objects {
@@ -847,7 +892,7 @@ func rotate(m *mutation, admin *apiclient.Client) error {
 	}
 	secrets := map[string]*OwnedObject{}
 	for _, op := range st.Producers {
-		if secrets[op.Secret] != nil {
+		if op.Secret == "" || secrets[op.Secret] != nil {
 			continue
 		}
 		rec := st.object(secretPath(p, op.Secret))
@@ -896,6 +941,9 @@ func rotate(m *mutation, admin *apiclient.Client) error {
 		tokens[name] = map[string]string{}
 	}
 	for _, op := range st.Producers {
+		if op.Secret == "" {
+			continue // enrolled: rotated when the rolled agent enrolls again
+		}
 		if err := m.begin("rotate credential " + op.Producer); err != nil {
 			return err
 		}
@@ -930,7 +978,11 @@ func rotate(m *mutation, admin *apiclient.Client) error {
 		if _, err := k.applyAs(ctx, o.Path, o.UID, patch, RotationManager); err != nil {
 			return fmt.Errorf("roll %s: %w", o.Name, err)
 		}
-		r.step("%s %s rolled to read the new credentials", o.Kind, o.Name)
+		if o.Kind == "DaemonSet" {
+			r.step("%s %s rolled: each node's new agent enrolls again, which rotates its node's credentials", o.Kind, o.Name)
+		} else {
+			r.step("%s %s rolled to read the new credentials", o.Kind, o.Name)
+		}
 		if err := m.done(); err != nil {
 			return err
 		}

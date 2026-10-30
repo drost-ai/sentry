@@ -44,13 +44,16 @@ func newFenceFixture(t *testing.T) *fenceFixture {
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "admin.token"), env.AdminToken, 0o600)
 	writeFile(t, filepath.Join(dir, "verify.token"), env.Tokens["reader"], 0o600)
+	writeFile(t, filepath.Join(dir, "audit-policy.yaml"), "apiVersion: audit.k8s.io/v1\nkind: Policy\nrules:\n  - level: Metadata\n", 0o600)
 	raw := map[string]any{
 		"format": ProfileFormat, "installation": "e05-fence", "namespace": "e05-fence",
-		"kubernetes":    map[string]any{"kubeconfig": "fixture.json", "context": "fence"},
-		"platform":      map[string]any{"url": strings.Replace(env.PlatformURL(), "http://", "https://", 1), "admin_token_file": "admin.token", "verify_token_file": "verify.token"},
-		"image":         map[string]any{"reference": "example.invalid/sentry@sha256:" + strings.Repeat("1", 64), "pull_policy": "Never"},
-		"tetragon":      map[string]any{"version": "v1.7.1", "export_dir": "/var/run/cilium/tetragon", "metrics_port": 2112, "policies": map[string]string{}},
-		"targets":       []any{map[string]any{"target": "demo-web", "namespaces": []string{"e05-app-a"}, "planes": []string{"process", "inventory"}}},
+		"kubernetes": map[string]any{"kubeconfig": "fixture.json", "context": "fence"},
+		"platform":   map[string]any{"url": strings.Replace(env.PlatformURL(), "http://", "https://", 1), "admin_token_file": "admin.token", "verify_token_file": "verify.token"},
+		"image":      map[string]any{"reference": "example.invalid/sentry@sha256:" + strings.Repeat("1", 64), "pull_policy": "Never"},
+		"tetragon":   map[string]any{"version": "v1.7.1", "export_dir": "/var/run/cilium/tetragon", "metrics_port": 2112, "policies": map[string]string{}},
+		"audit": map[string]any{"log_dir": "/var/log/kubernetes/audit", "log_file": "audit.log", "policy_file": "audit-policy.yaml", "apiserver_version": "v1.36.4",
+			"node_selector": map[string]string{"node-role.kubernetes.io/control-plane": ""}},
+		"targets":       []any{map[string]any{"target": "demo-web", "namespaces": []string{"e05-app-a"}, "planes": []string{"process", "inventory", "audit"}}},
 		"node_selector": map[string]string{"e05": "on"}, "state_file": "sensor-state.json",
 	}
 	b, _ := json.Marshal(raw)
@@ -87,10 +90,11 @@ func (f *fenceFixture) obj(path string) map[string]any {
 	return f.api.objs[path]
 }
 
-// nodeToken is a node source's token as the Secret holds it.
-func (f *fenceFixture) nodeToken(t *testing.T) string {
+// secretToken is the audit source's token as its Secret holds it (node
+// agents hold no token file: they enroll).
+func (f *fenceFixture) secretToken(t *testing.T) string {
 	t.Helper()
-	data := f.obj(secretPath(f.p, secretTokens))["data"].(map[string]any)
+	data := f.obj(secretPath(f.p, secretAuditTokens))["data"].(map[string]any)
 	keys := make([]string, 0, len(data))
 	for k := range data {
 		keys = append(keys, k)
@@ -142,9 +146,9 @@ func TestSensorPlanRefusesForeignAndUnrecordedSecrets(t *testing.T) {
 func TestSensorRotateRefusesReplacedSecretBeforeRotating(t *testing.T) {
 	f := newFenceFixture(t)
 	f.apply(t)
-	token := f.nodeToken(t)
+	token := f.secretToken(t)
 	f.api.mu.Lock()
-	f.api.objs[secretPath(f.p, secretTokens)]["metadata"].(map[string]any)["uid"] = "replacement"
+	f.api.objs[secretPath(f.p, secretAuditTokens)]["metadata"].(map[string]any)["uid"] = "replacement"
 	f.api.mu.Unlock()
 	if _, err := Rotate(context.Background(), f.p, f.k); err == nil || !strings.Contains(err.Error(), "not the recorded object") {
 		t.Fatalf("rotation accepted a replaced Secret: %v", err)
@@ -230,10 +234,10 @@ func TestSensorInterruptedApplyResumes(t *testing.T) {
 		t.Fatalf("interrupted state: %v %+v", err, st)
 	}
 	ds := st.object("/apis/apps/v1/namespaces/e05-fence/daemonsets/sentry-sensor")
-	if ds == nil || !ds.OutcomeUnknown || len(st.Producers) != 2 {
+	if ds == nil || !ds.OutcomeUnknown || len(st.Producers) != 3 {
 		t.Fatalf("the interrupted step is not recorded: %+v", st)
 	}
-	token := f.nodeToken(t)
+	token := f.secretToken(t)
 	key := f.obj(secretPath(f.p, secretSpoolKey))["data"]
 	f.hook.Store(nil)
 	pl2, err := BuildPlan(ctx, f.p, f.k)
@@ -243,7 +247,7 @@ func TestSensorInterruptedApplyResumes(t *testing.T) {
 	if r, err := Apply(ctx, f.p, f.k, pl2); err != nil || !r.OK {
 		t.Fatalf("resume: %v", err)
 	}
-	if f.nodeToken(t) != token || fmt.Sprint(f.obj(secretPath(f.p, secretSpoolKey))["data"]) != fmt.Sprint(key) {
+	if f.secretToken(t) != token || fmt.Sprint(f.obj(secretPath(f.p, secretSpoolKey))["data"]) != fmt.Sprint(key) {
 		t.Fatal("resuming replaced a credential or the spool key")
 	}
 	st, _ = LoadState(f.p)
@@ -318,7 +322,7 @@ func TestSensorLifecycleCommandsAreSerialized(t *testing.T) {
 func TestSensorRemoveResumesAfterPendingDeletion(t *testing.T) {
 	f := newFenceFixture(t)
 	f.apply(t)
-	token := f.nodeToken(t)
+	token := f.secretToken(t)
 	f.intercept(func(w http.ResponseWriter, r *http.Request) bool {
 		if r.Method == "DELETE" {
 			w.WriteHeader(http.StatusAccepted)
@@ -332,7 +336,7 @@ func TestSensorRemoveResumesAfterPendingDeletion(t *testing.T) {
 		t.Fatalf("remove with pending deletions: %v", err)
 	}
 	st, _ := LoadState(f.p)
-	if st.Removed || st.Operation.Status != OpPendingDeletion || len(st.Producers) != 2 || !authenticates(token, f.env) {
+	if st.Removed || st.Operation.Status != OpPendingDeletion || len(st.Producers) != 3 || !authenticates(token, f.env) {
 		t.Fatalf("pending removal retired sources or lost its state: %+v", st.Operation)
 	}
 	// The deletions complete (finalizers done).
@@ -359,5 +363,39 @@ func TestSensorRemoveResumesAfterPendingDeletion(t *testing.T) {
 	}
 	if _, err := os.Stat(f.p.Path(f.p.StateFile)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// An installation applied before node agents enrolled recorded a Secret
+// holding every node's token: the next plan lists it under deletes and
+// apply deletes it (UID-checked) and confirms it is gone.
+func TestSensorApplyDeletesTheDistributedNodeTokens(t *testing.T) {
+	f := newFenceFixture(t)
+	f.apply(t)
+	path := secretPath(f.p, secretTokens)
+	f.api.mu.Lock()
+	f.api.objs[path] = map[string]any{"apiVersion": "v1", "kind": "Secret", "metadata": map[string]any{"name": secretTokens, "namespace": "e05-fence", "uid": "old-tokens",
+		"labels": map[string]any{"app.kubernetes.io/managed-by": "drostctl", "drost.ai/installation": "e05-fence"}}, "data": map[string]any{"token-sn-x": "c3N0X3Nuc194"}}
+	f.api.mu.Unlock()
+	st, _ := LoadState(f.p)
+	st.putObject(OwnedObject{Kind: "Secret", Namespace: "e05-fence", Name: secretTokens, Path: path, UID: "old-tokens"})
+	if err := saveState(f.p, st); err != nil {
+		t.Fatal(err)
+	}
+	pl, err := BuildPlan(context.Background(), f.p, f.k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pl.Deletes) != 1 || pl.Deletes[0].Path != path {
+		t.Fatalf("deletes %+v", pl.Deletes)
+	}
+	if r, err := Apply(context.Background(), f.p, f.k, pl); err != nil || !r.OK {
+		t.Fatalf("apply: %v", err)
+	}
+	if f.obj(path) != nil {
+		t.Fatal("the node token Secret is still there")
+	}
+	if st, _ := LoadState(f.p); st.object(path) != nil {
+		t.Fatal("the deleted Secret is still recorded")
 	}
 }

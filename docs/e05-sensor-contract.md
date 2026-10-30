@@ -204,12 +204,29 @@ are rejected with `sensor_scope_violation`. Producer and sensor names are
 exclusive per target, because they share one evidence identity space, and
 a source's bounds cannot change once registered.
 
-Node credentials are issued per node. The planned enrollment (KS-04/KS-14)
-lets a node agent exchange its pod's projected service-account token
-(audience `drost-sentry`, bound to the pod and naming its node) for the
-sensor credentials of its own node, verified against the cluster's
-service-account issuer keys registered by the operator. A node agent
-therefore never holds another node's credential.
+Node credentials are issued per node, and only to that node's agent, by
+enrollment. The operator registers an enrollment binding
+(`PUT /v1/admin/sensor-enrollments/{binding}`, admin): the cluster
+incarnation, its service-account issuer and the issuer's public keys (the
+API server's `/openid/v1/jwks`), and the node agents' service account.
+Node sources are registered with that binding. A node agent posts its
+pod's projected service-account token to `POST /v1/sensor-enrollment`
+(the only route authenticated by a credential in its body). The platform
+accepts the token only when it is signed by a registered key (RS256 or
+ES256), names the binding's issuer and the `drost-sentry` audience, is
+short-lived (at most two hours from `iat` to `exp`), belongs to the
+binding's service account and is bound to a pod and its node (the node
+claims of Kubernetes 1.30+ projected tokens). It then rotates the sensor
+credential of every active source registered for that node through the
+binding and returns them; nothing else is returned, so a node agent never
+holds another node's credential, and no credential is stored in a Secret
+or on a node. Each enrollment rotates (a replaced pod's credentials stop
+working at once), and a pod whose token was issued before the last
+enrolled pod's is refused, so a replaced pod cannot take the credentials
+back. Retiring a node's sources or deleting the binding ends enrollment;
+revoking a principal ends its credential. Enrollments and refusals are
+audited (`sensor.enroll`). The audit agent, a single cluster-scoped
+replica, keeps its own credential in a Secret only it mounts.
 
 ## 7. Coverage
 

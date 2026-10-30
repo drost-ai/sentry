@@ -1,0 +1,133 @@
+{
+  "$defs": {
+    "JWK": {
+      "additionalProperties": false,
+      "properties": {
+        "alg": {
+          "enum": [
+            "RS256",
+            "ES256"
+          ],
+          "type": "string"
+        },
+        "crv": {
+          "enum": [
+            "P-256"
+          ],
+          "type": "string"
+        },
+        "e": {
+          "maxLength": 16,
+          "pattern": "^[A-Za-z0-9_-]*$",
+          "type": "string"
+        },
+        "kid": {
+          "maxLength": 256,
+          "type": "string"
+        },
+        "kty": {
+          "enum": [
+            "RSA",
+            "EC"
+          ],
+          "type": "string"
+        },
+        "n": {
+          "maxLength": 1400,
+          "pattern": "^[A-Za-z0-9_-]*$",
+          "type": "string"
+        },
+        "use": {
+          "enum": [
+            "sig"
+          ],
+          "type": "string"
+        },
+        "x": {
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9_-]*$",
+          "type": "string"
+        },
+        "y": {
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9_-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kty"
+      ],
+      "type": "object"
+    },
+    "SensorEnrollment": {
+      "additionalProperties": false,
+      "properties": {
+        "audience": {
+          "enum": [
+            "drost-sentry"
+          ],
+          "type": "string"
+        },
+        "binding": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        },
+        "cluster": {
+          "pattern": "^kc_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "format": {
+          "enum": [
+            "drost.sentry.sensor-enrollment.v1"
+          ],
+          "type": "string"
+        },
+        "issuer": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "keys": {
+          "items": {
+            "$ref": "#/$defs/JWK"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "type": "array"
+        },
+        "namespace": {
+          "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+          "type": "string"
+        },
+        "revision": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "service_account": {
+          "pattern": "^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$",
+          "type": "string"
+        },
+        "updated_at": {
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      "required": [
+        "audience",
+        "binding",
+        "cluster",
+        "format",
+        "issuer",
+        "keys",
+        "namespace",
+        "revision",
+        "service_account",
+        "updated_at"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:drost:sentry:schema:sensor-enrollment.v1",
+  "$ref": "#/$defs/SensorEnrollment",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}
