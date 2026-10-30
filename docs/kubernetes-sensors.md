@@ -42,6 +42,17 @@ sensor tokens.
 - For audit: the API server writes a JSON audit log on a host path
   (`--audit-log-path`, `--audit-log-format=json`) under a policy you
   choose; keep a local copy of the policy for the profile.
+- The sensor image of a verified release:
+  `drost-sentry-sensor_VERSION_linux_ARCH.oci.tar` from the bundle, after
+  `drostctl release verify -dir . -policy trust-policy.json`
+  ([release artifacts](release-artifacts.md)). Push it to a registry the
+  nodes pull from (for example `skopeo copy oci-archive:… docker://…`) or
+  import it on each node (`ctr -n k8s.io images import`), and name it in
+  the profile by the image's `manifest_digest` from
+  `release-manifest.json` (`registry/drost-sentry-sensor@sha256:…`): the
+  digest the node runs is then the one the signed manifest binds. The
+  install kit (`deploy/sensor/`, the collector inventory and
+  `clients/python/`) ships in the CLI archive.
 - A Sentry platform reachable from the nodes over TLS, its admin token (to
   register sources and issue sensor credentials) and a reader or defender
   token with a grant on every target (to verify coverage).

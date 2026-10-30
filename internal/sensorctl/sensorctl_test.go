@@ -587,6 +587,9 @@ func TestRenderedNodeAgentHoldsNoCredential(t *testing.T) {
 		}
 	}
 	spec := ds["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
+	if cmd := spec["containers"].([]map[string]any)[0]["command"].([]string); len(cmd) != 1 || cmd[0] != "/sentry/sentry-sensor" {
+		t.Fatalf("the node agent does not run the release image's agent: %v", cmd)
+	}
 	projected := false
 	for _, v := range spec["volumes"].([]map[string]any) {
 		if sec, ok := v["secret"].(map[string]any); ok && sec["secretName"] != secretSpoolKey {

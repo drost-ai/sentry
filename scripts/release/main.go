@@ -1,6 +1,6 @@
 // Command release builds an installable Sentry release bundle from a
 // source checkout (E04 CP-02): static linux/amd64 and linux/arm64
-// binaries, a CLI archive and two OCI image archives per architecture, the
+// binaries, a CLI archive and three OCI image archives per architecture (runtime, edge, sensor), the
 // third-party notices of every linked module, an SPDX SBOM, and a release
 // manifest signed with the given publisher key.
 //
@@ -49,6 +49,9 @@ var (
 	cliBinaries     = []string{"drostctl", "sentry-mcp"}
 	runtimeBinaries = []string{"sentry-platform", "sentry-gateway"}
 	edgeBinaries    = []string{"sentry-frontdoor", "sentry-restoration"}
+	// sensorBinaries are the Kubernetes sensor image's (E05): the node and
+	// audit agents (drostctl sensor deploys it by digest).
+	sensorBinaries = []string{"sentry-sensor"}
 )
 
 type inventory struct {
@@ -181,7 +184,7 @@ func run() error {
 	var sbomRels []spdxRelationship
 	for _, arch := range splitList(*archs) {
 		bins := map[string][]byte{}
-		for _, b := range append(append(append([]string{}, cliBinaries...), runtimeBinaries...), edgeBinaries...) {
+		for _, b := range append(append(append(append([]string{}, cliBinaries...), runtimeBinaries...), edgeBinaries...), sensorBinaries...) {
 			outPath := filepath.Join(work, arch, b)
 			cmd := exec.Command("go", append(append([]string{"build"}, flags...), "-o", outPath, "./cmd/"+b)...)
 			cmd.Dir = root
@@ -268,7 +271,7 @@ func run() error {
 		for _, img := range []struct {
 			name string
 			bins []string
-		}{{"runtime", runtimeBinaries}, {"edge", edgeBinaries}} {
+		}{{"runtime", runtimeBinaries}, {"edge", edgeBinaries}, {"sensor", sensorBinaries}} {
 			files, cs := contents(img.bins, "sentry/")
 			imgNotices, imgMods, err := noticesFor(img.bins)
 			if err != nil {
@@ -377,8 +380,11 @@ func run() error {
 	return nil
 }
 
-// publicDocPaths are the tracked trees shipped with the CLI.
-var publicDocPaths = []string{"docs", "api", "schemas", "examples/customer-apps"}
+// publicDocPaths are the tracked trees shipped with the CLI: the public
+// documentation, API description, schemas and example applications, and
+// the Kubernetes sensor install kit (Tetragon values and the collector
+// inventory, EKS IAM documents, the conformance and journey clients).
+var publicDocPaths = []string{"docs", "api", "schemas", "examples/customer-apps", "deploy/sensor", "deploy/dependencies/collector-tetragon-v1.7.1.json", "clients/python"}
 
 // publicDocs reads the tracked files under publicDocPaths (never an
 // untracked file), in git's order.

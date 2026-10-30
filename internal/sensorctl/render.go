@@ -93,10 +93,12 @@ type Object struct {
 	Body      map[string]any `json:"body"`
 }
 
-// Paths inside the agent containers.
+// Paths inside the agent containers. sensorCommand is the agent in the
+// release's sensor image (binaries under /sentry, no entrypoint).
 const (
-	confDir  = "/etc/drost-sentry/sensor"
-	tokenDir = "/etc/drost-sentry/sensor-tokens"
+	sensorCommand = "/sentry/sentry-sensor"
+	confDir       = "/etc/drost-sentry/sensor"
+	tokenDir      = "/etc/drost-sentry/sensor-tokens"
 	// enrollDir holds the node agent's projected service-account token.
 	enrollDir = "/var/run/secrets/drost-sentry"
 	// nodeServiceAccount is the node agents' service account (the
@@ -289,7 +291,7 @@ func render(p *Profile, in renderInput) []Object {
 		podSpec := map[string]any{"serviceAccountName": "sentry-sensor", "automountServiceAccountToken": true, "hostNetwork": false, "hostPID": false,
 			"priorityClassName": "system-node-critical", "tolerations": controlPlane, "securityContext": podSec,
 			"containers": []map[string]any{{"name": "sensor", "image": p.Image.Reference, "imagePullPolicy": p.Image.PullPolicy,
-				"args": []string{"-config", confDir + "/agent.json"},
+				"command": []string{sensorCommand}, "args": []string{"-config", confDir + "/agent.json"},
 				"env": []map[string]any{
 					{"name": "NODE_NAME", "valueFrom": map[string]any{"fieldRef": map[string]any{"fieldPath": "spec.nodeName"}}},
 					{"name": "HOST_IP", "valueFrom": map[string]any{"fieldRef": map[string]any{"fieldPath": "status.hostIP"}}},
@@ -359,7 +361,7 @@ func render(p *Profile, in renderInput) []Object {
 			auditSpec := map[string]any{"serviceAccountName": "sentry-sensor-audit", "automountServiceAccountToken": true, "hostNetwork": false, "hostPID": false,
 				"nodeSelector": a.NodeSelector, "tolerations": controlPlane, "securityContext": podSec}
 			auditCtr := map[string]any{"name": "audit", "image": p.Image.Reference, "imagePullPolicy": p.Image.PullPolicy,
-				"args": []string{"-config", confDir + "/agent.json"}, "env": []map[string]any{memLimit}, "securityContext": ctrSec, "resources": resources,
+				"command": []string{sensorCommand}, "args": []string{"-config", confDir + "/agent.json"}, "env": []map[string]any{memLimit}, "securityContext": ctrSec, "resources": resources,
 				"volumeMounts": []map[string]any{
 					{"name": "audit-log", "mountPath": a.LogDir, "readOnly": true},
 					{"name": "state", "mountPath": stateDir},
