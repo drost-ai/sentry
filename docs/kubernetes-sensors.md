@@ -307,23 +307,38 @@ The adapter is exercised against a test-only CloudWatch fixture
 it is **unqualified** on AWS until the authorized EKS run (KS-18):
 `evidence.eks_audit_cloudwatch` in `/v1/capabilities` says so.
 
-The provider check for that run reads only, inside a written authorization
-naming the account, region, the designated group, a group the role must
-not read, the duration and a request cap. From a host or pod holding the
-reader role:
+The provider check for that run reads only, and only inside the owner's
+written authorization record (`drost.sentry.e05-eks-authorization.v1`,
+template [e05-eks-authorization.example.json](e05-eks-authorization.example.json)):
+the account, region and cluster, the cluster's audit group, one other
+group of the account the reader role must not read, the reader role, a
+window of at most 24 hours, the polling and overlap minutes, and request,
+rate, time and spend bounds (at most 10,000 requests, 5 per second, 120
+minutes and 20 USD), named by the owner who approved it. The runner
+refuses a record that is incomplete, out of bounds or outside its window,
+and meters **every** HTTP request it sends (CloudWatch Logs, STS, the
+credentials endpoint; retries and pagination included) before sending
+it: only the authorized hosts, reads (`FilterLogEvents` on the two
+groups, STS `GetCallerIdentity` and `AssumeRoleWithWebIdentity`) and
+bounds; a refused request is never sent. From a host or pod holding the
+reader role, with the cluster's kubeconfig:
 
 ```sh
-SENTRY_E05_EKS_REPORT=eks-audit-run.json SENTRY_E05_EKS_REGION=eu-west-1 \
-SENTRY_E05_EKS_LOG_GROUP=/aws/eks/prod-eu/cluster SENTRY_E05_EKS_NEGATIVE_GROUP=/aws/eks/other/cluster \
-SENTRY_E05_EKS_MINUTES=30 SENTRY_E05_EKS_RPS=0.5 SENTRY_E05_EKS_MAX_REQUESTS=600 \
+SENTRY_E05_EKS_AUTHORIZATION=authorization.json SENTRY_E05_EKS_REPORT=eks-audit-run.json \
+SENTRY_E05_EKS_KUBECONFIG=eks-kubeconfig.json \
   go test ./internal/sensor/cloudwatch -run TestEKSAuditProviderRun -count=1 -v
 ```
 
-It checks that the other group is refused, polls with the production
-reader (restarting it from its checkpoint halfway), re-scans the settled
-window to count events never delivered, and writes provider and receipt
-delays, request and throttle counts to the report, which is kept on
-failure too; no credential or event content is written.
+It checks that the credentials are the authorized role of the authorized
+account (`GetCallerIdentity`) before any read, that the other group is
+refused, then reads one absent ConfigMap through the API server (its
+marker: nothing is created) and polls with the production reader
+(restarting it from its checkpoint halfway). It passes only when that
+marker arrived as an audit event, and the settled re-scan (the polled
+time minus the overlap) holds the marker and no event the polling never
+delivered. Provider and receipt delays, request, throttle and spend
+counts go to the report, which is kept on failure too; no credential or
+event content is written.
 
 ## Outages and limits
 

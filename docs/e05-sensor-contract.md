@@ -133,7 +133,14 @@ rewritten.
 Source bytes are exact base64 fields of the sealed record: argv and cwd,
 non-UTF-8 binary and file paths, CRI log content, original audit lines.
 They are raw evidence (`evidence.raw_read`, audited) and never part of a
-projection. A CRI line longer than 64 KiB is carried as consecutive chunks
+projection, nor is any unkeyed digest of them: a digest of a guessable
+argument (a short password on a command line) is as revealing as the
+argument. The projection of an exec carries the argument byte count and
+`argv_fingerprint`, an HMAC-SHA-256 under the installation's fingerprint
+key (`drost.sentry.sensor-fingerprint.v1`), scoped to the target: equal
+fingerprints mean equal arguments within one target, they are not
+comparable across targets or installations, and nobody without the
+platform's key can compute one or test a guess against it. A CRI line longer than 64 KiB is carried as consecutive chunks
 of one line with a whole-line digest on the last chunk; a derived
 `log_record` cites its fragments by evidence ID and carries only their
 length and digest.
@@ -149,9 +156,13 @@ source (section 6).
 ## 4. Versioning and compatibility
 
 - Sensor records are a separate format with separate projections
-  (`sensor-observation.v1`), raw documents (`sensor-raw-evidence.v1`) and
+  (`sensor-observation.v2`), raw documents (`sensor-raw-evidence.v1`) and
   routes under `/v1/sensor/` and `/v1/sensor-producer/`. No producer-record,
   observation or query enum changes meaning.
+- `sensor-observation.v2` replaced v1 before any release: v1 projected an
+  unkeyed SHA-256 of argv (`argv_sha256`); v2 projects the keyed
+  `argv_fingerprint` instead. Projections stored by v1 no longer serve the
+  digest and carry no fingerprint.
 - Journal: `sensor.recorded`, `sensor.coverage_changed` and
   `sensor.custody_changed` are opt-in. A read without a `types` filter
   returns E01–E04 types only, so an existing client never meets a sensor

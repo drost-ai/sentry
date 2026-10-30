@@ -104,6 +104,10 @@ func ParseFilterOutput(body []byte) (*FilterOutput, error) {
 	return &out, nil
 }
 
+// ErrNotAdmitted marks a request the caller's transport refused before
+// sending it (a provider run's authorization meter): it is never retried.
+var ErrNotAdmitted = errors.New("request not admitted")
+
 // Client calls CloudWatch Logs for one region.
 type Client struct {
 	Region string
@@ -217,6 +221,9 @@ func (c *Client) FilterLogEvents(ctx context.Context, in FilterInput) (*FilterOu
 		out, err := c.call(ctx, body)
 		if err == nil {
 			return out, nil
+		}
+		if errors.Is(err, ErrNotAdmitted) {
+			return nil, err
 		}
 		last = err
 		var ae *APIError

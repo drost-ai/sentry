@@ -7169,16 +7169,16 @@
             "minimum": 0,
             "type": "integer"
           },
+          "argv_fingerprint": {
+            "pattern": "^af1_[a-z2-7]{26}$",
+            "type": "string"
+          },
           "argv_form": {
             "enum": [
               "exact_nul_separated",
               "collector_joined_lossy",
               "unavailable"
             ],
-            "type": "string"
-          },
-          "argv_sha256": {
-            "pattern": "^[0-9a-f]{64}$",
             "type": "string"
           },
           "argv_truncated": {
@@ -9010,7 +9010,7 @@
           },
           "format": {
             "enum": [
-              "drost.sentry.sensor-observation.v1"
+              "drost.sentry.sensor-observation.v2"
             ],
             "type": "string"
           },

@@ -39,6 +39,10 @@ const (
 	// PurposeArchiveWrap wraps archive payload keys (E03 local key
 	// provider; a separate key file from the platform's evidence key).
 	PurposeArchiveWrap = "drost.sentry.archive-kek.v1"
+	// PurposeFingerprint keys the comparison fingerprints of sensitive
+	// sensor values in projections (E05 argv): equal within a target,
+	// not computable without the platform's key.
+	PurposeFingerprint = "drost.sentry.sensor-fingerprint.v1"
 )
 
 // Key is a loaded 256-bit master key. Subkeys are derived on load.
@@ -132,7 +136,7 @@ func NewKey(master []byte) (*Key, error) {
 		return nil, errors.New("master key must be 32 bytes")
 	}
 	k := &Key{id: keyID(master), derived: map[string][]byte{}}
-	for _, purpose := range []string{PurposeWrap, PurposeMAC, PurposeHandle, PurposeProbe, PurposeActivation, PurposeArchiveWrap} {
+	for _, purpose := range []string{PurposeWrap, PurposeMAC, PurposeHandle, PurposeProbe, PurposeActivation, PurposeArchiveWrap, PurposeFingerprint} {
 		sub, err := hkdf.Key(sha256.New, master, nil, purpose, 32)
 		if err != nil {
 			return nil, err

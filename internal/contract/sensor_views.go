@@ -1,8 +1,10 @@
 package contract
 
 import (
+	"crypto/hmac"
 	"crypto/sha256"
-	"encoding/hex"
+	"encoding/base32"
+	"encoding/binary"
 	"errors"
 	"path"
 	"strings"
@@ -15,20 +17,26 @@ import (
 // argument bytes the source delivered, in which form, and a digest so two
 // records can be compared without disclosing them.
 type ProcessSummary struct {
-	ExecID        string   `json:"exec_id" schema:"maxLength=128"`
-	ParentExecID  string   `json:"parent_exec_id,omitempty" schema:"maxLength=128"`
-	PID           uint32   `json:"pid"`
-	ParentPID     uint32   `json:"parent_pid,omitempty"`
-	Binary        string   `json:"binary,omitempty" schema:"maxLength=4096"`
-	BinaryName    string   `json:"binary_name,omitempty" schema:"maxLength=255"`
-	Acquisition   string   `json:"acquisition,omitempty" schema:"enum=kernel_event|procfs_scan"`
-	UID           *uint32  `json:"uid,omitempty"`
-	ArgvForm      string   `json:"argv_form,omitempty" schema:"enum=exact_nul_separated|collector_joined_lossy|unavailable"`
-	ArgvBytes     int      `json:"argv_bytes" schema:"min=0"`
-	ArgvTruncated bool     `json:"argv_truncated"`
-	ArgvSHA256    string   `json:"argv_sha256,omitempty" schema:"pattern=^[0-9a-f]{64}$"`
-	RuntimeHelper bool     `json:"runtime_helper"`
-	Flags         []string `json:"flags,omitempty" schema:"maxItems=16;itemPattern=^[A-Za-z]{1,32}$"`
+	ExecID        string  `json:"exec_id" schema:"maxLength=128"`
+	ParentExecID  string  `json:"parent_exec_id,omitempty" schema:"maxLength=128"`
+	PID           uint32  `json:"pid"`
+	ParentPID     uint32  `json:"parent_pid,omitempty"`
+	Binary        string  `json:"binary,omitempty" schema:"maxLength=4096"`
+	BinaryName    string  `json:"binary_name,omitempty" schema:"maxLength=255"`
+	Acquisition   string  `json:"acquisition,omitempty" schema:"enum=kernel_event|procfs_scan"`
+	UID           *uint32 `json:"uid,omitempty"`
+	ArgvForm      string  `json:"argv_form,omitempty" schema:"enum=exact_nul_separated|collector_joined_lossy|unavailable"`
+	ArgvBytes     int     `json:"argv_bytes" schema:"min=0"`
+	ArgvTruncated bool    `json:"argv_truncated"`
+	// ArgvFingerprint is a keyed fingerprint of the exact argv bytes:
+	// equal fingerprints mean equal arguments within one target; it is not
+	// comparable across targets or installations and cannot be computed
+	// (or a guessed argument checked) without the platform's key. The
+	// argv itself stays in audited raw custody. Projections of records
+	// committed before observation v2 carry none.
+	ArgvFingerprint string   `json:"argv_fingerprint,omitempty" schema:"pattern=^af1_[a-z2-7]{26}$"`
+	RuntimeHelper   bool     `json:"runtime_helper"`
+	Flags           []string `json:"flags,omitempty" schema:"maxItems=16;itemPattern=^[A-Za-z]{1,32}$"`
 	// Exit fields (process_exit).
 	Status       *int32 `json:"status,omitempty"`
 	Signal       string `json:"signal,omitempty" schema:"maxLength=24"`
@@ -88,7 +96,7 @@ type AuditSummary struct {
 // SensorObservation is the projected view of one committed sensor record,
 // safe for any principal holding projected read on the target.
 type SensorObservation struct {
-	Format       string           `json:"format" schema:"enum=drost.sentry.sensor-observation.v1"`
+	Format       string           `json:"format" schema:"enum=drost.sentry.sensor-observation.v2"`
 	EvidenceID   string           `json:"evidence_id" schema:"pattern=^ev1_[0-9a-f]{32}$"`
 	Identity     EvidenceIdentity `json:"identity"`
 	Kind         string           `json:"kind" schema:"enum=process_exec|process_exit|file_access|socket_event|log_fragment|log_record|k8s_audit|inventory_revision|sensor_gap|sensor_heartbeat"`
@@ -144,13 +152,23 @@ const (
 	UncertainProviderDelivery = "provider_delivery_delayed_best_effort"
 )
 
-func sha256Hex(b []byte) string {
-	s := sha256.Sum256(b)
-	return hex.EncodeToString(s[:])
-}
-
 // ProjectSensor derives the safe projection of a validated sensor record.
 // The store fills durability and the journal sequence.
+// ArgvFingerprint computes ProcessSummary.ArgvFingerprint with the
+// installation's fingerprint key, scoped to target.
+func ArgvFingerprint(key []byte, target string, argv []byte) string {
+	m := hmac.New(sha256.New, key)
+	for _, part := range [][]byte{[]byte("drost.sentry.argv-fingerprint.v1"), []byte(target), argv} {
+		var n [4]byte
+		binary.BigEndian.PutUint32(n[:], uint32(len(part)))
+		m.Write(n[:])
+		m.Write(part)
+	}
+	return "af1_" + strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(m.Sum(nil)[:16]))
+}
+
+// ProjectSensor projects a sensor record. It holds no secret: keyed
+// fields (ArgvFingerprint) are set by the store, which holds the key.
 func ProjectSensor(r *SensorRecord, evidenceID string) SensorObservation {
 	o := SensorObservation{
 		Format: FormatSensorObservation, EvidenceID: evidenceID, Identity: r.Identity, Kind: r.Kind, Plane: r.Plane(),
@@ -179,9 +197,6 @@ func ProjectSensor(r *SensorRecord, evidenceID string) SensorObservation {
 		}
 		if e.Parent != nil {
 			s.ParentExecID, s.ParentPID = e.Parent.ExecID, e.Parent.PID
-		}
-		if len(e.Argv) > 0 {
-			s.ArgvSHA256 = sha256Hex(e.Argv)
 		}
 		if e.ArgvForm == ArgvJoinedLossy {
 			unc = append(unc, UncertainArgvLossy)

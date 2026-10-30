@@ -42,11 +42,12 @@ type Server struct {
 	repeat    map[string]int
 	requests  []cloudwatch.FilterInput
 	group     string
+	denied    map[string]bool
 }
 
 // New starts a fixture serving one log group.
 func New(group string, clock func() time.Time) *Server {
-	s := &Server{Clock: clock, group: group, repeat: map[string]int{}}
+	s := &Server{Clock: clock, group: group, repeat: map[string]int{}, denied: map[string]bool{}}
 	s.Server = httptest.NewServer(http.HandlerFunc(s.serve))
 	return s
 }
@@ -66,6 +67,10 @@ func (s *Server) Deny(on bool) { s.mu.Lock(); s.deny = on; s.mu.Unlock() }
 
 // EmptyPages makes every page preceded by n empty pages with a token.
 func (s *Server) EmptyPages(n int) { s.mu.Lock(); s.emptyEach = n; s.mu.Unlock() }
+
+// DenyGroup answers requests for group with AccessDeniedException (a
+// role scoped to other groups).
+func (s *Server) DenyGroup(group string) { s.mu.Lock(); s.denied[group] = true; s.mu.Unlock() }
 
 // Repeat makes the service return the event with this ID n extra times.
 func (s *Server) Repeat(id string, n int) { s.mu.Lock(); s.repeat[id] = n; s.mu.Unlock() }
@@ -108,7 +113,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	s.requests = append(s.requests, in)
 	switch {
-	case s.deny:
+	case s.deny || s.denied[in.LogGroupName]:
 		fail(w, 400, "AccessDeniedException", "not authorized to perform logs:FilterLogEvents on this log group")
 		return
 	case s.throttle > 0:

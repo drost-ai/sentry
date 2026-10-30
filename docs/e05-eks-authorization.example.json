@@ -1,0 +1,19 @@
+{
+  "format": "drost.sentry.e05-eks-authorization.v1",
+  "account_id": "TO AUTHORIZE (12 digits)",
+  "region": "TO AUTHORIZE (e.g. us-west-2)",
+  "cluster_name": "TO AUTHORIZE (the EKS cluster whose audit logging to CloudWatch is on)",
+  "log_group": "/aws/eks/<cluster_name>/cluster",
+  "negative_log_group": "TO AUTHORIZE (a log group of the same account the reader role must not read)",
+  "reader_role_arn": "TO AUTHORIZE (arn:aws:iam::<account_id>:role/<reader role from deploy/sensor/iam>)",
+  "window_start": "TO AUTHORIZE (RFC 3339 with offset)",
+  "window_end": "TO AUTHORIZE (at most 24 hours after window_start)",
+  "poll_minutes": 20,
+  "overlap_minutes": 10,
+  "max_minutes": 30,
+  "max_requests": 1500,
+  "max_requests_per_second": 1,
+  "spend_ceiling_usd": 1,
+  "price_per_request_usd": 0.0001,
+  "approved_by": "TO AUTHORIZE (the account owner, named)"
+}

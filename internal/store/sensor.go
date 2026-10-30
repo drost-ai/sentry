@@ -335,6 +335,9 @@ func (t *Tx) commitSensorRecord(b ProducerBinding, rec *contract.SensorRecord, h
 	}
 	now := s.clock()
 	obs := contract.ProjectSensor(rec, p.evidenceID)
+	if rec.Exec != nil && len(rec.Exec.Argv) > 0 && obs.Process != nil {
+		obs.Process.ArgvFingerprint = contract.ArgvFingerprint(s.key.Subkey(seal.PurposeFingerprint), rec.Identity.Target, rec.Exec.Argv)
+	}
 	// A record beyond its epoch's next sequence follows records this
 	// platform does not hold: rejected ones, or ones acknowledged in a
 	// history a restore rolled back. The record says so (the producer

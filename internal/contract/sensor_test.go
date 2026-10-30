@@ -2,7 +2,10 @@ package contract
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -153,8 +156,14 @@ func TestSensorProjectionDisclosesNoSourceBytes(t *testing.T) {
 	if bytes.Contains(out, []byte(secret)) {
 		t.Fatalf("projection disclosed argument bytes: %s", out)
 	}
-	if obs.Process.ArgvBytes != len(r.Exec.Argv) || obs.Process.ArgvSHA256 == "" || !strings.Contains(strings.Join(obs.Uncertainties, ","), UncertainArgvLossy) {
+	if obs.Process.ArgvBytes != len(r.Exec.Argv) || !strings.Contains(strings.Join(obs.Uncertainties, ","), UncertainArgvLossy) {
 		t.Fatalf("projection lost the argument accounting: %+v", obs.Process)
+	}
+	// No digest of the arguments either: an unkeyed digest of a guessable
+	// secret is as good as the secret (the store adds a keyed fingerprint).
+	sum := sha256.Sum256(r.Exec.Argv)
+	if bytes.Contains(out, []byte(hex.EncodeToString(sum[:]))) || obs.Process.ArgvFingerprint != "" {
+		t.Fatalf("projection carries a digest of the arguments: %+v", obs.Process)
 	}
 	a := sensorBase(SensorAudit)
 	a.Workload = nil
@@ -269,4 +278,28 @@ func FuzzDecodeSensorRecord(f *testing.F) {
 			t.Fatalf("an accepted record does not re-decode: %v", err)
 		}
 	})
+}
+
+// The argv fingerprint is keyed and scoped to a target: equal arguments
+// match within one target only, and nobody without the key can compute it
+// (or check a guessed argument against it).
+func TestArgvFingerprintIsKeyedAndScoped(t *testing.T) {
+	key, other := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32)
+	argv := []byte("--password=hunter2")
+	fp := ArgvFingerprint(key, "shop", argv)
+	sum := sha256.Sum256(argv)
+	switch {
+	case !regexp.MustCompile(`^af1_[a-z2-7]{26}$`).MatchString(fp):
+		t.Fatalf("format %q", fp)
+	case fp != ArgvFingerprint(key, "shop", append([]byte(nil), argv...)):
+		t.Fatal("equal arguments differ within a target")
+	case fp == ArgvFingerprint(key, "blog", argv):
+		t.Fatal("fingerprints are comparable across targets")
+	case fp == ArgvFingerprint(other, "shop", argv):
+		t.Fatal("the fingerprint does not depend on the key")
+	case fp == ArgvFingerprint(key, "shop", []byte("--password=hunter3")):
+		t.Fatal("different arguments share a fingerprint")
+	case strings.Contains(fp, hex.EncodeToString(sum[:])[:16]):
+		t.Fatal("the fingerprint exposes the unkeyed digest")
+	}
 }

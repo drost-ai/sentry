@@ -20,7 +20,7 @@ import (
 const (
 	FormatSensorRecord      = "drost.sentry.sensor-record.v1"
 	FormatSensorBatch       = "drost.sentry.sensor-batch.v1"
-	FormatSensorObservation = "drost.sentry.sensor-observation.v1"
+	FormatSensorObservation = "drost.sentry.sensor-observation.v2"
 	FormatSensorRawEvidence = "drost.sentry.sensor-raw-evidence.v1"
 	FormatSensorSource      = "drost.sentry.sensor-source.v1"
 	FormatSensorCoverage    = "drost.sentry.sensor-coverage.v1"
