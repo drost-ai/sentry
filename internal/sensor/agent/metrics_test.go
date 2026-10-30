@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -160,5 +161,80 @@ process_start_time_seconds %g
 	}
 	if n := a.observeCollector(sample(2, 5, 5, 5), t0.Add(120*time.Second)); len(n) != 0 {
 		t.Fatalf("the restarted collector's totals were stated: %+v", n)
+	}
+}
+
+// A collector that restarted while no agent watched it (killed while the
+// agents were replaced, or a node reboot) is a restart gap all the same:
+// the collector the previous agent last saw is a spool cursor, committed
+// with the heartbeats. Its span runs from when that collector was last
+// seen to when the new one started.
+func TestCollectorRestartAcrossAgentRestarts(t *testing.T) {
+	dir := t.TempDir()
+	key := filepath.Join(dir, "spool.key")
+	if _, err := seal.GenerateKeyFile(key, "sensor-spool"); err != nil {
+		t.Fatal(err)
+	}
+	sp, err := spool.Open(spool.Options{Dir: filepath.Join(dir, "spool"), KeyFile: key, Installation: "inst", Producers: map[string]string{"demo": "sns-a"}, MaxBytes: 1 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sp.Close()
+	agent := func() *Agent {
+		a := &Agent{cfg: &Config{Tetragon: &TetragonConfig{}}, sp: sp, stats: map[string]*planeStats{}, sourceState: map[string]string{}, sourceWhy: map[string]string{}}
+		for _, p := range contract.SensorPlanes {
+			a.stats[p] = &planeStats{}
+		}
+		return a
+	}
+	sample := func(start time.Time) LossSample {
+		return parseLoss(strings.NewReader(fmt.Sprintf("process_start_time_seconds %.6f\n", float64(start.UnixMicro())/1e6)), nil)
+	}
+	persist := func(a *Agent) {
+		t.Helper()
+		if _, err := sp.Commit(nil, map[string][]byte{collectorCursor: a.collectorCursorValue()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t0 := time.Date(2026, 10, 30, 21, 30, 0, 0, time.UTC)
+	first := t0.Add(-7 * time.Hour)
+	a := agent()
+	if a.collectorCursorValue() != nil {
+		t.Fatal("a cursor before any sample")
+	}
+	a.observeCollector(sample(first), t0)
+	a.observeCollector(sample(first), t0.Add(5*time.Second))
+	persist(a)
+	// The agent is replaced; the collector kept running: no gap.
+	b := agent()
+	if n := b.observeCollector(sample(first), t0.Add(30*time.Second)); len(n) != 0 {
+		t.Fatalf("a running collector stated as restarted: %+v", n)
+	}
+	persist(b)
+	// The agent is replaced again and the collector restarted meanwhile.
+	restarted := t0.Add(62 * time.Second)
+	c := agent()
+	notes := c.observeCollector(sample(restarted), t0.Add(90*time.Second))
+	if len(notes) != 3 {
+		t.Fatalf("restart while no agent watched: %+v", notes)
+	}
+	for _, g := range notes {
+		if g.reason != contract.GapCollectorRestart || g.known || !g.first.Equal(t0.Add(30*time.Second)) || !g.last.Equal(restarted) {
+			t.Fatalf("note %+v", g)
+		}
+	}
+	if n := c.observeCollector(sample(restarted), t0.Add(95*time.Second)); len(n) != 0 {
+		t.Fatalf("stated twice: %+v", n)
+	}
+	// A restart the agent watches spans its last sample to the new start.
+	again := t0.Add(150 * time.Second)
+	notes = c.observeCollector(sample(again), t0.Add(160*time.Second))
+	if len(notes) != 3 || !notes[0].first.Equal(t0.Add(95*time.Second)) || !notes[0].last.Equal(again) {
+		t.Fatalf("watched restart %+v", notes)
+	}
+	persist(c)
+	var mark collectorMark
+	if err := json.Unmarshal(sp.Cursor(collectorCursor), &mark); err != nil || !mark.SeenAt.Equal(t0.Add(160*time.Second)) || time.Unix(0, int64(mark.StartTime*1e9)).Sub(again).Abs() > time.Millisecond {
+		t.Fatalf("cursor %+v %v", mark, err)
 	}
 }

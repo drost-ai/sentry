@@ -76,6 +76,12 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == "GET" && p == "/.well-known/openid-configuration":
 		fmt.Fprintf(w, `{"issuer":%q,"jwks_uri":"https://kubernetes.default.svc/openid/v1/jwks"}`, f.saIssuer().URL)
 	case r.Method == "GET" && p == "/openid/v1/jwks":
+		// As the API server: the key set only as application/jwk-set+json.
+		if !strings.Contains(r.Header.Get("Accept"), "application/jwk-set+json") {
+			w.WriteHeader(406)
+			fmt.Fprint(w, `{"reason":"NotAcceptable","message":"Available representations: application/jwk-set+json"}`)
+			return
+		}
 		json.NewEncoder(w).Encode(map[string]any{"keys": []contract.JWK{f.saIssuer().JWK()}})
 	case r.Method == "GET" && p == "/version":
 		fmt.Fprint(w, `{"gitVersion":"v1.36.4"}`)

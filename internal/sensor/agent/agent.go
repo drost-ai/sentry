@@ -69,6 +69,7 @@ type Agent struct {
 	stats         map[string]*planeStats
 	collector     LossSample              // last collector loss sample
 	collectorBase LossSample              // first sample in this counter epoch
+	collectorSeen time.Time               // when the collector was last sampled
 	collectorLost map[string]uint64       // since the agent's counter epoch, by plane ("" every plane)
 	policyDown    map[string]policyOutage // plane -> its observation policy is not loaded
 	// unassociated accumulates events the collector could not associate
@@ -667,7 +668,11 @@ func (a *Agent) heartbeats(ctx context.Context) {
 		for _, t := range a.targets {
 			recs = append(recs, a.heartbeat(t, now))
 		}
-		a.commit(ctx, recs, spool.Changes{})
+		var ch spool.Changes
+		if mark := a.collectorCursorValue(); mark != nil {
+			ch.Cursors = map[string][]byte{collectorCursor: mark}
+		}
+		a.commit(ctx, recs, ch)
 		select {
 		case <-ctx.Done():
 			return
@@ -1094,6 +1099,48 @@ func (a *Agent) scrapeCollector(ctx context.Context) {
 // unassociatedEvery bounds how often unassociated events are stated.
 const unassociatedEvery = 30 * time.Second
 
+// collectorCursor is the spool cursor naming the collector the agent last
+// saw: a restart of the collector while no agent watched it (both
+// restarted together in a rollout, a collector killed while the agent was
+// replaced, a node reboot) is a gap all the same.
+const collectorCursor = "tetragon-collector"
+
+type collectorMark struct {
+	StartTime float64   `json:"start_time"`
+	SeenAt    time.Time `json:"seen_at"`
+}
+
+// collectorCursorValue is the collector cursor as of the last sample, nil
+// before one; it is committed with the heartbeats, so a restart gap and
+// the cursor that ends it are sealed together.
+func (a *Agent) collectorCursorValue() []byte {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.collectorBase.OK || a.collectorSeen.IsZero() {
+		return nil
+	}
+	raw, _ := json.Marshal(collectorMark{StartTime: a.collector.StartTime, SeenAt: a.collectorSeen.UTC()})
+	return raw
+}
+
+// restartGaps states a collector restart on the kernel planes: its events
+// from when the previous collector was last seen until the new one started
+// (or now, when its start is not within that span) are unknown.
+func restartGaps(seen time.Time, start float64, now time.Time, detail string) []gapNote {
+	first, last := seen, now
+	if first.IsZero() || first.After(now) {
+		first = now
+	}
+	if st := time.Unix(0, int64(start*1e9)); st.After(first) && st.Before(now) {
+		last = st
+	}
+	var notes []gapNote
+	for _, p := range []string{contract.PlaneProcess, contract.PlaneFile, contract.PlaneFlow} {
+		notes = append(notes, gapNote{plane: p, reason: contract.GapCollectorRestart, first: first, last: last, detail: detail})
+	}
+	return notes
+}
+
 // observeCollector folds one collector metrics sample into the agent's
 // account and returns the gaps it establishes: a collector restart, policy
 // outages and events the collector could not associate with a pod.
@@ -1112,14 +1159,26 @@ func (a *Agent) observeCollector(s LossSample, now time.Time) []gapNote {
 		}
 		return nil
 	case a.collectorBase.OK && s.StartTime != a.collectorBase.StartTime:
-		a.collectorBase, a.collector = s, s
-		for _, p := range kernel {
-			notes = append(notes, gapNote{plane: p, reason: contract.GapCollectorRestart, first: now, last: now, detail: "the collector restarted: events during its restart are unknown"})
-		}
+		notes = restartGaps(a.collectorSeen, s.StartTime, now, "the collector restarted: events during its restart are unknown")
+		a.collectorBase, a.collector, a.collectorSeen = s, s, now
 	default:
 		if !a.collectorBase.OK {
 			a.collectorBase = s
+			// The collector the node's previous agent last saw. Found live
+			// (KS-19): Tetragon was killed on every node while the agents
+			// were replaced, and the new agents' first samples were the
+			// restarted collectors, so no restart was stated.
+			var prev collectorMark
+			if a.sp != nil {
+				if raw := a.sp.Cursor(collectorCursor); raw != nil {
+					json.Unmarshal(raw, &prev)
+				}
+			}
+			if !prev.SeenAt.IsZero() && prev.StartTime != s.StartTime {
+				notes = restartGaps(prev.SeenAt, s.StartTime, now, "the collector restarted while no agent watched it: events from when it was last seen until it started again are unknown")
+			}
 		}
+		a.collectorSeen = now
 		if s.Lost > a.collector.Lost {
 			lost := map[string]uint64{}
 			for k, v := range s.ByPlane {

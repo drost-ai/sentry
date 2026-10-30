@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"sort"
@@ -74,6 +75,24 @@ type Facts struct {
 type Owner struct {
 	State string `json:"state"`
 	UID   string `json:"uid,omitempty"`
+}
+
+// UnmarshalJSON also reads a v1 plan's ownership, a bare state string
+// (absent, owned or foreign, without a UID): states written by earlier
+// drostctl versions embed such plans.
+func (o *Owner) UnmarshalJSON(data []byte) error {
+	var state string
+	if json.Unmarshal(data, &state) == nil {
+		*o = Owner{State: state}
+		return nil
+	}
+	type owner Owner
+	var v owner
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	*o = Owner(v)
+	return nil
 }
 
 // Ownership states.
@@ -235,7 +254,9 @@ func Discover(ctx context.Context, p *Profile, k *Kube) (*Facts, error) {
 	var jwks struct {
 		Keys []contract.JWK `json:"keys"`
 	}
-	if err := k.Get(ctx, "/openid/v1/jwks", &jwks); err != nil {
+	// The API server serves the key set only as application/jwk-set+json
+	// (application/json is refused with 406).
+	if err := k.doAccept(ctx, http.MethodGet, "/openid/v1/jwks", "", "application/jwk-set+json", nil, &jwks); err != nil {
 		return nil, fmt.Errorf("service-account issuer keys: %w", err)
 	}
 	if oidc.Issuer == "" || len(jwks.Keys) == 0 {

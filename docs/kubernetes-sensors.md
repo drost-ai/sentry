@@ -373,6 +373,31 @@ the plane shows `degraded: local spool full: source paused (backlog)` while
 paused. Larger export and log retention, or a larger spool quota, extend how
 long an outage can last without loss.
 
+A collector restart is a gap: the agent states `collector_restart` on the
+process, file and flow planes, from when it last saw the previous Tetragon
+until the new one started. That holds when the agent was restarted at the
+same time (a rollout, a node reboot): the collector it last saw is kept in
+its spool. After a restart Tetragon may not associate events of processes
+that were already running with their pods; its export drops them, which
+the agent states as `enrichment_failed` gaps of unknown size. On the kind
+fixtures (KS-19), after Tetragon restarted while the agents were being
+replaced, two nodes' file and flow planes stayed `degraded: no probe
+verified since the change` (the probes come from the agent's own running
+process; process probes, which are new executions, still arrived), and
+`drostctl sensor rotate`, which restarts the agents, cleared it. Re-run
+`drostctl sensor verify` after any Tetragon restart.
+
+Tetragon's memory grows with the node's process churn until its process
+cache (`processCacheSize`, 65,536 entries) is full: it evicts exited
+processes only then. On the kind fixtures, where each Tetragon sees every
+process of the shared host kernel, the cache held about 61,000 entries
+after seven hours with a ~340 MB heap, and with Go's default GC headroom
+Tetragon reached its 1 GiB limit and was killed on all three nodes of one
+cluster at once (the kernel's OOM kill; nested kind reported it to the
+kubelet as `Error`, exit 137). The pinned values set `GOMEMLIMIT=768MiB`
+under that limit; keep the limit, `GOMEMLIMIT` and the cache size sized
+together.
+
 Node sensors write many more records than HTTP capture: at that envelope
 (~750 sensor records/s) a catalog grows tens of gigabytes an hour, so the
 catalog backend is part of the supported profile:

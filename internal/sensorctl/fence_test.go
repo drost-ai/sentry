@@ -399,3 +399,35 @@ func TestSensorApplyDeletesTheDistributedNodeTokens(t *testing.T) {
 		t.Fatal("the deleted Secret is still recorded")
 	}
 }
+
+// A state written by drostctl before v2 (its plans' ownership as bare
+// strings, no operation record) loads, and the next plan adopts the
+// objects it recorded.
+func TestSensorV1StateLoads(t *testing.T) {
+	f := newFenceFixture(t)
+	f.apply(t)
+	st, _ := LoadState(f.p)
+	var objs []map[string]any
+	for _, o := range st.Objects {
+		objs = append(objs, map[string]any{"kind": o.Kind, "namespace": o.Namespace, "name": o.Name, "path": o.Path, "uid": o.UID})
+	}
+	var producers []map[string]any
+	for _, op := range st.Producers {
+		producers = append(producers, map[string]any{"target": op.Target, "producer": op.Producer, "node_uid": op.NodeUID, "node_name": op.NodeName, "kinds": op.Kinds, "secret": op.Secret, "principal_id": op.PrincipalID})
+	}
+	v1plan := map[string]any{"format": "drost.sentry.sensor-plan.v1", "installation": "e05-fence", "facts": map[string]any{"cluster": st.Cluster,
+		"ownership": map[string]string{"/api/v1/namespaces/e05-fence": "owned", "/api/v1/namespaces/e05-fence/configmaps/sentry-sensor-config": "absent"}}, "digest": strings.Repeat("a", 64)}
+	v1 := map[string]any{"format": "drost.sentry.sensor-state.v1", "installation": "e05-fence", "cluster": st.Cluster, "plan_digest": strings.Repeat("a", 64),
+		"applied_at": st.AppliedAt, "changed_at": st.ChangedAt, "objects": objs, "producers": producers, "previous": v1plan, "current": v1plan}
+	data, _ := json.Marshal(v1)
+	if err := os.WriteFile(f.p.Path(f.p.StateFile), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadState(f.p)
+	if err != nil || loaded.Format != StateFormat || loaded.Current.Facts.Ownership["/api/v1/namespaces/e05-fence"].State != OwnerOwned {
+		t.Fatalf("v1 state: %v %+v", err, loaded)
+	}
+	if _, err := BuildPlan(context.Background(), f.p, f.k); err != nil {
+		t.Fatalf("plan over a v1 state: %v", err)
+	}
+}
