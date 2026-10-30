@@ -275,6 +275,38 @@ window to count events never delivered, and writes provider and receipt
 delays, request and throttle counts to the report, which is kept on
 failure too; no credential or event content is written.
 
+## Outages and limits
+
+When the platform is unreachable each agent keeps sealing records into its
+encrypted spool (256 MiB quota) and delivers them in order when it returns;
+coverage shows the sources `stale` meanwhile. Measured on a nested kind
+fixture (KS-15): at the qualification envelope (~370 records/s per node) a
+spool fills in about 4–5 minutes; the platform then drains at about 1.8
+times the arrival rate (its per-record commit cost bounds it), so recovery
+took about 1.3–2 times as long as the outage, and at most about 8 minutes
+once a spool was full.
+
+A full spool pauses the node's sources instead of dropping records. What
+happens upstream then is the sources' own retention: Tetragon keeps
+`exportFileMaxBackups` × `exportFileMaxSizeMB` of export (5 × 10 MB in the
+pinned values, about two minutes at that rate) and kubelet keeps
+`containerLogMaxFiles` × `containerLogMaxSize` per container (5 × 10 MiB by
+default). Anything rotated out before the agent reads it is lost and stated
+as a `log_unread_generation_lost` gap of unknown size on the affected plane;
+the plane shows `degraded: local spool full: source paused (backlog)` while
+paused. Larger export and log retention, or a larger spool quota, extend how
+long an outage can last without loss.
+
+Node sensors write many more records than HTTP capture: at that envelope
+(~750 sensor records/s) a bbolt catalog grew about 34 GB per hour. Once
+the catalog outgrew the host's memory, commits slowed about fourfold and
+both sensor and HTTP evidence reached durability late (nothing was lost).
+The platform's retention commits each deletion separately, slower than
+that ingest, and every deletion enlarges the free-page list that bbolt
+rewrites on each commit, so on bbolt it does not bound the catalog at
+sensor volume. Watch the catalog's size against the host's memory, and
+do not rely on bbolt retention to hold it there.
+
 ## Conformance check
 
 `clients/python/conformance/e05_conformance.py` checks an installation
