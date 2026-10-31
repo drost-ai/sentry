@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -61,6 +62,19 @@ type Client struct {
 	tokenRead     time.Time
 }
 
+// Timeouts of the default transport and of requests other than watches.
+// Found live (KS-19): agents that started a second before kube-proxy had
+// programmed the API service waited ~2.5 min on the kernel's connect
+// retries before failing. Watches stream until their server-side timeout,
+// so for them only connecting, the handshake and the response headers are
+// bounded; other requests are bounded as a whole.
+var (
+	dialTimeout      = 10 * time.Second
+	handshakeTimeout = 10 * time.Second
+	headerTimeout    = 30 * time.Second
+	requestTimeout   = time.Minute
+)
+
 // New creates a client.
 func New(cfg Config) (*Client, error) {
 	c := &Client{cfg: cfg}
@@ -77,7 +91,8 @@ func New(cfg Config) (*Client, error) {
 		block, _ := pem.Decode(pemBytes)
 		sum := sha256.Sum256(block.Bytes)
 		c.CAFingerprint = hex.EncodeToString(sum[:])
-		tr = &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}, Proxy: nil, IdleConnTimeout: 90 * time.Second}
+		tr = &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}, Proxy: nil, IdleConnTimeout: 90 * time.Second,
+			DialContext: (&net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}).DialContext, TLSHandshakeTimeout: handshakeTimeout, ResponseHeaderTimeout: headerTimeout}
 	}
 	c.http = &http.Client{Transport: tr}
 	return c, nil
@@ -171,6 +186,8 @@ func (c *Client) Get(ctx context.Context, path string, out any) error {
 // GetAs is Get with a request-specific user agent (an audit probe marks
 // its request so it can recognize it in the audit log).
 func (c *Client) GetAs(ctx context.Context, path, userAgent string, out any) error {
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
 	resp, err := c.doAs(ctx, path, nil, userAgent)
 	if err != nil {
 		return err
@@ -278,6 +295,8 @@ type PodEvent struct {
 // ListPods lists the pods matching fieldSelector and returns the list's
 // resource version.
 func (c *Client) ListPods(ctx context.Context, fieldSelector string) ([]Pod, string, error) {
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
 	q := url.Values{}
 	if fieldSelector != "" {
 		q.Set("fieldSelector", fieldSelector)

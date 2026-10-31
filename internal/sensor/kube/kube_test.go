@@ -3,10 +3,13 @@ package kube
 import (
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -197,5 +200,56 @@ func writeFile(t *testing.T, path, s string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(s), 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Found live (KS-19): agents that started before kube-proxy had programmed
+// the API service waited ~2.5 min for their first request to fail. The
+// default transport bounds the handshake and the response headers, and
+// ordinary requests are bounded as a whole.
+func TestDefaultTransportBoundsUnansweredRequests(t *testing.T) {
+	defer func(h, r, q time.Duration) { handshakeTimeout, headerTimeout, requestTimeout = h, r, q }(handshakeTimeout, headerTimeout, requestTimeout)
+	handshakeTimeout, headerTimeout, requestTimeout = 300*time.Millisecond, 300*time.Millisecond, 2*time.Second
+
+	// A server that never answers its requests.
+	release := make(chan struct{})
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-release }))
+	defer srv.Close()
+	defer close(release)
+	caFile := filepath.Join(t.TempDir(), "ca.crt")
+	writeFile(t, caFile, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})))
+	bounded := func(server string) error {
+		t.Helper()
+		c, err := New(Config{Server: server, CAFile: caFile})
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		err = c.Get(context.Background(), "/api/v1/nodes/w1", &struct{}{})
+		if time.Since(start) > 3*time.Second {
+			t.Fatalf("%s: unbounded (%v)", server, time.Since(start))
+		}
+		return err
+	}
+	if err := bounded(srv.URL); err == nil || !strings.Contains(err.Error(), "timeout") {
+		t.Fatalf("no response headers: %v", err)
+	}
+	// A listener that accepts connections and never answers the handshake.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close()
+		}
+	}()
+	if err := bounded("https://" + ln.Addr().String()); err == nil || !strings.Contains(err.Error(), "handshake timeout") {
+		t.Fatalf("no handshake: %v", err)
 	}
 }
