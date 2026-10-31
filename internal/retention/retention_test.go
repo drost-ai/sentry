@@ -786,3 +786,34 @@ func TestDeletionsShareCommits(t *testing.T) {
 		t.Fatalf("%d records took %d commits", n, commits)
 	}
 }
+
+// Found in KS-19 (Q-01): on PostgreSQL every point read is a round trip
+// inside the catalog's single writer, and expiring a record cost about 35
+// of them, so retention fell far behind sensor ingest. A pass reads its
+// batch's rows together, so the round trips per expired record stay well
+// below one. bbolt reads are local and unbatched (only logged here).
+func TestDeletionsBatchTheirReads(t *testing.T) {
+	e := newEnv(t)
+	const n = 250 // one pass (passBatch is 256)
+	var ids []string
+	for i := 0; i < n; i++ {
+		ids = append(ids, e.commit(fmt.Sprintf("/reads/%d", i), []byte("x")))
+	}
+	e.archiveAll()
+	e.apply(e.spec(time.Hour, time.Hour))
+	e.advance(2 * time.Hour)
+	reads, commits := e.st.BackendReads(), e.st.Commits()
+	start := time.Now()
+	e.run()
+	elapsed := time.Since(start)
+	reads, commits = e.st.BackendReads()-reads, e.st.Commits()-commits
+	for _, id := range ids {
+		if err := e.readErr(id); err == nil {
+			t.Fatalf("%s survived its retention period", id)
+		}
+	}
+	t.Logf("%d records expired: %d backend reads (%.1f per record), %d commits, %v (%.0f records/s)", n, reads, float64(reads)/n, commits, elapsed.Round(time.Millisecond), n/elapsed.Seconds())
+	if e.dsn != "" && reads > n {
+		t.Fatalf("%d records took %d backend reads", n, reads)
+	}
+}

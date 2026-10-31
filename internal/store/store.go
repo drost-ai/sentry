@@ -108,17 +108,20 @@ type RecoveryReport struct {
 
 // Store is the open catalog.
 type Store struct {
-	// commits counts committed write transactions (capacity diagnostics).
-	commits   atomic.Uint64
-	db        catalog.Backend
-	dir       string
-	key       *seal.Key
-	mac       []byte
-	inst      string
-	clock     func() time.Time
-	retention uint64
-	faults    *Faults
-	recovery  RecoveryReport
+	// commits counts committed write transactions and backendReads the
+	// read requests sent to the backend: point reads, batched reads and
+	// scans (capacity diagnostics).
+	commits      atomic.Uint64
+	backendReads atomic.Uint64
+	db           catalog.Backend
+	dir          string
+	key          *seal.Key
+	mac          []byte
+	inst         string
+	clock        func() time.Time
+	retention    uint64
+	faults       *Faults
+	recovery     RecoveryReport
 
 	notifyMu sync.Mutex
 	notifyCh chan struct{}
@@ -528,6 +531,11 @@ func (s *Store) update(fn func(*Tx) error) error {
 // Commits returns the number of write transactions committed since the
 // store was opened.
 func (s *Store) Commits() uint64 { return s.commits.Load() }
+
+// BackendReads returns the number of read requests sent to the catalog
+// backend since the store was opened: each point read, batched read and
+// scan counts once (a PostgreSQL scan may page).
+func (s *Store) BackendReads() uint64 { return s.backendReads.Load() }
 
 // View runs fn in a read-only transaction. The nesting rule of Update
 // applies.

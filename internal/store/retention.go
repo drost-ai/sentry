@@ -72,6 +72,32 @@ func (t *Tx) RecordTombstone(evidenceID string) (*Tombstone, error) {
 	return f.Tombstone, err
 }
 
+// PrefetchExpiry reads what expiring records reads, one backend round trip
+// per bucket where the backend can (Prefetch): their catalog rows and
+// projections (raw expiry records the custody change on the projection,
+// derived expiry removes it) and, for raw expiry, their blob rows.
+// Retention expires a pass's records in one transaction; read one by one
+// on PostgreSQL, each row cost a round trip inside the catalog's single
+// writer (KS-19, Q-01).
+func (t *Tx) PrefetchExpiry(evidenceIDs []string, derived bool) {
+	t.Prefetch(bucketRecords, evidenceIDs)
+	t.Prefetch(bucketObservations, evidenceIDs)
+	t.Prefetch(bucketSensorObs, evidenceIDs)
+	if derived {
+		return
+	}
+	var blobs []string
+	for _, id := range evidenceIDs {
+		var entry recordEntry
+		if found, err := t.Get(bucketRecords, id, &entry); err == nil && found && entry.ExpiredAt == nil {
+			for _, b := range entry.Blobs {
+				blobs = append(blobs, b.BlobID)
+			}
+		}
+	}
+	t.Prefetch(bucketBlobs, blobs)
+}
+
 // ExpireRaw tombstones a record's raw bytes in tx and returns the blob IDs
 // whose files the caller removes after the transaction commits
 // (RemoveBlobFiles). Expiring an expired record does nothing.

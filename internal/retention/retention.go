@@ -312,21 +312,22 @@ func (s *Service) blocker(tx *store.Tx, evidenceID string) (string, error) {
 }
 
 func (s *Service) blockerFor(tx *store.Tx, evidenceID, phase string) (string, error) {
+	return s.blockerIn(tx, nil, evidenceID, phase)
+}
+
+// blockerIn is blockerFor with a pass's protections (nil: each looked up).
+func (s *Service) blockerIn(tx *store.Tx, p *protections, evidenceID, phase string) (string, error) {
 	if phase == KindDerived && tx.GetRaw(bucketMarks, evidenceID) != nil {
 		return "preserved", nil
 	}
-	held := false
-	if err := tx.ForEach(bucketHeld, evidenceID+"\x00", "", func(string, []byte) error { held = true; return store.ErrStop }); err != nil {
+	if held, err := p.has(tx, bucketHeld, evidenceID); err != nil {
 		return "", err
-	}
-	if held {
+	} else if held {
 		return "held", nil
 	}
-	claimed := false
-	if err := tx.ForEach(bucketClaims, evidenceID+"\x00", "", func(string, []byte) error { claimed = true; return store.ErrStop }); err != nil {
+	if claimed, err := p.has(tx, bucketClaims, evidenceID); err != nil {
 		return "", err
-	}
-	if claimed {
+	} else if claimed {
 		return "preserved", nil
 	}
 	c, err := archive.GetCustody(tx, evidenceID)
@@ -787,6 +788,95 @@ func cursorKey(target, phase string, revision int) string {
 	return fmt.Sprintf("%s\x00%s\x00%08d", target, phase, revision)
 }
 
+// protectionScanLimit bounds the holds and preservation claims a pass reads
+// whole; past it, each record's protection is looked up by itself.
+const protectionScanLimit = 4096
+
+// protections are the records a pass's transaction found held or claimed,
+// read once per transaction (a pass never writes them; most installations
+// hold few records). A nil set means its bucket was too large to read
+// whole.
+type protections struct {
+	held, claimed map[string]bool
+}
+
+// has reports whether bucket holds a key of evidenceID.
+func (p *protections) has(tx *store.Tx, bucket, evidenceID string) (bool, error) {
+	if p != nil {
+		set := p.held
+		if bucket == bucketClaims {
+			set = p.claimed
+		}
+		if set != nil {
+			return set[evidenceID], nil
+		}
+	}
+	found := false
+	err := tx.ForEach(bucket, evidenceID+"\x00", "", func(string, []byte) error { found = true; return store.ErrStop })
+	return found, err
+}
+
+// evidenceSet reads which evidence IDs bucket (keyed evidence ID \x00 ...)
+// names, or nil when it holds more than protectionScanLimit keys.
+func evidenceSet(tx *store.Tx, bucket string) (map[string]bool, error) {
+	set, n := map[string]bool{}, 0
+	err := tx.ForEach(bucket, "", "", func(k string, _ []byte) error {
+		if n == protectionScanLimit {
+			set = nil
+			return store.ErrStop
+		}
+		n++
+		if i := strings.IndexByte(k, 0); i >= 0 {
+			set[k[:i]] = true
+		}
+		return nil
+	})
+	return set, err
+}
+
+// prefetch reads the rows a batch of records' planning or dispatch reads,
+// one backend round trip per bucket where the backend can, so the records
+// that follow one at a time read them from the transaction's cache. On
+// PostgreSQL each row read singly was a round trip inside the catalog's
+// single writer, about ten per record and phase, and retention fell far
+// behind sensor ingest (KS-19, Q-01).
+func prefetch(tx *store.Tx, phase string, ids []string) (*protections, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	tx.PrefetchExpiry(ids, phase == KindDerived)
+	archive.PrefetchCustody(tx, ids)
+	prefetchIntents(tx, phase, ids)
+	if phase == KindDerived {
+		tx.Prefetch(bucketMarks, ids)
+	}
+	held, err := evidenceSet(tx, bucketHeld)
+	if err != nil {
+		return nil, err
+	}
+	claimed, err := evidenceSet(tx, bucketClaims)
+	if err != nil {
+		return nil, err
+	}
+	return &protections{held: held, claimed: claimed}, nil
+}
+
+// prefetchIntents reads the intents of kind for subjects (intentOf).
+func prefetchIntents(tx *store.Tx, kind string, subjects []string) {
+	keys := make([]string, len(subjects))
+	for i, sub := range subjects {
+		keys[i] = kind + "\x00" + sub
+	}
+	tx.Prefetch(bucketIntentOf, keys)
+	var ids []string
+	for _, k := range keys {
+		if id := tx.GetRaw(bucketIntentOf, k); id != nil {
+			ids = append(ids, string(id))
+		}
+	}
+	tx.Prefetch(bucketIntents, ids)
+}
+
 // planPhase creates intents for the next batch of index entries up to cut,
 // deferring records that something protects, in one transaction with the
 // cursor.
@@ -799,22 +889,28 @@ func (s *Service) planPhase(lease work.Lease, pol *contract.RetentionPolicy, pha
 		}
 		ck := cursorKey(pol.Target, phase, pol.Revision) + indexSuffix(index)
 		after := string(tx.GetRaw(bucketCursors, ck))
-		last, n := after, 0
+		var keys, ids []string
 		err := tx.RecordIndex(index, pol.Target, after, cut, func(key, id string) error {
-			if n == passBatch {
+			if len(ids) == passBatch {
 				full = true
 				return store.ErrStop
 			}
-			n++
-			last = key
-			return s.planRecord(tx, pol, phase, id)
+			keys, ids = append(keys, key), append(ids, id)
+			return nil
 		})
+		if err != nil || len(ids) == 0 {
+			return err
+		}
+		p, err := prefetch(tx, phase, ids)
 		if err != nil {
 			return err
 		}
-		if last == after {
-			return nil
+		for _, id := range ids {
+			if err := s.planRecord(tx, p, pol, phase, id); err != nil {
+				return err
+			}
 		}
+		last := keys[len(keys)-1]
 		if err := tx.PutRaw(bucketCursors, ck, []byte(last)); err != nil {
 			return err
 		}
@@ -869,7 +965,7 @@ func deferLate(tx *store.Tx, index, target string, observed time.Time, evidenceI
 }
 
 // planRecord plans one record's deletion step, or defers it.
-func (s *Service) planRecord(tx *store.Tx, pol *contract.RetentionPolicy, phase, id string) error {
+func (s *Service) planRecord(tx *store.Tx, p *protections, pol *contract.RetentionPolicy, phase, id string) error {
 	f, err := tx.RecordFacts(id)
 	if err != nil || !f.Found {
 		return err
@@ -882,7 +978,7 @@ func (s *Service) planRecord(tx *store.Tx, pol *contract.RetentionPolicy, phase,
 	} else if in != nil && in.State != contract.IntentCancelled {
 		return nil
 	}
-	why, err := s.blockerFor(tx, id, phase)
+	why, err := s.blockerIn(tx, p, id, phase)
 	if err != nil {
 		return err
 	}
@@ -924,8 +1020,12 @@ func (s *Service) revisitDeferred(lease work.Lease, pol *contract.RetentionPolic
 		if err := tx.PutRaw(bucketCursors, ck, []byte(next)); err != nil {
 			return err
 		}
+		p, err := prefetch(tx, phase, ids)
+		if err != nil {
+			return err
+		}
 		for _, id := range ids {
-			why, err := s.blockerFor(tx, id, phase)
+			why, err := s.blockerIn(tx, p, id, phase)
 			if err != nil {
 				return err
 			}
@@ -943,7 +1043,7 @@ func (s *Service) revisitDeferred(lease work.Lease, pol *contract.RetentionPolic
 				return err
 			}
 			if f.Found && !f.ObservedAt.After(cut) {
-				if err := s.planRecord(tx, pol, phase, id); err != nil {
+				if err := s.planRecord(tx, p, pol, phase, id); err != nil {
 					return err
 				}
 			}
@@ -957,17 +1057,25 @@ func (s *Service) revisitDeferred(lease work.Lease, pol *contract.RetentionPolic
 func (s *Service) dispatchPlanned(ctx context.Context, lease work.Lease, target, phase string) (bool, error) {
 	var pending []Intent
 	if err := s.st.View(func(tx *store.Tx) error {
-		return tx.ForEach(bucketActive, target+"\x00"+phase+"\x00", "", func(k string, _ []byte) error {
-			var in Intent
-			if _, err := tx.Get(bucketIntents, k[strings.LastIndexByte(k, 0)+1:], &in); err != nil {
-				return err
-			}
-			pending = append(pending, in)
-			if len(pending) == passBatch {
+		var ids []string
+		if err := tx.ForEach(bucketActive, target+"\x00"+phase+"\x00", "", func(k string, _ []byte) error {
+			ids = append(ids, k[strings.LastIndexByte(k, 0)+1:])
+			if len(ids) == passBatch {
 				return store.ErrStop
 			}
 			return nil
-		})
+		}); err != nil {
+			return err
+		}
+		tx.Prefetch(bucketIntents, ids)
+		for _, id := range ids {
+			var in Intent
+			if _, err := tx.Get(bucketIntents, id, &in); err != nil {
+				return err
+			}
+			pending = append(pending, in)
+		}
+		return nil
 	}); err != nil {
 		return false, err
 	}
@@ -1036,6 +1144,16 @@ func (s *Service) dispatchRaw(lease work.Lease, intents []Intent) error {
 		if err := lease.Check(tx); err != nil {
 			return err
 		}
+		var subjects []string
+		for _, in := range intents {
+			if in.State == contract.IntentPlanned {
+				subjects = append(subjects, in.Subject)
+			}
+		}
+		p, err := prefetch(tx, KindRaw, subjects)
+		if err != nil {
+			return err
+		}
 		for _, in := range intents {
 			switch in.State {
 			case contract.IntentDispatched:
@@ -1045,7 +1163,7 @@ func (s *Service) dispatchRaw(lease work.Lease, intents []Intent) error {
 			default:
 				continue
 			}
-			d, err := s.dispatchRawTx(tx, in)
+			d, err := s.dispatchRawTx(tx, p, in)
 			if errors.Is(err, errCancelled) {
 				continue
 			}
@@ -1073,6 +1191,11 @@ func (s *Service) dispatchRaw(lease work.Lease, intents []Intent) error {
 		if err := lease.Check(tx); err != nil {
 			return err
 		}
+		subjects := make([]string, len(dispatched))
+		for i, in := range dispatched {
+			subjects[i] = in.Subject
+		}
+		prefetchIntents(tx, KindRaw, subjects)
 		for _, in := range dispatched {
 			cur, err := intentOf(tx, KindRaw, in.Subject)
 			if err != nil {
@@ -1101,7 +1224,7 @@ func (s *Service) dispatchRaw(lease work.Lease, intents []Intent) error {
 // commits the raw tombstone with the dispatched state. It returns the
 // dispatched intent, nil when the intent was cancelled or deferred, or
 // errCancelled when another pass changed it.
-func (s *Service) dispatchRawTx(tx *store.Tx, in Intent) (*Intent, error) {
+func (s *Service) dispatchRawTx(tx *store.Tx, p *protections, in Intent) (*Intent, error) {
 	cur, err := intentOf(tx, KindRaw, in.Subject)
 	if err != nil {
 		return nil, err
@@ -1116,7 +1239,7 @@ func (s *Service) dispatchRawTx(tx *store.Tx, in Intent) (*Intent, error) {
 	if stale != "" {
 		return nil, cancelStale(tx, cur, stale)
 	}
-	why, err := s.blocker(tx, in.Subject)
+	why, err := s.blockerIn(tx, p, in.Subject, KindRaw)
 	if err != nil {
 		return nil, err
 	}
@@ -1161,8 +1284,16 @@ func (s *Service) dispatchDerived(lease work.Lease, intents []Intent) error {
 		if err := lease.Check(tx); err != nil {
 			return err
 		}
+		subjects := make([]string, len(intents))
+		for i, in := range intents {
+			subjects[i] = in.Subject
+		}
+		p, err := prefetch(tx, KindDerived, subjects)
+		if err != nil {
+			return err
+		}
 		for _, in := range intents {
-			if err := s.dispatchDerivedTx(tx, in); err != nil {
+			if err := s.dispatchDerivedTx(tx, p, in); err != nil {
 				return err
 			}
 		}
@@ -1170,7 +1301,7 @@ func (s *Service) dispatchDerived(lease work.Lease, intents []Intent) error {
 	})
 }
 
-func (s *Service) dispatchDerivedTx(tx *store.Tx, in Intent) error {
+func (s *Service) dispatchDerivedTx(tx *store.Tx, p *protections, in Intent) error {
 	cur, err := intentOf(tx, KindDerived, in.Subject)
 	if err != nil || cur == nil || cur.ID != in.ID || cur.State != contract.IntentPlanned {
 		return err
@@ -1182,7 +1313,7 @@ func (s *Service) dispatchDerivedTx(tx *store.Tx, in Intent) error {
 	if stale != "" {
 		return cancelStale(tx, cur, stale)
 	}
-	why, err := s.blockerFor(tx, in.Subject, KindDerived)
+	why, err := s.blockerIn(tx, p, in.Subject, KindDerived)
 	if err != nil {
 		return err
 	}
@@ -1239,12 +1370,16 @@ func (s *Service) segment(ctx context.Context, lease work.Lease, segID string) (
 			eligible, waiting = false, true
 			return nil
 		}
+		p, err := prefetch(tx, KindRaw, seg.Entries)
+		if err != nil {
+			return err
+		}
 		for _, ev := range seg.Entries {
 			f, err := tx.RecordFacts(ev)
 			if err != nil {
 				return err
 			}
-			why, err := s.blocker(tx, ev)
+			why, err := s.blockerIn(tx, p, ev, KindRaw)
 			if err != nil {
 				return err
 			}

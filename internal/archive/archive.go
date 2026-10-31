@@ -415,6 +415,10 @@ func GetCustody(tx *store.Tx, evidenceID string) (*Custody, error) {
 	return &c, nil
 }
 
+// PrefetchCustody reads the custody rows of evidenceIDs in one round trip
+// where the backend can (store.Tx.Prefetch).
+func PrefetchCustody(tx *store.Tx, evidenceIDs []string) { tx.Prefetch(bucketCustody, evidenceIDs) }
+
 // GetSegment returns a segment row.
 func GetSegment(tx *store.Tx, id string) (*Segment, error) {
 	var s Segment

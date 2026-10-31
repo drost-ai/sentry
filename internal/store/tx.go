@@ -158,6 +158,7 @@ func (t *Tx) GetRaw(bucket, key string) []byte {
 	if v, ok := t.reads[bucket][key]; ok {
 		return v
 	}
+	t.s.backendReads.Add(1)
 	v, err := t.btx.Get(bucket, []byte(key))
 	if err != nil {
 		t.fail(err)
@@ -199,6 +200,7 @@ func (t *Tx) Prefetch(bucket string, keys []string) {
 	if len(want) == 0 {
 		return
 	}
+	t.s.backendReads.Add(1)
 	got, err := br.GetMany(bucket, want)
 	if err != nil {
 		t.fail(err)
@@ -324,6 +326,7 @@ func (t *Tx) scan(bucket string, o catalog.ScanOptions, fn func(key string, raw 
 		}
 		return fn(k, backend)
 	}
+	t.s.backendReads.Add(1)
 	err := t.btx.Scan(bucket, o, func(kb, v []byte) error {
 		k := string(kb)
 		for len(pending) > 0 && before(pending[0], k) {
