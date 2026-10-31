@@ -212,8 +212,13 @@ func (d *Detector) ProcessAvailable() (int, error) {
 	d.store.View(func(tx *store.Tx) error { checkpoint = tx.Checkpoint(checkpointName); return nil })
 	events, last, _, floor, err := d.store.ReadEvents(checkpoint, batchSize, 4096, func(e *contract.Event) bool {
 		switch e.Type {
-		case contract.EventObservationRecorded, contract.EventCustodyChanged, contract.EventSensorRecorded, contract.EventSensorCustody:
+		case contract.EventObservationRecorded, contract.EventCustodyChanged, contract.EventSensorCustody:
 			return true
+		case contract.EventSensorRecorded:
+			// Kinds no rule evaluates (most of a node's records) are not
+			// loaded at all; the event names the kind.
+			var data contract.SensorEventData
+			return json.Unmarshal(e.Data, &data) != nil || sensorKindEvaluated(data.Kind)
 		}
 		return false
 	})
@@ -239,30 +244,65 @@ func (d *Detector) ProcessAvailable() (int, error) {
 	type step struct {
 		in      *Input
 		custody string
+		outside string // a record loaded outside the batch's transaction
 	}
-	inputs := make([]step, 0, len(events))
-	for _, ev := range events {
-		if ev.Type == contract.EventCustodyChanged || ev.Type == contract.EventSensorCustody {
-			inputs = append(inputs, step{custody: ev.Subject.ID})
-			continue
+	// The batch's records load in one read transaction, their rows read
+	// together: one transaction per event, each with its round trips, left
+	// the detector behind sensor ingest on PostgreSQL (KS-19, Q-01).
+	var inputs []step
+	err = d.store.View(func(tx *store.Tx) error {
+		inputs = inputs[:0]
+		var sensorIDs, recordIDs []string
+		for _, ev := range events {
+			switch ev.Type {
+			case contract.EventCustodyChanged, contract.EventSensorCustody:
+			case contract.EventSensorRecorded:
+				sensorIDs = append(sensorIDs, ev.Subject.ID)
+			default:
+				recordIDs = append(recordIDs, ev.Subject.ID)
+			}
 		}
-		if ev.Type == contract.EventSensorRecorded {
-			in, err := d.loadSensor(ev.Subject.ID)
+		tx.PrefetchDetection(sensorIDs, recordIDs)
+		features.Prefetch(tx, recordIDs)
+		for _, ev := range events {
+			if ev.Type == contract.EventCustodyChanged || ev.Type == contract.EventSensorCustody {
+				inputs = append(inputs, step{custody: ev.Subject.ID})
+				continue
+			}
+			var in *Input
+			var err error
+			if ev.Type == contract.EventSensorRecorded {
+				in, err = loadSensor(tx, ev.Subject.ID)
+			} else {
+				in, err = d.loadIn(tx, ev.Subject.ID)
+			}
+			if errors.Is(err, errLoadOutside) {
+				inputs = append(inputs, step{outside: ev.Subject.ID})
+				continue
+			}
 			if err != nil {
-				return 0, err
+				return err
 			}
 			if in != nil {
 				inputs = append(inputs, step{in: in})
 			}
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	for i, st := range inputs {
+		if st.outside == "" {
 			continue
 		}
-		in, err := d.load(ev.Subject.ID)
+		// An evicted or expired record: the store reads its archived or
+		// preserved copy.
+		in, err := d.load(st.outside)
 		if err != nil {
 			return 0, err
 		}
-		if in != nil {
-			inputs = append(inputs, step{in: in})
-		}
+		inputs[i] = step{in: in}
 	}
 	var escalations []contract.EscalationEventData
 	// Grouped with concurrent ingest commits: one catalog sync for both.
@@ -290,6 +330,9 @@ func (d *Detector) ProcessAvailable() (int, error) {
 				}
 				continue
 			}
+			if st.in == nil {
+				continue
+			}
 			esc, err := d.apply(tx, st.in)
 			if err != nil {
 				return err
@@ -314,16 +357,24 @@ func (d *Detector) ProcessAvailable() (int, error) {
 	return int(last - checkpoint), nil
 }
 
+// sensorKindEvaluated reports whether a sensor rule evaluates records of
+// kind.
+func sensorKindEvaluated(kind string) bool {
+	switch kind {
+	case contract.SensorProcessExec, contract.SensorFileAccess, contract.SensorAudit:
+		return true
+	}
+	return false
+}
+
 // loadSensor reads a sensor record's projection for the sensor rules.
 // Kinds no rule evaluates produce no input.
-func (d *Detector) loadSensor(evidenceID string) (*Input, error) {
-	obs, found, err := d.store.SensorObservation(evidenceID)
+func loadSensor(tx *store.Tx, evidenceID string) (*Input, error) {
+	obs, found, err := tx.SensorObservation(evidenceID)
 	if err != nil || !found {
 		return nil, err
 	}
-	switch obs.Kind {
-	case contract.SensorProcessExec, contract.SensorFileAccess, contract.SensorAudit:
-	default:
+	if !sensorKindEvaluated(obs.Kind) {
 		return nil, nil
 	}
 	durable := obs.Times.SealedAt
@@ -365,20 +416,78 @@ func (d *Detector) coverage(tx *store.Tx, inc *incidentState) error {
 // non-HTTP records produce no input. A stream segment within the inspected
 // prefix is evaluated as its transaction's request head plus the committed
 // body prefix, so body rules fire while the stream is still open.
+// errLoadOutside means a record is read outside the batch's transaction,
+// as before: the store's own read falls back to an archived or preserved
+// copy (an evicted or expired record) or returns the error.
+var errLoadOutside = errors.New("record read outside the batch")
+
+// loadIn is load inside the batch's read transaction.
+func (d *Detector) loadIn(tx *store.Tx, evidenceID string) (*Input, error) {
+	rec, meta, err := tx.RawRecord(evidenceID)
+	if err != nil {
+		return nil, errLoadOutside
+	}
+	return d.input(evidenceID, rec, meta, recordReader{tx: tx, d: d})
+}
+
 func (d *Detector) load(evidenceID string) (*Input, error) {
 	rec, meta, err := d.store.RawRecord(evidenceID)
 	if err != nil {
 		return nil, err
 	}
+	return d.input(evidenceID, rec, meta, recordReader{d: d})
+}
+
+// recordReader reads what an input needs beyond its record: in the batch's
+// transaction, or (tx nil) each in its own.
+type recordReader struct {
+	tx *store.Tx
+	d  *Detector
+}
+
+func (r recordReader) transaction(target, requestID string) (*store.TxEntry, error) {
+	if r.tx != nil {
+		return r.tx.Transaction(target, requestID)
+	}
+	return r.d.store.Transaction(target, requestID)
+}
+
+func (r recordReader) load(evidenceID string) (*Input, error) {
+	if r.tx != nil {
+		return r.d.loadIn(r.tx, evidenceID)
+	}
+	return r.d.load(evidenceID)
+}
+
+func (r recordReader) features(evidenceID string) (feats contract.RequestFeatures, found bool, err error) {
+	if r.tx != nil {
+		return features.Get(r.tx, evidenceID)
+	}
+	r.d.store.View(func(tx *store.Tx) error {
+		feats, found, err = features.Get(tx, evidenceID)
+		return err
+	})
+	return feats, found, err
+}
+
+func (r recordReader) bodyPrefix(evidenceID string, rec *contract.ProducerRecord, part string) ([]byte, error) {
+	if r.tx != nil {
+		return r.tx.RecordBodyPrefix(evidenceID, rec, part, features.BodyInspectBytes)
+	}
+	return r.d.store.RecordBodyPrefix(evidenceID, rec, part, features.BodyInspectBytes)
+}
+
+// input builds a producer record's rule input.
+func (d *Detector) input(evidenceID string, rec *contract.ProducerRecord, meta store.RecordMeta, r recordReader) (*Input, error) {
 	if rec.Kind == contract.KindStreamSegment {
 		if rec.Segment.Offset >= features.BodyInspectBytes {
 			return nil, nil
 		}
-		e, err := d.store.Transaction(rec.Identity.Target, rec.Segment.RequestID)
+		e, err := r.transaction(rec.Identity.Target, rec.Segment.RequestID)
 		if err != nil || e == nil || e.OpenEvidenceID == "" {
 			return nil, err
 		}
-		in, err := d.load(e.OpenEvidenceID)
+		in, err := r.load(e.OpenEvidenceID)
 		if err != nil || in == nil {
 			return in, err
 		}
@@ -399,12 +508,7 @@ func (d *Detector) load(evidenceID string) (*Input, error) {
 		Disposition: h.Decision.Disposition, ResponseIncomplete: !h.Response.Body.Complete, Partial: rec.Stage() == contract.StageOpen,
 		Query: LenientQuery(rawQuery), QueryHandles: map[string]string{},
 	}
-	var feats contract.RequestFeatures
-	var found bool
-	d.store.View(func(tx *store.Tx) error {
-		feats, found, err = features.Get(tx, evidenceID)
-		return err
-	})
+	feats, found, err := r.features(evidenceID)
 	if err != nil {
 		return nil, err
 	}
@@ -418,10 +522,10 @@ func (d *Detector) load(evidenceID string) (*Input, error) {
 	}
 	// Bodies: the record's blobs, or a live transaction's committed
 	// segments (the open-stage record reads what has arrived so far).
-	if in.RequestBody, err = d.store.RecordBodyPrefix(evidenceID, rec, contract.PartRequestBody, features.BodyInspectBytes); err != nil {
+	if in.RequestBody, err = r.bodyPrefix(evidenceID, rec, contract.PartRequestBody); err != nil {
 		return nil, err
 	}
-	if in.ResponseBody, err = d.store.RecordBodyPrefix(evidenceID, rec, contract.PartResponseBody, features.BodyInspectBytes); err != nil {
+	if in.ResponseBody, err = r.bodyPrefix(evidenceID, rec, contract.PartResponseBody); err != nil {
 		return nil, err
 	}
 	return in, nil

@@ -108,10 +108,11 @@ type RecoveryReport struct {
 
 // Store is the open catalog.
 type Store struct {
-	// commits counts committed write transactions and backendReads the
-	// read requests sent to the backend: point reads, batched reads and
-	// scans (capacity diagnostics).
+	// commits counts committed write transactions, views read-only
+	// transactions, and backendReads the read requests sent to the
+	// backend: point reads, batched reads and scans (capacity diagnostics).
 	commits      atomic.Uint64
+	views        atomic.Uint64
 	backendReads atomic.Uint64
 	db           catalog.Backend
 	dir          string
@@ -532,6 +533,10 @@ func (s *Store) update(fn func(*Tx) error) error {
 // store was opened.
 func (s *Store) Commits() uint64 { return s.commits.Load() }
 
+// Views returns the number of read-only transactions begun since the
+// store was opened (on PostgreSQL each costs its own round trips).
+func (s *Store) Views() uint64 { return s.views.Load() }
+
 // BackendReads returns the number of read requests sent to the catalog
 // backend since the store was opened: each point read, batched read and
 // scan counts once (a PostgreSQL scan may page).
@@ -545,6 +550,7 @@ func (s *Store) View(fn func(*Tx) error) error {
 }
 
 func (s *Store) view(fn func(*Tx) error) error {
+	s.views.Add(1)
 	return s.db.View(context.Background(), func(btx catalog.Tx) error {
 		t := newTx(s, btx)
 		err := fn(t)

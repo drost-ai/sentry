@@ -434,6 +434,15 @@ func (t *Tx) SensorObservation(evidenceID string) (contract.SensorObservation, b
 	return obs, found, err
 }
 
+// PrefetchDetection reads the rows detection loads for a batch of journal
+// events in one backend round trip per bucket where the backend can
+// (Prefetch): the sensor records' projections and the producer records'
+// catalog rows.
+func (t *Tx) PrefetchDetection(sensorIDs, recordIDs []string) {
+	t.Prefetch(bucketSensorObs, sensorIDs)
+	t.Prefetch(bucketRecords, recordIDs)
+}
+
 // SensorObservation is the non-transactional form of Tx.SensorObservation.
 func (s *Store) SensorObservation(evidenceID string) (obs contract.SensorObservation, found bool, err error) {
 	err = s.View(func(tx *Tx) error {

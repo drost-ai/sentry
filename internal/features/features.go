@@ -124,6 +124,10 @@ func Resolve(tx *store.Tx, target, handle string) (Resolved, bool, error) {
 // handles are shared and stay).
 func Delete(tx *store.Tx, evidenceID string) error { return tx.Delete(bucketFeatures, evidenceID) }
 
+// Prefetch reads the features of evidenceIDs in one round trip where the
+// backend can (store.Tx.Prefetch).
+func Prefetch(tx *store.Tx, evidenceIDs []string) { tx.Prefetch(bucketFeatures, evidenceIDs) }
+
 func Get(tx *store.Tx, evidenceID string) (contract.RequestFeatures, bool, error) {
 	var f contract.RequestFeatures
 	found, err := tx.Get(bucketFeatures, evidenceID, &f)
