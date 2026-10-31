@@ -414,15 +414,18 @@ catalog backend is part of the supported profile:
   catalog's live and on-disk size, commits and the limit, and turns
   `degraded` past it.
 - **PostgreSQL catalog with retention: not yet a sensor-scale profile.**
-  Retention deletes in batches (one pass's records share their commits),
-  but each record's lookups still cost a round trip each: on the
-  qualification host it completed ~88 deletion steps per second per
-  target while the envelope ingested ~744 records per second, and the
-  envelope missed its objectives while retention purged. Without ingest
-  the same retention cleared a 3-million-step backlog. Until retention's
-  reads are batched, size sensor ingest on PostgreSQL to what retention
-  sustains, or let retention catch up in quiet periods; see the
-  qualification report.
+  Retention reads each pass's rows together and the detector loads its
+  batches in one transaction, but expiring a record still costs custody
+  bookkeeping (planned, dispatched and done steps in separate write
+  transactions) in the catalog's single writer. On the qualification host
+  at the envelope (~744 sensor records/s within each 10-minute window,
+  ~550/s on average) the writer was ~81% busy, retention used 58% of it
+  and retired ~375 records/s, the catalog grew ~11 GB/h, and durability or
+  detection missed its objective. Without ingest, retention cleared a
+  3-million-step backlog. Until retention changes, size sustained sensor
+  ingest on PostgreSQL to what retention retires (measure it on your
+  host: the retention status counts completed steps), or let it catch up
+  in quiet periods; see the qualification report.
 
 ## Conformance check
 
