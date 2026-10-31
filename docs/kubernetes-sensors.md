@@ -413,11 +413,16 @@ catalog backend is part of the supported profile:
   shows the outage; HTTP evidence is unaffected. `/v1/health` reports the
   catalog's live and on-disk size, commits and the limit, and turns
   `degraded` past it.
-- **Production profile: the PostgreSQL catalog with retention.** Sensor
-  evidence is bounded by the targets' retention policies, which delete in
-  batches (one pass's records share their commits), so deletion keeps pace
-  with sensor ingest. See the qualification report for the measured
-  steady-retention run.
+- **PostgreSQL catalog with retention: not yet a sensor-scale profile.**
+  Retention deletes in batches (one pass's records share their commits),
+  but each record's lookups still cost a round trip each: on the
+  qualification host it completed ~88 deletion steps per second per
+  target while the envelope ingested ~744 records per second, and the
+  envelope missed its objectives while retention purged. Without ingest
+  the same retention cleared a 3-million-step backlog. Until retention's
+  reads are batched, size sensor ingest on PostgreSQL to what retention
+  sustains, or let retention catch up in quiet periods; see the
+  qualification report.
 
 ## Conformance check
 
