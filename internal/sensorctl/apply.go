@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"sort"
 	"strings"
@@ -561,10 +562,40 @@ func conflict(err error) bool {
 	return errors.As(err, &ae) && ae.Status == http.StatusConflict
 }
 
+// Verification windows (KS-19 second review): every planned plane must
+// stay covered, with no loss, degradation, rollout or agent restart, for a
+// window longer than one 30 s loss and staleness interval, and state
+// evidence produced inside it. An audit plane read from the provider
+// (CloudWatch) is held to the provider's budget instead.
+var (
+	verifyWindow   = 60 * time.Second
+	providerWindow = 5 * time.Minute
+	verifyPoll     = 3 * time.Second
+)
+
+// Verification statuses.
+const (
+	// VerifyHealthy: every planned plane held its window.
+	VerifyHealthy = "healthy"
+	// VerifyPartial: every plane reports, with evidence since the change
+	// and since verify started, but some are degraded or kept restarting
+	// their windows (loss, degradation, restarts): a noisy fixture stays
+	// partial; it is not called healthy after a short quiet gap.
+	VerifyPartial = "partial"
+	// VerifyUnverified: a plane is not covered, the rollout is not
+	// complete, or evidence after the change or after verify started is
+	// missing.
+	VerifyUnverified = "unverified"
+	// VerifySnapshot: one reading (status), no window observed.
+	VerifySnapshot = "snapshot"
+)
+
 // VerifyResult states each planned source's planes.
 type VerifyResult struct {
 	OK      bool              `json:"ok"`
+	Status  string            `json:"status"`
 	Since   time.Time         `json:"since"`
+	Started time.Time         `json:"started"`
 	Sources []VerifiedSource  `json:"sources"`
 	Rollout map[string]string `json:"rollout"`
 }
@@ -574,7 +605,7 @@ type VerifiedSource struct {
 	Target   string            `json:"target"`
 	Producer string            `json:"producer"`
 	Node     string            `json:"node,omitempty"`
-	Planes   map[string]string `json:"planes"` // plane -> state: reason
+	Planes   map[string]string `json:"planes"` // plane -> state: reason, and its window
 	OK       bool              `json:"ok"`
 }
 
@@ -610,9 +641,15 @@ func loadApplied(ctx context.Context, p *Profile, k *Kube) (*State, error) {
 }
 
 // Verify waits up to timeout for every planned source to state each of its
-// planes covered (verified where a probe exists, available otherwise):
-// healthy pods alone do not pass, nor do workloads replaced since they were
-// recorded.
+// planes covered (verified where a probe exists, available otherwise) with
+// evidence produced after the last change, and then to hold that for its
+// window: the window restarts on any loss, degradation, rollout or agent
+// restart, and passes only with a heartbeat (and a probe, where one
+// exists) produced inside it. Healthy pods alone do not pass, nor do
+// workloads replaced since they were recorded. Each source's times are
+// compared only with its own earlier times and with the platform's view;
+// the window is measured on this host's monotonic clock. A timeout of
+// zero is one reading (a snapshot, never OK).
 func Verify(ctx context.Context, p *Profile, k *Kube, timeout time.Duration) (*VerifyResult, error) {
 	st, err := loadApplied(ctx, p, k)
 	if err != nil {
@@ -626,9 +663,14 @@ func Verify(ctx context.Context, p *Profile, k *Kube, timeout time.Duration) (*V
 	if since.IsZero() {
 		since = st.AppliedAt
 	}
-	deadline := time.Now().Add(timeout)
+	started := time.Now()
+	deadline := started.Add(timeout)
+	watches := map[string]*planeWatch{}
+	agents := ""
 	for {
-		res := &VerifyResult{OK: true, Rollout: map[string]string{}, Since: since}
+		now := time.Now()
+		res := &VerifyResult{OK: true, Status: VerifyHealthy, Rollout: map[string]string{}, Since: since, Started: started.UTC()}
+		rolled := true
 		for _, o := range st.Objects {
 			if o.Kind != "DaemonSet" && o.Kind != "Deployment" {
 				continue
@@ -638,9 +680,19 @@ func Verify(ctx context.Context, p *Profile, k *Kube, timeout time.Duration) (*V
 				detail = err.Error()
 			}
 			res.Rollout[o.Name] = detail
-			res.OK = res.OK && done
+			rolled = rolled && done
 		}
+		pods, err := agentPods(ctx, k, p)
+		if err != nil {
+			return nil, err
+		}
+		// A rollout step or an agent restart (another pod, or a container
+		// restarted) starts every window over.
+		sig := fmt.Sprint(res.Rollout) + "|" + pods
+		restarted := agents != "" && sig != agents
+		agents = sig
 		cov := map[string]contract.SensorCoverage{}
+		allHealthy, allFresh, reset := rolled, true, false
 		for _, op := range st.Producers {
 			if _, ok := cov[op.Target]; !ok {
 				var c contract.SensorCoverage
@@ -657,38 +709,195 @@ func Verify(ctx context.Context, p *Profile, k *Kube, timeout time.Duration) (*V
 				}
 				found = true
 				for _, pc := range src.Planes {
-					vs.Planes[pc.Plane] = pc.State + ": " + pc.Reason
-					good := pc.State == contract.CoverageVerified || (!probed(p, pc.Plane) && pc.State == contract.CoverageAvailable)
-					// Only evidence produced after the change counts: the
-					// state of the agents before it is no proof of the new
-					// ones.
-					switch {
-					case pc.LastHeartbeatAt == nil || pc.LastHeartbeatAt.Before(since):
-						good, vs.Planes[pc.Plane] = false, pc.State+": no heartbeat since the change at "+since.Format(time.RFC3339)
-					case probed(p, pc.Plane) && (pc.ProbeVerifiedAt == nil || pc.ProbeVerifiedAt.Before(since)):
-						good, vs.Planes[pc.Plane] = false, pc.State+": no probe verified since the change at "+since.Format(time.RFC3339)
+					why, degraded := covered(p, pc, since)
+					if !rolled && why == "" {
+						why = pc.State + ": rollout not complete"
 					}
-					if !good {
-						vs.OK = false
+					w := watches[op.Producer+"/"+pc.Plane]
+					if w == nil {
+						w = &planeWatch{first: pc}
+						watches[op.Producer+"/"+pc.Plane] = w
 					}
+					w.observe(now, pc, why, restarted)
+					window := verifyWindow
+					if op.NodeName == "" && pc.Plane == contract.PlaneAudit && p.Audit != nil && p.Audit.CloudWatch != nil && providerWindow > window {
+						window = providerWindow
+					}
+					held, msg := w.state(p, pc, now, window, timeout == 0)
+					vs.Planes[pc.Plane] = msg
+					vs.OK = vs.OK && held
+					reset = reset || degraded || (!held && w.resets > 0)
+					allHealthy = allHealthy && (why == "" || degraded)
+					allFresh = allFresh && fresh(p, pc, w.first)
 				}
 			}
 			if !found {
 				vs.OK, vs.Planes["source"] = false, "not reported by the platform"
+				allHealthy = false
 			}
 			res.OK = res.OK && vs.OK
 			res.Sources = append(res.Sources, vs)
 		}
+		res.OK = res.OK && rolled
+		switch {
+		case timeout == 0:
+			res.OK, res.Status = false, VerifySnapshot
+		case res.OK:
+		case allHealthy && allFresh && reset:
+			res.Status = VerifyPartial
+		default:
+			res.Status = VerifyUnverified
+		}
 		sort.Slice(res.Sources, func(i, j int) bool { return res.Sources[i].Producer < res.Sources[j].Producer })
-		if res.OK || time.Now().After(deadline) {
+		if res.OK || timeout == 0 || time.Now().After(deadline) {
 			return res, nil
 		}
 		select {
 		case <-ctx.Done():
 			return res, ctx.Err()
-		case <-time.After(3 * time.Second):
+		case <-time.After(verifyPoll):
 		}
 	}
+}
+
+// covered says why a plane is not covered with evidence produced since
+// the change ("" when it is), and whether it is only degraded: reporting,
+// with that evidence, but stating loss or a degradation.
+func covered(p *Profile, pc contract.PlaneCoverage, since time.Time) (string, bool) {
+	switch {
+	case pc.LastHeartbeatAt == nil || pc.LastHeartbeatAt.Before(since):
+		// Only evidence produced after the change counts: the state of
+		// the agents before it is no proof of the new ones.
+		return pc.State + ": no heartbeat since the change at " + since.Format(time.RFC3339), false
+	case probed(p, pc.Plane) && (pc.ProbeVerifiedAt == nil || pc.ProbeVerifiedAt.Before(since)):
+		return pc.State + ": no probe verified since the change at " + since.Format(time.RFC3339), false
+	case pc.State == contract.CoverageVerified || (!probed(p, pc.Plane) && pc.State == contract.CoverageAvailable):
+		return "", false
+	}
+	return pc.State + ": " + pc.Reason, pc.State == contract.CoverageDegraded
+}
+
+// fresh reports whether a plane stated a heartbeat (and a probe, where one
+// exists) after the reading before: the source's own times, compared only
+// with each other.
+func fresh(p *Profile, pc, before contract.PlaneCoverage) bool {
+	later := func(t, than *time.Time) bool { return t != nil && (than == nil || t.After(*than)) }
+	return later(pc.LastHeartbeatAt, before.LastHeartbeatAt) && (!probed(p, pc.Plane) || later(pc.ProbeVerifiedAt, before.ProbeVerifiedAt))
+}
+
+// planeWatch follows one plane through verification.
+type planeWatch struct {
+	first   contract.PlaneCoverage // the reading when verify started
+	running bool                   // a window is running
+	start   time.Time
+	base    contract.PlaneCoverage // the reading when the window started
+	resets  int
+	cause   string // what last ended a window, or keeps it from starting
+}
+
+// observe starts, keeps or restarts the plane's window on one reading.
+func (w *planeWatch) observe(now time.Time, pc contract.PlaneCoverage, why string, restarted bool) {
+	cause := why
+	if cause == "" && w.running {
+		if restarted {
+			cause = "a rollout step or an agent restart"
+		} else {
+			cause = lossSince(w.base, pc)
+		}
+	}
+	switch {
+	case why != "":
+		if w.running {
+			w.resets++
+		}
+		w.running, w.cause = false, cause
+	case !w.running || cause != "":
+		if cause != "" {
+			w.resets++
+			w.cause = cause
+		}
+		w.running, w.start, w.base = true, now, pc
+	}
+}
+
+// state reports whether the plane held its window and says so.
+func (w *planeWatch) state(p *Profile, pc contract.PlaneCoverage, now time.Time, window time.Duration, snapshot bool) (bool, string) {
+	if !w.running {
+		return false, w.cause
+	}
+	msg := pc.State
+	if pc.Reason != "" {
+		msg += ": " + pc.Reason
+	}
+	if snapshot {
+		return false, msg + "; snapshot: no window observed"
+	}
+	held := now.Sub(w.start).Round(time.Second)
+	if held >= window && fresh(p, pc, w.base) {
+		return true, fmt.Sprintf("%s; stable %s", msg, held)
+	}
+	msg += fmt.Sprintf("; stable %s of %s", held, window)
+	if held >= window {
+		msg += ", waiting for a heartbeat or probe stated inside the window"
+	}
+	if w.resets > 0 {
+		msg += fmt.Sprintf("; window restarted %d times, last by %s", w.resets, w.cause)
+	}
+	return false, msg
+}
+
+// lossSince says what loss or degradation a plane stated since an earlier
+// reading ("" for none).
+func lossSince(base, pc contract.PlaneCoverage) string {
+	switch {
+	case pc.Gaps > base.Gaps:
+		return fmt.Sprintf("loss (%d gap records)", pc.Gaps-base.Gaps)
+	case pc.LostKnown > base.LostKnown:
+		return fmt.Sprintf("loss (%d events)", pc.LostKnown-base.LostKnown)
+	case pc.LossUncertain && !base.LossUncertain:
+		return "loss of unknown extent"
+	}
+	var after time.Time
+	if n := len(base.History); n > 0 {
+		after = base.History[n-1].From
+	}
+	for _, iv := range pc.History {
+		if iv.From.After(after) && iv.State != contract.CoverageVerified && iv.State != contract.CoverageAvailable {
+			return "degradation (" + iv.State + ": " + iv.Reason + ")"
+		}
+	}
+	return ""
+}
+
+// agentPods lists the installation's agent pods by UID with their
+// containers' restart counts.
+func agentPods(ctx context.Context, k *Kube, p *Profile) (string, error) {
+	var list struct {
+		Items []struct {
+			Metadata struct {
+				UID string `json:"uid"`
+			} `json:"metadata"`
+			Status struct {
+				ContainerStatuses []struct {
+					RestartCount int `json:"restartCount"`
+				} `json:"containerStatuses"`
+			} `json:"status"`
+		} `json:"items"`
+	}
+	q := url.Values{"labelSelector": {"app.kubernetes.io/managed-by=drostctl,drost.ai/installation=" + p.Installation}}
+	if err := k.Get(ctx, "/api/v1/namespaces/"+p.Namespace+"/pods?"+q.Encode(), &list); err != nil {
+		return "", fmt.Errorf("agent pods: %w", err)
+	}
+	var out []string
+	for _, it := range list.Items {
+		n := 0
+		for _, c := range it.Status.ContainerStatuses {
+			n += c.RestartCount
+		}
+		out = append(out, fmt.Sprintf("%s:%d", it.Metadata.UID, n))
+	}
+	sort.Strings(out)
+	return strings.Join(out, ","), nil
 }
 
 // rolledOut reports whether a recorded DaemonSet or Deployment (the very
@@ -741,9 +950,9 @@ func rolledOut(ctx context.Context, k *Kube, o OwnedObject) (bool, string, error
 // platform, the agents' state directories on the nodes, the spool key
 // Secrets their spools are sealed with (PurgeKeys deletes those) and the
 // namespace, which may hold objects this installation does not own; the
-// report names them. Deletions still in progress (finalizers, background deletion)
-// leave the state in place and fail the command: running remove again
-// resumes it.
+// report names them. Deletions still in progress (finalizers, background
+// deletion) leave the state in place and fail the command: running remove
+// again resumes it.
 func Remove(ctx context.Context, p *Profile, k *Kube) (*Report, error) {
 	r := &Report{}
 	unlock, err := lockState(p)

@@ -37,6 +37,11 @@ type fakeAPI struct {
 	// kubeSystemUID names the cluster incarnation (a default when empty);
 	// changing it is another cluster behind the same context.
 	kubeSystemUID string
+	// pods are the agent pods a list returns; with restarting, the first
+	// pod's container has restarted once more at every list.
+	pods       []map[string]any
+	restarting bool
+	restarts   int
 	// issuer signs the cluster's service-account tokens (created on first
 	// use).
 	issuer *satokentest.Issuer
@@ -100,6 +105,12 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"items":[%s]}`, strings.Join(items, ","))
 	case r.Method == "GET" && p == "/apis/apps/v1/daemonsets":
 		fmt.Fprint(w, `{"items":[{"metadata":{"namespace":"tetragon","name":"tetragon"},"spec":{"template":{"spec":{"containers":[{"name":"tetragon","image":"quay.io/cilium/tetragon@sha256:afc9"}]}}}}]}`)
+	case r.Method == "GET" && strings.HasSuffix(p, "/pods"):
+		if f.restarting && len(f.pods) > 0 {
+			f.restarts++
+			f.pods[0]["status"] = map[string]any{"containerStatuses": []any{map[string]any{"restartCount": f.restarts}}}
+		}
+		json.NewEncoder(w).Encode(map[string]any{"items": f.pods})
 	case r.Method == "GET" && strings.HasPrefix(p, "/apis/cilium.io/v1alpha1/tracingpolicies/"):
 		spec, ok := f.policies[strings.TrimPrefix(p, "/apis/cilium.io/v1alpha1/tracingpolicies/")]
 		if !ok {
@@ -342,7 +353,9 @@ func TestSensorLifecycle(t *testing.T) {
 
 	// Verification counts only evidence produced after the change: a
 	// rolled-out workload whose planes were verified before it does not
-	// pass; heartbeats with probes after it do.
+	// pass; heartbeats with probes after it do, once every plane held its
+	// window with evidence inside it, and no window holds while the
+	// sources keep stating loss (partial).
 	for path, o := range api.objs {
 		switch {
 		case strings.HasSuffix(path, "/daemonsets/sentry-sensor"):
@@ -374,31 +387,46 @@ func TestSensorLifecycle(t *testing.T) {
 	// Each producer numbers its records contiguously, as an agent does: a
 	// skipped sequence is a stated loss.
 	seqs := map[string]uint64{}
-	heartbeat := func(src Source, probeAt time.Time) {
+	post := func(src Source, rec contract.SensorRecord) {
 		t.Helper()
 		seqs[src.Producer]++
 		c := apiclient.New(env.PlatformURL(), nodeTokens[src.Producer], nil)
 		epoch := "epochabcdefghijklm"
 		c.Do(ctx, "POST", "/v1/sensor-producer/epochs", contract.ProducerEpochRequest{Epoch: epoch}, nil)
 		now := time.Now().UTC()
-		hb := contract.SensorRecord{Format: contract.FormatSensorRecord, Kind: contract.SensorHeartbeat,
-			Identity: contract.EvidenceIdentity{Installation: env.Store().Installation(), Target: src.Target, Producer: src.Producer, Epoch: epoch, Sequence: seqs[src.Producer]},
-			Source:   contract.SensorSourceInfo{Collector: "sentry-sensor", CollectorVersion: "test", PolicyRevision: strings.Repeat("a", 64), NativeID: "hb"},
-			Scope:    contract.SensorScope{Cluster: plan.Facts.Cluster, NodeUID: src.NodeUID, NodeName: src.NodeName},
-			Times:    contract.SensorTimes{OccurredClock: contract.ClockUnknown, ObservedAt: now, SealedAt: now}, Completeness: contract.Completeness{Status: contract.CompletenessComplete},
-			Heartbeat: &contract.SensorHeartbeatInfo{IntervalSeconds: 10}}
+		rec.Format = contract.FormatSensorRecord
+		rec.Identity = contract.EvidenceIdentity{Installation: env.Store().Installation(), Target: src.Target, Producer: src.Producer, Epoch: epoch, Sequence: seqs[src.Producer]}
+		rec.Source = contract.SensorSourceInfo{Collector: "sentry-sensor", CollectorVersion: "test", PolicyRevision: strings.Repeat("a", 64), NativeID: rec.Kind}
+		rec.Scope = contract.SensorScope{Cluster: plan.Facts.Cluster, NodeUID: src.NodeUID, NodeName: src.NodeName}
+		rec.Times = contract.SensorTimes{OccurredClock: contract.ClockUnknown, ObservedAt: now, SealedAt: now}
+		rec.Completeness = contract.Completeness{Status: contract.CompletenessComplete}
+		var receipt contract.ProducerBatchReceipt
+		if err := c.Do(ctx, "POST", "/v1/sensor-producer/record-batches", contract.SensorBatch{Format: contract.FormatSensorBatch, Records: []contract.SensorRecord{rec}}, &receipt); err != nil || receipt.Results[0].Status != contract.BatchCommitted {
+			t.Fatalf("%s of %s: %v %+v", rec.Kind, src.Producer, err, receipt)
+		}
+	}
+	heartbeat := func(src Source, probeAt time.Time) {
+		t.Helper()
+		hb := contract.SensorRecord{Kind: contract.SensorHeartbeat, Heartbeat: &contract.SensorHeartbeatInfo{IntervalSeconds: 10}}
 		pa := probeAt.UTC()
-		for _, pl := range []string{"process", "file", "flow", "log", "inventory"} {
+		planes := []string{"process", "file", "flow", "log", "inventory"}
+		if src.NodeUID == "" {
+			planes = []string{"audit"}
+		}
+		for _, pl := range planes {
 			ps := contract.PlaneStatus{Plane: pl, State: contract.SourceAvailable, CounterEpoch: "epoch0001", LossKnown: true}
 			if pl != "inventory" {
 				ps.ProbeVerifiedAt = &pa
 			}
 			hb.Heartbeat.Planes = append(hb.Heartbeat.Planes, ps)
 		}
-		var receipt contract.ProducerBatchReceipt
-		if err := c.Do(ctx, "POST", "/v1/sensor-producer/record-batches", contract.SensorBatch{Format: contract.FormatSensorBatch, Records: []contract.SensorRecord{hb}}, &receipt); err != nil || receipt.Results[0].Status != contract.BatchCommitted {
-			t.Fatalf("heartbeat %s: %v %+v", src.Producer, err, receipt)
-		}
+		post(src, hb)
+	}
+	// gap states one lost process event.
+	gap := func(src Source) {
+		t.Helper()
+		now := time.Now().UTC()
+		post(src, contract.SensorRecord{Kind: contract.SensorGap, Gap: &contract.SensorGapInfo{Plane: "process", Reason: contract.GapKernelDrop, FirstAt: now, LastAt: now, Count: 1, CountKnown: true}})
 	}
 	var nodeSources []Source
 	for _, s := range plan.Sources {
@@ -418,16 +446,83 @@ func TestSensorLifecycle(t *testing.T) {
 			t.Fatalf("stale probe accepted: %+v", vs)
 		}
 	}
-	for _, s := range nodeSources {
-		heartbeat(s, time.Now())
+	verifyWindow, verifyPoll = time.Second, 50*time.Millisecond
+	defer func() { verifyWindow, verifyPoll = 60*time.Second, 3*time.Second }()
+	// verifyWhile runs verify while the sources state a heartbeat (and,
+	// with lossy, the node sources a gap) every 150 ms; with restarting,
+	// verify finds an agent container restarted again at every reading.
+	api.mu.Lock()
+	api.pods = []map[string]any{{"metadata": map[string]any{"uid": "a1"}, "status": map[string]any{"containerStatuses": []any{map[string]any{"restartCount": 0}}}}}
+	api.mu.Unlock()
+	verifyWhile := func(sources []Source, lossy, restarting bool) *VerifyResult {
+		t.Helper()
+		api.mu.Lock()
+		api.restarting = restarting
+		api.mu.Unlock()
+		defer func() {
+			api.mu.Lock()
+			api.restarting = false
+			api.mu.Unlock()
+		}()
+		done := make(chan *VerifyResult, 1)
+		go func() {
+			res, err := Verify(ctx, p, k, 3*time.Second)
+			if err != nil {
+				t.Error(err)
+			}
+			done <- res
+		}()
+		for {
+			select {
+			case res := <-done:
+				return res
+			case <-time.After(150 * time.Millisecond):
+				for _, s := range sources {
+					heartbeat(s, time.Now())
+					if lossy && s.NodeUID != "" {
+						gap(s)
+					}
+				}
+
+			}
+		}
 	}
-	res, _ = Verify(ctx, p, k, 0)
+	res = verifyWhile(nodeSources, false, false)
 	for _, vs := range res.Sources {
-		if vs.Node != "" && !vs.OK {
+		if vs.Node != "" && (!vs.OK || !strings.Contains(vs.Planes["process"], "stable")) {
 			t.Fatalf("fresh probes not accepted: %+v", vs)
 		}
 		if vs.Node == "" && vs.OK {
 			t.Fatal("the audit source passed without any evidence")
+		}
+	}
+	if res.OK || res.Status != VerifyUnverified {
+		t.Fatalf("verification without audit evidence: %s", res.Status)
+	}
+	for _, s := range plan.Sources {
+		if s.NodeUID == "" {
+			raw, _ := base64.StdEncoding.DecodeString(audit[firstKey(audit)].(string))
+			nodeTokens[s.Producer] = string(raw)
+		}
+	}
+	if res = verifyWhile(plan.Sources, false, false); !res.OK || res.Status != VerifyHealthy {
+		t.Fatalf("every source held its window: %s %+v", res.Status, res.Sources)
+	}
+	if res = verifyWhile(plan.Sources, false, true); res.OK || res.Status != VerifyPartial || !strings.Contains(fmt.Sprint(res.Sources), "last by a rollout step or an agent restart") {
+		t.Fatalf("restarting agents: %s %+v", res.Status, res.Sources)
+	}
+	res = verifyWhile(plan.Sources, true, false)
+	if res.OK || res.Status != VerifyPartial {
+		t.Fatalf("lossy sources: %s", res.Status)
+	}
+	for _, vs := range res.Sources {
+		if vs.Node != "" && (vs.OK || !strings.Contains(vs.Planes["process"], "degraded")) {
+			t.Fatalf("a lossy source held its window: %+v", vs)
+		}
+	}
+	for _, s := range plan.Sources {
+		if s.NodeUID == "" {
+			delete(nodeTokens, s.Producer) // node credentials only, below
 		}
 	}
 

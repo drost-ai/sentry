@@ -169,10 +169,25 @@ drostctl sensor purge-keys -profile sensor.json -confirm   # after remove, when 
   produced **after the last apply or rotation**: a heartbeat since then,
   and a probe verified since then where one exists (process, flow, log,
   audit, and file with `file_probe_dir`); planes without a probe must be
-  available. Running pods, or coverage the previous agents earned, never
-  pass; the output names each failing plane with the platform's reason
-  (export unreadable, permission denied, stale, lost events, no probe since
-  the change, …).
+  available. Then each plane must **hold** that for a window (60 s, longer
+  than one 30 s loss and staleness interval; 5 minutes for audit read from
+  CloudWatch) with a heartbeat, and a probe where one exists, stated inside
+  it. The window starts over on any loss (a gap record, lost events, loss
+  of unknown extent), degradation, rollout step or agent restart (another
+  pod, or a container restart; verify lists the installation's pods). A
+  source's times are compared only with its own earlier times; the window
+  is measured on drostctl's clock. The result's `status` is `healthy`
+  (every plane held its window), `partial` (every plane reports with
+  fresh evidence, but some are degraded or kept restarting their windows:
+  a noisy shared-kernel fixture stays partial and is never called healthy
+  after a short quiet gap) or `unverified`; only `healthy` exits 0. Allow
+  `-timeout` for the rollout, a probe interval (60 s on nodes) and the
+  window: the default 3 minutes suits node planes; CloudWatch audit needs
+  more. Running pods, or coverage the previous agents earned, never pass;
+  the output names each plane with the platform's reason (export
+  unreadable, permission denied, stale, lost events, no probe since the
+  change, …) and, for a plane still in its window, how long it has held
+  and what last restarted it. `status` prints one reading (`snapshot`).
 - **rotate** checks that every recorded credential is its source's sensor
   principal and that the recorded Secrets and workloads are still the
   recorded objects before anything changes, then issues a new audit-agent

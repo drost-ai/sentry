@@ -27,7 +27,9 @@ commands:
   discover   read-only: cluster incarnation, nodes, Tetragon, observation policies, ownership (JSON)
   plan       the reviewable plan (-out plan.json to save it): sources, secrets by name, generated objects, digest
   apply      carry out a reviewed plan (-plan plan.json); refuses drift and objects it does not own
-  verify     wait until every planned source states its planes covered (-timeout 3m) (JSON)
+  verify     wait until every planned source states its planes covered and holds that, with no
+             loss, degradation or restart, for 60 s (5 min for CloudWatch audit) with evidence
+             produced inside the window (-timeout 3m) (JSON: status healthy, partial or unverified)
   status     owned objects, their UIDs and rollout, and current coverage (JSON)
   rotate     issue new sensor credentials into the Secrets and roll the agents
   remove     delete the recorded objects (UID-checked) and confirm they are gone, then retire
@@ -125,8 +127,12 @@ func sensorCmd(args []string, stdout, stderr io.Writer) error {
 		if err := writeJSON(stdout, res); err != nil {
 			return err
 		}
-		if !res.OK {
-			return errors.New("verification failed: some planned planes are not covered (see the reasons above)")
+		switch {
+		case res.OK:
+		case res.Status == sensorctl.VerifyPartial:
+			return errors.New("verification partial: every planned plane is covered, but loss, degradation or restarts kept restarting some planes' windows (see above)")
+		default:
+			return errors.New("verification failed: some planned planes are not covered, or did not hold their window (see the reasons above)")
 		}
 		return nil
 	case "status":
