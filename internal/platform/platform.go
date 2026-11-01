@@ -38,9 +38,11 @@ import (
 // Platform is an assembled platform instance.
 type Platform struct {
 	// SensorCatalogLimit is the bbolt catalog's development limit for
-	// sensor evidence, set at Open from the configuration (0: no limit,
-	// the PostgreSQL production profile).
+	// sensor evidence, set at Open from the configuration or the process's
+	// memory budget (0: no limit, the PostgreSQL production profile), and
+	// SensorCatalogBasis what it was derived from.
 	SensorCatalogLimit int64
+	SensorCatalogBasis string
 
 	Config   *Config
 	Store    *store.Store
@@ -161,10 +163,11 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 	// lateness and coverage run in each record's commit transaction.
 	p.Sensors = ingest.NewSensor(st, logger)
 	if st.Catalog().Kind == "bbolt" {
-		p.SensorCatalogLimit = cfg.SensorCatalogLimitBytes
+		p.SensorCatalogLimit, p.SensorCatalogBasis = cfg.SensorCatalogLimitBytes, "configured (sensor_catalog_limit_bytes)"
 		if p.SensorCatalogLimit == 0 {
-			p.SensorCatalogLimit = defaultSensorCatalogLimit()
+			p.SensorCatalogLimit, p.SensorCatalogBasis = defaultSensorCatalogLimit()
 		}
+		logger.Info("bbolt catalog: sensor evidence limit", "limit", gib(p.SensorCatalogLimit), "basis", p.SensorCatalogBasis)
 		p.Sensors.Admit = p.admitSensorBatch
 	}
 	p.Sensors.AddHook(retention.ExtendSensor)
@@ -312,7 +315,7 @@ func (p *Platform) health(targets []string, all bool) []contract.ComponentHealth
 	if size, ok, _ := p.Store.CatalogSize(context.Background()); ok {
 		cc.Detail = truncate(fmt.Sprintf("%s %s (%s): %s live of %s on disk, %d commits", cat.Kind, cat.Version, cat.Isolation, gib(size.InUse), gib(size.Bytes), p.Store.Commits()), 256)
 		if p.SensorCatalogLimit > 0 {
-			cc.Detail = truncate(cc.Detail+fmt.Sprintf("; development profile, sensor evidence limit %s", gib(p.SensorCatalogLimit)), 256)
+			cc.Detail = truncate(cc.Detail+fmt.Sprintf("; development profile, sensor evidence limit %s (%s)", gib(p.SensorCatalogLimit), p.SensorCatalogBasis), 256)
 			if size.InUse > p.SensorCatalogLimit {
 				cc.Status = "degraded"
 			}

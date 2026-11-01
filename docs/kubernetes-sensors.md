@@ -443,11 +443,14 @@ catalog backend is part of the supported profile:
   them once it outgrew it (commits slowed about fourfold). The platform
   enforces this: once the catalog's live data passes
   `sensor_catalog_limit_bytes` (platform configuration; default 75% of
-  the host's memory) it refuses sensor batches (`service_unavailable`,
-  naming the limit), the agents keep them in their spools and coverage
-  shows the outage; HTTP evidence is unaffected. `/v1/health` reports the
-  catalog's live and on-disk size, commits and the limit, and turns
-  `degraded` past it.
+  the memory the platform process may use: the host's memory, or the
+  cgroup memory limit on the process or an ancestor cgroup when lower, as
+  in a container, since a container's view of host memory is no budget)
+  it refuses sensor batches (`service_unavailable`, naming the limit),
+  the agents keep them in their spools and coverage shows the outage;
+  HTTP evidence is unaffected. `/v1/health` reports the catalog's live
+  and on-disk size, commits, the limit and what it was derived from, and
+  turns `degraded` past it; the platform logs the limit at start.
 - **PostgreSQL catalog with retention: not yet a qualified sensor-scale
   profile.** On the qualification host at the envelope (~744 sensor
   records/s within each 10-minute window, ~550/s on average) the catalog's

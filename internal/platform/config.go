@@ -66,7 +66,9 @@ type Config struct {
 	// SensorCatalogLimitBytes is the bbolt catalog's development limit for
 	// sensor evidence: beyond this much live data the platform refuses
 	// sensor batches (the agents keep them and state the outage). Default:
-	// 75% of the host's memory (E05 measured the envelope met with the
+	// 75% of the memory the process may use: the host's memory, or a
+	// cgroup memory limit on the process (or an ancestor cgroup) when
+	// lower, as in a container (E05 measured the envelope met with the
 	// catalog within memory and missed beyond it). PostgreSQL catalogs,
 	// the sensor production profile, have no such limit.
 	SensorCatalogLimitBytes int64 `json:"sensor_catalog_limit_bytes,omitempty"`
