@@ -32,7 +32,10 @@ commands:
   rotate     issue new sensor credentials into the Secrets and roll the agents
   remove     delete the recorded objects (UID-checked) and confirm they are gone, then retire
              sources and revoke credentials (-confirm; -wait 2m for pending deletions); the
-             namespace is kept
+             namespace and the spool key Secrets (the nodes keep the spools sealed with them)
+             are kept, and a reinstall adopts the keys
+  purge-keys delete a removed installation's spool key Secrets (UID-checked; -confirm): records
+             left in the nodes' spools can no longer be opened, and a reinstall states their loss
 
 Lifecycle commands that change anything take the installation's lock (next to its state file)
 and record each step there first: an interrupted apply resumes with plan and apply, or is
@@ -51,7 +54,7 @@ func sensorCmd(args []string, stdout, stderr io.Writer) error {
 	out := flags.String("out", "", "plan: write the plan here")
 	planPath := flags.String("plan", "", "apply: the reviewed plan")
 	timeout := flags.Duration("timeout", 3*time.Minute, "verify: how long to wait")
-	confirm := flags.Bool("confirm", false, "remove: confirm the deletion of the recorded objects")
+	confirm := flags.Bool("confirm", false, "remove, purge-keys: confirm the deletions")
 	wait := flags.Duration("wait", 2*time.Minute, "remove: how long to keep confirming deletions still in progress")
 	if err := flags.Parse(args[1:]); err != nil {
 		return fmt.Errorf("%w: %v", cli.ErrUsage, err)
@@ -148,7 +151,7 @@ func sensorCmd(args []string, stdout, stderr io.Writer) error {
 			fmt.Fprintln(stdout, "remove would delete (UID-checked) and confirm the deletion of:")
 			for _, o := range st.Objects {
 				switch {
-				case o.Kind == "Namespace":
+				case o.Kind == "Namespace", o.Kind == "Secret" && sensorctl.IsSpoolKey(o.Name):
 				case o.OutcomeUnknown:
 					fmt.Fprintf(stdout, "  %s %s/%s (outcome unknown: deleted only if it carries this installation's labels)\n", o.Kind, o.Namespace, o.Name)
 				default:
@@ -160,8 +163,11 @@ func sensorCmd(args []string, stdout, stderr io.Writer) error {
 				fmt.Fprintf(stdout, "  %s/%s\n", pr.Target, pr.Producer)
 			}
 			for _, o := range st.Objects {
-				if o.Kind == "Namespace" {
+				switch {
+				case o.Kind == "Namespace":
 					fmt.Fprintf(stdout, "and keep namespace %s (uid %s), which may hold objects this installation does not own\n", o.Name, o.UID)
+				case o.Kind == "Secret" && sensorctl.IsSpoolKey(o.Name):
+					fmt.Fprintf(stdout, "and keep Secret %s (uid %s), the spool key of the agents' spools kept on the nodes (purge-keys deletes it)\n", o.Name, o.UID)
 				}
 			}
 			return fmt.Errorf("%w: run again with -confirm to remove", cli.ErrUsage)
@@ -181,6 +187,26 @@ func sensorCmd(args []string, stdout, stderr io.Writer) error {
 			case <-time.After(5 * time.Second):
 			}
 		}
+	case "purge-keys":
+		if !*confirm {
+			st, err := sensorctl.LoadState(p)
+			if err != nil || st == nil || !st.Removed {
+				return errors.Join(err, errors.New("purge-keys deletes a removed installation's spool keys: remove it first"))
+			}
+			fmt.Fprintln(stdout, "purge-keys would delete (UID-checked) and confirm the deletion of:")
+			for _, o := range st.Objects {
+				if o.Kind == "Secret" && sensorctl.IsSpoolKey(o.Name) {
+					fmt.Fprintf(stdout, "  Secret %s/%s uid %s\n", o.Namespace, o.Name, o.UID)
+				}
+			}
+			fmt.Fprintln(stdout, "records still in the agents' spools on the nodes could then no longer be opened (a reinstall states their loss)")
+			return fmt.Errorf("%w: run again with -confirm to delete the keys", cli.ErrUsage)
+		}
+		rep, err := sensorctl.PurgeKeys(ctx, p, k)
+		for _, s := range rep.Steps {
+			fmt.Fprintln(stdout, s)
+		}
+		return err
 	}
 	return fmt.Errorf("%w: unknown sensor command %q", cli.ErrUsage, cmd)
 }

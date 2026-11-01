@@ -107,6 +107,7 @@ drostctl sensor verify   -profile sensor.json -timeout 3m
 drostctl sensor status   -profile sensor.json
 drostctl sensor rotate   -profile sensor.json
 drostctl sensor remove   -profile sensor.json -confirm
+drostctl sensor purge-keys -profile sensor.json -confirm   # after remove, when the node spools are not needed
 ```
 
 - **discover** reads the cluster incarnation (API server CA fingerprint and
@@ -118,7 +119,8 @@ drostctl sensor remove   -profile sensor.json -confirm
   node planes, one per target for audit), the Secrets by name (tokens and
   spool keys are created at apply and never appear in a plan, a state file
   or a log), the generated objects, the recorded objects the profile no
-  longer generates (`deletes`) and warnings, and binds them, with every
+  longer generates (`deletes`; never the namespace or a spool key) and
+  warnings, and binds them, with every
   object's and Secret's ownership and UID, by a digest. A producer name
   (`sn-<node>-<suffix>`, `sa-<cluster>-<suffix>`) is also its sensor
   principal's name and Secret key; the suffix digests the installation,
@@ -147,7 +149,8 @@ drostctl sensor remove   -profile sensor.json -confirm
   file before its first side effect and every result after it, then
   registers the sources, reuses or rotates an existing principal only when
   it is that very source's sensor credential, issues missing credentials
-  into the Secrets, creates spool keys once (never replaced), creates
+  into the Secrets, creates spool keys once (never replaced: a removal
+  keeps them and a reinstall adopts them), creates
   absent objects create-only and updates owned ones with server-side apply
   (field manager `drostctl-sensor`) conditioned on their recorded UID,
   deletes the `deletes` (UID-checked, confirming they are gone) and
@@ -194,19 +197,35 @@ drostctl sensor remove   -profile sensor.json -confirm
   fails, and running it again resumes (`-wait`, default 2 minutes, keeps
   confirming). Kept: all evidence on the platform; the **namespace**,
   which may hold objects the installation does not own (delete it
-  yourself once it holds nothing you need); and the agents' state
+  yourself once it holds nothing you need); the agents' state
   directories on the nodes (`/var/lib/drost-sentry/sensor-<installation>[-audit]`,
-  holding spools and checkpoints). Records still in a spool when its agent
-  stopped are not delivered. The state file is archived
+  holding spools and checkpoints); and the **spool key Secrets**
+  (`sentry-sensor-spool-key`, `sentry-sensor-audit-spool-key`) those
+  spools are sealed with. Records still in a spool when its agent stopped
+  are not delivered (their credentials are revoked): a reinstall's agents
+  quarantine them and state their loss. The state file is archived
   (`<state>.removed-<time>`) and replaced by a removed state that records
-  the kept namespace.
+  the kept namespace and keys.
+- **purge-keys** (with `-confirm`; without it, it prints the keys it would
+  delete) deletes a removed installation's kept spool keys, each only
+  while its UID still matches (a key replaced by another object is left
+  alone), and confirms they are gone. Records still in the nodes' spools
+  can then no longer be opened: if the installation is reinstalled there,
+  its agents quarantine them unread and state their loss with their count.
+  It refuses an installation that is applied (its agents use the keys).
+  The state directories on the nodes are yours to delete once you no
+  longer need them.
 - **reinstall** after a removal is plan and apply with the same profile:
   removed sources' names are never reused, so each target takes its next
-  incarnation (new producer names; old records keep theirs). A node agent
-  that finds records sealed under a target's previous producer in its
-  spool settles them as a stated loss of known count (`export_loss`) and
+  incarnation (new producer names; old records keep theirs), and the kept
+  spool keys are adopted, so the retained spools stay readable. A node
+  agent that finds records sealed under a target's previous producer in
+  its spool quarantines them (sealed, with what opens them; never
+  delivered under the new producer), records a notice of their loss in
+  the same local transaction, states it as a loss of known count
+  (`export_loss`) at every start until the gap record is sealed, and
   starts the new producer's own epoch; the same happens when a target's
-  planes change.
+  planes change (contract, section 8).
 
 ## Privileges
 
@@ -476,8 +495,9 @@ operator) follows the same commands and must not:
   server or admission without the owner's separate decision;
 - copy tokens or spool keys out of their Secrets, or put them in plans,
   tickets or chat;
-- delete anything except through `drostctl sensor remove -confirm` after
-  showing its dry-run output to the owner.
+- delete anything except through `drostctl sensor remove -confirm` or
+  `drostctl sensor purge-keys -confirm` after showing its dry-run output
+  to the owner.
 
 Qualification or provider runs need the owner's written authorization
 naming the cluster (context and API server), the namespaces and resources
@@ -488,5 +508,5 @@ for example:
 {"authorization": "sensor qualification", "cluster": "<context> @ <server>",
  "create": ["namespace drost-sentry-sensor", "ClusterRole/Binding drost-sentry-sensor-*", "sensor sources of target <t>"],
  "limits": {"nodes": 3, "hours": 8, "spend": "none"},
- "cleanup": "drostctl sensor remove -confirm, then the node state directories", "approved_by": "<owner>", "on": "<date>"}
+ "cleanup": "drostctl sensor remove -confirm, then purge-keys -confirm and the node state directories", "approved_by": "<owner>", "on": "<date>"}
 ```

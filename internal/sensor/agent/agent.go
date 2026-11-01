@@ -104,6 +104,9 @@ type gapNote struct {
 	first, last           time.Time
 	count                 int64
 	known                 bool
+	// notice is the spool notice (spool.Notice.Key) this gap states; the
+	// commit that seals the gap acknowledges it.
+	notice string
 }
 
 // New prepares an agent: it resolves the node and the cluster
@@ -173,24 +176,84 @@ func New(ctx context.Context, cfg *Config, kc *kube.Client, log *slog.Logger) (*
 		return nil, err
 	}
 	// Records sealed under a target's previous producer (its planes
-	// changed, or the installation was reinstalled) could not be delivered
-	// with the new producer's credential: the spool settled them, and they
-	// are stated as a loss of known count.
+	// changed, or the installation was reinstalled) or a replaced spool key
+	// cannot be delivered: the spool quarantined them and kept a notice of
+	// each loss, stated here until a heartbeat's commit acknowledges it.
 	now := a.clock()
-	for target, settled := range a.sp.Settled() {
-		for plane, n := range settled.ByPlane {
-			if plane == "" {
-				plane = contract.PlaneProcess
-				if cfg.Scope == ScopeCluster {
-					plane = contract.PlaneAudit
-				}
-			}
-			a.noteTargetGap(target, plane, contract.GapExportLoss, now, now, n, true,
-				"records sealed under producer "+settled.Producer+", which this node no longer uses (planes changed or reinstalled): not deliverable")
-		}
-		log.Warn("sensor records of a previous producer settled as a stated loss", "target", target, "producer", settled.Producer, "records", settled.Total())
+	for _, n := range a.sp.Notices() {
+		a.noteNotice(n, now)
 	}
 	return a, nil
+}
+
+// noteNotice states a loss the spool recorded (records it quarantined,
+// sealed under a producer or a key the node no longer uses) as gaps of
+// known count on the notice's target, tagged with the notice so that the
+// commit sealing them acknowledges it; until then the notice survives
+// restarts. Records of a plane the target no longer reports are stated on
+// a plane it does, naming theirs. Unattributed source events (target "")
+// are stated on every target, their count there unknown. A notice of a
+// target this agent no longer serves is kept for the operator.
+func (a *Agent) noteNotice(n spool.Notice, now time.Time) {
+	why := n.Reason
+	if n.Producer != "" {
+		why += " (producer " + n.Producer + ", epoch " + n.Epoch + ")"
+	}
+	// The loss began when the records were quarantined, by a clock that
+	// may have been ahead of this one.
+	first := n.At
+	if now.Before(first) {
+		first = now
+	}
+	stated := false
+	for _, t := range a.targets {
+		if n.Target != "" && t.cfg.Target != n.Target {
+			continue
+		}
+		fallback := ""
+		for _, p := range contract.SensorPlanes {
+			if t.planes[p] {
+				fallback = p
+				break
+			}
+		}
+		if def := contract.PlaneProcess; a.cfg.Scope == ScopeCluster {
+			if t.planes[contract.PlaneAudit] {
+				fallback = contract.PlaneAudit
+			}
+		} else if t.planes[def] {
+			fallback = def
+		}
+		if fallback == "" {
+			continue
+		}
+		if n.Target == "" {
+			a.mu.Lock()
+			a.gaps = append(a.gaps, gapNote{target: t.cfg.Target, plane: fallback, reason: contract.GapExportLoss, first: first, last: now, count: 0, known: false, notice: n.Key,
+				detail: fmt.Sprintf("%d source events awaiting attribution were quarantined unread, their targets unknown: %s", n.Total(), why)})
+			a.stats[fallback].uncertain = true
+			a.mu.Unlock()
+			continue
+		}
+		for plane, count := range n.ByPlane {
+			stated, detail := plane, fmt.Sprintf("%d records quarantined, not delivered: %s", count, why)
+			if plane == "" || !t.planes[plane] {
+				stated = fallback
+				if plane != "" {
+					detail = fmt.Sprintf("%d records of the %s plane, which this source no longer reports, quarantined, not delivered: %s", count, plane, why)
+				}
+			}
+			a.mu.Lock()
+			a.gaps = append(a.gaps, gapNote{target: t.cfg.Target, plane: stated, reason: contract.GapExportLoss, first: first, last: now, count: count, known: true, notice: n.Key, detail: detail})
+			a.stats[stated].lastLoss = now
+			a.mu.Unlock()
+		}
+		stated = true
+		a.log.Warn("sensor records quarantined by the spool stated as a loss", "target", t.cfg.Target, "notice", n.Key, "records", n.Total())
+	}
+	if !stated {
+		a.log.Warn("sensor records quarantined by the spool for a target this node no longer serves: the notice is kept", "target", n.Target, "notice", n.Key, "records", n.Total())
+	}
 }
 
 func platformTransport(caFile string) (http.RoundTripper, error) {
@@ -316,13 +379,15 @@ func (a *Agent) base(t *target, kind string, observed time.Time, occurred *time.
 }
 
 // gapRecords turns the gaps noted since the last call into one record per
-// target bound to the plane.
-func (a *Agent) gapRecords(now time.Time) []*contract.SensorRecord {
+// target bound to the plane. It also returns the notes (for a failed
+// commit to note again) and the spool notices the records state.
+func (a *Agent) gapRecords(now time.Time) ([]*contract.SensorRecord, []gapNote, []string) {
 	a.mu.Lock()
 	notes := a.gaps
 	a.gaps = nil
 	a.mu.Unlock()
 	var out []*contract.SensorRecord
+	acks := map[string]bool{}
 	for _, g := range notes {
 		for _, t := range a.targets {
 			if !t.planes[g.plane] || (g.target != "" && g.target != t.cfg.Target) {
@@ -336,9 +401,23 @@ func (a *Agent) gapRecords(now time.Time) []*contract.SensorRecord {
 			}
 			r.Gap = &contract.SensorGapInfo{Plane: g.plane, Reason: g.reason, FirstAt: g.first.UTC(), LastAt: g.last.UTC(), Count: g.count, CountKnown: g.known, Detail: detail}
 			out = append(out, r)
+			if g.notice != "" {
+				// A notice is acknowledged only with every gap record that
+				// states it: one failing the schema is not sealed, and the
+				// notice stays for the next start.
+				ok, seen := acks[g.notice]
+				acks[g.notice] = a.schemaCheck(r) == nil && (ok || !seen)
+			}
 		}
 	}
-	return out
+	keys := make([]string, 0, len(acks))
+	for k, ok := range acks {
+		if ok {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	return out, notes, keys
 }
 
 func (a *Agent) noteGap(plane, reason string, first, last time.Time, count int64, known bool, detail string) {
@@ -687,15 +766,21 @@ func (a *Agent) heartbeats(ctx context.Context) {
 	defer tick.Stop()
 	for {
 		now := a.clock()
-		recs := a.gapRecords(now)
+		recs, notes, acks := a.gapRecords(now)
 		for _, t := range a.targets {
 			recs = append(recs, a.heartbeat(t, now))
 		}
-		var ch spool.Changes
+		ch := spool.Changes{AckNotices: acks}
 		if mark := a.collectorCursorValue(); mark != nil {
 			ch.Cursors = map[string][]byte{collectorCursor: mark}
 		}
-		a.commit(ctx, recs, ch)
+		if err := a.commit(ctx, recs, ch); err != nil && ctx.Err() == nil {
+			// Nothing was sealed: the gaps are noted again for the next
+			// heartbeat (the spool keeps the notices meanwhile).
+			a.mu.Lock()
+			a.gaps = append(notes, a.gaps...)
+			a.mu.Unlock()
+		}
 		select {
 		case <-ctx.Done():
 			return

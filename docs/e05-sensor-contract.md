@@ -303,6 +303,24 @@ One agent per node (DaemonSet), outside the application's containers:
   quota, per-target epochs and sequences, deleted only after the platform
   acknowledges a durable commit. When it is full, sources pause (backlog);
   data a source discards meanwhile is a gap.
+- **Quarantine**: records the node can no longer deliver are moved out of
+  the outbox, never deleted by a reconfiguration: those sealed under a
+  target's previous producer (its planes changed, or a reinstall) and
+  everything sealed with a spool key the node no longer has (its key
+  Secret was replaced while the node's state was kept). Each keeps its
+  sealed bytes, what opens it (target, producer, epoch, sequence, sealing
+  context, key ID) and the reason; it never re-enters the outbox and is
+  never relabelled to the new producer. In the same local transaction the
+  spool records a notice per retired epoch: target, producer, epoch and
+  count per plane (an unreadable spool: the count, planes unknown;
+  unattributed events: no target). The agent states each notice as
+  `export_loss` gaps of known count on its target (records of a plane the
+  target no longer reports on a plane it does, naming theirs; unattributed
+  events on every target, count unknown), and the commit that seals those
+  gap records deletes the notice; until then every start states it again.
+  The quarantine is bounded by age (7 days) and bytes (a quarter of the
+  spool quota), oldest first, when the spool opens; purging it does not
+  withdraw a notice.
 - **Attribution**: container ID → pod lifetime from inventory valid at the
   record's time; records waiting for metadata are held in a bounded
   encrypted buffer and published only under an established target

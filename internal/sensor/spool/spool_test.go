@@ -245,7 +245,7 @@ func TestOpenSettlesRecordsOfAPreviousProducer(t *testing.T) {
 	if ids[0].Producer != "sn-new" || ids[0].Sequence != 1 || ids[0].Epoch == oldEpoch {
 		t.Fatalf("the new producer did not start its own epoch: %+v", ids[0])
 	}
-	if st := s.Stats(); st.Rejected != 2 {
+	if st := s.Stats(); st.Quarantined != 2 || st.Rejected != 0 || st.Notices != 1 {
 		t.Fatalf("settled records not accounted: %+v", st)
 	}
 }

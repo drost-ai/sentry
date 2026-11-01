@@ -505,10 +505,11 @@ func BuildPlan(ctx context.Context, p *Profile, k *Kube) (*Plan, error) {
 	}
 	// Recorded objects the profile no longer generates (a dropped audit
 	// agent, a changed namespace's contents) are deleted by apply; the
-	// namespace itself is never deleted.
+	// namespace itself is never deleted, nor a spool key (the nodes keep
+	// the spools sealed with it).
 	if st != nil {
 		for _, o := range st.Objects {
-			if !planned[o.Path] && o.Kind != "Namespace" {
+			if !planned[o.Path] && o.Kind != "Namespace" && !spoolKeySecret(o) {
 				pl.Deletes = append(pl.Deletes, o)
 			}
 		}

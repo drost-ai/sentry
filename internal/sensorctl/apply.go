@@ -62,6 +62,17 @@ func newSpoolKey() (string, error) {
 	return string(data) + "\n", err
 }
 
+// spoolKeySecret reports whether a recorded object is a spool key Secret.
+// The agents' spools, kept on the nodes when the agents stop, are sealed
+// with these keys: apply and remove keep them recorded (a reinstall adopts
+// them), and only PurgeKeys deletes them.
+func spoolKeySecret(o OwnedObject) bool {
+	return o.Kind == "Secret" && IsSpoolKey(o.Name)
+}
+
+// IsSpoolKey reports whether a Secret name is one of the spool keys.
+func IsSpoolKey(name string) bool { return name == secretSpoolKey || name == secretAuditKey }
+
 // secretData reads an owned Secret's data (decoded).
 func secretData(ctx context.Context, k *Kube, path string) (map[string]string, error) {
 	var s struct {
@@ -461,6 +472,8 @@ func applyPlan(m *mutation, admin *apiclient.Client, pl *Plan, prevProducers []O
 				}
 				data = map[string]string{"spool.key": key}
 				r.step("secret %s: spool key generated", name)
+			} else {
+				r.step("secret %s: existing spool key kept", name)
 			}
 		}
 		if _, err := m.put(secretObject(p, name, data), owner); err != nil {
@@ -725,9 +738,10 @@ func rolledOut(ctx context.Context, k *Kube, o OwnedObject) (bool, string, error
 // Remove deletes the objects this installation recorded (each only while
 // its UID still matches) and confirms they are gone, then retires its
 // sources and revokes their credentials. It keeps all evidence on the
-// platform, the agents' state directories on the nodes and the namespace,
-// which may hold objects this installation does not own; the report names
-// them. Deletions still in progress (finalizers, background deletion)
+// platform, the agents' state directories on the nodes, the spool key
+// Secrets their spools are sealed with (PurgeKeys deletes those) and the
+// namespace, which may hold objects this installation does not own; the
+// report names them. Deletions still in progress (finalizers, background deletion)
 // leave the state in place and fail the command: running remove again
 // resumes it.
 func Remove(ctx context.Context, p *Profile, k *Kube) (*Report, error) {
@@ -780,7 +794,7 @@ func removeInstallation(m *mutation, admin *apiclient.Client, archive []byte) er
 	var deleting []string
 	for i := len(st.Objects) - 1; i >= 0; i-- {
 		o := &st.Objects[i]
-		if o.Kind == "Namespace" {
+		if o.Kind == "Namespace" || spoolKeySecret(*o) {
 			continue
 		}
 		requested, err := m.requestDelete(o)
@@ -794,7 +808,7 @@ func removeInstallation(m *mutation, admin *apiclient.Client, archive []byte) er
 	// Records settled without a deletion leave the state.
 	kept := st.Objects[:0]
 	for _, o := range st.Objects {
-		if o.Kind == "Namespace" || o.Deleting {
+		if o.Kind == "Namespace" || o.Deleting || spoolKeySecret(o) {
 			kept = append(kept, o)
 		}
 	}
@@ -826,11 +840,14 @@ func removeInstallation(m *mutation, admin *apiclient.Client, archive []byte) er
 			return err
 		}
 	}
-	r.step("kept: all evidence on the platform; records still in the agents' spools when they stopped were not delivered (their credentials are revoked); the agents' state directories on the nodes (%s, %s-audit)",
+	r.step("kept: all evidence on the platform; the agents' state directories on the nodes (%s, %s-audit): records still in their spools were not delivered (their credentials are revoked), and a reinstall's agents quarantine them and state their loss",
 		strings.Replace(nodeHostDir, "%s", p.Installation, 1), strings.Replace(nodeHostDir, "%s", p.Installation, 1))
 	for _, o := range st.Objects {
-		if o.Kind == "Namespace" {
+		switch {
+		case o.Kind == "Namespace":
 			r.step("kept: namespace %s (uid %s): it may hold objects this installation does not own; delete it yourself once it holds nothing you need", o.Name, o.UID)
+		case spoolKeySecret(o):
+			r.step("kept: Secret %s (uid %s), the key the agents' spools kept on the nodes are sealed with: a reinstall adopts it; purge-keys deletes it once those spools are not needed", o.Name, o.UID)
 		}
 	}
 	stamp := time.Now().UTC()
@@ -839,6 +856,87 @@ func removeInstallation(m *mutation, admin *apiclient.Client, archive []byte) er
 	}
 	st.Removed, st.RemovedAt, st.PlanDigest = true, &stamp, ""
 	return finish(p, st, OpComplete, nil)
+}
+
+// PurgeKeys deletes the spool key Secrets a removed installation kept
+// (each only while its UID still matches) and confirms they are gone.
+// Records still in the agents' spools on the nodes can then no longer be
+// opened: the agents of a later reinstall quarantine them unread and
+// state their loss. An applied installation's keys are in use: remove it
+// first.
+func PurgeKeys(ctx context.Context, p *Profile, k *Kube) (*Report, error) {
+	r := &Report{}
+	unlock, err := lockState(p)
+	if err != nil {
+		return r, err
+	}
+	defer unlock()
+	st, err := LoadState(p)
+	if err != nil {
+		return r, err
+	}
+	if st == nil || !st.Removed {
+		return r, errors.New("purge-keys deletes a removed installation's spool keys; this one is not removed (its agents use them): remove it first")
+	}
+	cluster, err := k.ClusterIncarnation(ctx)
+	if err != nil {
+		return r, err
+	}
+	if err := checkCluster(st, cluster); err != nil {
+		return r, err
+	}
+	if err := begin(p, st, "purge-keys", ""); err != nil {
+		return r, err
+	}
+	m := &mutation{ctx: ctx, p: p, k: k, st: st, r: r}
+	err = purgeKeys(m)
+	status := OpComplete
+	switch {
+	case errors.Is(err, ErrPendingDeletion):
+		status = OpPendingDeletion
+	case err != nil:
+		status = OpFailed
+	}
+	if ferr := finish(p, st, status, err); ferr != nil {
+		err = errors.Join(err, ferr)
+	}
+	r.OK = err == nil
+	return r, err
+}
+
+func purgeKeys(m *mutation) error {
+	var keys, deleting []string
+	for _, o := range m.st.Objects {
+		if spoolKeySecret(o) {
+			keys = append(keys, o.Path)
+		}
+	}
+	for _, path := range keys {
+		o := m.st.object(path)
+		requested, err := m.requestDelete(o)
+		if err != nil {
+			return err
+		}
+		if requested {
+			deleting = append(deleting, path)
+		} else {
+			m.st.dropObject(path)
+		}
+	}
+	pending, err := m.confirmDeleted(deleting)
+	if err != nil {
+		return err
+	}
+	if len(pending) > 0 {
+		return fmt.Errorf("%w: %s: run purge-keys again to confirm", ErrPendingDeletion, pendingNames(pending))
+	}
+	if len(keys) == 0 {
+		m.r.step("no spool keys kept")
+	} else {
+		m.r.step("spool keys deleted: records still in the agents' spools on the nodes (%s, %s-audit) can no longer be opened; a reinstall's agents quarantine them and state their loss",
+			strings.Replace(nodeHostDir, "%s", m.p.Installation, 1), strings.Replace(nodeHostDir, "%s", m.p.Installation, 1))
+	}
+	return nil
 }
 
 // RotationManager owns only the rollout stamp a rotation writes, so it

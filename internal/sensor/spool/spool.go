@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"time"
 
@@ -36,7 +37,24 @@ const (
 	// (their source cursor has advanced; they are published or reported
 	// lost from here, never silently dropped).
 	bucketPending = "pending"
+	// bucketQuarantine holds sealed records (and pending events) moved out
+	// of the outbox unread: sealed under a producer the node no longer
+	// uses, or under a spool key it no longer has. They keep their sealed
+	// bytes and decryption context (target, epoch, sequence, key ID) until
+	// the quarantine policy purges them; they are never delivered.
+	bucketQuarantine = "quarantine"
+	// bucketNotices holds the losses the agent has not yet stated (Notice),
+	// written in the transaction that quarantined the records and deleted
+	// only in the one that seals their gap records (Changes.AckNotices).
+	bucketNotices = "notices"
 	recordsPrefix = "records/"
+)
+
+// Quarantine defaults: the bytes and age kept (the oldest beyond either
+// are purged when the spool opens).
+const (
+	DefaultQuarantineMaxAge = 7 * 24 * time.Hour
+	defaultQuarantineShare  = 4 // MaxBytes / 4
 )
 
 // ErrFull means the spool's byte quota would be exceeded.
@@ -53,7 +71,11 @@ type Options struct {
 	// Producers maps each target to this node's producer name for it.
 	Producers map[string]string
 	MaxBytes  int64
-	Clock     func() time.Time
+	// QuarantineMaxBytes and QuarantineMaxAge bound the quarantine
+	// (defaults: MaxBytes/4, or 64 MiB without a quota; 7 days).
+	QuarantineMaxBytes int64
+	QuarantineMaxAge   time.Duration
+	Clock              func() time.Time
 }
 
 type targetMeta struct {
@@ -69,6 +91,50 @@ type meta struct {
 	UsedBytes int64                  `json:"used_bytes"`
 	Delivered uint64                 `json:"delivered"`
 	Rejected  uint64                 `json:"rejected"`
+	// KeyID is the spool key everything in the spool is sealed with
+	// (empty in spools written before it was recorded).
+	KeyID            string `json:"key_id,omitempty"`
+	Quarantined      uint64 `json:"quarantined,omitempty"`
+	QuarantinedBytes int64  `json:"quarantined_bytes,omitempty"`
+	Purged           uint64 `json:"purged,omitempty"`
+}
+
+// quarantined is a sealed record or pending event moved out of the
+// outbox, with what it takes to open it (its context and key ID).
+type quarantined struct {
+	Reason   string    `json:"reason"`
+	At       time.Time `json:"at"`
+	Target   string    `json:"target,omitempty"`
+	Producer string    `json:"producer,omitempty"`
+	Epoch    string    `json:"epoch,omitempty"`
+	Seq      uint64    `json:"sequence,omitempty"`
+	Context  string    `json:"context"`
+	KeyID    string    `json:"key_id,omitempty"`
+	Sealed   []byte    `json:"sealed"`
+}
+
+// Notice is a loss the spool recorded that the agent has not yet stated:
+// records it quarantined, counted per plane ("" when it could not read
+// them). Target "" is unattributed source events, whose target is
+// unknown. A notice is replayed at every Open until the agent commits
+// its gap records with Changes.AckNotices.
+type Notice struct {
+	Key      string           `json:"key"`
+	Target   string           `json:"target"`
+	Producer string           `json:"producer,omitempty"`
+	Epoch    string           `json:"epoch,omitempty"`
+	ByPlane  map[string]int64 `json:"by_plane"`
+	Reason   string           `json:"reason"`
+	At       time.Time        `json:"at"`
+}
+
+// Total is the number of records the notice counts.
+func (n Notice) Total() int64 {
+	var t int64
+	for _, c := range n.ByPlane {
+		t += c
+	}
+	return t
 }
 
 // Spool is the agent's spool.
@@ -80,8 +146,8 @@ type Spool struct {
 	meta  meta
 	wake  chan struct{}
 	clock func() time.Time
-	// settled: records Open moved out of an outbox (Settled).
-	settled map[string]Settled
+	// notices: the losses not yet stated (Notices, Settled).
+	notices []Notice
 }
 
 // Open opens (or creates) the spool in dir, sealing with the key file.
@@ -103,69 +169,284 @@ func Open(opts Options) (*Spool, error) {
 	if opts.Clock == nil {
 		opts.Clock = time.Now
 	}
-	s := &Spool{db: db, key: key, opts: opts, wake: make(chan struct{}, 1), clock: opts.Clock, settled: map[string]Settled{}}
-	err = db.Update(func(tx *bbolt.Tx) error {
-		for _, b := range []string{bucketMeta, bucketCursors, bucketRejected, bucketPending} {
-			if _, err := tx.CreateBucketIfNotExists([]byte(b)); err != nil {
-				return err
-			}
-		}
-		if raw := tx.Bucket([]byte(bucketMeta)).Get([]byte("meta")); raw != nil {
-			if err := json.Unmarshal(raw, &s.meta); err != nil {
-				return fmt.Errorf("sensor spool meta: %w", err)
-			}
-		}
-		if s.meta.Targets == nil {
-			s.meta.Targets = map[string]*targetMeta{}
-		}
-		for target, producer := range opts.Producers {
-			b, err := tx.CreateBucketIfNotExists([]byte(recordsPrefix + target))
-			if err != nil {
-				return err
-			}
-			m := s.meta.Targets[target]
-			if m == nil {
-				s.meta.Targets[target] = &targetMeta{Epoch: contract.NewEpoch(), Producer: producer}
-				continue
-			}
-			if m.Producer == producer {
-				continue
-			}
-			// A target's producer changes when its planes change or the
-			// installation is reinstalled. Records still pending under the
-			// old producer cannot be delivered with the new one's
-			// credential: they are settled (moved out of the outbox with
-			// their reason, counted for the agent to state as a loss)
-			// while the old epoch can still open them, and the new
-			// producer starts its own epoch. A spool written before the
-			// producer was recorded is judged by its oldest pending record.
-			old := m.Producer
-			if old == "" {
-				first, found, err := s.oldestProducer(b, target, m)
-				if err != nil {
-					return err
-				}
-				if !found || first == producer {
-					m.Producer = producer
-					continue
-				}
-				old = first
-			}
-			settled, err := s.settle(tx, b, target, m, "sealed under producer "+old+", which this node no longer uses (planes changed or reinstalled)")
-			if err != nil {
-				return err
-			}
-			settled.Producer = old
-			s.settled[target] = settled
-			s.meta.Targets[target] = &targetMeta{Epoch: contract.NewEpoch(), Producer: producer}
-		}
-		return s.putMeta(tx)
-	})
+	s := &Spool{db: db, key: key, opts: opts, wake: make(chan struct{}, 1), clock: opts.Clock}
+	err = db.Update(s.load)
 	if err != nil {
 		db.Close()
 		return nil, err
 	}
 	return s, nil
+}
+
+// load sets up the spool's buckets and state in Open's transaction: it
+// reads the meta, quarantines what the node can no longer deliver,
+// purges the quarantine and reads the notices.
+func (s *Spool) load(tx *bbolt.Tx) error {
+	for _, b := range []string{bucketMeta, bucketCursors, bucketRejected, bucketPending, bucketQuarantine, bucketNotices} {
+		if _, err := tx.CreateBucketIfNotExists([]byte(b)); err != nil {
+			return err
+		}
+	}
+	if raw := tx.Bucket([]byte(bucketMeta)).Get([]byte("meta")); raw != nil {
+		if err := json.Unmarshal(raw, &s.meta); err != nil {
+			return fmt.Errorf("sensor spool meta: %w", err)
+		}
+	}
+	if s.meta.Targets == nil {
+		s.meta.Targets = map[string]*targetMeta{}
+	}
+	for t, m := range s.meta.Targets {
+		if m == nil {
+			delete(s.meta.Targets, t)
+		}
+	}
+	now := s.clock().UTC()
+	// A spool sealed with another key (the node's key Secret was
+	// replaced while its state was kept) cannot be read: everything it
+	// holds is quarantined unread and stated as a loss of known count,
+	// planes unknown, instead of failing the agent. A spool written
+	// before the key was recorded is tried on its first sealed record.
+	if (s.meta.KeyID != "" && s.meta.KeyID != s.key.ID()) || (s.meta.KeyID == "" && !s.opensWithKey(tx)) {
+		if err := s.quarantineUnreadable(tx, now); err != nil {
+			return err
+		}
+	}
+	s.meta.KeyID = s.key.ID()
+	for target, producer := range s.opts.Producers {
+		b, err := tx.CreateBucketIfNotExists([]byte(recordsPrefix + target))
+		if err != nil {
+			return err
+		}
+		m := s.meta.Targets[target]
+		if m == nil {
+			s.meta.Targets[target] = &targetMeta{Epoch: contract.NewEpoch(), Producer: producer}
+			continue
+		}
+		if m.Producer == producer {
+			continue
+		}
+		// A target's producer changes when its planes change or the
+		// installation is reinstalled. Records still pending under the
+		// old producer cannot be delivered with the new one's
+		// credential: they are quarantined with their sealed bytes and
+		// context, a notice of their loss is recorded in the same
+		// transaction for the agent to state, and the new producer
+		// starts its own epoch. A spool written before the producer was
+		// recorded is judged by its oldest pending record.
+		old := m.Producer
+		if old == "" {
+			first, found, err := s.oldestProducer(b, target, m)
+			if err != nil {
+				return err
+			}
+			if !found || first == producer {
+				m.Producer = producer
+				continue
+			}
+			old = first
+		}
+		reason := "sealed under producer " + old + ", which this node no longer uses (planes changed or reinstalled)"
+		if err := s.quarantineTarget(tx, b, target, old, m, true, reason, now); err != nil {
+			return err
+		}
+		s.meta.Targets[target] = &targetMeta{Epoch: contract.NewEpoch(), Producer: producer}
+	}
+	if err := s.purgeQuarantine(tx, now); err != nil {
+		return err
+	}
+	if err := s.loadNotices(tx); err != nil {
+		return err
+	}
+	return s.putMeta(tx)
+}
+
+// quarantineTarget moves every record of a target's outbox into the
+// quarantine and records the notice of their loss. With read, the
+// records are opened to count them per plane; without (another key),
+// they are counted unread.
+func (s *Spool) quarantineTarget(tx *bbolt.Tx, b *bbolt.Bucket, target, producer string, m *targetMeta, read bool, reason string, now time.Time) error {
+	notice := Notice{Target: target, Producer: producer, Epoch: m.Epoch, ByPlane: map[string]int64{}, Reason: reason, At: now}
+	qb := tx.Bucket([]byte(bucketQuarantine))
+	var keys [][]byte
+	err := b.ForEach(func(k, v []byte) error {
+		seq := binary.BigEndian.Uint64(k)
+		ctx := sealContext(target, m.Epoch, seq)
+		plane := ""
+		if read {
+			plain, err := seal.OpenBytes(s.key, ctx, v, MaxRecordBytes)
+			if err != nil {
+				return fmt.Errorf("sensor spool record %d failed authentication: %w", seq, err)
+			}
+			var rec contract.SensorRecord
+			json.Unmarshal(plain, &rec)
+			plane = rec.Plane()
+		}
+		notice.ByPlane[plane]++
+		q, err := json.Marshal(quarantined{Reason: reason, At: now, Target: target, Producer: producer, Epoch: m.Epoch, Seq: seq, Context: ctx, KeyID: s.meta.KeyID, Sealed: v})
+		if err != nil {
+			return err
+		}
+		if err := qb.Put([]byte(fmt.Sprintf("%s/%s/%016x", target, m.Epoch, seq)), q); err != nil {
+			return err
+		}
+		s.meta.UsedBytes -= int64(len(v))
+		s.meta.Quarantined++
+		s.meta.QuarantinedBytes += int64(len(q))
+		keys = append(keys, append([]byte(nil), k...))
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, k := range keys {
+		if err := b.Delete(k); err != nil {
+			return err
+		}
+	}
+	if s.meta.UsedBytes < 0 {
+		s.meta.UsedBytes = 0
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	return putNotice(tx, notice)
+}
+
+// quarantineUnreadable quarantines everything sealed with the spool's
+// previous key: every target's outbox (its epoch restarts) and the
+// pending events, whose targets are unknown.
+func (s *Spool) quarantineUnreadable(tx *bbolt.Tx, now time.Time) error {
+	reason := "sealed with a spool key this node no longer has (its key was replaced)"
+	if s.meta.KeyID != "" {
+		reason = "sealed with spool key " + s.meta.KeyID + ", which this node no longer has (its key was replaced)"
+	}
+	for target, m := range s.meta.Targets {
+		b := tx.Bucket([]byte(recordsPrefix + target))
+		if b == nil {
+			continue
+		}
+		if err := s.quarantineTarget(tx, b, target, m.Producer, m, false, reason, now); err != nil {
+			return err
+		}
+		s.meta.Targets[target] = &targetMeta{Epoch: contract.NewEpoch(), Producer: m.Producer}
+	}
+	pb, qb := tx.Bucket([]byte(bucketPending)), tx.Bucket([]byte(bucketQuarantine))
+	var keys [][]byte
+	if err := pb.ForEach(func(k, v []byte) error {
+		q, err := json.Marshal(quarantined{Reason: reason, At: now, Context: "sensor-spool/pending/" + string(k), KeyID: s.meta.KeyID, Sealed: v})
+		if err != nil {
+			return err
+		}
+		if err := qb.Put([]byte("pending/"+string(k)), q); err != nil {
+			return err
+		}
+		s.meta.UsedBytes -= int64(len(v))
+		s.meta.Quarantined++
+		s.meta.QuarantinedBytes += int64(len(q))
+		keys = append(keys, append([]byte(nil), k...))
+		return nil
+	}); err != nil {
+		return err
+	}
+	for _, k := range keys {
+		if err := pb.Delete(k); err != nil {
+			return err
+		}
+	}
+	if s.meta.UsedBytes < 0 {
+		s.meta.UsedBytes = 0
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	return putNotice(tx, Notice{Target: "", ByPlane: map[string]int64{"": int64(len(keys))}, Reason: "source events awaiting attribution " + reason, At: now})
+}
+
+// opensWithKey reports whether the spool's first sealed record (or, with
+// none, its first pending event) opens with the spool key; an empty spool
+// does.
+func (s *Spool) opensWithKey(tx *bbolt.Tx) bool {
+	for target, m := range s.meta.Targets {
+		if b := tx.Bucket([]byte(recordsPrefix + target)); b != nil {
+			if k, v := b.Cursor().First(); k != nil {
+				_, err := seal.OpenBytes(s.key, sealContext(target, m.Epoch, binary.BigEndian.Uint64(k)), v, MaxRecordBytes)
+				return err == nil
+			}
+		}
+	}
+	if k, v := tx.Bucket([]byte(bucketPending)).Cursor().First(); k != nil {
+		_, err := seal.OpenBytes(s.key, "sensor-spool/pending/"+string(k), v, MaxRecordBytes)
+		return err == nil
+	}
+	return true
+}
+
+func putNotice(tx *bbolt.Tx, n Notice) error {
+	n.Key = fmt.Sprintf("%s/%s/%s/%016x", n.Target, n.Producer, n.Epoch, n.At.UnixNano())
+	raw, err := json.Marshal(n)
+	if err != nil {
+		return err
+	}
+	return tx.Bucket([]byte(bucketNotices)).Put([]byte(n.Key), raw)
+}
+
+func (s *Spool) loadNotices(tx *bbolt.Tx) error {
+	s.notices = nil
+	return tx.Bucket([]byte(bucketNotices)).ForEach(func(_, v []byte) error {
+		var n Notice
+		if err := json.Unmarshal(v, &n); err != nil {
+			return err
+		}
+		s.notices = append(s.notices, n)
+		return nil
+	})
+}
+
+// purgeQuarantine deletes quarantined entries older than the policy's age
+// and, oldest first, those beyond its bytes.
+func (s *Spool) purgeQuarantine(tx *bbolt.Tx, now time.Time) error {
+	maxAge, maxBytes := s.opts.QuarantineMaxAge, s.opts.QuarantineMaxBytes
+	if maxAge <= 0 {
+		maxAge = DefaultQuarantineMaxAge
+	}
+	if maxBytes <= 0 {
+		maxBytes = s.opts.MaxBytes / defaultQuarantineShare
+		if maxBytes <= 0 {
+			maxBytes = 64 << 20
+		}
+	}
+	type entry struct {
+		key  []byte
+		at   time.Time
+		size int64
+	}
+	var all []entry
+	var total int64
+	qb := tx.Bucket([]byte(bucketQuarantine))
+	if err := qb.ForEach(func(k, v []byte) error {
+		var q struct {
+			At time.Time `json:"at"`
+		}
+		json.Unmarshal(v, &q)
+		all = append(all, entry{append([]byte(nil), k...), q.At, int64(len(v))})
+		total += int64(len(v))
+		return nil
+	}); err != nil {
+		return err
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].at.Before(all[j].at) })
+	for _, e := range all {
+		if now.Sub(e.at) <= maxAge && total <= maxBytes {
+			break
+		}
+		if err := qb.Delete(e.key); err != nil {
+			return err
+		}
+		total -= e.size
+		s.meta.Purged++
+	}
+	s.meta.QuarantinedBytes = total
+	return nil
 }
 
 // Settled are records Open moved out of a target's outbox because they
@@ -185,8 +466,32 @@ func (s Settled) Total() int64 {
 	return n
 }
 
-// Settled returns, per target, the records Open settled.
-func (s *Spool) Settled() map[string]Settled { return s.settled }
+// Settled returns, per target, the records quarantined under a previous
+// producer whose loss the agent has not yet stated (from the notices).
+func (s *Spool) Settled() map[string]Settled {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[string]Settled{}
+	for _, n := range s.notices {
+		st, ok := out[n.Target]
+		if !ok {
+			st = Settled{ByPlane: map[string]int64{}}
+		}
+		st.Producer = n.Producer
+		for p, c := range n.ByPlane {
+			st.ByPlane[p] += c
+		}
+		out[n.Target] = st
+	}
+	return out
+}
+
+// Notices returns the losses the agent has not yet stated.
+func (s *Spool) Notices() []Notice {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]Notice(nil), s.notices...)
+}
 
 // oldestProducer reads the producer of a target's oldest pending record.
 func (s *Spool) oldestProducer(b *bbolt.Bucket, target string, m *targetMeta) (string, bool, error) {
@@ -203,43 +508,6 @@ func (s *Spool) oldestProducer(b *bbolt.Bucket, target string, m *targetMeta) (s
 		return "", false, err
 	}
 	return rec.Identity.Producer, true, nil
-}
-
-// settle moves every pending record of a target out of its outbox into
-// the rejected records with reason, counting them per plane.
-func (s *Spool) settle(tx *bbolt.Tx, b *bbolt.Bucket, target string, m *targetMeta, reason string) (Settled, error) {
-	out := Settled{ByPlane: map[string]int64{}}
-	var keys [][]byte
-	err := b.ForEach(func(k, v []byte) error {
-		seq := binary.BigEndian.Uint64(k)
-		plain, err := seal.OpenBytes(s.key, sealContext(target, m.Epoch, seq), v, MaxRecordBytes)
-		if err != nil {
-			return fmt.Errorf("sensor spool record %d failed authentication: %w", seq, err)
-		}
-		var rec contract.SensorRecord
-		json.Unmarshal(plain, &rec)
-		out.ByPlane[rec.Plane()]++
-		s.meta.UsedBytes -= int64(len(v))
-		s.meta.Rejected++
-		keys = append(keys, append([]byte(nil), k...))
-		return nil
-	})
-	if err != nil {
-		return out, err
-	}
-	rb := tx.Bucket([]byte(bucketRejected))
-	for _, k := range keys {
-		if err := b.Delete(k); err != nil {
-			return out, err
-		}
-		if err := rb.Put([]byte(fmt.Sprintf("%s/%016x", target, binary.BigEndian.Uint64(k))), []byte(reason)); err != nil {
-			return out, err
-		}
-	}
-	if s.meta.UsedBytes < 0 {
-		s.meta.UsedBytes = 0
-	}
-	return out, nil
 }
 
 func (s *Spool) putMeta(tx *bbolt.Tx) error {
@@ -282,6 +550,9 @@ type Changes struct {
 	Cursors        map[string][]byte
 	PendingAdd     map[string][]byte // key -> plaintext event
 	PendingResolve []string          // keys published or reported lost
+	// AckNotices are notices (Notice.Key) whose gap records this commit
+	// seals: they are deleted in the same transaction.
+	AckNotices []string
 	// Derive, when set, is called once the batch's identities are
 	// assigned: it returns records that cite them (a log record citing
 	// its fragments) and cursor updates that may name them; both are
@@ -420,6 +691,12 @@ func (s *Spool) CommitChanges(recs []*contract.SensorRecord, ch Changes) ([]cont
 				}
 			}
 		}
+		nb := tx.Bucket([]byte(bucketNotices))
+		for _, k := range ch.AckNotices {
+			if err := nb.Delete([]byte(k)); err != nil {
+				return err
+			}
+		}
 		for t, seq := range next {
 			s.meta.Targets[t].LastSeq = seq
 		}
@@ -435,6 +712,19 @@ func (s *Spool) CommitChanges(recs []*contract.SensorRecord, ch Changes) ([]cont
 		})
 		json.Unmarshal(raw, &s.meta)
 		return nil, err
+	}
+	if len(ch.AckNotices) > 0 {
+		acked := map[string]bool{}
+		for _, k := range ch.AckNotices {
+			acked[k] = true
+		}
+		kept := s.notices[:0]
+		for _, n := range s.notices {
+			if !acked[n.Key] {
+				kept = append(kept, n)
+			}
+		}
+		s.notices = kept
 	}
 	if len(out) > 0 {
 		select {
@@ -560,17 +850,22 @@ func (s *Spool) remove(target string, seqs []uint64, rejected bool, reason strin
 
 // Stats summarizes the spool.
 type Stats struct {
-	UsedBytes int64          `json:"used_bytes"`
-	MaxBytes  int64          `json:"max_bytes"`
-	Pending   map[string]int `json:"pending_records"`
-	Delivered uint64         `json:"delivered_records"`
-	Rejected  uint64         `json:"rejected_records"`
+	UsedBytes        int64          `json:"used_bytes"`
+	MaxBytes         int64          `json:"max_bytes"`
+	Pending          map[string]int `json:"pending_records"`
+	Delivered        uint64         `json:"delivered_records"`
+	Rejected         uint64         `json:"rejected_records"`
+	Quarantined      uint64         `json:"quarantined_records"`
+	QuarantinedBytes int64          `json:"quarantined_bytes"`
+	Purged           uint64         `json:"purged_records"`
+	Notices          int            `json:"unstated_notices"`
 }
 
 // Stats returns the spool's accounting.
 func (s *Spool) Stats() Stats {
 	s.mu.Lock()
-	st := Stats{UsedBytes: s.meta.UsedBytes, MaxBytes: s.opts.MaxBytes, Pending: map[string]int{}, Delivered: s.meta.Delivered, Rejected: s.meta.Rejected}
+	st := Stats{UsedBytes: s.meta.UsedBytes, MaxBytes: s.opts.MaxBytes, Pending: map[string]int{}, Delivered: s.meta.Delivered, Rejected: s.meta.Rejected,
+		Quarantined: s.meta.Quarantined, QuarantinedBytes: s.meta.QuarantinedBytes, Purged: s.meta.Purged, Notices: len(s.notices)}
 	targets := make([]string, 0, len(s.meta.Targets))
 	for t := range s.meta.Targets {
 		targets = append(targets, t)

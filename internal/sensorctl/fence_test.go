@@ -431,3 +431,103 @@ func TestSensorV1StateLoads(t *testing.T) {
 		t.Fatalf("plan over a v1 state: %v", err)
 	}
 }
+
+// The agents' spools stay on the nodes when they stop, sealed with the
+// spool keys (KSL2-02): remove keeps the key Secrets recorded, a reinstall
+// adopts them unchanged, and a plan that drops the audit agent keeps its
+// key. Only purge-keys deletes them (UID-checked), and only once the
+// installation is removed; a reinstall after that generates new keys.
+func TestSensorSpoolKeysOutliveRemovalUntilPurged(t *testing.T) {
+	f := newFenceFixture(t)
+	f.apply(t)
+	ctx := context.Background()
+	keyOf := func(name string) string {
+		t.Helper()
+		o := f.obj(secretPath(f.p, name))
+		if o == nil {
+			return ""
+		}
+		return o["data"].(map[string]any)["spool.key"].(string)
+	}
+	node, audit := keyOf(secretSpoolKey), keyOf(secretAuditKey)
+	if node == "" || audit == "" || node == audit {
+		t.Fatal("fixture keys")
+	}
+	if _, err := PurgeKeys(ctx, f.p, f.k); err == nil {
+		t.Fatal("purge-keys deleted an applied installation's keys")
+	}
+	// A profile without the audit agent keeps its key.
+	noAudit := *f.p
+	noAudit.Audit = nil
+	noAudit.Targets = append(noAudit.Targets[:0:0], f.p.Targets...)
+	noAudit.Targets[0].Planes = []string{"process", "inventory"}
+	pl, err := BuildPlan(ctx, &noAudit, f.k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range pl.Deletes {
+		if d.Kind == "Secret" && IsSpoolKey(d.Name) {
+			t.Fatalf("plan deletes spool key %s", d.Name)
+		}
+	}
+	if _, err := Apply(ctx, &noAudit, f.k, pl); err != nil {
+		t.Fatal(err)
+	}
+	if keyOf(secretAuditKey) != audit {
+		t.Fatal("dropping the audit agent replaced or deleted its spool key")
+	}
+	if r, err := Remove(ctx, &noAudit, f.k); err != nil || !r.OK {
+		t.Fatalf("remove: %v", err)
+	}
+	if keyOf(secretSpoolKey) != node || keyOf(secretAuditKey) != audit {
+		t.Fatal("remove deleted or changed a spool key")
+	}
+	if r, err := Remove(ctx, f.p, f.k); err == nil || r.OK {
+		t.Fatal("a second remove succeeded")
+	}
+	// Reinstall: the keys are adopted, not generated.
+	if r, err := Apply(ctx, f.p, f.k, mustPlan(t, f)); err != nil || !r.OK || !strings.Contains(strings.Join(r.Steps, "\n"), "existing spool key kept") {
+		t.Fatalf("reinstall: %v %v", err, r)
+	}
+	if keyOf(secretSpoolKey) != node || keyOf(secretAuditKey) != audit {
+		t.Fatal("reinstall replaced a spool key")
+	}
+	if r, err := Remove(ctx, f.p, f.k); err != nil || !r.OK {
+		t.Fatalf("second remove: %v", err)
+	}
+	// A key replaced behind the installation's back is left alone.
+	f.api.mu.Lock()
+	f.api.objs[secretPath(f.p, secretAuditKey)]["metadata"].(map[string]any)["uid"] = "someone-elses"
+	f.api.mu.Unlock()
+	r, err := PurgeKeys(ctx, f.p, f.k)
+	if err != nil || !r.OK {
+		t.Fatalf("purge-keys: %v %v", err, r)
+	}
+	if f.obj(secretPath(f.p, secretSpoolKey)) != nil || f.obj(secretPath(f.p, secretAuditKey)) == nil {
+		t.Fatal("purge-keys deleted the wrong keys")
+	}
+	st, _ := LoadState(f.p)
+	for _, o := range st.Objects {
+		if spoolKeySecret(o) {
+			t.Fatalf("purged key still recorded: %s", o.Name)
+		}
+	}
+	f.api.mu.Lock()
+	delete(f.api.objs, secretPath(f.p, secretAuditKey))
+	f.api.mu.Unlock()
+	if r, err := Apply(ctx, f.p, f.k, mustPlan(t, f)); err != nil || !r.OK {
+		t.Fatalf("reinstall after purge: %v", err)
+	}
+	if k := keyOf(secretSpoolKey); k == "" || k == node {
+		t.Fatal("reinstall after purge did not generate a new key")
+	}
+}
+
+func mustPlan(t *testing.T, f *fenceFixture) *Plan {
+	t.Helper()
+	pl, err := BuildPlan(context.Background(), f.p, f.k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pl
+}

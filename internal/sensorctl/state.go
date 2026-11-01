@@ -87,7 +87,8 @@ type State struct {
 	Enrollment string `json:"enrollment,omitempty"`
 	// Removed marks a removed installation: its sources are retired and
 	// Objects holds only what removal keeps (the namespace, which may hold
-	// objects this installation does not own).
+	// objects this installation does not own, and the spool key Secrets
+	// until PurgeKeys).
 	Removed   bool       `json:"removed,omitempty"`
 	RemovedAt *time.Time `json:"removed_at,omitempty"`
 }

@@ -537,14 +537,15 @@ func TestSensorLifecycle(t *testing.T) {
 	}
 
 	// Removal deletes exactly the recorded objects, keeps the namespace
-	// (it may hold objects the installation does not own) and evidence,
-	// and leaves a removed state.
+	// (it may hold objects the installation does not own), the spool keys
+	// (the nodes keep the spools sealed with them) and evidence, and
+	// leaves a removed state.
 	rm, err := Remove(ctx, p3, k)
 	if err != nil || !rm.OK {
 		t.Fatalf("remove: %v %v", err, rm)
 	}
 	for path := range api.objs {
-		if path == "/api/v1/namespaces/e05-sentry-sensor" {
+		if path == "/api/v1/namespaces/e05-sentry-sensor" || path == secretPath(p, secretSpoolKey) || path == secretPath(p, secretAuditKey) {
 			continue
 		}
 		if strings.Contains(path, "e05-sentry-sensor") || strings.Contains(path, "drost-sentry-sensor") {
@@ -554,8 +555,13 @@ func TestSensorLifecycle(t *testing.T) {
 	if _, ok := api.objs["/api/v1/namespaces/e05-sentry-sensor"]; !ok {
 		t.Fatal("removal deleted the namespace")
 	}
-	if st, err := LoadState(p); err != nil || st == nil || !st.Removed || len(st.Producers) != 0 || len(st.Objects) != 1 {
+	if st, err := LoadState(p); err != nil || st == nil || !st.Removed || len(st.Producers) != 0 || len(st.Objects) != 3 {
 		t.Fatalf("state after removal: %v %+v", err, st)
+	}
+	for _, name := range []string{secretSpoolKey, secretAuditKey} {
+		if _, ok := api.objs[secretPath(p, name)]; !ok {
+			t.Fatalf("removal deleted %s", name)
+		}
 	}
 	if archived, _ := filepath.Glob(p.Path(p.StateFile) + ".removed-*"); len(archived) != 1 {
 		t.Fatalf("archived states: %v", archived)
