@@ -557,7 +557,7 @@ func TestHealthReportsProducerAndUnavailableArchive(t *testing.T) {
 	for _, c := range h.Components {
 		statuses[c.Component] = c.Status
 	}
-	if statuses["archive"] != "unavailable" || statuses["producer:demo-web/gw-1"] != "ok" || statuses["detector"] == "" {
+	if statuses["archive"] != "unavailable" || statuses["producer:demo-web/gw-1"] != "ok" || statuses["detector"] == "" || statuses["retention"] != "ok" {
 		t.Fatalf("health %+v", h.Components)
 	}
 	if h.Status != "degraded" {

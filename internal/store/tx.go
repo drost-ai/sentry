@@ -33,6 +33,9 @@ type Tx struct {
 	// batch commit reads the same epoch, target and queue rows per record).
 	reads  map[string]map[string][]byte
 	nreads int
+	// expiredRaw and expiredDerived count the records this transaction
+	// expired (Expired).
+	expiredRaw, expiredDerived int
 }
 
 // maxCachedReads bounds a transaction's read cache: long scans (index
@@ -470,6 +473,13 @@ func (t *Tx) flush() error {
 	}
 	return nil
 }
+
+// WritesIn reports how many keys of bucket the transaction changes.
+func (t *Tx) WritesIn(bucket string) int { return len(t.ov.writes[bucket]) }
+
+// Expired reports how many records this transaction expired, raw and
+// derived (records already expired are not counted again).
+func (t *Tx) Expired() (raw, derived int) { return t.expiredRaw, t.expiredDerived }
 
 // Writes reports how many keys and counters the transaction changes
 // (diagnostics and tests).

@@ -159,6 +159,10 @@ func (e *env) open() {
 	}
 	e.arch = &retention.Archive{Bucket: "archive", Prefix: inst + "/", Writer: e.writer, Deleter: e.deleter}
 	e.ret = retention.New(st, e.arch, nil)
+	// Full batches however slow the machine (the race detector): tests
+	// that count commits or steps rely on them, and the writer budget has
+	// its own test.
+	e.ret.Budget = time.Hour
 	e.scope = e.ret.Scope()
 	a := auth.New(st)
 	_, digest := auth.NewToken(contract.RoleAdmin)
@@ -202,7 +206,16 @@ func (e *env) commit(uri string, body []byte) string {
 // returns the record.
 func (e *env) stage(b store.ProducerBinding, epoch string, seq uint64, at time.Time, uri string, body []byte) *contract.ProducerRecord {
 	e.t.Helper()
-	rec := &contract.ProducerRecord{
+	rec := record(b, epoch, seq, at, uri, body)
+	if _, err := e.st.StageBlob(b, epoch, seq, contract.PartRequestBody, sum(body), bytes.NewReader(body)); err != nil {
+		e.t.Fatal(err)
+	}
+	return rec
+}
+
+// record is a transaction record of producer b with a request body.
+func record(b store.ProducerBinding, epoch string, seq uint64, at time.Time, uri string, body []byte) *contract.ProducerRecord {
+	return &contract.ProducerRecord{
 		Format: contract.FormatProducerRecord, Identity: contract.EvidenceIdentity{Installation: inst, Target: b.Target, Producer: b.Producer, Epoch: epoch, Sequence: seq},
 		Kind: contract.KindHTTPTransaction, CapturePolicy: contract.CapturePolicyRef{Profile: "semantic_full", FailurePolicy: contract.CaptureAvailabilityPreferred, Digest: strings.Repeat("0", 64)},
 		ObservedAt: at, CompletedAt: at, SealedAt: at, Completeness: contract.Completeness{Status: contract.CompletenessComplete},
@@ -216,10 +229,24 @@ func (e *env) stage(b store.ProducerBinding, epoch string, seq uint64, at time.T
 		},
 		Blobs: []contract.BlobRef{{Part: contract.PartRequestBody, SHA256: sum(body), Size: int64(len(body))}},
 	}
-	if _, err := e.st.StageBlob(b, epoch, seq, contract.PartRequestBody, sum(body), bytes.NewReader(body)); err != nil {
+}
+
+// commitInline commits a record whose body is small enough to be kept in
+// the catalog (as the gateway's batch staging does): its expiry removes no
+// file.
+func (e *env) commitInline(uri string, body []byte) string {
+	e.t.Helper()
+	e.seq++
+	rec := record(e.binding, e.epoch, e.seq, e.now(), uri, body)
+	res, err := e.st.StageBlobs(e.binding, []store.InlineBlob{{Epoch: e.epoch, Seq: e.seq, Part: contract.PartRequestBody, SHA256: sum(body), Data: body}})
+	if err != nil || res[0].Err != nil {
+		e.t.Fatalf("stage: %v %+v", err, res)
+	}
+	receipt, err := e.st.CommitRecord(e.binding, rec, e.ing.Project)
+	if err != nil {
 		e.t.Fatal(err)
 	}
-	return rec
+	return receipt.EvidenceID
 }
 
 // archiveAll seals and commits everything queued.
@@ -253,6 +280,7 @@ func (e *env) run() {
 			return
 		}
 		progressed := false
+		stats := e.ret.Stats()
 		for _, it := range items {
 			err := e.ret.Handle(ctx, l, it)
 			if err != nil {
@@ -270,6 +298,10 @@ func (e *env) run() {
 			if cur == nil || cur.DueAt.After(e.now()) {
 				progressed = true
 			}
+		}
+		// A pass that filled its batch stays due and runs again at once.
+		if after := e.ret.Stats(); after.Transactions != stats.Transactions && (after.IntentRows != stats.IntentRows || after.RawExpired != stats.RawExpired || after.DerivedExpired != stats.DerivedExpired) {
+			progressed = true
 		}
 		if !progressed {
 			e.t.Fatal("retention items stay due")
@@ -802,17 +834,75 @@ func TestDeletionsBatchTheirReads(t *testing.T) {
 	e.archiveAll()
 	e.apply(e.spec(time.Hour, time.Hour))
 	e.advance(2 * time.Hour)
-	reads, commits := e.st.BackendReads(), e.st.Commits()
+	e.ret.Budget = time.Hour // full batches whatever the machine's load: the counts below are per batch
+	reads, writes, commits, held := e.st.BackendReads(), e.st.BackendWrites(), e.st.Commits(), e.st.WriterTime()
 	start := time.Now()
 	e.run()
 	elapsed := time.Since(start)
-	reads, commits = e.st.BackendReads()-reads, e.st.Commits()-commits
+	reads, writes, commits, held = e.st.BackendReads()-reads, e.st.BackendWrites()-writes, e.st.Commits()-commits, e.st.WriterTime()-held
 	for _, id := range ids {
 		if err := e.readErr(id); err == nil {
 			t.Fatalf("%s survived its retention period", id)
 		}
 	}
-	t.Logf("%d records expired: %d backend reads (%.1f per record), %d commits, %v (%.0f records/s)", n, reads, float64(reads)/n, commits, elapsed.Round(time.Millisecond), n/elapsed.Seconds())
+	st := e.ret.Stats()
+	t.Logf("%d records expired (raw %d, derived %d): %d backend reads (%.1f per record), %d keys written (%.1f per record), %d intent rows, %d commits (%d retention), writer held %v (max %v), %v (%.0f records/s)",
+		n, st.RawExpired, st.DerivedExpired, reads, float64(reads)/n, writes, float64(writes)/n, st.IntentRows, commits, st.Transactions, held.Round(time.Millisecond), st.MaxHold.Round(time.Millisecond),
+		elapsed.Round(time.Millisecond), n/elapsed.Seconds())
+	if st.RawExpired != n || st.DerivedExpired != n {
+		t.Fatalf("expired raw %d, derived %d of %d", st.RawExpired, st.DerivedExpired, n)
+	}
+	if e.dsn != "" && reads > n {
+		t.Fatalf("%d records took %d backend reads", n, reads)
+	}
+	// A record with a blob file is planned, dispatched and done, and its
+	// derived data expires in the transaction that marks it done: four
+	// intent rows (KS-19 Q-01; five before).
+	if st.IntentRows > 4*n+8 || commits > 16 {
+		t.Fatalf("%d records took %d intent rows and %d commits", n, st.IntentRows, commits)
+	}
+}
+
+// KS-19 Q-01: a record with nothing outside the catalog to delete (its
+// body kept in the catalog, as the gateway's batches keep small bodies,
+// and every sensor record) completes raw and derived expiry in the
+// checked transaction that selects it: its raw and derived intents are
+// created done (no planned or dispatched steps), both marked catalog-only
+// under the authorizing policy revision.
+func TestCatalogOnlyExpiryCompletesInItsCheckedTransaction(t *testing.T) {
+	e := newEnv(t)
+	const n = 250
+	var ids []string
+	for i := 0; i < n; i++ {
+		ids = append(ids, e.commitInline(fmt.Sprintf("/inline/%d", i), []byte("small body")))
+	}
+	e.archiveAll()
+	pol := e.apply(e.spec(time.Hour, time.Hour))
+	e.advance(2 * time.Hour)
+	e.ret.Budget = time.Hour // full batches whatever the machine's load
+	reads, writes, commits := e.st.BackendReads(), e.st.BackendWrites(), e.st.Commits()
+	e.run()
+	reads, writes, commits = e.st.BackendReads()-reads, e.st.BackendWrites()-writes, e.st.Commits()-commits
+	st := e.ret.Stats()
+	t.Logf("%d catalog-only records expired (raw %d, derived %d): %d backend reads, %d keys written (%.1f per record), %d intent rows, %d commits, writer held %v (max %v)",
+		n, st.RawExpired, st.DerivedExpired, reads, writes, float64(writes)/n, st.IntentRows, commits, st.WriterTime.Round(time.Millisecond), st.MaxHold.Round(time.Millisecond))
+	if st.RawExpired != n || st.DerivedExpired != n {
+		t.Fatalf("expired raw %d, derived %d of %d", st.RawExpired, st.DerivedExpired, n)
+	}
+	for _, id := range ids {
+		if err := e.readErr(id); err == nil {
+			t.Fatalf("%s survived its retention period", id)
+		}
+		for _, kind := range []string{retention.KindRaw, retention.KindDerived} {
+			in, err := e.ret.GetIntent(kind, id)
+			if err != nil || in == nil || in.State != contract.IntentDone || !in.CatalogOnly || in.Policy != pol.Revision || len(in.Blobs) != 0 {
+				t.Fatalf("%s intent of %s: %+v %v", kind, id, in, err)
+			}
+		}
+	}
+	if st.IntentRows > 2*n+8 || commits > 16 {
+		t.Fatalf("%d records took %d intent rows and %d commits", n, st.IntentRows, commits)
+	}
 	if e.dsn != "" && reads > n {
 		t.Fatalf("%d records took %d backend reads", n, reads)
 	}

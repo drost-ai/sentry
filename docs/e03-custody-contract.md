@@ -542,6 +542,33 @@ version removal finishes. The policy's `status.dispatched` counts those
 still finishing. A new archive segment deletion starts only while a policy
 enables deletion; until then its check waits.
 
+**Catalog-only deletion** (amended for KS-19 Q-01). A deletion with
+nothing outside the catalog to remove (derived data always; raw bytes of a
+record whose bodies the catalog holds, which includes every sensor record)
+is not split into steps. The transaction that selects the record checks
+the same protections as dispatch, and that the policy revision the pass
+read is still current and enabled. It then commits the tombstone with a
+`done` intent marked `catalog_only` under that revision, so the deletion
+is never planned or dispatched. A hold or claim committed before that
+transaction protects the record; one committed after it is answered
+`too_late` with the done intent. A revision applied after the pass read
+its policy leaves the pass planning under the old revision, and dispatch
+checks the plan as above. When the record's derived period has passed
+too, its derived data expires in the same transaction, unless it is held,
+claimed or preserved (a preserved record keeps its derived history).
+Records with blob files keep the three steps. Their derived data follows
+in the transaction that marks them done, under the policy current then.
+Intents planned before this amendment complete at dispatch, also
+catalog-only where no file remains.
+
+**Writer budget.** Retention shares the catalog's single writer with
+capture, actions and detection. A retention transaction aims to hold it
+under 50 ms. Past that, the next transactions take half as many records,
+down to 16; well under it, they take more, up to 256. After a long
+transaction retention pauses briefly, so waiting writes go first.
+`/v1/health` reports retention's completed expiries, intent rows,
+transactions, keys written and writer time.
+
 Eligibility is by observation time, whatever the arrival order. A record
 committed after planning passed its observation time (a delayed spool
 replay or backfill) is queued for the next pass at ingestion, and expires
@@ -903,3 +930,15 @@ in-place conversion.
     names membership generation 0.
   - SL2-02: the AWS runner's meter reserves an incoming write's storage,
     to the end of the window, before admitting it.
+- 2026-10-31 (E05 KS-19 Q-01, the lead's retention decision of that date):
+  - Catalog-only deletion (section 10.2). A deletion with nothing outside
+    the catalog to remove is completed in the transaction that selects
+    the record, under the pass's still-current policy revision. That
+    transaction checks the same protections as dispatch. The record gets
+    a `done` intent marked `catalog_only`, with no planned or dispatched
+    step. Due derived data expires in the same transaction unless held,
+    claimed or preserved.
+  - Records with blob files keep plan, dispatch and complete. Their
+    derived data expires in the completing transaction.
+  - Retention transactions aim at a 50 ms writer budget (batches of 16 to
+    256 records). `/v1/health` reports retention's writer cost.

@@ -319,6 +319,14 @@ func (p *Platform) health(targets []string, all bool) []contract.ComponentHealth
 		}
 	}
 	out = append(out, cc)
+	if p.Retention != nil {
+		// What retention cost the catalog's single writer (KS-19 Q-01).
+		rs := p.Retention.Stats()
+		out = append(out, contract.ComponentHealth{Component: "retention", Status: "ok", LastSeen: &now,
+			Detail: truncate(fmt.Sprintf("%d records raw-expired, %d derived-expired; %d intent rows, %d keys in %d transactions holding the writer %s (longest %s), %d records per transaction now; catalog writer %s in total",
+				rs.RawExpired, rs.DerivedExpired, rs.IntentRows, rs.Writes, rs.Transactions, rs.WriterTime.Round(time.Millisecond), rs.MaxHold.Round(time.Millisecond), rs.Batch,
+				p.Store.WriterTime().Round(time.Millisecond)), 256)})
+	}
 	var queues []work.QueueStats
 	p.Store.View(func(tx *store.Tx) error { queues, _ = work.Overview(tx, now, 10000); return nil })
 	if len(queues) > 8 {

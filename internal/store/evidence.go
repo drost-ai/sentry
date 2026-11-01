@@ -287,36 +287,39 @@ func (s *Store) existingBlob(b ProducerBinding, epoch, evidenceID, part, sha, sh
 	var receipt contract.BlobReceipt
 	done := false
 	err := s.View(func(tx *Tx) error {
-		if tx.GetRaw(bucketEpochs, epochKey(b, epoch)) == nil {
-			return contract.Errorf(contract.ErrConflict, "epoch is not registered for this producer").WithDetail("reason", "epoch_unregistered")
-		}
-		var staged stagedBlob
-		if found, err := tx.Get(bucketStaged, stagedKey(evidenceID, part), &staged); err != nil {
-			return err
-		} else if found {
-			if staged.ShaMAC != shaMAC {
-				return contract.Errorf(contract.ErrIdentityConflict, "different content was already staged for this identity and part")
-			}
-			receipt = contract.BlobReceipt{BlobID: staged.BlobID, Part: part, SHA256: sha, Size: staged.Size, Existing: true}
-			done = true
-			return nil
-		}
-		var rec recordEntry
-		if found, err := tx.Get(bucketRecords, evidenceID, &rec); err != nil {
-			return err
-		} else if found {
-			for _, cb := range rec.Blobs {
-				if cb.Part == part && string(tx.GetRaw(bucketMeta, "blobsha/"+cb.BlobID)) == shaMAC {
-					receipt = contract.BlobReceipt{BlobID: cb.BlobID, Part: part, SHA256: sha, Size: cb.Size, Existing: true}
-					done = true
-					return nil
-				}
-			}
-			return contract.Errorf(contract.ErrIdentityConflict, "record already committed for this identity with different content")
-		}
-		return nil
+		var err error
+		receipt, done, err = tx.existingBlob(b, epoch, evidenceID, part, sha, shaMAC)
+		return err
 	})
 	return receipt, done, err
+}
+
+// existingBlob is Store.existingBlob in tx.
+func (tx *Tx) existingBlob(b ProducerBinding, epoch, evidenceID, part, sha, shaMAC string) (contract.BlobReceipt, bool, error) {
+	if tx.GetRaw(bucketEpochs, epochKey(b, epoch)) == nil {
+		return contract.BlobReceipt{}, false, contract.Errorf(contract.ErrConflict, "epoch is not registered for this producer").WithDetail("reason", "epoch_unregistered")
+	}
+	var staged stagedBlob
+	if found, err := tx.Get(bucketStaged, stagedKey(evidenceID, part), &staged); err != nil {
+		return contract.BlobReceipt{}, false, err
+	} else if found {
+		if staged.ShaMAC != shaMAC {
+			return contract.BlobReceipt{}, false, contract.Errorf(contract.ErrIdentityConflict, "different content was already staged for this identity and part")
+		}
+		return contract.BlobReceipt{BlobID: staged.BlobID, Part: part, SHA256: sha, Size: staged.Size, Existing: true}, true, nil
+	}
+	var rec recordEntry
+	if found, err := tx.Get(bucketRecords, evidenceID, &rec); err != nil {
+		return contract.BlobReceipt{}, false, err
+	} else if found {
+		for _, cb := range rec.Blobs {
+			if cb.Part == part && string(tx.GetRaw(bucketMeta, "blobsha/"+cb.BlobID)) == shaMAC {
+				return contract.BlobReceipt{BlobID: cb.BlobID, Part: part, SHA256: sha, Size: cb.Size, Existing: true}, true, nil
+			}
+		}
+		return contract.BlobReceipt{}, false, contract.Errorf(contract.ErrIdentityConflict, "record already committed for this identity with different content")
+	}
+	return contract.BlobReceipt{}, false, nil
 }
 
 // Projector derives the safe projected observation (and any derived rows such
@@ -458,6 +461,9 @@ func (t *Tx) prefetchCommit(recs []*contract.ProducerRecord, preps []prepared) {
 		}
 	}
 	t.Prefetch(bucketBlobs, blobs)
+	// The bodies the catalog holds, which projection reads to derive
+	// features (KS-19 Q-01: one backend round trip per record otherwise).
+	t.Prefetch(bucketBodies, blobs)
 	for _, fn := range t.s.prefetchers {
 		fn(t, ids)
 	}

@@ -146,3 +146,45 @@ func TestMixedBatchHasExactPerRecordOutcomes(t *testing.T) {
 		}
 	}
 }
+
+// KS-19 Q-01: a producer batch with inline bodies reads what staging and
+// committing check, and the bodies features are derived from, together:
+// on PostgreSQL each row read singly was a round trip inside the
+// catalog's single writer (about 2.9 ms of writer time per HTTP record
+// at the sensor envelope).
+func TestInlineBatchReadsTogether(t *testing.T) {
+	env := testenv.Start(t, testenv.Options{NoGateway: true})
+	ctx := context.Background()
+	prod := env.Client("gw-1-producer")
+	const epoch = "readsepoch0000000aaaa"
+	if _, err := prod.RegisterEpoch(ctx, epoch); err != nil {
+		t.Fatal(err)
+	}
+	const n = 64
+	batch := contract.ProducerBatch{Format: contract.FormatProducerBatch}
+	for i := 0; i < n; i++ {
+		body := []byte(strings.Repeat("inline body ", 4) + string(rune('a'+i%26)) + string(rune('a'+i/26)))
+		batch.Records = append(batch.Records, v1Record(epoch, uint64(i+1), "/inline?i="+string(rune('a'+i%26)), body))
+		batch.Blobs = append(batch.Blobs, contract.InlineBlob{Record: i, Part: contract.PartRequestBody, Data: body})
+	}
+	raw, err := json.Marshal(batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := env.Store()
+	reads := st.BackendReads()
+	out, err := prod.CommitRecordBatch(ctx, raw)
+	reads = st.BackendReads() - reads
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, r := range out.Results {
+		if r.Status != contract.BatchCommitted {
+			t.Fatalf("record %d: %+v", i, r)
+		}
+	}
+	t.Logf("%d records with inline bodies: %d backend reads (%.2f per record) on %s", n, reads, float64(reads)/n, st.Catalog().Kind)
+	if st.Catalog().Kind == "postgresql" && reads > n {
+		t.Fatalf("%d records took %d backend reads", n, reads)
+	}
+}

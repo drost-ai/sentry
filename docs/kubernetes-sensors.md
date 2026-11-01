@@ -448,19 +448,27 @@ catalog backend is part of the supported profile:
   shows the outage; HTTP evidence is unaffected. `/v1/health` reports the
   catalog's live and on-disk size, commits and the limit, and turns
   `degraded` past it.
-- **PostgreSQL catalog with retention: not yet a sensor-scale profile.**
-  Retention reads each pass's rows together and the detector loads its
-  batches in one transaction, but expiring a record still costs custody
-  bookkeeping (planned, dispatched and done steps in separate write
-  transactions) in the catalog's single writer. On the qualification host
-  at the envelope (~744 sensor records/s within each 10-minute window,
-  ~550/s on average) the writer was ~81% busy, retention used 58% of it
-  and retired ~375 records/s, the catalog grew ~11 GB/h, and durability or
-  detection missed its objective. Without ingest, retention cleared a
-  3-million-step backlog. Until retention changes, size sustained sensor
-  ingest on PostgreSQL to what retention retires (measure it on your
-  host: the retention status counts completed steps), or let it catch up
-  in quiet periods; see the qualification report.
+- **PostgreSQL catalog with retention: not yet a qualified sensor-scale
+  profile.** On the qualification host at the envelope (~744 sensor
+  records/s within each 10-minute window, ~550/s on average) the catalog's
+  single writer was ~81% busy at 413219f. Retention used 58% of it and
+  retired only ~375 records/s, the catalog grew ~11 GB/h, and durability
+  or detection missed its objective. Retention's bookkeeping has changed
+  since (the lead's Q-01 decision; contract section 10.2 of the E03
+  custody contract):
+  - A record with nothing outside the catalog to remove (every sensor
+    record) expires in the transaction that selects it, its derived data
+    too when due: two intent rows instead of five, with no planned or
+    dispatched steps.
+  - Retention transactions keep to a writer budget.
+  - HTTP ingest reads each batch's rows together.
+
+  The local fixtures measure 12 instead of 27 catalog keys written per
+  expired record. The live envelope with retention has not been run again
+  (see the qualification report). Until it has, size sustained sensor
+  ingest on PostgreSQL to what retention retires on your host:
+  `/v1/health` reports retention's completed expiries and writer time.
+  Or let retention catch up in quiet periods.
 
 ## Conformance check
 

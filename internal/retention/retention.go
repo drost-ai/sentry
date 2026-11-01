@@ -37,6 +37,7 @@ import (
 	"log/slog"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/drost-ai/sentry/internal/archive"
@@ -68,7 +69,13 @@ const (
 	Queue           = "retention"                  // "t:" target and "s:" segment items (bulk lane)
 	LeaseName       = "retention"
 	planValidity    = time.Hour
-	passBatch       = 256
+	passBatch       = 256 // most records a retention transaction takes
+	minBatch        = 16
+	// WriterBudget is the writer time a retention transaction aims to
+	// stay under: past it the batch halves, well under it the batch grows
+	// back (KS-19 Q-01: capture, actions and detection share the catalog's
+	// single writer with bulk retention).
+	WriterBudget    = 50 * time.Millisecond
 	defaultInterval = time.Minute
 )
 
@@ -94,6 +101,10 @@ type Intent struct {
 	// Blobs are the blob files a dispatched raw intent still has to
 	// remove.
 	Blobs []string `json:"blobs,omitempty"`
+	// CatalogOnly marks a deletion with nothing outside the catalog to
+	// remove: its checked transaction committed the tombstone and the done
+	// state together, without a dispatched step.
+	CatalogOnly bool `json:"catalog_only,omitempty"`
 }
 
 type storedPlan struct {
@@ -113,6 +124,9 @@ type Archive struct {
 
 // Faults are test hooks at retention's crash windows.
 type Faults struct {
+	// BeforePlan runs after a pass read its target's policy and before it
+	// plans.
+	BeforePlan func() error
 	// BeforeDispatch runs after a pass planned its intents and before it
 	// dispatches any.
 	BeforeDispatch func() error
@@ -126,6 +140,99 @@ type Service struct {
 	Interval time.Duration
 	Faults   *Faults
 	wake     func()
+
+	// Budget overrides WriterBudget (tests).
+	Budget time.Duration
+
+	mu    sync.Mutex
+	stats Stats
+	batch int // records per transaction (0: passBatch)
+}
+
+// batchSize is the number of records the next retention transaction
+// takes.
+func (s *Service) batchSize() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.batch == 0 {
+		return passBatch
+	}
+	return s.batch
+}
+
+// Stats count a service's retention work since it started (KS-19 Q-01):
+// records whose raw and derived expiry completed (a record is counted
+// once per stage, however many steps it took), the deletion intent rows
+// and the transactions that took, the catalog keys those transactions
+// wrote and how long they held the catalog's single writer.
+type Stats struct {
+	RawExpired     uint64        `json:"raw_expired"`
+	DerivedExpired uint64        `json:"derived_expired"`
+	IntentRows     uint64        `json:"intent_rows"`
+	Transactions   uint64        `json:"transactions"`
+	Writes         uint64        `json:"writes"`
+	WriterTime     time.Duration `json:"writer_time"`
+	MaxHold        time.Duration `json:"max_hold"`
+	// Batch is the number of records the next transaction takes.
+	Batch int `json:"batch"`
+}
+
+// Stats returns the service's counters.
+func (s *Service) Stats() Stats {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st := s.stats
+	st.Batch = s.batch
+	if st.Batch == 0 {
+		st.Batch = passBatch
+	}
+	return st
+}
+
+// update runs one of retention's write transactions, counting what it
+// did once it commits.
+func (s *Service) update(fn func(*store.Tx) error) error {
+	var raw, derived, intents int
+	cost, err := s.st.UpdateCost(func(tx *store.Tx) error {
+		if err := fn(tx); err != nil {
+			return err
+		}
+		raw, derived = tx.Expired()
+		intents = tx.WritesIn(bucketIntents)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	budget := s.Budget
+	if budget <= 0 {
+		budget = WriterBudget
+	}
+	s.mu.Lock()
+	st := &s.stats
+	st.RawExpired += uint64(raw)
+	st.DerivedExpired += uint64(derived)
+	st.IntentRows += uint64(intents)
+	st.Transactions++
+	st.Writes += uint64(cost.Writes)
+	st.WriterTime += cost.Hold
+	st.MaxHold = max(st.MaxHold, cost.Hold)
+	if s.batch == 0 {
+		s.batch = passBatch
+	}
+	switch {
+	case cost.Hold > budget:
+		s.batch = max(minBatch, s.batch/2)
+	case cost.Hold < budget/2:
+		s.batch = min(passBatch, s.batch+passBatch/8)
+	}
+	s.mu.Unlock()
+	// Yield the writer for a moment after a long transaction, so the
+	// writes waiting behind bulk retention go first.
+	if cost.Hold > budget/2 {
+		time.Sleep(min(cost.Hold/4, 5*time.Millisecond))
+	}
+	return nil
 }
 
 // New creates the service; arch is nil without an archive.
@@ -512,6 +619,9 @@ func putIntent(tx *store.Tx, in *Intent, prev string) error {
 	if active(in.State) {
 		return tx.PutRaw(bucketActive, key, nil)
 	}
+	if prev == "" {
+		return nil // never active
+	}
 	return tx.Delete(bucketActive, key)
 }
 
@@ -668,7 +778,7 @@ func (s *Service) Handle(ctx context.Context, lease work.Lease, it work.Item) er
 		var done bool
 		done, err = s.segment(ctx, lease, strings.TrimPrefix(it.Key, "s:"))
 		if err == nil && done {
-			return s.st.Update(func(tx *store.Tx) error {
+			return s.update(func(tx *store.Tx) error {
 				if err := lease.Check(tx); err != nil {
 					return err
 				}
@@ -683,7 +793,7 @@ func (s *Service) Handle(ctx context.Context, lease work.Lease, it work.Item) er
 	if more {
 		next = s.st.Now()
 	}
-	return s.st.Update(func(tx *store.Tx) error {
+	return s.update(func(tx *store.Tx) error {
 		if err := lease.Check(tx); err != nil {
 			return err
 		}
@@ -739,6 +849,11 @@ func (s *Service) pass(ctx context.Context, lease work.Lease, target string) (bo
 			more = more || full
 		}
 		return more, nil
+	}
+	if s.Faults != nil && s.Faults.BeforePlan != nil {
+		if err := s.Faults.BeforePlan(); err != nil {
+			return false, err
+		}
 	}
 	now := s.st.Now()
 	more := false
@@ -881,8 +996,8 @@ func prefetchIntents(tx *store.Tx, kind string, subjects []string) {
 // deferring records that something protects, in one transaction with the
 // cursor.
 func (s *Service) planPhase(lease work.Lease, pol *contract.RetentionPolicy, phase, index string, cut time.Time) (bool, error) {
-	full := false
-	err := s.st.Update(func(tx *store.Tx) error {
+	full, batch := false, s.batchSize()
+	err := s.update(func(tx *store.Tx) error {
 		full = false
 		if err := lease.Check(tx); err != nil {
 			return err
@@ -891,7 +1006,7 @@ func (s *Service) planPhase(lease work.Lease, pol *contract.RetentionPolicy, pha
 		after := string(tx.GetRaw(bucketCursors, ck))
 		var keys, ids []string
 		err := tx.RecordIndex(index, pol.Target, after, cut, func(key, id string) error {
-			if len(ids) == passBatch {
+			if len(ids) == batch {
 				full = true
 				return store.ErrStop
 			}
@@ -901,12 +1016,16 @@ func (s *Service) planPhase(lease work.Lease, pol *contract.RetentionPolicy, pha
 		if err != nil || len(ids) == 0 {
 			return err
 		}
-		p, err := prefetch(tx, phase, ids)
+		p, err := prefetchPlan(tx, phase, ids)
+		if err != nil {
+			return err
+		}
+		live, err := s.live(tx, pol)
 		if err != nil {
 			return err
 		}
 		for _, id := range ids {
-			if err := s.planRecord(tx, p, pol, phase, id); err != nil {
+			if err := s.planRecord(tx, p, pol, live, phase, id); err != nil {
 				return err
 			}
 		}
@@ -964,8 +1083,30 @@ func deferLate(tx *store.Tx, index, target string, observed time.Time, evidenceI
 	return nil
 }
 
-// planRecord plans one record's deletion step, or defers it.
-func (s *Service) planRecord(tx *store.Tx, p *protections, pol *contract.RetentionPolicy, phase, id string) error {
+// prefetchPlan is prefetch for planning: raw planning may also expire
+// derived data (expireNow, derivedNow).
+func prefetchPlan(tx *store.Tx, phase string, ids []string) (*protections, error) {
+	p, err := prefetch(tx, phase, ids)
+	if err != nil || phase != KindRaw || len(ids) == 0 {
+		return p, err
+	}
+	tx.Prefetch(bucketMarks, ids)
+	prefetchIntents(tx, KindDerived, ids)
+	return p, nil
+}
+
+// live reports whether pol is still its target's current, enabled policy
+// in tx: only then does planning expire records outright (expireNow);
+// under a superseded one it plans them, and dispatch checks them against
+// the current policy.
+func (s *Service) live(tx *store.Tx, pol *contract.RetentionPolicy) (bool, error) {
+	cur, err := policyOf(tx, pol.Target)
+	return err == nil && cur != nil && cur.Enabled && cur.Revision == pol.Revision, err
+}
+
+// planRecord plans one record's deletion step, expires it outright
+// (expireNow), or defers it.
+func (s *Service) planRecord(tx *store.Tx, p *protections, pol *contract.RetentionPolicy, live bool, phase, id string) error {
 	f, err := tx.RecordFacts(id)
 	if err != nil || !f.Found {
 		return err
@@ -988,13 +1129,52 @@ func (s *Service) planRecord(tx *store.Tx, p *protections, pol *contract.Retenti
 	if why != "" {
 		return tx.PutRaw(bucketDeferred, pol.Target+"\x00"+phase+"\x00"+id, []byte(why))
 	}
+	if live {
+		if done, err := s.expireNow(tx, p, pol, phase, id); err != nil || done {
+			return err
+		}
+	}
 	now := s.st.Now()
 	return putIntent(tx, &Intent{ID: contract.NewID("dl"), Kind: phase, Target: pol.Target, Subject: id, State: contract.IntentPlanned, Policy: pol.Revision, CreatedAt: now}, "")
 }
 
+// expireNow expires a record outright in the transaction that selected it,
+// when nothing outside the catalog is left to delete: derived data
+// always; raw bytes with no blob file (sensor records, bodies the catalog
+// holds). The caller checked in this transaction that the pass's policy
+// is current and enabled, the record eligible under it and unprotected,
+// so the tombstone and the done intent commit together, without planned
+// or dispatched steps (KS-19 Q-01: those steps were most of the catalog
+// writer's time). Records with blob files are planned and dispatched as
+// before; done reports whether the record was expired here.
+func (s *Service) expireNow(tx *store.Tx, p *protections, pol *contract.RetentionPolicy, phase, id string) (bool, error) {
+	if phase == KindDerived {
+		if err := expireDerived(tx, pol, id); err != nil {
+			return false, err
+		}
+		return true, putIntent(tx, &Intent{ID: contract.NewID("dl"), Kind: KindDerived, Target: pol.Target, Subject: id, State: contract.IntentDone, Policy: pol.Revision,
+			CreatedAt: s.st.Now(), CatalogOnly: true}, "")
+	}
+	if files, err := tx.RawFiles(id); err != nil || files > 0 {
+		return false, err
+	}
+	if _, err := tx.ExpireRaw(id, fmt.Sprintf("retention policy %s revision %d", pol.Target, pol.Revision)); err != nil {
+		return false, err
+	}
+	if err := s.custodyExpired(tx, id); err != nil {
+		return false, err
+	}
+	if err := putIntent(tx, &Intent{ID: contract.NewID("dl"), Kind: KindRaw, Target: pol.Target, Subject: id, State: contract.IntentDone, Policy: pol.Revision,
+		CreatedAt: s.st.Now(), CatalogOnly: true}, ""); err != nil {
+		return false, err
+	}
+	return true, s.derivedNow(tx, p, pol, id)
+}
+
 // revisitDeferred plans deferred records whose protection ended.
 func (s *Service) revisitDeferred(lease work.Lease, pol *contract.RetentionPolicy, phase string, cut time.Time) error {
-	return s.st.Update(func(tx *store.Tx) error {
+	batch := s.batchSize()
+	return s.update(func(tx *store.Tx) error {
 		if err := lease.Check(tx); err != nil {
 			return err
 		}
@@ -1005,7 +1185,7 @@ func (s *Service) revisitDeferred(lease work.Lease, pol *contract.RetentionPolic
 		after := string(tx.GetRaw(bucketCursors, ck))
 		var ids []string
 		if err := tx.ForEach(bucketDeferred, prefix, after, func(k string, _ []byte) error {
-			if len(ids) == passBatch {
+			if len(ids) == batch {
 				return store.ErrStop
 			}
 			ids = append(ids, k[len(prefix):])
@@ -1014,13 +1194,17 @@ func (s *Service) revisitDeferred(lease work.Lease, pol *contract.RetentionPolic
 			return err
 		}
 		next := ""
-		if len(ids) == passBatch {
+		if len(ids) == batch {
 			next = prefix + ids[len(ids)-1]
 		}
 		if err := tx.PutRaw(bucketCursors, ck, []byte(next)); err != nil {
 			return err
 		}
-		p, err := prefetch(tx, phase, ids)
+		p, err := prefetchPlan(tx, phase, ids)
+		if err != nil {
+			return err
+		}
+		live, err := s.live(tx, pol)
 		if err != nil {
 			return err
 		}
@@ -1043,7 +1227,7 @@ func (s *Service) revisitDeferred(lease work.Lease, pol *contract.RetentionPolic
 				return err
 			}
 			if f.Found && !f.ObservedAt.After(cut) {
-				if err := s.planRecord(tx, p, pol, phase, id); err != nil {
+				if err := s.planRecord(tx, p, pol, live, phase, id); err != nil {
 					return err
 				}
 			}
@@ -1056,11 +1240,12 @@ func (s *Service) revisitDeferred(lease work.Lease, pol *contract.RetentionPolic
 // dispatched) intents of a phase, oldest first. full reports a full batch.
 func (s *Service) dispatchPlanned(ctx context.Context, lease work.Lease, target, phase string) (bool, error) {
 	var pending []Intent
+	batch := s.batchSize()
 	if err := s.st.View(func(tx *store.Tx) error {
 		var ids []string
 		if err := tx.ForEach(bucketActive, target+"\x00"+phase+"\x00", "", func(k string, _ []byte) error {
 			ids = append(ids, k[strings.LastIndexByte(k, 0)+1:])
-			if len(ids) == passBatch {
+			if len(ids) == batch {
 				return store.ErrStop
 			}
 			return nil
@@ -1089,7 +1274,7 @@ func (s *Service) dispatchPlanned(ctx context.Context, lease work.Lease, target,
 	if err != nil {
 		return false, err
 	}
-	return len(pending) == passBatch, nil
+	return len(pending) == batch, nil
 }
 
 var errCancelled = errors.New("intent cancelled")
@@ -1132,14 +1317,21 @@ func cancelStale(tx *store.Tx, in *Intent, why string) error {
 
 // dispatchRaw dispatches a pass's raw intents: one transaction commits
 // each still-authorized, unprotected record's raw tombstone with its
-// intent's dispatched state (an intent its record no longer qualifies for
-// is cancelled or deferred, as one at a time would be), then the blob
-// files are removed (readers postpone them) and one transaction marks the
-// intents done. A pass's deletions share their commits instead of costing
-// two each, which kept retention below sensor ingest rates (KS-19 Q-01).
+// intent's next state (an intent its record no longer qualifies for is
+// cancelled or deferred, as one at a time would be). A record with nothing
+// outside the catalog to remove is done in that transaction, its derived
+// data too when that is due (KS-19 Q-01: the per-record steps of
+// retention bookkeeping were most of the catalog writer's time). For the
+// others the intent is dispatched, the blob files are removed (readers
+// postpone them) and one transaction marks the intents done. A pass's
+// deletions share their commits instead of costing two each, which kept
+// retention below sensor ingest rates (KS-19 Q-01).
 func (s *Service) dispatchRaw(lease work.Lease, intents []Intent) error {
+	if len(intents) == 0 {
+		return nil
+	}
 	var dispatched []Intent
-	err := s.st.Update(func(tx *store.Tx) error {
+	err := s.update(func(tx *store.Tx) error {
 		dispatched = dispatched[:0]
 		if err := lease.Check(tx); err != nil {
 			return err
@@ -1154,6 +1346,9 @@ func (s *Service) dispatchRaw(lease work.Lease, intents []Intent) error {
 		if err != nil {
 			return err
 		}
+		// What derived expiry in the same transaction reads (derivedNow).
+		tx.Prefetch(bucketMarks, subjects)
+		prefetchIntents(tx, KindDerived, subjects)
 		for _, in := range intents {
 			switch in.State {
 			case contract.IntentDispatched:
@@ -1187,7 +1382,7 @@ func (s *Service) dispatchRaw(lease work.Lease, intents []Intent) error {
 		}
 		busy[in.ID] = b
 	}
-	return s.st.Update(func(tx *store.Tx) error {
+	return s.update(func(tx *store.Tx) error {
 		if err := lease.Check(tx); err != nil {
 			return err
 		}
@@ -1196,6 +1391,14 @@ func (s *Service) dispatchRaw(lease work.Lease, intents []Intent) error {
 			subjects[i] = in.Subject
 		}
 		prefetchIntents(tx, KindRaw, subjects)
+		p, err := prefetch(tx, KindDerived, subjects)
+		if err != nil {
+			return err
+		}
+		pol, err := policyOf(tx, dispatched[0].Target)
+		if err != nil {
+			return err
+		}
 		for _, in := range dispatched {
 			cur, err := intentOf(tx, KindRaw, in.Subject)
 			if err != nil {
@@ -1213,6 +1416,13 @@ func (s *Service) dispatchRaw(lease work.Lease, intents []Intent) error {
 			}
 			if err := putIntent(tx, cur, prev); err != nil {
 				return err
+			}
+			// The derived data follows in the same transaction when the
+			// current policy's derived period has passed too.
+			if cur.State == contract.IntentDone && pol != nil && pol.Enabled {
+				if err := s.derivedNow(tx, p, pol, in.Subject); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
@@ -1254,11 +1464,56 @@ func (s *Service) dispatchRawTx(tx *store.Tx, p *protections, in Intent) (*Inten
 	if err != nil {
 		return nil, err
 	}
-	cur.State, cur.Blobs, cur.Policy = contract.IntentDispatched, blobs, pol.Revision
-	if err := putIntent(tx, cur, contract.IntentPlanned); err != nil {
+	if err := s.custodyExpired(tx, in.Subject); err != nil {
 		return nil, err
 	}
-	return cur, s.custodyExpired(tx, in.Subject)
+	if len(blobs) == 0 {
+		// Nothing outside the catalog to remove: the checked transaction
+		// commits the tombstone and the completed outcome together.
+		cur.State, cur.Reason, cur.Policy, cur.CatalogOnly = contract.IntentDone, "", pol.Revision, true
+		if err := putIntent(tx, cur, contract.IntentPlanned); err != nil {
+			return nil, err
+		}
+		return nil, s.derivedNow(tx, p, pol, in.Subject)
+	}
+	cur.State, cur.Blobs, cur.Policy = contract.IntentDispatched, blobs, pol.Revision
+	return cur, putIntent(tx, cur, contract.IntentPlanned)
+}
+
+// derivedNow expires a record's derived data in the transaction that has
+// just expired its raw bytes, when the policy's derived period has passed
+// as well and nothing keeps it (a preserved record keeps its derived
+// history; holds and claims keep both): the derived intent is created
+// done under the same policy revision. Otherwise the derived phase plans
+// it as before.
+func (s *Service) derivedNow(tx *store.Tx, p *protections, pol *contract.RetentionPolicy, id string) error {
+	f, err := tx.RecordFacts(id)
+	if err != nil || !f.Found || f.ObservedAt.After(s.st.Now().Add(-time.Duration(pol.DerivedSeconds)*time.Second)) {
+		return err
+	}
+	if in, err := intentOf(tx, KindDerived, id); err != nil || in != nil && in.State != contract.IntentCancelled {
+		return err
+	}
+	if why, err := s.blockerIn(tx, p, id, KindDerived); err != nil || why != "" {
+		return err
+	}
+	if err := expireDerived(tx, pol, id); err != nil {
+		return err
+	}
+	return putIntent(tx, &Intent{ID: contract.NewID("dl"), Kind: KindDerived, Target: pol.Target, Subject: id, State: contract.IntentDone, Policy: pol.Revision,
+		CreatedAt: s.st.Now(), CatalogOnly: true}, "")
+}
+
+// expireDerived removes a raw-expired record's derived data: its
+// features, custody row and projections.
+func expireDerived(tx *store.Tx, pol *contract.RetentionPolicy, id string) error {
+	if err := features.Delete(tx, id); err != nil {
+		return err
+	}
+	if err := archive.DeleteCustody(tx, id); err != nil {
+		return err
+	}
+	return tx.ExpireDerived(id, fmt.Sprintf("retention policy %s revision %d", pol.Target, pol.Revision))
 }
 
 // custodyExpired appends the expired custody revision and queues the
@@ -1280,7 +1535,10 @@ func (s *Service) custodyExpired(tx *store.Tx, evidenceID string) error {
 // dispatchDerived removes a pass's raw-expired records' projections in one
 // transaction that also marks their intents done.
 func (s *Service) dispatchDerived(lease work.Lease, intents []Intent) error {
-	return s.st.Update(func(tx *store.Tx) error {
+	if len(intents) == 0 {
+		return nil
+	}
+	return s.update(func(tx *store.Tx) error {
 		if err := lease.Check(tx); err != nil {
 			return err
 		}
@@ -1324,16 +1582,10 @@ func (s *Service) dispatchDerivedTx(tx *store.Tx, p *protections, in Intent) err
 		}
 		return tx.PutRaw(bucketDeferred, in.Target+"\x00"+KindDerived+"\x00"+in.Subject, []byte(why))
 	}
-	if err := features.Delete(tx, in.Subject); err != nil {
+	if err := expireDerived(tx, pol, in.Subject); err != nil {
 		return err
 	}
-	if err := archive.DeleteCustody(tx, in.Subject); err != nil {
-		return err
-	}
-	if err := tx.ExpireDerived(in.Subject, fmt.Sprintf("retention policy %s revision %d", pol.Target, pol.Revision)); err != nil {
-		return err
-	}
-	cur.State, cur.Policy = contract.IntentDone, pol.Revision
+	cur.State, cur.Policy, cur.CatalogOnly = contract.IntentDone, pol.Revision, true
 	return putIntent(tx, cur, contract.IntentPlanned)
 }
 
@@ -1346,7 +1598,7 @@ func (s *Service) segment(ctx context.Context, lease work.Lease, segID string) (
 	var seg *archive.Segment
 	var in *Intent
 	eligible, waiting := true, false
-	err := s.st.Update(func(tx *store.Tx) error {
+	err := s.update(func(tx *store.Tx) error {
 		eligible, waiting = true, false
 		if err := lease.Check(tx); err != nil {
 			return err
@@ -1428,7 +1680,7 @@ func (s *Service) segment(ctx context.Context, lease work.Lease, segID string) (
 			}
 		}
 	}
-	err = s.st.Update(func(tx *store.Tx) error {
+	err = s.update(func(tx *store.Tx) error {
 		if err := lease.Check(tx); err != nil {
 			return err
 		}

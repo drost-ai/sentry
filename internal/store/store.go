@@ -110,19 +110,23 @@ type RecoveryReport struct {
 type Store struct {
 	// commits counts committed write transactions, views read-only
 	// transactions, and backendReads the read requests sent to the
-	// backend: point reads, batched reads and scans (capacity diagnostics).
-	commits      atomic.Uint64
-	views        atomic.Uint64
-	backendReads atomic.Uint64
-	db           catalog.Backend
-	dir          string
-	key          *seal.Key
-	mac          []byte
-	inst         string
-	clock        func() time.Time
-	retention    uint64
-	faults       *Faults
-	recovery     RecoveryReport
+	// backend: point reads, batched reads and scans; backendWrites the keys
+	// and counters committed write transactions changed, and writerNanos
+	// how long they held the writer (capacity diagnostics).
+	commits       atomic.Uint64
+	views         atomic.Uint64
+	backendReads  atomic.Uint64
+	backendWrites atomic.Uint64
+	writerNanos   atomic.Int64
+	db            catalog.Backend
+	dir           string
+	key           *seal.Key
+	mac           []byte
+	inst          string
+	clock         func() time.Time
+	retention     uint64
+	faults        *Faults
+	recovery      RecoveryReport
 
 	notifyMu sync.Mutex
 	notifyCh chan struct{}
@@ -502,9 +506,32 @@ func (s *Store) Update(fn func(*Tx) error) error {
 	return s.update(fn)
 }
 
+// Cost is what a committed write transaction cost: the keys and counters
+// it changed, and how long it held the catalog's single writer (from its
+// function's start to the end of the commit; a retried transaction counts
+// its last attempt).
+type Cost struct {
+	Writes int
+	Hold   time.Duration
+}
+
+// UpdateCost is Update, reporting the transaction's cost.
+func (s *Store) UpdateCost(fn func(*Tx) error) (Cost, error) {
+	defer s.enterTx()()
+	return s.updateCost(fn)
+}
+
 func (s *Store) update(fn func(*Tx) error) error {
+	_, err := s.updateCost(fn)
+	return err
+}
+
+func (s *Store) updateCost(fn func(*Tx) error) (Cost, error) {
 	var last *Tx
+	var start time.Time
+	writes := 0
 	err := s.db.Update(context.Background(), func(btx catalog.Tx) error {
+		start = time.Now()
 		t := newTx(s, btx)
 		last = t
 		if err := fn(t); err != nil {
@@ -513,10 +540,17 @@ func (s *Store) update(fn func(*Tx) error) error {
 			}
 			return err
 		}
+		writes = t.Writes()
 		return t.flush()
 	})
+	cost := Cost{Writes: writes}
+	if !start.IsZero() {
+		cost.Hold = time.Since(start)
+	}
 	if err == nil {
 		s.commits.Add(1)
+		s.backendWrites.Add(uint64(writes))
+		s.writerNanos.Add(int64(cost.Hold))
 	}
 	if err == nil && last != nil {
 		if last.appended {
@@ -526,7 +560,7 @@ func (s *Store) update(fn func(*Tx) error) error {
 			f()
 		}
 	}
-	return err
+	return cost, err
 }
 
 // Commits returns the number of write transactions committed since the
@@ -541,6 +575,14 @@ func (s *Store) Views() uint64 { return s.views.Load() }
 // backend since the store was opened: each point read, batched read and
 // scan counts once (a PostgreSQL scan may page).
 func (s *Store) BackendReads() uint64 { return s.backendReads.Load() }
+
+// BackendWrites returns the number of keys and counters committed write
+// transactions changed since the store was opened.
+func (s *Store) BackendWrites() uint64 { return s.backendWrites.Load() }
+
+// WriterTime returns how long committed write transactions held the
+// catalog's writer since the store was opened.
+func (s *Store) WriterTime() time.Duration { return time.Duration(s.writerNanos.Load()) }
 
 // View runs fn in a read-only transaction. The nesting rule of Update
 // applies.

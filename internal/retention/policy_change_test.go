@@ -48,25 +48,31 @@ func (e *env) disabled() contract.RetentionPolicySpec {
 
 // E03-A26 (SC-10, SL-01): the derived deletion's dispatch checks the
 // current policy too; a longer derived period applied after planning keeps
-// the projection until it passes.
+// the projection until it passes. (KS-19 Q-01: derived data expires
+// outright in the transaction that selects it while the pass's policy is
+// current; a revision applied after the pass read its policy leaves the
+// derived deletion planned under the old one, and dispatch checks it.)
 func TestPolicyChangeBeforeDerivedDispatch(t *testing.T) {
 	e := newEnv(t)
 	id := e.commit("/derived", []byte("derived synthetic body"))
 	e.archiveAll()
 	e.apply(e.spec(time.Hour, 2*time.Hour))
-	e.advance(3 * time.Hour)
-	calls := 0
-	e.ret.Faults = &retention.Faults{BeforeDispatch: func() error {
-		// The second call precedes the first pass's derived dispatch.
-		if calls++; calls == 2 {
+	e.advance(90 * time.Minute)
+	e.run()
+	if err := e.readErr(id); !errors.Is(err, store.ErrExpired) {
+		t.Fatalf("raw expiry: %v", err)
+	}
+	e.advance(90 * time.Minute) // the derived period has passed under revision 1
+	changed := false
+	e.ret.Faults = &retention.Faults{BeforePlan: func() error {
+		if !changed {
+			changed = true
 			e.apply(e.spec(time.Hour, 100*time.Hour))
 		}
 		return nil
 	}}
+	e.kick()
 	e.run()
-	if err := e.readErr(id); !errors.Is(err, store.ErrExpired) {
-		t.Fatalf("raw expiry under both revisions: %v", err)
-	}
 	if _, found, _ := e.st.Observation(id); !found {
 		t.Fatal("projection deleted after the derived period was extended")
 	}

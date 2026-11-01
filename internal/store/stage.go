@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"github.com/drost-ai/sentry/internal/contract"
@@ -96,22 +97,53 @@ func (s *Store) StageBlobs(b ProducerBinding, blobs []InlineBlob) ([]StageResult
 			w.release()
 		}
 	}
+	// Which blobs are already staged or committed is read for the whole
+	// batch in one read transaction, its rows together (KS-19 Q-01: on
+	// PostgreSQL a transaction and three round trips per blob otherwise).
+	type check struct {
+		evidenceID, mac string
+		receipt         contract.BlobReceipt
+		done            bool
+		err             error
+	}
+	checks := make([]check, len(blobs))
+	var epochs, staged, recs []string
 	for i, in := range blobs {
 		if !contract.ValidPart(in.Part) || !shaRE.MatchString(in.SHA256) {
-			results[i].Err = contract.Errorf(contract.ErrInvalidRequest, "inline blob needs a known part and a 64-hex SHA-256")
+			checks[i].err = contract.Errorf(contract.ErrInvalidRequest, "inline blob needs a known part and a 64-hex SHA-256")
 			continue
 		}
 		identity, err := s.identity(b, in.Epoch, in.Seq)
 		if err != nil {
-			results[i].Err = err
+			checks[i].err = err
 			continue
 		}
-		evidenceID := identity.EvidenceID()
-		mac := s.MAC([]byte("blob-sha"), []byte(in.SHA256))
-		if receipt, done, err := s.existingBlob(b, in.Epoch, evidenceID, in.Part, in.SHA256, mac); done || err != nil {
-			results[i] = StageResult{Receipt: receipt, Err: err}
+		checks[i].evidenceID, checks[i].mac = identity.EvidenceID(), s.MAC([]byte("blob-sha"), []byte(in.SHA256))
+		if k := epochKey(b, in.Epoch); !slices.Contains(epochs, k) {
+			epochs = append(epochs, k)
+		}
+		staged, recs = append(staged, stagedKey(checks[i].evidenceID, in.Part)), append(recs, checks[i].evidenceID)
+	}
+	if err := s.View(func(tx *Tx) error {
+		tx.Prefetch(bucketEpochs, epochs)
+		tx.Prefetch(bucketStaged, staged)
+		tx.Prefetch(bucketRecords, recs)
+		for i, in := range blobs {
+			if c := &checks[i]; c.err == nil {
+				c.receipt, c.done, c.err = tx.existingBlob(b, in.Epoch, c.evidenceID, in.Part, in.SHA256, c.mac)
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	for i, in := range blobs {
+		c := checks[i]
+		if c.done || c.err != nil {
+			results[i] = StageResult{Receipt: c.receipt, Err: c.err}
 			continue
 		}
+		evidenceID, mac := c.evidenceID, c.mac
 		w := &work{i: i, evidenceID: evidenceID, mac: mac, blobID: contract.NewID("bl")}
 		w.release = s.leases.inFlight(w.blobID)
 		if len(in.Data) > CatalogBodyMax {
@@ -233,6 +265,15 @@ func (s *Store) StageBlobs(b ProducerBinding, blobs []InlineBlob) ([]StageResult
 	raced := make([]*contract.BlobReceipt, len(todo))
 	rowErr := make([]error, len(todo))
 	err := s.UpdateGrouped(func(tx *Tx) error {
+		// The staged rows and committed records stageRow checks, read
+		// together (KS-19 Q-01: one backend round trip each inside the
+		// catalog's single writer on PostgreSQL).
+		staged, recs := make([]string, len(todo)), make([]string, len(todo))
+		for j, w := range todo {
+			staged[j], recs[j] = stagedKey(w.evidenceID, blobs[w.i].Part), w.evidenceID
+		}
+		tx.Prefetch(bucketStaged, staged)
+		tx.Prefetch(bucketRecords, recs)
 		for j, w := range todo {
 			raced[j], rowErr[j] = nil, nil
 			sp := tx.Savepoint()

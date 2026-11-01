@@ -115,6 +115,7 @@ func (t *Tx) ExpireRaw(evidenceID, reason string) ([]string, error) {
 	}
 	now := t.s.clock()
 	entry.ExpiredAt, entry.ExpiryReason, entry.Envelope = &now, reason, nil
+	t.expiredRaw++
 	var ids []string
 	for _, b := range entry.Blobs {
 		var meta blobMeta
@@ -137,6 +138,29 @@ func (t *Tx) ExpireRaw(evidenceID, reason string) ([]string, error) {
 		}
 	}
 	return ids, t.Put(bucketRecords, evidenceID, entry)
+}
+
+// RawFiles reports how many blob files expiring a record's raw bytes
+// would leave to remove after its transaction (ExpireRaw's result),
+// without changing anything: none for a record whose bodies the catalog
+// holds, or whose files were evicted, or that has expired.
+func (t *Tx) RawFiles(evidenceID string) (int, error) {
+	var entry recordEntry
+	found, err := t.Get(bucketRecords, evidenceID, &entry)
+	if err != nil || !found || entry.ExpiredAt != nil || entry.EvictedAt != nil {
+		return 0, err
+	}
+	n := 0
+	for _, b := range entry.Blobs {
+		var meta blobMeta
+		if _, err := t.Get(bucketBlobs, b.BlobID, &meta); err != nil {
+			return 0, err
+		}
+		if !meta.Catalog {
+			n++
+		}
+	}
+	return n, nil
 }
 
 // RemoveBlobFiles removes expired blob files that nobody is reading; it
@@ -198,6 +222,7 @@ func (t *Tx) ExpireDerived(evidenceID, reason string) error {
 		}
 	}
 	now := t.s.clock()
+	t.expiredDerived++
 	tomb := recordEntry{EvidenceID: entry.EvidenceID, Format: entry.Format, Target: entry.Target, Kind: entry.Kind, ObservedAt: entry.ObservedAt,
 		ExpiredAt: entry.ExpiredAt, DerivedExpiredAt: &now, ExpiryReason: reason}
 	return t.Put(bucketRecords, evidenceID, tomb)
