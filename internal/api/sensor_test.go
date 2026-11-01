@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"strings"
 	"sync/atomic"
@@ -506,5 +507,27 @@ func TestDeniedSourceCoverage(t *testing.T) {
 	p := cov.Sources[0].Planes[0]
 	if p.State != contract.CoverageDenied || !strings.Contains(p.Reason, "403 Forbidden") {
 		t.Fatalf("denied coverage: %+v", p)
+	}
+}
+
+// A sensor batch may carry up to 500 records and its receipt has one
+// result per record; the receipt's schema allowed only 256 results
+// (indexes up to 255), so a full agent batch, sent when an agent drains a
+// backlog, answered outside its own contract. Found by the Q-01 diagnostic
+// workload; the environment's contract checker validates this response.
+func TestFullSensorBatchReceiptKeepsItsContract(t *testing.T) {
+	f := newSensorFixture(t)
+	var recs []contract.SensorRecord
+	for i := 0; i < contract.MaxSensorBatchRecords; i++ {
+		recs = append(recs, f.exec(fmt.Sprintf("exec-full-%d", i), []byte("x")))
+	}
+	rec := f.commit(recs...)
+	if len(rec.Results) != contract.MaxSensorBatchRecords || rec.Results[len(rec.Results)-1].Index != contract.MaxSensorBatchRecords-1 {
+		t.Fatalf("receipt of %d records: %d results", len(recs), len(rec.Results))
+	}
+	for _, r := range rec.Results {
+		if r.Status != contract.BatchCommitted {
+			t.Fatalf("result %+v", r)
+		}
 	}
 }

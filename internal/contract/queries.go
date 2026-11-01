@@ -232,7 +232,7 @@ type InlineBlob struct {
 // durable receipt; rejected carries the reason, which is permanent for
 // that exact content unless its code is retryable (see the contract).
 type BatchResult struct {
-	Index      int            `json:"index" schema:"min=0;max=255"`
+	Index      int            `json:"index" schema:"min=0;max=499"`
 	EvidenceID string         `json:"evidence_id,omitempty" schema:"pattern=^ev1_[0-9a-f]{32}$"`
 	Status     string         `json:"status" schema:"enum=committed|duplicate|rejected"`
 	Receipt    *RecordReceipt `json:"receipt,omitempty"`
@@ -251,8 +251,10 @@ type RecordError struct {
 // ProducerBatchReceipt answers a ProducerBatch, one result per record in
 // request order.
 type ProducerBatchReceipt struct {
-	Format  string        `json:"format" schema:"enum=drost.sentry.producer-batch-receipt.v1"`
-	Results []BatchResult `json:"results" schema:"maxItems=256"`
+	Format string `json:"format" schema:"enum=drost.sentry.producer-batch-receipt.v1"`
+	// Results holds one result per record of the batch: up to 256 for a
+	// producer batch, 500 for a sensor batch (MaxSensorBatchRecords).
+	Results []BatchResult `json:"results" schema:"maxItems=500"`
 }
 
 // Health is the platform's view of component health and coverage.

@@ -19,13 +19,14 @@ func FuzzDecodeEdgeDocuments(f *testing.F) {
 		`{"format":"drost.sentry.endpoint-snapshot.v1","target":"demo-web","revision":1,"generated_at":"2026-01-01T00:00:00Z","endpoints":[{"id":"a","address":"127.0.0.1:1","ready":true}]}`,
 		`{"format":"drost.sentry.executor-ack.v2","target":"t","set_revision":1048577,"applied_at":"2026-01-01T00:00:00Z","gateway_clock":"2026-01-01T00:00:00Z","results":[],"instance":{"lineage":"aaaaaaaaaaaaaaaaaaaaaaaaaa","counter":1},"trust_rule":"r","trust_revision":1,"restore_incarnation":"mg_aaaaaaaaaaaaaaaaaaaaaaaaaa"}`,
 		`{"format":"drost.sentry.policy-set.v1","target":"demo-web","set_revision":1048577,"generated_at":"2026-01-01T00:00:00Z","server_time":"2026-01-01T00:00:00Z","policies":[],"protected":{"routes":[],"methods":[]},"new_actions_suspended":false,"restore_incarnation":"mg_aaaaaaaaaaaaaaaaaaaaaaaaaa"}`,
+		`{"format":"drost.sentry.producer-batch-receipt.v1","results":[{"index":499,"status":"rejected","error":{"code":"schema_violation","message":"m"}}]}`,
 		`[`,
 	} {
 		f.Add(uint8(0), []byte(s))
 	}
 	types := []reflect.Type{reflect.TypeOf(GatewayMembership{}), reflect.TypeOf(EmergencyRestorationRequest{}), reflect.TypeOf(ExecutorAck{}),
 		reflect.TypeOf(EndpointSnapshot{}), reflect.TypeOf(ActionRequest{}), reflect.TypeOf(ProducerRecord{}), reflect.TypeOf(TargetConfig{}),
-		reflect.TypeOf(ReissueRestorationRequest{}), reflect.TypeOf(PolicySet{})}
+		reflect.TypeOf(ReissueRestorationRequest{}), reflect.TypeOf(PolicySet{}), reflect.TypeOf(ProducerBatchReceipt{})}
 	f.Fuzz(func(t *testing.T, kind uint8, data []byte) {
 		typ := types[int(kind)%len(types)]
 		v := reflect.New(typ)

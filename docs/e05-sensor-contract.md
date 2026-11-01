@@ -176,6 +176,13 @@ source (section 6).
   codes are additions. The published `producer-batch.v1` schema now
   describes inline blob data as the base64 string the wire always carried
   (a generator correction; runtime decoding never used that schema).
+- The sensor batch route answers with the shared
+  `producer-batch-receipt.v1`, whose schema allowed only 256 results
+  (indexes up to 255) while a sensor batch holds up to 500 records. Its
+  schema now allows 500 results (indexes up to 499). The runtime always
+  answered one result per record, and an HTTP producer batch still holds
+  at most 256 records; a client that validates receipts against the
+  published schema now accepts a full sensor batch's receipt.
 
 ## 5. Custody
 
@@ -458,4 +465,5 @@ and separate-kernel node qualification.
 
 ## 13. Amendments
 
-None yet.
+- 2026-11-01: the sensor batch receipt's schema allows 500 results
+  (section 4; found by the Q-01 diagnostic workload).

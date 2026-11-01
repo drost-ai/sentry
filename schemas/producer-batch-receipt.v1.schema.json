@@ -11,7 +11,7 @@
           "type": "string"
         },
         "index": {
-          "maximum": 255,
+          "maximum": 499,
           "minimum": 0,
           "type": "integer"
         },
@@ -64,7 +64,7 @@
           "items": {
             "$ref": "#/$defs/BatchResult"
           },
-          "maxItems": 256,
+          "maxItems": 500,
           "type": "array"
         }
       },
