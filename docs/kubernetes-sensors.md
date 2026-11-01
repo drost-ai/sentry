@@ -467,11 +467,13 @@ catalog backend is part of the supported profile:
   - HTTP ingest reads each batch's rows together.
 
   The local fixtures measure 12 instead of 27 catalog keys written per
-  expired record. The live envelope with retention has not been run again
-  (see the qualification report). Until it has, size sustained sensor
-  ingest on PostgreSQL to what retention retires on your host:
-  `/v1/health` reports retention's completed expiries and writer time.
-  Or let retention catch up in quiet periods.
+  expired record. Live, on the qualification host, the catalog's single
+  writer still saturates at the envelope rate. Under load retention
+  expires ~220 records/s, and ~1,000/s when ingest is quiet (see the
+  qualification report). Size sustained sensor ingest on PostgreSQL to
+  what retention retires on your host: `/v1/health` reports retention's
+  completed expiries and writer time. Or let retention catch up in quiet
+  periods.
 
 ## Conformance check
 
