@@ -29,10 +29,8 @@ import (
 	"github.com/drost-ai/sentry/internal/testenv"
 )
 
-const (
-	maxDatasetSize = 3 << 30  // the lead's cap on the synthetic dataset
-	minFreeDisk    = 20 << 30 // stop before the host runs short
-)
+// maxDatasetSize is the lead's cap on the synthetic dataset.
+const maxDatasetSize = 3 << 30
 
 // TestQ01Workload runs the cases named by SENTRY_Q01_CASES (default
 // ingest,expiry,mixed), each SENTRY_Q01_SECONDS long (default 180; mixed
@@ -50,7 +48,9 @@ const (
 //   - mixed: input on, with retention expiring records once they are
 //     60 s old (the minimum period).
 //
-// SENTRY_Q01_PROFILE=0 skips the CPU profiles and SENTRY_Q01_DIAG=0 the
+// A case stops when the free space where the results go falls under
+// SENTRY_Q01_MIN_FREE_GB (default 20). SENTRY_Q01_PROFILE=0 skips the CPU
+// profiles and SENTRY_Q01_DIAG=0 the
 // writer diagnostics and activity sampling (the controls for their
 // overhead).
 func TestQ01Workload(t *testing.T) {
@@ -63,11 +63,16 @@ func TestQ01Workload(t *testing.T) {
 	}
 	cases := strings.Split(envOr("SENTRY_Q01_CASES", "ingest,expiry,mixed"), ",")
 	seconds, _ := strconv.Atoi(envOr("SENTRY_Q01_SECONDS", "180"))
+	minFreeGB, err := strconv.Atoi(envOr("SENTRY_Q01_MIN_FREE_GB", "20"))
+	if err != nil || minFreeGB < 1 {
+		t.Fatalf("SENTRY_Q01_MIN_FREE_GB must be a positive number of GiB")
+	}
 	caseLen := time.Duration(seconds) * time.Second
 	if err := os.MkdirAll(out, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	b := newBench(t, out)
+	b.minFree = int64(minFreeGB) << 30
 	defer b.stopLoad()
 	for _, c := range cases {
 		switch c {
@@ -113,6 +118,7 @@ type bench struct {
 	retained  bool
 	profile   bool
 	diag      bool
+	minFree   int64 // bytes
 
 	loadMu sync.Mutex
 	proc   *exec.Cmd
@@ -297,8 +303,8 @@ func (b *bench) run(name string, d time.Duration, load, expiring bool) {
 			break
 		}
 		var fs syscall.Statfs_t
-		if syscall.Statfs(b.out, &fs) == nil && int64(fs.Bavail)*int64(fs.Bsize) < minFreeDisk {
-			guard = "free disk under the limit"
+		if syscall.Statfs(b.out, &fs) == nil && int64(fs.Bavail)*int64(fs.Bsize) < b.minFree {
+			guard = fmt.Sprintf("free disk under %d bytes", b.minFree)
 			break
 		}
 		time.Sleep(5 * time.Second)
