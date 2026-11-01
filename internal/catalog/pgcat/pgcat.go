@@ -49,6 +49,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/drost-ai/sentry/internal/catalog"
+	"github.com/drost-ai/sentry/internal/catalog/writerdiag"
 )
 
 // Options configure Open.
@@ -430,8 +431,19 @@ func backoff(attempt int) time.Duration {
 // Update runs fn in a SERIALIZABLE transaction, retrying the whole
 // transaction after a serialization failure or deadlock.
 func (b *Backend) Update(ctx context.Context, fn func(catalog.Tx) error) error {
+	diag, class := writerdiag.Enabled(), ""
+	var waited time.Time
+	if diag {
+		class, waited = writerdiag.ClassOf(ctx), time.Now()
+	}
 	b.writeMu.Lock()
 	defer b.writeMu.Unlock()
+	if diag {
+		held := time.Now()
+		writerdiag.Record(class, writerdiag.PhaseMutexWait, held.Sub(waited))
+		writerdiag.Count(class, writerdiag.CountTransactions, 1)
+		defer func() { writerdiag.Record(class, writerdiag.PhaseHeld, time.Since(held)) }()
+	}
 	for attempt := 0; ; attempt++ {
 		if b.fenced.Load() {
 			return catalog.ErrFenced
@@ -440,14 +452,28 @@ func (b *Backend) Update(ctx context.Context, fn func(catalog.Tx) error) error {
 			return ErrLeaseLost
 		}
 		err := b.attempt(ctx, fn)
+		if diag {
+			writerdiag.Count(class, writerdiag.CountAttempts, 1)
+			if err != nil {
+				writerdiag.Count(class, writerdiag.CountFailed, 1)
+			}
+		}
 		if err == nil || !retryable(err) || attempt+1 >= maxAttempts {
 			return err
 		}
 		b.retries.Add(1)
+		var slept time.Time
+		if diag {
+			writerdiag.Count(class, writerdiag.CountRetries, 1)
+			slept = time.Now()
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(backoff(attempt)):
+		}
+		if diag {
+			writerdiag.Record(class, writerdiag.PhaseBackoff, time.Since(slept))
 		}
 	}
 }
@@ -456,11 +482,25 @@ func (b *Backend) attempt(ctx context.Context, fn func(catalog.Tx) error) error 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// mark records the time since the previous mark under phase, while
+	// the diagnostics are on.
+	diag, class, last := writerdiag.Enabled(), "", time.Time{}
+	if diag {
+		class, last = writerdiag.ClassOf(ctx), time.Now()
+	}
+	mark := func(phase string) {
+		if diag {
+			now := time.Now()
+			writerdiag.Record(class, phase, now.Sub(last))
+			last = now
+		}
+	}
 	tx, err := b.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable, AccessMode: pgx.ReadWrite})
 	if err != nil {
 		return safeError("begin", err)
 	}
 	defer tx.Rollback(context.Background())
+	mark(writerdiag.PhaseBegin)
 	var gen int64
 	var commit string
 	if err := tx.QueryRow(ctx, "SELECT generation, current_setting('synchronous_commit') FROM "+b.quoted+".catalog_owner WHERE id = 1 FOR SHARE").Scan(&gen, &commit); err != nil {
@@ -476,8 +516,11 @@ func (b *Backend) attempt(ctx context.Context, fn func(catalog.Tx) error) error 
 	if commit == "off" {
 		return ErrAsyncCommit
 	}
+	mark(writerdiag.PhaseOwner)
 	t := &ptx{ctx: ctx, tx: tx, b: b, writable: true}
-	if err := fn(t); err != nil {
+	err = fn(t)
+	mark(writerdiag.PhaseCallback)
+	if err != nil {
 		if retryable(err) || errors.Is(err, catalog.ErrFenced) {
 			return err
 		}
@@ -493,6 +536,7 @@ func (b *Backend) attempt(ctx context.Context, fn func(catalog.Tx) error) error 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	defer mark(writerdiag.PhaseCommit)
 	if err := tx.Commit(ctx); err != nil {
 		if retryable(err) {
 			return err
@@ -650,17 +694,30 @@ func (t *ptx) WriteBatch(w catalog.Batch) error {
 	if !t.writable {
 		return catalog.ErrReadOnly
 	}
+	diag, class, last := writerdiag.Enabled(), "", time.Time{}
+	if diag {
+		class, last = writerdiag.ClassOf(t.ctx), time.Now()
+	}
+	mark := func(phase string) {
+		if diag {
+			now := time.Now()
+			writerdiag.Record(class, phase, now.Sub(last))
+			last = now
+		}
+	}
 	if len(w.PutBuckets) > 0 {
 		if _, err := t.tx.Exec(t.ctx, "INSERT INTO "+t.b.quoted+".catalog_entries (bucket, key, value) SELECT * FROM unnest($1::text[], $2::bytea[], $3::bytea[]) ON CONFLICT (bucket, key) DO UPDATE SET value = excluded.value",
 			w.PutBuckets, w.PutKeys, w.PutValues); err != nil {
 			return t.failed("write", err)
 		}
+		mark(writerdiag.PhaseWritePut)
 	}
 	if len(w.DeleteBuckets) > 0 {
 		if _, err := t.tx.Exec(t.ctx, "DELETE FROM "+t.b.quoted+".catalog_entries e USING unnest($1::text[], $2::bytea[]) AS d(bucket, key) WHERE e.bucket = d.bucket AND e.key = d.key",
 			w.DeleteBuckets, w.DeleteKeys); err != nil {
 			return t.failed("write", err)
 		}
+		mark(writerdiag.PhaseWriteDelete)
 	}
 	if len(w.CounterBuckets) > 0 {
 		vals := make([]int64, len(w.CounterValues))
@@ -671,6 +728,7 @@ func (t *ptx) WriteBatch(w catalog.Batch) error {
 			w.CounterBuckets, vals); err != nil {
 			return t.failed("write", err)
 		}
+		mark(writerdiag.PhaseWriteCounter)
 	}
 	return nil
 }

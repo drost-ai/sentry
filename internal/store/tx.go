@@ -33,6 +33,8 @@ type Tx struct {
 	// batch commit reads the same epoch, target and queue rows per record).
 	reads  map[string]map[string][]byte
 	nreads int
+	// breads counts this transaction's backend reads (writer diagnostics).
+	breads int
 	// expiredRaw and expiredDerived count the records this transaction
 	// expired (Expired).
 	expiredRaw, expiredDerived int
@@ -162,6 +164,7 @@ func (t *Tx) GetRaw(bucket, key string) []byte {
 		return v
 	}
 	t.s.backendReads.Add(1)
+	t.breads++
 	v, err := t.btx.Get(bucket, []byte(key))
 	if err != nil {
 		t.fail(err)
@@ -204,6 +207,7 @@ func (t *Tx) Prefetch(bucket string, keys []string) {
 		return
 	}
 	t.s.backendReads.Add(1)
+	t.breads++
 	got, err := br.GetMany(bucket, want)
 	if err != nil {
 		t.fail(err)
@@ -330,6 +334,7 @@ func (t *Tx) scan(bucket string, o catalog.ScanOptions, fn func(key string, raw 
 		return fn(k, backend)
 	}
 	t.s.backendReads.Add(1)
+	t.breads++
 	err := t.btx.Scan(bucket, o, func(kb, v []byte) error {
 		k := string(kb)
 		for len(pending) > 0 && before(pending[0], k) {
@@ -472,6 +477,20 @@ func (t *Tx) flush() error {
 		}
 	}
 	return nil
+}
+
+// writeBytes reports how many value bytes the transaction writes (writer
+// diagnostics).
+func (t *Tx) writeBytes() int {
+	n := 0
+	for _, b := range t.ov.writes {
+		for _, e := range b {
+			if !e.deleted {
+				n += len(e.value)
+			}
+		}
+	}
+	return n
 }
 
 // WritesIn reports how many keys of bucket the transaction changes.

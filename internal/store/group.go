@@ -1,9 +1,13 @@
 package store
 
 import (
+	"context"
 	"errors"
+	"runtime/pprof"
 	"sync"
 	"time"
+
+	"github.com/drost-ai/sentry/internal/catalog/writerdiag"
 )
 
 // Group commit (docs/e03-custody-contract.md section 4.4). Concurrent
@@ -23,6 +27,10 @@ type groupCall struct {
 	fn       func(*Tx) error
 	done     chan error
 	queuedAt time.Time
+	// class and taken: the call's writer diagnostics class ("" while they
+	// are off) and when the committer took it from the queue.
+	class string
+	taken time.Time
 }
 
 // GroupStats are the committer's counters.
@@ -61,6 +69,9 @@ func (s *Store) startGrouper() {
 // savepoint).
 func (s *Store) UpdateGrouped(fn func(*Tx) error) error {
 	c := &groupCall{fn: fn, done: make(chan error, 1), queuedAt: time.Now()}
+	if writerdiag.Enabled() {
+		c.class = writerdiag.Caller(1)
+	}
 	s.group.sendMu.RLock()
 	if s.group.closed {
 		s.group.sendMu.RUnlock()
@@ -78,7 +89,7 @@ func (s *Store) runGrouper() {
 		var calls []*groupCall
 		select {
 		case c := <-s.group.ch:
-			calls = append(calls, c)
+			calls = append(calls, c.take())
 		case <-s.group.stop:
 			// Drain what was queued before Close.
 			for {
@@ -94,7 +105,7 @@ func (s *Store) runGrouper() {
 		for len(calls) < maxGroupCalls {
 			select {
 			case c := <-s.group.ch:
-				calls = append(calls, c)
+				calls = append(calls, c.take())
 			default:
 				break drain
 			}
@@ -103,18 +114,51 @@ func (s *Store) runGrouper() {
 	}
 }
 
+// take records how long the call waited for the committer.
+func (c *groupCall) take() *groupCall {
+	if c.class != "" {
+		c.taken = time.Now()
+		writerdiag.Record(c.class, writerdiag.PhaseQueueArrival, c.taken.Sub(c.queuedAt))
+	}
+	return c
+}
+
 func (s *Store) commitGroup(calls []*groupCall) {
 	results := make([]error, len(calls))
 	start := time.Now()
-	err := s.Update(func(tx *Tx) error {
+	class := ""
+	if writerdiag.Enabled() {
+		class = writerdiag.ClassGroup
+	}
+	err := s.updateClass(class, func(tx *Tx) error {
 		for i, c := range calls {
+			if c.class == "" {
+				sp := tx.Savepoint()
+				results[i] = c.fn(tx)
+				if tx.err != nil {
+					return tx.err // a backend failure fails the whole group
+				}
+				if results[i] != nil {
+					tx.RollbackTo(sp)
+				}
+				continue
+			}
+			began, reads, writes := time.Now(), tx.breads, tx.Writes()
+			writerdiag.Record(c.class, writerdiag.PhaseQueueWriter, began.Sub(c.taken))
+			writerdiag.Count(c.class, writerdiag.CountGroupCalls, 1)
 			sp := tx.Savepoint()
-			results[i] = c.fn(tx)
+			pprof.Do(context.Background(), pprof.Labels("writer_class", c.class), func(context.Context) { results[i] = c.fn(tx) })
+			writerdiag.Record(c.class, writerdiag.PhaseCallback, time.Since(began))
+			writerdiag.Count(c.class, writerdiag.CountReads, uint64(tx.breads-reads))
+			writerdiag.Count(c.class, writerdiag.CountWrites, uint64(max(0, tx.Writes()-writes)))
 			if tx.err != nil {
 				return tx.err // a backend failure fails the whole group
 			}
 			if results[i] != nil {
+				rolled := time.Now()
 				tx.RollbackTo(sp)
+				writerdiag.Record(c.class, writerdiag.PhaseRollback, time.Since(rolled))
+				writerdiag.Count(c.class, writerdiag.CountRollbacks, 1)
 			}
 		}
 		return nil

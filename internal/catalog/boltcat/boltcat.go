@@ -15,6 +15,7 @@ import (
 	"go.etcd.io/bbolt"
 
 	"github.com/drost-ai/sentry/internal/catalog"
+	"github.com/drost-ai/sentry/internal/catalog/writerdiag"
 )
 
 // counterBucket holds per-bucket counters. bbolt's own bucket sequence was
@@ -86,12 +87,40 @@ func (b *Backend) Update(ctx context.Context, fn func(catalog.Tx) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return b.db.Update(func(btx *bbolt.Tx) error {
-		if err := fn(&tx{tx: btx}); err != nil {
+	if !writerdiag.Enabled() {
+		return b.db.Update(func(btx *bbolt.Tx) error {
+			if err := fn(&tx{tx: btx}); err != nil {
+				return err
+			}
+			return ctx.Err()
+		})
+	}
+	// bbolt takes its writer lock and begins inside Update: mutex_wait
+	// here includes the begin; commit includes the file sync.
+	class, start := writerdiag.ClassOf(ctx), time.Now()
+	var held, done time.Time
+	err := b.db.Update(func(btx *bbolt.Tx) error {
+		held = time.Now()
+		err := fn(&tx{tx: btx})
+		done = time.Now()
+		if err != nil {
 			return err
 		}
 		return ctx.Err()
 	})
+	end := time.Now()
+	writerdiag.Count(class, writerdiag.CountTransactions, 1)
+	writerdiag.Count(class, writerdiag.CountAttempts, 1)
+	if err != nil {
+		writerdiag.Count(class, writerdiag.CountFailed, 1)
+	}
+	if !held.IsZero() {
+		writerdiag.Record(class, writerdiag.PhaseMutexWait, held.Sub(start))
+		writerdiag.Record(class, writerdiag.PhaseCallback, done.Sub(held))
+		writerdiag.Record(class, writerdiag.PhaseCommit, end.Sub(done))
+		writerdiag.Record(class, writerdiag.PhaseHeld, end.Sub(held))
+	}
+	return err
 }
 
 // View runs fn in a read-only transaction.

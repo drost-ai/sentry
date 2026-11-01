@@ -11,6 +11,10 @@
 // postgres), then PATH, then common install locations. Without them the
 // calling test is skipped, unless SENTRY_POSTGRES_REQUIRED=1 (qualification
 // runs), which turns a missing server into a failure.
+//
+// SENTRY_PGTEST_WAL_SYNC_METHOD overrides the server's wal_sync_method, for
+// diagnostic runs that compare sync costs only: on macOS any value other
+// than fsync_writethrough leaves commits in the drive's volatile cache.
 package pgtest
 
 import (
@@ -136,6 +140,9 @@ func start() (*Server, error) {
 		// On macOS only F_FULLFSYNC flushes the drive cache; PostgreSQL's
 		// default sync does not (docs: wal_sync_method).
 		args = append(args, "-c", "wal_sync_method=fsync_writethrough")
+	}
+	if m := os.Getenv("SENTRY_PGTEST_WAL_SYNC_METHOD"); m != "" {
+		args = append(args, "-c", "wal_sync_method="+m)
 	}
 	logf, err := os.OpenFile(filepath.Join(root, "postgres.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {

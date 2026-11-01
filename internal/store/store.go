@@ -35,6 +35,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/pprof"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,6 +44,7 @@ import (
 
 	"github.com/drost-ai/sentry/internal/catalog"
 	"github.com/drost-ai/sentry/internal/catalog/boltcat"
+	"github.com/drost-ai/sentry/internal/catalog/writerdiag"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/seal"
 )
@@ -527,10 +529,32 @@ func (s *Store) update(fn func(*Tx) error) error {
 }
 
 func (s *Store) updateCost(fn func(*Tx) error) (Cost, error) {
+	class := ""
+	if writerdiag.Enabled() {
+		class = writerdiag.Caller(1)
+	}
+	return s.updateAs(class, fn)
+}
+
+// updateClass is Update under an explicit diagnostics class ("": none).
+func (s *Store) updateClass(class string, fn func(*Tx) error) error {
+	defer s.enterTx()()
+	_, err := s.updateAs(class, fn)
+	return err
+}
+
+// updateAs runs fn in a write transaction; with a class (writer
+// diagnostics on) it also records the flush and the transaction's reads
+// and writes, and labels its CPU profile samples with the class.
+func (s *Store) updateAs(class string, fn func(*Tx) error) (Cost, error) {
 	var last *Tx
 	var start time.Time
 	writes := 0
-	err := s.db.Update(context.Background(), func(btx catalog.Tx) error {
+	ctx := context.Background()
+	if class != "" {
+		ctx = writerdiag.WithClass(ctx, class)
+	}
+	callback := func(btx catalog.Tx) error {
 		start = time.Now()
 		t := newTx(s, btx)
 		last = t
@@ -541,8 +565,23 @@ func (s *Store) updateCost(fn func(*Tx) error) (Cost, error) {
 			return err
 		}
 		writes = t.Writes()
-		return t.flush()
-	})
+		if class == "" {
+			return t.flush()
+		}
+		writerdiag.Count(class, writerdiag.CountReads, uint64(t.breads))
+		writerdiag.Count(class, writerdiag.CountWrites, uint64(writes))
+		writerdiag.Count(class, writerdiag.CountWriteBytes, uint64(t.writeBytes()))
+		flushed := time.Now()
+		err := t.flush()
+		writerdiag.Record(class, writerdiag.PhaseFlush, time.Since(flushed))
+		return err
+	}
+	var err error
+	if class == "" {
+		err = s.db.Update(ctx, callback)
+	} else {
+		pprof.Do(ctx, pprof.Labels("writer_class", class), func(ctx context.Context) { err = s.db.Update(ctx, callback) })
+	}
 	cost := Cost{Writes: writes}
 	if !start.IsZero() {
 		cost.Hold = time.Since(start)
