@@ -35,6 +35,10 @@ const (
 	// bucketSensorEnrolled: binding \0 node UID -> EnrolledPod (the last
 	// pod that enrolled the node).
 	bucketSensorEnrolled = "sensor_enrolled_pods"
+	// bucketSensorSuperseded: binding \x00 node UID \x00 pod UID ->
+	// SupersededPod (a pod another replaced on its node; it never enrolls
+	// that node again through the binding).
+	bucketSensorSuperseded = "sensor_superseded_pods"
 )
 
 // Sensor lookup dimensions.
@@ -158,6 +162,20 @@ func (t *Tx) DeleteSensorEnrollment(binding string) error {
 			return err
 		}
 	}
+	// The binding's fences end with it: a binding registered again under
+	// the name starts without enrollments.
+	keys = keys[:0]
+	if err := t.ForEach(bucketSensorSuperseded, binding+"\x00", "", func(k string, _ []byte) error {
+		keys = append(keys, k)
+		return nil
+	}); err != nil {
+		return err
+	}
+	for _, k := range keys {
+		if err := t.Delete(bucketSensorSuperseded, k); err != nil {
+			return err
+		}
+	}
 	return t.Delete(bucketSensorEnrollments, binding)
 }
 
@@ -182,6 +200,29 @@ func (t *Tx) EnrolledPod(binding, nodeUID string) (*EnrolledPod, error) {
 // PutEnrolledPod records the pod that enrolled nodeUID through binding.
 func (t *Tx) PutEnrolledPod(binding, nodeUID string, p EnrolledPod) error {
 	return t.Put(bucketSensorEnrolled, binding+"\x00"+nodeUID, p)
+}
+
+// SupersededPod is a pod another pod replaced on its node.
+type SupersededPod struct {
+	PodName      string    `json:"pod_name"`
+	SupersededAt time.Time `json:"superseded_at"`
+	By           string    `json:"by"` // the replacing pod's UID
+}
+
+// SupersededPod returns the fence of podUID on nodeUID through binding,
+// nil when the pod was never replaced there.
+func (t *Tx) SupersededPod(binding, nodeUID, podUID string) (*SupersededPod, error) {
+	var p SupersededPod
+	found, err := t.Get(bucketSensorSuperseded, binding+"\x00"+nodeUID+"\x00"+podUID, &p)
+	if err != nil || !found {
+		return nil, err
+	}
+	return &p, nil
+}
+
+// PutSupersededPod fences podUID on nodeUID through binding for good.
+func (t *Tx) PutSupersededPod(binding, nodeUID, podUID string, p SupersededPod) error {
+	return t.Put(bucketSensorSuperseded, binding+"\x00"+nodeUID+"\x00"+podUID, p)
 }
 
 // EnrollableSources lists the active node sources of nodeUID in cluster

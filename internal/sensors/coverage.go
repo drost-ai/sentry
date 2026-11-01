@@ -25,24 +25,27 @@ const maxHistory = 32
 const ProbeFresh = 10 * time.Minute
 
 type planeState struct {
-	Target          string                      `json:"target"`
-	Producer        string                      `json:"producer"`
-	Cluster         string                      `json:"cluster"`
-	NodeUID         string                      `json:"node_uid,omitempty"`
-	NodeName        string                      `json:"node_name,omitempty"`
-	Plane           string                      `json:"plane"`
-	Reported        string                      `json:"reported,omitempty"`
-	Reason          string                      `json:"reason,omitempty"`
-	CounterEpoch    string                      `json:"counter_epoch,omitempty"`
-	LastLostTotal   uint64                      `json:"last_lost_total"`
-	LostKnown       int64                       `json:"lost_known"`
-	LossUncertain   bool                        `json:"loss_uncertain"`
-	Gaps            int64                       `json:"gaps"`
-	LastHeartbeatAt *time.Time                  `json:"last_heartbeat_at,omitempty"`
-	LastEventAt     *time.Time                  `json:"last_event_at,omitempty"`
-	ProbeVerifiedAt *time.Time                  `json:"probe_verified_at,omitempty"`
-	LastLossAt      *time.Time                  `json:"last_loss_at,omitempty"`
-	History         []contract.CoverageInterval `json:"history"`
+	Target          string     `json:"target"`
+	Producer        string     `json:"producer"`
+	Cluster         string     `json:"cluster"`
+	NodeUID         string     `json:"node_uid,omitempty"`
+	NodeName        string     `json:"node_name,omitempty"`
+	Plane           string     `json:"plane"`
+	Reported        string     `json:"reported,omitempty"`
+	Reason          string     `json:"reason,omitempty"`
+	CounterEpoch    string     `json:"counter_epoch,omitempty"`
+	LastLostTotal   uint64     `json:"last_lost_total"`
+	LostKnown       int64      `json:"lost_known"`
+	LossUncertain   bool       `json:"loss_uncertain"`
+	Gaps            int64      `json:"gaps"`
+	LastHeartbeatAt *time.Time `json:"last_heartbeat_at,omitempty"`
+	LastEventAt     *time.Time `json:"last_event_at,omitempty"`
+	ProbeVerifiedAt *time.Time `json:"probe_verified_at,omitempty"`
+	LastLossAt      *time.Time `json:"last_loss_at,omitempty"`
+	// ReceivedAt is when the platform last committed a record that
+	// updated this plane (the platform's own clock).
+	ReceivedAt *time.Time                  `json:"received_at,omitempty"`
+	History    []contract.CoverageInterval `json:"history"`
 }
 
 func key(target, producer, plane string) string { return target + "\x00" + producer + "\x00" + plane }
@@ -121,6 +124,23 @@ func Hook(tx *store.Tx, rec *contract.SensorRecord, evidenceID string, obs *cont
 	})
 }
 
+// LastReceived is when the platform last committed a record of producer
+// (its own clock), zero when it never did.
+func LastReceived(tx *store.Tx, target, producer string) (time.Time, error) {
+	var last time.Time
+	err := tx.ForEach(bucketCoverage, target+"\x00"+producer+"\x00", "", func(_ string, raw []byte) error {
+		var ps planeState
+		if err := json.Unmarshal(raw, &ps); err != nil {
+			return err
+		}
+		if ps.ReceivedAt != nil && ps.ReceivedAt.After(last) {
+			last = *ps.ReceivedAt
+		}
+		return nil
+	})
+	return last, err
+}
+
 func update(tx *store.Tx, rec *contract.SensorRecord, plane string, at time.Time, fn func(*planeState)) error {
 	target, producer := rec.Identity.Target, rec.Identity.Producer
 	ps, err := load(tx, target, producer, plane)
@@ -134,6 +154,8 @@ func update(tx *store.Tx, rec *contract.SensorRecord, plane string, at time.Time
 		before = derive(ps, at).State
 	}
 	fn(ps)
+	received := tx.Store().Now()
+	ps.ReceivedAt = &received
 	if err := tx.Put(bucketCoverage, key(target, producer, plane), ps); err != nil {
 		return err
 	}

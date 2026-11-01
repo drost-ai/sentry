@@ -176,9 +176,10 @@ drostctl sensor remove   -profile sensor.json -confirm
   credential into its Secret and rolls the agents (a pod-template stamp
   under its own field manager), each write conditioned on the recorded
   UID. Node agents hold no credential file: each new pod enrolls, which
-  rotates its node's credentials. Old tokens stop working at once; records
-  sealed meanwhile wait in the agents' encrypted spools and are delivered
-  after the roll.
+  rotates its node's credentials, once its node's old pod has been silent
+  for 30 s (a replaced pod is fenced for good). Old tokens stop working at
+  once; records sealed meanwhile wait in the agents' encrypted spools and
+  are delivered after the roll.
 - **upgrade** is a new image digest in the profile: plan, review, apply.
   The DaemonSet rolls one node at a time; producers, spools and
   checkpoints are kept, so delivery resumes where it stopped.

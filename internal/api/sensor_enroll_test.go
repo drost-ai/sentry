@@ -2,6 +2,8 @@ package api_test
 
 import (
 	"context"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,7 +24,8 @@ const (
 // cannot take them back, and tokens of another audience, account, issuer
 // or lifetime are refused.
 func TestSensorEnrollmentIssuesOnlyTheNodesOwnCredentials(t *testing.T) {
-	env := testenv.Start(t, testenv.Options{NoGateway: true})
+	var offset atomic.Int64
+	env := testenv.Start(t, testenv.Options{NoGateway: true, PlatformClock: func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }})
 	admin := env.AdminClient()
 	ctx := context.Background()
 	iss := satokentest.NewRSA("https://kubernetes.default.svc.cluster.local", "k1")
@@ -105,8 +108,11 @@ func TestSensorEnrollmentIssuesOnlyTheNodesOwnCredentials(t *testing.T) {
 		t.Fatal("a refused enrollment rotated a credential")
 	}
 
-	// The pod that replaces pod1 on node A takes over; pod1's credential
-	// stops working and its older token cannot take it back.
+	// The pod that replaces pod1 on node A takes over once pod1 has been
+	// silent for the lease; pod1's credential stops working and pod1 cannot
+	// take it back.
+	offset.Store(int64(31 * time.Second))
+	now = now.Add(31 * time.Second)
 	pod2 := pod("22222222-2222-4222-8222-222222222222", "node-a", enrollNodeA)
 	res2, err := enroll(iss.Token(pod2, contract.SensorEnrollmentAudience, now, 10*time.Minute, nil))
 	if err != nil || len(res2.Credentials) != 1 || works(first) || !works(res2.Credentials[0].Token) {
@@ -135,5 +141,126 @@ func TestSensorEnrollmentIssuesOnlyTheNodesOwnCredentials(t *testing.T) {
 	var list contract.SensorEnrollmentList
 	if err := admin.Do(ctx, "GET", "/v1/admin/sensor-enrollments", nil, &list); err != nil || len(list.Enrollments) != 1 || list.Enrollments[0].Binding != "other" {
 		t.Fatalf("enrollments: %v %+v", err, list)
+	}
+}
+
+// KS-19 KSL2-01: a node's enrolled pod is replaced only by another pod once
+// it has shown no sign of life (its enrollment or its sources' deliveries,
+// on the platform's clock) for the lease, and a replaced pod is fenced for
+// good, whatever the issue times of its tokens: equal or later issue times
+// do not let it regain the node. The node's own pod refreshes at any time.
+// Fences survive a restart and a binding update, and end with the binding.
+func TestSupersededSensorPodsAreFenced(t *testing.T) {
+	var offset atomic.Int64
+	clock := func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+	advance := func(d time.Duration) { offset.Add(int64(d)) }
+	env := testenv.Start(t, testenv.Options{NoGateway: true, PlatformClock: clock})
+	admin := env.AdminClient()
+	ctx := context.Background()
+	iss := satokentest.NewRSA("https://kubernetes.default.svc.cluster.local", "k1")
+	binding := contract.SensorEnrollmentRequest{Cluster: sensorCluster, Issuer: iss.URL, Keys: []contract.JWK{iss.JWK()}, Namespace: "e05-sensor", ServiceAccount: "sentry-sensor"}
+	if err := admin.Do(ctx, "PUT", "/v1/admin/sensor-enrollments/e05-dctl", binding, nil); err != nil {
+		t.Fatal(err)
+	}
+	kinds := []string{contract.SensorProcessExec, contract.SensorGap, contract.SensorHeartbeat}
+	if err := admin.Do(ctx, "POST", "/v1/admin/sensor-sources", contract.SensorSourceRequest{Target: testenv.Target, Producer: "sn-a", Cluster: sensorCluster, NodeUID: enrollNodeA, NodeName: "node-a", Kinds: kinds, Enrollment: "e05-dctl"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.Do(ctx, "POST", "/v1/admin/principals", contract.CreatePrincipalRequest{Name: "sn-a", Role: contract.RoleSensor, Target: testenv.Target, Producer: "sn-a"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	pod := func(uid string) satokentest.Pod {
+		return satokentest.Pod{Namespace: "e05-sensor", ServiceAccount: "sentry-sensor", PodName: "sentry-sensor-" + uid[:5], PodUID: uid, NodeName: "node-a", NodeUID: enrollNodeA}
+	}
+	token := func(p satokentest.Pod, issued time.Time) string {
+		return iss.Token(p, contract.SensorEnrollmentAudience, issued, 10*time.Minute, nil)
+	}
+	enroll := func(tok string) (contract.SensorEnrollResult, error) {
+		var out contract.SensorEnrollResult
+		err := apiclient.New(env.PlatformURL(), "", nil).Do(ctx, "POST", "/v1/sensor-enrollment", contract.SensorEnrollRequest{Binding: "e05-dctl", Token: tok}, &out)
+		return out, err
+	}
+	refused := func(what string, err error, reason string) {
+		t.Helper()
+		if apiCode(err) != contract.ErrConflict || !strings.Contains(err.Error(), reason) {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	podA, podB, podC := pod("aaaaaaaa-1111-4111-8111-111111111111"), pod("bbbbbbbb-2222-4222-8222-222222222222"), pod("cccccccc-3333-4333-8333-333333333333")
+	issued := clock().Add(-time.Second)
+
+	resA, err := enroll(token(podA, issued))
+	if err != nil {
+		t.Fatalf("pod A: %v", err)
+	}
+	// Another pod with an identical token issue time does not replace a
+	// live pod.
+	_, err = enroll(token(podB, issued))
+	refused("pod B while pod A is alive", err, "was alive")
+	// Pod A's deliveries keep it alive.
+	advance(20 * time.Second)
+	cred := apiclient.New(env.PlatformURL(), resA.Credentials[0].Token, nil)
+	if err := cred.Do(ctx, "POST", "/v1/sensor-producer/epochs", contract.ProducerEpochRequest{Epoch: sensorEpoch}, nil); err != nil {
+		t.Fatal(err)
+	}
+	hb := contract.SensorRecord{Format: contract.FormatSensorRecord, Kind: contract.SensorHeartbeat,
+		Identity:     contract.EvidenceIdentity{Installation: env.Store().Installation(), Target: testenv.Target, Producer: "sn-a", Epoch: sensorEpoch, Sequence: 1},
+		Source:       contract.SensorSourceInfo{Collector: "sentry-sensor", CollectorVersion: "test", PolicyRevision: strings.Repeat("a", 64), NativeID: "hb-1"},
+		Scope:        contract.SensorScope{Cluster: sensorCluster, NodeUID: enrollNodeA, NodeName: "node-a"},
+		Times:        contract.SensorTimes{OccurredClock: contract.ClockUnknown, ObservedAt: clock(), SealedAt: clock()},
+		Completeness: contract.Completeness{Status: contract.CompletenessComplete},
+		Heartbeat:    &contract.SensorHeartbeatInfo{IntervalSeconds: 10, Planes: []contract.PlaneStatus{{Plane: contract.PlaneProcess, State: contract.SourceAvailable, CounterEpoch: "ctr00001", LossKnown: true}}, SpoolMaxBytes: 1 << 30}}
+	var receipt contract.ProducerBatchReceipt
+	if err := cred.Do(ctx, "POST", "/v1/sensor-producer/record-batches", contract.SensorBatch{Format: contract.FormatSensorBatch, Records: []contract.SensorRecord{hb}}, &receipt); err != nil || len(receipt.Results) != 1 || receipt.Results[0].Status != "committed" {
+		t.Fatalf("pod A delivers: %v %+v", err, receipt)
+	}
+	advance(20 * time.Second) // 40 s after pod A enrolled, 20 s after its delivery
+	_, err = enroll(token(podB, issued))
+	refused("pod B 20 s after pod A's delivery", err, "was alive")
+	// The node's own pod refreshes at any time, with any token.
+	if _, err := enroll(token(podA, clock())); err != nil {
+		t.Fatalf("pod A refreshes: %v", err)
+	}
+	advance(31 * time.Second)
+	resB, err := enroll(token(podB, issued))
+	if err != nil || resB.PodUID != podB.PodUID {
+		t.Fatalf("pod B replaces a silent pod A: %v", err)
+	}
+	// Pod A is fenced: an equal, an older and a later token are refused.
+	for name, at := range map[string]time.Time{"equal": issued, "older": issued.Add(-time.Minute), "later": clock()} {
+		_, err := enroll(token(podA, at))
+		refused("replaced pod A, "+name+" token", err, "was replaced")
+	}
+	// The fence survives a restart and a binding update.
+	env.StopPlatform()
+	env.StartPlatform()
+	_, err = enroll(token(podA, clock()))
+	refused("replaced pod A after a restart", err, "was replaced")
+	if _, err := enroll(token(podB, clock())); err != nil {
+		t.Fatalf("pod B refreshes after a restart: %v", err)
+	}
+	if err := admin.Do(ctx, "PUT", "/v1/admin/sensor-enrollments/e05-dctl", binding, nil); err != nil {
+		t.Fatal(err)
+	}
+	_, err = enroll(token(podA, clock()))
+	refused("replaced pod A after a binding update", err, "was replaced")
+	// A third pod replaces pod B the same way; both earlier pods stay fenced.
+	advance(31 * time.Second)
+	if _, err := enroll(token(podC, clock())); err != nil {
+		t.Fatalf("pod C replaces a silent pod B: %v", err)
+	}
+	for _, p := range []satokentest.Pod{podA, podB} {
+		_, err := enroll(token(p, clock()))
+		refused("replaced pod "+p.PodName, err, "was replaced")
+	}
+	// A binding removed and registered again starts without fences.
+	if err := admin.Do(ctx, "DELETE", "/v1/admin/sensor-enrollments/e05-dctl", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.Do(ctx, "PUT", "/v1/admin/sensor-enrollments/e05-dctl", binding, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := enroll(token(podA, clock())); err != nil {
+		t.Fatalf("pod A through the binding registered again: %v", err)
 	}
 }

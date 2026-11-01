@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -215,7 +216,8 @@ func writeFile(t *testing.T, path, data string, mode os.FileMode) {
 // TestSensorLifecycle runs plan, apply, re-apply, drift, upgrade and
 // removal against a fake API server and a real platform.
 func TestSensorLifecycle(t *testing.T) {
-	env := testenv.Start(t, testenv.Options{NoGateway: true})
+	var offset atomic.Int64
+	env := testenv.Start(t, testenv.Options{NoGateway: true, PlatformClock: func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }})
 	ctx := context.Background()
 	api := &fakeAPI{objs: map[string]map[string]any{}, nodes: []string{"node-a", "node-b"},
 		policies: map[string]string{"e05-file-observe": `{"kprobes":[{"call":"do_sys_openat2"}]}`, "e05-net-observe": `{"kprobes":[{"call":"tcp_connect"}]}`}}
@@ -473,7 +475,10 @@ func TestSensorLifecycle(t *testing.T) {
 	for k, v := range nodeTokens {
 		before[k] = v
 	}
-	enroll("node-a", "a1000000-0000-4000-8000-00000000000a") // the rolled agent's new pod
+	// The rolled agent's new pod enrolls once the old pod has been silent
+	// for the platform's enrollment lease.
+	offset.Add(int64(31 * time.Second))
+	enroll("node-a", "a1000000-0000-4000-8000-00000000000a")
 	for producer, tok := range before {
 		works := apiclient.New(env.PlatformURL(), tok, nil).Do(ctx, "GET", "/v1/whoami", nil, nil) == nil
 		if (nodeTokens[producer] != tok) == works {

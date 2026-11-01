@@ -232,9 +232,15 @@ credential of every active source registered for that node through the
 binding and returns them; nothing else is returned, so a node agent never
 holds another node's credential, and no credential is stored in a Secret
 or on a node. Each enrollment rotates (a replaced pod's credentials stop
-working at once), and a pod whose token was issued before the last
-enrolled pod's is refused, so a replaced pod cannot take the credentials
-back. Retiring a node's sources or deleting the binding ends enrollment;
+working at once). The node's enrolled pod may enroll again at any time;
+another pod replaces it only once it has shown no sign of life (its
+enrollment, or a record of the node's sources committed, on the
+platform's clock) for one staleness interval (30 s), and the replaced pod
+is fenced: it never enrolls that node through the binding again, whatever
+its tokens' issue times (they do not order pods). A rollout's new pod
+therefore enrolls about 30 s after the old pod stops (the agent retries).
+Fences survive restarts and binding updates; deleting the binding ends
+them with its enrollments. Retiring a node's sources or deleting the binding ends enrollment;
 revoking a principal ends its credential. Enrollments and refusals are
 audited (`sensor.enroll`). The audit agent, a single cluster-scoped
 replica, keeps its own credential in a Secret only it mounts.
