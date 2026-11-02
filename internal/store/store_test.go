@@ -315,12 +315,12 @@ func TestTamperedEvidenceFailsVerifiedAccess(t *testing.T) {
 	if err := s.VerifyRecord(ra.EvidenceID); err != nil {
 		t.Fatalf("restored blob rejected: %v", err)
 	}
-	// A tampered envelope in the catalog fails.
+	// A tampered envelope in the catalog fails (a new record keeps it in
+	// bucketEnvelopes: layout.go).
 	s.Update(func(tx *Tx) error {
-		var entry recordEntry
-		tx.Get(bucketRecords, rb.EvidenceID, &entry)
-		entry.Envelope[len(entry.Envelope)-3] ^= 1
-		return tx.Put(bucketRecords, rb.EvidenceID, entry)
+		sealed := append([]byte(nil), tx.GetRaw(bucketEnvelopes, rb.EvidenceID)...)
+		sealed[len(sealed)-3] ^= 1
+		return tx.PutRaw(bucketEnvelopes, rb.EvidenceID, sealed)
 	})
 	if _, _, err := s.RawRecord(rb.EvidenceID); !errors.Is(err, ErrIntegrity) {
 		t.Fatalf("tampered envelope accepted: %v", err)

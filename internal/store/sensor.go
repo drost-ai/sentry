@@ -417,9 +417,9 @@ func (t *Tx) commitSensorRecord(b ProducerBinding, rec *contract.SensorRecord, h
 	entry := recordEntry{
 		EvidenceID: p.evidenceID, Format: contract.FormatSensorRecord, Identity: rec.Identity, Kind: rec.Kind, Target: target,
 		ObservedAt: rec.Times.ObservedAt, CompletedAt: rec.Times.ObservedAt, SealedAt: rec.Times.SealedAt, LocalDurableAt: now,
-		DigestMAC: p.digestMAC, Envelope: envelope, JournalSeq: event.Sequence,
+		DigestMAC: p.digestMAC, JournalSeq: event.Sequence,
 	}
-	if err := t.Put(bucketRecords, p.evidenceID, entry); err != nil {
+	if err := t.putRecord(entry, envelope); err != nil {
 		return receipt, err
 	}
 	if rec.Identity.Sequence > epoch.LastSequence {

@@ -289,7 +289,7 @@ func TestSchemaOneCatalogIsConvertedOnce(t *testing.T) {
 		t.Fatal("converted twice")
 	}
 	s.View(func(tx *Tx) error {
-		if v := string(tx.GetRaw(bucketMeta, "schema_version")); v != "2" {
+		if v := string(tx.GetRaw(bucketMeta, "schema_version")); v != fmt.Sprint(SchemaVersion) {
 			t.Fatalf("schema %s", v)
 		}
 		return nil

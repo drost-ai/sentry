@@ -190,6 +190,12 @@ func (t *Tx) ValidateIndexes(limit int) ([]Problem, error) {
 	if len(out) >= limit {
 		return out, nil
 	}
+	if err := stop(t.validateEnvelopes(add)); err != nil {
+		return out, err
+	}
+	if len(out) >= limit {
+		return out, nil
+	}
 	// Journal continuity: every sequence from floor+1 to head exists, and
 	// checkpoints never pass the head.
 	head, floor := t.Head()

@@ -216,6 +216,52 @@ behavior. The engineering profile's backend is PostgreSQL
   value is rewritten. E01/E02 builds refuse version 2 ("unsupported
   catalog schema version"), so they never run on custody state they would
   ignore (`TestSchemaOneCatalogIsConvertedOnce`).
+- **Schema version 3: record rows apart from their envelopes (KS-19
+  Q-01).** A record's catalog row holds its identity, times, keyed
+  digest, blob references and custody state. Under version 2 it also held
+  the sealed envelope (about 4 KB for a sensor record), so retention's
+  selection, raw expiry, eviction and record counting read the envelope
+  even when they needed only the row. On PostgreSQL that meant fetching
+  it from out-of-line (TOAST) storage, cold for records past their
+  retention period.
+  - **Layout.** Version 3 keeps the sealed bytes, unchanged and bound to
+    the same encryption context, in a `record_envelopes` bucket under the
+    evidence ID. A new record's row (`"layout":1`, no `envelope` field)
+    and its envelope are written in one transaction. A savepoint rollback
+    takes both.
+  - **Expiry and eviction.** These delete the envelope by key, without
+    reading it (`TestExpiryNeverReadsTheEnvelope` asserts no read of the
+    bucket). Index, projection, intent and metadata rows are still read
+    and written as before: the change removes the envelope fetch, not
+    every cold read.
+  - **Upgrade.** A version-2 catalog opens as version 3 with its rows
+    unchanged; reads accept both layouts. The platform moves the old
+    rows' envelopes in the background:
+    - each step moves at most 256 envelopes or 1 MiB in one write
+      transaction, and re-reads every row there, so an expiry, eviction
+      or restore in between is seen, never undone;
+    - steps are spaced at least 250 ms apart and at least four times a
+      step's duration, so the migration holds the single writer at most
+      a fifth of the time;
+    - `meta` keeps the cursor, the counts and a completion time; a step
+      that fails leaves nothing and is redone;
+    - a row of an unknown layout stops the migration with a named error
+      and no completion;
+    - the `catalog_layout` health component reports progress.
+
+    Tests: `TestSchemaTwoRecordsMigrateInBoundedSteps`,
+    `TestFailedMigrationStepLeavesNoTrace`,
+    `TestLayoutMigrationThroughBackupAndRestore` (backups taken mid-way and
+    after completion restore and finish).
+  - **Space.** Moving B bytes of envelopes writes roughly two to three
+    times B of WAL (the rewritten row, the new envelope row, full-page
+    images after checkpoints). On PostgreSQL it also leaves up to B of
+    dead row versions until vacuum reclaims them; the files do not
+    shrink. At the pace above that is at most about 4 MiB/s of envelopes.
+  - **Downgrade.** Binaries of version 2 refuse a version-3 catalog
+    ("unsupported catalog schema version 3"). There is no in-place
+    downgrade: restore a backup taken before the upgrade into separate
+    state.
 - **Blob ownership.** `blobs/OWNER.json` (`drost.sentry.blob-owner.v1`,
   mode 0600) binds the blob directory to the installation and catalog ID.
   The store refuses to open if:
@@ -765,7 +811,7 @@ hold `evidence.hold`; nobody else may administer retention.
 
    | Phase | Dispatch transaction | Then |
    | --- | --- | --- |
-   | Raw (after `raw_seconds`) | Re-checks protection, drops the sealed envelope from the record row, marks the blob rows expired and appends an `expired` custody revision | Blob files are removed. A reader holding one postpones its removal; it finishes reading verified bytes first. Reads answer `410 evidence_expired`; custody availability says `expired` |
+   | Raw (after `raw_seconds`) | Re-checks protection, deletes the record's sealed envelope (by key, without reading it, for a schema-3 row; from the row for an unmigrated one), marks the blob rows expired and appends an `expired` custody revision | Blob files are removed. A reader holding one postpones its removal; it finishes reading verified bytes first. Reads answer `410 evidence_expired`; custody availability says `expired` |
    | Archive segment | Runs when every record of a committed segment is raw-expired and none is protected | Deletes the segment's exact object and manifest versions with the deleter role. Locked or denied versions leave the intent `blocked`, retried, never `done`. A version already absent counts as deleted |
    | Derived (after `derived_seconds`) | Removes the observation and its time index entry, request features, the transaction row, blob and custody rows | A minimal tombstone stays (evidence ID, target, kind, time, reason); the observation answers `410 evidence_expired` |
 

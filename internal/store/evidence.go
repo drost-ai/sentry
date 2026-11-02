@@ -76,9 +76,12 @@ type recordEntry struct {
 	SealedAt       time.Time                 `json:"sealed_at"`
 	LocalDurableAt time.Time                 `json:"local_durable_at"`
 	DigestMAC      string                    `json:"digest_mac"`
-	Envelope       []byte                    `json:"envelope"`
-	Blobs          []committedBlob           `json:"blobs"`
-	JournalSeq     uint64                    `json:"journal_seq"`
+	// Envelope is the sealed envelope of a layoutEmbedded row (schema
+	// 2); a layoutSplit row keeps it in bucketEnvelopes (layout.go).
+	Envelope   []byte          `json:"envelope,omitempty"`
+	Layout     int             `json:"layout,omitempty"`
+	Blobs      []committedBlob `json:"blobs"`
+	JournalSeq uint64          `json:"journal_seq"`
 	// EvictedAt is set when the local bytes were evicted after archival
 	// (the envelope is then empty and the blob files are gone).
 	EvictedAt *time.Time `json:"evicted_at,omitempty"`
@@ -572,9 +575,9 @@ func (t *Tx) commitRecord(b ProducerBinding, rec *contract.ProducerRecord, proje
 		entry := recordEntry{
 			EvidenceID: evidenceID, Identity: rec.Identity, Kind: rec.Kind, Target: rec.Identity.Target,
 			ObservedAt: rec.ObservedAt, CompletedAt: rec.CompletedAt, SealedAt: rec.SealedAt, LocalDurableAt: now,
-			DigestMAC: digestMAC, Envelope: envelope, Blobs: blobs, JournalSeq: event.Sequence,
+			DigestMAC: digestMAC, Blobs: blobs, JournalSeq: event.Sequence,
 		}
-		if err := tx.Put(bucketRecords, evidenceID, entry); err != nil {
+		if err := tx.putRecord(entry, envelope); err != nil {
 			return err
 		}
 		for _, cb := range blobs {
@@ -675,7 +678,11 @@ func (t *Tx) RawRecord(evidenceID string) (*contract.ProducerRecord, RecordMeta,
 	if entry.EvictedAt != nil {
 		return nil, RecordMeta{}, ErrEvicted
 	}
-	plain, err := seal.OpenBytes(t.s.key, envelopeContext(evidenceID), entry.Envelope, MaxEnvelopeBytes)
+	sealed, err := t.sealedEnvelope(&entry)
+	if err != nil {
+		return nil, RecordMeta{}, err
+	}
+	plain, err := seal.OpenBytes(t.s.key, envelopeContext(evidenceID), sealed, MaxEnvelopeBytes)
 	if err != nil {
 		return nil, RecordMeta{}, fmt.Errorf("%w: envelope: %v", ErrIntegrity, err)
 	}
@@ -713,7 +720,11 @@ func (t *Tx) RecordEnvelope(evidenceID string) ([]byte, error) {
 	if entry.EvictedAt != nil {
 		return nil, ErrEvicted
 	}
-	plain, err := seal.OpenBytes(t.s.key, envelopeContext(evidenceID), entry.Envelope, MaxEnvelopeBytes)
+	sealed, err := t.sealedEnvelope(&entry)
+	if err != nil {
+		return nil, err
+	}
+	plain, err := seal.OpenBytes(t.s.key, envelopeContext(evidenceID), sealed, MaxEnvelopeBytes)
 	if err != nil {
 		return nil, fmt.Errorf("%w: envelope: %v", ErrIntegrity, err)
 	}

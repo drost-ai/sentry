@@ -210,7 +210,10 @@ func (s *Store) EvictLocal(evidenceID string, allow func(tx *Tx) error) error {
 			}
 		}
 		now := s.clock()
-		entry.EvictedAt, entry.Envelope = &now, nil
+		if err := tx.dropEnvelope(&entry); err != nil {
+			return err
+		}
+		entry.EvictedAt = &now
 		for _, b := range entry.Blobs {
 			var meta blobMeta
 			if _, err := tx.Get(bucketBlobs, b.BlobID, &meta); err != nil {

@@ -12,9 +12,10 @@ import (
 // Retention primitives (E03 SC-10, docs/e03-custody-contract.md section
 // 10). Expiry happens in two stages that each leave a tombstone:
 //
-//   - raw expiry drops the record's sealed envelope from its catalog row
-//     and marks its blob rows expired in one transaction; the blob files
-//     are then removed (waiting for readers). Reads answer ErrExpired.
+//   - raw expiry drops the record's sealed envelope (by key, without
+//     reading it, for a split row) and marks its blob rows expired in one
+//     transaction; the blob files are then removed (waiting for readers).
+//     Reads answer ErrExpired.
 //   - derived expiry removes the record's projections (observation, its
 //     time index entry, the transaction row) and its blob rows, leaving a
 //     minimal tombstone: evidence ID, target, kind, observation time and
@@ -114,7 +115,11 @@ func (t *Tx) ExpireRaw(evidenceID, reason string) ([]string, error) {
 		return nil, nil
 	}
 	now := t.s.clock()
-	entry.ExpiredAt, entry.ExpiryReason, entry.Envelope = &now, reason, nil
+	// The envelope goes by key: expiry never reads it (layout.go).
+	if err := t.dropEnvelope(&entry); err != nil {
+		return nil, err
+	}
+	entry.ExpiredAt, entry.ExpiryReason = &now, reason
 	t.expiredRaw++
 	var ids []string
 	for _, b := range entry.Blobs {

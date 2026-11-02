@@ -69,8 +69,11 @@ const (
 
 // SchemaVersion of the catalog layout. Open refuses unknown versions and
 // converts version 1 (E01/E02) once (docs/e03-custody-contract.md section
-// 14.4).
-const SchemaVersion = 2
+// 14.4). Version 3 (KS-19 Q-01) keeps new records' sealed envelopes apart
+// from their rows (layout.go); a version-2 catalog opens as version 3 with
+// its rows as they are, and MigrateRecordLayout moves their envelopes. A
+// binary of version 2 refuses a version-3 catalog.
+const SchemaVersion = 3
 
 // Options configure Open.
 type Options struct {
@@ -241,6 +244,10 @@ func (s *Store) initMeta() error {
 				return err
 			}
 			s.recovery.UpgradedFrom = 1
+		case string(v) == "2":
+			// Its rows keep their embedded envelopes, readable as they are;
+			// new records are written split.
+			s.recovery.UpgradedFrom = 2
 		case string(v) == fmt.Sprint(SchemaVersion):
 		default:
 			return fmt.Errorf("unsupported catalog schema version %s", v)
