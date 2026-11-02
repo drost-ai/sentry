@@ -357,6 +357,49 @@ platform on a PostgreSQL 17 database:
   - `SENTRY_POSTGRES_REQUIRED=1` makes a missing server a failure.
   - `TestSeededSecretsStayOutOfStateFiles` also scans the server's heap,
     WAL and log after a checkpoint.
+  - The watchdog cannot run when the test binary is a container's first
+    process: there the server's data directory under `TMPDIR` is left
+    behind when the test ends.
+
+### Catalog writer diagnostics (KS-19 Q-01)
+
+Every write goes through the catalog's single writer. Two opt-in tools
+measure where its time goes; both are off by default and open no
+listener.
+
+- **In tests,** `internal/catalog/writerdiag` records, by operation class
+  (HTTP staging and commit, sensor commit, detector, retention, actions,
+  work, API), the group queue waits, the writer mutex wait and hold, and
+  each attempt's begin, ownership check, callback, flush, batch-write
+  statements and commit. It also counts retries, rollbacks, backend
+  reads, and keys and bytes written. Phases nest (the hold contains the
+  callback, the callback the flush, the flush its statements) and must
+  not be added together; `PhaseNesting` names the nesting.
+  `internal/q01bench` drives the envelope mix through the public
+  interfaces with it on, under explicit phases:
+  - setup and warmup;
+  - one measured interval bounded by journal watermarks;
+  - a bounded drain;
+  - heavy reads only afterwards.
+
+  Every offered item is counted on time, late, missing, failed or
+  duplicated.
+- **In a running platform,** `sentry-platform serve` captures for one
+  bounded window when `SENTRY_PROFILE_DIR` names an existing directory of
+  mode 0700 owned by the platform's user. The settings are:
+  - `SENTRY_PROFILE_SECONDS`: the window, default 600, at most 1800;
+  - `SENTRY_PROFILE_DELAY_SECONDS`: a delay before it, at most 7200;
+  - `SENTRY_PROFILE_CPU_SECONDS`: one CPU profile centred in the window,
+    default 60, at most 120.
+
+  Out-of-bounds settings refuse the start. Each minute it writes the
+  writer's phases and counters, the store's commits, the writer's busy
+  share, Go allocation and GC pauses, and scheduling latency. It then
+  writes the CPU profile (samples inside the writer carry a `writer_class`
+  label), the allocation profile, and a manifest with every file's
+  SHA-256. Files are created mode 0600 and never overwritten; the
+  diagnostics go off when the window ends. A wait (a round trip, a
+  commit) is a phase, not CPU.
 
 ## Durable work and leases (E03)
 

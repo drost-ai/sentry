@@ -49,11 +49,24 @@ func serve(args []string, _, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// An opt-in diagnostic capture (SENTRY_PROFILE_DIR; KS-19 Q-01 P1):
+	// refused before anything starts when its settings are out of bounds.
+	capture, err := platform.ProfileCaptureFromEnv(os.Getenv)
+	if err != nil {
+		return err
+	}
 	p, err := platform.Open(cfg, nil)
 	if err != nil {
 		return err
 	}
 	defer p.Close()
+	if capture != nil {
+		p.AddBackground(func(ctx context.Context) {
+			if err := p.RunProfileCapture(ctx, capture); err != nil {
+				p.Log.Error("profile capture failed", "err", err)
+			}
+		})
+	}
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
 		return err
