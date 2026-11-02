@@ -31,12 +31,16 @@ func TestProfileCaptureSettings(t *testing.T) {
 		t.Fatalf("valid: %+v %v", c, err)
 	}
 	for name, m := range map[string]map[string]string{
-		"window too long":   {"SENTRY_PROFILE_DIR": dir, "SENTRY_PROFILE_SECONDS": "1801"},
-		"cpu too long":      {"SENTRY_PROFILE_DIR": dir, "SENTRY_PROFILE_CPU_SECONDS": "121"},
-		"delay too long":    {"SENTRY_PROFILE_DIR": dir, "SENTRY_PROFILE_DELAY_SECONDS": "7201"},
-		"not a number":      {"SENTRY_PROFILE_DIR": dir, "SENTRY_PROFILE_SECONDS": "ten"},
-		"zero window":       {"SENTRY_PROFILE_DIR": dir, "SENTRY_PROFILE_SECONDS": "0"},
-		"missing directory": {"SENTRY_PROFILE_DIR": filepath.Join(dir, "absent")},
+		"window too long":    {"SENTRY_PROFILE_DIR": dir, "SENTRY_PROFILE_SECONDS": "1801"},
+		"cpu too long":       {"SENTRY_PROFILE_DIR": dir, "SENTRY_PROFILE_CPU_SECONDS": "121"},
+		"delay too long":     {"SENTRY_PROFILE_DIR": dir, "SENTRY_PROFILE_DELAY_SECONDS": "7201"},
+		"not a number":       {"SENTRY_PROFILE_DIR": dir, "SENTRY_PROFILE_SECONDS": "ten"},
+		"zero window":        {"SENTRY_PROFILE_DIR": dir, "SENTRY_PROFILE_SECONDS": "0"},
+		"missing directory":  {"SENTRY_PROFILE_DIR": filepath.Join(dir, "absent")},
+		"overflowing CPU":    {"SENTRY_PROFILE_DIR": dir, "SENTRY_PROFILE_SECONDS": "1", "SENTRY_PROFILE_CPU_SECONDS": "10000000000"},
+		"overflowing window": {"SENTRY_PROFILE_DIR": dir, "SENTRY_PROFILE_SECONDS": "9223372037"},
+		"overflowing delay":  {"SENTRY_PROFILE_DIR": dir, "SENTRY_PROFILE_DELAY_SECONDS": "100000000000000"},
+		"negative CPU":       {"SENTRY_PROFILE_DIR": dir, "SENTRY_PROFILE_CPU_SECONDS": "-1"},
 	} {
 		if _, err := platform.ProfileCaptureFromEnv(env(m)); err == nil {
 			t.Errorf("%s accepted", name)
@@ -92,5 +96,48 @@ func TestProfileCaptureIsBoundedAndOwnerOnly(t *testing.T) {
 	}
 	if err := env.Platform.RunProfileCapture(context.Background(), c); err == nil {
 		t.Fatal("a second capture overwrote the first")
+	}
+}
+
+// TestProfileCaptureValidatesDirectConfigurations (QR1-04): a capture
+// built directly is checked as one from the environment is, before
+// anything starts or any file is written.
+func TestProfileCaptureValidatesDirectConfigurations(t *testing.T) {
+	env := testenv.Start(t, testenv.Options{Archive: "none", NoGateway: true})
+	dir := filepath.Join(t.TempDir(), "profile")
+	os.Mkdir(dir, 0o700)
+	for name, c := range map[string]*platform.ProfileCapture{
+		"CPU past the window": {Dir: dir, Window: time.Second, Interval: time.Second, CPU: 2 * time.Second},
+		"negative CPU":        {Dir: dir, Window: time.Second, Interval: time.Second, CPU: -time.Hour},
+		"no window":           {Dir: dir, Interval: time.Second},
+		"window too long":     {Dir: dir, Window: time.Hour, Interval: time.Second},
+		"no interval":         {Dir: dir, Window: time.Second},
+		"negative delay":      {Dir: dir, Window: time.Second, Interval: time.Second, Delay: -time.Second},
+		"open directory":      {Dir: t.TempDir(), Window: time.Second, Interval: time.Second},
+	} {
+		if err := env.Platform.RunProfileCapture(context.Background(), c); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Fatalf("a refused capture wrote %d files", len(entries))
+	}
+}
+
+// TestProfileCaptureEndsWithItsWindow: a capture whose CPU profile spans
+// its whole window returns within the window (plus the final writes).
+func TestProfileCaptureEndsWithItsWindow(t *testing.T) {
+	env := testenv.Start(t, testenv.Options{Archive: "none", NoGateway: true})
+	dir := filepath.Join(t.TempDir(), "profile")
+	os.Mkdir(dir, 0o700)
+	start := time.Now()
+	if err := env.Platform.RunProfileCapture(context.Background(), &platform.ProfileCapture{Dir: dir, Window: 2 * time.Second, Interval: time.Second, CPU: 2 * time.Second}); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 4*time.Second {
+		t.Fatalf("a 2 s capture took %s", d)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "manifest.json")); err != nil {
+		t.Fatal(err)
 	}
 }

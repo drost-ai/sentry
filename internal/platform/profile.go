@@ -81,9 +81,11 @@ func ProfileCaptureFromEnv(getenv func(string) string) (*ProfileCapture, error) 
 		{"SENTRY_PROFILE_CPU_SECONDS", &c.CPU, maxProfileCPU},
 	} {
 		if s := getenv(v.name); s != "" {
-			n, err := strconv.Atoi(s)
-			if err != nil || n < 0 || time.Duration(n)*time.Second > v.max {
-				return nil, fmt.Errorf("%s must be whole seconds from 0 to %d", v.name, int(v.max.Seconds()))
+			// Whole seconds are compared before they become a duration,
+			// which a large count would overflow.
+			n, err := strconv.ParseInt(s, 10, 64)
+			if err != nil || n < 0 || n > int64(v.max/time.Second) {
+				return nil, fmt.Errorf("%s must be whole seconds from 0 to %d", v.name, int64(v.max/time.Second))
 			}
 			*v.dst = time.Duration(n) * time.Second
 		}
@@ -92,10 +94,26 @@ func ProfileCaptureFromEnv(getenv func(string) string) (*ProfileCapture, error) 
 		return nil, errors.New("SENTRY_PROFILE_SECONDS must be at least 1")
 	}
 	c.CPU = min(c.CPU, c.Window)
-	if err := ownerOnlyDir(dir); err != nil {
+	if err := c.validate(); err != nil {
 		return nil, err
 	}
 	return c, nil
+}
+
+// validate checks a capture's bounds and directory, whether it came from
+// the environment or was built directly.
+func (c *ProfileCapture) validate() error {
+	switch {
+	case c.Window <= 0 || c.Window > maxProfileWindow:
+		return fmt.Errorf("profile capture: the window must be more than 0 and at most %s", maxProfileWindow)
+	case c.Delay < 0 || c.Delay > maxProfileDelay:
+		return fmt.Errorf("profile capture: the delay must be from 0 to %s", maxProfileDelay)
+	case c.CPU < 0 || c.CPU > maxProfileCPU || c.CPU > c.Window:
+		return fmt.Errorf("profile capture: the CPU profile must be from 0 to %s and within the window", maxProfileCPU)
+	case c.Interval <= 0 || c.Interval > c.Window:
+		return errors.New("profile capture: the interval must be more than 0 and within the window")
+	}
+	return ownerOnlyDir(c.Dir)
 }
 
 func ownerOnlyDir(dir string) error {
@@ -117,6 +135,9 @@ func ownerOnlyDir(dir string) error {
 
 // RunProfileCapture runs a capture until its window ends or ctx is done.
 func (p *Platform) RunProfileCapture(ctx context.Context, c *ProfileCapture) error {
+	if err := c.validate(); err != nil {
+		return err
+	}
 	select {
 	case <-ctx.Done():
 		return nil
@@ -144,11 +165,20 @@ func (p *Platform) RunProfileCapture(ctx context.Context, c *ProfileCapture) err
 	end := start.Add(c.Window)
 	p.Log.Info("profile capture started", "dir", c.Dir, "window", c.Window, "cpu", c.CPU)
 
+	// The CPU profile lies inside the window (validated), and the window's
+	// end cancels and joins it whatever happened, so the capture ends with
+	// its window.
 	cpuStart := start.Add((c.Window - c.CPU) / 2)
+	cpuCtx, cpuCancel := context.WithCancel(ctx)
+	defer cpuCancel()
 	cpuDone := make(chan error, 1)
 	go func() {
+		if c.CPU == 0 {
+			cpuDone <- nil
+			return
+		}
 		select {
-		case <-ctx.Done():
+		case <-cpuCtx.Done():
 			cpuDone <- nil
 			return
 		case <-time.After(time.Until(cpuStart)):
@@ -158,17 +188,17 @@ func (p *Platform) RunProfileCapture(ctx context.Context, c *ProfileCapture) err
 			cpuDone <- err
 			return
 		}
-		defer f.Close()
 		if err := pprof.StartCPUProfile(f); err != nil {
+			f.Close()
 			cpuDone <- err
 			return
 		}
 		select {
-		case <-ctx.Done():
+		case <-cpuCtx.Done():
 		case <-time.After(c.CPU):
 		}
 		pprof.StopCPUProfile()
-		cpuDone <- nil
+		cpuDone <- f.Close()
 	}()
 
 	n, from := 0, start
@@ -194,12 +224,15 @@ func (p *Platform) RunProfileCapture(ctx context.Context, c *ProfileCapture) err
 			return err
 		}
 		err = json.NewEncoder(f).Encode(map[string]any{"from": from, "to": now, "writer": w, "phase_nesting": writerdiag.PhaseNesting, "process": diffCounters(snap, next, now.Sub(from))})
-		f.Close()
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
 		if err != nil {
 			return err
 		}
 		from, snap = now, next
 	}
+	cpuCancel()
 	if err := <-cpuDone; err != nil {
 		return err
 	}
@@ -207,8 +240,13 @@ func (p *Platform) RunProfileCapture(ctx context.Context, c *ProfileCapture) err
 	if err != nil {
 		return err
 	}
-	pprof.Lookup("allocs").WriteTo(f, 0)
-	f.Close()
+	err = pprof.Lookup("allocs").WriteTo(f, 0)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
 	for name := range files {
 		sum, err := fileSHA256(filepath.Join(c.Dir, name))
 		if err != nil {
@@ -221,10 +259,16 @@ func (p *Platform) RunProfileCapture(ctx context.Context, c *ProfileCapture) err
 	if err != nil {
 		return err
 	}
-	defer m.Close()
-	p.Log.Info("profile capture finished", "dir", c.Dir, "files", len(files))
-	return json.NewEncoder(m).Encode(map[string]any{"format": "drost.sentry.profile-capture.v1", "started_at": start, "ended_at": time.Now(), "delay": c.Delay.String(),
+	err = json.NewEncoder(m).Encode(map[string]any{"format": "drost.sentry.profile-capture.v1", "started_at": start, "ended_at": time.Now(), "delay": c.Delay.String(),
 		"window": c.Window.String(), "interval": c.Interval.String(), "cpu": c.CPU.String(), "sha256": files})
+	if cerr := m.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	p.Log.Info("profile capture finished", "dir", c.Dir, "files", len(files))
+	return nil
 }
 
 // profileCounters is the process's state at one instant.
