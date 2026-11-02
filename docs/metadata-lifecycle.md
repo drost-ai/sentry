@@ -8,7 +8,8 @@ section it implements, on both catalog backends (bbolt and PostgreSQL).
 Every setting below defaults to today's behavior: keep everything.
 
 Implemented so far: step 1 of section 8, protected journal consumers
-(section 3). Steps 2 to 5 are not implemented.
+(section 3). Steps 2 to 5 are not implemented. Section 9 records the
+lead's decisions of 2026-11-02, which this text already reflects.
 
 ## 1. The problem
 
@@ -54,16 +55,25 @@ skips it and reports it; it never completes it on the work's behalf.
 ### 2.2 Completed deletion outcomes: compacted into receipts
 
 A `done` intent records one completed deletion. Completed outcomes may
-be compacted into a deletion receipt (`deletion-receipt.v1`), one per
-target, policy revision, intent kind and compaction batch, carrying:
+be compacted into a deletion receipt (`deletion-receipt.v1`). A receipt
+covers one identity scope (installation, target, producer and epoch), one
+policy revision, one phase and outcome, and one compaction generation.
+Receipt and index keys keep all of these. A receipt carries:
 
-- its exact membership as producer identity ranges: producer, epoch and
-  runs of sequence numbers. Producers number their records contiguously,
-  so a batch's membership is usually a handful of runs;
-- the time range of the deletions, the counts by outcome, and whether
-  any member was catalog-only;
-- a deterministic receipt ID derived from its content, so a repeated
+- **Exact membership** as canonical, sorted, disjoint runs of sequence
+  numbers within that scope. A run never spans a hole, a settled-absent
+  sequence, a protected record or a different outcome.
+- The time range of the deletions, the counts by outcome, and whether
+  any member was catalog-only.
+- A deterministic receipt ID derived from its content, so a repeated
   compaction step writes the same receipt.
+
+Runs are a representation, not proof that storage shrinks. Out-of-order
+observation times, holds and policy changes can leave one run per
+record. So each receipt has a limit on members, runs and bytes, and is
+split when it would pass one. The ranges index bounds its fanout per
+scope, and lookups by identity are paginated. The fragmented worst case
+is measured, not assumed small.
 
 Aggregate counts alone never replace an individual outcome that
 something still needs. An outcome stays individual while any of these
@@ -77,20 +87,35 @@ remain:
 Per-record lookup by evidence ID is promised for a declared horizon
 (`metadata.outcomes.lookup_seconds`). Past it, the receipt answers
 lookups by identity, and lookups by evidence ID follow section 4.3.
+Receipts expire too (`metadata.outcomes.receipt_retain_seconds`). After
+that, the replay fence (section 2.4) still keeps an old identity from
+committing again, even though whether that sequence was committed or
+absent is no longer known.
 
 ### 2.3 The journal: a bounded replay stream
 
 The journal is the platform's replay stream for consumers. It is not
 the permanent evidence record: the catalog, the receipts and the audit
-log are. The journal's horizon is finite and explicit, and is the
-lowest floor of the following:
+log are. Its horizon is finite and explicit. Each enabled limit
+requires a floor:
 
 - a count of events (the existing `journal_retention_events`);
 - an age (`metadata.journal.retain_seconds`);
-- a size (`metadata.journal.retain_bytes`);
+- a size (`metadata.journal.retain_bytes`).
 
-whichever is set. The floor never passes a protected internal
-consumer (section 3).
+The target floor is the most advanced of those required floors, so every
+cap holds. A limit that is not set does not constrain it. The floor then
+rises to that target, capped at the lowest protected consumer's
+checkpoint (section 3). History that protection or a deliberate
+retention keeps past a cap is reported separately.
+
+Protection keeps required input safe but does not bound disk use: a
+stopped protected consumer can pin the journal indefinitely. The
+qualified profile therefore needs a hard cap with backpressure, meaning
+an admission response once the pinned journal reaches its cap. Capacity
+stays reserved for control and diagnostic traffic, and a visible
+recovery path exists for the stuck consumer. Mandatory input is never
+pruned silently to meet a byte cap.
 
 External consumers get the declared horizon and nothing more. A cursor
 below the floor gets `cursor_expired` with `floor_sequence`, as today.
@@ -103,33 +128,39 @@ cursor error.
 
 ### 2.4 Tombstones and deduplication: compacted only behind a replay fence
 
-Today a tombstone is also the deduplication record of its identity.
+Today a record row is also the deduplication record of its identity.
 When a producer resends a committed record (a spool retry after a lost
-acknowledgement, for example), ingest finds the row, compares digests
-and returns a duplicate receipt. Ingest does not refuse an otherwise
-absent sequence below a producer's `last_committed_sequence`: that value
-is a maximum, not a contiguous prefix. Deleting a tombstone would
-therefore let its identity commit again as new evidence. No tombstone is
-removed by age or by `last_committed_sequence` alone.
+acknowledgement, for example), ingest finds the row and compares content
+digests. A matching digest returns a duplicate receipt. A completed
+tombstone keeps no digest, so a resend of a record that expired
+completely is refused as an identity conflict, whatever its content.
+Ingest does not refuse an otherwise absent sequence below a producer's
+`last_committed_sequence`: that value is a maximum, not a contiguous
+prefix. Deleting a tombstone would therefore let its identity commit
+again as new evidence. No tombstone is removed by age or by
+`last_committed_sequence` alone.
 
 A tombstone may be compacted only behind a replay fence:
 
 - **The fence.** Each producer epoch has a durable replay floor F. Every
-  sequence at or below F is either committed or settled absent. A
-  record at or below F that has no row is refused (`replay_below_floor`,
-  a conflict). A resend of a compacted record gets an aged duplicate
-  receipt (section 4.2), never a new commit.
+  sequence at or below F is either committed or settled absent. A record
+  at or below F that has no row never commits. It gets the terminal
+  history response of section 4.2, not a new commit and not an ordinary
+  receipt.
 - **Advancing F.** F advances only over a contiguous run. The next
-  sequence is committed (its row or tombstone exists), or it is settled
-  absent: the producer reported it settled (rejected or abandoned, and
-  never to be resent), or the epoch was superseded and its producer
-  reported it drained. Out-of-order first arrivals above F wait
-  individually until the run below them closes.
+  sequence is either committed (its row or tombstone exists) or settled
+  absent by the producer's declaration (section 2.5). Out-of-order first
+  arrivals above F wait individually until the run below them closes.
+  The platform's committed membership is authoritative: a declaration
+  never stands in for a commit of a record that is missing.
 - **Restore.** F lives in the catalog with the rows it fences, so a
   restore rewinds both together. The restore generation's fencing of
   pre-snapshot activations is unchanged. A producer resending records
   committed after the snapshot meets the restored F and the restored
-  rows, the same state an un-compacted catalog would have.
+  rows, the same state an un-compacted catalog would have. Settlement is
+  reconciled after a restore (section 2.5) before F advances again.
+- **Retired epochs.** Retiring an epoch's floor state must not let the
+  same epoch be registered again as a new history.
 
 A tombstone is eligible for compaction when all of these hold:
 
@@ -141,6 +172,31 @@ A tombstone is eligible for compaction when all of these hold:
 
 Compaction removes the row and every index entry and back-reference that
 names it, and moves its membership into the receipt, in one transaction.
+
+### 2.5 Settlement: a producer's scoped, durable declaration
+
+A producer may declare `settled_through`: a durable, monotonic terminal
+prefix of one epoch. The declaration applies only within that producer's
+authorized scope (installation, target, producer, epoch). Its meaning:
+
+- The producer has durably removed or terminally classified every item
+  in the prefix. Pending, in-flight and retryable items do not count.
+- Intervals it rejected or abandoned inside the prefix are declared
+  explicitly, with their reason and count. A future or unallocated
+  sequence is never settled. One request settles a bounded interval.
+- Closing an absent interval creates durable loss evidence asserted by
+  the source, with a known count or a declared uncertainty. It is not
+  evidence that the events never occurred.
+- Settlement requests, their idempotency keys and revisions are bound to
+  the platform's restore incarnation. A settlement issued before a
+  restore and delivered after it is refused. After a restore the
+  producer's retained spool, and the ranges it can no longer supply or
+  had acknowledged, are reconciled with the restored history before F
+  advances.
+- Older producers that cannot settle keep today's semantics. Compaction
+  either keeps the state they need or is refused for them until they are
+  upgraded or safely retired. They are never sent a response they cannot
+  interpret.
 
 ## 3. Journal consumers
 
@@ -157,7 +213,11 @@ does not depend on whether it is running at the moment.
   - the `journal` component reports the head, the floor, the count
     horizon, the events held back past it, and each protected consumer's
     checkpoint and last gap. It is degraded while more events are held
-    back than the horizon keeps, and for 24 hours after a gap;
+    back than the horizon keeps, and for 24 hours after a gap. The 24
+    hours are an alert cooldown, not a repair. The skipped range and its
+    time stay listed after it. Active lag, pinning or storage pressure,
+    and a failing recovery degrade health on their own, whatever the
+    timer. The window becomes configurable with the presets;
   - the `detector` component reports its lag in events, as before
     (degraded past 1,000).
 
@@ -177,10 +237,11 @@ does not depend on whether it is running at the moment.
   is replaced by this. No skipped detection is silent. A journal event
   for external readers (`consumer.gap`) is left for when an external
   consumer needs it, since it would be a new event type in the public
-  contract.
+  contract. Clients learn of a gap from health and the audit log. There
+  is no real-time notice in the event stream.
 - **No external pinning.** External consumers never hold the floor.
 
-## 4. API and contract changes (all additive)
+## 4. API and contract changes
 
 ### 4.1 Configuration
 
@@ -192,7 +253,9 @@ today's behavior):
 | `journal_retention_events` (existing) | 2.3 | Most events kept |
 | `metadata.journal.retain_seconds` | 2.3 | Oldest event age kept |
 | `metadata.journal.retain_bytes` | 2.3 | Most journal value bytes kept |
+| `metadata.journal.hard_cap_bytes` | 2.3 | Backpressure once a pinned journal reaches this size |
 | `metadata.journal.consumer_lag_degraded_seconds` | 3 | Health turns degraded past this lag |
+| `metadata.journal.gap_alert_seconds` | 3 | Health alert cooldown after a consumer gap (24 h today) |
 | `metadata.outcomes.lookup_seconds` | 2.2 | Individual `done` intents kept at least this long |
 | `metadata.outcomes.receipt_retain_seconds` | 2.2 | Receipts kept at least this long |
 | `metadata.tombstones.lookup_seconds` | 2.4 | Tombstones kept at least this long |
@@ -203,15 +266,27 @@ by an explicit configuration change.
 
 ### 4.2 Producer delivery
 
-- A record receipt may carry `aged: true` (optional; absent means
-  false). It answers a resend of a record whose tombstone was compacted:
-  `duplicate: true`, with no journal sequence or durable time.
-- A producer may report `settled_through` per epoch. This is the highest
-  sequence at or below which every record is acknowledged or will never
-  be resent. Older producers do not report it, and their floors then
-  advance only over committed sequences.
-- `replay_below_floor` is a new conflict reason for a record at or
-  below F that has no row.
+- **Record receipts keep their meaning.** A receipt (`RecordReceipt`)
+  means a committed, local-durable record, and requires
+  `journal_sequence` and `local_durable_at`. A receipt with those fields
+  dropped and an `aged` flag added would change that contract, so it is
+  not used.
+- **Within the tombstone horizon**, replay keeps exact digest-based
+  behavior: a duplicate receipt for matching content, a conflict for
+  changed content.
+- **Beyond the horizon**, a resend gets a **terminal history response**:
+  a separately versioned outcome that only producers negotiating the
+  capability receive. It says the identity lies below the replay floor or
+  in compacted history. It creates no commit and states no durability
+  time. Once the content digest is gone, membership alone cannot show
+  that a resend matches the original, so changed content never gets a
+  successful duplicate under an old identity. Tests cover exact and
+  changed-content resends.
+- **Older producers** never receive that response. They meet the limits
+  of section 2.5 instead.
+- **Settlement.** A producer reports `settled_through` per epoch
+  (section 2.5). Older producers do not, and their floors advance only
+  over committed sequences.
 
 ### 4.3 Evidence lookup
 
@@ -219,9 +294,14 @@ by an explicit configuration change.
   tombstone).
 - Past it: `evidence_not_found` with the detail `history_horizon` (the
   oldest time for which per-record history is kept). This means "not
-  found within the retained history", never "never existed". Lookups by
-  identity (producer, epoch, sequence) are answered from the receipts
-  while they are kept.
+  found within the retained history". It never claims the evidence never
+  existed, nor that it certainly expired when the platform no longer
+  knows. Authorization is checked first. Protected, preserved and cited
+  evidence keeps resolving from its retained source.
+- Lookups by identity (producer, epoch, sequence) are answered while a
+  receipt is kept. The answer distinguishes three states: committed
+  membership, settled absent, and retired history whose membership
+  detail is gone.
 
 ### 4.4 Journal
 
@@ -291,10 +371,11 @@ records a day) and the logical sizes of section 1:
 | Journal | 24 h | about 37 GB |
 | Individual outcomes | 24 h | about 45 GB |
 | Tombstones | 24 h | about 43 GB |
-| Receipts | 400 days | small: runs per batch, not per record |
+| Receipts | to be sized | not assumed small: fragmented runs can approach one per record |
 
 These horizons are placeholders for the support-profile history budget
-that final capacity qualification requires. Index, WAL and vacuum costs
+that final capacity qualification requires. They are not proposed for
+release. Index, WAL and vacuum costs
 are measured, not assumed, before a preset is proposed for release.
 Protected history (holds, claims, references) is reported separately and
 grows deliberately.
@@ -309,9 +390,18 @@ Each implementation step proves its part on bbolt and PostgreSQL:
   after it;
 - slow internal consumers protected, and disconnected external ones
   expired with `cursor_expired`;
-- replay of an old identity after compaction: aged duplicate or
-  `replay_below_floor`, never a new commit, including out-of-order
-  arrivals, spool retries, superseded epochs and a restore;
+- replay of an old identity after compaction: exact and changed
+  content; the terminal history response, never a new commit or a
+  fabricated durability time. Cover out-of-order arrivals, spool
+  retries, superseded epochs and a restore. After a receipt ages away,
+  the floor still refuses old absent rows;
+- settlement: lost responses, replays, rollback across a restore,
+  out-of-order records and attempts from another source;
+- exact membership: canonical runs, splits at the bounds, and the
+  fragmented worst case;
+- unknown history: aged lookups by evidence ID and by identity;
+- the journal's hard cap: a pinned journal triggers backpressure and a
+  visible recovery, never silent pruning;
 - old, new and mixed metadata formats;
 - several synthetic history cycles with steady unprotected metadata and
   backlog, alongside the physical relation, index and WAL sizes and
@@ -322,10 +412,26 @@ Each implementation step proves its part on bbolt and PostgreSQL:
 1. Protected journal consumers (section 3): the floor protection, health
    and the durable gap record. These change no stored format and no
    default behavior.
-2. The replay fence (section 2.4) with `settled_through` and
-   `replay_below_floor`, before any tombstone is removed.
+2. The replay fence (section 2.4) with settlement (section 2.5) and the
+   terminal history response, before any tombstone is removed.
 3. Receipts and outcome compaction (section 2.2).
 4. Tombstone compaction (section 2.4) and the aged lookup answers
    (section 4.3).
-5. Journal age and size horizons (section 2.3), and the presets for
-   review.
+5. Journal age and size horizons with the hard cap (section 2.3), and
+   the presets for review.
+
+## 9. Decisions (lead, 2026-11-02)
+
+These are recorded in the review of ca08eee.
+
+- **Exact membership as sequence runs:** accepted, with the scope,
+  merge and bounds rules of section 2.2.
+- **`settled_through`:** accepted as a scoped, restore-fenced producer
+  declaration (section 2.5).
+- **Aged lookups:** accepted with truthful wording (section 4.3). The
+  `aged: true` receipt proposed first is replaced by a versioned
+  terminal history response (section 4.2).
+- **The 24-hour alert:** accepted as a cooldown; history and active
+  conditions stay visible (section 3).
+- **Journal floors:** the most advanced floor any enabled limit requires,
+  capped by protection, plus a hard cap with backpressure (section 2.3).
