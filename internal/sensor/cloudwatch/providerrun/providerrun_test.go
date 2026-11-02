@@ -56,8 +56,16 @@ type harness struct {
 	requests int
 }
 
+// newHarness starts the fake clock at the present. Run derives its
+// deadline from its clock and also bounds its requests by it in real time
+// (context.WithDeadline), so a clock anchored at a fixed date fails every
+// run once that date plus the run's minutes has passed (QR2-03).
 func newHarness(t *testing.T) *harness {
-	h := &harness{clock: &fakeClock{now: time.Date(2026, 11, 2, 18, 0, 0, 0, time.UTC)}, stsArn: "arn:aws:sts::" + account + ":assumed-role/drost-sentry-audit-reader/run"}
+	return newHarnessAt(t, time.Now().UTC().Truncate(time.Second))
+}
+
+func newHarnessAt(t *testing.T, now time.Time) *harness {
+	h := &harness{clock: &fakeClock{now: now}, stsArn: "arn:aws:sts::" + account + ":assumed-role/drost-sentry-audit-reader/run"}
 	h.logs = cwtest.New("/aws/eks/e05-eks/cluster", h.clock.Now)
 	h.logs.DenyGroup("/aws/eks/other/cluster")
 	t.Cleanup(h.logs.Close)
@@ -90,6 +98,18 @@ func (h *harness) deps() providerrun.Deps {
 		LogsEndpoint: h.logs.URL + "/", STSEndpoint: h.sts.URL + "/",
 		Marker: func(_ context.Context, name string) error { h.marker(name); return nil },
 		Clock:  h.clock.Now, Sleep: h.clock.Sleep, PollInterval: 30 * time.Second,
+	}
+}
+
+// TestRunDeadlineHoldsInRealTime: the run's deadline bounds its requests
+// in real time too. A run whose clock starts past its deadline sends no
+// request that completes and fails (the failure the fixed fixture date
+// produced once it had passed, kept as QR2-03's control).
+func TestRunDeadlineHoldsInRealTime(t *testing.T) {
+	h := newHarnessAt(t, time.Now().UTC().Add(-time.Hour).Truncate(time.Second))
+	rep := providerrun.Run(context.Background(), authorization(h.clock.Now()), h.deps())
+	if rep.Passed || !strings.Contains(strings.Join(rep.Failures, "; "), "context deadline exceeded") {
+		t.Fatalf("a run past its deadline: passed %v, failures %v", rep.Passed, rep.Failures)
 	}
 }
 
