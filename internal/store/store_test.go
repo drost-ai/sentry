@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -480,6 +481,82 @@ func TestProcessCrashAtDurabilityBoundaries(t *testing.T) {
 				t.Fatalf("record not verifiable after crash: %v", err)
 			}
 		})
+	}
+}
+
+// TestJournalFloorNeverPassesAProtectedConsumer: pruning stops at the
+// lowest protected checkpoint (a consumer with none holds everything) and
+// resumes, bounded per append, once the consumer moves on; a recorded gap
+// is durable in the audit log and the consumer's state
+// (docs/metadata-lifecycle.md section 3).
+func TestJournalFloorNeverPassesAProtectedConsumer(t *testing.T) {
+	e := newEnv(t)
+	s, err := e.tryOpen(Options{Dir: e.dir, KeyFile: e.keyFile, Installation: testInstallation, JournalRetention: 5, ProtectedConsumers: []string{"slow", "fast"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	appendN := func(n int) {
+		for i := 0; i < n; i++ {
+			if err := s.Update(func(tx *Tx) error {
+				_, err := tx.AppendEvent(contract.Event{Type: contract.EventCoverageChanged, Target: "a", Subject: contract.Subject{Kind: "coverage", ID: fmt.Sprint(i)}})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	checkpoint := func(name string, seq uint64) {
+		if err := s.Update(func(tx *Tx) error { return tx.SetCheckpoint(name, seq) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := func() JournalState {
+		js, err := s.JournalState()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return js
+	}
+	checkpoint("fast", 1000)
+	appendN(20)
+	if js := state(); js.Head != 20 || js.Floor != 0 || js.HeldBack != 15 || len(js.Consumers) != 2 || js.Consumers[0].Checkpoint != 0 {
+		t.Fatalf("a consumer with no checkpoint must hold the floor: %+v", js)
+	}
+	checkpoint("slow", 8)
+	appendN(1)
+	if js := state(); js.Floor != 8 || js.HeldBack != 8 {
+		t.Fatalf("the floor must stop at the slow consumer's checkpoint: %+v", js)
+	}
+	checkpoint("slow", 21)
+	appendN(1)
+	if js := state(); js.Floor != 17 || js.HeldBack != 0 {
+		t.Fatalf("pruning must resume once the consumer moves on: %+v", js)
+	}
+	if _, _, _, _, err := s.ReadEvents(8, 10, 10, nil); !errors.Is(err, ErrCursorExpired) {
+		t.Fatalf("a cursor below the floor: %v", err)
+	}
+
+	if err := s.Update(func(tx *Tx) error { return tx.RecordConsumerGap("slow", 3, 17) }); err != nil {
+		t.Fatal(err)
+	}
+	js := state()
+	if g := js.Consumers[0].LastGap; js.Consumers[0].Checkpoint != 17 || g == nil || g.From != 3 || g.To != 17 || g.RecordedAt.IsZero() {
+		t.Fatalf("recorded gap %+v", js.Consumers[0])
+	}
+	var audited []contract.AuditEntry
+	s.View(func(tx *Tx) error {
+		return tx.ForEach(bucketAudit, "", "", func(_ string, raw []byte) error {
+			var a contract.AuditEntry
+			json.Unmarshal(raw, &a)
+			if a.Operation == "journal.consumer_gap" {
+				audited = append(audited, a)
+			}
+			return nil
+		})
+	})
+	if len(audited) != 1 || audited[0].Subject != "slow" || audited[0].Outcome != "failed" || !strings.Contains(audited[0].Reason, "4 to 17") {
+		t.Fatalf("gap audit %+v", audited)
 	}
 }
 

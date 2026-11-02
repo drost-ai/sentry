@@ -86,7 +86,12 @@ type Options struct {
 	Installation     string
 	Clock            func() time.Time
 	JournalRetention uint64 // 0 keeps every event
-	Faults           *Faults
+	// ProtectedConsumers name the checkpoints the journal floor never
+	// passes: pruning stops at the lowest of them (a consumer with no
+	// checkpoint yet holds everything). docs/metadata-lifecycle.md
+	// section 3.
+	ProtectedConsumers []string
+	Faults             *Faults
 }
 
 // Faults are test-only hooks at durability boundaries. A hook returning an
@@ -130,6 +135,7 @@ type Store struct {
 	inst          string
 	clock         func() time.Time
 	retention     uint64
+	protected     []string
 	faults        *Faults
 	recovery      RecoveryReport
 
@@ -192,7 +198,7 @@ func Open(opts Options) (*Store, error) {
 	}
 	s := &Store{
 		db: db, dir: opts.Dir, key: key, mac: key.Subkey(seal.PurposeMAC), inst: opts.Installation,
-		clock: clock, retention: opts.JournalRetention, faults: opts.Faults, notifyCh: make(chan struct{}),
+		clock: clock, retention: opts.JournalRetention, protected: opts.ProtectedConsumers, faults: opts.Faults, notifyCh: make(chan struct{}),
 	}
 	if err := s.initMeta(); err != nil {
 		db.Close()

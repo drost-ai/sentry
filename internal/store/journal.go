@@ -5,11 +5,18 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"math"
+	"time"
 
 	"github.com/drost-ai/sentry/internal/contract"
 )
 
-const metaJournalFloor = "journal_floor"
+const (
+	metaJournalFloor = "journal_floor"
+	// metaConsumerGap + consumer name -> ConsumerGap (the last one).
+	metaConsumerGap = "consumer_gap/"
+)
 
 // AppendEvent assigns the next journal sequence to e and stores it in this
 // transaction. The event becomes visible exactly when the transaction (and
@@ -40,10 +47,12 @@ func (t *Tx) AppendEvent(e contract.Event) (contract.Event, error) {
 }
 
 // pruneJournal keeps at most retention events, raising the floor. Pruning is
-// bounded per append so a transaction never does unbounded work.
+// bounded per append so a transaction never does unbounded work, and the
+// floor never passes a protected consumer's checkpoint.
 func (t *Tx) pruneJournal(head uint64) error {
 	_, floor := t.Head()
-	for removed := 0; head-floor > t.s.retention && removed < 64; removed++ {
+	limit := t.protectedFloor()
+	for removed := 0; head-floor > t.s.retention && floor < limit && removed < 64; removed++ {
 		floor++
 		if err := t.Delete(bucketJournal, seqKey(floor)); err != nil {
 			return err
@@ -52,6 +61,85 @@ func (t *Tx) pruneJournal(head uint64) error {
 	var v [8]byte
 	binary.BigEndian.PutUint64(v[:], floor)
 	return t.PutRaw(bucketMeta, metaJournalFloor, v[:])
+}
+
+// protectedFloor is the highest floor pruning may reach: the lowest
+// checkpoint of the protected consumers (no limit when there are none).
+func (t *Tx) protectedFloor() uint64 {
+	limit := uint64(math.MaxUint64)
+	for _, name := range t.s.protected {
+		limit = min(limit, t.Checkpoint(name))
+	}
+	return limit
+}
+
+// ConsumerGap is a range of journal events a consumer never read: pruning
+// passed its checkpoint (From) before it read them, and it resumed at the
+// floor (To).
+type ConsumerGap struct {
+	From       uint64    `json:"from_sequence"`
+	To         uint64    `json:"to_sequence"`
+	RecordedAt time.Time `json:"recorded_at"`
+}
+
+// RecordConsumerGap moves a consumer whose checkpoint fell below the floor
+// to the floor and records the skipped range durably in this transaction:
+// an audit entry and the consumer's last gap, which health reports.
+func (t *Tx) RecordConsumerGap(name string, from, to uint64) error {
+	if err := t.Audit(contract.AuditEntry{Principal: "platform", Operation: "journal.consumer_gap", Subject: name, Outcome: "failed", Code: "journal_floor_passed",
+		Reason: fmt.Sprintf("journal events %d to %d were pruned before %s read them", from+1, to, name)}); err != nil {
+		return err
+	}
+	if err := t.Put(bucketMeta, metaConsumerGap+name, ConsumerGap{From: from, To: to, RecordedAt: t.s.clock()}); err != nil {
+		return err
+	}
+	return t.SetCheckpoint(name, to)
+}
+
+// LastConsumerGap returns a consumer's last recorded gap (nil: none).
+func (t *Tx) LastConsumerGap(name string) (*ConsumerGap, error) {
+	var g ConsumerGap
+	found, err := t.Get(bucketMeta, metaConsumerGap+name, &g)
+	if err != nil || !found {
+		return nil, err
+	}
+	return &g, nil
+}
+
+// JournalState is the journal's extent and its protected consumers'
+// positions. HeldBack counts the events past the count horizon not yet
+// pruned (held by a protected consumer, or the per-append bound).
+type JournalState struct {
+	Head, Floor, Retention, HeldBack uint64
+	Consumers                        []ConsumerState
+}
+
+// ConsumerState is one protected consumer's checkpoint and last gap.
+type ConsumerState struct {
+	Name       string
+	Checkpoint uint64
+	LastGap    *ConsumerGap
+}
+
+// JournalState reads the journal's extent and its protected consumers.
+func (s *Store) JournalState() (JournalState, error) {
+	var js JournalState
+	err := s.view(func(tx *Tx) error {
+		js = JournalState{Retention: s.retention}
+		js.Head, js.Floor = tx.Head()
+		if s.retention > 0 && js.Head > js.Floor+s.retention {
+			js.HeldBack = js.Head - js.Floor - s.retention
+		}
+		for _, name := range s.protected {
+			gap, err := tx.LastConsumerGap(name)
+			if err != nil {
+				return err
+			}
+			js.Consumers = append(js.Consumers, ConsumerState{Name: name, Checkpoint: tx.Checkpoint(name), LastGap: gap})
+		}
+		return nil
+	})
+	return js, err
 }
 
 // Head returns the last journal sequence and the pruning floor (events

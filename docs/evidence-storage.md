@@ -186,6 +186,16 @@ build it finds all four in `catalog.db` and the path in the gateway cache.
 - Optional retention (`JournalRetention`) prunes the oldest events and raises
   the floor; reading below the floor is `cursor_expired`. The native profile
   keeps all events by default.
+- The floor never passes a protected consumer's checkpoint: the platform
+  registers the detector. Pruning stops at its checkpoint and resumes,
+  64 events per append at most, as it moves on. A consumer that still finds
+  itself below the floor resumes there and records the skipped range in the
+  audit log (`journal.consumer_gap`) and in health, the `journal`
+  component, which also reports the head, the floor and the pruning held
+  back. The tests are `TestJournalFloorNeverPassesAProtectedConsumer` (both
+  backends) and `TestDetectorRecordsTheRangeItSkipped`. The lifecycle of
+  the journal and the rest of the catalog's metadata is in
+  [metadata lifecycle](metadata-lifecycle.md).
 
 ## Catalog backends and blob ownership (E03)
 

@@ -20,6 +20,7 @@ import (
 
 	"github.com/drost-ai/sentry/internal/apiclient"
 	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/detect"
 	"github.com/drost-ai/sentry/internal/gateway"
 	"github.com/drost-ai/sentry/internal/store"
 	"github.com/drost-ai/sentry/internal/testenv"
@@ -349,6 +350,23 @@ func TestExpiredCursorWithRetention(t *testing.T) {
 	_, r := readEvents(reader, contract.Cursor{Installation: testenv.Installation, Sequence: 1}.Encode(), "")
 	if r.Status != 410 || r.code() != contract.ErrCursorExpired {
 		t.Fatalf("expired cursor: %d %s", r.Status, r.Body)
+	}
+	// The detector is a protected consumer: the floor never passes its
+	// checkpoint, and health reports both (docs/metadata-lifecycle.md).
+	js, err := env.Store().JournalState()
+	if err != nil || len(js.Consumers) != 1 || js.Consumers[0].Name != detect.CheckpointName || js.Floor > js.Consumers[0].Checkpoint {
+		t.Fatalf("journal %+v: %v", js, err)
+	}
+	var h contract.Health
+	reader.do("GET", "/v1/health", nil).into(t, &h)
+	journal := ""
+	for _, c := range h.Components {
+		if c.Component == "journal" {
+			journal = c.Status + ": " + c.Detail
+		}
+	}
+	if !strings.HasPrefix(journal, "ok: ") || !strings.Contains(journal, "keeps 5 events") || !strings.Contains(journal, "detector at ") {
+		t.Fatalf("journal health %q", journal)
 	}
 }
 

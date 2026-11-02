@@ -762,6 +762,7 @@ bodies.
 | Policy cache (gateway) | Sealed v2 | Unchanged | — | — | — | — | Existing |
 | Emergency restorations | Generation per restoration | Adds `restore_fenced` and the restore generation | Restored catalogs fence pre-snapshot activations | — | Applied at restore | — | Restore tests |
 | Journal cursors | `seq` positions, `cursor_expired` below floor | Unchanged on both backends | — | — | Migration preserves sequences and floor | — | Cursor conformance |
+| Journal pruning (`journal_retention_events`) | Raises the floor by count alone; a detector below the floor logged and resumed | The floor never passes a protected consumer (the detector). A consumer below the floor records the skipped range in the audit log (`journal.consumer_gap`) and in health (new `journal` component). [Metadata lifecycle](metadata-lifecycle.md) section 3 | No stored format changes. Clients that enumerate health components must accept `journal` | — | none | An older binary prunes by count alone | `TestJournalFloorNeverPassesAProtectedConsumer`, `TestDetectorRecordsTheRangeItSkipped`, `TestExpiredCursorWithRetention` |
 | Journal event `observation.recorded` | `evidence_id`, `kind`, `observed_at`, `local_durable_at`, `verification_probe` | Adds optional `request_id` (an `http_transaction` or `stream_segment` record's gateway request ID) and `stage` (an `http_transaction` record's stage; `final` for a record without one) (KS-19 Q-01) | Readers decode event data leniently, so older readers ignore both fields. Events committed before the change lack them, and a reader treats their absence as unknown | — | none: earlier events are not rewritten | An older binary writes events without them | `internal/gateway` open-stream test, `internal/q01bench` accounting tests |
 | Backups | — | `backup-manifest.v1` | New | — | — | — | Restore tests |
 
@@ -953,3 +954,10 @@ in-place conversion.
   - Each field is optional and absent from earlier events. Together they
     add about 60 bytes to a transaction record's event and 45 to a
     segment's.
+- 2026-11-02 (E03 #1257, metadata lifecycle):
+  - The bounded lifecycle of the catalog's metadata (tombstones, completed
+    deletion outcomes, the journal) is fixed as a contract in
+    [metadata lifecycle](metadata-lifecycle.md) before any lookup or replay
+    semantics change.
+  - First step: journal pruning never passes a protected consumer, and a
+    skipped range is recorded durably (section 14.4).

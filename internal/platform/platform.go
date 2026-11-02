@@ -292,6 +292,38 @@ func readDigest(path string) (string, error) {
 	return digest, nil
 }
 
+// gapDegradedFor is how long health stays degraded after a protected
+// consumer skipped journal events; the gap stays listed after that.
+const gapDegradedFor = 24 * time.Hour
+
+// journalHealth reports the journal's extent, the pruning held back past
+// its count horizon and each protected consumer's position and last gap.
+func journalHealth(js store.JournalState, now time.Time) contract.ComponentHealth {
+	h := contract.ComponentHealth{Component: "journal", Status: "ok", LastSeen: &now}
+	horizon := "keeps every event"
+	if js.Retention > 0 {
+		horizon = fmt.Sprintf("keeps %d events", js.Retention)
+	}
+	detail := fmt.Sprintf("head %d, floor %d (%s)", js.Head, js.Floor, horizon)
+	if js.HeldBack > 0 {
+		detail += fmt.Sprintf(", pruning %d events behind", js.HeldBack)
+		if js.HeldBack > js.Retention {
+			h.Status = "degraded"
+		}
+	}
+	for _, c := range js.Consumers {
+		detail += fmt.Sprintf("; %s at %d", c.Name, c.Checkpoint)
+		if g := c.LastGap; g != nil {
+			detail += fmt.Sprintf(", skipped %d-%d at %s", g.From+1, g.To, g.RecordedAt.UTC().Format(time.RFC3339))
+			if now.Sub(g.RecordedAt) < gapDegradedFor {
+				h.Status = "degraded"
+			}
+		}
+	}
+	h.Detail = truncate(detail, 256)
+	return h
+}
+
 // health reports detector backlog, producer delivery recency and the absent
 // archive. A producer that has not committed recently is "unknown" (it may
 // simply have no traffic), never "ok" by assumption.
@@ -304,6 +336,9 @@ func (p *Platform) health(targets []string, all bool) []contract.ComponentHealth
 		det.Status = "degraded"
 	}
 	out = append(out, det)
+	if js, err := p.Store.JournalState(); err == nil {
+		out = append(out, journalHealth(js, now))
+	}
 	if p.Archive == nil {
 		out = append(out, contract.ComponentHealth{Component: "archive", Status: "unavailable", Detail: "no archive in this profile; evidence is local_only"})
 	} else {

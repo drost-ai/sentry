@@ -137,7 +137,7 @@ func openDestination(ctx context.Context, cfg *Config) (migrate.Destination, fun
 		return migrate.Destination{}, nil, err
 	}
 	dst := migrate.Destination{Backend: b, StateDir: stateDir, Discard: discard, Open: func() (*store.Store, error) {
-		return store.Open(store.Options{Dir: stateDir, KeyFile: cfg.Path(cfg.KeyFile), Installation: cfg.Installation, JournalRetention: cfg.JournalRetention, Catalog: b})
+		return store.Open(store.Options{Dir: stateDir, KeyFile: cfg.Path(cfg.KeyFile), Installation: cfg.Installation, JournalRetention: cfg.JournalRetention, ProtectedConsumers: protectedConsumers, Catalog: b})
 	}}
 	return dst, func() { b.Close() }, nil
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/drost-ai/sentry/internal/catalog"
 	"github.com/drost-ai/sentry/internal/catalog/pgcat"
+	"github.com/drost-ai/sentry/internal/detect"
 	"github.com/drost-ai/sentry/internal/store"
 )
 
@@ -90,6 +91,10 @@ func openCatalog(cfg *Config, logger *slog.Logger) (catalog.Backend, error) {
 	return pgcat.Open(ctx, pgcat.Options{DSN: dsn, Schema: p.Schema, AllowInsecureLocal: p.AllowInsecureLocal, MaxConns: int32(p.MaxConns), Owner: "sentry-platform/" + cfg.Installation, Log: logger})
 }
 
+// protectedConsumers are the platform's journal consumers whose
+// checkpoints pruning never passes.
+var protectedConsumers = []string{detect.CheckpointName}
+
 // OpenStore opens the platform's store with its configured catalog.
 func OpenStore(cfg *Config, logger *slog.Logger) (*store.Store, error) {
 	if logger == nil {
@@ -99,7 +104,8 @@ func OpenStore(cfg *Config, logger *slog.Logger) (*store.Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	st, err := store.Open(store.Options{Dir: cfg.Path(cfg.StateDir), KeyFile: cfg.Path(cfg.KeyFile), Installation: cfg.Installation, JournalRetention: cfg.JournalRetention, Catalog: db, Clock: cfg.Clock})
+	st, err := store.Open(store.Options{Dir: cfg.Path(cfg.StateDir), KeyFile: cfg.Path(cfg.KeyFile), Installation: cfg.Installation, JournalRetention: cfg.JournalRetention,
+		ProtectedConsumers: protectedConsumers, Catalog: db, Clock: cfg.Clock})
 	if err != nil && db != nil {
 		db.Close()
 	}

@@ -19,6 +19,10 @@ import (
 	"github.com/drost-ai/sentry/internal/work"
 )
 
+// CheckpointName is the detector's journal checkpoint. The platform
+// registers it as a protected consumer, so pruning never passes it.
+const CheckpointName = checkpointName
+
 const (
 	checkpointName  = "detector"
 	bucketHead      = "incident_head"
@@ -223,13 +227,15 @@ func (d *Detector) ProcessAvailable() (int, error) {
 		return false
 	})
 	if err == store.ErrCursorExpired {
-		// Retention pruned past the checkpoint: resume at the floor and say so.
-		d.log.Warn("detector checkpoint below journal floor; resuming at floor", "checkpoint", checkpoint, "floor", floor)
+		// Pruning passed the checkpoint while the detector was not a
+		// protected consumer: resume at the floor and record the skipped
+		// range durably (audit and health), never silently.
+		d.log.Warn("detector checkpoint below journal floor; resuming at floor and recording the gap", "checkpoint", checkpoint, "floor", floor)
 		return 1, d.store.Update(func(tx *store.Tx) error {
 			if err := lease.Check(tx); err != nil {
 				return err
 			}
-			return tx.SetCheckpoint(checkpointName, floor)
+			return tx.RecordConsumerGap(checkpointName, checkpoint, floor)
 		})
 	}
 	if err != nil {
