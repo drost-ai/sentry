@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -467,6 +468,102 @@ func TestSchemaTwoRecordsMigrateInBoundedSteps(t *testing.T) {
 	}
 }
 
+// TestCompletedTombstonesMigrateAndValidate (QR2-01): the terminal row
+// ordinary retention leaves (raw and derived expiry, no identity kept) is
+// valid in a schema-2 catalog and after the upgrade, for HTTP and sensor
+// records, mixed with live embedded rows: the migration completes around
+// it, unchanged, and validation finds nothing. A row that only looks like
+// one is still refused.
+func TestCompletedTombstonesMigrateAndValidate(t *testing.T) {
+	e := newEnv(t)
+	s := e.open(t, nil)
+	expire := func(ids ...string) {
+		t.Helper()
+		if err := s.Update(func(tx *Tx) error {
+			for _, id := range ids {
+				if _, err := tx.ExpireRaw(id, "retention_policy"); err != nil {
+					return err
+				}
+				if err := tx.ExpireDerived(id, "retention_policy"); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	httpLive, httpGone := stageAndCommit(t, s, 1, []byte("live")).EvidenceID, stageAndCommit(t, s, 2, []byte("gone")).EvidenceID
+	sensorLive, sensorGone := commitSensor(t, s, 1), commitSensor(t, s, 2)
+	live := []string{httpLive, sensorLive}
+	want := map[string][]byte{httpLive: envelopeOf(t, s, httpLive), sensorLive: envelopeOf(t, s, sensorLive)}
+	// Expired under schema 3 (split rows), then the catalog as schema 2
+	// left it, with a further pair expired as embedded rows.
+	expire(httpGone, sensorGone)
+	httpOld, sensorOld := stageAndCommit(t, s, 3, []byte("old")).EvidenceID, commitSensor(t, s, 3)
+	demote(t, s, httpLive, sensorLive, httpOld, sensorOld)
+	expire(httpOld, sensorOld)
+	gone := []string{httpGone, sensorGone, httpOld, sensorOld}
+	tombs := map[string]map[string]any{}
+	for _, id := range gone {
+		row := rawRow(t, s, id)
+		if row["identity"].(map[string]any)["sequence"] != float64(0) || row["derived_expired_at"] == nil {
+			t.Fatalf("not a completed tombstone: %v", row)
+		}
+		tombs[id] = row
+	}
+	s.Close()
+
+	s = e.open(t, nil)
+	noProblems(t, s)
+	httpNew := stageAndCommit(t, s, 4, []byte("after the upgrade")).EvidenceID
+	expire(httpNew)
+	gone = append(gone, httpNew)
+	for {
+		_, done, err := s.MigrateRecordLayout(LayoutBudget{Records: 1, Bytes: 1 << 20, Scan: 2})
+		if err != nil {
+			t.Fatalf("a completed tombstone blocks the migration: %v", err)
+		}
+		if done {
+			break
+		}
+	}
+	defer s.Close()
+	noProblems(t, s)
+	for _, id := range live {
+		if row := rawRow(t, s, id); row["layout"] != float64(layoutSplit) || !bytes.Equal(envelopeOf(t, s, id), want[id]) {
+			t.Fatalf("live row %s not migrated intact", id)
+		}
+	}
+	for _, id := range gone {
+		if _, _, err := s.RawRecord(id); !errors.Is(err, ErrExpired) {
+			if _, _, err := s.RawSensorRecord(id); !errors.Is(err, ErrExpired) {
+				t.Fatalf("tombstone %s reads: %v", id, err)
+			}
+		}
+		if before, ok := tombs[id]; ok && fmt.Sprint(rawRow(t, s, id)) != fmt.Sprint(before) {
+			t.Fatalf("the migration rewrote tombstone %s", id)
+		}
+	}
+
+	// Only the terminal form is exempt from the identity checks.
+	for name, corrupt := range map[string]func(*recordEntry){
+		"tombstone holding an envelope": func(r *recordEntry) { r.Envelope = []byte("sealed") },
+		"tombstone holding blobs":       func(r *recordEntry) { r.Blobs = []committedBlob{{Part: "request_body", BlobID: "b"}} },
+		"tombstone without its target":  func(r *recordEntry) { r.Target = "" },
+		"tombstone naming other evidence": func(r *recordEntry) {
+			r.EvidenceID = httpLive
+		},
+	} {
+		var row recordEntry
+		s.View(func(tx *Tx) error { _, err := tx.Get(bucketRecords, httpGone, &row); return err })
+		corrupt(&row)
+		if err := checkEmbedded(httpGone, &row); !errors.Is(err, ErrInconsistentRecord) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 // TestFailedMigrationStepLeavesNoTrace: a step whose transaction fails
 // moves nothing and keeps its cursor; the next step redoes it.
 func TestFailedMigrationStepLeavesNoTrace(t *testing.T) {
@@ -763,6 +860,41 @@ func TestLayoutWorkerShrinksSlowSteps(t *testing.T) {
 	defer cancel()
 	w.Run(ctx, s, nil)
 	if st := w.State(); !st.Done || st.Budget.Records != 1 || st.MaxHold <= 0 {
+		t.Fatalf("worker state %+v", st)
+	}
+}
+
+// TestLayoutWorkerShrinksMetadataOnlySteps (QR2-01): steps over rows with
+// nothing to move (completed tombstones here) cost by the rows they pass,
+// so the scan bound halves too when such steps exceed the hold target.
+func TestLayoutWorkerShrinksMetadataOnlySteps(t *testing.T) {
+	e := newEnv(t)
+	s := e.open(t, nil)
+	defer s.Close()
+	var ids []string
+	for i := uint64(1); i <= 12; i++ {
+		ids = append(ids, commitSensor(t, s, i))
+	}
+	if err := s.Update(func(tx *Tx) error {
+		for _, id := range ids {
+			if _, err := tx.ExpireRaw(id, "retention_policy"); err != nil {
+				return err
+			}
+			if err := tx.ExpireDerived(id, "retention_policy"); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	demote(t, s)
+	w := DefaultLayoutWorker()
+	w.Budget, w.Hold, w.Gap = LayoutBudget{Records: 4, Bytes: 1 << 20, Scan: 4}, time.Nanosecond, time.Millisecond
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	w.Run(ctx, s, nil)
+	if st := w.State(); !st.Done || st.Budget.Scan != 1 || st.Failures != 0 {
 		t.Fatalf("worker state %+v", st)
 	}
 }

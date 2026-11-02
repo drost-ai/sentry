@@ -3,6 +3,7 @@ package store_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -16,7 +17,9 @@ import (
 // taken while schema-2 rows are partly migrated, and one taken after the
 // migration completed, restore into fresh catalogs that read every record
 // byte-identically; a restored partial migration resumes and completes
-// there. Runs on the configured catalog (SENTRY_TEST_CATALOG=postgresql).
+// there. Completed tombstones of HTTP and sensor records, expired before
+// and after the upgrade, stay expired and valid throughout (QR2-01). Runs
+// on the configured catalog (SENTRY_TEST_CATALOG=postgresql).
 func TestLayoutMigrationThroughBackupAndRestore(t *testing.T) {
 	x := store.NewTestEnv(t)
 	s := x.Open(t)
@@ -31,7 +34,29 @@ func TestLayoutMigrationThroughBackupAndRestore(t *testing.T) {
 	for _, id := range ids {
 		want[id] = store.EnvelopeForTest(t, s, id)
 	}
+	expire := func(s *store.Store, ids ...string) {
+		t.Helper()
+		if err := s.Update(func(tx *store.Tx) error {
+			for _, id := range ids {
+				if _, err := tx.ExpireRaw(id, "retention_policy"); err != nil {
+					return err
+				}
+				if err := tx.ExpireDerived(id, "retention_policy"); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gone := []string{store.StageAndCommitForTest(t, s, 20, []byte("gone")).EvidenceID, store.CommitSensorForTest(t, s, 20)}
+	expire(s, gone...)
 	store.DemoteForTest(t, s, ids...)
+	old := []string{store.StageAndCommitForTest(t, s, 21, []byte("old")).EvidenceID, store.CommitSensorForTest(t, s, 21)}
+	store.DemoteForTest(t, s, old...)
+	expire(s, old...)
+	gone = append(gone, old...)
 	s.Close()
 	s = x.Open(t)
 	defer s.Close()
@@ -41,6 +66,21 @@ func TestLayoutMigrationThroughBackupAndRestore(t *testing.T) {
 	newID := store.StageAndCommitForTest(t, s, 10, []byte("split after the upgrade")).EvidenceID
 	want[newID] = store.EnvelopeForTest(t, s, newID)
 	ids = append(ids, newID)
+	newGone := store.StageAndCommitForTest(t, s, 22, []byte("gone after the upgrade")).EvidenceID
+	expire(s, newGone)
+	gone = append(gone, newGone)
+	expired := func(s *store.Store, stage string) {
+		t.Helper()
+		for _, id := range gone {
+			if _, _, err := s.RawRecord(id); errors.Is(err, store.ErrExpired) {
+				continue
+			}
+			if _, _, err := s.RawSensorRecord(id); !errors.Is(err, store.ErrExpired) {
+				t.Fatalf("%s: tombstone %s reads: %v", stage, id, err)
+			}
+		}
+	}
+	expired(s, "before backup")
 
 	ctx := context.Background()
 	for _, stage := range []string{"partial", "complete"} {
@@ -97,6 +137,7 @@ func TestLayoutMigrationThroughBackupAndRestore(t *testing.T) {
 				t.Fatalf("%s restore, migrated: %s reads differently", stage, id)
 			}
 		}
+		expired(rs, stage+" restore")
 		store.NoProblemsForTest(t, rs)
 		rs.Close()
 	}

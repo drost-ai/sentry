@@ -57,17 +57,27 @@ func inconsistent(key, detail string) error {
 // checkEmbedded checks an embedded (schema-2) row before its envelope
 // moves: its key, stored evidence ID and the ID its identity derives agree;
 // its target and format are its identity's; it holds an envelope exactly
-// when its bytes are local (neither expired nor evicted).
+// when its bytes are local (neither expired nor evicted). A completed
+// tombstone keeps no identity by design (ExpireDerived): it is checked for
+// the facts it keeps instead (completedTombstone).
 func checkEmbedded(key string, e *recordEntry) error {
 	switch {
 	case e.EvidenceID != key:
 		return inconsistent(key, "the row names evidence "+strconv.Quote(e.EvidenceID))
+	case e.Format != "" && e.Format != contract.FormatSensorRecord:
+		return inconsistent(key, "unknown record format "+strconv.Quote(e.Format))
+	case e.completedTombstone():
+		switch {
+		case e.Target == "" || e.Kind == "" || e.ObservedAt.IsZero():
+			return inconsistent(key, "a completed tombstone without its target, kind or observed time")
+		case len(e.Envelope) > 0 || len(e.Blobs) > 0:
+			return inconsistent(key, "a completed tombstone still holds a sealed envelope or blobs")
+		}
+		return nil
 	case e.Identity.EvidenceID() != key:
 		return inconsistent(key, "the row's identity derives a different evidence ID")
 	case e.Target != e.Identity.Target:
 		return inconsistent(key, "the row's target is not its identity's")
-	case e.Format != "" && e.Format != contract.FormatSensorRecord:
-		return inconsistent(key, "unknown record format "+strconv.Quote(e.Format))
 	}
 	local := e.ExpiredAt == nil && e.EvictedAt == nil
 	switch {
@@ -77,6 +87,14 @@ func checkEmbedded(key string, e *recordEntry) error {
 		return inconsistent(key, "an expired or evicted row still holds a sealed envelope")
 	}
 	return nil
+}
+
+// completedTombstone reports the terminal row ExpireDerived writes once
+// both raw and derived expiry completed: the evidence ID, format, target,
+// kind, observed time and expiry facts, and deliberately no identity,
+// digest, blobs or envelope. Any other row keeps its full identity.
+func (e *recordEntry) completedTombstone() bool {
+	return e.ExpiredAt != nil && e.DerivedExpiredAt != nil && e.Identity == (contract.EvidenceIdentity{})
 }
 
 // sealedEnvelope returns a record's sealed envelope: from its row
@@ -429,12 +447,14 @@ func (w *LayoutWorker) Run(ctx context.Context, s *Store, log func(msg string, a
 				w.mu.Unlock()
 				return
 			}
-			// Adapt the step to the writer's latency budget.
+			// Adapt the step to the writer's latency budget. The scan bound
+			// adapts too: a step over rows with nothing to move (split rows,
+			// tombstones) costs by the rows it passes.
 			switch {
-			case st.Hold > w.Hold && budget.Records > 1:
-				budget.Records, budget.Bytes = max(1, budget.Records/2), max(1, budget.Bytes/2)
-			case st.Hold < w.Hold/2 && budget.Records < w.Budget.Records:
-				budget.Records, budget.Bytes = min(w.Budget.Records, 2*budget.Records), min(w.Budget.Bytes, 2*budget.Bytes)
+			case st.Hold > w.Hold && (budget.Records > 1 || budget.Scan > 1):
+				budget.Records, budget.Bytes, budget.Scan = max(1, budget.Records/2), max(1, budget.Bytes/2), max(1, budget.Scan/2)
+			case st.Hold < w.Hold/2 && budget != w.Budget:
+				budget.Records, budget.Bytes, budget.Scan = min(w.Budget.Records, 2*budget.Records), min(w.Budget.Bytes, 2*budget.Bytes), min(w.Budget.Scan, 2*budget.Scan)
 			}
 			w.state.Budget = budget
 			wait = max(w.Gap, 4*st.Hold)

@@ -256,8 +256,12 @@ behavior. The engineering profile's backend is PostgreSQL
       stored evidence ID and the ID its identity derives must agree;
       target and format must match the identity; the row must hold an
       envelope exactly when its bytes are local; and the destination must
-      be empty. An inconsistent row stops the step (`ErrInconsistentRecord`)
-      and rolls it back whole, and `ValidateIndexes` reports it. The step
+      be empty. A completed tombstone (raw and derived expiry done) keeps
+      no identity by design, so it is checked for what it keeps instead:
+      its key and evidence ID, target, kind, format and observed time, and
+      no envelope or blobs. An inconsistent row stops the step
+      (`ErrInconsistentRecord`) and rolls it back whole, and
+      `ValidateIndexes` reports it. The step
       re-reads every row in its own transaction, so an expiry, eviction or
       restore in between is seen, never undone;
     - a step reports only committed progress: a failed step, its last one
@@ -265,7 +269,9 @@ behavior. The engineering profile's backend is PostgreSQL
     - the worker waits at least 250 ms and at least four times a step's
       writer hold between steps, so on average it holds the single writer
       at most a fifth of the time. A step holding the writer past 50 ms
-      halves the next one, and the budget grows back when steps are quick.
+      halves the next one's records, bytes and rows scanned (a step over
+      rows with nothing to move costs by the rows it passes), and the
+      budget grows back when steps are quick.
       A failed step is retried after 5 s, doubling to 5 min, without a
       restart;
     - `meta` keeps the cursor, the counts and a completion time;
@@ -277,9 +283,11 @@ behavior. The engineering profile's backend is PostgreSQL
     Tests: `TestSchemaTwoRecordsMigrateInBoundedSteps`,
     `TestFailedMigrationStepLeavesNoTrace`,
     `TestMigrationRefusesInconsistentRowsWhole`,
+    `TestCompletedTombstonesMigrateAndValidate`,
     `TestLayoutWorkerRetriesAFailedFinalStep`, `TestLayoutBudgetRules`,
+    `TestLayoutWorkerShrinksMetadataOnlySteps`,
     `TestLayoutMigrationThroughBackupAndRestore` (backups taken mid-way and
-    after completion restore and finish).
+    after completion restore and finish, completed tombstones included).
   - **Space.** Moving B bytes of envelopes writes roughly two to three
     times B of WAL (the rewritten row, the new envelope row, full-page
     images after checkpoints). On PostgreSQL it also leaves up to B of
