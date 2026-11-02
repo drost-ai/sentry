@@ -56,6 +56,8 @@ type Platform struct {
 	Archive  *ArchiveRuntime
 	// Retention administers retention policies and holds (E03).
 	Retention *retention.Service
+	// Layout runs the record layout migration (KS-19 Q-01 R1).
+	Layout *store.LayoutWorker
 	// Preservation runs preservation jobs (nil without preservation keys).
 	Preservation *preserve.Service
 	Log          *slog.Logger
@@ -203,7 +205,10 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 	}
 	p.Retention = retention.New(st, retArchive, logger)
 	p.AddBackground(p.Retention.Runner().Run)
-	p.AddBackground(p.migrateRecordLayout)
+	p.Layout = store.DefaultLayoutWorker()
+	p.AddBackground(func(ctx context.Context) {
+		p.Layout.Run(ctx, st, func(msg string, args ...any) { p.Log.Warn(msg, args...) })
+	})
 	p.API.RegisterRetention(p.Retention)
 	p.API.RegisterBackup(func() (contract.BackupManifest, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
@@ -325,12 +330,16 @@ func (p *Platform) health(targets []string, all bool) []contract.ComponentHealth
 	out = append(out, cc)
 	if ls, err := p.Store.LayoutStatus(); err != nil {
 		out = append(out, contract.ComponentHealth{Component: "catalog_layout", Status: "degraded", LastSeen: &now, Detail: truncate(err.Error(), 256)})
+	} else if ws := p.layoutState(); ws.Failures > 0 {
+		out = append(out, contract.ComponentHealth{Component: "catalog_layout", Status: "degraded", LastSeen: &now,
+			Detail: truncate(fmt.Sprintf("migration step failing since %s (%d in a row), retrying: %s", ws.FailingFrom.UTC().Format(time.RFC3339), ws.Failures, ws.LastError), 256)})
 	} else if ls.Complete {
 		out = append(out, contract.ComponentHealth{Component: "catalog_layout", Status: "ok", LastSeen: &now,
 			Detail: truncate(fmt.Sprintf("every record's sealed envelope is apart from its row (%d moved by the migration, completed %s)", ls.Moved, ls.CompletedAt.UTC().Format(time.RFC3339)), 256)})
 	} else {
 		out = append(out, contract.ComponentHealth{Component: "catalog_layout", Status: "ok", LastSeen: &now,
-			Detail: truncate(fmt.Sprintf("migrating schema-2 rows: %d envelopes moved, %d rows passed; older rows are read as they are", ls.Moved, ls.Scanned), 256)})
+			Detail: truncate(fmt.Sprintf("migrating schema-2 rows: %d envelopes moved, %d rows passed (last step held the writer %s, longest %s; %d envelopes a step); older rows are read as they are",
+				ls.Moved, ls.Scanned, p.layoutState().LastHold.Round(time.Millisecond), p.layoutState().MaxHold.Round(time.Millisecond), p.layoutState().Budget.Records), 256)})
 	}
 	if p.Retention != nil {
 		// What retention cost the catalog's single writer (KS-19 Q-01).
@@ -518,34 +527,11 @@ func ProbeHTTPClient(cfg *Config) (*http.Client, error) {
 	return &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true, TLSClientConfig: tc}}, nil
 }
 
-// Record layout migration pacing (KS-19 Q-01 R1): a step moves at most
-// DefaultLayoutBudget (256 envelopes, 1 MiB), and the loop waits at least
-// four times a step's duration and at least layoutStepGap between steps,
-// so the migration holds the catalog's single writer at most a fifth of
-// the time and moves at most about 4 MiB of envelopes a second.
-const (
-	layoutStepGap   = 250 * time.Millisecond
-	layoutErrorWait = 30 * time.Second
-)
-
-// migrateRecordLayout moves schema-2 rows' sealed envelopes apart from
-// their rows (store.MigrateRecordLayout) until the migration completes.
-func (p *Platform) migrateRecordLayout(ctx context.Context) {
-	for {
-		start := time.Now()
-		_, done, err := p.Store.MigrateRecordLayout(store.DefaultLayoutBudget)
-		if done {
-			return
-		}
-		wait := max(layoutStepGap, 4*time.Since(start))
-		if err != nil {
-			p.Log.Error("record layout migration step failed", "err", err)
-			wait = layoutErrorWait
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(wait):
-		}
+// layoutState is the record layout worker's state (zero before Open
+// started it).
+func (p *Platform) layoutState() store.LayoutWorkerState {
+	if p.Layout == nil {
+		return store.LayoutWorkerState{}
 	}
+	return p.Layout.State()
 }

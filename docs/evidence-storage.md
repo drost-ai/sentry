@@ -237,27 +237,45 @@ behavior. The engineering profile's backend is PostgreSQL
   - **Upgrade.** A version-2 catalog opens as version 3 with its rows
     unchanged; reads accept both layouts. The platform moves the old
     rows' envelopes in the background:
-    - each step moves at most 256 envelopes or 1 MiB in one write
-      transaction, and re-reads every row there, so an expiry, eviction
-      or restore in between is seen, never undone;
-    - steps are spaced at least 250 ms apart and at least four times a
-      step's duration, so the migration holds the single writer at most
-      a fifth of the time;
-    - `meta` keeps the cursor, the counts and a completion time; a step
-      that fails leaves nothing and is redone;
-    - a row of an unknown layout stops the migration with a named error
-      and no completion;
-    - the `catalog_layout` health component reports progress.
+    - each step moves at most 256 envelopes and 1 MiB in one write
+      transaction. It adds an envelope only while it stays within the byte
+      budget, so only a step's first envelope can exceed it: an envelope
+      larger than the budget (at most `MaxEnvelopeBytes`, 4 MiB) moves
+      alone;
+    - before writing, each step checks every legacy row it passes. Key,
+      stored evidence ID and the ID its identity derives must agree;
+      target and format must match the identity; the row must hold an
+      envelope exactly when its bytes are local; and the destination must
+      be empty. An inconsistent row stops the step (`ErrInconsistentRecord`)
+      and rolls it back whole, and `ValidateIndexes` reports it. The step
+      re-reads every row in its own transaction, so an expiry, eviction or
+      restore in between is seen, never undone;
+    - a step reports only committed progress: a failed step, its last one
+      included, never reads as completion;
+    - the worker waits at least 250 ms and at least four times a step's
+      writer hold between steps, so on average it holds the single writer
+      at most a fifth of the time. A step holding the writer past 50 ms
+      halves the next one, and the budget grows back when steps are quick.
+      A failed step is retried after 5 s, doubling to 5 min, without a
+      restart;
+    - `meta` keeps the cursor, the counts and a completion time;
+    - an unknown layout stops the migration with a named error and no
+      completion;
+    - the `catalog_layout` health component reports progress and the last
+      step's writer hold, and reads `degraded` while steps keep failing.
 
     Tests: `TestSchemaTwoRecordsMigrateInBoundedSteps`,
     `TestFailedMigrationStepLeavesNoTrace`,
+    `TestMigrationRefusesInconsistentRowsWhole`,
+    `TestLayoutWorkerRetriesAFailedFinalStep`, `TestLayoutBudgetRules`,
     `TestLayoutMigrationThroughBackupAndRestore` (backups taken mid-way and
     after completion restore and finish).
   - **Space.** Moving B bytes of envelopes writes roughly two to three
     times B of WAL (the rewritten row, the new envelope row, full-page
     images after checkpoints). On PostgreSQL it also leaves up to B of
     dead row versions until vacuum reclaims them; the files do not
-    shrink. At the pace above that is at most about 4 MiB/s of envelopes.
+    shrink. At the pace above that is at most about 4 MiB/s of envelopes
+    on average, a step that moves one oversized envelope alone aside.
   - **Downgrade.** Binaries of version 2 refuse a version-3 catalog
     ("unsupported catalog schema version 3"). There is no in-place
     downgrade: restore a backup taken before the upgrade into separate

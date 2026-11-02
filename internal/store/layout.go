@@ -1,10 +1,12 @@
 package store
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/drost-ai/sentry/internal/contract"
@@ -166,7 +168,7 @@ func (s *Store) LayoutStatus() (LayoutStatus, error) {
 // LayoutBudget bounds one migration step.
 type LayoutBudget struct {
 	Records int // envelopes moved at most
-	Bytes   int // envelope bytes moved at most
+	Bytes   int // envelope bytes moved at most (see MigrateRecordLayoutStep)
 	Scan    int // rows passed at most (rows already split are passed cheaply)
 }
 
@@ -174,13 +176,48 @@ type LayoutBudget struct {
 // record's envelope is about 4 KB, so a full step moves about 1 MB.
 var DefaultLayoutBudget = LayoutBudget{Records: 256, Bytes: 1 << 20, Scan: 4096}
 
-// MigrateRecordLayout runs one bounded step of the record layout
+func (b LayoutBudget) validate() error {
+	if b.Records < 1 || b.Bytes < 1 || b.Scan < 1 {
+		return fmt.Errorf("store: a layout budget needs at least one record, byte and row (%+v)", b)
+	}
+	return nil
+}
+
+// LayoutStep is what one committed migration step did.
+type LayoutStep struct {
+	Moved    int  // envelopes moved
+	Bytes    int  // their bytes
+	Scanned  int  // rows passed
+	Complete bool // the migration is complete (recorded by this or an earlier step)
+	// Hold is the step's hold on the catalog's single writer, from its
+	// transaction function's start to its commit (Cost.Hold).
+	Hold time.Duration
+}
+
+// MigrateRecordLayout is MigrateRecordLayoutStep, reduced to how many
+// envelopes moved and whether the migration is complete.
+func (s *Store) MigrateRecordLayout(b LayoutBudget) (moved int, complete bool, err error) {
+	st, err := s.MigrateRecordLayoutStep(b)
+	return st.Moved, st.Complete, err
+}
+
+// MigrateRecordLayoutStep runs one bounded step of the record layout
 // migration in one write transaction: it moves the envelopes of
 // embedded rows after its cursor into bucketEnvelopes, re-reading each
 // row in the step's own transaction (so a concurrent expiry, eviction or
-// restore is seen, never undone), and advances the cursor with them. It
-// returns how many envelopes it moved and whether the migration is
-// complete; once complete it does nothing.
+// restore is seen, never undone), and advances the cursor with them. Once
+// the migration is complete it does nothing.
+//
+// It reports committed progress only: when the step's transaction fails
+// (at any point, its commit included) it returns the zero LayoutStep, so
+// a caller never takes a failed final step for completion.
+//
+// Bounds: a step moves at most b.Records envelopes and passes at most
+// b.Scan rows. It adds an envelope only while the step's bytes stay
+// within b.Bytes, except that a step's first envelope always moves: an
+// envelope larger than the byte budget moves alone, in a step of its own
+// (MaxEnvelopeBytes bounds it). A row that would overrun the budget is
+// left for the next step, which starts with it.
 //
 // Every embedded row the step passes is checked before anything is
 // written (checkEmbedded), and the destination of each envelope it would
@@ -188,11 +225,15 @@ var DefaultLayoutBudget = LayoutBudget{Records: 256, Bytes: 1 << 20, Scan: 4096}
 // ErrUnknownRecordLayout, an inconsistent one with ErrInconsistentRecord,
 // and the whole step is rolled back (no envelope moved, no cursor
 // advanced, no completion recorded).
-func (s *Store) MigrateRecordLayout(b LayoutBudget) (moved int, complete bool, err error) {
-	err = s.Update(func(tx *Tx) error {
-		moved, complete = 0, false
+func (s *Store) MigrateRecordLayoutStep(b LayoutBudget) (LayoutStep, error) {
+	if err := b.validate(); err != nil {
+		return LayoutStep{}, err
+	}
+	var st LayoutStep
+	cost, err := s.UpdateCost(func(tx *Tx) error {
+		st = LayoutStep{}
 		if tx.GetRaw(bucketMeta, metaLayoutCompleted) != nil {
-			complete = true
+			st.Complete = true
 			return tx.err
 		}
 		var c layoutCounts
@@ -206,16 +247,14 @@ func (s *Store) MigrateRecordLayout(b LayoutBudget) (moved int, complete bool, e
 		}
 		cursor := string(tx.GetRaw(bucketMeta, metaLayoutCursor))
 		var keys []string
-		scanned, bytes, last := 0, 0, cursor
+		last := cursor
 		reachedEnd := true
 		var stop error
 		err := tx.ForEach(bucketRecords, "", cursor, func(k string, raw []byte) error {
-			if scanned == b.Scan || len(keys) == b.Records || bytes >= b.Bytes {
+			if st.Scanned == b.Scan || len(keys) == b.Records {
 				reachedEnd = false
 				return ErrStop
 			}
-			scanned++
-			last = k
 			var e recordEntry
 			if err := json.Unmarshal(raw, &e); err != nil {
 				stop = inconsistent(k, "the row does not decode")
@@ -232,9 +271,14 @@ func (s *Store) MigrateRecordLayout(b LayoutBudget) (moved int, complete bool, e
 					stop = err
 					return ErrStop
 				}
-				if len(e.Envelope) > 0 {
+				if n := len(e.Envelope); n > 0 {
+					if len(keys) > 0 && st.Bytes+n > b.Bytes {
+						// Over the byte budget: the next step starts here.
+						reachedEnd = false
+						return ErrStop
+					}
 					keys = append(keys, k)
-					bytes += len(e.Envelope)
+					st.Bytes += n
 				} else {
 					c.Marked++ // expired or evicted: nothing to move
 				}
@@ -242,6 +286,8 @@ func (s *Store) MigrateRecordLayout(b LayoutBudget) (moved int, complete bool, e
 				stop = fmt.Errorf("%w: %d (record %s)", ErrUnknownRecordLayout, e.Layout, k)
 				return ErrStop
 			}
+			st.Scanned++
+			last = k
 			return nil
 		})
 		if err != nil && !errors.Is(err, ErrStop) {
@@ -275,10 +321,10 @@ func (s *Store) MigrateRecordLayout(b LayoutBudget) (moved int, complete bool, e
 			if err := tx.putRecord(e, e.Envelope); err != nil {
 				return err
 			}
-			moved++
+			st.Moved++
 		}
-		c.Moved += uint64(moved)
-		c.Scanned += uint64(scanned)
+		c.Moved += uint64(st.Moved)
+		c.Scanned += uint64(st.Scanned)
 		raw, err := json.Marshal(c)
 		if err != nil {
 			return err
@@ -290,12 +336,116 @@ func (s *Store) MigrateRecordLayout(b LayoutBudget) (moved int, complete bool, e
 			return err
 		}
 		if reachedEnd {
-			complete = true
+			st.Complete = true
 			return tx.PutRaw(bucketMeta, metaLayoutCompleted, []byte(s.clock().UTC().Format(time.RFC3339Nano)))
 		}
 		return nil
 	})
-	return moved, complete, err
+	if err != nil {
+		return LayoutStep{}, err
+	}
+	st.Hold = cost.Hold
+	return st, nil
+}
+
+// LayoutWorker runs the record layout migration in the background
+// (RunLayoutMigration) and reports its state for health.
+type LayoutWorker struct {
+	// Hold is the writer hold a step aims to stay under: past it the
+	// step's budget halves, well under it the budget grows back to
+	// Budget. Gap is the least pause between steps; a step is also
+	// followed by at least four times its hold, so the migration holds the
+	// writer at most a fifth of the time on average. A failed step is
+	// retried after RetryMin, doubling to RetryMax while failures repeat.
+	Budget             LayoutBudget
+	Hold, Gap          time.Duration
+	RetryMin, RetryMax time.Duration
+
+	mu    sync.Mutex
+	state LayoutWorkerState
+}
+
+// LayoutWorkerState is the worker's last observation.
+type LayoutWorkerState struct {
+	Running     bool          `json:"running"`
+	Done        bool          `json:"done"`
+	Budget      LayoutBudget  `json:"budget"`
+	LastHold    time.Duration `json:"last_hold"`
+	MaxHold     time.Duration `json:"max_hold"`
+	Failures    int           `json:"consecutive_failures"`
+	LastError   string        `json:"last_error,omitempty"`
+	FailingFrom time.Time     `json:"failing_since,omitempty"`
+}
+
+// DefaultLayoutWorker returns the platform's pacing: the default budget,
+// a 50 ms hold target (retention's writer budget), 250 ms between steps,
+// and retries from 5 s to 5 min.
+func DefaultLayoutWorker() *LayoutWorker {
+	return &LayoutWorker{Budget: DefaultLayoutBudget, Hold: 50 * time.Millisecond, Gap: 250 * time.Millisecond, RetryMin: 5 * time.Second, RetryMax: 5 * time.Minute}
+}
+
+// State returns the worker's state.
+func (w *LayoutWorker) State() LayoutWorkerState {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.state
+}
+
+// Run runs migration steps until the migration completes or ctx ends. A
+// failed step is never taken for completion: the worker records the
+// failure, waits and retries, without a restart.
+func (w *LayoutWorker) Run(ctx context.Context, s *Store, log func(msg string, args ...any)) {
+	budget := w.Budget
+	w.mu.Lock()
+	w.state = LayoutWorkerState{Running: true, Budget: budget}
+	w.mu.Unlock()
+	defer func() {
+		w.mu.Lock()
+		w.state.Running = false
+		w.mu.Unlock()
+	}()
+	retry := w.RetryMin
+	for {
+		st, err := s.MigrateRecordLayoutStep(budget)
+		wait := w.Gap
+		w.mu.Lock()
+		if err != nil {
+			if w.state.Failures == 0 {
+				w.state.FailingFrom = time.Now()
+			}
+			w.state.Failures++
+			w.state.LastError = err.Error()
+			wait, retry = retry, min(2*retry, w.RetryMax)
+			w.mu.Unlock()
+			if log != nil {
+				log("record layout migration step failed; retrying", "err", err, "consecutive", w.State().Failures, "retry_in", wait)
+			}
+		} else {
+			w.state.Failures, w.state.LastError, w.state.FailingFrom, retry = 0, "", time.Time{}, w.RetryMin
+			w.state.LastHold = st.Hold
+			w.state.MaxHold = max(w.state.MaxHold, st.Hold)
+			if st.Complete {
+				w.state.Done = true
+				w.mu.Unlock()
+				return
+			}
+			// Adapt the step to the writer's latency budget.
+			switch {
+			case st.Hold > w.Hold && budget.Records > 1:
+				budget.Records, budget.Bytes = max(1, budget.Records/2), max(1, budget.Bytes/2)
+			case st.Hold < w.Hold/2 && budget.Records < w.Budget.Records:
+				budget.Records, budget.Bytes = min(w.Budget.Records, 2*budget.Records), min(w.Budget.Bytes, 2*budget.Bytes)
+			}
+			w.state.Budget = budget
+			wait = max(w.Gap, 4*st.Hold)
+			w.mu.Unlock()
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+	}
 }
 
 // validateEnvelopes checks the record layout's invariants (part of

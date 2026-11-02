@@ -158,8 +158,9 @@ type recordingBackend struct {
 	mu    sync.Mutex
 	on    bool
 	reads map[string]int
-	// failPut fails the next Put (or batch write) to this bucket once.
-	failPut string
+	// failPut fails the next Put (or batch write) to this bucket once;
+	// failAlways fails every one.
+	failPut, failAlways string
 }
 
 func (r *recordingBackend) note(bucket string) {
@@ -182,6 +183,9 @@ func (r *recordingBackend) failing(bucket string) error {
 	if bucket != "" && r.failPut == bucket {
 		r.failPut = ""
 		return errors.New("injected write failure")
+	}
+	if bucket != "" && r.failAlways == bucket {
+		return errors.New("injected persistent write failure")
 	}
 	return nil
 }
@@ -642,5 +646,123 @@ func TestMigrationRefusesInconsistentRowsWhole(t *testing.T) {
 				return nil
 			})
 		})
+	}
+}
+
+// TestLayoutWorkerRetriesAFailedFinalStep (QR1-02): the platform's worker
+// meets a failed final step, is not told the migration is complete,
+// retries by itself (no restart, no second caller) and completes.
+func TestLayoutWorkerRetriesAFailedFinalStep(t *testing.T) {
+	e := newEnv(t)
+	s, r := openRecording(t, e)
+	defer s.Close()
+	id := stageAndCommit(t, s, 1, []byte("worker body")).EvidenceID
+	demote(t, s, id)
+	r.mu.Lock()
+	r.failPut = bucketEnvelopes
+	r.mu.Unlock()
+	w := DefaultLayoutWorker()
+	w.RetryMin, w.Gap = 10*time.Millisecond, time.Millisecond
+	failures := 0
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	w.Run(ctx, s, func(string, ...any) { failures++ })
+	st, err := s.LayoutStatus()
+	if err != nil || !st.Complete || st.Moved != 1 || failures != 1 || !w.State().Done || w.State().Failures != 0 {
+		t.Fatalf("status %+v %v; worker %+v after %d failures", st, err, w.State(), failures)
+	}
+	if rawRow(t, s, id)["layout"] != float64(layoutSplit) {
+		t.Fatal("the retried step did not move the envelope")
+	}
+}
+
+// TestLayoutWorkerReportsPersistentFailure: a step that keeps failing
+// is retried with growing waits and its failure stays visible (consecutive
+// count, last error, since when) until it succeeds; it never completes.
+func TestLayoutWorkerReportsPersistentFailure(t *testing.T) {
+	e := newEnv(t)
+	s, r := openRecording(t, e)
+	defer s.Close()
+	demote(t, s, stageAndCommit(t, s, 1, []byte("stuck body")).EvidenceID)
+	r.mu.Lock()
+	r.failAlways = bucketEnvelopes
+	r.mu.Unlock()
+	w := DefaultLayoutWorker()
+	w.RetryMin, w.RetryMax = time.Millisecond, 4*time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { w.Run(ctx, s, nil); close(done) }()
+	deadline := time.Now().Add(20 * time.Second)
+	for w.State().Failures < 3 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	st := w.State()
+	cancel()
+	<-done
+	if st.Failures < 3 || st.LastError == "" || st.FailingFrom.IsZero() || st.Done || !st.Running {
+		t.Fatalf("worker state %+v", st)
+	}
+	if w.State().Running {
+		t.Fatal("the worker still runs after its context ended")
+	}
+	if ls, _ := s.LayoutStatus(); ls.Complete || ls.Moved != 0 {
+		t.Fatalf("a failing migration recorded progress: %+v", ls)
+	}
+}
+
+// TestLayoutBudgetRules: budgets need a record, a byte and a row; a step
+// adds envelopes while its bytes stay within the budget, and an envelope
+// larger than the budget moves alone in a step of its own.
+func TestLayoutBudgetRules(t *testing.T) {
+	e := newEnv(t)
+	s := e.open(t, nil)
+	defer s.Close()
+	for _, b := range []LayoutBudget{{}, {Records: 1, Bytes: 1}, {Records: 1, Scan: 1}, {Bytes: 1, Scan: 1}} {
+		if _, err := s.MigrateRecordLayoutStep(b); err == nil {
+			t.Fatalf("budget %+v accepted", b)
+		}
+	}
+	var ids []string
+	for i := uint64(1); i <= 4; i++ {
+		ids = append(ids, stageAndCommit(t, s, i, []byte("budget body")).EvidenceID)
+	}
+	demote(t, s, ids...)
+	var size int
+	s.View(func(tx *Tx) error {
+		var en recordEntry
+		tx.Get(bucketRecords, ids[0], &en)
+		size = len(en.Envelope)
+		return nil
+	})
+	// Room for two envelopes: each step moves two.
+	st, err := s.MigrateRecordLayoutStep(LayoutBudget{Records: 10, Bytes: 2*size + size/2, Scan: 100})
+	if err != nil || st.Moved != 2 || st.Bytes > 2*size+size/2 || st.Complete || st.Hold <= 0 {
+		t.Fatalf("two-envelope step %+v %v (envelope %d B)", st, err, size)
+	}
+	// A budget smaller than one envelope: it moves alone.
+	st, err = s.MigrateRecordLayoutStep(LayoutBudget{Records: 10, Bytes: 1, Scan: 100})
+	if err != nil || st.Moved != 1 || st.Bytes != size {
+		t.Fatalf("oversized step %+v %v", st, err)
+	}
+}
+
+// TestLayoutWorkerShrinksSlowSteps: steps holding the writer longer than
+// the worker's target halve its budget.
+func TestLayoutWorkerShrinksSlowSteps(t *testing.T) {
+	e := newEnv(t)
+	s := e.open(t, nil)
+	defer s.Close()
+	var ids []string
+	for i := uint64(1); i <= 6; i++ {
+		ids = append(ids, stageAndCommit(t, s, i, []byte("slow body")).EvidenceID)
+	}
+	demote(t, s, ids...)
+	w := DefaultLayoutWorker()
+	w.Budget, w.Hold, w.Gap = LayoutBudget{Records: 4, Bytes: 1 << 20, Scan: 2}, time.Nanosecond, time.Millisecond
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	w.Run(ctx, s, nil)
+	if st := w.State(); !st.Done || st.Budget.Records != 1 || st.MaxHold <= 0 {
+		t.Fatalf("worker state %+v", st)
 	}
 }
