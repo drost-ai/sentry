@@ -1,24 +1,129 @@
-// Package q01bench is the bounded local diagnostic workload of KS-19 Q-01
-// (the lead's writer profiling decision of 2026-11-01): the frozen
-// envelope's mix of sensor and HTTP evidence through the public interfaces
-// into a platform on a real PostgreSQL catalog, with its catalog writer
-// measured by operation class (internal/catalog/writerdiag), CPU and
-// allocation profiles, journal latencies, retention counters and
-// PostgreSQL statistics. It is a diagnostic fixture, not a qualification:
-// its dataset is small and freshly cached.
+// Package q01bench is the bounded diagnostic workload of KS-19 Q-01 (the
+// lead's writer profiling decision and its measurement corrections of
+// 2026-11-01): the frozen envelope's mix of sensor and HTTP evidence
+// through the public interfaces into a platform on a real PostgreSQL
+// catalog, with its catalog writer measured by operation class
+// (internal/catalog/writerdiag), CPU and allocation profiles, PostgreSQL
+// statistics and per-item accounting. It is a diagnostic fixture, not a
+// qualification: its dataset is small and freshly cached.
+//
+// Every case has explicit phases. Setup and warmup run first; the
+// measurement interval [T0, T1) is bounded by snapshots taken at its two
+// instants (counters, the journal head as a watermark, retention cursors);
+// input stops at T1 and a bounded drain follows; heavy reads (row counts
+// by bucket, profiles written, the journal read back) come last, outside
+// the interval. Each item the generator offers carries a marker (a sensor
+// record's evidence ID, an HTTP request's Sentry-Request-Id), so the
+// accounting counts every offered item as on time, late, missing, failed
+// or duplicated rather than measuring only what completed.
 package q01bench
 
-import "time"
+import (
+	"fmt"
+	"os"
+	"strconv"
+	"time"
+)
 
 // Envelope mix (q01d window 2 on aurora, 459,072 sensor records in 10
 // minutes): log fragments 71.5%, socket events 9.8%, process exits 9.3%,
 // process execs 8.5%, the rest (audit, heartbeats, inventory, gaps, file)
-// under 1%; two node producers carried 99%. HTTP: 100 requests/s.
+// under 1%; two node producers carried 99%.
 const (
-	sensorPerSecond = 765
-	httpPerSecond   = 100
 	producers       = 2
 	batchInterval   = 250 * time.Millisecond
 	logContentBytes = 900
 	escalateEvery   = 3 * time.Second
 )
+
+// HTTP modes. exchange is the E03 reference pair (POST /api/exchange: the
+// upstream answers with as many bytes as it received, so 4 KiB in and 4
+// KiB out); stream sends the same request body chunked; upload is the
+// earlier small-body diagnostic (POST /upload, a short JSON answer), which
+// does not exercise the reference byte envelope.
+const (
+	modeExchange = "exchange"
+	modeStream   = "stream"
+	modeUpload   = "upload"
+)
+
+// load is what the generator offers.
+type load struct {
+	SensorPerSecond int    `json:"sensor_per_s"`
+	HTTPPerSecond   int    `json:"http_per_s"`
+	HTTPBytes       int    `json:"http_request_bytes"`
+	HTTPMode        string `json:"http_mode"`
+}
+
+// phases bounds a case.
+type phases struct {
+	Warmup  time.Duration `json:"warmup"`
+	Measure time.Duration `json:"measure"`
+	Drain   time.Duration `json:"drain_max"`
+	Profile time.Duration `json:"profile_max"`
+}
+
+// config is the workload's configuration, from the environment:
+//
+//	SENTRY_Q01_SENSOR_RPS  sensor records/s (default 765)
+//	SENTRY_Q01_HTTP_RPS    HTTP requests/s (default 100)
+//	SENTRY_Q01_HTTP_BYTES  request body bytes (default 4096)
+//	SENTRY_Q01_HTTP_MODE   exchange, stream or upload (default exchange)
+//	SENTRY_Q01_WARMUP      seconds of load before T0 (default 30)
+//	SENTRY_Q01_SECONDS     the measurement interval (default 180)
+//	SENTRY_Q01_DRAIN       the drain's bound in seconds (default 60)
+type config struct {
+	Load   load
+	Phases phases
+}
+
+func loadConfig() (config, error) {
+	c := config{
+		Load:   load{SensorPerSecond: 765, HTTPPerSecond: 100, HTTPBytes: 4096, HTTPMode: modeExchange},
+		Phases: phases{Warmup: 30 * time.Second, Measure: 180 * time.Second, Drain: 60 * time.Second, Profile: 60 * time.Second},
+	}
+	ints := []struct {
+		name     string
+		dst      *int
+		min, max int
+	}{
+		{"SENTRY_Q01_SENSOR_RPS", &c.Load.SensorPerSecond, 0, 20000},
+		{"SENTRY_Q01_HTTP_RPS", &c.Load.HTTPPerSecond, 0, 5000},
+		{"SENTRY_Q01_HTTP_BYTES", &c.Load.HTTPBytes, 0, 1 << 20},
+	}
+	for _, x := range ints {
+		if v := os.Getenv(x.name); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < x.min || n > x.max {
+				return c, fmt.Errorf("%s must be an integer from %d to %d", x.name, x.min, x.max)
+			}
+			*x.dst = n
+		}
+	}
+	durs := []struct {
+		name     string
+		dst      *time.Duration
+		min, max int
+	}{
+		{"SENTRY_Q01_WARMUP", &c.Phases.Warmup, 0, 600},
+		{"SENTRY_Q01_SECONDS", &c.Phases.Measure, 5, 300},
+		{"SENTRY_Q01_DRAIN", &c.Phases.Drain, 5, 300},
+	}
+	for _, x := range durs {
+		if v := os.Getenv(x.name); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < x.min || n > x.max {
+				return c, fmt.Errorf("%s must be seconds from %d to %d", x.name, x.min, x.max)
+			}
+			*x.dst = time.Duration(n) * time.Second
+		}
+	}
+	if m := os.Getenv("SENTRY_Q01_HTTP_MODE"); m != "" {
+		if m != modeExchange && m != modeStream && m != modeUpload {
+			return c, fmt.Errorf("SENTRY_Q01_HTTP_MODE must be %s, %s or %s", modeExchange, modeStream, modeUpload)
+		}
+		c.Load.HTTPMode = m
+	}
+	c.Phases.Profile = min(c.Phases.Profile, c.Phases.Measure)
+	return c, nil
+}

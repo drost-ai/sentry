@@ -26,33 +26,41 @@ import (
 	"github.com/drost-ai/sentry/internal/apiclient"
 	"github.com/drost-ai/sentry/internal/catalog/writerdiag"
 	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/retention"
+	"github.com/drost-ai/sentry/internal/store"
 	"github.com/drost-ai/sentry/internal/testenv"
 )
 
 // maxDatasetSize is the lead's cap on the synthetic dataset.
 const maxDatasetSize = 3 << 30
 
+// retentionPeriod is the policy the expiring cases apply (the minimum).
+var retentionPeriod = time.Duration(contract.MinRetentionSeconds) * time.Second
+
 // TestQ01Workload runs the cases named by SENTRY_Q01_CASES (default
-// ingest,expiry,mixed), each SENTRY_Q01_SECONDS long (default 180; mixed
-// adds the retention period before it), writing owner-only results under
-// the directory SENTRY_Q01_BENCH names. It needs the PostgreSQL catalog
+// ingest,expiry,mixed), writing owner-only results under the directory
+// SENTRY_Q01_BENCH names. It needs the PostgreSQL catalog
 // (SENTRY_TEST_CATALOG=postgresql) and is skipped otherwise. The load
 // runs in a separate generator process (TestQ01Generator), so the
 // platform's CPU, allocation and GC figures are its own (the gateway runs
-// in the platform's process here, unlike a deployment).
+// in the platform's process here, unlike a deployment). Load and phase
+// bounds come from the environment (see config).
 //
 //   - ingest: sensor and HTTP evidence and detection, nothing eligible
 //     for expiry;
 //   - expiry: input quiet, retention expiring what ingest committed
 //     (applied once all of it is past the retention period);
 //   - mixed: input on, with retention expiring records once they are
-//     60 s old (the minimum period).
+//     60 s old (the minimum period); its warmup covers at least one
+//     retention period;
+//   - burst: 100 concurrent 64 KiB exchanges at once (the E03 burst).
 //
-// A case stops when the free space where the results go falls under
-// SENTRY_Q01_MIN_FREE_GB (default 20). SENTRY_Q01_PROFILE=0 skips the CPU
-// profiles and SENTRY_Q01_DIAG=0 the
-// writer diagnostics and activity sampling (the controls for their
-// overhead).
+// A case stops when the dataset passes its cap or the free space of the
+// database, temporary or output filesystem falls under
+// SENTRY_Q01_MIN_FREE_GB (default 20); a guard that cannot read its input
+// stops it too. SENTRY_Q01_PROFILE=0 skips the CPU profiles and
+// SENTRY_Q01_DIAG=0 the writer diagnostics and activity sampling (the
+// controls for their overhead).
 func TestQ01Workload(t *testing.T) {
 	out := os.Getenv("SENTRY_Q01_BENCH")
 	if out == "" {
@@ -61,45 +69,47 @@ func TestQ01Workload(t *testing.T) {
 	if os.Getenv("SENTRY_TEST_CATALOG") != "postgresql" {
 		t.Fatal("the Q-01 workload runs on the PostgreSQL catalog (SENTRY_TEST_CATALOG=postgresql)")
 	}
+	cfg, err := loadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
 	cases := strings.Split(envOr("SENTRY_Q01_CASES", "ingest,expiry,mixed"), ",")
-	seconds, _ := strconv.Atoi(envOr("SENTRY_Q01_SECONDS", "180"))
 	minFreeGB, err := strconv.Atoi(envOr("SENTRY_Q01_MIN_FREE_GB", "20"))
 	if err != nil || minFreeGB < 1 {
 		t.Fatalf("SENTRY_Q01_MIN_FREE_GB must be a positive number of GiB")
 	}
-	caseLen := time.Duration(seconds) * time.Second
 	if err := os.MkdirAll(out, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	b := newBench(t, out)
+	b := newBench(t, out, cfg)
 	b.minFree = int64(minFreeGB) << 30
-	defer b.stopLoad()
+	t.Cleanup(func() { b.stopLoad(cfg.Phases.Drain) })
 	for _, c := range cases {
 		switch c {
 		case "ingest":
-			b.run("ingest", caseLen, true, false)
+			b.run(caseSpec{Name: "ingest", Load: true, Warmup: cfg.Phases.Warmup})
 		case "expiry":
 			// Everything committed so far is eligible once the input has
 			// been quiet for the retention period, so the case measures
 			// retention draining a backlog it can see whole.
-			b.stopLoad()
+			b.stopLoad(cfg.Phases.Drain)
 			if !b.retained {
-				time.Sleep(time.Duration(contract.MinRetentionSeconds) * time.Second)
+				if g := b.sleepGuarded(retentionPeriod); g != "" {
+					t.Fatalf("guard before case expiry: %s", g)
+				}
 			}
-			b.applyRetention(t)
-			b.run("expiry", caseLen, false, true)
+			b.applyRetention()
+			b.run(caseSpec{Name: "expiry", Expiring: true})
 		case "mixed":
-			b.applyRetention(t)
-			// The first retention period only fills the catalog with
-			// records that are not yet eligible.
-			b.startLoad()
-			time.Sleep(time.Duration(contract.MinRetentionSeconds) * time.Second)
-			b.run("mixed", caseLen, true, true)
+			b.applyRetention()
+			b.run(caseSpec{Name: "mixed", Load: true, Expiring: true, Warmup: max(cfg.Phases.Warmup, retentionPeriod)})
+		case "burst":
+			b.stopLoad(cfg.Phases.Drain)
+			b.run(caseSpec{Name: "burst", Burst: 100})
 		default:
 			t.Fatalf("unknown case %q", c)
 		}
 	}
-	b.stopLoad()
 }
 
 func envOr(name, def string) string {
@@ -109,33 +119,56 @@ func envOr(name, def string) string {
 	return def
 }
 
+type caseSpec struct {
+	Name     string        `json:"name"`
+	Load     bool          `json:"load"`
+	Expiring bool          `json:"retention_on"`
+	Burst    int           `json:"burst,omitempty"`
+	Warmup   time.Duration `json:"warmup"`
+}
+
 type bench struct {
 	t         *testing.T
 	out       string
 	env       *testenv.Env
-	cfg       genConfig
+	cfg       config
+	gcfg      genConfig
 	custodian *apiclient.Client
+	schema    string
 	retained  bool
 	profile   bool
 	diag      bool
 	minFree   int64 // bytes
 
-	loadMu sync.Mutex
-	proc   *exec.Cmd
-	stdin  io.WriteCloser
-	read   sync.WaitGroup
-	statMu sync.Mutex
-	stat   genStats
-	cursor uint64
+	loadMu    sync.Mutex
+	proc      *exec.Cmd
+	stdin     io.WriteCloser
+	read      sync.WaitGroup
+	statMu    sync.Mutex
+	stat      genStats
+	burstDone chan struct{}
+	ledgers   []string
+
+	// The journal read back so far (post phases only): every record event
+	// and each completion by kind.
+	scanned   uint64
+	records   []completion
+	sensor    []completion
+	escalated []completion
+	obsByID   map[string]completion
+	seenID    map[string]int
+	httpByReq map[string]completion
 }
 
-func newBench(t *testing.T, out string) *bench {
+func newBench(t *testing.T, out string, cfg config) *bench {
 	diag := os.Getenv("SENTRY_Q01_DIAG") != "0"
 	writerdiag.Enable(diag)
 	t.Cleanup(func() { writerdiag.Enable(false) })
 	env := testenv.Start(t, testenv.Options{})
-	b := &bench{t: t, out: out, env: env, profile: os.Getenv("SENTRY_Q01_PROFILE") != "0", diag: diag,
-		cfg: genConfig{PlatformURL: env.PlatformURL(), GatewayURL: env.GatewayURL(), Installation: env.Store().Installation(), Target: testenv.Target}}
+	b := &bench{t: t, out: out, env: env, cfg: cfg, profile: os.Getenv("SENTRY_Q01_PROFILE") != "0", diag: diag,
+		schema:  "sentry_" + strings.ReplaceAll(testenv.Installation, "-", "_"),
+		gcfg:    genConfig{PlatformURL: env.PlatformURL(), GatewayURL: env.GatewayURL(), Installation: env.Store().Installation(), Target: testenv.Target},
+		obsByID: map[string]completion{}, seenID: map[string]int{}, httpByReq: map[string]completion{}}
 	ctx := context.Background()
 	admin := env.AdminClient()
 	for i := 0; i < producers; i++ {
@@ -152,7 +185,7 @@ func newBench(t *testing.T, out string) *bench {
 		if err := apiclient.New(env.PlatformURL(), issued.Token, nil).Do(ctx, "POST", "/v1/sensor-producer/epochs", contract.ProducerEpochRequest{Epoch: epoch}, nil); err != nil {
 			t.Fatalf("epoch %s: %v", name, err)
 		}
-		b.cfg.Tokens = append(b.cfg.Tokens, issued.Token)
+		b.gcfg.Tokens = append(b.gcfg.Tokens, issued.Token)
 	}
 	var issued contract.IssuedCredential
 	if err := admin.Do(ctx, "POST", "/v1/admin/principals", contract.CreatePrincipalRequest{Name: "q01-custodian", Role: contract.RoleCustodian}, &issued); err != nil {
@@ -165,8 +198,8 @@ func newBench(t *testing.T, out string) *bench {
 	}
 	b.custodian = apiclient.New(env.PlatformURL(), issued.Token, nil)
 	// Every generated record kind must pass the platform's own decoding.
-	g := &gen{cfg: b.cfg}
-	for _, r := range g.batch(0, time.Now(), true, true) {
+	g := &gen{cfg: b.gcfg}
+	for _, r := range g.batch(0, 4, time.Now(), true, true) {
 		if err := r.Validate(); err != nil {
 			t.Fatalf("generated %s record: %v", r.Kind, err)
 		}
@@ -175,7 +208,7 @@ func newBench(t *testing.T, out string) *bench {
 }
 
 // applyRetention applies the minimum retention period to the target.
-func (b *bench) applyRetention(t *testing.T) {
+func (b *bench) applyRetention() {
 	if b.retained {
 		return
 	}
@@ -186,23 +219,30 @@ func (b *bench) applyRetention(t *testing.T) {
 		Scope: contract.RetentionScope{Installation: testenv.Installation, CatalogID: b.env.Store().CatalogID()}}
 	var plan contract.RetentionPlan
 	if err := b.custodian.Do(ctx, "POST", "/v1/retention/plans", contract.RetentionPlanRequest{Policy: spec}, &plan); err != nil {
-		t.Fatal(err)
+		b.t.Fatal(err)
 	}
 	if err := b.custodian.Do(ctx, "PUT", "/v1/retention/policies/"+testenv.Target, contract.ApplyRetentionRequest{PlanID: plan.PlanID, Reason: "Q-01 diagnostic workload"}, nil); err != nil {
-		t.Fatal(err)
+		b.t.Fatal(err)
 	}
 }
 
-// startLoad starts the generator process (this test binary running
-// TestQ01Generator); its configuration, tokens included, goes in its
-// environment.
-func (b *bench) startLoad() {
+// startLoad starts a generator process (this test binary running
+// TestQ01Generator) writing its ledger in dir; its configuration, tokens
+// included, goes in its environment.
+func (b *bench) startLoad(dir string, cs caseSpec) {
 	b.loadMu.Lock()
 	defer b.loadMu.Unlock()
 	if b.proc != nil {
 		return
 	}
-	raw, _ := json.Marshal(b.cfg)
+	c := b.gcfg
+	c.Load = b.cfg.Load
+	c.Ledger = filepath.Join(dir, fmt.Sprintf("ledger-%d.jsonl", len(b.ledgers)+1))
+	if cs.Burst > 0 {
+		c.Burst, c.Load = cs.Burst, load{HTTPBytes: 64 << 10, HTTPMode: modeExchange}
+	}
+	b.ledgers = append(b.ledgers, c.Ledger)
+	raw, _ := json.Marshal(c)
 	cmd := exec.Command(os.Args[0], "-test.run=^TestQ01Generator$", "-test.count=1")
 	cmd.Env = append(os.Environ(), "SENTRY_Q01_GEN="+string(raw), "SENTRY_Q01_BENCH=")
 	stdin, err := cmd.StdinPipe()
@@ -220,35 +260,57 @@ func (b *bench) startLoad() {
 	b.proc, b.stdin = cmd, stdin
 	b.statMu.Lock()
 	b.stat = genStats{}
+	b.burstDone = make(chan struct{})
+	burstDone := b.burstDone
 	b.statMu.Unlock()
 	b.read.Add(1)
 	go func() {
 		defer b.read.Done()
 		sc := bufio.NewScanner(stdout)
+		signalled := false
 		for sc.Scan() {
 			var st genStats
 			if json.Unmarshal(sc.Bytes(), &st) == nil {
 				b.statMu.Lock()
 				b.stat = st
 				b.statMu.Unlock()
+				if st.BurstDone && !signalled {
+					signalled = true
+					close(burstDone)
+				}
 			}
 		}
 	}()
 }
 
-// stopLoad stops the generator and waits for its final count.
-func (b *bench) stopLoad() {
+// stopLoad stops the generator: it stops offering, delivers what it
+// queued and exits. It is given bound to do so, then killed (reported).
+func (b *bench) stopLoad(bound time.Duration) error {
 	b.loadMu.Lock()
 	defer b.loadMu.Unlock()
 	if b.proc == nil {
-		return
+		return nil
 	}
 	b.stdin.Close()
-	b.read.Wait()
-	b.proc.Wait()
+	exited := make(chan error, 1)
+	go func() {
+		b.read.Wait()
+		exited <- b.proc.Wait()
+	}()
+	var err error
+	select {
+	case <-exited:
+	case <-time.After(bound):
+		b.proc.Process.Kill()
+		<-exited
+		err = fmt.Errorf("the generator did not stop within %s and was killed", bound)
+	}
 	b.proc = nil
 	// A later generator continues each producer's sequence.
-	b.cfg.Start = b.stats().Seq
+	if seq := b.stats().Seq; len(seq) == producers {
+		b.gcfg.Start = seq
+	}
+	return err
 }
 
 func (b *bench) stats() genStats {
@@ -257,26 +319,166 @@ func (b *bench) stats() genStats {
 	return b.stat
 }
 
-func (b *bench) run(name string, d time.Duration, load, expiring bool) {
+// guard checks the dataset's size and the free space of every
+// filesystem the run writes to: the output, the database (its WAL is in
+// its data directory) and temporary files. A check that cannot read its
+// input is itself a stop.
+func (b *bench) guard() string {
+	size, err := b.dbSize()
+	if err != nil {
+		return "cannot read the database size: " + err.Error()
+	}
+	if size > maxDatasetSize {
+		return fmt.Sprintf("dataset %d bytes past %d", size, maxDatasetSize)
+	}
+	seen := map[uint64]bool{}
+	for _, dir := range []string{b.out, b.env.PGServer.Dir, os.TempDir()} {
+		var st syscall.Stat_t
+		var fs syscall.Statfs_t
+		if err := syscall.Stat(dir, &st); err != nil {
+			return fmt.Sprintf("cannot read the filesystem of %s: %v", dir, err)
+		}
+		if err := syscall.Statfs(dir, &fs); err != nil {
+			return fmt.Sprintf("cannot read the free space of %s: %v", dir, err)
+		}
+		if seen[uint64(st.Dev)] {
+			continue
+		}
+		seen[uint64(st.Dev)] = true
+		if free := int64(fs.Bavail) * int64(fs.Bsize); free < b.minFree {
+			return fmt.Sprintf("free space of %s %d bytes under %d", dir, free, b.minFree)
+		}
+	}
+	return ""
+}
+
+// sleepGuarded waits d, checking the guard every five seconds.
+func (b *bench) sleepGuarded(d time.Duration) string {
+	end := time.Now().Add(d)
+	for time.Now().Before(end) {
+		if g := b.guard(); g != "" {
+			return g
+		}
+		time.Sleep(min(5*time.Second, time.Until(end)))
+	}
+	return ""
+}
+
+// snapshot is the state at one instant of the case: the cheap,
+// in-process counters first (read together), then retention's small
+// state and PostgreSQL's counters.
+type snapshot struct {
+	At           time.Time                            `json:"at"`
+	JournalSeq   uint64                               `json:"journal_sequence"`
+	Commits      uint64                               `json:"commits"`
+	Reads        uint64                               `json:"backend_reads"`
+	Writes       uint64                               `json:"backend_writes"`
+	WriterTime   time.Duration                        `json:"writer_time"`
+	Retention    retention.Stats                      `json:"retention"`
+	Deferred     map[string]int                       `json:"deferred"`
+	Blocked      int                                  `json:"blocked_intents"`
+	Ret          retentionSnap                        `json:"retention_state"`
+	Mem          runtime.MemStats                     `json:"-"`
+	Hists        map[string]*metrics.Float64Histogram `json:"-"`
+	PG           map[string]any                       `json:"postgresql"`
+	ProcIO       map[string]uint64                    `json:"postgresql_process_io,omitempty"`
+	TakenIn      time.Duration                        `json:"taken_in"`
+	GeneratorSeq []uint64                             `json:"generator_sequences"`
+}
+
+func (b *bench) snapshot() snapshot {
+	st := b.env.Store()
+	s := snapshot{At: time.Now()}
+	s.JournalSeq = st.JournalHead()
+	s.Commits, s.Reads, s.Writes, s.WriterTime = st.Commits(), st.BackendReads(), st.BackendWrites(), st.WriterTime()
+	s.Retention = b.env.Platform.Retention.Stats()
+	runtime.ReadMemStats(&s.Mem)
+	s.Hists = runtimeHists()
+	s.GeneratorSeq = b.stats().Seq
+	s.Deferred, s.Ret.Frontier = b.retentionState()
+	if b.retained {
+		var pol contract.RetentionPolicy
+		if err := b.custodian.Do(context.Background(), "GET", "/v1/retention/policies/"+testenv.Target, nil, &pol); err == nil {
+			s.Blocked = pol.Status.Blocked
+		}
+	}
+	excluded := s.Blocked
+	for k, n := range s.Deferred {
+		if strings.HasPrefix(k, retention.KindRaw+"/") && !strings.HasSuffix(k, "/late_arrival") {
+			excluded += n // protected; a late arrival is still eligible backlog
+		}
+	}
+	s.Ret.RawExpired, s.Ret.DerivedExpired, s.Ret.Excluded = s.Retention.RawExpired, s.Retention.DerivedExpired, excluded
+	s.PG = b.pgCounters()
+	s.ProcIO = b.procIO()
+	s.TakenIn = time.Since(s.At)
+	return s
+}
+
+// retentionState reads retention's deferred records by phase and reason,
+// and the oldest observed time any raw frontier has not passed. The
+// bucket names are internal/retention's.
+func (b *bench) retentionState() (map[string]int, time.Time) {
+	deferred := map[string]int{}
+	var frontier time.Time
+	b.env.Store().View(func(tx *store.Tx) error {
+		tx.ForEach("retention_deferred", testenv.Target+"\x00", "", func(k string, v []byte) error {
+			parts := strings.Split(k, "\x00")
+			if len(parts) >= 2 {
+				deferred[parts[1]+"/"+string(v)]++
+			}
+			return nil
+		})
+		return tx.ForEach("retention_frontier", testenv.Target+"\x00"+retention.KindRaw, "", func(_ string, v []byte) error {
+			if t, ok := indexKeyTime(string(v)); ok && (frontier.IsZero() || t.Before(frontier)) {
+				frontier = t
+			}
+			return nil
+		})
+	})
+	return deferred, frontier
+}
+
+// indexKeyTime reads the observed time an index key (target \x00
+// TimeKey \x00 evidence ID) carries.
+func indexKeyTime(key string) (time.Time, bool) {
+	for _, part := range strings.Split(key, "\x00") {
+		if len(part) == 16 {
+			if n, err := strconv.ParseUint(part, 16, 64); err == nil {
+				return time.Unix(0, int64(n)), true
+			}
+		}
+	}
+	return time.Time{}, false
+}
+
+// run runs one case through its phases.
+func (b *bench) run(cs caseSpec) {
 	t := b.t
-	dir := filepath.Join(b.out, name)
+	dir := filepath.Join(b.out, cs.Name)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if load {
-		b.startLoad()
-	} else {
-		b.stopLoad()
+	ph := map[string]time.Time{"setup": time.Now()}
+	res := map[string]any{"case": cs, "config": b.cfg, "diagnostics": b.diag, "profiled": b.profile}
+	abort := func(guard string) {
+		b.stopLoad(b.cfg.Phases.Drain)
+		res["guard"], res["phase_starts"] = guard, ph
+		write(t, filepath.Join(dir, "summary.json"), res)
+		t.Fatalf("guard stopped case %s: %s", cs.Name, guard)
 	}
-	st := b.env.Store()
+	if cs.Load {
+		b.startLoad(dir, cs)
+	}
+	ph["warmup"] = time.Now()
+	if g := b.sleepGuarded(cs.Warmup); g != "" {
+		abort(g)
+	}
+
+	// Measurement: [T0, T1).
 	writerdiag.Reset()
-	ret0 := b.env.Platform.Retention.Stats()
-	var ms0, ms1 runtime.MemStats
-	runtime.ReadMemStats(&ms0)
-	commits0, reads0, writes0, writer0 := st.Commits(), st.BackendReads(), st.BackendWrites(), st.WriterTime()
-	gen0 := b.stats()
-	pg0 := b.pgStats()
-	rt0 := runtimeHists()
+	s0 := b.snapshot()
+	ph["measure"] = s0.At
 	sampling := make(chan struct{})
 	sampled := make(chan map[string]any, 1)
 	go func() {
@@ -286,70 +488,308 @@ func (b *bench) run(name string, d time.Duration, load, expiring bool) {
 		}
 		sampled <- b.sampleWriter(sampling)
 	}()
-	start := time.Now()
-	profAt, profLen := d/2-30*time.Second, 60*time.Second
-	if profAt < 0 {
-		profAt, profLen = 0, d
+	profStop := make(chan struct{})
+	profDone := make(chan struct{})
+	go func() {
+		defer close(profDone)
+		if b.profile {
+			b.cpuProfile(filepath.Join(dir, "cpu.pprof"), (b.cfg.Phases.Measure-b.cfg.Phases.Profile)/2, b.cfg.Phases.Profile, profStop)
+		}
+	}()
+	if cs.Burst > 0 {
+		b.startLoad(dir, cs)
 	}
+	end := s0.At.Add(b.cfg.Phases.Measure)
 	guard := ""
-	profiled := false
-	for elapsed := time.Duration(0); elapsed < d; elapsed = time.Since(start) {
-		if b.profile && !profiled && elapsed >= profAt {
-			profiled = true
-			go b.cpuProfile(filepath.Join(dir, "cpu.pprof"), profLen)
-		}
-		if size := b.dbSize(); size > maxDatasetSize {
-			guard = fmt.Sprintf("dataset %d bytes past %d", size, maxDatasetSize)
+	for time.Now().Before(end) {
+		if guard = b.guard(); guard != "" {
 			break
 		}
-		var fs syscall.Statfs_t
-		if syscall.Statfs(b.out, &fs) == nil && int64(fs.Bavail)*int64(fs.Bsize) < b.minFree {
-			guard = fmt.Sprintf("free disk under %d bytes", b.minFree)
-			break
+		wait := time.After(min(5*time.Second, time.Until(end)))
+		if cs.Burst > 0 {
+			b.statMu.Lock()
+			done := b.burstDone
+			b.statMu.Unlock()
+			select {
+			case <-done:
+				end = time.Now()
+			case <-wait:
+			}
+			continue
 		}
-		time.Sleep(5 * time.Second)
+		<-wait
 	}
-	elapsed := time.Since(start)
+	s1 := b.snapshot()
 	snap := writerdiag.Take()
-	runtime.ReadMemStats(&ms1)
-	rt1 := runtimeHists()
 	close(sampling)
+	close(profStop)
 	writerSamples := <-sampled
-	ret1 := b.env.Platform.Retention.Stats()
+	<-profDone
+	if guard != "" {
+		abort(guard)
+	}
+
+	// Drain: input stops; what was offered completes or is reported.
+	ph["drain"] = time.Now()
+	drainErr := b.stopLoad(b.cfg.Phases.Drain)
+	drainEnd := ph["drain"].Add(b.cfg.Phases.Drain)
+	last, stableSince := b.env.Store().JournalHead(), time.Now()
+	for time.Now().Before(drainEnd) && time.Since(stableSince) < 3*time.Second {
+		time.Sleep(250 * time.Millisecond)
+		if h := b.env.Store().JournalHead(); h != last {
+			last, stableSince = h, time.Now()
+		}
+	}
+	drainSeq := b.env.Store().JournalHead()
+
+	// Post: everything heavy, outside the interval.
+	ph["post"] = time.Now()
+	offers, lastResponse, err := b.readLedgers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.readJournal()
+	comps := b.completions(offers)
+	w := window{Start: s0.At, End: s1.At, StartSeq: s0.JournalSeq, EndSeq: s1.JournalSeq, DrainSeq: drainSeq}
+	tallies := account(offers, comps, w)
+	acc := map[string]any{}
+	total := tally{}
+	for kind, tl := range tallies {
+		acc[kind] = map[string]any{"tally": tl, "offered_per_s": float64(tl.Offered) / w.seconds(), "committed_in_window_per_s": float64(tl.Arrivals) / w.seconds(),
+			"latency_ms": percentiles(tl.LatencyMS), "latency_population": len(tl.LatencyMS)}
+		if kind != kindEscalation {
+			total.Offered += tl.Offered
+			total.Arrivals += tl.Arrivals
+			total.Missing += tl.Missing
+			total.Late += tl.Late
+			total.Failed += tl.Failed
+		}
+	}
+	acc["records"] = map[string]any{"offered": total.Offered, "offered_per_s": float64(total.Offered) / w.seconds(),
+		"committed_in_window": total.Arrivals, "committed_in_window_per_s": float64(total.Arrivals) / w.seconds(),
+		"missing": total.Missing, "completed_in_drain": total.Late, "failed": total.Failed}
+	dups := 0
+	for _, n := range b.seenID {
+		if n > 1 {
+			dups += n - 1
+		}
+	}
+	acc["duplicate_record_events_in_journal"] = dups
+	if b.retained {
+		acc["retention"] = retentionAccount(b.records, retentionPeriod, w, s0.Ret, s1.Ret)
+	}
+	if cs.Burst > 0 {
+		acc["burst"] = burstTimes(comps, s0.At, lastResponse)
+	}
 	heap, _ := os.OpenFile(filepath.Join(dir, "heap.pprof"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	pprof.Lookup("allocs").WriteTo(heap, 0)
 	heap.Close()
-	lat := b.latencies(start)
-	gen1 := b.stats()
-	res := map[string]any{
-		"case": name, "seconds": elapsed.Seconds(), "load": load, "retention_on": expiring, "guard": guard,
-		"offered": map[string]any{"sensor_per_s": sensorPerSecond, "http_per_s": httpPerSecond},
-		"delivered": map[string]any{"sensor_records": gen1.Sent - gen0.Sent, "http_requests": gen1.HTTP - gen0.HTTP, "failed_records": gen1.Failed - gen0.Failed,
-			"http_errors": gen1.HTTPErrors - gen0.HTTPErrors, "queued_batches_end": gen1.Backlog},
-		"profiled": b.profile, "diagnostics": b.diag,
-		"latency": lat,
-		"store": map[string]any{"commits": st.Commits() - commits0, "backend_reads": st.BackendReads() - reads0, "backend_writes": st.BackendWrites() - writes0,
-			"writer_time_s": (st.WriterTime() - writer0).Seconds(), "group": st.GroupCommitStats()},
-		"retention": map[string]any{"raw_expired": ret1.RawExpired - ret0.RawExpired, "derived_expired": ret1.DerivedExpired - ret0.DerivedExpired,
-			"intent_rows": ret1.IntentRows - ret0.IntentRows, "transactions": ret1.Transactions - ret0.Transactions, "writer_time_s": (ret1.WriterTime - ret0.WriterTime).Seconds(),
-			"max_hold_ms": ret1.MaxHold.Milliseconds(), "batch_end": ret1.Batch},
-		"go": map[string]any{"alloc_bytes_per_s": float64(ms1.TotalAlloc-ms0.TotalAlloc) / elapsed.Seconds(), "mallocs_per_s": float64(ms1.Mallocs-ms0.Mallocs) / elapsed.Seconds(),
-			"gc_cycles": ms1.NumGC - ms0.NumGC, "gc_pause_ms": float64(ms1.PauseTotalNs-ms0.PauseTotalNs) / 1e6, "gc_cpu_fraction": ms1.GCCPUFraction,
-			"heap_inuse_bytes": ms1.HeapInuse, "gomaxprocs": runtime.GOMAXPROCS(0), "num_cpu": runtime.NumCPU()},
-		"runtime":           diffHists(rt0, rt1),
-		"postgresql_writer": writerSamples,
-		"postgresql_before": pg0, "postgresql_after": b.pgStats(),
+	elapsed := w.seconds()
+	res["phase_starts"] = ph
+	res["window"] = map[string]any{"start": w.Start, "end": w.End, "seconds": elapsed, "journal_start": w.StartSeq, "journal_end": w.EndSeq, "journal_drain_end": w.DrainSeq}
+	if drainErr != nil {
+		res["drain_error"] = drainErr.Error()
 	}
+	res["drain_seconds"] = ph["post"].Sub(ph["drain"]).Seconds()
+	res["accounting"] = acc
+	res["snapshots"] = map[string]any{"start": s0, "end": s1}
+	res["store"] = map[string]any{"commits": s1.Commits - s0.Commits, "backend_reads": s1.Reads - s0.Reads, "backend_writes": s1.Writes - s0.Writes,
+		"writer_time_s": (s1.WriterTime - s0.WriterTime).Seconds(), "writer_busy_share": (s1.WriterTime - s0.WriterTime).Seconds() / elapsed, "group": b.env.Store().GroupCommitStats()}
+	res["retention_counters"] = map[string]any{"raw_expired": s1.Retention.RawExpired - s0.Retention.RawExpired, "derived_expired": s1.Retention.DerivedExpired - s0.Retention.DerivedExpired,
+		"intent_rows": s1.Retention.IntentRows - s0.Retention.IntentRows, "transactions": s1.Retention.Transactions - s0.Retention.Transactions,
+		"writer_time_s": (s1.Retention.WriterTime - s0.Retention.WriterTime).Seconds(), "max_hold_ms": s1.Retention.MaxHold.Milliseconds(), "batch_end": s1.Retention.Batch}
+	res["go"] = map[string]any{"alloc_bytes_per_s": float64(s1.Mem.TotalAlloc-s0.Mem.TotalAlloc) / elapsed, "mallocs_per_s": float64(s1.Mem.Mallocs-s0.Mem.Mallocs) / elapsed,
+		"gc_cycles": s1.Mem.NumGC - s0.Mem.NumGC, "gc_pause_ms": float64(s1.Mem.PauseTotalNs-s0.Mem.PauseTotalNs) / 1e6,
+		"heap_inuse_bytes": s1.Mem.HeapInuse, "gomaxprocs": runtime.GOMAXPROCS(0), "num_cpu": runtime.NumCPU(), "runtime": diffHists(s0.Hists, s1.Hists)}
+	if s0.ProcIO != nil && s1.ProcIO != nil {
+		io := map[string]any{"note": "PostgreSQL's live processes only (a backend that exited during the interval is not counted); read_bytes and write_bytes reached storage, rchar and wchar include the page cache"}
+		for k, v := range s1.ProcIO {
+			io[k+"_per_s"] = float64(v-s0.ProcIO[k]) / elapsed
+		}
+		res["postgresql_process_io"] = io
+	}
+	res["postgresql_writer"] = writerSamples
+	res["postgresql_after"] = b.pgStats()
 	write(t, filepath.Join(dir, "summary.json"), res)
-	write(t, filepath.Join(dir, "writer.json"), snap)
-	t.Logf("case %s: %.0f s, %d sensor records, %d HTTP; durable p95 sensor %v HTTP %v; escalation p95 %v; retention %d raw expired; guard %q",
-		name, elapsed.Seconds(), gen1.Sent-gen0.Sent, gen1.HTTP-gen0.HTTP, lat["sensor_durable_p95_ms"], lat["http_durable_p95_ms"], lat["observed_to_escalation_p95_ms"], ret1.RawExpired-ret0.RawExpired, guard)
-	if guard != "" {
-		t.Fatalf("guard stopped case %s: %s", name, guard)
+	write(t, filepath.Join(dir, "writer.json"), map[string]any{"snapshot": snap, "phase_nesting": writerdiag.PhaseNesting})
+	if err := os.WriteFile(filepath.Join(dir, "report.txt"), []byte(reportText(cs, w, tallies, acc, res, writerSamples)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec := acc["records"].(map[string]any)
+	t.Logf("case %s: %.0f s; records offered %d (%.0f/s), committed in window %.0f/s, missing %d, in drain %d; writer busy %.0f%%",
+		cs.Name, elapsed, total.Offered, rec["offered_per_s"], rec["committed_in_window_per_s"], total.Missing, total.Late, res["store"].(map[string]any)["writer_busy_share"].(float64)*100)
+}
+
+// readLedgers reads every generator ledger written so far into offers:
+// each sensor record (failed when it was refused or never delivered),
+// the escalation each probe should raise, each HTTP request. It returns
+// the last HTTP response time too.
+func (b *bench) readLedgers() ([]offer, time.Time, error) {
+	type rec struct {
+		at     time.Time
+		probe  bool
+		failed bool
+		acked  bool
+	}
+	recs := map[[2]uint64]*rec{}
+	var offers []offer
+	var lastResp time.Time
+	for _, path := range b.ledgers {
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, lastResp, err
+		}
+		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 1<<20), 1<<24)
+		for sc.Scan() {
+			var l ledgerLine
+			if err := json.Unmarshal(sc.Bytes(), &l); err != nil {
+				f.Close()
+				return nil, lastResp, fmt.Errorf("%s: %w", path, err)
+			}
+			switch l.K {
+			case "seal":
+				for i := 0; i < l.N; i++ {
+					q := l.Q + uint64(i)
+					recs[[2]uint64{uint64(l.P), q}] = &rec{at: time.Unix(0, l.O), probe: q == l.Probe, failed: l.E != ""}
+				}
+			case "ack":
+				bad := map[uint64]bool{}
+				for _, q := range l.Bad {
+					bad[q] = true
+				}
+				for i := 0; i < l.N; i++ {
+					q := l.Q + uint64(i)
+					if r := recs[[2]uint64{uint64(l.P), q}]; r != nil {
+						r.acked = true
+						r.failed = r.failed || l.E != "" || bad[q]
+					}
+				}
+			case "h":
+				offers = append(offers, offer{Kind: kindHTTP, Key: l.ID, At: time.Unix(0, l.T), Failed: l.E != "" || l.ID == "" || l.S >= 500})
+				if r := time.Unix(0, l.R); r.After(lastResp) {
+					lastResp = r
+				}
+			}
+		}
+		f.Close()
+		if err := sc.Err(); err != nil {
+			return nil, lastResp, err
+		}
+	}
+	for k, r := range recs {
+		id := contract.EvidenceIdentity{Installation: b.gcfg.Installation, Target: b.gcfg.Target, Producer: producerName(int(k[0])), Epoch: epoch, Sequence: k[1]}.EvidenceID()
+		failed := r.failed || !r.acked
+		offers = append(offers, offer{Kind: kindSensor, Key: id, At: r.at, Failed: failed})
+		if r.probe {
+			offers = append(offers, offer{Kind: kindEscalation, Key: strconv.FormatInt(r.at.UnixNano(), 10), At: r.at, Failed: failed})
+		}
+	}
+	return offers, lastResp, nil
+}
+
+// readJournal reads the journal past what was read before: record
+// events (sensor and observation) and new-incident escalations.
+func (b *bench) readJournal() {
+	for {
+		events, next, _, _, err := b.env.Store().ReadEvents(b.scanned, 4096, 1<<26, nil)
+		if err != nil {
+			b.t.Fatal(err)
+		}
+		for _, ev := range events {
+			switch ev.Type {
+			case contract.EventSensorRecorded:
+				var d contract.SensorEventData
+				if json.Unmarshal(ev.Data, &d) == nil {
+					c := completion{Kind: kindSensor, Key: d.EvidenceID, Seq: ev.Sequence, Observed: d.ObservedAt, Done: d.LocalDurableAt}
+					b.sensor, b.records = append(b.sensor, c), append(b.records, c)
+					b.seenID[d.EvidenceID]++
+				}
+			case contract.EventObservationRecorded:
+				var d contract.ObservationEventData
+				if json.Unmarshal(ev.Data, &d) == nil {
+					c := completion{Kind: kindHTTP, Key: d.EvidenceID, Seq: ev.Sequence, Observed: d.ObservedAt, Done: d.LocalDurableAt}
+					b.records = append(b.records, c)
+					b.seenID[d.EvidenceID]++
+					if _, ok := b.obsByID[d.EvidenceID]; !ok {
+						b.obsByID[d.EvidenceID] = c
+					}
+				}
+			case contract.EventEscalationRaised:
+				var d contract.EscalationEventData
+				if json.Unmarshal(ev.Data, &d) == nil && d.Reason == "new_incident" {
+					b.escalated = append(b.escalated, completion{Kind: kindEscalation, Key: strconv.FormatInt(d.SourceObservedAt.UnixNano(), 10), Seq: ev.Sequence, Observed: d.SourceObservedAt, Done: d.EscalatedAt})
+				}
+			}
+		}
+		if len(events) == 0 || next == b.scanned {
+			return
+		}
+		b.scanned = next
 	}
 }
 
-func (b *bench) cpuProfile(path string, d time.Duration) {
+// completions maps the journal to the offers' keys: sensor and
+// escalation completions directly, an HTTP request through its
+// transaction (its final record, else its open one).
+func (b *bench) completions(offers []offer) []completion {
+	out := append(append([]completion(nil), b.sensor...), b.escalated...)
+	for _, o := range offers {
+		if o.Kind != kindHTTP || o.Key == "" {
+			continue
+		}
+		c, ok := b.httpByReq[o.Key]
+		if !ok {
+			e, err := b.env.Store().Transaction(testenv.Target, o.Key)
+			if err != nil || e == nil {
+				continue
+			}
+			for _, id := range []string{e.FinalEvidenceID, e.OpenEvidenceID} {
+				if oc, found := b.obsByID[id]; id != "" && found {
+					c, ok = completion{Kind: kindHTTP, Key: o.Key, Seq: oc.Seq, Observed: oc.Observed, Done: oc.Done}, true
+					break
+				}
+			}
+			if !ok {
+				continue
+			}
+			b.httpByReq[o.Key] = c
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+// burstTimes reports the E03 burst targets: the first usable evidence
+// after the burst started, and the last record's durability after the
+// last response.
+func burstTimes(comps []completion, start, lastResponse time.Time) map[string]any {
+	var first, last time.Time
+	for _, c := range comps {
+		if c.Kind != kindHTTP || c.Done.Before(start) {
+			continue
+		}
+		if first.IsZero() || c.Done.Before(first) {
+			first = c.Done
+		}
+		if c.Done.After(last) {
+			last = c.Done
+		}
+	}
+	out := map[string]any{"first_evidence_after_start_ms": 0.0, "last_durable_after_last_response_ms": 0.0}
+	if !first.IsZero() {
+		out["first_evidence_after_start_ms"] = msBetween(start, first)
+		out["last_durable_after_last_response_ms"] = msBetween(lastResponse, last)
+	}
+	return out
+}
+
+func (b *bench) cpuProfile(path string, delay, d time.Duration, stop <-chan struct{}) {
+	select {
+	case <-time.After(delay):
+	case <-stop:
+		return
+	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return
@@ -358,65 +798,11 @@ func (b *bench) cpuProfile(path string, d time.Duration) {
 	if pprof.StartCPUProfile(f) != nil {
 		return
 	}
-	time.Sleep(d)
+	select {
+	case <-time.After(d):
+	case <-stop:
+	}
 	pprof.StopCPUProfile()
-}
-
-// latencies reads the journal since the last case: observed→durable for
-// sensor and HTTP records, and the escalations' own timings.
-func (b *bench) latencies(since time.Time) map[string]any {
-	var sensor, httpRec, esc, escDurable []float64
-	after := b.cursor
-	for {
-		events, next, _, _, err := b.env.Store().ReadEvents(after, 4096, 1<<26, func(*contract.Event) bool { return true })
-		if err != nil {
-			b.t.Fatal(err)
-		}
-		for _, ev := range events {
-			if ev.RecordedAt.Before(since) {
-				continue
-			}
-			switch ev.Type {
-			case contract.EventSensorRecorded:
-				var d contract.SensorEventData
-				if json.Unmarshal(ev.Data, &d) == nil {
-					sensor = append(sensor, ms(d.LocalDurableAt.Sub(d.ObservedAt)))
-				}
-			case contract.EventObservationRecorded:
-				var d contract.ObservationEventData
-				if json.Unmarshal(ev.Data, &d) == nil && !d.Probe {
-					httpRec = append(httpRec, ms(d.LocalDurableAt.Sub(d.ObservedAt)))
-				}
-			case contract.EventEscalationRaised:
-				var d contract.EscalationEventData
-				if json.Unmarshal(ev.Data, &d) == nil {
-					esc, escDurable = append(esc, float64(d.ObservedToEscMS)), append(escDurable, float64(d.DurableToEscMS))
-				}
-			}
-		}
-		if len(events) == 0 || next == after {
-			break
-		}
-		after = next
-	}
-	b.cursor = after
-	out := map[string]any{"sensor_records": len(sensor), "http_records": len(httpRec), "escalations": len(esc)}
-	for name, v := range map[string][]float64{"sensor_durable": sensor, "http_durable": httpRec, "observed_to_escalation": esc, "durable_to_escalation": escDurable} {
-		sort.Float64s(v)
-		for _, q := range []float64{0.5, 0.95, 0.99} {
-			out[fmt.Sprintf("%s_p%d_ms", name, int(q*100))] = pct(v, q)
-		}
-	}
-	return out
-}
-
-func ms(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
-
-func pct(v []float64, q float64) float64 {
-	if len(v) == 0 {
-		return 0
-	}
-	return v[min(len(v)-1, int(q*float64(len(v))))]
 }
 
 func write(t *testing.T, path string, v any) {
@@ -429,21 +815,73 @@ func write(t *testing.T, path string, v any) {
 	}
 }
 
-// pgStats reads the catalog database's size, configuration and table
-// statistics (n_live_tup and n_dead_tup are PostgreSQL's estimates).
-func (b *bench) pgStats() map[string]any {
-	conn, err := pgx.Connect(context.Background(), b.env.PG.OwnerDSN)
+// pgConn connects as the schema owner with a statement timeout, so no
+// statistics query can run unbounded.
+func (b *bench) pgConn(dsn string) (*pgx.Conn, error) {
+	conn, err := pgx.Connect(context.Background(), dsn)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := conn.Exec(context.Background(), "SET statement_timeout = '60s'"); err != nil {
+		conn.Close(context.Background())
+		return nil, err
+	}
+	return conn, nil
+}
+
+// pgCounters reads PostgreSQL's cheap cumulative counters for the
+// catalog: WAL position, the catalog table's tuple, block and vacuum
+// counters (n_live_tup and n_dead_tup are estimates), and client
+// backends' relation I/O. A block read is a buffer miss handed to the
+// operating system, which may have it cached: it is not a storage read.
+func (b *bench) pgCounters() map[string]any {
+	conn, err := b.pgConn(b.env.PG.OwnerDSN)
 	if err != nil {
 		return map[string]any{"error": err.Error()}
 	}
 	defer conn.Close(context.Background())
+	ctx := context.Background()
+	out := map[string]any{}
+	var wal int64
+	if err := conn.QueryRow(ctx, "SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), '0/0')::bigint").Scan(&wal); err == nil {
+		out["wal_lsn_bytes"] = wal
+	}
+	var ins, upd, hot, del, live, dead, av, heapR, heapH, idxR, idxH, toastR, toastH int64
+	err = conn.QueryRow(ctx, `SELECT s.n_tup_ins, s.n_tup_upd, s.n_tup_hot_upd, s.n_tup_del, s.n_live_tup, s.n_dead_tup, s.autovacuum_count,
+		coalesce(io.heap_blks_read, 0), coalesce(io.heap_blks_hit, 0), coalesce(io.idx_blks_read, 0), coalesce(io.idx_blks_hit, 0), coalesce(io.toast_blks_read, 0), coalesce(io.toast_blks_hit, 0)
+		FROM pg_stat_user_tables s JOIN pg_statio_user_tables io USING (relid) WHERE s.schemaname = $1 AND s.relname = 'catalog_entries'`, b.schema).
+		Scan(&ins, &upd, &hot, &del, &live, &dead, &av, &heapR, &heapH, &idxR, &idxH, &toastR, &toastH)
+	if err == nil {
+		out["catalog_entries"] = map[string]int64{"inserted": ins, "updated": upd, "hot_updated": hot, "deleted": del, "live_estimate": live, "dead_estimate": dead, "autovacuums": av,
+			"heap_blks_read": heapR, "heap_blks_hit": heapH, "idx_blks_read": idxR, "idx_blks_hit": idxH, "toast_blks_read": toastR, "toast_blks_hit": toastH}
+	} else {
+		out["catalog_entries_error"] = err.Error()
+	}
+	var reads, writes, extends, hits, evictions int64
+	if err := conn.QueryRow(ctx, "SELECT coalesce(sum(reads), 0)::bigint, coalesce(sum(writes), 0)::bigint, coalesce(sum(extends), 0)::bigint, coalesce(sum(hits), 0)::bigint, coalesce(sum(evictions), 0)::bigint FROM pg_stat_io WHERE backend_type = 'client backend' AND object = 'relation'").
+		Scan(&reads, &writes, &extends, &hits, &evictions); err == nil {
+		out["client_relation_io"] = map[string]int64{"reads": reads, "writes": writes, "extends": extends, "hits": hits, "evictions": evictions}
+	}
+	return out
+}
+
+// pgStats reads the catalog database's size, configuration and table
+// sizes, and its rows by bucket: a scan of the whole catalog, so it runs
+// only after a case's drain.
+func (b *bench) pgStats() map[string]any {
+	conn, err := b.pgConn(b.env.PG.OwnerDSN)
+	if err != nil {
+		return map[string]any{"error": err.Error()}
+	}
+	defer conn.Close(context.Background())
+	ctx := context.Background()
 	out := map[string]any{}
 	var version string
-	var dbSize, wal int64
-	conn.QueryRow(context.Background(), "SELECT version(), pg_database_size(current_database()), pg_wal_lsn_diff(pg_current_wal_lsn(), '0/0')::bigint").Scan(&version, &dbSize, &wal)
-	out["version"], out["database_bytes"], out["wal_lsn_bytes"] = version, dbSize, wal
+	var dbSize int64
+	conn.QueryRow(ctx, "SELECT version(), pg_database_size(current_database())").Scan(&version, &dbSize)
+	out["version"], out["database_bytes"] = version, dbSize
 	settings := map[string]string{}
-	rows, err := conn.Query(context.Background(), "SELECT name, setting || coalesce(unit, '') FROM pg_settings WHERE name IN ('shared_buffers','synchronous_commit','fsync','wal_level','max_wal_size','checkpoint_timeout','autovacuum','autovacuum_vacuum_scale_factor','work_mem','effective_cache_size','max_connections','wal_sync_method','full_page_writes','wal_buffers','wal_compression')")
+	rows, err := conn.Query(ctx, "SELECT name, setting || coalesce(unit, '') FROM pg_settings WHERE name IN ('shared_buffers','synchronous_commit','fsync','wal_level','max_wal_size','checkpoint_timeout','autovacuum','autovacuum_vacuum_scale_factor','work_mem','effective_cache_size','max_connections','wal_sync_method','full_page_writes','wal_buffers','wal_compression','track_io_timing')")
 	if err == nil {
 		for rows.Next() {
 			var k, v string
@@ -454,14 +892,13 @@ func (b *bench) pgStats() map[string]any {
 	}
 	out["settings"] = settings
 	var tables []map[string]any
-	rows, err = conn.Query(context.Background(), "SELECT s.schemaname||'.'||s.relname, pg_total_relation_size(s.relid), pg_relation_size(s.relid), pg_indexes_size(s.relid), s.n_live_tup, s.n_dead_tup, s.n_tup_ins, s.n_tup_upd, s.n_tup_del, s.autovacuum_count, s.vacuum_count FROM pg_stat_user_tables s ORDER BY 2 DESC LIMIT 6")
+	rows, err = conn.Query(ctx, "SELECT s.schemaname||'.'||s.relname, pg_total_relation_size(s.relid), pg_relation_size(s.relid), pg_indexes_size(s.relid), s.n_live_tup, s.n_dead_tup FROM pg_stat_user_tables s ORDER BY 2 DESC LIMIT 6")
 	if err == nil {
 		for rows.Next() {
 			var name string
-			var total, heap, idx, live, dead, ins, upd, del, av, v int64
-			rows.Scan(&name, &total, &heap, &idx, &live, &dead, &ins, &upd, &del, &av, &v)
-			tables = append(tables, map[string]any{"table": name, "total_bytes": total, "heap_bytes": heap, "index_bytes": idx, "live_tuples_estimate": live, "dead_tuples_estimate": dead,
-				"inserted": ins, "updated": upd, "deleted": del, "autovacuums": av, "vacuums": v})
+			var total, heap, idx, live, dead int64
+			rows.Scan(&name, &total, &heap, &idx, &live, &dead)
+			tables = append(tables, map[string]any{"table": name, "total_bytes": total, "heap_bytes": heap, "index_bytes": idx, "live_tuples_estimate": live, "dead_tuples_estimate": dead})
 		}
 		rows.Close()
 	}
@@ -469,8 +906,8 @@ func (b *bench) pgStats() map[string]any {
 	// Rows by bucket: the value length, its stored (compressed or
 	// out-of-line) size, and the rows whose value went to TOAST.
 	var purposes []map[string]any
-	rows, err = conn.Query(context.Background(), "SELECT bucket, count(*), sum(length(key)), sum(length(value)), sum(pg_column_size(value)), count(*) FILTER (WHERE pg_column_size(value) > 2000) FROM "+
-		pgx.Identifier{"sentry_" + strings.ReplaceAll(testenv.Installation, "-", "_"), "catalog_entries"}.Sanitize()+" GROUP BY bucket ORDER BY 4 DESC LIMIT 40")
+	rows, err = conn.Query(ctx, "SELECT bucket, count(*), sum(length(key)), sum(length(value)), sum(pg_column_size(value)), count(*) FILTER (WHERE pg_column_size(value) > 2000) FROM "+
+		pgx.Identifier{b.schema, "catalog_entries"}.Sanitize()+" GROUP BY bucket ORDER BY 4 DESC LIMIT 40")
 	if err != nil {
 		out["rows_by_bucket_error"] = err.Error()
 	} else {
@@ -486,61 +923,137 @@ func (b *bench) pgStats() map[string]any {
 	return out
 }
 
-func (b *bench) dbSize() int64 {
-	conn, err := pgx.Connect(context.Background(), b.env.PG.OwnerDSN)
+func (b *bench) dbSize() (int64, error) {
+	conn, err := b.pgConn(b.env.PG.OwnerDSN)
 	if err != nil {
-		return 0
+		return 0, err
 	}
 	defer conn.Close(context.Background())
 	var n int64
-	conn.QueryRow(context.Background(), "SELECT pg_database_size(current_database())").Scan(&n)
-	return n
+	err = conn.QueryRow(context.Background(), "SELECT pg_database_size(current_database())").Scan(&n)
+	return n, err
 }
 
-// sampleWriter samples pg_stat_activity 20 times a second until stop and
-// counts what the catalog writer's backend was doing: the writer's is the
-// only transaction holding a transaction ID (its ownership check locks a
-// row). "idle in transaction" is the server waiting for the platform; an
-// active backend with no wait event is running on the server's CPU.
+// procIO sums /proc/<pid>/io over the PostgreSQL server's live processes
+// (Linux only; nil elsewhere).
+func (b *bench) procIO() map[string]uint64 {
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+	raw, err := os.ReadFile(filepath.Join(b.env.PGServer.Dir, "postmaster.pid"))
+	if err != nil {
+		return nil
+	}
+	root := strings.TrimSpace(strings.SplitN(string(raw), "\n", 2)[0])
+	pids := []string{root}
+	ents, _ := os.ReadDir("/proc")
+	for _, e := range ents {
+		stat, err := os.ReadFile(filepath.Join("/proc", e.Name(), "stat"))
+		if err != nil {
+			continue
+		}
+		// pid (comm) state ppid ...: the comm may hold spaces.
+		s := string(stat)
+		if i := strings.LastIndexByte(s, ')'); i > 0 {
+			if f := strings.Fields(s[i+1:]); len(f) > 1 && f[1] == root {
+				pids = append(pids, e.Name())
+			}
+		}
+	}
+	out := map[string]uint64{}
+	for _, pid := range pids {
+		raw, err := os.ReadFile(filepath.Join("/proc", pid, "io"))
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(raw), "\n") {
+			k, v, ok := strings.Cut(line, ": ")
+			if !ok {
+				continue
+			}
+			if n, err := strconv.ParseUint(strings.TrimSpace(v), 10, 64); err == nil && (k == "read_bytes" || k == "write_bytes" || k == "rchar" || k == "wchar") {
+				out[k] += n
+			}
+		}
+	}
+	return out
+}
+
+// sampleWriter samples the catalog writer's backend 20 times a second
+// until stop. The writer is identified exactly: the client backend
+// holding catalog_owner's row-share lock, which only the writer's
+// ownership check (SELECT ... FOR SHARE) takes, from that check to its
+// commit. The time from BEGIN to that check is not covered. Samples with
+// no match or several are counted, never classified. PostgreSQL's states
+// are reported as such: "idle in transaction" is the backend between
+// commands, waiting for its client; "active" with no wait event is not a
+// CPU measurement, only the absence of a reported wait.
 func (b *bench) sampleWriter(stop <-chan struct{}) map[string]any {
 	// Only a superuser sees another role's activity.
-	conn, err := pgx.Connect(context.Background(), b.env.PGServer.SuperDSN(b.env.PG.Name))
+	conn, err := b.pgConn(b.env.PGServer.SuperDSN(b.env.PG.Name))
 	if err != nil {
 		return map[string]any{"error": err.Error()}
 	}
 	defer conn.Close(context.Background())
 	counts := map[string]int{}
-	samples, none := 0, 0
+	pids := map[int32]bool{}
+	samples, none, multiple, failed := 0, 0, 0, 0
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
+	q := `SELECT a.pid, coalesce(a.state, ''), coalesce(a.wait_event_type || ':' || a.wait_event, ''), coalesce(split_part(ltrim(a.query), ' ', 1), '')
+		FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+		WHERE l.locktype = 'relation' AND l.relation = $1::regclass AND l.mode = 'RowShareLock' AND l.granted AND a.backend_type = 'client backend'`
+	owner := pgx.Identifier{b.schema, "catalog_owner"}.Sanitize()
 	for {
 		select {
 		case <-stop:
-			return map[string]any{"samples": samples, "no_writer_transaction": none, "writer_states": counts}
+			ps := make([]int32, 0, len(pids))
+			for p := range pids {
+				ps = append(ps, p)
+			}
+			sort.Slice(ps, func(i, j int) bool { return ps[i] < ps[j] })
+			return map[string]any{"samples": samples, "no_writer_transaction": none, "multiple_matches_unclassified": multiple, "failed_samples": failed,
+				"writer_pids": ps, "writer_states": counts,
+				"note": "the writer is the client backend holding catalog_owner's RowShareLock (its ownership check to its commit); BEGIN to that check is not covered"}
 		case <-tick.C:
 		}
-		rows, err := conn.Query(context.Background(), "SELECT coalesce(state, ''), coalesce(wait_event_type || ':' || wait_event, 'cpu'), coalesce(split_part(ltrim(query), ' ', 1), '') FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND backend_xid IS NOT NULL")
+		rows, err := conn.Query(context.Background(), q, owner)
 		if err != nil {
+			failed++
 			continue
 		}
-		samples++
-		found := false
+		type row struct {
+			pid               int32
+			state, wait, verb string
+		}
+		var got []row
 		for rows.Next() {
-			var state, wait, verb string
-			if err := rows.Scan(&state, &wait, &verb); err != nil {
-				counts["unreadable"]++
-				continue
-			}
-			found = true
-			if state == "active" {
-				counts[state+" "+strings.ToUpper(verb)+" "+wait]++
-			} else {
-				counts[state+" after "+strings.ToUpper(verb)]++
+			var r row
+			if rows.Scan(&r.pid, &r.state, &r.wait, &r.verb) == nil {
+				got = append(got, r)
 			}
 		}
 		rows.Close()
-		if !found {
+		samples++
+		switch len(got) {
+		case 0:
 			none++
+		case 1:
+			r := got[0]
+			pids[r.pid] = true
+			verb := strings.ToUpper(r.verb)
+			switch {
+			case r.state == "idle in transaction":
+				counts["between commands, waiting for the client (after "+verb+")"]++
+			case r.state == "active" && r.wait == "":
+				counts["active, no wait event reported: "+verb]++
+			case r.state == "active":
+				counts["active, waiting on "+r.wait+": "+verb]++
+			default:
+				counts[r.state+": "+verb]++
+			}
+		default:
+			multiple++
 		}
 	}
 }

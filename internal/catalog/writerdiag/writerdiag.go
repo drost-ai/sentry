@@ -81,6 +81,25 @@ const (
 	PhaseRollback = "rollback"
 )
 
+// PhaseNesting names, for each phase recorded inside another, the phase
+// that contains it. Their durations nest: a backend attempt's callback
+// includes the store's flush, a flush its batch-write statements, and
+// the writer's hold every phase of its attempts; a grouped call's
+// callback (under the call's class) lies inside the group class's
+// callback. Nested totals must not be added to their container's.
+var PhaseNesting = map[string]string{
+	PhaseBegin:        PhaseHeld,
+	PhaseOwner:        PhaseHeld,
+	PhaseCallback:     PhaseHeld,
+	PhaseCommit:       PhaseHeld,
+	PhaseBackoff:      PhaseHeld,
+	PhaseFlush:        PhaseCallback,
+	PhaseWritePut:     PhaseFlush,
+	PhaseWriteDelete:  PhaseFlush,
+	PhaseWriteCounter: PhaseFlush,
+	PhaseRollback:     PhaseCallback,
+}
+
 // Counters.
 const (
 	CountTransactions = "transactions"

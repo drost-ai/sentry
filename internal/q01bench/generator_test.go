@@ -35,6 +35,12 @@ type genConfig struct {
 	Installation string   `json:"installation"`
 	Target       string   `json:"target"`
 	Tokens       []string `json:"tokens"`
+	Load         load     `json:"load"`
+	// Ledger is the owner-only file the generator writes every offered
+	// item to; Burst, when positive, makes it send that many concurrent
+	// requests once instead of a steady load.
+	Ledger string `json:"ledger"`
+	Burst  int    `json:"burst,omitempty"`
 	// Start is each producer's last sequence from an earlier generator.
 	Start []uint64 `json:"start,omitempty"`
 }
@@ -47,6 +53,59 @@ type genStats struct {
 	Failed     uint64   `json:"failed"`
 	Backlog    []int64  `json:"backlog_batches"`
 	Seq        []uint64 `json:"seq"`
+	BurstDone  bool     `json:"burst_done,omitempty"`
+	Final      bool     `json:"final,omitempty"`
+}
+
+// Ledger lines. A sealed sensor batch ("seal") names its producer, first
+// sequence, count, observed time and probe sequence (0: none); a delivery
+// ("ack") names the sequences it carried, when it was answered and the
+// sequences the platform did not commit; an HTTP request ("h") names its
+// send and response times, status and the gateway's request ID.
+type ledgerLine struct {
+	K     string   `json:"k"`
+	P     int      `json:"p,omitempty"`
+	Q     uint64   `json:"q,omitempty"`
+	N     int      `json:"n,omitempty"`
+	O     int64    `json:"o,omitempty"`
+	Probe uint64   `json:"probe,omitempty"`
+	T     int64    `json:"t,omitempty"`
+	R     int64    `json:"r,omitempty"`
+	S     int      `json:"s,omitempty"`
+	ID    string   `json:"id,omitempty"`
+	E     string   `json:"e,omitempty"`
+	Bad   []uint64 `json:"bad,omitempty"`
+}
+
+type ledger struct {
+	mu sync.Mutex
+	w  *bufio.Writer
+	f  *os.File
+}
+
+func openLedger(path string) (*ledger, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	return &ledger{f: f, w: bufio.NewWriterSize(f, 1<<20)}, nil
+}
+
+func (l *ledger) add(x ledgerLine) {
+	raw, _ := json.Marshal(x)
+	l.mu.Lock()
+	l.w.Write(raw)
+	l.w.WriteByte('\n')
+	l.mu.Unlock()
+}
+
+func (l *ledger) close() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if err := l.w.Flush(); err != nil {
+		return err
+	}
+	return l.f.Close()
 }
 
 // gen is the open-loop load: each producer seals a batch every interval
@@ -55,12 +114,14 @@ type genStats struct {
 // agent does; HTTP requests go through the gateway at their own rate.
 type gen struct {
 	cfg      genConfig
+	led      *ledger
 	seq      [producers]atomic.Uint64
 	sent     atomic.Uint64
 	httpSent atomic.Uint64
 	httpErrs atomic.Uint64
 	failed   atomic.Uint64
 	backlog  [producers]atomic.Int64
+	client   *http.Client
 }
 
 func (g *gen) stats() genStats {
@@ -69,7 +130,9 @@ func (g *gen) stats() genStats {
 }
 
 // TestQ01Generator is the generator process TestQ01Workload starts (with
-// SENTRY_Q01_GEN set); it runs until its standard input closes.
+// SENTRY_Q01_GEN set). It offers load until its standard input closes,
+// then stops offering, delivers what it queued, waits for its requests in
+// flight, and writes its last ledger lines and count.
 func TestQ01Generator(t *testing.T) {
 	raw := os.Getenv("SENTRY_Q01_GEN")
 	if raw == "" {
@@ -79,7 +142,11 @@ func TestQ01Generator(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
 		t.Fatal(err)
 	}
-	g := &gen{cfg: cfg}
+	led, err := openLedger(cfg.Ledger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := &gen{cfg: cfg, led: led, client: &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{MaxIdleConnsPerHost: 256}}}
 	for p, s := range cfg.Start {
 		g.seq[p].Store(s)
 	}
@@ -88,27 +155,48 @@ func TestQ01Generator(t *testing.T) {
 		io.Copy(io.Discard, os.Stdin)
 		close(stop)
 	}()
-	done := g.run(stop)
+	out := bufio.NewWriter(os.Stdout)
+	emit := func(st genStats) {
+		json.NewEncoder(out).Encode(st)
+		out.Flush()
+	}
+	var done <-chan struct{}
+	if cfg.Burst > 0 {
+		g.burst(cfg.Burst)
+		st := g.stats()
+		st.BurstDone = true
+		emit(st)
+		<-stop
+		closed := make(chan struct{})
+		close(closed)
+		done = closed
+	} else {
+		done = g.run(stop)
+	}
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
-	out := bufio.NewWriter(os.Stdout)
 	for {
 		select {
 		case <-done:
-			json.NewEncoder(out).Encode(g.stats())
-			out.Flush()
+			if err := led.close(); err != nil {
+				t.Fatal(err)
+			}
+			st := g.stats()
+			st.Final = true
+			emit(st)
 			return
 		case <-tick.C:
-			json.NewEncoder(out).Encode(g.stats())
-			out.Flush()
+			emit(g.stats())
 		}
 	}
 }
 
-// run starts the load; the returned channel closes once it stopped.
+// run starts the load; the returned channel closes once it stopped and
+// drained.
 func (g *gen) run(stop <-chan struct{}) <-chan struct{} {
 	var wg sync.WaitGroup
-	for p := 0; p < producers; p++ {
+	per := g.cfg.Load.SensorPerSecond / producers * int(batchInterval) / int(time.Second)
+	for p := 0; p < producers && per > 0; p++ {
 		client := apiclient.New(g.cfg.PlatformURL, g.cfg.Tokens[p], nil)
 		queue := make(chan []contract.SensorRecord, 1<<14)
 		wg.Add(2)
@@ -127,11 +215,21 @@ func (g *gen) run(stop <-chan struct{}) <-chan struct{} {
 					if probe {
 						last = now
 					}
+					recs := g.batch(p, per, now, probe, n%int(10*time.Second/batchInterval) == 0)
+					line := ledgerLine{K: "seal", P: p, Q: recs[0].Identity.Sequence, N: len(recs), O: now.UnixNano()}
+					if probe {
+						line.Probe = recs[per].Identity.Sequence
+					}
 					select {
-					case queue <- g.batch(p, now, probe, n%int(10*time.Second/batchInterval) == 0):
+					case queue <- recs:
 						g.backlog[p].Add(1)
+						g.led.add(line)
 					default:
-						g.failed.Add(1) // queue full: counted, never silent
+						// Queue full: the batch is offered and refused here,
+						// never silent.
+						line.E = "generator queue full"
+						g.led.add(line)
+						g.failed.Add(uint64(len(recs)))
 					}
 				}
 			}
@@ -168,60 +266,115 @@ func (g *gen) run(stop <-chan struct{}) <-chan struct{} {
 						break more
 					}
 				}
+				line := ledgerLine{K: "ack", P: p, Q: recs[0].Identity.Sequence, N: len(recs)}
 				var receipt contract.ProducerBatchReceipt
-				if err := client.Do(context.Background(), "POST", "/v1/sensor-producer/record-batches", contract.SensorBatch{Format: contract.FormatSensorBatch, Records: recs}, &receipt); err != nil {
+				err := client.Do(context.Background(), "POST", "/v1/sensor-producer/record-batches", contract.SensorBatch{Format: contract.FormatSensorBatch, Records: recs}, &receipt)
+				line.T = time.Now().UnixNano()
+				if err != nil {
+					line.E = err.Error()
 					g.failed.Add(uint64(len(recs)))
-					continue
-				}
-				for _, r := range receipt.Results {
-					if r.Status != contract.BatchCommitted && r.Status != contract.BatchDuplicate {
-						g.failed.Add(1)
+				} else {
+					for _, r := range receipt.Results {
+						if r.Status != contract.BatchCommitted && r.Status != contract.BatchDuplicate {
+							line.Bad = append(line.Bad, recs[r.Index].Identity.Sequence)
+							g.failed.Add(1)
+						}
 					}
+					g.sent.Add(uint64(len(recs)))
 				}
-				g.sent.Add(uint64(len(recs)))
+				g.led.add(line)
 			}
 		}(p)
 	}
-	wg.Add(1)
-	go func() { // HTTP through the gateway
-		defer wg.Done()
-		client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{MaxIdleConnsPerHost: 64}}
-		tick := time.NewTicker(time.Second / httpPerSecond)
-		defer tick.Stop()
-		var inflight sync.WaitGroup
-		defer inflight.Wait()
-		body := bytes.Repeat([]byte("q"), 180)
-		for i := 0; ; i++ {
-			select {
-			case <-stop:
-				return
-			case <-tick.C:
-				inflight.Add(1)
-				go func(i int) {
-					defer inflight.Done()
-					resp, err := client.Post(g.cfg.GatewayURL+"/upload?n="+strconv.Itoa(i), "application/octet-stream", bytes.NewReader(body))
-					if err != nil {
-						g.httpErrs.Add(1)
-						return
-					}
-					io.Copy(io.Discard, resp.Body)
-					resp.Body.Close()
-					g.httpSent.Add(1)
-				}(i)
+	if rate := g.cfg.Load.HTTPPerSecond; rate > 0 {
+		wg.Add(1)
+		go func() { // HTTP through the gateway
+			defer wg.Done()
+			tick := time.NewTicker(time.Second / time.Duration(rate))
+			defer tick.Stop()
+			var inflight sync.WaitGroup
+			defer inflight.Wait()
+			for i := 0; ; i++ {
+				select {
+				case <-stop:
+					return
+				case <-tick.C:
+					inflight.Add(1)
+					go func(i int) {
+						defer inflight.Done()
+						g.request(i, g.cfg.Load.HTTPBytes)
+					}(i)
+				}
 			}
-		}
-	}()
+		}()
+	}
 	done := make(chan struct{})
 	go func() { wg.Wait(); close(done) }()
 	return done
 }
 
-// batch returns one producer's records for one batch interval, observed
+// burst sends n concurrent requests at once and waits for every answer.
+func (g *gen) burst(n int) {
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			g.request(i, g.cfg.Load.HTTPBytes)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+}
+
+// request sends one HTTP request in the configured mode and ledgers it.
+func (g *gen) request(i, size int) {
+	body := bytes.Repeat([]byte("q"), size)
+	var req *http.Request
+	var err error
+	switch g.cfg.Load.HTTPMode {
+	case modeUpload:
+		req, err = http.NewRequest("POST", g.cfg.GatewayURL+"/upload?n="+strconv.Itoa(i), bytes.NewReader(body))
+	case modeStream:
+		pr, pw := io.Pipe()
+		go func() { // chunked: four writes, no Content-Length
+			for c := 0; c < 4; c++ {
+				pw.Write(body[c*size/4 : (c+1)*size/4])
+			}
+			pw.Close()
+		}()
+		req, err = http.NewRequest("POST", g.cfg.GatewayURL+"/api/exchange?n="+strconv.Itoa(i), pr)
+	default:
+		req, err = http.NewRequest("POST", g.cfg.GatewayURL+"/api/exchange?n="+strconv.Itoa(i), bytes.NewReader(body))
+	}
+	line := ledgerLine{K: "h", T: time.Now().UnixNano()}
+	if err == nil {
+		req.Header.Set("Content-Type", "application/octet-stream")
+		var resp *http.Response
+		resp, err = g.client.Do(req)
+		if err == nil {
+			io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+			line.S, line.ID = resp.StatusCode, resp.Header.Get("Sentry-Request-Id")
+		}
+	}
+	line.R = time.Now().UnixNano()
+	if err != nil {
+		line.E = err.Error()
+		g.httpErrs.Add(1)
+	} else {
+		g.httpSent.Add(1)
+	}
+	g.led.add(line)
+}
+
+// batch returns one producer's n records for one batch interval, observed
 // at now, in the envelope's mix; probe adds an exec that escalates (a
-// binary under /tmp, in a pod of its own), heartbeat a heartbeat (an
-// agent's is every 10 s).
-func (g *gen) batch(p int, now time.Time, probe, heartbeat bool) []contract.SensorRecord {
-	n := sensorPerSecond / producers * int(batchInterval) / int(time.Second)
+// binary under /tmp, in a pod of its own) at index n, heartbeat a
+// heartbeat (an agent's is every 10 s).
+func (g *gen) batch(p, n int, now time.Time, probe, heartbeat bool) []contract.SensorRecord {
 	out := make([]contract.SensorRecord, 0, n+2)
 	for i := 0; i < n; i++ {
 		var r contract.SensorRecord
