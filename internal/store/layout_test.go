@@ -569,3 +569,78 @@ func TestRollbackTakesTheEnvelopeWithTheRow(t *testing.T) {
 		return nil
 	})
 }
+
+// TestMigrationRefusesInconsistentRowsWhole (QR1-01): an embedded row
+// whose identity, state or destination disagrees with its key stops the
+// step with ErrInconsistentRecord before anything is written; the step's
+// other rows, its cursor and its counts are unchanged, and the row is
+// reported by ValidateIndexes.
+func TestMigrationRefusesInconsistentRowsWhole(t *testing.T) {
+	cases := map[string]func(tx *Tx, id string) error{
+		"identity derives another ID": func(tx *Tx, id string) error {
+			var e recordEntry
+			tx.Get(bucketRecords, id, &e)
+			e.Identity.Sequence++
+			return tx.Put(bucketRecords, id, e)
+		},
+		"local row without its envelope": func(tx *Tx, id string) error {
+			var e recordEntry
+			tx.Get(bucketRecords, id, &e)
+			e.Envelope = nil
+			return tx.Put(bucketRecords, id, e)
+		},
+		"expired row with an envelope": func(tx *Tx, id string) error {
+			var e recordEntry
+			tx.Get(bucketRecords, id, &e)
+			now := time.Now()
+			e.ExpiredAt = &now
+			return tx.Put(bucketRecords, id, e)
+		},
+		"destination already taken": func(tx *Tx, id string) error {
+			return tx.PutRaw(bucketEnvelopes, id, []byte("someone else's bytes"))
+		},
+	}
+	for name, corrupt := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			s := e.open(t, nil)
+			defer s.Close()
+			var ids []string
+			for i := uint64(1); i <= 3; i++ {
+				ids = append(ids, stageAndCommit(t, s, i, []byte("consistency body")).EvidenceID)
+			}
+			demote(t, s, ids...)
+			bad := ids[1]
+			if err := s.Update(func(tx *Tx) error { return corrupt(tx, bad) }); err != nil {
+				t.Fatal(err)
+			}
+			before := map[string][]byte{}
+			s.View(func(tx *Tx) error {
+				for _, id := range ids {
+					before[id] = append([]byte(nil), tx.GetRaw(bucketRecords, id)...)
+				}
+				return nil
+			})
+			moved, done, err := s.MigrateRecordLayout(DefaultLayoutBudget)
+			if !errors.Is(err, ErrInconsistentRecord) || !errors.Is(err, ErrIntegrity) || moved != 0 || done {
+				t.Fatalf("step: moved %d done %v err %v", moved, done, err)
+			}
+			st, _ := s.LayoutStatus()
+			if st.Moved != 0 || st.Cursor != "" || st.Complete {
+				t.Fatalf("a refused step left state %+v", st)
+			}
+			s.View(func(tx *Tx) error {
+				for _, id := range ids {
+					if !bytes.Equal(before[id], tx.GetRaw(bucketRecords, id)) {
+						t.Fatalf("a refused step changed %s", id)
+					}
+				}
+				ps, _ := tx.ValidateIndexes(16)
+				if len(ps) == 0 {
+					t.Fatal("ValidateIndexes does not report the inconsistent row")
+				}
+				return nil
+			})
+		})
+	}
+}

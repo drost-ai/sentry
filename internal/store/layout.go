@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strconv"
 	"time"
+
+	"github.com/drost-ai/sentry/internal/contract"
 )
 
 // Record layouts (KS-19 Q-01, R1). A committed record's catalog row
@@ -40,6 +42,40 @@ const (
 // ErrUnknownRecordLayout reports a record row of a layout this binary
 // does not know (a newer binary's, or a corrupt row).
 var ErrUnknownRecordLayout = errors.New("store: unknown record layout")
+
+// ErrInconsistentRecord reports a record row whose stored facts disagree
+// with its key, its identity or its state (it also matches ErrIntegrity).
+// The migration refuses such a row rather than guess which fact is right.
+var ErrInconsistentRecord = errors.New("store: inconsistent record row")
+
+func inconsistent(key, detail string) error {
+	return fmt.Errorf("%w (%w): record %q: %s", ErrInconsistentRecord, ErrIntegrity, key, detail)
+}
+
+// checkEmbedded checks an embedded (schema-2) row before its envelope
+// moves: its key, stored evidence ID and the ID its identity derives agree;
+// its target and format are its identity's; it holds an envelope exactly
+// when its bytes are local (neither expired nor evicted).
+func checkEmbedded(key string, e *recordEntry) error {
+	switch {
+	case e.EvidenceID != key:
+		return inconsistent(key, "the row names evidence "+strconv.Quote(e.EvidenceID))
+	case e.Identity.EvidenceID() != key:
+		return inconsistent(key, "the row's identity derives a different evidence ID")
+	case e.Target != e.Identity.Target:
+		return inconsistent(key, "the row's target is not its identity's")
+	case e.Format != "" && e.Format != contract.FormatSensorRecord:
+		return inconsistent(key, "unknown record format "+strconv.Quote(e.Format))
+	}
+	local := e.ExpiredAt == nil && e.EvictedAt == nil
+	switch {
+	case local && len(e.Envelope) == 0:
+		return inconsistent(key, "local bytes without a sealed envelope")
+	case !local && len(e.Envelope) > 0:
+		return inconsistent(key, "an expired or evicted row still holds a sealed envelope")
+	}
+	return nil
+}
 
 // sealedEnvelope returns a record's sealed envelope: from its row
 // (layoutEmbedded) or from bucketEnvelopes (layoutSplit). A split row
@@ -144,8 +180,14 @@ var DefaultLayoutBudget = LayoutBudget{Records: 256, Bytes: 1 << 20, Scan: 4096}
 // row in the step's own transaction (so a concurrent expiry, eviction or
 // restore is seen, never undone), and advances the cursor with them. It
 // returns how many envelopes it moved and whether the migration is
-// complete; once complete it does nothing. A row of an unknown layout
-// stops it with ErrUnknownRecordLayout and no completion is recorded.
+// complete; once complete it does nothing.
+//
+// Every embedded row the step passes is checked before anything is
+// written (checkEmbedded), and the destination of each envelope it would
+// move must be empty: a row of an unknown layout stops the step with
+// ErrUnknownRecordLayout, an inconsistent one with ErrInconsistentRecord,
+// and the whole step is rolled back (no envelope moved, no cursor
+// advanced, no completion recorded).
 func (s *Store) MigrateRecordLayout(b LayoutBudget) (moved int, complete bool, err error) {
 	err = s.Update(func(tx *Tx) error {
 		moved, complete = 0, false
@@ -176,12 +218,20 @@ func (s *Store) MigrateRecordLayout(b LayoutBudget) (moved int, complete bool, e
 			last = k
 			var e recordEntry
 			if err := json.Unmarshal(raw, &e); err != nil {
-				stop = fmt.Errorf("%w: record row %s", ErrIntegrity, k)
+				stop = inconsistent(k, "the row does not decode")
 				return ErrStop
 			}
 			switch e.Layout {
 			case layoutSplit:
+				if e.EvidenceID != k {
+					stop = inconsistent(k, "the row names evidence "+strconv.Quote(e.EvidenceID))
+					return ErrStop
+				}
 			case layoutEmbedded:
+				if err := checkEmbedded(k, &e); err != nil {
+					stop = err
+					return ErrStop
+				}
 				if len(e.Envelope) > 0 {
 					keys = append(keys, k)
 					bytes += len(e.Envelope)
@@ -200,6 +250,16 @@ func (s *Store) MigrateRecordLayout(b LayoutBudget) (moved int, complete bool, e
 		if stop != nil {
 			return stop
 		}
+		// No envelope may already be where one would move.
+		tx.Prefetch(bucketEnvelopes, keys)
+		for _, k := range keys {
+			if tx.GetRaw(bucketEnvelopes, k) != nil {
+				return inconsistent(k, "a sealed envelope already exists for an embedded row")
+			}
+		}
+		if tx.err != nil {
+			return tx.err
+		}
 		for _, k := range keys {
 			var e recordEntry
 			found, err := tx.Get(bucketRecords, k, &e)
@@ -208,6 +268,9 @@ func (s *Store) MigrateRecordLayout(b LayoutBudget) (moved int, complete bool, e
 			}
 			if !found || e.Layout != layoutEmbedded || len(e.Envelope) == 0 {
 				continue
+			}
+			if err := checkEmbedded(k, &e); err != nil {
+				return err
 			}
 			if err := tx.putRecord(e, e.Envelope); err != nil {
 				return err
@@ -247,7 +310,16 @@ func (t *Tx) validateEnvelopes(add func(Problem) error) error {
 		}
 		switch e.Layout {
 		case layoutEmbedded:
+			if err := checkEmbedded(k, &e); err != nil {
+				return add(Problem{"record", k, err.Error(), "restore the record from a backup; the layout migration refuses it until then"})
+			}
+			if t.GetRaw(bucketEnvelopes, k) != nil {
+				return add(Problem{"record_envelope", k, "a sealed envelope exists for an embedded row", "restore the record from a backup; the layout migration refuses it until then"})
+			}
 		case layoutSplit:
+			if e.EvidenceID != k {
+				return add(Problem{"record", k, "the row names another evidence ID", "restore the record from a backup"})
+			}
 			if e.ExpiredAt == nil && e.EvictedAt == nil && t.GetRaw(bucketEnvelopes, k) == nil {
 				return add(Problem{"record", k, "split record without its sealed envelope", "restore the record from a backup or its archive"})
 			}
