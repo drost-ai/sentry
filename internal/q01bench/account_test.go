@@ -4,6 +4,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/gateway/spool"
 )
 
@@ -35,6 +36,9 @@ type completion struct {
 	Seq      uint64
 	Observed time.Time
 	Done     time.Time
+	// Completeness is an HTTP record's completeness status, from its
+	// event ("" when the event does not carry it).
+	Completeness string
 }
 
 // window is the measurement interval [Start, End) and its journal
@@ -189,26 +193,40 @@ type spoolHold struct {
 // into exactly one of: rejected (refused, errored, 5xx or never named by
 // the gateway), final on time, final in the drain, abandoned only, open
 // only, refused by the platform, pending in the gateway spool at the
-// drain's end, or missing.
-// RecordedThenExpired is a subset of the recorded classes; DeclaredGaps
-// are the spool's gap counts added from T0 to the drain's end, and
-// Unexplained the missing requests they do not cover.
+// drain's end, or missing. FinalNotComplete (final records not marked
+// complete: full capture is final and complete) and RecordedThenExpired
+// are subsets of the recorded classes.
+//
+// Declared gaps are the spool's gap counts added from T0 to the drain's
+// end, by reason. They name no request, and their scope (window and
+// drain) is wider than the offers' (the window). Their populations stay
+// apart: forwarded gaps are answered requests forwarded without durable
+// capture, aggregate loss among answered requests; rejected gaps belong
+// to rejected requests; abandoned in-flight captures have no known
+// disposition; suppressed connection records count connections. None of
+// them attributes a missing request, so Unexplained counts every missing
+// answered request (pending and refused records are their own classes).
 type httpOutcomes struct {
-	Offered             int                       `json:"offered"`
-	Answered            int                       `json:"answered"`
-	Rejected            int                       `json:"rejected"`
-	RejectedButRecorded int                       `json:"rejected_but_recorded"`
-	FinalOnTime         int                       `json:"final_on_time"`
-	FinalInDrain        int                       `json:"final_in_drain"`
-	AbandonedOnly       int                       `json:"abandoned_only"`
-	OpenOnly            int                       `json:"open_only"`
-	RejectedByPlatform  int                       `json:"rejected_by_platform"`
-	RecordedThenExpired int                       `json:"recorded_then_expired"`
-	PendingAtDeadline   int                       `json:"pending_in_spool_at_deadline"`
-	Missing             int                       `json:"missing"`
-	DeclaredGaps        map[string]spool.GapCount `json:"declared_gaps"`
-	DeclaredGapRequests int64                     `json:"declared_gap_requests"`
-	Unexplained         int                       `json:"unexplained"`
+	Offered             int `json:"offered"`
+	Answered            int `json:"answered"`
+	Rejected            int `json:"rejected"`
+	RejectedButRecorded int `json:"rejected_but_recorded"`
+	FinalOnTime         int `json:"final_on_time"`
+	FinalInDrain        int `json:"final_in_drain"`
+	FinalNotComplete    int `json:"final_not_complete"`
+	AbandonedOnly       int `json:"abandoned_only"`
+	OpenOnly            int `json:"open_only"`
+	RejectedByPlatform  int `json:"rejected_by_platform"`
+	RecordedThenExpired int `json:"recorded_then_expired"`
+	PendingAtDeadline   int `json:"pending_in_spool_at_deadline"`
+	Missing             int `json:"missing"`
+	Unexplained         int `json:"unexplained"`
+
+	DeclaredGaps          map[string]spool.GapCount `json:"declared_gaps"`
+	ForwardedGapRequests  int64                     `json:"declared_forwarded_gap_requests"`
+	RejectedGapRequests   int64                     `json:"declared_rejected_gap_requests"`
+	UnknownGapRequests    int64                     `json:"declared_gap_requests_of_unknown_disposition"`
+	SuppressedConnections int64                     `json:"suppressed_connection_records"`
 }
 
 // unmatched names an HTTP request the journal does not show fully
@@ -233,8 +251,14 @@ type unmatched struct {
 // only, refused, pending, missing), at most limit of each.
 func classifyHTTP(offers []offer, ev map[string]*httpEvidence, w window, held map[string]spoolHold, expired map[string]bool, gaps map[string]spool.GapCount, limit int) (httpOutcomes, []unmatched) {
 	out := httpOutcomes{DeclaredGaps: gaps}
-	for _, g := range gaps {
-		out.DeclaredGapRequests += g.Requests
+	for reason, g := range gaps {
+		if reason == spool.GapConnSuppressed {
+			out.SuppressedConnections += g.Requests
+			continue
+		}
+		out.ForwardedGapRequests += g.Forwarded
+		out.RejectedGapRequests += g.Rejected
+		out.UnknownGapRequests += g.Requests - g.Forwarded - g.Rejected
 	}
 	var ledger []unmatched
 	listed := map[string]int{}
@@ -279,6 +303,10 @@ func classifyHTTP(offers []offer, ev map[string]*httpEvidence, w window, held ma
 		if (final != nil || abandoned != nil || open != nil) && expired[o.Key] {
 			out.RecordedThenExpired++
 		}
+		if final != nil && final.Completeness != contract.CompletenessComplete {
+			out.FinalNotComplete++
+			note(o, "final_not_complete", final)
+		}
 		switch {
 		case final != nil && final.Seq <= w.EndSeq:
 			out.FinalOnTime++
@@ -301,9 +329,7 @@ func classifyHTTP(offers []offer, ev map[string]*httpEvidence, w window, held ma
 			note(o, "missing", nil)
 		}
 	}
-	if unexplained := int64(out.Missing) - out.DeclaredGapRequests; unexplained > 0 {
-		out.Unexplained = int(unexplained)
-	}
+	out.Unexplained = out.Missing
 	return out, ledger
 }
 

@@ -126,6 +126,10 @@ type ObservationEventData struct {
 	// recorded before they were added.
 	RequestID string `json:"request_id,omitempty" schema:"pattern=^rq_[a-z2-7]{26}$"`
 	Stage     string `json:"stage,omitempty" schema:"enum=open|final|abandoned"`
+	// Completeness is the record's completeness status: a final record
+	// whose capture was incomplete is not full capture (KS-19 QR2-02).
+	// Optional; absent in events recorded before it was added.
+	Completeness string `json:"completeness,omitempty" schema:"enum=complete|incomplete"`
 }
 
 // EscalationEventData is carried by escalation.raised events. Timestamps let

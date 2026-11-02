@@ -619,7 +619,7 @@ func (b *bench) run(cs caseSpec) {
 	if len(ledger) > 0 {
 		write(t, filepath.Join(dir, "unmatched.json"), map[string]any{"window": w, "outcomes": httpOut, "limit_per_class": unmatchedLimit, "requests": ledger})
 	}
-	acc["journal_request_fields"] = map[string]any{"note": "since the bench started: record events carrying request_id (and stage)", "events": b.reqFields,
+	acc["journal_request_fields"] = map[string]any{"note": "since the bench started: record events carrying request_id (and stage and completeness)", "events": b.reqFields,
 		"bytes": b.reqFieldBytes, "bytes_per_event": float64(b.reqFieldBytes) / float64(max(1, b.reqFields))}
 	if b.retained {
 		acc["retention"] = retentionAccount(b.records, retentionPeriod, w, s0.Ret, s1.Ret)
@@ -806,6 +806,10 @@ func (b *bench) noteRequest(d contract.ObservationEventData, c completion) {
 	if d.Stage != "" {
 		b.reqFieldBytes += len(`,"stage":""`) + len(d.Stage)
 	}
+	if d.Completeness != "" {
+		b.reqFieldBytes += len(`,"completeness":""`) + len(d.Completeness)
+	}
+	c.Completeness = d.Completeness
 	if d.Kind != contract.KindHTTPTransaction {
 		return
 	}

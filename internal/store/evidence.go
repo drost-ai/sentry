@@ -541,7 +541,7 @@ func (t *Tx) commitRecord(b ProducerBinding, rec *contract.ProducerRecord, proje
 		if rec.Kind == contract.KindCaptureGap {
 			eventType = contract.EventCaptureGap
 		}
-		ev := contract.ObservationEventData{EvidenceID: evidenceID, Kind: rec.Kind, ObservedAt: rec.ObservedAt, LocalDurableAt: now, Probe: obs.Probe}
+		ev := contract.ObservationEventData{EvidenceID: evidenceID, Kind: rec.Kind, ObservedAt: rec.ObservedAt, LocalDurableAt: now, Probe: obs.Probe, Completeness: rec.Completeness.Status}
 		switch {
 		case rec.HTTP != nil:
 			ev.RequestID, ev.Stage = rec.HTTP.RequestID, rec.Stage()

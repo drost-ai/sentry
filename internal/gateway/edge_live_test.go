@@ -158,8 +158,8 @@ func TestOpenStreamEvidenceIsPublishedWhileOpen(t *testing.T) {
 		t.Fatal("assembled response differs from what the client received")
 	}
 	// Each of its journal events names the request, and a transaction
-	// record's event its stage, so a consumer can follow the request once
-	// retention has removed the records themselves.
+	// record's event its stage and completeness, so a consumer can follow
+	// the request once retention has removed the records themselves.
 	var stages []string
 	for _, ev := range env.Events(contract.EventObservationRecorded) {
 		var d contract.ObservationEventData
@@ -172,6 +172,8 @@ func TestOpenStreamEvidenceIsPublishedWhileOpen(t *testing.T) {
 			if len(stages) == 0 || stages[len(stages)-1] != "segment" {
 				stages = append(stages, "segment")
 			}
+		case d.Stage == contract.StageFinal && d.Completeness != contract.CompletenessComplete:
+			t.Fatalf("the final record's event says %q, the record is complete", d.Completeness)
 		default:
 			stages = append(stages, d.Kind+":"+d.Stage)
 		}

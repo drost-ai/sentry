@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/gateway/spool"
 )
 
@@ -136,16 +137,19 @@ func TestRetentionBacklogAndFrontier(t *testing.T) {
 // TestClassifyHTTPOutcomes: every HTTP request offered inside the window
 // lands in exactly one class by its journal evidence up to the drain's
 // end; evidence retention expired since still counts as captured (the
-// QR1-03 regression), and missing requests beyond the declared gaps are
-// unexplained and named in the ledger.
+// QR1-03 regression); a final record not marked complete is not full
+// capture; and every missing answered request stays unexplained, named
+// in the ledger, whatever gaps were declared (QR2-02).
 func TestClassifyHTTPOutcomes(t *testing.T) {
 	w := window{Start: at(0), End: at(10), StartSeq: 100, EndSeq: 200, DrainSeq: 250}
 	c := func(id string, seq uint64) *completion {
-		return &completion{Kind: kindHTTP, Key: id, Seq: seq, Observed: at(1), Done: at(1.1)}
+		return &completion{Kind: kindHTTP, Key: id, Seq: seq, Observed: at(1), Done: at(1.1), Completeness: contract.CompletenessComplete}
 	}
+	partial := c("ev-drain", 220)
+	partial.Completeness = contract.CompletenessIncomplete
 	ev := map[string]*httpEvidence{
 		"rq_final":    {Final: c("ev-final", 150)},
-		"rq_drain":    {Open: c("ev-drain-open", 150), Final: c("ev-drain", 220)},
+		"rq_drain":    {Open: c("ev-drain-open", 150), Final: partial},
 		"rq_open":     {Open: c("ev-open", 160), Final: c("ev-open-final", 260)}, // final after the drain
 		"rq_abandon":  {Open: c("ev-ab-open", 160), Abandoned: c("ev-ab", 180)},
 		"rq_rejected": {Final: c("ev-rej", 170)},
@@ -165,11 +169,16 @@ func TestClassifyHTTPOutcomes(t *testing.T) {
 		{Kind: kindHTTP, Key: "", At: at(9), Failed: true},
 		{Kind: kindSensor, Key: "s", At: at(5)},
 	}
-	gaps := map[string]spool.GapCount{spool.GapWriteErr: {Requests: 1, Forwarded: 1}}
+	gaps := map[string]spool.GapCount{spool.GapWriteErr: {Requests: 1, Forwarded: 1}, spool.GapCapacity: {Requests: 2, Rejected: 2},
+		spool.GapAbandoned: {Requests: 1}, spool.GapConnSuppressed: {Requests: 5, Rejected: 5}}
 	held := map[string]spoolHold{"rq_pending": {Seq: 7}, "rq_refused": {Seq: 8, Rejected: true, Reason: "schema_violation"}, "rq_open": {Seq: 9}}
 	got, ledger := classifyHTTP(offers, ev, w, held, map[string]bool{"rq_final": true}, gaps, 1)
-	want := httpOutcomes{Offered: 10, Answered: 8, Rejected: 2, RejectedButRecorded: 1, FinalOnTime: 1, FinalInDrain: 1, AbandonedOnly: 1, OpenOnly: 1,
-		RejectedByPlatform: 1, RecordedThenExpired: 1, PendingAtDeadline: 1, Missing: 2, DeclaredGaps: gaps, DeclaredGapRequests: 1, Unexplained: 1}
+	// Declared gaps never explain a missing request: the forwarded one is
+	// aggregate, the rejected ones belong to rejected requests, and the
+	// suppressed connection records are no requests at all (QR2-02).
+	want := httpOutcomes{Offered: 10, Answered: 8, Rejected: 2, RejectedButRecorded: 1, FinalOnTime: 1, FinalInDrain: 1, FinalNotComplete: 1, AbandonedOnly: 1, OpenOnly: 1,
+		RejectedByPlatform: 1, RecordedThenExpired: 1, PendingAtDeadline: 1, Missing: 2, Unexplained: 2,
+		DeclaredGaps: gaps, ForwardedGapRequests: 1, RejectedGapRequests: 2, UnknownGapRequests: 1, SuppressedConnections: 5}
 	if got.DeclaredGaps == nil || fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("outcomes\n got %+v\nwant %+v", got, want)
 	}
@@ -177,8 +186,8 @@ func TestClassifyHTTPOutcomes(t *testing.T) {
 	for _, u := range ledger {
 		classes[u.Class] += fmt.Sprintf("%s/%s/%d/%d/%s", u.RequestID, u.Evidence, u.JournalSeq, u.SpoolSeq, u.Reason)
 	}
-	if len(ledger) != 5 || classes["missing"] != "rq_lost1//0/0/" || classes["open_only"] != "rq_open/ev-open/160/9/" || classes["abandoned_only"] != "rq_abandon/ev-ab/180/0/" ||
-		classes["pending_in_spool"] != "rq_pending//0/7/" || classes["rejected_by_platform"] != "rq_refused//0/8/schema_violation" {
+	if len(ledger) != 6 || classes["missing"] != "rq_lost1//0/0/" || classes["open_only"] != "rq_open/ev-open/160/9/" || classes["abandoned_only"] != "rq_abandon/ev-ab/180/0/" ||
+		classes["pending_in_spool"] != "rq_pending//0/7/" || classes["rejected_by_platform"] != "rq_refused//0/8/schema_violation" || classes["final_not_complete"] != "rq_drain/ev-drain/220/0/" {
 		t.Fatalf("ledger (one of each class) %+v", classes)
 	}
 }

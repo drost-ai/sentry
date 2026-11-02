@@ -33,8 +33,10 @@ func reportText(cs caseSpec, w window, tallies map[string]*tally, acc map[string
 		p("  records (sensor and HTTP): offered %.1f/s, committed in window %.1f/s", r["offered_per_s"], r["committed_in_window_per_s"])
 	}
 	if h, ok := acc["http_outcomes"].(httpOutcomes); ok && h.Offered > 0 {
-		p("  HTTP requests offered %d: answered %d (final on time %d, final in drain %d, abandoned only %d, open only %d, refused by the platform %d, pending in the spool %d, missing %d; %d of the recorded expired since), rejected %d (%d recorded); declared gaps %d requests; unexplained %d",
-			h.Offered, h.Answered, h.FinalOnTime, h.FinalInDrain, h.AbandonedOnly, h.OpenOnly, h.RejectedByPlatform, h.PendingAtDeadline, h.Missing, h.RecordedThenExpired, h.Rejected, h.RejectedButRecorded, h.DeclaredGapRequests, h.Unexplained)
+		p("  HTTP requests offered %d: answered %d (final on time %d, final in drain %d, of which not complete %d; abandoned only %d, open only %d, refused by the platform %d, pending in the spool %d, missing %d; %d of the recorded expired since), rejected %d (%d recorded); unexplained %d",
+			h.Offered, h.Answered, h.FinalOnTime, h.FinalInDrain, h.FinalNotComplete, h.AbandonedOnly, h.OpenOnly, h.RejectedByPlatform, h.PendingAtDeadline, h.Missing, h.RecordedThenExpired, h.Rejected, h.RejectedButRecorded, h.Unexplained)
+		p("  declared gaps from T0 to the drain's end (no request identity; wider than the window): forwarded uncaptured %d, rejected %d, unknown disposition %d; suppressed connection records %d",
+			h.ForwardedGapRequests, h.RejectedGapRequests, h.UnknownGapRequests, h.SuppressedConnections)
 	}
 	if sp, ok := res["gateway_spool"].(map[string]any); ok && sp != nil {
 		p("  gateway spool, %v samples at 1 Hz: max used %.1f of %.1f MB, %v samples at 90%% or more, max pending %v records, oldest pending at most %.1f s old",
