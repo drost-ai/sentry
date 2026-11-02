@@ -150,14 +150,22 @@ type bench struct {
 	ledgers   []string
 
 	// The journal read back so far (post phases only): every record event
-	// and each completion by kind.
-	scanned   uint64
-	records   []completion
-	sensor    []completion
-	escalated []completion
-	obsByID   map[string]completion
-	seenID    map[string]int
-	httpByReq map[string]completion
+	// and each completion by kind. httpEv is each request's evidence by
+	// the request ID and stage its record events carry (made on the first
+	// read: a bench built by hand has none); httpByReq caches the requests
+	// whose final record has been read. reqFields counts the record events
+	// that carry a request ID, reqFieldBytes what those fields add to the
+	// journal.
+	scanned       uint64
+	records       []completion
+	sensor        []completion
+	escalated     []completion
+	obsByID       map[string]completion
+	seenID        map[string]int
+	httpByReq     map[string]completion
+	httpEv        map[string]*httpEvidence
+	reqFields     int
+	reqFieldBytes int
 }
 
 func newBench(t *testing.T, out string, cfg config) *bench {
@@ -477,6 +485,7 @@ func (b *bench) run(cs caseSpec) {
 
 	// Measurement: [T0, T1).
 	writerdiag.Reset()
+	gaps0 := b.env.Gateway.Spool.Stats().GapTotals
 	s0 := b.snapshot()
 	ph["measure"] = s0.At
 	sampling := make(chan struct{})
@@ -487,6 +496,16 @@ func (b *bench) run(cs caseSpec) {
 			return
 		}
 		sampled <- b.sampleWriter(sampling)
+	}()
+	// The spool is sampled through the drain too.
+	spoolSampling := make(chan struct{})
+	spoolSampled := make(chan map[string]any, 1)
+	go func() {
+		if !b.diag {
+			spoolSampled <- nil
+			return
+		}
+		spoolSampled <- b.sampleSpool(spoolSampling)
 	}()
 	profStop := make(chan struct{})
 	profDone := make(chan struct{})
@@ -526,6 +545,8 @@ func (b *bench) run(cs caseSpec) {
 	writerSamples := <-sampled
 	<-profDone
 	if guard != "" {
+		close(spoolSampling)
+		<-spoolSampled
 		abort(guard)
 	}
 
@@ -540,7 +561,17 @@ func (b *bench) run(cs caseSpec) {
 			last, stableSince = h, time.Now()
 		}
 	}
+	// What the gateway still holds and the gaps it declared, read before
+	// the drain's watermark: a record not in the journal by DrainSeq was
+	// still in the spool when this read passed it.
+	gaps1 := b.env.Gateway.Spool.Stats().GapTotals
+	held, pendErr := b.spoolHeld()
 	drainSeq := b.env.Store().JournalHead()
+	close(spoolSampling)
+	spoolSamples := <-spoolSampled
+	if pendErr != nil {
+		abort("reading the gateway spool: " + pendErr.Error())
+	}
 
 	// Post: everything heavy, outside the interval.
 	ph["post"] = time.Now()
@@ -548,7 +579,9 @@ func (b *bench) run(cs caseSpec) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b.readJournal()
+	if err := b.readJournalTo(drainSeq, ph["post"].Add(b.cfg.Phases.Post)); err != nil {
+		abort("reading the journal: " + err.Error())
+	}
 	comps := b.completions(offers)
 	w := window{Start: s0.At, End: s1.At, StartSeq: s0.JournalSeq, EndSeq: s1.JournalSeq, DrainSeq: drainSeq}
 	tallies := account(offers, comps, w)
@@ -575,6 +608,19 @@ func (b *bench) run(cs caseSpec) {
 		}
 	}
 	acc["duplicate_record_events_in_journal"] = dups
+	var expired map[string]bool
+	if b.retained {
+		if expired, err = b.expiredRequests(offers, w); err != nil {
+			t.Fatal(err)
+		}
+	}
+	httpOut, ledger := classifyHTTP(offers, b.httpEv, w, held, expired, gapDelta(gaps0, gaps1), unmatchedLimit)
+	acc["http_outcomes"] = httpOut
+	if len(ledger) > 0 {
+		write(t, filepath.Join(dir, "unmatched.json"), map[string]any{"window": w, "outcomes": httpOut, "limit_per_class": unmatchedLimit, "requests": ledger})
+	}
+	acc["journal_request_fields"] = map[string]any{"note": "since the bench started: record events carrying request_id (and stage)", "events": b.reqFields,
+		"bytes": b.reqFieldBytes, "bytes_per_event": float64(b.reqFieldBytes) / float64(max(1, b.reqFields))}
 	if b.retained {
 		acc["retention"] = retentionAccount(b.records, retentionPeriod, w, s0.Ret, s1.Ret)
 	}
@@ -609,6 +655,7 @@ func (b *bench) run(cs caseSpec) {
 		res["postgresql_process_io"] = io
 	}
 	res["postgresql_writer"] = writerSamples
+	res["gateway_spool"] = spoolSamples
 	res["postgresql_after"] = b.pgStats()
 	write(t, filepath.Join(dir, "summary.json"), res)
 	write(t, filepath.Join(dir, "writer.json"), map[string]any{"snapshot": snap, "phase_nesting": writerdiag.PhaseNesting})
@@ -666,7 +713,7 @@ func (b *bench) readLedgers() ([]offer, time.Time, error) {
 					}
 				}
 			case "h":
-				offers = append(offers, offer{Kind: kindHTTP, Key: l.ID, At: time.Unix(0, l.T), Failed: l.E != "" || l.ID == "" || l.S >= 500})
+				offers = append(offers, offer{Kind: kindHTTP, Key: l.ID, At: time.Unix(0, l.T), Failed: l.E != "" || l.ID == "" || l.S >= 500, Status: l.S})
 				if r := time.Unix(0, l.R); r.After(lastResp) {
 					lastResp = r
 				}
@@ -688,15 +735,36 @@ func (b *bench) readLedgers() ([]offer, time.Time, error) {
 	return offers, lastResp, nil
 }
 
-// readJournal reads the journal past what was read before: record
-// events (sensor and observation) and new-incident escalations.
+// readJournal reads the journal past what was read before, to its head.
 func (b *bench) readJournal() {
-	for {
-		events, next, _, _, err := b.env.Store().ReadEvents(b.scanned, 4096, 1<<26, nil)
+	if err := b.readJournalTo(b.env.Store().JournalHead(), time.Time{}); err != nil {
+		b.t.Fatal(err)
+	}
+}
+
+// readJournalTo reads the journal past what was read before up to the
+// watermark limit, failing when the deadline (zero: none) comes first:
+// record events (sensor and observation) and new-incident escalations.
+func (b *bench) readJournalTo(limit uint64, deadline time.Time) error {
+	if b.httpEv == nil {
+		b.httpEv = map[string]*httpEvidence{}
+	}
+	for b.scanned < limit {
+		if !deadline.IsZero() && time.Now().After(deadline) {
+			return fmt.Errorf("read to %d of %d by the deadline", b.scanned, limit)
+		}
+		events, _, _, _, err := b.env.Store().ReadEvents(b.scanned, 4096, 1<<26, nil)
 		if err != nil {
-			b.t.Fatal(err)
+			return err
+		}
+		if len(events) == 0 {
+			return fmt.Errorf("the journal ends at %d, before %d", b.scanned, limit)
 		}
 		for _, ev := range events {
+			if ev.Sequence > limit {
+				return nil
+			}
+			b.scanned = ev.Sequence
 			switch ev.Type {
 			case contract.EventSensorRecorded:
 				var d contract.SensorEventData
@@ -714,6 +782,7 @@ func (b *bench) readJournal() {
 					if _, ok := b.obsByID[d.EvidenceID]; !ok {
 						b.obsByID[d.EvidenceID] = c
 					}
+					b.noteRequest(d, c)
 				}
 			case contract.EventEscalationRaised:
 				var d contract.EscalationEventData
@@ -722,16 +791,40 @@ func (b *bench) readJournal() {
 				}
 			}
 		}
-		if len(events) == 0 || next == b.scanned {
-			return
-		}
-		b.scanned = next
+	}
+	return nil
+}
+
+// noteRequest files an observation event under the request it names:
+// the first event of each stage of its transaction record.
+func (b *bench) noteRequest(d contract.ObservationEventData, c completion) {
+	if d.RequestID == "" {
+		return
+	}
+	b.reqFields++
+	b.reqFieldBytes += len(`,"request_id":""`) + len(d.RequestID)
+	if d.Stage != "" {
+		b.reqFieldBytes += len(`,"stage":""`) + len(d.Stage)
+	}
+	if d.Kind != contract.KindHTTPTransaction {
+		return
+	}
+	e := b.httpEv[d.RequestID]
+	if e == nil {
+		e = &httpEvidence{}
+		b.httpEv[d.RequestID] = e
+	}
+	slot := map[string]**completion{contract.StageOpen: &e.Open, contract.StageFinal: &e.Final, contract.StageAbandoned: &e.Abandoned}[d.Stage]
+	if slot != nil && *slot == nil {
+		*slot = &c
 	}
 }
 
 // completions maps the journal to the offers' keys: sensor and
-// escalation completions directly, an HTTP request through its
-// transaction (its final record, else its open one).
+// escalation completions directly, an HTTP request through the request
+// ID its record events carry (its final record, else its abandoned one,
+// else its open one). Nothing is looked up in the catalog, where
+// retention may have expired the request's transaction since.
 func (b *bench) completions(offers []offer) []completion {
 	out := append(append([]completion(nil), b.sensor...), b.escalated...)
 	for _, o := range offers {
@@ -740,24 +833,126 @@ func (b *bench) completions(offers []offer) []completion {
 		}
 		c, ok := b.httpByReq[o.Key]
 		if !ok {
-			e, err := b.env.Store().Transaction(testenv.Target, o.Key)
-			if err != nil || e == nil {
+			e := b.httpEv[o.Key]
+			f := e.firstBy(math.MaxUint64)
+			if f == nil {
 				continue
 			}
-			for _, id := range []string{e.FinalEvidenceID, e.OpenEvidenceID} {
-				if oc, found := b.obsByID[id]; id != "" && found {
-					c, ok = completion{Kind: kindHTTP, Key: o.Key, Seq: oc.Seq, Observed: oc.Observed, Done: oc.Done}, true
-					break
-				}
+			c = completion{Kind: kindHTTP, Key: o.Key, Seq: f.Seq, Observed: f.Observed, Done: f.Done}
+			if f == e.Final {
+				b.httpByReq[o.Key] = c
 			}
-			if !ok {
-				continue
-			}
-			b.httpByReq[o.Key] = c
 		}
 		out = append(out, c)
 	}
 	return out
+}
+
+// unmatchedLimit bounds each class of the proof ledger (unmatched.json).
+const unmatchedLimit = 1000
+
+// spoolHeld names the requests whose records the gateway spool holds:
+// sealed and not yet delivered, or refused by the platform (a refusal
+// wins over a pending record of the same request).
+func (b *bench) spoolHeld() (map[string]spoolHold, error) {
+	out := map[string]spoolHold{}
+	for _, rejected := range []bool{false, true} {
+		read := b.env.Gateway.Spool.PendingWindow
+		if rejected {
+			read = b.env.Gateway.Spool.RejectedWindow
+		}
+		var after uint64
+		for {
+			ps, err := read(after, 1024)
+			if err != nil {
+				return nil, err
+			}
+			if len(ps) == 0 {
+				break
+			}
+			for _, p := range ps {
+				after = p.Seq
+				id := ""
+				switch r := p.Record; {
+				case r.HTTP != nil:
+					id = r.HTTP.RequestID
+				case r.Segment != nil:
+					id = r.Segment.RequestID
+				}
+				if id != "" {
+					out[id] = spoolHold{Seq: p.Seq, Rejected: rejected, Reason: p.Reason}
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
+// expiredRequests names the HTTP requests offered inside w whose evidence
+// retention has expired since (its record has a tombstone), read in
+// catalog transactions of at most 1000 lookups.
+func (b *bench) expiredRequests(offers []offer, w window) (map[string]bool, error) {
+	byEvidence := map[string]string{}
+	for _, o := range offers {
+		if o.Kind != kindHTTP || o.Key == "" || o.At.Before(w.Start) || !o.At.Before(w.End) {
+			continue
+		}
+		if f := b.httpEv[o.Key].firstBy(w.DrainSeq); f != nil {
+			byEvidence[f.Key] = o.Key
+		}
+	}
+	ids := make([]string, 0, len(byEvidence))
+	for id := range byEvidence {
+		ids = append(ids, id)
+	}
+	out := map[string]bool{}
+	for len(ids) > 0 {
+		chunk := ids[:min(1000, len(ids))]
+		ids = ids[len(chunk):]
+		err := b.env.Store().View(func(tx *store.Tx) error {
+			for _, id := range chunk {
+				tomb, err := tx.RecordTombstone(id)
+				if err != nil {
+					return err
+				}
+				if tomb != nil {
+					out[byEvidence[id]] = true
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// sampleSpool samples the gateway spool once a second until stop: its use
+// against its bound, the records it holds and the oldest one's age.
+func (b *bench) sampleSpool(stop <-chan struct{}) map[string]any {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	var n, nearFull, maxPending int
+	var limit, maxUsed int64
+	var maxAge time.Duration
+	for {
+		select {
+		case <-stop:
+			return map[string]any{"samples": n, "max_bytes": limit, "max_used_bytes": maxUsed, "samples_at_90_percent_or_more": nearFull,
+				"max_pending_records": maxPending, "max_oldest_pending_age_s": maxAge.Seconds()}
+		case now := <-tick.C:
+			st := b.env.Gateway.Spool.Stats()
+			n++
+			limit, maxUsed, maxPending = st.MaxBytes, max(maxUsed, st.UsedBytes), max(maxPending, st.PendingRecords)
+			if st.MaxBytes > 0 && st.UsedBytes*10 >= st.MaxBytes*9 {
+				nearFull++
+			}
+			if st.OldestPendingAt != nil {
+				maxAge = max(maxAge, now.Sub(*st.OldestPendingAt))
+			}
+		}
+	}
 }
 
 // burstTimes reports the E03 burst targets: the first usable evidence

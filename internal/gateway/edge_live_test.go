@@ -157,6 +157,28 @@ func TestOpenStreamEvidenceIsPublishedWhileOpen(t *testing.T) {
 	if got := env.Body(final.Identity.EvidenceID(), contract.PartResponseBody); !bytes.Equal(got, received.Bytes()) {
 		t.Fatal("assembled response differs from what the client received")
 	}
+	// Each of its journal events names the request, and a transaction
+	// record's event its stage, so a consumer can follow the request once
+	// retention has removed the records themselves.
+	var stages []string
+	for _, ev := range env.Events(contract.EventObservationRecorded) {
+		var d contract.ObservationEventData
+		if err := json.Unmarshal(ev.Data, &d); err != nil {
+			t.Fatal(err)
+		}
+		switch {
+		case d.RequestID != requestID:
+		case d.Kind == contract.KindStreamSegment && d.Stage == "":
+			if len(stages) == 0 || stages[len(stages)-1] != "segment" {
+				stages = append(stages, "segment")
+			}
+		default:
+			stages = append(stages, d.Kind+":"+d.Stage)
+		}
+	}
+	if got := strings.Join(stages, ","); got != "http_transaction:open,segment,http_transaction:final" {
+		t.Fatalf("journal events of request %s: %s", requestID, got)
+	}
 	// One incident, the SQL rule counted once for the whole transaction.
 	var incidents contract.IncidentList
 	_, body := apiGet(t, env, "defender", "/v1/incidents?target=demo-web")

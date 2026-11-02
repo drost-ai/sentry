@@ -1,10 +1,13 @@
 package q01bench
 
 import (
+	"fmt"
 	"math"
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/drost-ai/sentry/internal/gateway/spool"
 )
 
 // The accounting's regressions (H0): they run in the ordinary suite, with
@@ -127,5 +130,55 @@ func TestRetentionBacklogAndFrontier(t *testing.T) {
 	}
 	if math.Abs(r.Headroom+0.1) > 1e-9 {
 		t.Fatalf("headroom %.3f, want -0.1 (90 expired of 100 eligible)", r.Headroom)
+	}
+}
+
+// TestClassifyHTTPOutcomes: every HTTP request offered inside the window
+// lands in exactly one class by its journal evidence up to the drain's
+// end; evidence retention expired since still counts as captured (the
+// QR1-03 regression), and missing requests beyond the declared gaps are
+// unexplained and named in the ledger.
+func TestClassifyHTTPOutcomes(t *testing.T) {
+	w := window{Start: at(0), End: at(10), StartSeq: 100, EndSeq: 200, DrainSeq: 250}
+	c := func(id string, seq uint64) *completion {
+		return &completion{Kind: kindHTTP, Key: id, Seq: seq, Observed: at(1), Done: at(1.1)}
+	}
+	ev := map[string]*httpEvidence{
+		"rq_final":    {Final: c("ev-final", 150)},
+		"rq_drain":    {Open: c("ev-drain-open", 150), Final: c("ev-drain", 220)},
+		"rq_open":     {Open: c("ev-open", 160), Final: c("ev-open-final", 260)}, // final after the drain
+		"rq_abandon":  {Open: c("ev-ab-open", 160), Abandoned: c("ev-ab", 180)},
+		"rq_rejected": {Final: c("ev-rej", 170)},
+		"rq_before":   {Final: c("ev-before", 90)},
+	}
+	offers := []offer{
+		{Kind: kindHTTP, Key: "rq_before", At: at(-1)},
+		{Kind: kindHTTP, Key: "rq_final", At: at(1), Status: 200},
+		{Kind: kindHTTP, Key: "rq_drain", At: at(2), Status: 200},
+		{Kind: kindHTTP, Key: "rq_open", At: at(3), Status: 200},
+		{Kind: kindHTTP, Key: "rq_abandon", At: at(4), Status: 200},
+		{Kind: kindHTTP, Key: "rq_pending", At: at(5), Status: 200},
+		{Kind: kindHTTP, Key: "rq_refused", At: at(5.5), Status: 200},
+		{Kind: kindHTTP, Key: "rq_lost1", At: at(6), Status: 200},
+		{Kind: kindHTTP, Key: "rq_lost2", At: at(7), Status: 200},
+		{Kind: kindHTTP, Key: "rq_rejected", At: at(8), Status: 502, Failed: true},
+		{Kind: kindHTTP, Key: "", At: at(9), Failed: true},
+		{Kind: kindSensor, Key: "s", At: at(5)},
+	}
+	gaps := map[string]spool.GapCount{spool.GapWriteErr: {Requests: 1, Forwarded: 1}}
+	held := map[string]spoolHold{"rq_pending": {Seq: 7}, "rq_refused": {Seq: 8, Rejected: true, Reason: "schema_violation"}, "rq_open": {Seq: 9}}
+	got, ledger := classifyHTTP(offers, ev, w, held, map[string]bool{"rq_final": true}, gaps, 1)
+	want := httpOutcomes{Offered: 10, Answered: 8, Rejected: 2, RejectedButRecorded: 1, FinalOnTime: 1, FinalInDrain: 1, AbandonedOnly: 1, OpenOnly: 1,
+		RejectedByPlatform: 1, RecordedThenExpired: 1, PendingAtDeadline: 1, Missing: 2, DeclaredGaps: gaps, DeclaredGapRequests: 1, Unexplained: 1}
+	if got.DeclaredGaps == nil || fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("outcomes\n got %+v\nwant %+v", got, want)
+	}
+	classes := map[string]string{}
+	for _, u := range ledger {
+		classes[u.Class] += fmt.Sprintf("%s/%s/%d/%d/%s", u.RequestID, u.Evidence, u.JournalSeq, u.SpoolSeq, u.Reason)
+	}
+	if len(ledger) != 5 || classes["missing"] != "rq_lost1//0/0/" || classes["open_only"] != "rq_open/ev-open/160/9/" || classes["abandoned_only"] != "rq_abandon/ev-ab/180/0/" ||
+		classes["pending_in_spool"] != "rq_pending//0/7/" || classes["rejected_by_platform"] != "rq_refused//0/8/schema_violation" {
+		t.Fatalf("ledger (one of each class) %+v", classes)
 	}
 }

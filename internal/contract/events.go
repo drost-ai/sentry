@@ -117,6 +117,15 @@ type ObservationEventData struct {
 	ObservedAt     time.Time `json:"observed_at"`
 	LocalDurableAt time.Time `json:"local_durable_at"`
 	Probe          bool      `json:"verification_probe"`
+	// RequestID is the opaque gateway request ID of an http_transaction or
+	// stream_segment record, and Stage an http_transaction record's stage
+	// (open, final, abandoned; final for a record that predates stages): a
+	// consumer can follow a request to its evidence, and tell first usable
+	// from final evidence, after retention removed the observation itself
+	// (KS-19 Q-01). Optional; absent for other kinds and in events
+	// recorded before they were added.
+	RequestID string `json:"request_id,omitempty" schema:"pattern=^rq_[a-z2-7]{26}$"`
+	Stage     string `json:"stage,omitempty" schema:"enum=open|final|abandoned"`
 }
 
 // EscalationEventData is carried by escalation.raised events. Timestamps let

@@ -541,7 +541,14 @@ func (t *Tx) commitRecord(b ProducerBinding, rec *contract.ProducerRecord, proje
 		if rec.Kind == contract.KindCaptureGap {
 			eventType = contract.EventCaptureGap
 		}
-		data, err := json.Marshal(contract.ObservationEventData{EvidenceID: evidenceID, Kind: rec.Kind, ObservedAt: rec.ObservedAt, LocalDurableAt: now, Probe: obs.Probe})
+		ev := contract.ObservationEventData{EvidenceID: evidenceID, Kind: rec.Kind, ObservedAt: rec.ObservedAt, LocalDurableAt: now, Probe: obs.Probe}
+		switch {
+		case rec.HTTP != nil:
+			ev.RequestID, ev.Stage = rec.HTTP.RequestID, rec.Stage()
+		case rec.Segment != nil:
+			ev.RequestID = rec.Segment.RequestID
+		}
+		data, err := json.Marshal(ev)
 		if err != nil {
 			return err
 		}

@@ -32,6 +32,14 @@ func reportText(cs caseSpec, w window, tallies map[string]*tally, acc map[string
 	if r, ok := acc["records"].(map[string]any); ok {
 		p("  records (sensor and HTTP): offered %.1f/s, committed in window %.1f/s", r["offered_per_s"], r["committed_in_window_per_s"])
 	}
+	if h, ok := acc["http_outcomes"].(httpOutcomes); ok && h.Offered > 0 {
+		p("  HTTP requests offered %d: answered %d (final on time %d, final in drain %d, abandoned only %d, open only %d, refused by the platform %d, pending in the spool %d, missing %d; %d of the recorded expired since), rejected %d (%d recorded); declared gaps %d requests; unexplained %d",
+			h.Offered, h.Answered, h.FinalOnTime, h.FinalInDrain, h.AbandonedOnly, h.OpenOnly, h.RejectedByPlatform, h.PendingAtDeadline, h.Missing, h.RecordedThenExpired, h.Rejected, h.RejectedButRecorded, h.DeclaredGapRequests, h.Unexplained)
+	}
+	if sp, ok := res["gateway_spool"].(map[string]any); ok && sp != nil {
+		p("  gateway spool, %v samples at 1 Hz: max used %.1f of %.1f MB, %v samples at 90%% or more, max pending %v records, oldest pending at most %.1f s old",
+			sp["samples"], byteCount(sp["max_used_bytes"])/1e6, byteCount(sp["max_bytes"])/1e6, sp["samples_at_90_percent_or_more"], sp["max_pending_records"], num(sp["max_oldest_pending_age_s"]))
+	}
 	if r, ok := acc["retention"].(retentionTally); ok {
 		p("  retention (period %.0f s): became eligible %d (%.1f/s), raw expired %d (%.1f/s), derived %d; headroom %+.1f%%; backlog %d -> %d; excluded %d; frontier age %.0f -> %.0f s",
 			r.Period, r.BecameEligible, r.EligiblePerS, r.RawExpired, r.ExpiredPerS, r.DerivedExpired, r.Headroom*100, r.BacklogAtStart, r.BacklogAtEnd, r.ExcludedAtEnd, r.FrontierAgeStartS, r.FrontierAgeEndS)
@@ -76,4 +84,11 @@ func reportText(cs caseSpec, w window, tallies map[string]*tally, acc map[string
 func num(v any) float64 {
 	f, _ := v.(float64)
 	return f
+}
+
+// byteCount reads a byte count from a result map; a missing value reads as
+// zero.
+func byteCount(v any) float64 {
+	n, _ := v.(int64)
+	return float64(n)
 }

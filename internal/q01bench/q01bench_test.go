@@ -61,6 +61,7 @@ type phases struct {
 	Measure time.Duration `json:"measure"`
 	Drain   time.Duration `json:"drain_max"`
 	Profile time.Duration `json:"profile_max"`
+	Post    time.Duration `json:"post_read_max"`
 }
 
 // config is the workload's configuration, from the environment:
@@ -72,6 +73,8 @@ type phases struct {
 //	SENTRY_Q01_WARMUP      seconds of load before T0 (default 30)
 //	SENTRY_Q01_SECONDS     the measurement interval (default 180)
 //	SENTRY_Q01_DRAIN       the drain's bound in seconds (default 60)
+//	SENTRY_Q01_POST_READ   the bound in seconds on reading the journal
+//	                       back after the drain (default 300)
 type config struct {
 	Load   load
 	Phases phases
@@ -80,7 +83,7 @@ type config struct {
 func loadConfig() (config, error) {
 	c := config{
 		Load:   load{SensorPerSecond: 765, HTTPPerSecond: 100, HTTPBytes: 4096, HTTPMode: modeExchange},
-		Phases: phases{Warmup: 30 * time.Second, Measure: 180 * time.Second, Drain: 60 * time.Second, Profile: 60 * time.Second},
+		Phases: phases{Warmup: 30 * time.Second, Measure: 180 * time.Second, Drain: 60 * time.Second, Profile: 60 * time.Second, Post: 300 * time.Second},
 	}
 	ints := []struct {
 		name     string
@@ -108,6 +111,7 @@ func loadConfig() (config, error) {
 		{"SENTRY_Q01_WARMUP", &c.Phases.Warmup, 0, 600},
 		{"SENTRY_Q01_SECONDS", &c.Phases.Measure, 5, 300},
 		{"SENTRY_Q01_DRAIN", &c.Phases.Drain, 5, 300},
+		{"SENTRY_Q01_POST_READ", &c.Phases.Post, 30, 3600},
 	}
 	for _, x := range durs {
 		if v := os.Getenv(x.name); v != "" {

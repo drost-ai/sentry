@@ -3,6 +3,8 @@ package q01bench
 import (
 	"sort"
 	"time"
+
+	"github.com/drost-ai/sentry/internal/gateway/spool"
 )
 
 // Item kinds. An HTTP request and a sensor record are each one catalog
@@ -21,6 +23,7 @@ type offer struct {
 	Key    string    // "" when a request failed before the gateway named it
 	At     time.Time // the record's observed time; the request's send time
 	Failed bool      // refused by the platform or the gateway, or unanswered
+	Status int       // an HTTP response's status (0: none)
 }
 
 // completion is one durable journal event of an item: Observed is the
@@ -134,6 +137,174 @@ func account(offers []offer, comps []completion, w window) map[string]*tally {
 		}
 	}
 	return out
+}
+
+// httpEvidence is the journal's evidence of one HTTP request, read from
+// the request ID and stage its record events carry: the first event of
+// each stage of its transaction record (Key: the record's evidence ID).
+// Nothing here is looked up in the catalog, so retention expiring the
+// records later does not remove it (KS-19 QR1-03).
+type httpEvidence struct {
+	Open, Final, Abandoned *completion
+}
+
+// firstBy returns the evidence committed by journal sequence seq that
+// completes the request: its final record, else its abandoned one, else
+// its open one (nil: none).
+func (e *httpEvidence) firstBy(seq uint64) *completion {
+	if e == nil {
+		return nil
+	}
+	for _, c := range []*completion{e.Final, e.Abandoned, e.Open} {
+		if c != nil && c.Seq <= seq {
+			return c
+		}
+	}
+	return nil
+}
+
+// gapDelta is the gap counts added between two readings of the spool's
+// cumulative totals, by reason (reasons with none added left out).
+func gapDelta(before, after map[string]spool.GapCount) map[string]spool.GapCount {
+	out := map[string]spool.GapCount{}
+	for reason, a := range after {
+		b := before[reason]
+		if d := (spool.GapCount{Requests: a.Requests - b.Requests, Forwarded: a.Forwarded - b.Forwarded, Rejected: a.Rejected - b.Rejected}); d != (spool.GapCount{}) {
+			out[reason] = d
+		}
+	}
+	return out
+}
+
+// spoolHold is a record of a request the gateway spool still held at the
+// drain's end: sealed and not yet delivered, or refused by the platform
+// (Rejected, with its Reason).
+type spoolHold struct {
+	Seq      uint64
+	Rejected bool
+	Reason   string
+}
+
+// httpOutcomes classifies every HTTP request offered inside the window
+// into exactly one of: rejected (refused, errored, 5xx or never named by
+// the gateway), final on time, final in the drain, abandoned only, open
+// only, refused by the platform, pending in the gateway spool at the
+// drain's end, or missing.
+// RecordedThenExpired is a subset of the recorded classes; DeclaredGaps
+// are the spool's gap counts added from T0 to the drain's end, and
+// Unexplained the missing requests they do not cover.
+type httpOutcomes struct {
+	Offered             int                       `json:"offered"`
+	Answered            int                       `json:"answered"`
+	Rejected            int                       `json:"rejected"`
+	RejectedButRecorded int                       `json:"rejected_but_recorded"`
+	FinalOnTime         int                       `json:"final_on_time"`
+	FinalInDrain        int                       `json:"final_in_drain"`
+	AbandonedOnly       int                       `json:"abandoned_only"`
+	OpenOnly            int                       `json:"open_only"`
+	RejectedByPlatform  int                       `json:"rejected_by_platform"`
+	RecordedThenExpired int                       `json:"recorded_then_expired"`
+	PendingAtDeadline   int                       `json:"pending_in_spool_at_deadline"`
+	Missing             int                       `json:"missing"`
+	DeclaredGaps        map[string]spool.GapCount `json:"declared_gaps"`
+	DeclaredGapRequests int64                     `json:"declared_gap_requests"`
+	Unexplained         int                       `json:"unexplained"`
+}
+
+// unmatched names an HTTP request the journal does not show fully
+// captured by the drain's end (the proof ledger's entries): its journal
+// evidence and the spool's record of it, where there is one.
+type unmatched struct {
+	RequestID  string    `json:"request_id"`
+	SentAt     time.Time `json:"sent_at"`
+	Status     int       `json:"status"`
+	Class      string    `json:"class"`
+	Evidence   string    `json:"evidence_id,omitempty"`
+	JournalSeq uint64    `json:"journal_sequence,omitempty"`
+	SpoolSeq   uint64    `json:"spool_sequence,omitempty"`
+	Reason     string    `json:"spool_reason,omitempty"`
+}
+
+// classifyHTTP classifies the HTTP offers inside w by their journal
+// evidence up to w.DrainSeq. held names the requests the gateway spool
+// still held at the drain's end; expired the requests whose recorded
+// evidence retention had expired since; gaps the declared gap counts.
+// It returns the requests of the unmatched classes (open only, abandoned
+// only, refused, pending, missing), at most limit of each.
+func classifyHTTP(offers []offer, ev map[string]*httpEvidence, w window, held map[string]spoolHold, expired map[string]bool, gaps map[string]spool.GapCount, limit int) (httpOutcomes, []unmatched) {
+	out := httpOutcomes{DeclaredGaps: gaps}
+	for _, g := range gaps {
+		out.DeclaredGapRequests += g.Requests
+	}
+	var ledger []unmatched
+	listed := map[string]int{}
+	note := func(o offer, class string, c *completion) {
+		if listed[class] >= limit {
+			return
+		}
+		listed[class]++
+		u := unmatched{RequestID: o.Key, SentAt: o.At, Status: o.Status, Class: class}
+		if c != nil {
+			u.Evidence, u.JournalSeq = c.Key, c.Seq
+		}
+		if h, ok := held[o.Key]; ok {
+			u.SpoolSeq, u.Reason = h.Seq, h.Reason
+		}
+		ledger = append(ledger, u)
+	}
+	within := func(c *completion) *completion {
+		if c == nil || c.Seq > w.DrainSeq {
+			return nil
+		}
+		return c
+	}
+	for _, o := range offers {
+		if o.Kind != kindHTTP || o.At.Before(w.Start) || !o.At.Before(w.End) {
+			continue
+		}
+		out.Offered++
+		e := ev[o.Key]
+		if e == nil {
+			e = &httpEvidence{}
+		}
+		final, abandoned, open := within(e.Final), within(e.Abandoned), within(e.Open)
+		if o.Failed {
+			out.Rejected++
+			if o.Key != "" && (final != nil || abandoned != nil || open != nil) {
+				out.RejectedButRecorded++
+			}
+			continue
+		}
+		out.Answered++
+		if (final != nil || abandoned != nil || open != nil) && expired[o.Key] {
+			out.RecordedThenExpired++
+		}
+		switch {
+		case final != nil && final.Seq <= w.EndSeq:
+			out.FinalOnTime++
+		case final != nil:
+			out.FinalInDrain++
+		case abandoned != nil:
+			out.AbandonedOnly++
+			note(o, "abandoned_only", abandoned)
+		case open != nil:
+			out.OpenOnly++
+			note(o, "open_only", open)
+		case held[o.Key].Rejected:
+			out.RejectedByPlatform++
+			note(o, "rejected_by_platform", nil)
+		case held[o.Key].Seq != 0:
+			out.PendingAtDeadline++
+			note(o, "pending_in_spool", nil)
+		default:
+			out.Missing++
+			note(o, "missing", nil)
+		}
+	}
+	if unexplained := int64(out.Missing) - out.DeclaredGapRequests; unexplained > 0 {
+		out.Unexplained = int(unexplained)
+	}
+	return out, ledger
 }
 
 func msBetween(a, b time.Time) float64 { return float64(b.Sub(a).Microseconds()) / 1000 }

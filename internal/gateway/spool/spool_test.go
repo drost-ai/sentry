@@ -110,7 +110,7 @@ func TestAbandonedAndOrphanedCapturesBecomeGaps(t *testing.T) {
 
 	s = newSpool(t, dir, key)
 	st := s.Stats()
-	if st.AbandonedOnOpen != 2 || st.OrphansOnOpen != 1 || st.GapRequests != 3 {
+	if st.AbandonedOnOpen != 2 || st.OrphansOnOpen != 1 || st.GapRequests != 3 || st.GapTotals[GapAbandoned].Requests != 3 {
 		t.Fatalf("recovery stats %+v", st)
 	}
 	entries, _ := os.ReadDir(filepath.Join(dir, "open"))
@@ -129,7 +129,82 @@ func TestAbandonedAndOrphanedCapturesBecomeGaps(t *testing.T) {
 	if p.Record.Completeness.Status != contract.CompletenessIncomplete {
 		t.Fatal("gap record must be incomplete")
 	}
+	if st := s.Stats(); st.GapRequests != 0 || st.GapTotals[GapAbandoned].Requests != 3 {
+		t.Fatalf("a flushed gap left the cumulative totals: %+v", st)
+	}
 	s.Close()
+}
+
+// The cumulative gap totals and the oldest pending seal time are what a
+// load report reads to explain a request with no captured record; a flush
+// into a gap record must not reset the totals.
+func TestStatsKeepGapTotalsAndOldestPending(t *testing.T) {
+	dir, key := paths(t)
+	s := newSpool(t, dir, key)
+	defer s.Close()
+	if st := s.Stats(); st.OldestPendingAt != nil || len(st.GapTotals) != 0 {
+		t.Fatalf("fresh spool stats %+v", st)
+	}
+	s.RecordGap(GapWriteErr, true)
+	s.RecordGap(GapWriteErr, false)
+	s.RecordGap(GapWriteErr, true)
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() { s.Run(stop); close(done) }()
+	before := time.Now().UTC()
+	if _, err := s.Seal(s.NewCapture(), httpRecord()); err != nil {
+		t.Fatal(err)
+	}
+	close(stop) // drains and flushes the gap into a record
+	<-done
+	st := s.Stats()
+	want := GapCount{Requests: 3, Forwarded: 2, Rejected: 1}
+	if st.GapTotals[GapWriteErr] != want || st.GapRequests != 0 {
+		t.Fatalf("gap totals after the flush %+v", st)
+	}
+	if st.PendingRecords != 2 || st.OldestPendingAt == nil || st.OldestPendingAt.Before(before.Add(-time.Second)) {
+		t.Fatalf("pending %+v", st)
+	}
+	oldest := *st.OldestPendingAt
+	if err := s.MarkDelivered(1); err != nil {
+		t.Fatal(err)
+	}
+	if st := s.Stats(); st.PendingRecords != 1 || st.OldestPendingAt == nil || st.OldestPendingAt.Before(oldest) {
+		t.Fatalf("pending after one delivery %+v", st)
+	}
+	if err := s.MarkDelivered(2); err != nil {
+		t.Fatal(err)
+	}
+	if st := s.Stats(); st.PendingRecords != 0 || st.OldestPendingAt != nil {
+		t.Fatalf("pending after both deliveries %+v", st)
+	}
+}
+
+// A record the platform refused is read back with its reason through
+// RejectedWindow, and never through PendingWindow.
+func TestRejectedRecordsAreReadBackWithTheirReason(t *testing.T) {
+	dir, key := paths(t)
+	s := newSpool(t, dir, key)
+	defer s.Close()
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() { s.Run(stop); close(done) }()
+	for i := 0; i < 2; i++ {
+		if _, err := s.Seal(s.NewCapture(), httpRecord()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	close(stop)
+	<-done
+	if err := s.MarkRejected(1, "schema_violation: test"); err != nil {
+		t.Fatal(err)
+	}
+	rejected, err := s.RejectedWindow(0, 10)
+	if err != nil || len(rejected) != 1 || rejected[0].Seq != 1 || rejected[0].Reason != "schema_violation: test" || rejected[0].Record.Kind != contract.KindHTTPTransaction {
+		t.Fatalf("rejected %+v %v", rejected, err)
+	}
+	pending, err := s.PendingWindow(0, 10)
+	if err != nil || len(pending) != 1 || pending[0].Seq != 2 || pending[0].Reason != "" {
+		t.Fatalf("pending %+v %v", pending, err)
+	}
 }
 
 func TestSpoolRefusesForeignIdentityOrKey(t *testing.T) {

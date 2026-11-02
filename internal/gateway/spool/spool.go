@@ -69,17 +69,23 @@ type Options struct {
 
 // Stats summarizes spool state for health reporting.
 type Stats struct {
-	Epoch           string `json:"epoch"`
-	LastSequence    uint64 `json:"last_sequence"`
-	PendingRecords  int    `json:"pending_records"`
-	UsedBytes       int64  `json:"used_bytes"`
-	MaxBytes        int64  `json:"max_bytes"`
-	Delivered       uint64 `json:"delivered_records"`
-	Rejected        uint64 `json:"rejected_records"`
-	GapRequests     int64  `json:"gap_requests_pending"`
-	AbandonedOnOpen int    `json:"abandoned_in_flight_on_open"`
-	OrphansOnOpen   int    `json:"orphan_files_on_open"`
-	AbandonedLive   int    `json:"abandoned_live_transactions"`
+	Epoch          string `json:"epoch"`
+	LastSequence   uint64 `json:"last_sequence"`
+	PendingRecords int    `json:"pending_records"`
+	UsedBytes      int64  `json:"used_bytes"`
+	MaxBytes       int64  `json:"max_bytes"`
+	Delivered      uint64 `json:"delivered_records"`
+	Rejected       uint64 `json:"rejected_records"`
+	GapRequests    int64  `json:"gap_requests_pending"`
+	// GapTotals counts, by reason, every request handled without durable
+	// capture since the spool opened (pending and already recorded gaps);
+	// OldestPendingAt is the seal time of the oldest record not yet
+	// delivered (nil: none).
+	GapTotals       map[string]GapCount `json:"gap_totals"`
+	OldestPendingAt *time.Time          `json:"oldest_pending_at,omitempty"`
+	AbandonedOnOpen int                 `json:"abandoned_in_flight_on_open"`
+	OrphansOnOpen   int                 `json:"orphan_files_on_open"`
+	AbandonedLive   int                 `json:"abandoned_live_transactions"`
 }
 
 // Spool is an open producer spool.
@@ -101,8 +107,9 @@ type Spool struct {
 	notifyMu sync.Mutex
 	notifyCh chan struct{}
 
-	gapMu sync.Mutex
-	gaps  map[string]*contract.CaptureGap
+	gapMu     sync.Mutex
+	gaps      map[string]*contract.CaptureGap
+	gapTotals map[string]*GapCount
 
 	abandoned int
 	orphans   int
@@ -170,7 +177,7 @@ func Open(opts Options) (*Spool, error) {
 	s := &Spool{
 		db: db, dir: opts.Dir, key: key, inst: opts.Installation, target: opts.Target, producer: opts.Producer,
 		maxBytes: opts.MaxBytes, clock: clock, failWrites: failWrites, policy: opts.CapturePolicy, sealQ: make(chan *sealJob, 256),
-		notifyCh: make(chan struct{}), gaps: map[string]*contract.CaptureGap{},
+		notifyCh: make(chan struct{}), gaps: map[string]*contract.CaptureGap{}, gapTotals: map[string]*GapCount{},
 	}
 	if err := s.initMeta(); err != nil {
 		db.Close()
@@ -236,6 +243,7 @@ func (s *Spool) recover() error {
 	if s.abandoned > 0 {
 		now := s.clock()
 		s.gaps[GapAbandoned] = &contract.CaptureGap{Reason: GapAbandoned, FirstAt: now, LastAt: now, Requests: int64(s.abandoned)}
+		s.countGap(GapAbandoned, int64(s.abandoned), 0, 0)
 	}
 	referenced := map[string]bool{}
 	err = s.db.View(func(tx *bbolt.Tx) error {
@@ -278,6 +286,7 @@ func (s *Spool) recover() error {
 			s.gaps[GapAbandoned] = g
 		}
 		g.Requests += int64(s.orphans)
+		s.countGap(GapAbandoned, int64(s.orphans), 0, 0)
 	}
 	return nil
 }
@@ -356,9 +365,32 @@ func (s *Spool) RecordGap(reason string, forwarded bool) {
 	g.Requests++
 	if forwarded {
 		g.ForwardedRequests++
+		s.countGap(reason, 1, 1, 0)
 	} else {
 		g.RejectedRequests++
+		s.countGap(reason, 1, 0, 1)
 	}
+}
+
+// GapCount is a cumulative count of requests handled without durable
+// capture, for one reason.
+type GapCount struct {
+	Requests  int64 `json:"requests"`
+	Forwarded int64 `json:"forwarded"`
+	Rejected  int64 `json:"rejected"`
+}
+
+// countGap adds to the cumulative gap counts (callers hold gapMu, or run
+// before the spool is shared).
+func (s *Spool) countGap(reason string, requests, forwarded, rejected int64) {
+	t := s.gapTotals[reason]
+	if t == nil {
+		t = &GapCount{}
+		s.gapTotals[reason] = t
+	}
+	t.Requests += requests
+	t.Forwarded += forwarded
+	t.Rejected += rejected
 }
 
 func (s *Spool) notify() {
@@ -766,8 +798,10 @@ func envelopeContext(epoch string, seq uint64) string {
 
 // Pending is a sealed record awaiting delivery.
 type Pending struct {
-	Seq       uint64
-	Record    contract.ProducerRecord
+	Seq    uint64
+	Record contract.ProducerRecord
+	// Reason is why the platform refused a rejected record (RejectedWindow).
+	Reason    string
 	s         *Spool
 	captureID string
 	parts     map[string]int64
@@ -828,6 +862,16 @@ func (s *Spool) NextPending(after uint64) (*Pending, error) {
 // PendingWindow returns up to n sealed records with seq > after, in
 // sequence order (records the platform rejected are skipped).
 func (s *Spool) PendingWindow(after uint64, n int) ([]*Pending, error) {
+	return s.window(after, n, "sealed")
+}
+
+// RejectedWindow returns up to n records the platform permanently refused
+// with seq > after, in sequence order, each with its reason.
+func (s *Spool) RejectedWindow(after uint64, n int) ([]*Pending, error) {
+	return s.window(after, n, "rejected")
+}
+
+func (s *Spool) window(after uint64, n int, state string) ([]*Pending, error) {
 	var out []*Pending
 	err := s.db.View(func(tx *bbolt.Tx) error {
 		out = nil
@@ -837,14 +881,14 @@ func (s *Spool) PendingWindow(after uint64, n int) ([]*Pending, error) {
 			if err := json.Unmarshal(v, &r); err != nil {
 				return err
 			}
-			if r.State != "sealed" {
+			if r.State != state {
 				continue
 			}
 			plain, err := seal.OpenBytes(s.key, envelopeContext(s.epoch, r.Seq), r.Envelope, 8<<20)
 			if err != nil {
 				return fmt.Errorf("spool record %d: %w", r.Seq, err)
 			}
-			p := &Pending{Seq: r.Seq, s: s, captureID: r.CaptureID, parts: r.Parts}
+			p := &Pending{Seq: r.Seq, Reason: r.Error, s: s, captureID: r.CaptureID, parts: r.Parts}
 			if err := json.Unmarshal(plain, &p.Record); err != nil {
 				return err
 			}
@@ -958,6 +1002,10 @@ func (s *Spool) Stats() Stats {
 			var r record
 			if json.Unmarshal(v, &r) == nil && r.State == "sealed" {
 				st.PendingRecords++
+				if st.OldestPendingAt == nil || r.SealedAt.Before(*st.OldestPendingAt) {
+					at := r.SealedAt
+					st.OldestPendingAt = &at
+				}
 			}
 			return nil
 		})
@@ -969,6 +1017,10 @@ func (s *Spool) Stats() Stats {
 	s.gapMu.Lock()
 	for _, g := range s.gaps {
 		st.GapRequests += g.Requests
+	}
+	st.GapTotals = map[string]GapCount{}
+	for reason, t := range s.gapTotals {
+		st.GapTotals[reason] = *t
 	}
 	s.gapMu.Unlock()
 	return st
