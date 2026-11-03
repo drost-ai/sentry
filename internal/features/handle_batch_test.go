@@ -26,7 +26,6 @@ import (
 type handleBackend struct {
 	catalog.Backend
 	points, batches int
-	maxBatch        int
 	failBatch       bool
 }
 type handleTx struct {
@@ -52,9 +51,6 @@ func (t *handleTx) Buckets() ([]string, error) { return catalog.ListBuckets(t.Tx
 func (t *handleTx) GetMany(bucket string, keys [][]byte) (map[string][]byte, error) {
 	if bucket == bucketHandles {
 		t.backend.batches++
-		if len(keys) > t.backend.maxBatch {
-			t.backend.maxBatch = len(keys)
-		}
 		if t.backend.failBatch {
 			return nil, errHandleRead
 		}
@@ -208,44 +204,6 @@ func TestHandleBatchFailureAndSavepointDoNotPublish(t *testing.T) {
 	if err := st.View(func(tx *store.Tx) error {
 		if tx.GetRaw(bucketHandles, h) != nil {
 			return errors.New("rolled-back handle committed")
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestRecordPrefetchIsBoundedAndPublishesNothing(t *testing.T) {
-	st, b := handleStore(t)
-	records := make([]*contract.ProducerRecord, 128)
-	for i := range records {
-		records[i] = handleRecord(fmt.Sprintf("/prefetch/%d", i))
-		for name := range records[i].HTTP.Request.Headers {
-			records[i].HTTP.Request.Headers[name] = []string{fmt.Sprintf("record-%d-%s", i, name)}
-		}
-	}
-	b.points, b.batches, b.maxBatch = 0, 0, 0
-	if err := st.Update(func(tx *store.Tx) error {
-		PrefetchRecords(tx, records)
-		if b.points != 0 || b.batches != 1 || b.maxBatch != 4096 {
-			return fmt.Errorf("prefetch cost %d/%d/%d", b.points, b.batches, b.maxBatch)
-		}
-		n := 0
-		if err := tx.ForEach(bucketHandles, "", "", func(string, []byte) error { n++; return nil }); err != nil {
-			return err
-		}
-		if n != 0 {
-			return errors.New("prefetch registered handles")
-		}
-		// The cap leaves later records for normal registration, without losing
-		// their handles or changing the derivation result.
-		rec := records[len(records)-1]
-		f, err := Derive(tx, rec, "ev-prefetch", contract.TargetConfig{})
-		if err != nil {
-			return err
-		}
-		if _, found, err := Resolve(tx, "demo-web", f.Path.Handle); err != nil || !found {
-			return errors.New("bounded fallback lost a handle")
 		}
 		return nil
 	}); err != nil {

@@ -157,8 +157,6 @@ type Store struct {
 	prefetchers []func(*Tx, []string)
 	// targetPrefetchers do the same per target (AddTargetPrefetcher).
 	targetPrefetchers []func(*Tx, []string)
-	// recordPrefetchers prefetch projection inputs from validated record batches.
-	recordPrefetchers []func(*Tx, []*contract.ProducerRecord)
 	cold              ColdReader
 	preserved         PreservedReader
 	lineage           atomic.Pointer[[]string]

@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -187,47 +186,5 @@ func TestInlineBatchReadsTogether(t *testing.T) {
 	t.Logf("%d records with inline bodies: %d backend reads (%.2f per record) on %s", n, reads, float64(reads)/n, st.Catalog().Kind)
 	if st.Catalog().Kind == "postgresql" && reads > n {
 		t.Fatalf("%d records took %d backend reads", n, reads)
-	}
-}
-
-// Each record introduces unrelated query and header handles. Their existence
-// checks must be batched across records, not just within each projection.
-func TestUniqueHandlesReadTogetherAcrossRecords(t *testing.T) {
-	env := testenv.Start(t, testenv.Options{NoGateway: true})
-	ctx := context.Background()
-	prod := env.Client("gw-1-producer")
-	const epoch = "handlebatch00000aaaa"
-	if _, err := prod.RegisterEpoch(ctx, epoch); err != nil {
-		t.Fatal(err)
-	}
-	const n = 64
-	batch := contract.ProducerBatch{Format: contract.FormatProducerBatch}
-	for i := 0; i < n; i++ {
-		body := []byte("plain synthetic body")
-		rec := v1Record(epoch, uint64(i+1), fmt.Sprintf("/inline?marker=%d", i), body)
-		for h := 0; h < 8; h++ {
-			rec.HTTP.Request.Headers[fmt.Sprintf("X-Value-%d", h)] = []string{fmt.Sprintf("record-%d-value-%d", i, h)}
-		}
-		batch.Records = append(batch.Records, rec)
-		batch.Blobs = append(batch.Blobs, contract.InlineBlob{Record: i, Part: contract.PartRequestBody, Data: body})
-	}
-	raw, err := json.Marshal(batch)
-	if err != nil {
-		t.Fatal(err)
-	}
-	reads := env.Store().BackendReads()
-	out, err := prod.CommitRecordBatch(ctx, raw)
-	reads = env.Store().BackendReads() - reads
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i, r := range out.Results {
-		if r.Status != contract.BatchCommitted {
-			t.Fatalf("record %d: %+v", i, r)
-		}
-	}
-	t.Logf("%d records with unique handles: %d backend reads on %s", n, reads, env.Store().Catalog().Kind)
-	if env.Store().Catalog().Kind == "postgresql" && reads > n {
-		t.Fatalf("unique handles require %d backend reads; wanted at most %d", reads, n)
 	}
 }
