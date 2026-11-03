@@ -115,6 +115,7 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 	p.API = api.New(api.Options{Store: st, Auth: a, Logger: logger, AdminAllowNonLoopback: cfg.AdminAllowNonLoopback, Build: version.Get("sentry-platform").String(), ActivationKey: activationKey, Custody: archive.CustodyView{}, Preserved: preserve.IsPreserved, FrontDoors: frontDoors})
 	p.Ingest = ingest.New(st, logger)
 	p.Ingest.AddExtender(features.Extender)
+	st.AddRecordPrefetcher(features.PrefetchRecords)
 	// A record arriving behind retention's planning cursor joins its
 	// deferred set.
 	p.Ingest.AddExtender(retention.Extend)

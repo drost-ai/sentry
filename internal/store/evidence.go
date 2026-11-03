@@ -434,6 +434,13 @@ func (s *Store) AddTargetPrefetcher(fn func(tx *Tx, targets []string)) {
 	s.targetPrefetchers = append(s.targetPrefetchers, fn)
 }
 
+// AddRecordPrefetcher registers a read-only projection prefetch from the
+// batch's in-scope records. Register before records are committed. Hooks run
+// inside the same writer transaction as projection; they publish nothing.
+func (s *Store) AddRecordPrefetcher(fn func(*Tx, []*contract.ProducerRecord)) {
+	s.recordPrefetchers = append(s.recordPrefetchers, fn)
+}
+
 // prefetchCommit reads the rows committing the batch will read, a few
 // round trips for the whole batch instead of several per record where the
 // backend reads in batches (PostgreSQL); elsewhere it does nothing.
@@ -442,11 +449,13 @@ func (t *Tx) prefetchCommit(recs []*contract.ProducerRecord, preps []prepared) {
 		return
 	}
 	var ids, staged, txs, targets []string
+	var valid []*contract.ProducerRecord
 	for i, rec := range recs {
 		if preps[i].err != nil {
 			continue
 		}
 		ids = append(ids, preps[i].evidenceID)
+		valid = append(valid, rec)
 		if !slices.Contains(targets, rec.Identity.Target) {
 			targets = append(targets, rec.Identity.Target)
 		}
@@ -476,6 +485,9 @@ func (t *Tx) prefetchCommit(recs []*contract.ProducerRecord, preps []prepared) {
 	}
 	for _, fn := range t.s.targetPrefetchers {
 		fn(t, targets)
+	}
+	for _, fn := range t.s.recordPrefetchers {
+		fn(t, valid)
 	}
 }
 
