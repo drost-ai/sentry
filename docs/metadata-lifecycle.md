@@ -7,9 +7,14 @@ changes lookup or replay behavior until an implementation step names the
 section it implements, on both catalog backends (bbolt and PostgreSQL).
 Every setting below defaults to today's behavior: keep everything.
 
-Implemented so far: step 1 of section 8, protected journal consumers
-(section 3). Steps 2 to 5 are not implemented. Section 9 records the
-lead's decisions of 2026-11-02, which this text already reflects.
+Implemented so far:
+
+- **Step 1** of section 8, protected journal consumers (section 3).
+- **Step 2**: the replay fence, settlement and the terminal history
+  response (sections 2.4, 2.5 and 4.2; section 10 says how).
+
+Steps 3 to 5 are not implemented. Section 9 records the lead's decisions
+of 2026-11-02, which this text already reflects.
 
 ## 1. The problem
 
@@ -271,9 +276,13 @@ by an explicit configuration change.
   `journal_sequence` and `local_durable_at`. A receipt with those fields
   dropped and an `aged` flag added would change that contract, so it is
   not used.
-- **Within the tombstone horizon**, replay keeps exact digest-based
-  behavior: a duplicate receipt for matching content, a conflict for
-  changed content.
+- **Digest replay holds only while the digest does.** While a record's
+  row keeps its content digest (live, or raw-expired only), replay is
+  exact: a duplicate receipt for matching content, a conflict for changed
+  content. A completed tombstone keeps no digest, so a resend of it is an
+  identity conflict whatever its content, even within the tombstone
+  horizon. Nothing promises a duplicate for a digest the catalog no
+  longer has.
 - **Beyond the horizon**, a resend gets a **terminal history response**:
   a separately versioned outcome that only producers negotiating the
   capability receive. It says the identity lies below the replay floor or
@@ -285,8 +294,8 @@ by an explicit configuration change.
 - **Older producers** never receive that response. They meet the limits
   of section 2.5 instead.
 - **Settlement.** A producer reports `settled_through` per epoch
-  (section 2.5). Older producers do not, and their floors advance only
-  over committed sequences.
+  (section 2.5). Older producers do not. Their epochs have no floor and
+  keep the original semantics, and compaction is refused for them.
 
 ### 4.3 Evidence lookup
 
@@ -422,6 +431,8 @@ Each implementation step proves its part on bbolt and PostgreSQL:
 
 ## 9. Decisions (lead, 2026-11-02)
 
+(Section 10, which follows, records how step 2 implements them.)
+
 These are recorded in the review of ca08eee.
 
 - **Exact membership as sequence runs:** accepted, with the scope,
@@ -435,3 +446,75 @@ These are recorded in the review of ca08eee.
   conditions stay visible (section 3).
 - **Journal floors:** the most advanced floor any enabled limit requires,
   capped by protection, plus a hard cap with backpressure (section 2.3).
+
+## 10. Step 2 as implemented
+
+**The floor is the verified settled prefix.** A settlement closes the
+span between the current floor and `settled_through` only after each
+sequence in it is checked, in bounded chunks. Each must be:
+
+- committed: its row exists under the ID its identity derives; or
+- declared absent in the settlement.
+
+Anything else is refused as `settlement_incomplete`, since it may still
+be pending. A declared-absent sequence that is committed is refused as
+`settlement_contradicts_commit`. The floor therefore advances only at a
+settlement, over committed or settled-absent sequences, and never on
+elapsed time or `last_committed_sequence`. A span is at most 65,536
+sequences, with at most 256 absent intervals.
+
+**Scope and fencing.**
+
+- A settlement applies only to an epoch registered for the caller's own
+  binding (target and producer); another source's attempt is
+  `epoch_unregistered`.
+- It must name the platform's current restore incarnation
+  (`ProducerState.restore_incarnation`). A settlement delivered after a
+  restore it does not name is `stale_incarnation`.
+- It never moves backwards (`settlement_regression`).
+- A retry with the same idempotency key and body gets the same receipt.
+  The same key with another body is `idempotency_conflict`.
+- The floor lives in the epoch's row, so a restore rewinds it with the
+  rows it fences. After a restore the producer reconciles: it resends
+  what it still holds and declares the rest absent.
+
+**Loss.** Absent intervals carry their reason (`rejected`, `abandoned`,
+`lost`). They are kept in `settled_absent` as source-asserted loss, and
+each settlement is audited (`producer.settlement`).
+
+**The fence.** A later record at or below the floor that has no row is
+refused with `replay_below_floor`. The refusal carries the details
+`history_format` (`drost.sentry.terminal-history.v1`), `history`,
+`replay_floor` and `restore_incarnation`. A batch reports it as that
+record's rejection. It is never an ordinary receipt and never a commit.
+
+Rows at or below the floor keep exact digest replay while they keep their
+digest (section 4.2). Records above the floor, out of order included, are
+committed as before.
+
+**Capability.** `evidence.replay_settlement` advertises it.
+
+- A producer opts in per epoch by settling it.
+- An epoch never settled has no fence and keeps the original semantics.
+  Compaction (steps 3 and 4) is refused for such epochs.
+- Registering an epoch again returns it unchanged, floor included, so its
+  history never begins again.
+
+**Legacy tombstones.** A completed tombstone keeps no identity or digest.
+Settlement never reads identity from a row. It derives the ID from the
+identity (installation, target, producer, epoch, sequence) and looks that
+row up, so a tombstone counts as committed history only under the
+identity that hashes to its key. No identity is inferred from an opaque
+evidence ID.
+
+**Compatibility.** No schema version change; the fence and the absent
+records are additive. An earlier binary with the same schema opens the
+catalog and ignores the fence. No compaction depends on the fence yet, so
+that costs nothing beyond step 2's protection. The compaction steps raise
+the schema version, so earlier binaries then refuse the catalog.
+
+**Not yet.**
+
+- **Producers:** the gateway and sensor spools do not settle yet. Their
+  adoption follows.
+- **No deletion:** nothing is compacted or deleted.

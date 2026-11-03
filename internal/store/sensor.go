@@ -351,7 +351,7 @@ func (t *Tx) commitSensorRecord(b ProducerBinding, rec *contract.SensorRecord, h
 	if err := checkSensorScope(src, rec); err != nil {
 		return receipt, err
 	}
-	var epoch contract.ProducerEpoch
+	var epoch epochEntry
 	if found, err := t.Get(bucketEpochs, epochKey(b, rec.Identity.Epoch), &epoch); err != nil {
 		return receipt, err
 	} else if !found {
@@ -360,6 +360,8 @@ func (t *Tx) commitSensorRecord(b ProducerBinding, rec *contract.SensorRecord, h
 	var existing recordEntry
 	if found, err := t.Get(bucketRecords, p.evidenceID, &existing); err != nil {
 		return receipt, err
+	} else if !found && epoch.Replay.fences(rec.Identity.Sequence) {
+		return receipt, epoch.Replay.belowFloor(s.Incarnation())
 	} else if found {
 		if existing.DigestMAC != p.digestMAC {
 			return receipt, contract.Errorf(contract.ErrIdentityConflict, "a different record was already committed for this identity")

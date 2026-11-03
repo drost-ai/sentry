@@ -1,0 +1,225 @@
+package store
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"time"
+
+	"github.com/drost-ai/sentry/internal/contract"
+)
+
+// bucketSettledAbsent keeps the absent intervals producers declared when
+// settling (docs/metadata-lifecycle.md section 2.5): epoch key \x00
+// seqKey(first sequence) -> absentRecord. They are source-asserted loss:
+// records the producer will never send, not evidence that nothing
+// happened.
+const bucketSettledAbsent = "settled_absent"
+
+// settlementChunk bounds the record rows one settlement reads at a time.
+const settlementChunk = 1024
+
+// epochEntry is a producer epoch's catalog row: the public epoch, and its
+// replay fence once its producer has settled it. An epoch never settled
+// has none and keeps the original semantics.
+type epochEntry struct {
+	contract.ProducerEpoch
+	Replay *replayState `json:"replay,omitempty"`
+}
+
+// replayState is an epoch's replay fence. Floor is its verified settled
+// prefix: every sequence at or below it was committed or declared absent
+// by its producer when the settlement was recorded. Incarnation is the
+// restore incarnation it was recorded under; a restore rewinds the floor
+// with the rows it fences. LastKey, LastDigest and the counts answer an
+// idempotent retry of the last settlement.
+type replayState struct {
+	Floor       uint64    `json:"floor"`
+	Incarnation string    `json:"restore_incarnation,omitempty"`
+	Revision    int       `json:"revision"`
+	SettledAt   time.Time `json:"settled_at"`
+	LastKey     string    `json:"last_key"`
+	LastDigest  string    `json:"last_digest"`
+	Committed   uint64    `json:"last_committed"`
+	Absent      uint64    `json:"last_absent"`
+}
+
+// absentRecord is one declared-absent interval as recorded.
+type absentRecord struct {
+	contract.AbsentInterval
+	Principal   string    `json:"principal"`
+	Incarnation string    `json:"restore_incarnation,omitempty"`
+	Revision    int       `json:"revision"`
+	SettledAt   time.Time `json:"settled_at"`
+}
+
+// public is the epoch as the API shows it.
+func (e epochEntry) public() contract.ProducerEpoch {
+	out := e.ProducerEpoch
+	if e.Replay != nil {
+		out.ReplayFloor = e.Replay.Floor
+	}
+	return out
+}
+
+// fences reports whether a sequence lies in the settled prefix.
+func (r *replayState) fences(seq uint64) bool { return r != nil && seq <= r.Floor }
+
+// belowFloor is the terminal-history answer to a record at or below its
+// epoch's replay floor that holds no row: it is never committed, and no
+// ordinary receipt (which means committed, local-durable content) answers
+// it.
+func (r *replayState) belowFloor(incarnation string) error {
+	return contract.Errorf(contract.ErrReplayBelowFloor, "the sequence lies in its epoch's settled history and holds no record; it is never committed").
+		WithDetail("history_format", contract.FormatTerminalHistory).WithDetail("history", "settled").
+		WithDetail("replay_floor", strconv.FormatUint(r.Floor, 10)).WithDetail("restore_incarnation", incarnation)
+}
+
+func settlementDigest(req contract.ProducerSettlement) string {
+	data, _ := json.Marshal(req)
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// Settle records a producer's settlement of one of its epochs
+// (docs/metadata-lifecycle.md sections 2.4 and 2.5). The epoch must be
+// registered for the binding; the settlement must name the platform's
+// current restore incarnation; settled_through never moves backwards.
+// Every sequence of the newly settled span is checked against the
+// catalog: committed (its row exists, a tombstone included) or declared
+// absent, never both. A retry with the same key and body gets the same
+// receipt.
+func (s *Store) Settle(b ProducerBinding, req contract.ProducerSettlement) (contract.SettlementReceipt, error) {
+	if err := req.Validate(); err != nil {
+		return contract.SettlementReceipt{}, err
+	}
+	digest := settlementDigest(req)
+	var out contract.SettlementReceipt
+	err := s.Update(func(tx *Tx) error {
+		key := epochKey(b, req.Epoch)
+		var e epochEntry
+		if found, err := tx.Get(bucketEpochs, key, &e); err != nil {
+			return err
+		} else if !found {
+			return contract.Errorf(contract.ErrConflict, "epoch is not registered for this producer").WithDetail("reason", "epoch_unregistered")
+		}
+		incarnation := s.Incarnation()
+		if req.RestoreIncarnation != incarnation {
+			return contract.Errorf(contract.ErrConflict, "the settlement names another restore incarnation: reconcile with the restored history first").
+				WithDetail("reason", "stale_incarnation").WithDetail("restore_incarnation", incarnation)
+		}
+		cur := e.Replay
+		if cur == nil {
+			cur = &replayState{}
+		}
+		receipt := func(duplicate bool) contract.SettlementReceipt {
+			return contract.SettlementReceipt{Format: contract.FormatSettlementReceipt, Epoch: req.Epoch, ReplayFloor: cur.Floor, RestoreIncarnation: incarnation,
+				Revision: cur.Revision, Committed: cur.Committed, Absent: cur.Absent, SettledAt: cur.SettledAt, Duplicate: duplicate}
+		}
+		if cur.LastKey != "" && req.IdempotencyKey == cur.LastKey {
+			if digest != cur.LastDigest {
+				return contract.Errorf(contract.ErrIdempotencyConflict, "the idempotency key was used for a different settlement")
+			}
+			out = receipt(true)
+			return nil
+		}
+		switch {
+		case req.SettledThrough < cur.Floor:
+			return contract.Errorf(contract.ErrConflict, "settled_through is below the epoch's replay floor").
+				WithDetail("reason", "settlement_regression").WithDetail("replay_floor", strconv.FormatUint(cur.Floor, 10))
+		case req.SettledThrough == cur.Floor && len(req.Absent) == 0:
+			out = receipt(true)
+			return nil
+		case len(req.Absent) > 0 && req.Absent[0].From <= cur.Floor:
+			return contract.Errorf(contract.ErrConflict, "an absent interval lies at or below the replay floor").
+				WithDetail("reason", "settlement_regression").WithDetail("replay_floor", strconv.FormatUint(cur.Floor, 10))
+		case req.SettledThrough-cur.Floor > contract.MaxSettlementSpan:
+			return contract.Errorf(contract.ErrInvalidRequest, "one settlement closes at most %d sequences", contract.MaxSettlementSpan).
+				WithDetail("replay_floor", strconv.FormatUint(cur.Floor, 10))
+		}
+		committed, absent, err := tx.verifySettlement(b, req, cur.Floor)
+		if err != nil {
+			return err
+		}
+		now := s.clock()
+		revision := cur.Revision + 1
+		for _, a := range req.Absent {
+			if err := tx.Put(bucketSettledAbsent, key+"\x00"+seqKey(a.From), absentRecord{AbsentInterval: a, Principal: b.Principal,
+				Incarnation: incarnation, Revision: revision, SettledAt: now}); err != nil {
+				return err
+			}
+		}
+		cur = &replayState{Floor: req.SettledThrough, Incarnation: incarnation, Revision: revision, SettledAt: now,
+			LastKey: req.IdempotencyKey, LastDigest: digest, Committed: committed, Absent: absent}
+		e.Replay = cur
+		if err := tx.Put(bucketEpochs, key, e); err != nil {
+			return err
+		}
+		if err := tx.Audit(contract.AuditEntry{Principal: b.Principal, Operation: "producer.settlement", Target: b.Target, Subject: req.Epoch, Outcome: "allowed",
+			Reason: fmt.Sprintf("settled through %d (revision %d): %d committed, %d declared absent", req.SettledThrough, revision, committed, absent)}); err != nil {
+			return err
+		}
+		out = receipt(false)
+		return nil
+	})
+	return out, err
+}
+
+// verifySettlement checks each sequence of (floor, settled_through]
+// against the catalog, in bounded chunks: a committed one has its row (the
+// ID its identity derives); a declared-absent one has none. It returns how
+// many of each.
+func (t *Tx) verifySettlement(b ProducerBinding, req contract.ProducerSettlement, floor uint64) (committed, absent uint64, err error) {
+	ai := 0
+	for start := floor + 1; start <= req.SettledThrough; start += settlementChunk {
+		end := min(start+settlementChunk-1, req.SettledThrough)
+		ids := make([]string, 0, end-start+1)
+		for seq := start; seq <= end; seq++ {
+			ids = append(ids, contract.EvidenceIdentity{Installation: t.s.inst, Target: b.Target, Producer: b.Producer, Epoch: req.Epoch, Sequence: seq}.EvidenceID())
+		}
+		t.Prefetch(bucketRecords, ids)
+		for i, id := range ids {
+			seq := start + uint64(i)
+			for ai < len(req.Absent) && req.Absent[ai].To < seq {
+				ai++
+			}
+			declared := ai < len(req.Absent) && req.Absent[ai].From <= seq
+			row := t.GetRaw(bucketRecords, id)
+			if t.err != nil {
+				return 0, 0, t.err
+			}
+			switch {
+			case row != nil && declared:
+				return 0, 0, contract.Errorf(contract.ErrConflict, "sequence %d is declared absent but was committed", seq).
+					WithDetail("reason", "settlement_contradicts_commit").WithDetail("sequence", strconv.FormatUint(seq, 10))
+			case row == nil && !declared:
+				return 0, 0, contract.Errorf(contract.ErrConflict, "sequence %d is neither committed nor declared absent: it may still be pending", seq).
+					WithDetail("reason", "settlement_incomplete").WithDetail("sequence", strconv.FormatUint(seq, 10))
+			case row != nil:
+				committed++
+			default:
+				absent++
+			}
+		}
+	}
+	return committed, absent, nil
+}
+
+// SettledAbsent lists the absent intervals settled for one epoch, in
+// sequence order.
+func (s *Store) SettledAbsent(b ProducerBinding, epoch string) ([]contract.AbsentInterval, error) {
+	var out []contract.AbsentInterval
+	err := s.View(func(tx *Tx) error {
+		return tx.ForEach(bucketSettledAbsent, epochKey(b, epoch)+"\x00", "", func(_ string, raw []byte) error {
+			var r absentRecord
+			if err := json.Unmarshal(raw, &r); err != nil {
+				return err
+			}
+			out = append(out, r.AbsentInterval)
+			return nil
+		})
+	})
+	return out, err
+}

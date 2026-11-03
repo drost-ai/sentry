@@ -68,7 +68,12 @@ const (
 	// producer's registered sensor source.
 	ErrSensorEvidence ErrorCode = "sensor_evidence"
 	ErrSensorScope    ErrorCode = "sensor_scope_violation"
-	ErrInternal       ErrorCode = "internal_error"
+	// ErrReplayBelowFloor (E03 #1257): the record's sequence lies at or
+	// below its epoch's replay floor and holds no record; it is never
+	// committed (FormatTerminalHistory). Only producers that settle their
+	// epochs meet it.
+	ErrReplayBelowFloor ErrorCode = "replay_below_floor"
+	ErrInternal         ErrorCode = "internal_error"
 )
 
 // StatusFor maps an error code to its HTTP status.
@@ -88,7 +93,7 @@ func StatusFor(code ErrorCode) int {
 		return http.StatusNotFound
 	case ErrMethodNotAllowed:
 		return http.StatusMethodNotAllowed
-	case ErrConflict, ErrIdentityConflict, ErrIdempotencyConflict, ErrStaleRevision, ErrActionState, ErrPreviewInvalid, ErrSensorEvidence:
+	case ErrConflict, ErrIdentityConflict, ErrIdempotencyConflict, ErrStaleRevision, ErrActionState, ErrPreviewInvalid, ErrSensorEvidence, ErrReplayBelowFloor:
 		return http.StatusConflict
 	case ErrCursorExpired, ErrEvidenceExpired, ErrEvidenceMissing:
 		return http.StatusGone

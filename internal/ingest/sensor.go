@@ -82,6 +82,20 @@ func (s *SensorService) Register(srv *api.Server) {
 		}
 		return s.store.ProducerState(b)
 	})
+	srv.Handle("settleSensorEpoch", func(c *api.Call) (any, error) {
+		b, err := sensorBinding(c)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := s.source(b); err != nil {
+			return nil, err
+		}
+		var req contract.ProducerSettlement
+		if err := c.DecodeJSON(&req); err != nil {
+			return nil, err
+		}
+		return s.store.Settle(b, req)
+	})
 	srv.Handle("getOwnSensorSource", func(c *api.Call) (any, error) {
 		b, err := sensorBinding(c)
 		if err != nil {

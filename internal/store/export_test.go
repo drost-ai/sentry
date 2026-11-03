@@ -26,3 +26,32 @@ func CommitSensorForTest(t *testing.T, s *Store, seq uint64) string {
 func StageAndCommitForTest(t *testing.T, s *Store, seq uint64, body []byte) contract.RecordReceipt {
 	return stageAndCommit(t, s, seq, body)
 }
+
+// SettleSensorForTest settles the layout test sensor producer's epoch.
+func SettleSensorForTest(s *Store, through uint64, key, incarnation string, absent ...contract.AbsentInterval) (contract.SettlementReceipt, error) {
+	p := settlement(through, key, incarnation, absent...)
+	p.Epoch = layoutEpoch
+	return s.Settle(layoutSensor, p)
+}
+
+// CommitSensorErrForTest commits the layout test sensor producer's record
+// at seq and returns its per-record error.
+func CommitSensorErrForTest(s *Store, seq uint64) error {
+	res, err := s.CommitSensorRecords(layoutSensor, []*contract.SensorRecord{layoutSensorRecord(seq)}, nil)
+	if err != nil {
+		return err
+	}
+	return res[0].Err
+}
+
+// SensorReplayFloorForTest is the layout test sensor epoch's replay floor.
+func SensorReplayFloorForTest(t *testing.T, s *Store) uint64 {
+	st, err := s.ProducerState(layoutSensor)
+	if err != nil || len(st.Epochs) != 1 {
+		t.Fatalf("sensor producer state %+v %v", st, err)
+	}
+	return st.Epochs[0].ReplayFloor
+}
+
+// APICodeForTest is an error's code and reason ("code/reason").
+func APICodeForTest(err error) string { return apiCode(err) }

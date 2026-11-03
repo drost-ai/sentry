@@ -70,6 +70,17 @@ func (s *Service) Register(srv *api.Server) {
 		}
 		return s.store.ProducerState(b)
 	})
+	srv.Handle("settleEpoch", func(c *api.Call) (any, error) {
+		b, err := binding(c)
+		if err != nil {
+			return nil, err
+		}
+		var req contract.ProducerSettlement
+		if err := c.DecodeJSON(&req); err != nil {
+			return nil, err
+		}
+		return s.store.Settle(b, req)
+	})
 	srv.Handle("uploadBlob", func(c *api.Call) (any, error) {
 		b, err := binding(c)
 		if err != nil {

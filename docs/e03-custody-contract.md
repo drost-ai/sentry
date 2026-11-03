@@ -762,6 +762,9 @@ bodies.
 | Policy cache (gateway) | Sealed v2 | Unchanged | — | — | — | — | Existing |
 | Emergency restorations | Generation per restoration | Adds `restore_fenced` and the restore generation | Restored catalogs fence pre-snapshot activations | — | Applied at restore | — | Restore tests |
 | Journal cursors | `seq` positions, `cursor_expired` below floor | Unchanged on both backends | — | — | Migration preserves sequences and floor | — | Cursor conformance |
+| Producer settlement (E03 #1257) | — | `POST /v1/producer/settlements` and `/v1/sensor-producer/settlements` (`producer-settlement.v1` → `producer-settlement-receipt.v1`); capability `evidence.replay_settlement` | Producers opt in per epoch by settling. An epoch never settled keeps the original semantics | Platform first; a producer settles only when the capability is advertised | none: the fence lives in the epoch's catalog row (an additive field) and absent intervals in `settled_absent` | An earlier binary of the same schema ignores the fence (no compaction depends on it yet) | `internal/store` settlement tests (both backends), `TestSettlementThroughTheProducerAPI` |
+| Record commits at or below a settled floor | — | New error `replay_below_floor` (409) with the detail `history_format: drost.sentry.terminal-history.v1`; in a batch, that record's rejection | Only producers that settle meet it | — | none | — | `TestSettlementFencesOnlyItsVerifiedPrefix`, `TestSensorSettlementFences` |
+| Producer state | `epochs` | Adds optional `restore_incarnation` (the state) and `replay_floor` (each epoch) | Readers decode leniently and older producers ignore them | — | none | — | Settlement tests |
 | Journal pruning (`journal_retention_events`) | Raises the floor by count alone; a detector below the floor logged and resumed | The floor never passes a protected consumer (the detector). A consumer below the floor records the skipped range in the audit log (`journal.consumer_gap`) and in health (new `journal` component). [Metadata lifecycle](metadata-lifecycle.md) section 3 | No stored format changes. Clients that enumerate health components must accept `journal` | — | none | An older binary prunes by count alone | `TestJournalFloorNeverPassesAProtectedConsumer`, `TestDetectorRecordsTheRangeItSkipped`, `TestExpiredCursorWithRetention` |
 | Journal event `observation.recorded` | `evidence_id`, `kind`, `observed_at`, `local_durable_at`, `verification_probe` | Adds optional `request_id` (an `http_transaction` or `stream_segment` record's gateway request ID), `stage` (an `http_transaction` record's stage; `final` for a record without one) and `completeness` (the record's completeness status) (KS-19 Q-01) | Readers decode event data leniently, so older readers ignore these fields. Events committed before the change lack them, and a reader treats their absence as unknown | — | none: earlier events are not rewritten | An older binary writes events without them | `internal/gateway` open-stream test, `internal/q01bench` accounting tests |
 | Backups | — | `backup-manifest.v1` | New | — | — | — | Restore tests |
@@ -964,3 +967,9 @@ in-place conversion.
     semantics change.
   - First step: journal pruning never passes a protected consumer, and a
     skipped range is recorded durably (section 14.4).
+- 2026-11-02 (E03 #1257, step 2):
+  - Producer settlement and the replay fence (section 14.4;
+    [metadata lifecycle](metadata-lifecycle.md) section 10).
+  - A resend of a record whose raw and derived expiry both completed is an
+    identity conflict: the tombstone keeps no digest. That was already so;
+    it is now stated.

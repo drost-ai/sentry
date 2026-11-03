@@ -1,6 +1,37 @@
 {
   "components": {
     "schemas": {
+      "AbsentInterval": {
+        "additionalProperties": false,
+        "properties": {
+          "detail": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "from_sequence": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "reason": {
+            "enum": [
+              "rejected",
+              "abandoned",
+              "lost"
+            ],
+            "type": "string"
+          },
+          "to_sequence": {
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "from_sequence",
+          "reason",
+          "to_sequence"
+        ],
+        "type": "object"
+      },
       "Action": {
         "additionalProperties": false,
         "properties": {
@@ -7332,6 +7363,10 @@
             "format": "date-time",
             "type": "string"
           },
+          "replay_floor": {
+            "minimum": 0,
+            "type": "integer"
+          },
           "target": {
             "maxLength": 64,
             "type": "string"
@@ -7435,6 +7470,47 @@
         ],
         "type": "object"
       },
+      "ProducerSettlement": {
+        "additionalProperties": false,
+        "properties": {
+          "absent": {
+            "items": {
+              "$ref": "#/components/schemas/AbsentInterval"
+            },
+            "maxItems": 256,
+            "type": "array"
+          },
+          "epoch": {
+            "pattern": "^[0-9a-z]{16,32}$",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "drost.sentry.producer-settlement.v1"
+            ],
+            "type": "string"
+          },
+          "idempotency_key": {
+            "pattern": "^[A-Za-z0-9._-]{8,64}$",
+            "type": "string"
+          },
+          "restore_incarnation": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "settled_through": {
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "epoch",
+          "format",
+          "idempotency_key",
+          "settled_through"
+        ],
+        "type": "object"
+      },
       "ProducerState": {
         "additionalProperties": false,
         "properties": {
@@ -7446,6 +7522,10 @@
             "type": "array"
           },
           "producer": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "restore_incarnation": {
             "maxLength": 64,
             "type": "string"
           },
@@ -9620,6 +9700,59 @@
           "observed_at",
           "occurred_clock",
           "sealed_at"
+        ],
+        "type": "object"
+      },
+      "SettlementReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "absent_in_settlement": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "committed_in_settlement": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "duplicate": {
+            "type": "boolean"
+          },
+          "epoch": {
+            "pattern": "^[0-9a-z]{16,32}$",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "drost.sentry.producer-settlement-receipt.v1"
+            ],
+            "type": "string"
+          },
+          "replay_floor": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "restore_incarnation": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "settled_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "absent_in_settlement",
+          "committed_in_settlement",
+          "duplicate",
+          "epoch",
+          "format",
+          "replay_floor",
+          "revision",
+          "settled_at"
         ],
         "type": "object"
       },
@@ -19134,7 +19267,8 @@
             "description": "Conflict",
             "x-error-codes": [
               "conflict",
-              "identity_conflict"
+              "identity_conflict",
+              "replay_below_floor"
             ]
           },
           "413": {
@@ -19196,6 +19330,138 @@
           }
         ],
         "summary": "Atomically commit a sealed record (idempotent per identity)",
+        "tags": [
+          "producer"
+        ],
+        "x-sentry-roles": [
+          "producer"
+        ]
+      }
+    },
+    "/v1/producer/settlements": {
+      "post": {
+        "operationId": "settleEpoch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProducerSettlement"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettlementReceipt"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request",
+              "schema_violation"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role"
+            ]
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict",
+            "x-error-codes": [
+              "conflict",
+              "idempotency_conflict"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Settle an epoch's terminal prefix: every sequence up to settled_through committed or declared absent, verified against the platform's commits (E03 #1257)",
         "tags": [
           "producer"
         ],
@@ -20401,6 +20667,139 @@
           }
         ],
         "summary": "Commit up to 500 sealed sensor records with a durable receipt or a reason per record",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "sensor"
+        ]
+      }
+    },
+    "/v1/sensor-producer/settlements": {
+      "post": {
+        "operationId": "settleSensorEpoch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProducerSettlement"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettlementReceipt"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request",
+              "schema_violation"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role",
+              "sensor_scope_violation"
+            ]
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict",
+            "x-error-codes": [
+              "conflict",
+              "idempotency_conflict"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Settle a sensor epoch's terminal prefix (E03 #1257)",
         "tags": [
           "public"
         ],

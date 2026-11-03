@@ -158,6 +158,9 @@ type ProducerEpoch struct {
 	CommittedCount uint64     `json:"committed_records"`
 	LastCommitAt   *time.Time `json:"last_commit_at,omitempty"`
 	Current        bool       `json:"current"`
+	// ReplayFloor (E03 #1257) is the epoch's verified settled prefix,
+	// absent until its producer settles it (ProducerSettlement).
+	ReplayFloor uint64 `json:"replay_floor,omitempty"`
 }
 
 // ProducerState lists a producer's epochs for outbox reconciliation.
@@ -165,6 +168,10 @@ type ProducerState struct {
 	Producer string          `json:"producer" schema:"maxLength=64"`
 	Target   string          `json:"target" schema:"maxLength=64"`
 	Epochs   []ProducerEpoch `json:"epochs" schema:"maxItems=64"`
+	// RestoreIncarnation (E03 #1257) names the platform's recovery
+	// history (the restore ID of its latest restore, absent before any): a
+	// settlement must name it.
+	RestoreIncarnation string `json:"restore_incarnation,omitempty" schema:"maxLength=64"`
 }
 
 // BlobReceipt acknowledges a verified, staged blob upload.

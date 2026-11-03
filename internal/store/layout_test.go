@@ -40,8 +40,20 @@ func commitSensor(t *testing.T, s *Store, seq uint64) string {
 	if _, err := s.RegisterEpoch(layoutSensor, layoutEpoch); err != nil {
 		t.Fatal(err)
 	}
+	res, err := s.CommitSensorRecords(layoutSensor, []*contract.SensorRecord{layoutSensorRecord(seq)}, nil)
+	if err != nil || res[0].Err != nil {
+		t.Fatalf("sensor commit: %v %v", err, res)
+	}
+	return res[0].Receipt.EvidenceID
+}
+
+// layoutSensorRecord is the layout test producer's sensor exec record at
+// seq.
+func layoutSensorRecord(seq uint64) *contract.SensorRecord {
+	cluster := contract.ClusterIncarnation(strings.Repeat("c", 64), "9d2643e6-2801-41b6-815c-f53dc14edde8")
+	const node = "2e98199c-4708-415c-bb8f-fd7322eb5a14"
 	now := time.Date(2026, 11, 2, 9, 0, 0, int(seq), time.UTC)
-	rec := &contract.SensorRecord{Format: contract.FormatSensorRecord, Kind: contract.SensorProcessExec,
+	return &contract.SensorRecord{Format: contract.FormatSensorRecord, Kind: contract.SensorProcessExec,
 		Identity:     contract.EvidenceIdentity{Installation: testInstallation, Target: layoutSensor.Target, Producer: layoutSensor.Producer, Epoch: layoutEpoch, Sequence: seq},
 		Source:       contract.SensorSourceInfo{Collector: "tetragon", CollectorVersion: "v1.7.1", PolicyRevision: strings.Repeat("a", 64), NativeID: "n"},
 		Scope:        contract.SensorScope{Cluster: cluster, NodeUID: node},
@@ -49,11 +61,6 @@ func commitSensor(t *testing.T, s *Store, seq uint64) string {
 		Times:        contract.SensorTimes{OccurredAt: &now, OccurredClock: contract.ClockNodeRealtime, ObservedAt: now, SealedAt: now},
 		Completeness: contract.Completeness{Status: contract.CompletenessComplete},
 		Exec:         &contract.ProcessExec{Process: contract.ProcessRef{ExecID: "e", PID: 1, Binary: "/bin/true"}, Acquisition: contract.AcquireKernelEvent, Argv: []byte("x"), ArgvForm: contract.ArgvJoinedLossy}}
-	res, err := s.CommitSensorRecords(layoutSensor, []*contract.SensorRecord{rec}, nil)
-	if err != nil || res[0].Err != nil {
-		t.Fatalf("sensor commit: %v %v", err, res)
-	}
-	return res[0].Receipt.EvidenceID
 }
 
 // rawRow returns a record's catalog row as stored.

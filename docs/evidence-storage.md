@@ -75,6 +75,33 @@ delivered inside batches are stored sealed in the catalog instead (see
    is `identity_conflict`. Comparisons use keyed MACs, so no plaintext digest
    is written to the catalog even transiently.
 
+   This holds while the record's row keeps its digest MAC: after raw expiry
+   alone it does. A completed tombstone (raw and derived expiry done) keeps
+   none, so any resend of it is `identity_conflict`.
+4. **Replay fence** (E03 #1257, [metadata lifecycle](metadata-lifecycle.md)
+   sections 2.4 and 2.5): a producer may settle an epoch through
+   `POST /v1/producer/settlements` (or `/v1/sensor-producer/settlements`).
+   It declares that every sequence up to `settled_through` is committed or,
+   in its absent intervals, will never be sent. The platform checks every
+   sequence of the newly settled span:
+   - a committed sequence has its row (the ID its identity derives,
+     tombstones included);
+   - a declared-absent sequence has none;
+   - anything else is refused, since it may still be pending.
+
+   The settlement must name the platform's current restore incarnation and
+   never moves backwards, and a retry is answered with the same receipt.
+   The floor is kept in the epoch's row and absent intervals in
+   `settled_absent`, and each settlement is audited. A later record at or
+   below the floor that has no row is refused as `replay_below_floor`, with
+   the versioned detail `history_format: drost.sentry.terminal-history.v1`,
+   and never committed. Epochs never settled behave as before.
+
+   Tests: `TestSettlementFencesOnlyItsVerifiedPrefix`,
+   `TestSettlementScopeIncarnationAndHistory`, `TestSensorSettlementFences`,
+   `TestReplayFloorRewindsWithItsRestore` (both backends) and
+   `TestSettlementThroughTheProducerAPI`.
+
 The catalog stores no URI, header, query or body content and no plaintext
 body digest. `TestSeededSecretsStayOutOfStateFiles` seeds markers in the
 URI, an `Authorization` header and bodies, then scans every file in the state

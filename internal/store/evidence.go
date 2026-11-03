@@ -115,12 +115,16 @@ func (s *Store) RegisterEpoch(b ProducerBinding, epoch string) (contract.Produce
 	}
 	var out contract.ProducerEpoch
 	err := s.Update(func(tx *Tx) error {
-		if found, err := tx.Get(bucketEpochs, epochKey(b, epoch), &out); err != nil || found {
+		// An epoch registered before (settled or not) is returned as it
+		// is: its history is never begun again.
+		var existing epochEntry
+		if found, err := tx.Get(bucketEpochs, epochKey(b, epoch), &existing); err != nil || found {
+			out = existing.public()
 			return err
 		}
 		ordinal := 0
 		err := tx.ForEach(bucketEpochs, b.key()+"\x00", "", func(k string, raw []byte) error {
-			var e contract.ProducerEpoch
+			var e epochEntry
 			if err := json.Unmarshal(raw, &e); err != nil {
 				return err
 			}
@@ -137,21 +141,21 @@ func (s *Store) RegisterEpoch(b ProducerBinding, epoch string) (contract.Produce
 			return err
 		}
 		out = contract.ProducerEpoch{Producer: b.Producer, Target: b.Target, Epoch: epoch, Ordinal: ordinal + 1, RegisteredAt: s.clock(), Current: true}
-		return tx.Put(bucketEpochs, epochKey(b, epoch), out)
+		return tx.Put(bucketEpochs, epochKey(b, epoch), epochEntry{ProducerEpoch: out})
 	})
 	return out, err
 }
 
 // ProducerState lists the producer's epochs with committed sequence stats.
 func (s *Store) ProducerState(b ProducerBinding) (contract.ProducerState, error) {
-	state := contract.ProducerState{Producer: b.Producer, Target: b.Target, Epochs: []contract.ProducerEpoch{}}
+	state := contract.ProducerState{Producer: b.Producer, Target: b.Target, Epochs: []contract.ProducerEpoch{}, RestoreIncarnation: s.Incarnation()}
 	err := s.View(func(tx *Tx) error {
 		return tx.ForEach(bucketEpochs, b.key()+"\x00", "", func(_ string, raw []byte) error {
-			var e contract.ProducerEpoch
+			var e epochEntry
 			if err := json.Unmarshal(raw, &e); err != nil {
 				return err
 			}
-			state.Epochs = append(state.Epochs, e)
+			state.Epochs = append(state.Epochs, e.public())
 			return nil
 		})
 	})
@@ -480,7 +484,7 @@ func (t *Tx) commitRecord(b ProducerBinding, rec *contract.ProducerRecord, proje
 	s, tx := t.s, t
 	var receipt contract.RecordReceipt
 	err := func() error {
-		var epoch contract.ProducerEpoch
+		var epoch epochEntry
 		if found, err := tx.Get(bucketEpochs, epochKey(b, rec.Identity.Epoch), &epoch); err != nil {
 			return err
 		} else if !found {
@@ -489,6 +493,8 @@ func (t *Tx) commitRecord(b ProducerBinding, rec *contract.ProducerRecord, proje
 		var existing recordEntry
 		if found, err := tx.Get(bucketRecords, evidenceID, &existing); err != nil {
 			return err
+		} else if !found && epoch.Replay.fences(rec.Identity.Sequence) {
+			return epoch.Replay.belowFloor(s.Incarnation())
 		} else if found {
 			if existing.DigestMAC != digestMAC {
 				return contract.Errorf(contract.ErrIdentityConflict, "a different record was already committed for this identity")
@@ -1198,11 +1204,11 @@ func (s *Store) AllProducerEpochs() ([]contract.ProducerEpoch, error) {
 	var out []contract.ProducerEpoch
 	err := s.View(func(tx *Tx) error {
 		return tx.ForEach(bucketEpochs, "", "", func(_ string, raw []byte) error {
-			var e contract.ProducerEpoch
+			var e epochEntry
 			if err := json.Unmarshal(raw, &e); err != nil {
 				return err
 			}
-			out = append(out, e)
+			out = append(out, e.public())
 			return nil
 		})
 	})
