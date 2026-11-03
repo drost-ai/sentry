@@ -127,6 +127,11 @@ func (c *Config) Validate() error {
 		if err := c.Metadata.Validate(); err != nil {
 			return err
 		}
+		j := c.Metadata.Journal
+		if j.HardCapBytes > 0 && j.RetainBytes == 0 && j.RetainSeconds == 0 && c.JournalRetention == 0 {
+			return errors.New("journal admission cap requires a count, age or byte horizon")
+		}
+
 	}
 	if c.Format != ConfigFormat {
 		return fmt.Errorf("platform config format must be %s", ConfigFormat)

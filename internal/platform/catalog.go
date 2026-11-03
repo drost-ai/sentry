@@ -104,7 +104,11 @@ func OpenStore(cfg *Config, logger *slog.Logger) (*store.Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	st, err := store.Open(store.Options{Dir: cfg.Path(cfg.StateDir), KeyFile: cfg.Path(cfg.KeyFile), Installation: cfg.Installation, JournalRetention: cfg.JournalRetention,
+	journal := store.JournalLimits{}
+	if cfg.Metadata != nil {
+		journal = cfg.Metadata.Journal
+	}
+	st, err := store.Open(store.Options{Dir: cfg.Path(cfg.StateDir), KeyFile: cfg.Path(cfg.KeyFile), Installation: cfg.Installation, JournalRetention: cfg.JournalRetention, JournalLimits: journal,
 		ProtectedConsumers: protectedConsumers, Catalog: db, Clock: cfg.Clock})
 	if err != nil && db != nil {
 		db.Close()

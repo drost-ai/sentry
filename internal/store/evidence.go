@@ -396,7 +396,7 @@ func (s *Store) CommitRecords(b ProducerBinding, recs []*contract.ProducerRecord
 			receipt, err := tx.commitRecord(b, rec, project, preps[i].evidenceID, preps[i].canonical, preps[i].digestMAC)
 			if err != nil {
 				var apiErr *contract.APIError
-				if errors.As(err, &apiErr) && tx.err == nil {
+				if errors.As(err, &apiErr) && tx.err == nil && !retryableJournalError(err) {
 					tx.RollbackTo(sp)
 					results[i].Err = err
 					continue
@@ -505,6 +505,9 @@ func (t *Tx) commitRecord(b ProducerBinding, rec *contract.ProducerRecord, proje
 			}
 			receipt = contract.RecordReceipt{EvidenceID: evidenceID, JournalSeq: existing.JournalSeq, LocalDurableAt: existing.LocalDurableAt, Archive: archive, Duplicate: true, Domain: s.DurabilityDomain()}
 			return nil
+		}
+		if err := tx.checkJournalAdmission(0); err != nil {
+			return err
 		}
 		referenced := map[string]bool{}
 		var blobs []committedBlob

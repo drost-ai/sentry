@@ -113,6 +113,9 @@ func ValidateMetadata(tx *store.Tx, limit int) ([]store.Problem, error) {
 }
 
 func CheckMetadata(tx *store.Tx) error {
+	if err := tx.ValidateJournalAccounting(); err != nil {
+		return err
+	}
 	problems, err := ValidateMetadata(tx, 64)
 	if err != nil {
 		return err

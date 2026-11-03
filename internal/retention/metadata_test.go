@@ -417,3 +417,25 @@ func TestMetadataValidationRejectsCorruptReceiptsAndBackup(t *testing.T) {
 		t.Fatal("failed backup left a usable directory")
 	}
 }
+
+func TestRetentionKeepsInputUntilProtectedConsumerPassesIt(t *testing.T) {
+	e := newEnv(t)
+	id := e.commitInline("/pending-consumer", []byte("input"))
+	e.archiveAll()
+	e.protected = []string{"detector"}
+	e.reopen()
+	e.apply(e.spec(time.Hour, time.Hour))
+	e.advance(2 * time.Hour)
+	e.run()
+	if err := e.readErr(id); err != nil {
+		t.Fatalf("pending processing input expired: %v", err)
+	}
+	if err := e.st.Update(func(tx *store.Tx) error { head, _ := tx.Head(); return tx.SetCheckpoint("detector", head) }); err != nil {
+		t.Fatal(err)
+	}
+	e.advance(time.Minute)
+	e.run()
+	if err := e.readErr(id); err == nil {
+		t.Fatal("retention did not resume after consumer progress")
+	}
+}

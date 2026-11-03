@@ -642,3 +642,67 @@ The `catalog_metadata` health component reports committed progress and
 failures. Maintenance uses bounded transactions and adapts its batch to a
 50 ms target, including backend elapsed time for pacing. Storage I/O can
 exceed that target; it is not a real-time deadline or a throughput guarantee.
+
+
+## 12. Journal horizons and producer backpressure (schema 6)
+
+The optional journal settings in section 2.3 are implemented. Count, age
+and serialized-value byte horizons select a requested contiguous floor;
+the lowest registered consumer checkpoint still caps it. With age or byte
+limits enabled, a background worker advances that floor in bounded steps,
+including when no new events arrive. Count-only installations retain the
+existing bounded append-time pruning. No horizon is enabled by default.
+
+The byte counter and recorded-time index are established incrementally
+for an existing journal. The cursor and count survive restart and backup.
+New control events are counted during conversion. When an admission cap
+is configured, ordinary evidence delivery receives a retryable 503 until
+accounting is ready, or when its next event cannot fit in the producer
+budget. An exact duplicate keeps its original receipt. A refused batch
+commits nothing; gateways and sensors keep their encrypted outboxes and
+reduce their batch size after a capacity refusal. A single event that
+cannot fit still waits for operator capacity/configuration repair; it is
+never acknowledged as durable or turned into a permanent loss.
+
+`metadata.journal.control_reserve_bytes` reserves space below the admission
+cap (default: the smaller of one eighth of the cap and 1 MiB). Controls,
+expiry and recovery can continue beyond that reserve. Consequently
+`hard_cap_bytes` is a **producer admission ceiling**, not an absolute disk
+bound. Existing pinned journals and essential control traffic can exceed
+it; health reports this as protected overage. The serialized-value count
+excludes keys, indexes, WAL, freelists and physical database overhead.
+
+Health reports the accounting state, retained value bytes, horizons,
+reserve, producer budget, overage, oldest retained event, and protected
+consumer lag by age. Accounting/read failures and active pressure degrade
+health. `consumer_lag_degraded_seconds` and `gap_alert_seconds` configure
+the age alert and gap cooldown; an omitted gap cooldown remains 24 hours.
+
+Evidence retention also keeps the input of an unfinished protected
+consumer (`consumer_pending`). This can extend the configured raw/derived
+lifetime until processing finishes. If a legacy record was already
+expired by an earlier build, the detector records an explicit
+`journal.consumer_input_gap` audit entry and its gap state in the same
+transaction as checkpoint progress. Missing or corrupt input without a
+known expiry remains an error; it is not silently skipped.
+
+Logical schema 6 fences older writers that do not maintain the journal
+counter/index. Snapshot validation checks their integrity, including a
+partially converted journal. Deployment settings live in the lightweight
+`metadataconfig` package so drostctl does not link platform storage or AWS
+SDK code merely to validate a profile.
+
+This implementation supplies no production preset or Q-01 throughput
+claim. Repeated history-cycle, footprint and sustained-load measurements
+remain required. Settlement-key history, security audit history, archive
+resources and protected references must be reported separately; this
+journal limit does not bound them.
+
+Admission pressure also requests enough room for the refused event when
+the journal is just below its soft byte horizon; it still cannot pass a
+protected checkpoint. This can shorten external replay history below a
+soft age/size target. An event larger than the entire producer budget
+requires an operator capacity change instead. Health exposes a refusal
+for one minute even if the journal is below its byte cap. This pressure
+signal is process-local; a queued producer's retry re-establishes it after
+restart. It is not a durability receipt or a permanent loss record.

@@ -196,6 +196,11 @@ func (t *Tx) ValidateIndexes(limit int) ([]Problem, error) {
 	if len(out) >= limit {
 		return out, nil
 	}
+	if err := t.ValidateJournalAccounting(); err != nil {
+		if err := add(Problem{"journal_accounting", "journal", err.Error(), "restore consistent journal accounting or rebuild it under an explicit recovery plan"}); err == ErrStop {
+			return out, nil
+		}
+	}
 	// Journal continuity: every sequence from floor+1 to head exists, and
 	// checkpoints never pass the head.
 	head, floor := t.Head()

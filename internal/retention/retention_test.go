@@ -41,29 +41,31 @@ const inst = "ret-test"
 // env is a store with an archive over the S3 protocol fixture and a
 // retention service, on a controllable clock.
 type env struct {
-	t       *testing.T
-	dir     string
-	keyFile string
-	dsn     string
-	st      *store.Store
-	ing     *ingest.Service
-	ar      *archive.Archiver
-	ret     *retention.Service
-	arch    *retention.Archive
-	writer  objstore.Store
-	reader  objstore.Store
-	deleter objstore.Store
-	foreign objstore.Store
-	kp      keys.Provider
-	control *fixture.Control
-	clock   *time.Time
-	mu      *sync.Mutex
-	seq     uint64
-	binding store.ProducerBinding
-	epoch   string
-	admin   contract.Principal
-	custody contract.Principal
-	scope   contract.RetentionScope
+	t         *testing.T
+	dir       string
+	keyFile   string
+	dsn       string
+	st        *store.Store
+	ing       *ingest.Service
+	ar        *archive.Archiver
+	ret       *retention.Service
+	arch      *retention.Archive
+	writer    objstore.Store
+	reader    objstore.Store
+	deleter   objstore.Store
+	foreign   objstore.Store
+	kp        keys.Provider
+	control   *fixture.Control
+	clock     *time.Time
+	mu        *sync.Mutex
+	seq       uint64
+	binding   store.ProducerBinding
+	epoch     string
+	protected []string
+	journal   store.JournalLimits
+	admin     contract.Principal
+	custody   contract.Principal
+	scope     contract.RetentionScope
 }
 
 func newEnv(t *testing.T) *env {
@@ -138,12 +140,17 @@ func (e *env) open() {
 		}
 		db = b
 	}
-	st, err := store.Open(store.Options{Dir: e.dir, KeyFile: e.keyFile, Installation: inst, Catalog: db, Clock: e.now})
+	st, err := store.Open(store.Options{Dir: e.dir, KeyFile: e.keyFile, Installation: inst, Catalog: db, Clock: e.now, ProtectedConsumers: e.protected, JournalLimits: e.journal})
 	if err != nil {
 		e.t.Fatal(err)
 	}
 	e.st = st
-	e.t.Cleanup(func() { e.st.Close() })
+	e.t.Cleanup(func() {
+		if e.st != nil {
+			e.st.Close()
+			e.st = nil
+		}
+	})
 	ar, err := archive.New(st, archive.Config{SegmentMaxAge: time.Minute, StagingDir: filepath.Join(e.dir, "archive-staging")}, e.writer, e.reader, e.kp, nil)
 	if err != nil {
 		e.t.Fatal(err)

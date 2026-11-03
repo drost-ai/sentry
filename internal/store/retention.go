@@ -231,7 +231,7 @@ func (t *Tx) ExpireDerived(evidenceID, reason string) error {
 	}
 	now := t.s.clock()
 	t.expiredDerived++
-	tomb := recordEntry{EvidenceID: entry.EvidenceID, Format: entry.Format, Identity: entry.Identity, Target: entry.Target, Kind: entry.Kind, ObservedAt: entry.ObservedAt,
+	tomb := recordEntry{EvidenceID: entry.EvidenceID, Format: entry.Format, Identity: entry.Identity, JournalSeq: entry.JournalSeq, Target: entry.Target, Kind: entry.Kind, ObservedAt: entry.ObservedAt,
 		ExpiredAt: entry.ExpiredAt, DerivedExpiredAt: &now, ExpiryReason: reason}
 	return t.Put(bucketRecords, evidenceID, tomb)
 }

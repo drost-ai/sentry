@@ -319,6 +319,30 @@ func journalHealth(js store.JournalState, now time.Time) contract.ComponentHealt
 		horizon = fmt.Sprintf("keeps %d events", js.Retention)
 	}
 	detail := fmt.Sprintf("head %d, floor %d (%s)", js.Head, js.Floor, horizon)
+	if js.AccountingEnabled {
+		detail += fmt.Sprintf("; %d journal value bytes, age limit %ds, byte limit %d", js.ValueBytes, js.RetainSeconds, js.RetainBytes)
+		if !js.AccountingComplete {
+			h.Status = "degraded"
+			detail += "; accounting migration in progress"
+		}
+		if js.AccountingComplete && ((js.RetainBytes > 0 && js.ValueBytes > uint64(js.RetainBytes)) || (js.RetainSeconds > 0 && js.OldestRetainedAt != nil && js.OldestRetainedAt.Before(now.Add(-time.Duration(js.RetainSeconds)*time.Second)))) {
+			h.Status = "degraded"
+			detail += "; history retained beyond limits while protected consumers catch up"
+		}
+		if js.RecentAdmissionRefusal {
+			h.Status = "degraded"
+			detail += fmt.Sprintf("; recent journal refusal (%d event bytes, producer budget %d)", js.RefusedEventBytes, js.ProducerBudgetBytes)
+		}
+		if js.AdmissionPaused {
+			h.Status = "degraded"
+			detail += "; producer admission paused: recover the protected consumer or review capacity/horizons"
+		}
+		if js.ProtectedOverage > 0 {
+			h.Status = "degraded"
+			detail += fmt.Sprintf("; %d protected journal bytes above the admission cap", js.ProtectedOverage)
+		}
+	}
+
 	if js.HeldBack > 0 {
 		detail += fmt.Sprintf(", pruning %d events behind", js.HeldBack)
 		if js.HeldBack > js.Retention {
@@ -327,9 +351,20 @@ func journalHealth(js store.JournalState, now time.Time) contract.ComponentHealt
 	}
 	for _, c := range js.Consumers {
 		detail += fmt.Sprintf("; %s at %d", c.Name, c.Checkpoint)
+		if js.LagDegradedAfter > 0 && c.LagAge > js.LagDegradedAfter {
+			h.Status = "degraded"
+			detail += fmt.Sprintf(" (lag %s)", c.LagAge.Round(time.Second))
+		}
 		if g := c.LastGap; g != nil {
 			detail += fmt.Sprintf(", skipped %d-%d at %s", g.From+1, g.To, g.RecordedAt.UTC().Format(time.RFC3339))
-			if now.Sub(g.RecordedAt) < gapDegradedFor {
+			if g.Reason != "" {
+				detail += " (" + g.Reason + ")"
+			}
+			period := js.GapAlertFor
+			if period == 0 {
+				period = gapDegradedFor
+			}
+			if now.Sub(g.RecordedAt) < period {
 				h.Status = "degraded"
 			}
 		}
@@ -352,6 +387,8 @@ func (p *Platform) health(targets []string, all bool) []contract.ComponentHealth
 	out = append(out, det)
 	if js, err := p.Store.JournalState(); err == nil {
 		out = append(out, journalHealth(js, now))
+	} else {
+		out = append(out, contract.ComponentHealth{Component: "journal", Status: "degraded", Detail: "journal state could not be read"})
 	}
 	if p.Archive == nil {
 		out = append(out, contract.ComponentHealth{Component: "archive", Status: "unavailable", Detail: "no archive in this profile; evidence is local_only"})

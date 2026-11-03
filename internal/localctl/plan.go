@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/drost-ai/sentry/internal/credential"
-	"github.com/drost-ai/sentry/internal/retention"
+	"github.com/drost-ai/sentry/internal/metadataconfig"
 	"github.com/drost-ai/sentry/internal/seal"
 )
 
@@ -185,14 +185,14 @@ type PlannedProcess struct {
 // target configuration) is reconciled through the admin API at start and is
 // listed for review.
 type Plan struct {
-	Metadata      *retention.MetadataConfig `json:"metadata,omitempty"`
-	Format        string                    `json:"format"`
-	Installation  string                    `json:"installation"`
-	Mode          string                    `json:"mode"`
-	Profile       string                    `json:"profile"`
-	ProfileDigest string                    `json:"profile_digest"`
-	Binaries      map[string]string         `json:"binaries"`
-	Artifacts     map[string]string         `json:"artifacts,omitempty"`
+	Metadata      *metadataconfig.Config `json:"metadata,omitempty"`
+	Format        string                 `json:"format"`
+	Installation  string                 `json:"installation"`
+	Mode          string                 `json:"mode"`
+	Profile       string                 `json:"profile"`
+	ProfileDigest string                 `json:"profile_digest"`
+	Binaries      map[string]string      `json:"binaries"`
+	Artifacts     map[string]string      `json:"artifacts,omitempty"`
 	// ComposeManifest is the generated manifest start runs, verbatim, so
 	// the reviewed plan shows every service, privilege, mount and port.
 	ComposeManifest json.RawMessage `json:"compose_manifest,omitempty"`

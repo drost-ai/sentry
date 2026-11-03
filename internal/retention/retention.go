@@ -424,6 +424,11 @@ func (s *Service) blockerFor(tx *store.Tx, evidenceID, phase string) (string, er
 
 // blockerIn is blockerFor with a pass's protections (nil: each looked up).
 func (s *Service) blockerIn(tx *store.Tx, p *protections, evidenceID, phase string) (string, error) {
+	if pending, err := tx.PendingConsumer(evidenceID); err != nil {
+		return "", err
+	} else if pending {
+		return "consumer_pending", nil
+	}
 	if phase == KindDerived && tx.GetRaw(bucketMarks, evidenceID) != nil {
 		return "preserved", nil
 	}

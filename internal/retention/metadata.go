@@ -78,7 +78,7 @@ func NewMetadata(st *store.Store, cfg MetadataConfig, refs []ReferenceIndexer, l
 		}
 		seen[r.Name] = true
 	}
-	if cfg.enabled() && (!seen["actions"] || !seen["assessments"]) {
+	if cfg.Enabled() && (!seen["actions"] || !seen["assessments"]) {
 		return nil, errors.New("metadata compaction requires action and assessment reference indexers")
 	}
 	return &Metadata{st: st, cfg: cfg, refs: refs, log: log, batch: 256}, nil
@@ -86,7 +86,7 @@ func NewMetadata(st *store.Store, cfg MetadataConfig, refs []ReferenceIndexer, l
 func (m *Metadata) Config() MetadataConfig { return m.cfg }
 
 func (m *Metadata) Run(ctx context.Context) {
-	if !m.cfg.enabled() {
+	if !m.cfg.Enabled() {
 		return
 	}
 	timer := time.NewTimer(0)
@@ -112,7 +112,7 @@ func (m *Metadata) Run(ctx context.Context) {
 func (m *Metadata) Step() (MetadataStats, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if !m.cfg.enabled() {
+	if !m.cfg.Enabled() {
 		return m.Stats()
 	}
 	var out MetadataStats
@@ -123,39 +123,46 @@ func (m *Metadata) Step() (MetadataStats, error) {
 		if _, err := tx.Get(metadataState, "stats", &out); err != nil {
 			return err
 		}
-		ready, err := m.indexReferences(tx)
-		if err != nil {
+		if err := tx.MaintainJournal(m.batch); err != nil {
 			return err
 		}
-		if ready {
-			ready, err = m.indexLegacyOutcomes(tx)
+		ready := true
+		if m.cfg.CompactionEnabled() {
+			var err error
+			ready, err = m.indexReferences(tx)
 			if err != nil {
 				return err
 			}
-		}
-		if ready {
-			scanned, recovered, err := tx.BackfillMetadataIdentities(m.batch)
-			if err != nil {
-				return err
-			}
-			out.IdentityScanned += scanned
-			out.IdentityRecovered += recovered
-			if m.cfg.Outcomes.LookupSeconds > 0 {
-				if err := m.compactOutcomes(tx, &out); err != nil {
+			if ready {
+				ready, err = m.indexLegacyOutcomes(tx)
+				if err != nil {
 					return err
 				}
 			}
-			if m.cfg.Tombstones.LookupSeconds > 0 {
-				if err := m.compactTombstones(tx, &out); err != nil {
+			if ready {
+				scanned, recovered, err := tx.BackfillMetadataIdentities(m.batch)
+				if err != nil {
 					return err
 				}
-			}
-			if m.cfg.Outcomes.ReceiptRetainSeconds > 0 {
-				if err := m.expireReceipts(tx, &out); err != nil {
-					return err
+				out.IdentityScanned += scanned
+				out.IdentityRecovered += recovered
+				if m.cfg.Outcomes.LookupSeconds > 0 {
+					if err := m.compactOutcomes(tx, &out); err != nil {
+						return err
+					}
 				}
-			}
+				if m.cfg.Tombstones.LookupSeconds > 0 {
+					if err := m.compactTombstones(tx, &out); err != nil {
+						return err
+					}
+				}
+				if m.cfg.Outcomes.ReceiptRetainSeconds > 0 {
+					if err := m.expireReceipts(tx, &out); err != nil {
+						return err
+					}
+				}
 
+			}
 		}
 		readyState = ready
 		out.LastPass = m.st.Now()
@@ -427,6 +434,9 @@ func (m *Metadata) compactOutcomes(tx *store.Tx, stats *MetadataStats) error {
 }
 
 func metadataProtected(tx *store.Tx, p *protections, id string) (bool, error) {
+	if pending, err := tx.PendingConsumer(id); err != nil || pending {
+		return pending, err
+	}
 	if tx.GetRaw(bucketMarks, id) != nil {
 		return true, nil
 	}
@@ -578,7 +588,7 @@ func (m *Metadata) Horizon() (time.Time, bool) {
 }
 func (m *Metadata) Health() contract.ComponentHealth {
 	h := contract.ComponentHealth{Component: "catalog_metadata", Status: "ok"}
-	if !m.cfg.enabled() {
+	if !m.cfg.Enabled() {
 		h.Detail = "metadata cleanup disabled; history is retained"
 		return h
 	}

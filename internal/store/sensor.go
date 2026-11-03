@@ -291,7 +291,7 @@ func (s *Store) CommitSensorRecords(b ProducerBinding, recs []*contract.SensorRe
 			receipt, err := tx.commitSensorRecord(b, rec, hooks, preps[i])
 			if err != nil {
 				var apiErr *contract.APIError
-				if errors.As(err, &apiErr) && tx.err == nil {
+				if errors.As(err, &apiErr) && tx.err == nil && !retryableJournalError(err) {
 					tx.RollbackTo(sp)
 					results[i].Err = err
 					continue
@@ -371,6 +371,9 @@ func (t *Tx) commitSensorRecord(b ProducerBinding, rec *contract.SensorRecord, h
 			archive = obs.Durability.Archive
 		}
 		return contract.RecordReceipt{EvidenceID: p.evidenceID, JournalSeq: existing.JournalSeq, LocalDurableAt: existing.LocalDurableAt, Archive: archive, Duplicate: true, Domain: s.DurabilityDomain()}, nil
+	}
+	if err := t.checkJournalAdmission(0); err != nil {
+		return receipt, err
 	}
 	envelope, err := seal.SealBytes(s.key, envelopeContext(p.evidenceID), p.canonical)
 	if err != nil {

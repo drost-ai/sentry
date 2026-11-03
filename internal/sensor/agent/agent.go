@@ -609,13 +609,14 @@ func (a *Agent) fanOut(ctx context.Context) {
 // durable receipts.
 func (a *Agent) deliver(ctx context.Context, t *target) {
 	backoff := 200 * time.Millisecond
+	batchLimit := contract.MaxSensorBatchRecords
 	for ctx.Err() == nil {
 		// Up to the platform's batch bounds (500 records, 16 MiB with
 		// framing), one acknowledged batch at a time in sequence order.
 		// After an outage the drain is bounded by the platform's commit
 		// cost per record, not by the batch size (KS-15: 200- and
 		// 500-record batches drained at the same rate).
-		pending, err := a.sp.PendingWindow(t.cfg.Target, contract.MaxSensorBatchRecords, 12<<20)
+		pending, err := a.sp.PendingWindow(t.cfg.Target, batchLimit, 12<<20)
 		if err != nil {
 			a.log.Error("sensor spool read failed", "target", t.cfg.Target, "error", err.Error())
 		}
@@ -637,6 +638,9 @@ func (a *Agent) deliver(ctx context.Context, t *target) {
 		}
 		var receipt contract.ProducerBatchReceipt
 		if err := t.client.Load().Do(ctx, "POST", "/v1/sensor-producer/record-batches", batch, &receipt); err != nil {
+			if apiclient.JournalCapacity(err) {
+				batchLimit = max(1, len(pending)/2)
+			}
 			if refusedCredential(err) {
 				a.reenroll(ctx)
 			}
@@ -650,6 +654,7 @@ func (a *Agent) deliver(ctx context.Context, t *target) {
 			continue
 		}
 		backoff = 200 * time.Millisecond
+		batchLimit = min(contract.MaxSensorBatchRecords, batchLimit+1)
 		var done []uint64
 		var rejected []uint64
 		reason := ""

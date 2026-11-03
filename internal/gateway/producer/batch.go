@@ -118,6 +118,7 @@ func retryableRejection(e *contract.RecordError) (reregister, restage bool) {
 // delivery).
 func (p *Producer) runBatched(ctx context.Context) bool {
 	cfg := p.Config.withDefaults()
+	batchLimit := cfg.MaxBatchRecords
 	// Retiring delivered records (a spool transaction and the removal of
 	// their part files) runs beside the delivery loop, so the next batch
 	// is not held behind it. A record is retired only after its durable
@@ -246,7 +247,7 @@ func (p *Producer) runBatched(ctx context.Context) bool {
 			}
 			batch = append(batch, e)
 			size += cost
-			if len(batch) == cfg.MaxBatchRecords {
+			if len(batch) == batchLimit {
 				break
 			}
 		}
@@ -332,6 +333,9 @@ func (p *Producer) runBatched(ctx context.Context) bool {
 				e.inBatch = false
 			}
 			if c.err != nil {
+				if apiclient.JournalCapacity(c.err) {
+					batchLimit = max(1, len(c.batch)/2)
+				}
 				if apiclient.Code(c.err) == contract.ErrCapabilityUnavailable || (!apiclient.Retryable(c.err) && apiclient.Code(c.err) == contract.ErrNotFound) {
 					p.log.Warn("platform no longer accepts record batches; delivering one record at a time")
 					for inflight > 0 {
@@ -350,6 +354,7 @@ func (p *Producer) runBatched(ctx context.Context) bool {
 				continue
 			}
 			backoff = 100 * time.Millisecond
+			batchLimit = min(cfg.MaxBatchRecords, batchLimit+1)
 			p.Stats.Connected.Store(true)
 			p.Stats.Batches.Add(1)
 			if n := int64(len(c.batch)); n > p.Stats.MaxBatch.Load() {

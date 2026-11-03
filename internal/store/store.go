@@ -75,7 +75,8 @@ const (
 // binary of version 2 refuses a version-3 catalog. Version 4 fences writers
 // that do not enforce producer replay floors and settlement key history.
 // Version 5 retains terminal producer identity and metadata reference indexes.
-const SchemaVersion = 5
+// Version 6 fences writers that do not maintain bounded journal accounting.
+const SchemaVersion = 6
 
 // Options configure Open.
 type Options struct {
@@ -88,6 +89,7 @@ type Options struct {
 	Installation     string
 	Clock            func() time.Time
 	JournalRetention uint64 // 0 keeps every event
+	JournalLimits    JournalLimits
 	// ProtectedConsumers name the checkpoints the journal floor never
 	// passes: pruning stops at the lowest of them (a consumer with no
 	// checkpoint yet holds everything). docs/metadata-lifecycle.md
@@ -125,21 +127,23 @@ type Store struct {
 	// backend: point reads, batched reads and scans; backendWrites the keys
 	// and counters committed write transactions changed, and writerNanos
 	// how long they held the writer (capacity diagnostics).
-	commits       atomic.Uint64
-	views         atomic.Uint64
-	backendReads  atomic.Uint64
-	backendWrites atomic.Uint64
-	writerNanos   atomic.Int64
-	db            catalog.Backend
-	dir           string
-	key           *seal.Key
-	mac           []byte
-	inst          string
-	clock         func() time.Time
-	retention     uint64
-	protected     []string
-	faults        *Faults
-	recovery      RecoveryReport
+	commits        atomic.Uint64
+	views          atomic.Uint64
+	backendReads   atomic.Uint64
+	backendWrites  atomic.Uint64
+	writerNanos    atomic.Int64
+	db             catalog.Backend
+	dir            string
+	key            *seal.Key
+	mac            []byte
+	inst           string
+	clock          func() time.Time
+	retention      uint64
+	journal        JournalLimits
+	journalRefusal atomic.Pointer[journalAdmissionRefusal]
+	protected      []string
+	faults         *Faults
+	recovery       RecoveryReport
 
 	notifyMu sync.Mutex
 	notifyCh chan struct{}
@@ -168,6 +172,12 @@ var ErrLocked = catalog.ErrLocked
 
 // Open opens or initializes the store in opts.Dir.
 func Open(opts Options) (*Store, error) {
+	if err := opts.JournalLimits.Validate(); err != nil {
+		return nil, err
+	}
+	if opts.JournalLimits.HardCapBytes > 0 && opts.JournalLimits.RetainBytes == 0 && opts.JournalLimits.RetainSeconds == 0 && opts.JournalRetention == 0 {
+		return nil, errors.New("journal admission cap requires a count, age or byte horizon")
+	}
 	if !contract.ValidName(opts.Installation) {
 		return nil, errors.New("store: invalid installation name")
 	}
@@ -200,7 +210,7 @@ func Open(opts Options) (*Store, error) {
 	}
 	s := &Store{
 		db: db, dir: opts.Dir, key: key, mac: key.Subkey(seal.PurposeMAC), inst: opts.Installation,
-		clock: clock, retention: opts.JournalRetention, protected: opts.ProtectedConsumers, faults: opts.Faults, notifyCh: make(chan struct{}),
+		clock: clock, retention: opts.JournalRetention, journal: opts.JournalLimits, protected: opts.ProtectedConsumers, faults: opts.Faults, notifyCh: make(chan struct{}),
 	}
 	if err := s.initMeta(); err != nil {
 		db.Close()
@@ -262,6 +272,8 @@ func (s *Store) initMeta() error {
 			s.recovery.UpgradedFrom = 3
 		case string(v) == "4":
 			s.recovery.UpgradedFrom = 4
+		case string(v) == "5":
+			s.recovery.UpgradedFrom = 5
 		case string(v) == fmt.Sprint(SchemaVersion):
 		default:
 			return fmt.Errorf("unsupported catalog schema version %s", v)
@@ -283,7 +295,7 @@ func (s *Store) initMeta() error {
 			s.setLineage(points)
 		}
 		s.ownerPending = tx.GetRaw(bucketMeta, "blob_owner_pending") != nil
-		return nil
+		return tx.initJournalLimits()
 	})
 }
 

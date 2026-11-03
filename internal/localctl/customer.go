@@ -18,7 +18,7 @@ import (
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/deps"
 	"github.com/drost-ai/sentry/internal/emergency"
-	"github.com/drost-ai/sentry/internal/retention"
+	"github.com/drost-ai/sentry/internal/metadataconfig"
 )
 
 // CustomerProfileFormat identifies a customer Compose preview profile
@@ -32,7 +32,7 @@ const CustomerProfileFormat = "drost.sentry.customer-profile.v1"
 // customer's versioned customization: drostctl reads it and never rewrites
 // it; Revision and Owner record who changed it and when it changed.
 type CustomerProfile struct {
-	Metadata       *retention.MetadataConfig      `json:"metadata,omitempty"`
+	Metadata       *metadataconfig.Config         `json:"metadata,omitempty"`
 	Format         string                         `json:"format"`
 	Revision       int                            `json:"revision"`
 	Owner          string                         `json:"owner"`

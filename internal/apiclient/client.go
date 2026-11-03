@@ -68,6 +68,14 @@ func Code(err error) contract.ErrorCode {
 	return ""
 }
 
+// JournalCapacity reports a temporary journal admission refusal. Producers
+// retain every record and shrink the next batch so a batch larger than the
+// whole producer budget cannot prevent recovery after consumers catch up.
+func JournalCapacity(err error) bool {
+	e, ok := err.(*Error)
+	return ok && e.Status == http.StatusServiceUnavailable && e.Body.Code == contract.ErrUnavailable && e.Body.Details["reason"] == "journal_capacity"
+}
+
 // Retryable reports whether a request may succeed if repeated unchanged.
 // capability_unavailable (501) is permanent for this platform build:
 // repeating the request cannot succeed until the platform is upgraded.

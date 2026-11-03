@@ -34,11 +34,14 @@ func (t *Tx) AppendEvent(e contract.Event) (contract.Event, error) {
 	if err != nil {
 		return e, err
 	}
+	if err := t.trackJournalEvent(e, data); err != nil {
+		return e, err
+	}
 	if err := t.PutRaw(bucketJournal, seqKey(seq), data); err != nil {
 		return e, err
 	}
 	t.appended = true
-	if t.s.retention > 0 {
+	if t.s.retention > 0 && !t.s.journal.Enabled() {
 		if err := t.pruneJournal(seq); err != nil {
 			return e, err
 		}
@@ -77,6 +80,7 @@ func (t *Tx) protectedFloor() uint64 {
 // passed its checkpoint (From) before it read them, and it resumed at the
 // floor (To).
 type ConsumerGap struct {
+	Reason     string    `json:"reason,omitempty"`
 	From       uint64    `json:"from_sequence"`
 	To         uint64    `json:"to_sequence"`
 	RecordedAt time.Time `json:"recorded_at"`
@@ -96,6 +100,19 @@ func (t *Tx) RecordConsumerGap(name string, from, to uint64) error {
 	return t.SetCheckpoint(name, to)
 }
 
+// RecordConsumerInputGap records known expired processing input. Checkpoint
+// advancement belongs to the detector's surrounding transaction, so a failed
+// processing batch never records progress separately from its loss evidence.
+func (t *Tx) RecordConsumerInputGap(name string, seq uint64, id, reason string) error {
+	if seq == 0 {
+		return errors.New("consumer input gap needs a journal sequence")
+	}
+	if err := t.Audit(contract.AuditEntry{Principal: "platform", Operation: "journal.consumer_input_gap", Subject: id, Outcome: "failed", Code: reason, Reason: fmt.Sprintf("%s could not process journal sequence %d: %s", name, seq, reason)}); err != nil {
+		return err
+	}
+	return t.Put(bucketMeta, metaConsumerGap+name, ConsumerGap{From: seq - 1, To: seq, RecordedAt: t.s.clock(), Reason: reason})
+}
+
 // LastConsumerGap returns a consumer's last recorded gap (nil: none).
 func (t *Tx) LastConsumerGap(name string) (*ConsumerGap, error) {
 	var g ConsumerGap
@@ -110,12 +127,22 @@ func (t *Tx) LastConsumerGap(name string) (*ConsumerGap, error) {
 // positions. HeldBack counts the events past the count horizon not yet
 // pruned (held by a protected consumer, or the per-append bound).
 type JournalState struct {
-	Head, Floor, Retention, HeldBack uint64
-	Consumers                        []ConsumerState
+	RecentAdmissionRefusal                                                             bool
+	RefusedEventBytes                                                                  int
+	AccountingEnabled, AccountingComplete                                              bool
+	ValueBytes                                                                         uint64
+	RetainBytes, RetainSeconds, HardCapBytes, ControlReserveBytes, ProducerBudgetBytes int64
+	AdmissionPaused                                                                    bool
+	ProtectedOverage                                                                   uint64
+	OldestRetainedAt                                                                   *time.Time
+	LagDegradedAfter, GapAlertFor                                                      time.Duration
+	Head, Floor, Retention, HeldBack                                                   uint64
+	Consumers                                                                          []ConsumerState
 }
 
 // ConsumerState is one protected consumer's checkpoint and last gap.
 type ConsumerState struct {
+	LagAge     time.Duration
 	Name       string
 	Checkpoint uint64
 	LastGap    *ConsumerGap
@@ -127,15 +154,74 @@ func (s *Store) JournalState() (JournalState, error) {
 	err := s.view(func(tx *Tx) error {
 		js = JournalState{Retention: s.retention}
 		js.Head, js.Floor = tx.Head()
-		if s.retention > 0 && js.Head > js.Floor+s.retention {
+		if js.Head < js.Floor {
+			return errors.New("journal floor is ahead of its head")
+		}
+		if s.retention > 0 && js.Head-js.Floor > s.retention {
 			js.HeldBack = js.Head - js.Floor - s.retention
+		}
+		l := s.journal
+		js.RetainBytes, js.RetainSeconds, js.HardCapBytes = l.RetainBytes, l.RetainSeconds, l.HardCapBytes
+		js.ControlReserveBytes = l.Reserve()
+		js.ProducerBudgetBytes = l.HardCapBytes - js.ControlReserveBytes
+		js.LagDegradedAfter = time.Duration(l.ConsumerLagDegradedSeconds) * time.Second
+		js.GapAlertFor = 24 * time.Hour
+		if l.GapAlertSeconds > 0 {
+			js.GapAlertFor = time.Duration(l.GapAlertSeconds) * time.Second
+		}
+		if l.Enabled() {
+			var a journalAccounting
+			found, err := tx.Get(bucketMeta, journalAccountingKey, &a)
+			if err != nil {
+				return err
+			}
+			if refused := s.recentJournalRefusal(); refused != nil {
+				js.RecentAdmissionRefusal = true
+				js.RefusedEventBytes = refused.Bytes
+			}
+			js.AccountingEnabled = true
+			js.AccountingComplete = found && a.Enabled && a.Phase == "ready"
+			js.ValueBytes = tx.Sequence(journalBytesCounter)
+			js.AdmissionPaused = l.HardCapBytes > 0 && (!js.AccountingComplete || js.ValueBytes >= uint64(js.ProducerBudgetBytes))
+			if l.HardCapBytes > 0 && js.ValueBytes > uint64(l.HardCapBytes) {
+				js.ProtectedOverage = js.ValueBytes - uint64(l.HardCapBytes)
+			}
+		}
+		eventTime := func(seq uint64) (time.Time, error) {
+			var e struct {
+				RecordedAt time.Time `json:"recorded_at"`
+			}
+			found, err := tx.Get(bucketJournal, seqKey(seq), &e)
+			if err != nil {
+				return time.Time{}, err
+			}
+			if !found || e.RecordedAt.IsZero() {
+				return time.Time{}, errors.New("journal event time is unavailable")
+			}
+			return e.RecordedAt, nil
+		}
+		if js.Head > js.Floor {
+			at, err := eventTime(js.Floor + 1)
+			if err != nil {
+				return err
+			}
+			js.OldestRetainedAt = &at
 		}
 		for _, name := range s.protected {
 			gap, err := tx.LastConsumerGap(name)
 			if err != nil {
 				return err
 			}
-			js.Consumers = append(js.Consumers, ConsumerState{Name: name, Checkpoint: tx.Checkpoint(name), LastGap: gap})
+			cp := tx.Checkpoint(name)
+			lag := time.Duration(0)
+			if max(cp, js.Floor) < js.Head {
+				at, err := eventTime(max(cp, js.Floor) + 1)
+				if err != nil {
+					return err
+				}
+				lag = max(time.Duration(0), s.clock().Sub(at))
+			}
+			js.Consumers = append(js.Consumers, ConsumerState{Name: name, Checkpoint: cp, LastGap: gap, LagAge: lag})
 		}
 		return nil
 	})

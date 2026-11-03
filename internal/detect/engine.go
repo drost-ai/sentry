@@ -248,9 +248,11 @@ func (d *Detector) ProcessAvailable() (int, error) {
 	// revises the assurance of incidents citing the record (it is never
 	// evaluated as new evidence).
 	type step struct {
-		in      *Input
-		custody string
-		outside string // a record loaded outside the batch's transaction
+		in       *Input
+		custody  string
+		outside  string // a record loaded outside the batch's transaction
+		sequence uint64
+		expired  string
 	}
 	// The batch's records load in one read transaction, their rows read
 	// together: one transaction per event, each with its round trips, left
@@ -283,7 +285,7 @@ func (d *Detector) ProcessAvailable() (int, error) {
 				in, err = d.loadIn(tx, ev.Subject.ID)
 			}
 			if errors.Is(err, errLoadOutside) {
-				inputs = append(inputs, step{outside: ev.Subject.ID})
+				inputs = append(inputs, step{outside: ev.Subject.ID, sequence: ev.Sequence})
 				continue
 			}
 			if err != nil {
@@ -291,6 +293,14 @@ func (d *Detector) ProcessAvailable() (int, error) {
 			}
 			if in != nil {
 				inputs = append(inputs, step{in: in})
+			} else if ev.Type == contract.EventSensorRecorded {
+				tomb, err := tx.RecordTombstone(ev.Subject.ID)
+				if err != nil {
+					return err
+				}
+				if tomb != nil && tomb.DerivedExpiredAt != nil {
+					inputs = append(inputs, step{expired: ev.Subject.ID, sequence: ev.Sequence})
+				}
 			}
 		}
 		return nil
@@ -305,6 +315,10 @@ func (d *Detector) ProcessAvailable() (int, error) {
 		// An evicted or expired record: the store reads its archived or
 		// preserved copy.
 		in, err := d.load(st.outside)
+		if errors.Is(err, store.ErrExpired) {
+			inputs[i] = step{expired: st.outside, sequence: st.sequence}
+			continue
+		}
 		if err != nil {
 			return 0, err
 		}
@@ -330,6 +344,12 @@ func (d *Detector) ProcessAvailable() (int, error) {
 		}
 		tx.Prefetch(bucketByEvidence, custody)
 		for _, st := range inputs {
+			if st.expired != "" {
+				if err := tx.RecordConsumerInputGap(checkpointName, st.sequence, st.expired, "input_expired"); err != nil {
+					return err
+				}
+				continue
+			}
 			if st.custody != "" {
 				if err := d.custodyChanged(tx, st.custody); err != nil {
 					return err
