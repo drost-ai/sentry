@@ -91,17 +91,50 @@ func Handle(key *seal.Key, target, kind, name, value string) string {
 	return "mh_" + lowerB32.EncodeToString(m.Sum(nil)[:16])
 }
 
-// register stores the sealed value for a handle if absent.
-func register(tx *store.Tx, target, kind, name, value string) (string, error) {
-	h := Handle(tx.Store().Key(), target, kind, name, value)
-	if tx.GetRaw(bucketHandles, h) != nil {
-		return h, nil
+// handleBatch gathers one projection's handles before reading the catalog.
+// PostgreSQL can then check all of them in one round trip under the same
+// transaction, instead of holding the writer through one query per value.
+// Nothing is cached across transactions; savepoints and restores keep their
+// existing meaning, and the sealed value of an existing handle is unchanged.
+type handleBatch struct {
+	tx      *store.Tx
+	values  map[string]Resolved
+	targets map[string]string
+	order   []string
+}
+
+type registerHandle func(target, kind, name, value string) (string, error)
+
+func (b *handleBatch) register(target, kind, name, value string) (string, error) {
+	h := Handle(b.tx.Store().Key(), target, kind, name, value)
+	if b.values == nil {
+		b.values = map[string]Resolved{}
+		b.targets = map[string]string{}
 	}
-	sealed, err := tx.SealValue("handle/"+h, []byte(value))
-	if err != nil {
-		return "", err
+	if _, exists := b.values[h]; !exists {
+		b.values[h] = Resolved{Kind: kind, Name: name, Value: value}
+		b.targets[h] = target
+		b.order = append(b.order, h)
 	}
-	return h, tx.Put(bucketHandles, h, handleEntry{Target: target, Kind: kind, Name: name, Sealed: sealed})
+	return h, nil
+}
+
+func (b *handleBatch) commit() error {
+	b.tx.Prefetch(bucketHandles, b.order)
+	for _, h := range b.order {
+		if b.tx.GetRaw(bucketHandles, h) != nil {
+			continue
+		}
+		v := b.values[h]
+		sealed, err := b.tx.SealValue("handle/"+h, []byte(v.Value))
+		if err != nil {
+			return err
+		}
+		if err := b.tx.Put(bucketHandles, h, handleEntry{Target: b.targets[h], Kind: v.Kind, Name: v.Name, Sealed: sealed}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Resolve returns the value behind a handle for target. A handle from another
@@ -161,6 +194,7 @@ func Extender(tx *store.Tx, rec *contract.ProducerRecord, evidenceID string, cfg
 // Derive computes the projection and registers its handles in tx.
 func Derive(tx *store.Tx, rec *contract.ProducerRecord, evidenceID string, cfg contract.TargetConfig) (contract.RequestFeatures, error) {
 	h := rec.HTTP
+	handles := &handleBatch{tx: tx}
 	target := rec.Identity.Target
 	f := contract.RequestFeatures{
 		Format: contract.FormatRequestFeatures, EvidenceID: evidenceID, Target: target, ObservedAt: rec.ObservedAt,
@@ -174,7 +208,7 @@ func Derive(tx *store.Tx, rec *contract.ProducerRecord, evidenceID string, cfg c
 	path := contract.CanonicalPath(rawPath)
 	var err error
 	if path.Determinate {
-		f.Path.Handle, err = register(tx, target, KindPath, "", path.Canonical)
+		f.Path.Handle, err = handles.register(target, KindPath, "", path.Canonical)
 		f.Path.RouteIDs = cfg.MatchingRouteIDs(path.Canonical)
 		f.Path.Shape = Shape(path.Canonical)
 		f.Path.Segments = strings.Count(strings.Trim(path.Canonical, "/"), "/") + 1
@@ -187,7 +221,7 @@ func Derive(tx *store.Tx, rec *contract.ProducerRecord, evidenceID string, cfg c
 			}
 		}
 	} else {
-		f.Path.Handle, err = register(tx, target, KindRawPath, "", rawPath)
+		f.Path.Handle, err = handles.register(target, KindRawPath, "", rawPath)
 		f.Path.Indeterminate = path.Reason
 		f.Path.RouteIDs = []string{}
 		f.Path.Shape = Shape(rawPath)
@@ -210,10 +244,10 @@ func Derive(tx *store.Tx, rec *contract.ProducerRecord, evidenceID string, cfg c
 		ff := contract.FieldFeature{Repeated: occurrence[p.Name], Shape: Shape(p.Value)}
 		if queryNameRE.MatchString(p.Name) {
 			ff.Name = p.Name
-		} else if ff.NameHandle, err = register(tx, target, KindQueryName, "", p.Name); err != nil {
+		} else if ff.NameHandle, err = handles.register(target, KindQueryName, "", p.Name); err != nil {
 			return f, err
 		}
-		if ff.ValueHandle, err = register(tx, target, KindQueryValue, p.Name, p.Value); err != nil {
+		if ff.ValueHandle, err = handles.register(target, KindQueryValue, p.Name, p.Value); err != nil {
 			return f, err
 		}
 		f.Query = append(f.Query, ff)
@@ -238,10 +272,10 @@ func Derive(tx *store.Tx, rec *contract.ProducerRecord, evidenceID string, cfg c
 			ff := contract.FieldFeature{Repeated: i + 1, Shape: Shape(v)}
 			if headerNameRE.MatchString(lower) {
 				ff.Name = lower
-			} else if ff.NameHandle, err = register(tx, target, KindHeaderName, "", lower); err != nil {
+			} else if ff.NameHandle, err = handles.register(target, KindHeaderName, "", lower); err != nil {
 				return f, err
 			}
-			if ff.ValueHandle, err = register(tx, target, KindHeaderValue, lower, v); err != nil {
+			if ff.ValueHandle, err = handles.register(target, KindHeaderValue, lower, v); err != nil {
 				return f, err
 			}
 			if safe[lower] && ff.Name != "" && safeValueRE.MatchString(v) {
@@ -272,18 +306,18 @@ func Derive(tx *store.Tx, rec *contract.ProducerRecord, evidenceID string, cfg c
 		// Encoded bytes have no meaningful traits for payload_bytes.v1.
 		if encoding == "" || encoding == "identity" {
 			f.Body.ShellMeta, f.Body.SQLMeta, f.Body.Traversal = s.ShellMeta, s.SQLMeta, s.PathTraversal
-			if f.Body.Fragments, err = fragments(tx, target, prefix); err != nil {
+			if f.Body.Fragments, err = fragments(handles.register, target, prefix); err != nil {
 				return f, err
 			}
 			if f.Body.ContentType == "application/x-www-form-urlencoded" {
 				whole := body.Complete && body.Retained == body.Received && int64(len(prefix)) == body.Retained
-				if f.Body.FormFields, f.Body.FormTruncated, err = formFields(tx, target, prefix, whole); err != nil {
+				if f.Body.FormFields, f.Body.FormTruncated, err = formFields(handles.register, target, prefix, whole); err != nil {
 					return f, err
 				}
 			}
 		}
 	}
-	return f, nil
+	return f, handles.commit()
 }
 
 // contentEncoding normalizes Content-Encoding values to a lower-case comma
@@ -323,7 +357,7 @@ var fragmentTraits = []struct {
 // the right up to a delimiter (ASCII space or control, '&') and, if still
 // shorter than a body literal's minimum, to the left; at most
 // maxFragmentBytes. The bytes stay sealed behind the handle.
-func fragments(tx *store.Tx, target string, prefix []byte) ([]contract.BodyFragment, error) {
+func fragments(register registerHandle, target string, prefix []byte) ([]contract.BodyFragment, error) {
 	var out []contract.BodyFragment
 	seen := map[string]bool{}
 	for _, t := range fragmentTraits {
@@ -337,7 +371,7 @@ func fragments(tx *store.Tx, target string, prefix []byte) ([]contract.BodyFragm
 				continue
 			}
 			seen[t.trait+"\x00"+string(prefix[start:end])] = true
-			h, err := register(tx, target, KindBodyFragment, "", string(prefix[start:end]))
+			h, err := register(target, KindBodyFragment, "", string(prefix[start:end]))
 			if err != nil {
 				return nil, err
 			}
@@ -367,7 +401,7 @@ func extendFragment(b []byte, start, end int) (int, int) {
 // whose literal is the field's name=value bytes as sent, and its shape
 // describes the decoded value (or the raw value when its percent-encoding
 // is invalid).
-func formFields(tx *store.Tx, target string, prefix []byte, whole bool) ([]contract.FieldFeature, bool, error) {
+func formFields(register registerHandle, target string, prefix []byte, whole bool) ([]contract.FieldFeature, bool, error) {
 	pairs, truncated := splitForm(string(prefix), whole)
 	out := []contract.FieldFeature{}
 	occurrence := map[string]int{}
@@ -377,10 +411,10 @@ func formFields(tx *store.Tx, target string, prefix []byte, whole bool) ([]contr
 		var err error
 		if p.nameDecoded && queryNameRE.MatchString(p.name) {
 			ff.Name = p.name
-		} else if ff.NameHandle, err = register(tx, target, KindBodyFormName, "", p.name); err != nil {
+		} else if ff.NameHandle, err = register(target, KindBodyFormName, "", p.name); err != nil {
 			return nil, false, err
 		}
-		if ff.ValueHandle, err = register(tx, target, KindBodyFormValue, p.name, p.raw); err != nil {
+		if ff.ValueHandle, err = register(target, KindBodyFormValue, p.name, p.raw); err != nil {
 			return nil, false, err
 		}
 		out = append(out, ff)
