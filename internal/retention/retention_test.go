@@ -914,3 +914,56 @@ func TestCatalogOnlyExpiryCompletesInItsCheckedTransaction(t *testing.T) {
 		t.Fatalf("%d records took %d backend reads", n, reads)
 	}
 }
+
+func TestRetentionSchedulesTheNextEligibilityInsteadOfSleepingAMinute(t *testing.T) {
+	e := newEnv(t)
+	at := e.now()
+	first := e.commitInline("/scheduler/first", []byte("body"))
+	e.advance(5 * time.Second)
+	second := e.commitInline("/scheduler/second", []byte("body"))
+	e.archiveAll()
+	e.apply(e.spec(time.Hour, time.Hour))
+	e.advance(at.Add(time.Hour).Sub(e.now()))
+	lease, err := work.Acquire(e.st, retention.LeaseName, "schedule-test", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := func() *work.Item {
+		var it *work.Item
+		if err := e.st.View(func(tx *store.Tx) error {
+			var err error
+			it, err = work.Get(tx, retention.Queue, "t:demo-web")
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if it == nil {
+			t.Fatal("missing target work")
+		}
+		return it
+	}
+	if err := e.ret.Handle(ctx, lease, *item()); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(e.readErr(first), store.ErrExpired) {
+		t.Fatal("first record did not expire")
+	}
+	next := item()
+	if next.DueAt.After(at.Add(time.Hour+5*time.Second)) || !next.DueAt.After(e.now()) {
+		t.Fatalf("next expiry is in five seconds, work rescheduled to %s from %s", next.DueAt, e.now())
+	}
+	if err := e.readErr(second); err != nil {
+		t.Fatalf("second record expired early: %v", err)
+	}
+	e.advance(5 * time.Second)
+	if err := e.ret.Handle(ctx, lease, *item()); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(e.readErr(second), store.ErrExpired) {
+		t.Fatal("second record did not expire at its due time")
+	}
+	next = item()
+	if !next.DueAt.Equal(e.now().Add(e.ret.Interval)) {
+		t.Fatalf("idle target did not keep its ordinary interval: %s", next.DueAt)
+	}
+}

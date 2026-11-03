@@ -832,8 +832,70 @@ func (s *Service) Handle(ctx context.Context, lease work.Lease, it work.Item) er
 		if err != nil || cur == nil {
 			return err
 		}
+		if !more && strings.HasPrefix(it.Key, "t:") {
+			next, err = s.nextEligibility(tx, strings.TrimPrefix(it.Key, "t:"), next)
+			if err != nil {
+				return err
+			}
+		}
 		return work.Defer(tx, *cur, next, nil)
 	})
+}
+
+// nextEligibility avoids a full idle interval when a non-full pass caught
+// up just before the next record becomes eligible. The persisted cursors
+// bound each lookup; at most64 rows per index are inspected. One-second
+// coalescing bounds wakeups on a continuously active target. Idle targets
+// keep the ordinary interval, and every actual deletion still rechecks
+// the policy and protections in its own transaction.
+func (s *Service) nextEligibility(tx *store.Tx, target string, next time.Time) (time.Time, error) {
+	pol, err := policyOf(tx, target)
+	if err != nil || pol == nil || !pol.Enabled {
+		return next, err
+	}
+	now := s.st.Now()
+	for _, phase := range []string{KindRaw, KindDerived} {
+		seconds := pol.RawSeconds
+		if phase == KindDerived {
+			seconds = pol.DerivedSeconds
+		}
+		period := time.Duration(seconds) * time.Second
+		for _, index := range recordIndexes {
+			ck := cursorKey(target, phase, pol.Revision) + indexSuffix(index)
+			after := string(tx.GetRaw(bucketCursors, ck))
+			scanned := 0
+			err := tx.RecordIndex(index, target, after, next.Add(-period), func(_ string, id string) error {
+				scanned++
+				f, err := tx.RecordFacts(id)
+				if err != nil {
+					return err
+				}
+				expired := f.Tombstone != nil && (phase == KindRaw || f.Tombstone.DerivedExpiredAt != nil)
+				if f.Found && !expired {
+					at := f.ObservedAt.Add(period)
+					if at.Before(now.Add(time.Second)) {
+						at = now.Add(time.Second)
+					}
+					if at.Before(next) {
+						next = at
+					}
+					return store.ErrStop
+				}
+				if scanned >= 64 {
+					at := now.Add(time.Second)
+					if at.Before(next) {
+						next = at
+					}
+					return store.ErrStop
+				}
+				return nil
+			})
+			if err != nil {
+				return next, err
+			}
+		}
+	}
+	return next, nil
 }
 
 func complete(tx *store.Tx, it work.Item) error {
