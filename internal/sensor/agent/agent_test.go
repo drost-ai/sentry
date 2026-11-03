@@ -196,6 +196,20 @@ func TestAgentDeliversAttributedEventsThroughThePlatform(t *testing.T) {
 			t.Fatalf("no %s exec arrived: %v", want, binaries)
 		}
 	}
+	env.WaitFor("sensor terminal-prefix settlement", 8*time.Second, func() bool {
+		for _, target := range a.targets {
+			var state contract.ProducerState
+			if err := target.client.Load().Do(ctx, "GET", "/v1/sensor-producer/state", nil, &state); err != nil {
+				return false
+			}
+			for _, epoch := range state.Epochs {
+				if epoch.Epoch == a.sp.Epoch(target.cfg.Target) && epoch.ReplayFloor >= 20 {
+					return true
+				}
+			}
+		}
+		return false
+	})
 	// Records of other namespaces (the Tetragon pod itself) never arrive.
 	var all contract.SensorObservationPage
 	defender.Do(ctx, "POST", "/v1/sensor/observations/query", contract.SensorQuery{Target: testenv.Target, Limit: 500}, &all)

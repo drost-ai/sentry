@@ -14,6 +14,7 @@ import (
 	"github.com/drost-ai/sentry/internal/apiclient"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/gateway/spool"
+	"github.com/drost-ai/sentry/internal/producerhistory"
 )
 
 // Stats are producer counters.
@@ -90,6 +91,13 @@ func New(sp *spool.Spool, client *apiclient.Client, log *slog.Logger) *Producer 
 
 // Run delivers until ctx ends.
 func (p *Producer) Run(ctx context.Context) {
+	historyCtx, cancelHistory := context.WithCancel(ctx)
+	historyDone := make(chan struct{})
+	worker := &producerhistory.Worker{Client: func() *apiclient.Client { return p.client }, Prefix: "/v1/producer", Installation: p.spool.Installation(), Log: p.log,
+		Local: producerhistory.Local{Epoch: p.spool.Epoch, Prepare: p.spool.PrepareSettlement, Refine: p.spool.RefineSettlement, Confirm: p.spool.ConfirmSettlement, Rebase: p.spool.RebaseSettlement}}
+	go func() { defer close(historyDone); worker.Run(historyCtx) }()
+	defer func() { cancelHistory(); <-historyDone }()
+
 	backoff := 100 * time.Millisecond
 	registered := false
 	var after uint64

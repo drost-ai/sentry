@@ -207,8 +207,13 @@ func (s *Store) Settle(b ProducerBinding, req contract.ProducerSettlement) (cont
 // many of each.
 func (t *Tx) verifySettlement(b ProducerBinding, req contract.ProducerSettlement, floor uint64) (committed, absent uint64, err error) {
 	ai := 0
-	for start := floor + 1; start <= req.SettledThrough; start += settlementChunk {
-		end := min(start+settlementChunk-1, req.SettledThrough)
+	var missing []struct {
+		From uint64 `json:"from_sequence"`
+		To   uint64 `json:"to_sequence"`
+	}
+	var firstMissing uint64
+	for start := floor + 1; start <= req.SettledThrough; {
+		end := start + min(uint64(settlementChunk)-1, req.SettledThrough-start)
 		ids := make([]string, 0, end-start+1)
 		for seq := start; seq <= end; seq++ {
 			ids = append(ids, contract.EvidenceIdentity{Installation: t.s.inst, Target: b.Target, Producer: b.Producer, Epoch: req.Epoch, Sequence: seq}.EvidenceID())
@@ -229,14 +234,32 @@ func (t *Tx) verifySettlement(b ProducerBinding, req contract.ProducerSettlement
 				return 0, 0, contract.Errorf(contract.ErrConflict, "sequence %d is declared absent but was committed", seq).
 					WithDetail("reason", "settlement_contradicts_commit").WithDetail("sequence", strconv.FormatUint(seq, 10))
 			case row == nil && !declared:
-				return 0, 0, contract.Errorf(contract.ErrConflict, "sequence %d is neither committed nor declared absent: it may still be pending", seq).
-					WithDetail("reason", "settlement_incomplete").WithDetail("sequence", strconv.FormatUint(seq, 10))
+				if firstMissing == 0 {
+					firstMissing = seq
+				}
+				if len(missing) > 0 && missing[len(missing)-1].To == seq-1 {
+					missing[len(missing)-1].To = seq
+				} else if len(missing) < contract.MaxAbsentIntervals {
+					missing = append(missing, struct {
+						From uint64 `json:"from_sequence"`
+						To   uint64 `json:"to_sequence"`
+					}{seq, seq})
+				}
 			case row != nil:
 				committed++
 			default:
 				absent++
 			}
 		}
+		if end == req.SettledThrough {
+			break
+		}
+		start = end + 1
+	}
+	if firstMissing != 0 {
+		data, _ := json.Marshal(missing)
+		return 0, 0, contract.Errorf(contract.ErrConflict, "sequence %d is neither committed nor declared absent: it may still be pending", firstMissing).
+			WithDetail("reason", "settlement_incomplete").WithDetail("sequence", strconv.FormatUint(firstMissing, 10)).WithDetail("missing_intervals", string(data))
 	}
 	return committed, absent, nil
 }

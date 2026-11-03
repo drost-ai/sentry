@@ -20,6 +20,7 @@ import (
 
 	"github.com/drost-ai/sentry/internal/apiclient"
 	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/producerhistory"
 	"github.com/drost-ai/sentry/internal/sensor/follow"
 	"github.com/drost-ai/sentry/internal/sensor/kube"
 	"github.com/drost-ai/sentry/internal/sensor/spool"
@@ -304,6 +305,20 @@ func (a *Agent) Run(ctx context.Context) error {
 	for _, t := range a.targets {
 		t := t
 		run(func(ctx context.Context) { a.deliver(ctx, t) })
+		worker := &producerhistory.Worker{Client: func() *apiclient.Client { return t.client.Load() }, Prefix: "/v1/sensor-producer", Installation: a.cfg.Installation, Log: a.log,
+			Local: producerhistory.Local{Epoch: func() string { return a.sp.Epoch(t.cfg.Target) },
+				Prepare: func(r contract.ProducerState) (*contract.ProducerSettlement, error) {
+					return a.sp.PrepareSettlement(t.cfg.Target, r)
+				},
+				Refine: func(r contract.ProducerSettlement, m []producerhistory.Missing) error {
+					return a.sp.RefineSettlement(t.cfg.Target, r, m)
+				},
+				Confirm: func(r contract.ProducerSettlement, v contract.SettlementReceipt) error {
+					return a.sp.ConfirmSettlement(t.cfg.Target, r, v)
+				},
+				Rebase: func(r contract.ProducerSettlement) error { return a.sp.RebaseSettlement(t.cfg.Target, r) }}}
+		run(worker.Run)
+
 	}
 	run(a.heartbeats)
 	if a.cfg.Tetragon != nil {

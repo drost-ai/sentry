@@ -299,3 +299,26 @@ func TestSettlementRequestsAreValidated(t *testing.T) {
 		}
 	}
 }
+
+func TestSettlementReturnsBoundedMissingMembershipWithoutAdvancing(t *testing.T) {
+	e := newEnv(t)
+	s := e.open(t, nil)
+	defer s.Close()
+	if _, err := s.RegisterEpoch(binding, replayEpoch); err != nil {
+		t.Fatal(err)
+	}
+	for _, seq := range []uint64{1, 4, 7} {
+		if _, err := s.CommitRecord(binding, makeRecord(replayEpoch, seq, "/r", nil, nil, nil), project); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := s.Settle(binding, settlement(8, "missing-ranges", s.Incarnation()))
+	var ae *contract.APIError
+	if !errors.As(err, &ae) || ae.Details["sequence"] != "2" || ae.Details["missing_intervals"] != `[{"from_sequence":2,"to_sequence":3},{"from_sequence":5,"to_sequence":6},{"from_sequence":8,"to_sequence":8}]` {
+		t.Fatalf("membership details: %v", err)
+	}
+	state, err := s.ProducerState(binding)
+	if err != nil || state.Epochs[0].ReplayFloor != 0 {
+		t.Fatalf("failed settlement advanced: %+v %v", state, err)
+	}
+}

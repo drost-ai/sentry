@@ -516,8 +516,8 @@ correction below for experimental schema-3 settlement key history.
 
 **Not yet.**
 
-- **Producers:** the gateway and sensor spools do not settle yet. Their
-  adoption follows.
+- **Producers:** the gateway and sensor spools now settle durably terminal
+  prefixes as described below.
 - **No deletion:** nothing is compacted or deleted.
 
 
@@ -543,3 +543,36 @@ remain readable. Unknown keys in that same epoch/history are refused as
 `settlement_history_unavailable`; earlier bindings cannot be invented.
 Use a new producer epoch, or explicit backup/restore-history reconciliation,
 before further settlement. Unsettled schema-3 epochs upgrade normally.
+
+
+### Producer adoption
+
+The gateway and each sensor target run settlement independently of record
+delivery, once per second with a three-second request budget and at most
+1,024 sequences per request. Capability discovery keeps older platforms
+without settlement support on their existing delivery behavior.
+
+The terminal prefix comes from the spool's allocated sequence and actual
+pending rows in one local transaction. A highest acknowledgement cannot
+skip an earlier pending record. Permanently rejected rows are terminal;
+no future or unallocated sequence is included. Open captures or unresolved
+source events without a sequence are not part of a settlement.
+
+The spool persists the request and idempotency key before sending it.
+Lost replies and restarts repeat that exact request. A matching platform
+receipt clears only this retry state; it deletes no source evidence.
+
+After a platform restore, retained pending records still deliver normally.
+For already terminal sequences absent from the restored catalog, the
+platform reports bounded `missing_intervals` in its existing
+`settlement_incomplete` refusal. The source rechecks its terminal prefix
+and explicitly declares those sequences rejected or lost. Rejected
+sensor markers now include the producer epoch; old unscoped markers are
+not used as proof about a new epoch. Legacy platforms reporting only the
+first missing `sequence` reconcile one hole at a time. Loss remains a
+source assertion in `settled_absent` and the audit log.
+
+The background worker checks installation and source scope, keeps unknown
+outcomes retryable, and is cancelled and joined before the spool closes.
+None of this enables compaction, changes retention horizons, or removes
+legacy tombstones. Steps 3–5 still provide those lifecycles.

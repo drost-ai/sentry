@@ -833,7 +833,7 @@ func (s *Spool) remove(target string, seqs []uint64, rejected bool, reason strin
 			if rejected {
 				s.meta.Rejected++
 				rb := tx.Bucket([]byte(bucketRejected))
-				key := []byte(fmt.Sprintf("%s/%016x", target, seq))
+				key := rejectedKey(target, s.meta.Targets[target].Epoch, seq)
 				if err := rb.Put(key, []byte(reason)); err != nil {
 					return err
 				}
@@ -846,6 +846,12 @@ func (s *Spool) remove(target string, seqs []uint64, rejected bool, reason strin
 		}
 		return s.putMeta(tx)
 	})
+}
+
+// Epoch-bound rejection metadata distinguishes a current refusal from an
+// older target binding that reused a sequence. Legacy unscoped keys remain.
+func rejectedKey(target, epoch string, seq uint64) []byte {
+	return []byte(fmt.Sprintf("%s/%s/%016x", target, epoch, seq))
 }
 
 // Stats summarizes the spool.
