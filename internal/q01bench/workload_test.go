@@ -657,6 +657,37 @@ func (b *bench) run(cs caseSpec) {
 	res["postgresql_writer"] = writerSamples
 	res["gateway_spool"] = spoolSamples
 	res["postgresql_after"] = b.pgStats()
+	// Read retry reasons only in the post phase. A diagnostic run whose
+	// retention worker is failing must not look like ordinary capacity lag.
+	var workFailures []map[string]any
+	if err := b.env.Store().View(func(tx *store.Tx) error {
+		return tx.ForEach("work_items", "", "", func(_ string, raw []byte) error {
+			var item struct {
+				Queue     string `json:"queue"`
+				Attempts  int    `json:"attempts"`
+				LastError string `json:"last_error"`
+			}
+			if err := json.Unmarshal(raw, &item); err != nil {
+				return err
+			}
+			if item.LastError != "" {
+				workFailures = append(workFailures, map[string]any{"queue": item.Queue, "attempts": item.Attempts, "error": item.LastError})
+			}
+			if len(workFailures) >= 64 {
+				return store.ErrStop
+			}
+			return nil
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res["worker_failures_post"] = workFailures
+	// Local fixture logs stay owner-only with the other diagnostic files;
+	// publishing them requires inspection, like profiles and generator ledgers.
+	if err := os.WriteFile(filepath.Join(dir, "platform.log"), []byte(b.env.PlatformLogs.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	write(t, filepath.Join(dir, "summary.json"), res)
 	write(t, filepath.Join(dir, "writer.json"), map[string]any{"snapshot": snap, "phase_nesting": writerdiag.PhaseNesting})
 	if err := os.WriteFile(filepath.Join(dir, "report.txt"), []byte(reportText(cs, w, tallies, acc, res, writerSamples)), 0o600); err != nil {

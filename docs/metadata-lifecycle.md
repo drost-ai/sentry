@@ -13,8 +13,9 @@ Implemented so far:
 - **Step 2**: the replay fence, settlement and the terminal history
   response (sections 2.4, 2.5 and 4.2; section 10 says how).
 
-Steps 3 and 4 are now implemented with explicit, opt-in horizons. Step 5
-(journal age/byte limits and admission backpressure) remains in progress.
+The mechanisms in steps 3–5 are implemented with explicit, opt-in
+horizons (sections 11–12). Production presets, current footprint/backlog
+metrics and sustained/aged-catalog qualification remain open.
 Section 9 records the lead's decisions
 of 2026-11-02, which this text already reflects.
 
@@ -213,9 +214,10 @@ behavior depends on reading every event: today the detector (checkpoint
 does not depend on whether it is running at the moment.
 
 - **Protection.** The journal floor never rises above the lowest
-  checkpoint of a registered protected consumer. Pruning stays bounded
-  per append (at most 64 events). A pruning backlog left by a slow
-  consumer drains as appends continue.
+  checkpoint of a registered protected consumer. Count-only pruning stays
+  bounded per append (at most 64 events). With age/byte limits enabled,
+  the background maintenance described in section 12 also drains a
+  pruning backlog while no new events arrive.
 - **Visibility.** In `/v1/health`:
   - the `journal` component reports the head, the floor, the count
     horizon, the events held back past it, and each protected consumer's
@@ -229,8 +231,8 @@ does not depend on whether it is running at the moment.
     (degraded past 1,000).
 
   Lag by age and the configurable threshold
-  (`metadata.journal.consumer_lag_degraded_seconds`) come with the age and
-  size horizons (section 8, step 5).
+  (`metadata.journal.consumer_lag_degraded_seconds`) are implemented with
+  the age and size horizons (section 12).
 - **Loss is durable and explicit.** A protected consumer can find its
   checkpoint below the floor only when it was not registered while the
   floor rose: a consumer enabled later, or a catalog restored or opened
