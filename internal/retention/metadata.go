@@ -1,0 +1,601 @@
+package retention
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/drost-ai/sentry/internal/archive"
+	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/store"
+)
+
+const (
+	metadataState      = "metadata_lifecycle"
+	receiptBucket      = "deletion_receipts"
+	receiptRangeBucket = "deletion_receipt_ranges"
+	outcomeRefs        = "metadata_outcome_references"
+	tombstoneDue       = "metadata_tombstone_due"
+)
+
+type ReferenceIndexer struct {
+	Name, Bucket string
+	Index        func(*store.Tx, string) error
+}
+
+type MetadataStats struct {
+	IdentityScanned   uint64    `json:"identity_sequences_scanned"`
+	IdentityRecovered uint64    `json:"identities_recovered"`
+	Scanned           uint64    `json:"scanned"`
+	CompactedOutcomes uint64    `json:"compacted_outcomes"`
+	Receipts          uint64    `json:"receipts_created"`
+	Tombstones        uint64    `json:"tombstones_removed"`
+	ReceiptsExpired   uint64    `json:"receipts_expired"`
+	LegacyIdentity    uint64    `json:"legacy_identity_visits"`
+	Protected         uint64    `json:"protected_visits"`
+	Unsettled         uint64    `json:"unsettled_visits"`
+	ArchiveResources  uint64    `json:"archive_resource_visits"`
+	LastPass          time.Time `json:"last_pass"`
+}
+
+// Metadata maintains provenance after configured lookup horizons. It never
+// deletes raw evidence or external objects. All changes in a step, including
+// its cursor and counters, commit together.
+type Metadata struct {
+	st           *store.Store
+	cfg          MetadataConfig
+	refs         []ReferenceIndexer
+	log          *slog.Logger
+	mu           sync.Mutex
+	batch        int
+	healthMu     sync.RWMutex
+	healthStats  MetadataStats
+	healthFailed bool
+	healthReady  bool
+	// BeforeCommit is a local fault hook for atomicity tests.
+	BeforeCommit func() error
+}
+
+func NewMetadata(st *store.Store, cfg MetadataConfig, refs []ReferenceIndexer, log *slog.Logger) (*Metadata, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	if log == nil {
+		log = slog.Default()
+	}
+	seen := map[string]bool{}
+	for _, r := range refs {
+		if r.Index == nil || r.Name == "" || r.Bucket == "" {
+			return nil, errors.New("invalid metadata reference indexer")
+		}
+		seen[r.Name] = true
+	}
+	if cfg.enabled() && (!seen["actions"] || !seen["assessments"]) {
+		return nil, errors.New("metadata compaction requires action and assessment reference indexers")
+	}
+	return &Metadata{st: st, cfg: cfg, refs: refs, log: log, batch: 256}, nil
+}
+func (m *Metadata) Config() MetadataConfig { return m.cfg }
+
+func (m *Metadata) Run(ctx context.Context) {
+	if !m.cfg.enabled() {
+		return
+	}
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	lastLog := time.Time{}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		_, err := m.Step()
+		if err != nil && time.Since(lastLog) >= time.Minute {
+			m.log.Warn("metadata maintenance deferred", "error", err.Error())
+			lastLog = time.Now()
+		}
+		timer.Reset(100 * time.Millisecond)
+	}
+}
+
+// Step uses one bounded transaction. Index migration completes before any
+// provenance is removed; new writes maintain the indexes concurrently.
+func (m *Metadata) Step() (MetadataStats, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.cfg.enabled() {
+		return m.Stats()
+	}
+	var out MetadataStats
+	readyState := false
+	started := time.Now()
+	cost, err := m.st.UpdateCost(func(tx *store.Tx) error {
+		out = MetadataStats{}
+		if _, err := tx.Get(metadataState, "stats", &out); err != nil {
+			return err
+		}
+		ready, err := m.indexReferences(tx)
+		if err != nil {
+			return err
+		}
+		if ready {
+			ready, err = m.indexLegacyOutcomes(tx)
+			if err != nil {
+				return err
+			}
+		}
+		if ready {
+			scanned, recovered, err := tx.BackfillMetadataIdentities(m.batch)
+			if err != nil {
+				return err
+			}
+			out.IdentityScanned += scanned
+			out.IdentityRecovered += recovered
+			if m.cfg.Outcomes.LookupSeconds > 0 {
+				if err := m.compactOutcomes(tx, &out); err != nil {
+					return err
+				}
+			}
+			if m.cfg.Tombstones.LookupSeconds > 0 {
+				if err := m.compactTombstones(tx, &out); err != nil {
+					return err
+				}
+			}
+			if m.cfg.Outcomes.ReceiptRetainSeconds > 0 {
+				if err := m.expireReceipts(tx, &out); err != nil {
+					return err
+				}
+			}
+
+		}
+		readyState = ready
+		out.LastPass = m.st.Now()
+		if err := tx.Put(metadataState, "stats", out); err != nil {
+			return err
+		}
+		if m.BeforeCommit != nil {
+			return m.BeforeCommit()
+		}
+		return nil
+	})
+	m.healthMu.Lock()
+	m.healthFailed = err != nil
+	if err == nil {
+		m.healthStats = out
+		m.healthReady = readyState
+	}
+	m.healthMu.Unlock()
+	if err != nil {
+		return MetadataStats{}, err
+	}
+	// Include total elapsed time for pacing, so slow backend/commit work
+	// cannot make an oversized transaction look cheap.
+	elapsed := max(cost.Hold, time.Since(started))
+	if elapsed > 50*time.Millisecond {
+		m.batch = max(8, m.batch/2)
+	} else if elapsed < 20*time.Millisecond {
+		m.batch = min(256, m.batch+16)
+	}
+	return out, nil
+}
+func (m *Metadata) Stats() (out MetadataStats, err error) {
+	err = m.st.View(func(tx *store.Tx) error { _, err := tx.Get(metadataState, "stats", &out); return err })
+	return
+}
+
+func (m *Metadata) indexReferences(tx *store.Tx) (bool, error) {
+	for _, r := range m.refs {
+		prefix := "references/" + r.Name
+		if tx.GetRaw(metadataState, prefix+"/done") != nil {
+			continue
+		}
+		after := string(tx.GetRaw(metadataState, prefix+"/cursor"))
+		ids := []string{}
+		if err := tx.ForEach(r.Bucket, "", after, func(k string, _ []byte) error {
+			ids = append(ids, k)
+			if len(ids) == m.batch {
+				return store.ErrStop
+			}
+			return nil
+		}); err != nil {
+			return false, err
+		}
+		for _, id := range ids {
+			if err := r.Index(tx, id); err != nil {
+				return false, err
+			}
+		}
+		if len(ids) < m.batch {
+			if err := tx.PutRaw(metadataState, prefix+"/done", []byte("1")); err != nil {
+				return false, err
+			}
+		} else if err := tx.PutRaw(metadataState, prefix+"/cursor", []byte(ids[len(ids)-1])); err != nil {
+			return false, err
+		}
+		return false, nil
+	}
+	return true, nil
+}
+
+func finished(state string) bool {
+	return state == contract.IntentDone || state == contract.IntentCancelled
+}
+
+func (m *Metadata) indexLegacyOutcomes(tx *store.Tx) (bool, error) {
+	if tx.GetRaw(metadataState, "legacy_outcomes_done") != nil {
+		return true, nil
+	}
+	after := string(tx.GetRaw(metadataState, "legacy_outcomes_cursor"))
+	type row struct {
+		key string
+		in  Intent
+	}
+	rows := []row{}
+	if err := tx.ForEach(bucketIntents, "dl_", after, func(k string, raw []byte) error {
+		var in Intent
+		if err := json.Unmarshal(raw, &in); err != nil {
+			return err
+		}
+		if in.ID != k || !contract.ValidID("dl", k) || in.UpdatedAt.IsZero() {
+			return fmt.Errorf("invalid deletion intent %s", k)
+		}
+		rows = append(rows, row{k, in})
+		if len(rows) == m.batch {
+			return store.ErrStop
+		}
+		return nil
+	}); err != nil {
+		return false, err
+	}
+	for _, r := range rows {
+		if !finished(r.in.State) {
+			continue
+		}
+		key := completedKey(&r.in)
+		if tx.GetRaw(bucketIntents, key) != nil {
+			return false, fmt.Errorf("completed intent destination already exists: %s", r.in.ID)
+		}
+		if err := tx.Put(bucketIntents, key, r.in); err != nil {
+			return false, err
+		}
+		alias := r.in.Kind + "\x00" + r.in.Subject
+		if string(tx.GetRaw(bucketIntentOf, alias)) == r.key {
+			if err := tx.PutRaw(bucketIntentOf, alias, []byte(key)); err != nil {
+				return false, err
+			}
+		}
+		if err := changeOutcomeRefs(tx, &r.in, 1); err != nil {
+			return false, err
+		}
+		if err := tx.Delete(bucketIntents, r.key); err != nil {
+			return false, err
+		}
+	}
+	if len(rows) < m.batch {
+		return false, tx.PutRaw(metadataState, "legacy_outcomes_done", []byte("1"))
+	}
+	return false, tx.PutRaw(metadataState, "legacy_outcomes_cursor", []byte(rows[len(rows)-1].key))
+}
+
+func changeOutcomeRefs(tx *store.Tx, in *Intent, delta int) error {
+	if in.Kind != KindRaw && in.Kind != KindDerived {
+		return nil
+	}
+	var n int
+	if _, err := tx.Get(outcomeRefs, in.Subject, &n); err != nil {
+		return err
+	}
+	if n+delta < 0 {
+		return errors.New("negative metadata outcome references")
+	}
+	if n+delta == 0 {
+		return tx.Delete(outcomeRefs, in.Subject)
+	}
+	return tx.Put(outcomeRefs, in.Subject, n+delta)
+}
+
+type outcomeMember struct {
+	key    string
+	in     Intent
+	record store.MetadataRecord
+}
+
+type scanState struct {
+	After string    `json:"after"`
+	Cut   time.Time `json:"cut"`
+}
+
+func (m *Metadata) compactOutcomes(tx *store.Tx, stats *MetadataStats) error {
+	var scan scanState
+	if _, err := tx.Get(metadataState, "outcome_scan", &scan); err != nil {
+		return err
+	}
+	if scan.Cut.IsZero() {
+		scan.Cut = m.st.Now().Add(-seconds(m.cfg.Outcomes.LookupSeconds))
+	}
+	var rows []outcomeMember
+	more := false
+	if err := tx.ForEach(bucketIntents, completedPrefix, scan.After, func(k string, raw []byte) error {
+		var in Intent
+		if err := json.Unmarshal(raw, &in); err != nil {
+			return err
+		}
+		if !finished(in.State) || !contract.ValidID("dl", in.ID) || completedKey(&in) != k || in.Policy < 1 || !contract.ValidName(in.Target) {
+			return fmt.Errorf("invalid completed intent %s", in.ID)
+		}
+		if in.UpdatedAt.After(scan.Cut) {
+			return store.ErrStop
+		}
+		if len(rows) == m.batch {
+			more = true
+			return store.ErrStop
+		}
+		rows = append(rows, outcomeMember{key: k, in: in})
+		return nil
+	}); err != nil {
+		return err
+	}
+	ids := make([]string, 0, len(rows))
+	for _, r := range rows {
+		if r.in.Kind == KindRaw || r.in.Kind == KindDerived {
+			ids = append(ids, r.in.Subject)
+		}
+	}
+	tx.Prefetch("records", ids)
+	tx.PrefetchMetadataReferences(ids)
+	tx.Prefetch(bucketMarks, ids)
+	tx.Prefetch(outcomeRefs, ids)
+	archive.PrefetchCustody(tx, ids)
+	held, err := evidenceSet(tx, bucketHeld)
+	if err != nil {
+		return err
+	}
+	claimed, err := evidenceSet(tx, bucketClaims)
+	if err != nil {
+		return err
+	}
+	protections := &protections{held: held, claimed: claimed}
+	groups := map[string][]outcomeMember{}
+	for _, r := range rows {
+		stats.Scanned++
+		if r.in.Kind != KindRaw && r.in.Kind != KindDerived {
+			stats.ArchiveResources++
+			continue
+		}
+		rec, err := tx.MetadataRecord(r.in.Subject)
+		if err != nil {
+			return err
+		}
+		if !rec.Found {
+			return fmt.Errorf("completed outcome %s has no record", r.in.ID)
+		}
+		if rec.Target != r.in.Target {
+			return fmt.Errorf("completed outcome %s names another target", r.in.ID)
+		}
+		if rec.Identity == (contract.EvidenceIdentity{}) {
+			stats.LegacyIdentity++
+			continue
+		}
+		if r.in.State == contract.IntentDone && ((r.in.Kind == KindRaw && rec.RawExpiredAt == nil) || (r.in.Kind == KindDerived && rec.DerivedExpiredAt == nil)) {
+			return fmt.Errorf("completed outcome %s has no matching expiry", r.in.ID)
+		}
+		protected, err := metadataProtected(tx, protections, rec.EvidenceID)
+		if err != nil {
+			return err
+		}
+		if protected {
+			stats.Protected++
+			continue
+		}
+		floor, err := tx.ReplayFloor(rec.Identity)
+		if err != nil {
+			return err
+		}
+		if floor < rec.Identity.Sequence {
+			stats.Unsettled++
+			continue
+		}
+		r.record = rec
+		group := fmt.Sprintf("%s\x00%s\x00%s\x00%08d\x00%s\x00%s", rec.Target, rec.Identity.Producer, rec.Identity.Epoch, r.in.Policy, r.in.Kind, r.in.State)
+		groups[group] = append(groups[group], r)
+	}
+	names := make([]string, 0, len(groups))
+	for k := range groups {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if err := m.writeReceipts(tx, groups[name], stats); err != nil {
+			return err
+		}
+	}
+	if more {
+		scan.After = rows[len(rows)-1].key
+	} else {
+		scan = scanState{}
+	}
+	return tx.Put(metadataState, "outcome_scan", scan)
+}
+
+func metadataProtected(tx *store.Tx, p *protections, id string) (bool, error) {
+	if tx.GetRaw(bucketMarks, id) != nil {
+		return true, nil
+	}
+	for _, b := range []string{bucketHeld, bucketClaims} {
+		yes, err := p.has(tx, b, id)
+		if err != nil || yes {
+			return yes, err
+		}
+	}
+	if yes, err := tx.MetadataReferenced(id); err != nil || yes {
+		return yes, err
+	}
+	c, err := archive.GetCustody(tx, id)
+	if err != nil {
+		return false, err
+	}
+	if c != nil && (c.State == contract.ArchiveOverdue || c.State == contract.ArchiveLost || c.State == contract.ArchivePending) {
+		return true, nil
+	}
+	return false, nil
+}
+
+func receiptPrefix(r contract.DeletionReceipt) string {
+	return strings.Join([]string{r.Target, r.Producer, r.Epoch, r.Phase, r.Outcome}, "\x00") + "\x00"
+}
+func receiptDigest(r contract.DeletionReceipt) string {
+	r.ReceiptID = ""
+	b, _ := json.Marshal(r)
+	sum := sha256.Sum256(b)
+	return "dr1_" + hex.EncodeToString(sum[:])
+}
+
+type receiptRange struct {
+	To      uint64 `json:"to_sequence"`
+	Receipt string `json:"receipt_id"`
+}
+
+func (m *Metadata) writeReceipts(tx *store.Tx, rows []outcomeMember, stats *MetadataStats) error {
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].record.Identity.Sequence == rows[j].record.Identity.Sequence {
+			return rows[i].in.ID < rows[j].in.ID
+		}
+		return rows[i].record.Identity.Sequence < rows[j].record.Identity.Sequence
+	})
+	for len(rows) > 0 {
+		first := rows[0]
+		r := contract.DeletionReceipt{Format: contract.FormatDeletionReceipt, Installation: m.st.Installation(), Target: first.record.Target, Producer: first.record.Identity.Producer, Epoch: first.record.Identity.Epoch, PolicyRevision: first.in.Policy, Phase: first.in.Kind, Outcome: first.in.State, FirstOutcomeAt: first.in.UpdatedAt, LastOutcomeAt: first.in.UpdatedAt, RestoreIncarnation: m.st.Incarnation()}
+		n := 0
+		for n < len(rows) && n < maxReceiptMembers {
+			row := rows[n]
+			seq := row.record.Identity.Sequence
+			if len(r.Runs) > 0 {
+				last := &r.Runs[len(r.Runs)-1]
+				if seq <= last.To {
+					break
+				} // distinct attempts never collapse into one outcome
+				if seq-last.To == 1 {
+					last.To = seq
+				} else {
+					if len(r.Runs) == maxReceiptRuns {
+						break
+					}
+					r.Runs = append(r.Runs, contract.SequenceRun{From: seq, To: seq})
+				}
+			} else {
+				r.Runs = append(r.Runs, contract.SequenceRun{From: seq, To: seq})
+			}
+			r.Members++
+			if row.in.CatalogOnly {
+				r.CatalogOnly++
+			}
+			if row.in.UpdatedAt.Before(r.FirstOutcomeAt) {
+				r.FirstOutcomeAt = row.in.UpdatedAt
+			}
+			if row.in.UpdatedAt.After(r.LastOutcomeAt) {
+				r.LastOutcomeAt = row.in.UpdatedAt
+			}
+			n++
+		}
+		gen, err := tx.NextSequence("metadata_receipt_generation")
+		if err != nil {
+			return err
+		}
+		r.Generation = gen
+		r.ReceiptID = receiptDigest(r)
+		raw, err := json.Marshal(r)
+		if err != nil {
+			return err
+		}
+		if len(raw) > maxReceiptBytes {
+			return errors.New("deletion receipt exceeds byte bound")
+		}
+		if err := tx.PutRaw(receiptBucket, r.ReceiptID, raw); err != nil {
+			return err
+		}
+		if err := tx.PutRaw(receiptExpiry, store.TimeKey(r.LastOutcomeAt)+"\x00"+r.ReceiptID, []byte(r.ReceiptID)); err != nil {
+			return err
+		}
+		for _, run := range r.Runs {
+			if err := checkRangeInsert(tx, r, run); err != nil {
+				return err
+			}
+			key := receiptPrefix(r) + fmt.Sprintf("%016x", run.From) + "\x00" + r.ReceiptID
+			if err := tx.Put(receiptRangeBucket, key, receiptRange{To: run.To, Receipt: r.ReceiptID}); err != nil {
+				return err
+			}
+		}
+		for _, row := range rows[:n] {
+			alias := row.in.Kind + "\x00" + row.in.Subject
+			if string(tx.GetRaw(bucketIntentOf, alias)) == row.key {
+				if err := tx.Delete(bucketIntentOf, alias); err != nil {
+					return err
+				}
+			}
+			if err := changeOutcomeRefs(tx, &row.in, -1); err != nil {
+				return err
+			}
+			if err := tx.Delete(bucketIntents, row.key); err != nil {
+				return err
+			}
+			if row.record.DerivedExpiredAt != nil && tx.GetRaw(outcomeRefs, row.in.Subject) == nil {
+				if err := tx.PutRaw(tombstoneDue, store.TimeKey(*row.record.DerivedExpiredAt)+"\x00"+row.in.Subject, []byte(row.record.Target)); err != nil {
+					return err
+				}
+			}
+			var count uint64
+			key := row.in.Target + "\x00" + row.in.State
+			if _, err := tx.Get(metadataState, "compacted/"+key, &count); err != nil {
+				return err
+			}
+			if err := tx.Put(metadataState, "compacted/"+key, count+1); err != nil {
+				return err
+			}
+			stats.CompactedOutcomes++
+		}
+		stats.Receipts++
+		rows = rows[n:]
+	}
+	return nil
+}
+
+// Horizon is the oldest promised derived-expiry time for individual
+// tombstones, not an observation timestamp or proof that a given ID existed.
+func (m *Metadata) Horizon() (time.Time, bool) {
+	if m.cfg.Tombstones.LookupSeconds == 0 {
+		return time.Time{}, false
+	}
+	return m.st.Now().Add(-seconds(m.cfg.Tombstones.LookupSeconds)), true
+}
+func (m *Metadata) Health() contract.ComponentHealth {
+	h := contract.ComponentHealth{Component: "catalog_metadata", Status: "ok"}
+	if !m.cfg.enabled() {
+		h.Detail = "metadata cleanup disabled; history is retained"
+		return h
+	}
+	m.healthMu.RLock()
+	stats, failed, ready := m.healthStats, m.healthFailed, m.healthReady
+	m.healthMu.RUnlock()
+	if failed {
+		h.Status = "degraded"
+		h.Detail = "metadata maintenance step failed; retrying, committed progress retained"
+		return h
+	}
+	if !ready {
+		h.Status = "degraded"
+		h.Detail = "building bounded metadata protection indexes; no provenance removed yet"
+		return h
+	}
+	h.LastSeen = &stats.LastPass
+	h.Detail = fmt.Sprintf("%d outcomes compacted; %d tombstones removed; %d receipts expired; %d legacy identity skips; %d protected skips", stats.CompactedOutcomes, stats.Tombstones, stats.ReceiptsExpired, stats.LegacyIdentity, stats.Protected)
+	return h
+}

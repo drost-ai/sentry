@@ -1,6 +1,9 @@
 package api
 
-import "github.com/drost-ai/sentry/internal/contract"
+import (
+	"github.com/drost-ai/sentry/internal/contract"
+	"time"
+)
 
 // RetentionService administers retention policies and holds (E03 SC-10).
 // Its routes are separate from raw reads and agent actions: custodians
@@ -56,4 +59,30 @@ func (s *Server) RegisterRetention(svc RetentionService) {
 		}
 		return svc.ReleaseHold(c.Principal, c.Param("hold_id"), req)
 	})
+}
+
+// MetadataService reads bounded deletion provenance; it exposes no raw data.
+type MetadataService interface {
+	Horizon() (time.Time, bool)
+	History(contract.Principal, contract.MetadataHistoryQuery) (contract.MetadataHistory, error)
+}
+
+func (s *Server) RegisterMetadata(svc MetadataService) {
+	s.metadataHistory = svc
+	s.Handle("queryMetadataHistory", func(c *Call) (any, error) {
+		var q contract.MetadataHistoryQuery
+		if err := c.DecodeJSON(&q); err != nil {
+			return nil, err
+		}
+		return svc.History(c.Principal, q)
+	})
+}
+
+func (s *Server) evidenceNotFound() error {
+	if s.metadataHistory != nil {
+		if cutoff, ok := s.metadataHistory.Horizon(); ok {
+			return contract.Errorf(contract.ErrNotFound, "evidence not found within retained history available to this caller").WithDetail("history_horizon", cutoff.UTC().Format(time.RFC3339Nano)).WithDetail("history_horizon_basis", "derived_expired_at")
+		}
+	}
+	return notFound()
 }

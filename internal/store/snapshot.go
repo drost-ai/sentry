@@ -239,7 +239,11 @@ func (t *Tx) ValidateIndexes(limit int) ([]Problem, error) {
 // that need no key work in it.
 func ViewBackend(b catalog.Backend, fn func(*Tx) error) error {
 	s := &Store{db: b, clock: time.Now}
-	return s.view(fn)
+	return s.view(func(tx *Tx) error {
+		s.inst = string(tx.GetRaw(bucketMeta, "installation"))
+		s.catalogID = string(tx.GetRaw(bucketMeta, "catalog_id"))
+		return fn(tx)
+	})
 }
 
 // EachLocalRecord calls fn with every record whose bytes are local (not

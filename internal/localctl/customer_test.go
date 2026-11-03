@@ -655,3 +655,41 @@ func TestClientNetworkAliasesAreInstallationSpecific(t *testing.T) {
 		t.Fatalf("two-source probe dials %s", got)
 	}
 }
+
+func TestMetadataHorizonsAreReviewedAndRequireReleaseSupport(t *testing.T) {
+	metadata := func(m map[string]any) {
+		m["metadata"] = map[string]any{"outcomes": map[string]any{"lookup_seconds": 60, "receipt_retain_seconds": 180}, "tombstones": map[string]any{"lookup_seconds": 120}}
+	}
+	p, err := LoadProfile(writeCustomerProfile(t, metadata))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := BuildPlan(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Metadata == nil || plan.Metadata.Tombstones.LookupSeconds != 120 || p.PlatformConfig()["metadata"] == nil {
+		t.Fatal("metadata settings absent from reviewed plan/config")
+	}
+	before := plan.Digest
+	p.Metadata.Tombstones.LookupSeconds = 121
+	changed, err := BuildPlan(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed.Digest == before {
+		t.Fatal("metadata horizon drift was not bound to the plan")
+	}
+	testPlatformFeatures = nil
+	t.Cleanup(func() { testPlatformFeatures = platform.ConfigFeatures })
+	old, err := LoadProfile(writeCustomerProfile(t, metadata))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := BuildPlan(old); err == nil || !strings.Contains(err.Error(), "metadata history") {
+		t.Fatalf("unsupported release accepted metadata: %v", err)
+	}
+	if platformFeatureMetadata != platform.ConfigFeatureMetadata {
+		t.Fatal("metadata release feature names differ")
+	}
+}

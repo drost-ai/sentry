@@ -60,6 +60,9 @@ func Put(tx *store.Tx, a contract.Assessment) error {
 	if rec.SealedContent, err = tx.SealValue(sealContext(a.Target, a.AssessmentID), data); err != nil {
 		return err
 	}
+	if err := tx.ProtectEvidence("assessment", a.AssessmentID, a.Target, a.Citations); err != nil {
+		return err
+	}
 	return tx.Put(Bucket, a.AssessmentID, rec)
 }
 
@@ -173,4 +176,16 @@ func SealLegacy(tx *store.Tx) (int, error) {
 		}
 	}
 	return len(legacy), nil
+}
+
+// IndexMetadataReferences builds protection for pre-schema5 assessments.
+func IndexMetadataReferences(tx *store.Tx, id string) error {
+	a, found, err := Get(tx, id)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("missing assessment metadata reference %s", id)
+	}
+	return tx.ProtectEvidence("assessment", id, a.Target, a.Citations)
 }

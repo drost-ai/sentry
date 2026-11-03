@@ -3043,6 +3043,107 @@
         ],
         "type": "object"
       },
+      "DeletionReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "catalog_only_members": {
+            "maximum": 512,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "epoch": {
+            "pattern": "^[0-9a-z]{16,32}$",
+            "type": "string"
+          },
+          "first_outcome_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "drost.sentry.deletion-receipt.v1"
+            ],
+            "type": "string"
+          },
+          "generation": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "installation": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "last_outcome_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "members": {
+            "maximum": 512,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "outcome": {
+            "enum": [
+              "done",
+              "cancelled"
+            ],
+            "type": "string"
+          },
+          "phase": {
+            "enum": [
+              "raw",
+              "derived"
+            ],
+            "type": "string"
+          },
+          "policy_revision": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "producer": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "receipt_id": {
+            "pattern": "^dr1_[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "restore_incarnation": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/SequenceRun"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "type": "array"
+          },
+          "target": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "catalog_only_members",
+          "epoch",
+          "first_outcome_at",
+          "format",
+          "generation",
+          "installation",
+          "last_outcome_at",
+          "members",
+          "outcome",
+          "phase",
+          "policy_revision",
+          "producer",
+          "receipt_id",
+          "runs",
+          "target"
+        ],
+        "type": "object"
+      },
       "Denial": {
         "additionalProperties": false,
         "properties": {
@@ -5767,6 +5868,112 @@
           "last_chunk",
           "malformed",
           "stream"
+        ],
+        "type": "object"
+      },
+      "MetadataHistory": {
+        "additionalProperties": false,
+        "properties": {
+          "absent": {
+            "$ref": "#/components/schemas/AbsentInterval"
+          },
+          "epoch": {
+            "maxLength": 32,
+            "type": "string"
+          },
+          "evidence_id": {
+            "pattern": "^ev1_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "drost.sentry.metadata-history.v1"
+            ],
+            "type": "string"
+          },
+          "next_cursor": {
+            "maxLength": 2048,
+            "type": "string"
+          },
+          "producer": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "receipts": {
+            "items": {
+              "$ref": "#/components/schemas/DeletionReceipt"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "replay_floor": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "restore_incarnation": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "sequence": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "enum": [
+              "committed",
+              "settled_absent",
+              "retired_history",
+              "unsettled",
+              "partial"
+            ],
+            "type": "string"
+          },
+          "target": {
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "required": [
+          "epoch",
+          "format",
+          "producer",
+          "receipts",
+          "replay_floor",
+          "sequence",
+          "state",
+          "target"
+        ],
+        "type": "object"
+      },
+      "MetadataHistoryQuery": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {
+            "maxLength": 2048,
+            "type": "string"
+          },
+          "epoch": {
+            "pattern": "^[0-9a-z]{16,32}$",
+            "type": "string"
+          },
+          "producer": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "sequence": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "target": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "epoch",
+          "producer",
+          "sequence",
+          "target"
         ],
         "type": "object"
       },
@@ -9700,6 +9907,24 @@
           "observed_at",
           "occurred_clock",
           "sealed_at"
+        ],
+        "type": "object"
+      },
+      "SequenceRun": {
+        "additionalProperties": false,
+        "properties": {
+          "from_sequence": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "to_sequence": {
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "from_sequence",
+          "to_sequence"
         ],
         "type": "object"
       },
@@ -16596,6 +16821,143 @@
         "x-sentry-roles": [
           "reader",
           "defender"
+        ]
+      }
+    },
+    "/v1/evidence/history/query": {
+      "post": {
+        "operationId": "queryMetadataHistory",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MetadataHistoryQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetadataHistory"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "cursor_invalid",
+              "invalid_request",
+              "schema_violation"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "capability_not_granted",
+              "forbidden_role",
+              "no_grant",
+              "target_out_of_scope"
+            ]
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Gone",
+            "x-error-codes": [
+              "cursor_expired"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Exact retained deletion and settlement membership for one source identity; paginated and restore-fenced",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "reader",
+          "defender",
+          "custodian"
         ]
       }
     },

@@ -31,6 +31,8 @@ type BackupManifest = contract.BackupManifest
 // SnapshotSource is what a backup needs from the running platform.
 type SnapshotSource struct {
 	Store *store.Store
+	// Validate checks additional provenance inside the same snapshot.
+	Validate func(*store.Tx) error
 	// Archive lists, in the snapshot transaction, the pending records and
 	// the committed segment versions (nil without an archive).
 	Archive func(tx *store.Tx) (pending, segments []string, err error)
@@ -74,6 +76,11 @@ func Backup(ctx context.Context, src SnapshotSource, dir string) (m BackupManife
 	var blobIDs []string
 	release := func() {}
 	err = st.Snapshot(ctx, func(tx *store.Tx, raw catalog.Tx, buckets []string) error {
+		if src.Validate != nil {
+			if err := src.Validate(tx); err != nil {
+				return err
+			}
+		}
 		m.SnapshotAt = st.Now()
 		m.JournalHead, _ = tx.Head()
 		ids, rel, err := tx.LeaseCommittedBlobs()

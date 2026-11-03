@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/drost-ai/sentry/internal/credential"
+	"github.com/drost-ai/sentry/internal/retention"
 	"github.com/drost-ai/sentry/internal/seal"
 )
 
@@ -102,6 +103,9 @@ func (p *Profile) PlatformConfig() map[string]any {
 		cfg["allow_non_loopback_listen"] = true
 		cfg["admin_allow_non_loopback"] = true
 	}
+	if p.Metadata != nil {
+		cfg["metadata"] = p.Metadata
+	}
 	if c := p.platformCatalogConfig(); c != nil {
 		cfg["catalog"] = c
 	}
@@ -181,13 +185,14 @@ type PlannedProcess struct {
 // target configuration) is reconciled through the admin API at start and is
 // listed for review.
 type Plan struct {
-	Format        string            `json:"format"`
-	Installation  string            `json:"installation"`
-	Mode          string            `json:"mode"`
-	Profile       string            `json:"profile"`
-	ProfileDigest string            `json:"profile_digest"`
-	Binaries      map[string]string `json:"binaries"`
-	Artifacts     map[string]string `json:"artifacts,omitempty"`
+	Metadata      *retention.MetadataConfig `json:"metadata,omitempty"`
+	Format        string                    `json:"format"`
+	Installation  string                    `json:"installation"`
+	Mode          string                    `json:"mode"`
+	Profile       string                    `json:"profile"`
+	ProfileDigest string                    `json:"profile_digest"`
+	Binaries      map[string]string         `json:"binaries"`
+	Artifacts     map[string]string         `json:"artifacts,omitempty"`
 	// ComposeManifest is the generated manifest start runs, verbatim, so
 	// the reviewed plan shows every service, privilege, mount and port.
 	ComposeManifest json.RawMessage `json:"compose_manifest,omitempty"`
@@ -261,7 +266,7 @@ func BuildPlan(p *Profile) (*Plan, error) {
 		return nil, err
 	}
 	plan := &Plan{Format: PlanFormat, Installation: p.Installation, Mode: p.Mode, Profile: p.Path(), ProfileDigest: p.Digest(),
-		Binaries: map[string]string{}, StateDir: p.Layout().Root, Catalog: p.catalogPlan(), Archive: p.archivePlan()}
+		Binaries: map[string]string{}, StateDir: p.Layout().Root, Catalog: p.catalogPlan(), Archive: p.archivePlan(), Metadata: p.Metadata}
 	if p.Mode == ModeNative {
 		for _, b := range Binaries {
 			d, err := fileDigest(filepath.Join(p.Bins(), b))

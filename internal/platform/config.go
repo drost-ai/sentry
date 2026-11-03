@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/retention"
 )
 
 // ConfigFormat identifies a platform configuration file.
@@ -28,11 +29,12 @@ const (
 	ConfigFeatureProbeClient = "probe_client_certificate"
 	// ConfigFeatureSensorCatalogLimit is sensor_catalog_limit_bytes.
 	ConfigFeatureSensorCatalogLimit = "sensor_catalog_limit"
+	ConfigFeatureMetadata           = "metadata_lifecycle"
 )
 
 // ConfigFeatures are the optional configuration fields this platform
 // reads; release manifests list them (compatibility.platform_config_features).
-var ConfigFeatures = []string{ConfigFeatureFrontDoors, ConfigFeatureProbeClient, ConfigFeatureSensorCatalogLimit}
+var ConfigFeatures = []string{ConfigFeatureFrontDoors, ConfigFeatureProbeClient, ConfigFeatureSensorCatalogLimit, ConfigFeatureMetadata}
 
 // Config is the platform process configuration. Relative paths resolve
 // against the configuration file's directory.
@@ -57,12 +59,13 @@ type Config struct {
 	// ProbeClientCertFile and ProbeClientKeyFile (E04) are the client
 	// certificate verification probes present to a listener that requires
 	// one (client_auth require).
-	ProbeClientCertFile    string     `json:"probe_client_cert_file,omitempty"`
-	ProbeClientKeyFile     string     `json:"probe_client_key_file,omitempty"`
-	TLS                    *TLSConfig `json:"tls,omitempty"`
-	AllowNonLoopbackListen bool       `json:"allow_non_loopback_listen,omitempty"`
-	AdminAllowNonLoopback  bool       `json:"admin_allow_non_loopback,omitempty"`
-	JournalRetention       uint64     `json:"journal_retention_events,omitempty"`
+	ProbeClientCertFile    string                    `json:"probe_client_cert_file,omitempty"`
+	ProbeClientKeyFile     string                    `json:"probe_client_key_file,omitempty"`
+	TLS                    *TLSConfig                `json:"tls,omitempty"`
+	AllowNonLoopbackListen bool                      `json:"allow_non_loopback_listen,omitempty"`
+	AdminAllowNonLoopback  bool                      `json:"admin_allow_non_loopback,omitempty"`
+	JournalRetention       uint64                    `json:"journal_retention_events,omitempty"`
+	Metadata               *retention.MetadataConfig `json:"metadata,omitempty"`
 	// SensorCatalogLimitBytes is the bbolt catalog's development limit for
 	// sensor evidence: beyond this much live data the platform refuses
 	// sensor batches (the agents keep them and state the outage). Default:
@@ -120,6 +123,11 @@ func LoadConfig(path string) (*Config, error) {
 
 // Validate checks the configuration.
 func (c *Config) Validate() error {
+	if c.Metadata != nil {
+		if err := c.Metadata.Validate(); err != nil {
+			return err
+		}
+	}
 	if c.Format != ConfigFormat {
 		return fmt.Errorf("platform config format must be %s", ConfigFormat)
 	}

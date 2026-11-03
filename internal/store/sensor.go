@@ -424,6 +424,7 @@ func (t *Tx) commitSensorRecord(b ProducerBinding, rec *contract.SensorRecord, h
 	if err := t.putRecord(entry, envelope); err != nil {
 		return receipt, err
 	}
+	epoch.markMetadata()
 	if rec.Identity.Sequence > epoch.LastSequence {
 		epoch.LastSequence = rec.Identity.Sequence
 	}

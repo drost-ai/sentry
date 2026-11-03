@@ -31,6 +31,7 @@ type customerRelease struct {
 // release whose platform reads them (platform.ConfigFeature*).
 const (
 	platformFeatureFrontDoors  = "frontdoors"
+	platformFeatureMetadata    = "metadata_lifecycle"
 	platformFeatureProbeClient = "probe_client_certificate"
 )
 

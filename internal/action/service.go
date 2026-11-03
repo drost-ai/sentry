@@ -192,6 +192,11 @@ func putAction(tx *store.Tx, rec *actionRecord) error {
 		}
 		stored.SealedRequest, stored.Request = rec.SealedRequest, nil
 	}
+	if rec.Request != nil {
+		if err := tx.ProtectEvidence("action", rec.ActionID, rec.Target, rec.Request.Citations.EvidenceIDs); err != nil {
+			return err
+		}
+	}
 	if err := tx.Put(bucketActions, rec.ActionID, &stored); err != nil {
 		return err
 	}
@@ -1401,4 +1406,20 @@ func (s *Service) RunExpiry(ctx context.Context, every time.Duration) {
 			}
 		}
 	}
+}
+
+// IndexMetadataReferences builds protection for pre-schema5 action records.
+// The caller bounds its scan and commits its cursor with these references.
+func IndexMetadataReferences(tx *store.Tx, id string) error {
+	rec, err := getAction(tx, id)
+	if err != nil {
+		return err
+	}
+	if rec == nil || rec.ActionID != id {
+		return fmt.Errorf("invalid action metadata reference %s", id)
+	}
+	if rec.Request == nil {
+		return nil
+	}
+	return tx.ProtectEvidence("action", id, rec.Target, rec.Request.Citations.EvidenceIDs)
 }

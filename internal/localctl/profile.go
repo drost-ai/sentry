@@ -24,6 +24,7 @@ import (
 
 	"github.com/drost-ai/sentry/internal/adapters"
 	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/retention"
 )
 
 // ProfileFormat identifies a local profile.
@@ -37,16 +38,17 @@ const (
 
 // Profile is the operator's declared local installation.
 type Profile struct {
-	Format       string          `json:"format"`
-	Installation string          `json:"installation"`
-	Mode         string          `json:"mode"`
-	StateDir     string          `json:"state_dir"`
-	BinDirPath   string          `json:"bin_dir,omitempty"`
-	Platform     PlatformProfile `json:"platform"`
-	Fixture      FixtureProfile  `json:"fixture"`
-	Gateway      GatewayProfile  `json:"gateway"`
-	Target       TargetProfile   `json:"target"`
-	Clients      []ClientProfile `json:"clients"`
+	Metadata     *retention.MetadataConfig `json:"metadata,omitempty"`
+	Format       string                    `json:"format"`
+	Installation string                    `json:"installation"`
+	Mode         string                    `json:"mode"`
+	StateDir     string                    `json:"state_dir"`
+	BinDirPath   string                    `json:"bin_dir,omitempty"`
+	Platform     PlatformProfile           `json:"platform"`
+	Fixture      FixtureProfile            `json:"fixture"`
+	Gateway      GatewayProfile            `json:"gateway"`
+	Target       TargetProfile             `json:"target"`
+	Clients      []ClientProfile           `json:"clients"`
 	// Edge (v2 profiles) declares the E02 edge profile.
 	Edge *EdgeProfile `json:"edge,omitempty"`
 	// Catalog (E03) selects the catalog backend (default bbolt).
@@ -183,6 +185,9 @@ func loopbackListen(name, addr string) error {
 // reported before mutation.
 func (p *Profile) Validate() error {
 	var errs []error
+	if p.Metadata != nil {
+		errs = append(errs, p.Metadata.Validate())
+	}
 	if p.Customer != nil {
 		errs = append(errs, p.validateCustomer()...)
 		errs = append(errs, p.validateCatalog()...)

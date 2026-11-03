@@ -18,6 +18,7 @@ import (
 	"github.com/drost-ai/sentry/internal/action"
 	"github.com/drost-ai/sentry/internal/api"
 	"github.com/drost-ai/sentry/internal/archive"
+	"github.com/drost-ai/sentry/internal/assessments"
 	"github.com/drost-ai/sentry/internal/auth"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/detect"
@@ -56,6 +57,7 @@ type Platform struct {
 	Archive  *ArchiveRuntime
 	// Retention administers retention policies and holds (E03).
 	Retention *retention.Service
+	Metadata  *retention.Metadata
 	// Layout runs the record layout migration (KS-19 Q-01 R1).
 	Layout *store.LayoutWorker
 	// Preservation runs preservation jobs (nil without preservation keys).
@@ -210,6 +212,18 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 		p.Layout.Run(ctx, st, func(msg string, args ...any) { p.Log.Warn(msg, args...) })
 	})
 	p.API.RegisterRetention(p.Retention)
+	metadataConfig := retention.MetadataConfig{}
+	if cfg.Metadata != nil {
+		metadataConfig = *cfg.Metadata
+	}
+	p.Metadata, err = retention.NewMetadata(st, metadataConfig, []retention.ReferenceIndexer{{Name: "actions", Bucket: "actions", Index: action.IndexMetadataReferences}, {Name: "assessments", Bucket: assessments.Bucket, Index: assessments.IndexMetadataReferences}}, logger)
+	if err != nil {
+		st.Close()
+		return nil, err
+	}
+	p.AddBackground(p.Metadata.Run)
+	p.API.RegisterMetadata(p.Metadata)
+
 	p.API.RegisterBackup(func() (contract.BackupManifest, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 		defer cancel()
@@ -375,6 +389,9 @@ func (p *Platform) health(targets []string, all bool) []contract.ComponentHealth
 		out = append(out, contract.ComponentHealth{Component: "catalog_layout", Status: "ok", LastSeen: &now,
 			Detail: truncate(fmt.Sprintf("migrating schema-2 rows: %d envelopes moved, %d rows passed (last step held the writer %s, longest %s; %d envelopes a step); older rows are read as they are",
 				ls.Moved, ls.Scanned, p.layoutState().LastHold.Round(time.Millisecond), p.layoutState().MaxHold.Round(time.Millisecond), p.layoutState().Budget.Records), 256)})
+	}
+	if p.Metadata != nil {
+		out = append(out, p.Metadata.Health())
 	}
 	if p.Retention != nil {
 		// What retention cost the catalog's single writer (KS-19 Q-01).

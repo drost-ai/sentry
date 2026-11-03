@@ -18,6 +18,7 @@ import (
 	"github.com/drost-ai/sentry/internal/catalog/pgcat"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/migrate"
+	"github.com/drost-ai/sentry/internal/retention"
 	"github.com/drost-ai/sentry/internal/seal"
 	"github.com/drost-ai/sentry/internal/store"
 	"github.com/drost-ai/sentry/internal/targets"
@@ -30,7 +31,7 @@ import (
 // the state directory's backups/.
 func (p *Platform) Backup(ctx context.Context) (migrate.BackupManifest, error) {
 	dir := filepath.Join(p.Config.BackupDir(), time.Now().UTC().Format("20060102T150405Z")+"-"+strings.ToLower(contract.NewID("bk")[3:11]))
-	src := migrate.SnapshotSource{Store: p.Store}
+	src := migrate.SnapshotSource{Store: p.Store, Validate: retention.CheckMetadata}
 	if p.Archive != nil {
 		src.Archive = archive.BackupFacts
 		src.Keys = []string{"archive keys: " + p.Archive.Keys.Kind() + " " + p.Archive.Keys.KeyRef()}
@@ -69,7 +70,7 @@ func validator(st *store.Store) ([]string, int, error) {
 	err := st.View(func(tx *store.Tx) error {
 		for _, f := range []func(*store.Tx, int) ([]store.Problem, error){
 			func(tx *store.Tx, n int) ([]store.Problem, error) { return tx.ValidateIndexes(n) },
-			action.ValidateIndexes, archive.ValidateIndexes,
+			action.ValidateIndexes, archive.ValidateIndexes, retention.ValidateMetadata,
 		} {
 			ps, err := f(tx, 64)
 			if err != nil {
@@ -182,7 +183,7 @@ func PlanMigration(ctx context.Context, srcPath, dstPath string) (migrate.Plan, 
 	if plan.Source, err = migrate.InspectBolt(ctx, catalogFile(src), blobDir(src)); err != nil {
 		return plan, err
 	}
-	if v := plan.Source.SchemaVersion; v != "1" && v != "2" && v != "3" && v != "4" {
+	if v := plan.Source.SchemaVersion; v != "1" && v != "2" && v != "3" && v != "4" && v != "5" {
 		refuse("unknown source catalog schema version " + plan.Source.SchemaVersion)
 	}
 	// Validate the source read-only: a corrupt source is refused before
@@ -221,7 +222,7 @@ func validateReadOnly(ctx context.Context, path string) ([]string, error) {
 	err = store.ViewBackend(b, func(tx *store.Tx) error {
 		for _, f := range []func(*store.Tx, int) ([]store.Problem, error){
 			func(tx *store.Tx, n int) ([]store.Problem, error) { return tx.ValidateIndexes(n) },
-			action.ValidateIndexes, archive.ValidateIndexes,
+			action.ValidateIndexes, archive.ValidateIndexes, retention.ValidateMetadata,
 		} {
 			ps, err := f(tx, 64)
 			if err != nil {

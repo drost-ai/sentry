@@ -35,7 +35,18 @@ const settlementChunk = 1024
 // has none and keeps the original semantics.
 type epochEntry struct {
 	contract.ProducerEpoch
-	Replay *replayState `json:"replay,omitempty"`
+	MetadataVersion       int          `json:"metadata_version,omitempty"`
+	LegacyMetadataThrough uint64       `json:"legacy_metadata_through,omitempty"`
+	Replay                *replayState `json:"replay,omitempty"`
+}
+
+// markMetadata bounds identity backfill to sequences that predate schema5.
+// Every path that advances an existing epoch stamps this before its counter.
+func (e *epochEntry) markMetadata() {
+	if e.MetadataVersion < 5 {
+		e.MetadataVersion = 5
+		e.LegacyMetadataThrough = e.LastSequence
+	}
 }
 
 // replayState is an epoch's replay fence. Floor is its verified settled
@@ -188,6 +199,7 @@ func (s *Store) Settle(b ProducerBinding, req contract.ProducerSettlement) (cont
 		}
 		cur = &replayState{KeyHistoryComplete: true, Floor: req.SettledThrough, Incarnation: incarnation, Revision: revision, SettledAt: now,
 			LastKey: req.IdempotencyKey, LastDigest: digest, Committed: committed, Absent: absent}
+		e.markMetadata()
 		e.Replay = cur
 		if err := tx.Put(bucketEpochs, key, e); err != nil {
 			return err

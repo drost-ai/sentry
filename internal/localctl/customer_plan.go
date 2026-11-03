@@ -117,6 +117,9 @@ func (p *Profile) customerPlan() (*CustomerPlan, error) {
 	if out.Dependencies, err = p.dependencyPlan(); err != nil {
 		return nil, err
 	}
+	if p.Metadata != nil && !p.releaseReads(platformFeatureMetadata) {
+		return nil, errors.New("the selected release does not support metadata history settings")
+	}
 	if cp.TLS.ClientAuth == "require" && !p.releaseReads(platformFeatureProbeClient) {
 		return nil, fmt.Errorf("tls.client_auth require: release %s's platform cannot present a client certificate to its verification probes (its manifest does not list %s), so no control could be verified; use a later release", m.Version, platformFeatureProbeClient)
 	}

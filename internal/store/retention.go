@@ -222,13 +222,16 @@ func (t *Tx) ExpireDerived(evidenceID, reason string) error {
 		}
 	}
 	for _, b := range entry.Blobs {
+		if err := t.Delete(bucketMeta, "blobsha/"+b.BlobID); err != nil {
+			return err
+		}
 		if err := t.Delete(bucketBlobs, b.BlobID); err != nil {
 			return err
 		}
 	}
 	now := t.s.clock()
 	t.expiredDerived++
-	tomb := recordEntry{EvidenceID: entry.EvidenceID, Format: entry.Format, Target: entry.Target, Kind: entry.Kind, ObservedAt: entry.ObservedAt,
+	tomb := recordEntry{EvidenceID: entry.EvidenceID, Format: entry.Format, Identity: entry.Identity, Target: entry.Target, Kind: entry.Kind, ObservedAt: entry.ObservedAt,
 		ExpiredAt: entry.ExpiredAt, DerivedExpiredAt: &now, ExpiryReason: reason}
 	return t.Put(bucketRecords, evidenceID, tomb)
 }

@@ -141,7 +141,7 @@ func (s *Store) RegisterEpoch(b ProducerBinding, epoch string) (contract.Produce
 			return err
 		}
 		out = contract.ProducerEpoch{Producer: b.Producer, Target: b.Target, Epoch: epoch, Ordinal: ordinal + 1, RegisteredAt: s.clock(), Current: true}
-		return tx.Put(bucketEpochs, epochKey(b, epoch), epochEntry{ProducerEpoch: out})
+		return tx.Put(bucketEpochs, epochKey(b, epoch), epochEntry{ProducerEpoch: out, MetadataVersion: 5})
 	})
 	return out, err
 }
@@ -614,6 +614,7 @@ func (t *Tx) commitRecord(b ProducerBinding, rec *contract.ProducerRecord, proje
 				}
 			}
 		}
+		epoch.markMetadata()
 		if rec.Identity.Sequence > epoch.LastSequence {
 			epoch.LastSequence = rec.Identity.Sequence
 		}

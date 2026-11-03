@@ -198,7 +198,7 @@ func (s *Service) update(fn func(*store.Tx) error) error {
 			return err
 		}
 		raw, derived = tx.Expired()
-		intents = tx.WritesIn(bucketIntents)
+		intents = tx.PutsIn(bucketIntents)
 		return nil
 	})
 	if err != nil {
@@ -590,10 +590,36 @@ func intentOf(tx *store.Tx, kind, subject string) (*Intent, error) {
 // one), keeping the active index and the per-state counts.
 func putIntent(tx *store.Tx, in *Intent, prev string) error {
 	in.UpdatedAt = tx.Store().Now()
-	if err := tx.Put(bucketIntents, in.ID, in); err != nil {
+	if finished(in.State) && !finished(prev) {
+		if err := changeOutcomeRefs(tx, in, 1); err != nil {
+			return err
+		}
+	}
+	key := in.ID
+	if in.State == contract.IntentDone || in.State == contract.IntentCancelled {
+		key = completedKey(in)
+		if active(prev) {
+			if err := tx.Delete(bucketIntents, in.ID); err != nil {
+				return err
+			}
+		} else if finished(prev) {
+			old := tx.GetRaw(bucketIntentOf, in.Kind+"\x00"+in.Subject)
+			if old != nil && string(old) != key {
+				var previous Intent
+				if found, err := tx.Get(bucketIntents, string(old), &previous); err != nil {
+					return err
+				} else if found && previous.ID == in.ID {
+					if err := tx.Delete(bucketIntents, string(old)); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	}
+	if err := tx.Put(bucketIntents, key, in); err != nil {
 		return err
 	}
-	if err := tx.PutRaw(bucketIntentOf, in.Kind+"\x00"+in.Subject, []byte(in.ID)); err != nil {
+	if err := tx.PutRaw(bucketIntentOf, in.Kind+"\x00"+in.Subject, []byte(key)); err != nil {
 		return err
 	}
 	if prev == in.State {
@@ -615,7 +641,7 @@ func putIntent(tx *store.Tx, in *Intent, prev string) error {
 			return err
 		}
 	}
-	key := in.Target + "\x00" + in.Kind + "\x00" + in.ID
+	key = in.Target + "\x00" + in.Kind + "\x00" + in.ID
 	if active(in.State) {
 		return tx.PutRaw(bucketActive, key, nil)
 	}
@@ -959,6 +985,7 @@ func prefetch(tx *store.Tx, phase string, ids []string) (*protections, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
+	tx.Prefetch(outcomeRefs, ids)
 	tx.PrefetchExpiry(ids, phase == KindDerived)
 	archive.PrefetchCustody(tx, ids)
 	prefetchIntents(tx, phase, ids)

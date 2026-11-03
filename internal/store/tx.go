@@ -496,6 +496,18 @@ func (t *Tx) writeBytes() int {
 // WritesIn reports how many keys of bucket the transaction changes.
 func (t *Tx) WritesIn(bucket string) int { return len(t.ov.writes[bucket]) }
 
+// PutsIn counts value writes, excluding removed keys. A row move has one
+// put and one delete; WritesIn/BackendWrites still count both operations.
+func (t *Tx) PutsIn(bucket string) int {
+	n := 0
+	for _, e := range t.ov.writes[bucket] {
+		if !e.deleted {
+			n++
+		}
+	}
+	return n
+}
+
 // Expired reports how many records this transaction expired, raw and
 // derived (records already expired are not counted again).
 func (t *Tx) Expired() (raw, derived int) { return t.expiredRaw, t.expiredDerived }

@@ -33,6 +33,7 @@ import (
 	"github.com/drost-ai/sentry/internal/keys"
 	"github.com/drost-ai/sentry/internal/pgtest"
 	"github.com/drost-ai/sentry/internal/platform"
+	"github.com/drost-ai/sentry/internal/retention"
 	"github.com/drost-ai/sentry/internal/seal"
 	"github.com/drost-ai/sentry/internal/store"
 )
@@ -73,6 +74,7 @@ type Options struct {
 	TLS               *gateway.TLSConfig
 	NoGateway         bool
 	JournalRetention  uint64
+	Metadata          *retention.MetadataConfig
 	// SetupPlatform runs after the platform is assembled and before it serves.
 	SetupPlatform func(p *platform.Platform)
 	// SetupGateway runs after the gateway is assembled and before it serves.
@@ -208,7 +210,7 @@ func Start(t testing.TB, opts Options) *Env {
 	e.PlatformCfg = &platform.Config{
 		Format: platform.ConfigFormat, Installation: Installation, StateDir: "platform-state", KeyFile: "secrets/platform.key",
 		Listen: "127.0.0.1:0", AdminTokenDigestFile: "secrets/admin.token.sha256", ProbeKeyFile: "secrets/probe.key",
-		JournalRetention: opts.JournalRetention, ProbeCAFile: opts.ProbeCAFile, Clock: opts.PlatformClock,
+		JournalRetention: opts.JournalRetention, Metadata: opts.Metadata, ProbeCAFile: opts.ProbeCAFile, Clock: opts.PlatformClock,
 	}
 	if opts.EmergencyKey {
 		if _, err := seal.GenerateKeyFile(filepath.Join(secrets, "emergency.key"), "emergency.key"); err != nil {

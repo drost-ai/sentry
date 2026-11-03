@@ -13,7 +13,9 @@ Implemented so far:
 - **Step 2**: the replay fence, settlement and the terminal history
   response (sections 2.4, 2.5 and 4.2; section 10 says how).
 
-Steps 3 to 5 are not implemented. Section 9 records the lead's decisions
+Steps 3 and 4 are now implemented with explicit, opt-in horizons. Step 5
+(journal age/byte limits and admission backpressure) remains in progress.
+Section 9 records the lead's decisions
 of 2026-11-02, which this text already reflects.
 
 ## 1. The problem
@@ -518,7 +520,8 @@ correction below for experimental schema-3 settlement key history.
 
 - **Producers:** the gateway and sensor spools now settle durably terminal
   prefixes as described below.
-- **No deletion:** nothing is compacted or deleted.
+- **Compaction:** the opt-in lifecycle below now compacts completed outcomes
+  and removes fully expired, fenced tombstones. Zero horizons retain history.
 
 
 ### Step 2 correction: writer version and settlement key history
@@ -576,3 +579,66 @@ The background worker checks installation and source scope, keeps unknown
 outcomes retryable, and is cancelled and joined before the spool closes.
 None of this enables compaction, changes retention horizons, or removes
 legacy tombstones. Steps 3–5 still provide those lifecycles.
+
+
+## 11. Completed outcomes and tombstones (schema 5)
+
+The schema-5 writer barrier prevents older writers from discarding terminal
+producer identity or omitting reference protection. Opening schema 1–4
+upgrades the logical marker; rollback requires an appropriate backup in
+separate state. New terminal records retain their producer identity.
+Legacy terminal identity is recovered only by deriving IDs within a
+registered, settled producer prefix and matching the existing record key.
+That backfill is bounded and resumable. Unsettled or unrecoverable rows
+remain and their skips are reported; identity is never guessed.
+
+Completed raw/derived outcomes, including cancelled attempts, use ordered
+completion keys while unfinished work keeps its original keys. The subject
+back-reference reads both representations. Migration builds action and
+assessment protection before any provenance is removed. Incident references,
+holds, preservation claims/marks and custody exceptions also protect history.
+
+`metadata.outcomes.lookup_seconds` enables outcome compaction. A receipt
+contains exact disjoint sequence runs within one installation, target,
+producer, epoch, policy revision, phase and outcome. It is bounded to 512
+members, 64 runs and 16 KiB. Duplicate cancelled attempts remain distinct
+outcomes. Receipts and indexes commit with removal of the corresponding
+individual rows and back-references. Lifetime retention status counts remain
+counts of outcomes, rather than claims that every individual row remains.
+
+`metadata.tombstones.lookup_seconds` additionally removes fully expired
+records only after every individual outcome is compacted, both exact done
+receipts exist, the replay floor covers the sequence and current protections
+permit removal. A retry afterward receives terminal history, never a new
+commit or an invented durability receipt. Obsolete blob digest markers are
+removed with future derived expiry; pre-existing unknown orphan markers are
+not silently adopted as expired evidence.
+
+`metadata.outcomes.receipt_retain_seconds` ages receipts from their latest
+outcome timestamp. A remaining tombstone pins its done receipts until the
+record no longer depends on them. Zero retains receipts. Archive-segment
+resource outcomes remain individual in this slice; the raw/derived receipt
+format does not pretend that a segment belongs to one producer epoch.
+
+`POST /v1/evidence/history/query` reads one source identity under existing
+target-read scope (custodians use their retention grant). It distinguishes
+committed membership, source-asserted settled absence, retired unknown history,
+unsettled identities and an unfinished paginated search. Cursors are bound to
+the principal, exact query and restore incarnation. Receipt integrity and
+membership indexes are checked during backup and platform recovery.
+
+Unknown evidence-ID lookups include `history_horizon` when tombstone expiry
+is configured. Its basis is explicitly `derived_expired_at`, not observation
+time; the response says not found within retained history available to the
+caller. It never says that an unknown ID never existed or certainly expired.
+
+The platform and deployment profiles accept the same `metadata` object.
+Plans include the values and bind them to their digest. A customer release
+must advertise `metadata_lifecycle`; an older release is refused before
+installation. All horizons default to zero. No production preset or sustainable
+capacity claim follows from this implementation.
+
+The `catalog_metadata` health component reports committed progress and
+failures. Maintenance uses bounded transactions and adapts its batch to a
+50 ms target, including backend elapsed time for pacing. Storage I/O can
+exceed that target; it is not a real-time deadline or a throughput guarantee.

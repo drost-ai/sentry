@@ -74,7 +74,8 @@ const (
 // its rows as they are, and MigrateRecordLayout moves their envelopes. A
 // binary of version 2 refuses a version-3 catalog. Version 4 fences writers
 // that do not enforce producer replay floors and settlement key history.
-const SchemaVersion = 4
+// Version 5 retains terminal producer identity and metadata reference indexes.
+const SchemaVersion = 5
 
 // Options configure Open.
 type Options struct {
@@ -259,6 +260,8 @@ func (s *Store) initMeta() error {
 			// Replay fences are already authoritative before any compaction.
 			// Schema-3 writers must not reopen this state and erase/ignore them.
 			s.recovery.UpgradedFrom = 3
+		case string(v) == "4":
+			s.recovery.UpgradedFrom = 4
 		case string(v) == fmt.Sprint(SchemaVersion):
 		default:
 			return fmt.Errorf("unsupported catalog schema version %s", v)

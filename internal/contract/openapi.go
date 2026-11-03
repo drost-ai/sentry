@@ -20,6 +20,8 @@ const SchemaBaseURI = "urn:drost:sentry:schema:"
 // frozen E01 shapes in internal/contract/v1, so it stays exactly as E01
 // published it.
 var PublishedSchemas = map[string]any{
+	"deletion-receipt.v1.schema.json":       DeletionReceipt{},
+	"metadata-history.v1.schema.json":       MetadataHistory{},
 	"producer-record.v1.schema.json":        v1.ProducerRecord{},
 	"producer-record.v2.schema.json":        ProducerRecord{},
 	"observation.v1.schema.json":            Observation{},

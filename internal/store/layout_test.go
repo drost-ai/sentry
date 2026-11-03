@@ -511,6 +511,23 @@ func TestCompletedTombstonesMigrateAndValidate(t *testing.T) {
 	demote(t, s, httpLive, sensorLive, httpOld, sensorOld)
 	expire(httpOld, sensorOld)
 	gone := []string{httpGone, sensorGone, httpOld, sensorOld}
+	// Construct the legacy terminal representation explicitly: current
+	// schema5 expiry preserves identity, whereas the older writers did not.
+	if err := s.Update(func(tx *Tx) error {
+		for _, id := range gone {
+			var row recordEntry
+			if _, err := tx.Get(bucketRecords, id, &row); err != nil {
+				return err
+			}
+			row.Identity = contract.EvidenceIdentity{}
+			if err := tx.Put(bucketRecords, id, row); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	tombs := map[string]map[string]any{}
 	for _, id := range gone {
 		row := rawRow(t, s, id)

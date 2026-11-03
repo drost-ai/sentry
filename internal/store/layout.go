@@ -58,8 +58,8 @@ func inconsistent(key, detail string) error {
 // moves: its key, stored evidence ID and the ID its identity derives agree;
 // its target and format are its identity's; it holds an envelope exactly
 // when its bytes are local (neither expired nor evicted). A completed
-// tombstone keeps no identity by design (ExpireDerived): it is checked for
-// the facts it keeps instead (completedTombstone).
+// tombstone may lack identity in older layouts; schema5 terminal rows keep
+// it for provenance compaction. Both are validated by their retained facts.
 func checkEmbedded(key string, e *recordEntry) error {
 	switch {
 	case e.EvidenceID != key:
@@ -70,8 +70,10 @@ func checkEmbedded(key string, e *recordEntry) error {
 		switch {
 		case e.Target == "" || e.Kind == "" || e.ObservedAt.IsZero():
 			return inconsistent(key, "a completed tombstone without its target, kind or observed time")
-		case len(e.Envelope) > 0 || len(e.Blobs) > 0:
-			return inconsistent(key, "a completed tombstone still holds a sealed envelope or blobs")
+		case len(e.Envelope) > 0 || len(e.Blobs) > 0 || e.DigestMAC != "":
+			return inconsistent(key, "a completed tombstone still holds a sealed envelope, digest or blobs")
+		case e.Identity != (contract.EvidenceIdentity{}) && (e.Identity.EvidenceID() != key || e.Target != e.Identity.Target):
+			return inconsistent(key, "a completed tombstone has an inconsistent producer identity")
 		}
 		return nil
 	case e.Identity.EvidenceID() != key:
@@ -91,10 +93,10 @@ func checkEmbedded(key string, e *recordEntry) error {
 
 // completedTombstone reports the terminal row ExpireDerived writes once
 // both raw and derived expiry completed: the evidence ID, format, target,
-// kind, observed time and expiry facts, and deliberately no identity,
-// digest, blobs or envelope. Any other row keeps its full identity.
+// kind, observed time and expiry facts, with no digest, blobs or envelope.
+// New rows retain identity; legacy terminal rows may lack it.
 func (e *recordEntry) completedTombstone() bool {
-	return e.ExpiredAt != nil && e.DerivedExpiredAt != nil && e.Identity == (contract.EvidenceIdentity{})
+	return e.ExpiredAt != nil && e.DerivedExpiredAt != nil
 }
 
 // sealedEnvelope returns a record's sealed envelope: from its row

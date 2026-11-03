@@ -61,12 +61,13 @@ type Options struct {
 
 // Server is the API server.
 type Server struct {
-	opts     Options
-	mux      *http.ServeMux
-	handlers map[string]Handler
-	log      *slog.Logger
-	started  time.Time
-	health   HealthSource
+	metadataHistory MetadataService
+	opts            Options
+	mux             *http.ServeMux
+	handlers        map[string]Handler
+	log             *slog.Logger
+	started         time.Time
+	health          HealthSource
 
 	grantRevoked GrantRevokedHook
 	detector     *detect.Detector

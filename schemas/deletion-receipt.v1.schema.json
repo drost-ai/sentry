@@ -1,0 +1,126 @@
+{
+  "$defs": {
+    "DeletionReceipt": {
+      "additionalProperties": false,
+      "properties": {
+        "catalog_only_members": {
+          "maximum": 512,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "epoch": {
+          "pattern": "^[0-9a-z]{16,32}$",
+          "type": "string"
+        },
+        "first_outcome_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "format": {
+          "enum": [
+            "drost.sentry.deletion-receipt.v1"
+          ],
+          "type": "string"
+        },
+        "generation": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "installation": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "last_outcome_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "members": {
+          "maximum": 512,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "outcome": {
+          "enum": [
+            "done",
+            "cancelled"
+          ],
+          "type": "string"
+        },
+        "phase": {
+          "enum": [
+            "raw",
+            "derived"
+          ],
+          "type": "string"
+        },
+        "policy_revision": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "producer": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "receipt_id": {
+          "pattern": "^dr1_[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "restore_incarnation": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "runs": {
+          "items": {
+            "$ref": "#/$defs/SequenceRun"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "type": "array"
+        },
+        "target": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "catalog_only_members",
+        "epoch",
+        "first_outcome_at",
+        "format",
+        "generation",
+        "installation",
+        "last_outcome_at",
+        "members",
+        "outcome",
+        "phase",
+        "policy_revision",
+        "producer",
+        "receipt_id",
+        "runs",
+        "target"
+      ],
+      "type": "object"
+    },
+    "SequenceRun": {
+      "additionalProperties": false,
+      "properties": {
+        "from_sequence": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "to_sequence": {
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "from_sequence",
+        "to_sequence"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:drost:sentry:schema:deletion-receipt.v1",
+  "$ref": "#/$defs/DeletionReceipt",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

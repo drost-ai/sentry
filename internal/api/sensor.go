@@ -47,10 +47,10 @@ func (s *Server) scopedSensorObservation(tx *store.Tx, scope auth.Scope, evidenc
 		} else if tomb != nil && tomb.DerivedExpiredAt != nil && scope.CoversTarget(tomb.Target) {
 			return obs, contract.Errorf(contract.ErrEvidenceExpired, "the evidence expired under retention")
 		}
-		return obs, notFound()
+		return obs, s.evidenceNotFound()
 	}
 	if !scope.CoversTarget(obs.Target) {
-		return obs, notFound()
+		return obs, s.evidenceNotFound()
 	}
 	return obs, nil
 }

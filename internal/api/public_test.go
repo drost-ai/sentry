@@ -604,6 +604,11 @@ func TestPublicRoutesExercisedUnderContract(t *testing.T) {
 	reader.do("GET", "/v1/evidence/"+ids[0]+"/custody", nil)
 	reader.do("GET", "/v1/custody?target=demo-web&state=overdue", nil)
 	reader.do("POST", "/v1/request-features/query", contract.FeatureQuery{Target: "demo-web", EvidenceIDs: ids})
+	rec, _, err := env.Store().RawRecord(ids[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader.do("POST", "/v1/evidence/history/query", contract.MetadataHistoryQuery{Target: rec.Identity.Target, Producer: rec.Identity.Producer, Epoch: rec.Identity.Epoch, Sequence: rec.Identity.Sequence})
 	reader.do("GET", "/v1/events", nil)
 	reader.do("GET", "/v1/incidents?target=demo-web", nil)
 	reader.do("GET", "/v1/incidents/"+esc.IncidentID, nil)
@@ -631,7 +636,7 @@ func TestPublicRoutesExercisedUnderContract(t *testing.T) {
 	env.WaitFor("single-record delivery", 10*time.Second, func() bool { return env.Contract.Checked()["commitRecord"] > 0 })
 	checked := env.Contract.Checked()
 	for _, id := range []string{"getCapabilities", "getHealth", "whoami", "listGrants", "queryObservations", "getObservation", "accessRawEvidence", "readRawBody", "getCustody", "listCustody",
-		"queryRequestFeatures", "readEvents", "listIncidents", "getIncident", "getIncidentRevision", "submitAssessment", "getAssessment", "claimWork",
+		"queryMetadataHistory", "queryRequestFeatures", "readEvents", "listIncidents", "getIncident", "getIncidentRevision", "submitAssessment", "getAssessment", "claimWork",
 		"registerEpoch", "uploadBlob", "commitRecord", "commitRecordBatch", "createPrincipal", "createGrant", "putTargetConfig"} {
 		if checked[id] == 0 {
 			t.Errorf("route %s was not exercised under the contract checker", id)

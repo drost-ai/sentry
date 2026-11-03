@@ -105,6 +105,8 @@ var Routes = []Route{
 	{ID: "getPreservation", Method: "GET", Path: "/v1/preservation/jobs/{job_id}", Roles: holdRoles, Summary: "A preservation job and its per-record outcome", Response: PreservationJob{}, Status: 200, Errors: errs(ErrNotFound, ErrCapabilityUnavailable)},
 	{ID: "releaseHold", Method: "POST", Path: "/v1/holds/{hold_id}/release", Roles: holdRoles, Summary: "End a hold", Request: ReleaseHoldRequest{}, Response: Hold{}, Status: 200, Errors: errs(ErrSchemaViolation, ErrNotFound)},
 
+	{ID: "queryMetadataHistory", Method: "POST", Path: "/v1/evidence/history/query", Roles: []string{RoleReader, RoleDefender, RoleCustodian}, Summary: "Exact retained deletion and settlement membership for one source identity; paginated and restore-fenced", Request: MetadataHistoryQuery{}, Response: MetadataHistory{}, Status: 200, Errors: errs(ErrInvalidRequest, ErrSchemaViolation, ErrNoGrant, ErrTargetOutOfScope, ErrCapabilityNotGranted, ErrCursorInvalid, ErrCursorExpired)},
+
 	// Actions.
 	{ID: "previewAction", Method: "POST", Path: "/v1/actions/preview", Roles: defenderRoles, Summary: "Platform-computed impact preview; no side effects", Request: PreviewRequest{}, Response: ImpactPreview{}, Status: 200, Errors: errs(ErrCapabilityUnavailable, ErrSchemaViolation, ErrCapabilityNotGranted, ErrTargetOutOfScope, ErrPolicyInvalid, ErrPredicateUnsupported, ErrGrantScope, ErrRateExceeded)},
 	{ID: "createAction", Method: "POST", Path: "/v1/actions", Roles: defenderRoles, Summary: "Request a typed action under a standing grant", Request: ActionRequest{}, Response: Action{}, Status: 201,
