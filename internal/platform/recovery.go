@@ -182,7 +182,7 @@ func PlanMigration(ctx context.Context, srcPath, dstPath string) (migrate.Plan, 
 	if plan.Source, err = migrate.InspectBolt(ctx, catalogFile(src), blobDir(src)); err != nil {
 		return plan, err
 	}
-	if v := plan.Source.SchemaVersion; v != "1" && v != "2" && v != "3" {
+	if v := plan.Source.SchemaVersion; v != "1" && v != "2" && v != "3" && v != "4" {
 		refuse("unknown source catalog schema version " + plan.Source.SchemaVersion)
 	}
 	// Validate the source read-only: a corrupt source is refused before

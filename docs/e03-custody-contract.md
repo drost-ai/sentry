@@ -762,7 +762,7 @@ bodies.
 | Policy cache (gateway) | Sealed v2 | Unchanged | — | — | — | — | Existing |
 | Emergency restorations | Generation per restoration | Adds `restore_fenced` and the restore generation | Restored catalogs fence pre-snapshot activations | — | Applied at restore | — | Restore tests |
 | Journal cursors | `seq` positions, `cursor_expired` below floor | Unchanged on both backends | — | — | Migration preserves sequences and floor | — | Cursor conformance |
-| Producer settlement (E03 #1257) | — | `POST /v1/producer/settlements` and `/v1/sensor-producer/settlements` (`producer-settlement.v1` → `producer-settlement-receipt.v1`); capability `evidence.replay_settlement` | Producers opt in per epoch by settling. An epoch never settled keeps the original semantics | Platform first; a producer settles only when the capability is advertised | none: the fence lives in the epoch's catalog row (an additive field) and absent intervals in `settled_absent` | An earlier binary of the same schema ignores the fence (no compaction depends on it yet) | `internal/store` settlement tests (both backends), `TestSettlementThroughTheProducerAPI` |
+| Producer settlement (E03 #1257) | — | `POST /v1/producer/settlements` and `/v1/sensor-producer/settlements` (`producer-settlement.v1` → `producer-settlement-receipt.v1`); capability `evidence.replay_settlement` | Producers opt in per epoch by settling. An epoch never settled keeps the original semantics | Platform first; a producer settles only when the capability is advertised | Schema 4: replay floors, absent intervals and immutable settlement key/results; earlier catalogs upgrade at open | Schema-3 writers refuse the upgraded catalog; rollback requires an earlier backup into separate state | `internal/store` settlement tests (both backends), `TestSettlementThroughTheProducerAPI` |
 | Record commits at or below a settled floor | — | New error `replay_below_floor` (409) with the detail `history_format: drost.sentry.terminal-history.v1`; in a batch, that record's rejection | Only producers that settle meet it | — | none | — | `TestSettlementFencesOnlyItsVerifiedPrefix`, `TestSensorSettlementFences` |
 | Producer state | `epochs` | Adds optional `restore_incarnation` (the state) and `replay_floor` (each epoch) | Readers decode leniently and older producers ignore them | — | none | — | Settlement tests |
 | Journal pruning (`journal_retention_events`) | Raises the floor by count alone; a detector below the floor logged and resumed | The floor never passes a protected consumer (the detector). A consumer below the floor records the skipped range in the audit log (`journal.consumer_gap`) and in health (new `journal` component). [Metadata lifecycle](metadata-lifecycle.md) section 3 | No stored format changes. Clients that enumerate health components must accept `journal` | — | none | An older binary prunes by count alone | `TestJournalFloorNeverPassesAProtectedConsumer`, `TestDetectorRecordsTheRangeItSkipped`, `TestExpiredCursorWithRetention` |
@@ -973,3 +973,16 @@ in-place conversion.
   - A resend of a record whose raw and derived expiry both completed is an
     identity conflict: the tombstone keeps no digest. That was already so;
     it is now stated.
+
+
+#### Schema 4 settlement compatibility amendment
+
+The logical catalog version is now 4 on both backends. New binaries open
+versions 1–3 and preserve the raw/envelope layout; older schema-3 binaries
+refuse the upgraded store. This protects settlement replay floors before
+any compaction. Accepted keys/results are retained across later
+settlements and restarts in their source/epoch/restore namespace.
+Rollback uses an earlier backup into separate state, not an in-place
+version edit. Experimental schema-3 settlements with incomplete key
+history retain their fence and last result; unknown keys require explicit
+new-epoch or restored-history reconciliation.

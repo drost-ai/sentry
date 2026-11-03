@@ -18,6 +18,15 @@ import (
 // happened.
 const bucketSettledAbsent = "settled_absent"
 
+// Accepted keys are immutable within a source, epoch and restore history.
+// No expiry is currently applied; future compaction must declare its horizon.
+const bucketSettlementKeys = "settlement_keys"
+
+type settlementResult struct {
+	Digest  string                     `json:"digest"`
+	Receipt contract.SettlementReceipt `json:"receipt"`
+}
+
 // settlementChunk bounds the record rows one settlement reads at a time.
 const settlementChunk = 1024
 
@@ -34,16 +43,18 @@ type epochEntry struct {
 // by its producer when the settlement was recorded. Incarnation is the
 // restore incarnation it was recorded under; a restore rewinds the floor
 // with the rows it fences. LastKey, LastDigest and the counts answer an
-// idempotent retry of the last settlement.
+// idempotent retry of the last experimental schema-3 settlement. Schema 4
+// retains every accepted key in bucketSettlementKeys.
 type replayState struct {
-	Floor       uint64    `json:"floor"`
-	Incarnation string    `json:"restore_incarnation,omitempty"`
-	Revision    int       `json:"revision"`
-	SettledAt   time.Time `json:"settled_at"`
-	LastKey     string    `json:"last_key"`
-	LastDigest  string    `json:"last_digest"`
-	Committed   uint64    `json:"last_committed"`
-	Absent      uint64    `json:"last_absent"`
+	KeyHistoryComplete bool      `json:"key_history_complete,omitempty"`
+	Floor              uint64    `json:"floor"`
+	Incarnation        string    `json:"restore_incarnation,omitempty"`
+	Revision           int       `json:"revision"`
+	SettledAt          time.Time `json:"settled_at"`
+	LastKey            string    `json:"last_key"`
+	LastDigest         string    `json:"last_digest"`
+	Committed          uint64    `json:"last_committed"`
+	Absent             uint64    `json:"last_absent"`
 }
 
 // absentRecord is one declared-absent interval as recorded.
@@ -72,7 +83,7 @@ func (r *replayState) fences(seq uint64) bool { return r != nil && seq <= r.Floo
 // ordinary receipt (which means committed, local-durable content) answers
 // it.
 func (r *replayState) belowFloor(incarnation string) error {
-	return contract.Errorf(contract.ErrReplayBelowFloor, "the sequence lies in its epoch's settled history and holds no record; it is never committed").
+	return contract.Errorf(contract.ErrReplayBelowFloor, "the sequence lies in its epoch's settled history and holds no record; this submission was not committed").
 		WithDetail("history_format", contract.FormatTerminalHistory).WithDetail("history", "settled").
 		WithDetail("replay_floor", strconv.FormatUint(r.Floor, 10)).WithDetail("restore_incarnation", incarnation)
 }
@@ -118,20 +129,44 @@ func (s *Store) Settle(b ProducerBinding, req contract.ProducerSettlement) (cont
 			return contract.SettlementReceipt{Format: contract.FormatSettlementReceipt, Epoch: req.Epoch, ReplayFloor: cur.Floor, RestoreIncarnation: incarnation,
 				Revision: cur.Revision, Committed: cur.Committed, Absent: cur.Absent, SettledAt: cur.SettledAt, Duplicate: duplicate}
 		}
-		if cur.LastKey != "" && req.IdempotencyKey == cur.LastKey {
-			if digest != cur.LastDigest {
+		keyFor := func(id string) string { return key + "\x00" + incarnation + "\x00" + id }
+		// Preserve the only recoverable result of an experimental schema-3
+		// epoch. Never invent the earlier key bindings that build discarded.
+		if cur.LastKey != "" && cur.Incarnation == incarnation {
+			var previous settlementResult
+			if found, err := tx.Get(bucketSettlementKeys, keyFor(cur.LastKey), &previous); err != nil {
+				return err
+			} else if !found {
+				if err := tx.Put(bucketSettlementKeys, keyFor(cur.LastKey), settlementResult{Digest: cur.LastDigest, Receipt: receipt(false)}); err != nil {
+					return err
+				}
+			}
+		}
+		var previous settlementResult
+		if found, err := tx.Get(bucketSettlementKeys, keyFor(req.IdempotencyKey), &previous); err != nil {
+			return err
+		} else if found {
+			if previous.Digest != digest {
 				return contract.Errorf(contract.ErrIdempotencyConflict, "the idempotency key was used for a different settlement")
 			}
-			out = receipt(true)
+			out = previous.Receipt
+			out.Duplicate = true
 			return nil
+		}
+		if cur.Revision > 0 && cur.Incarnation == incarnation && !cur.KeyHistoryComplete {
+			return contract.Errorf(contract.ErrConflict, "the experimental schema-3 epoch did not retain all settlement keys; its existing fence is kept, but further settlement needs a new epoch or explicit restore-history reconciliation").
+				WithDetail("reason", "settlement_history_unavailable")
+		}
+		remember := func(r contract.SettlementReceipt) error {
+			out = r
+			return tx.Put(bucketSettlementKeys, keyFor(req.IdempotencyKey), settlementResult{Digest: digest, Receipt: r})
 		}
 		switch {
 		case req.SettledThrough < cur.Floor:
 			return contract.Errorf(contract.ErrConflict, "settled_through is below the epoch's replay floor").
 				WithDetail("reason", "settlement_regression").WithDetail("replay_floor", strconv.FormatUint(cur.Floor, 10))
 		case req.SettledThrough == cur.Floor && len(req.Absent) == 0:
-			out = receipt(true)
-			return nil
+			return remember(receipt(true))
 		case len(req.Absent) > 0 && req.Absent[0].From <= cur.Floor:
 			return contract.Errorf(contract.ErrConflict, "an absent interval lies at or below the replay floor").
 				WithDetail("reason", "settlement_regression").WithDetail("replay_floor", strconv.FormatUint(cur.Floor, 10))
@@ -151,7 +186,7 @@ func (s *Store) Settle(b ProducerBinding, req contract.ProducerSettlement) (cont
 				return err
 			}
 		}
-		cur = &replayState{Floor: req.SettledThrough, Incarnation: incarnation, Revision: revision, SettledAt: now,
+		cur = &replayState{KeyHistoryComplete: true, Floor: req.SettledThrough, Incarnation: incarnation, Revision: revision, SettledAt: now,
 			LastKey: req.IdempotencyKey, LastDigest: digest, Committed: committed, Absent: absent}
 		e.Replay = cur
 		if err := tx.Put(bucketEpochs, key, e); err != nil {
@@ -161,8 +196,7 @@ func (s *Store) Settle(b ProducerBinding, req contract.ProducerSettlement) (cont
 			Reason: fmt.Sprintf("settled through %d (revision %d): %d committed, %d declared absent", req.SettledThrough, revision, committed, absent)}); err != nil {
 			return err
 		}
-		out = receipt(false)
-		return nil
+		return remember(receipt(false))
 	})
 	return out, err
 }

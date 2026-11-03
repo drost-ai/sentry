@@ -72,8 +72,9 @@ const (
 // 14.4). Version 3 (KS-19 Q-01) keeps new records' sealed envelopes apart
 // from their rows (layout.go); a version-2 catalog opens as version 3 with
 // its rows as they are, and MigrateRecordLayout moves their envelopes. A
-// binary of version 2 refuses a version-3 catalog.
-const SchemaVersion = 3
+// binary of version 2 refuses a version-3 catalog. Version 4 fences writers
+// that do not enforce producer replay floors and settlement key history.
+const SchemaVersion = 4
 
 // Options configure Open.
 type Options struct {
@@ -254,6 +255,10 @@ func (s *Store) initMeta() error {
 			// Its rows keep their embedded envelopes, readable as they are;
 			// new records are written split.
 			s.recovery.UpgradedFrom = 2
+		case string(v) == "3":
+			// Replay fences are already authoritative before any compaction.
+			// Schema-3 writers must not reopen this state and erase/ignore them.
+			s.recovery.UpgradedFrom = 3
 		case string(v) == fmt.Sprint(SchemaVersion):
 		default:
 			return fmt.Errorf("unsupported catalog schema version %s", v)

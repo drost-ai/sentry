@@ -1153,3 +1153,22 @@ completed in 4.5 s as 68 request-body segments with 8.6 MiB of peak heap
 growth. Delivery to the platform is still one record at a time (E03 owns
 batched delivery).
 
+
+
+### Schema 4: settlement history and minimum writer version
+
+The current logical catalog version is 4 on bbolt and PostgreSQL. This
+changes no sealed envelope bytes. Versions 1–3 upgrade at open; a
+version-3 writer refuses version 4 before it can bypass the replay floor.
+A normal binary rollback therefore needs a compatible earlier backup
+restored into separate state.
+
+Settlement idempotency is retained per source/epoch/restore history,
+including no-op requests. Retrying an older accepted key returns its
+original receipt, not the current floor; reusing it with different
+content conflicts. These key bindings currently have no expiry.
+
+For experimental schema-3 settlement state that kept only its latest key,
+only that result can be recovered. Further unknown-key settlements in the
+same history fail closed; the existing fence and evidence are preserved.
+See metadata-lifecycle.md for explicit epoch/restore reconciliation.

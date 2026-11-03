@@ -388,7 +388,7 @@ func TestSchemaTwoRecordsMigrateInBoundedSteps(t *testing.T) {
 		t.Fatalf("upgraded from %d", s.Recovery().UpgradedFrom)
 	}
 	s.View(func(tx *Tx) error {
-		if v := string(tx.GetRaw(bucketMeta, "schema_version")); v != "3" {
+		if v := string(tx.GetRaw(bucketMeta, "schema_version")); v != fmt.Sprint(SchemaVersion) {
 			t.Fatalf("schema %s", v)
 		}
 		return nil
@@ -642,9 +642,10 @@ func TestUnknownRecordLayoutIsNamed(t *testing.T) {
 func TestNewerCatalogSchemaIsRefused(t *testing.T) {
 	e := newEnv(t)
 	s := e.open(t, nil)
-	s.Update(func(tx *Tx) error { return tx.PutRaw(bucketMeta, "schema_version", []byte("4")) })
+	future := fmt.Sprint(SchemaVersion + 1)
+	s.Update(func(tx *Tx) error { return tx.PutRaw(bucketMeta, "schema_version", []byte(future)) })
 	s.Close()
-	if s, err := e.tryOpen(Options{Dir: e.dir, KeyFile: e.keyFile, Installation: testInstallation}); err == nil || !strings.Contains(err.Error(), "unsupported catalog schema version 4") {
+	if s, err := e.tryOpen(Options{Dir: e.dir, KeyFile: e.keyFile, Installation: testInstallation}); err == nil || !strings.Contains(err.Error(), "unsupported catalog schema version "+future) {
 		if s != nil {
 			s.Close()
 		}

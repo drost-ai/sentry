@@ -507,14 +507,39 @@ row up, so a tombstone counts as committed history only under the
 identity that hashes to its key. No identity is inferred from an opaque
 evidence ID.
 
-**Compatibility.** No schema version change; the fence and the absent
-records are additive. An earlier binary with the same schema opens the
-catalog and ignores the fence. No compaction depends on the fence yet, so
-that costs nothing beyond step 2's protection. The compaction steps raise
-the schema version, so earlier binaries then refuse the catalog.
+**Compatibility.** The logical catalog is schema 4 on both backends.
+Schema-3 writers refuse it before they can bypass or erase a replay floor,
+even before compaction. Opening an earlier catalog preserves its record
+layout and evidence while upgrading the marker. Rollback requires an
+appropriate earlier backup restored into separate state. See the step 2
+correction below for experimental schema-3 settlement key history.
 
 **Not yet.**
 
 - **Producers:** the gateway and sensor spools do not settle yet. Their
   adoption follows.
 - **No deletion:** nothing is compacted or deleted.
+
+
+### Step 2 correction: writer version and settlement key history
+
+The logical catalog is now **schema 4**, on both backends. Opening a
+schema-3 catalog upgrades the version marker transactionally before
+serving; the record payload layout is unchanged. Older writers refuse
+schema 4. A replay floor already protects declared-absent sequences, so
+this barrier is necessary before compaction. Downgrade requires restoring
+an appropriate earlier backup into separate state, with producer
+reconciliation; never edit the version marker.
+
+Accepted settlement keys are retained in `settlement_keys`, scoped by
+target, producer, epoch and restore incarnation. Exact retries return
+their original receipt after later requests and restarts; changed bodies
+conflict. Accepted no-op keys are bound too. No key-history expiry is
+implemented or implied: future compaction must define it explicitly.
+
+The unreleased schema-3 prototype retained only its latest key. On an
+upgrade of such experimental state, the replay fence and last result
+remain readable. Unknown keys in that same epoch/history are refused as
+`settlement_history_unavailable`; earlier bindings cannot be invented.
+Use a new producer epoch, or explicit backup/restore-history reconciliation,
+before further settlement. Unsettled schema-3 epochs upgrade normally.
