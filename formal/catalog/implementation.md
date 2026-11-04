@@ -113,3 +113,14 @@ record and journal event. Aborted attempts publish none of these. This removes
 pure work from the critical section without moving a mutable decision or a
 commit point. Digest collision resistance remains an explicit cryptographic
 assumption, outside the state-machine proof.
+
+Bounded settlement v2 is implemented with schema8's writer barrier. The latest
+receipt's format is explicit; v1 key rows remain immutable, v2 keys canonically
+name their prefix, and unknown closed prefixes return no receipt. Gateway and
+sensor workers preserve pending requests across negotiation and unknown
+outcomes. The 18-step bbolt and PostgreSQL-three-writer traces under
+`../traces/runs/bounded-protocol/` match `BoundedSettlement`; a corrupted floor
+observation deadlocks as required. API/completeness, backup/restore, predecessor
+refusal and negative controls supplement that finite correspondence. The
+current-source, complete-prefix and cryptographic-fingerprint assumptions do
+not become general implementation proofs through these tests.

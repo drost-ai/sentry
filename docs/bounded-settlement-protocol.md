@@ -1,7 +1,7 @@
 # Bounded settlement receipts — design under verification
 
-Status: model checked and31safety obligations proved; runtime proposed, not
-implemented or advertised. This addresses the permanently
+Status: runtime implemented and component-qualified on bbolt and PostgreSQL,
+including three-writer race, backup/restore and real predecessor refusal. This addresses the permanently
 growing `settlement_keys` table; it does not fix the larger completed-outcome
 backlog measured in the sustained run. Existing v1 behavior stays unchanged.
 
@@ -32,8 +32,8 @@ history. Old v1 keys remain immutable under their existing contract.
 
 ## Compatibility and implementation obligations
 
-- Do not infer protocol version from a key's spelling. Persist the latest
-  request's format explicitly; absent format means legacy v1.
+- Protocol is explicit. The latest request format is persisted; an absent
+  format means legacy v1.
 - A v2 success writes no permanent per-request key row. The bounded latest
   receipt remains available through the epoch state. Legacy v1 rows are kept.
 - An optional strict profile may refuse new v1 settlements while continuing
@@ -63,7 +63,41 @@ an implemented format or a general Go refinement. The existing completeness
 verifier and real authentication, persistence, abort/retry, crash/restart and
 restore paths still require implementation tests and observed-trace checks.
 
-The integrated formal suite passes49cases and428obligations across six models,
+The initial integrated formal suite passed 49 cases and 428 obligations across six models,
 including this proposal. The initial development failure (an incompletely
 specified Boolean assignment) is retained separately. It was not counted as a
-successful negative control. Runtime support and conformance are still open.
+successful negative control. Runtime support and finite observed-trace correspondence are recorded below.
+
+## Runtime candidate
+
+Catalog schema 8 prevents older writers from dropping the latest receipt's
+format. Existing catalogs upgrade without rebuilding their evidence or legacy
+key history. Producer state advertises `settlement_formats`; gateway and sensor
+workers select v2 only for newly prepared requests. An already-durable v1 or v2
+pending request keeps its exact format, body and key across process restarts
+and capability changes. Explicit missing-membership refusals may refine an
+unaccepted request; its v2 key always names the resulting terminal prefix.
+
+`settlement_receipt_unavailable` is a conflict without a receipt. Only v2
+workers treat it as permission to discard the pending *settlement request* and
+fetch fresh producer state on their next step. It does not acknowledge or
+remove any raw evidence from the spool. Unknown network outcomes retain the
+exact pending request. The separate schema-3 incomplete-history refusal is
+unchanged, including for v2.
+
+Legacy clients may still create permanent v1 key rows; none are pruned. An
+optional strict profile is not implemented. Audit entries and source-declared
+absent intervals have separate lifecycles, so bounded v2 retry rows do not imply
+a bound on the whole catalog. The observed 18-step traces match the model on bbolt and PostgreSQL with three
+writers; a deliberately changed observation is rejected. That is finite trace
+correspondence, not a general Go proof.
+
+Component qualification includes ordinary, PostgreSQL and race suites;
+unchanged legacy key regressions; API authorization and exact retry after a
+lost response for both protocols; persisted pending requests; canonical-key,
+fingerprint and permanent-row negative controls on both catalogs; a real
+schema-7 predecessor refusal; and backup/restore on both catalogs. The first
+full-suite run caught a migration-planner allowlist omission, corrected before
+the affected normal/PostgreSQL/race suites passed. The decoder fuzzer completed
+60 seconds and 1,953,367 executions. These results do not qualify sustained
+capacity; that remains a separate workload gate.

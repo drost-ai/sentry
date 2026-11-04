@@ -165,9 +165,11 @@ type ProducerEpoch struct {
 
 // ProducerState lists a producer's epochs for outbox reconciliation.
 type ProducerState struct {
-	Producer string          `json:"producer" schema:"maxLength=64"`
-	Target   string          `json:"target" schema:"maxLength=64"`
-	Epochs   []ProducerEpoch `json:"epochs" schema:"maxItems=64"`
+	// SettlementFormats names accepted protocols; absence means legacy v1 only.
+	SettlementFormats []string        `json:"settlement_formats,omitempty" schema:"maxItems=2"`
+	Producer          string          `json:"producer" schema:"maxLength=64"`
+	Target            string          `json:"target" schema:"maxLength=64"`
+	Epochs            []ProducerEpoch `json:"epochs" schema:"maxItems=64"`
 	// RestoreIncarnation (E03 #1257) names the platform's recovery
 	// history (the restore ID of its latest restore, absent before any): a
 	// settlement must name it.

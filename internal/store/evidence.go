@@ -148,7 +148,7 @@ func (s *Store) RegisterEpoch(b ProducerBinding, epoch string) (contract.Produce
 
 // ProducerState lists the producer's epochs with committed sequence stats.
 func (s *Store) ProducerState(b ProducerBinding) (contract.ProducerState, error) {
-	state := contract.ProducerState{Producer: b.Producer, Target: b.Target, Epochs: []contract.ProducerEpoch{}, RestoreIncarnation: s.Incarnation()}
+	state := contract.ProducerState{SettlementFormats: []string{contract.FormatProducerSettlement, contract.FormatProducerSettlementV2}, Producer: b.Producer, Target: b.Target, Epochs: []contract.ProducerEpoch{}, RestoreIncarnation: s.Incarnation()}
 	err := s.View(func(tx *Tx) error {
 		return tx.ForEach(bucketEpochs, b.key()+"\x00", "", func(_ string, raw []byte) error {
 			var e epochEntry

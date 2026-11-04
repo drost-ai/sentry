@@ -16,6 +16,11 @@ import (
 )
 
 func TestWorkerRetriesExactRequestAfterResponseLoss(t *testing.T) {
+	for _, bounded := range []bool{false, true} {
+		t.Run(map[bool]string{false: "legacy", true: "bounded"}[bounded], func(t *testing.T) { workerRetriesExactRequestAfterResponseLoss(t, bounded) })
+	}
+}
+func workerRetriesExactRequestAfterResponseLoss(t *testing.T, bounded bool) {
 	var local State
 	var sent []contract.ProducerSettlement
 	var mu sync.Mutex
@@ -27,7 +32,11 @@ func TestWorkerRetriesExactRequestAfterResponseLoss(t *testing.T) {
 		case "/v1/capabilities":
 			json.NewEncoder(w).Encode(contract.Capabilities{Installation: "fixture", Capabilities: []contract.CapabilityEntry{{ID: "evidence.replay_settlement", Status: contract.StatusImplemented}}})
 		case "/v1/producer/state":
-			json.NewEncoder(w).Encode(remote("", floor))
+			r := remote("", floor)
+			if bounded {
+				r.SettlementFormats = []string{contract.FormatProducerSettlementV2}
+			}
+			json.NewEncoder(w).Encode(r)
 		case "/v1/producer/settlements":
 			var req contract.ProducerSettlement
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {

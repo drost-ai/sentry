@@ -16,6 +16,11 @@ import (
 // sequence gets replay_below_floor for that record only; the producer
 // reconciles from its state; no other role settles.
 func TestSettlementThroughTheProducerAPI(t *testing.T) {
+	for _, format := range []string{contract.FormatProducerSettlement, contract.FormatProducerSettlementV2} {
+		t.Run(format, func(t *testing.T) { settlementThroughTheProducerAPI(t, format) })
+	}
+}
+func settlementThroughTheProducerAPI(t *testing.T, format string) {
 	env := testenv.Start(t, testenv.Options{NoGateway: true})
 	ctx := context.Background()
 	prod := env.Client("gw-1-producer")
@@ -45,8 +50,11 @@ func TestSettlementThroughTheProducerAPI(t *testing.T) {
 	if err := prod.Do(ctx, "GET", "/v1/producer/state", nil, &st); err != nil {
 		t.Fatal(err)
 	}
-	req := contract.ProducerSettlement{Format: contract.FormatProducerSettlement, Epoch: epoch, SettledThrough: 3, IdempotencyKey: "api-settle-1",
+	req := contract.ProducerSettlement{Format: format, Epoch: epoch, SettledThrough: 3, IdempotencyKey: "api-settle-1",
 		RestoreIncarnation: st.RestoreIncarnation, Absent: []contract.AbsentInterval{{From: 2, To: 2, Reason: contract.AbsentRejected, Detail: "refused by the platform"}}}
+	if format == contract.FormatProducerSettlementV2 {
+		req.IdempotencyKey = contract.BoundedSettlementKey(req.SettledThrough)
+	}
 	var r contract.SettlementReceipt
 	if err := prod.Do(ctx, "POST", "/v1/producer/settlements", req, &r); err != nil || r.ReplayFloor != 3 || r.Committed != 2 || r.Absent != 1 || r.Format != contract.FormatSettlementReceipt {
 		t.Fatalf("settlement %+v %v", r, err)

@@ -127,8 +127,11 @@
           "distinct_states": 1492
         }
       ],
-      "runtime_implemented": false,
-      "scope": "one authorized source; canonical key names requested prefix; advancing prefix is assumed already verified by the existing settlement rules; no general Go refinement"
+      "runtime_implemented": true,
+      "scope": "one authorized source; canonical key names requested prefix; advancing prefix is assumed already verified by the existing settlement rules; no general Go refinement",
+      "runtime_evidence": "../traces/runs/bounded-protocol/",
+      "observed_steps_each": 18,
+      "observed_states_each": 19
     },
     "terminal_retirement": {
       "model": "TerminalRetirement.tla",

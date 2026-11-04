@@ -1,12 +1,16 @@
 package contract
 
-import "time"
+import (
+	"fmt"
+	"time"
+)
 
 // Producer settlement and the replay fence (E03 #1257,
 // docs/metadata-lifecycle.md sections 2.4, 2.5 and 4.2).
 const (
-	FormatProducerSettlement = "drost.sentry.producer-settlement.v1"
-	FormatSettlementReceipt  = "drost.sentry.producer-settlement-receipt.v1"
+	FormatProducerSettlement   = "drost.sentry.producer-settlement.v1"
+	FormatProducerSettlementV2 = "drost.sentry.producer-settlement.v2"
+	FormatSettlementReceipt    = "drost.sentry.producer-settlement-receipt.v1"
 	// FormatTerminalHistory names the versioned detail a
 	// replay_below_floor refusal carries: the sequence lies in settled
 	// history and holds no record, so it is never committed and no
@@ -38,9 +42,10 @@ const (
 // RestoreIncarnation names the platform's recovery history the producer
 // last reconciled with ("" for a platform never restored); a settlement
 // naming another is refused. A retry with the same IdempotencyKey and
-// body is answered with the same receipt.
+// body is answered with the same receipt. V2 retains only the latest result;
+// an older closed prefix explicitly reports unavailable receipt history.
 type ProducerSettlement struct {
-	Format             string           `json:"format" schema:"enum=drost.sentry.producer-settlement.v1"`
+	Format             string           `json:"format" schema:"enum=drost.sentry.producer-settlement.v1|drost.sentry.producer-settlement.v2"`
 	Epoch              string           `json:"epoch" schema:"pattern=^[0-9a-z]{16,32}$"`
 	SettledThrough     uint64           `json:"settled_through" schema:"min=1"`
 	RestoreIncarnation string           `json:"restore_incarnation,omitempty" schema:"maxLength=64"`
@@ -60,11 +65,14 @@ type AbsentInterval struct {
 // Validate checks what the schema cannot: the intervals are ordered,
 // disjoint and inside the settled prefix.
 func (s *ProducerSettlement) Validate() error {
-	if s.Format != FormatProducerSettlement {
+	if s.Format != FormatProducerSettlement && s.Format != FormatProducerSettlementV2 {
 		return Errorf(ErrInvalidRequest, "a settlement is a %s document", FormatProducerSettlement)
 	}
 	if !ValidEpoch(s.Epoch) || s.SettledThrough == 0 {
 		return Errorf(ErrInvalidRequest, "a settlement names a registered epoch and a positive settled_through")
+	}
+	if s.Format == FormatProducerSettlementV2 && s.IdempotencyKey != BoundedSettlementKey(s.SettledThrough) {
+		return Errorf(ErrInvalidRequest, "a v2 settlement key must canonically name settled_through")
 	}
 	if len(s.Absent) > MaxAbsentIntervals {
 		return Errorf(ErrInvalidRequest, "at most %d absent intervals", MaxAbsentIntervals)
@@ -101,3 +109,7 @@ type SettlementReceipt struct {
 	SettledAt          time.Time `json:"settled_at"`
 	Duplicate          bool      `json:"duplicate"`
 }
+
+// BoundedSettlementKey binds a v2 request key to the requested terminal prefix.
+// The protocol version is explicit, never inferred from a key's spelling.
+func BoundedSettlementKey(through uint64) string { return fmt.Sprintf("ss2_%016x", through) }

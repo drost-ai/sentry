@@ -77,7 +77,8 @@ const (
 // Version 5 retains terminal producer identity and metadata reference indexes.
 // Version 6 fences writers that do not maintain bounded journal accounting.
 // Version 7 requires local state-directory ownership and drained shutdown.
-const SchemaVersion = 7
+// Version 8 preserves explicit bounded-settlement receipt format on every writer.
+const SchemaVersion = 8
 
 // Options configure Open.
 type Options struct {
@@ -325,6 +326,8 @@ func (s *Store) initMeta() error {
 			s.recovery.UpgradedFrom = 5
 		case string(v) == "6":
 			s.recovery.UpgradedFrom = 6
+		case string(v) == "7":
+			s.recovery.UpgradedFrom = 7
 		case string(v) == fmt.Sprint(SchemaVersion):
 		default:
 			return fmt.Errorf("unsupported catalog schema version %s", v)

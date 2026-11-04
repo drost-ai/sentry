@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 
@@ -77,6 +78,11 @@ func (s *State) Prepare(remote contract.ProducerState, scope Scope, terminal uin
 	s.From = floor + 1
 	s.Pending = &contract.ProducerSettlement{Format: contract.FormatProducerSettlement, Epoch: scope.Epoch, SettledThrough: end,
 		RestoreIncarnation: remote.RestoreIncarnation, IdempotencyKey: "settle-" + contract.NewEpoch()}
+
+	if slices.Contains(remote.SettlementFormats, contract.FormatProducerSettlementV2) {
+		s.Pending.Format = contract.FormatProducerSettlementV2
+		s.Pending.IdempotencyKey = contract.BoundedSettlementKey(end)
+	}
 	return clone(s.Pending), nil
 }
 
@@ -156,7 +162,13 @@ func (s *State) Refine(r contract.ProducerSettlement, missing []Missing, termina
 		r.SettledThrough = merged[len(merged)-1].To
 	}
 	r.Absent = merged
-	r.IdempotencyKey = "settle-" + contract.NewEpoch() // the previous request was explicitly refused
+	// The previous request was explicitly refused. A v2 key names its prefix;
+	// refinement can change the body only before that prefix is accepted.
+	if r.Format == contract.FormatProducerSettlementV2 {
+		r.IdempotencyKey = contract.BoundedSettlementKey(r.SettledThrough)
+	} else {
+		r.IdempotencyKey = "settle-" + contract.NewEpoch()
+	}
 	if err := r.Validate(); err != nil {
 		return err
 	}

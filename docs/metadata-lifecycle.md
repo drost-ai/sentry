@@ -731,3 +731,15 @@ API returns retired history under the source fence. Lifetime outcome counts
 remain; health additionally reports direct retirements. See
 [the implementation contract](metadata-terminal-retirement.md) for work bounds
 and required validation. This is not yet a sustained-capacity qualification.
+
+### Bounded settlement receipts (schema 8)
+
+New gateway and sensor settlements negotiate the explicit v2 protocol from
+producer state. V2 uses a canonical key naming the terminal prefix and retains
+only the latest exact result in the epoch row. An older closed prefix gets
+`settlement_receipt_unavailable`, never an invented receipt or a new commit.
+Legacy v1 keys retain their immutable retry behavior; already-persisted pending
+requests keep their exact format and body. Schema 8 fences writers that would
+drop the format field. See [the protocol and qualification scope](bounded-settlement-protocol.md).
+This bounds retry rows for negotiating producers, not legacy rows, audits,
+source loss history or the entire catalog.

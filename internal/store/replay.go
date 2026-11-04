@@ -20,7 +20,8 @@ import (
 const bucketSettledAbsent = "settled_absent"
 
 // Accepted keys are immutable within a source, epoch and restore history.
-// No expiry is currently applied; future compaction must declare its horizon.
+// Legacy v1 bindings have no expiry. V2 uses only the latest epoch receipt
+// and a canonical prefix key; it never adds rows to this bucket.
 const bucketSettlementKeys = "settlement_keys"
 
 type settlementResult struct {
@@ -56,13 +57,15 @@ func (e *epochEntry) markMetadata() {
 // restore incarnation it was recorded under; a restore rewinds the floor
 // with the rows it fences. LastKey, LastDigest and the counts answer an
 // idempotent retry of the last experimental schema-3 settlement. Schema 4
-// retains every accepted key in bucketSettlementKeys.
+// retains every accepted v1 key in bucketSettlementKeys. Schema8 stores the
+// explicit format of the latest result; v2 results live only in this row.
 type replayState struct {
 	KeyHistoryComplete bool      `json:"key_history_complete,omitempty"`
 	Floor              uint64    `json:"floor"`
 	Incarnation        string    `json:"restore_incarnation,omitempty"`
 	Revision           int       `json:"revision"`
 	SettledAt          time.Time `json:"settled_at"`
+	LastFormat         string    `json:"last_format,omitempty"`
 	LastKey            string    `json:"last_key"`
 	LastDigest         string    `json:"last_digest"`
 	Committed          uint64    `json:"last_committed"`
@@ -118,6 +121,7 @@ func (s *Store) Settle(b ProducerBinding, req contract.ProducerSettlement) (cont
 	if err := req.Validate(); err != nil {
 		return contract.SettlementReceipt{}, err
 	}
+	bounded := req.Format == contract.FormatProducerSettlementV2
 	digest := settlementDigest(req)
 	var out contract.SettlementReceipt
 	err := s.UpdateLane(catalog.LaneIngest, func(tx *Tx) error {
@@ -144,7 +148,7 @@ func (s *Store) Settle(b ProducerBinding, req contract.ProducerSettlement) (cont
 		keyFor := func(id string) string { return key + "\x00" + incarnation + "\x00" + id }
 		// Preserve the only recoverable result of an experimental schema-3
 		// epoch. Never invent the earlier key bindings that build discarded.
-		if cur.LastKey != "" && cur.Incarnation == incarnation {
+		if cur.LastKey != "" && cur.LastFormat != contract.FormatProducerSettlementV2 && cur.Incarnation == incarnation {
 			var previous settlementResult
 			if found, err := tx.Get(bucketSettlementKeys, keyFor(cur.LastKey), &previous); err != nil {
 				return err
@@ -154,23 +158,42 @@ func (s *Store) Settle(b ProducerBinding, req contract.ProducerSettlement) (cont
 				}
 			}
 		}
-		var previous settlementResult
-		if found, err := tx.Get(bucketSettlementKeys, keyFor(req.IdempotencyKey), &previous); err != nil {
-			return err
-		} else if found {
-			if previous.Digest != digest {
-				return contract.Errorf(contract.ErrIdempotencyConflict, "the idempotency key was used for a different settlement")
+
+		if bounded {
+			if cur.LastFormat == contract.FormatProducerSettlementV2 && cur.LastKey == req.IdempotencyKey && cur.Incarnation == incarnation {
+				if cur.LastDigest != digest {
+					return contract.Errorf(contract.ErrIdempotencyConflict, "the idempotency key was used for a different settlement")
+				}
+				out = receipt(true)
+				return nil
 			}
-			out = previous.Receipt
-			out.Duplicate = true
-			return nil
+		} else {
+			var previous settlementResult
+			if found, err := tx.Get(bucketSettlementKeys, keyFor(req.IdempotencyKey), &previous); err != nil {
+				return err
+			} else if found {
+				if previous.Digest != digest {
+					return contract.Errorf(contract.ErrIdempotencyConflict, "the idempotency key was used for a different settlement")
+				}
+				out = previous.Receipt
+				out.Duplicate = true
+				return nil
+			}
 		}
+
 		if cur.Revision > 0 && cur.Incarnation == incarnation && !cur.KeyHistoryComplete {
 			return contract.Errorf(contract.ErrConflict, "the experimental schema-3 epoch did not retain all settlement keys; its existing fence is kept, but further settlement needs a new epoch or explicit restore-history reconciliation").
 				WithDetail("reason", "settlement_history_unavailable")
 		}
+
+		if bounded && req.SettledThrough <= cur.Floor {
+			return contract.Errorf(contract.ErrConflict, "this closed prefix is outside retained settlement receipt history; reconcile with current producer state").WithDetail("reason", "settlement_receipt_unavailable").WithDetail("replay_floor", strconv.FormatUint(cur.Floor, 10)).WithDetail("restore_incarnation", incarnation)
+		}
 		remember := func(r contract.SettlementReceipt) error {
 			out = r
+			if bounded {
+				return nil
+			}
 			return tx.Put(bucketSettlementKeys, keyFor(req.IdempotencyKey), settlementResult{Digest: digest, Receipt: r})
 		}
 		switch {
@@ -199,7 +222,7 @@ func (s *Store) Settle(b ProducerBinding, req contract.ProducerSettlement) (cont
 			}
 		}
 		cur = &replayState{KeyHistoryComplete: true, Floor: req.SettledThrough, Incarnation: incarnation, Revision: revision, SettledAt: now,
-			LastKey: req.IdempotencyKey, LastDigest: digest, Committed: committed, Absent: absent}
+			LastFormat: req.Format, LastKey: req.IdempotencyKey, LastDigest: digest, Committed: committed, Absent: absent}
 		e.markMetadata()
 		e.Replay = cur
 		if err := tx.Put(bucketEpochs, key, e); err != nil {

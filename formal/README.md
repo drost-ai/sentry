@@ -197,3 +197,11 @@ The integrated suite passes 56 cases and 469 obligations. The new proof has
 41 obligations and the finite check has 44 states. Four omitted-guard/count
 variants fail the required invariant, and a witness proves the direct path is
 reachable. Evidence: `catalog/runs/terminal-retirement/results.json`.
+
+The bounded settlement runtime now has two 18-step observed traces checked
+against `BoundedSettlement`, on bbolt and PostgreSQL with three writers.
+`python3 scripts/formal/bounded_trace.py --trace TRACE --tools TOOLS --out NEW`
+checks a trace; `--negative-control` must reject a deliberately changed floor.
+Evidence is in `traces/runs/bounded-protocol/`. Input validation and case coverage
+are checked by the formal runner's Python tests. This is finite correspondence,
+not a general implementation refinement.

@@ -7693,7 +7693,8 @@
           },
           "format": {
             "enum": [
-              "drost.sentry.producer-settlement.v1"
+              "drost.sentry.producer-settlement.v1",
+              "drost.sentry.producer-settlement.v2"
             ],
             "type": "string"
           },
@@ -7735,6 +7736,13 @@
           "restore_incarnation": {
             "maxLength": 64,
             "type": "string"
+          },
+          "settlement_formats": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 2,
+            "type": "array"
           },
           "target": {
             "maxLength": 64,

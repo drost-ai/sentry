@@ -86,6 +86,11 @@ func (w *Worker) Step(ctx context.Context) error {
 			return e
 		}
 		return w.Local.Refine(*req, missing)
+	case "settlement_receipt_unavailable":
+		if req.Format != contract.FormatProducerSettlementV2 {
+			return err
+		}
+		return w.Local.Rebase(*req)
 	case "settlement_regression":
 		return w.Local.Rebase(*req)
 	}
