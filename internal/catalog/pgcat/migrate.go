@@ -40,6 +40,10 @@ var migrations = []migration{
 			acquired_at timestamptz NOT NULL)`,
 		`INSERT INTO {{schema}}.catalog_owner VALUES (1, 0, 'none', now())`,
 	}},
+	{2, "indexed catalog counter reads", []string{
+		`CREATE FUNCTION {{schema}}.counter_value(text) RETURNS bigint LANGUAGE SQL STABLE STRICT SECURITY INVOKER SET enable_seqscan=off SET search_path=pg_catalog AS $$SELECT coalesce((SELECT value FROM {{schema}}.catalog_counters WHERE bucket=$1),0)$$`,
+		`REVOKE ALL ON FUNCTION {{schema}}.counter_value(text) FROM PUBLIC`,
+	}},
 }
 
 // SchemaVersion is the newest catalog schema this binary knows.
@@ -194,6 +198,7 @@ func Migrate(ctx context.Context, o MigrateOptions) (MigrationReport, error) {
 			"GRANT SELECT, INSERT, UPDATE, DELETE ON " + q + ".catalog_entries, " + q + ".catalog_counters TO " + r,
 			"GRANT SELECT, UPDATE ON " + q + ".catalog_owner TO " + r,
 			"GRANT SELECT ON " + q + ".schema_migrations TO " + r,
+			"GRANT EXECUTE ON FUNCTION " + q + ".counter_value(text) TO " + r,
 		} {
 			if _, err := tx.Exec(ctx, s); err != nil {
 				return safeError("grant", err)

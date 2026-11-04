@@ -190,11 +190,11 @@ func TestMigrationsAndRoles(t *testing.T) {
 
 	// A failing step rolls back entirely and records nothing.
 	saved := migrations
-	migrations = append(append([]migration{}, saved...), migration{2, "failing step", []string{
+	migrations = append(append([]migration{}, saved...), migration{SchemaVersion + 1, "failing step", []string{
 		"CREATE TABLE {{schema}}.partial (a int)",
 		"SELECT 1/0",
 	}})
-	SchemaVersion = 2
+	SchemaVersion = migrations[len(migrations)-1].version
 	_, err = Migrate(ctx, MigrateOptions{OwnerDSN: db.OwnerDSN, Schema: "sentry_cat", RuntimeRole: "sentry_runtime", AllowInsecureLocal: true})
 	migrations, SchemaVersion = saved, saved[len(saved)-1].version
 	if err == nil {
@@ -206,7 +206,7 @@ func TestMigrationsAndRoles(t *testing.T) {
 	var maxV int
 	sconn.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = 'sentry_cat' AND tablename = 'partial')").Scan(&partial)
 	sconn.QueryRow(ctx, "SELECT max(version) FROM sentry_cat.schema_migrations").Scan(&maxV)
-	if partial || maxV != 1 {
+	if partial || maxV != saved[len(saved)-1].version {
 		t.Fatalf("failed step left partial=%v version=%d", partial, maxV)
 	}
 	b = open(t, db)

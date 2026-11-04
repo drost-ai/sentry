@@ -936,7 +936,7 @@ func (t *ptx) Scan(bucket string, o catalog.ScanOptions, fn func(k, v []byte) er
 
 func (t *ptx) Counter(bucket string) (uint64, error) {
 	var v int64
-	err := t.tx.QueryRow(t.ctx, "SELECT value FROM "+t.b.quoted+".catalog_counters WHERE bucket = $1", bucket).Scan(&v)
+	err := t.tx.QueryRow(t.ctx, "SELECT "+t.b.quoted+".counter_value($1)", bucket).Scan(&v)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, nil
 	}
