@@ -144,6 +144,11 @@ func (m *Metadata) compactTombstones(tx *store.Tx, stats *MetadataStats) error {
 		ids = append(ids, r.id)
 	}
 	tx.Prefetch("records", ids)
+	// Each guard still runs in this transaction. Fetch the bounded set of
+	// point keys together instead of paying one database trip per record.
+	tx.Prefetch("record_envelopes", ids)
+	prefetchIntents(tx, KindRaw, ids)
+	prefetchIntents(tx, KindDerived, ids)
 	tx.PrefetchMetadataReferences(ids)
 	tx.Prefetch(outcomeRefs, ids)
 	tx.Prefetch(bucketMarks, ids)

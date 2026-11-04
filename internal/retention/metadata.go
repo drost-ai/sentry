@@ -375,11 +375,14 @@ func (m *Metadata) compactOutcomes(tx *store.Tx, stats *MetadataStats) error {
 		return err
 	}
 	ids := make([]string, 0, len(rows))
+	aliases := make([]string, 0, len(rows))
 	for _, r := range rows {
 		if r.in.Kind == KindRaw || r.in.Kind == KindDerived {
 			ids = append(ids, r.in.Subject)
+			aliases = append(aliases, r.in.Kind+"\x00"+r.in.Subject)
 		}
 	}
+	tx.Prefetch(bucketIntentOf, aliases)
 	tx.Prefetch("records", ids)
 	tx.PrefetchMetadataReferences(ids)
 	tx.Prefetch(bucketMarks, ids)
