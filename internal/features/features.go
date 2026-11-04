@@ -145,10 +145,13 @@ var (
 // Extender is an ingest extender: it derives and stores features and sets
 // the observation's path handle.
 func Extender(tx *store.Tx, rec *contract.ProducerRecord, evidenceID string, cfg contract.TargetConfig, obs *contract.Observation) error {
+	return extendPrepared(tx, rec, evidenceID, cfg, obs, nil)
+}
+func extendPrepared(tx *store.Tx, rec *contract.ProducerRecord, evidenceID string, cfg contract.TargetConfig, obs *contract.Observation, prepared *preparedBody) error {
 	if rec.HTTP == nil {
 		return nil
 	}
-	f, err := Derive(tx, rec, evidenceID, cfg)
+	f, err := derivePrepared(tx, rec, evidenceID, cfg, prepared)
 	if err != nil {
 		return err
 	}
@@ -160,6 +163,9 @@ func Extender(tx *store.Tx, rec *contract.ProducerRecord, evidenceID string, cfg
 
 // Derive computes the projection and registers its handles in tx.
 func Derive(tx *store.Tx, rec *contract.ProducerRecord, evidenceID string, cfg contract.TargetConfig) (contract.RequestFeatures, error) {
+	return derivePrepared(tx, rec, evidenceID, cfg, nil)
+}
+func derivePrepared(tx *store.Tx, rec *contract.ProducerRecord, evidenceID string, cfg contract.TargetConfig, prepared *preparedBody) (contract.RequestFeatures, error) {
 	h := rec.HTTP
 	target := rec.Identity.Target
 	f := contract.RequestFeatures{
@@ -266,13 +272,20 @@ func Derive(tx *store.Tx, rec *contract.ProducerRecord, evidenceID string, cfg c
 		if err != nil {
 			return f, err
 		}
-		s := Shape(string(prefix))
+		// Always read the current authenticated prefix in this transaction.
+		// Segments may have arrived after preparation. Never reuse a projection
+		// of different bytes, and never reuse target configuration or handles.
+		analysis := prepared
+		if !analysis.matches(prefix) {
+			analysis = analyzeBody(prefix)
+		}
+		s := analysis.shape
 		f.Body.Inspected = int64(len(prefix))
 		f.Body.Class = s.Class
 		// Encoded bytes have no meaningful traits for payload_bytes.v1.
 		if encoding == "" || encoding == "identity" {
 			f.Body.ShellMeta, f.Body.SQLMeta, f.Body.Traversal = s.ShellMeta, s.SQLMeta, s.PathTraversal
-			if f.Body.Fragments, err = fragments(tx, target, prefix); err != nil {
+			if f.Body.Fragments, err = registerFragments(tx, target, analysis.fragments); err != nil {
 				return f, err
 			}
 			if f.Body.ContentType == "application/x-www-form-urlencoded" {
@@ -323,8 +336,13 @@ var fragmentTraits = []struct {
 // the right up to a delimiter (ASCII space or control, '&') and, if still
 // shorter than a body literal's minimum, to the left; at most
 // maxFragmentBytes. The bytes stay sealed behind the handle.
-func fragments(tx *store.Tx, target string, prefix []byte) ([]contract.BodyFragment, error) {
-	var out []contract.BodyFragment
+type bodyFragment struct {
+	trait, value string
+	offset       int
+}
+
+func findFragments(prefix []byte) []bodyFragment {
+	var out []bodyFragment
 	seen := map[string]bool{}
 	for _, t := range fragmentTraits {
 		n := 0
@@ -337,13 +355,20 @@ func fragments(tx *store.Tx, target string, prefix []byte) ([]contract.BodyFragm
 				continue
 			}
 			seen[t.trait+"\x00"+string(prefix[start:end])] = true
-			h, err := register(tx, target, KindBodyFragment, "", string(prefix[start:end]))
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, contract.BodyFragment{Handle: h, Trait: t.trait, Offset: int64(start), Length: end - start})
+			out = append(out, bodyFragment{trait: t.trait, value: string(prefix[start:end]), offset: start})
 			n++
 		}
+	}
+	return out
+}
+func registerFragments(tx *store.Tx, target string, fragments []bodyFragment) ([]contract.BodyFragment, error) {
+	var out []contract.BodyFragment
+	for _, f := range fragments {
+		h, err := register(tx, target, KindBodyFragment, "", f.value)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, contract.BodyFragment{Handle: h, Trait: f.trait, Offset: int64(f.offset), Length: len(f.value)})
 	}
 	return out, nil
 }

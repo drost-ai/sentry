@@ -409,4 +409,69 @@ func (s *Store) RecordBodyPrefix(evidenceID string, rec *contract.ProducerRecord
 	return out, err
 }
 
+// RecordBodyPrefixes reads a bounded ingest batch in one snapshot. It is an
+// optional preparation input, never a receipt or authority decision. A caller
+// must read and validate the current bytes again in the publishing transaction.
+// Any error discards the entire speculative result.
+func (s *Store) RecordBodyPrefixes(recs []*contract.ProducerRecord, part string, max int) (out [][]byte, err error) {
+	if len(recs) > contract.MaxBatchRecords || max <= 0 || max > 64<<10 {
+		return nil, errors.New("body preparation exceeds its bounded batch or prefix")
+	}
+	if len(recs) == 0 {
+		return nil, nil
+	}
+	for _, rec := range recs {
+		if rec == nil {
+			return nil, errors.New("nil record in body preparation")
+		}
+	}
+	err = s.View(func(tx *Tx) error {
+		ids := make([]string, len(recs))
+		staged := make([]string, len(recs))
+		for i, rec := range recs {
+			ids[i] = rec.Identity.EvidenceID()
+			staged[i] = stagedKey(ids[i], part)
+		}
+		// Read only the selected part, not every request/response body or
+		// every projection's inputs. BlobPrefix still performs authentication.
+		tx.Prefetch(bucketStaged, staged)
+		tx.Prefetch(bucketRecords, ids)
+		var blobs []string
+		for i, id := range ids {
+			var sb stagedBlob
+			found, err := tx.Get(bucketStaged, staged[i], &sb)
+			if err != nil {
+				return err
+			}
+			if found {
+				blobs = append(blobs, sb.BlobID)
+				continue
+			}
+			var rec recordEntry
+			if _, err := tx.Get(bucketRecords, id, &rec); err != nil {
+				return err
+			}
+			for _, b := range rec.Blobs {
+				if b.Part == part {
+					blobs = append(blobs, b.BlobID)
+				}
+			}
+		}
+		tx.Prefetch(bucketBodies, blobs)
+		out = make([][]byte, len(recs))
+		for i, rec := range recs {
+			var err error
+			out[i], err = tx.RecordBodyPrefix(ids[i], rec, part, max)
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 var _ = fmt.Sprintf

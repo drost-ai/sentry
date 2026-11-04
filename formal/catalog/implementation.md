@@ -91,3 +91,25 @@ shared-counter, privilege, caller-setting restoration and predecessor tests
 pass. The current helper's [38-step observed trace](../traces/runs/postgresql-counter-helper/results.json)
 matches 39 model states, and an [altered observation](../traces/runs/postgresql-counter-negative/results.json)
 is rejected. This remains a finite trace check, not a PostgreSQL planner proof.
+
+## Speculative body-feature preparation
+
+Body shape and bounded fragment discovery are pure functions of at most
+64 KiB of authenticated request-prefix bytes. Ingest can compute them before
+writer admission. The prepared value is immutable and private to that call;
+it retains a SHA-256 binding, length, shape and at most 16 fragments of
+64 bytes each. It contains no grant, target configuration or registered handle.
+Preparation reads a bounded batch's request part in one read-only snapshot and
+closes it before the CPU calculation. At most two ingest batches prepare or
+retain prepared results through commit at once; queued cancellation starts no
+work. It does not spawn work or publish state. Out-of-scope records do not
+enter the preparer; unavailable bytes leave the ordinary commit path in charge.
+
+Every committing attempt still reads/authenticates the current prefix and
+compares its length and digest. A changed prefix is analysed again. Segmented bodies retain the ordinary
+transaction-only projection path. The transaction reads current target
+configuration and registers/seals all handles together with the features,
+record and journal event. Aborted attempts publish none of these. This removes
+pure work from the critical section without moving a mutable decision or a
+commit point. Digest collision resistance remains an explicit cryptographic
+assumption, outside the state-machine proof.

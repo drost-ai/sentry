@@ -6,11 +6,21 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/drost-ai/sentry/internal/catalog"
+	"github.com/drost-ai/sentry/internal/catalog/pgcat"
 	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/features"
+	"github.com/drost-ai/sentry/internal/ingest"
+	"github.com/drost-ai/sentry/internal/pgtest"
+	"github.com/drost-ai/sentry/internal/retention"
+	"github.com/drost-ai/sentry/internal/seal"
+	"github.com/drost-ai/sentry/internal/store"
 	"github.com/drost-ai/sentry/internal/testenv"
 )
 
@@ -153,11 +163,13 @@ func TestMixedBatchHasExactPerRecordOutcomes(t *testing.T) {
 // catalog's single writer (about 2.9 ms of writer time per HTTP record
 // at the sensor envelope).
 func TestInlineBatchReadsTogether(t *testing.T) {
-	env := testenv.Start(t, testenv.Options{NoGateway: true})
-	ctx := context.Background()
-	prod := env.Client("gw-1-producer")
+	// This measures the batch service's reads, not unrelated detector,
+	// heartbeat and policy work whose timing changes under the race detector.
+	// HTTP authentication and mixed receipt behavior remain in the test above.
+	st, service := isolatedBatchService(t)
+	binding := store.ProducerBinding{Target: testenv.Target, Producer: testenv.Producer}
 	const epoch = "readsepoch0000000aaaa"
-	if _, err := prod.RegisterEpoch(ctx, epoch); err != nil {
+	if _, err := st.RegisterEpoch(binding, epoch); err != nil {
 		t.Fatal(err)
 	}
 	const n = 64
@@ -171,9 +183,8 @@ func TestInlineBatchReadsTogether(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st := env.Store()
 	reads := st.BackendReads()
-	out, err := prod.CommitRecordBatch(ctx, raw)
+	out, err := service.CommitBatch(binding, bytes.NewReader(raw))
 	reads = st.BackendReads() - reads
 	if err != nil {
 		t.Fatal(err)
@@ -187,4 +198,44 @@ func TestInlineBatchReadsTogether(t *testing.T) {
 	if st.Catalog().Kind == "postgresql" && reads > n {
 		t.Fatalf("%d records took %d backend reads", n, reads)
 	}
+}
+
+func isolatedBatchService(t *testing.T) (*store.Store, *ingest.Service) {
+	t.Helper()
+	root := t.TempDir()
+	key := filepath.Join(root, "key")
+	if _, err := seal.GenerateKeyFile(key, "test"); err != nil {
+		t.Fatal(err)
+	}
+	opts := store.Options{Dir: filepath.Join(root, "state"), KeyFile: key, Installation: testenv.Installation}
+	if os.Getenv("SENTRY_TEST_CATALOG") == "postgresql" {
+		db := pgtest.Shared(t).NewDatabase(t)
+		if _, err := pgcat.Migrate(context.Background(), pgcat.MigrateOptions{OwnerDSN: db.OwnerDSN, Schema: "batch_budget", RuntimeRole: "sentry_runtime", AllowInsecureLocal: true}); err != nil {
+			t.Fatal(err)
+		}
+		lanes := 0
+		if os.Getenv("SENTRY_TEST_WRITER_LANES") == "3" {
+			lanes = 3
+		}
+		opts.CatalogFactory = func() (catalog.Backend, error) {
+			return pgcat.Open(context.Background(), pgcat.Options{DSN: db.RuntimeDSN, Schema: "batch_budget", AllowInsecureLocal: true, ExperimentalWriterLanes: lanes})
+		}
+	}
+	st, err := store.Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	service := ingest.New(st, nil)
+	service.AddPreparedExtender(features.Extender, func(st *store.Store, recs []*contract.ProducerRecord) []ingest.Extender {
+		prepared := features.PrepareBatch(st, recs)
+		out := make([]ingest.Extender, len(prepared))
+		for i, fn := range prepared {
+			out[i] = fn
+		}
+		return out
+	})
+	service.AddExtender(retention.Extend)
+	st.AddTargetPrefetcher(retention.Prefetch)
+	return st, service
 }

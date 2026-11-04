@@ -1,0 +1,77 @@
+package features
+
+import (
+	"crypto/sha256"
+
+	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/store"
+)
+
+// preparedBody is immutable and private to one ingest call. Its bounded
+// fragments hold at most 16*64 bytes; the inspected prefix is not retained.
+// It contains no configuration, authority decision or database handle.
+type preparedBody struct {
+	digest    [sha256.Size]byte
+	size      int
+	shape     contract.ValueShape
+	fragments []bodyFragment
+}
+
+func analyzeBody(prefix []byte) *preparedBody {
+	return &preparedBody{digest: sha256.Sum256(prefix), size: len(prefix), shape: Shape(string(prefix)), fragments: findFragments(prefix)}
+}
+func (p *preparedBody) matches(prefix []byte) bool {
+	return p != nil && p.size == len(prefix) && p.digest == sha256.Sum256(prefix)
+}
+
+// Prepare moves only pure, bounded body analysis before writer admission.
+// Missing/unavailable staged bytes fall back to the ordinary committing path,
+// which decides duplicate receipts and errors. A speculative read never
+// registers handles or publishes features. Every commit attempt rereads the
+// authenticated prefix and falls back if it changed. Segmented records keep
+// their existing transaction-only path.
+type preparedExtender = func(*store.Tx, *contract.ProducerRecord, string, contract.TargetConfig, *contract.Observation) error
+
+func Prepare(st *store.Store, rec *contract.ProducerRecord) preparedExtender {
+	return PrepareBatch(st, []*contract.ProducerRecord{rec})[0]
+}
+
+// PrepareBatch shares the catalog read across the bounded ingest batch. Pure
+// analysis runs after that snapshot closes, without holding a database slot.
+func PrepareBatch(st *store.Store, recs []*contract.ProducerRecord) []preparedExtender {
+	out := make([]preparedExtender, len(recs))
+	var bodies []*contract.ProducerRecord
+	var indexes []int
+	for i, rec := range recs {
+		out[i] = Extender
+		if rec.HTTP != nil && rec.HTTP.Request.Body.Retained > 0 && hasRequestBlob(rec) {
+			bodies = append(bodies, rec)
+			indexes = append(indexes, i)
+		}
+	}
+	if len(bodies) == 0 {
+		return out
+	}
+	prefixes, err := st.RecordBodyPrefixes(bodies, contract.PartRequestBody, BodyInspectBytes)
+	if err != nil {
+		return out
+	}
+	for i, prefix := range prefixes {
+		prepared := analyzeBody(prefix)
+		out[indexes[i]] = func(tx *store.Tx, actual *contract.ProducerRecord, id string, cfg contract.TargetConfig, obs *contract.Observation) error {
+			return extendPrepared(tx, actual, id, cfg, obs, prepared)
+		}
+	}
+	return out
+}
+
+// Segmented bodies keep the ordinary transactional projection path. Preparing
+// them would need another bounded snapshot of their segment manifest.
+func hasRequestBlob(rec *contract.ProducerRecord) bool {
+	for _, b := range rec.Blobs {
+		if b.Part == contract.PartRequestBody {
+			return true
+		}
+	}
+	return false
+}

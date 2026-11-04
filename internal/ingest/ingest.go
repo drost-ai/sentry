@@ -5,6 +5,7 @@ package ingest
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -21,6 +22,8 @@ import (
 // the gateway listener; this leaves room for JSON escaping).
 const MaxRecordBytes = 4 << 20
 
+const maxPreparedBatches = 2
+
 // Extender adds derived rows (for example request features) inside the
 // committing transaction and may enrich the projection.
 type Extender func(tx *store.Tx, rec *contract.ProducerRecord, evidenceID string, cfg contract.TargetConfig, obs *contract.Observation) error
@@ -29,16 +32,80 @@ type Extender func(tx *store.Tx, rec *contract.ProducerRecord, evidenceID string
 type Service struct {
 	store     *store.Store
 	log       *slog.Logger
-	extenders []Extender
+	extenders []projectionExtender
+	preparing chan struct{}
 }
 
 // New creates the ingest service.
 func New(st *store.Store, log *slog.Logger) *Service {
-	return &Service{store: st, log: log}
+	return &Service{store: st, log: log, preparing: make(chan struct{}, maxPreparedBatches)}
 }
 
 // AddExtender registers a projection extender.
-func (s *Service) AddExtender(e Extender) { s.extenders = append(s.extenders, e) }
+func (s *Service) AddExtender(e Extender) { s.AddPreparedExtender(e, nil) }
+
+// A preparer may compute immutable input-derived data before writer admission.
+// It must not mutate the record or publish anything. The returned extenders
+// still run inside every committing attempt and must recheck any mutable
+// input they used. A nil or incorrectly sized result uses ordinary extenders.
+type ExtenderPreparer func(*store.Store, []*contract.ProducerRecord) []Extender
+type projectionExtender struct {
+	commit  Extender
+	prepare ExtenderPreparer
+}
+
+func (s *Service) AddPreparedExtender(e Extender, prepare ExtenderPreparer) {
+	s.extenders = append(s.extenders, projectionExtender{commit: e, prepare: prepare})
+}
+
+func (s *Service) prepareProjector(b store.ProducerBinding, recs []*contract.ProducerRecord) store.Projector {
+	prepared := make(map[*contract.ProducerRecord][]Extender, len(recs))
+	var scoped []*contract.ProducerRecord
+	for _, rec := range recs {
+		// Preparation grants no access to another producer's data, even if the
+		// eventual commit would reject it anyway.
+		if rec.Identity.Installation != s.store.Installation() || rec.Identity.Target != b.Target || rec.Identity.Producer != b.Producer {
+			continue
+		}
+		scoped = append(scoped, rec)
+		prepared[rec] = make([]Extender, len(s.extenders))
+	}
+	for i, e := range s.extenders {
+		var batch []Extender
+		if e.prepare != nil && len(scoped) > 0 {
+			batch = e.prepare(s.store, scoped)
+		}
+		for j, rec := range scoped {
+			prepared[rec][i] = e.commit
+			if len(batch) == len(scoped) && batch[j] != nil {
+				prepared[rec][i] = batch[j]
+			}
+		}
+	}
+	return func(tx *store.Tx, rec *contract.ProducerRecord, id string) (contract.Observation, error) {
+		return s.project(tx, rec, id, prepared[rec])
+	}
+}
+
+// Bound speculative prefix buffers and computed results through publication,
+// rather than accumulating prepared requests behind the writer. Existing
+// request/body limits still apply. Cancellation while queued starts no work.
+func (s *Service) commitPrepared(ctx context.Context, b store.ProducerBinding, recs []*contract.ProducerRecord) ([]store.CommitResult, error) {
+	select {
+	case s.preparing <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() { <-s.preparing }()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	project := s.prepareProjector(b, recs)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return s.store.CommitRecords(b, recs, project)
+}
 
 func binding(c *api.Call) (store.ProducerBinding, error) {
 	p := c.Principal
@@ -108,14 +175,18 @@ func (s *Service) Register(srv *api.Server) {
 		if err := requireRecordCapabilities(&rec); err != nil {
 			return nil, err
 		}
-		return s.store.CommitRecord(b, &rec, s.Project)
+		results, err := s.commitPrepared(c.Request.Context(), b, []*contract.ProducerRecord{&rec})
+		if err != nil {
+			return nil, err
+		}
+		return results[0].Receipt, results[0].Err
 	})
 	srv.Handle("commitRecordBatch", func(c *api.Call) (any, error) {
 		b, err := binding(c)
 		if err != nil {
 			return nil, err
 		}
-		return s.CommitBatch(b, c.Request.Body)
+		return s.commitBatch(c.Request.Context(), b, c.Request.Body)
 	})
 }
 
@@ -133,6 +204,9 @@ type batchEnvelope struct {
 // group-committed catalog transaction, and the result lists a durable
 // receipt or a rejection for each record, in request order.
 func (s *Service) CommitBatch(b store.ProducerBinding, body io.Reader) (contract.ProducerBatchReceipt, error) {
+	return s.commitBatch(context.Background(), b, body)
+}
+func (s *Service) commitBatch(ctx context.Context, b store.ProducerBinding, body io.Reader) (contract.ProducerBatchReceipt, error) {
 	out := contract.ProducerBatchReceipt{Format: contract.FormatProducerBatchReceipt, Results: []contract.BatchResult{}}
 	data, err := io.ReadAll(io.LimitReader(body, contract.MaxBatchBytes+1))
 	if err != nil {
@@ -184,7 +258,7 @@ func (s *Service) CommitBatch(b store.ProducerBinding, body io.Reader) (contract
 		}
 	}
 	if len(valid) > 0 {
-		committed, err := s.store.CommitRecords(b, valid, s.Project)
+		committed, err := s.commitPrepared(ctx, b, valid)
 		if err != nil {
 			return out, err
 		}
@@ -309,6 +383,9 @@ func summary(b contract.BodyAccounting) contract.BodySummary {
 // transaction. Exact paths, query values, header values, forwarded claims
 // and bodies are never copied into it.
 func (s *Service) Project(tx *store.Tx, rec *contract.ProducerRecord, evidenceID string) (contract.Observation, error) {
+	return s.project(tx, rec, evidenceID, nil)
+}
+func (s *Service) project(tx *store.Tx, rec *contract.ProducerRecord, evidenceID string, prepared []Extender) (contract.Observation, error) {
 	obs := contract.Observation{Gap: rec.Gap}
 	cfg, err := targets.Get(tx, rec.Identity.Target)
 	if err != nil {
@@ -355,8 +432,12 @@ func (s *Service) Project(tx *store.Tx, rec *contract.ProducerRecord, evidenceID
 		}
 		obs.Stage = h.Stage
 	}
-	for _, e := range s.extenders {
-		if err := e(tx, rec, evidenceID, cfg, &obs); err != nil {
+	for i, e := range s.extenders {
+		fn := e.commit
+		if prepared != nil {
+			fn = prepared[i]
+		}
+		if err := fn(tx, rec, evidenceID, cfg, &obs); err != nil {
 			return obs, err
 		}
 	}

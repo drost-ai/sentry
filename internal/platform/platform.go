@@ -116,7 +116,14 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 	}
 	p.API = api.New(api.Options{Store: st, Auth: a, Logger: logger, AdminAllowNonLoopback: cfg.AdminAllowNonLoopback, Build: version.Get("sentry-platform").String(), ActivationKey: activationKey, Custody: archive.CustodyView{}, Preserved: preserve.IsPreserved, FrontDoors: frontDoors})
 	p.Ingest = ingest.New(st, logger)
-	p.Ingest.AddExtender(features.Extender)
+	p.Ingest.AddPreparedExtender(features.Extender, func(st *store.Store, recs []*contract.ProducerRecord) []ingest.Extender {
+		prepared := features.PrepareBatch(st, recs)
+		out := make([]ingest.Extender, len(prepared))
+		for i, fn := range prepared {
+			out[i] = fn
+		}
+		return out
+	})
 	// A record arriving behind retention's planning cursor joins its
 	// deferred set.
 	p.Ingest.AddExtender(retention.Extend)
