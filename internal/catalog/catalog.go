@@ -86,6 +86,10 @@ type Tx interface {
 // last key <= Start (< Start when Exclusive), or at the last key with
 // Prefix.
 type ScanOptions struct {
+	// PageRows is a performance hint for backends that fetch pages. It never
+	// limits the total scan. Nonpositive values use the backend default;
+	// implementations may cap or ignore the hint.
+	PageRows  int
 	Prefix    []byte
 	Start     []byte
 	Exclusive bool

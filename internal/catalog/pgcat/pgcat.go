@@ -827,6 +827,10 @@ const (
 
 func (t *ptx) Scan(bucket string, o catalog.ScanOptions, fn func(k, v []byte) error) error {
 	end := catalog.PrefixEnd(o.Prefix)
+	pageRows := scanPageRows
+	if o.PageRows > 0 {
+		pageRows = min(pageRows, o.PageRows)
+	}
 	// cursor is the moving bound: the lower bound of an ascending scan,
 	// the upper bound of a descending one.
 	var cursor []byte
@@ -880,7 +884,7 @@ func (t *ptx) Scan(bucket string, o catalog.ScanOptions, fn func(k, v []byte) er
 			}
 			q.WriteString(" ORDER BY key DESC")
 		}
-		fmt.Fprintf(&q, " LIMIT %d", scanPageRows)
+		fmt.Fprintf(&q, " LIMIT %d", pageRows)
 		rows, err := t.tx.Query(t.ctx, q.String(), args...)
 		if err != nil {
 			return t.failed("scan", err)
@@ -913,7 +917,7 @@ func (t *ptx) Scan(bucket string, o catalog.ScanOptions, fn func(k, v []byte) er
 				return err
 			}
 		}
-		if len(page) == 0 || (len(page) < scanPageRows && size < scanPageBytes) {
+		if len(page) == 0 || (len(page) < pageRows && size < scanPageBytes) {
 			return nil
 		}
 		cursor, exclusive = page[len(page)-1].k, true

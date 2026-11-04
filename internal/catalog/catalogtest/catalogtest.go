@@ -188,8 +188,12 @@ func orderedScans(t *testing.T, f Factory) {
 		{"empty prefix range", catalog.ScanOptions{Prefix: []byte("d")}, nil},
 	}
 	for _, c := range cases {
-		if got := keys(t, b, "s", c.o, 0); fmt.Sprintf("%q", got) != fmt.Sprintf("%q", c.want) {
-			t.Errorf("%s: got %q want %q", c.name, got, c.want)
+		for _, hint := range []int{0, 1, 3, 1024, -1} {
+			opts := c.o
+			opts.PageRows = hint
+			if got := keys(t, b, "s", opts, 0); fmt.Sprintf("%q", got) != fmt.Sprintf("%q", c.want) {
+				t.Errorf("%s (page hint %d): got %q want %q", c.name, hint, got, c.want)
+			}
 		}
 	}
 	if got := keys(t, b, "s", catalog.ScanOptions{Prefix: []byte("a")}, 2); fmt.Sprintf("%q", got) != fmt.Sprintf("%q", all[:2]) {

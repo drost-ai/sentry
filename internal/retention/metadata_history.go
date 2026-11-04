@@ -71,32 +71,32 @@ type doneMember struct {
 
 func lookupDoneMember(tx *store.Tx, id contract.EvidenceIdentity, phase string) (out doneMember, err error) {
 	prefix := rangePrefix(id, phase, contract.IntentDone)
-	err = tx.ForEachReverseFrom(receiptRangeBucket, prefix, prefix+fmt.Sprintf("%016x", id.Sequence)+"\xff", func(key string, raw []byte) error {
-		var idx receiptRange
-		if err := json.Unmarshal(raw, &idx); err != nil {
-			return err
+	key, raw, found, err := tx.SeekReverse(receiptRangeBucket, prefix, prefix+fmt.Sprintf("%016x", id.Sequence)+"\xff")
+	if err != nil || !found {
+		return out, err
+	}
+	var idx receiptRange
+	if err := json.Unmarshal(raw, &idx); err != nil {
+		return out, err
+	}
+	if idx.To < id.Sequence {
+		return out, nil
+	}
+	r, err := readReceipt(tx, idx.Receipt)
+	if err != nil {
+		return out, err
+	}
+	if r == nil || !sameReceiptScope(r, id, phase, contract.IntentDone) || !containsSequence(r, id.Sequence) {
+		return out, errors.New("deletion receipt index is inconsistent")
+	}
+	// Validate exactly the indexed run, not every run named by the receipt.
+	// A missing or altered index for a different run must still be detected.
+	for _, run := range r.Runs {
+		if key == prefix+fmt.Sprintf("%016x", run.From)+"\x00"+r.ReceiptID && idx.To == run.To && run.From <= id.Sequence && id.Sequence <= run.To {
+			return doneMember{receipt: r, run: run}, nil
 		}
-		if idx.To < id.Sequence {
-			return store.ErrStop
-		}
-		r, err := readReceipt(tx, idx.Receipt)
-		if err != nil {
-			return err
-		}
-		if r == nil || !sameReceiptScope(r, id, phase, contract.IntentDone) || !containsSequence(r, id.Sequence) {
-			return errors.New("deletion receipt index is inconsistent")
-		}
-		// Validate exactly the indexed run, not every run named by the receipt.
-		// A missing or altered index for a different run must still be detected.
-		for _, run := range r.Runs {
-			if key == prefix+fmt.Sprintf("%016x", run.From)+"\x00"+r.ReceiptID && idx.To == run.To && run.From <= id.Sequence && id.Sequence <= run.To {
-				out = doneMember{receipt: r, run: run}
-				return store.ErrStop
-			}
-		}
-		return errors.New("deletion receipt range is inconsistent")
-	})
-	return
+	}
+	return out, errors.New("deletion receipt range is inconsistent")
 }
 
 // doneMembers belongs to one compactTombstones call and its transaction.
@@ -132,7 +132,11 @@ func checkRangeInsert(tx *store.Tx, r contract.DeletionReceipt, run contract.Seq
 		return nil
 	}
 	prefix := receiptPrefix(r)
-	err := tx.ForEachReverseFrom(receiptRangeBucket, prefix, prefix+fmt.Sprintf("%016x", run.From)+"\xff", func(_ string, raw []byte) error {
+	_, raw, found, err := tx.SeekReverse(receiptRangeBucket, prefix, prefix+fmt.Sprintf("%016x", run.From)+"\xff")
+	if err != nil {
+		return err
+	}
+	if found {
 		var prior receiptRange
 		if err := json.Unmarshal(raw, &prior); err != nil {
 			return err
@@ -140,17 +144,15 @@ func checkRangeInsert(tx *store.Tx, r contract.DeletionReceipt, run contract.Seq
 		if prior.To >= run.From {
 			return errors.New("overlapping completed deletion membership")
 		}
-		return store.ErrStop
-	})
+	}
+	key, _, found, err := tx.SeekAfter(receiptRangeBucket, prefix, prefix+fmt.Sprintf("%016x", run.From)+"\x00")
 	if err != nil {
 		return err
 	}
-	return tx.ForEach(receiptRangeBucket, prefix, prefix+fmt.Sprintf("%016x", run.From)+"\x00", func(k string, _ []byte) error {
-		if k <= prefix+fmt.Sprintf("%016x", run.To)+"\xff" {
-			return errors.New("overlapping completed deletion membership")
-		}
-		return store.ErrStop
-	})
+	if found && key <= prefix+fmt.Sprintf("%016x", run.To)+"\xff" {
+		return errors.New("overlapping completed deletion membership")
+	}
+	return nil
 }
 
 // compactTombstones follows only rows whose individual outcomes have all

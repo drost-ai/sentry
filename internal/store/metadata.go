@@ -96,6 +96,23 @@ func (t *Tx) ForEachReverseFrom(bucket, prefix, at string, fn func(string, []byt
 	return t.scan(bucket, catalog.ScanOptions{Prefix: []byte(prefix), Start: []byte(at), Reverse: true}, fn)
 }
 
+// SeekReverse returns the greatest matching key at or before at, including
+// this transaction's writes and deletes. A one-row fetch hint avoids loading
+// a whole page when a predecessor lookup only needs one result.
+func (t *Tx) SeekReverse(bucket, prefix, at string) (string, []byte, bool, error) {
+	return t.seek(bucket, catalog.ScanOptions{Prefix: []byte(prefix), Start: []byte(at), Reverse: true, PageRows: 1})
+}
+
+// SeekAfter returns the least matching key strictly after after, including
+// the transaction's own writes and deletes.
+func (t *Tx) SeekAfter(bucket, prefix, after string) (string, []byte, bool, error) {
+	return t.seek(bucket, catalog.ScanOptions{Prefix: []byte(prefix), Start: []byte(after), Exclusive: true, PageRows: 1})
+}
+func (t *Tx) seek(bucket string, opts catalog.ScanOptions) (key string, value []byte, found bool, err error) {
+	err = t.scan(bucket, opts, func(k string, v []byte) error { key, value, found = k, v, true; return ErrStop })
+	return
+}
+
 // PrefetchMetadataReferences makes protection checks one read per index for
 // a batch. Reference markers are monotonic while owners are retained; owner
 // history deletion must explicitly rebuild them before clearing one.
