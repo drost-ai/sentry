@@ -76,6 +76,7 @@ type phases struct {
 //	SENTRY_Q01_POST_READ   the bound in seconds on reading the journal
 //	                       back after the drain (default 300)
 type config struct {
+	DatasetGiB       int           `json:"dataset_cap_gib"`
 	Metadata         bool          `json:"metadata_lifecycle"`
 	StreamAccounting bool          `json:"stream_accounting"`
 	Timeline         time.Duration `json:"maintenance_sample_interval_ns,omitempty"`
@@ -85,7 +86,7 @@ type config struct {
 
 func loadConfig() (config, error) {
 	c := config{
-		Load:   load{SensorPerSecond: 765, HTTPPerSecond: 100, HTTPBytes: 4096, HTTPMode: modeExchange},
+		DatasetGiB: 3, Load: load{SensorPerSecond: 765, HTTPPerSecond: 100, HTTPBytes: 4096, HTTPMode: modeExchange},
 		Phases: phases{Warmup: 30 * time.Second, Measure: 180 * time.Second, Drain: 60 * time.Second, Profile: 60 * time.Second, Post: 300 * time.Second},
 	}
 	ints := []struct {
@@ -93,6 +94,7 @@ func loadConfig() (config, error) {
 		dst      *int
 		min, max int
 	}{
+		{"SENTRY_Q01_DATASET_GIB", &c.DatasetGiB, 1, 16},
 		{"SENTRY_Q01_SENSOR_RPS", &c.Load.SensorPerSecond, 0, 20000},
 		{"SENTRY_Q01_HTTP_RPS", &c.Load.HTTPPerSecond, 0, 5000},
 		{"SENTRY_Q01_HTTP_BYTES", &c.Load.HTTPBytes, 0, 1 << 20},

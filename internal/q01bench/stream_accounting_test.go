@@ -96,3 +96,22 @@ func TestStreamingAccountingSurvivesJournalPruningAndRefusesRestore(t *testing.T
 		t.Fatalf("observer crossed a restore: %v", err)
 	}
 }
+
+func TestDatasetBudgetIsExplicitAndBounded(t *testing.T) {
+	t.Setenv("SENTRY_Q01_DATASET_GIB", "")
+	cfg, err := loadConfig()
+	if err != nil || cfg.DatasetGiB != 3 {
+		t.Fatalf("diagnostic default: %+v %v", cfg, err)
+	}
+	t.Setenv("SENTRY_Q01_DATASET_GIB", "12")
+	cfg, err = loadConfig()
+	if err != nil || cfg.DatasetGiB != 12 {
+		t.Fatalf("declared reference budget: %+v %v", cfg, err)
+	}
+	for _, bad := range []string{"0", "-1", "17", "999999999999999999999"} {
+		t.Setenv("SENTRY_Q01_DATASET_GIB", bad)
+		if _, err := loadConfig(); err == nil {
+			t.Fatalf("accepted budget %s", bad)
+		}
+	}
+}

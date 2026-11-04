@@ -32,8 +32,9 @@ import (
 	"github.com/drost-ai/sentry/internal/testenv"
 )
 
-// maxDatasetSize is the lead's cap on the synthetic dataset.
-const maxDatasetSize = 3 << 30
+// The small diagnostic profile defaults to3GiB. Larger reference/aged
+// runs must declare their cap in both configuration and host manifest.
+const defaultDatasetSize = 3 << 30
 
 // retentionPeriod is the policy the expiring cases apply (the minimum).
 var retentionPeriod = time.Duration(contract.MinRetentionSeconds) * time.Second
@@ -377,8 +378,12 @@ func (b *bench) guard() string {
 	if err != nil {
 		return "cannot read the database size: " + err.Error()
 	}
-	if size > maxDatasetSize {
-		return fmt.Sprintf("dataset %d bytes past %d", size, maxDatasetSize)
+	limit := int64(b.cfg.DatasetGiB) << 30
+	if b.cfg.DatasetGiB == 0 {
+		limit = defaultDatasetSize
+	} // hand-built test fixture
+	if size > limit {
+		return fmt.Sprintf("dataset %d bytes past %d", size, limit)
 	}
 	seen := map[uint64]bool{}
 	for _, dir := range []string{b.out, b.env.PGServer.Dir, os.TempDir()} {
