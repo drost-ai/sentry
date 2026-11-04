@@ -56,3 +56,68 @@ func BenchmarkBodyAnalysisBeforeWriter(b *testing.B) {
 		}
 	})
 }
+
+func TestBodyScanKeepsFlagsWhenNoFragmentIsPublishable(t *testing.T) {
+	for _, data := range [][]byte{nil, []byte(";"), []byte("<a"), []byte("../"), []byte("/*"), []byte("%FF"), []byte("ab;cd ab;cd ../path"), []byte("\xffUNION SELECT \x00"), []byte("ſleep(1) benchmarK(2) javaſcript:foo"), bytes.Repeat([]byte(";id "), 256)} {
+		got := analyzeBody(data)
+		if !reflect.DeepEqual(got.shape, Shape(string(data))) {
+			t.Fatalf("changed shape for %q: %+v", data, got.shape)
+		}
+	}
+	got := analyzeBody([]byte("ab;cd ab;cd ../path"))
+	want := []bodyFragment{{trait: "shell_metacharacters", value: "b;cd", offset: 1}, {trait: "path_traversal", value: "../path", offset: 12}}
+	if !reflect.DeepEqual(got.fragments, want) {
+		t.Fatalf("fragment bytes/order/dedup changed: %+v", got.fragments)
+	}
+	if got := analyzeBody([]byte(";")); !got.shape.ShellMeta || len(got.fragments) != 0 {
+		t.Fatalf("short match disappeared: %+v", got)
+	}
+}
+
+func FuzzSharedBodyScanMatchesIndependentShape(f *testing.F) {
+	for _, data := range [][]byte{nil, []byte(";"), []byte("<a"), []byte("../"), []byte("/*"), []byte("%FF"), []byte("\xffUNION SELECT \x00"), []byte("ſleep(1) benchmarK(2) javaſcript:foo"), bytes.Repeat([]byte(";id "), 256)} {
+		f.Add(data)
+	}
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if len(data) > BodyInspectBytes {
+			data = data[:BodyInspectBytes]
+		}
+		p := analyzeBody(data)
+		// Shape retains its independent MatchString path for query/header values.
+		if !reflect.DeepEqual(p.shape, Shape(string(data))) {
+			t.Fatal("shared scan changed a trait")
+		}
+		if !p.matches(data) || len(p.fragments) > maxFragments {
+			t.Fatal("lost binding or bound")
+		}
+		for _, part := range p.fragments {
+			if len(part.value) > maxFragmentBytes || part.offset < 0 || part.offset+len(part.value) > len(data) || part.value != string(data[part.offset:part.offset+len(part.value)]) {
+				t.Fatal("fragment changed source bytes")
+			}
+		}
+	})
+}
+
+func BenchmarkBodyAnalysisShapes(b *testing.B) {
+	binary := make([]byte, 4096)
+	for i := range binary {
+		binary[i] = byte(i)
+	}
+	for _, tc := range []struct {
+		name string
+		data []byte
+	}{
+		{"ordinary4k", bytes.Repeat([]byte("ordinary uploaded payload "), 160)},
+		{"ordinary64k", bytes.Repeat([]byte("ordinary uploaded payload "), 2600)[:BodyInspectBytes]},
+		{"manyMatches64k", bytes.Repeat([]byte("x=1' OR 1=1 -- ;cmd <script> ../a &"), 2200)[:BodyInspectBytes]},
+		{"binary4k", binary},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			b.SetBytes(int64(len(tc.data)))
+			for b.Loop() {
+				_ = analyzeBody(tc.data)
+			}
+		})
+	}
+}

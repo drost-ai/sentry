@@ -18,7 +18,13 @@ type preparedBody struct {
 }
 
 func analyzeBody(prefix []byte) *preparedBody {
-	return &preparedBody{digest: sha256.Sum256(prefix), size: len(prefix), shape: Shape(string(prefix)), fragments: findFragments(prefix)}
+	digest := sha256.Sum256(prefix)
+	value := string(prefix)
+	class := classOf(value)
+	percent := percentRE.MatchString(value)
+	fragments, shape := scanFragments(prefix)
+	shape.Length, shape.Class, shape.PercentEncoded = len(prefix), class, percent
+	return &preparedBody{digest: digest, size: len(prefix), shape: shape, fragments: fragments}
 }
 func (p *preparedBody) matches(prefix []byte) bool {
 	return p != nil && p.size == len(prefix) && p.digest == sha256.Sum256(prefix)

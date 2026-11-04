@@ -124,3 +124,13 @@ observation deadlocks as required. API/completeness, backup/restore, predecessor
 refusal and negative controls supplement that finite correspondence. The
 current-source, complete-prefix and cryptographic-fingerprint assumptions do
 not become general implementation proofs through these tests.
+
+The pure body analyzer also shares each trait's regex match set between its
+boolean flag and bounded fragments. Flags reflect any raw match, including a
+match too short, duplicated or beyond the fragment-output cap. Regexes, byte
+extent rules, order, deduplication, prefix limits and current authenticated
+prefix revalidation are unchanged. Independent `Shape` equality (its existing
+MatchString implementation), exact fragment examples and differential fuzzing
+cover this equivalence; the operation order preserves the original hashing and
+classification before fragment extraction. This is tested pure-function
+correspondence, not an additional model theorem or live throughput result.

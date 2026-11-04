@@ -341,12 +341,26 @@ type bodyFragment struct {
 	offset       int
 }
 
-func findFragments(prefix []byte) []bodyFragment {
-	var out []bodyFragment
+// scanFragments uses the same match set for flags and bounded fragments. A
+// trait remains true even when all its fragments are too short, duplicates or
+// past the output limit. MatchString would scan the same prefix a second time.
+func scanFragments(prefix []byte) (out []bodyFragment, shape contract.ValueShape) {
 	seen := map[string]bool{}
 	for _, t := range fragmentTraits {
 		n := 0
-		for _, loc := range t.re.FindAllIndex(prefix, 64) {
+		matches := t.re.FindAllIndex(prefix, 64)
+		matched := len(matches) > 0
+		switch t.trait {
+		case "shell_metacharacters":
+			shape.ShellMeta = matched
+		case "sql_metacharacters":
+			shape.SQLMeta = matched
+		case "path_traversal":
+			shape.PathTraversal = matched
+		case "markup_metacharacters":
+			shape.MarkupMeta = matched
+		}
+		for _, loc := range matches {
 			if n == fragmentsPerTrait || len(out) == maxFragments {
 				break
 			}
@@ -359,7 +373,7 @@ func findFragments(prefix []byte) []bodyFragment {
 			n++
 		}
 	}
-	return out
+	return out, shape
 }
 func registerFragments(tx *store.Tx, target string, fragments []bodyFragment) ([]contract.BodyFragment, error) {
 	var out []contract.BodyFragment
