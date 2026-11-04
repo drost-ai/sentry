@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"math"
 )
 
 // Sealed blob format "SSB1" (all integers big-endian):
@@ -128,7 +129,9 @@ func newWriter(w io.Writer, key *Key, context string, frameSize int) (*Writer, e
 	}
 	return &Writer{
 		w: w, aead: aead, prefix: prefix, headerSum: sha256.Sum256(header), frameSize: frameSize,
-		buf: make([]byte, 0, frameSize), out: make([]byte, 0, frameSize+tagSize), digest: sha256.New(),
+		// Grow for bytes actually supplied. Small values keep the identical
+		// wire frame size without allocating two maximum-sized frames.
+		digest: sha256.New(),
 	}, nil
 }
 
@@ -227,7 +230,14 @@ type Reader struct {
 // Open reads and authenticates the header of r. expectedContext must equal
 // the context the blob was sealed with.
 func Open(r io.Reader, key *Key, expectedContext string) (*Reader, error) {
-	br := bufio.NewReaderSize(r, DefaultFrameSize+tagSize+1)
+	return openSized(r, key, expectedContext, -1)
+}
+
+// sealedSize is exact only for the in-memory caller. It bounds a final
+// short frame's allocation, never changes frame boundaries on the wire.
+func openSized(r io.Reader, key *Key, expectedContext string, sealedSize int64) (*Reader, error) {
+	// ReadFull transfers large frames directly; lookahead needs one byte.
+	br := bufio.NewReaderSize(r, 4096)
 	fixed := make([]byte, headerFixedSize)
 	if _, err := io.ReadFull(br, fixed); err != nil {
 		return nil, ErrFormat
@@ -269,12 +279,19 @@ func Open(r io.Reader, key *Key, expectedContext string) (*Reader, error) {
 	var prefix [7]byte
 	copy(prefix[:], fixed[94:101])
 	header := append(fixed, context...)
-	if frameSize > DefaultFrameSize {
-		br = bufio.NewReaderSize(br, frameSize+tagSize+1)
+	frameBytes := frameSize + tagSize
+	if sealedSize >= 0 {
+		remaining := sealedSize - int64(headerFixedSize+ctxLen)
+		if remaining < int64(tagSize) {
+			return nil, ErrTruncated
+		}
+		if remaining < int64(frameBytes) {
+			frameBytes = int(remaining)
+		}
 	}
 	return &Reader{
 		r: br, aead: aead, prefix: prefix, headerSum: sha256.Sum256(header), frameSize: frameSize,
-		frame: make([]byte, frameSize+tagSize), plainBuf: make([]byte, 0, frameSize), digest: sha256.New(),
+		frame: make([]byte, frameBytes), digest: sha256.New(),
 		Header: Header{KeyID: key.ID(), Context: string(context), FrameSize: frameSize},
 	}, nil
 }
@@ -330,6 +347,7 @@ func (r *Reader) next() {
 	}
 	r.digest.Write(plain)
 	r.size += int64(len(plain))
+	r.plainBuf = plain[:0]
 	r.plain = plain
 	r.pos = 0
 	r.counter++
@@ -379,7 +397,10 @@ func SealBytes(key *Key, context string, plaintext []byte) ([]byte, error) {
 
 // OpenBytes opens a value sealed by SealBytes, bounding the plaintext size.
 func OpenBytes(key *Key, context string, sealed []byte, maxPlaintext int64) ([]byte, error) {
-	r, err := Open(bytes.NewReader(sealed), key, context)
+	if maxPlaintext < 0 || maxPlaintext == math.MaxInt64 {
+		return nil, errors.New("sealed value limit is out of range")
+	}
+	r, err := openSized(bytes.NewReader(sealed), key, context, int64(len(sealed)))
 	if err != nil {
 		return nil, err
 	}
