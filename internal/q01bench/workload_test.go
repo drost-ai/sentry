@@ -1322,23 +1322,18 @@ func (b *bench) pgStats() map[string]any {
 		rows.Close()
 	}
 	out["tables"] = tables
-	// Rows by bucket: the value length, its stored (compressed or
-	// out-of-line) size, and the rows whose value went to TOAST.
-	var purposes []map[string]any
-	rows, err = conn.Query(ctx, "SELECT bucket, count(*), sum(length(key)), sum(length(value)), sum(pg_column_size(value)), count(*) FILTER (WHERE pg_column_size(value) > 2000) FROM "+
-		pgx.Identifier{b.schema, "catalog_entries"}.Sanitize()+" GROUP BY bucket ORDER BY 4 DESC LIMIT 40")
+	// Include every namespace, including key-only indexes. The earlier top40
+	// list could not establish a whole-catalog logical footprint.
+	out["rows_by_bucket_started_at"] = time.Now().UTC()
+	purposes, err := readBucketFootprint(ctx, conn, b.schema)
+	out["rows_by_bucket_finished_at"] = time.Now().UTC()
+	out["rows_by_bucket_note"] = "one statement snapshot; physical sizes were observed separately"
+	out["rows_by_bucket_complete"] = err == nil
 	if err != nil {
 		out["rows_by_bucket_error"] = err.Error()
-	} else {
-		for rows.Next() {
-			var bucket string
-			var n, keyBytes, valueBytes, stored, large int64
-			rows.Scan(&bucket, &n, &keyBytes, &valueBytes, &stored, &large)
-			purposes = append(purposes, map[string]any{"bucket": bucket, "rows": n, "key_bytes": keyBytes, "value_bytes": valueBytes, "stored_value_bytes": stored, "values_over_2000": large})
-		}
-		rows.Close()
 	}
 	out["rows_by_bucket"] = purposes
+
 	return out
 }
 
