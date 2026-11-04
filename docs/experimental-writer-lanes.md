@@ -18,7 +18,8 @@ experimental mode. This setting changes scheduling, not the stored format.
 | retention | Retention pass bookkeeping/deletion transactions, metadata collection, local eviction, record-layout migration |
 
 Archive and preservation workers retain their existing control-lane routing.
-This first experiment does not partition catalog tables or installations.
+The scheduler setting uses the existing catalog layout. The separate physical
+layout experiment below keeps the same installation and database owner.
 Routing is explicit in source, independent of profiling or caller-name
 classification. A lane is a queue, never a grant or an authorization scope.
 
@@ -51,3 +52,34 @@ models. It does not prove the Go implementation or performance. The source
 mapping, forced conflicts, whole-suite checks and measured capacity determine
 whether this prototype is acceptable. Provider-specific restore versus an
 already-in-flight object deletion remains a separate assurance obligation.
+
+## Physical bucket layout experiment
+
+`catalog.postgresql.experimental_bucket_partitions: true` selects an
+additional development experiment. Create a fresh schema for it. The migration
+accepts an already matching experimental schema on a repeat invocation and
+refuses existing flat schemas. Existing-data conversion is not implemented.
+
+The catalog entry table is hash-partitioned on `bucket` into 64 physical tables.
+Bucket groups can share a partition. Records, journals and related updates
+still use one PostgreSQL transaction and the same global counters, protection
+checks, owner fence and SERIALIZABLE isolation. The primary key remains
+`(bucket, key)` and includes the partition key. This is physical storage within
+one database; it introduces no independently owned catalog shards.
+
+Experimental schema version 2 and its checksum fence older/default adapters.
+Creation holds the catalog-owner lock across setup and the migration fence
+across DDL. Only the empty table created during that fresh setup is replaced.
+A failed partition DDL step rolls back to the empty version-1 base. Runtime
+access goes through the parent table; runtime roles receive no direct child
+access or DDL rights. Physical size includes all child tables and indexes.
+
+The hypothesis is that narrower physical relations reduce conflicts caused by
+predicate-lock promotion between unrelated catalog buckets. PostgreSQL
+[supports execution-time partition pruning](https://www.postgresql.org/docs/17/ddl-partitioning.html#DDL-PARTITION-PRUNING),
+but the actual plans, lock behavior and end-to-end capacity must be measured.
+Primitive, cross-partition rollback, true concurrent conflict, size, privilege
+and real-predecessor refusal tests pass. Full default checks and affected
+partitioned PostgreSQL/race suites pass; the observed replay trace matches the
+unchanged model. Capacity measurements are pending. This is not a customer
+capacity tier.
