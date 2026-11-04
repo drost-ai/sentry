@@ -501,12 +501,22 @@ func (b *Backend) Update(ctx context.Context, fn func(catalog.Tx) error) (result
 		counters.attempts.Add(1)
 		var err error
 		if b.writerLanes == 3 {
+			var gateStart time.Time
+			if diag {
+				gateStart = time.Now()
+			}
 			if attempt == 0 {
 				b.retryGate.RLock()
+				if diag {
+					writerdiag.Record(class, writerdiag.PhaseRetryGate, time.Since(gateStart))
+				}
 				err = b.attempt(ctx, fn)
 				b.retryGate.RUnlock()
 			} else {
 				b.retryGate.Lock()
+				if diag {
+					writerdiag.Record(class, writerdiag.PhaseRetryGate, time.Since(gateStart))
+				}
 				err = b.attempt(ctx, fn)
 				b.retryGate.Unlock()
 			}

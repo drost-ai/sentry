@@ -39,6 +39,7 @@ const (
 	ClassRetentionDispatch = "retention_dispatch"
 	ClassRetentionDerived  = "retention_derived"
 	ClassRetentionOther    = "retention_other"
+	ClassMetadata          = "metadata"
 	ClassArchive           = "archive"
 	ClassAction            = "action"
 	ClassWork              = "work"
@@ -77,6 +78,8 @@ const (
 	PhaseWriteCounter = "write_counter"
 	// PhaseBackoff: waiting between a failed attempt and the next.
 	PhaseBackoff = "backoff"
+	// PhaseRetryGate is admission to a first/shared or retry/exclusive attempt.
+	PhaseRetryGate = "retry_gate_wait"
 	// PhaseRollback: rolling a failed grouped call back to its savepoint.
 	PhaseRollback = "rollback"
 )
@@ -93,6 +96,7 @@ var PhaseNesting = map[string]string{
 	PhaseCallback:     PhaseHeld,
 	PhaseCommit:       PhaseHeld,
 	PhaseBackoff:      PhaseHeld,
+	PhaseRetryGate:    PhaseHeld,
 	PhaseFlush:        PhaseCallback,
 	PhaseWritePut:     PhaseFlush,
 	PhaseWriteDelete:  PhaseFlush,
@@ -168,6 +172,8 @@ func classify(chain string) string {
 		return ClassRetentionDispatch
 	case strings.Contains(chain, "retention.(*Service).dispatchDerived"):
 		return ClassRetentionDerived
+	case strings.Contains(chain, "retention.(*Metadata)"):
+		return ClassMetadata
 	case strings.Contains(chain, "retention."):
 		return ClassRetentionOther
 	case strings.Contains(chain, "archive."):

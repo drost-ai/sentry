@@ -54,6 +54,7 @@ func TestClassify(t *testing.T) {
 		"retention.(*Service).update retention.(*Service).dispatchRaw":     ClassRetentionDispatch,
 		"retention.(*Service).update retention.(*Service).dispatchDerived": ClassRetentionDerived,
 		"retention.(*Service).update retention.(*Service).Handle":          ClassRetentionOther,
+		"retention.(*Metadata).Step":                                       ClassMetadata,
 		"archive.(*Archiver).Step":                                         ClassArchive,
 		"action.(*Service).Dispatch":                                       ClassAction,
 		"work.Renew":                                                       ClassWork,
