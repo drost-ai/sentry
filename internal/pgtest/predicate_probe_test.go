@@ -33,6 +33,11 @@ func TestPredicateBudgetDisjointTransactions(t *testing.T) {
 		return c
 	}
 	owner := open()
+	count, rowsToCreate := 100, 10000
+	large := os.Getenv("SENTRY_PGTEST_PREDICATE_PROBE_LARGE") == "1"
+	if large {
+		count, rowsToCreate = 2048, 262144
+	}
 	settings := map[string]string{}
 	for _, name := range []string{"max_pred_locks_per_transaction", "max_pred_locks_per_relation", "max_pred_locks_per_page"} {
 		var value string
@@ -41,7 +46,7 @@ func TestPredicateBudgetDisjointTransactions(t *testing.T) {
 		}
 		settings[name] = value
 	}
-	if _, err := owner.Exec(ctx, `CREATE TABLE entries (bucket text,key bytea,value bytea,PRIMARY KEY(bucket,key)); INSERT INTO entries VALUES ('writes','a','0'),('writes','b','0'); INSERT INTO entries SELECT 'reads',convert_to(lpad(i::text,8,'0'),'UTF8'),convert_to(repeat(md5(i::text),16),'UTF8') FROM generate_series(0,9999) i; ANALYZE entries`); err != nil {
+	if _, err := owner.Exec(ctx, fmt.Sprintf(`CREATE TABLE entries (bucket text,key bytea,value bytea,PRIMARY KEY(bucket,key)); INSERT INTO entries VALUES ('writes','a','0'),('writes','b','0'); INSERT INTO entries SELECT 'reads',convert_to(lpad(i::text,8,'0'),'UTF8'),convert_to(repeat(md5(i::text),16),'UTF8') FROM generate_series(0,%d) i; ANALYZE entries`, rowsToCreate-1)); err != nil {
 		t.Fatal(err)
 	}
 	a, b := open(), open()
@@ -56,12 +61,12 @@ func TestPredicateBudgetDisjointTransactions(t *testing.T) {
 	}
 	defer tb.Rollback(context.Background())
 	for i, tx := range []pgx.Tx{ta, tb} {
-		keys := make([][]byte, 100)
+		keys := make([][]byte, count)
 		for j := range keys {
 			keys[j] = []byte(fmt.Sprintf("%08d", j*100+i*50))
 		}
 		var n int
-		if err := tx.QueryRow(ctx, "SELECT count(*) FROM entries WHERE bucket='reads' AND key=ANY($1::bytea[])", keys).Scan(&n); err != nil || n != 100 {
+		if err := tx.QueryRow(ctx, "SELECT count(*) FROM entries WHERE bucket='reads' AND key=ANY($1::bytea[])", keys).Scan(&n); err != nil || n != count {
 			t.Fatalf("disjoint read %d: %d %v", i, n, err)
 		}
 	}
@@ -102,9 +107,9 @@ func TestPredicateBudgetDisjointTransactions(t *testing.T) {
 			aborted++
 		}
 	}
-	raw, _ := json.Marshal(map[string]any{"profile": os.Getenv("SENTRY_PGTEST_PREDICATE_PROFILE"), "locks_after_reads": locks, "serialization_aborts": aborted, "logical_read_write_sets_disjoint": true, "settings": settings})
+	raw, _ := json.Marshal(map[string]any{"profile": os.Getenv("SENTRY_PGTEST_PREDICATE_PROFILE"), "locks_after_reads": locks, "serialization_aborts": aborted, "logical_read_write_sets_disjoint": true, "settings": settings, "read_rows_per_transaction": count, "fixture_rows": rowsToCreate})
 	t.Log(string(raw))
-	if os.Getenv("SENTRY_PGTEST_PREDICATE_PROFILE") == "expanded" {
+	if os.Getenv("SENTRY_PGTEST_PREDICATE_PROFILE") == "precise" || (os.Getenv("SENTRY_PGTEST_PREDICATE_PROFILE") == "expanded" && !large) {
 		if locks["relation"] != 0 || aborted != 0 {
 			t.Fatal("expanded profile did not isolate disjoint sets")
 		}
