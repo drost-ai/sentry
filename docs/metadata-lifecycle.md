@@ -642,8 +642,13 @@ capacity claim follows from this implementation.
 
 The `catalog_metadata` health component reports committed progress and
 failures. Maintenance uses bounded transactions and adapts its batch to a
-50 ms target, including backend elapsed time for pacing. Storage I/O can
-exceed that target; it is not a real-time deadline or a throughput guarantee.
+50 ms target for the final attempt's writer hold, excluding admission wait.
+When a committed pass advances a queue that still has due work, it waits twice
+that hold, at least 10 ms, before the next pass. Empty, protected or unsettled
+scans wait at least 100 ms; failed passes keep the idle retry delay and publish
+no scheduling progress. Existing batch bounds and all protection checks remain.
+This is a pacing objective, not a hard utilization, deadline or throughput
+guarantee: storage stalls and retries can exceed the target.
 
 
 ## 12. Journal horizons and producer backpressure (schema 6)

@@ -47,6 +47,9 @@ func TestMetadataQueueWaitDoesNotShrinkCheapTransactions(t *testing.T) {
 	if stats.Elapsed-stats.Hold < 100*time.Millisecond {
 		t.Fatal("admission delay was not exercised")
 	}
+	if stats.Hold <= 50*time.Millisecond && !stats.ProductiveBacklog && stats.NextDelay > 100*time.Millisecond {
+		t.Fatal("admission wait charged as writer time for pacing")
+	}
 	if stats.Hold <= 50*time.Millisecond && stats.NextBatch < stats.PreviousBatch {
 		t.Fatal("queue wait shrank a transaction that stayed within its writer budget")
 	}

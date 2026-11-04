@@ -92,17 +92,19 @@ func (m *Metadata) Config() MetadataConfig { return m.cfg }
 // Elapsed includes admission waiting; Hold is the final transaction attempt's
 // callback, backend flush and commit. It is not the queue's waiting time.
 type MetadataScheduling struct {
-	PreviousBatch int           `json:"previous_batch"`
-	NextBatch     int           `json:"next_batch"`
-	Hold          time.Duration `json:"writer_hold_ns"`
-	Elapsed       time.Duration `json:"elapsed_ns"`
+	PreviousBatch     int           `json:"previous_batch"`
+	NextBatch         int           `json:"next_batch"`
+	Hold              time.Duration `json:"writer_hold_ns"`
+	Elapsed           time.Duration `json:"elapsed_ns"`
+	ProductiveBacklog bool          `json:"productive_backlog"`
+	NextDelay         time.Duration `json:"next_delay_ns"`
 }
 
 func (m *Metadata) Scheduling() MetadataScheduling {
 	if s := m.scheduling.Load(); s != nil {
 		return *s
 	}
-	return MetadataScheduling{PreviousBatch: 256, NextBatch: 256}
+	return MetadataScheduling{PreviousBatch: 256, NextBatch: 256, NextDelay: metadataIdleDelay}
 }
 
 func (m *Metadata) Run(ctx context.Context) {
@@ -123,8 +125,31 @@ func (m *Metadata) Run(ctx context.Context) {
 			m.log.Warn("metadata maintenance deferred", "error", err.Error())
 			lastLog = time.Now()
 		}
-		timer.Reset(100 * time.Millisecond)
+		delay := metadataIdleDelay
+		if err == nil {
+			delay = m.Scheduling().NextDelay
+		}
+		timer.Reset(delay)
 	}
+}
+
+const metadataIdleDelay = 100 * time.Millisecond
+
+// A fixed 100 ms pause caps small batches below the arrival rate even when the
+// writer has spare time. Productive queued work instead pays a pause of twice
+// its final attempt's writer hold, at least 10 ms. This is a pacing objective,
+// not a hard utilization/deadline guarantee: retries, I/O and other work vary.
+// Empty/protected scans keep the idle delay, and slow passes yield longer.
+func metadataDelay(hold time.Duration, productive bool) time.Duration {
+	delay := metadataIdleDelay
+	if productive {
+		delay = 10 * time.Millisecond
+	}
+	const maxDuration = time.Duration(1<<63 - 1)
+	if hold > maxDuration/2 {
+		return maxDuration
+	}
+	return max(delay, 2*hold)
 }
 
 // Step uses one bounded transaction. Index migration completes before any
@@ -137,12 +162,15 @@ func (m *Metadata) Step() (MetadataStats, error) {
 	}
 	var out MetadataStats
 	readyState := false
+	productiveBacklog := false
 	started := time.Now()
 	cost, err := m.st.UpdateCostLane(catalog.LaneRetention, func(tx *store.Tx) error {
 		out = MetadataStats{}
+		productiveBacklog = false // aborted attempts never select the next schedule
 		if _, err := tx.Get(metadataState, "stats", &out); err != nil {
 			return err
 		}
+		before := out
 		if err := tx.MaintainJournal(m.batch); err != nil {
 			return err
 		}
@@ -184,6 +212,26 @@ func (m *Metadata) Step() (MetadataStats, error) {
 
 			}
 		}
+		// A continuation cursor means this bounded pass found more due work.
+		// Accelerate only a queue that actually made committed progress, not
+		// repeated scans of protected/unsettled records or failed attempts.
+		for _, q := range []struct {
+			key      string
+			progress bool
+		}{
+			{"outcome_scan", out.CompactedOutcomes > before.CompactedOutcomes},
+			{"tombstone_scan", out.Tombstones > before.Tombstones},
+			{"receipt_scan", out.ReceiptsExpired > before.ReceiptsExpired},
+		} {
+			if !q.progress {
+				continue
+			}
+			var scan scanState
+			if _, err := tx.Get(metadataState, q.key, &scan); err != nil {
+				return err
+			}
+			productiveBacklog = productiveBacklog || scan.After != ""
+		}
 		readyState = ready
 		out.LastPass = m.st.Now()
 		if err := tx.Put(metadataState, "stats", out); err != nil {
@@ -214,7 +262,7 @@ func (m *Metadata) Step() (MetadataStats, error) {
 	} else if cost.Hold < 20*time.Millisecond {
 		m.batch = min(256, m.batch+16)
 	}
-	m.scheduling.Store(&MetadataScheduling{PreviousBatch: previous, NextBatch: m.batch, Hold: cost.Hold, Elapsed: time.Since(started)})
+	m.scheduling.Store(&MetadataScheduling{PreviousBatch: previous, NextBatch: m.batch, Hold: cost.Hold, Elapsed: time.Since(started), ProductiveBacklog: productiveBacklog, NextDelay: metadataDelay(cost.Hold, productiveBacklog)})
 	return out, nil
 }
 func (m *Metadata) Stats() (out MetadataStats, err error) {
