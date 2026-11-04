@@ -179,11 +179,24 @@ type bench struct {
 	reqFieldBytes int
 }
 
+// benchmarkWriterLanes is optionally set by -ldflags -X when producing the
+// two artifacts for a guarded run. Only this test binary consumes it; shipped
+// platform defaults are unchanged. The effective mode is recorded in snapshots.
+var benchmarkWriterLanes string
+
 func newBench(t *testing.T, out string, cfg config) *bench {
 	diag := os.Getenv("SENTRY_Q01_DIAG") != "0"
 	writerdiag.Enable(diag)
 	t.Cleanup(func() { writerdiag.Enable(false) })
-	env := testenv.Start(t, testenv.Options{})
+	opts := testenv.Options{}
+	if benchmarkWriterLanes != "" {
+		n, err := strconv.Atoi(benchmarkWriterLanes)
+		if err != nil || (n != 1 && n != 3) {
+			t.Fatal("benchmark writer lanes must be 1 or 3")
+		}
+		opts.WriterLanes = n
+	}
+	env := testenv.Start(t, opts)
 	b := &bench{t: t, out: out, env: env, cfg: cfg, profile: os.Getenv("SENTRY_Q01_PROFILE") != "0", diag: diag,
 		schema:  "sentry_" + strings.ReplaceAll(testenv.Installation, "-", "_"),
 		gcfg:    genConfig{PlatformURL: env.PlatformURL(), GatewayURL: env.GatewayURL(), Installation: env.Store().Installation(), Target: testenv.Target},
@@ -717,8 +730,8 @@ func (b *bench) run(cs caseSpec) {
 		t.Fatal(err)
 	}
 	rec := acc["records"].(map[string]any)
-	t.Logf("case %s: %.0f s; records offered %d (%.0f/s), committed in window %.0f/s, missing %d, in drain %d; writer busy %.0f%%",
-		cs.Name, elapsed, total.Offered, rec["offered_per_s"], rec["committed_in_window_per_s"], total.Missing, total.Late, res["store"].(map[string]any)["writer_busy_share"].(float64)*100)
+	t.Logf("case %s: %.0f s; records offered %d (%.0f/s), committed in window %.0f/s, missing %d, in drain %d; writer lanes %v",
+		cs.Name, elapsed, total.Offered, rec["offered_per_s"], rec["committed_in_window_per_s"], total.Missing, total.Late, storeResult["writer_lanes"])
 }
 
 // readLedgers reads every generator ledger written so far into offers:
