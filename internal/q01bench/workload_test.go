@@ -28,6 +28,7 @@ import (
 	"github.com/drost-ai/sentry/internal/catalog"
 	"github.com/drost-ai/sentry/internal/catalog/writerdiag"
 	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/pgtest"
 	"github.com/drost-ai/sentry/internal/retention"
 	"github.com/drost-ai/sentry/internal/store"
 	"github.com/drost-ai/sentry/internal/testenv"
@@ -1272,6 +1273,17 @@ func (b *bench) pgCounters() map[string]any {
 		Scan(&reads, &writes, &extends, &hits, &evictions); err == nil {
 		out["client_relation_io"] = map[string]int64{"reads": reads, "writes": writes, "extends": extends, "hits": hits, "evictions": evictions}
 	}
+	// These are cluster-wide, asynchronously published counters. Preserve
+	// reset timestamps; consumers must not subtract samples across a reset.
+	for _, kind := range []string{"checkpointer", "wal", "bgwriter"} {
+		value, err := readPGCumulative(ctx, conn, kind)
+		if err != nil {
+			out[kind+"_error"] = err.Error()
+		} else {
+			out[kind] = value
+		}
+	}
+	out["cumulative_note"] = "cluster-wide asynchronously published counters; compare only within the same cluster and stats_reset epoch; zero I/O times are not latency measurements when timing is disabled"
 	return out
 }
 
@@ -1286,6 +1298,12 @@ func (b *bench) pgStats() map[string]any {
 	defer conn.Close(context.Background())
 	ctx := context.Background()
 	out := map[string]any{}
+	profile, profileErr := pgtest.ResourceProfile()
+	if profileErr != nil {
+		out["requested_resource_profile_error"] = profileErr.Error()
+	} else {
+		out["requested_resource_profile"] = profile
+	}
 	var version string
 	var dbSize int64
 	conn.QueryRow(ctx, "SELECT version(), pg_database_size(current_database())").Scan(&version, &dbSize)
@@ -1299,19 +1317,14 @@ func (b *bench) pgStats() map[string]any {
 	} else {
 		out["layout"] = map[string]any{"relation_kind": relationKind, "partition_key": partitionKey, "data_relations": leaves}
 	}
-	settings := map[string]string{}
-	rows, err := conn.Query(ctx, "SELECT name, setting || coalesce(unit, '') FROM pg_settings WHERE name IN ('shared_buffers','synchronous_commit','fsync','wal_level','max_wal_size','checkpoint_timeout','autovacuum','autovacuum_vacuum_scale_factor','work_mem','effective_cache_size','max_connections','wal_sync_method','full_page_writes','wal_buffers','wal_compression','track_io_timing','max_pred_locks_per_transaction','max_pred_locks_per_relation','max_pred_locks_per_page','enable_seqscan')")
-	if err == nil {
-		for rows.Next() {
-			var k, v string
-			rows.Scan(&k, &v)
-			settings[k] = v
-		}
-		rows.Close()
+	settings, details, settingsErr := readPGSettings(ctx, conn)
+	out["settings"], out["settings_detail"], out["settings_complete"] = settings, details, settingsErr == nil
+	if settingsErr != nil {
+		out["settings_error"] = settingsErr.Error()
 	}
-	out["settings"] = settings
+	out["settings_note"] = "display is value * implicit unit; settings_detail preserves the separate raw fields (e.g.16384 * 8kB is128MiB)"
 	var tables []map[string]any
-	rows, err = conn.Query(ctx, "SELECT s.schemaname||'.'||s.relname, pg_total_relation_size(s.relid), pg_relation_size(s.relid), pg_indexes_size(s.relid), s.n_live_tup, s.n_dead_tup FROM pg_stat_user_tables s ORDER BY 2 DESC LIMIT 6")
+	rows, err := conn.Query(ctx, "SELECT s.schemaname||'.'||s.relname, pg_total_relation_size(s.relid), pg_relation_size(s.relid), pg_indexes_size(s.relid), s.n_live_tup, s.n_dead_tup FROM pg_stat_user_tables s ORDER BY 2 DESC LIMIT 6")
 	if err == nil {
 		for rows.Next() {
 			var name string
