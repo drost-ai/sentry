@@ -30,6 +30,11 @@ import (
 // leases it (LeaseCommittedBlobs), even if a later transaction expired or
 // evicted it.
 func (s *Store) Snapshot(ctx context.Context, fn func(tx *Tx, raw catalog.Tx, buckets []string) error) error {
+	finish, opErr := s.operation()
+	if opErr != nil {
+		return opErr
+	}
+	defer finish()
 	release := s.leases.snapshot()
 	defer release()
 	return s.View(func(tx *Tx) error {

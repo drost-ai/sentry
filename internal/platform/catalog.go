@@ -100,19 +100,12 @@ func OpenStore(cfg *Config, logger *slog.Logger) (*store.Store, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	db, err := openCatalog(cfg, logger)
-	if err != nil {
-		return nil, err
-	}
 	journal := store.JournalLimits{}
 	if cfg.Metadata != nil {
 		journal = cfg.Metadata.Journal
 	}
 	st, err := store.Open(store.Options{Dir: cfg.Path(cfg.StateDir), KeyFile: cfg.Path(cfg.KeyFile), Installation: cfg.Installation, JournalRetention: cfg.JournalRetention, JournalLimits: journal,
-		ProtectedConsumers: protectedConsumers, Catalog: db, Clock: cfg.Clock})
-	if err != nil && db != nil {
-		db.Close()
-	}
+		ProtectedConsumers: protectedConsumers, CatalogFactory: func() (catalog.Backend, error) { return openCatalog(cfg, logger) }, Clock: cfg.Clock})
 	return st, err
 }
 

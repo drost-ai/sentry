@@ -72,6 +72,11 @@ const CatalogBodyMax = 16 << 10
 // mismatch, identity conflict, unregistered epoch) is reported alone; any
 // other failure fails the call and stages nothing it reports.
 func (s *Store) StageBlobs(b ProducerBinding, blobs []InlineBlob) ([]StageResult, error) {
+	finish, opErr := s.operation()
+	if opErr != nil {
+		return nil, opErr
+	}
+	defer finish()
 	results := make([]StageResult, len(blobs))
 	type work struct {
 		i                 int

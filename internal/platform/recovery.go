@@ -30,6 +30,11 @@ import (
 // Backup takes an online, consistent backup into a new directory under
 // the state directory's backups/.
 func (p *Platform) Backup(ctx context.Context) (migrate.BackupManifest, error) {
+	done, err := p.Store.BeginOperation()
+	if err != nil {
+		return migrate.BackupManifest{}, err
+	}
+	defer done()
 	dir := filepath.Join(p.Config.BackupDir(), time.Now().UTC().Format("20060102T150405Z")+"-"+strings.ToLower(contract.NewID("bk")[3:11]))
 	src := migrate.SnapshotSource{Store: p.Store, Validate: retention.CheckMetadata}
 	if p.Archive != nil {
@@ -104,9 +109,20 @@ func validator(st *store.Store) ([]string, int, error) {
 // PostgreSQL schema, and no blob files.
 func openDestination(ctx context.Context, cfg *Config) (migrate.Destination, func(), error) {
 	stateDir := cfg.Path(cfg.StateDir)
+	reservation, err := store.ReserveStateDirectory(stateDir)
+	if err != nil {
+		return migrate.Destination{}, nil, err
+	}
+	ready := false
+	defer func() {
+		if !ready {
+			reservation.Close()
+		}
+	}()
 	if entries, err := os.ReadDir(blobDir(cfg)); err == nil && len(entries) > 0 {
 		return migrate.Destination{}, nil, fmt.Errorf("destination blob directory %s is not empty", blobDir(cfg))
 	}
+	var opened *store.Store
 	var b catalog.Backend
 	discard := func(context.Context) error { return nil }
 	if cfg.Catalog == nil || cfg.Catalog.Backend == "" || cfg.Catalog.Backend == "bbolt" {
@@ -138,9 +154,19 @@ func openDestination(ctx context.Context, cfg *Config) (migrate.Destination, fun
 		return migrate.Destination{}, nil, err
 	}
 	dst := migrate.Destination{Backend: b, StateDir: stateDir, Discard: discard, Open: func() (*store.Store, error) {
-		return store.Open(store.Options{Dir: stateDir, KeyFile: cfg.Path(cfg.KeyFile), Installation: cfg.Installation, JournalRetention: cfg.JournalRetention, ProtectedConsumers: protectedConsumers, Catalog: b})
+		st, err := store.Open(store.Options{Dir: stateDir, KeyFile: cfg.Path(cfg.KeyFile), Installation: cfg.Installation, JournalRetention: cfg.JournalRetention, ProtectedConsumers: protectedConsumers, Catalog: b, DirectoryReservation: reservation})
+		opened = st
+		return st, err
 	}}
-	return dst, func() { b.Close() }, nil
+	ready = true
+	return dst, func() {
+		if opened != nil {
+			opened.Close()
+		} else {
+			b.Close()
+		}
+		reservation.Close()
+	}, nil
 }
 
 // PlanMigration plans a bbolt -> PostgreSQL migration of a stopped source
@@ -183,7 +209,7 @@ func PlanMigration(ctx context.Context, srcPath, dstPath string) (migrate.Plan, 
 	if plan.Source, err = migrate.InspectBolt(ctx, catalogFile(src), blobDir(src)); err != nil {
 		return plan, err
 	}
-	if v := plan.Source.SchemaVersion; v != "1" && v != "2" && v != "3" && v != "4" && v != "5" && v != "6" {
+	if v := plan.Source.SchemaVersion; v != "1" && v != "2" && v != "3" && v != "4" && v != "5" && v != "6" && v != "7" {
 		refuse("unknown source catalog schema version " + plan.Source.SchemaVersion)
 	}
 	// Validate the source read-only: a corrupt source is refused before

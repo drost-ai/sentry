@@ -76,7 +76,8 @@ const (
 // that do not enforce producer replay floors and settlement key history.
 // Version 5 retains terminal producer identity and metadata reference indexes.
 // Version 6 fences writers that do not maintain bounded journal accounting.
-const SchemaVersion = 6
+// Version 7 requires local state-directory ownership and drained shutdown.
+const SchemaVersion = 7
 
 // Options configure Open.
 type Options struct {
@@ -84,12 +85,16 @@ type Options struct {
 	Dir string
 	// Catalog is an opened catalog backend; nil opens bbolt at
 	// Dir/catalog.db. The store owns it and closes it on Close.
-	Catalog          catalog.Backend
-	KeyFile          string
-	Installation     string
-	Clock            func() time.Time
-	JournalRetention uint64 // 0 keeps every event
-	JournalLimits    JournalLimits
+	Catalog catalog.Backend
+	// CatalogFactory defers database ownership until the local directory is locked.
+	// It is mutually exclusive with Catalog; nil backend selects bbolt.
+	CatalogFactory       func() (catalog.Backend, error)
+	DirectoryReservation *DirectoryReservation
+	KeyFile              string
+	Installation         string
+	Clock                func() time.Time
+	JournalRetention     uint64 // 0 keeps every event
+	JournalLimits        JournalLimits
 	// ProtectedConsumers name the checkpoints the journal floor never
 	// passes: pruning stops at the lowest of them (a consumer with no
 	// checkpoint yet holds everything). docs/metadata-lifecycle.md
@@ -122,6 +127,13 @@ type RecoveryReport struct {
 
 // Store is the open catalog.
 type Store struct {
+	lifeMu           sync.Mutex
+	lifeCond         *sync.Cond
+	activeOps        int
+	closing          bool
+	closeOnce        sync.Once
+	closeErr         error
+	releaseDirectory func() error
 	// commits counts committed write transactions, views read-only
 	// transactions, and backendReads the read requests sent to the
 	// backend: point reads, batched reads and scans; backendWrites the keys
@@ -191,12 +203,42 @@ func Open(opts Options) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	if opts.Catalog != nil && opts.CatalogFactory != nil {
+		return nil, errors.New("Catalog and CatalogFactory are mutually exclusive")
+	}
+	reservation := opts.DirectoryReservation
+	if reservation == nil {
+		reservation, err = ReserveStateDirectory(opts.Dir)
+		if err != nil {
+			return nil, err
+		}
+		defer reservation.Close()
+	}
+	releaseDirectory, err := reservation.attach(opts.Dir)
+	if err != nil {
+		return nil, err
+	}
+	opened := false
+	defer func() {
+		if !opened {
+			releaseDirectory()
+		}
+	}()
 	for _, sub := range []string{"blobs", filepath.Join("blobs", "staging")} {
 		if err := os.MkdirAll(filepath.Join(opts.Dir, sub), 0o700); err != nil {
 			return nil, err
 		}
 	}
 	db := opts.Catalog
+	if opts.CatalogFactory != nil {
+		db, err = opts.CatalogFactory()
+		if err != nil {
+			if db != nil {
+				db.Close()
+			}
+			return nil, err
+		}
+	}
 	if db == nil {
 		bdb, err := boltcat.Open(filepath.Join(opts.Dir, "catalog.db"))
 		if err != nil {
@@ -212,6 +254,8 @@ func Open(opts Options) (*Store, error) {
 		db: db, dir: opts.Dir, key: key, mac: key.Subkey(seal.PurposeMAC), inst: opts.Installation,
 		clock: clock, retention: opts.JournalRetention, journal: opts.JournalLimits, protected: opts.ProtectedConsumers, faults: opts.Faults, notifyCh: make(chan struct{}),
 	}
+	s.lifeCond = sync.NewCond(&s.lifeMu)
+	s.releaseDirectory = releaseDirectory
 	if err := s.initMeta(); err != nil {
 		db.Close()
 		return nil, err
@@ -220,6 +264,7 @@ func Open(opts Options) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	opened = true
 	return s, nil
 }
 
@@ -274,6 +319,8 @@ func (s *Store) initMeta() error {
 			s.recovery.UpgradedFrom = 4
 		case string(v) == "5":
 			s.recovery.UpgradedFrom = 5
+		case string(v) == "6":
+			s.recovery.UpgradedFrom = 6
 		case string(v) == fmt.Sprint(SchemaVersion):
 		default:
 			return fmt.Errorf("unsupported catalog schema version %s", v)
@@ -494,8 +541,17 @@ func (s *Store) CatalogSize(ctx context.Context) (catalog.Size, bool, error) {
 // Close stops the group committer (after the calls already queued) and
 // releases the catalog lock.
 func (s *Store) Close() error {
-	s.stopGrouper()
-	return s.db.Close()
+	s.closeOnce.Do(func() {
+		s.lifeMu.Lock()
+		s.closing = true
+		for s.activeOps > 0 {
+			s.lifeCond.Wait()
+		}
+		s.lifeMu.Unlock()
+		s.stopGrouper()
+		s.closeErr = errors.Join(s.db.Close(), s.releaseDirectory())
+	})
+	return s.closeErr
 }
 
 // Recovery returns what Open repaired.
@@ -537,6 +593,11 @@ func (s *Store) MAC(parts ...[]byte) string {
 // a writer that is itself waiting for the outer read to finish (bbolt
 // remaps the file under an exclusive lock when it grows).
 func (s *Store) Update(fn func(*Tx) error) error {
+	done, err := s.operation()
+	if err != nil {
+		return err
+	}
+	defer done()
 	defer s.enterTx()()
 	return s.update(fn)
 }
@@ -552,6 +613,11 @@ type Cost struct {
 
 // UpdateCost is Update, reporting the transaction's cost.
 func (s *Store) UpdateCost(fn func(*Tx) error) (Cost, error) {
+	done, err := s.operation()
+	if err != nil {
+		return Cost{}, err
+	}
+	defer done()
 	defer s.enterTx()()
 	return s.updateCost(fn)
 }
@@ -659,6 +725,11 @@ func (s *Store) WriterTime() time.Duration { return time.Duration(s.writerNanos.
 // View runs fn in a read-only transaction. The nesting rule of Update
 // applies.
 func (s *Store) View(fn func(*Tx) error) error {
+	done, err := s.operation()
+	if err != nil {
+		return err
+	}
+	defer done()
 	defer s.enterTx()()
 	return s.view(fn)
 }

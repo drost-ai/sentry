@@ -322,6 +322,24 @@ verification freshness is preserved:
   and the catalog's random `catalog_id`. Opening a catalog whose ID differs
   from the marker, or a non-empty blob directory without a marker, is
   refused. A new catalog never adopts or deletes another catalog's blobs.
+- Schema 7 adds an exclusive OS lock on `.sentry-platform.lock` in the state
+  directory, acquired before database ownership. The lock file is never
+  unlinked by shutdown. Accepted filesystem operations, background workers,
+  backup and offline migration/restore cleanup retain ownership until they
+  exit. New operations fail once closing starts. A stuck worker keeps the
+  lock until it exits or its process terminates; shutdown does not release
+  it while the worker can still mutate files. Stalled HTTP uploads are closed
+  after the graceful shutdown period. Local filesystems supporting `flock`
+  are required; network filesystems are unqualified. Do not replace or move
+  an active state directory or its lock file.
+- Stop an older process before upgrading. Older binaries refuse schema 7 on
+  reopening; the marker cannot stop an already-running old process or cancel
+  an external object-store request. A restore must still respect provider
+  deletion/quiescence requirements. The local lock is not an S3 fence.
+- Runtime orphan collection checks upload ownership before its reference
+  snapshot as well as before removal. Otherwise a body could be adopted
+  between the snapshot and a later ownership check. Blob identities are
+  never reused within the owned directory.
 - References never commit before their bytes are synced
   ([section 4.1](#41-durability-points)).
 - Orphan removal runs only for the owned directory:

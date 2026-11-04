@@ -504,7 +504,14 @@ func (p *Platform) executorHealth(targets []string, all bool) []contract.Compone
 
 // AddBackground registers a goroutine started by Serve.
 func (p *Platform) AddBackground(fn func(ctx context.Context)) {
-	p.background = append(p.background, fn)
+	p.background = append(p.background, func(ctx context.Context) {
+		done, err := p.Store.BeginOperation()
+		if err != nil {
+			return // Close already owns shutdown; do not start another worker.
+		}
+		defer done()
+		fn(ctx)
+	})
 }
 
 // Close releases the catalog.
@@ -531,9 +538,9 @@ func (p *Platform) Serve(ctx context.Context, ln net.Listener) error {
 		bg.Add(1)
 		go func() { defer bg.Done(); fn(bgCtx) }()
 	}
-	// Background work (verifier, expiry, detection) ends before Serve
-	// returns, so Close never races it; a stuck worker is reported, not
-	// waited on forever.
+	// Report a stuck worker after the grace period. Its operation reference
+	// still pins the directory: Close cannot release ownership until it exits.
+	// Process termination releases the OS lock if a worker cannot be stopped.
 	defer func() {
 		cancel()
 		stopped := make(chan struct{})
@@ -558,7 +565,13 @@ func (p *Platform) Serve(ctx context.Context, ln net.Listener) error {
 		p.API.BeginShutdown()
 		shutdownCtx, done := context.WithTimeout(context.Background(), 10*time.Second)
 		defer done()
-		return srv.Shutdown(shutdownCtx)
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			// A stalled upload must not outlive the directory owner's shutdown.
+			// Close interrupts connection-bound body reads after the grace period.
+			_ = srv.Close()
+			return err
+		}
+		return nil
 	case err := <-errCh:
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil

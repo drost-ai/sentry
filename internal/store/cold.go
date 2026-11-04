@@ -187,6 +187,11 @@ func (t *Tx) LocalCopy(evidenceID string) (present bool, evictedAt *time.Time, e
 // record up before the eviction committed and opens the file after it was
 // removed falls back to the archive (OpenBody).
 func (s *Store) EvictLocal(evidenceID string, allow func(tx *Tx) error) error {
+	finish, opErr := s.operation()
+	if opErr != nil {
+		return opErr
+	}
+	defer finish()
 	var blobs []committedBlob
 	err := s.Update(func(tx *Tx) error {
 		blobs = nil

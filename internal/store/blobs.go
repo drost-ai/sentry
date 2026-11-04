@@ -98,6 +98,11 @@ type CollectReport struct {
 // transaction that recorded it). Open performs the same recovery before
 // serving; this is the running form.
 func (s *Store) CollectOrphans(minAge time.Duration) (CollectReport, error) {
+	finish, opErr := s.operation()
+	if opErr != nil {
+		return CollectReport{}, opErr
+	}
+	defer finish()
 	var rep CollectReport
 	cutoff := s.clock().Add(-minAge)
 	old := func(info os.FileInfo) bool { return info.ModTime().Before(cutoff) }
@@ -139,7 +144,16 @@ func (s *Store) CollectOrphans(minAge time.Duration) (CollectReport, error) {
 			if err != nil || !old(info) || !strings.HasSuffix(f.Name(), ".ssb") {
 				continue
 			}
-			candidates = append(candidates, strings.TrimSuffix(f.Name(), ".ssb"))
+			id := strings.TrimSuffix(f.Name(), ".ssb")
+			// Upload ownership starts before file creation and ends after catalog
+			// adoption. Check it before taking the metadata snapshot: a later
+			// check alone could use stale "unreferenced" information after adoption.
+			// Blob IDs are never reactivated/reused in this owned directory.
+			if !s.leases.removable(id) {
+				rep.SkippedBusy++
+				continue
+			}
+			candidates = append(candidates, id)
 		}
 		if len(candidates) == 0 {
 			continue

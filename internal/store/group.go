@@ -68,6 +68,11 @@ func (s *Store) startGrouper() {
 // usable after returning an error (its writes are rolled back to its
 // savepoint).
 func (s *Store) UpdateGrouped(fn func(*Tx) error) error {
+	finish, opErr := s.operation()
+	if opErr != nil {
+		return opErr
+	}
+	defer finish()
 	c := &groupCall{fn: fn, done: make(chan error, 1), queuedAt: time.Now()}
 	if writerdiag.Enabled() {
 		c.class = writerdiag.Caller(1)

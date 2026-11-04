@@ -364,7 +364,9 @@ func TestCollectOrphansSparesReferencedBusyAndYoungFiles(t *testing.T) {
 	if s.Readers(committed) != 0 {
 		t.Fatal("reader lease not released")
 	}
-	if rep.RemovedOrphans != 1 || rep.RemovedStaging != 1 || rep.SkippedBusy != 2 {
+	// The pre-snapshot ownership check also counts the committed body's
+	// active reader, before it consults that body's catalog reference.
+	if rep.RemovedOrphans != 1 || rep.RemovedStaging != 1 || rep.SkippedBusy != 3 {
 		t.Fatalf("report %+v", rep)
 	}
 	exists := func(p string) bool { _, err := os.Stat(p); return err == nil }

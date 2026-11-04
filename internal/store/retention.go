@@ -172,6 +172,11 @@ func (t *Tx) RawFiles(evidenceID string) (int, error) {
 // returns the IDs postponed because a reader holds them or a backup is
 // establishing its snapshot.
 func (s *Store) RemoveBlobFiles(ids []string) (busy []string, err error) {
+	finish, opErr := s.operation()
+	if opErr != nil {
+		return nil, opErr
+	}
+	defer finish()
 	for _, id := range ids {
 		if !s.leases.removable(id) {
 			busy = append(busy, id)

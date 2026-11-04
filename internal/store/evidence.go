@@ -175,6 +175,11 @@ func (s *Store) identity(b ProducerBinding, epoch string, seq uint64) (contract.
 // Re-uploading identical content is idempotent; different content for the
 // same identity and part is an identity_conflict.
 func (s *Store) StageBlob(b ProducerBinding, epoch string, seq uint64, part, expectedSHA string, body io.Reader) (contract.BlobReceipt, error) {
+	finish, opErr := s.operation()
+	if opErr != nil {
+		return contract.BlobReceipt{}, opErr
+	}
+	defer finish()
 	if !contract.ValidPart(part) {
 		return contract.BlobReceipt{}, contract.Errorf(contract.ErrInvalidRequest, "unknown blob part")
 	}
