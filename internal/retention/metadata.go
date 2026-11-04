@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/drost-ai/sentry/internal/archive"
@@ -57,6 +58,7 @@ type Metadata struct {
 	log          *slog.Logger
 	mu           sync.Mutex
 	batch        int
+	scheduling   atomic.Pointer[MetadataScheduling]
 	healthMu     sync.RWMutex
 	healthStats  MetadataStats
 	healthFailed bool
@@ -85,6 +87,23 @@ func NewMetadata(st *store.Store, cfg MetadataConfig, refs []ReferenceIndexer, l
 	return &Metadata{st: st, cfg: cfg, refs: refs, log: log, batch: 256}, nil
 }
 func (m *Metadata) Config() MetadataConfig { return m.cfg }
+
+// MetadataScheduling is observational data from the last successful pass.
+// Elapsed includes admission waiting; Hold is the final transaction attempt's
+// callback, backend flush and commit. It is not the queue's waiting time.
+type MetadataScheduling struct {
+	PreviousBatch int           `json:"previous_batch"`
+	NextBatch     int           `json:"next_batch"`
+	Hold          time.Duration `json:"writer_hold_ns"`
+	Elapsed       time.Duration `json:"elapsed_ns"`
+}
+
+func (m *Metadata) Scheduling() MetadataScheduling {
+	if s := m.scheduling.Load(); s != nil {
+		return *s
+	}
+	return MetadataScheduling{PreviousBatch: 256, NextBatch: 256}
+}
 
 func (m *Metadata) Run(ctx context.Context) {
 	if !m.cfg.Enabled() {
@@ -185,14 +204,17 @@ func (m *Metadata) Step() (MetadataStats, error) {
 	if err != nil {
 		return MetadataStats{}, err
 	}
-	// Include total elapsed time for pacing, so slow backend/commit work
-	// cannot make an oversized transaction look cheap.
-	elapsed := max(cost.Hold, time.Since(started))
-	if elapsed > 50*time.Millisecond {
+	// Shrink for actual writer occupancy, not time spent waiting for other
+	// work. Queueing otherwise drives cheap maintenance down to tiny batches
+	// precisely when ingestion needs it to keep pace. Hold includes flush and
+	// commit, so slow database work still reduces the next batch.
+	previous := m.batch
+	if cost.Hold > 50*time.Millisecond {
 		m.batch = max(8, m.batch/2)
-	} else if elapsed < 20*time.Millisecond {
+	} else if cost.Hold < 20*time.Millisecond {
 		m.batch = min(256, m.batch+16)
 	}
+	m.scheduling.Store(&MetadataScheduling{PreviousBatch: previous, NextBatch: m.batch, Hold: cost.Hold, Elapsed: time.Since(started)})
 	return out, nil
 }
 func (m *Metadata) Stats() (out MetadataStats, err error) {

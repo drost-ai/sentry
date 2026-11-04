@@ -413,25 +413,26 @@ func (b *bench) sleepGuarded(d time.Duration) string {
 // in-process counters first (read together), then retention's small
 // state and PostgreSQL's counters.
 type snapshot struct {
-	At            time.Time                            `json:"at"`
-	JournalSeq    uint64                               `json:"journal_sequence"`
-	Commits       uint64                               `json:"commits"`
-	Reads         uint64                               `json:"backend_reads"`
-	Writes        uint64                               `json:"backend_writes"`
-	WriterLanes   catalog.WriterStats                  `json:"writer_lanes"`
-	WriterTime    time.Duration                        `json:"writer_time"`
-	Metadata      retention.MetadataStats              `json:"metadata"`
-	MetadataError string                               `json:"metadata_error,omitempty"`
-	Retention     retention.Stats                      `json:"retention"`
-	Deferred      map[string]int                       `json:"deferred"`
-	Blocked       int                                  `json:"blocked_intents"`
-	Ret           retentionSnap                        `json:"retention_state"`
-	Mem           runtime.MemStats                     `json:"-"`
-	Hists         map[string]*metrics.Float64Histogram `json:"-"`
-	PG            map[string]any                       `json:"postgresql"`
-	ProcIO        map[string]uint64                    `json:"postgresql_process_io,omitempty"`
-	TakenIn       time.Duration                        `json:"taken_in"`
-	GeneratorSeq  []uint64                             `json:"generator_sequences"`
+	At                 time.Time                            `json:"at"`
+	JournalSeq         uint64                               `json:"journal_sequence"`
+	Commits            uint64                               `json:"commits"`
+	Reads              uint64                               `json:"backend_reads"`
+	Writes             uint64                               `json:"backend_writes"`
+	WriterLanes        catalog.WriterStats                  `json:"writer_lanes"`
+	WriterTime         time.Duration                        `json:"writer_time"`
+	MetadataScheduling retention.MetadataScheduling         `json:"metadata_scheduling"`
+	Metadata           retention.MetadataStats              `json:"metadata"`
+	MetadataError      string                               `json:"metadata_error,omitempty"`
+	Retention          retention.Stats                      `json:"retention"`
+	Deferred           map[string]int                       `json:"deferred"`
+	Blocked            int                                  `json:"blocked_intents"`
+	Ret                retentionSnap                        `json:"retention_state"`
+	Mem                runtime.MemStats                     `json:"-"`
+	Hists              map[string]*metrics.Float64Histogram `json:"-"`
+	PG                 map[string]any                       `json:"postgresql"`
+	ProcIO             map[string]uint64                    `json:"postgresql_process_io,omitempty"`
+	TakenIn            time.Duration                        `json:"taken_in"`
+	GeneratorSeq       []uint64                             `json:"generator_sequences"`
 }
 
 func (b *bench) snapshot() snapshot {
@@ -444,6 +445,7 @@ func (b *bench) snapshot() snapshot {
 	if b.cfg.Metadata {
 		var err error
 		s.Metadata, err = b.env.Platform.Metadata.Stats()
+		s.MetadataScheduling = b.env.Platform.Metadata.Scheduling()
 		if err != nil {
 			s.MetadataError = err.Error()
 		}
