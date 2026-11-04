@@ -17,13 +17,13 @@ func threeLaneStore(t *testing.T) *Store {
 	e := newEnv(t)
 	if e.runtimeDSN == "" {
 		db := pgtest.Shared(t).NewDatabase(t)
-		if _, err := pgcat.Migrate(context.Background(), pgcat.MigrateOptions{ExperimentalBucketPartitions: pgtest.BucketPartitions(), OwnerDSN: db.OwnerDSN, Schema: pgSchema, RuntimeRole: "sentry_runtime", AllowInsecureLocal: true}); err != nil {
+		if _, err := pgcat.Migrate(context.Background(), pgcat.MigrateOptions{OwnerDSN: db.OwnerDSN, Schema: pgSchema, RuntimeRole: "sentry_runtime", AllowInsecureLocal: true}); err != nil {
 			t.Fatal(err)
 		}
 		e.runtimeDSN = db.RuntimeDSN
 	}
 	st, err := Open(Options{Dir: e.dir, KeyFile: e.keyFile, Installation: testInstallation, CatalogFactory: func() (catalog.Backend, error) {
-		return pgcat.Open(context.Background(), pgcat.Options{ExperimentalBucketPartitions: pgtest.BucketPartitions(), DSN: e.runtimeDSN, Schema: pgSchema, AllowInsecureLocal: true, ExperimentalWriterLanes: 3})
+		return pgcat.Open(context.Background(), pgcat.Options{DSN: e.runtimeDSN, Schema: pgSchema, AllowInsecureLocal: true, ExperimentalWriterLanes: 3})
 	}})
 	if err != nil {
 		t.Fatal(err)

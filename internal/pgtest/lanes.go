@@ -10,26 +10,3 @@ func WriterLanes() int {
 	}
 	return 0
 }
-
-// bucketLayout is linked only into explicit diagnostic test binaries.
-var bucketLayout string
-
-func BucketPartitions() bool {
-	switch bucketLayout {
-	case "flat":
-		return false
-	case "partitioned":
-		return true
-	case "":
-		switch os.Getenv("SENTRY_TEST_BUCKET_PARTITIONS") {
-		case "", "0":
-			return false
-		case "1":
-			return true
-		default:
-			panic("SENTRY_TEST_BUCKET_PARTITIONS must be 0 or 1")
-		}
-	default:
-		panic("unknown linked test catalog layout")
-	}
-}

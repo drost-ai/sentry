@@ -59,8 +59,6 @@ type MigrateOptions struct {
 	// on the catalog tables) and nothing else.
 	RuntimeRole        string
 	AllowInsecureLocal bool
-	// ExperimentalBucketPartitions is a fresh-schema-only storage experiment.
-	ExperimentalBucketPartitions bool
 }
 
 // MigrationReport describes what Migrate did.
@@ -80,9 +78,6 @@ var roleRE = schemaRE
 // missing step in its own transaction: a failed step leaves the schema at
 // the previous version.
 func Migrate(ctx context.Context, o MigrateOptions) (MigrationReport, error) {
-	if o.ExperimentalBucketPartitions {
-		return migrateBucketPartitions(ctx, o)
-	}
 	rep := MigrationReport{Schema: o.Schema, To: SchemaVersion}
 	if !ValidSchema(o.Schema) || !roleRE.MatchString(o.RuntimeRole) {
 		return rep, errors.New("postgresql catalog: invalid schema or runtime role name")

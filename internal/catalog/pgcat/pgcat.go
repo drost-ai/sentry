@@ -69,9 +69,7 @@ type Options struct {
 	MaxConns int32
 	// ExperimentalWriterLanes is 0/1 (serialized) or 3 (one writer per lane).
 	ExperimentalWriterLanes int
-	// ExperimentalBucketPartitions admits only the explicit schema-2 prototype.
-	ExperimentalBucketPartitions bool
-	Log                          *slog.Logger
+	Log                     *slog.Logger
 }
 
 // Backend is an open PostgreSQL catalog.
@@ -306,11 +304,7 @@ func Open(ctx context.Context, o Options) (*Backend, error) {
 	if err := checkRuntimeRole(ctx, b.pool, o.Schema); err != nil {
 		return fail(err)
 	}
-	if o.ExperimentalBucketPartitions {
-		if err := checkBucketSchema(ctx, b.pool, o.Schema); err != nil {
-			return fail(err)
-		}
-	} else if err := checkSchemaVersion(ctx, b.pool, o.Schema); err != nil {
+	if err := checkSchemaVersion(ctx, b.pool, o.Schema); err != nil {
 		return fail(err)
 	}
 	b.connConfig = cfg.ConnConfig

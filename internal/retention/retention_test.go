@@ -80,7 +80,7 @@ func newEnv(t *testing.T) *env {
 	e.clock = &now
 	if os.Getenv("SENTRY_TEST_CATALOG") == "postgresql" {
 		db := pgtest.Shared(t).NewDatabase(t)
-		if _, err := pgcat.Migrate(ctx, pgcat.MigrateOptions{ExperimentalBucketPartitions: pgtest.BucketPartitions(), OwnerDSN: db.OwnerDSN, Schema: "sentry_ret", RuntimeRole: "sentry_runtime", AllowInsecureLocal: true}); err != nil {
+		if _, err := pgcat.Migrate(ctx, pgcat.MigrateOptions{OwnerDSN: db.OwnerDSN, Schema: "sentry_ret", RuntimeRole: "sentry_runtime", AllowInsecureLocal: true}); err != nil {
 			t.Fatal(err)
 		}
 		e.dsn = db.RuntimeDSN
@@ -135,7 +135,7 @@ func (e *env) advance(d time.Duration) { e.mu.Lock(); *e.clock = e.clock.Add(d);
 func (e *env) open() {
 	var db catalog.Backend
 	if e.dsn != "" {
-		b, err := pgcat.Open(ctx, pgcat.Options{ExperimentalBucketPartitions: pgtest.BucketPartitions(), ExperimentalWriterLanes: pgtest.WriterLanes(), DSN: e.dsn, Schema: "sentry_ret", AllowInsecureLocal: true})
+		b, err := pgcat.Open(ctx, pgcat.Options{ExperimentalWriterLanes: pgtest.WriterLanes(), DSN: e.dsn, Schema: "sentry_ret", AllowInsecureLocal: true})
 		if err != nil {
 			e.t.Fatal(err)
 		}

@@ -31,12 +31,11 @@ const (
 	ConfigFeatureSensorCatalogLimit = "sensor_catalog_limit"
 	ConfigFeatureMetadata           = "metadata_lifecycle"
 	ConfigFeatureWriterLanes        = "experimental_writer_lanes"
-	ConfigFeatureBucketPartitions   = "experimental_bucket_partitions"
 )
 
 // ConfigFeatures are the optional configuration fields this platform
 // reads; release manifests list them (compatibility.platform_config_features).
-var ConfigFeatures = []string{ConfigFeatureFrontDoors, ConfigFeatureProbeClient, ConfigFeatureSensorCatalogLimit, ConfigFeatureMetadata, ConfigFeatureWriterLanes, ConfigFeatureBucketPartitions}
+var ConfigFeatures = []string{ConfigFeatureFrontDoors, ConfigFeatureProbeClient, ConfigFeatureSensorCatalogLimit, ConfigFeatureMetadata, ConfigFeatureWriterLanes}
 
 // Config is the platform process configuration. Relative paths resolve
 // against the configuration file's directory.
