@@ -407,7 +407,9 @@ func PolicyOfTx(tx *store.Tx, a contract.Action) (contract.GatewayPolicy, bool, 
 // superseded_verification, changes no state, and requeue reports that the
 // current scope still needs verifying.
 func (s *Service) RecordVerification(id string, v contract.Verification, release bool) (requeue bool, err error) {
+	original := v
 	err = s.store.Update(func(tx *store.Tx) error {
+		v = original    // discard note decoration from an aborted attempt
 		requeue = false // a retried transaction starts over
 		rec, err := getAction(tx, id)
 		if err != nil || rec == nil {

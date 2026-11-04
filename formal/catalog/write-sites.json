@@ -50,7 +50,7 @@
     {
       "file": "internal/action/executor.go",
       "function": "*Service.RecordVerification",
-      "line": 410,
+      "line": 411,
       "receiver": "s.store",
       "method": "Update",
       "domain": "authority_audit_and_coordination",
@@ -86,7 +86,7 @@
     {
       "file": "internal/action/policyset.go",
       "function": "*Service.RevokeControls",
-      "line": 478,
+      "line": 480,
       "receiver": "s.store",
       "method": "Update",
       "domain": "authority_audit_and_coordination",
@@ -95,7 +95,7 @@
     {
       "file": "internal/action/policyset.go",
       "function": "*Service.RestorePolicySet",
-      "line": 513,
+      "line": 517,
       "receiver": "s.store",
       "method": "Update",
       "domain": "authority_audit_and_coordination",
@@ -176,7 +176,7 @@
     {
       "file": "internal/api/evidence.go",
       "function": "*Server.rawGrant",
-      "line": 186,
+      "line": 187,
       "receiver": "s.opts.Store",
       "method": "Update",
       "domain": "authority_audit_and_coordination",
@@ -185,7 +185,7 @@
     {
       "file": "internal/api/evidence.go",
       "function": "*Server.submitAssessment",
-      "line": 495,
+      "line": 496,
       "receiver": "s.opts.Store",
       "method": "Update",
       "domain": "authority_audit_and_coordination",
@@ -266,7 +266,7 @@
     {
       "file": "internal/api/sensor.go",
       "function": "*Server.accessSensor",
-      "line": 172,
+      "line": 173,
       "receiver": "s.opts.Store",
       "method": "Update",
       "domain": "authority_audit_and_coordination",
@@ -275,7 +275,7 @@
     {
       "file": "internal/api/sensor.go",
       "function": "*Server.registerSensorSource",
-      "line": 221,
+      "line": 222,
       "receiver": "s.opts.Store",
       "method": "Update",
       "domain": "authority_audit_and_coordination",
@@ -284,7 +284,7 @@
     {
       "file": "internal/api/sensor.go",
       "function": "*Server.retireSensorSource",
-      "line": 272,
+      "line": 273,
       "receiver": "s.opts.Store",
       "method": "Update",
       "domain": "authority_audit_and_coordination",

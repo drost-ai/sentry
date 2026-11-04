@@ -439,6 +439,8 @@ func (s *Service) setFlags(target string, admin contract.Principal, suspended bo
 	res := contract.RecoveryResult{Target: target, Operation: op, ActionsChanged: []string{}, Remaining: []string{}}
 	ch := changed{}
 	err := s.store.Update(func(tx *store.Tx) error {
+		res = contract.RecoveryResult{Target: target, Operation: op, ActionsChanged: []string{}, Remaining: []string{}}
+		ch = changed{}
 		if err := tx.Put(bucketFlags, target, targetFlags{Suspended: suspended, Reason: reason, At: s.now()}); err != nil {
 			return err
 		}
@@ -476,6 +478,8 @@ func (s *Service) RevokeControls(admin contract.Principal, target, reason string
 	res := contract.RecoveryResult{Target: target, Operation: "revoke_controls", ActionsChanged: []string{}, Remaining: []string{}}
 	ch := changed{}
 	err := s.store.Update(func(tx *store.Tx) error {
+		res = contract.RecoveryResult{Target: target, Operation: "revoke_controls", ActionsChanged: []string{}, Remaining: []string{}}
+		ch = changed{}
 		var active []*actionRecord
 		if err := s.forActive(tx, target, func(rec *actionRecord) error { active = append(active, rec); return nil }); err != nil {
 			return err
@@ -511,6 +515,8 @@ func (s *Service) RestorePolicySet(admin contract.Principal, target string, revi
 	res := contract.RecoveryResult{Target: target, Operation: "restore_policy_set", ActionsChanged: []string{}, Remaining: []string{}}
 	ch := changed{}
 	err := s.store.Update(func(tx *store.Tx) error {
+		res = contract.RecoveryResult{Target: target, Operation: "restore_policy_set", ActionsChanged: []string{}, Remaining: []string{}}
+		ch = changed{}
 		now := s.now()
 		var snap setSnapshot
 		found, err := tx.Get(bucketSetHistory, fmt.Sprintf("%s\x00%016x", target, revision), &snap)

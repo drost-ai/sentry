@@ -2,6 +2,7 @@ package action_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -66,5 +67,84 @@ func TestActionRetryReturnsTheCommittedDecision(t *testing.T) {
 	}
 	if a.State != contract.StateAuthorized || a.ActionID != stored.ActionID {
 		t.Fatalf("committed decision %+v", a)
+	}
+}
+
+func TestOperatorRecoveryResultsContainOnlyCommittedActions(t *testing.T) {
+	for _, op := range []string{"stop", "revoke", "restore"} {
+		t.Run(op, func(t *testing.T) {
+			w := newWorldWith(t, testenv.Options{Catalog: "postgresql"}, nil, nil)
+			w.env.StopGateway()
+			r, a := w.attempt(t, attempt{token: w.tok("defender"), grant: w.g1, deny: denyPredicate()})
+			if r.status != 201 {
+				t.Fatalf("setup %d %s", r.status, r.body)
+			}
+			admin, err := w.env.Platform.Auth.Authenticate(w.env.AdminToken)
+			if err != nil {
+				t.Fatal(err)
+			}
+			revision := w.set(t).SetRevision
+			if op == "restore" {
+				if _, err := w.env.Platform.Actions.RevokeControls(admin, testenv.Target, "prepare restore"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			bucket := "actions"
+			var key []byte
+			if op == "stop" {
+				bucket = "target_action_flags"
+				key = []byte(testenv.Target)
+			} else if op == "revoke" {
+				key = []byte(a.ActionID)
+			}
+			probe := w.env.PG.FailCommitOnce(t, w.env.PlatformCfg.Catalog.PostgreSQL.Schema, bucket, key, nil)
+			var out contract.RecoveryResult
+			switch op {
+			case "stop":
+				out, err = w.env.Platform.Actions.StopNewActions(admin, testenv.Target, "retry fixture")
+			case "revoke":
+				out, err = w.env.Platform.Actions.RevokeControls(admin, testenv.Target, "retry fixture")
+			case "restore":
+				out, err = w.env.Platform.Actions.RestorePolicySet(admin, testenv.Target, revision, "retry fixture")
+			}
+			probe.Wait(t)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids := out.ActionsChanged
+			if op == "stop" {
+				ids = out.Remaining
+			}
+			if len(ids) != 1 {
+				t.Fatalf("operator response contains aborted attempt IDs: %+v", out)
+			}
+			for _, id := range append(append([]string{}, out.ActionsChanged...), out.Remaining...) {
+				if _, err := w.env.Platform.Actions.Get(w.env.Principals["defender"], id); err != nil {
+					t.Fatalf("response references a non-committed action: %s: %v", id, err)
+				}
+			}
+		})
+	}
+}
+
+func TestVerificationNoteDiscardsAbortedAttemptDecoration(t *testing.T) {
+	w := newWorldWith(t, testenv.Options{Catalog: "postgresql"}, nil, nil)
+	w.env.StopGateway()
+	r, a := w.attempt(t, attempt{token: w.tok("defender"), grant: w.g1, deny: denyPredicate()})
+	if r.status != 201 {
+		t.Fatalf("setup %d %s", r.status, r.body)
+	}
+	probe := w.env.PG.FailCommitOnce(t, w.env.PlatformCfg.Catalog.PostgreSQL.Schema, "actions", []byte(a.ActionID), nil)
+	v := contract.Verification{Format: contract.FormatVerification, State: "verified", Method: "gateway_http_probe", Probes: []contract.ProbeObservation{}, Note: "discarded synthetic result"}
+	if _, err := w.env.Platform.Actions.RecordVerification(a.ActionID, v, false); err != nil {
+		t.Fatal(err)
+	}
+	probe.Wait(t)
+	got, err := w.env.Platform.Actions.Get(w.env.Principals["defender"], a.ActionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.SupersededVerification == nil || strings.Count(got.SupersededVerification.Note, "superseded before it was recorded:") != 1 {
+		t.Fatalf("stored note contains aborted decoration: %+v", got.SupersededVerification)
 	}
 }

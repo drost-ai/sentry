@@ -147,6 +147,7 @@ func (s *Server) accessSensor(c *Call) (any, error) {
 	var source string
 	var denial error
 	err := s.opts.Store.Update(func(tx *store.Tx) error {
+		denial, auditSeq, source = nil, 0, ""
 		scope, err := auth.LoadScope(tx, c.Principal, s.opts.Store.Now())
 		if err != nil {
 			return err
