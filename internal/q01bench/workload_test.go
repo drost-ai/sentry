@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -147,6 +148,7 @@ type bench struct {
 	gcfg      genConfig
 	custodian *apiclient.Client
 	schema    string
+	acks      *ackObserver
 	retained  bool
 	profile   bool
 	diag      bool
@@ -193,7 +195,8 @@ func newBench(t *testing.T, out string, cfg config) *bench {
 	diag := os.Getenv("SENTRY_Q01_DIAG") != "0"
 	writerdiag.Enable(diag)
 	t.Cleanup(func() { writerdiag.Enable(false) })
-	opts := testenv.Options{}
+	acks := &ackObserver{}
+	opts := testenv.Options{PlatformTransport: ackTransport{base: &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 8, IdleConnTimeout: 90 * time.Second, ResponseHeaderTimeout: 60 * time.Second}, observer: acks}}
 	if cfg.Metadata {
 		metadata := retention.MetadataConfig{Journal: store.JournalLimits{RetainSeconds: 600, HardCapBytes: 1 << 30, ControlReserveBytes: 8 << 20, ConsumerLagDegradedSeconds: 2, GapAlertSeconds: 86400}}
 		metadata.Outcomes.LookupSeconds = 60
@@ -209,7 +212,7 @@ func newBench(t *testing.T, out string, cfg config) *bench {
 		opts.WriterLanes = n
 	}
 	env := testenv.Start(t, opts)
-	b := &bench{t: t, out: out, env: env, cfg: cfg, profile: os.Getenv("SENTRY_Q01_PROFILE") != "0", diag: diag,
+	b := &bench{t: t, out: out, env: env, cfg: cfg, acks: acks, profile: os.Getenv("SENTRY_Q01_PROFILE") != "0", diag: diag,
 		schema:  "sentry_" + strings.ReplaceAll(testenv.Installation, "-", "_"),
 		gcfg:    genConfig{PlatformURL: env.PlatformURL(), GatewayURL: env.GatewayURL(), Installation: env.Store().Installation(), Target: testenv.Target, History: cfg.Metadata},
 		obsByID: map[string]completion{}, seenID: map[string]int{}, httpByReq: map[string]completion{}}
@@ -409,14 +412,18 @@ func (b *bench) guard() string {
 // sleepGuarded waits d, checking the guard every five seconds.
 func (b *bench) sleepGuarded(d time.Duration) string {
 	end := time.Now().Add(d)
+	var nextGuard time.Time
 	for time.Now().Before(end) {
-		if g := b.guard(); g != "" {
-			return g
+		if !time.Now().Before(nextGuard) {
+			if g := b.guard(); g != "" {
+				return g
+			}
+			nextGuard = time.Now().Add(5 * time.Second)
 		}
 		if err := b.streamAccounting(); err != nil {
 			return "streaming accounting: " + err.Error()
 		}
-		time.Sleep(min(5*time.Second, time.Until(end)))
+		time.Sleep(min(b.accountingInterval(), time.Until(end)))
 	}
 	return ""
 }
@@ -588,9 +595,13 @@ func (b *bench) run(cs caseSpec) {
 	}
 	end := s0.At.Add(b.cfg.Phases.Measure)
 	guard := ""
+	var nextGuard time.Time
 	for time.Now().Before(end) {
-		if guard = b.guard(); guard != "" {
-			break
+		if !time.Now().Before(nextGuard) {
+			if guard = b.guard(); guard != "" {
+				break
+			}
+			nextGuard = time.Now().Add(5 * time.Second)
 		}
 		if err := b.streamAccounting(); err != nil {
 			guard = "streaming accounting: " + err.Error()
@@ -605,7 +616,7 @@ func (b *bench) run(cs caseSpec) {
 			maintenance = append(maintenance, point)
 			nextMaintenance = point.At.Add(b.cfg.Timeline)
 		}
-		wait := time.After(min(5*time.Second, time.Until(end)))
+		wait := time.After(min(b.accountingInterval(), time.Until(end)))
 		if cs.Burst > 0 {
 			b.statMu.Lock()
 			done := b.burstDone
@@ -671,7 +682,7 @@ func (b *bench) run(cs caseSpec) {
 	total := tally{}
 	for kind, tl := range tallies {
 		acc[kind] = map[string]any{"tally": tl, "offered_per_s": float64(tl.Offered) / w.seconds(), "committed_in_window_per_s": float64(tl.Arrivals) / w.seconds(),
-			"latency_ms": percentiles(tl.LatencyMS), "latency_population": len(tl.LatencyMS)}
+			"latency_ms": percentiles(tl.LatencyMS), "latency_population": len(tl.LatencyMS), "latency_clock": "stored transaction timestamp; not commit completion"}
 		if kind != kindEscalation {
 			total.Offered += tl.Offered
 			total.Arrivals += tl.Arrivals
@@ -680,6 +691,7 @@ func (b *bench) run(cs caseSpec) {
 			total.Failed += tl.Failed
 		}
 	}
+	acc["durable_acknowledgment"] = b.acknowledgmentStats(offers, w)
 	acc["records"] = map[string]any{"offered": total.Offered, "offered_per_s": float64(total.Offered) / w.seconds(),
 		"committed_in_window": total.Arrivals, "committed_in_window_per_s": float64(total.Arrivals) / w.seconds(),
 		"missing": total.Missing, "completed_in_drain": total.Late, "failed": total.Failed}
@@ -707,7 +719,14 @@ func (b *bench) run(cs caseSpec) {
 		acc["retention"] = retentionAccount(b.records, retentionPeriod, w, s0.Ret, s1.Ret)
 	}
 	if cs.Burst > 0 {
-		acc["burst"] = burstTimes(comps, s0.At, lastResponse)
+		burst := burstTimes(comps, s0.At, lastResponse)
+		burst["historical_clock"] = "stored transaction timestamp, not durable commit completion"
+		ack := acc["durable_acknowledgment"].(map[string]any)[kindHTTP].(ackTally)
+		burst["acknowledgment_complete"] = ack.Complete
+		if !ack.Last.IsZero() {
+			burst["last_acknowledgment_after_last_response_ms"] = float64(ack.Last.Sub(lastResponse)) / float64(time.Millisecond)
+		}
+		acc["burst"] = burst
 	}
 	heap, _ := os.OpenFile(filepath.Join(dir, "heap.pprof"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	pprof.Lookup("allocs").WriteTo(heap, 0)
@@ -720,7 +739,7 @@ func (b *bench) run(cs caseSpec) {
 	}
 	res["drain_seconds"] = ph["post"].Sub(ph["drain"]).Seconds()
 	res["accounting"] = acc
-	res["accounting_observer"] = map[string]any{"streaming": b.cfg.StreamAccounting, "poll_seconds": 5, "read_timeout_seconds": accountingReadTimeout.Seconds(), "calls_in_window": accountingCalls1 - accountingCalls0, "read_seconds_in_window": (accountingTime1 - accountingTime0).Seconds(), "pins_journal": false}
+	res["accounting_observer"] = map[string]any{"streaming": b.cfg.StreamAccounting, "poll_seconds": b.accountingInterval().Seconds(), "read_timeout_seconds": accountingReadTimeout.Seconds(), "calls_in_window": accountingCalls1 - accountingCalls0, "read_seconds_in_window": (accountingTime1 - accountingTime0).Seconds(), "pins_journal": false}
 	if b.cfg.Timeline > 0 {
 		point, err := b.maintenancePoint()
 		if err != nil {
@@ -812,6 +831,7 @@ func (b *bench) readLedgers() ([]offer, time.Time, error) {
 		probe  bool
 		failed bool
 		acked  bool
+		ack    time.Time
 	}
 	recs := map[[2]uint64]*rec{}
 	var offers []offer
@@ -845,6 +865,9 @@ func (b *bench) readLedgers() ([]offer, time.Time, error) {
 					if r := recs[[2]uint64{uint64(l.P), q}]; r != nil {
 						r.acked = true
 						r.failed = r.failed || l.E != "" || bad[q]
+						if !r.failed && l.T > 0 {
+							r.ack = time.Unix(0, l.T)
+						}
 					}
 				}
 			case "h":
@@ -862,7 +885,7 @@ func (b *bench) readLedgers() ([]offer, time.Time, error) {
 	for k, r := range recs {
 		id := contract.EvidenceIdentity{Installation: b.gcfg.Installation, Target: b.gcfg.Target, Producer: producerName(int(k[0])), Epoch: epoch, Sequence: k[1]}.EvidenceID()
 		failed := r.failed || !r.acked
-		offers = append(offers, offer{Kind: kindSensor, Key: id, At: r.at, Failed: failed})
+		offers = append(offers, offer{Kind: kindSensor, Key: id, At: r.at, Ack: r.ack, Failed: failed})
 		if r.probe {
 			offers = append(offers, offer{Kind: kindEscalation, Key: strconv.FormatInt(r.at.UnixNano(), 10), At: r.at, Failed: failed})
 		}
@@ -871,6 +894,13 @@ func (b *bench) readLedgers() ([]offer, time.Time, error) {
 }
 
 const accountingReadTimeout = 10 * time.Second
+
+func (b *bench) accountingInterval() time.Duration {
+	if b.cfg.StreamAccounting && b.cfg.AccountingPollMS > 0 {
+		return time.Duration(b.cfg.AccountingPollMS) * time.Millisecond
+	}
+	return 5 * time.Second
+}
 
 // The observer does not register a protected consumer. The journal can expire
 // normally; a lagging or restored observer fails the run instead of skipping.
@@ -924,6 +954,7 @@ func (b *bench) readJournalTo(limit uint64, deadline time.Time) (err error) {
 			return fmt.Errorf("read to %d of %d by the deadline", b.scanned, limit)
 		}
 		events, _, _, _, err := b.env.Store().ReadEventsContext(ctx, b.scanned, 4096, 1<<26, nil)
+		visibleAt := time.Now()
 		if err != nil {
 			return err
 		}
@@ -942,14 +973,14 @@ func (b *bench) readJournalTo(limit uint64, deadline time.Time) (err error) {
 			case contract.EventSensorRecorded:
 				var d contract.SensorEventData
 				if json.Unmarshal(ev.Data, &d) == nil {
-					c := completion{Kind: kindSensor, Key: d.EvidenceID, Seq: ev.Sequence, Observed: d.ObservedAt, Done: d.LocalDurableAt}
+					c := completion{Kind: kindSensor, Key: d.EvidenceID, Seq: ev.Sequence, Observed: d.ObservedAt, Done: d.LocalDurableAt, VisibleAt: visibleAt}
 					b.sensor, b.records = append(b.sensor, c), append(b.records, c)
 					b.seenID[d.EvidenceID]++
 				}
 			case contract.EventObservationRecorded:
 				var d contract.ObservationEventData
 				if json.Unmarshal(ev.Data, &d) == nil {
-					c := completion{Kind: kindHTTP, Key: d.EvidenceID, Seq: ev.Sequence, Observed: d.ObservedAt, Done: d.LocalDurableAt}
+					c := completion{Kind: kindHTTP, Key: d.EvidenceID, Seq: ev.Sequence, Observed: d.ObservedAt, Done: d.LocalDurableAt, VisibleAt: visibleAt}
 					b.records = append(b.records, c)
 					b.seenID[d.EvidenceID]++
 					if _, ok := b.obsByID[d.EvidenceID]; !ok {
@@ -960,7 +991,7 @@ func (b *bench) readJournalTo(limit uint64, deadline time.Time) (err error) {
 			case contract.EventEscalationRaised:
 				var d contract.EscalationEventData
 				if json.Unmarshal(ev.Data, &d) == nil && d.Reason == "new_incident" {
-					b.escalated = append(b.escalated, completion{Kind: kindEscalation, Key: strconv.FormatInt(d.SourceObservedAt.UnixNano(), 10), Seq: ev.Sequence, Observed: d.SourceObservedAt, Done: d.EscalatedAt})
+					b.escalated = append(b.escalated, completion{Kind: kindEscalation, Key: strconv.FormatInt(d.SourceObservedAt.UnixNano(), 10), Seq: ev.Sequence, Observed: d.SourceObservedAt, Done: d.EscalatedAt, VisibleAt: visibleAt})
 				}
 			}
 		}

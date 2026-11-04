@@ -17,7 +17,7 @@ func reportText(cs caseSpec, w window, tallies map[string]*tally, acc map[string
 	if e, ok := res["drain_error"]; ok {
 		p("  drain: %v", e)
 	}
-	p("  items offered in the window, by what became of them (latency: observed -> durable, or -> escalated, of the completed):")
+	p("  items offered in the window (latencies below use historical transaction timestamps, not commit completion):")
 	kinds := make([]string, 0, len(tallies))
 	for k := range tallies {
 		kinds = append(kinds, k)
@@ -28,6 +28,14 @@ func reportText(cs caseSpec, w window, tallies map[string]*tally, acc map[string
 		lat := percentiles(t.LatencyMS)
 		p("    %-10s offered %7d (%6.1f/s)  on time %7d  in drain %5d  missing %4d  failed %4d  duplicate %d  reused %d  committed in window %7d (%6.1f/s)  p50/p95/p99 %.0f/%.0f/%.0f ms",
 			k, t.Offered, float64(t.Offered)/w.seconds(), t.OnTime, t.Late, t.Missing, t.Failed, t.Duplicates, t.Reused, t.Arrivals, float64(t.Arrivals)/w.seconds(), lat["p50"], lat["p95"], lat["p99"])
+	}
+	if a, ok := acc["durable_acknowledgment"].(map[string]any); ok {
+		p("  conservative completion bounds (%v), complete=%v", a["clock"], a["complete"])
+		for _, kind := range []string{kindHTTP, kindSensor, kindEscalation} {
+			if x, ok := a[kind].(ackTally); ok {
+				p("    %s matched %d/%d, missing %d invalid %d; p50/p95/p99 %.1f/%.1f/%.1f ms", kind, x.Matched, x.Offered, x.Missing, x.Invalid, x.Latency["p50"], x.Latency["p95"], x.Latency["p99"])
+			}
+		}
 	}
 	if r, ok := acc["records"].(map[string]any); ok {
 		p("  records (sensor and HTTP): offered %.1f/s, committed in window %.1f/s", r["offered_per_s"], r["committed_in_window_per_s"])
@@ -47,7 +55,8 @@ func reportText(cs caseSpec, w window, tallies map[string]*tally, acc map[string
 			r.Period, r.BecameEligible, r.EligiblePerS, r.RawExpired, r.ExpiredPerS, r.DerivedExpired, r.Headroom*100, r.BacklogAtStart, r.BacklogAtEnd, r.ExcludedAtEnd, r.FrontierAgeStartS, r.FrontierAgeEndS)
 	}
 	if bt, ok := acc["burst"].(map[string]any); ok {
-		p("  burst: first evidence %.0f ms after the start; last record durable %.0f ms after the last response", bt["first_evidence_after_start_ms"], bt["last_durable_after_last_response_ms"])
+		p("  burst transaction-stamp diagnostics: first %.0f ms after start; last %.0f ms after last response", bt["first_evidence_after_start_ms"], bt["last_durable_after_last_response_ms"])
+		p("    actual acknowledgment bound after last response: %v ms; complete=%v", bt["last_acknowledgment_after_last_response_ms"], bt["acknowledgment_complete"])
 	}
 	if st, ok := res["store"].(map[string]any); ok {
 		if value, ok := st["summed_successful_attempt_hold_share"]; ok {

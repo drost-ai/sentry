@@ -25,17 +25,20 @@ type offer struct {
 	At     time.Time // the record's observed time; the request's send time
 	Failed bool      // refused by the platform or the gateway, or unanswered
 	Status int       // an HTTP response's status (0: none)
+	Ack    time.Time // sensor producer response completion; zero when unavailable
 }
 
 // completion is one durable journal event of an item: Observed is the
-// platform's observed time, Done when it became durable (escalated, for
-// an escalation), Seq its journal sequence.
+// platform's observed time, Done its stored transaction timestamp (escalated, for
+// an escalation), Seq its journal sequence. Done precedes physical commit;
+// acceptance uses separately observed receipt completion as a conservative bound.
 type completion struct {
-	Kind     string
-	Key      string
-	Seq      uint64
-	Observed time.Time
-	Done     time.Time
+	Kind      string
+	Key       string
+	Seq       uint64
+	Observed  time.Time
+	Done      time.Time
+	VisibleAt time.Time // when the committed journal read returned; conservative upper bound
 	// Completeness is an HTTP record's completeness status, from its
 	// event ("" when the event does not carry it).
 	Completeness string

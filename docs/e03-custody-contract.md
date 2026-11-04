@@ -69,6 +69,16 @@ clock. The producer measures its own waits monotonically.
 | `archive_committed_at` | Platform | Manifest verified and the catalog commitment durable |
 | custody revision `at` | Platform | Each archive or availability transition |
 
+Current timing limitation (Q-01 review, 2026-11-04): the implementation assigns
+`local_durable_at` inside the transaction, before projection, flush and commit
+finish. A record or receipt is still published only after durable commit, but
+that stored stamp alone does **not** measure when durability was achieved.
+Escalation event stamps similarly precede their publishing commit. Qualification
+must use a separately observed postcommit upper bound: the producer consumes
+its successful receipt, or a reader observes the committed escalation. The
+500 ms / 2 s objectives are unchanged. Historical measurements based only on
+stored transaction stamps do not establish those deadlines.
+
 ## 3. Identities and binding
 
 | Identity | Definition | Stability |
