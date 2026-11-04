@@ -87,7 +87,9 @@ type Options struct {
 	// Dir/catalog.db. The store owns it and closes it on Close.
 	Catalog catalog.Backend
 	// CatalogFactory defers database ownership until the local directory is locked.
-	// It is mutually exclusive with Catalog; nil backend selects bbolt.
+	// It is mutually exclusive with Catalog; a successful nil result selects bbolt.
+	// Ownership transfers only on success. A failing factory cleans up its own
+	// partial resources; its returned backend must not be used or closed.
 	CatalogFactory       func() (catalog.Backend, error)
 	DirectoryReservation *DirectoryReservation
 	KeyFile              string
@@ -234,9 +236,6 @@ func Open(opts Options) (*Store, error) {
 	if opts.CatalogFactory != nil {
 		db, err = opts.CatalogFactory()
 		if err != nil {
-			if db != nil {
-				db.Close()
-			}
 			return nil, err
 		}
 	}
