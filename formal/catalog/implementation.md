@@ -79,3 +79,15 @@ still merge the transaction overlay, including deletions and savepoint
 rollback. Catalog scan conformance checks several page sizes on both
 backends. This is a tested correspondence argument for unchanged abstract
 transitions, not an additional formal proof of the cache or SQL engine.
+
+## Indexed counter helper
+
+Schema version 2 (`75f443a`) changes only how counter reads are planned.
+Counter values remain in the caller's SERIALIZABLE transaction; shared keys
+still conflict and abort/retry as required. The helper runs as the invoker,
+with table privileges checked and its planner preference scoped to the call.
+The independent-counter negative control reproduces the old false conflict;
+shared-counter, privilege, caller-setting restoration and predecessor tests
+pass. The current helper's [38-step observed trace](../traces/runs/postgresql-counter-helper/results.json)
+matches 39 model states, and an [altered observation](../traces/runs/postgresql-counter-negative/results.json)
+is rejected. This remains a finite trace check, not a PostgreSQL planner proof.
