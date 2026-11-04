@@ -76,8 +76,9 @@ type phases struct {
 //	SENTRY_Q01_POST_READ   the bound in seconds on reading the journal
 //	                       back after the drain (default 300)
 type config struct {
-	Load   load
-	Phases phases
+	Metadata bool `json:"metadata_lifecycle"`
+	Load     load
+	Phases   phases
 }
 
 func loadConfig() (config, error) {
@@ -127,6 +128,16 @@ func loadConfig() (config, error) {
 			return c, fmt.Errorf("SENTRY_Q01_HTTP_MODE must be %s, %s or %s", modeExchange, modeStream, modeUpload)
 		}
 		c.Load.HTTPMode = m
+	}
+	switch os.Getenv("SENTRY_Q01_METADATA") {
+	case "", "0":
+	case "1":
+		c.Metadata = true
+	default:
+		return c, fmt.Errorf("SENTRY_Q01_METADATA must be 0 or 1")
+	}
+	if c.Metadata && c.Phases.Measure+c.Phases.Drain+c.Phases.Post+30*time.Second > 600*time.Second {
+		return c, fmt.Errorf("metadata fixture window/drain/post bounds exceed its protected accounting horizon")
 	}
 	c.Phases.Profile = min(c.Phases.Profile, c.Phases.Measure)
 	return c, nil

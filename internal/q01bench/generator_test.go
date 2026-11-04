@@ -42,19 +42,25 @@ type genConfig struct {
 	Ledger string `json:"ledger"`
 	Burst  int    `json:"burst,omitempty"`
 	// Start is each producer's last sequence from an earlier generator.
-	Start []uint64 `json:"start,omitempty"`
+	Start         []uint64 `json:"start,omitempty"`
+	TerminalStart []uint64 `json:"terminal_start,omitempty"`
+	History       bool     `json:"history,omitempty"`
 }
 
 // genStats is the generator's running count, printed once a second.
 type genStats struct {
-	Sent       uint64   `json:"sent"`
-	HTTP       uint64   `json:"http"`
-	HTTPErrors uint64   `json:"http_errors"`
-	Failed     uint64   `json:"failed"`
-	Backlog    []int64  `json:"backlog_batches"`
-	Seq        []uint64 `json:"seq"`
-	BurstDone  bool     `json:"burst_done,omitempty"`
-	Final      bool     `json:"final,omitempty"`
+	Terminal       []uint64 `json:"terminal_prefix"`
+	Settled        []uint64 `json:"settled_prefix"`
+	HistoryRetries uint64   `json:"history_retries"`
+	HistoryBroken  bool     `json:"history_broken"`
+	Sent           uint64   `json:"sent"`
+	HTTP           uint64   `json:"http"`
+	HTTPErrors     uint64   `json:"http_errors"`
+	Failed         uint64   `json:"failed"`
+	Backlog        []int64  `json:"backlog_batches"`
+	Seq            []uint64 `json:"seq"`
+	BurstDone      bool     `json:"burst_done,omitempty"`
+	Final          bool     `json:"final,omitempty"`
 }
 
 // Ledger lines. A sealed sensor batch ("seal") names its producer, first
@@ -113,19 +119,24 @@ func (l *ledger) close() error {
 // what is queued, at most contract.MaxSensorBatchRecords per batch, as an
 // agent does; HTTP requests go through the gateway at their own rate.
 type gen struct {
-	cfg      genConfig
-	led      *ledger
-	seq      [producers]atomic.Uint64
-	sent     atomic.Uint64
-	httpSent atomic.Uint64
-	httpErrs atomic.Uint64
-	failed   atomic.Uint64
-	backlog  [producers]atomic.Int64
-	client   *http.Client
+	cfg             genConfig
+	led             *ledger
+	seq             [producers]atomic.Uint64
+	terminal        [producers]atomic.Uint64
+	settled         [producers]atomic.Uint64
+	historyRetries  atomic.Uint64
+	historyBroken   atomic.Bool
+	historyVerified [producers]atomic.Bool
+	sent            atomic.Uint64
+	httpSent        atomic.Uint64
+	httpErrs        atomic.Uint64
+	failed          atomic.Uint64
+	backlog         [producers]atomic.Int64
+	client          *http.Client
 }
 
 func (g *gen) stats() genStats {
-	return genStats{Sent: g.sent.Load(), HTTP: g.httpSent.Load(), HTTPErrors: g.httpErrs.Load(), Failed: g.failed.Load(),
+	return genStats{Terminal: []uint64{g.terminal[0].Load(), g.terminal[1].Load()}, Settled: []uint64{g.settled[0].Load(), g.settled[1].Load()}, HistoryRetries: g.historyRetries.Load(), HistoryBroken: g.historyBroken.Load(), Sent: g.sent.Load(), HTTP: g.httpSent.Load(), HTTPErrors: g.httpErrs.Load(), Failed: g.failed.Load(),
 		Backlog: []int64{g.backlog[0].Load(), g.backlog[1].Load()}, Seq: []uint64{g.seq[0].Load(), g.seq[1].Load()}}
 }
 
@@ -147,8 +158,17 @@ func TestQ01Generator(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := &gen{cfg: cfg, led: led, client: &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{MaxIdleConnsPerHost: 256}}}
+	if len(cfg.Start) > producers || len(cfg.TerminalStart) > producers {
+		t.Fatal("too many producer prefixes")
+	}
 	for p, s := range cfg.Start {
 		g.seq[p].Store(s)
+	}
+	for p, terminal := range cfg.TerminalStart {
+		if terminal > g.seq[p].Load() {
+			t.Fatal("terminal prefix exceeds allocated sequence")
+		}
+		g.terminal[p].Store(terminal)
 	}
 	stop := make(chan struct{})
 	go func() {
@@ -169,6 +189,14 @@ func TestQ01Generator(t *testing.T) {
 		<-stop
 		closed := make(chan struct{})
 		close(closed)
+		if cfg.History {
+			var h sync.WaitGroup
+			for p := range producers {
+				h.Add(1)
+				go func(p int) { defer h.Done(); g.maintainHistory(p, closed) }(p)
+			}
+			h.Wait()
+		}
 		done = closed
 	} else {
 		done = g.run(stop)
@@ -184,6 +212,9 @@ func TestQ01Generator(t *testing.T) {
 			st := g.stats()
 			st.Final = true
 			emit(st)
+			if err := g.validateHistoryFinal(); err != nil {
+				t.Fatal(err)
+			}
 			return
 		case <-tick.C:
 			emit(g.stats())
@@ -274,6 +305,15 @@ func (g *gen) run(stop <-chan struct{}) <-chan struct{} {
 					line.E = err.Error()
 					g.failed.Add(uint64(len(recs)))
 				} else {
+					through, receiptErr := acknowledgedPrefix(g.terminal[p].Load(), recs, receipt)
+					if receiptErr != nil {
+						g.historyBroken.Store(true)
+						g.failed.Add(uint64(len(recs)))
+						line.E = receiptErr.Error()
+						g.led.add(line)
+						continue
+					}
+					g.terminal[p].Store(through)
 					for _, r := range receipt.Results {
 						if r.Status != contract.BatchCommitted && r.Status != contract.BatchDuplicate {
 							line.Bad = append(line.Bad, recs[r.Index].Identity.Sequence)
@@ -308,8 +348,17 @@ func (g *gen) run(stop <-chan struct{}) <-chan struct{} {
 			}
 		}()
 	}
+	deliveryDone := make(chan struct{})
+	go func() { wg.Wait(); close(deliveryDone) }()
+	var histories sync.WaitGroup
+	if g.cfg.History {
+		for p := range producers {
+			histories.Add(1)
+			go func(p int) { defer histories.Done(); g.maintainHistory(p, deliveryDone) }(p)
+		}
+	}
 	done := make(chan struct{})
-	go func() { wg.Wait(); close(done) }()
+	go func() { <-deliveryDone; histories.Wait(); close(done) }()
 	return done
 }
 

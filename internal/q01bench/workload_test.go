@@ -189,6 +189,13 @@ func newBench(t *testing.T, out string, cfg config) *bench {
 	writerdiag.Enable(diag)
 	t.Cleanup(func() { writerdiag.Enable(false) })
 	opts := testenv.Options{}
+	if cfg.Metadata {
+		metadata := retention.MetadataConfig{Journal: store.JournalLimits{RetainSeconds: 600, HardCapBytes: 1 << 30, ControlReserveBytes: 8 << 20, ConsumerLagDegradedSeconds: 2, GapAlertSeconds: 86400}}
+		metadata.Outcomes.LookupSeconds = 60
+		metadata.Outcomes.ReceiptRetainSeconds = 180
+		metadata.Tombstones.LookupSeconds = 60
+		opts.Metadata = &metadata
+	}
 	if benchmarkWriterLanes != "" {
 		n, err := strconv.Atoi(benchmarkWriterLanes)
 		if err != nil || (n != 1 && n != 3) {
@@ -199,7 +206,7 @@ func newBench(t *testing.T, out string, cfg config) *bench {
 	env := testenv.Start(t, opts)
 	b := &bench{t: t, out: out, env: env, cfg: cfg, profile: os.Getenv("SENTRY_Q01_PROFILE") != "0", diag: diag,
 		schema:  "sentry_" + strings.ReplaceAll(testenv.Installation, "-", "_"),
-		gcfg:    genConfig{PlatformURL: env.PlatformURL(), GatewayURL: env.GatewayURL(), Installation: env.Store().Installation(), Target: testenv.Target},
+		gcfg:    genConfig{PlatformURL: env.PlatformURL(), GatewayURL: env.GatewayURL(), Installation: env.Store().Installation(), Target: testenv.Target, History: cfg.Metadata},
 		obsByID: map[string]completion{}, seenID: map[string]int{}, httpByReq: map[string]completion{}}
 	ctx := context.Background()
 	admin := env.AdminClient()
@@ -331,7 +338,7 @@ func (b *bench) stopLoad(bound time.Duration) error {
 	}()
 	var err error
 	select {
-	case <-exited:
+	case err = <-exited:
 	case <-time.After(bound):
 		b.proc.Process.Kill()
 		<-exited
@@ -341,6 +348,9 @@ func (b *bench) stopLoad(bound time.Duration) error {
 	// A later generator continues each producer's sequence.
 	if seq := b.stats().Seq; len(seq) == producers {
 		b.gcfg.Start = seq
+	}
+	if terminal := b.stats().Terminal; len(terminal) == producers {
+		b.gcfg.TerminalStart = terminal
 	}
 	return err
 }
@@ -356,6 +366,9 @@ func (b *bench) stats() genStats {
 // its data directory) and temporary files. A check that cannot read its
 // input is itself a stop.
 func (b *bench) guard() string {
+	if b.stats().HistoryBroken {
+		return "producer history contradicted acknowledged evidence"
+	}
 	size, err := b.dbSize()
 	if err != nil {
 		return "cannot read the database size: " + err.Error()
@@ -400,23 +413,25 @@ func (b *bench) sleepGuarded(d time.Duration) string {
 // in-process counters first (read together), then retention's small
 // state and PostgreSQL's counters.
 type snapshot struct {
-	At           time.Time                            `json:"at"`
-	JournalSeq   uint64                               `json:"journal_sequence"`
-	Commits      uint64                               `json:"commits"`
-	Reads        uint64                               `json:"backend_reads"`
-	Writes       uint64                               `json:"backend_writes"`
-	WriterLanes  catalog.WriterStats                  `json:"writer_lanes"`
-	WriterTime   time.Duration                        `json:"writer_time"`
-	Retention    retention.Stats                      `json:"retention"`
-	Deferred     map[string]int                       `json:"deferred"`
-	Blocked      int                                  `json:"blocked_intents"`
-	Ret          retentionSnap                        `json:"retention_state"`
-	Mem          runtime.MemStats                     `json:"-"`
-	Hists        map[string]*metrics.Float64Histogram `json:"-"`
-	PG           map[string]any                       `json:"postgresql"`
-	ProcIO       map[string]uint64                    `json:"postgresql_process_io,omitempty"`
-	TakenIn      time.Duration                        `json:"taken_in"`
-	GeneratorSeq []uint64                             `json:"generator_sequences"`
+	At            time.Time                            `json:"at"`
+	JournalSeq    uint64                               `json:"journal_sequence"`
+	Commits       uint64                               `json:"commits"`
+	Reads         uint64                               `json:"backend_reads"`
+	Writes        uint64                               `json:"backend_writes"`
+	WriterLanes   catalog.WriterStats                  `json:"writer_lanes"`
+	WriterTime    time.Duration                        `json:"writer_time"`
+	Metadata      retention.MetadataStats              `json:"metadata"`
+	MetadataError string                               `json:"metadata_error,omitempty"`
+	Retention     retention.Stats                      `json:"retention"`
+	Deferred      map[string]int                       `json:"deferred"`
+	Blocked       int                                  `json:"blocked_intents"`
+	Ret           retentionSnap                        `json:"retention_state"`
+	Mem           runtime.MemStats                     `json:"-"`
+	Hists         map[string]*metrics.Float64Histogram `json:"-"`
+	PG            map[string]any                       `json:"postgresql"`
+	ProcIO        map[string]uint64                    `json:"postgresql_process_io,omitempty"`
+	TakenIn       time.Duration                        `json:"taken_in"`
+	GeneratorSeq  []uint64                             `json:"generator_sequences"`
 }
 
 func (b *bench) snapshot() snapshot {
@@ -426,6 +441,13 @@ func (b *bench) snapshot() snapshot {
 	s.Commits, s.Reads, s.Writes, s.WriterTime = st.Commits(), st.BackendReads(), st.BackendWrites(), st.WriterTime()
 	s.WriterLanes, _ = st.WriterLaneStats()
 	s.Retention = b.env.Platform.Retention.Stats()
+	if b.cfg.Metadata {
+		var err error
+		s.Metadata, err = b.env.Platform.Metadata.Stats()
+		if err != nil {
+			s.MetadataError = err.Error()
+		}
+	}
 	runtime.ReadMemStats(&s.Mem)
 	s.Hists = runtimeHists()
 	s.GeneratorSeq = b.stats().Seq
@@ -667,6 +689,7 @@ func (b *bench) run(cs caseSpec) {
 	}
 	res["drain_seconds"] = ph["post"].Sub(ph["drain"]).Seconds()
 	res["accounting"] = acc
+	res["producer_history"] = b.stats()
 	res["snapshots"] = map[string]any{"start": s0, "end": s1}
 	storeResult := map[string]any{"commits": s1.Commits - s0.Commits, "backend_reads": s1.Reads - s0.Reads, "backend_writes": s1.Writes - s0.Writes,
 		"writer_time_s": (s1.WriterTime - s0.WriterTime).Seconds(), "writer_lanes": s1.WriterLanes.Mode, "group": b.env.Store().GroupCommitStats(),
@@ -732,6 +755,9 @@ func (b *bench) run(cs caseSpec) {
 	rec := acc["records"].(map[string]any)
 	t.Logf("case %s: %.0f s; records offered %d (%.0f/s), committed in window %.0f/s, missing %d, in drain %d; writer lanes %v",
 		cs.Name, elapsed, total.Offered, rec["offered_per_s"], rec["committed_in_window_per_s"], total.Missing, total.Late, storeResult["writer_lanes"])
+	if drainErr != nil {
+		t.Fatalf("generator/drain failed after recording the result: %v", drainErr)
+	}
 }
 
 // readLedgers reads every generator ledger written so far into offers:
