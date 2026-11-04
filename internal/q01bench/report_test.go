@@ -50,7 +50,11 @@ func reportText(cs caseSpec, w window, tallies map[string]*tally, acc map[string
 		p("  burst: first evidence %.0f ms after the start; last record durable %.0f ms after the last response", bt["first_evidence_after_start_ms"], bt["last_durable_after_last_response_ms"])
 	}
 	if st, ok := res["store"].(map[string]any); ok {
-		p("  writer: busy %.1f%% (%v commits)", num(st["writer_busy_share"])*100, st["commits"])
+		if value, ok := st["summed_successful_attempt_hold_share"]; ok {
+			p("  three writers: cumulative successful-attempt hold / wall time %.1f%% (%v commits); not single-writer utilization", num(value)*100, st["commits"])
+		} else {
+			p("  writer: busy %.1f%% (%v commits)", num(st["writer_busy_share"])*100, st["commits"])
+		}
 	}
 	if sampled != nil {
 		n, _ := sampled["samples"].(int)

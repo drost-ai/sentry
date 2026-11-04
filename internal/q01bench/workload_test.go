@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/drost-ai/sentry/internal/apiclient"
+	"github.com/drost-ai/sentry/internal/catalog"
 	"github.com/drost-ai/sentry/internal/catalog/writerdiag"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/retention"
@@ -50,6 +51,8 @@ var retentionPeriod = time.Duration(contract.MinRetentionSeconds) * time.Second
 //     for expiry;
 //   - expiry: input quiet, retention expiring what ingest committed
 //     (applied once all of it is past the retention period);
+//   - reserve: first case on a fresh fixture; builds two retention periods
+//     of input before enabling expiry, then measures backlog drain with input;
 //   - mixed: input on, with retention expiring records once they are
 //     60 s old (the minimum period); its warmup covers at least one
 //     retention period;
@@ -100,6 +103,13 @@ func TestQ01Workload(t *testing.T) {
 			}
 			b.applyRetention()
 			b.run(caseSpec{Name: "expiry", Expiring: true})
+		case "reserve":
+			if b.retained {
+				t.Fatal("reserve must start before retention is enabled; use a fresh fixture")
+			}
+			// A full retention period of already-eligible backlog is available
+			// at T0, so expiry can demonstrate headroom above continuing input.
+			b.run(caseSpec{Name: "reserve", Load: true, Expiring: true, SeedBacklog: true, Warmup: max(cfg.Phases.Warmup, 2*retentionPeriod)})
 		case "mixed":
 			b.applyRetention()
 			b.run(caseSpec{Name: "mixed", Load: true, Expiring: true, Warmup: max(cfg.Phases.Warmup, retentionPeriod)})
@@ -120,11 +130,12 @@ func envOr(name, def string) string {
 }
 
 type caseSpec struct {
-	Name     string        `json:"name"`
-	Load     bool          `json:"load"`
-	Expiring bool          `json:"retention_on"`
-	Burst    int           `json:"burst,omitempty"`
-	Warmup   time.Duration `json:"warmup"`
+	Name        string        `json:"name"`
+	Load        bool          `json:"load"`
+	Expiring    bool          `json:"retention_on"`
+	Burst       int           `json:"burst,omitempty"`
+	Warmup      time.Duration `json:"warmup"`
+	SeedBacklog bool          `json:"seed_backlog,omitempty"`
 }
 
 type bench struct {
@@ -381,6 +392,7 @@ type snapshot struct {
 	Commits      uint64                               `json:"commits"`
 	Reads        uint64                               `json:"backend_reads"`
 	Writes       uint64                               `json:"backend_writes"`
+	WriterLanes  catalog.WriterStats                  `json:"writer_lanes"`
 	WriterTime   time.Duration                        `json:"writer_time"`
 	Retention    retention.Stats                      `json:"retention"`
 	Deferred     map[string]int                       `json:"deferred"`
@@ -399,6 +411,7 @@ func (b *bench) snapshot() snapshot {
 	s := snapshot{At: time.Now()}
 	s.JournalSeq = st.JournalHead()
 	s.Commits, s.Reads, s.Writes, s.WriterTime = st.Commits(), st.BackendReads(), st.BackendWrites(), st.WriterTime()
+	s.WriterLanes, _ = st.WriterLaneStats()
 	s.Retention = b.env.Platform.Retention.Stats()
 	runtime.ReadMemStats(&s.Mem)
 	s.Hists = runtimeHists()
@@ -483,6 +496,9 @@ func (b *bench) run(cs caseSpec) {
 		abort(g)
 	}
 
+	if cs.SeedBacklog {
+		b.applyRetention()
+	}
 	// Measurement: [T0, T1).
 	writerdiag.Reset()
 	gaps0 := b.env.Gateway.Spool.Stats().GapTotals
@@ -639,8 +655,15 @@ func (b *bench) run(cs caseSpec) {
 	res["drain_seconds"] = ph["post"].Sub(ph["drain"]).Seconds()
 	res["accounting"] = acc
 	res["snapshots"] = map[string]any{"start": s0, "end": s1}
-	res["store"] = map[string]any{"commits": s1.Commits - s0.Commits, "backend_reads": s1.Reads - s0.Reads, "backend_writes": s1.Writes - s0.Writes,
-		"writer_time_s": (s1.WriterTime - s0.WriterTime).Seconds(), "writer_busy_share": (s1.WriterTime - s0.WriterTime).Seconds() / elapsed, "group": b.env.Store().GroupCommitStats()}
+	storeResult := map[string]any{"commits": s1.Commits - s0.Commits, "backend_reads": s1.Reads - s0.Reads, "backend_writes": s1.Writes - s0.Writes,
+		"writer_time_s": (s1.WriterTime - s0.WriterTime).Seconds(), "writer_lanes": s1.WriterLanes.Mode, "group": b.env.Store().GroupCommitStats(),
+		"lane_counters_start": s0.WriterLanes, "lane_counters_end": s1.WriterLanes}
+	if s1.WriterLanes.Mode == 3 {
+		storeResult["summed_successful_attempt_hold_share"] = (s1.WriterTime - s0.WriterTime).Seconds() / elapsed
+	} else {
+		storeResult["writer_busy_share"] = (s1.WriterTime - s0.WriterTime).Seconds() / elapsed
+	}
+	res["store"] = storeResult
 	res["retention_counters"] = map[string]any{"raw_expired": s1.Retention.RawExpired - s0.Retention.RawExpired, "derived_expired": s1.Retention.DerivedExpired - s0.Retention.DerivedExpired,
 		"intent_rows": s1.Retention.IntentRows - s0.Retention.IntentRows, "transactions": s1.Retention.Transactions - s0.Retention.Transactions,
 		"writer_time_s": (s1.Retention.WriterTime - s0.Retention.WriterTime).Seconds(), "max_hold_ms": s1.Retention.MaxHold.Milliseconds(), "batch_end": s1.Retention.Batch}
