@@ -40,6 +40,7 @@ type MetadataStats struct {
 	CompactedOutcomes uint64    `json:"compacted_outcomes"`
 	Receipts          uint64    `json:"receipts_created"`
 	Tombstones        uint64    `json:"tombstones_removed"`
+	DirectRetired     uint64    `json:"direct_retired_records"`
 	ReceiptsExpired   uint64    `json:"receipts_expired"`
 	LegacyIdentity    uint64    `json:"legacy_identity_visits"`
 	Protected         uint64    `json:"protected_visits"`
@@ -170,7 +171,12 @@ func (m *Metadata) Step() (MetadataStats, error) {
 		if _, err := tx.Get(metadataState, "stats", &out); err != nil {
 			return err
 		}
+		out.DirectRetired = 0
+		if _, err := tx.Get(metadataState, directRetiredKey, &out.DirectRetired); err != nil {
+			return err
+		}
 		before := out
+		outcomeProgress, tombstoneProgress, receiptProgress := false, false, false
 		if err := tx.MaintainJournal(m.batch); err != nil {
 			return err
 		}
@@ -195,19 +201,25 @@ func (m *Metadata) Step() (MetadataStats, error) {
 				out.IdentityScanned += scanned
 				out.IdentityRecovered += recovered
 				if m.cfg.Outcomes.LookupSeconds > 0 {
+					prior := out.CompactedOutcomes
 					if err := m.compactOutcomes(tx, &out); err != nil {
 						return err
 					}
+					outcomeProgress = out.CompactedOutcomes > prior
 				}
 				if m.cfg.Tombstones.LookupSeconds > 0 {
+					prior := out.Tombstones
 					if err := m.compactTombstones(tx, &out); err != nil {
 						return err
 					}
+					tombstoneProgress = out.Tombstones > prior
 				}
 				if m.cfg.Outcomes.ReceiptRetainSeconds > 0 {
+					prior := out.ReceiptsExpired
 					if err := m.expireReceipts(tx, &out); err != nil {
 						return err
 					}
+					receiptProgress = out.ReceiptsExpired > prior
 				}
 
 			}
@@ -219,9 +231,9 @@ func (m *Metadata) Step() (MetadataStats, error) {
 			key      string
 			progress bool
 		}{
-			{"outcome_scan", out.CompactedOutcomes > before.CompactedOutcomes},
-			{"tombstone_scan", out.Tombstones > before.Tombstones},
-			{"receipt_scan", out.ReceiptsExpired > before.ReceiptsExpired},
+			{"outcome_scan", outcomeProgress},
+			{"tombstone_scan", tombstoneProgress},
+			{"receipt_scan", receiptProgress},
 		} {
 			if !q.progress {
 				continue
@@ -231,6 +243,11 @@ func (m *Metadata) Step() (MetadataStats, error) {
 				return err
 			}
 			productiveBacklog = productiveBacklog || scan.After != ""
+		}
+		if out.DirectRetired != before.DirectRetired {
+			if err := tx.Put(metadataState, directRetiredKey, out.DirectRetired); err != nil {
+				return err
+			}
 		}
 		readyState = ready
 		out.LastPass = m.st.Now()
@@ -266,7 +283,14 @@ func (m *Metadata) Step() (MetadataStats, error) {
 	return out, nil
 }
 func (m *Metadata) Stats() (out MetadataStats, err error) {
-	err = m.st.View(func(tx *store.Tx) error { _, err := tx.Get(metadataState, "stats", &out); return err })
+	err = m.st.View(func(tx *store.Tx) error {
+		if _, err := tx.Get(metadataState, "stats", &out); err != nil {
+			return err
+		}
+		out.DirectRetired = 0
+		_, err := tx.Get(metadataState, directRetiredKey, &out.DirectRetired)
+		return err
+	})
 	return
 }
 
@@ -445,8 +469,44 @@ func (m *Metadata) compactOutcomes(tx *store.Tx, stats *MetadataStats) error {
 		return err
 	}
 	protections := &protections{held: held, claimed: claimed}
+	if m.terminalRetirementEnabled() {
+		prefetchIntents(tx, KindRaw, ids)
+		prefetchIntents(tx, KindDerived, ids)
+		tx.Prefetch("record_envelopes", ids)
+		var due []string
+		for _, id := range ids {
+			rec, err := tx.MetadataRecord(id)
+			if err != nil {
+				return err
+			}
+			if rec.DerivedExpiredAt != nil {
+				due = append(due, store.TimeKey(*rec.DerivedExpiredAt)+"\x00"+id)
+			}
+		}
+		tx.Prefetch(tombstoneDue, due)
+	}
 	groups := map[string][]outcomeMember{}
+	retired := map[string]map[string]bool{}
+	seen := map[string]bool{}
+	remaining, last := m.batch, scan.After
 	for _, r := range rows {
+		if keys := retired[r.in.Subject]; keys != nil {
+			if !keys[r.key] {
+				return errors.New("additional outcome for directly retired record")
+			}
+			last = r.key
+			continue
+		}
+		// Do not split an otherwise eligible terminal pair merely because
+		// an archive/protected row consumed the odd final budget unit.
+		// Leave this row before the cursor for the next bounded pass.
+		pairCandidate := m.terminalRetirementEnabled() && !seen[r.in.Subject] && r.in.State == contract.IntentDone && (r.in.Kind == KindRaw || r.in.Kind == KindDerived)
+		if remaining == 0 || (remaining == 1 && pairCandidate) {
+			more = true
+			break
+		}
+		remaining--
+		last = r.key
 		stats.Scanned++
 		if r.in.Kind != KindRaw && r.in.Kind != KindDerived {
 			stats.ArchiveResources++
@@ -486,6 +546,18 @@ func (m *Metadata) compactOutcomes(tx *store.Tx, stats *MetadataStats) error {
 			continue
 		}
 		r.record = rec
+		if !seen[r.in.Subject] && remaining > 0 {
+			keys, err := m.retireTerminal(tx, r, stats)
+			if err != nil {
+				return err
+			}
+			if len(keys) > 0 {
+				remaining--
+				retired[r.in.Subject] = map[string]bool{keys[0]: true, keys[1]: true}
+				continue
+			}
+		}
+		seen[r.in.Subject] = true
 		group := fmt.Sprintf("%s\x00%s\x00%s\x00%08d\x00%s\x00%s", rec.Target, rec.Identity.Producer, rec.Identity.Epoch, r.in.Policy, r.in.Kind, r.in.State)
 		groups[group] = append(groups[group], r)
 	}
@@ -500,7 +572,7 @@ func (m *Metadata) compactOutcomes(tx *store.Tx, stats *MetadataStats) error {
 		}
 	}
 	if more {
-		scan.After = rows[len(rows)-1].key
+		scan.After = last
 	} else {
 		scan = scanState{}
 	}
@@ -636,12 +708,7 @@ func (m *Metadata) writeReceipts(tx *store.Tx, rows []outcomeMember, stats *Meta
 					return err
 				}
 			}
-			var count uint64
-			key := row.in.Target + "\x00" + row.in.State
-			if _, err := tx.Get(metadataState, "compacted/"+key, &count); err != nil {
-				return err
-			}
-			if err := tx.Put(metadataState, "compacted/"+key, count+1); err != nil {
+			if err := countCompactedOutcome(tx, row.in.Target, row.in.State); err != nil {
 				return err
 			}
 			stats.CompactedOutcomes++
@@ -680,6 +747,6 @@ func (m *Metadata) Health() contract.ComponentHealth {
 		return h
 	}
 	h.LastSeen = &stats.LastPass
-	h.Detail = fmt.Sprintf("%d outcomes compacted; %d tombstones removed; %d receipts expired; %d legacy identity skips; %d protected skips", stats.CompactedOutcomes, stats.Tombstones, stats.ReceiptsExpired, stats.LegacyIdentity, stats.Protected)
+	h.Detail = fmt.Sprintf("%d outcomes compacted/retired; %d tombstones removed (%d directly after all horizons); %d receipts expired; %d legacy identity skips; %d protected skips", stats.CompactedOutcomes, stats.Tombstones, stats.DirectRetired, stats.ReceiptsExpired, stats.LegacyIdentity, stats.Protected)
 	return h
 }

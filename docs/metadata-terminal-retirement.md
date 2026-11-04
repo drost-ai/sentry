@@ -1,6 +1,7 @@
 # Atomic retirement of already-expired metadata — proposed
 
-Status: design for the next capacity prototype; not implemented. The 30-minute
+Status: implementation and broad correctness qualification complete for this
+change; throughput qualification remains pending. The 30-minute
 reference run kept capture, raw expiry and journal pruning working but removed
 only 600 metadata records/s against 861 arrivals/s. Metadata used 505.7 writer-seconds
 for 1,080,810 tombstones. The dominant retained classes were record tombstones,
@@ -72,3 +73,34 @@ resource limits, including the 30-minute journal-pruning phase. Preserve the
 failed run. This prototype is not a substitute for aged/protected/archive
 qualification, bounded settlement and handle history, or the independently
 owned partition fallback if the serialized budget still cannot fit.
+
+## Implementation candidate
+
+`Metadata.compactOutcomes` keeps a two-outcome work budget per direct retirement
+and tracks the exact counterpart keys removed. A final unmatched budget unit
+is deferred before cursor advancement. Current guards are shared with ordinary
+compaction; the terminal helper also validates both aliases, identities,
+completed states, reference count, each horizon, absent envelope and custody.
+The existing replay-fenced tombstone removal repeats storage-level checks.
+
+Lifetime outcome/tombstone counts include this path. Its diagnostic direct
+retirement count has a separate durable key, so an older stats-row serializer
+cannot erase it. No new authoritative storage format is introduced: the final
+state already exists after ordinary compaction and receipt expiry, and existing
+readers answer it as retired history. The store-level caller contract now
+explicitly permits exact terminal intents after all horizons as the alternate
+completed-deletion proof. Current horizon and policy values are unchanged.
+
+Focused tests cover keep-all/boundary horizons, recent counterpart receipts,
+source settlement, incident/action/assessment and hold/preservation/custody
+protections, consumer watermarks, malformed references, abort/retry, restart,
+replay and multi-page work limits. A PostgreSQL test forces retirement to
+conflict with a new reference: either the reference wins and metadata remains,
+or it receives a missing-record result; a successful reference cannot point to
+retired metadata. Broad validation and measured capacity remain required.
+
+Broad standard/PostgreSQL/race checks and multi-history-cycle tests pass. Backup
+and restore tests cover snapshots on both sides of retirement. Broken old-path,
+receipt-horizon and custody-guard controls fail the matching regressions. These
+results establish component behavior, not sustained throughput. The initial
+odd-budget fixture failure is retained in the qualification record.

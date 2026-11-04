@@ -713,3 +713,21 @@ requires an operator capacity change instead. Health exposes a refusal
 for one minute even if the journal is below its byte cap. This pressure
 signal is process-local; a queued producer's retry re-establishes it after
 restart. It is not a durability receipt or a permanent loss record.
+
+## 13. Atomic terminal metadata retirement (candidate)
+
+When all three explicitly finite history horizons have elapsed, completed raw
+and derived intents can serve as the exact provenance for retiring their record
+in the same transaction. This avoids creating already-expired receipt/index
+rows and then deleting them. The source replay floor, every current protection,
+absence of custody/envelope dependencies, exact intent aliases and a reference
+count of two are checked. Additional/cancelled/unfinished cases use the existing
+path; zero horizons retain their existing meaning. No raw evidence is removed
+by this transition and no receipt is fabricated.
+
+Existing receipts remain governed by normal expiry. Lookup after retirement is
+unchanged: any retained receipt may still establish membership; otherwise the
+API returns retired history under the source fence. Lifetime outcome counts
+remain; health additionally reports direct retirements. See
+[the implementation contract](metadata-terminal-retirement.md) for work bounds
+and required validation. This is not yet a sustained-capacity qualification.

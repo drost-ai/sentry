@@ -210,8 +210,9 @@ func (t *Tx) BackfillMetadataIdentities(limit int) (scanned, changed uint64, err
 }
 
 // DropMetadataTombstone removes only fully expired, replay-fenced metadata.
-// The retention caller must also check domain protections and both deletion
-// receipts in this same transaction. No body or envelope is removed here.
+// The retention caller must also check current domain protections and exact
+// completed-deletion provenance: both retained receipts, or the terminal intent
+// pair after all configured history horizons. No body or envelope is removed here.
 func (t *Tx) DropMetadataTombstone(id string) error {
 	rec, err := t.MetadataRecord(id)
 	if err != nil {
