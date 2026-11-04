@@ -1230,7 +1230,7 @@ func (b *bench) pgStats() map[string]any {
 	conn.QueryRow(ctx, "SELECT version(), pg_database_size(current_database())").Scan(&version, &dbSize)
 	out["version"], out["database_bytes"] = version, dbSize
 	settings := map[string]string{}
-	rows, err := conn.Query(ctx, "SELECT name, setting || coalesce(unit, '') FROM pg_settings WHERE name IN ('shared_buffers','synchronous_commit','fsync','wal_level','max_wal_size','checkpoint_timeout','autovacuum','autovacuum_vacuum_scale_factor','work_mem','effective_cache_size','max_connections','wal_sync_method','full_page_writes','wal_buffers','wal_compression','track_io_timing')")
+	rows, err := conn.Query(ctx, "SELECT name, setting || coalesce(unit, '') FROM pg_settings WHERE name IN ('shared_buffers','synchronous_commit','fsync','wal_level','max_wal_size','checkpoint_timeout','autovacuum','autovacuum_vacuum_scale_factor','work_mem','effective_cache_size','max_connections','wal_sync_method','full_page_writes','wal_buffers','wal_compression','track_io_timing','max_pred_locks_per_transaction','max_pred_locks_per_relation','max_pred_locks_per_page')")
 	if err == nil {
 		for rows.Next() {
 			var k, v string
@@ -1347,6 +1347,8 @@ func (b *bench) sampleWriter(stop <-chan struct{}) map[string]any {
 	counts := map[string]int{}
 	pids := map[int32]bool{}
 	samples, none, multiple, failed := 0, 0, 0, 0
+	predicateSamples, predicateFailed, relationSamples := 0, 0, 0
+	predicateMax := map[string]int{}
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
 	q := `SELECT a.pid, coalesce(a.state, ''), coalesce(a.wait_event_type || ':' || a.wait_event, ''), coalesce(split_part(ltrim(a.query), ' ', 1), '')
@@ -1363,6 +1365,7 @@ func (b *bench) sampleWriter(stop <-chan struct{}) map[string]any {
 			sort.Slice(ps, func(i, j int) bool { return ps[i] < ps[j] })
 			return map[string]any{"samples": samples, "no_writer_transaction": none, "multiple_matches_unclassified": multiple, "failed_samples": failed,
 				"writer_pids": ps, "writer_states": counts,
+				"predicate_samples": predicateSamples, "predicate_failed_samples": predicateFailed, "catalog_relation_predicate_samples": relationSamples, "predicate_locks_max": predicateMax,
 				"note": "the writer is the client backend holding catalog_owner's RowShareLock (its ownership check to its commit); BEGIN to that check is not covered"}
 		case <-tick.C:
 		}
@@ -1384,6 +1387,22 @@ func (b *bench) sampleWriter(stop <-chan struct{}) map[string]any {
 		}
 		rows.Close()
 		samples++
+		if samples%20 == 0 {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			locks, err := readPredicateLocks(ctx, conn, b.schema)
+			cancel()
+			if err != nil {
+				predicateFailed++
+			} else {
+				predicateSamples++
+				if locks["catalog_entries/relation"] > 0 {
+					relationSamples++
+				}
+				for k, n := range locks {
+					predicateMax[k] = max(predicateMax[k], n)
+				}
+			}
+		}
 		switch len(got) {
 		case 0:
 			none++

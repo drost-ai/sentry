@@ -106,6 +106,10 @@ func randomHex(n int) string {
 }
 
 func start() (*Server, error) {
+	predicateArgs, err := predicateSettings()
+	if err != nil {
+		return nil, err
+	}
 	bin, err := findBin()
 	if err != nil {
 		return nil, err
@@ -136,6 +140,7 @@ func start() (*Server, error) {
 	args := []string{"-D", s.Dir, "-k", s.Socket, "-p", strconv.Itoa(s.Port), "-c", "listen_addresses=127.0.0.1",
 		"-c", "fsync=on", "-c", "synchronous_commit=on", "-c", "full_page_writes=on", "-c", "max_connections=200",
 		"-c", "log_statement=none", "-c", "logging_collector=off"}
+	args = append(args, predicateArgs...)
 	if runtime.GOOS == "darwin" {
 		// On macOS only F_FULLFSYNC flushes the drive cache; PostgreSQL's
 		// default sync does not (docs: wal_sync_method).
