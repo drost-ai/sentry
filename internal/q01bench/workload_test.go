@@ -160,23 +160,27 @@ type bench struct {
 	burstDone chan struct{}
 	ledgers   []string
 
-	// The journal read back so far (post phases only): every record event
+	// The journal read back so far (post phase, or explicitly streaming): every record event
 	// and each completion by kind. httpEv is each request's evidence by
 	// the request ID and stage its record events carry (made on the first
 	// read: a bench built by hand has none); httpByReq caches the requests
 	// whose final record has been read. reqFields counts the record events
 	// that carry a request ID, reqFieldBytes what those fields add to the
 	// journal.
-	scanned       uint64
-	records       []completion
-	sensor        []completion
-	escalated     []completion
-	obsByID       map[string]completion
-	seenID        map[string]int
-	httpByReq     map[string]completion
-	httpEv        map[string]*httpEvidence
-	reqFields     int
-	reqFieldBytes int
+	scanned           uint64
+	records           []completion
+	sensor            []completion
+	escalated         []completion
+	obsByID           map[string]completion
+	seenID            map[string]int
+	httpByReq         map[string]completion
+	httpEv            map[string]*httpEvidence
+	reqFields         int
+	reqFieldBytes     int
+	accountingCalls   uint64
+	accountingTime    time.Duration
+	accountingHistory string
+	accountingBound   bool
 }
 
 // benchmarkWriterLanes is optionally set by -ldflags -X when producing the
@@ -404,6 +408,9 @@ func (b *bench) sleepGuarded(d time.Duration) string {
 		if g := b.guard(); g != "" {
 			return g
 		}
+		if err := b.streamAccounting(); err != nil {
+			return "streaming accounting: " + err.Error()
+		}
 		time.Sleep(min(5*time.Second, time.Until(end)))
 	}
 	return ""
@@ -541,6 +548,7 @@ func (b *bench) run(cs caseSpec) {
 	gaps0 := b.env.Gateway.Spool.Stats().GapTotals
 	s0 := b.snapshot()
 	ph["measure"] = s0.At
+	accountingCalls0, accountingTime0 := b.accountingCalls, b.accountingTime
 	sampling := make(chan struct{})
 	sampled := make(chan map[string]any, 1)
 	go func() {
@@ -577,6 +585,10 @@ func (b *bench) run(cs caseSpec) {
 		if guard = b.guard(); guard != "" {
 			break
 		}
+		if err := b.streamAccounting(); err != nil {
+			guard = "streaming accounting: " + err.Error()
+			break
+		}
 		wait := time.After(min(5*time.Second, time.Until(end)))
 		if cs.Burst > 0 {
 			b.statMu.Lock()
@@ -592,6 +604,7 @@ func (b *bench) run(cs caseSpec) {
 		<-wait
 	}
 	s1 := b.snapshot()
+	accountingCalls1, accountingTime1 := b.accountingCalls, b.accountingTime
 	snap := writerdiag.Take()
 	close(sampling)
 	close(profStop)
@@ -691,6 +704,7 @@ func (b *bench) run(cs caseSpec) {
 	}
 	res["drain_seconds"] = ph["post"].Sub(ph["drain"]).Seconds()
 	res["accounting"] = acc
+	res["accounting_observer"] = map[string]any{"streaming": b.cfg.StreamAccounting, "poll_seconds": 5, "read_timeout_seconds": accountingReadTimeout.Seconds(), "calls_in_window": accountingCalls1 - accountingCalls0, "read_seconds_in_window": (accountingTime1 - accountingTime0).Seconds(), "pins_journal": false}
 	res["producer_history"] = b.stats()
 	res["snapshots"] = map[string]any{"start": s0, "end": s1}
 	storeResult := map[string]any{"commits": s1.Commits - s0.Commits, "backend_reads": s1.Reads - s0.Reads, "backend_writes": s1.Writes - s0.Writes,
@@ -830,6 +844,21 @@ func (b *bench) readLedgers() ([]offer, time.Time, error) {
 	return offers, lastResp, nil
 }
 
+const accountingReadTimeout = 10 * time.Second
+
+// The observer does not register a protected consumer. The journal can expire
+// normally; a lagging or restored observer fails the run instead of skipping.
+func (b *bench) streamAccounting() error {
+	if !b.cfg.StreamAccounting {
+		return nil
+	}
+	if !b.accountingBound {
+		b.accountingHistory = b.env.Store().Incarnation()
+		b.accountingBound = true
+	}
+	return b.readJournalTo(b.env.Store().JournalHead(), time.Now().Add(accountingReadTimeout))
+}
+
 // readJournal reads the journal past what was read before, to its head.
 func (b *bench) readJournal() {
 	if err := b.readJournalTo(b.env.Store().JournalHead(), time.Time{}); err != nil {
@@ -840,7 +869,27 @@ func (b *bench) readJournal() {
 // readJournalTo reads the journal past what was read before up to the
 // watermark limit, failing when the deadline (zero: none) comes first:
 // record events (sensor and observation) and new-incident escalations.
-func (b *bench) readJournalTo(limit uint64, deadline time.Time) error {
+func (b *bench) readJournalTo(limit uint64, deadline time.Time) (err error) {
+	started := time.Now()
+	b.accountingCalls++
+	ctx := context.Background()
+	if !deadline.IsZero() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, deadline)
+		defer cancel()
+	}
+	defer func() {
+		b.accountingTime += time.Since(started)
+		if err == nil {
+			err = ctx.Err()
+		}
+		if err == nil && b.accountingBound && b.env.Store().Incarnation() != b.accountingHistory {
+			err = fmt.Errorf("accounting restore incarnation changed")
+		}
+	}()
+	if b.accountingBound && b.env.Store().Incarnation() != b.accountingHistory {
+		return fmt.Errorf("accounting restore incarnation changed")
+	}
 	if b.httpEv == nil {
 		b.httpEv = map[string]*httpEvidence{}
 	}
@@ -848,7 +897,7 @@ func (b *bench) readJournalTo(limit uint64, deadline time.Time) error {
 		if !deadline.IsZero() && time.Now().After(deadline) {
 			return fmt.Errorf("read to %d of %d by the deadline", b.scanned, limit)
 		}
-		events, _, _, _, err := b.env.Store().ReadEvents(b.scanned, 4096, 1<<26, nil)
+		events, _, _, _, err := b.env.Store().ReadEventsContext(ctx, b.scanned, 4096, 1<<26, nil)
 		if err != nil {
 			return err
 		}
@@ -858,6 +907,9 @@ func (b *bench) readJournalTo(limit uint64, deadline time.Time) error {
 		for _, ev := range events {
 			if ev.Sequence > limit {
 				return nil
+			}
+			if ev.Sequence != b.scanned+1 {
+				return fmt.Errorf("accounting journal jumped from %d to %d", b.scanned, ev.Sequence)
 			}
 			b.scanned = ev.Sequence
 			switch ev.Type {
@@ -887,7 +939,10 @@ func (b *bench) readJournalTo(limit uint64, deadline time.Time) error {
 			}
 		}
 	}
-	return nil
+	if b.accountingBound && b.env.Store().Incarnation() != b.accountingHistory {
+		return fmt.Errorf("accounting restore incarnation changed")
+	}
+	return ctx.Err()
 }
 
 // noteRequest files an observation event under the request it names:

@@ -76,9 +76,10 @@ type phases struct {
 //	SENTRY_Q01_POST_READ   the bound in seconds on reading the journal
 //	                       back after the drain (default 300)
 type config struct {
-	Metadata bool `json:"metadata_lifecycle"`
-	Load     load
-	Phases   phases
+	Metadata         bool `json:"metadata_lifecycle"`
+	StreamAccounting bool `json:"stream_accounting"`
+	Load             load
+	Phases           phases
 }
 
 func loadConfig() (config, error) {
@@ -110,7 +111,7 @@ func loadConfig() (config, error) {
 		min, max int
 	}{
 		{"SENTRY_Q01_WARMUP", &c.Phases.Warmup, 0, 600},
-		{"SENTRY_Q01_SECONDS", &c.Phases.Measure, 5, 300},
+		{"SENTRY_Q01_SECONDS", &c.Phases.Measure, 5, 3600},
 		{"SENTRY_Q01_DRAIN", &c.Phases.Drain, 5, 300},
 		{"SENTRY_Q01_POST_READ", &c.Phases.Post, 30, 3600},
 	}
@@ -136,8 +137,22 @@ func loadConfig() (config, error) {
 	default:
 		return c, fmt.Errorf("SENTRY_Q01_METADATA must be 0 or 1")
 	}
-	if c.Metadata && c.Phases.Measure+c.Phases.Drain+c.Phases.Post+30*time.Second > 600*time.Second {
-		return c, fmt.Errorf("metadata fixture window/drain/post bounds exceed its protected accounting horizon")
+	switch os.Getenv("SENTRY_Q01_STREAM_ACCOUNTING") {
+	case "", "0":
+	case "1":
+		c.StreamAccounting = true
+	default:
+		return c, fmt.Errorf("SENTRY_Q01_STREAM_ACCOUNTING must be 0 or 1")
+	}
+	if c.Phases.Measure > 300*time.Second && !c.StreamAccounting {
+		return c, fmt.Errorf("measurement windows over 300 seconds require streaming accounting")
+	}
+	needed := c.Phases.Measure + c.Phases.Drain + c.Phases.Post + 30*time.Second
+	if c.StreamAccounting {
+		needed = accountingReadTimeout + c.Phases.Drain + c.Phases.Post + 30*time.Second
+	}
+	if c.Metadata && needed > 600*time.Second {
+		return c, fmt.Errorf("metadata fixture window/drain/post bounds exceed its accounting horizon")
 	}
 	c.Phases.Profile = min(c.Phases.Profile, c.Phases.Measure)
 	return c, nil
