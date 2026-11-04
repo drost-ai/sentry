@@ -488,7 +488,13 @@ func (t *Tx) SensorObservation(evidenceID string) (contract.SensorObservation, b
 // catalog rows.
 func (t *Tx) PrefetchDetection(sensorIDs, recordIDs []string) {
 	t.Prefetch(bucketSensorObs, sensorIDs)
-	t.Prefetch(bucketRecords, recordIDs)
+	// Even a sensor kind with no rule needs its tombstone checked for the
+	// existing input-gap behavior. Fetch those small metadata rows together;
+	// log/flow-heavy batches otherwise issue one extra query per ignored record.
+	ids := make([]string, 0, len(sensorIDs)+len(recordIDs))
+	ids = append(ids, sensorIDs...)
+	ids = append(ids, recordIDs...)
+	t.Prefetch(bucketRecords, ids)
 }
 
 // SensorObservation is the non-transactional form of Tx.SensorObservation.
