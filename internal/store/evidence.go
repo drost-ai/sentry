@@ -114,7 +114,7 @@ func (s *Store) RegisterEpoch(b ProducerBinding, epoch string) (contract.Produce
 		return contract.ProducerEpoch{}, contract.Errorf(contract.ErrInvalidRequest, "invalid epoch")
 	}
 	var out contract.ProducerEpoch
-	err := s.Update(func(tx *Tx) error {
+	err := s.UpdateLane(catalog.LaneIngest, func(tx *Tx) error {
 		// An epoch registered before (settled or not) is returned as it
 		// is: its history is never begun again.
 		var existing epochEntry
@@ -257,7 +257,7 @@ func (s *Store) StageBlob(b ProducerBinding, epoch string, seq uint64, part, exp
 	size := w.Size()
 	receipt := contract.BlobReceipt{BlobID: blobID, Part: part, SHA256: expectedSHA, Size: size}
 	var raced *contract.BlobReceipt
-	err = s.UpdateGrouped(func(tx *Tx) error {
+	err = s.UpdateGroupedLane(catalog.LaneIngest, func(tx *Tx) error {
 		var err error
 		raced, err = tx.stageRow(evidenceID, part, expectedSHA, shaMAC, blobID, size, false)
 		return err
@@ -389,7 +389,7 @@ func (s *Store) CommitRecords(b ProducerBinding, recs []*contract.ProducerRecord
 		}
 	}
 	results := make([]CommitResult, len(recs))
-	err := s.UpdateGrouped(func(tx *Tx) error {
+	err := s.UpdateGroupedLane(catalog.LaneIngest, func(tx *Tx) error {
 		tx.prefetchCommit(recs, preps)
 		for i, rec := range recs {
 			results[i] = CommitResult{}

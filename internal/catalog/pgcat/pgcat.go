@@ -10,8 +10,8 @@
 //
 // Read-write transactions run SERIALIZABLE and are retried as a whole after
 // a serialization failure or deadlock. Within one platform process they are
-// also serialized (the journal counter is written by nearly every
-// transaction, so concurrent writers would mostly retry each other).
+// also serialized by default. An explicit development option permits three
+// functional lanes; conflicting attempts retry under an exclusive gate.
 // Read transactions run REPEATABLE READ READ ONLY on one snapshot.
 //
 // Durability: a successful commit is reported as locally durable (producer
@@ -67,27 +67,35 @@ type Options struct {
 	AllowInsecureLocal bool
 	// MaxConns bounds the pool (default 8).
 	MaxConns int32
-	Log      *slog.Logger
+	// ExperimentalWriterLanes is 0/1 (serialized) or 3 (one writer per lane).
+	ExperimentalWriterLanes int
+	Log                     *slog.Logger
 }
 
 // Backend is an open PostgreSQL catalog.
 type Backend struct {
-	pool       *pgxpool.Pool
-	lockConn   *pgx.Conn
-	schema     string
-	quoted     string
-	generation int64
-	version    string
-	location   string
-	writeMu    sync.Mutex
-	fenced     atomic.Bool
-	leaseLost  atomic.Bool
-	closeOnce  sync.Once
-	connConfig *pgx.ConnConfig
-	stop       chan struct{}
-	stopped    chan struct{}
-	log        *slog.Logger
-	retries    atomic.Int64
+	pool        *pgxpool.Pool
+	lockConn    *pgx.Conn
+	schema      string
+	quoted      string
+	generation  int64
+	version     string
+	location    string
+	writerLanes int
+	writerSlots [catalog.LaneCount]chan struct{}
+	// A failed concurrent attempt retries exclusively. A waiting exclusive
+	// writer prevents newer concurrent attempts from starving the retry.
+	retryGate                sync.RWMutex
+	laneStats                [catalog.LaneCount]laneCounters
+	activeWrites, peakWrites atomic.Int64
+	fenced                   atomic.Bool
+	leaseLost                atomic.Bool
+	closeOnce                sync.Once
+	connConfig               *pgx.ConnConfig
+	stop                     chan struct{}
+	stopped                  chan struct{}
+	log                      *slog.Logger
+	retries                  atomic.Int64
 }
 
 var schemaRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
@@ -245,6 +253,12 @@ func retryable(err error) bool {
 // Open connects as the runtime role, checks the schema version, takes the
 // owner lease and increments the owner generation.
 func Open(ctx context.Context, o Options) (*Backend, error) {
+	if o.ExperimentalWriterLanes != 0 && o.ExperimentalWriterLanes != 1 && o.ExperimentalWriterLanes != 3 {
+		return nil, errors.New("postgresql catalog: experimental_writer_lanes must be 0, 1 or 3")
+	}
+	if o.ExperimentalWriterLanes == 3 && o.MaxConns > 0 && o.MaxConns < 4 {
+		return nil, errors.New("postgresql catalog: three writers require at least four pool connections")
+	}
 	if !ValidSchema(o.Schema) {
 		return nil, errors.New("postgresql catalog: invalid schema name")
 	}
@@ -261,6 +275,13 @@ func Open(ctx context.Context, o Options) (*Backend, error) {
 		o.Log = slog.Default()
 	}
 	b := &Backend{schema: o.Schema, quoted: quoteIdent(o.Schema), location: location + "/" + o.Schema, stop: make(chan struct{}), stopped: make(chan struct{}), log: o.Log}
+	b.writerLanes = 1
+	if o.ExperimentalWriterLanes == 3 {
+		b.writerLanes = 3
+	}
+	for i := range b.writerSlots {
+		b.writerSlots[i] = make(chan struct{}, 1)
+	}
 	enforceDurable(cfg, o.Log)
 	b.pool, err = pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
@@ -385,7 +406,11 @@ func (b *Backend) Retries() int64 { return b.retries.Load() }
 
 // Describe reports the backend without credentials.
 func (b *Backend) Describe() catalog.Description {
-	return catalog.Description{Kind: "postgresql", Version: b.version, Isolation: "serializable (whole-transaction retry; writes serialized in process)", Location: b.location,
+	isolation := "serializable (whole-transaction retry; writes serialized in process)"
+	if b.writerLanes == 3 {
+		isolation = "serializable (whole-transaction retry; three experimental writer lanes)"
+	}
+	return catalog.Description{Kind: "postgresql", Version: b.version, Isolation: isolation, Location: b.location, WriterLanes: b.writerLanes,
 		Durability: "WAL flushed before a commit returns (synchronous_commit off is refused or replaced; server fsync and full_page_writes on)"}
 }
 
@@ -430,14 +455,36 @@ func backoff(attempt int) time.Duration {
 
 // Update runs fn in a SERIALIZABLE transaction, retrying the whole
 // transaction after a serialization failure or deadlock.
-func (b *Backend) Update(ctx context.Context, fn func(catalog.Tx) error) error {
+func (b *Backend) Update(ctx context.Context, fn func(catalog.Tx) error) (result error) {
+	queued := time.Now()
 	diag, class := writerdiag.Enabled(), ""
 	var waited time.Time
 	if diag {
 		class, waited = writerdiag.ClassOf(ctx), time.Now()
 	}
-	b.writeMu.Lock()
-	defer b.writeMu.Unlock()
+	lane := catalog.LaneOf(ctx)
+	if !lane.Valid() {
+		return errors.New("postgresql catalog: invalid writer lane")
+	}
+	if b.writerLanes == 1 {
+		lane = catalog.LaneControl
+	} else {
+		// Bound queueing, retries and database waits in this experimental mode.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+	}
+	select {
+	case b.writerSlots[lane] <- struct{}{}:
+		defer func() { <-b.writerSlots[lane] }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	counters := &b.laneStats[lane]
+	held := time.Now()
+	counters.transactions.Add(1)
+	counters.waitNanos.Add(int64(held.Sub(queued)))
+	defer func() { counters.finish(held, result) }()
 	if diag {
 		held := time.Now()
 		writerdiag.Record(class, writerdiag.PhaseMutexWait, held.Sub(waited))
@@ -451,7 +498,21 @@ func (b *Backend) Update(ctx context.Context, fn func(catalog.Tx) error) error {
 		if b.leaseLost.Load() {
 			return ErrLeaseLost
 		}
-		err := b.attempt(ctx, fn)
+		counters.attempts.Add(1)
+		var err error
+		if b.writerLanes == 3 {
+			if attempt == 0 {
+				b.retryGate.RLock()
+				err = b.attempt(ctx, fn)
+				b.retryGate.RUnlock()
+			} else {
+				b.retryGate.Lock()
+				err = b.attempt(ctx, fn)
+				b.retryGate.Unlock()
+			}
+		} else {
+			err = b.attempt(ctx, fn)
+		}
 		if diag {
 			writerdiag.Count(class, writerdiag.CountAttempts, 1)
 			if err != nil {
@@ -462,6 +523,7 @@ func (b *Backend) Update(ctx context.Context, fn func(catalog.Tx) error) error {
 			return err
 		}
 		b.retries.Add(1)
+		counters.retries.Add(1)
 		var slept time.Time
 		if diag {
 			writerdiag.Count(class, writerdiag.CountRetries, 1)
@@ -479,6 +541,8 @@ func (b *Backend) Update(ctx context.Context, fn func(catalog.Tx) error) error {
 }
 
 func (b *Backend) attempt(ctx context.Context, fn func(catalog.Tx) error) error {
+	done := b.enterAttempt()
+	defer done()
 	if err := ctx.Err(); err != nil {
 		return err
 	}

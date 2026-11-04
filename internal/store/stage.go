@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/drost-ai/sentry/internal/catalog"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/durable"
 	"github.com/drost-ai/sentry/internal/seal"
@@ -269,7 +270,7 @@ func (s *Store) StageBlobs(b ProducerBinding, blobs []InlineBlob) ([]StageResult
 	}
 	raced := make([]*contract.BlobReceipt, len(todo))
 	rowErr := make([]error, len(todo))
-	err := s.UpdateGrouped(func(tx *Tx) error {
+	err := s.UpdateGroupedLane(catalog.LaneIngest, func(tx *Tx) error {
 		// The staged rows and committed records stageRow checks, read
 		// together (KS-19 Q-01: one backend round trip each inside the
 		// catalog's single writer on PostgreSQL).

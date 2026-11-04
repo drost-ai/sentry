@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/drost-ai/sentry/internal/catalog"
 	"github.com/drost-ai/sentry/internal/contract"
 )
 
@@ -250,7 +251,7 @@ func (s *Store) MigrateRecordLayoutStep(b LayoutBudget) (LayoutStep, error) {
 		return LayoutStep{}, err
 	}
 	var st LayoutStep
-	cost, err := s.UpdateCost(func(tx *Tx) error {
+	cost, err := s.UpdateCostLane(catalog.LaneRetention, func(tx *Tx) error {
 		st = LayoutStep{}
 		if tx.GetRaw(bucketMeta, metaLayoutCompleted) != nil {
 			st.Complete = true

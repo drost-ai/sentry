@@ -43,6 +43,7 @@ import (
 	"github.com/drost-ai/sentry/internal/archive"
 	"github.com/drost-ai/sentry/internal/archive/objstore"
 	"github.com/drost-ai/sentry/internal/auth"
+	"github.com/drost-ai/sentry/internal/catalog"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/features"
 	"github.com/drost-ai/sentry/internal/store"
@@ -193,7 +194,7 @@ func (s *Service) Stats() Stats {
 // did once it commits.
 func (s *Service) update(fn func(*store.Tx) error) error {
 	var raw, derived, intents int
-	cost, err := s.st.UpdateCost(func(tx *store.Tx) error {
+	cost, err := s.st.UpdateCostLane(catalog.LaneRetention, func(tx *store.Tx) error {
 		if err := fn(tx); err != nil {
 			return err
 		}

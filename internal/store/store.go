@@ -168,7 +168,8 @@ type Store struct {
 	openGen      uint64
 	ownerPending bool
 	leases       blobLeases
-	group        grouper
+	groups       [catalog.LaneCount]grouper
+	writerLanes  int
 	// prefetchers read, at the start of a record batch's transaction, the
 	// rows their projections will read for those records (AddPrefetcher).
 	prefetchers []func(*Tx, []string)
@@ -253,6 +254,10 @@ func Open(opts Options) (*Store, error) {
 	s := &Store{
 		db: db, dir: opts.Dir, key: key, mac: key.Subkey(seal.PurposeMAC), inst: opts.Installation,
 		clock: clock, retention: opts.JournalRetention, journal: opts.JournalLimits, protected: opts.ProtectedConsumers, faults: opts.Faults, notifyCh: make(chan struct{}),
+	}
+	s.writerLanes = 1
+	if db.Describe().WriterLanes == 3 {
+		s.writerLanes = 3
 	}
 	s.lifeCond = sync.NewCond(&s.lifeMu)
 	s.releaseDirectory = releaseDirectory
@@ -592,14 +597,26 @@ func (s *Store) MAC(parts ...[]byte) string {
 // transaction: a nested Update deadlocks, and a nested View can wait behind
 // a writer that is itself waiting for the outer read to finish (bbolt
 // remaps the file under an exclusive lock when it grows).
-func (s *Store) Update(fn func(*Tx) error) error {
+func (s *Store) Update(fn func(*Tx) error) error { return s.UpdateLane(catalog.LaneControl, fn) }
+
+// UpdateLane schedules a transaction on an explicit lane. Single-writer
+// catalogs collapse all lanes; transaction rules and atomicity are unchanged.
+func (s *Store) UpdateLane(lane catalog.WriteLane, fn func(*Tx) error) error {
+	if !lane.Valid() {
+		return errors.New("invalid catalog writer lane")
+	}
 	done, err := s.operation()
 	if err != nil {
 		return err
 	}
 	defer done()
 	defer s.enterTx()()
-	return s.update(fn)
+	class := ""
+	if writerdiag.Enabled() {
+		class = writerdiag.Caller(1)
+	}
+	_, err = s.updateLane(lane, class, fn)
+	return err
 }
 
 // Cost is what a committed write transaction cost: the keys and counters
@@ -613,13 +630,23 @@ type Cost struct {
 
 // UpdateCost is Update, reporting the transaction's cost.
 func (s *Store) UpdateCost(fn func(*Tx) error) (Cost, error) {
+	return s.UpdateCostLane(catalog.LaneControl, fn)
+}
+func (s *Store) UpdateCostLane(lane catalog.WriteLane, fn func(*Tx) error) (Cost, error) {
+	if !lane.Valid() {
+		return Cost{}, errors.New("invalid catalog writer lane")
+	}
 	done, err := s.operation()
 	if err != nil {
 		return Cost{}, err
 	}
 	defer done()
 	defer s.enterTx()()
-	return s.updateCost(fn)
+	class := ""
+	if writerdiag.Enabled() {
+		class = writerdiag.Caller(1)
+	}
+	return s.updateLane(lane, class, fn)
 }
 
 func (s *Store) update(fn func(*Tx) error) error {
@@ -646,10 +673,13 @@ func (s *Store) updateClass(class string, fn func(*Tx) error) error {
 // diagnostics on) it also records the flush and the transaction's reads
 // and writes, and labels its CPU profile samples with the class.
 func (s *Store) updateAs(class string, fn func(*Tx) error) (Cost, error) {
+	return s.updateLane(catalog.LaneControl, class, fn)
+}
+func (s *Store) updateLane(lane catalog.WriteLane, class string, fn func(*Tx) error) (Cost, error) {
 	var last *Tx
 	var start time.Time
 	writes := 0
-	ctx := context.Background()
+	ctx := catalog.WithWriteLane(context.Background(), lane)
 	if class != "" {
 		ctx = writerdiag.WithClass(ctx, class)
 	}
@@ -839,3 +869,11 @@ func SeqKey(seq uint64) string { return seqKey(seq) }
 
 // TimeKey encodes t as an order-preserving 16-hex-digit key component.
 func TimeKey(t time.Time) string { return fmt.Sprintf("%016x", uint64(t.UnixNano())) }
+
+// WriterLaneStats reports backend scheduling diagnostics, when implemented.
+func (s *Store) WriterLaneStats() (catalog.WriterStats, bool) {
+	if r, ok := s.db.(catalog.WriterReporter); ok {
+		return r.WriterStats(), true
+	}
+	return catalog.WriterStats{}, false
+}

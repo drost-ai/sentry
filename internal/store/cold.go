@@ -10,6 +10,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/drost-ai/sentry/internal/catalog"
 	"github.com/drost-ai/sentry/internal/contract"
 )
 
@@ -193,7 +194,7 @@ func (s *Store) EvictLocal(evidenceID string, allow func(tx *Tx) error) error {
 	}
 	defer finish()
 	var blobs []committedBlob
-	err := s.Update(func(tx *Tx) error {
+	err := s.UpdateLane(catalog.LaneRetention, func(tx *Tx) error {
 		blobs = nil
 		var entry recordEntry
 		found, err := tx.Get(bucketRecords, evidenceID, &entry)

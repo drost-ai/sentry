@@ -49,6 +49,8 @@ type Description struct {
 	Location  string `json:"location"`  // path or host/database/schema, never credentials
 	// Durability says what a successful commit guarantees.
 	Durability string `json:"durability"`
+	// WriterLanes is 1 normally, 3 only for the explicit PostgreSQL experiment.
+	WriterLanes int `json:"writer_lanes,omitempty"`
 }
 
 // Tx is one transaction. Keys and values passed in are not retained after

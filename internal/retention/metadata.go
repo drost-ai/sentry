@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/drost-ai/sentry/internal/archive"
+	"github.com/drost-ai/sentry/internal/catalog"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/store"
 )
@@ -118,7 +119,7 @@ func (m *Metadata) Step() (MetadataStats, error) {
 	var out MetadataStats
 	readyState := false
 	started := time.Now()
-	cost, err := m.st.UpdateCost(func(tx *store.Tx) error {
+	cost, err := m.st.UpdateCostLane(catalog.LaneRetention, func(tx *store.Tx) error {
 		out = MetadataStats{}
 		if _, err := tx.Get(metadataState, "stats", &out); err != nil {
 			return err

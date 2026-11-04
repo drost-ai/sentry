@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/drost-ai/sentry/internal/catalog"
 	"os"
 	"slices"
 	"strings"
@@ -270,7 +271,7 @@ func (s *Store) CommitSensorRecords(b ProducerBinding, recs []*contract.SensorRe
 		}
 	}
 	results := make([]CommitResult, len(recs))
-	err := s.UpdateGrouped(func(tx *Tx) error {
+	err := s.UpdateGroupedLane(catalog.LaneIngest, func(tx *Tx) error {
 		ids := make([]string, 0, len(recs))
 		for i := range recs {
 			if preps[i].err == nil {

@@ -32,8 +32,9 @@ type PostgreSQLConfig struct {
 	Schema  string `json:"schema"`
 	// AllowInsecureLocal permits an unverified connection to a Unix socket
 	// or loopback server (local and test profiles only).
-	AllowInsecureLocal bool `json:"allow_insecure_local,omitempty"`
-	MaxConns           int  `json:"max_conns,omitempty"`
+	AllowInsecureLocal      bool `json:"allow_insecure_local,omitempty"`
+	MaxConns                int  `json:"max_conns,omitempty"`
+	ExperimentalWriterLanes int  `json:"experimental_writer_lanes,omitempty"`
 }
 
 func (c *CatalogConfig) validate() error {
@@ -46,6 +47,12 @@ func (c *CatalogConfig) validate() error {
 		p := c.PostgreSQL
 		if p == nil || p.DSNFile == "" || !pgcat.ValidSchema(p.Schema) {
 			return errors.New("catalog.postgresql needs dsn_file and a schema name ([a-z][a-z0-9_]{0,62})")
+		}
+		if p.ExperimentalWriterLanes != 0 && p.ExperimentalWriterLanes != 1 && p.ExperimentalWriterLanes != 3 {
+			return errors.New("catalog.postgresql.experimental_writer_lanes must be 0, 1 or 3")
+		}
+		if p.ExperimentalWriterLanes == 3 && p.MaxConns > 0 && p.MaxConns < 4 {
+			return errors.New("three writer lanes require max_conns >= 4 (or 0 for the default)")
 		}
 		if p.MaxConns < 0 || p.MaxConns > 64 {
 			return errors.New("catalog.postgresql.max_conns must be within 0-64")
@@ -88,7 +95,7 @@ func openCatalog(cfg *Config, logger *slog.Logger) (catalog.Backend, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	return pgcat.Open(ctx, pgcat.Options{DSN: dsn, Schema: p.Schema, AllowInsecureLocal: p.AllowInsecureLocal, MaxConns: int32(p.MaxConns), Owner: "sentry-platform/" + cfg.Installation, Log: logger})
+	return pgcat.Open(ctx, pgcat.Options{DSN: dsn, Schema: p.Schema, AllowInsecureLocal: p.AllowInsecureLocal, MaxConns: int32(p.MaxConns), ExperimentalWriterLanes: p.ExperimentalWriterLanes, Owner: "sentry-platform/" + cfg.Installation, Log: logger})
 }
 
 // protectedConsumers are the platform's journal consumers whose

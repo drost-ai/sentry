@@ -51,7 +51,7 @@ func (e storeEnv) open(t *testing.T) *store.Store {
 	t.Helper()
 	var db catalog.Backend
 	if e.dsn != "" {
-		b, err := pgcat.Open(context.Background(), pgcat.Options{DSN: e.dsn, Schema: "sentry_work", AllowInsecureLocal: true})
+		b, err := pgcat.Open(context.Background(), pgcat.Options{ExperimentalWriterLanes: pgtest.WriterLanes(), DSN: e.dsn, Schema: "sentry_work", AllowInsecureLocal: true})
 		if err != nil {
 			t.Fatal(err)
 		}

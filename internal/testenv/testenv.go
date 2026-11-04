@@ -115,6 +115,8 @@ type Options struct {
 	// migrated by its schema owner and opened as the runtime role). Empty
 	// uses SENTRY_TEST_CATALOG, else bbolt.
 	Catalog string
+	// WriterLanes opts PostgreSQL fixtures into the experimental scheduler.
+	WriterLanes int
 }
 
 // CatalogBackend returns the backend the environment's platform uses.
@@ -588,6 +590,10 @@ func (e *Env) setupCatalog(secrets string) {
 		}
 	}
 	e.PlatformCfg.Catalog = &platform.CatalogConfig{Backend: "postgresql", PostgreSQL: &platform.PostgreSQLConfig{DSNFile: "secrets/catalog.dsn", Schema: "sentry_" + strings.ReplaceAll(Installation, "-", "_"), AllowInsecureLocal: true}}
+	e.PlatformCfg.Catalog.PostgreSQL.ExperimentalWriterLanes = e.Opts.WriterLanes
+	if e.Opts.WriterLanes == 0 && os.Getenv("SENTRY_TEST_WRITER_LANES") == "3" {
+		e.PlatformCfg.Catalog.PostgreSQL.ExperimentalWriterLanes = 3
+	}
 	if _, err := platform.MigrateCatalog(e.PlatformCfg, filepath.Join(secrets, "catalog-owner.dsn"), "sentry_runtime"); err != nil {
 		e.T.Fatal(err)
 	}

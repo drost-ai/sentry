@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/drost-ai/sentry/internal/catalog"
 	"github.com/drost-ai/sentry/internal/contract"
 )
 
@@ -119,7 +120,7 @@ func (s *Store) Settle(b ProducerBinding, req contract.ProducerSettlement) (cont
 	}
 	digest := settlementDigest(req)
 	var out contract.SettlementReceipt
-	err := s.Update(func(tx *Tx) error {
+	err := s.UpdateLane(catalog.LaneIngest, func(tx *Tx) error {
 		key := epochKey(b, req.Epoch)
 		var e epochEntry
 		if found, err := tx.Get(bucketEpochs, key, &e); err != nil {

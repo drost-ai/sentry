@@ -453,7 +453,7 @@ func TestJournalOrderUnderConcurrentCommitsAndFailures(t *testing.T) {
 			for i := 0; i < each; i++ {
 				id := fmt.Sprintf("w%d-%d", w, i)
 				fail := i%5 == 4
-				err := s.Update(func(tx *Tx) error {
+				err := s.UpdateLane(catalog.WriteLane(w%3), func(tx *Tx) error {
 					for j := 0; j <= i%3; j++ {
 						if _, err := tx.AppendEvent(contract.Event{Type: contract.EventGrantChanged, Subject: contract.Subject{Kind: "test", ID: fmt.Sprintf("%s/%d", id, j)}}); err != nil {
 							return err

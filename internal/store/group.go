@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/drost-ai/sentry/internal/catalog"
 	"github.com/drost-ai/sentry/internal/catalog/writerdiag"
 )
 
@@ -54,12 +55,12 @@ type grouper struct {
 // ErrStoreClosed is returned by a grouped update after Close.
 var ErrStoreClosed = errors.New("store is closed")
 
-func (s *Store) startGrouper() {
-	s.group.once.Do(func() {
-		s.group.ch = make(chan *groupCall, groupQueue)
-		s.group.stop = make(chan struct{})
-		s.group.done = make(chan struct{})
-		go s.runGrouper()
+func (s *Store) startGrouper(g *grouper, lane catalog.WriteLane) {
+	g.once.Do(func() {
+		g.ch = make(chan *groupCall, groupQueue/s.writerLanes)
+		g.stop = make(chan struct{})
+		g.done = make(chan struct{})
+		go s.runGrouper(g, lane)
 	})
 }
 
@@ -68,6 +69,16 @@ func (s *Store) startGrouper() {
 // usable after returning an error (its writes are rolled back to its
 // savepoint).
 func (s *Store) UpdateGrouped(fn func(*Tx) error) error {
+	return s.UpdateGroupedLane(catalog.LaneControl, fn)
+}
+func (s *Store) UpdateGroupedLane(lane catalog.WriteLane, fn func(*Tx) error) error {
+	if !lane.Valid() {
+		return errors.New("invalid catalog writer lane")
+	}
+	if s.writerLanes != 3 {
+		lane = catalog.LaneControl
+	}
+	g := &s.groups[lane]
 	finish, opErr := s.operation()
 	if opErr != nil {
 		return opErr
@@ -77,30 +88,30 @@ func (s *Store) UpdateGrouped(fn func(*Tx) error) error {
 	if writerdiag.Enabled() {
 		c.class = writerdiag.Caller(1)
 	}
-	s.group.sendMu.RLock()
-	if s.group.closed {
-		s.group.sendMu.RUnlock()
+	g.sendMu.RLock()
+	if g.closed {
+		g.sendMu.RUnlock()
 		return ErrStoreClosed
 	}
-	s.startGrouper()
-	s.group.ch <- c
-	s.group.sendMu.RUnlock()
+	s.startGrouper(g, lane)
+	g.ch <- c
+	g.sendMu.RUnlock()
 	return <-c.done
 }
 
-func (s *Store) runGrouper() {
-	defer close(s.group.done)
+func (s *Store) runGrouper(g *grouper, lane catalog.WriteLane) {
+	defer close(g.done)
 	for {
 		var calls []*groupCall
 		select {
-		case c := <-s.group.ch:
+		case c := <-g.ch:
 			calls = append(calls, c.take())
-		case <-s.group.stop:
+		case <-g.stop:
 			// Drain what was queued before Close.
 			for {
 				select {
-				case c := <-s.group.ch:
-					s.commitGroup([]*groupCall{c})
+				case c := <-g.ch:
+					s.commitGroup(g, lane, []*groupCall{c})
 				default:
 					return
 				}
@@ -109,13 +120,13 @@ func (s *Store) runGrouper() {
 	drain:
 		for len(calls) < maxGroupCalls {
 			select {
-			case c := <-s.group.ch:
+			case c := <-g.ch:
 				calls = append(calls, c.take())
 			default:
 				break drain
 			}
 		}
-		s.commitGroup(calls)
+		s.commitGroup(g, lane, calls)
 	}
 }
 
@@ -128,14 +139,15 @@ func (c *groupCall) take() *groupCall {
 	return c
 }
 
-func (s *Store) commitGroup(calls []*groupCall) {
+func (s *Store) commitGroup(g *grouper, lane catalog.WriteLane, calls []*groupCall) {
+	defer s.enterTx()()
 	results := make([]error, len(calls))
 	start := time.Now()
 	class := ""
 	if writerdiag.Enabled() {
 		class = writerdiag.ClassGroup
 	}
-	err := s.updateClass(class, func(tx *Tx) error {
+	_, err := s.updateLane(lane, class, func(tx *Tx) error {
 		for i, c := range calls {
 			if c.class == "" {
 				sp := tx.Savepoint()
@@ -168,18 +180,18 @@ func (s *Store) commitGroup(calls []*groupCall) {
 		}
 		return nil
 	})
-	s.group.mu.Lock()
-	s.group.stats.Groups++
-	s.group.stats.Calls += uint64(len(calls))
-	if len(calls) > s.group.stats.MaxGroup {
-		s.group.stats.MaxGroup = len(calls)
+	g.mu.Lock()
+	g.stats.Groups++
+	g.stats.Calls += uint64(len(calls))
+	if len(calls) > g.stats.MaxGroup {
+		g.stats.MaxGroup = len(calls)
 	}
 	for _, c := range calls {
-		if w := start.Sub(c.queuedAt); w > s.group.stats.MaxQueueWait {
-			s.group.stats.MaxQueueWait = w
+		if w := start.Sub(c.queuedAt); w > g.stats.MaxQueueWait {
+			g.stats.MaxQueueWait = w
 		}
 	}
-	s.group.mu.Unlock()
+	g.mu.Unlock()
 	for i, c := range calls {
 		if err != nil {
 			c.done <- err
@@ -191,18 +203,31 @@ func (s *Store) commitGroup(calls []*groupCall) {
 
 // GroupCommitStats reports the group committer's counters.
 func (s *Store) GroupCommitStats() GroupStats {
-	s.group.mu.Lock()
-	defer s.group.mu.Unlock()
-	return s.group.stats
+	var total GroupStats
+	for i := range s.groups {
+		g := &s.groups[i]
+		g.mu.Lock()
+		total.Groups += g.stats.Groups
+		total.Calls += g.stats.Calls
+		total.MaxGroup = max(total.MaxGroup, g.stats.MaxGroup)
+		total.MaxQueueWait = max(total.MaxQueueWait, g.stats.MaxQueueWait)
+		g.mu.Unlock()
+	}
+	return total
 }
 
 func (s *Store) stopGrouper() {
-	s.group.sendMu.Lock()
-	s.group.closed = true
-	s.group.sendMu.Unlock()
-	if s.group.ch == nil {
+	for i := range s.groups {
+		s.stopGroup(&s.groups[i])
+	}
+}
+func (s *Store) stopGroup(g *grouper) {
+	g.sendMu.Lock()
+	g.closed = true
+	g.sendMu.Unlock()
+	if g.ch == nil {
 		return
 	}
-	close(s.group.stop)
-	<-s.group.done
+	close(g.stop)
+	<-g.done
 }

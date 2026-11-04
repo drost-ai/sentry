@@ -69,7 +69,11 @@ func (e env) backend() (catalog.Backend, error) {
 	if e.runtimeDSN == "" {
 		return nil, nil
 	}
-	return pgcat.Open(context.Background(), pgcat.Options{DSN: e.runtimeDSN, Schema: pgSchema, AllowInsecureLocal: true})
+	lanes := 0
+	if os.Getenv("SENTRY_TEST_WRITER_LANES") == "3" {
+		lanes = 3
+	}
+	return pgcat.Open(context.Background(), pgcat.Options{DSN: e.runtimeDSN, Schema: pgSchema, AllowInsecureLocal: true, ExperimentalWriterLanes: lanes})
 }
 
 func (e env) tryOpen(o Options) (*Store, error) {
