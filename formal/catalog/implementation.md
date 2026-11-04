@@ -1,0 +1,58 @@
+# Implementation correspondence and remaining obligations
+
+The proofs establish their models' invariants. This document maps concrete
+commit points and tests to those models; it is a reviewed correspondence,
+not a machine-checked refinement of Go, SQL, operating systems or providers.
+
+| Property | Concrete boundary | Evidence / scope |
+| --- | --- | --- |
+| C-01, C-10 publication | Store overlays flush inside the backend transaction; producer receipts and `onCommit` callbacks follow success | Grouped-lane overlap test forces three real conflicting snapshots and checks final receipt sequences against the journal. Aborted transaction results are reset in action acknowledgment, create, recovery and verification callbacks (`2195104`, `e7fde9a`). |
+| C-02, C-07 source history | `Settle` checks the registered binding, restore incarnation, prefix completeness and immutable key digest in one update; record publication checks identity and replay floor | Existing replay/settlement/restore tests run on both catalogs; source-history model proves one fixed-owner epoch. Cryptographic identity and multi-epoch composition are outside the theorem. |
+| C-03, C-04 detector | Input is protected by the checkpoint; `ProcessAvailable` validates lease and checkpoint and publishes consequences/checkpoint together | Existing detector and retention protected-input tests pass under the three-lane PostgreSQL mode. Journal allocation uses transactional counters, never a PostgreSQL sequence. |
+| C-05, C-06 protection | Claims, holds, expiry authorization and applicable policy/index reads are in SERIALIZABLE transactions | The retention/preservation suites include concurrent holds versus expiry, policy revision, absent bytes, copy verification and recovery. Physical deletion remains a distinct operation. |
+| C-08 worker fencing | Owner row and worker lease use shared row locks through commit; store opening generation is checked | `a1697cc`; tests pause the checked transaction while another connection attempts takeover. It cannot overtake the checked consequences. A prior opening's lease is refused. |
+| C-06 local files | Upload lease before creation, ownership check before orphan snapshot, exact non-reused blob IDs, directory lock through shutdown/cleanup | `6459ccb`; regression reproduces deletion of an acknowledged body on the old ordering. Subprocess exclusion, blocked upload/background shutdown, offline reservation, backup/restore and schema-6 refusal tests pass. |
+| C-09 current decisions | Action/hold/preservation scope and current sensor-source/configuration checks remain in their committing transactions | Existing bounded-authority tests run in concurrent mode. The model's fixed producer owner is not a proof of mutable grant semantics or cancellation of an already authenticated HTTP request. Those broader semantics require separate model/implementation work before claiming them proved. |
+
+In the lane prototype (`1bd81d5`), explicit ingest and retention updates have
+separate bounded group queues and backend admission slots. Other updates
+stay on control. A conflicted attempt retries exclusively: the retry gate
+waits for current attempts and holds newer attempts back. Every successful
+transaction still uses SERIALIZABLE, the same catalog-owner fence and the
+same transaction overlay. A group is an ordered finite composition of its
+successful callbacks; a failed callback rolls back to its savepoint, and a
+failed whole transaction publishes none. This is the correspondence being
+tested, not a theorem about the Go group-commit code.
+
+The prototype's tests require actual overlap, shared-key conflicts, whole
+callback retries, queue cancellation and contiguous journal publication.
+Its broad PostgreSQL run covers store, worker, retention, preservation,
+archive, detection, action, API and platform packages. Its race run covers
+the changed concurrency domains; the full default-mode check also passes.
+Cumulative lane timing includes retries/waits and is not single-writer CPU
+utilization. No throughput or deadline follows from these correctness tests.
+
+## External restore obligation
+
+`RestoreBoundary` proves sufficient conditions for restoring references to
+immutable remote versions: prior irreversible deletion is quiescent, and
+every restored version exists before publication. Its negative controls
+show failures if either condition is removed. A database owner change alone
+cannot cancel an object-store request already in flight.
+
+The current backup explicitly leaves archived versions in the customer's
+object store. The local directory lock and distinct restore directory do
+not enforce remote quiescence. Remote restoration therefore remains an
+open provider obligation (O-EXT-RESTORE, SC-17): enforce and verify quiescence,
+or materialize and verify isolated required copies before acceptance.
+AWS/EKS/provider qualification remains gated. The prototype is local
+experimental work; these proofs do not promote cloud custody to qualified.
+
+## Evidence discipline
+
+A successful model run must match the current model/config/tool hashes.
+A runtime change needs its own frozen implementation checks. Recorded failed
+runs are not upgraded to success after a later fix. The committed evidence
+contains synthetic model traces; runtime test and benchmark records are
+reported separately. Hosted CI, official release signing and publication
+have not been performed by this workstream.

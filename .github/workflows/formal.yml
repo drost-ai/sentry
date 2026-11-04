@@ -1,0 +1,54 @@
+# Model checks only; hosted execution is not claimed by local qualification.
+# Native TLAPS proof runs remain the pinned macOS/arm64 command in formal/README.
+name: catalog-models
+on:
+  pull_request:
+    paths:
+      - 'formal/**'
+      - 'scripts/formal/**'
+      - 'scripts/formalinventory/**'
+      - 'internal/**'
+      - '.github/workflows/formal.yml'
+  workflow_dispatch:
+    inputs:
+      suite:
+        type: choice
+        options: [quick, models]
+        default: models
+permissions:
+  contents: read
+concurrency:
+  group: catalog-models-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  models:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go run ./scripts/formalinventory
+      - run: python3 -m unittest discover -s scripts/formal -p 'test_*.py'
+      - run: python3 scripts/formal/fetch.py --tlc-only --tools "$RUNNER_TEMP/formal-tools"
+      - name: Check models and counterexamples
+        env:
+          SUITE: ${{ inputs.suite || 'quick' }}
+        run: |
+          java -version
+          python3 --version
+          python3 scripts/formal/check.py --suite "$SUITE" --tools "$RUNNER_TEMP/formal-tools" --out "$RUNNER_TEMP/formal-results"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: catalog-model-evidence
+          path: |
+            ${{ runner.temp }}/formal-results/results.json
+            ${{ runner.temp }}/formal-results/model
+            ${{ runner.temp }}/formal-results/*.log
+          if-no-files-found: warn
+          retention-days: 7

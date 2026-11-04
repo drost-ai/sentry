@@ -71,3 +71,16 @@ release-gates:
 
 clean:
 	rm -rf $(BIN)
+
+# Local development verification. FORMAL_OUT must name a new directory.
+FORMAL_TOOLS ?= /tmp/sentry-formal-tools
+FORMAL_OUT ?= /tmp/sentry-formal-run
+.PHONY: formal-inventory formal-check formal-proof formal-full
+formal-inventory:
+	$(GO) run ./scripts/formalinventory
+formal-check: formal-inventory
+	$(PYTHON) scripts/formal/check.py --tools "$(FORMAL_TOOLS)" --out "$(FORMAL_OUT)"
+formal-proof:
+	$(PYTHON) scripts/formal/check.py --suite proof --tools "$(FORMAL_TOOLS)" --out "$(FORMAL_OUT)"
+formal-full: formal-inventory
+	$(PYTHON) scripts/formal/check.py --suite full --tools "$(FORMAL_TOOLS)" --out "$(FORMAL_OUT)"

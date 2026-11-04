@@ -1,18 +1,107 @@
 {
   "format": "drost.sentry.catalog-assurance.v1",
   "baseline": "1a55639",
-  "status": "specification_in_progress",
+  "status": "five scoped model-safety proofs checked; implementation/provider obligations remain explicit",
   "model_checked": false,
   "inductive_safety_proved": false,
   "implementation_formally_refined": false,
   "concurrency_enabled": false,
   "obligations": {
-    "O-RETRY": "open",
-    "O-CONFLICT": "open",
-    "O-JOURNAL": "open",
-    "O-EXTERNAL": "open",
-    "O-EXT-RESTORE": "open_provider_scope",
-    "O-ROUTING": "inventory_created",
-    "O-FAIRNESS": "open"
-  }
+    "O-RETRY": "known-aborted result leakage reproduced and fixed in 2195104/e7fde9a; PostgreSQL regressions pass; RetryResults theorem checked",
+    "O-CONFLICT": "prototype 1bd81d5: real overlapping snapshots, forced full retries, concurrent PostgreSQL correctness suites and race checks pass",
+    "O-JOURNAL": "abstract positions/floors proved; three-lane journal stress and grouped receipt tests pass, including aborted transactions",
+    "O-EXTERNAL": "local body adoption and process-directory ownership fixed in 6459ccb; default full PostgreSQL/race checks and old-writer refusal pass; remote scope separate",
+    "O-EXT-RESTORE": "conditional model/proof checked with unquiesced/missing-version counterexamples; production remote restore must enforce quiescence or isolate verified copies; open under SC-17/provider qualification",
+    "O-ROUTING": "explicit producer/retention routing in 1bd81d5, other updates control; 142 syntactic update sites reviewed; actual overlapping queues tested",
+    "O-FAIRNESS": "finite abstract detection progress checked under explicit fairness; runtime and retention progress pending",
+    "O-AUTH": "current action/preservation/source semantics exercised by existing suites; mutable authority and request-admission lifetime are not formally modeled"
+  },
+  "components": {
+    "catalog_core": {
+      "model": "CatalogCore.tla",
+      "proof": "CatalogProof.tla",
+      "theorem": "CoreSafety",
+      "proof_obligations": 130,
+      "proof_checked": true,
+      "finite_checks": [
+        {
+          "records": 2,
+          "owner_replacements": 1,
+          "distinct_states": 21896
+        },
+        {
+          "records": 3,
+          "owner_replacements": 1,
+          "distinct_states": 3385552
+        }
+      ],
+      "scope": "abstract atomic transactions and exact authorized original deletion; configured no-fault guards"
+    },
+    "prepared_lanes": {
+      "model": "CatalogLanes.tla",
+      "proof": "CatalogLanesProof.tla",
+      "theorem": "LaneRefinement and LaneSafetyTheorem",
+      "proof_obligations": 99,
+      "proof_checked": true,
+      "finite_checks": [
+        {
+          "records": 1,
+          "distinct_states": 270
+        },
+        {
+          "records": 2,
+          "distinct_states": 28368
+        }
+      ],
+      "scope": "model-to-model refinement, not Go implementation refinement"
+    },
+    "detection_progress": {
+      "model_checked": true,
+      "records": 2,
+      "owner_replacements": 1,
+      "assumption": "weak fairness of the abstract detector",
+      "general_liveness_proof": false,
+      "deadline_guarantee": false
+    },
+    "retry_results": {
+      "model": "RetryResults.tla",
+      "proof": "RetryResultsProof.tla",
+      "theorem": "RetryResultSafety",
+      "proof_obligations": 39,
+      "proof_checked": true,
+      "scope": "one logical operation; known-aborted callback retries; not arbitrary ambiguous client retries"
+    },
+    "source_history": {
+      "model": "ReplayHistory.tla",
+      "proof": "ReplayHistoryProof.tla",
+      "theorem": "ReplayHistorySafety",
+      "proof_obligations": 98,
+      "proof_checked": true,
+      "scope": "one registered producer epoch and fixed owner, settlement prefixes and immutable key bodies within each restore history; multiple-epoch composition and cryptographic identity are not proved",
+      "finite_checks": [
+        {
+          "sequences": 1,
+          "restores": 1,
+          "distinct_states": 4170
+        },
+        {
+          "sequences": 2,
+          "restores": 0,
+          "distinct_states": 91826
+        }
+      ]
+    },
+    "external_restore_preconditions": {
+      "model": "RestoreBoundary.tla",
+      "proof": "RestoreBoundaryProof.tla",
+      "theorem": "RestoreBoundarySafety",
+      "proof_obligations": 31,
+      "proof_checked": true,
+      "scope": "sufficient conditions: prior irreversible deletion quiesced and every restored object version available before publication",
+      "implemented_provider_fence": false
+    }
+  },
+  "evidence": "runs/protocol-final/results.json",
+  "experimental_concurrency_implemented": true,
+  "implementation_correspondence": "implementation.md"
 }

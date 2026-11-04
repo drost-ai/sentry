@@ -89,7 +89,7 @@ func main() {
 					}
 					method := sel.Sel.Name
 					switch method {
-					case "Update", "UpdateGrouped", "UpdateCost", "update", "updateCost", "updateClass", "updateAs", "UpdateLane", "UpdateGroupedLane", "UpdateCostLane":
+					case "Update", "UpdateGrouped", "UpdateCost", "update", "updateCost", "updateClass", "updateAs", "updateLane", "UpdateLane", "UpdateGroupedLane", "UpdateCostLane":
 					default:
 						return true
 					}

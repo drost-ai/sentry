@@ -1,0 +1,30 @@
+import importlib.util
+from pathlib import Path
+import unittest
+
+spec=importlib.util.spec_from_file_location("formal_check",Path(__file__).with_name("check.py"))
+check=importlib.util.module_from_spec(spec)
+spec.loader.exec_module(check)
+
+class VerificationVerdicts(unittest.TestCase):
+ def test_incomplete_model_is_not_success(self):
+  self.assertFalse(check.verdict("model",124,"Model checking completed. No error has been found.\n0 states left on queue"))
+  self.assertFalse(check.verdict("model",0,"Progress: 10 states left on queue"))
+ def test_expected_failure_must_be_the_requested_counterexample(self):
+  self.assertFalse(check.verdict("negative",150,"Parsing failed", "Safety"))
+  self.assertFalse(check.verdict("negative",12,"Invariant Other is violated.","Safety"))
+  self.assertFalse(check.verdict("negative",124,"Invariant Safety is violated.","Safety"))
+  self.assertTrue(check.verdict("negative",12,"Invariant Safety is violated.","Safety"))
+ def test_proof_needs_positive_count_and_no_failed_obligations(self):
+  self.assertFalse(check.verdict("proof",0,"All 0 obligations proved."))
+  self.assertFalse(check.verdict("proof",0,"All 2 obligations proved. [ERROR] omitted proof"))
+  self.assertFalse(check.verdict("proof",10,"All 2 obligations proved."))
+  self.assertTrue(check.verdict("proof",0,"All 2 obligations proved."))
+ def test_missing_property_is_refused(self):
+  with self.assertRaises(ValueError):
+   check.require_checks("SPECIFICATION LiveSpec\nINVARIANTS InductiveInvariant Safety", "CatalogCore","model",None)
+  with self.assertRaises(ValueError):
+   check.require_checks("SPECIFICATION Spec\nINVARIANT TypeOK", "CatalogCore","model",None)
+  check.require_checks("SPECIFICATION LiveSpec\nINVARIANTS InductiveInvariant Safety\nPROPERTY DetectionProgress", "CatalogCore","model",None)
+
+if __name__=="__main__":unittest.main()

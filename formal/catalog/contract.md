@@ -194,7 +194,9 @@ loops is therefore insufficient.
 
 ## 7. Verification artifacts and claim ledger
 
-Models/configurations and selected proofs will live beside this contract.
+Models/configurations and selected proofs live beside this contract. See
+[the implementation correspondence](implementation.md) for qualified changes,
+selected test scopes and explicit remaining provider/authority obligations.
 Test traces must name transaction outcome, operation, evidence identity,
 owner/history and externally observed effect using synthetic data only.
 Counterexamples become deterministic implementation regressions.
