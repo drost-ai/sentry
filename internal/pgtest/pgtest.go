@@ -110,6 +110,10 @@ func start() (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	resourceArgs, err := resourceSettings()
+	if err != nil {
+		return nil, err
+	}
 	bin, err := findBin()
 	if err != nil {
 		return nil, err
@@ -141,6 +145,7 @@ func start() (*Server, error) {
 		"-c", "fsync=on", "-c", "synchronous_commit=on", "-c", "full_page_writes=on", "-c", "max_connections=200",
 		"-c", "log_statement=none", "-c", "logging_collector=off"}
 	args = append(args, predicateArgs...)
+	args = append(args, resourceArgs...)
 	if runtime.GOOS == "darwin" {
 		// On macOS only F_FULLFSYNC flushes the drive cache; PostgreSQL's
 		// default sync does not (docs: wal_sync_method).

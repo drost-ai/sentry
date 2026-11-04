@@ -1,0 +1,107 @@
+package pgtest
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// This owns a fresh isolated server, not Shared. The process group comes from
+// start's Setpgid and never contains another fixture or a customer server.
+func TestCapacityProfileReplaysAcknowledgedWALAfterProcessCrash(t *testing.T) {
+	if os.Getenv("SENTRY_PGTEST_RESOURCE_PROFILE") != "capacity-4c8g-v1" {
+		t.Skip("explicit resource profile")
+	}
+	s, err := start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := s.cmd
+	done := s.exited
+	t.Cleanup(func() {
+		_ = syscall.Kill(-live.Process.Pid, syscall.SIGINT)
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			_ = syscall.Kill(-live.Process.Pid, syscall.SIGKILL)
+			<-done
+		}
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, s.SuperDSN("postgres"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, "CREATE TABLE resource_recovery(k integer PRIMARY KEY, v bytea NOT NULL); CHECKPOINT"); err != nil {
+		conn.Close(ctx)
+		t.Fatal(err)
+	}
+	value := bytes.Repeat([]byte("synthetic committed recovery bytes\\x00"), 1024)
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	if err != nil {
+		conn.Close(ctx)
+		t.Fatal(err)
+	}
+	for n := 0; n < 64; n++ {
+		if _, err := tx.Exec(ctx, "INSERT INTO resource_recovery VALUES($1,$2)", n, value); err != nil {
+			tx.Rollback(ctx)
+			conn.Close(ctx)
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		conn.Close(ctx)
+		t.Fatal(err)
+	}
+	// No checkpoint is requested after the acknowledged commit.
+	if err := syscall.Kill(-live.Process.Pid, syscall.SIGKILL); err != nil {
+		conn.Close(ctx)
+		t.Fatal(err)
+	}
+	<-done
+	conn.Close(ctx)
+	log, err := os.OpenFile(filepath.Join(filepath.Dir(s.Dir), "recovery-test.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+	cmd := exec.Command(s.cmd.Path, s.cmd.Args[1:]...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Stdout = log
+	cmd.Stderr = log
+	started := time.Now()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	live = cmd
+	done = make(chan struct{})
+	go func() { cmd.Wait(); close(done) }()
+	var recovered *pgx.Conn
+	for {
+		recovered, err = pgx.Connect(ctx, s.SuperDSN("postgres"))
+		if err == nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("recovery timed out", err)
+		case <-done:
+			t.Fatal("recovery server exited", err)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	defer recovered.Close(context.Background())
+	var count int
+	if err := recovered.QueryRow(ctx, "SELECT count(*) FROM resource_recovery WHERE v=$1", value).Scan(&count); err != nil || count != 64 {
+		t.Fatalf("acknowledged WAL lost after process crash: count=%d err=%v", count, err)
+	}
+	t.Logf("local process-crash replay verified %d rows after %s; not a power-loss or loaded-production recovery-time qualification", count, time.Since(started))
+}
