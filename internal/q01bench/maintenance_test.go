@@ -1,0 +1,45 @@
+package q01bench
+
+import (
+	"time"
+
+	"github.com/drost-ai/sentry/internal/retention"
+)
+
+// These are closely bracketed observations, not an atomic combination of
+// in-memory service counters and a database snapshot. Keep both retention
+// samples so a consumer cannot mistake their timing skew for lost metadata.
+// No evidence rows are scanned and this observer pins no journal history.
+type maintenancePoint struct {
+	Phase           string                       `json:"phase"`
+	At              time.Time                    `json:"at"`
+	RetentionBefore retention.Stats              `json:"retention_before"`
+	Metadata        retention.MetadataStats      `json:"metadata"`
+	RetentionAfter  retention.Stats              `json:"retention_after"`
+	Scheduling      retention.MetadataScheduling `json:"scheduling"`
+	JournalHead     uint64                       `json:"journal_head"`
+	JournalFloor    uint64                       `json:"journal_floor"`
+	JournalBytes    uint64                       `json:"journal_value_bytes"`
+	DatabaseBytes   int64                        `json:"database_bytes"`
+	ReadTime        time.Duration                `json:"read_time_ns"`
+}
+
+func (b *bench) maintenancePoint() (point maintenancePoint, err error) {
+	point.At = time.Now().UTC()
+	point.Phase = "measurement"
+	point.RetentionBefore = b.env.Platform.Retention.Stats()
+	point.Metadata, err = b.env.Platform.Metadata.Stats()
+	if err != nil {
+		return point, err
+	}
+	point.RetentionAfter = b.env.Platform.Retention.Stats()
+	point.Scheduling = b.env.Platform.Metadata.Scheduling()
+	journal, err := b.env.Store().JournalState()
+	if err != nil {
+		return point, err
+	}
+	point.JournalHead, point.JournalFloor, point.JournalBytes = journal.Head, journal.Floor, journal.ValueBytes
+	point.DatabaseBytes, err = b.dbSize()
+	point.ReadTime = time.Since(point.At)
+	return
+}

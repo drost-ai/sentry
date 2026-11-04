@@ -76,8 +76,9 @@ type phases struct {
 //	SENTRY_Q01_POST_READ   the bound in seconds on reading the journal
 //	                       back after the drain (default 300)
 type config struct {
-	Metadata         bool `json:"metadata_lifecycle"`
-	StreamAccounting bool `json:"stream_accounting"`
+	Metadata         bool          `json:"metadata_lifecycle"`
+	StreamAccounting bool          `json:"stream_accounting"`
+	Timeline         time.Duration `json:"maintenance_sample_interval_ns,omitempty"`
 	Load             load
 	Phases           phases
 }
@@ -153,6 +154,13 @@ func loadConfig() (config, error) {
 	}
 	if c.Metadata && needed > 600*time.Second {
 		return c, fmt.Errorf("metadata fixture window/drain/post bounds exceed its accounting horizon")
+	}
+	if raw := os.Getenv("SENTRY_Q01_TIMELINE_SECONDS"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > 60 || !c.Metadata {
+			return c, fmt.Errorf("SENTRY_Q01_TIMELINE_SECONDS requires metadata and an interval within1–60 seconds")
+		}
+		c.Timeline = time.Duration(n) * time.Second
 	}
 	c.Phases.Profile = min(c.Phases.Profile, c.Phases.Measure)
 	return c, nil

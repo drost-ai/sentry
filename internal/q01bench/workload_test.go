@@ -549,6 +549,8 @@ func (b *bench) run(cs caseSpec) {
 	s0 := b.snapshot()
 	ph["measure"] = s0.At
 	accountingCalls0, accountingTime0 := b.accountingCalls, b.accountingTime
+	var maintenance []maintenancePoint
+	nextMaintenance := s0.At
 	sampling := make(chan struct{})
 	sampled := make(chan map[string]any, 1)
 	go func() {
@@ -588,6 +590,15 @@ func (b *bench) run(cs caseSpec) {
 		if err := b.streamAccounting(); err != nil {
 			guard = "streaming accounting: " + err.Error()
 			break
+		}
+		if b.cfg.Timeline > 0 && !time.Now().Before(nextMaintenance) {
+			point, err := b.maintenancePoint()
+			if err != nil {
+				guard = "maintenance observation: " + err.Error()
+				break
+			}
+			maintenance = append(maintenance, point)
+			nextMaintenance = point.At.Add(b.cfg.Timeline)
 		}
 		wait := time.After(min(5*time.Second, time.Until(end)))
 		if cs.Burst > 0 {
@@ -705,6 +716,16 @@ func (b *bench) run(cs caseSpec) {
 	res["drain_seconds"] = ph["post"].Sub(ph["drain"]).Seconds()
 	res["accounting"] = acc
 	res["accounting_observer"] = map[string]any{"streaming": b.cfg.StreamAccounting, "poll_seconds": 5, "read_timeout_seconds": accountingReadTimeout.Seconds(), "calls_in_window": accountingCalls1 - accountingCalls0, "read_seconds_in_window": (accountingTime1 - accountingTime0).Seconds(), "pins_journal": false}
+	if b.cfg.Timeline > 0 {
+		point, err := b.maintenancePoint()
+		if err != nil {
+			abort("final maintenance observation: " + err.Error())
+		}
+		point.Phase = "post"
+		maintenance = append(maintenance, point)
+		res["maintenance_timeline"] = maintenance
+		res["maintenance_timeline_note"] = "observational counters bracketed around a metadata snapshot; no row scans or history pinning; final point after drain"
+	}
 	res["producer_history"] = b.stats()
 	res["snapshots"] = map[string]any{"start": s0, "end": s1}
 	storeResult := map[string]any{"commits": s1.Commits - s0.Commits, "backend_reads": s1.Reads - s0.Reads, "backend_writes": s1.Writes - s0.Writes,
