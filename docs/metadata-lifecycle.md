@@ -754,3 +754,12 @@ fragmented-hole, identity-scope and corruption regressions remain; horizons,
 receipt membership and protected-record rules are unchanged. The candidate and
 its measurements remain in the qualification history. The earlier validated
 read cache used during tombstone compaction is a separate mechanism and stays.
+
+### Blob retry hashes
+
+Current `ExpireDerived` removes each owned `blobsha/` retry hash in the same
+transaction as its blob metadata. The six-cycle fixture now checks that hashes
+exist before expiry and that none remain afterward on bbolt and PostgreSQL,
+while protected metadata references remain. Disabling that cleanup fails the
+regression. This verifies current-format paths; it does not authorize deleting
+orphan hashes left by historical formats whose ownership links are missing.

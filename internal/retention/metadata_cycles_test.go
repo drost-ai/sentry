@@ -59,6 +59,17 @@ func TestMetadataHistoryCycles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Current expiry must also retire the per-blob retry hash. This does not
+	// classify orphan hashes left by older binaries whose blob links are gone.
+	blobHashes := func() int {
+		n := 0
+		if err := e.st.View(func(tx *store.Tx) error {
+			return tx.ForEach("meta", "blobsha/", "", func(_ string, _ []byte) error { n++; return nil })
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
 	const cycles = 6
 	const perCycle = 128
 	protected := []string{}
@@ -66,6 +77,9 @@ func TestMetadataHistoryCycles(t *testing.T) {
 		ids := []string{}
 		for i := 0; i < perCycle; i++ {
 			ids = append(ids, e.commitInline("/metadata-cycle", []byte("cycle body")))
+		}
+		if n := blobHashes(); n != perCycle {
+			t.Fatalf("blob hash fixture was not exercised: %d rows", n)
 		}
 		// One deliberately retained reference per cycle. Every other record is
 		// unprotected. Use the same reference marker the real assessment writer uses.
@@ -109,6 +123,9 @@ func TestMetadataHistoryCycles(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
+		if n := blobHashes(); n != 0 {
+			t.Fatalf("expired bodies retained %d retry hashes", n)
+		}
 		logical := map[string]footprint{}
 		if err := e.st.Snapshot(ctx, func(_ *store.Tx, raw catalog.Tx, buckets []string) error {
 			for _, b := range buckets {
@@ -141,7 +158,7 @@ func TestMetadataHistoryCycles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		report := map[string]any{"cycle": cycle, "records_per_cycle": perCycle, "protected_records": len(protected), "backend": e.st.Catalog().Kind, "logical": logical, "physical_before_vacuum": physical}
+		report := map[string]any{"cycle": cycle, "records_per_cycle": perCycle, "protected_records": len(protected), "blob_retry_hash_rows": blobHashes(), "backend": e.st.Catalog().Kind, "logical": logical, "physical_before_vacuum": physical}
 		if pg != nil {
 			var wal string
 			var table, indexes, dead int64
