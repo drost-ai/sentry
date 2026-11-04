@@ -41,7 +41,7 @@
     {
       "file": "internal/action/executor.go",
       "function": "*Service.MarkUnacknowledged",
-      "line": 312,
+      "line": 314,
       "receiver": "s.store",
       "method": "Update",
       "domain": "authority_audit_and_coordination",
@@ -50,7 +50,7 @@
     {
       "file": "internal/action/executor.go",
       "function": "*Service.RecordVerification",
-      "line": 408,
+      "line": 410,
       "receiver": "s.store",
       "method": "Update",
       "domain": "authority_audit_and_coordination",
@@ -122,7 +122,7 @@
     {
       "file": "internal/action/service.go",
       "function": "*Service.Revoke",
-      "line": 1184,
+      "line": 1188,
       "receiver": "s.store",
       "method": "Update",
       "domain": "authority_audit_and_coordination",
@@ -131,7 +131,7 @@
     {
       "file": "internal/action/service.go",
       "function": "*Service.ExpireDue",
-      "line": 1255,
+      "line": 1259,
       "receiver": "s.store",
       "method": "Update",
       "domain": "authority_audit_and_coordination",

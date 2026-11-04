@@ -137,6 +137,8 @@ func (s *Service) Ack(exec contract.Principal, ack contract.ExecutorAck) (AckOut
 		return out, contract.Errorf(contract.ErrTargetOutOfScope, "executor is bound to another target")
 	}
 	err := s.store.Update(func(tx *store.Tx) error {
+		// A serialization retry must publish only the committed attempt.
+		out = AckOutcome{}
 		now := s.now()
 		var current setState
 		if _, err := tx.Get(bucketSets, exec.Target, &current); err != nil {

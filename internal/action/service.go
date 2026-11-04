@@ -591,6 +591,10 @@ func (s *Service) Create(p contract.Principal, req contract.ActionRequest) (cont
 	var denial *contract.APIError
 	ch := changed{}
 	err := s.store.Update(func(tx *store.Tx) error {
+		// Results and wakeups from an aborted attempt are not its outcome.
+		out = contract.Action{}
+		denial = nil
+		ch = changed{}
 		now := s.now()
 		digest := requestDigest(s.store, &req)
 		idemKey := p.PrincipalID + "\x00" + req.IdempotencyKey
