@@ -1,0 +1,18 @@
+{
+  "format": "drost.sentry.catalog-assurance.v1",
+  "baseline": "1a55639",
+  "status": "specification_in_progress",
+  "model_checked": false,
+  "inductive_safety_proved": false,
+  "implementation_formally_refined": false,
+  "concurrency_enabled": false,
+  "obligations": {
+    "O-RETRY": "open",
+    "O-CONFLICT": "open",
+    "O-JOURNAL": "open",
+    "O-EXTERNAL": "open",
+    "O-EXT-RESTORE": "open_provider_scope",
+    "O-ROUTING": "inventory_created",
+    "O-FAIRNESS": "open"
+  }
+}

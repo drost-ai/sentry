@@ -1,0 +1,1248 @@
+{
+  "format": "drost.sentry.catalog-write-inventory.v1",
+  "scope": "syntactic selector references in non-test internal/cmd Go; candidate lane is a review classification, not implemented routing",
+  "sites": [
+    {
+      "file": "internal/action/executor.go",
+      "function": "*Service.NotePoll",
+      "line": 34,
+      "receiver": "s.store",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/action/executor.go",
+      "function": "*Service.Rebase",
+      "line": 52,
+      "receiver": "s.store",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/action/executor.go",
+      "function": "*Service.Dispatch",
+      "line": 73,
+      "receiver": "s.store",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/action/executor.go",
+      "function": "*Service.Ack",
+      "line": 139,
+      "receiver": "s.store",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/action/executor.go",
+      "function": "*Service.MarkUnacknowledged",
+      "line": 312,
+      "receiver": "s.store",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/action/executor.go",
+      "function": "*Service.RecordVerification",
+      "line": 408,
+      "receiver": "s.store",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/action/policyset.go",
+      "function": "*Service.revalidateTarget",
+      "line": 315,
+      "receiver": "s.store",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/action/policyset.go",
+      "function": "*Service.PolicySet",
+      "line": 386,
+      "receiver": "s.store",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/action/policyset.go",
+      "function": "*Service.setFlags",
+      "line": 441,
+      "receiver": "s.store",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/action/policyset.go",
+      "function": "*Service.RevokeControls",
+      "line": 478,
+      "receiver": "s.store",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/action/policyset.go",
+      "function": "*Service.RestorePolicySet",
+      "line": 513,
+      "receiver": "s.store",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/action/service.go",
+      "function": "*Service.Preview",
+      "line": 365,
+      "receiver": "s.store",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/action/service.go",
+      "function": "*Service.Create",
+      "line": 593,
+      "receiver": "s.store",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/action/service.go",
+      "function": "*Service.Revoke",
+      "line": 1184,
+      "receiver": "s.store",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/action/service.go",
+      "function": "*Service.ExpireDue",
+      "line": 1255,
+      "receiver": "s.store",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/action/upgrade.go",
+      "function": "*Service.UpgradeCatalog",
+      "line": 70,
+      "receiver": "s.store",
+      "method": "Update",
+      "domain": "exclusive_lifecycle",
+      "candidate_lane": "exclusive_startup_or_offline"
+    },
+    {
+      "file": "internal/api/backup.go",
+      "function": "*Server.RegisterBackup",
+      "line": 20,
+      "receiver": "s.opts.Store",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/api/custody.go",
+      "function": "*Server.auditFailure",
+      "line": 191,
+      "receiver": "s.opts.Store",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/api/evidence.go",
+      "function": "*Server.rawGrant",
+      "line": 163,
+      "receiver": "s.opts.Store",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/api/evidence.go",
+      "function": "*Server.rawGrant",
+      "line": 186,
+      "receiver": "s.opts.Store",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/api/evidence.go",
+      "function": "*Server.submitAssessment",
+      "line": 495,
+      "receiver": "s.opts.Store",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/api/identity.go",
+      "function": "*Server.registerAdmin",
+      "line": 172,
+      "receiver": "s.opts.Store",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/api/identity.go",
+      "function": "*Server.registerAdmin",
+      "line": 205,
+      "receiver": "s.opts.Store",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/api/operator_restoration.go",
+      "function": "*Server.registerOperatorRestorations",
+      "line": 65,
+      "receiver": "s.opts.Store",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/api/restoration.go",
+      "function": "*Server.registerRestorations",
+      "line": 56,
+      "receiver": "s.opts.Store",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/api/restoration.go",
+      "function": "*Server.registerRestorations",
+      "line": 149,
+      "receiver": "s.opts.Store",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/api/restoration.go",
+      "function": "*Server.registerRestorations",
+      "line": 190,
+      "receiver": "s.opts.Store",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/api/restoration.go",
+      "function": "*Server.registerRestorations",
+      "line": 221,
+      "receiver": "s.opts.Store",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/api/sensor.go",
+      "function": "*Server.accessSensor",
+      "line": 149,
+      "receiver": "s.opts.Store",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/api/sensor.go",
+      "function": "*Server.accessSensor",
+      "line": 172,
+      "receiver": "s.opts.Store",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/api/sensor.go",
+      "function": "*Server.registerSensorSource",
+      "line": 221,
+      "receiver": "s.opts.Store",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/api/sensor.go",
+      "function": "*Server.retireSensorSource",
+      "line": 272,
+      "receiver": "s.opts.Store",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/api/sensor_enroll.go",
+      "function": "*Server.putSensorEnrollment",
+      "line": 28,
+      "receiver": "s.opts.Store",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/api/sensor_enroll.go",
+      "function": "*Server.deleteSensorEnrollment",
+      "line": 61,
+      "receiver": "s.opts.Store",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/api/sensor_enroll.go",
+      "function": "*Server.enrollSensor",
+      "line": 121,
+      "receiver": "s.opts.Store",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/api/server.go",
+      "function": "*Server.audit",
+      "line": 249,
+      "receiver": "s.opts.Store",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/archive/archive.go",
+      "function": "IndexPending",
+      "line": 237,
+      "receiver": "st",
+      "method": "Update",
+      "domain": "maintenance_and_external_custody",
+      "candidate_lane": "retention"
+    },
+    {
+      "file": "internal/archive/archive.go",
+      "function": "*Archiver.Step",
+      "line": 492,
+      "receiver": "a.st",
+      "method": "Update",
+      "domain": "maintenance_and_external_custody",
+      "candidate_lane": "retention"
+    },
+    {
+      "file": "internal/archive/archive.go",
+      "function": "*Archiver.retrySegment",
+      "line": 575,
+      "receiver": "a.st",
+      "method": "Update",
+      "domain": "maintenance_and_external_custody",
+      "candidate_lane": "retention"
+    },
+    {
+      "file": "internal/archive/archive.go",
+      "function": "*Archiver.claim",
+      "line": 591,
+      "receiver": "a.st",
+      "method": "Update",
+      "domain": "maintenance_and_external_custody",
+      "candidate_lane": "retention"
+    },
+    {
+      "file": "internal/archive/archive.go",
+      "function": "*Archiver.putSegmentChecking",
+      "line": 632,
+      "receiver": "a.st",
+      "method": "Update",
+      "domain": "maintenance_and_external_custody",
+      "candidate_lane": "retention"
+    },
+    {
+      "file": "internal/archive/archive.go",
+      "function": "*Archiver.putSegment",
+      "line": 646,
+      "receiver": "a.st",
+      "method": "Update",
+      "domain": "maintenance_and_external_custody",
+      "candidate_lane": "retention"
+    },
+    {
+      "file": "internal/archive/archive.go",
+      "function": "*Archiver.advance",
+      "line": 687,
+      "receiver": "a.st",
+      "method": "Update",
+      "domain": "maintenance_and_external_custody",
+      "candidate_lane": "retention"
+    },
+    {
+      "file": "internal/archive/archive.go",
+      "function": "*Archiver.conflict",
+      "line": 1014,
+      "receiver": "a.st",
+      "method": "Update",
+      "domain": "maintenance_and_external_custody",
+      "candidate_lane": "retention"
+    },
+    {
+      "file": "internal/archive/archive.go",
+      "function": "*Archiver.commit",
+      "line": 1123,
+      "receiver": "a.st",
+      "method": "Update",
+      "domain": "maintenance_and_external_custody",
+      "candidate_lane": "retention"
+    },
+    {
+      "file": "internal/archive/archive.go",
+      "function": "*Archiver.Recover",
+      "line": 1325,
+      "receiver": "a.st",
+      "method": "Update",
+      "domain": "maintenance_and_external_custody",
+      "candidate_lane": "retention"
+    },
+    {
+      "file": "internal/archive/cold.go",
+      "function": "*Cold.queueReconcile",
+      "line": 240,
+      "receiver": "c.st",
+      "method": "Update",
+      "domain": "maintenance_and_external_custody",
+      "candidate_lane": "retention"
+    },
+    {
+      "file": "internal/archive/custody.go",
+      "function": "*Archiver.Reconcile",
+      "line": 93,
+      "receiver": "a.st",
+      "method": "Update",
+      "domain": "maintenance_and_external_custody",
+      "candidate_lane": "retention"
+    },
+    {
+      "file": "internal/archive/custody.go",
+      "function": "*Archiver.Evict",
+      "line": 261,
+      "receiver": "a.st",
+      "method": "Update",
+      "domain": "maintenance_and_external_custody",
+      "candidate_lane": "retention"
+    },
+    {
+      "file": "internal/auth/auth.go",
+      "function": "*Service.BootstrapAdmin",
+      "line": 73,
+      "receiver": "a.s",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/auth/auth.go",
+      "function": "*Service.CreatePrincipal",
+      "line": 185,
+      "receiver": "a.s",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/auth/auth.go",
+      "function": "*Service.RotatePrincipal",
+      "line": 238,
+      "receiver": "a.s",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/auth/auth.go",
+      "function": "*Service.RevokePrincipal",
+      "line": 323,
+      "receiver": "a.s",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/auth/auth.go",
+      "function": "*Service.CreateGrant",
+      "line": 388,
+      "receiver": "a.s",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/auth/auth.go",
+      "function": "*Service.ReviseGrant",
+      "line": 417,
+      "receiver": "a.s",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/auth/auth.go",
+      "function": "*Service.RevokeGrant",
+      "line": 461,
+      "receiver": "a.s",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/catalog/boltcat/boltcat.go",
+      "function": "*Backend.Update",
+      "line": 91,
+      "receiver": "b.db",
+      "method": "Update",
+      "domain": "catalog_adapter",
+      "candidate_lane": "backend"
+    },
+    {
+      "file": "internal/catalog/boltcat/boltcat.go",
+      "function": "*Backend.Update",
+      "line": 102,
+      "receiver": "b.db",
+      "method": "Update",
+      "domain": "catalog_adapter",
+      "candidate_lane": "backend"
+    },
+    {
+      "file": "internal/catalog/catalogtest/catalogtest.go",
+      "function": "put",
+      "line": 44,
+      "receiver": "b",
+      "method": "Update",
+      "domain": "backend_conformance_fixture",
+      "candidate_lane": "test_only"
+    },
+    {
+      "file": "internal/catalog/catalogtest/catalogtest.go",
+      "function": "pointOperations",
+      "line": 81,
+      "receiver": "b",
+      "method": "Update",
+      "domain": "backend_conformance_fixture",
+      "candidate_lane": "test_only"
+    },
+    {
+      "file": "internal/catalog/catalogtest/catalogtest.go",
+      "function": "pointOperations",
+      "line": 87,
+      "receiver": "b",
+      "method": "Update",
+      "domain": "backend_conformance_fixture",
+      "candidate_lane": "test_only"
+    },
+    {
+      "file": "internal/catalog/catalogtest/catalogtest.go",
+      "function": "rollbackOnError",
+      "line": 108,
+      "receiver": "b",
+      "method": "Update",
+      "domain": "backend_conformance_fixture",
+      "candidate_lane": "test_only"
+    },
+    {
+      "file": "internal/catalog/catalogtest/catalogtest.go",
+      "function": "orderedScans",
+      "line": 158,
+      "receiver": "b",
+      "method": "Update",
+      "domain": "backend_conformance_fixture",
+      "candidate_lane": "test_only"
+    },
+    {
+      "file": "internal/catalog/catalogtest/catalogtest.go",
+      "function": "scanReads",
+      "line": 217,
+      "receiver": "b",
+      "method": "Update",
+      "domain": "backend_conformance_fixture",
+      "candidate_lane": "test_only"
+    },
+    {
+      "file": "internal/catalog/catalogtest/catalogtest.go",
+      "function": "counters",
+      "line": 259,
+      "receiver": "b",
+      "method": "Update",
+      "domain": "backend_conformance_fixture",
+      "candidate_lane": "test_only"
+    },
+    {
+      "file": "internal/catalog/catalogtest/catalogtest.go",
+      "function": "counters",
+      "line": 267,
+      "receiver": "b",
+      "method": "Update",
+      "domain": "backend_conformance_fixture",
+      "candidate_lane": "test_only"
+    },
+    {
+      "file": "internal/catalog/catalogtest/catalogtest.go",
+      "function": "readOnly",
+      "line": 309,
+      "receiver": "b",
+      "method": "Update",
+      "domain": "backend_conformance_fixture",
+      "candidate_lane": "test_only"
+    },
+    {
+      "file": "internal/catalog/catalogtest/catalogtest.go",
+      "function": "snapshotIsolation",
+      "line": 326,
+      "receiver": "b",
+      "method": "Update",
+      "domain": "backend_conformance_fixture",
+      "candidate_lane": "test_only"
+    },
+    {
+      "file": "internal/catalog/catalogtest/catalogtest.go",
+      "function": "snapshotIsolation",
+      "line": 332,
+      "receiver": "b",
+      "method": "Update",
+      "domain": "backend_conformance_fixture",
+      "candidate_lane": "test_only"
+    },
+    {
+      "file": "internal/catalog/catalogtest/catalogtest.go",
+      "function": "concurrentIncrements",
+      "line": 392,
+      "receiver": "b",
+      "method": "Update",
+      "domain": "backend_conformance_fixture",
+      "candidate_lane": "test_only"
+    },
+    {
+      "file": "internal/catalog/catalogtest/catalogtest.go",
+      "function": "cancelled",
+      "line": 453,
+      "receiver": "b",
+      "method": "Update",
+      "domain": "backend_conformance_fixture",
+      "candidate_lane": "test_only"
+    },
+    {
+      "file": "internal/catalog/catalogtest/catalogtest.go",
+      "function": "cancelled",
+      "line": 461,
+      "receiver": "b",
+      "method": "Update",
+      "domain": "backend_conformance_fixture",
+      "candidate_lane": "test_only"
+    },
+    {
+      "file": "internal/catalog/catalogtest/catalogtest.go",
+      "function": "reopen",
+      "line": 477,
+      "receiver": "b",
+      "method": "Update",
+      "domain": "backend_conformance_fixture",
+      "candidate_lane": "test_only"
+    },
+    {
+      "file": "internal/catalog/pgcat/pgcat.go",
+      "function": "*Backend.Truncate",
+      "line": 599,
+      "receiver": "b",
+      "method": "Update",
+      "domain": "catalog_adapter",
+      "candidate_lane": "backend"
+    },
+    {
+      "file": "internal/detect/engine.go",
+      "function": "*Detector.ProcessAvailable",
+      "line": 234,
+      "receiver": "d.store",
+      "method": "Update",
+      "domain": "detection_and_checkpoints",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/detect/engine.go",
+      "function": "*Detector.ProcessAvailable",
+      "line": 329,
+      "receiver": "d.store",
+      "method": "UpdateGrouped",
+      "domain": "detection_and_checkpoints",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/gateway/spool/live.go",
+      "function": "*Spool.deleteLive",
+      "line": 408,
+      "receiver": "s.db",
+      "method": "Update",
+      "domain": "separate_component_spool",
+      "candidate_lane": "outside_platform_catalog"
+    },
+    {
+      "file": "internal/gateway/spool/live.go",
+      "function": "*Spool.recoverLive",
+      "line": 463,
+      "receiver": "s.db",
+      "method": "Update",
+      "domain": "separate_component_spool",
+      "candidate_lane": "outside_platform_catalog"
+    },
+    {
+      "file": "internal/gateway/spool/settlement.go",
+      "function": "*Spool.history",
+      "line": 40,
+      "receiver": "s.db",
+      "method": "Update",
+      "domain": "separate_component_spool",
+      "candidate_lane": "outside_platform_catalog"
+    },
+    {
+      "file": "internal/gateway/spool/spool.go",
+      "function": "*Spool.initMeta",
+      "line": 198,
+      "receiver": "s.db",
+      "method": "Update",
+      "domain": "separate_component_spool",
+      "candidate_lane": "outside_platform_catalog"
+    },
+    {
+      "file": "internal/gateway/spool/spool.go",
+      "function": "*Spool.sealBatch",
+      "line": 715,
+      "receiver": "s.db",
+      "method": "Update",
+      "domain": "separate_component_spool",
+      "candidate_lane": "outside_platform_catalog"
+    },
+    {
+      "file": "internal/gateway/spool/spool.go",
+      "function": "*Spool.MarkDeliveredMany",
+      "line": 906,
+      "receiver": "s.db",
+      "method": "Update",
+      "domain": "separate_component_spool",
+      "candidate_lane": "outside_platform_catalog"
+    },
+    {
+      "file": "internal/gateway/spool/spool.go",
+      "function": "*Spool.MarkDelivered",
+      "line": 940,
+      "receiver": "s.db",
+      "method": "Update",
+      "domain": "separate_component_spool",
+      "candidate_lane": "outside_platform_catalog"
+    },
+    {
+      "file": "internal/gateway/spool/spool.go",
+      "function": "*Spool.MarkRejected",
+      "line": 964,
+      "receiver": "s.db",
+      "method": "Update",
+      "domain": "separate_component_spool",
+      "candidate_lane": "outside_platform_catalog"
+    },
+    {
+      "file": "internal/migrate/backup.go",
+      "function": "copyTx",
+      "line": 148,
+      "receiver": "dst",
+      "method": "Update",
+      "domain": "exclusive_lifecycle",
+      "candidate_lane": "exclusive_startup_or_offline"
+    },
+    {
+      "file": "internal/migrate/migrate.go",
+      "function": "copyCatalog",
+      "line": 171,
+      "receiver": "dst",
+      "method": "Update",
+      "domain": "exclusive_lifecycle",
+      "candidate_lane": "exclusive_startup_or_offline"
+    },
+    {
+      "file": "internal/migrate/plan.go",
+      "function": "Wipe",
+      "line": 111,
+      "receiver": "b",
+      "method": "Update",
+      "domain": "exclusive_lifecycle",
+      "candidate_lane": "exclusive_startup_or_offline"
+    },
+    {
+      "file": "internal/migrate/plan.go",
+      "function": "claimNewBlobDir",
+      "line": 273,
+      "receiver": "b",
+      "method": "Update",
+      "domain": "exclusive_lifecycle",
+      "candidate_lane": "exclusive_startup_or_offline"
+    },
+    {
+      "file": "internal/platform/recovery.go",
+      "function": "Restore",
+      "line": 328,
+      "receiver": "st",
+      "method": "Update",
+      "domain": "exclusive_lifecycle",
+      "candidate_lane": "exclusive_startup_or_offline"
+    },
+    {
+      "file": "internal/preserve/preserve.go",
+      "function": "*Service.Create",
+      "line": 140,
+      "receiver": "s.st",
+      "method": "Update",
+      "domain": "preservation",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/preserve/preserve.go",
+      "function": "*Service.Handle",
+      "line": 339,
+      "receiver": "s.st",
+      "method": "Update",
+      "domain": "preservation",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/preserve/preserve.go",
+      "function": "*Service.seal",
+      "line": 441,
+      "receiver": "s.st",
+      "method": "Update",
+      "domain": "preservation",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/preserve/preserve.go",
+      "function": "*Service.recordOutcomes",
+      "line": 532,
+      "receiver": "s.st",
+      "method": "Update",
+      "domain": "preservation",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/preserve/preserve.go",
+      "function": "*Service.upload",
+      "line": 564,
+      "receiver": "s.st",
+      "method": "Update",
+      "domain": "preservation",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/preserve/preserve.go",
+      "function": "*Service.abandon",
+      "line": 579,
+      "receiver": "s.st",
+      "method": "Update",
+      "domain": "preservation",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/preserve/preserve.go",
+      "function": "*Service.commit",
+      "line": 637,
+      "receiver": "s.st",
+      "method": "Update",
+      "domain": "preservation",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/preserve/preserve.go",
+      "function": "*Service.finalize",
+      "line": 723,
+      "receiver": "s.st",
+      "method": "Update",
+      "domain": "preservation",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/retention/metadata.go",
+      "function": "*Metadata.Step",
+      "line": 121,
+      "receiver": "m.st",
+      "method": "UpdateCost",
+      "domain": "maintenance_and_external_custody",
+      "candidate_lane": "retention"
+    },
+    {
+      "file": "internal/retention/retention.go",
+      "function": "*Service.update",
+      "line": 196,
+      "receiver": "s.st",
+      "method": "UpdateCost",
+      "domain": "maintenance_and_external_custody",
+      "candidate_lane": "retention"
+    },
+    {
+      "file": "internal/retention/retention.go",
+      "function": "*Service.Plan",
+      "line": 350,
+      "receiver": "s.st",
+      "method": "Update",
+      "domain": "maintenance_and_external_custody",
+      "candidate_lane": "retention"
+    },
+    {
+      "file": "internal/retention/retention.go",
+      "function": "*Service.Apply",
+      "line": 458,
+      "receiver": "s.st",
+      "method": "Update",
+      "domain": "maintenance_and_external_custody",
+      "candidate_lane": "retention"
+    },
+    {
+      "file": "internal/retention/retention.go",
+      "function": "*Service.PlaceHold",
+      "line": 679,
+      "receiver": "s.st",
+      "method": "Update",
+      "domain": "maintenance_and_external_custody",
+      "candidate_lane": "retention"
+    },
+    {
+      "file": "internal/retention/retention.go",
+      "function": "*Service.ReleaseHold",
+      "line": 762,
+      "receiver": "s.st",
+      "method": "Update",
+      "domain": "maintenance_and_external_custody",
+      "candidate_lane": "retention"
+    },
+    {
+      "file": "internal/retention/retention.go",
+      "function": "*Service.Handle",
+      "line": 812,
+      "receiver": "s",
+      "method": "update",
+      "domain": "maintenance_and_external_custody",
+      "candidate_lane": "retention"
+    },
+    {
+      "file": "internal/retention/retention.go",
+      "function": "*Service.Handle",
+      "line": 827,
+      "receiver": "s",
+      "method": "update",
+      "domain": "maintenance_and_external_custody",
+      "candidate_lane": "retention"
+    },
+    {
+      "file": "internal/retention/retention.go",
+      "function": "*Service.planPhase",
+      "line": 1094,
+      "receiver": "s",
+      "method": "update",
+      "domain": "maintenance_and_external_custody",
+      "candidate_lane": "retention"
+    },
+    {
+      "file": "internal/retention/retention.go",
+      "function": "*Service.revisitDeferred",
+      "line": 1271,
+      "receiver": "s",
+      "method": "update",
+      "domain": "maintenance_and_external_custody",
+      "candidate_lane": "retention"
+    },
+    {
+      "file": "internal/retention/retention.go",
+      "function": "*Service.dispatchRaw",
+      "line": 1428,
+      "receiver": "s",
+      "method": "update",
+      "domain": "maintenance_and_external_custody",
+      "candidate_lane": "retention"
+    },
+    {
+      "file": "internal/retention/retention.go",
+      "function": "*Service.dispatchRaw",
+      "line": 1479,
+      "receiver": "s",
+      "method": "update",
+      "domain": "maintenance_and_external_custody",
+      "candidate_lane": "retention"
+    },
+    {
+      "file": "internal/retention/retention.go",
+      "function": "*Service.dispatchDerived",
+      "line": 1635,
+      "receiver": "s",
+      "method": "update",
+      "domain": "maintenance_and_external_custody",
+      "candidate_lane": "retention"
+    },
+    {
+      "file": "internal/retention/retention.go",
+      "function": "*Service.segment",
+      "line": 1695,
+      "receiver": "s",
+      "method": "update",
+      "domain": "maintenance_and_external_custody",
+      "candidate_lane": "retention"
+    },
+    {
+      "file": "internal/retention/retention.go",
+      "function": "*Service.segment",
+      "line": 1777,
+      "receiver": "s",
+      "method": "update",
+      "domain": "maintenance_and_external_custody",
+      "candidate_lane": "retention"
+    },
+    {
+      "file": "internal/sensor/spool/settlement.go",
+      "function": "*Spool.history",
+      "line": 22,
+      "receiver": "s.db",
+      "method": "Update",
+      "domain": "separate_component_spool",
+      "candidate_lane": "outside_platform_catalog"
+    },
+    {
+      "file": "internal/sensor/spool/spool.go",
+      "function": "Open",
+      "line": 173,
+      "receiver": "db",
+      "method": "Update",
+      "domain": "separate_component_spool",
+      "candidate_lane": "outside_platform_catalog"
+    },
+    {
+      "file": "internal/sensor/spool/spool.go",
+      "function": "*Spool.CommitChanges",
+      "line": 668,
+      "receiver": "s.db",
+      "method": "Update",
+      "domain": "separate_component_spool",
+      "candidate_lane": "outside_platform_catalog"
+    },
+    {
+      "file": "internal/sensor/spool/spool.go",
+      "function": "*Spool.remove",
+      "line": 822,
+      "receiver": "s.db",
+      "method": "Update",
+      "domain": "separate_component_spool",
+      "candidate_lane": "outside_platform_catalog"
+    },
+    {
+      "file": "internal/store/cold.go",
+      "function": "*Store.EvictLocal",
+      "line": 191,
+      "receiver": "s",
+      "method": "Update",
+      "domain": "maintenance_and_external_custody",
+      "candidate_lane": "retention"
+    },
+    {
+      "file": "internal/store/evidence.go",
+      "function": "*Store.RegisterEpoch",
+      "line": 117,
+      "receiver": "s",
+      "method": "Update",
+      "domain": "ingest_identity_and_replay",
+      "candidate_lane": "ingest"
+    },
+    {
+      "file": "internal/store/evidence.go",
+      "function": "*Store.StageBlob",
+      "line": 255,
+      "receiver": "s",
+      "method": "UpdateGrouped",
+      "domain": "ingest_identity_and_replay",
+      "candidate_lane": "ingest"
+    },
+    {
+      "file": "internal/store/evidence.go",
+      "function": "*Store.CommitRecords",
+      "line": 387,
+      "receiver": "s",
+      "method": "UpdateGrouped",
+      "domain": "ingest_identity_and_replay",
+      "candidate_lane": "ingest"
+    },
+    {
+      "file": "internal/store/group.go",
+      "function": "*Store.commitGroup",
+      "line": 133,
+      "receiver": "s",
+      "method": "updateClass",
+      "domain": "transaction_dispatch",
+      "candidate_lane": "dispatch"
+    },
+    {
+      "file": "internal/store/layout.go",
+      "function": "*Store.MigrateRecordLayoutStep",
+      "line": 253,
+      "receiver": "s",
+      "method": "UpdateCost",
+      "domain": "maintenance_and_external_custody",
+      "candidate_lane": "retention"
+    },
+    {
+      "file": "internal/store/replay.go",
+      "function": "*Store.Settle",
+      "line": 122,
+      "receiver": "s",
+      "method": "Update",
+      "domain": "ingest_identity_and_replay",
+      "candidate_lane": "ingest"
+    },
+    {
+      "file": "internal/store/sensor.go",
+      "function": "*Store.CommitSensorRecords",
+      "line": 273,
+      "receiver": "s",
+      "method": "UpdateGrouped",
+      "domain": "ingest_identity_and_replay",
+      "candidate_lane": "ingest"
+    },
+    {
+      "file": "internal/store/stage.go",
+      "function": "*Store.StageBlobs",
+      "line": 267,
+      "receiver": "s",
+      "method": "UpdateGrouped",
+      "domain": "ingest_identity_and_replay",
+      "candidate_lane": "ingest"
+    },
+    {
+      "file": "internal/store/store.go",
+      "function": "*Store.initMeta",
+      "line": 233,
+      "receiver": "s",
+      "method": "update",
+      "domain": "transaction_dispatch",
+      "candidate_lane": "dispatch"
+    },
+    {
+      "file": "internal/store/store.go",
+      "function": "*Store.claimBlobDir",
+      "line": 465,
+      "receiver": "s",
+      "method": "update",
+      "domain": "transaction_dispatch",
+      "candidate_lane": "dispatch"
+    },
+    {
+      "file": "internal/store/store.go",
+      "function": "*Store.Update",
+      "line": 541,
+      "receiver": "s",
+      "method": "update",
+      "domain": "transaction_dispatch",
+      "candidate_lane": "dispatch"
+    },
+    {
+      "file": "internal/store/store.go",
+      "function": "*Store.UpdateCost",
+      "line": 556,
+      "receiver": "s",
+      "method": "updateCost",
+      "domain": "transaction_dispatch",
+      "candidate_lane": "dispatch"
+    },
+    {
+      "file": "internal/store/store.go",
+      "function": "*Store.update",
+      "line": 560,
+      "receiver": "s",
+      "method": "updateCost",
+      "domain": "transaction_dispatch",
+      "candidate_lane": "dispatch"
+    },
+    {
+      "file": "internal/store/store.go",
+      "function": "*Store.updateCost",
+      "line": 569,
+      "receiver": "s",
+      "method": "updateAs",
+      "domain": "transaction_dispatch",
+      "candidate_lane": "dispatch"
+    },
+    {
+      "file": "internal/store/store.go",
+      "function": "*Store.updateClass",
+      "line": 575,
+      "receiver": "s",
+      "method": "updateAs",
+      "domain": "transaction_dispatch",
+      "candidate_lane": "dispatch"
+    },
+    {
+      "file": "internal/store/store.go",
+      "function": "*Store.updateAs",
+      "line": 614,
+      "receiver": "s.db",
+      "method": "Update",
+      "domain": "transaction_dispatch",
+      "candidate_lane": "dispatch"
+    },
+    {
+      "file": "internal/store/store.go",
+      "function": "*Store.updateAs",
+      "line": 616,
+      "receiver": "s.db",
+      "method": "Update",
+      "domain": "transaction_dispatch",
+      "candidate_lane": "dispatch"
+    },
+    {
+      "file": "internal/work/runner.go",
+      "function": "*Runner.drain",
+      "line": 131,
+      "receiver": "r.Store",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/work/work.go",
+      "function": "Acquire",
+      "line": 287,
+      "receiver": "st",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/work/work.go",
+      "function": "Takeover",
+      "line": 313,
+      "receiver": "st",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    },
+    {
+      "file": "internal/work/work.go",
+      "function": "Renew",
+      "line": 327,
+      "receiver": "st",
+      "method": "Update",
+      "domain": "authority_audit_and_coordination",
+      "candidate_lane": "control"
+    }
+  ]
+}

@@ -35,3 +35,6 @@ __pycache__/
 
 # Go test binaries (go test -c)
 *.test
+
+# Local proof-manager cache; formal runners use isolated output directories.
+/.tlacache/
