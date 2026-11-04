@@ -247,7 +247,14 @@ var ErrCursorAhead = errors.New("journal position is beyond the head")
 // keep, scanning at most scanLimit events. It returns the sequence of the
 // last scanned event so callers can advance past filtered-out events.
 func (s *Store) ReadEvents(after uint64, limit, scanLimit int, keep func(*contract.Event) bool) (events []contract.Event, lastScanned, head, floor uint64, err error) {
-	err = s.view(func(tx *Tx) error {
+	return s.ReadEventsContext(context.Background(), after, limit, scanLimit, keep)
+}
+
+// ReadEventsContext carries the caller's cancellation through database reads
+// and checks it between events. It has the same snapshot/floor semantics as
+// ReadEvents. Results accompanied by an error must not advance a consumer.
+func (s *Store) ReadEventsContext(ctx context.Context, after uint64, limit, scanLimit int, keep func(*contract.Event) bool) (events []contract.Event, lastScanned, head, floor uint64, err error) {
+	err = s.viewContext(ctx, func(tx *Tx) error {
 		events = nil
 		head, floor = tx.Head()
 		lastScanned = after
@@ -259,6 +266,9 @@ func (s *Store) ReadEvents(after uint64, limit, scanLimit int, keep func(*contra
 		}
 		scanned := 0
 		return tx.forEachFrom(bucketJournal, "", seqKey(after+1), func(_ string, v []byte) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			var e contract.Event
 			if err := json.Unmarshal(v, &e); err != nil {
 				return err

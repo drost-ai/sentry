@@ -764,15 +764,23 @@ func (s *Store) View(fn func(*Tx) error) error {
 	return s.view(fn)
 }
 
-func (s *Store) view(fn func(*Tx) error) error {
+func (s *Store) view(fn func(*Tx) error) error { return s.viewContext(context.Background(), fn) }
+
+func (s *Store) viewContext(ctx context.Context, fn func(*Tx) error) error {
 	s.views.Add(1)
-	return s.db.View(context.Background(), func(btx catalog.Tx) error {
+	return s.db.View(ctx, func(btx catalog.Tx) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		t := newTx(s, btx)
 		err := fn(t)
 		if t.err != nil {
 			return t.err
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		return ctx.Err()
 	})
 }
 
