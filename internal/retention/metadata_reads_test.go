@@ -2,6 +2,8 @@ package retention_test
 
 import (
 	"fmt"
+	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/store"
 	"testing"
 	"time"
 
@@ -54,5 +56,66 @@ func TestMetadataCompactionBatchesPointReads(t *testing.T) {
 	}
 	if e.dsn != "" && reads > 120 {
 		t.Fatalf("point reads still dominate a bounded cleanup batch: %d", reads)
+	}
+}
+
+// Alternating protected sequences force one range per retained member. The
+// receipt must keep every hole, while ordered insertions reuse proven gaps.
+func TestReceiptInsertionReusesProvenEmptyIndexGaps(t *testing.T) {
+	e := newEnv(t)
+	const count = 128
+	var protected []string
+	for i := 0; i < count; i++ {
+		id := e.commitInline(fmt.Sprintf("/fragmented-history/%d", i), []byte("body"))
+		if i%2 == 0 {
+			protected = append(protected, id)
+		}
+	}
+	if err := e.st.Update(func(tx *store.Tx) error {
+		return tx.ProtectEvidence("assessment", contract.NewID("as"), e.binding.Target, protected)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.archiveAll()
+	e.apply(e.spec(time.Hour, time.Hour))
+	e.advance(2 * time.Hour)
+	e.run()
+	settleAll(t, e)
+	m := metadataService(t, e, 60)
+	metadataSteps(t, m, 6)
+	e.advance(61 * time.Second)
+	before := e.st.BackendReads()
+	var stats retention.MetadataStats
+	for i := 0; i < 24; i++ {
+		stats = metadataSteps(t, m, 1)
+		if stats.CompactedOutcomes == count {
+			break
+		}
+	}
+	reads := e.st.BackendReads() - before
+	if stats.CompactedOutcomes != count || stats.Tombstones != 0 {
+		t.Fatalf("omitted history: %+v", stats)
+	}
+	t.Logf("%d fragmented outcomes, %d backend reads", stats.CompactedOutcomes, reads)
+	// Total cleanup reads vary with adaptive batching under load. The fixed
+	// boundary-read assertion lives in TestReceiptInsertionCacheRechecksItsBoundaries.
+	var rawMembers, derivedMembers uint64
+	for _, r := range receipts(t, e) {
+		for _, run := range r.Runs {
+			if run.From != run.To || run.From%2 != 0 {
+				t.Fatalf("receipt crossed a protected hole: %+v", run)
+			}
+		}
+		if r.Phase == retention.KindRaw {
+			rawMembers += r.Members
+		} else {
+			derivedMembers += r.Members
+		}
+	}
+	if rawMembers != count/2 || derivedMembers != count/2 {
+		t.Fatalf("membership lost: %d/%d", rawMembers, derivedMembers)
+	}
+	if err := e.st.View(retention.CheckMetadata); err != nil {
+		t.Fatal(err)
 	}
 }

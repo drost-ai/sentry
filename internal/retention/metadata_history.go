@@ -127,11 +127,28 @@ func (c *doneMembers) lookup(id contract.EvidenceIdentity, phase string) (*contr
 	return member.receipt, nil
 }
 
-func checkRangeInsert(tx *store.Tx, r contract.DeletionReceipt, run contract.SequenceRun) error {
+// rangeInserter belongs to one writeReceipts call. Its sorted insertions are
+// the only changes to this index during that call, inside the same transaction.
+// The predecessor/successor checks prove an empty interval; later increasing
+// runs within that interval cannot overlap either existing or earlier inserted
+// membership. A different scope, backwards run or reached successor rechecks.
+// Never reuse it across transactions or unrelated index mutations.
+type rangeInserter struct {
+	prefix  string
+	through uint64
+	next    string // first existing successor, or empty when none exists
+	ready   bool
+}
+
+func (c *rangeInserter) check(tx *store.Tx, r contract.DeletionReceipt, run contract.SequenceRun) error {
 	if r.Outcome != contract.IntentDone {
 		return nil
 	}
 	prefix := receiptPrefix(r)
+	if c.ready && c.prefix == prefix && run.From > c.through && (c.next == "" || prefix+fmt.Sprintf("%016x", run.To)+"\xff" < c.next) {
+		c.through = run.To
+		return nil
+	}
 	_, raw, found, err := tx.SeekReverse(receiptRangeBucket, prefix, prefix+fmt.Sprintf("%016x", run.From)+"\xff")
 	if err != nil {
 		return err
@@ -151,6 +168,10 @@ func checkRangeInsert(tx *store.Tx, r contract.DeletionReceipt, run contract.Seq
 	}
 	if found && key <= prefix+fmt.Sprintf("%016x", run.To)+"\xff" {
 		return errors.New("overlapping completed deletion membership")
+	}
+	c.prefix, c.through, c.next, c.ready = prefix, run.To, "", true
+	if found {
+		c.next = key
 	}
 	return nil
 }

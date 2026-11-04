@@ -743,3 +743,22 @@ requests keep their exact format and body. Schema 8 fences writers that would
 drop the format field. See [the protocol and qualification scope](bounded-settlement-protocol.md).
 This bounds retry rows for negotiating producers, not legacy rows, audits,
 source loss history or the entire catalog.
+
+### Receipt-index insertion work
+
+Receipt construction still verifies nonoverlapping completed membership. Its
+first insertion checks the preceding range's end and the following range's
+start. Those checks establish an empty interval. Within that same
+`writeReceipts` call and transaction, only this builder changes the index; its
+subsequent strictly increasing, disjoint ranges can reuse that interval until
+they reach the known successor. A source/phase/outcome change, backwards range
+or reached successor forces fresh checks. The cache never survives a call,
+transaction or retry. Cancelled outcomes keep their separate overlap rules.
+
+This removes redundant boundary reads; it changes no membership, lookup
+horizon, receipt bytes or protected-record rule. An isolated 64-insert check
+requires exactly two boundary reads, independent of adaptive cleanup batch
+size. Full-pipeline tests retain fragmented holes and reject altered or missing
+indexes. Counterexamples exercise a missed successor, a crossed source scope
+and a repeated earlier range. This local argument and implementation testing
+are not a new general formal refinement claim.
