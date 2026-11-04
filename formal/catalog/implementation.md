@@ -63,3 +63,19 @@ three-lane PostgreSQL through the source-history model. It also rejects a
 mutated observation. This closes the trace bridge for that declared storage
 scope; concurrent custody/authority/provider execution still relies on its
 separate tests and explicit obligations.
+
+## Metadata read optimizations
+
+Commits `4e634ff`, `7f18e61` and `c8ab1e4` reduce reads without moving
+protection checks outside the committing transaction. Each cached receipt
+range has passed exact index-key, endpoint, receipt-digest and source/phase
+validation. The cache exists only within one tombstone-compaction call; that
+call does not change receipt indexes. It caches the indexed run that was
+validated, not other runs named by the same receipt. Missing or altered
+indexes fail the transaction, including already-buffered tombstone deletions.
+
+Database page-size hints change fetch size only. Forward and reverse seeks
+still merge the transaction overlay, including deletions and savepoint
+rollback. Catalog scan conformance checks several page sizes on both
+backends. This is a tested correspondence argument for unchanged abstract
+transitions, not an additional formal proof of the cache or SQL engine.
