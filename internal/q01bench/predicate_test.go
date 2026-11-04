@@ -11,7 +11,11 @@ import (
 // Only counts and fixed relation names are returned; no SQL text, evidence
 // values, credentials or process command lines enter the diagnostic.
 func readPredicateLocks(ctx context.Context, conn *pgx.Conn, schema string) (map[string]int, error) {
-	rows, err := conn.Query(ctx, `SELECT c.relname,l.locktype,count(*) FROM pg_locks l JOIN pg_class c ON c.oid=l.relation JOIN pg_namespace n ON n.oid=c.relnamespace WHERE l.mode='SIReadLock' AND l.database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND n.nspname=$1 AND c.relname IN ('catalog_entries','catalog_entries_pkey') GROUP BY c.relname,l.locktype`, schema)
+	rows, err := conn.Query(ctx, `WITH RECURSIVE family(oid,root,kind) AS (
+        SELECT x.oid,x.oid,x.kind FROM (VALUES($1::regclass::oid,'catalog_entries'::text),($2::regclass::oid,'catalog_entries_pkey'::text)) x(oid,kind)
+        UNION ALL SELECT i.inhrelid,f.root,f.kind FROM pg_inherits i JOIN family f ON i.inhparent=f.oid
+    ) SELECT f.kind,l.locktype,f.oid=f.root,count(*) FROM pg_locks l JOIN family f ON f.oid=l.relation
+    WHERE l.mode='SIReadLock' AND l.database=(SELECT oid FROM pg_database WHERE datname=current_database()) GROUP BY f.kind,l.locktype,f.oid=f.root`, pgx.Identifier{schema, "catalog_entries"}.Sanitize(), pgx.Identifier{schema, "catalog_entries_pkey"}.Sanitize())
 	if err != nil {
 		return nil, err
 	}
@@ -20,10 +24,14 @@ func readPredicateLocks(ctx context.Context, conn *pgx.Conn, schema string) (map
 	for rows.Next() {
 		var relation, kind string
 		var n int
-		if err := rows.Scan(&relation, &kind, &n); err != nil {
+		var root bool
+		if err := rows.Scan(&relation, &kind, &root, &n); err != nil {
 			return nil, err
 		}
-		out[relation+"/"+kind] = n
+		out[relation+"/"+kind] += n
+		if root {
+			out[relation+"/root_"+kind] += n
+		}
 	}
 	return out, rows.Err()
 }

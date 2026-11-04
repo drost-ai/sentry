@@ -1196,9 +1196,13 @@ func (b *bench) pgCounters() map[string]any {
 		out["wal_lsn_bytes"] = wal
 	}
 	var ins, upd, hot, del, live, dead, av, heapR, heapH, idxR, idxH, toastR, toastH int64
-	err = conn.QueryRow(ctx, `SELECT s.n_tup_ins, s.n_tup_upd, s.n_tup_hot_upd, s.n_tup_del, s.n_live_tup, s.n_dead_tup, s.autovacuum_count,
-		coalesce(io.heap_blks_read, 0), coalesce(io.heap_blks_hit, 0), coalesce(io.idx_blks_read, 0), coalesce(io.idx_blks_hit, 0), coalesce(io.toast_blks_read, 0), coalesce(io.toast_blks_hit, 0)
-		FROM pg_stat_user_tables s JOIN pg_statio_user_tables io USING (relid) WHERE s.schemaname = $1 AND s.relname = 'catalog_entries'`, b.schema).
+	err = conn.QueryRow(ctx, `WITH RECURSIVE data_relations(oid) AS (
+        SELECT to_regclass(format('%I.catalog_entries',$1::text))::oid
+        UNION ALL SELECT i.inhrelid FROM pg_inherits i JOIN data_relations d ON i.inhparent=d.oid
+    ) SELECT coalesce(sum(s.n_tup_ins),0)::bigint,coalesce(sum(s.n_tup_upd),0)::bigint,coalesce(sum(s.n_tup_hot_upd),0)::bigint,coalesce(sum(s.n_tup_del),0)::bigint,
+        coalesce(sum(s.n_live_tup),0)::bigint,coalesce(sum(s.n_dead_tup),0)::bigint,coalesce(sum(s.autovacuum_count),0)::bigint,
+        coalesce(sum(io.heap_blks_read),0)::bigint,coalesce(sum(io.heap_blks_hit),0)::bigint,coalesce(sum(io.idx_blks_read),0)::bigint,coalesce(sum(io.idx_blks_hit),0)::bigint,coalesce(sum(io.toast_blks_read),0)::bigint,coalesce(sum(io.toast_blks_hit),0)::bigint
+        FROM data_relations d JOIN pg_class c ON c.oid=d.oid AND c.relkind='r' JOIN pg_stat_user_tables s ON s.relid=d.oid JOIN pg_statio_user_tables io USING(relid)`, b.schema).
 		Scan(&ins, &upd, &hot, &del, &live, &dead, &av, &heapR, &heapH, &idxR, &idxH, &toastR, &toastH)
 	if err == nil {
 		out["catalog_entries"] = map[string]int64{"inserted": ins, "updated": upd, "hot_updated": hot, "deleted": del, "live_estimate": live, "dead_estimate": dead, "autovacuums": av,
@@ -1229,6 +1233,15 @@ func (b *bench) pgStats() map[string]any {
 	var dbSize int64
 	conn.QueryRow(ctx, "SELECT version(), pg_database_size(current_database())").Scan(&version, &dbSize)
 	out["version"], out["database_bytes"] = version, dbSize
+	var relationKind, partitionKey string
+	var leaves int
+	err = conn.QueryRow(ctx, `WITH RECURSIVE data_relations(oid) AS (SELECT to_regclass(format('%I.catalog_entries',$1::text))::oid UNION ALL SELECT i.inhrelid FROM pg_inherits i JOIN data_relations d ON i.inhparent=d.oid)
+        SELECT root.relkind::text,CASE WHEN root.relkind='p' THEN pg_get_partkeydef(root.oid) ELSE '' END,(SELECT count(*) FROM data_relations d JOIN pg_class leaf ON leaf.oid=d.oid WHERE leaf.relkind='r') FROM pg_class root WHERE root.oid=to_regclass(format('%I.catalog_entries',$1::text))`, b.schema).Scan(&relationKind, &partitionKey, &leaves)
+	if err != nil {
+		out["layout_error"] = err.Error()
+	} else {
+		out["layout"] = map[string]any{"relation_kind": relationKind, "partition_key": partitionKey, "data_relations": leaves}
+	}
 	settings := map[string]string{}
 	rows, err := conn.Query(ctx, "SELECT name, setting || coalesce(unit, '') FROM pg_settings WHERE name IN ('shared_buffers','synchronous_commit','fsync','wal_level','max_wal_size','checkpoint_timeout','autovacuum','autovacuum_vacuum_scale_factor','work_mem','effective_cache_size','max_connections','wal_sync_method','full_page_writes','wal_buffers','wal_compression','track_io_timing','max_pred_locks_per_transaction','max_pred_locks_per_relation','max_pred_locks_per_page')")
 	if err == nil {
@@ -1347,7 +1360,7 @@ func (b *bench) sampleWriter(stop <-chan struct{}) map[string]any {
 	counts := map[string]int{}
 	pids := map[int32]bool{}
 	samples, none, multiple, failed := 0, 0, 0, 0
-	predicateSamples, predicateFailed, relationSamples := 0, 0, 0
+	predicateSamples, predicateFailed, relationSamples, rootRelationSamples := 0, 0, 0, 0
 	predicateMax := map[string]int{}
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
@@ -1365,7 +1378,7 @@ func (b *bench) sampleWriter(stop <-chan struct{}) map[string]any {
 			sort.Slice(ps, func(i, j int) bool { return ps[i] < ps[j] })
 			return map[string]any{"samples": samples, "no_writer_transaction": none, "multiple_matches_unclassified": multiple, "failed_samples": failed,
 				"writer_pids": ps, "writer_states": counts,
-				"predicate_samples": predicateSamples, "predicate_failed_samples": predicateFailed, "catalog_relation_predicate_samples": relationSamples, "predicate_locks_max": predicateMax,
+				"predicate_samples": predicateSamples, "predicate_failed_samples": predicateFailed, "catalog_relation_predicate_samples": relationSamples, "catalog_root_relation_predicate_samples": rootRelationSamples, "predicate_locks_max": predicateMax,
 				"note": "the writer is the client backend holding catalog_owner's RowShareLock (its ownership check to its commit); BEGIN to that check is not covered"}
 		case <-tick.C:
 		}
@@ -1397,6 +1410,9 @@ func (b *bench) sampleWriter(stop <-chan struct{}) map[string]any {
 				predicateSamples++
 				if locks["catalog_entries/relation"] > 0 {
 					relationSamples++
+				}
+				if locks["catalog_entries/root_relation"] > 0 {
+					rootRelationSamples++
 				}
 				for k, n := range locks {
 					predicateMax[k] = max(predicateMax[k], n)
