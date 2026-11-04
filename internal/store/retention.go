@@ -45,6 +45,10 @@ type RecordFacts struct {
 	Tombstone  *Tombstone
 }
 
+// PrefetchRecordFacts fetches record metadata only, without sealed envelopes,
+// bodies or projections. Callers can release the cache between bounded batches.
+func (t *Tx) PrefetchRecordFacts(ids []string) { t.Prefetch(bucketRecords, ids) }
+
 // RecordFacts returns a record's retention facts.
 func (t *Tx) RecordFacts(evidenceID string) (RecordFacts, error) {
 	var entry recordEntry

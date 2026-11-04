@@ -250,6 +250,14 @@ func (t *Tx) Prefetch(bucket string, keys []string) {
 	}
 }
 
+// DiscardReadCache releases cached snapshot values between bounded batches.
+// It preserves the backend snapshot, pending writes/counters, rollback history,
+// commit callbacks and sticky errors. It does not make reads see newer state.
+func (t *Tx) DiscardReadCache() {
+	t.reads = nil
+	t.nreads = 0
+}
+
 // PrefetchObservations prefetches the observation rows of evidenceIDs.
 func (t *Tx) PrefetchObservations(evidenceIDs []string) { t.Prefetch(bucketObservations, evidenceIDs) }
 

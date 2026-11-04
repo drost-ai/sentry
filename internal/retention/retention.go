@@ -348,12 +348,32 @@ func (s *Service) Plan(p contract.Principal, req contract.RetentionPlanRequest) 
 	if len(plan.Problems) > 0 {
 		plan.State = "refused"
 	}
-	err := s.st.Update(func(tx *store.Tx) error {
-		impact, err := s.impact(tx, spec, now)
-		if err != nil {
+	// Impact is advisory snapshot data. Computing it must not hold the
+	// writer while every eligible record and protection is inspected.
+	err := s.st.View(func(tx *store.Tx) error {
+		if err := s.require(tx, p, spec.Target, contract.CapRetentionAdminister); err != nil {
 			return err
 		}
-		plan.Impact = impact
+		now = s.st.Now()
+		plan.ComputedAt, plan.ValidUntil = now, now.Add(planValidity)
+		impact, err := s.impact(tx, spec, now)
+		if err == nil {
+			plan.Impact = impact
+		}
+		return err
+	})
+	if err != nil {
+		return plan, err
+	}
+	err = s.st.Update(func(tx *store.Tx) error {
+		// Authority may have changed during the read. Installing a policy
+		// still requires Apply, and every deletion rechecks current guards.
+		if err := s.require(tx, p, spec.Target, contract.CapRetentionAdminister); err != nil {
+			return err
+		}
+		if !s.st.Now().Before(plan.ValidUntil) {
+			return contract.Errorf(contract.ErrPreviewInvalid, "the preview expired while it was computed; plan again")
+		}
 		return tx.Put(bucketPlans, plan.PlanID, storedPlan{RetentionPlan: plan, Principal: p.PrincipalID})
 	})
 	return plan, err
@@ -367,34 +387,45 @@ func (s *Service) impact(tx *store.Tx, spec contract.RetentionPolicySpec, now ti
 	}
 	rawCut := now.Add(-time.Duration(spec.RawSeconds) * time.Second)
 	derivedCut := now.Add(-time.Duration(spec.DerivedSeconds) * time.Second)
-	var err error
-	for _, index := range recordIndexes {
-		if im.Truncated {
-			break
+	held, err := evidenceSet(tx, bucketHeld)
+	if err != nil {
+		return im, err
+	}
+	claimed, err := evidenceSet(tx, bucketClaims)
+	if err != nil {
+		return im, err
+	}
+	protections := &protections{held: held, claimed: claimed}
+	batch := make([]string, 0, 256)
+	flush := func() error {
+		if len(batch) == 0 {
+			return nil
 		}
-		err = tx.RecordIndex(index, spec.Target, "", rawCut, func(_ string, id string) error {
-			if im.Scanned++; im.Scanned > 100000 {
-				im.Truncated = true
-				return store.ErrStop
-			}
+		tx.DiscardReadCache()
+		tx.PrefetchRecordFacts(batch)
+		archive.PrefetchCustody(tx, batch)
+		for _, id := range batch {
 			f, err := tx.RecordFacts(id)
-			if err != nil || !f.Found {
+			if err != nil {
 				return err
 			}
-			why, err := s.blocker(tx, id)
+			if !f.Found {
+				continue
+			}
+			why, err := s.blockerIn(tx, protections, id, KindRaw)
 			if err != nil {
 				return err
 			}
 			switch why {
 			case "held":
 				im.Held++
-				return nil
+				continue
 			case "preserved":
 				im.Preserved++
-				return nil
+				continue
 			case "archive_pending":
 				im.ArchivePending++
-				return nil
+				continue
 			}
 			if f.Tombstone == nil {
 				im.RawEligible++
@@ -403,13 +434,34 @@ func (s *Service) impact(tx *store.Tx, spec contract.RetentionPolicySpec, now ti
 			if !f.ObservedAt.After(derivedCut) {
 				im.DerivedEligible++
 			}
+		}
+		batch = batch[:0]
+		return nil
+	}
+	for _, index := range recordIndexes {
+		if im.Truncated {
+			break
+		}
+		err = tx.RecordIndex(index, spec.Target, "", rawCut, func(_ string, id string) error {
+			im.Scanned++
+			if im.Scanned > 100000 {
+				im.Truncated = true
+				return store.ErrStop
+			}
+			batch = append(batch, id)
+			if len(batch) == cap(batch) {
+				return flush()
+			}
 			return nil
 		})
 		if err != nil {
-			break
+			return im, err
+		}
+		if err = flush(); err != nil {
+			return im, err
 		}
 	}
-	return im, err
+	return im, nil
 }
 
 // blocker says why a record must not be deleted now ("" when nothing

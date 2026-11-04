@@ -41,31 +41,32 @@ const inst = "ret-test"
 // env is a store with an archive over the S3 protocol fixture and a
 // retention service, on a controllable clock.
 type env struct {
-	t         *testing.T
-	dir       string
-	keyFile   string
-	dsn       string
-	st        *store.Store
-	ing       *ingest.Service
-	ar        *archive.Archiver
-	ret       *retention.Service
-	arch      *retention.Archive
-	writer    objstore.Store
-	reader    objstore.Store
-	deleter   objstore.Store
-	foreign   objstore.Store
-	kp        keys.Provider
-	control   *fixture.Control
-	clock     *time.Time
-	mu        *sync.Mutex
-	seq       uint64
-	binding   store.ProducerBinding
-	epoch     string
-	protected []string
-	journal   store.JournalLimits
-	admin     contract.Principal
-	custody   contract.Principal
-	scope     contract.RetentionScope
+	t           *testing.T
+	dir         string
+	keyFile     string
+	dsn         string
+	st          *store.Store
+	ing         *ingest.Service
+	ar          *archive.Archiver
+	ret         *retention.Service
+	arch        *retention.Archive
+	writer      objstore.Store
+	reader      objstore.Store
+	deleter     objstore.Store
+	foreign     objstore.Store
+	kp          keys.Provider
+	control     *fixture.Control
+	clock       *time.Time
+	mu          *sync.Mutex
+	seq         uint64
+	binding     store.ProducerBinding
+	epoch       string
+	protected   []string
+	journal     store.JournalLimits
+	wrapCatalog func(catalog.Backend) catalog.Backend
+	admin       contract.Principal
+	custody     contract.Principal
+	scope       contract.RetentionScope
 }
 
 func newEnv(t *testing.T) *env {
@@ -139,6 +140,9 @@ func (e *env) open() {
 			e.t.Fatal(err)
 		}
 		db = b
+	}
+	if e.wrapCatalog != nil && db != nil {
+		db = e.wrapCatalog(db)
 	}
 	st, err := store.Open(store.Options{Dir: e.dir, KeyFile: e.keyFile, Installation: inst, Catalog: db, Clock: e.now, ProtectedConsumers: e.protected, JournalLimits: e.journal})
 	if err != nil {
