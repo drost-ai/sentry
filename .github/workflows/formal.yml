@@ -35,6 +35,13 @@ jobs:
       - run: go run ./scripts/formalinventory
       - run: python3 -m unittest discover -s scripts/formal -p 'test_*.py'
       - run: python3 scripts/formal/fetch.py --tlc-only --tools "$RUNNER_TEMP/formal-tools"
+      - name: Check a real storage trace against the model
+        env:
+          SENTRY_REPLAY_TRACE_OUT: ${{ runner.temp }}/replay-trace.json
+        run: |
+          go test ./internal/store -run '^TestReplayProtocolTrace$' -count=1
+          python3 scripts/formal/trace.py --trace "$SENTRY_REPLAY_TRACE_OUT" --tools "$RUNNER_TEMP/formal-tools" --out "$RUNNER_TEMP/replay-check"
+          python3 scripts/formal/trace.py --negative-control --trace "$SENTRY_REPLAY_TRACE_OUT" --tools "$RUNNER_TEMP/formal-tools" --out "$RUNNER_TEMP/replay-negative"
       - name: Check models and counterexamples
         env:
           SUITE: ${{ inputs.suite || 'quick' }}
@@ -50,5 +57,7 @@ jobs:
             ${{ runner.temp }}/formal-results/results.json
             ${{ runner.temp }}/formal-results/model
             ${{ runner.temp }}/formal-results/*.log
+            ${{ runner.temp }}/replay-check
+            ${{ runner.temp }}/replay-negative
           if-no-files-found: warn
           retention-days: 7

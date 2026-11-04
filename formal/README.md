@@ -69,8 +69,9 @@ license/source links and exact artifact hashes are recorded in the lock.
 - `ReplayHistory.tla` and its proof: producer settlement prefixes, absence
   declarations, compaction, immutable settlement keys and restored-history
   rejection. Parameters include arbitrary positive sequence bounds and natural
-  restore bounds. This is one registered epoch with a fixed owner. Multiple
-  epochs, mutable grants and cryptographic identity composition are not proved.
+  restore bounds. This is one registered epoch with a fixed logical source (target/producer), whose credentials share that source's
+  namespace. An opaque full-request fingerprint distinguishes request details
+  beyond the modeled prefix and absence set. Multiple epochs, mutable grants and cryptographic identity composition are not proved.
 - `RestoreBoundary.tla` and its proof: sufficient preconditions for restoring
   references to exact remote versions. Pending deletion must be quiescent and
   the versions verified available. Both missing checks have counterexamples.
@@ -105,11 +106,11 @@ must close them before claiming broader scope.
 
 ## Evidence
 
-[Current protocol run](catalog/runs/protocol-final/results.json) passes all 41
+[Current protocol run](catalog/runs/protocol-fingerprints/results.json) passes all 41
 cases, including the five separately checked proofs (397 obligations),
 finite models, deliberately broken guards and reachability witnesses.
-The two-sequence replay model checks 91,826 states; the restore model checks
-4,170 states. Exact configurations, hashes and scope are in the ledger.
+The two-sequence replay model checks 259,090 states; the restore model checks
+5,836 states. Exact configurations, hashes and scope are in the ledger.
 
 The replay model's development caught an unparenthesized Boolean next-state
 assignment: a fault configuration left a variable unconstrained. The runner
@@ -137,3 +138,28 @@ That run was rejected. The corrected runner uses the pinned bundle's
 configured backend invocation; the complete successful rerun is the
 recorded evidence. Failed proof development attempts were not counted as
 completed proofs.
+
+## Observed implementation traces
+
+`TestReplayProtocolTrace` emits 38 synthetic observations from real Store calls:
+publication, exact duplicate/content conflict, settlement, a new no-op key,
+complete-request fingerprint conflicts, durable reopen, delayed old-history
+requests and the restore-incarnation primitive. History belongs to a logical
+source, not one credential. The trace's snapshot is the current logical state;
+it does not test physical backup rewind or remote archive restoration.
+
+```sh
+SENTRY_REPLAY_TRACE_OUT=/tmp/replay-bbolt.json go test ./internal/store -run '^TestReplayProtocolTrace$' -count=1
+SENTRY_TEST_CATALOG=postgresql SENTRY_TEST_WRITER_LANES=3 SENTRY_POSTGRES_REQUIRED=1 SENTRY_REPLAY_TRACE_OUT=/tmp/replay-pg.json go test ./internal/store -run '^TestReplayProtocolTrace$' -count=1
+python3 scripts/formal/trace.py --trace /tmp/replay-pg.json --tools /tmp/sentry-formal-tools --out /tmp/replay-checked
+python3 scripts/formal/trace.py --negative-control --trace /tmp/replay-pg.json --tools /tmp/sentry-formal-tools --out /tmp/replay-negative
+```
+
+Output files/directories must be new. The trace contains labels/outcomes and a
+test-binary digest, without credentials or raw evidence. The checker requires
+coverage of the declared cases and follows each observation through
+`ReplayHistory`; a mismatched result/state blocks the trace. Both bbolt and
+three-lane PostgreSQL traces consume all 38 steps (39 model states). Deliberately
+changing an observed record produces the required deadlock counterexample.
+This is finite trace conformance, not a proof of every Go execution. The
+[checked traces](traces/runs/) retain inputs, generated models and results.

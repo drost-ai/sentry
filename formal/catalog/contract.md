@@ -13,7 +13,9 @@ The first protocol covers a logical evidence identity through staging,
 durable publication, detector processing, preservation and routine expiry.
 An identity includes installation, target, producer, epoch and sequence.
 Restore incarnation scopes event cursors, settlements and pending work;
-it is not permission to rebind an old idempotency key. The model uses
+a settlement key is immutable within that full namespace. Requests naming a
+discarded history are refused; they cannot silently become requests in the new
+namespace. Surviving action-key bindings retain their separate API contract. The model uses
 opaque distinct identities: it does not prove the cryptographic hash/MAC.
 
 Catalog transactions are distinguished from source requests, pure

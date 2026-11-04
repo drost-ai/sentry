@@ -77,17 +77,19 @@
       "theorem": "ReplayHistorySafety",
       "proof_obligations": 98,
       "proof_checked": true,
-      "scope": "one registered producer epoch and fixed owner, settlement prefixes and immutable key bodies within each restore history; multiple-epoch composition and cryptographic identity are not proved",
+      "scope": "one registered target/producer epoch, shared by its authorized credentials; complete request identity is an opaque fingerprint; multiple-source composition, authentication and hash security are not proved",
       "finite_checks": [
         {
           "sequences": 1,
           "restores": 1,
-          "distinct_states": 4170
+          "fingerprints": 2,
+          "distinct_states": 5836
         },
         {
           "sequences": 2,
           "restores": 0,
-          "distinct_states": 91826
+          "fingerprints": 2,
+          "distinct_states": 259090
         }
       ]
     },
@@ -99,9 +101,21 @@
       "proof_checked": true,
       "scope": "sufficient conditions: prior irreversible deletion quiesced and every restored object version available before publication",
       "implemented_provider_fence": false
+    },
+    "observed_replay_traces": {
+      "model": "../traces/ReplayConformance.tla",
+      "steps_each": 38,
+      "states_each": 39,
+      "backends": [
+        "bbolt",
+        "postgresql_three_lanes"
+      ],
+      "negative_control": "changed observed value rejected as deadlock",
+      "evidence": "../traces/runs/",
+      "general_implementation_refinement": false
     }
   },
-  "evidence": "runs/protocol-final/results.json",
+  "evidence": "runs/protocol-fingerprints/results.json",
   "experimental_concurrency_implemented": true,
   "implementation_correspondence": "implementation.md"
 }

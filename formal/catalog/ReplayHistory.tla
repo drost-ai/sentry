@@ -1,13 +1,13 @@
 ------------------------- MODULE ReplayHistory -------------------------
 EXTENDS Naturals, FiniteSets
-CONSTANTS MaxSeq, MaxRestores, Values, Keys, Principals, Owner, None, Fault
+CONSTANTS MaxSeq, MaxRestores, Values, Keys, Sources, Owner, None, Fault, Fingerprints
 ASSUME Parameters == /\ MaxSeq \in Nat \ {0} /\ MaxRestores \in Nat
-                     /\ Values # {} /\ Keys # {} /\ Owner \in Principals
+                     /\ Values # {} /\ Keys # {} /\ Fingerprints # {} /\ Owner \in Sources
                      /\ None \notin Values
                      /\ Fault \in {"none","replay_floor","rebind_key","old_restore","bad_absence","foreign_owner","rebind_record"}
 Seqs == 1..MaxSeq
-Bodies == [through: 0..MaxSeq, missing: SUBSET Seqs]
-Requests == [history: 0..MaxRestores, actor: Principals, key: Keys, body: Bodies]
+Bodies == [through: 1..MaxSeq, missing: SUBSET Seqs, fingerprint: Fingerprints]
+Requests == [history: 0..MaxRestores, actor: Sources, key: Keys, body: Bodies]
 ASSUME Sentinel == None \notin Bodies \cup Requests
 EmptyRows == [s \in Seqs |-> None]
 EmptyKeys == [k \in Keys |-> None]
@@ -38,8 +38,9 @@ HistorySafety == /\ Consistent(rows,ever,absent,floor)
 ReplayInvariant == /\ TypeOK /\ HistorySafety
                    /\ Consistent(savedRows,savedEver,savedAbsent,savedFloor)
 
-\* One registered producer epoch. Authentication chooses this epoch only
-\* for Owner; another principal cannot settle it. Other epochs compose by
+\* One registered producer epoch. The authenticated target/producer binding chooses this epoch
+\* for Owner; another source cannot settle it. Credentials of the same source
+\* share its namespace. Other epochs compose by
 \* disjoint identity, but that composition is not claimed by this model.
 Submit(s,v) == /\ s \in Seqs /\ v \in Values /\ (rows[s] = None \/ Fault = "rebind_record")
                /\ (s > floor \/ Fault = "replay_floor")
@@ -51,7 +52,7 @@ Compact(s) == /\ s \in 1..floor /\ rows[s] # None
               /\ rows' = [rows EXCEPT ![s] = None]
               /\ UNCHANGED <<history,ever,absent,floor,keys,firstKeys,pending,backupReady,
                               savedRows,savedEver,savedAbsent,savedFloor,staleAccepted,foreignAccepted>>
-Prepare(actor,key,body) == /\ pending = None /\ actor \in Principals /\ key \in Keys /\ body \in Bodies
+Prepare(actor,key,body) == /\ pending = None /\ actor \in Sources /\ key \in Keys /\ body \in Bodies
                            /\ pending' = [history |-> history, actor |-> actor, key |-> key, body |-> body]
                            /\ UNCHANGED <<history,rows,ever,absent,floor,keys,firstKeys,backupReady,
                                            savedRows,savedEver,savedAbsent,savedFloor,staleAccepted,foreignAccepted>>
@@ -86,7 +87,7 @@ Restore == /\ backupReady /\ history < MaxRestores /\ history' = history + 1
            /\ keys' = EmptyKeys /\ firstKeys' = EmptyKeys
            /\ UNCHANGED <<pending,backupReady,savedRows,savedEver,savedAbsent,savedFloor,staleAccepted,foreignAccepted>>
 Next == (\E s \in Seqs,v \in Values: Submit(s,v)) \/ (\E s \in Seqs: Compact(s))
-        \/ (\E a \in Principals,k \in Keys,b \in Bodies: Prepare(a,k,b))
+        \/ (\E a \in Sources,k \in Keys,b \in Bodies: Prepare(a,k,b))
         \/ AcceptSettlement \/ Duplicate \/ RejectOrLoseRequest \/ Backup \/ Restore
 ReplaySpec == Init /\ [][Next]_vars
 NoSettledHistoryWitness == ~(floor > 0 /\ absent # {})

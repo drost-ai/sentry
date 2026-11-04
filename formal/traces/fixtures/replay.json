@@ -1,0 +1,944 @@
+{
+  "binary_sha256": "230243e2cbe395f983e5d2aabc3625f398b19fe62f7281af7187c45d8992bec0",
+  "format": "drost.sentry.replay-conformance.v1",
+  "catalog": "bbolt",
+  "writers": 1,
+  "steps": [
+    {
+      "op": "submit",
+      "seq": 1,
+      "value": "a",
+      "actor": "",
+      "key": "",
+      "through": 0,
+      "missing": [],
+      "result": "accepted",
+      "receipt_floor": 0,
+      "request_history": 0,
+      "fingerprint": "",
+      "history": 0,
+      "floor": 0,
+      "rows": [
+        "a",
+        "NONE",
+        "NONE",
+        "NONE"
+      ],
+      "absent": []
+    },
+    {
+      "op": "submit",
+      "seq": 1,
+      "value": "a",
+      "actor": "",
+      "key": "",
+      "through": 0,
+      "missing": [],
+      "result": "duplicate",
+      "receipt_floor": 0,
+      "request_history": 0,
+      "fingerprint": "",
+      "history": 0,
+      "floor": 0,
+      "rows": [
+        "a",
+        "NONE",
+        "NONE",
+        "NONE"
+      ],
+      "absent": []
+    },
+    {
+      "op": "submit",
+      "seq": 1,
+      "value": "b",
+      "actor": "",
+      "key": "",
+      "through": 0,
+      "missing": [],
+      "result": "identity_conflict",
+      "receipt_floor": 0,
+      "request_history": 0,
+      "fingerprint": "",
+      "history": 0,
+      "floor": 0,
+      "rows": [
+        "a",
+        "NONE",
+        "NONE",
+        "NONE"
+      ],
+      "absent": []
+    },
+    {
+      "op": "prepare",
+      "seq": 0,
+      "value": "",
+      "actor": "owner",
+      "key": "k1",
+      "through": 2,
+      "missing": [
+        2
+      ],
+      "result": "",
+      "receipt_floor": 0,
+      "request_history": 0,
+      "fingerprint": "f1",
+      "history": 0,
+      "floor": 0,
+      "rows": [
+        "a",
+        "NONE",
+        "NONE",
+        "NONE"
+      ],
+      "absent": []
+    },
+    {
+      "op": "settle",
+      "seq": 0,
+      "value": "",
+      "actor": "",
+      "key": "",
+      "through": 0,
+      "missing": [],
+      "result": "accepted",
+      "receipt_floor": 2,
+      "request_history": 0,
+      "fingerprint": "",
+      "history": 0,
+      "floor": 2,
+      "rows": [
+        "a",
+        "NONE",
+        "NONE",
+        "NONE"
+      ],
+      "absent": [
+        2
+      ]
+    },
+    {
+      "op": "restart",
+      "seq": 0,
+      "value": "",
+      "actor": "",
+      "key": "",
+      "through": 0,
+      "missing": [],
+      "result": "",
+      "receipt_floor": 0,
+      "request_history": 0,
+      "fingerprint": "",
+      "history": 0,
+      "floor": 2,
+      "rows": [
+        "a",
+        "NONE",
+        "NONE",
+        "NONE"
+      ],
+      "absent": [
+        2
+      ]
+    },
+    {
+      "op": "prepare",
+      "seq": 0,
+      "value": "",
+      "actor": "owner",
+      "key": "k1",
+      "through": 2,
+      "missing": [
+        2
+      ],
+      "result": "",
+      "receipt_floor": 0,
+      "request_history": 0,
+      "fingerprint": "f1",
+      "history": 0,
+      "floor": 2,
+      "rows": [
+        "a",
+        "NONE",
+        "NONE",
+        "NONE"
+      ],
+      "absent": [
+        2
+      ]
+    },
+    {
+      "op": "settle",
+      "seq": 0,
+      "value": "",
+      "actor": "",
+      "key": "",
+      "through": 0,
+      "missing": [],
+      "result": "duplicate",
+      "receipt_floor": 2,
+      "request_history": 0,
+      "fingerprint": "",
+      "history": 0,
+      "floor": 2,
+      "rows": [
+        "a",
+        "NONE",
+        "NONE",
+        "NONE"
+      ],
+      "absent": [
+        2
+      ]
+    },
+    {
+      "op": "prepare",
+      "seq": 0,
+      "value": "",
+      "actor": "owner",
+      "key": "k1",
+      "through": 2,
+      "missing": [
+        2
+      ],
+      "result": "",
+      "receipt_floor": 0,
+      "request_history": 0,
+      "fingerprint": "f1",
+      "history": 0,
+      "floor": 2,
+      "rows": [
+        "a",
+        "NONE",
+        "NONE",
+        "NONE"
+      ],
+      "absent": [
+        2
+      ]
+    },
+    {
+      "op": "settle",
+      "seq": 0,
+      "value": "",
+      "actor": "",
+      "key": "",
+      "through": 0,
+      "missing": [],
+      "result": "duplicate",
+      "receipt_floor": 2,
+      "request_history": 0,
+      "fingerprint": "",
+      "history": 0,
+      "floor": 2,
+      "rows": [
+        "a",
+        "NONE",
+        "NONE",
+        "NONE"
+      ],
+      "absent": [
+        2
+      ]
+    },
+    {
+      "op": "prepare",
+      "seq": 0,
+      "value": "",
+      "actor": "owner",
+      "key": "k1",
+      "through": 2,
+      "missing": [
+        2
+      ],
+      "result": "",
+      "receipt_floor": 0,
+      "request_history": 0,
+      "fingerprint": "f2",
+      "history": 0,
+      "floor": 2,
+      "rows": [
+        "a",
+        "NONE",
+        "NONE",
+        "NONE"
+      ],
+      "absent": [
+        2
+      ]
+    },
+    {
+      "op": "settle",
+      "seq": 0,
+      "value": "",
+      "actor": "",
+      "key": "",
+      "through": 0,
+      "missing": [],
+      "result": "idempotency_conflict",
+      "receipt_floor": 0,
+      "request_history": 0,
+      "fingerprint": "",
+      "history": 0,
+      "floor": 2,
+      "rows": [
+        "a",
+        "NONE",
+        "NONE",
+        "NONE"
+      ],
+      "absent": [
+        2
+      ]
+    },
+    {
+      "op": "prepare",
+      "seq": 0,
+      "value": "",
+      "actor": "owner",
+      "key": "k1",
+      "through": 3,
+      "missing": [
+        3
+      ],
+      "result": "",
+      "receipt_floor": 0,
+      "request_history": 0,
+      "fingerprint": "f3",
+      "history": 0,
+      "floor": 2,
+      "rows": [
+        "a",
+        "NONE",
+        "NONE",
+        "NONE"
+      ],
+      "absent": [
+        2
+      ]
+    },
+    {
+      "op": "settle",
+      "seq": 0,
+      "value": "",
+      "actor": "",
+      "key": "",
+      "through": 0,
+      "missing": [],
+      "result": "idempotency_conflict",
+      "receipt_floor": 0,
+      "request_history": 0,
+      "fingerprint": "",
+      "history": 0,
+      "floor": 2,
+      "rows": [
+        "a",
+        "NONE",
+        "NONE",
+        "NONE"
+      ],
+      "absent": [
+        2
+      ]
+    },
+    {
+      "op": "prepare",
+      "seq": 0,
+      "value": "",
+      "actor": "owner",
+      "key": "k3",
+      "through": 2,
+      "missing": [],
+      "result": "",
+      "receipt_floor": 0,
+      "request_history": 0,
+      "fingerprint": "f4",
+      "history": 0,
+      "floor": 2,
+      "rows": [
+        "a",
+        "NONE",
+        "NONE",
+        "NONE"
+      ],
+      "absent": [
+        2
+      ]
+    },
+    {
+      "op": "settle",
+      "seq": 0,
+      "value": "",
+      "actor": "",
+      "key": "",
+      "through": 0,
+      "missing": [],
+      "result": "duplicate",
+      "receipt_floor": 2,
+      "request_history": 0,
+      "fingerprint": "",
+      "history": 0,
+      "floor": 2,
+      "rows": [
+        "a",
+        "NONE",
+        "NONE",
+        "NONE"
+      ],
+      "absent": [
+        2
+      ]
+    },
+    {
+      "op": "prepare",
+      "seq": 0,
+      "value": "",
+      "actor": "owner",
+      "key": "k3",
+      "through": 3,
+      "missing": [
+        3
+      ],
+      "result": "",
+      "receipt_floor": 0,
+      "request_history": 0,
+      "fingerprint": "f5",
+      "history": 0,
+      "floor": 2,
+      "rows": [
+        "a",
+        "NONE",
+        "NONE",
+        "NONE"
+      ],
+      "absent": [
+        2
+      ]
+    },
+    {
+      "op": "settle",
+      "seq": 0,
+      "value": "",
+      "actor": "",
+      "key": "",
+      "through": 0,
+      "missing": [],
+      "result": "idempotency_conflict",
+      "receipt_floor": 0,
+      "request_history": 0,
+      "fingerprint": "",
+      "history": 0,
+      "floor": 2,
+      "rows": [
+        "a",
+        "NONE",
+        "NONE",
+        "NONE"
+      ],
+      "absent": [
+        2
+      ]
+    },
+    {
+      "op": "submit",
+      "seq": 2,
+      "value": "a",
+      "actor": "",
+      "key": "",
+      "through": 0,
+      "missing": [],
+      "result": "replay_below_floor",
+      "receipt_floor": 0,
+      "request_history": 0,
+      "fingerprint": "",
+      "history": 0,
+      "floor": 2,
+      "rows": [
+        "a",
+        "NONE",
+        "NONE",
+        "NONE"
+      ],
+      "absent": [
+        2
+      ]
+    },
+    {
+      "op": "prepare",
+      "seq": 0,
+      "value": "",
+      "actor": "owner",
+      "key": "k2",
+      "through": 3,
+      "missing": [],
+      "result": "",
+      "receipt_floor": 0,
+      "request_history": 0,
+      "fingerprint": "f6",
+      "history": 0,
+      "floor": 2,
+      "rows": [
+        "a",
+        "NONE",
+        "NONE",
+        "NONE"
+      ],
+      "absent": [
+        2
+      ]
+    },
+    {
+      "op": "settle",
+      "seq": 0,
+      "value": "",
+      "actor": "",
+      "key": "",
+      "through": 0,
+      "missing": [],
+      "result": "conflict/settlement_incomplete",
+      "receipt_floor": 0,
+      "request_history": 0,
+      "fingerprint": "",
+      "history": 0,
+      "floor": 2,
+      "rows": [
+        "a",
+        "NONE",
+        "NONE",
+        "NONE"
+      ],
+      "absent": [
+        2
+      ]
+    },
+    {
+      "op": "snapshot",
+      "seq": 0,
+      "value": "",
+      "actor": "",
+      "key": "",
+      "through": 0,
+      "missing": [],
+      "result": "",
+      "receipt_floor": 0,
+      "request_history": 0,
+      "fingerprint": "",
+      "history": 0,
+      "floor": 2,
+      "rows": [
+        "a",
+        "NONE",
+        "NONE",
+        "NONE"
+      ],
+      "absent": [
+        2
+      ]
+    },
+    {
+      "op": "prepare",
+      "seq": 0,
+      "value": "",
+      "actor": "owner",
+      "key": "k2",
+      "through": 3,
+      "missing": [
+        3
+      ],
+      "result": "",
+      "receipt_floor": 0,
+      "request_history": 0,
+      "fingerprint": "f7",
+      "history": 0,
+      "floor": 2,
+      "rows": [
+        "a",
+        "NONE",
+        "NONE",
+        "NONE"
+      ],
+      "absent": [
+        2
+      ]
+    },
+    {
+      "op": "restore",
+      "seq": 0,
+      "value": "",
+      "actor": "",
+      "key": "",
+      "through": 0,
+      "missing": [],
+      "result": "",
+      "receipt_floor": 0,
+      "request_history": 0,
+      "fingerprint": "",
+      "history": 1,
+      "floor": 2,
+      "rows": [
+        "a",
+        "NONE",
+        "NONE",
+        "NONE"
+      ],
+      "absent": [
+        2
+      ]
+    },
+    {
+      "op": "settle",
+      "seq": 0,
+      "value": "",
+      "actor": "",
+      "key": "",
+      "through": 0,
+      "missing": [],
+      "result": "conflict/stale_incarnation",
+      "receipt_floor": 0,
+      "request_history": 0,
+      "fingerprint": "",
+      "history": 1,
+      "floor": 2,
+      "rows": [
+        "a",
+        "NONE",
+        "NONE",
+        "NONE"
+      ],
+      "absent": [
+        2
+      ]
+    },
+    {
+      "op": "prepare",
+      "seq": 0,
+      "value": "",
+      "actor": "owner",
+      "key": "k1",
+      "through": 3,
+      "missing": [
+        3
+      ],
+      "result": "",
+      "receipt_floor": 0,
+      "request_history": 1,
+      "fingerprint": "f8",
+      "history": 1,
+      "floor": 2,
+      "rows": [
+        "a",
+        "NONE",
+        "NONE",
+        "NONE"
+      ],
+      "absent": [
+        2
+      ]
+    },
+    {
+      "op": "settle",
+      "seq": 0,
+      "value": "",
+      "actor": "",
+      "key": "",
+      "through": 0,
+      "missing": [],
+      "result": "accepted",
+      "receipt_floor": 3,
+      "request_history": 0,
+      "fingerprint": "",
+      "history": 1,
+      "floor": 3,
+      "rows": [
+        "a",
+        "NONE",
+        "NONE",
+        "NONE"
+      ],
+      "absent": [
+        2,
+        3
+      ]
+    },
+    {
+      "op": "prepare",
+      "seq": 0,
+      "value": "",
+      "actor": "owner",
+      "key": "k1",
+      "through": 3,
+      "missing": [
+        3
+      ],
+      "result": "",
+      "receipt_floor": 0,
+      "request_history": 1,
+      "fingerprint": "f8",
+      "history": 1,
+      "floor": 3,
+      "rows": [
+        "a",
+        "NONE",
+        "NONE",
+        "NONE"
+      ],
+      "absent": [
+        2,
+        3
+      ]
+    },
+    {
+      "op": "settle",
+      "seq": 0,
+      "value": "",
+      "actor": "",
+      "key": "",
+      "through": 0,
+      "missing": [],
+      "result": "duplicate",
+      "receipt_floor": 3,
+      "request_history": 0,
+      "fingerprint": "",
+      "history": 1,
+      "floor": 3,
+      "rows": [
+        "a",
+        "NONE",
+        "NONE",
+        "NONE"
+      ],
+      "absent": [
+        2,
+        3
+      ]
+    },
+    {
+      "op": "submit",
+      "seq": 3,
+      "value": "a",
+      "actor": "",
+      "key": "",
+      "through": 0,
+      "missing": [],
+      "result": "replay_below_floor",
+      "receipt_floor": 0,
+      "request_history": 0,
+      "fingerprint": "",
+      "history": 1,
+      "floor": 3,
+      "rows": [
+        "a",
+        "NONE",
+        "NONE",
+        "NONE"
+      ],
+      "absent": [
+        2,
+        3
+      ]
+    },
+    {
+      "op": "submit",
+      "seq": 4,
+      "value": "b",
+      "actor": "",
+      "key": "",
+      "through": 0,
+      "missing": [],
+      "result": "accepted",
+      "receipt_floor": 0,
+      "request_history": 0,
+      "fingerprint": "",
+      "history": 1,
+      "floor": 3,
+      "rows": [
+        "a",
+        "NONE",
+        "NONE",
+        "b"
+      ],
+      "absent": [
+        2,
+        3
+      ]
+    },
+    {
+      "op": "prepare",
+      "seq": 0,
+      "value": "",
+      "actor": "other",
+      "key": "k2",
+      "through": 4,
+      "missing": [],
+      "result": "",
+      "receipt_floor": 0,
+      "request_history": 1,
+      "fingerprint": "f9",
+      "history": 1,
+      "floor": 3,
+      "rows": [
+        "a",
+        "NONE",
+        "NONE",
+        "b"
+      ],
+      "absent": [
+        2,
+        3
+      ]
+    },
+    {
+      "op": "settle",
+      "seq": 0,
+      "value": "",
+      "actor": "",
+      "key": "",
+      "through": 0,
+      "missing": [],
+      "result": "conflict/epoch_unregistered",
+      "receipt_floor": 0,
+      "request_history": 0,
+      "fingerprint": "",
+      "history": 1,
+      "floor": 3,
+      "rows": [
+        "a",
+        "NONE",
+        "NONE",
+        "b"
+      ],
+      "absent": [
+        2,
+        3
+      ]
+    },
+    {
+      "op": "restart",
+      "seq": 0,
+      "value": "",
+      "actor": "",
+      "key": "",
+      "through": 0,
+      "missing": [],
+      "result": "",
+      "receipt_floor": 0,
+      "request_history": 0,
+      "fingerprint": "",
+      "history": 1,
+      "floor": 3,
+      "rows": [
+        "a",
+        "NONE",
+        "NONE",
+        "b"
+      ],
+      "absent": [
+        2,
+        3
+      ]
+    },
+    {
+      "op": "prepare",
+      "seq": 0,
+      "value": "",
+      "actor": "owner",
+      "key": "k2",
+      "through": 4,
+      "missing": [],
+      "result": "",
+      "receipt_floor": 0,
+      "request_history": 1,
+      "fingerprint": "f9",
+      "history": 1,
+      "floor": 3,
+      "rows": [
+        "a",
+        "NONE",
+        "NONE",
+        "b"
+      ],
+      "absent": [
+        2,
+        3
+      ]
+    },
+    {
+      "op": "settle",
+      "seq": 0,
+      "value": "",
+      "actor": "",
+      "key": "",
+      "through": 0,
+      "missing": [],
+      "result": "accepted",
+      "receipt_floor": 4,
+      "request_history": 0,
+      "fingerprint": "",
+      "history": 1,
+      "floor": 4,
+      "rows": [
+        "a",
+        "NONE",
+        "NONE",
+        "b"
+      ],
+      "absent": [
+        2,
+        3
+      ]
+    },
+    {
+      "op": "prepare",
+      "seq": 0,
+      "value": "",
+      "actor": "owner",
+      "key": "k1",
+      "through": 3,
+      "missing": [
+        3
+      ],
+      "result": "",
+      "receipt_floor": 0,
+      "request_history": 1,
+      "fingerprint": "f8",
+      "history": 1,
+      "floor": 4,
+      "rows": [
+        "a",
+        "NONE",
+        "NONE",
+        "b"
+      ],
+      "absent": [
+        2,
+        3
+      ]
+    },
+    {
+      "op": "settle",
+      "seq": 0,
+      "value": "",
+      "actor": "",
+      "key": "",
+      "through": 0,
+      "missing": [],
+      "result": "duplicate",
+      "receipt_floor": 3,
+      "request_history": 0,
+      "fingerprint": "",
+      "history": 1,
+      "floor": 4,
+      "rows": [
+        "a",
+        "NONE",
+        "NONE",
+        "b"
+      ],
+      "absent": [
+        2,
+        3
+      ]
+    }
+  ]
+}

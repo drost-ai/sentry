@@ -7,7 +7,7 @@ not a machine-checked refinement of Go, SQL, operating systems or providers.
 | Property | Concrete boundary | Evidence / scope |
 | --- | --- | --- |
 | C-01, C-10 publication | Store overlays flush inside the backend transaction; producer receipts and `onCommit` callbacks follow success | Grouped-lane overlap test forces three real conflicting snapshots and checks final receipt sequences against the journal. Aborted transaction results are reset in action acknowledgment, create, recovery and verification callbacks (`2195104`, `e7fde9a`). |
-| C-02, C-07 source history | `Settle` checks the registered binding, restore incarnation, prefix completeness and immutable key digest in one update; record publication checks identity and replay floor | Existing replay/settlement/restore tests run on both catalogs; source-history model proves one fixed-owner epoch. Cryptographic identity and multi-epoch composition are outside the theorem. |
+| C-02, C-07 source history | `Settle` checks the registered binding, restore incarnation, prefix completeness and immutable key digest in one update; record publication checks identity and replay floor | Existing replay/settlement/restore tests run on both catalogs; source-history model proves one epoch of a fixed target/producer source; credentials bound to that source share its history. Cryptographic identity and multi-epoch composition are outside the theorem. |
 | C-03, C-04 detector | Input is protected by the checkpoint; `ProcessAvailable` validates lease and checkpoint and publishes consequences/checkpoint together | Existing detector and retention protected-input tests pass under the three-lane PostgreSQL mode. Journal allocation uses transactional counters, never a PostgreSQL sequence. |
 | C-05, C-06 protection | Claims, holds, expiry authorization and applicable policy/index reads are in SERIALIZABLE transactions | The retention/preservation suites include concurrent holds versus expiry, policy revision, absent bytes, copy verification and recovery. Physical deletion remains a distinct operation. |
 | C-08 worker fencing | Owner row and worker lease use shared row locks through commit; store opening generation is checked | `a1697cc`; tests pause the checked transaction while another connection attempts takeover. It cannot overtake the checked consequences. A prior opening's lease is refused. |
@@ -42,7 +42,8 @@ cannot cancel an object-store request already in flight.
 
 The current backup explicitly leaves archived versions in the customer's
 object store. The local directory lock and distinct restore directory do
-not enforce remote quiescence. Remote restoration therefore remains an
+not enforce remote quiescence. Restoration of shared external archive references (including a filesystem
+archive outside the platform's isolated state directory) therefore remains an
 open provider obligation (O-EXT-RESTORE, SC-17): enforce and verify quiescence,
 or materialize and verify isolated required copies before acceptance.
 AWS/EKS/provider qualification remains gated. The prototype is local
@@ -56,3 +57,9 @@ runs are not upgraded to success after a later fix. The committed evidence
 contains synthetic model traces; runtime test and benchmark records are
 reported separately. Hosted CI, official release signing and publication
 have not been performed by this workstream.
+
+The observed-trace checker now follows 38 real Store steps on bbolt and on
+three-lane PostgreSQL through the source-history model. It also rejects a
+mutated observation. This closes the trace bridge for that declared storage
+scope; concurrent custody/authority/provider execution still relies on its
+separate tests and explicit obligations.

@@ -11,9 +11,9 @@ THEOREM CompactPreserves == \A s \in Seqs:
  Fault = "none" /\ ReplayInvariant /\ Compact(s) => ReplayInvariant'
 BY Parameters, Sentinel, SMT DEF Compact, Seqs, TypeOK, Consistent, HistorySafety, ReplayInvariant
 
-THEOREM PreparePreserves == \A a \in Principals,k \in Keys,b \in Bodies:
+THEOREM PreparePreserves == \A a \in Sources,k \in Keys,b \in Bodies:
  Fault = "none" /\ ReplayInvariant /\ Prepare(a,k,b) => ReplayInvariant'
-<1>1. ASSUME NEW a \in Principals, NEW k \in Keys, NEW b \in Bodies,
+<1>1. ASSUME NEW a \in Sources, NEW k \in Keys, NEW b \in Bodies,
              Fault = "none", ReplayInvariant, Prepare(a,k,b)
       PROVE ReplayInvariant'
   <2>1. pending' \in Requests
