@@ -60,8 +60,8 @@ func TestMetadataCompactionBatchesPointReads(t *testing.T) {
 }
 
 // Alternating protected sequences force one range per retained member. The
-// receipt must keep every hole, while ordered insertions reuse proven gaps.
-func TestReceiptInsertionReusesProvenEmptyIndexGaps(t *testing.T) {
+// receipt must keep every hole.
+func TestReceiptInsertionKeepsFragmentedMembership(t *testing.T) {
 	e := newEnv(t)
 	const count = 128
 	var protected []string
@@ -97,8 +97,6 @@ func TestReceiptInsertionReusesProvenEmptyIndexGaps(t *testing.T) {
 		t.Fatalf("omitted history: %+v", stats)
 	}
 	t.Logf("%d fragmented outcomes, %d backend reads", stats.CompactedOutcomes, reads)
-	// Total cleanup reads vary with adaptive batching under load. The fixed
-	// boundary-read assertion lives in TestReceiptInsertionCacheRechecksItsBoundaries.
 	var rawMembers, derivedMembers uint64
 	for _, r := range receipts(t, e) {
 		for _, run := range r.Runs {

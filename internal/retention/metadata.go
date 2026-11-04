@@ -627,7 +627,6 @@ func (m *Metadata) writeReceipts(tx *store.Tx, rows []outcomeMember, stats *Meta
 		}
 		return rows[i].record.Identity.Sequence < rows[j].record.Identity.Sequence
 	})
-	inserts := rangeInserter{}
 	for len(rows) > 0 {
 		first := rows[0]
 		r := contract.DeletionReceipt{Format: contract.FormatDeletionReceipt, Installation: m.st.Installation(), Target: first.record.Target, Producer: first.record.Identity.Producer, Epoch: first.record.Identity.Epoch, PolicyRevision: first.in.Policy, Phase: first.in.Kind, Outcome: first.in.State, FirstOutcomeAt: first.in.UpdatedAt, LastOutcomeAt: first.in.UpdatedAt, RestoreIncarnation: m.st.Incarnation()}
@@ -683,7 +682,7 @@ func (m *Metadata) writeReceipts(tx *store.Tx, rows []outcomeMember, stats *Meta
 			return err
 		}
 		for _, run := range r.Runs {
-			if err := inserts.check(tx, r, run); err != nil {
+			if err := checkRangeInsert(tx, r, run); err != nil {
 				return err
 			}
 			key := receiptPrefix(r) + fmt.Sprintf("%016x", run.From) + "\x00" + r.ReceiptID
