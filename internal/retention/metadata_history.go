@@ -59,9 +59,19 @@ func rangePrefix(id contract.EvidenceIdentity, phase, outcome string) string {
 
 // Done membership is nonoverlapping per source and phase. One predecessor
 // lookup is enough, and insertion checks this invariant transactionally.
-func doneReceipt(tx *store.Tx, id contract.EvidenceIdentity, phase string) (out *contract.DeletionReceipt, err error) {
+func doneReceipt(tx *store.Tx, id contract.EvidenceIdentity, phase string) (*contract.DeletionReceipt, error) {
+	member, err := lookupDoneMember(tx, id, phase)
+	return member.receipt, err
+}
+
+type doneMember struct {
+	receipt *contract.DeletionReceipt
+	run     contract.SequenceRun
+}
+
+func lookupDoneMember(tx *store.Tx, id contract.EvidenceIdentity, phase string) (out doneMember, err error) {
 	prefix := rangePrefix(id, phase, contract.IntentDone)
-	err = tx.ForEachReverseFrom(receiptRangeBucket, prefix, prefix+fmt.Sprintf("%016x", id.Sequence)+"\xff", func(_ string, raw []byte) error {
+	err = tx.ForEachReverseFrom(receiptRangeBucket, prefix, prefix+fmt.Sprintf("%016x", id.Sequence)+"\xff", func(key string, raw []byte) error {
 		var idx receiptRange
 		if err := json.Unmarshal(raw, &idx); err != nil {
 			return err
@@ -76,10 +86,45 @@ func doneReceipt(tx *store.Tx, id contract.EvidenceIdentity, phase string) (out 
 		if r == nil || !sameReceiptScope(r, id, phase, contract.IntentDone) || !containsSequence(r, id.Sequence) {
 			return errors.New("deletion receipt index is inconsistent")
 		}
-		out = r
-		return store.ErrStop
+		// Validate exactly the indexed run, not every run named by the receipt.
+		// A missing or altered index for a different run must still be detected.
+		for _, run := range r.Runs {
+			if key == prefix+fmt.Sprintf("%016x", run.From)+"\x00"+r.ReceiptID && idx.To == run.To && run.From <= id.Sequence && id.Sequence <= run.To {
+				out = doneMember{receipt: r, run: run}
+				return store.ErrStop
+			}
+		}
+		return errors.New("deletion receipt range is inconsistent")
 	})
 	return
+}
+
+// doneMembers belongs to one compactTombstones call and its transaction.
+// That call never mutates receipt indexes. A validated nonoverlapping range
+// therefore answers later members of that same range without another seek.
+// Do not reuse this cache across a transaction or after an index mutation.
+// Its size is bounded by the caller's two lookups per bounded batch record.
+type doneMembers struct {
+	tx     *store.Tx
+	ranges map[string][]doneMember
+}
+
+func (c *doneMembers) lookup(id contract.EvidenceIdentity, phase string) (*contract.DeletionReceipt, error) {
+	key := id.Installation + "\x00" + rangePrefix(id, phase, contract.IntentDone)
+	for _, member := range c.ranges[key] {
+		if member.run.From <= id.Sequence && id.Sequence <= member.run.To {
+			return member.receipt, nil
+		}
+	}
+	member, err := lookupDoneMember(c.tx, id, phase)
+	if err != nil || member.receipt == nil {
+		return nil, err
+	}
+	if c.ranges == nil {
+		c.ranges = map[string][]doneMember{}
+	}
+	c.ranges[key] = append(c.ranges[key], member)
+	return member.receipt, nil
 }
 
 func checkRangeInsert(tx *store.Tx, r contract.DeletionReceipt, run contract.SequenceRun) error {
@@ -162,6 +207,7 @@ func (m *Metadata) compactTombstones(tx *store.Tx, stats *MetadataStats) error {
 		return err
 	}
 	p := &protections{held: held, claimed: claimed}
+	members := doneMembers{tx: tx}
 	for _, row := range rows {
 		rec, err := tx.MetadataRecord(row.id)
 		if err != nil {
@@ -201,7 +247,7 @@ func (m *Metadata) compactTombstones(tx *store.Tx, stats *MetadataStats) error {
 			} else if in != nil {
 				return errors.New("tombstone still has an individual deletion intent")
 			}
-			r, err := doneReceipt(tx, rec.Identity, phase)
+			r, err := members.lookup(rec.Identity, phase)
 			if err != nil {
 				return err
 			}

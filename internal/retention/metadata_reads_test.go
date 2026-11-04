@@ -52,7 +52,7 @@ func TestMetadataCompactionBatchesPointReads(t *testing.T) {
 	if err := e.st.View(retention.CheckMetadata); err != nil {
 		t.Fatal(err)
 	}
-	if e.dsn != "" && reads > 400 {
+	if e.dsn != "" && reads > 120 {
 		t.Fatalf("point reads still dominate a bounded cleanup batch: %d", reads)
 	}
 }
