@@ -58,13 +58,13 @@ that accepted keys cannot change meaning within a history, foreign sources do
 not advance state, and returned receipts refer to accepted requests. Broken
 canonical-key, closed-prefix, history and source guards must produce witnesses.
 
-This is a proposed extension to the existing `ReplayHistory` verification, not
-an implemented format or a general Go refinement. The existing completeness
-verifier and real authentication, persistence, abort/retry, crash/restart and
-restore paths still require implementation tests and observed-trace checks.
+This extends the existing `ReplayHistory` verification. It is not a general
+Go refinement. The completeness verifier and real authentication, persistence,
+abort/retry, crash/restart and restore paths have their separate implementation
+tests and finite observed-trace checks; their scope is recorded below.
 
 The initial integrated formal suite passed 49 cases and 428 obligations across six models,
-including this proposal. The initial development failure (an incompletely
+including this protocol model. The initial development failure (an incompletely
 specified Boolean assignment) is retained separately. It was not counted as a
 successful negative control. Runtime support and finite observed-trace correspondence are recorded below.
 

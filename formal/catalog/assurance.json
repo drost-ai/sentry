@@ -1,7 +1,7 @@
 {
   "format": "drost.sentry.catalog-assurance.v1",
   "baseline": "1a55639",
-  "status": "seven scoped model-safety proofs checked, including terminal-retirement composition and proposed bounded settlement; implementation/provider obligations remain explicit",
+  "status": "seven scoped model-safety proofs checked, including terminal-retirement composition and bounded settlement; general implementation/provider obligations remain explicit",
   "model_checked": false,
   "inductive_safety_proved": false,
   "implementation_formally_refined": false,
