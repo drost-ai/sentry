@@ -32,4 +32,9 @@ class VerificationVerdicts(unittest.TestCase):
    check.require_checks("SPECIFICATION BoundedSpec\nINVARIANT TypeOK", "BoundedSettlement", "model", None)
   check.require_checks("SPECIFICATION BoundedSpec\nINVARIANTS BoundedInvariant BoundedSafety", "BoundedSettlement", "model", None)
 
+ def test_terminal_checks_cannot_be_omitted(self):
+  with self.assertRaises(ValueError):
+   check.require_checks("SPECIFICATION TerminalSpec\nINVARIANT TypeOK", "TerminalRetirement", "model", None)
+  check.require_checks("SPECIFICATION TerminalSpec\nINVARIANTS TerminalInvariant TerminalSafety", "TerminalRetirement", "model", None)
+
 if __name__=="__main__":unittest.main()

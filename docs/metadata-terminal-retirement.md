@@ -1,4 +1,4 @@
-# Atomic retirement of already-expired metadata — proposed
+# Atomic retirement of already-expired metadata
 
 Status: implementation and broad correctness qualification complete for this
 change; throughput qualification remains pending. The 30-minute
@@ -104,3 +104,19 @@ and restore tests cover snapshots on both sides of retirement. Broken old-path,
 receipt-horizon and custody-guard controls fail the matching regressions. These
 results establish component behavior, not sustained throughput. The initial
 odd-budget fixture failure is retained in the qualification record.
+
+The differential implementation regression reaches the same final public
+history, protected record set, lifetime counts and replay refusals through
+ordinary early cleanup and delayed fused cleanup. Both bbolt and PostgreSQL
+pass, including the explicit three-writer race run. One initial PostgreSQL
+command used an unrecognized writer-setting name; it passed in default mode
+and is recorded as such, followed by the correctly configured three-writer run.
+
+The scoped formal model checks 44 states and proves 41 obligations, including
+representation equality with the composition of the ordinary three updates.
+The integrated formal suite passes 56 cases / 469 obligations. Preconditions
+such as valid identity, current owner, an exact completed intent pair and no
+payload/custody remain implementation checks. The model assumes monotonically
+maturing horizons; it is not a theorem about arbitrary policy reconfiguration,
+Go code or runtime performance. The source repository records the complete scope in `formal/README.md`;
+formal tooling is not part of the customer CLI archive.

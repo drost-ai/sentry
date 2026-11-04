@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -427,5 +428,92 @@ func TestTerminalRetirementAndNewReferenceSerialize(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The ordinary path creates receipts while they are promised, then expires
+// them. A delayed maintenance pass may fuse those transitions, but both must
+// expose the same history, counters and replay fence at the same final time.
+func TestTerminalRetirementMatchesOrdinaryLifecycle(t *testing.T) {
+	const count = 96
+	type result struct {
+		history   []contract.MetadataHistory
+		records   []store.MetadataRecord
+		completed uint64
+	}
+	var results []result
+	for _, delayed := range []bool{false, true} {
+		e, ids := terminalFixture(t, count, true)
+		if err := e.st.Update(func(tx *store.Tx) error {
+			for i, id := range ids {
+				if i%17 == 0 {
+					if err := tx.ProtectEvidence("assessment", "comparison-reference", e.binding.Target, []string{id}); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		m := terminalService(t, e, terminalConfig())
+		metadataSteps(t, m, 6)
+		if delayed {
+			e.advance(181 * time.Second)
+		} else {
+			e.advance(61 * time.Second)
+			mid := metadataSteps(t, m, 16)
+			if mid.Receipts == 0 || mid.ReceiptsExpired != 0 || mid.DirectRetired != 0 {
+				t.Fatalf("ordinary receipt lifecycle not exercised: %+v", mid)
+			}
+			e.advance(120 * time.Second)
+		}
+		stats := metadataSteps(t, m, 16)
+		if stats.CompactedOutcomes != 180 || stats.Tombstones != 90 || len(receipts(t, e)) != 0 {
+			t.Fatalf("incomplete lifecycle, delayed=%v: %+v", delayed, stats)
+		}
+		if delayed && (stats.DirectRetired != 90 || stats.Receipts != 0) {
+			t.Fatalf("shortcut not exercised: %+v", stats)
+		}
+		if !delayed && stats.ReceiptsExpired != stats.Receipts {
+			t.Fatalf("receipts not expired: %+v", stats)
+		}
+		var got result
+		for i, id := range ids {
+			h, err := m.History(e.custody, contract.MetadataHistoryQuery{Target: e.binding.Target, Producer: e.binding.Producer, Epoch: e.epoch, Sequence: uint64(i + 1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got.history = append(got.history, h)
+			if err := e.st.View(func(tx *store.Tx) error {
+				r, err := tx.MetadataRecord(id)
+				got.records = append(got.records, r)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if i%17 != 0 {
+				_, err := e.st.CommitRecord(e.binding, record(e.binding, e.epoch, uint64(i+1), e.now(), "/changed", []byte("changed")), e.ing.Project)
+				var api *contract.APIError
+				if !errors.As(err, &api) || api.Code != contract.ErrReplayBelowFloor {
+					t.Fatalf("history reopened: %v", err)
+				}
+			}
+		}
+		if err := e.st.View(func(tx *store.Tx) error {
+			if _, err := tx.Get("metadata_lifecycle", "compacted/"+e.binding.Target+"\x00"+contract.IntentDone, &got.completed); err != nil {
+				return err
+			}
+			return retention.CheckMetadata(tx)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if got.completed != 180 {
+			t.Fatalf("lifetime outcomes lost: %d", got.completed)
+		}
+		results = append(results, got)
+	}
+	if !reflect.DeepEqual(results[0], results[1]) {
+		t.Fatalf("terminal path changed retained semantics:\nordinary: %+v\nfused: %+v", results[0], results[1])
 	}
 }

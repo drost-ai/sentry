@@ -175,3 +175,25 @@ guards and two reachability witnesses. Prefix completeness is delegated to the
 existing settlement model/implementation; this is not a Go refinement. The
 runtime protocol is **not implemented or advertised** yet. The first malformed
 model attempt is retained under the run's development-failure directory.
+
+## Terminal metadata retirement
+
+`TerminalRetirement.tla` checks the fused retirement against the ordinary
+receipt/record lifecycle. `Fusion` proves the representation update equals
+receipt creation, tombstone removal and receipt expiry composed in order.
+`TerminalRetirementSafety` preserves protection, the replay floor, elapsed
+horizons and lifetime outcome counts under the model's atomic actions.
+
+The scope is one already-expired record whose identity and exact completed
+intent pair are valid, with no payload or archive-custody reference and a
+current store owner. Those are implementation obligations, not established by
+this model. Horizon maturity only advances in this model; changing retention
+settings or restore histories is outside its scope. It proves neither general
+Go refinement nor runtime throughput. The implementation's differential test
+compares early ordinary cleanup with delayed fused cleanup at the same final
+time, including protected records and replay refusals, on both catalogs.
+
+The integrated suite passes 56 cases and 469 obligations. The new proof has
+41 obligations and the finite check has 44 states. Four omitted-guard/count
+variants fail the required invariant, and a witness proves the direct path is
+reachable. Evidence: `catalog/runs/terminal-retirement/results.json`.

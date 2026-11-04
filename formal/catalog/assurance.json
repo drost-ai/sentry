@@ -1,7 +1,7 @@
 {
   "format": "drost.sentry.catalog-assurance.v1",
   "baseline": "1a55639",
-  "status": "six scoped model-safety proofs checked, including a proposed bounded-receipt protocol; implementation/provider obligations remain explicit",
+  "status": "seven scoped model-safety proofs checked, including terminal-retirement composition and proposed bounded settlement; implementation/provider obligations remain explicit",
   "model_checked": false,
   "inductive_safety_proved": false,
   "implementation_formally_refined": false,
@@ -129,9 +129,24 @@
       ],
       "runtime_implemented": false,
       "scope": "one authorized source; canonical key names requested prefix; advancing prefix is assumed already verified by the existing settlement rules; no general Go refinement"
+    },
+    "terminal_retirement": {
+      "model": "TerminalRetirement.tla",
+      "proof": "TerminalRetirementProof.tla",
+      "theorem": "Fusion and TerminalRetirementSafety",
+      "proof_obligations": 41,
+      "proof_checked": true,
+      "finite_checks": [
+        {
+          "records": 1,
+          "distinct_states": 44
+        }
+      ],
+      "runtime_implemented": true,
+      "scope": "one already-expired record with exact valid intent pair, no payload/custody and current owner assumed; atomic protection/floor/horizon checks; horizon maturity only advances; no general Go refinement or policy-reconfiguration theorem"
     }
   },
-  "evidence": "runs/bounded-protocol/results.json",
+  "evidence": "runs/terminal-retirement/results.json",
   "experimental_concurrency_implemented": true,
   "implementation_correspondence": "implementation.md"
 }
