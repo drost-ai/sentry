@@ -401,11 +401,14 @@ func (p *Platform) health(targets []string, all bool) []contract.ComponentHealth
 		out = append(out, contract.ComponentHealth{Component: "archive", Status: "unavailable", Detail: "no archive in this profile; evidence is local_only"})
 	} else {
 		var as archive.Stats
-		p.Store.View(func(tx *store.Tx) error { as, _ = archive.Overview(tx, now, 100000); return nil })
-		c := contract.ComponentHealth{Component: "archive", Status: "ok", LastSeen: &now, Detail: truncate(fmt.Sprintf("%s adapter: %d records pending (oldest %s), %d active, %d committed, %d conflict segments",
-			p.Archive.Kind, as.Pending, as.OldestPending.Round(time.Second), as.Active, as.Committed, as.Conflicts), 256)}
-		if as.OldestPending > p.Archive.Archiver.Config().OverdueAfter || as.Conflicts > 0 {
-			c.Status = "degraded"
+		archiveErr := p.Store.View(func(tx *store.Tx) error { var err error; as, err = archive.Overview(tx, now, 100000); return err })
+		c := contract.ComponentHealth{Component: "archive", Status: "degraded", Detail: "archive state could not be read"}
+		if archiveErr == nil {
+			c.Status, c.LastSeen = "ok", &now
+			c.Detail = truncate(fmt.Sprintf("%s adapter: %d records pending (oldest %s), %d active, %d committed, %d conflict segments", p.Archive.Kind, as.Pending, as.OldestPending.Round(time.Second), as.Active, as.Committed, as.Conflicts), 256)
+			if as.OldestPending > p.Archive.Archiver.Config().OverdueAfter || as.Conflicts > 0 {
+				c.Status = "degraded"
+			}
 		}
 		out = append(out, c)
 	}
