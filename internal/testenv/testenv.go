@@ -590,6 +590,7 @@ func (e *Env) setupCatalog(secrets string) {
 		}
 	}
 	e.PlatformCfg.Catalog = &platform.CatalogConfig{Backend: "postgresql", PostgreSQL: &platform.PostgreSQLConfig{DSNFile: "secrets/catalog.dsn", Schema: "sentry_" + strings.ReplaceAll(Installation, "-", "_"), AllowInsecureLocal: true}}
+	e.PlatformCfg.Catalog.PostgreSQL.ExperimentalBucketPartitions = pgtest.BucketPartitions()
 	e.PlatformCfg.Catalog.PostgreSQL.ExperimentalWriterLanes = e.Opts.WriterLanes
 	if e.Opts.WriterLanes == 0 && os.Getenv("SENTRY_TEST_WRITER_LANES") == "3" {
 		e.PlatformCfg.Catalog.PostgreSQL.ExperimentalWriterLanes = 3

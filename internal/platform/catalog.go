@@ -32,9 +32,10 @@ type PostgreSQLConfig struct {
 	Schema  string `json:"schema"`
 	// AllowInsecureLocal permits an unverified connection to a Unix socket
 	// or loopback server (local and test profiles only).
-	AllowInsecureLocal      bool `json:"allow_insecure_local,omitempty"`
-	MaxConns                int  `json:"max_conns,omitempty"`
-	ExperimentalWriterLanes int  `json:"experimental_writer_lanes,omitempty"`
+	AllowInsecureLocal           bool `json:"allow_insecure_local,omitempty"`
+	MaxConns                     int  `json:"max_conns,omitempty"`
+	ExperimentalWriterLanes      int  `json:"experimental_writer_lanes,omitempty"`
+	ExperimentalBucketPartitions bool `json:"experimental_bucket_partitions,omitempty"`
 }
 
 func (c *CatalogConfig) validate() error {
@@ -95,7 +96,7 @@ func openCatalog(cfg *Config, logger *slog.Logger) (catalog.Backend, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	return pgcat.Open(ctx, pgcat.Options{DSN: dsn, Schema: p.Schema, AllowInsecureLocal: p.AllowInsecureLocal, MaxConns: int32(p.MaxConns), ExperimentalWriterLanes: p.ExperimentalWriterLanes, Owner: "sentry-platform/" + cfg.Installation, Log: logger})
+	return pgcat.Open(ctx, pgcat.Options{DSN: dsn, Schema: p.Schema, AllowInsecureLocal: p.AllowInsecureLocal, MaxConns: int32(p.MaxConns), ExperimentalWriterLanes: p.ExperimentalWriterLanes, ExperimentalBucketPartitions: p.ExperimentalBucketPartitions, Owner: "sentry-platform/" + cfg.Installation, Log: logger})
 }
 
 // protectedConsumers are the platform's journal consumers whose
@@ -129,5 +130,5 @@ func MigrateCatalog(cfg *Config, ownerDSNFile, runtimeRole string) (pgcat.Migrat
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	return pgcat.Migrate(ctx, pgcat.MigrateOptions{OwnerDSN: dsn, Schema: cfg.Catalog.PostgreSQL.Schema, RuntimeRole: runtimeRole, AllowInsecureLocal: cfg.Catalog.PostgreSQL.AllowInsecureLocal})
+	return pgcat.Migrate(ctx, pgcat.MigrateOptions{ExperimentalBucketPartitions: cfg.Catalog.PostgreSQL.ExperimentalBucketPartitions, OwnerDSN: dsn, Schema: cfg.Catalog.PostgreSQL.Schema, RuntimeRole: runtimeRole, AllowInsecureLocal: cfg.Catalog.PostgreSQL.AllowInsecureLocal})
 }

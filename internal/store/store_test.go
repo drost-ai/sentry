@@ -57,7 +57,7 @@ func newEnv(t *testing.T) env {
 	e := env{dir: dir, keyFile: keyFile}
 	if os.Getenv("SENTRY_TEST_CATALOG") == "postgresql" {
 		db := pgtest.Shared(t).NewDatabase(t)
-		if _, err := pgcat.Migrate(context.Background(), pgcat.MigrateOptions{OwnerDSN: db.OwnerDSN, Schema: pgSchema, RuntimeRole: "sentry_runtime", AllowInsecureLocal: true}); err != nil {
+		if _, err := pgcat.Migrate(context.Background(), pgcat.MigrateOptions{ExperimentalBucketPartitions: pgtest.BucketPartitions(), OwnerDSN: db.OwnerDSN, Schema: pgSchema, RuntimeRole: "sentry_runtime", AllowInsecureLocal: true}); err != nil {
 			t.Fatal(err)
 		}
 		e.runtimeDSN = db.RuntimeDSN
@@ -73,7 +73,7 @@ func (e env) backend() (catalog.Backend, error) {
 	if os.Getenv("SENTRY_TEST_WRITER_LANES") == "3" {
 		lanes = 3
 	}
-	return pgcat.Open(context.Background(), pgcat.Options{DSN: e.runtimeDSN, Schema: pgSchema, AllowInsecureLocal: true, ExperimentalWriterLanes: lanes})
+	return pgcat.Open(context.Background(), pgcat.Options{ExperimentalBucketPartitions: pgtest.BucketPartitions(), DSN: e.runtimeDSN, Schema: pgSchema, AllowInsecureLocal: true, ExperimentalWriterLanes: lanes})
 }
 
 func (e env) tryOpen(o Options) (*Store, error) {
