@@ -163,3 +163,15 @@ three-lane PostgreSQL traces consume all 38 steps (39 model states). Deliberatel
 changing an observed record produces the required deadlock counterexample.
 This is finite trace conformance, not a proof of every Go execution. The
 [checked traces](traces/runs/) retain inputs, generated models and results.
+
+## Bounded settlement proposal
+
+The [new integrated run](catalog/runs/bounded-protocol/results.json) passes49
+cases and428proof obligations. `BoundedSettlement` adds31obligations for the
+[proposed latest-receipt protocol](../docs/bounded-settlement-protocol.md): a
+canonical key names its prefix, unknown closed prefixes cannot be accepted,
+and restore/source guards preserve scoped identity. It includes four broken
+guards and two reachability witnesses. Prefix completeness is delegated to the
+existing settlement model/implementation; this is not a Go refinement. The
+runtime protocol is **not implemented or advertised** yet. The first malformed
+model attempt is retained under the run's development-failure directory.

@@ -27,4 +27,9 @@ class VerificationVerdicts(unittest.TestCase):
    check.require_checks("SPECIFICATION Spec\nINVARIANT TypeOK", "CatalogCore","model",None)
   check.require_checks("SPECIFICATION LiveSpec\nINVARIANTS InductiveInvariant Safety\nPROPERTY DetectionProgress", "CatalogCore","model",None)
 
+ def test_bounded_receipt_checks_cannot_be_omitted(self):
+  with self.assertRaises(ValueError):
+   check.require_checks("SPECIFICATION BoundedSpec\nINVARIANT TypeOK", "BoundedSettlement", "model", None)
+  check.require_checks("SPECIFICATION BoundedSpec\nINVARIANTS BoundedInvariant BoundedSafety", "BoundedSettlement", "model", None)
+
 if __name__=="__main__":unittest.main()

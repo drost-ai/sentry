@@ -83,10 +83,10 @@ def require_checks(config, module, kind, invariant):
     if kind in ("negative", "witness"):
         required = {invariant}
     else:
-        required = {"CatalogCore": {"InductiveInvariant", "Safety"}, "CatalogLanes": {"LaneInvariant", "LaneSafety"}, "RetryResults": {"RetryInvariant", "ResponseMatchesCommit"}, "ReplayHistory": {"ReplayInvariant", "HistorySafety"}, "RestoreBoundary": {"RestoreInvariant", "RestoreSafety"}}[module]
+        required = {"CatalogCore": {"InductiveInvariant", "Safety"}, "CatalogLanes": {"LaneInvariant", "LaneSafety"}, "RetryResults": {"RetryInvariant", "ResponseMatchesCommit"}, "ReplayHistory": {"ReplayInvariant", "HistorySafety"}, "RestoreBoundary": {"RestoreInvariant", "RestoreSafety"}, "BoundedSettlement": {"BoundedInvariant", "BoundedSafety"}}[module]
     if not required <= invariants:
         raise ValueError("configuration omits required invariants: " + str(required - invariants))
-    if len(specs) != 1 or specs[0] not in ("Spec", "LiveSpec", "LaneSpec", "RetrySpec", "ReplaySpec", "RestoreSpec"):
+    if len(specs) != 1 or specs[0] not in ("Spec", "LiveSpec", "LaneSpec", "RetrySpec", "ReplaySpec", "RestoreSpec", "BoundedSpec"):
         raise ValueError("configuration must name the expected specification")
     if specs[0] == "LiveSpec" and "DetectionProgress" not in properties:
         raise ValueError("liveness configuration omits DetectionProgress")
@@ -163,17 +163,22 @@ def main():
                  ("RestoreFault_unquiesced_restore", "RestoreBoundary", "negative", "RestoreInvariant", 60),
                  ("RestoreFault_unchecked_restore", "RestoreBoundary", "negative", "RestoreInvariant", 60),
                  ("RestoreWitness", "RestoreBoundary", "witness", "NoRestoreWitness", 60)]
+        jobs += [("BoundedSmall", "BoundedSettlement", "model", None, 120)]
+        jobs += [("BoundedFault_" + fault, "BoundedSettlement", "negative", "BoundedInvariant", 60)
+                 for fault in ("unbound_key", "allow_closed_prefix", "stale_history", "foreign_source")]
+        jobs += [("BoundedWitness" + label, "BoundedSettlement", "witness", invariant, 60)
+                 for label, invariant in (("Retired", "NoRetiredReceiptWitness"), ("Restore", "NoRestoreWitness"))]
         if args.suite in ("full", "models"):
             jobs += [("ReplayTwo", "ReplayHistory", "model", None, 240)]
             jobs += [("CoreThree", "CatalogCore", "model", None, 240),
                      ("LanesTwo", "CatalogLanes", "model", None, 240)]
     if args.suite in ("full", "proof"):
         found = {p.stem for p in snapshot.glob("*Proof.tla")}
-        if found != {"CatalogProof", "CatalogLanesProof", "RetryResultsProof", "ReplayHistoryProof", "RestoreBoundaryProof"}:
+        if found != {"CatalogProof", "CatalogLanesProof", "RetryResultsProof", "ReplayHistoryProof", "RestoreBoundaryProof", "BoundedSettlementProof"}:
             raise ValueError("proof module inventory changed; review dependency order")
         # Imported theorem statements are not a substitute for checking
         # their proof modules. Check this dependency chain separately.
-        jobs += [(p, p, "proof", None, 180) for p in ("CatalogProof", "CatalogLanesProof", "RetryResultsProof", "ReplayHistoryProof", "RestoreBoundaryProof")]
+        jobs += [(p, p, "proof", None, 180) for p in ("CatalogProof", "CatalogLanesProof", "RetryResultsProof", "ReplayHistoryProof", "RestoreBoundaryProof", "BoundedSettlementProof")]
     report = {"format": "drost.sentry.formal-run.v1", "suite": args.suite,
               "models": hashes, "tool_lock_sha256": sha(ROOT / "formal/tools.lock.json"),
               "claims": {"go_implementation_formally_refined": False,
