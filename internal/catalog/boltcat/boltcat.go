@@ -286,3 +286,11 @@ func (t *tx) SetCounter(bucket string, value uint64) error {
 	binary.BigEndian.PutUint64(v[:], value)
 	return cb.Put([]byte(bucket), v[:])
 }
+
+// GetForShare uses bbolt's existing single-writer exclusion.
+func (t *tx) GetForShare(bucket string, key []byte) ([]byte, error) {
+	if !t.Writable() {
+		return nil, catalog.ErrReadOnly
+	}
+	return t.Get(bucket, key)
+}

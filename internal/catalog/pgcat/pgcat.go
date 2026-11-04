@@ -638,6 +638,26 @@ func (t *ptx) Get(bucket string, key []byte) ([]byte, error) {
 	return v, nil
 }
 
+// GetForShare pins the row through commit, so a successful takeover
+// cannot return while a previously checked writer can still commit.
+func (t *ptx) GetForShare(bucket string, key []byte) ([]byte, error) {
+	if !t.writable {
+		return nil, catalog.ErrReadOnly
+	}
+	var v []byte
+	err := t.tx.QueryRow(t.ctx, "SELECT value FROM "+t.b.quoted+".catalog_entries WHERE bucket=$1 AND key=$2 FOR SHARE", bucket, key).Scan(&v)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, t.failed("get for share", err)
+	}
+	if v == nil {
+		v = []byte{}
+	}
+	return v, nil
+}
+
 // GetMany reads the given keys of bucket in one round trip.
 func (t *ptx) GetMany(bucket string, keys [][]byte) (map[string][]byte, error) {
 	out := make(map[string][]byte, len(keys))

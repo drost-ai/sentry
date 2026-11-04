@@ -338,11 +338,11 @@ func Renew(st *store.Store, l Lease, ttl time.Duration) (Lease, error) {
 // lease. Call it in the transaction that commits a consequence.
 func (l Lease) Check(tx *store.Tx) error {
 	var cur Lease
-	found, err := tx.Get(bucketLeases, l.Name, &cur)
+	found, err := tx.GetForShare(bucketLeases, l.Name, &cur)
 	if err != nil {
 		return err
 	}
-	if !found || cur.Generation != l.Generation || cur.Owner != l.Owner || !tx.Store().Now().Before(cur.ExpiresAt) {
+	if !found || cur.Generation != l.Generation || cur.Owner != l.Owner || cur.ProcessGeneration != l.ProcessGeneration || l.ProcessGeneration != tx.Store().OpenGeneration() || !tx.Store().Now().Before(cur.ExpiresAt) {
 		return ErrLeaseLost
 	}
 	return nil

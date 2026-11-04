@@ -57,6 +57,13 @@ type Description struct {
 type Tx interface {
 	// Get returns the value of key in bucket, or nil if absent.
 	Get(bucket string, key []byte) ([]byte, error)
+	// GetForShare returns the same snapshot value and pins an existing row
+	// against update/delete until this write transaction ends. It is used
+	// for commit-time fencing. An absent key is not locked. Read-only
+	// transactions return ErrReadOnly. A serialized backend's writer lock
+	// already supplies this protection.
+	GetForShare(bucket string, key []byte) ([]byte, error)
+
 	Put(bucket string, key, value []byte) error
 	// Delete removes key; deleting an absent key is not an error.
 	Delete(bucket string, key []byte) error

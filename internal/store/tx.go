@@ -148,6 +148,32 @@ func (t *Tx) Get(bucket, key string, out any) (bool, error) {
 	return true, json.Unmarshal(raw, out)
 }
 
+// GetForShare obtains the backend row lock even if the value was already
+// cached. Overlay writes still take precedence. Read failures are sticky
+// just like GetRaw; a failed fence read cannot look like missing state.
+func (t *Tx) GetForShare(bucket, key string, out any) (bool, error) {
+	if t.err != nil {
+		return false, t.err
+	}
+	t.s.backendReads.Add(1)
+	t.breads++
+	raw, err := t.btx.GetForShare(bucket, []byte(key))
+	if err != nil {
+		t.fail(err)
+		return false, err
+	}
+	if e, ok := t.ov.writes[bucket][key]; ok {
+		if e.deleted {
+			return false, nil
+		}
+		raw = e.value
+	}
+	if raw == nil {
+		return false, nil
+	}
+	return true, json.Unmarshal(raw, out)
+}
+
 // GetRaw returns the raw value, or nil if absent (or if the read failed,
 // which fails the transaction).
 func (t *Tx) GetRaw(bucket, key string) []byte {

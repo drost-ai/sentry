@@ -125,7 +125,8 @@ type failingTx struct{ catalog.Tx }
 
 var errBackend = errors.New("synthetic backend read failure")
 
-func (failingTx) Get(string, []byte) ([]byte, error) { return nil, errBackend }
+func (failingTx) Get(string, []byte) ([]byte, error)         { return nil, errBackend }
+func (failingTx) GetForShare(string, []byte) ([]byte, error) { return nil, errBackend }
 
 type failingBackend struct{ catalog.Backend }
 
@@ -564,6 +565,31 @@ func TestPrefetchKeepsReads(t *testing.T) {
 		return nil
 	})
 	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFenceReadFailureIsSticky(t *testing.T) {
+	e := newEnv(t)
+	s := e.open(t, nil)
+	real := s.db
+	s.db = failingBackend{real}
+	defer func() { s.db = real; s.Close() }()
+	err := s.Update(func(tx *Tx) error {
+		var row map[string]any
+		tx.GetForShare("leases", "worker", &row)
+		return tx.PutRaw("effects", "never", []byte("unfenced"))
+	})
+	if !errors.Is(err, errBackend) {
+		t.Fatalf("failed fence read was ignored: %v", err)
+	}
+	s.db = real
+	if err := s.View(func(tx *Tx) error {
+		if tx.GetRaw("effects", "never") != nil {
+			t.Fatal("unfenced effect committed")
+		}
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 }
