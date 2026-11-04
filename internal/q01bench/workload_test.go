@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -197,7 +198,7 @@ func newBench(t *testing.T, out string, cfg config) *bench {
 	writerdiag.Enable(diag)
 	t.Cleanup(func() { writerdiag.Enable(false) })
 	acks := &ackObserver{}
-	opts := testenv.Options{PlatformTransport: ackTransport{base: &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 8, IdleConnTimeout: 90 * time.Second, ResponseHeaderTimeout: 60 * time.Second}, observer: acks}}
+	opts := testenv.Options{Archive: cfg.ArchiveMode, PlatformTransport: ackTransport{base: &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 8, IdleConnTimeout: 90 * time.Second, ResponseHeaderTimeout: 60 * time.Second}, observer: acks}}
 	if cfg.Metadata {
 		metadata := retention.MetadataConfig{Journal: store.JournalLimits{RetainSeconds: 600, HardCapBytes: 1 << 30, ControlReserveBytes: 8 << 20, ConsumerLagDegradedSeconds: 2, GapAlertSeconds: 86400}}
 		metadata.Outcomes.LookupSeconds = 60
@@ -260,11 +261,17 @@ func (b *bench) applyRetention() {
 	if b.retained {
 		return
 	}
-	b.retained = true
 	ctx := context.Background()
+	var scope contract.RetentionScope
+	if err := b.custodian.Do(ctx, "GET", "/v1/retention/scope?target="+url.QueryEscape(testenv.Target), nil, &scope); err != nil {
+		b.t.Fatal(err)
+	}
+	if scope.Installation != testenv.Installation || scope.CatalogID != b.env.Store().CatalogID() {
+		b.t.Fatal("retention scope belongs to another fixture")
+	}
 	spec := contract.RetentionPolicySpec{Format: contract.FormatRetentionPolicy, Target: testenv.Target, Enabled: true,
 		RawSeconds: contract.MinRetentionSeconds, DerivedSeconds: contract.MinRetentionSeconds,
-		Scope: contract.RetentionScope{Installation: testenv.Installation, CatalogID: b.env.Store().CatalogID()}}
+		Scope: scope}
 	var plan contract.RetentionPlan
 	if err := b.custodian.Do(ctx, "POST", "/v1/retention/plans", contract.RetentionPlanRequest{Policy: spec}, &plan); err != nil {
 		b.t.Fatal(err)
@@ -272,6 +279,7 @@ func (b *bench) applyRetention() {
 	if err := b.custodian.Do(ctx, "PUT", "/v1/retention/policies/"+testenv.Target, contract.ApplyRetentionRequest{PlanID: plan.PlanID, Reason: "Q-01 diagnostic workload"}, nil); err != nil {
 		b.t.Fatal(err)
 	}
+	b.retained = true
 }
 
 // startLoad starts a generator process (this test binary running
@@ -473,40 +481,50 @@ func (b *bench) snapshot() snapshot {
 	runtime.ReadMemStats(&s.Mem)
 	s.Hists = runtimeHists()
 	s.GeneratorSeq = b.stats().Seq
-	s.Deferred, s.Ret.Frontier = b.retentionState()
+	var retentionErr error
+	s.Deferred, s.Ret.Frontier, retentionErr = b.retentionState()
+	if retentionErr != nil {
+		b.t.Fatalf("retention measurement state: %v", retentionErr)
+	}
 	if b.retained {
 		var pol contract.RetentionPolicy
-		if err := b.custodian.Do(context.Background(), "GET", "/v1/retention/policies/"+testenv.Target, nil, &pol); err == nil {
-			s.Blocked = pol.Status.Blocked
+		if err := b.custodian.Do(context.Background(), "GET", "/v1/retention/policies/"+testenv.Target, nil, &pol); err != nil {
+			b.t.Fatalf("retention measurement policy: %v", err)
 		}
+		s.Blocked = pol.Status.Blocked
 	}
-	excluded := s.Blocked
-	for k, n := range s.Deferred {
-		if strings.HasPrefix(k, retention.KindRaw+"/") && !strings.HasSuffix(k, "/late_arrival") {
-			excluded += n // protected; a late arrival is still eligible backlog
-		}
-	}
-	s.Ret.RawExpired, s.Ret.DerivedExpired, s.Ret.Excluded = s.Retention.RawExpired, s.Retention.DerivedExpired, excluded
+	s.setRetentionCounts()
 	s.PG = b.pgCounters()
 	s.ProcIO = b.procIO()
 	s.TakenIn = time.Since(s.At)
 	return s
 }
 
+// Only intentional raw holds/claims are excluded. Operational blockers,
+// including archive and protected-consumer lag, still count as capacity backlog.
+// Blocked intents can name derived work or whole archive resources, so their
+// count is not a count of protected raw records.
+func (s *snapshot) setRetentionCounts() {
+	s.Ret.RawExpired, s.Ret.DerivedExpired = s.Retention.RawExpired, s.Retention.DerivedExpired
+	s.Ret.Excluded = s.Deferred[retention.KindRaw+"/held"] + s.Deferred[retention.KindRaw+"/preserved"]
+}
+
 // retentionState reads retention's deferred records by phase and reason,
 // and the oldest observed time any raw frontier has not passed. The
 // bucket names are internal/retention's.
-func (b *bench) retentionState() (map[string]int, time.Time) {
+func (b *bench) retentionState() (map[string]int, time.Time, error) {
 	deferred := map[string]int{}
 	var frontier time.Time
-	b.env.Store().View(func(tx *store.Tx) error {
-		tx.ForEach("retention_deferred", testenv.Target+"\x00", "", func(k string, v []byte) error {
+	err := b.env.Store().View(func(tx *store.Tx) error {
+		if err := tx.ForEach("retention_deferred", testenv.Target+"\x00", "", func(k string, v []byte) error {
 			parts := strings.Split(k, "\x00")
 			if len(parts) >= 2 {
 				deferred[parts[1]+"/"+string(v)]++
 			}
 			return nil
-		})
+		}); err != nil {
+			return err
+		}
 		return tx.ForEach("retention_frontier", testenv.Target+"\x00"+retention.KindRaw, "", func(_ string, v []byte) error {
 			if t, ok := indexKeyTime(string(v)); ok && (frontier.IsZero() || t.Before(frontier)) {
 				frontier = t
@@ -514,7 +532,7 @@ func (b *bench) retentionState() (map[string]int, time.Time) {
 			return nil
 		})
 	})
-	return deferred, frontier
+	return deferred, frontier, err
 }
 
 // indexKeyTime reads the observed time an index key (target \x00
@@ -777,6 +795,20 @@ func (b *bench) run(cs caseSpec) {
 	}
 	res["postgresql_writer"] = writerSamples
 	res["gateway_spool"] = spoolSamples
+	if b.env.Platform.Archive != nil {
+		cfg := b.env.Platform.Archive.Archiver.Config()
+		res["archive_configuration"] = map[string]any{"mode": b.cfg.ArchiveMode, "segment_max_bytes": cfg.SegmentMaxBytes, "segment_max_records": cfg.SegmentMaxRecords, "segment_max_age_ns": cfg.SegmentMaxAge, "overdue_after_ns": cfg.OverdueAfter, "evict_local_after_ns": cfg.EvictLocalAfter, "scope": "local directory or test-only S3 fixture; no real AWS qualification"}
+		var health contract.Health
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		err := b.env.AdminClient().Do(ctx, "GET", "/v1/health", nil, &health)
+		cancel()
+		res["health_after_sampled_at"] = time.Now().UTC()
+		if err != nil {
+			res["health_after_error"] = err.Error()
+		} else {
+			res["health_after"] = health
+		}
+	}
 	res["postgresql_after"] = b.pgStats()
 	// Read retry reasons only in the post phase. A diagnostic run whose
 	// retention worker is failing must not look like ordinary capacity lag.

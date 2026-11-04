@@ -76,6 +76,7 @@ type phases struct {
 //	SENTRY_Q01_POST_READ   the bound in seconds on reading the journal
 //	                       back after the drain (default 300)
 type config struct {
+	ArchiveMode      string        `json:"archive_mode"`
 	DatasetGiB       int           `json:"dataset_cap_gib"`
 	Metadata         bool          `json:"metadata_lifecycle"`
 	StreamAccounting bool          `json:"stream_accounting"`
@@ -89,6 +90,14 @@ func loadConfig() (config, error) {
 	c := config{
 		DatasetGiB: 3, AccountingPollMS: 5000, Load: load{SensorPerSecond: 765, HTTPPerSecond: 100, HTTPBytes: 4096, HTTPMode: modeExchange},
 		Phases: phases{Warmup: 30 * time.Second, Measure: 180 * time.Second, Drain: 60 * time.Second, Profile: 60 * time.Second, Post: 300 * time.Second},
+	}
+	c.ArchiveMode = os.Getenv("SENTRY_TEST_ARCHIVE")
+	switch c.ArchiveMode {
+	case "", "none":
+		c.ArchiveMode = "none"
+	case "local", "s3":
+	default:
+		return c, fmt.Errorf("SENTRY_TEST_ARCHIVE must be none, local, or s3 (the test-only fixture)")
 	}
 	ints := []struct {
 		name     string

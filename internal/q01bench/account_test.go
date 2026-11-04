@@ -372,7 +372,8 @@ func eligibleBy(records []completion, period time.Duration, t time.Time) int {
 
 // retentionTally compares what retention completed in a window with
 // what became eligible: the backlog at each end is the eligible records
-// not yet expired and not excluded (held, claimed or deferred).
+// not yet expired and not intentionally held/claimed. Operational blockers
+// remain in backlog; they cannot excuse missing capacity.
 type retentionTally struct {
 	Period            float64 `json:"period_s"`
 	EligibleAtStart   int     `json:"eligible_at_start"`
