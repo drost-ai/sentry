@@ -12,10 +12,10 @@ import (
 // values, credentials or process command lines enter the diagnostic.
 func readPredicateLocks(ctx context.Context, conn *pgx.Conn, schema string) (map[string]int, error) {
 	rows, err := conn.Query(ctx, `WITH RECURSIVE family(oid,root,kind) AS (
-        SELECT x.oid,x.oid,x.kind FROM (VALUES($1::regclass::oid,'catalog_entries'::text),($2::regclass::oid,'catalog_entries_pkey'::text)) x(oid,kind)
+        SELECT x.oid,x.oid,x.kind FROM (VALUES($1::regclass::oid,'catalog_entries'::text),($2::regclass::oid,'catalog_entries_pkey'::text),(to_regclass($3::text)::oid,'catalog_counters'::text),(to_regclass($4::text)::oid,'catalog_counters_pkey'::text)) x(oid,kind)
         UNION ALL SELECT i.inhrelid,f.root,f.kind FROM pg_inherits i JOIN family f ON i.inhparent=f.oid
     ) SELECT f.kind,l.locktype,f.oid=f.root,count(*) FROM pg_locks l JOIN family f ON f.oid=l.relation
-    WHERE l.mode='SIReadLock' AND l.database=(SELECT oid FROM pg_database WHERE datname=current_database()) GROUP BY f.kind,l.locktype,f.oid=f.root`, pgx.Identifier{schema, "catalog_entries"}.Sanitize(), pgx.Identifier{schema, "catalog_entries_pkey"}.Sanitize())
+    WHERE l.mode='SIReadLock' AND l.database=(SELECT oid FROM pg_database WHERE datname=current_database()) GROUP BY f.kind,l.locktype,f.oid=f.root`, pgx.Identifier{schema, "catalog_entries"}.Sanitize(), pgx.Identifier{schema, "catalog_entries_pkey"}.Sanitize(), pgx.Identifier{schema, "catalog_counters"}.Sanitize(), pgx.Identifier{schema, "catalog_counters_pkey"}.Sanitize())
 	if err != nil {
 		return nil, err
 	}
@@ -54,6 +54,10 @@ func TestPredicateSamplerObservesRealSerializableReadLocks(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(context.Background())
+	// Isolate sampler behavior from the profile's planner preference.
+	if _, err := tx.Exec(context.Background(), "SET LOCAL enable_seqscan=on; SET LOCAL enable_indexscan=off; SET LOCAL enable_indexonlyscan=off; SET LOCAL enable_bitmapscan=off"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := tx.Exec(context.Background(), "SELECT count(*) FROM sentry_predicate_probe.catalog_entries"); err != nil {
 		t.Fatal(err)
 	}

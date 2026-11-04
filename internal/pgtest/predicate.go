@@ -23,6 +23,8 @@ func predicateSettings() ([]string, error) {
 		return nil, nil
 	case "expanded":
 		return []string{"-c", "max_pred_locks_per_transaction=1024", "-c", "max_pred_locks_per_relation=512", "-c", "max_pred_locks_per_page=16"}, nil
+	case "indexed":
+		return []string{"-c", "max_pred_locks_per_transaction=4096", "-c", "max_pred_locks_per_relation=8192", "-c", "max_pred_locks_per_page=32", "-c", "enable_seqscan=off"}, nil
 	case "precise":
 		// The observed metadata transaction reads more than512 objects.
 		// This test budget covers its bounded multi-bucket read set without

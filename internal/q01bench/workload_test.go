@@ -1264,7 +1264,7 @@ func (b *bench) pgStats() map[string]any {
 		out["layout"] = map[string]any{"relation_kind": relationKind, "partition_key": partitionKey, "data_relations": leaves}
 	}
 	settings := map[string]string{}
-	rows, err := conn.Query(ctx, "SELECT name, setting || coalesce(unit, '') FROM pg_settings WHERE name IN ('shared_buffers','synchronous_commit','fsync','wal_level','max_wal_size','checkpoint_timeout','autovacuum','autovacuum_vacuum_scale_factor','work_mem','effective_cache_size','max_connections','wal_sync_method','full_page_writes','wal_buffers','wal_compression','track_io_timing','max_pred_locks_per_transaction','max_pred_locks_per_relation','max_pred_locks_per_page')")
+	rows, err := conn.Query(ctx, "SELECT name, setting || coalesce(unit, '') FROM pg_settings WHERE name IN ('shared_buffers','synchronous_commit','fsync','wal_level','max_wal_size','checkpoint_timeout','autovacuum','autovacuum_vacuum_scale_factor','work_mem','effective_cache_size','max_connections','wal_sync_method','full_page_writes','wal_buffers','wal_compression','track_io_timing','max_pred_locks_per_transaction','max_pred_locks_per_relation','max_pred_locks_per_page','enable_seqscan')")
 	if err == nil {
 		for rows.Next() {
 			var k, v string
@@ -1381,7 +1381,7 @@ func (b *bench) sampleWriter(stop <-chan struct{}) map[string]any {
 	counts := map[string]int{}
 	pids := map[int32]bool{}
 	samples, none, multiple, failed := 0, 0, 0, 0
-	predicateSamples, predicateFailed, relationSamples, rootRelationSamples := 0, 0, 0, 0
+	predicateSamples, predicateFailed, relationSamples, rootRelationSamples, counterRelationSamples := 0, 0, 0, 0, 0
 	predicateMax := map[string]int{}
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
@@ -1399,7 +1399,7 @@ func (b *bench) sampleWriter(stop <-chan struct{}) map[string]any {
 			sort.Slice(ps, func(i, j int) bool { return ps[i] < ps[j] })
 			return map[string]any{"samples": samples, "no_writer_transaction": none, "multiple_matches_unclassified": multiple, "failed_samples": failed,
 				"writer_pids": ps, "writer_states": counts,
-				"predicate_samples": predicateSamples, "predicate_failed_samples": predicateFailed, "catalog_relation_predicate_samples": relationSamples, "catalog_root_relation_predicate_samples": rootRelationSamples, "predicate_locks_max": predicateMax,
+				"predicate_samples": predicateSamples, "predicate_failed_samples": predicateFailed, "catalog_relation_predicate_samples": relationSamples, "catalog_root_relation_predicate_samples": rootRelationSamples, "counter_relation_predicate_samples": counterRelationSamples, "predicate_locks_max": predicateMax,
 				"note": "the writer is the client backend holding catalog_owner's RowShareLock (its ownership check to its commit); BEGIN to that check is not covered"}
 		case <-tick.C:
 		}
@@ -1434,6 +1434,9 @@ func (b *bench) sampleWriter(stop <-chan struct{}) map[string]any {
 				}
 				if locks["catalog_entries/root_relation"] > 0 {
 					rootRelationSamples++
+				}
+				if locks["catalog_counters/relation"] > 0 {
+					counterRelationSamples++
 				}
 				for k, n := range locks {
 					predicateMax[k] = max(predicateMax[k], n)

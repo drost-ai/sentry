@@ -109,7 +109,7 @@ func TestPredicateBudgetDisjointTransactions(t *testing.T) {
 	}
 	raw, _ := json.Marshal(map[string]any{"profile": os.Getenv("SENTRY_PGTEST_PREDICATE_PROFILE"), "locks_after_reads": locks, "serialization_aborts": aborted, "logical_read_write_sets_disjoint": true, "settings": settings, "read_rows_per_transaction": count, "fixture_rows": rowsToCreate})
 	t.Log(string(raw))
-	if os.Getenv("SENTRY_PGTEST_PREDICATE_PROFILE") == "precise" || (os.Getenv("SENTRY_PGTEST_PREDICATE_PROFILE") == "expanded" && !large) {
+	if os.Getenv("SENTRY_PGTEST_PREDICATE_PROFILE") == "indexed" || os.Getenv("SENTRY_PGTEST_PREDICATE_PROFILE") == "precise" || (os.Getenv("SENTRY_PGTEST_PREDICATE_PROFILE") == "expanded" && !large) {
 		if locks["relation"] != 0 || aborted != 0 {
 			t.Fatal("expanded profile did not isolate disjoint sets")
 		}
