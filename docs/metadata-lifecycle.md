@@ -845,3 +845,59 @@ bounded batches. Schema 10 fences older writers that cannot maintain these
 references. Existing catalogs retain their original rows and acquire references
 as future compaction runs; there is no unbounded startup rewrite. Rollback
 requires an earlier compatible backup in separate state.
+
+## 18. Completed lifecycle cohorts (schema 12, experimental)
+
+Schema 12 supports immutable frames holding exact terminal-record and completed
+raw/derived outcome facts, with bounded member locators. Publication, consumption
+of the individual rows, aliases and queue ownership commit in one store
+transaction. Readers also accept the existing individual and paired layouts.
+Old writers refuse schema 12; rollback requires a compatible backup in separate
+state. New cohort writes remain disabled by default.
+
+The frame is a representation, not deletion authority. Cleanup rechecks current
+horizons, replay settlement, mandatory consumption, holds, claims, references and
+custody. Each phase can expire independently. A rewrite preserves every remaining
+member and byte, removes only authorized facts, and atomically retargets its
+references. Extending a horizon never resurrects a phase already compacted.
+Exact receipts remain pinned until their record metadata can be retired. Sparse
+protected members remain in the frame; one protected group cannot indefinitely
+hide later eligible groups behind the scan cursor.
+
+Record locators and phase aliases are prefetched in bounded sets inside the
+same transaction. This changes the number of database reads, not the checks or
+the snapshot. Savepoint rollback and a new transaction attempt cannot reuse a
+repacked or stale frame. The formal cohort and phase models, negative controls,
+real predecessor refusal, backup/restore and both-backend implementation tests
+are recorded in the [capacity qualification report](qualification/catalog-concurrency-2026-11-04.md).
+Those proofs cover stated model assumptions, not arbitrary Go executions.
+
+The integrated representation has not passed capacity qualification. The first
+full-load runs were slower than individual metadata. Neither smaller frame
+bytes nor a lower component query count establishes a production benefit.
+
+## 19. Shared history outside the per-record lifecycle
+
+Source audit at `ba28337`, 2026-11-05: these rows are still retained after ordinary
+evidence expiry. They must remain in footprint and capacity accounting; the
+per-record mechanisms above do not establish a whole-catalog bound.
+
+| History | Current behavior and dependency | Required retirement boundary |
+| --- | --- | --- |
+| Archive segments | `archive_segments` retains member lists, exact object/manifest versions, wrapped keys and upload facts. Segment deletion completes its intent but retains this row. Custody reads, retries and archive overview still consume it. | Complete exact-version deletion and current absence of custody, preservation, active work and recovery dependencies; retain the required deletion proof under an explicit resource-history horizon. Unfinished uploads, conflicts and blocked deletion are active work. |
+| Match handles | `match_handles` is shared by target/kind/name/value. Deleting one request's features deliberately keeps handles. Actions resolve them into policy literals. | An explicit supported lookup horizon plus current references from all retained features and policy/action uses; transactionally tracked ownership and migration of legacy references. A per-request delete or age alone is insufficient. |
+| Audit | Audit entries append monotonically and the current API has `after`/`next`, with no retained-history floor. Raw-read receipts expose audit sequences. | A versioned retained-history/export contract, explicit historical reference rules, a truthful floor and durable export where promised. Silent age deletion would make a gap indistinguishable from missing audit. |
+
+Y's final snapshot contains 814 archive-segment rows (30,948,113 logical value
+bytes), 90,008 match handles (27,052,451 bytes), and 2,716 audit rows (806,246
+bytes). These are one snapshot's logical values, excluding keys, indexes, WAL,
+vacuum and physical high water; they are not steady-state sizes or forecasts.
+The [sealed Y record](qualification/concurrency-runs/deferred-completion-screen.json)
+retains the source measurements.
+
+Next implementation order: explicit resource-history contract and bounded
+archive retirement; reference-aware handle lifecycle; audit history/export and
+floor semantics. Each requires both-backend restore, retry and active-reference
+regressions before enabling deletion. Protected and deliberately retained
+history must have separate metrics and admission/storage budgets. No finite
+production sizing preset is qualified while these lifecycles remain open.
