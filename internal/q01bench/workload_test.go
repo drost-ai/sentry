@@ -172,20 +172,21 @@ type bench struct {
 	// whose final record has been read. reqFields counts the record events
 	// that carry a request ID, reqFieldBytes what those fields add to the
 	// journal.
-	scanned           uint64
-	records           []completion
-	sensor            []completion
-	escalated         []completion
-	obsByID           map[string]completion
-	seenID            map[string]int
-	httpByReq         map[string]completion
-	httpEv            map[string]*httpEvidence
-	reqFields         int
-	reqFieldBytes     int
-	accountingCalls   uint64
-	accountingTime    time.Duration
-	accountingHistory string
-	accountingBound   bool
+	scanned               uint64
+	records               []completion
+	sensor                []completion
+	escalated             []completion
+	obsByID               map[string]completion
+	seenID                map[string]int
+	httpByReq             map[string]completion
+	httpEv                map[string]*httpEvidence
+	reqFields             int
+	reqFieldBytes         int
+	accountingCalls       uint64
+	accountingTime        time.Duration
+	accountingHistory     string
+	accountingBound       bool
+	accountingDrainCutoff bool
 }
 
 // benchmarkWriterLanes is optionally set by -ldflags -X when producing the
@@ -664,15 +665,21 @@ func (b *bench) run(cs caseSpec) {
 
 	// Drain: input stops; what was offered completes or is reported.
 	ph["drain"] = time.Now()
-	drainErr := b.stopLoad(b.cfg.Phases.Drain)
+	b.accountingDrainCutoff = false
 	drainEnd := ph["drain"].Add(b.cfg.Phases.Drain)
-	last, stableSince := b.env.Store().JournalHead(), time.Now()
-	for time.Now().Before(drainEnd) && time.Since(stableSince) < 3*time.Second {
-		time.Sleep(250 * time.Millisecond)
-		if h := b.env.Store().JournalHead(); h != last {
-			last, stableSince = h, time.Now()
-		}
+	observe := func() error { return b.streamAccountingUntil(drainEnd) }
+	drainErr, observeErr := stopWithObservation(func() error { return b.stopLoad(b.cfg.Phases.Drain) }, observe, b.accountingInterval())
+	if observeErr != nil {
+		close(spoolSampling)
+		<-spoolSampled
+		abort("observing generator shutdown: " + observeErr.Error())
 	}
+	if err := observeDrain(drainEnd, 3*time.Second, 250*time.Millisecond, observe, b.env.Store().JournalHead); err != nil {
+		close(spoolSampling)
+		<-spoolSampled
+		abort("observing drain: " + err.Error())
+	}
+	accountingCallsDrain, accountingTimeDrain := b.accountingCalls-accountingCalls1, b.accountingTime-accountingTime1
 	// What the gateway still holds and the gaps it declared, read before
 	// the drain's watermark: a record not in the journal by DrainSeq was
 	// still in the spool when this read passed it.
@@ -758,7 +765,7 @@ func (b *bench) run(cs caseSpec) {
 	}
 	res["drain_seconds"] = ph["post"].Sub(ph["drain"]).Seconds()
 	res["accounting"] = acc
-	res["accounting_observer"] = map[string]any{"streaming": b.cfg.StreamAccounting, "poll_seconds": b.accountingInterval().Seconds(), "read_timeout_seconds": accountingReadTimeout.Seconds(), "calls_in_window": accountingCalls1 - accountingCalls0, "read_seconds_in_window": (accountingTime1 - accountingTime0).Seconds(), "pins_journal": false}
+	res["accounting_observer"] = map[string]any{"streaming": b.cfg.StreamAccounting, "poll_seconds": b.accountingInterval().Seconds(), "read_timeout_seconds": accountingReadTimeout.Seconds(), "calls_in_window": accountingCalls1 - accountingCalls0, "calls_during_drain": accountingCallsDrain, "read_seconds_during_drain": accountingTimeDrain.Seconds(), "observes_shutdown_and_drain": b.cfg.StreamAccounting, "drain_read_cutoff_reached": b.accountingDrainCutoff, "read_seconds_in_window": (accountingTime1 - accountingTime0).Seconds(), "pins_journal": false}
 	if b.cfg.Timeline > 0 {
 		point, err := b.maintenancePoint()
 		if err != nil {
@@ -939,6 +946,10 @@ func (b *bench) accountingInterval() time.Duration {
 // The observer does not register a protected consumer. The journal can expire
 // normally; a lagging or restored observer fails the run instead of skipping.
 func (b *bench) streamAccounting() error {
+	return b.streamAccountingUntil(time.Time{})
+}
+
+func (b *bench) streamAccountingUntil(until time.Time) error {
 	if !b.cfg.StreamAccounting {
 		return nil
 	}
@@ -946,7 +957,17 @@ func (b *bench) streamAccounting() error {
 		b.accountingHistory = b.env.Store().Incarnation()
 		b.accountingBound = true
 	}
-	return b.readJournalTo(b.env.Store().JournalHead(), time.Now().Add(accountingReadTimeout))
+	deadline := time.Now().Add(accountingReadTimeout)
+	limited := !until.IsZero() && until.Before(deadline)
+	if limited {
+		deadline = until
+	}
+	err := b.readJournalTo(b.env.Store().JournalHead(), deadline)
+	if drainBoundaryReached(err, until, limited) {
+		b.accountingDrainCutoff = true
+		return nil
+	}
+	return err
 }
 
 // readJournal reads the journal past what was read before, to its head.
