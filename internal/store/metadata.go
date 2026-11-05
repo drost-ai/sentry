@@ -24,7 +24,7 @@ type MetadataRecord struct {
 
 func (t *Tx) MetadataRecord(id string) (MetadataRecord, error) {
 	var e recordEntry
-	found, err := t.Get(bucketRecords, id, &e)
+	found, err := t.readRecordEntry(id, &e)
 	if err != nil || !found {
 		return MetadataRecord{}, err
 	}
@@ -193,7 +193,7 @@ func (t *Tx) BackfillMetadataIdentities(limit int) (scanned, changed uint64, err
 				return 0, 0, errors.New("legacy metadata does not match its fenced producer identity")
 			}
 			var row recordEntry
-			if _, err := t.Get(bucketRecords, id, &row); err != nil {
+			if _, err := t.readRecordEntry(id, &row); err != nil {
 				return 0, 0, err
 			}
 			row.Identity = identity

@@ -341,7 +341,7 @@ func (t *Tx) PendingConsumer(id string) (bool, error) {
 		return false, nil
 	}
 	var r recordEntry
-	found, err := t.Get(bucketRecords, id, &r)
+	found, err := t.readRecordEntry(id, &r)
 	if err != nil || !found {
 		return false, err
 	}

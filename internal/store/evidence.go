@@ -321,7 +321,7 @@ func (tx *Tx) existingBlob(b ProducerBinding, epoch, evidenceID, part, sha, shaM
 		return contract.BlobReceipt{BlobID: staged.BlobID, Part: part, SHA256: sha, Size: staged.Size, Existing: true}, true, nil
 	}
 	var rec recordEntry
-	if found, err := tx.Get(bucketRecords, evidenceID, &rec); err != nil {
+	if found, err := tx.readRecordEntry(evidenceID, &rec); err != nil {
 		return contract.BlobReceipt{}, false, err
 	} else if found {
 		for _, cb := range rec.Blobs {
@@ -496,7 +496,7 @@ func (t *Tx) commitRecord(b ProducerBinding, rec *contract.ProducerRecord, proje
 			return contract.Errorf(contract.ErrConflict, "epoch is not registered for this producer").WithDetail("reason", "epoch_unregistered")
 		}
 		var existing recordEntry
-		if found, err := tx.Get(bucketRecords, evidenceID, &existing); err != nil {
+		if found, err := tx.readRecordEntry(evidenceID, &existing); err != nil {
 			return err
 		} else if !found && epoch.Replay.fences(rec.Identity.Sequence) {
 			return epoch.Replay.belowFloor(s.Incarnation())
@@ -684,7 +684,7 @@ func (s *Store) Observation(evidenceID string) (obs contract.Observation, found 
 // RawRecord decrypts and authenticates a committed record envelope.
 func (t *Tx) RawRecord(evidenceID string) (*contract.ProducerRecord, RecordMeta, error) {
 	var entry recordEntry
-	found, err := t.Get(bucketRecords, evidenceID, &entry)
+	found, err := t.readRecordEntry(evidenceID, &entry)
 	if err != nil {
 		return nil, RecordMeta{}, err
 	}
@@ -729,7 +729,7 @@ func (t *Tx) RawRecord(evidenceID string) (*contract.ProducerRecord, RecordMeta,
 // record: the exact canonical bytes committed (its digest MAC is checked).
 func (t *Tx) RecordEnvelope(evidenceID string) ([]byte, error) {
 	var entry recordEntry
-	found, err := t.Get(bucketRecords, evidenceID, &entry)
+	found, err := t.readRecordEntry(evidenceID, &entry)
 	if err != nil {
 		return nil, err
 	}
@@ -760,14 +760,14 @@ func (t *Tx) RecordEnvelope(evidenceID string) ([]byte, error) {
 // format from its catalog row (any format).
 func (t *Tx) RecordIdentity(evidenceID string) (contract.EvidenceIdentity, string, bool, error) {
 	var entry recordEntry
-	found, err := t.Get(bucketRecords, evidenceID, &entry)
+	found, err := t.readRecordEntry(evidenceID, &entry)
 	return entry.Identity, entry.Format, found, err
 }
 
 // RecordDigestMAC is the keyed digest of a committed record's envelope.
 func (t *Tx) RecordDigestMAC(evidenceID string) (string, bool, error) {
 	var entry recordEntry
-	found, err := t.Get(bucketRecords, evidenceID, &entry)
+	found, err := t.readRecordEntry(evidenceID, &entry)
 	return entry.DigestMAC, found, err
 }
 
@@ -803,7 +803,7 @@ func (s *Store) RawRecord(evidenceID string) (rec *contract.ProducerRecord, meta
 	err = s.View(func(tx *Tx) error {
 		rec, meta, err = tx.RawRecord(evidenceID)
 		if errors.Is(err, ErrEvicted) {
-			_, err = tx.Get(bucketRecords, evidenceID, &entry)
+			_, err = tx.readRecordEntry(evidenceID, &entry)
 			if err == nil {
 				err = ErrEvicted
 			}
@@ -955,7 +955,7 @@ func (s *Store) preservedBody(evidenceID, part string, rec *contract.ProducerRec
 
 func (s *Store) openBody(evidenceID, part string, rec *contract.ProducerRecord) (*BodyReader, error) {
 	var entry recordEntry
-	if err := s.View(func(tx *Tx) error { _, err := tx.Get(bucketRecords, evidenceID, &entry); return err }); err != nil {
+	if err := s.View(func(tx *Tx) error { _, err := tx.readRecordEntry(evidenceID, &entry); return err }); err != nil {
 		return nil, err
 	}
 	if entry.EvictedAt != nil {
@@ -994,7 +994,7 @@ func (s *Store) openBody(evidenceID, part string, rec *contract.ProducerRecord) 
 		// The record may have been expired or evicted after it was looked
 		// up; otherwise its only copy is missing.
 		var now recordEntry
-		if verr := s.View(func(tx *Tx) error { _, err := tx.Get(bucketRecords, evidenceID, &now); return err }); verr == nil {
+		if verr := s.View(func(tx *Tx) error { _, err := tx.readRecordEntry(evidenceID, &now); return err }); verr == nil {
 			switch {
 			case now.ExpiredAt != nil:
 				return nil, ErrExpired
@@ -1158,7 +1158,7 @@ func (t *Tx) BlobPrefix(evidenceID, part string, max int) ([]byte, error) {
 		blobID = staged.BlobID
 	} else {
 		var entry recordEntry
-		if found, err := t.Get(bucketRecords, evidenceID, &entry); err != nil {
+		if found, err := t.readRecordEntry(evidenceID, &entry); err != nil {
 			return nil, err
 		} else if found {
 			if entry.ExpiredAt != nil {

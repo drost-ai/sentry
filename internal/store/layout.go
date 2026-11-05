@@ -277,7 +277,7 @@ func (s *Store) MigrateRecordLayoutStep(b LayoutBudget) (LayoutStep, error) {
 				return ErrStop
 			}
 			var e recordEntry
-			if err := json.Unmarshal(raw, &e); err != nil {
+			if err := tx.decodeRecordEntry(k, raw, &e); err != nil {
 				stop = inconsistent(k, "the row does not decode")
 				return ErrStop
 			}
@@ -329,7 +329,7 @@ func (s *Store) MigrateRecordLayoutStep(b LayoutBudget) (LayoutStep, error) {
 		}
 		for _, k := range keys {
 			var e recordEntry
-			found, err := tx.Get(bucketRecords, k, &e)
+			found, err := tx.readRecordEntry(k, &e)
 			if err != nil {
 				return err
 			}
@@ -478,7 +478,7 @@ func (w *LayoutWorker) Run(ctx context.Context, s *Store, log func(msg string, a
 func (t *Tx) validateEnvelopes(add func(Problem) error) error {
 	if err := t.ForEach(bucketRecords, "", "", func(k string, raw []byte) error {
 		var e recordEntry
-		if err := json.Unmarshal(raw, &e); err != nil {
+		if err := t.decodeRecordEntry(k, raw, &e); err != nil {
 			return nil // reported by the record checks
 		}
 		switch e.Layout {
@@ -505,7 +505,7 @@ func (t *Tx) validateEnvelopes(add func(Problem) error) error {
 	}
 	return t.ForEach(bucketEnvelopes, "", "", func(k string, _ []byte) error {
 		var e recordEntry
-		found, err := t.Get(bucketRecords, k, &e)
+		found, err := t.readRecordEntry(k, &e)
 		if err != nil {
 			return err
 		}

@@ -448,7 +448,7 @@ func (s *Store) RecordBodyPrefixes(recs []*contract.ProducerRecord, part string,
 				continue
 			}
 			var rec recordEntry
-			if _, err := tx.Get(bucketRecords, id, &rec); err != nil {
+			if _, err := tx.readRecordEntry(id, &rec); err != nil {
 				return err
 			}
 			for _, b := range rec.Blobs {

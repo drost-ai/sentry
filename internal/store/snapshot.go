@@ -157,7 +157,7 @@ func (t *Tx) ValidateIndexes(limit int) ([]Problem, error) {
 			}
 		}
 		var entry recordEntry
-		found, err := t.Get(bucketRecords, id, &entry)
+		found, err := t.readRecordEntry(id, &entry)
 		if err != nil {
 			return err
 		}
@@ -263,7 +263,7 @@ func (s *Store) EachLocalRecord(fn func(evidenceID string) error) error {
 	if err := s.View(func(tx *Tx) error {
 		return tx.ForEach(bucketRecords, "", "", func(k string, raw []byte) error {
 			var e recordEntry
-			if err := json.Unmarshal(raw, &e); err != nil {
+			if err := tx.decodeRecordEntry(k, raw, &e); err != nil {
 				return err
 			}
 			if e.EvictedAt == nil && e.ExpiredAt == nil {

@@ -359,7 +359,7 @@ func (t *Tx) commitSensorRecord(b ProducerBinding, rec *contract.SensorRecord, h
 		return receipt, contract.Errorf(contract.ErrConflict, "epoch is not registered for this producer").WithDetail("reason", "epoch_unregistered")
 	}
 	var existing recordEntry
-	if found, err := t.Get(bucketRecords, p.evidenceID, &existing); err != nil {
+	if found, err := t.readRecordEntry(p.evidenceID, &existing); err != nil {
 		return receipt, err
 	} else if !found && epoch.Replay.fences(rec.Identity.Sequence) {
 		return receipt, epoch.Replay.belowFloor(s.Incarnation())
@@ -509,7 +509,7 @@ func (s *Store) SensorObservation(evidenceID string) (obs contract.SensorObserva
 // IsSensorRecord reports whether a committed record is a sensor record.
 func (t *Tx) IsSensorRecord(evidenceID string) (bool, error) {
 	var entry recordEntry
-	found, err := t.Get(bucketRecords, evidenceID, &entry)
+	found, err := t.readRecordEntry(evidenceID, &entry)
 	return found && entry.Format == contract.FormatSensorRecord, err
 }
 
@@ -702,7 +702,7 @@ func (t *Tx) validateSensorIndexes(add func(Problem) error) error {
 			}
 		}
 		var entry recordEntry
-		found, err := t.Get(bucketRecords, id, &entry)
+		found, err := t.readRecordEntry(id, &entry)
 		if err != nil {
 			return err
 		}

@@ -52,7 +52,7 @@ func (t *Tx) PrefetchRecordFacts(ids []string) { t.Prefetch(bucketRecords, ids) 
 // RecordFacts returns a record's retention facts.
 func (t *Tx) RecordFacts(evidenceID string) (RecordFacts, error) {
 	var entry recordEntry
-	found, err := t.Get(bucketRecords, evidenceID, &entry)
+	found, err := t.readRecordEntry(evidenceID, &entry)
 	if err != nil || !found {
 		return RecordFacts{}, err
 	}
@@ -94,7 +94,7 @@ func (t *Tx) PrefetchExpiry(evidenceIDs []string, derived bool) {
 	var blobs []string
 	for _, id := range evidenceIDs {
 		var entry recordEntry
-		if found, err := t.Get(bucketRecords, id, &entry); err == nil && found && entry.ExpiredAt == nil {
+		if found, err := t.readRecordEntry(id, &entry); err == nil && found && entry.ExpiredAt == nil {
 			for _, b := range entry.Blobs {
 				blobs = append(blobs, b.BlobID)
 			}
@@ -108,7 +108,7 @@ func (t *Tx) PrefetchExpiry(evidenceIDs []string, derived bool) {
 // (RemoveBlobFiles). Expiring an expired record does nothing.
 func (t *Tx) ExpireRaw(evidenceID, reason string) ([]string, error) {
 	var entry recordEntry
-	found, err := t.Get(bucketRecords, evidenceID, &entry)
+	found, err := t.readRecordEntry(evidenceID, &entry)
 	if err != nil {
 		return nil, err
 	}
@@ -155,7 +155,7 @@ func (t *Tx) ExpireRaw(evidenceID, reason string) ([]string, error) {
 // holds, or whose files were evicted, or that has expired.
 func (t *Tx) RawFiles(evidenceID string) (int, error) {
 	var entry recordEntry
-	found, err := t.Get(bucketRecords, evidenceID, &entry)
+	found, err := t.readRecordEntry(evidenceID, &entry)
 	if err != nil || !found || entry.ExpiredAt != nil || entry.EvictedAt != nil {
 		return 0, err
 	}
@@ -198,7 +198,7 @@ func (s *Store) RemoveBlobFiles(ids []string) (busy []string, err error) {
 // rows. The record row keeps only the tombstone fields.
 func (t *Tx) ExpireDerived(evidenceID, reason string) error {
 	var entry recordEntry
-	found, err := t.Get(bucketRecords, evidenceID, &entry)
+	found, err := t.readRecordEntry(evidenceID, &entry)
 	if err != nil {
 		return err
 	}

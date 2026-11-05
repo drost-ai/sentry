@@ -130,7 +130,7 @@ func (s *Store) EnvelopeBytes(evidenceID string) ([]byte, string, error) {
 		var err error
 		plain, err = tx.RecordEnvelope(evidenceID)
 		if errors.Is(err, ErrEvicted) {
-			_, err = tx.Get(bucketRecords, evidenceID, &entry)
+			_, err = tx.readRecordEntry(evidenceID, &entry)
 			if err == nil {
 				err = ErrEvicted
 			}
@@ -171,7 +171,7 @@ const (
 // after eviction, with the eviction time).
 func (t *Tx) LocalCopy(evidenceID string) (present bool, evictedAt *time.Time, err error) {
 	var entry recordEntry
-	found, err := t.Get(bucketRecords, evidenceID, &entry)
+	found, err := t.readRecordEntry(evidenceID, &entry)
 	if err != nil || !found {
 		return false, nil, err
 	}
@@ -197,7 +197,7 @@ func (s *Store) EvictLocal(evidenceID string, allow func(tx *Tx) error) error {
 	err := s.UpdateLane(catalog.LaneRetention, func(tx *Tx) error {
 		blobs = nil
 		var entry recordEntry
-		found, err := tx.Get(bucketRecords, evidenceID, &entry)
+		found, err := tx.readRecordEntry(evidenceID, &entry)
 		if err != nil {
 			return err
 		}
