@@ -50,6 +50,11 @@ func (m *Metadata) retireTerminal(tx *store.Tx, row outcomeMember, stats *Metada
 		if key == "" {
 			return nil, nil
 		}
+		if _, ref, err := parseDoneReference([]byte(key)); err != nil {
+			return nil, err
+		} else if ref {
+			return nil, nil
+		}
 		var in Intent
 		found, err := tx.Get(bucketIntents, key, &in)
 		if err != nil {

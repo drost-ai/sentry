@@ -3,6 +3,7 @@ package retention_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -280,7 +281,7 @@ func TestCatalogPairUpgradeKeepsIndividualHistory(t *testing.T) {
 		}
 	}
 	if err := e.st.View(func(tx *store.Tx) error {
-		if string(tx.GetRaw("meta", "schema_version")) != "9" {
+		if string(tx.GetRaw("meta", "schema_version")) != fmt.Sprint(store.SchemaVersion) {
 			t.Fatal("old writer not fenced")
 		}
 		return retention.CheckMetadata(tx)

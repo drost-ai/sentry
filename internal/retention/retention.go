@@ -664,10 +664,19 @@ func intentOf(tx *store.Tx, kind, subject string) (*Intent, error) {
 		}
 		return pair.intent(kind), nil
 	}
+	if _, ref, err := parseDoneReference(id); err != nil {
+		return nil, err
+	} else if ref {
+		_, err := lookupDoneReference(tx, subject, kind, id)
+		return nil, err
+	}
 	var in Intent
 	found, err := tx.Get(bucketIntents, string(id), &in)
-	if err != nil || !found {
+	if err != nil {
 		return nil, err
+	}
+	if !found {
+		return nil, errors.New("individual outcome alias has no matching row")
 	}
 	return &in, nil
 }
@@ -1164,7 +1173,9 @@ func prefetchIntents(tx *store.Tx, kind string, subjects []string) {
 	var ids []string
 	for _, k := range keys {
 		if id := tx.GetRaw(bucketIntentOf, k); id != nil {
-			ids = append(ids, string(id))
+			if _, ref, _ := parseDoneReference(id); !ref {
+				ids = append(ids, string(id))
+			}
 		}
 	}
 	tx.Prefetch(bucketIntents, ids)

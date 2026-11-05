@@ -2,6 +2,7 @@ package retention_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -41,7 +42,7 @@ func TestCatalogPairRefusesRealSchema8Writer(t *testing.T) {
 	if x, ok := err.(*exec.ExitError); ok {
 		exit = x
 	}
-	if exit == nil || exit.ExitCode() != 42 || !strings.Contains(string(out), "schema=8: unsupported catalog schema version 9") {
+	if exit == nil || exit.ExitCode() != 42 || !strings.Contains(string(out), fmt.Sprintf("schema=8: unsupported catalog schema version %d", store.SchemaVersion)) {
 		t.Fatalf("not a schema fence: output %s error %v", out, err)
 	}
 	e.open()
@@ -50,7 +51,7 @@ func TestCatalogPairRefusesRealSchema8Writer(t *testing.T) {
 		t.Fatalf("old writer refusal altered outcome: %+v %v", got, err)
 	}
 	if err := e.st.View(func(tx *store.Tx) error {
-		if string(tx.GetRaw("meta", "schema_version")) != "9" {
+		if string(tx.GetRaw("meta", "schema_version")) != fmt.Sprint(store.SchemaVersion) {
 			t.Fatal("schema marker changed")
 		}
 		return retention.CheckMetadata(tx)

@@ -819,3 +819,29 @@ completed deletion is not reversed. Shortening a horizon does not expand an
 already-started scan; the next scan uses the newer cutoff. Zero still disables
 the corresponding cleanup. A backward clock step likewise cannot leave a
 resumed cutoff ahead of the current safe boundary.
+
+## 17. Direct completed-receipt references (schema 10)
+
+Compaction now reuses the per-record phase alias as a typed reference to the
+actual immutable done receipt until the tombstone is removed. This avoids
+searching the source's receipt ranges to rediscover a proof just created in the
+same transaction. Receipt contents, IDs, membership holes, timestamps and
+configured horizons do not change. Cancelled outcomes never become done
+references. Paired writing remains experimental; both individual and existing
+paired outcomes can produce these references.
+
+A reference is accepted only with a matching expired record, valid receipt
+digest, installation/target/producer/epoch/phase, and the exact indexed run
+containing that sequence. Missing or contradictory data is an error. Bulk
+prefetching selects point keys only; it is not an authorization or membership
+proof. Validated receipt objects are cached only within one transaction's
+cleanup call and are rebuilt on retry. Legacy catalogs with no direct reference
+retain the previous range lookup.
+
+Tombstone removal deletes both phase references in the same transaction.
+Receipts remain pinned while their record metadata exists. Snapshot/recovery
+validation checks reference keys, records, receipts and membership indexes in
+bounded batches. Schema 10 fences older writers that cannot maintain these
+references. Existing catalogs retain their original rows and acquire references
+as future compaction runs; there is no unbounded startup rewrite. Rollback
+requires an earlier compatible backup in separate state.

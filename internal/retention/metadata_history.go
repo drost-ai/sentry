@@ -60,6 +60,13 @@ func rangePrefix(id contract.EvidenceIdentity, phase, outcome string) string {
 // Done membership is nonoverlapping per source and phase. One predecessor
 // lookup is enough, and insertion checks this invariant transactionally.
 func doneReceipt(tx *store.Tx, id contract.EvidenceIdentity, phase string) (*contract.DeletionReceipt, error) {
+	raw := tx.GetRaw(bucketIntentOf, phase+"\x00"+id.EvidenceID())
+	if _, ref, err := parseDoneReference(raw); err != nil {
+		return nil, err
+	} else if ref {
+		member, err := lookupDoneReference(tx, id.EvidenceID(), phase, raw)
+		return member.receipt, err
+	}
 	member, err := lookupDoneMember(tx, id, phase)
 	return member.receipt, err
 }
@@ -105,11 +112,34 @@ func lookupDoneMember(tx *store.Tx, id contract.EvidenceIdentity, phase string) 
 // Do not reuse this cache across a transaction or after an index mutation.
 // Its size is bounded by the caller's two lookups per bounded batch record.
 type doneMembers struct {
-	tx     *store.Tx
-	ranges map[string][]doneMember
+	tx       *store.Tx
+	ranges   map[string][]doneMember
+	receipts map[string]*contract.DeletionReceipt
 }
 
 func (c *doneMembers) lookup(id contract.EvidenceIdentity, phase string) (*contract.DeletionReceipt, error) {
+	raw := c.tx.GetRaw(bucketIntentOf, phase+"\x00"+id.EvidenceID())
+	if rid, ref, err := parseDoneReference(raw); err != nil {
+		return nil, err
+	} else if ref {
+		r := c.receipts[rid]
+		if r == nil {
+			r, err = readReceipt(c.tx, rid)
+			if err != nil {
+				return nil, err
+			}
+			if c.receipts == nil {
+				c.receipts = map[string]*contract.DeletionReceipt{}
+			}
+			c.receipts[rid] = r
+		}
+		rec, err := c.tx.MetadataRecord(id.EvidenceID())
+		if err != nil {
+			return nil, err
+		}
+		member, err := referenceMember(c.tx, rec, phase, r)
+		return member.receipt, err
+	}
 	key := id.Installation + "\x00" + rangePrefix(id, phase, contract.IntentDone)
 	for _, member := range c.ranges[key] {
 		if member.run.From <= id.Sequence && id.Sequence <= member.run.To {
@@ -189,6 +219,7 @@ func (m *Metadata) compactTombstones(tx *store.Tx, stats *MetadataStats) error {
 		ids = append(ids, r.id)
 	}
 	tx.Prefetch("records", ids)
+	prefetchDoneReferences(tx, ids)
 	// Each guard still runs in this transaction. Fetch the bounded set of
 	// point keys together instead of paying one database trip per record.
 	tx.Prefetch("record_envelopes", ids)
@@ -214,6 +245,11 @@ func (m *Metadata) compactTombstones(tx *store.Tx, stats *MetadataStats) error {
 			return err
 		}
 		if !rec.Found {
+			for _, phase := range []string{KindRaw, KindDerived} {
+				if tx.GetRaw(bucketIntentOf, phase+"\x00"+row.id) != nil {
+					return errors.New("missing tombstone still has outcome references")
+				}
+			}
 			if err := tx.Delete(tombstoneDue, row.key); err != nil {
 				return err
 			}
@@ -242,10 +278,14 @@ func (m *Metadata) compactTombstones(tx *store.Tx, stats *MetadataStats) error {
 			continue
 		}
 		for _, phase := range []string{KindRaw, KindDerived} {
-			if in, err := intentOf(tx, phase, row.id); err != nil {
+			if _, ref, err := parseDoneReference(tx.GetRaw(bucketIntentOf, phase+"\x00"+row.id)); err != nil {
 				return err
-			} else if in != nil {
-				return errors.New("tombstone still has an individual deletion intent")
+			} else if !ref {
+				if in, err := intentOf(tx, phase, row.id); err != nil {
+					return err
+				} else if in != nil {
+					return errors.New("tombstone still has an individual deletion intent")
+				}
 			}
 			r, err := members.lookup(rec.Identity, phase)
 			if err != nil {
@@ -254,6 +294,9 @@ func (m *Metadata) compactTombstones(tx *store.Tx, stats *MetadataStats) error {
 			if r == nil {
 				return errors.New("tombstone has no exact deletion receipt")
 			}
+		}
+		if err := dropDoneReferences(tx, row.id); err != nil {
+			return err
 		}
 		if err := tx.DropMetadataTombstone(row.id); err != nil {
 			return err

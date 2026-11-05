@@ -45,6 +45,7 @@ type env struct {
 	dir         string
 	keyFile     string
 	dsn         string
+	database    *pgtest.Database
 	st          *store.Store
 	ing         *ingest.Service
 	ar          *archive.Archiver
@@ -85,6 +86,7 @@ func newEnv(t *testing.T) *env {
 			t.Fatal(err)
 		}
 		e.dsn = db.RuntimeDSN
+		e.database = db
 	}
 	ring := filepath.Join(root, "ring")
 	keys.AddLocalKey(ring)

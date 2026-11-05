@@ -717,6 +717,11 @@ func (m *Metadata) writeReceipts(tx *store.Tx, rows []outcomeMember, stats *Meta
 		if err := tx.PutRaw(receiptBucket, r.ReceiptID, raw); err != nil {
 			return err
 		}
+		if verified, err := readReceipt(tx, r.ReceiptID); err != nil {
+			return err
+		} else if verified == nil {
+			return errors.New("new receipt was not stored")
+		}
 		if err := tx.PutRaw(receiptExpiry, store.TimeKey(r.LastOutcomeAt)+"\x00"+r.ReceiptID, []byte(r.ReceiptID)); err != nil {
 			return err
 		}
@@ -730,21 +735,30 @@ func (m *Metadata) writeReceipts(tx *store.Tx, rows []outcomeMember, stats *Meta
 			}
 		}
 		for _, row := range rows[:n] {
+			alias := row.in.Kind + "\x00" + row.in.Subject
+			current := tx.GetRaw(bucketIntentOf, alias)
 			if row.paired {
+				if current != nil {
+					return errors.New("paired outcome already has an alias")
+				}
 				if err := removeCatalogPhase(tx, row.in); err != nil {
 					return err
 				}
 			} else {
-				alias := row.in.Kind + "\x00" + row.in.Subject
-				if string(tx.GetRaw(bucketIntentOf, alias)) == row.key {
-					if err := tx.Delete(bucketIntentOf, alias); err != nil {
-						return err
-					}
-				}
 				if err := tx.Delete(bucketIntents, row.key); err != nil {
 					return err
 				}
 			}
+			if row.paired || string(current) == row.key {
+				if row.in.State == contract.IntentDone {
+					if err := tx.PutRaw(bucketIntentOf, alias, []byte(doneReferencePrefix+r.ReceiptID)); err != nil {
+						return err
+					}
+				} else if err := tx.Delete(bucketIntentOf, alias); err != nil {
+					return err
+				}
+			}
+
 			if err := changeOutcomeRefs(tx, &row.in, -1); err != nil {
 				return err
 			}

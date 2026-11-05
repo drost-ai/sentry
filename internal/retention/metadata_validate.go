@@ -113,6 +113,10 @@ func ValidateMetadata(tx *store.Tx, limit int) ([]store.Problem, error) {
 		return out, err
 	}
 	err = validateCatalogPairs(tx, add)
+	if err != nil || len(out) >= limit {
+		return out, err
+	}
+	err = validateDoneReferences(tx, add)
 	return out, err
 }
 
