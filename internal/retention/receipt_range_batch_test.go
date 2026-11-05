@@ -49,13 +49,13 @@ func TestReceiptRangeBatchMatchesExactOverlapOracle(t *testing.T) {
 		budget           int
 		overlap, handled bool
 	}{
-		{"interleaved gaps", []contract.SequenceRun{{1, 1}, {3, 3}, {5, 5}, {7, 7}}, []contract.SequenceRun{{2, 2}, {4, 4}, {6, 6}, {8, 8}}, 32, false, true},
-		{"predecessor overlap", []contract.SequenceRun{{1, 3}}, []contract.SequenceRun{{3, 3}, {5, 5}, {7, 7}, {9, 9}}, 32, true, false},
-		{"interior overlap", []contract.SequenceRun{{4, 4}}, []contract.SequenceRun{{2, 2}, {4, 4}, {6, 6}, {8, 8}}, 32, true, false},
-		{"future only", []contract.SequenceRun{{20, 21}}, []contract.SequenceRun{{2, 2}, {4, 4}, {6, 6}, {8, 8}}, 32, false, true},
-		{"empty", nil, []contract.SequenceRun{{2, 2}, {4, 4}, {6, 6}, {8, 8}}, 32, false, true},
-		{"bounded fallback catches later overlap", []contract.SequenceRun{{1, 1}, {3, 3}, {5, 5}, {7, 9}}, []contract.SequenceRun{{2, 2}, {4, 4}, {6, 6}, {8, 8}}, 1, true, false},
-		{"bounded fallback succeeds", []contract.SequenceRun{{1, 1}, {3, 3}, {5, 5}, {7, 7}}, []contract.SequenceRun{{2, 2}, {4, 4}, {6, 6}, {8, 8}}, 1, false, false},
+		{"interleaved gaps", []contract.SequenceRun{{From: 1, To: 1}, {From: 3, To: 3}, {From: 5, To: 5}, {From: 7, To: 7}}, []contract.SequenceRun{{From: 2, To: 2}, {From: 4, To: 4}, {From: 6, To: 6}, {From: 8, To: 8}}, 32, false, true},
+		{"predecessor overlap", []contract.SequenceRun{{From: 1, To: 3}}, []contract.SequenceRun{{From: 3, To: 3}, {From: 5, To: 5}, {From: 7, To: 7}, {From: 9, To: 9}}, 32, true, false},
+		{"interior overlap", []contract.SequenceRun{{From: 4, To: 4}}, []contract.SequenceRun{{From: 2, To: 2}, {From: 4, To: 4}, {From: 6, To: 6}, {From: 8, To: 8}}, 32, true, false},
+		{"future only", []contract.SequenceRun{{From: 20, To: 21}}, []contract.SequenceRun{{From: 2, To: 2}, {From: 4, To: 4}, {From: 6, To: 6}, {From: 8, To: 8}}, 32, false, true},
+		{"empty", nil, []contract.SequenceRun{{From: 2, To: 2}, {From: 4, To: 4}, {From: 6, To: 6}, {From: 8, To: 8}}, 32, false, true},
+		{"bounded fallback catches later overlap", []contract.SequenceRun{{From: 1, To: 1}, {From: 3, To: 3}, {From: 5, To: 5}, {From: 7, To: 9}}, []contract.SequenceRun{{From: 2, To: 2}, {From: 4, To: 4}, {From: 6, To: 6}, {From: 8, To: 8}}, 1, true, false},
+		{"bounded fallback succeeds", []contract.SequenceRun{{From: 1, To: 1}, {From: 3, To: 3}, {From: 5, To: 5}, {From: 7, To: 7}}, []contract.SequenceRun{{From: 2, To: 2}, {From: 4, To: 4}, {From: 6, To: 6}, {From: 8, To: 8}}, 1, false, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -93,13 +93,13 @@ func TestReceiptRangeBatchSeesOwnWritesAndRejectsCorruptIndexes(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			e := newEnv(t)
 			if err := e.st.Update(func(tx *store.Tx) error {
-				r := indexedReceipt(t, e, tx, []contract.SequenceRun{{1, 1}, {3, 3}, {5, 5}, {7, 7}})
-				proposed := []contract.SequenceRun{{2, 2}, {4, 4}, {6, 6}, {8, 8}}
+				r := indexedReceipt(t, e, tx, []contract.SequenceRun{{From: 1, To: 1}, {From: 3, To: 3}, {From: 5, To: 5}, {From: 7, To: 7}})
+				proposed := []contract.SequenceRun{{From: 2, To: 2}, {From: 4, To: 4}, {From: 6, To: 6}, {From: 8, To: 8}}
 				switch mode {
 				case "own_overlap":
-					proposed[1] = contract.SequenceRun{3, 3}
+					proposed[1] = contract.SequenceRun{From: 3, To: 3}
 				case "altered_bound_in_gap":
-					proposed = []contract.SequenceRun{{2, 2}, {6, 6}, {8, 8}, {10, 10}}
+					proposed = []contract.SequenceRun{{From: 2, To: 2}, {From: 6, To: 6}, {From: 8, To: 8}, {From: 10, To: 10}}
 					if err := tx.Put("deletion_receipt_ranges", receiptIndexKey(r, r.Runs[1]), map[string]any{"receipt_id": r.ReceiptID, "to_sequence": uint64(4)}); err != nil {
 						return err
 					}
