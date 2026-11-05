@@ -701,6 +701,11 @@ func intentOf(tx *store.Tx, kind, subject string) (*Intent, error) {
 // one), keeping the active index and the per-state counts.
 func putIntent(tx *store.Tx, in *Intent, prev string) error {
 	in.UpdatedAt = tx.Store().Now()
+	if in.State == contract.IntentDone && (in.Kind == KindRaw || in.Kind == KindDerived) {
+		if err := tx.Delete(bucketDeferred, in.Target+"\x00"+in.Kind+"\x00"+in.Subject); err != nil {
+			return err
+		}
+	}
 	if finished(in.State) && !finished(prev) {
 		if err := changeOutcomeRefs(tx, in, 1); err != nil {
 			return err
@@ -1743,7 +1748,17 @@ func expireDerived(tx *store.Tx, pol *contract.RetentionPolicy, id string) error
 	if err := archive.DeleteCustody(tx, id); err != nil {
 		return err
 	}
-	return tx.ExpireDerived(id, fmt.Sprintf("retention policy %s revision %d", pol.Target, pol.Revision))
+	if err := tx.ExpireDerived(id, fmt.Sprintf("retention policy %s revision %d", pol.Target, pol.Revision)); err != nil {
+		return err
+	}
+	// Both phases are complete. Their obsolete waiting markers must disappear
+	// with the terminal facts, not cause future passes to decode them again.
+	for _, phase := range []string{KindRaw, KindDerived} {
+		if err := tx.Delete(bucketDeferred, pol.Target+"\x00"+phase+"\x00"+id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // custodyExpired appends the expired custody revision and queues the
