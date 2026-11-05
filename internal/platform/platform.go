@@ -321,7 +321,7 @@ const gapDegradedFor = 24 * time.Hour
 // its count horizon and each protected consumer's position and last gap.
 func journalHealth(js store.JournalState, now time.Time) contract.ComponentHealth {
 	h := contract.ComponentHealth{Component: "journal", Status: "ok", LastSeen: &now}
-	horizon := "keeps every event"
+	horizon := "no event-count limit"
 	if js.Retention > 0 {
 		horizon = fmt.Sprintf("keeps %d events", js.Retention)
 	}
@@ -334,7 +334,7 @@ func journalHealth(js store.JournalState, now time.Time) contract.ComponentHealt
 		}
 		if js.AccountingComplete && ((js.RetainBytes > 0 && js.ValueBytes > uint64(js.RetainBytes)) || (js.RetainSeconds > 0 && js.OldestRetainedAt != nil && js.OldestRetainedAt.Before(now.Add(-time.Duration(js.RetainSeconds)*time.Second)))) {
 			h.Status = "degraded"
-			detail += "; history retained beyond limits while protected consumers catch up"
+			detail += "; history exceeds limits; inspect maintenance capacity and consumer lag"
 		}
 		if js.RecentAdmissionRefusal {
 			h.Status = "degraded"
