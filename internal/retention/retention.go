@@ -1786,6 +1786,42 @@ func (s *Service) dispatchDerivedTx(tx *store.Tx, p *protections, in Intent) err
 	return putIntent(tx, cur, contract.IntentPlanned)
 }
 
+// segmentEligible checks only facts used by segment deletion. Projections,
+// bodies, individual outcomes and compact pairs play no part in this decision.
+// Read at most256 records at a time, stopping at the first blocker, while all
+// checks stay in the same serializable transaction and retain their locks.
+func (s *Service) segmentEligible(tx *store.Tx, ids []string) (bool, error) {
+	held, err := evidenceSet(tx, bucketHeld)
+	if err != nil {
+		return false, err
+	}
+	claimed, err := evidenceSet(tx, bucketClaims)
+	if err != nil {
+		return false, err
+	}
+	p := &protections{held: held, claimed: claimed}
+	for offset := 0; offset < len(ids); offset += 256 {
+		chunk := ids[offset:min(offset+256, len(ids))]
+		tx.DiscardReadCache()
+		tx.PrefetchRecordFacts(chunk)
+		archive.PrefetchCustody(tx, chunk)
+		for _, id := range chunk {
+			f, err := tx.RecordFacts(id)
+			if err != nil {
+				return false, err
+			}
+			why, err := s.blockerIn(tx, p, id, KindRaw)
+			if err != nil {
+				return false, err
+			}
+			if f.Found && f.Tombstone == nil || why != "" {
+				return false, nil
+			}
+		}
+	}
+	return true, nil
+}
+
 // segment deletes a committed segment's exact object and manifest versions
 // once every record in it is raw-expired and none is held or preserved.
 // A new segment deletion needs the target's policy to enable deletion
@@ -1819,24 +1855,11 @@ func (s *Service) segment(ctx context.Context, lease work.Lease, segID string) (
 			eligible, waiting = false, true
 			return nil
 		}
-		p, err := prefetch(tx, KindRaw, seg.Entries)
-		if err != nil {
+		eligible, err = s.segmentEligible(tx, seg.Entries)
+		if err != nil || !eligible {
 			return err
 		}
-		for _, ev := range seg.Entries {
-			f, err := tx.RecordFacts(ev)
-			if err != nil {
-				return err
-			}
-			why, err := s.blockerIn(tx, p, ev, KindRaw)
-			if err != nil {
-				return err
-			}
-			if f.Found && f.Tombstone == nil || why != "" {
-				eligible = false
-				return nil
-			}
-		}
+
 		prev := ""
 		if !resume {
 			in = &Intent{ID: contract.NewID("dl"), Kind: KindSegment, Target: seg.Target, Subject: segID, Policy: pol.Revision, CreatedAt: s.st.Now()}
