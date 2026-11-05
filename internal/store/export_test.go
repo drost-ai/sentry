@@ -55,3 +55,9 @@ func SensorReplayFloorForTest(t *testing.T, s *Store) uint64 {
 
 // APICodeForTest is an error's code and reason ("code/reason").
 func APICodeForTest(err error) string { return apiCode(err) }
+
+// InstallRecordCohortForTest materializes cohort-backed terminal sensor rows.
+// It bypasses domain retention only inside store-level representation tests.
+func InstallRecordCohortForTest(t *testing.T, s *Store, ids []string) (string, []byte, map[string][]byte) {
+	return installRecordCohort(t, s, ids)
+}

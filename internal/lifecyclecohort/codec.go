@@ -79,6 +79,20 @@ func (c *Cohort) References() []Reference {
 	}
 	return refs
 }
+
+// ResolveEvidence binds an internal locator to its actual catalog key and
+// installation. The caller still authorizes the target before serving data.
+func (c *Cohort) ResolveEvidence(installation, evidenceID string, slot uint16) (Member, error) {
+	if c.source.Installation != installation || int(slot) >= len(c.members) {
+		return Member{}, ErrReference
+	}
+	identity := c.source.identity(c.members[slot].Sequence)
+	if identity.EvidenceID() != evidenceID {
+		return Member{}, ErrReference
+	}
+	return c.Resolve(Reference{CohortID: c.id, Slot: slot, Identity: identity})
+}
+
 func (c *Cohort) Resolve(ref Reference) (Member, error) {
 	if ref.CohortID != c.id || int(ref.Slot) >= len(c.members) {
 		return Member{}, ErrReference

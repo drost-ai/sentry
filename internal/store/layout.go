@@ -479,7 +479,7 @@ func (t *Tx) validateEnvelopes(add func(Problem) error) error {
 	if err := t.ForEach(bucketRecords, "", "", func(k string, raw []byte) error {
 		var e recordEntry
 		if err := t.decodeRecordEntry(k, raw, &e); err != nil {
-			return nil // reported by the record checks
+			return add(Problem{"record", k, err.Error(), "restore the record and its referenced facts from a consistent backup"})
 		}
 		switch e.Layout {
 		case layoutEmbedded:

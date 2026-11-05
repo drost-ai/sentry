@@ -1,6 +1,10 @@
 package store
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"fmt"
+	"github.com/drost-ai/sentry/internal/contract"
+)
 
 // readRecordEntry is the single point-read boundary for record metadata.
 // Existence-only reads may remain raw. It uses the transaction overlay and
@@ -15,9 +19,38 @@ func (t *Tx) readRecordEntry(key string, out *recordEntry) (bool, error) {
 }
 
 // decodeRecordEntry is also used by snapshot, layout and validation scans.
-// Existing JSON layouts and caller-specific semantic validation are unchanged.
-// Future reference layouts must be recognized explicitly here; a decoding
-// failure must never be treated as a request to try a legacy representation.
+// Legacy JSON retains caller-specific validation. Cohort references are
+// classified explicitly and require matching terminal facts; a decoding
+// failure never selects a legacy fallback.
 func (t *Tx) decodeRecordEntry(key string, raw []byte, out *recordEntry) error {
-	return json.Unmarshal(raw, out)
+	ref, recognized, err := ParseLifecycleReference(raw)
+	if err != nil {
+		return err
+	}
+	if !recognized {
+		return json.Unmarshal(raw, out)
+	}
+	if ref.Part != LifecycleRecord {
+		return fmt.Errorf("%w: wrong cohort reference part", ErrIntegrity)
+	}
+	cohort, err := t.lifecycleCohort(ref.CohortID)
+	if err != nil {
+		return err
+	}
+	member, err := cohort.ResolveEvidence(t.s.inst, key, ref.Slot)
+	if err != nil {
+		return fmt.Errorf("%w: cohort member reference", ErrIntegrity)
+	}
+	if err := json.Unmarshal(member.Record, out); err != nil {
+		return fmt.Errorf("%w: cohort record facts", ErrIntegrity)
+	}
+	source := cohort.Source()
+	expected := contract.EvidenceIdentity{Installation: source.Installation, Target: source.Target, Producer: source.Producer, Epoch: source.Epoch, Sequence: member.Sequence}
+	if out.Identity != expected || !out.completedTombstone() {
+		return fmt.Errorf("%w: cohort record is not the matching terminal identity", ErrIntegrity)
+	}
+	if err := checkEmbedded(key, out); err != nil {
+		return err
+	}
+	return nil
 }

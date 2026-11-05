@@ -38,6 +38,7 @@ type Tx struct {
 	// expiredRaw and expiredDerived count the records this transaction
 	// expired (Expired).
 	expiredRaw, expiredDerived int
+	cohorts                    map[string]cachedLifecycleCohort
 }
 
 // maxCachedReads bounds a transaction's read cache: long scans (index
@@ -254,6 +255,7 @@ func (t *Tx) Prefetch(bucket string, keys []string) {
 // It preserves the backend snapshot, pending writes/counters, rollback history,
 // commit callbacks and sticky errors. It does not make reads see newer state.
 func (t *Tx) DiscardReadCache() {
+	t.cohorts = nil
 	t.reads = nil
 	t.nreads = 0
 }

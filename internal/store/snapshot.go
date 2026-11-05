@@ -201,6 +201,12 @@ func (t *Tx) ValidateIndexes(limit int) ([]Problem, error) {
 	if len(out) >= limit {
 		return out, nil
 	}
+	if err := stop(t.validateLifecycleCohorts(add)); err != nil {
+		return out, err
+	}
+	if len(out) >= limit {
+		return out, nil
+	}
 	if err := t.ValidateJournalAccounting(); err != nil {
 		if err := add(Problem{"journal_accounting", "journal", err.Error(), "restore consistent journal accounting or rebuild it under an explicit recovery plan"}); err == ErrStop {
 			return out, nil

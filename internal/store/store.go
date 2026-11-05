@@ -80,7 +80,8 @@ const (
 // Version 8 preserves explicit bounded-settlement receipt format on every writer.
 // Version 9 fences writers that cannot read compact catalog deletion pairs.
 // Version 10 fences writers that cannot retire direct receipt references.
-const SchemaVersion = 10
+// Version 11 fences writers that cannot resolve lifecycle-cohort record rows.
+const SchemaVersion = 11
 
 // Options configure Open.
 type Options struct {
@@ -334,6 +335,8 @@ func (s *Store) initMeta() error {
 			s.recovery.UpgradedFrom = 8
 		case string(v) == "9":
 			s.recovery.UpgradedFrom = 9
+		case string(v) == "10":
+			s.recovery.UpgradedFrom = 10
 		case string(v) == fmt.Sprint(SchemaVersion):
 		default:
 			return fmt.Errorf("unsupported catalog schema version %s", v)
