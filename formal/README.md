@@ -206,3 +206,21 @@ checks a trace; `--negative-control` must reject a deliberately changed floor.
 Evidence is in `traces/runs/bounded-protocol/`. Input validation and case coverage
 are checked by the formal runner's Python tests. This is finite correspondence,
 not a general implementation refinement.
+
+## Compact catalog-outcome encoding
+
+`CatalogPairPacking.tla` describes the shared fields and two optional phases of
+schema 9's compact terminal outcomes. Four laws prove exact decoding for each
+phase and preservation of its sibling when one phase is removed. Presence is
+explicitly tagged, matching the implementation's nil/non-nil phase distinction.
+These eight proof obligations concern pure encoding only: eligibility, atomic
+publication, current authority, receipt membership and JSON parsing are separate
+implementation obligations. They do not add a general Go-refinement theorem.
+
+The integrated run now passes **57 checks and 477 obligations**: seven safety
+models plus these four encoding laws. The first untagged optional-value model
+left the new obligations unresolved; its failed run is preserved. The final
+model uses explicit presence tags. Evidence:
+`catalog/runs/catalog-pair-packing/results.json`. The runtime compares legacy
+and packed representations through ordinary and fused retirement, including
+protected records, exact history/counters and replay refusal, on both catalogs.

@@ -1,7 +1,7 @@
 {
   "format": "drost.sentry.catalog-assurance.v1",
   "baseline": "1a55639",
-  "status": "seven scoped model-safety proofs checked, including terminal-retirement composition and bounded settlement; general implementation/provider obligations remain explicit",
+  "status": "seven scoped safety-model proofs and four pure catalog-pair encoding laws checked; general implementation/provider obligations remain explicit",
   "model_checked": false,
   "inductive_safety_proved": false,
   "implementation_formally_refined": false,
@@ -147,9 +147,23 @@
       ],
       "runtime_implemented": true,
       "scope": "one already-expired record with exact valid intent pair, no payload/custody and current owner assumed; atomic protection/floor/horizon checks; horizon maturity only advances; no general Go refinement or policy-reconfiguration theorem"
+    },
+    "catalog_pair_packing": {
+      "definition": "CatalogPairPacking.tla",
+      "proof": "CatalogPairPackingProof.tla",
+      "theorems": [
+        "RawRoundTrip",
+        "DerivedRoundTrip",
+        "RemovingRawKeepsDerived",
+        "RemovingDerivedKeepsRaw"
+      ],
+      "proof_obligations": 8,
+      "proof_checked": true,
+      "runtime_implemented": true,
+      "scope": "pure record-constructor/decoder laws for eligible common-scope catalog-only outcomes and explicit optional-phase tags; not a state-machine or Go/JSON refinement proof"
     }
   },
-  "evidence": "runs/terminal-retirement/results.json",
+  "evidence": "runs/catalog-pair-packing/results.json",
   "experimental_concurrency_implemented": true,
   "implementation_correspondence": "implementation.md"
 }

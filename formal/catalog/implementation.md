@@ -158,3 +158,29 @@ Tests force retries that shorten and lengthen the prefix, rollback after a
 finding, and links created earlier in the same batch. A no-op notification is
 processed, not deleted from the journal. These are implementation tests of the
 C-03/C-04 correspondence; no new Go-refinement or deadline theorem is claimed.
+
+## Compact catalog deletion outcomes
+
+`a5d0e2a` uses a common-scope pair for two fresh catalog-only outcomes that
+complete in the same expiry transaction. Both original IDs, policies, creation
+and completion times reconstruct exactly. It omits only fields fixed by
+eligibility (done, catalog-only, empty reason/blobs, zero attempts) and duplicate
+scope. External, cancelled and separately completed phases keep individual
+rows. Schema 9 fences actual schema-8 writers on both backends; existing rows
+are not rewritten at startup.
+
+The new and old queues share one outcome budget with alternating priority.
+Both require the same current protection, replay-floor and horizon checks.
+Pair phases retire only into exact receipts, or both retire with the tombstone
+after all promised horizons. Pair/index/counts and original expiry commit
+together; partial receipt compaction retains its sibling and requires a real
+receipt for an absent phase. Validation checks row/index/record identity and
+reference consistency. Backup/recovery and mixed-format lifecycle tests run on
+both catalogs; intentionally disabled guards, wrong decoding and doubled budget
+fail their regressions.
+
+The four packing laws prove the abstract constructor/decoder mapping. The
+four-way implementation differential test compares legacy/paired storage and
+ordinary/fused cleanup with the same retained history, counters and replay
+results. Neither establishes all Go executions or a performance bound. Broader
+capacity and external-restore obligations remain open.
