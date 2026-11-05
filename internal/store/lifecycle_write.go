@@ -26,7 +26,15 @@ func (t *Tx) ReadLifecycleCohort(id string) (LifecycleImage, error) {
 		return LifecycleImage{}, err
 	}
 	out := LifecycleImage{ID: id, Source: c.Source()}
-	for _, ref := range c.References() {
+	refs := c.References()
+	keys := make([]string, len(refs))
+	for i, ref := range refs {
+		keys[i] = ref.Identity.EvidenceID()
+	}
+	// Validate every locator in this transaction, but fetch the bounded set in
+	// one backend read rather than one round trip per immutable member.
+	t.Prefetch(bucketRecords, keys)
+	for _, ref := range refs {
 		m, err := c.Resolve(ref)
 		if err != nil {
 			return LifecycleImage{}, err

@@ -125,3 +125,32 @@ func TestLifecycleRewriteRechecksReplayAndReferences(t *testing.T) {
 	}
 	noProblems(t, s)
 }
+
+func TestLifecycleCohortReadBatchesLocators(t *testing.T) {
+	e := newEnv(t)
+	s := e.open(t, nil)
+	defer s.Close()
+	ids := make([]string, 128)
+	for i := range ids {
+		ids[i] = commitSensor(t, s, uint64(i+1))
+	}
+	id, _, _ := installRecordCohort(t, s, ids)
+	before := s.BackendReads()
+	if err := s.View(func(tx *Tx) error {
+		image, err := tx.ReadLifecycleCohort(id)
+		if err != nil {
+			return err
+		}
+		if len(image.Members) != len(ids) {
+			return errors.New("incomplete cohort read")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reads := s.BackendReads() - before
+	t.Logf("128 members require %d backend reads", reads)
+	if e.postgres() && reads > 4 {
+		t.Fatalf("cohort locators remain individual database reads: %d", reads)
+	}
+}

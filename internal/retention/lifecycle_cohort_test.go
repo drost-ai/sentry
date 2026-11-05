@@ -479,3 +479,32 @@ func TestLifecycleCohortPassHasAFixedTimeBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestLifecycleCohortCleanupBatchesCurrentAliases(t *testing.T) {
+	e, ids, m := lifecycleFixture(t, 128)
+	cfg := m.Config()
+	cfg.Tombstones.LookupSeconds = 60
+	active := terminalService(t, e, cfg)
+	e.advance(61 * time.Second)
+	before := e.st.BackendReads()
+	stats, err := active.Step()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads := e.st.BackendReads() - before
+	if stats.CompactedOutcomes != 256 || stats.Tombstones != 128 {
+		t.Fatalf("incomplete lifecycle %+v", stats)
+	}
+	if err := e.st.View(retention.CheckMetadata); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range ids {
+		if raw, err := e.ret.GetIntent(retention.KindRaw, id); err != nil || raw != nil {
+			t.Fatal("individual phase survived", err)
+		}
+	}
+	t.Logf("complete 128-member lifecycle: %d backend reads", reads)
+	if e.dsn != "" && reads > 100 {
+		t.Fatalf("cohort cleanup still issues per-member reads: %d", reads)
+	}
+}

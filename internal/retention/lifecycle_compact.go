@@ -55,6 +55,11 @@ func (m *Metadata) compactLifecycle(tx *store.Tx, stats *MetadataStats, rangeBud
 		m := image.Members[i]
 		ids[i] = contract.EvidenceIdentity{Installation: image.Source.Installation, Target: image.Source.Target, Producer: image.Source.Producer, Epoch: image.Source.Epoch, Sequence: m.Sequence}.EvidenceID()
 	}
+	aliases := make([]string, 0, 2*len(ids))
+	for _, id := range ids {
+		aliases = append(aliases, KindRaw+"\x00"+id, KindDerived+"\x00"+id)
+	}
+	tx.Prefetch(bucketIntentOf, aliases)
 	tx.PrefetchMetadataReferences(ids)
 	tx.Prefetch(outcomeRefs, ids)
 	tx.Prefetch(bucketMarks, ids)
