@@ -1,0 +1,3 @@
+# Preserve captured failed-proof output byte for byte so its recorded hashes
+# remain verifiable. Provers emit trailing spaces in diagnostic expressions.
+formal/catalog/runs/**/development-failure/*.log -whitespace
