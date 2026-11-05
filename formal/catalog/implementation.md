@@ -198,3 +198,10 @@ member. The policy, worker lease and exact-version deletion protocol are unchang
 all eligibility reads remain in the same serializable transaction. Read-cache
 resets release neither predicate locks nor buffered transaction state. Tests
 forbid unused projections/blob/outcome reads and retain each deletion guard.
+
+Metadata scan cutoffs now clamp to current settings when a pass resumes
+(`3a227bc`). Four real partial-pass/restart tests cover extending individual,
+paired, tombstone and receipt horizons; their old-code failures and both-backend
+qualification are recorded. This is implementation evidence. The existing
+terminal model still assumes monotonically maturing horizons and does not
+claim a general policy-reconfiguration theorem.

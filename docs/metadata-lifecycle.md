@@ -809,3 +809,13 @@ contradictory or incomplete representation fails validation; it is never
 interpreted as permission to discard provenance. The existing model theorem
 still concerns abstract outcomes; concrete representation checks and trace
 correspondence require their own qualification evidence.
+
+## 16. Resumed scans and changed settings
+
+Each cleanup pass clamps its persisted cutoff to the current configured
+horizon. Extending an outcome, tombstone or receipt horizon therefore protects
+work still pending after a restart, including paired outcomes. A previously
+completed deletion is not reversed. Shortening a horizon does not expand an
+already-started scan; the next scan uses the newer cutoff. Zero still disables
+the corresponding cleanup. A backward clock step likewise cannot leave a
+resumed cutoff ahead of the current safe boundary.
