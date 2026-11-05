@@ -295,3 +295,26 @@ Production integration still requires:
 The syntactic inventory has five additional prototype-only entry points;
 142 pre-existing entries are unchanged in scope. The current capacity failure
 and experimental writer settings remain unchanged by this prototype.
+
+## Production transaction adapter and per-phase repacking
+
+The adapter uses store.Tx directly. It does not open nested prototype repository
+transactions. Source publication compares current terminal bytes, validates
+source identity and consumes current individual outcomes with record/alias/index
+replacement. Repacking may only remove facts or members; retained bytes cannot
+change. Cache entries are bounded, attempt-local and compared with the current
+overlay value before reuse. Savepoint rollback restores the matching view.
+
+CohortPhases models individual detail, exact part references, retained proofs,
+current horizons and protected records. It permits horizon extension/shortening
+for pending work without resurrecting removed detail. The inductive theorem
+has 54 obligations, with negative cases for early/unsafe compaction, missing
+proof, wrong references, extra phase removal, premature record/receipt removal
+and resurrection. Combined verification is 95 cases / 637 obligations. This is
+not a proof of Go compression/SQL or all external authority behavior.
+
+The production integration is still under an explicit qualification switch.
+Schema 12 fences the earlier complete-frame reader. Default writing remains
+individual until full capacity acceptance. Prior references, cancelled history,
+phase-specific receipts and backup/restore are part of the implementation tests.
+Remaining resource/shared history and sustained/aged capacity are still open.

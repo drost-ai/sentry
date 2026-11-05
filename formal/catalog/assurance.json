@@ -1,7 +1,7 @@
 {
   "format": "drost.sentry.catalog-assurance.v1",
   "baseline": "1a55639",
-  "status": "nine scoped safety-model proofs and four pure packing laws checked; general implementation/provider obligations remain explicit",
+  "status": "ten scoped safety-model proofs and four pure packing laws checked; general implementation/provider obligations remain explicit",
   "model_checked": false,
   "inductive_safety_proved": false,
   "implementation_formally_refined": false,
@@ -208,9 +208,19 @@
         "History changes model fencing, not complete restoration of all application/provider state.",
         "Production phase-specific compaction, mixed legacy layouts and bounded retirement-result history remain open."
       ]
+    },
+    "cohort_phases": {
+      "model": "CohortPhases.tla",
+      "proof": "CohortPhasesProof.tla",
+      "theorem": "CohortPhaseSafety",
+      "proof_checked": true,
+      "proof_obligations": 54,
+      "scope": "exact per-phase detail/receipt replacement, current horizon changes, protected records, replay floor, pinned receipts and non-resurrection; atomicity, owner/authority and byte-key validation are implementation premises",
+      "general_implementation_refinement": false,
+      "implementation": "qualified integration under an explicit build-time cohort switch; full-rate capacity remains unqualified"
     }
   },
-  "evidence": "runs/lifecycle-cohorts/results.json",
+  "evidence": "runs/cohort-phases/results.json",
   "experimental_concurrency_implemented": true,
   "implementation_correspondence": "implementation.md"
 }
