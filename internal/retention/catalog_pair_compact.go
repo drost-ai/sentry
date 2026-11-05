@@ -3,6 +3,7 @@ package retention
 import (
 	"errors"
 	"fmt"
+	"github.com/drost-ai/sentry/internal/catalog/writerdiag"
 	"sort"
 	"strings"
 
@@ -14,6 +15,7 @@ import (
 // compactCatalogPairs has its own rotating cursor: retained/protected pairs
 // cannot hide unrelated eligible ones. Its bound is in outcomes, not records.
 func (m *Metadata) compactCatalogPairs(tx *store.Tx, stats *MetadataStats, budget int, rangeBudget *int) error {
+	defer writerdiag.Begin(writerdiag.ClassMetadata, writerdiag.PhaseMetadataPairs)()
 	if budget < 2 {
 		return nil
 	}

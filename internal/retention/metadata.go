@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/drost-ai/sentry/internal/catalog/writerdiag"
 	"log/slog"
 	"sort"
 	"strings"
@@ -181,8 +182,11 @@ func (m *Metadata) Step() (MetadataStats, error) {
 		before := out
 		outcomeProgress, pairProgress, tombstoneProgress, receiptProgress := false, false, false, false
 		rangeBudget := 2 * m.batch // fresh on every transaction attempt
-		if err := tx.MaintainJournal(journalMaintenanceBatch); err != nil {
-			return err
+		endJournal := writerdiag.Begin(writerdiag.ClassMetadata, writerdiag.PhaseMetadataJournal)
+		journalErr := tx.MaintainJournal(journalMaintenanceBatch)
+		endJournal()
+		if journalErr != nil {
+			return journalErr
 		}
 		ready := true
 		if m.cfg.CompactionEnabled() {
@@ -459,6 +463,7 @@ func (s *scanState) clampCut(current time.Time) {
 }
 
 func (m *Metadata) compactOutcomes(tx *store.Tx, stats *MetadataStats, budget int, rangeBudget *int) error {
+	defer writerdiag.Begin(writerdiag.ClassMetadata, writerdiag.PhaseMetadataOutcomes)()
 	if budget <= 0 {
 		return nil
 	}

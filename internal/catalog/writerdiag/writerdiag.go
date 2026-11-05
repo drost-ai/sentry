@@ -82,6 +82,13 @@ const (
 	PhaseRetryGate = "retry_gate_wait"
 	// PhaseRollback: rolling a failed grouped call back to its savepoint.
 	PhaseRollback = "rollback"
+	// Metadata operation times are nested inside the callback. They include
+	// reads and buffered mutations, but exclude the later overlay flush.
+	PhaseMetadataJournal    = "metadata_journal"
+	PhaseMetadataOutcomes   = "metadata_outcomes"
+	PhaseMetadataPairs      = "metadata_pairs"
+	PhaseMetadataTombstones = "metadata_tombstones"
+	PhaseMetadataReceipts   = "metadata_receipts"
 )
 
 // PhaseNesting names, for each phase recorded inside another, the phase
@@ -91,17 +98,22 @@ const (
 // callback (under the call's class) lies inside the group class's
 // callback. Nested totals must not be added to their container's.
 var PhaseNesting = map[string]string{
-	PhaseBegin:        PhaseHeld,
-	PhaseOwner:        PhaseHeld,
-	PhaseCallback:     PhaseHeld,
-	PhaseCommit:       PhaseHeld,
-	PhaseBackoff:      PhaseHeld,
-	PhaseRetryGate:    PhaseHeld,
-	PhaseFlush:        PhaseCallback,
-	PhaseWritePut:     PhaseFlush,
-	PhaseWriteDelete:  PhaseFlush,
-	PhaseWriteCounter: PhaseFlush,
-	PhaseRollback:     PhaseCallback,
+	PhaseBegin:              PhaseHeld,
+	PhaseOwner:              PhaseHeld,
+	PhaseCallback:           PhaseHeld,
+	PhaseCommit:             PhaseHeld,
+	PhaseBackoff:            PhaseHeld,
+	PhaseRetryGate:          PhaseHeld,
+	PhaseFlush:              PhaseCallback,
+	PhaseWritePut:           PhaseFlush,
+	PhaseWriteDelete:        PhaseFlush,
+	PhaseWriteCounter:       PhaseFlush,
+	PhaseRollback:           PhaseCallback,
+	PhaseMetadataJournal:    PhaseCallback,
+	PhaseMetadataOutcomes:   PhaseCallback,
+	PhaseMetadataPairs:      PhaseCallback,
+	PhaseMetadataTombstones: PhaseCallback,
+	PhaseMetadataReceipts:   PhaseCallback,
 }
 
 // Counters.
@@ -237,6 +249,17 @@ var (
 	counters = map[[2]string]uint64{}
 	started  = time.Now()
 )
+
+// Begin returns an end function for an attempted operation. Call it on every
+// exit, including errors. When disabled it neither reads the clock nor records
+// a sample. Times include aborted attempts; they are not committed-work counts.
+func Begin(class, phase string) func() {
+	if !Enabled() {
+		return func() {}
+	}
+	started := time.Now()
+	return func() { Record(class, phase, time.Since(started)) }
+}
 
 // Record adds one duration of phase under class.
 func Record(class, phase string, d time.Duration) {

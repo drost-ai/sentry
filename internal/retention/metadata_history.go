@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/drost-ai/sentry/internal/catalog/writerdiag"
 	"strings"
 
 	"github.com/drost-ai/sentry/internal/archive"
@@ -188,6 +189,7 @@ func checkRangeInsert(tx *store.Tx, r contract.DeletionReceipt, run contract.Seq
 // compactTombstones follows only rows whose individual outcomes have all
 // moved to receipts. The same transaction rechecks every current protection.
 func (m *Metadata) compactTombstones(tx *store.Tx, stats *MetadataStats) error {
+	defer writerdiag.Begin(writerdiag.ClassMetadata, writerdiag.PhaseMetadataTombstones)()
 	var scan scanState
 	if _, err := tx.Get(metadataState, "tombstone_scan", &scan); err != nil {
 		return err
@@ -318,6 +320,7 @@ func (m *Metadata) compactTombstones(tx *store.Tx, stats *MetadataStats) error {
 // its receipts until metadata removal finishes, so provenance cannot expire
 // ahead of the tombstone that still depends on it.
 func (m *Metadata) expireReceipts(tx *store.Tx, stats *MetadataStats) error {
+	defer writerdiag.Begin(writerdiag.ClassMetadata, writerdiag.PhaseMetadataReceipts)()
 	var scan scanState
 	if _, err := tx.Get(metadataState, "receipt_scan", &scan); err != nil {
 		return err
