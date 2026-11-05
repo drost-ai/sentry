@@ -766,8 +766,10 @@ orphan hashes left by historical formats whose ownership links are missing.
 
 ## 15. Compact atomic catalog outcomes (schema 9 candidate)
 
-Status: implemented locally and under qualification; no capacity or release
-claim. This representation applies only when both raw and derived deletion
+Status: reading and cleanup are supported; writing remains an explicit
+build-time qualification experiment after screening failed to show capacity
+benefit. Default builds write individual outcomes. No capacity or release claim
+is made. This representation applies only when both raw and derived deletion
 finish in the same checked catalog transaction, with no external file operation
 and no individual raw/derived attempt already indexed for that record. Other
 cases retain their existing planned, dispatched, cancelled and completed rows.

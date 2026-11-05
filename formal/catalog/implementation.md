@@ -184,3 +184,17 @@ four-way implementation differential test compares legacy/paired storage and
 ordinary/fused cleanup with the same retained history, counters and replay
 results. Neither establishes all Go executions or a performance bound. Broader
 capacity and external-restore obligations remain open.
+
+Screening S did not demonstrate a capacity benefit. Default construction now
+writes individual outcomes; the explicit qualification build can select pairs,
+and existing schema-9 pairs always remain readable and compactable. The benchmark
+records the actual mode. Unsupported resource rows have a bounded scan budget
+separate from the shared record-outcome budget. Both record queues still share
+one effect bound; resource-only history cannot crowd out their work.
+
+Segment deletion checks now read only record facts, custody and current
+holds/claims, in chunks of at most 256. They stop at the first live or blocked
+member. The policy, worker lease and exact-version deletion protocol are unchanged;
+all eligibility reads remain in the same serializable transaction. Read-cache
+resets release neither predicate locks nor buffered transaction state. Tests
+forbid unused projections/blob/outcome reads and retain each deletion guard.
