@@ -233,22 +233,27 @@ func TestAgentDeliversAttributedEventsThroughThePlatform(t *testing.T) {
 	// Coverage: the source's heartbeats state its planes.
 	// The first heartbeat (before the export was open) truthfully said
 	// unavailable; a later one states the planes running.
-	var cov contract.SensorCoverage
 	states := map[string]string{}
 	deadline = time.Now().Add(25 * time.Second)
 	for time.Now().Before(deadline) {
-		defender.Do(ctx, "GET", "/v1/sensor/coverage?target="+testenv.Target, nil, &cov)
+		var cov contract.SensorCoverage
+		if err := defender.Do(ctx, "GET", "/v1/sensor/coverage?target="+testenv.Target, nil, &cov); err != nil {
+			t.Fatal(err)
+		}
+		// The collector and inventory become ready independently. Require the
+		// same snapshot to satisfy every readiness assertion below.
+		states = map[string]string{}
 		for _, src := range cov.Sources {
 			for _, p := range src.Planes {
 				states[p.Plane] = p.State
 			}
 		}
-		if states["process"] == contract.CoverageAvailable {
+		if states["process"] == contract.CoverageAvailable && states["inventory"] == contract.CoverageAvailable {
 			break
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
-	if states["process"] == "" || states["process"] == contract.CoverageNotConfigured || states["inventory"] != contract.CoverageAvailable {
+	if states["process"] != contract.CoverageAvailable || states["inventory"] != contract.CoverageAvailable {
 		t.Fatalf("coverage %+v", states)
 	}
 }
