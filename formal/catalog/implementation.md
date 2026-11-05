@@ -223,3 +223,20 @@ missing-reference-cleanup variants also fail their assertions. On PostgreSQL,
 searches and identical protected membership. This is component evidence only.
 `ReceiptReferences` proves its stated abstract lifecycle; validator assumptions
 and general implementation refinement remain explicit.
+
+## Bounded range-query optimization and journal scheduling
+
+Receipt insertion can prove exact nonoverlap by reading a bounded predecessor
+and forward window inside the transaction. Each existing index entry must match
+its validated receipt. A complete window is compared with the proposed ordered
+runs; an incomplete window uses the original per-run checks. The shared visit
+budget is local to an attempt and resets on retry. Tests include transaction
+writes, protected holes, corrupt indexes, foreign scope and deliberate unsafe
+fallbacks; a separate all-pairs oracle fuzzes the ordered merge. This adds no
+abstract lifecycle transition and does not constitute a Go refinement proof.
+
+Journal maintenance has a separate 1,024-event quota within the prior supported
+bound. It preserves the same protected floor, configured horizons, exact bytes
+and rollback behavior. This is a scheduling correction with measured tests, not
+a proved throughput or deadline guarantee. The syntactic inventory remains at
+142 update sites; only the metadata entry's line number changed.

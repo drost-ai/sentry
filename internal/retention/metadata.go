@@ -180,6 +180,7 @@ func (m *Metadata) Step() (MetadataStats, error) {
 		}
 		before := out
 		outcomeProgress, pairProgress, tombstoneProgress, receiptProgress := false, false, false, false
+		rangeBudget := 2 * m.batch // fresh on every transaction attempt
 		if err := tx.MaintainJournal(journalMaintenanceBatch); err != nil {
 			return err
 		}
@@ -215,9 +216,9 @@ func (m *Metadata) Step() (MetadataStats, error) {
 						prior, scanned, resources := out.CompactedOutcomes, out.Scanned, out.ArchiveResources
 						var err error
 						if paired {
-							err = m.compactCatalogPairs(tx, &out, remaining)
+							err = m.compactCatalogPairs(tx, &out, remaining, &rangeBudget)
 						} else {
-							err = m.compactOutcomes(tx, &out, remaining)
+							err = m.compactOutcomes(tx, &out, remaining, &rangeBudget)
 						}
 						if err != nil {
 							return err
@@ -457,7 +458,7 @@ func (s *scanState) clampCut(current time.Time) {
 	}
 }
 
-func (m *Metadata) compactOutcomes(tx *store.Tx, stats *MetadataStats, budget int) error {
+func (m *Metadata) compactOutcomes(tx *store.Tx, stats *MetadataStats, budget int, rangeBudget *int) error {
 	if budget <= 0 {
 		return nil
 	}
@@ -609,7 +610,7 @@ func (m *Metadata) compactOutcomes(tx *store.Tx, stats *MetadataStats, budget in
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		if err := m.writeReceipts(tx, groups[name], stats); err != nil {
+		if err := m.writeReceipts(tx, groups[name], stats, rangeBudget); err != nil {
 			return err
 		}
 	}
@@ -662,7 +663,7 @@ type receiptRange struct {
 	Receipt string `json:"receipt_id"`
 }
 
-func (m *Metadata) writeReceipts(tx *store.Tx, rows []outcomeMember, stats *MetadataStats) error {
+func (m *Metadata) writeReceipts(tx *store.Tx, rows []outcomeMember, stats *MetadataStats, rangeBudget *int) error {
 	sort.Slice(rows, func(i, j int) bool {
 		if rows[i].record.Identity.Sequence == rows[j].record.Identity.Sequence {
 			return rows[i].in.ID < rows[j].in.ID
@@ -728,9 +729,15 @@ func (m *Metadata) writeReceipts(tx *store.Tx, rows []outcomeMember, stats *Meta
 		if err := tx.PutRaw(receiptExpiry, store.TimeKey(r.LastOutcomeAt)+"\x00"+r.ReceiptID, []byte(r.ReceiptID)); err != nil {
 			return err
 		}
+		batched, err := checkRangeBatch(tx, r, rangeBudget)
+		if err != nil {
+			return err
+		}
 		for _, run := range r.Runs {
-			if err := checkRangeInsert(tx, r, run); err != nil {
-				return err
+			if !batched {
+				if err := checkRangeInsert(tx, r, run); err != nil {
+					return err
+				}
 			}
 			key := receiptPrefix(r) + fmt.Sprintf("%016x", run.From) + "\x00" + r.ReceiptID
 			if err := tx.Put(receiptRangeBucket, key, receiptRange{To: run.To, Receipt: r.ReceiptID}); err != nil {

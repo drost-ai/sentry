@@ -13,7 +13,7 @@ import (
 
 // compactCatalogPairs has its own rotating cursor: retained/protected pairs
 // cannot hide unrelated eligible ones. Its bound is in outcomes, not records.
-func (m *Metadata) compactCatalogPairs(tx *store.Tx, stats *MetadataStats, budget int) error {
+func (m *Metadata) compactCatalogPairs(tx *store.Tx, stats *MetadataStats, budget int, rangeBudget *int) error {
 	if budget < 2 {
 		return nil
 	}
@@ -117,7 +117,7 @@ func (m *Metadata) compactCatalogPairs(tx *store.Tx, stats *MetadataStats, budge
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		if err := m.writeReceipts(tx, groups[name], stats); err != nil {
+		if err := m.writeReceipts(tx, groups[name], stats, rangeBudget); err != nil {
 			return err
 		}
 	}
