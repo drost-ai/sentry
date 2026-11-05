@@ -355,3 +355,46 @@ read-pin/physical garbage collection and an integrated performance workload rema
 open. Logical retirement deliberately retains staged bytes; it proves no storage
 reclamation or sustained capacity. Existing runtime paths and default writer mode
 are unchanged.
+
+
+## Local physical collection and storage lifetime
+
+The isolated prototype now binds its version-2 root to an exclusively reserved
+local storage scope. All repository handles share a `Lifetime`; admitted
+operations finish before shutdown releases the directory or `Reincarnate` changes
+history. Preparation owners also carry the current process session. Old session
+work cannot revive simply because its persisted owner name/generation remains.
+Only local adapters created in that scope are accepted for this experiment.
+
+Read and staging pins are durable catalog rows backed by active-operation tokens.
+Collection reaps only ended local operations, never by elapsed time. A committed
+`gc_pending` intent names the exact immutable version before deletion, and its
+completion commits afterward. A retry can adopt an inactive collector and repeat
+only that version. Real PostgreSQL commit failures at authorization and completion
+prove external deletion is outside retried callbacks. Real child-process death
+at a read or delete boundary proves local scope reopening and recovery.
+
+Cancellation is checked against publication references; record lookups also
+validate the complete owning publication, member slot and original receipt.
+A contradictory state cannot make referenced bytes eligible. Claim admission
+and logical retirement serialize through current bindings and guards. One live
+or protected member still retains its whole bounded batch; exception repacking
+is not implemented yet.
+
+`PhysicalCollection` proves the conditional safety of pins, authorization,
+exact-version removal and quiesced local history changes, including ended reads
+or staging whose durable pin removal failed. Its 99 obligations pass; nine
+unsafe variants fail and three witnesses are reachable. The complete suite is
+126 checks / 861 obligations. Model callbacks assume correct application guards
+and immutable durable object versions. The model does not prove the adapter's
+filesystem implementation, all Go executions, a full backup rollback or remote
+request cancellation. Host-power-loss qualification remains open, including the
+specific ancestor-directory/owner-marker obligation in `assurance.json`.
+
+The full software suite passes on the initial frozen candidate. The final added
+cancellation-reference guard has separate normal/architecture and three shuffled
+race runs on its final snapshot. Nine unsafe implementation variants fail their
+expected regressions. The local adapter deletion correction is committed
+separately as `583f2e6`. Results, source hashes and exact scopes are in the
+qualification artifacts. No production routing, finite-history or capacity claim
+follows from this prototype.

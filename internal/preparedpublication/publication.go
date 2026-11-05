@@ -5,10 +5,10 @@
 // bindings, global journal positions and receipts together. No receipt escapes
 // an aborted attempt. Cancellation fences late prepared work.
 //
-// Physical garbage collection, bounded result history, production source/grant
-// adapters and end-to-end capacity qualification remain integration obligations.
-// Retire below changes logical visibility only: it deliberately does not delete
-// staged bytes before an exact-version custody/GC protocol is qualified.
+// Local collection uses durable operation pins, exact-version intents and an
+// exclusively owned storage lifetime. Sparse-exception repacking, bounded result
+// history, production adapters and full capacity qualification remain open.
+// Retire changes logical visibility; Collect separately removes eligible bytes.
 package preparedpublication
 
 import (
@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"time"
 
 	"github.com/drost-ai/sentry/internal/archive/objstore"
 	"github.com/drost-ai/sentry/internal/catalog"
@@ -54,11 +55,14 @@ type Record struct {
 	Payload  []byte
 }
 type Lease struct {
-	Partition      int
-	Generation     uint64
-	Owner, History string
+	Partition               int
+	Generation              uint64
+	Owner, History, Session string
 }
-type Partition struct{ Writer, Reader objstore.Store }
+type Partition struct {
+	Writer, Reader, Deleter objstore.Store
+	Scope                   string
+}
 type Receipt struct {
 	EvidenceID string
 	JournalSeq uint64
@@ -72,8 +76,8 @@ type fact struct {
 	Fingerprint string
 }
 type root struct {
-	Version, Partitions          int
-	Installation, History, KeyID string
+	Version, Partitions                 int
+	Installation, History, KeyID, Scope string
 }
 type intent struct {
 	ID, History, State string
@@ -81,6 +85,7 @@ type intent struct {
 	Facts              []fact
 	Version            objstore.Version
 	Receipts           []Receipt
+	GCSession, GCToken string
 }
 type binding struct {
 	Fact     fact
@@ -101,6 +106,7 @@ type Repository struct {
 	key                   *seal.Key
 	installation, history string
 	parts                 []Partition
+	life                  *Lifetime
 }
 
 // Validate runs in every publication attempt, including replay. It must check
@@ -112,17 +118,22 @@ type Validate func(catalog.Tx, []contract.EvidenceIdentity) error
 // references and custody. A stale precomputed decision is never acceptable.
 type Eligible func(catalog.Tx, contract.EvidenceIdentity) (bool, error)
 
-func Open(ctx context.Context, db catalog.Backend, key *seal.Key, installation, history string, parts []Partition) (*Repository, error) {
-	if db == nil || key == nil || !contract.ValidName(installation) || history == "" || len(history) > 128 || len(parts) < 2 || len(parts) > 64 {
+func Open(ctx context.Context, db catalog.Backend, key *seal.Key, installation, history string, parts []Partition, life *Lifetime) (*Repository, error) {
+	if life == nil || db == nil || key == nil || !contract.ValidName(installation) || history == "" || len(history) > 128 || len(parts) < 2 || len(parts) > 64 {
 		return nil, ErrInvalid
 	}
 	for _, p := range parts {
-		if p.Writer == nil || p.Reader == nil {
+		if p.Writer == nil || p.Reader == nil || p.Deleter == nil || p.Scope != life.id || p.Writer.Kind() != "local" || p.Reader.Kind() != "local" || p.Deleter.Kind() != "local" {
 			return nil, ErrInvalid
 		}
 	}
-	r := &Repository{db: db, key: key, installation: installation, history: history, parts: append([]Partition(nil), parts...)}
-	err := db.Update(ctx, func(tx catalog.Tx) error {
+	end, err := life.begin()
+	if err != nil {
+		return nil, err
+	}
+	defer end()
+	r := &Repository{life: life, db: db, key: key, installation: installation, history: history, parts: append([]Partition(nil), parts...)}
+	err = db.Update(ctx, func(tx catalog.Tx) error {
 		raw, err := tx.Get(rootBucket, []byte("root"))
 		if err != nil {
 			return err
@@ -130,7 +141,7 @@ func Open(ctx context.Context, db catalog.Backend, key *seal.Key, installation, 
 		if raw != nil {
 			return r.check(tx, true)
 		}
-		return put(tx, rootBucket, "root", root{1, len(parts), installation, history, key.ID()})
+		return put(tx, rootBucket, "root", root{2, len(parts), installation, history, key.ID(), life.id})
 	})
 	if err != nil {
 		return nil, err
@@ -166,7 +177,7 @@ func (r *Repository) check(tx catalog.Tx, write bool) error {
 		return err
 	}
 	var s root
-	if json.Unmarshal(raw, &s) != nil || s.Version != 1 || s.Installation != r.installation || s.Partitions != len(r.parts) || s.KeyID != r.key.ID() {
+	if json.Unmarshal(raw, &s) != nil || s.Version != 2 || s.Installation != r.installation || s.Partitions != len(r.parts) || s.KeyID != r.key.ID() || s.Scope != r.life.id {
 		return ErrInvalid
 	}
 	if s.History != r.history {
@@ -183,7 +194,7 @@ func (r *Repository) Route(id contract.EvidenceIdentity) (int, error) {
 }
 func ownerKey(p int) string { return fmt.Sprintf("%02d", p) }
 func (r *Repository) checkLease(tx catalog.Tx, l Lease) error {
-	if l.Partition < 0 || l.Partition >= len(r.parts) || l.History != r.history || l.Generation == 0 || l.Owner == "" {
+	if l.Partition < 0 || l.Partition >= len(r.parts) || l.History != r.history || l.Session != r.life.session || l.Generation == 0 || l.Owner == "" {
 		return ErrStale
 	}
 	raw, err := tx.GetForShare(ownersBucket, []byte(ownerKey(l.Partition)))
@@ -203,6 +214,11 @@ func (r *Repository) checkLease(tx catalog.Tx, l Lease) error {
 // Acquire replaces one preparation owner; existing operations pin that row
 // through commit. It never revives work reserved by a previous generation.
 func (r *Repository) Acquire(ctx context.Context, partition int, owner string) (Lease, error) {
+	end, opErr := r.life.begin()
+	if opErr != nil {
+		return Lease{}, opErr
+	}
+	defer end()
 	if partition < 0 || partition >= len(r.parts) || !contract.ValidName(owner) {
 		return Lease{}, ErrInvalid
 	}
@@ -219,7 +235,7 @@ func (r *Repository) Acquire(ctx context.Context, partition int, owner string) (
 		if old.Generation == math.MaxUint64 {
 			return ErrInvalid
 		}
-		out = Lease{partition, old.Generation + 1, owner, r.history}
+		out = Lease{Partition: partition, Generation: old.Generation + 1, Owner: owner, History: r.history, Session: r.life.session}
 		return put(tx, ownersBucket, ownerKey(partition), out)
 	})
 	if err != nil {
@@ -271,10 +287,17 @@ func aad(in intent) string       { return "prototype-publication/" + in.History 
 // outside the database transaction. A failure leaves an inspectable reservation,
 // never a published record or an acknowledgement.
 func (r *Repository) Prepare(ctx context.Context, l Lease, records []Record) (Prepared, error) {
+	end, opErr := r.life.begin()
+	if opErr != nil {
+		return Prepared{}, opErr
+	}
+	defer end()
 	facts, plain, err := r.facts(records, l.Partition)
 	if err != nil {
 		return Prepared{}, err
 	}
+	token, untrack := r.life.token()
+	defer untrack()
 	in := intent{ID: contract.NewID("pb"), History: r.history, State: "reserved", Lease: l, Facts: facts}
 	err = r.db.Update(ctx, func(tx catalog.Tx) error {
 		if err := r.check(tx, true); err != nil {
@@ -283,11 +306,15 @@ func (r *Repository) Prepare(ctx context.Context, l Lease, records []Record) (Pr
 		if err := r.checkLease(tx, l); err != nil {
 			return err
 		}
-		return put(tx, intentsBucket, in.ID, in)
+		if err := put(tx, intentsBucket, in.ID, in); err != nil {
+			return err
+		}
+		return r.putPin(tx, in.ID, token, "stage")
 	})
 	if err != nil {
 		return Prepared{}, err
 	}
+	defer r.releasePin(ctx, in.ID, token)
 	blob, err := seal.SealBytes(r.key, aad(in), plain)
 	if err != nil {
 		return Prepared{}, err
@@ -300,6 +327,25 @@ func (r *Repository) Prepare(ctx context.Context, l Lease, records []Record) (Pr
 	}
 	if v.Key != objectKey(in) || v.VersionID == "" || v.Size != int64(len(blob)) || v.Checksum != checksum || v.DeleteMarker {
 		return Prepared{}, ErrInvalid
+	}
+	checkpoint, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	err = r.db.Update(checkpoint, func(tx catalog.Tx) error {
+		if err := r.check(tx, true); err != nil {
+			return err
+		}
+		cur, err := r.lockedIntent(tx, in.ID)
+		if err != nil {
+			return err
+		}
+		if cur.State != "reserved" && cur.State != "cancelled" {
+			return ErrConflict
+		}
+		cur.Version = v
+		return put(tx, intentsBucket, in.ID, cur)
+	})
+	if err != nil {
+		return Prepared{}, err
 	}
 	return Prepared{in, v}, nil
 }
@@ -357,6 +403,11 @@ func getBindings(tx catalog.Tx, facts []fact) (map[string][]byte, error) {
 // Publish performs no object I/O and returns only a committed result. The
 // stored reservation owns the exact fact list; callers cannot substitute it.
 func (r *Repository) Publish(ctx context.Context, p Prepared, validate Validate) ([]Receipt, error) {
+	end, opErr := r.life.begin()
+	if opErr != nil {
+		return nil, opErr
+	}
+	defer end()
 	if validate == nil {
 		return nil, ErrInvalid
 	}
@@ -379,7 +430,7 @@ func (r *Repository) Publish(ctx context.Context, p Prepared, validate Validate)
 		if err := validate(tx, identities(in.Facts)); err != nil {
 			return err
 		}
-		if in.State == "published" {
+		if in.State == "published" || in.State == "collected" && len(in.Receipts) > 0 {
 			if len(in.Receipts) != len(in.Facts) {
 				return ErrInvalid
 			}
@@ -387,9 +438,13 @@ func (r *Repository) Publish(ctx context.Context, p Prepared, validate Validate)
 			if err != nil {
 				return err
 			}
+			cache := map[string]intent{in.ID: in}
 			for i, f := range in.Facts {
-				var b binding
-				if json.Unmarshal(rows[f.Identity.EvidenceID()], &b) != nil || b.Fact != f || b.Receipt != in.Receipts[i] || b.Receipt.JournalSeq == 0 {
+				b, err := r.checkedBinding(tx, f.Identity.EvidenceID(), rows[f.Identity.EvidenceID()], cache)
+				if err != nil {
+					return err
+				}
+				if b.Fact != f || b.Receipt != in.Receipts[i] {
 					return ErrInvalid
 				}
 			}
@@ -411,6 +466,7 @@ func (r *Repository) Publish(ctx context.Context, p Prepared, validate Validate)
 			return err
 		}
 		var batch catalog.Batch
+		cache := map[string]intent{}
 		out = make([]Receipt, len(in.Facts))
 		add := func(bucket, key string, value any) error {
 			v, err := json.Marshal(value)
@@ -425,8 +481,11 @@ func (r *Repository) Publish(ctx context.Context, p Prepared, validate Validate)
 		for i, f := range in.Facts {
 			id := f.Identity.EvidenceID()
 			if raw := rows[id]; raw != nil {
-				var b binding
-				if json.Unmarshal(raw, &b) != nil || b.Fact != f || b.Receipt.EvidenceID != id || b.Receipt.JournalSeq == 0 {
+				b, err := r.checkedBinding(tx, id, raw, cache)
+				if err != nil {
+					return err
+				}
+				if b.Fact != f {
 					return ErrConflict
 				}
 				if b.Retired {
@@ -480,8 +539,13 @@ func apply(tx catalog.Tx, b catalog.Batch) error {
 }
 
 // Cancel fences future publication, including work already outside the writer.
-// Byte cleanup is deliberately not implemented by this protocol prototype.
+// Collect separately removes the cancelled object after all staging ends.
 func (r *Repository) Cancel(ctx context.Context, id string) error {
+	end, opErr := r.life.begin()
+	if opErr != nil {
+		return opErr
+	}
+	defer end()
 	return r.db.Update(ctx, func(tx catalog.Tx) error {
 		if err := r.check(tx, true); err != nil {
 			return err
@@ -490,10 +554,10 @@ func (r *Repository) Cancel(ctx context.Context, id string) error {
 		if err != nil {
 			return err
 		}
-		if in.State == "published" {
+		if len(in.Receipts) > 0 || in.State == "published" {
 			return ErrConflict
 		}
-		if in.State == "cancelled" {
+		if in.State == "cancelled" || in.State == "collected" || in.State == "gc_pending" {
 			return nil
 		}
 		if in.State != "reserved" {
@@ -507,6 +571,11 @@ func (r *Repository) Cancel(ctx context.Context, id string) error {
 // Retire checks current eligibility and changes visibility with its event in
 // one transaction. The receipt binding remains to prevent identity resurrection.
 func (r *Repository) Retire(ctx context.Context, id contract.EvidenceIdentity, eligible Eligible) error {
+	end, opErr := r.life.begin()
+	if opErr != nil {
+		return opErr
+	}
+	defer end()
 	if eligible == nil {
 		return ErrInvalid
 	}
@@ -517,13 +586,16 @@ func (r *Repository) Retire(ctx context.Context, id contract.EvidenceIdentity, e
 		if err := r.check(tx, true); err != nil {
 			return err
 		}
-		var b binding
-		ok, err := get(tx, recordsBucket, id.EvidenceID(), &b)
+		raw, err := tx.Get(recordsBucket, []byte(id.EvidenceID()))
 		if err != nil {
 			return err
 		}
-		if !ok {
+		if raw == nil {
 			return ErrUnavailable
+		}
+		b, err := r.checkedBinding(tx, id.EvidenceID(), raw, map[string]intent{})
+		if err != nil {
+			return err
 		}
 		if b.Fact.Identity != id {
 			return ErrInvalid
@@ -591,18 +663,41 @@ func (r *Repository) readObject(ctx context.Context, in intent, v objstore.Versi
 // Recover reconstructs an interrupted staging result from the exact immutable
 // object and reservation. It does not publish or acknowledge anything.
 func (r *Repository) Recover(ctx context.Context, id string) (Prepared, error) {
+	end, opErr := r.life.begin()
+	if opErr != nil {
+		return Prepared{}, opErr
+	}
+	defer end()
+	token, untrack := r.life.token()
+	defer untrack()
 	var in intent
-	err := r.db.View(ctx, func(tx catalog.Tx) error {
-		if err := r.check(tx, false); err != nil {
+	err := r.db.Update(ctx, func(tx catalog.Tx) error {
+		if err := r.check(tx, true); err != nil {
 			return err
 		}
 		var err error
-		in, err = r.loadIntent(tx, id)
-		return err
+		in, err = r.lockedIntent(tx, id)
+		if err != nil {
+			return err
+		}
+		if in.State != "reserved" && in.State != "published" {
+			return ErrConflict
+		}
+		if in.State == "reserved" {
+			live, _, err := r.pinState(tx, id)
+			if err != nil {
+				return err
+			}
+			if live {
+				return ErrBusy
+			}
+		}
+		return r.putPin(tx, id, token, "read")
 	})
 	if err != nil {
 		return Prepared{}, err
 	}
+	defer r.releasePin(ctx, id, token)
 	if in.State == "cancelled" {
 		return Prepared{}, ErrConflict
 	}
@@ -622,21 +717,32 @@ func (r *Repository) Recover(ctx context.Context, id string) (Prepared, error) {
 	return Prepared{in, v}, nil
 }
 func (r *Repository) Read(ctx context.Context, id contract.EvidenceIdentity) (Record, Receipt, error) {
+	end, opErr := r.life.begin()
+	if opErr != nil {
+		return Record{}, Receipt{}, opErr
+	}
+	defer end()
 	if _, err := r.Route(id); err != nil {
 		return Record{}, Receipt{}, err
 	}
+	token, untrack := r.life.token()
+	defer untrack()
 	var b binding
 	var in intent
-	err := r.db.View(ctx, func(tx catalog.Tx) error {
-		if err := r.check(tx, false); err != nil {
+	err := r.db.Update(ctx, func(tx catalog.Tx) error {
+		if err := r.check(tx, true); err != nil {
 			return err
 		}
-		ok, err := get(tx, recordsBucket, id.EvidenceID(), &b)
+		raw, err := tx.Get(recordsBucket, []byte(id.EvidenceID()))
 		if err != nil {
 			return err
 		}
-		if !ok {
+		if raw == nil {
 			return ErrUnavailable
+		}
+		b, err = r.checkedBinding(tx, id.EvidenceID(), raw, map[string]intent{})
+		if err != nil {
+			return err
 		}
 		if b.Fact.Identity != id || b.Receipt.EvidenceID != id.EvidenceID() {
 			return ErrInvalid
@@ -644,18 +750,19 @@ func (r *Repository) Read(ctx context.Context, id contract.EvidenceIdentity) (Re
 		if b.Retired {
 			return ErrRetired
 		}
-		in, err = r.loadIntent(tx, b.IntentID)
+		in, err = r.lockedIntent(tx, b.IntentID)
 		if err != nil {
 			return err
 		}
 		if in.State != "published" {
 			return ErrInvalid
 		}
-		return nil
+		return r.putPin(tx, in.ID, token, "read")
 	})
 	if err != nil {
 		return Record{}, Receipt{}, err
 	}
+	defer r.releasePin(ctx, in.ID, token)
 	records, err := r.readObject(ctx, in, in.Version)
 	if err != nil {
 		return Record{}, Receipt{}, err
@@ -667,14 +774,21 @@ func (r *Repository) Read(ctx context.Context, id contract.EvidenceIdentity) (Re
 }
 
 // Reincarnate models the history fence after a consistent restore. It is not a
-// backup operation; production restore must separately quiesce external deletion.
+// backup operation: it drains this local scope before changing history. Actual
+// rollback still requires verifying every restored version; remote deletion
+// quiescence or isolated copies remain separate provider obligations.
 func (r *Repository) Reincarnate(ctx context.Context) (*Repository, error) {
+	end, err := r.life.quiesce(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer end()
 	history := contract.NewEpoch()
-	err := r.db.Update(ctx, func(tx catalog.Tx) error {
+	err = r.db.Update(ctx, func(tx catalog.Tx) error {
 		if err := r.check(tx, true); err != nil {
 			return err
 		}
-		return put(tx, rootBucket, "root", root{1, len(r.parts), r.installation, history, r.key.ID()})
+		return put(tx, rootBucket, "root", root{2, len(r.parts), r.installation, history, r.key.ID(), r.life.id})
 	})
 	if err != nil {
 		return nil, err

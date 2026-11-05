@@ -61,20 +61,23 @@ func setup(t *testing.T, kind string) fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	life, err := OpenLifetime(filepath.Join(t.TempDir(), "scope"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := life.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	parts := make([]Partition, 2)
 	for i := range parts {
-		dir := t.TempDir()
-		w, err := objstore.OpenLocal(dir, "sentry-test", objstore.RoleWriter)
+		parts[i], err = life.LocalPartition("sentry-test", i)
 		if err != nil {
 			t.Fatal(err)
 		}
-		rd, err := objstore.OpenLocal(dir, "sentry-test", objstore.RoleReader)
-		if err != nil {
-			t.Fatal(err)
-		}
-		parts[i] = Partition{w, rd}
 	}
-	r, err := Open(ctx, db, key, "sentry-test", "history-one", parts)
+	r, err := Open(ctx, db, key, "sentry-test", "history-one", parts, life)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +298,7 @@ func TestCurrentOwnerAuthorityCancellationAndHistory(t *testing.T) {
 func TestRecoveredPreparationAndPublishedBytesSurviveRestore(t *testing.T) {
 	both(t, func(t *testing.T, f fixture) {
 		p := prepare(t, f, 0, 3)
-		reopened, err := Open(ctx, f.db, f.r.key, f.r.installation, f.r.history, f.r.parts)
+		reopened, err := Open(ctx, f.db, f.r.key, f.r.installation, f.r.history, f.r.parts, f.r.life)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -423,7 +426,7 @@ func TestPublicationReplayRefusesMissingOrChangedBinding(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		for _, kind := range []string{"missing", "sequence", "identity"} {
+		for _, kind := range []string{"missing", "sequence", "identity", "intent", "slot"} {
 			if err := f.db.Update(ctx, func(tx catalog.Tx) error {
 				if kind == "missing" {
 					return tx.Delete(recordsBucket, []byte(id))
@@ -432,10 +435,15 @@ func TestPublicationReplayRefusesMissingOrChangedBinding(t *testing.T) {
 				if err := json.Unmarshal(original, &b); err != nil {
 					return err
 				}
-				if kind == "sequence" {
+				switch kind {
+				case "sequence":
 					b.Receipt.JournalSeq++
-				} else {
+				case "identity":
 					b.Fact.Identity.Sequence++
+				case "intent":
+					b.IntentID = contract.NewID("pb")
+				case "slot":
+					b.Index++
 				}
 				return put(tx, recordsBucket, id, b)
 			}); err != nil {
@@ -493,7 +501,7 @@ func TestOpenRefusesAnotherKeyAndPreparationIsBounded(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := Open(ctx, f.db, key, f.r.installation, f.r.history, f.r.parts); !errors.Is(err, ErrInvalid) {
+		if _, err := Open(ctx, f.db, key, f.r.installation, f.r.history, f.r.parts, f.r.life); !errors.Is(err, ErrInvalid) {
 			t.Fatal("another key accepted", err)
 		}
 		for _, records := range [][]Record{nil, f.records(0, MaxMembers+1), append(f.records(0, 1), f.records(0, 1)...), f.records(1, 1)} {

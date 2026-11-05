@@ -849,9 +849,54 @@
       "candidate_lane": "exclusive_startup_or_offline"
     },
     {
+      "file": "internal/preparedpublication/gc.go",
+      "function": "*Repository.releasePin",
+      "line": 42,
+      "receiver": "r.db",
+      "method": "Update",
+      "domain": "isolated_publication_prototype",
+      "candidate_lane": "prototype_only"
+    },
+    {
+      "file": "internal/preparedpublication/gc.go",
+      "function": "*Repository.Collect",
+      "line": 117,
+      "receiver": "r.db",
+      "method": "Update",
+      "domain": "isolated_publication_prototype",
+      "candidate_lane": "prototype_only"
+    },
+    {
+      "file": "internal/preparedpublication/gc.go",
+      "function": "*Repository.gcCheckpoint",
+      "line": 264,
+      "receiver": "r.db",
+      "method": "Update",
+      "domain": "isolated_publication_prototype",
+      "candidate_lane": "prototype_only"
+    },
+    {
+      "file": "internal/preparedpublication/gc.go",
+      "function": "*Repository.CancelAbandoned",
+      "line": 291,
+      "receiver": "r.db",
+      "method": "Update",
+      "domain": "isolated_publication_prototype",
+      "candidate_lane": "prototype_only"
+    },
+    {
+      "file": "internal/preparedpublication/gc.go",
+      "function": "*Repository.ClaimProtection",
+      "line": 383,
+      "receiver": "r.db",
+      "method": "Update",
+      "domain": "isolated_publication_prototype",
+      "candidate_lane": "prototype_only"
+    },
+    {
       "file": "internal/preparedpublication/publication.go",
       "function": "Open",
-      "line": 125,
+      "line": 136,
       "receiver": "db",
       "method": "Update",
       "domain": "isolated_publication_prototype",
@@ -860,7 +905,7 @@
     {
       "file": "internal/preparedpublication/publication.go",
       "function": "*Repository.Acquire",
-      "line": 210,
+      "line": 226,
       "receiver": "r.db",
       "method": "Update",
       "domain": "isolated_publication_prototype",
@@ -869,7 +914,16 @@
     {
       "file": "internal/preparedpublication/publication.go",
       "function": "*Repository.Prepare",
-      "line": 279,
+      "line": 302,
+      "receiver": "r.db",
+      "method": "Update",
+      "domain": "isolated_publication_prototype",
+      "candidate_lane": "prototype_only"
+    },
+    {
+      "file": "internal/preparedpublication/publication.go",
+      "function": "*Repository.Prepare",
+      "line": 333,
       "receiver": "r.db",
       "method": "Update",
       "domain": "isolated_publication_prototype",
@@ -878,7 +932,7 @@
     {
       "file": "internal/preparedpublication/publication.go",
       "function": "*Repository.Publish",
-      "line": 364,
+      "line": 415,
       "receiver": "r.db",
       "method": "Update",
       "domain": "isolated_publication_prototype",
@@ -887,7 +941,7 @@
     {
       "file": "internal/preparedpublication/publication.go",
       "function": "*Repository.Cancel",
-      "line": 485,
+      "line": 549,
       "receiver": "r.db",
       "method": "Update",
       "domain": "isolated_publication_prototype",
@@ -896,7 +950,25 @@
     {
       "file": "internal/preparedpublication/publication.go",
       "function": "*Repository.Retire",
-      "line": 516,
+      "line": 585,
+      "receiver": "r.db",
+      "method": "Update",
+      "domain": "isolated_publication_prototype",
+      "candidate_lane": "prototype_only"
+    },
+    {
+      "file": "internal/preparedpublication/publication.go",
+      "function": "*Repository.Recover",
+      "line": 674,
+      "receiver": "r.db",
+      "method": "Update",
+      "domain": "isolated_publication_prototype",
+      "candidate_lane": "prototype_only"
+    },
+    {
+      "file": "internal/preparedpublication/publication.go",
+      "function": "*Repository.Read",
+      "line": 732,
       "receiver": "r.db",
       "method": "Update",
       "domain": "isolated_publication_prototype",
@@ -905,7 +977,7 @@
     {
       "file": "internal/preparedpublication/publication.go",
       "function": "*Repository.Reincarnate",
-      "line": 673,
+      "line": 787,
       "receiver": "r.db",
       "method": "Update",
       "domain": "isolated_publication_prototype",

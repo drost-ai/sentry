@@ -2,3 +2,4 @@
 # remain verifiable. Provers emit trailing spaces in diagnostic expressions.
 formal/catalog/runs/**/development-failure/*.log -whitespace
 formal/catalog/runs/prepared-publication/** -whitespace
+formal/catalog/runs/physical-collection/** -whitespace

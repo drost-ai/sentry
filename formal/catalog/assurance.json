@@ -1,7 +1,7 @@
 {
   "format": "drost.sentry.catalog-assurance.v1",
   "baseline": "1a55639",
-  "status": "eleven scoped safety-model proofs and four pure packing laws checked; general implementation/provider obligations remain explicit",
+  "status": "twelve scoped safety-model proofs and four pure packing laws checked; general implementation/provider obligations remain explicit",
   "model_checked": false,
   "inductive_safety_proved": false,
   "implementation_formally_refined": false,
@@ -12,9 +12,10 @@
     "O-JOURNAL": "abstract positions/floors proved; three-lane journal stress and grouped receipt tests pass, including aborted transactions",
     "O-EXTERNAL": "local body adoption and process-directory ownership fixed in 6459ccb; default full PostgreSQL/race checks and old-writer refusal pass; remote scope separate",
     "O-EXT-RESTORE": "conditional model/proof checked with unquiesced/missing-version counterexamples; production remote restore must enforce quiescence or isolate verified copies; open under SC-17/provider qualification",
-    "O-ROUTING": "142 existing syntactic transaction entry points plus 5 isolated lifecycle-prototype and 7 isolated publication-prototype entries (154 total); prototype-only classification is not production routing",
+    "O-ROUTING": "142 existing syntactic transaction entry points plus 5 isolated lifecycle-prototype and 15 isolated publication/lifetime/collection entries (162 total); prototype-only classification is not production routing",
     "O-FAIRNESS": "finite abstract detection progress checked under explicit fairness; runtime and retention progress pending",
-    "O-AUTH": "current action/preservation/source semantics exercised by existing suites; mutable authority and request-admission lifetime are not formally modeled"
+    "O-AUTH": "current action/preservation/source semantics exercised by existing suites; mutable authority and request-admission lifetime are not formally modeled",
+    "O-LOCAL-DIRECTORIES": "OpenLocal initialization and writeVersion synchronize final child files/directories but do not explicitly establish durability of newly created ancestor directory entries and the owner marker; follow up before host-power-loss qualification. Current process-death and deletion-barrier tests do not close this obligation."
   },
   "components": {
     "catalog_core": {
@@ -243,6 +244,31 @@
       "witnesses": 3,
       "scope": "one abstract record per preparation owner for one target; same-transaction record/event publication, delayed acknowledgement, cancellation and current logical-retirement guards; immutable bytes and atomic catalog assumed",
       "limits": "not a whole-program refinement, batch-composition proof, physical-GC proof, provider durability proof, authority-policy proof or capacity/deadline guarantee; production adapters remain unimplemented"
+    },
+    "physical_collection": {
+      "model": "PhysicalCollection.tla",
+      "proof": "PhysicalCollectionProof.tla",
+      "theorem": "PhysicalCollectionSafety",
+      "proof_checked": true,
+      "proof_obligations": 99,
+      "finite_checks": [
+        {
+          "case": "live version, two readers",
+          "distinct_states": 114
+        },
+        {
+          "case": "staging version, two readers",
+          "distinct_states": 250
+        },
+        {
+          "case": "live plus staging version",
+          "distinct_states": 2562
+        }
+      ],
+      "negative_controls": 9,
+      "witnesses": 3,
+      "scope": "local synchronous I/O, durable operation pins, current collection authorization, exact immutable versions, failed pin cleanup, local process death and quiesced history fences; object-store durability assumed",
+      "limits": "not a whole-program/batch refinement, filesystem/power-loss proof, full backup-rollback proof, provider-cancellation guarantee, metadata bound or capacity/deadline guarantee"
     }
   },
   "evidence": "runs/cohort-phases/results.json",

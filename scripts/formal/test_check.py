@@ -42,4 +42,9 @@ class VerificationVerdicts(unittest.TestCase):
    check.require_checks("SPECIFICATION PublicationSpec\nINVARIANT TypeOK", "PreparedPublication", "model", None)
   check.require_checks("SPECIFICATION PublicationSpec\nINVARIANTS PublicationInvariant PublicationSafety", "PreparedPublication", "model", None)
 
+ def test_physical_collection_checks_cannot_be_omitted(self):
+  with self.assertRaises(ValueError):
+   check.require_checks("SPECIFICATION CollectionSpec\nINVARIANT TypeOK", "PhysicalCollection", "model", None)
+  check.require_checks("SPECIFICATION CollectionSpec\nINVARIANTS CollectionInvariant CollectionSafety", "PhysicalCollection", "model", None)
+
 if __name__=="__main__":unittest.main()
