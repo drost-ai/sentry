@@ -759,6 +759,51 @@
       "candidate_lane": "outside_platform_catalog"
     },
     {
+      "file": "internal/lifecyclecohort/exception.go",
+      "function": "*Repository.RetireException",
+      "line": 17,
+      "receiver": "r.db",
+      "method": "Update",
+      "domain": "isolated_lifecycle_prototype",
+      "candidate_lane": "prototype_only"
+    },
+    {
+      "file": "internal/lifecyclecohort/repository.go",
+      "function": "Initialize",
+      "line": 70,
+      "receiver": "db",
+      "method": "Update",
+      "domain": "isolated_lifecycle_prototype",
+      "candidate_lane": "prototype_only"
+    },
+    {
+      "file": "internal/lifecyclecohort/repository.go",
+      "function": "*Repository.Reincarnate",
+      "line": 117,
+      "receiver": "r.db",
+      "method": "Update",
+      "domain": "isolated_lifecycle_prototype",
+      "candidate_lane": "prototype_only"
+    },
+    {
+      "file": "internal/lifecyclecohort/repository.go",
+      "function": "*Repository.Publish",
+      "line": 169,
+      "receiver": "r.db",
+      "method": "Update",
+      "domain": "isolated_lifecycle_prototype",
+      "candidate_lane": "prototype_only"
+    },
+    {
+      "file": "internal/lifecyclecohort/repository.go",
+      "function": "*Repository.Retire",
+      "line": 377,
+      "receiver": "r.db",
+      "method": "Update",
+      "domain": "isolated_lifecycle_prototype",
+      "candidate_lane": "prototype_only"
+    },
+    {
       "file": "internal/migrate/backup.go",
       "function": "copyTx",
       "line": 148,
