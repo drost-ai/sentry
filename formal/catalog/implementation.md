@@ -240,3 +240,58 @@ bound. It preserves the same protected floor, configured horizons, exact bytes
 and rollback behavior. This is a scheduling correction with measured tests, not
 a proved throughput or deadline guarantee. The syntactic inventory remains at
 142 update sites; only the metadata entry's line number changed.
+
+## Isolated lifecycle-cohort prototype
+
+`internal/lifecyclecohort` is not imported by shipped commands. Its bounded
+codec preserves exact record/outcome bytes, outcome IDs and sparse source
+membership. Plain single-member frames avoid allocating a compressor for each
+retained exception. Content identity, decoded size, complete framing and caller
+reference context are checked; the codec itself grants no deletion authority.
+
+The repository prototype publishes frames and locators in one catalog
+transaction. Its source-claim callback must validate and consume the exact
+current standalone facts there; leaving a reusable source behind would permit
+resurrection under another cohort ID. Existing-publication replay checks the
+current owner/history and exact locators. The retirement decision callback must
+read current guards in the same transaction, once per attempt. Returned facts
+are independent copies. Failed attempts publish no counts. Retained exceptions
+are copied before their shared frame is removed, and single-member bounds are
+checked on ordinary reads as well as offline validation.
+
+Real bbolt and PostgreSQL fixtures exercise sparse retained exceptions, lost
+responses, rollback between mutations, fresh decisions after a retry, and two
+restores of one consistent prototype snapshot. PostgreSQL tests include a real
+deferred SQLSTATE 40001, loss of the test database's catalog owner connection,
+an accepted concurrent protection, and a history update blocked by the active
+transaction's shared fence. These are implementation tests, not a Go refinement
+proof. The snapshot-copy fixture is not a production backup tool.
+
+`LifecycleCohorts` models one immutable cohort, exact source consumption,
+current eligibility, retained exceptions, exact reported membership and
+owner/history rejection. Its two-valued data abstraction represents equality
+and corruption; it does not prove the byte codec or cryptographic assumptions.
+The inductive theorem has 64 checked obligations. Small and sparse finite cases
+explore 11,776 states each; ten broken variants and two reachability witnesses
+produce the expected counterexamples. Initial parsing and proof failures are
+preserved under the run's development-failure directory. The integrated suite
+passes 81 checks and 583 obligations, while general implementation flags remain
+false.
+
+Production integration still requires:
+
+- Reuse the existing `store.Tx` and its owner/lease checks. Do not call a new
+  `Backend.Update` inside an already-open store transaction.
+- Bind source claims and retirement eligibility to actual current policy,
+  detector, settlement, custody, holds/preservation and all references. Handle
+  prior cancelled outcomes and mixed individual/paired/receipt histories.
+- Preserve public lookup IDs and per-phase history semantics. Cohort compression
+  must not delay an expiry or retain a stale lookup after policy changes.
+- Add explicit mixed-layout readers, validation/migration and older-writer
+  fencing before any new representation is written into production buckets.
+- Bound retirement results and retained exceptions, integrate backup/restore,
+  and measure the complete lifecycle footprint and full capacity workload.
+
+The syntactic inventory has five additional prototype-only entry points;
+142 pre-existing entries are unchanged in scope. The current capacity failure
+and experimental writer settings remain unchanged by this prototype.

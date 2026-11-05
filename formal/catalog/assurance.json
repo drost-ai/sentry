@@ -1,7 +1,7 @@
 {
   "format": "drost.sentry.catalog-assurance.v1",
   "baseline": "1a55639",
-  "status": "eight scoped safety-model proofs and four pure packing laws checked; general implementation/provider obligations remain explicit",
+  "status": "nine scoped safety-model proofs and four pure packing laws checked; general implementation/provider obligations remain explicit",
   "model_checked": false,
   "inductive_safety_proved": false,
   "implementation_formally_refined": false,
@@ -12,7 +12,7 @@
     "O-JOURNAL": "abstract positions/floors proved; three-lane journal stress and grouped receipt tests pass, including aborted transactions",
     "O-EXTERNAL": "local body adoption and process-directory ownership fixed in 6459ccb; default full PostgreSQL/race checks and old-writer refusal pass; remote scope separate",
     "O-EXT-RESTORE": "conditional model/proof checked with unquiesced/missing-version counterexamples; production remote restore must enforce quiescence or isolate verified copies; open under SC-17/provider qualification",
-    "O-ROUTING": "explicit producer/retention routing in 1bd81d5, other updates control; 142 syntactic update sites reviewed; actual overlapping queues tested",
+    "O-ROUTING": "142 existing syntactic transaction entry points plus 5 isolated lifecycle-prototype entries (147 total); prototype-only classification is not production routing",
     "O-FAIRNESS": "finite abstract detection progress checked under explicit fairness; runtime and retention progress pending",
     "O-AUTH": "current action/preservation/source semantics exercised by existing suites; mutable authority and request-admission lifetime are not formally modeled"
   },
@@ -180,9 +180,37 @@
       ],
       "runtime_implemented": true,
       "scope": "receipt-mediated retirement of already-expired metadata; receipt digest/source/index validity and current authority assumed; protects direct and legacy proof lifetimes and atomic reference removal; direct pre-receipt retirement is covered separately; no Go/SQL/provider refinement"
+    },
+    "lifecycle_cohorts": {
+      "model": "LifecycleCohorts.tla",
+      "proof": "LifecycleCohortsProof.tla",
+      "theorem": "LifecycleCohortSafety",
+      "proof_obligations": 64,
+      "proof_checked": true,
+      "finite_checks": [
+        {
+          "records": 2,
+          "members": 2,
+          "distinct_states": 11776
+        },
+        {
+          "records": 3,
+          "members": 2,
+          "distinct_states": 11776
+        }
+      ],
+      "scope": "one cohort in one producer epoch; two-valued data abstraction; exact source consumption, current guard conjunction, atomic backend operations and owner/history fencing assumed",
+      "implementation": "isolated internal/lifecyclecohort prototype, not in shipped command dependencies",
+      "production_integration": false,
+      "general_implementation_refinement": false,
+      "limits": [
+        "No proof of Go parsing, compression, hashing or arbitrary external authorization.",
+        "History changes model fencing, not complete restoration of all application/provider state.",
+        "Production phase-specific compaction, mixed legacy layouts and bounded retirement-result history remain open."
+      ]
     }
   },
-  "evidence": "runs/receipt-references/results.json",
+  "evidence": "runs/lifecycle-cohorts/results.json",
   "experimental_concurrency_implemented": true,
   "implementation_correspondence": "implementation.md"
 }
