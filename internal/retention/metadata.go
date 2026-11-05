@@ -176,7 +176,7 @@ func (m *Metadata) Step() (MetadataStats, error) {
 			return err
 		}
 		before := out
-		outcomeProgress, tombstoneProgress, receiptProgress := false, false, false
+		outcomeProgress, pairProgress, tombstoneProgress, receiptProgress := false, false, false, false
 		if err := tx.MaintainJournal(m.batch); err != nil {
 			return err
 		}
@@ -201,11 +201,34 @@ func (m *Metadata) Step() (MetadataStats, error) {
 				out.IdentityScanned += scanned
 				out.IdentityRecovered += recovered
 				if m.cfg.Outcomes.LookupSeconds > 0 {
-					prior := out.CompactedOutcomes
-					if err := m.compactOutcomes(tx, &out); err != nil {
+					// Share one outcome budget, alternating the first queue so a
+					// steady stream of either representation cannot starve the other.
+					var turn bool
+					if _, err := tx.Get(metadataState, "paired_turn", &turn); err != nil {
 						return err
 					}
-					outcomeProgress = out.CompactedOutcomes > prior
+					remaining := m.batch
+					for _, paired := range []bool{turn, !turn} {
+						prior, scanned := out.CompactedOutcomes, out.Scanned
+						var err error
+						if paired {
+							err = m.compactCatalogPairs(tx, &out, remaining)
+						} else {
+							err = m.compactOutcomes(tx, &out, remaining)
+						}
+						if err != nil {
+							return err
+						}
+						if paired {
+							pairProgress = out.CompactedOutcomes > prior
+						} else {
+							outcomeProgress = out.CompactedOutcomes > prior
+						}
+						remaining -= int(out.Scanned - scanned)
+					}
+					if err := tx.Put(metadataState, "paired_turn", !turn); err != nil {
+						return err
+					}
 				}
 				if m.cfg.Tombstones.LookupSeconds > 0 {
 					prior := out.Tombstones
@@ -232,6 +255,7 @@ func (m *Metadata) Step() (MetadataStats, error) {
 			progress bool
 		}{
 			{"outcome_scan", outcomeProgress},
+			{"pair_scan", pairProgress},
 			{"tombstone_scan", tombstoneProgress},
 			{"receipt_scan", receiptProgress},
 		} {
@@ -406,6 +430,7 @@ func changeOutcomeRefs(tx *store.Tx, in *Intent, delta int) error {
 }
 
 type outcomeMember struct {
+	paired bool
 	key    string
 	in     Intent
 	record store.MetadataRecord
@@ -416,7 +441,10 @@ type scanState struct {
 	Cut   time.Time `json:"cut"`
 }
 
-func (m *Metadata) compactOutcomes(tx *store.Tx, stats *MetadataStats) error {
+func (m *Metadata) compactOutcomes(tx *store.Tx, stats *MetadataStats, budget int) error {
+	if budget <= 0 {
+		return nil
+	}
 	var scan scanState
 	if _, err := tx.Get(metadataState, "outcome_scan", &scan); err != nil {
 		return err
@@ -437,7 +465,7 @@ func (m *Metadata) compactOutcomes(tx *store.Tx, stats *MetadataStats) error {
 		if in.UpdatedAt.After(scan.Cut) {
 			return store.ErrStop
 		}
-		if len(rows) == m.batch {
+		if len(rows) == budget {
 			more = true
 			return store.ErrStop
 		}
@@ -488,7 +516,7 @@ func (m *Metadata) compactOutcomes(tx *store.Tx, stats *MetadataStats) error {
 	groups := map[string][]outcomeMember{}
 	retired := map[string]map[string]bool{}
 	seen := map[string]bool{}
-	remaining, last := m.batch, scan.After
+	remaining, last := budget, scan.After
 	for _, r := range rows {
 		if keys := retired[r.in.Subject]; keys != nil {
 			if !keys[r.key] {
@@ -691,16 +719,22 @@ func (m *Metadata) writeReceipts(tx *store.Tx, rows []outcomeMember, stats *Meta
 			}
 		}
 		for _, row := range rows[:n] {
-			alias := row.in.Kind + "\x00" + row.in.Subject
-			if string(tx.GetRaw(bucketIntentOf, alias)) == row.key {
-				if err := tx.Delete(bucketIntentOf, alias); err != nil {
+			if row.paired {
+				if err := removeCatalogPhase(tx, row.in); err != nil {
+					return err
+				}
+			} else {
+				alias := row.in.Kind + "\x00" + row.in.Subject
+				if string(tx.GetRaw(bucketIntentOf, alias)) == row.key {
+					if err := tx.Delete(bucketIntentOf, alias); err != nil {
+						return err
+					}
+				}
+				if err := tx.Delete(bucketIntents, row.key); err != nil {
 					return err
 				}
 			}
 			if err := changeOutcomeRefs(tx, &row.in, -1); err != nil {
-				return err
-			}
-			if err := tx.Delete(bucketIntents, row.key); err != nil {
 				return err
 			}
 			if row.record.DerivedExpiredAt != nil && tx.GetRaw(outcomeRefs, row.in.Subject) == nil {

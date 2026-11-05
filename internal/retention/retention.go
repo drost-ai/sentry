@@ -199,7 +199,7 @@ func (s *Service) update(fn func(*store.Tx) error) error {
 			return err
 		}
 		raw, derived = tx.Expired()
-		intents = tx.PutsIn(bucketIntents)
+		intents = tx.PutsIn(bucketIntents) + tx.PutsIn(catalogPairBucket)
 		return nil
 	})
 	if err != nil {
@@ -634,7 +634,17 @@ func (s *Service) PlanByID(p contract.Principal, id string) (contract.RetentionP
 func intentOf(tx *store.Tx, kind, subject string) (*Intent, error) {
 	id := tx.GetRaw(bucketIntentOf, kind+"\x00"+subject)
 	if id == nil {
-		return nil, nil
+		if kind != KindRaw && kind != KindDerived {
+			return nil, nil
+		}
+		pair, err := readCatalogPair(tx, subject)
+		if err != nil || pair == nil {
+			return nil, err
+		}
+		if _, err := validatePairRecord(tx, pair); err != nil {
+			return nil, err
+		}
+		return pair.intent(kind), nil
 	}
 	var in Intent
 	found, err := tx.Get(bucketIntents, string(id), &in)
@@ -1125,6 +1135,9 @@ func prefetch(tx *store.Tx, phase string, ids []string) (*protections, error) {
 
 // prefetchIntents reads the intents of kind for subjects (intentOf).
 func prefetchIntents(tx *store.Tx, kind string, subjects []string) {
+	if kind == KindRaw || kind == KindDerived {
+		tx.Prefetch(catalogPairBucket, subjects)
+	}
 	keys := make([]string, len(subjects))
 	for i, sub := range subjects {
 		keys[i] = kind + "\x00" + sub
@@ -1311,11 +1324,23 @@ func (s *Service) expireNow(tx *store.Tx, p *protections, pol *contract.Retentio
 	if err := s.custodyExpired(tx, id); err != nil {
 		return false, err
 	}
-	if err := putIntent(tx, &Intent{ID: contract.NewID("dl"), Kind: KindRaw, Target: pol.Target, Subject: id, State: contract.IntentDone, Policy: pol.Revision,
-		CreatedAt: s.st.Now(), CatalogOnly: true}, ""); err != nil {
+	raw := &Intent{ID: contract.NewID("dl"), Kind: KindRaw, Target: pol.Target, Subject: id, State: contract.IntentDone, Policy: pol.Revision, CreatedAt: s.st.Now(), CatalogOnly: true}
+	derived, err := s.expireDerivedNow(tx, p, pol, id)
+	if err != nil {
 		return false, err
 	}
-	return true, s.derivedNow(tx, p, pol, id)
+	if derived != nil {
+		if paired, err := putCatalogPair(tx, raw, derived); err != nil || paired {
+			return paired, err
+		}
+	}
+	if err := putIntent(tx, raw, ""); err != nil {
+		return false, err
+	}
+	if derived != nil {
+		return true, putIntent(tx, derived, "")
+	}
+	return true, nil
 }
 
 // revisitDeferred plans deferred records whose protection ended.
@@ -1634,21 +1659,28 @@ func (s *Service) dispatchRawTx(tx *store.Tx, p *protections, in Intent) (*Inten
 // done under the same policy revision. Otherwise the derived phase plans
 // it as before.
 func (s *Service) derivedNow(tx *store.Tx, p *protections, pol *contract.RetentionPolicy, id string) error {
+	in, err := s.expireDerivedNow(tx, p, pol, id)
+	if err != nil || in == nil {
+		return err
+	}
+	return putIntent(tx, in, "")
+}
+
+func (s *Service) expireDerivedNow(tx *store.Tx, p *protections, pol *contract.RetentionPolicy, id string) (*Intent, error) {
 	f, err := tx.RecordFacts(id)
 	if err != nil || !f.Found || f.ObservedAt.After(s.st.Now().Add(-time.Duration(pol.DerivedSeconds)*time.Second)) {
-		return err
+		return nil, err
 	}
 	if in, err := intentOf(tx, KindDerived, id); err != nil || in != nil && in.State != contract.IntentCancelled {
-		return err
+		return nil, err
 	}
 	if why, err := s.blockerIn(tx, p, id, KindDerived); err != nil || why != "" {
-		return err
+		return nil, err
 	}
 	if err := expireDerived(tx, pol, id); err != nil {
-		return err
+		return nil, err
 	}
-	return putIntent(tx, &Intent{ID: contract.NewID("dl"), Kind: KindDerived, Target: pol.Target, Subject: id, State: contract.IntentDone, Policy: pol.Revision,
-		CreatedAt: s.st.Now(), CatalogOnly: true}, "")
+	return &Intent{ID: contract.NewID("dl"), Kind: KindDerived, Target: pol.Target, Subject: id, State: contract.IntentDone, Policy: pol.Revision, CreatedAt: s.st.Now(), CatalogOnly: true}, nil
 }
 
 // expireDerived removes a raw-expired record's derived data: its

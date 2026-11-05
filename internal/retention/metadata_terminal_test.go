@@ -274,6 +274,7 @@ func TestTerminalRetirementRejectsInconsistentProofWithoutMutation(t *testing.T)
 	for _, which := range []string{"missing-intent", "wrong-subject", "wrong-target", "wrong-key", "envelope", "queue", "unfinished"} {
 		t.Run(which, func(t *testing.T) {
 			e, ids := terminalFixture(t, 1, true)
+			legacyCatalogOutcomes(t, e, ids) // this test deliberately corrupts individual schema-8 rows
 			m := terminalService(t, e, terminalConfig())
 			metadataSteps(t, m, 6)
 			e.advance(181 * time.Second)
@@ -326,6 +327,7 @@ func TestTerminalRetirementRejectsInconsistentProofWithoutMutation(t *testing.T)
 
 func TestTerminalRetirementKeepsRecentCounterpartReceipt(t *testing.T) {
 	e, ids := terminalFixture(t, 1, true)
+	legacyCatalogOutcomes(t, e, ids) // this test deliberately corrupts individual schema-8 rows
 	m := terminalService(t, e, terminalConfig())
 	metadataSteps(t, m, 6)
 	e.advance(181 * time.Second)
@@ -442,8 +444,12 @@ func TestTerminalRetirementMatchesOrdinaryLifecycle(t *testing.T) {
 		completed uint64
 	}
 	var results []result
-	for _, delayed := range []bool{false, true} {
+	for _, mode := range []struct{ delayed, legacy bool }{{false, false}, {true, false}, {false, true}, {true, true}} {
+		delayed := mode.delayed
 		e, ids := terminalFixture(t, count, true)
+		if mode.legacy {
+			legacyCatalogOutcomes(t, e, ids)
+		}
 		if err := e.st.Update(func(tx *store.Tx) error {
 			for i, id := range ids {
 				if i%17 == 0 {
@@ -513,7 +519,9 @@ func TestTerminalRetirementMatchesOrdinaryLifecycle(t *testing.T) {
 		}
 		results = append(results, got)
 	}
-	if !reflect.DeepEqual(results[0], results[1]) {
-		t.Fatalf("terminal path changed retained semantics:\nordinary: %+v\nfused: %+v", results[0], results[1])
+	for i := 1; i < len(results); i++ {
+		if !reflect.DeepEqual(results[0], results[i]) {
+			t.Fatalf("representation/lifecycle %d changed retained semantics:\nbaseline: %+v\nvariant: %+v", i, results[0], results[i])
+		}
 	}
 }

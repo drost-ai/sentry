@@ -763,3 +763,47 @@ exist before expiry and that none remain afterward on bbolt and PostgreSQL,
 while protected metadata references remain. Disabling that cleanup fails the
 regression. This verifies current-format paths; it does not authorize deleting
 orphan hashes left by historical formats whose ownership links are missing.
+
+## 15. Compact atomic catalog outcomes (schema 9 candidate)
+
+Status: implemented locally and under qualification; no capacity or release
+claim. This representation applies only when both raw and derived deletion
+finish in the same checked catalog transaction, with no external file operation
+and no individual raw/derived attempt already indexed for that record. Other
+cases retain their existing planned, dispatched, cancelled and completed rows.
+It changes no capture, retention, preservation or authority policy.
+
+The `deletion_catalog_pairs` row names one evidence ID and target, the common
+policy revision, and both original outcome IDs and creation/completion times.
+It reconstructs the same two successful `CatalogOnly` intents. One due-index
+entry replaces the two individual intent rows and their two subject aliases.
+Lifetime outcome counts and reference counts still increase by two. The
+expired record, pair, due index and counts commit together. No intermediate
+success or external deletion is inferred.
+
+Schema 9 prevents an older writer from ignoring these outcomes. Opening a
+schema-8 catalog retains its old rows and enables the new representation for
+future eligible completions; it does not rewrite history in an unbounded
+startup pass. Rollback requires a compatible earlier backup in separate state.
+Backup/recovery validation checks pair identity, record expiry, reference count,
+phase alias exclusivity and both directions of the due index.
+
+Metadata maintenance gives the legacy and paired queues one shared outcome
+budget and alternates which goes first. Current source settlement, holds,
+claims, preservation marks, incident/action/assessment references, consumer
+progress and custody exceptions are checked inside the transaction. Within
+retained receipt horizons, each compacted phase creates the existing exact
+receipt before it is removed from the pair. A remaining sibling and its due
+index stay intact; an absent phase must have an exact retained receipt. The
+last phase removes the pair/index. A tombstone pins receipts until it no longer
+needs them.
+
+After every explicitly finite horizon has elapsed, a complete pair can use the
+same terminal-retirement transition as the individual representation: require
+two exact completed outcomes, two references, current replay floor/protections,
+and no custody or payload dependency, then remove the pair, index, references
+and tombstone atomically. Zero horizons retain their prior meaning. A corrupt,
+contradictory or incomplete representation fails validation; it is never
+interpreted as permission to discard provenance. The existing model theorem
+still concerns abstract outcomes; concrete representation checks and trace
+correspondence require their own qualification evidence.
