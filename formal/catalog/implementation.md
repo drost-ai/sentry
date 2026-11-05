@@ -423,3 +423,24 @@ The existing formal models are unchanged: these checks strengthen their concrete
 object-durability boundary, but do not prove Go, filesystem or device behavior.
 Hardware power-loss qualification remains open. The next workload must include
 the added barriers and recovery costs; this change is not a capacity result.
+
+
+## Sensor preparation integrated into the existing commit path
+
+`Store.CommitSensorRecords` now prepares the unchanged SSB1 envelope in bounded
+workers before entering its grouped write transaction. It does not prepare a
+durable receipt or cache a mutable projection. Current source registration,
+epoch/replay fences, identity conflicts, journal admission/sequence assignment
+and all sensor hooks remain in `commitSensorRecord`. Savepoint and whole-attempt
+rollback behavior is unchanged; each attempt constructs its projection afresh.
+The store operation lifetime includes preparation and shutdown drains it.
+
+Real-backend tests prove unrelated writes can proceed while encryption is
+blocked, a source retired during preparation is refused, partial batches and
+exact replay remain valid, and a forced PostgreSQL commit retry executes
+publication hooks again while encrypting only once. Counterfactuals moving
+encryption into the writer or bypassing source validation fail. The initial
+agent coverage test failure and its test-only synchronization correction are
+retained in the qualification record. No storage-format change or capacity win
+is claimed; the next integration boundary is durable shared-byte storage using
+the caller's existing store transaction, source settlement and snapshot leases.

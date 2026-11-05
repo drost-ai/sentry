@@ -255,23 +255,17 @@ type SensorHook func(tx *Tx, rec *contract.SensorRecord, evidenceID string, obs 
 // committed record of the same identity is rejected alone; a repeated
 // identical record returns its original receipt with duplicate=true.
 func (s *Store) CommitSensorRecords(b ProducerBinding, recs []*contract.SensorRecord, hooks []SensorHook) ([]CommitResult, error) {
-	preps := make([]prepared, len(recs))
-	for i, rec := range recs {
-		switch {
-		case rec.Identity.Installation != s.inst:
-			preps[i].err = contract.Errorf(contract.ErrTargetOutOfScope, "record names a different installation")
-		case rec.Identity.Target != b.Target || rec.Identity.Producer != b.Producer:
-			preps[i].err = contract.Errorf(contract.ErrTargetOutOfScope, "sensor credential is not bound to this target/producer")
-		default:
-			canonical, err := json.Marshal(rec)
-			if err != nil {
-				return nil, err
-			}
-			preps[i] = prepared{evidenceID: rec.Identity.EvidenceID(), canonical: canonical, digestMAC: s.MAC([]byte("record"), canonical)}
-		}
+	finish, opErr := s.operation()
+	if opErr != nil {
+		return nil, opErr
+	}
+	defer finish()
+	preps, err := s.prepareSensorRecords(b, recs)
+	if err != nil {
+		return nil, err
 	}
 	results := make([]CommitResult, len(recs))
-	err := s.UpdateGroupedLane(catalog.LaneIngest, func(tx *Tx) error {
+	err = s.UpdateGroupedLane(catalog.LaneIngest, func(tx *Tx) error {
 		ids := make([]string, 0, len(recs))
 		for i := range recs {
 			if preps[i].err == nil {
@@ -342,7 +336,7 @@ func checkSensorScope(src *contract.SensorSource, rec *contract.SensorRecord) er
 	return nil
 }
 
-func (t *Tx) commitSensorRecord(b ProducerBinding, rec *contract.SensorRecord, hooks []SensorHook, p prepared) (contract.RecordReceipt, error) {
+func (t *Tx) commitSensorRecord(b ProducerBinding, rec *contract.SensorRecord, hooks []SensorHook, p preparedSensorRecord) (contract.RecordReceipt, error) {
 	s := t.s
 	var receipt contract.RecordReceipt
 	src, err := t.SensorSource(b.Target, b.Producer)
@@ -376,10 +370,7 @@ func (t *Tx) commitSensorRecord(b ProducerBinding, rec *contract.SensorRecord, h
 	if err := t.checkJournalAdmission(0); err != nil {
 		return receipt, err
 	}
-	envelope, err := seal.SealBytes(s.key, envelopeContext(p.evidenceID), p.canonical)
-	if err != nil {
-		return receipt, err
-	}
+	envelope := p.envelope
 	now := s.clock()
 	obs := contract.ProjectSensor(rec, p.evidenceID)
 	if rec.Exec != nil && len(rec.Exec.Argv) > 0 && obs.Process != nil {

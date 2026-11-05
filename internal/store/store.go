@@ -116,6 +116,7 @@ type Options struct {
 type Faults struct {
 	AfterBlobSync      func() error
 	AfterBlobRename    func() error
+	BeforeSensorSeal   func() error // before immutable sensor encryption, outside the writer
 	BeforeRecordCommit func() error
 	AfterRecordCommit  func()
 }
