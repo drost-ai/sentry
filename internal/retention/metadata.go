@@ -26,6 +26,9 @@ const (
 	receiptRangeBucket = "deletion_receipt_ranges"
 	outcomeRefs        = "metadata_outcome_references"
 	tombstoneDue       = "metadata_tombstone_due"
+	// Journal replay has several events per record and cheap independent work.
+	// Keep its bounded quota separate from adaptive outcome/receipt cleanup.
+	journalMaintenanceBatch = 1024
 )
 
 type ReferenceIndexer struct {
@@ -177,7 +180,7 @@ func (m *Metadata) Step() (MetadataStats, error) {
 		}
 		before := out
 		outcomeProgress, pairProgress, tombstoneProgress, receiptProgress := false, false, false, false
-		if err := tx.MaintainJournal(m.batch); err != nil {
+		if err := tx.MaintainJournal(journalMaintenanceBatch); err != nil {
 			return err
 		}
 		ready := true
