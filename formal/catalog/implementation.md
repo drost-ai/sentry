@@ -134,3 +134,27 @@ MatchString implementation), exact fragment examples and differential fuzzing
 cover this equivalence; the operation order preserves the original hashing and
 classification before fragment extraction. This is tested pure-function
 correspondence, not an additional model theorem or live throughput result.
+
+## Archive and detector batch boundaries
+
+Archive publication prefetches record type, custody and HTTP/sensor projections
+in chunks of 256 within the original segment transaction. Clearing read caches
+between chunks preserves buffered writes, counters, savepoints, sticky errors
+and locks. Segment state, every custody notification and work completion still
+commit together. A late projection error rolls back earlier chunks; the live
+PostgreSQL test observes all 600 records pending until a successful retry.
+Legacy embedded record rows can still contain encrypted envelope bytes; the
+helper does not decrypt them or fetch separately stored payloads.
+
+The detector scans at most 512 selected events and prepares at most 64
+observations. Its transaction allows at most 64 observation/linked-custody
+steps. An unlinked custody notification is cheap only after checking the
+current transaction's incident index, including earlier writes in the batch.
+The committed checkpoint ends before the first unprocessed step. Effects,
+input-gap records and checkpoint remain one atomic transition under the
+current worker lease and checkpoint check. Serialization retries reset both
+the computed prefix and escalation outputs and reread current incident links.
+Tests force retries that shorten and lengthen the prefix, rollback after a
+finding, and links created earlier in the same batch. A no-op notification is
+processed, not deleted from the journal. These are implementation tests of the
+C-03/C-04 correspondence; no new Go-refinement or deadline theorem is claimed.

@@ -41,6 +41,9 @@ const (
 	maxSignalEvidence = 32
 	maxRecentFailures = 64
 	batchSize         = 64
+	// Custody-only notifications usually have no incident to revise. Keep
+	// their scan bounded separately from payload preparation and mutations.
+	eventBatchSize = 512
 )
 
 // Uncertainties stated on every incident.
@@ -214,7 +217,7 @@ func (d *Detector) ProcessAvailable() (int, error) {
 	lease := *d.lease
 	var checkpoint uint64
 	d.store.View(func(tx *store.Tx) error { checkpoint = tx.Checkpoint(checkpointName); return nil })
-	events, last, _, floor, err := d.store.ReadEvents(checkpoint, batchSize, 4096, func(e *contract.Event) bool {
+	events, last, _, floor, err := d.store.ReadEvents(checkpoint, eventBatchSize, 4096, func(e *contract.Event) bool {
 		switch e.Type {
 		case contract.EventObservationRecorded, contract.EventCustodyChanged, contract.EventSensorCustody:
 			return true
@@ -243,6 +246,21 @@ func (d *Detector) ProcessAvailable() (int, error) {
 	}
 	if last == checkpoint {
 		return 0, nil
+	}
+	// Keep payload preparation bounded even when a page holds many custody
+	// notifications. Stop before the first unprepared observation, never
+	// advancing its checkpoint just because the journal scan reached it.
+	observations := 0
+	for i, ev := range events {
+		if ev.Type == contract.EventCustodyChanged || ev.Type == contract.EventSensorCustody {
+			continue
+		}
+		if observations == batchSize {
+			last = ev.Sequence - 1
+			events = events[:i]
+			break
+		}
+		observations++
 	}
 	// Observations are evaluated by the rules; a custody change only
 	// revises the assurance of incidents citing the record (it is never
@@ -274,7 +292,7 @@ func (d *Detector) ProcessAvailable() (int, error) {
 		features.Prefetch(tx, recordIDs)
 		for _, ev := range events {
 			if ev.Type == contract.EventCustodyChanged || ev.Type == contract.EventSensorCustody {
-				inputs = append(inputs, step{custody: ev.Subject.ID})
+				inputs = append(inputs, step{custody: ev.Subject.ID, sequence: ev.Sequence})
 				continue
 			}
 			var in *Input
@@ -292,7 +310,7 @@ func (d *Detector) ProcessAvailable() (int, error) {
 				return err
 			}
 			if in != nil {
-				inputs = append(inputs, step{in: in})
+				inputs = append(inputs, step{in: in, sequence: ev.Sequence})
 			} else if ev.Type == contract.EventSensorRecorded {
 				tomb, err := tx.RecordTombstone(ev.Subject.ID)
 				if err != nil {
@@ -322,12 +340,14 @@ func (d *Detector) ProcessAvailable() (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		inputs[i] = step{in: in}
+		inputs[i] = step{in: in, sequence: st.sequence}
 	}
 	var escalations []contract.EscalationEventData
+	var committedThrough uint64
 	// Grouped with concurrent ingest commits: one catalog sync for both.
 	err = d.store.UpdateGrouped(func(tx *store.Tx) error {
 		escalations = escalations[:0] // a retried transaction starts over
+		committedThrough = last
 		if err := lease.Check(tx); err != nil {
 			return err
 		}
@@ -343,7 +363,20 @@ func (d *Detector) ProcessAvailable() (int, error) {
 			}
 		}
 		tx.Prefetch(bucketByEvidence, custody)
+		effects := 0
 		for _, st := range inputs {
+			// Check mutable links in the committing transaction. An earlier
+			// observation in this batch may have created the link, and a
+			// serialization retry may see a different set of links. Only
+			// unlinked custody notifications are free of incident work.
+			if st.custody != "" && tx.GetRaw(bucketByEvidence, st.custody) == nil {
+				continue
+			}
+			if effects == batchSize {
+				committedThrough = st.sequence - 1
+				break
+			}
+			effects++
 			if st.expired != "" {
 				if err := tx.RecordConsumerInputGap(checkpointName, st.sequence, st.expired, "input_expired"); err != nil {
 					return err
@@ -367,7 +400,7 @@ func (d *Detector) ProcessAvailable() (int, error) {
 				escalations = append(escalations, *esc)
 			}
 		}
-		return tx.SetCheckpoint(checkpointName, last)
+		return tx.SetCheckpoint(checkpointName, committedThrough)
 	})
 	if errors.Is(err, work.ErrLeaseLost) {
 		d.lease = nil
@@ -380,7 +413,7 @@ func (d *Detector) ProcessAvailable() (int, error) {
 			d.OnEscalation(e)
 		}
 	}
-	return int(last - checkpoint), nil
+	return int(committedThrough - checkpoint), nil
 }
 
 // sensorKindEvaluated reports whether a sensor rule evaluates records of
