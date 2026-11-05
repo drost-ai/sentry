@@ -17,6 +17,9 @@ import (
 
 // Errors every implementation returns for these conditions.
 var (
+	// ErrIncomplete means local version artifacts do not yet form a complete
+	// publication. It must not be interpreted as confirmed absence.
+	ErrIncomplete = errors.New("objstore: incomplete or untracked local version artifacts")
 	// ErrExists: a current object already exists at the key (a
 	// conditional create was refused). The caller compares it with what
 	// it meant to write; it never overwrites.

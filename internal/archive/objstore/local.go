@@ -31,9 +31,14 @@ import (
 // by another. Roles restrict operations as IAM would: a writer cannot
 // delete, a reader can only read, a deleter can only list and delete.
 type Local struct {
-	root string
-	role Role
-	mu   *sync.Mutex
+	root            string
+	role            Role
+	mu              *sync.Mutex
+	barriers        localBarriers
+	durableMu       sync.Mutex
+	durableVersions map[localVersion]bool
+	durableOrder    []localVersion
+	durableNext     int
 	// Per-instance deletion seams for deterministic filesystem fault tests.
 	deleteRemove func(string) error
 	deleteSync   func(string) error
@@ -70,27 +75,52 @@ type localMeta struct {
 // OpenLocal opens (creating if empty) the archive directory for
 // installation with role.
 func OpenLocal(root, installation string, role Role) (*Local, error) {
+	return openLocal(root, installation, role, localBarriers{})
+}
+func openLocal(root, installation string, role Role, barriers localBarriers) (*Local, error) {
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return nil, err
 	}
+	canonical, err := filepath.Abs(root)
+	if err != nil {
+		return nil, err
+	}
+	canonical, err = filepath.EvalSymlinks(canonical)
+	if err != nil {
+		return nil, err
+	}
+	root = canonical
 	owner := filepath.Join(root, "OWNER.json")
 	data, err := os.ReadFile(owner)
 	switch {
 	case err == nil:
 		var o localOwner
-		if json.Unmarshal(data, &o) != nil || o.Installation != installation {
+		if json.Unmarshal(data, &o) != nil || o.Format != "drost.sentry.local-archive.v1" || o.Installation != installation {
 			return nil, fmt.Errorf("local archive %s belongs to another installation; refusing to adopt it", root)
 		}
 	case errors.Is(err, os.ErrNotExist):
-		entries, _ := os.ReadDir(root)
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			return nil, err
+		}
 		if len(entries) > 0 {
 			return nil, fmt.Errorf("local archive %s is not empty and has no owner marker; refusing to adopt it", root)
 		}
 		doc, _ := json.Marshal(localOwner{Format: "drost.sentry.local-archive.v1", Installation: installation})
-		if err := os.WriteFile(owner, doc, 0o600); err != nil {
+		f, err := os.OpenFile(owner, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err != nil {
+			return nil, err
+		}
+		_, werr := f.Write(doc)
+		cerr := f.Close()
+		if err := errors.Join(werr, cerr); err != nil {
 			return nil, err
 		}
 	default:
+		return nil, err
+	}
+	// Reopening after a failed initialization repeats the owner barrier as well.
+	if err := barriers.syncOwner(owner); err != nil {
 		return nil, err
 	}
 	for _, d := range []string{"objects", "uploads", "tmp"} {
@@ -98,8 +128,11 @@ func OpenLocal(root, installation string, role Role) (*Local, error) {
 			return nil, err
 		}
 	}
+	if err := barriers.syncTree(filepath.Join(root, "objects"), filepath.Join(root, "uploads"), filepath.Join(root, "tmp")); err != nil {
+		return nil, err
+	}
 	m, _ := localLocks.LoadOrStore(root, &sync.Mutex{})
-	return &Local{root: root, role: role, mu: m.(*sync.Mutex)}, nil
+	return &Local{root: root, role: role, mu: m.(*sync.Mutex), barriers: barriers}, nil
 }
 
 func (l *Local) Kind() string { return "local" }
@@ -141,6 +174,23 @@ func (l *Local) versions(key string) ([]localMeta, error) {
 	if err != nil {
 		return nil, err
 	}
+	names := map[string]bool{}
+	for _, e := range entries {
+		names[e.Name()] = true
+	}
+	for _, e := range entries {
+		name := e.Name()
+		base := ""
+		if strings.HasSuffix(name, ".data") {
+			base = strings.TrimSuffix(name, ".data")
+		}
+		if strings.HasSuffix(name, ".meta.tmp") {
+			base = strings.TrimSuffix(name, ".meta.tmp")
+		}
+		if base != "" && !names[base+".meta"] {
+			return nil, ErrIncomplete
+		}
+	}
 	var out []localMeta
 	for _, e := range entries {
 		if !strings.HasSuffix(e.Name(), ".meta") {
@@ -173,7 +223,7 @@ func etag(data []byte) string {
 
 // writeVersion stores data as the next version of key (caller holds the
 // lock).
-func (l *Local) writeVersion(key string, src io.Reader, checksum string, deleteMarker bool) (localMeta, error) {
+func (l *Local) writeVersion(key string, src io.Reader, checksum string, deleteMarker bool) (result localMeta, returnErr error) {
 	vs, err := l.versions(key)
 	if err != nil {
 		return localMeta{}, err
@@ -186,11 +236,34 @@ func (l *Local) writeVersion(key string, src io.Reader, checksum string, deleteM
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return m, err
 	}
+	if err := l.barriers.syncDirs([]string{dir, filepath.Join(l.root, "objects")}); err != nil {
+		return m, err
+	}
 	tmp, err := os.CreateTemp(filepath.Join(l.root, "tmp"), "v-*")
 	if err != nil {
 		return m, err
 	}
-	defer os.Remove(tmp.Name())
+	base := fmt.Sprintf("%08d-%s", m.Seq, m.VersionID)
+	dataPath, metaPath := filepath.Join(dir, base+".data"), filepath.Join(dir, base+".meta")
+	defer func() {
+		// Before metadata publication this attempt owns all these paths.
+		// Roll back only unpublished artifacts; a visible version may already
+		// be used by a recovery reader and must never be removed here.
+		if _, err := os.Stat(metaPath); err == nil {
+			return
+		} else if !errors.Is(err, os.ErrNotExist) {
+			returnErr = errors.Join(returnErr, err)
+			return
+		}
+		var cleanup []error
+		for _, path := range []string{tmp.Name(), dataPath, metaPath + ".tmp"} {
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				cleanup = append(cleanup, err)
+			}
+		}
+		cleanup = append(cleanup, l.barriers.syncDirs([]string{dir, filepath.Join(l.root, "tmp")}))
+		returnErr = errors.Join(append([]error{returnErr}, cleanup...)...)
+	}()
 	h, md := sha256.New(), md5.New()
 	// Large writes: a segment is tens of MiB, and each small write(2)
 	// can wait behind a concurrent device flush.
@@ -208,37 +281,23 @@ func (l *Local) writeVersion(key string, src io.Reader, checksum string, deleteM
 		return m, errors.New("objstore: body does not match its checksum")
 	}
 	m.ETag = `"` + hex.EncodeToString(md.Sum(nil)) + `"`
-	if err := durable.SyncFiles([]*os.File{tmp}); err != nil {
+	if err := l.barriers.syncFiles([]*os.File{tmp}); err != nil {
 		tmp.Close()
 		return m, err
 	}
 	tmp.Close()
-	base := fmt.Sprintf("%08d-%s", m.Seq, m.VersionID)
-	if err := os.Rename(tmp.Name(), filepath.Join(dir, base+".data")); err != nil {
+	if err := os.Rename(tmp.Name(), dataPath); err != nil {
 		return m, err
 	}
 	meta, _ := json.Marshal(m)
-	if err := writeSynced(filepath.Join(dir, base+".meta"), meta); err != nil {
+	if err := l.writeSynced(metaPath, meta); err != nil {
 		return m, err
 	}
-	return m, durable.SyncDirs([]string{dir})
-}
-
-func writeSynced(path string, data []byte) error {
-	f, err := os.OpenFile(path+".tmp", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
+	if err := l.barriers.syncDirs([]string{dir, filepath.Join(l.root, "tmp")}); err != nil {
+		return m, err
 	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return err
-	}
-	if err := durable.SyncFiles([]*os.File{f}); err != nil {
-		f.Close()
-		return err
-	}
-	f.Close()
-	return os.Rename(path+".tmp", path)
+	l.noteDurable(key, m)
+	return m, nil
 }
 
 func toVersion(key string, m localMeta, latest bool) Version {
@@ -278,7 +337,13 @@ func (l *Local) CreateUpload(_ context.Context, key string) (string, error) {
 	if err := os.MkdirAll(l.uploadDir(id), 0o700); err != nil {
 		return "", err
 	}
-	return id, writeSynced(filepath.Join(l.uploadDir(id), "key"), []byte(key))
+	if err := l.barriers.syncDirs([]string{l.uploadDir(id), filepath.Join(l.root, "uploads")}); err != nil {
+		return "", err
+	}
+	if err := l.writeSynced(filepath.Join(l.uploadDir(id), "key"), []byte(key)); err != nil {
+		return "", err
+	}
+	return id, nil
 }
 
 func (l *Local) uploadKey(id string) (string, error) {
@@ -316,7 +381,7 @@ func (l *Local) UploadPart(_ context.Context, key, uploadID string, number int, 
 	if n != size || base64.StdEncoding.EncodeToString(sh.Sum(nil)) != checksum {
 		return fail(errors.New("objstore: part does not match its size or checksum"))
 	}
-	if err := durable.SyncFiles([]*os.File{f}); err != nil {
+	if err := l.barriers.syncFiles([]*os.File{f}); err != nil {
 		return fail(err)
 	}
 	f.Close()
@@ -326,7 +391,10 @@ func (l *Local) UploadPart(_ context.Context, key, uploadID string, number int, 
 	}
 	p := Part{Number: number, ETag: `"` + hex.EncodeToString(mh.Sum(nil)) + `"`, Size: size, Checksum: checksum}
 	meta, _ := json.Marshal(p)
-	return p, writeSynced(path+".meta", meta)
+	if err := l.writeSynced(path+".meta", meta); err != nil {
+		return Part{}, err
+	}
+	return p, nil
 }
 
 func (l *Local) ListParts(_ context.Context, key, uploadID string) ([]Part, error) {
@@ -338,6 +406,9 @@ func (l *Local) ListParts(_ context.Context, key, uploadID string) ([]Part, erro
 	}
 	entries, err := os.ReadDir(l.uploadDir(uploadID))
 	if err != nil {
+		return nil, err
+	}
+	if err := l.barriers.syncDirs([]string{l.uploadDir(uploadID), filepath.Join(l.root, "uploads")}); err != nil {
 		return nil, err
 	}
 	var parts []Part
@@ -465,11 +536,19 @@ func (l *Local) Head(_ context.Context, key, versionID string) (Version, error) 
 		return Version{}, err
 	}
 	m, latest, err := l.find(key, versionID)
+	if errors.Is(err, ErrNotFound) {
+		if barrierErr := l.confirmAbsent(key); barrierErr != nil {
+			return Version{}, barrierErr
+		}
+	}
 	if err != nil {
 		return Version{}, err
 	}
 	if m.VersionID == "" || m.DeleteMarker {
 		return Version{}, ErrNotFound
+	}
+	if err := l.confirmDurable(key, m); err != nil {
+		return Version{}, err
 	}
 	return toVersion(key, m, latest), nil
 }
@@ -486,14 +565,25 @@ func (l *Local) GetRange(_ context.Context, key, versionID string, off, n int64)
 		return nil, err
 	}
 	m, _, err := l.find(key, versionID)
+	if errors.Is(err, ErrNotFound) {
+		if barrierErr := l.confirmAbsent(key); barrierErr != nil {
+			return nil, barrierErr
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
 	if m.VersionID == "" || m.DeleteMarker {
 		return nil, ErrNotFound
 	}
+	if err := l.confirmDurable(key, m); err != nil {
+		return nil, err
+	}
 	f, err := os.Open(filepath.Join(l.keyDir(key), fmt.Sprintf("%08d-%s.data", m.Seq, m.VersionID)))
 	if errors.Is(err, os.ErrNotExist) {
+		if err := l.confirmAbsent(key); err != nil {
+			return nil, err
+		}
 		return nil, ErrNotFound
 	}
 	if err != nil {
@@ -510,6 +600,9 @@ func (l *Local) ListVersions(_ context.Context, prefix string) ([]Version, error
 	if err != nil {
 		return nil, err
 	}
+	if err := l.barriers.syncDirs([]string{filepath.Join(l.root, "objects"), filepath.Join(l.root, "tmp")}); err != nil {
+		return nil, err
+	}
 	var out []Version
 	for _, e := range entries {
 		raw, err := hex.DecodeString(e.Name())
@@ -521,6 +614,9 @@ func (l *Local) ListVersions(_ context.Context, prefix string) ([]Version, error
 			return nil, err
 		}
 		for i, m := range vs {
+			if err := l.confirmDurable(string(raw), m); err != nil {
+				return nil, err
+			}
 			out = append(out, toVersion(string(raw), m, i == len(vs)-1))
 		}
 	}
@@ -616,8 +712,7 @@ func (l *Local) Lock(key, versionID string, until time.Time) error {
 	m.LockedUntil = until
 	meta, _ := json.Marshal(m)
 	path := filepath.Join(l.keyDir(key), fmt.Sprintf("%08d-%s.meta", m.Seq, m.VersionID))
-	os.Remove(path)
-	return writeSynced(path, meta)
+	return l.writeSynced(path, meta)
 }
 
 func (l *Local) Preflight(context.Context) (BucketReport, error) {

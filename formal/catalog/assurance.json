@@ -15,7 +15,7 @@
     "O-ROUTING": "142 existing syntactic transaction entry points plus 5 isolated lifecycle-prototype and 15 isolated publication/lifetime/collection entries (162 total); prototype-only classification is not production routing",
     "O-FAIRNESS": "finite abstract detection progress checked under explicit fairness; runtime and retention progress pending",
     "O-AUTH": "current action/preservation/source semantics exercised by existing suites; mutable authority and request-admission lifetime are not formally modeled",
-    "O-LOCAL-DIRECTORIES": "OpenLocal initialization and writeVersion synchronize final child files/directories but do not explicitly establish durability of newly created ancestor directory entries and the owner marker; follow up before host-power-loss qualification. Current process-death and deletion-barrier tests do not close this obligation."
+    "O-LOCAL-DIRECTORIES": "Implemented explicit owner-file/ancestor/new key/upload/rename barriers and recovery confirmation, with ten negative controls, frozen full normal and affected PostgreSQL race suites passing. Bounded cache stores only confirmed immutable versions. Hardware/filesystem power-loss qualification remains open; no general OS refinement claim."
   },
   "components": {
     "catalog_core": {

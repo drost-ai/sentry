@@ -398,3 +398,28 @@ expected regressions. The local adapter deletion correction is committed
 separately as `583f2e6`. Results, source hashes and exact scopes are in the
 qualification artifacts. No production routing, finite-history or capacity claim
 follows from this prototype.
+
+
+## Local archive directory and recovery barriers
+
+The O-LOCAL-DIRECTORIES code gap is corrected in the local adapter. Initialization
+synchronizes the owner file and directory ancestors; a retry repeats those
+barriers even when an earlier attempt left the paths visible. New object/upload
+parents, metadata renames and both sides of data renames are synchronized before
+success. Recovery reads cannot turn an uncertain publication or absence into a
+successful result without completing the relevant barriers. A bounded cache of
+256 complete immutable metadata identities avoids repeated range-read barriers;
+a changed metadata value needs a fresh confirmation.
+
+Unpublished files are rolled back only while their final metadata is absent.
+Visible versions remain for recovery. Incomplete artifacts return ErrIncomplete
+rather than ErrNotFound, so collection cannot misinterpret unknown bytes as
+confirmed absence. Multipart metadata failures are retryable, and replacing a
+lock no longer discards its existing metadata before synchronizing the new copy.
+
+Ten unsafe variants fail the matching regressions. The full normal suite and
+affected PostgreSQL/three-lane race suites pass from an immutable source snapshot.
+The existing formal models are unchanged: these checks strengthen their concrete
+object-durability boundary, but do not prove Go, filesystem or device behavior.
+Hardware power-loss qualification remains open. The next workload must include
+the added barriers and recovery costs; this change is not a capacity result.
