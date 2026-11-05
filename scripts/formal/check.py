@@ -83,10 +83,10 @@ def require_checks(config, module, kind, invariant):
     if kind in ("negative", "witness"):
         required = {invariant}
     else:
-        required = {"CatalogCore": {"InductiveInvariant", "Safety"}, "CatalogLanes": {"LaneInvariant", "LaneSafety"}, "RetryResults": {"RetryInvariant", "ResponseMatchesCommit"}, "ReplayHistory": {"ReplayInvariant", "HistorySafety"}, "RestoreBoundary": {"RestoreInvariant", "RestoreSafety"}, "BoundedSettlement": {"BoundedInvariant", "BoundedSafety"}, "TerminalRetirement": {"TerminalInvariant", "TerminalSafety"}, "ReceiptReferences": {"ReferenceInvariant", "ReferenceSafety"}, "LifecycleCohorts": {"CohortInvariant", "CohortSafety"}, "CohortPhases": {"PhaseInvariant", "PhaseSafety"}}[module]
+        required = {"CatalogCore": {"InductiveInvariant", "Safety"}, "CatalogLanes": {"LaneInvariant", "LaneSafety"}, "RetryResults": {"RetryInvariant", "ResponseMatchesCommit"}, "ReplayHistory": {"ReplayInvariant", "HistorySafety"}, "RestoreBoundary": {"RestoreInvariant", "RestoreSafety"}, "BoundedSettlement": {"BoundedInvariant", "BoundedSafety"}, "TerminalRetirement": {"TerminalInvariant", "TerminalSafety"}, "ReceiptReferences": {"ReferenceInvariant", "ReferenceSafety"}, "LifecycleCohorts": {"CohortInvariant", "CohortSafety"}, "CohortPhases": {"PhaseInvariant", "PhaseSafety"}, "PreparedPublication": {"PublicationInvariant", "PublicationSafety"}}[module]
     if not required <= invariants:
         raise ValueError("configuration omits required invariants: " + str(required - invariants))
-    if len(specs) != 1 or specs[0] not in ("Spec", "LiveSpec", "LaneSpec", "RetrySpec", "ReplaySpec", "RestoreSpec", "BoundedSpec", "TerminalSpec", "ReferenceSpec", "CohortSpec", "PhaseSpec"):
+    if len(specs) != 1 or specs[0] not in ("Spec", "LiveSpec", "LaneSpec", "RetrySpec", "ReplaySpec", "RestoreSpec", "BoundedSpec", "TerminalSpec", "ReferenceSpec", "CohortSpec", "PhaseSpec", "PublicationSpec"):
         raise ValueError("configuration must name the expected specification")
     if specs[0] == "LiveSpec" and "DetectionProgress" not in properties:
         raise ValueError("liveness configuration omits DetectionProgress")
@@ -188,7 +188,14 @@ def main():
         jobs += [("CohortPhaseFault_"+fault, "CohortPhases", "negative", "PhaseInvariant", 60)
                  for fault in ("no_receipt", "extra_phase", "protected", "unsettled", "early",
                                "resurrect", "wrong_refs", "drop_with_parts", "expire_pinned")]
+        jobs += [("PublicationSmall", "PreparedPublication", "model", None, 120)]
+        jobs += [("PublicationFault_"+fault, "PreparedPublication", "negative", "PublicationInvariant", 120)
+                 for fault in ("owner", "history", "authority", "cancel", "early_visible", "missing_event",
+                               "duplicate_position", "abort_receipt", "prepared_protection")]
+        jobs += [("PublicationWitness"+label, "PreparedPublication", "witness", "No"+label+"Witness", 120)
+                 for label in ("Overlap", "Published", "Retired")]
         if args.suite in ("full", "models"):
+            jobs += [("PublicationTwo", "PreparedPublication", "model", None, 180)]
             jobs += [("CohortPhaseTwo", "CohortPhases", "model", None, 180)]
             jobs += [("CohortSparse", "LifecycleCohorts", "model", None, 120)]
             jobs += [("ReferenceTwo", "ReceiptReferences", "model", None, 240)]
@@ -197,11 +204,11 @@ def main():
                      ("LanesTwo", "CatalogLanes", "model", None, 240)]
     if args.suite in ("full", "proof"):
         found = {p.stem for p in snapshot.glob("*Proof.tla")}
-        if found != {"CatalogProof", "CatalogLanesProof", "RetryResultsProof", "ReplayHistoryProof", "RestoreBoundaryProof", "BoundedSettlementProof", "TerminalRetirementProof", "CatalogPairPackingProof", "ReceiptReferencesProof", "LifecycleCohortsProof", "CohortPhasesProof"}:
+        if found != {"CatalogProof", "CatalogLanesProof", "RetryResultsProof", "ReplayHistoryProof", "RestoreBoundaryProof", "BoundedSettlementProof", "TerminalRetirementProof", "CatalogPairPackingProof", "ReceiptReferencesProof", "LifecycleCohortsProof", "CohortPhasesProof", "PreparedPublicationProof"}:
             raise ValueError("proof module inventory changed; review dependency order")
         # Imported theorem statements are not a substitute for checking
         # their proof modules. Check this dependency chain separately.
-        jobs += [(p, p, "proof", None, 180) for p in ("CatalogProof", "CatalogLanesProof", "RetryResultsProof", "ReplayHistoryProof", "RestoreBoundaryProof", "BoundedSettlementProof", "TerminalRetirementProof", "CatalogPairPackingProof", "ReceiptReferencesProof", "LifecycleCohortsProof", "CohortPhasesProof")]
+        jobs += [(p, p, "proof", None, 180) for p in ("CatalogProof", "CatalogLanesProof", "RetryResultsProof", "ReplayHistoryProof", "RestoreBoundaryProof", "BoundedSettlementProof", "TerminalRetirementProof", "CatalogPairPackingProof", "ReceiptReferencesProof", "LifecycleCohortsProof", "CohortPhasesProof", "PreparedPublicationProof")]
     report = {"format": "drost.sentry.formal-run.v1", "suite": args.suite,
               "models": hashes, "tool_lock_sha256": sha(ROOT / "formal/tools.lock.json"),
               "claims": {"go_implementation_formally_refined": False,

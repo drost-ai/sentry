@@ -849,6 +849,69 @@
       "candidate_lane": "exclusive_startup_or_offline"
     },
     {
+      "file": "internal/preparedpublication/publication.go",
+      "function": "Open",
+      "line": 125,
+      "receiver": "db",
+      "method": "Update",
+      "domain": "isolated_publication_prototype",
+      "candidate_lane": "prototype_only"
+    },
+    {
+      "file": "internal/preparedpublication/publication.go",
+      "function": "*Repository.Acquire",
+      "line": 210,
+      "receiver": "r.db",
+      "method": "Update",
+      "domain": "isolated_publication_prototype",
+      "candidate_lane": "prototype_only"
+    },
+    {
+      "file": "internal/preparedpublication/publication.go",
+      "function": "*Repository.Prepare",
+      "line": 279,
+      "receiver": "r.db",
+      "method": "Update",
+      "domain": "isolated_publication_prototype",
+      "candidate_lane": "prototype_only"
+    },
+    {
+      "file": "internal/preparedpublication/publication.go",
+      "function": "*Repository.Publish",
+      "line": 364,
+      "receiver": "r.db",
+      "method": "Update",
+      "domain": "isolated_publication_prototype",
+      "candidate_lane": "prototype_only"
+    },
+    {
+      "file": "internal/preparedpublication/publication.go",
+      "function": "*Repository.Cancel",
+      "line": 485,
+      "receiver": "r.db",
+      "method": "Update",
+      "domain": "isolated_publication_prototype",
+      "candidate_lane": "prototype_only"
+    },
+    {
+      "file": "internal/preparedpublication/publication.go",
+      "function": "*Repository.Retire",
+      "line": 516,
+      "receiver": "r.db",
+      "method": "Update",
+      "domain": "isolated_publication_prototype",
+      "candidate_lane": "prototype_only"
+    },
+    {
+      "file": "internal/preparedpublication/publication.go",
+      "function": "*Repository.Reincarnate",
+      "line": 673,
+      "receiver": "r.db",
+      "method": "Update",
+      "domain": "isolated_publication_prototype",
+      "candidate_lane": "prototype_only"
+    },
+    {
       "file": "internal/preserve/preserve.go",
       "function": "*Service.Create",
       "line": 140,

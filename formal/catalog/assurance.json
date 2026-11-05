@@ -1,7 +1,7 @@
 {
   "format": "drost.sentry.catalog-assurance.v1",
   "baseline": "1a55639",
-  "status": "ten scoped safety-model proofs and four pure packing laws checked; general implementation/provider obligations remain explicit",
+  "status": "eleven scoped safety-model proofs and four pure packing laws checked; general implementation/provider obligations remain explicit",
   "model_checked": false,
   "inductive_safety_proved": false,
   "implementation_formally_refined": false,
@@ -12,7 +12,7 @@
     "O-JOURNAL": "abstract positions/floors proved; three-lane journal stress and grouped receipt tests pass, including aborted transactions",
     "O-EXTERNAL": "local body adoption and process-directory ownership fixed in 6459ccb; default full PostgreSQL/race checks and old-writer refusal pass; remote scope separate",
     "O-EXT-RESTORE": "conditional model/proof checked with unquiesced/missing-version counterexamples; production remote restore must enforce quiescence or isolate verified copies; open under SC-17/provider qualification",
-    "O-ROUTING": "142 existing syntactic transaction entry points plus 5 isolated lifecycle-prototype entries (147 total); prototype-only classification is not production routing",
+    "O-ROUTING": "142 existing syntactic transaction entry points plus 5 isolated lifecycle-prototype and 7 isolated publication-prototype entries (154 total); prototype-only classification is not production routing",
     "O-FAIRNESS": "finite abstract detection progress checked under explicit fairness; runtime and retention progress pending",
     "O-AUTH": "current action/preservation/source semantics exercised by existing suites; mutable authority and request-admission lifetime are not formally modeled"
   },
@@ -218,6 +218,31 @@
       "scope": "exact per-phase detail/receipt replacement, current horizon changes, protected records, replay floor, pinned receipts and non-resurrection; atomicity, owner/authority and byte-key validation are implementation premises",
       "general_implementation_refinement": false,
       "implementation": "qualified integration under an explicit build-time cohort switch; full-rate capacity remains unqualified"
+    },
+    "prepared_publication": {
+      "model": "PreparedPublication.tla",
+      "proof": "PreparedPublicationProof.tla",
+      "theorem": "PublicationProtocolSafety",
+      "proof_checked": true,
+      "proof_obligations": 125,
+      "finite_checks": [
+        {
+          "records": 1,
+          "owner_replacements": 1,
+          "restores": 1,
+          "distinct_states": 944
+        },
+        {
+          "records": 2,
+          "owner_replacements": 0,
+          "restores": 0,
+          "distinct_states": 7250
+        }
+      ],
+      "negative_controls": 9,
+      "witnesses": 3,
+      "scope": "one abstract record per preparation owner for one target; same-transaction record/event publication, delayed acknowledgement, cancellation and current logical-retirement guards; immutable bytes and atomic catalog assumed",
+      "limits": "not a whole-program refinement, batch-composition proof, physical-GC proof, provider durability proof, authority-policy proof or capacity/deadline guarantee; production adapters remain unimplemented"
     }
   },
   "evidence": "runs/cohort-phases/results.json",

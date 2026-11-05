@@ -358,3 +358,14 @@ func TestNoSecretMaterialIsTracked(t *testing.T) {
 		}
 	}
 }
+
+// The ownership/publication experiment has its own prototype namespaces and
+// incomplete GC/history contracts. Linking it from a shipped command would
+// silently expose an unqualified storage path.
+func TestPreparedPublicationPrototypeIsNotShipped(t *testing.T) {
+	for _, dep := range listDeps(t, "./cmd/...") {
+		if dep.importPath == modulePath+"/internal/preparedpublication" {
+			t.Fatal("a shipped command links the unqualified publication prototype")
+		}
+	}
+}

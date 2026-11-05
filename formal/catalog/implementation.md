@@ -318,3 +318,40 @@ Schema 12 fences the earlier complete-frame reader. Default writing remains
 individual until full capacity acceptance. Prior references, cancelled history,
 phase-specific receipts and backup/restore are part of the implementation tests.
 Remaining resource/shared history and sustained/aged capacity are still open.
+
+
+## Prepared ownership and atomic publication prototype
+
+`internal/preparedpublication` is isolated from shipped commands by an
+architecture test. It uses real catalog transactions and existing encrypted,
+versioned object-store contracts. Partition routing distributes one hot target
+by evidence identity. This is independent ownership of preparation, not a claim
+of independent database commits or linear scaling.
+
+| Protocol step | Concrete boundary | Evidence |
+| --- | --- | --- |
+| Reserve and stage | `Prepare` pins the current history and partition generation while recording a reservation, then encrypts and durably writes outside the catalog transaction | A blocked object writer permits unrelated catalog work; staged records and journal events remain invisible |
+| Publish | `Publish` rechecks history, pinned partition owner, exact reserved facts and the caller's current-authority validator, then writes record bindings, global event positions and immutable receipts in one transaction | Two preparation domains for one hot target; exact content replay; damaged bindings refused; real PostgreSQL 40001 followed by authority withdrawal returns no aborted receipt |
+| Cancel | `Cancel` changes reservation state before late publication can succeed | Cancellation while object preparation is blocked; the late object remains unacknowledged |
+| Logical retirement | `Retire` calls the current consumer/settlement/protection/custody adapter inside its transaction and retains identity bindings | Protected, unread and unsettled records remain visible; retirement events commit with visibility; a new preparation cannot resurrect the retired identity |
+| Restore/reopen | Current repository history is checked on every operation; root includes encryption-key identity; old preparation leases cannot cross a new history | Reopened staging recovery, original published bytes/receipts retained after history change, wrong-key refusal |
+
+`PreparedPublication` checks one-record transition boundaries, with two independent
+preparation owners in its two-record case. The inductive theorem discharges 125
+obligations. Nine faulty variants have reachable counterexamples; three witnesses
+show overlapping staging, publication and retirement. The combined pinned suite
+passes 110 cases and 762 obligations. Initial parser and proof-development failures
+are retained with source snapshots in `runs/prepared-publication/development-failures`.
+
+The model assumes immutable durable bytes, exact content binding and atomic
+catalog transactions. The Go prototype uses batches of up to 128 members/8 MiB
+encoded plaintext; lifting the per-record model to every batch is not formally
+proved. It tests atomic batches and real retries, not general Go refinement.
+Current application grants, sources, detector floors and preservation are required
+transactional callbacks, represented by explicit guard fixtures in these tests.
+Production adapters, admission and staging-byte budgets, streaming/large-record
+paths, automatic interrupted-job discovery, bounded receipt/reservation history,
+read-pin/physical garbage collection and an integrated performance workload remain
+open. Logical retirement deliberately retains staged bytes; it proves no storage
+reclamation or sustained capacity. Existing runtime paths and default writer mode
+are unchanged.

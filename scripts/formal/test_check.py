@@ -37,4 +37,9 @@ class VerificationVerdicts(unittest.TestCase):
    check.require_checks("SPECIFICATION TerminalSpec\nINVARIANT TypeOK", "TerminalRetirement", "model", None)
   check.require_checks("SPECIFICATION TerminalSpec\nINVARIANTS TerminalInvariant TerminalSafety", "TerminalRetirement", "model", None)
 
+ def test_publication_checks_cannot_be_omitted(self):
+  with self.assertRaises(ValueError):
+   check.require_checks("SPECIFICATION PublicationSpec\nINVARIANT TypeOK", "PreparedPublication", "model", None)
+  check.require_checks("SPECIFICATION PublicationSpec\nINVARIANTS PublicationInvariant PublicationSafety", "PreparedPublication", "model", None)
+
 if __name__=="__main__":unittest.main()

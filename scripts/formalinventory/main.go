@@ -29,6 +29,8 @@ type site struct {
 
 func classify(path, method string) (string, string) {
 	switch {
+	case strings.HasPrefix(path, "internal/preparedpublication/"):
+		return "isolated_publication_prototype", "prototype_only"
 	case strings.HasPrefix(path, "internal/lifecyclecohort/"):
 		return "isolated_lifecycle_prototype", "prototype_only"
 	case strings.Contains(path, "/gateway/spool/") || strings.Contains(path, "/sensor/spool/"):
