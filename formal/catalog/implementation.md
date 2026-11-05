@@ -205,3 +205,21 @@ paired, tombstone and receipt horizons; their old-code failures and both-backend
 qualification are recorded. This is implementation evidence. The existing
 terminal model still assumes monotonically maturing horizons and does not
 claim a general policy-reconfiguration theorem.
+
+## Schema-10 direct proof references
+
+`9b6fb0e` reuses each compacted phase's alias as a typed reference to its actual
+done receipt. It validates digest, source/phase, record expiry and exact indexed
+membership. The tombstone and references are removed atomically; a remaining
+record pins receipts. Legacy absent references use the former range lookup.
+Cancellation cannot become a done reference. Schema-8/9 writer probes are refused
+by the new marker, and snapshot/restore tests preserve full and partial states.
+
+Receipt caching lives inside one cleanup call/transaction. A real deferred
+PostgreSQL abort followed by deliberate proof corruption is rejected on retry;
+a deliberately persistent cache fails that test. Wrong-source, wrong-index and
+missing-reference-cleanup variants also fail their assertions. On PostgreSQL,
+32 fragmented tombstones require40 backend reads instead of104, with no range
+searches and identical protected membership. This is component evidence only.
+`ReceiptReferences` proves its stated abstract lifecycle; validator assumptions
+and general implementation refinement remain explicit.

@@ -224,3 +224,26 @@ model uses explicit presence tags. Evidence:
 `catalog/runs/catalog-pair-packing/results.json`. The runtime compares legacy
 and packed representations through ordinary and fused retirement, including
 protected records, exact history/counters and replay refusal, on both catalogs.
+
+## Direct receipt references
+
+`ReceiptReferences` models receipt-mediated retirement of already-expired
+metadata. It covers both legacy range lookup and direct references, partial
+phase compaction, source-floor/protection guards, removal of references with
+the record, and pinning receipts while their metadata remains. The invariant
+requires every reference to name a retained valid proof and an existing record;
+legacy metadata also keeps its compacted proofs. Retired records have both
+historical proofs and passed the modeled floor, protection and age gates.
+
+The scoped inductive proof has 42 obligations. One- and two-record checks cover
+201 and 40,401 states. Five broken variants violate the required invariant; a
+witness reaches retirement. The integrated suite passes **66 checks and 519
+obligations**: eight safety models plus four pure packing laws. The initial
+model and a failed quantifier-scoping revision are preserved. The final revision
+uses explicit quantifier scope and includes legacy proof pinning.
+
+This model assumes validated receipt digest/source/index membership and current
+authority; implementation tests cover those boundaries. It is not a Go/SQL,
+cryptographic, provider or deadline proof. Direct retirement before receipt
+creation remains covered separately by `TerminalRetirement`. Evidence:
+`catalog/runs/receipt-references/results.json`.

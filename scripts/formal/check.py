@@ -83,10 +83,10 @@ def require_checks(config, module, kind, invariant):
     if kind in ("negative", "witness"):
         required = {invariant}
     else:
-        required = {"CatalogCore": {"InductiveInvariant", "Safety"}, "CatalogLanes": {"LaneInvariant", "LaneSafety"}, "RetryResults": {"RetryInvariant", "ResponseMatchesCommit"}, "ReplayHistory": {"ReplayInvariant", "HistorySafety"}, "RestoreBoundary": {"RestoreInvariant", "RestoreSafety"}, "BoundedSettlement": {"BoundedInvariant", "BoundedSafety"}, "TerminalRetirement": {"TerminalInvariant", "TerminalSafety"}}[module]
+        required = {"CatalogCore": {"InductiveInvariant", "Safety"}, "CatalogLanes": {"LaneInvariant", "LaneSafety"}, "RetryResults": {"RetryInvariant", "ResponseMatchesCommit"}, "ReplayHistory": {"ReplayInvariant", "HistorySafety"}, "RestoreBoundary": {"RestoreInvariant", "RestoreSafety"}, "BoundedSettlement": {"BoundedInvariant", "BoundedSafety"}, "TerminalRetirement": {"TerminalInvariant", "TerminalSafety"}, "ReceiptReferences": {"ReferenceInvariant", "ReferenceSafety"}}[module]
     if not required <= invariants:
         raise ValueError("configuration omits required invariants: " + str(required - invariants))
-    if len(specs) != 1 or specs[0] not in ("Spec", "LiveSpec", "LaneSpec", "RetrySpec", "ReplaySpec", "RestoreSpec", "BoundedSpec", "TerminalSpec"):
+    if len(specs) != 1 or specs[0] not in ("Spec", "LiveSpec", "LaneSpec", "RetrySpec", "ReplaySpec", "RestoreSpec", "BoundedSpec", "TerminalSpec", "ReferenceSpec"):
         raise ValueError("configuration must name the expected specification")
     if specs[0] == "LiveSpec" and "DetectionProgress" not in properties:
         raise ValueError("liveness configuration omits DetectionProgress")
@@ -172,17 +172,22 @@ def main():
         jobs += [("TerminalFault_" + fault, "TerminalRetirement", "negative", "TerminalInvariant", 60)
                  for fault in ("protection", "floor", "horizon", "counts")]
         jobs += [("TerminalWitness", "TerminalRetirement", "witness", "NoDirectWitness", 60)]
+        jobs += [("ReferenceSmall", "ReceiptReferences", "model", None, 120),
+                 ("ReferenceWitness", "ReceiptReferences", "witness", "NoRetirementWitness", 120)]
+        jobs += [("ReferenceFault_"+fault, "ReceiptReferences", "negative", "ReferenceInvariant", 120)
+                 for fault in ("missing_proof", "wrong_member", "keep_alias", "expire_live", "drop_unproved")]
         if args.suite in ("full", "models"):
+            jobs += [("ReferenceTwo", "ReceiptReferences", "model", None, 240)]
             jobs += [("ReplayTwo", "ReplayHistory", "model", None, 240)]
             jobs += [("CoreThree", "CatalogCore", "model", None, 240),
                      ("LanesTwo", "CatalogLanes", "model", None, 240)]
     if args.suite in ("full", "proof"):
         found = {p.stem for p in snapshot.glob("*Proof.tla")}
-        if found != {"CatalogProof", "CatalogLanesProof", "RetryResultsProof", "ReplayHistoryProof", "RestoreBoundaryProof", "BoundedSettlementProof", "TerminalRetirementProof", "CatalogPairPackingProof"}:
+        if found != {"CatalogProof", "CatalogLanesProof", "RetryResultsProof", "ReplayHistoryProof", "RestoreBoundaryProof", "BoundedSettlementProof", "TerminalRetirementProof", "CatalogPairPackingProof", "ReceiptReferencesProof"}:
             raise ValueError("proof module inventory changed; review dependency order")
         # Imported theorem statements are not a substitute for checking
         # their proof modules. Check this dependency chain separately.
-        jobs += [(p, p, "proof", None, 180) for p in ("CatalogProof", "CatalogLanesProof", "RetryResultsProof", "ReplayHistoryProof", "RestoreBoundaryProof", "BoundedSettlementProof", "TerminalRetirementProof", "CatalogPairPackingProof")]
+        jobs += [(p, p, "proof", None, 180) for p in ("CatalogProof", "CatalogLanesProof", "RetryResultsProof", "ReplayHistoryProof", "RestoreBoundaryProof", "BoundedSettlementProof", "TerminalRetirementProof", "CatalogPairPackingProof", "ReceiptReferencesProof")]
     report = {"format": "drost.sentry.formal-run.v1", "suite": args.suite,
               "models": hashes, "tool_lock_sha256": sha(ROOT / "formal/tools.lock.json"),
               "claims": {"go_implementation_formally_refined": False,

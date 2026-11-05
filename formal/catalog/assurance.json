@@ -1,7 +1,7 @@
 {
   "format": "drost.sentry.catalog-assurance.v1",
   "baseline": "1a55639",
-  "status": "seven scoped safety-model proofs and four pure catalog-pair encoding laws checked; general implementation/provider obligations remain explicit",
+  "status": "eight scoped safety-model proofs and four pure packing laws checked; general implementation/provider obligations remain explicit",
   "model_checked": false,
   "inductive_safety_proved": false,
   "implementation_formally_refined": false,
@@ -161,9 +161,28 @@
       "proof_checked": true,
       "runtime_implemented": true,
       "scope": "pure record-constructor/decoder laws for eligible common-scope catalog-only outcomes and explicit optional-phase tags; not a state-machine or Go/JSON refinement proof"
+    },
+    "receipt_references": {
+      "model": "ReceiptReferences.tla",
+      "proof": "ReceiptReferencesProof.tla",
+      "theorem": "ReferenceProtocolSafety",
+      "proof_obligations": 42,
+      "proof_checked": true,
+      "finite_checks": [
+        {
+          "records": 1,
+          "distinct_states": 201
+        },
+        {
+          "records": 2,
+          "distinct_states": 40401
+        }
+      ],
+      "runtime_implemented": true,
+      "scope": "receipt-mediated retirement of already-expired metadata; receipt digest/source/index validity and current authority assumed; protects direct and legacy proof lifetimes and atomic reference removal; direct pre-receipt retirement is covered separately; no Go/SQL/provider refinement"
     }
   },
-  "evidence": "runs/catalog-pair-packing/results.json",
+  "evidence": "runs/receipt-references/results.json",
   "experimental_concurrency_implemented": true,
   "implementation_correspondence": "implementation.md"
 }
