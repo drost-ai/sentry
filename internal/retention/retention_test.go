@@ -61,6 +61,7 @@ type env struct {
 	seq         uint64
 	binding     store.ProducerBinding
 	epoch       string
+	paired      bool
 	protected   []string
 	journal     store.JournalLimits
 	wrapCatalog func(catalog.Backend) catalog.Backend
@@ -170,6 +171,9 @@ func (e *env) open() {
 	}
 	e.arch = &retention.Archive{Bucket: "archive", Prefix: inst + "/", Writer: e.writer, Deleter: e.deleter}
 	e.ret = retention.New(st, e.arch, nil)
+	if e.paired {
+		retention.EnableCatalogPairsForTest(e.ret)
+	}
 	// Full batches however slow the machine (the race detector): tests
 	// that count commits or steps rely on them, and the writer budget has
 	// its own test.

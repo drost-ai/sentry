@@ -309,3 +309,89 @@ func TestCatalogPairUpgradeKeepsIndividualHistory(t *testing.T) {
 		t.Fatalf("mixed upgrade lifecycle %+v", st)
 	}
 }
+
+func TestDefaultWriterKeepsIndividualOutcomesAndReadsExistingPairs(t *testing.T) {
+	e, ids := terminalFixture(t, 1, true)
+	e.paired = false
+	e.reopen()
+	if mode := e.ret.CatalogOutcomeEncoding(); mode != "individual" {
+		t.Fatalf("unqualified representation is the default: %s", mode)
+	}
+	for _, phase := range []string{retention.KindRaw, retention.KindDerived} {
+		if in, err := e.ret.GetIntent(phase, ids[0]); err != nil || in == nil {
+			t.Fatalf("existing pair unreadable: %+v %v", in, err)
+		}
+	}
+	id := e.commitInline("/default-writer", []byte("body"))
+	e.archiveAll()
+	e.advance(2 * time.Hour)
+	e.run()
+	settleAll(t, e)
+	if err := e.st.View(func(tx *store.Tx) error {
+		if tx.GetRaw("deletion_catalog_pairs", id) != nil {
+			t.Fatal("default writer emitted an experimental pair")
+		}
+		for _, phase := range []string{retention.KindRaw, retention.KindDerived} {
+			if tx.GetRaw("deletion_intent_of", phase+"\x00"+id) == nil {
+				t.Fatal("default individual outcome missing")
+			}
+		}
+		return retention.CheckMetadata(tx)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m := terminalService(t, e, terminalConfig())
+	metadataSteps(t, m, 8)
+	e.advance(181 * time.Second)
+	if st := metadataSteps(t, m, 16); st.CompactedOutcomes != 4 || st.Tombstones != 2 {
+		t.Fatalf("mixed default cleanup %+v", st)
+	}
+}
+
+func TestResourceHistoryDoesNotSpendRecordOutcomeBudget(t *testing.T) {
+	e, ids := terminalFixture(t, 16, true)
+	// These are completed archive-resource outcomes, not record outcomes. Their
+	// original object identities remain retained; this worker cannot compact them.
+	if err := e.st.Update(func(tx *store.Tx) error {
+		for i := 0; i < 600; i++ {
+			at := e.now().Add(-time.Hour)
+			in := retention.Intent{ID: contract.NewID("dl"), Kind: retention.KindSegment, Target: e.binding.Target, Subject: contract.NewID("sg"), State: contract.IntentDone, Policy: 1, CreatedAt: at, UpdatedAt: at}
+			key := "\x01finished\x00" + store.TimeKey(at) + "\x00" + in.ID
+			if err := tx.Put("deletion_intents", key, in); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m := terminalService(t, e, terminalConfig())
+	metadataSteps(t, m, 6)
+	e.advance(181 * time.Second)
+	// Both queues are due; force the legacy queue to run first. Its bounded
+	// resource scan must leave the record-effect budget available to the pair.
+	if err := e.st.Update(func(tx *store.Tx) error { return tx.Put("metadata_lifecycle", "paired_turn", false) }); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := m.Stats()
+	want := uint64(min(32, 2*(m.Scheduling().NextBatch/2)))
+	st, err := m.Step()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.ArchiveResources == before.ArchiveResources || st.CompactedOutcomes-before.CompactedOutcomes != want || st.DirectRetired-before.DirectRetired != want/2 {
+		t.Fatalf("resource scan crowded out paired work: before%+v after%+v", before, st)
+	}
+	if st.ArchiveResources-before.ArchiveResources > uint64(m.Scheduling().PreviousBatch) {
+		t.Fatal("unbounded resource scan")
+	}
+	remaining := 0
+	for _, id := range ids {
+		if terminalPresent(t, e, id) {
+			remaining++
+		}
+	}
+	if remaining != len(ids)-int(want/2) {
+		t.Fatal("record outcome budget did not match retained history")
+	}
+}

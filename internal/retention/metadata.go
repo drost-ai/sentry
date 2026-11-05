@@ -209,7 +209,7 @@ func (m *Metadata) Step() (MetadataStats, error) {
 					}
 					remaining := m.batch
 					for _, paired := range []bool{turn, !turn} {
-						prior, scanned := out.CompactedOutcomes, out.Scanned
+						prior, scanned, resources := out.CompactedOutcomes, out.Scanned, out.ArchiveResources
 						var err error
 						if paired {
 							err = m.compactCatalogPairs(tx, &out, remaining)
@@ -224,7 +224,10 @@ func (m *Metadata) Step() (MetadataStats, error) {
 						} else {
 							outcomeProgress = out.CompactedOutcomes > prior
 						}
-						remaining -= int(out.Scanned - scanned)
+						// Resource outcomes have their own bounded scan but this
+						// worker cannot retire them. They must not spend the shared
+						// record-outcome budget and crowd out the other queue.
+						remaining -= int((out.Scanned - scanned) - (out.ArchiveResources - resources))
 					}
 					if err := tx.Put(metadataState, "paired_turn", !turn); err != nil {
 						return err

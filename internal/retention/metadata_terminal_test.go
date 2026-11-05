@@ -36,6 +36,8 @@ func terminalService(t *testing.T, e *env, c retention.MetadataConfig) *retentio
 func terminalFixture(t *testing.T, n int, settle bool) (*env, []string) {
 	t.Helper()
 	e := newEnv(t)
+	e.paired = true
+	retention.EnableCatalogPairsForTest(e.ret)
 	ids := make([]string, 0, n)
 	for i := 0; i < n; i++ {
 		ids = append(ids, e.commitInline(fmt.Sprintf("/terminal/%d", i), []byte("body")))

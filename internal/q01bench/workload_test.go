@@ -780,6 +780,7 @@ func (b *bench) run(cs caseSpec) {
 		storeResult["writer_busy_share"] = (s1.WriterTime - s0.WriterTime).Seconds() / elapsed
 	}
 	res["store"] = storeResult
+	res["catalog_outcome_encoding"] = b.env.Platform.Retention.CatalogOutcomeEncoding()
 	res["retention_counters"] = map[string]any{"raw_expired": s1.Retention.RawExpired - s0.Retention.RawExpired, "derived_expired": s1.Retention.DerivedExpired - s0.Retention.DerivedExpired,
 		"intent_rows": s1.Retention.IntentRows - s0.Retention.IntentRows, "transactions": s1.Retention.Transactions - s0.Retention.Transactions,
 		"writer_time_s": (s1.Retention.WriterTime - s0.Retention.WriterTime).Seconds(), "max_hold_ms": s1.Retention.MaxHold.Milliseconds(), "batch_end": s1.Retention.Batch}

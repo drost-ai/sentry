@@ -133,14 +133,20 @@ type Faults struct {
 	BeforeDispatch func() error
 }
 
+// catalogPairWriteMode is a build-time qualification switch only. Default
+// releases keep individual outcomes until paired writes pass capacity gates.
+// Reading/compacting existing schema-9 pairs is always supported.
+var catalogPairWriteMode string
+
 // Service runs retention for one installation.
 type Service struct {
-	st       *store.Store
-	arch     *Archive
-	log      *slog.Logger
-	Interval time.Duration
-	Faults   *Faults
-	wake     func()
+	st           *store.Store
+	arch         *Archive
+	log          *slog.Logger
+	Interval     time.Duration
+	Faults       *Faults
+	wake         func()
+	catalogPairs bool
 
 	// Budget overrides WriterBudget (tests).
 	Budget time.Duration
@@ -241,7 +247,19 @@ func New(st *store.Store, arch *Archive, log *slog.Logger) *Service {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Service{st: st, arch: arch, log: log, Interval: defaultInterval}
+	if catalogPairWriteMode != "" && catalogPairWriteMode != "paired" {
+		panic("unsupported catalog outcome qualification mode")
+	}
+	return &Service{st: st, arch: arch, log: log, Interval: defaultInterval, catalogPairs: catalogPairWriteMode == "paired"}
+}
+
+// CatalogOutcomeEncoding reports the actual writer representation to diagnostic
+// qualification tooling. It changes no lookup/read compatibility.
+func (s *Service) CatalogOutcomeEncoding() string {
+	if s.catalogPairs {
+		return "paired"
+	}
+	return "individual"
 }
 
 // Scope is this installation's ownership scope.
@@ -1329,7 +1347,7 @@ func (s *Service) expireNow(tx *store.Tx, p *protections, pol *contract.Retentio
 	if err != nil {
 		return false, err
 	}
-	if derived != nil {
+	if derived != nil && s.catalogPairs {
 		if paired, err := putCatalogPair(tx, raw, derived); err != nil || paired {
 			return paired, err
 		}
