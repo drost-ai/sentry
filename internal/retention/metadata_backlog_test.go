@@ -10,6 +10,14 @@ import (
 )
 
 func TestMetadataOnlyAcceleratesCommittedProductiveBacklog(t *testing.T) {
+	for _, slow := range []bool{false, true} {
+		t.Run(fmt.Sprintf("slow_writer=%v", slow), func(t *testing.T) {
+			checkMetadataProductiveBacklog(t, slow)
+		})
+	}
+}
+
+func checkMetadataProductiveBacklog(t *testing.T, slow bool) {
 	e := newEnv(t)
 	const records = 160
 	for i := 0; i < records; i++ {
@@ -20,6 +28,13 @@ func TestMetadataOnlyAcceleratesCommittedProductiveBacklog(t *testing.T) {
 	e.advance(2 * time.Hour)
 	e.run()
 	m := metadataService(t, e, 60)
+	var hold func() error
+	if slow {
+		// Force the supported minimum batch regardless of machine load. This
+		// is injected writer occupancy, not a longer wait for completion.
+		hold = func() error { time.Sleep(55 * time.Millisecond); return nil }
+		m.BeforeCommit = hold
+	}
 	metadataSteps(t, m, 6) // index setup, inside the lookup horizon
 	e.advance(61 * time.Second)
 	// A full continuation containing unsettled rows is not productive.
@@ -58,9 +73,16 @@ func TestMetadataOnlyAcceleratesCommittedProductiveBacklog(t *testing.T) {
 	if after.CompactedOutcomes != before.CompactedOutcomes {
 		t.Fatal("aborted pass published compaction")
 	}
-	m.BeforeCommit = nil
+	m.BeforeCommit = hold
 	productive := false
-	for i := 0; i < 8; i++ {
+	// Each record has two outcomes. A pass may shrink to eight outcomes,
+	// and the existing cursor can require one wrap before a full drain.
+	// Eight passes incorrectly assumed a minimum of forty outcomes/pass.
+	const maxPasses = 2*(2*records/8) + 4
+	if slow && m.Scheduling().NextBatch != 8 {
+		t.Fatalf("slow-writer fixture did not reach the minimum: %+v", m.Scheduling())
+	}
+	for i := 0; i < maxPasses; i++ {
 		st, err = m.Step()
 		if err != nil {
 			t.Fatal(err)
