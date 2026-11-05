@@ -772,8 +772,9 @@ func (t *Tx) RecordDigestMAC(evidenceID string) (string, bool, error) {
 }
 
 // PrefetchArchiveState loads the record type and both projected-state formats
-// for one bounded chunk. It never reads a sealed record or body and stays in
-// the committing transaction's snapshot.
+// for one bounded chunk in the committing transaction's snapshot. It does not
+// decrypt payloads or fetch separately stored envelopes/bodies; legacy embedded
+// envelopes may still be present in the record metadata rows.
 func (t *Tx) PrefetchArchiveState(evidenceIDs []string) {
 	t.Prefetch(bucketRecords, evidenceIDs)
 	t.Prefetch(bucketObservations, evidenceIDs)
