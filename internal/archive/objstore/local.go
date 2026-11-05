@@ -34,6 +34,9 @@ type Local struct {
 	root string
 	role Role
 	mu   *sync.Mutex
+	// Per-instance deletion seams for deterministic filesystem fault tests.
+	deleteRemove func(string) error
+	deleteSync   func(string) error
 }
 
 // Role names the operations a store handle may perform.
@@ -439,8 +442,11 @@ func (l *Local) ListUploads(_ context.Context, prefix string) ([]Upload, error) 
 
 func (l *Local) find(key, versionID string) (localMeta, bool, error) {
 	vs, err := l.versions(key)
-	if err != nil || len(vs) == 0 {
+	if err != nil {
 		return localMeta{}, false, err
+	}
+	if len(vs) == 0 {
+		return localMeta{}, false, ErrNotFound
 	}
 	if versionID == "" {
 		m := vs[len(vs)-1]
@@ -527,15 +533,54 @@ func (l *Local) ListVersions(_ context.Context, prefix string) ([]Version, error
 	return out, nil
 }
 
+func (l *Local) removeDeletedPath(path string) error {
+	if l.deleteRemove != nil {
+		return l.deleteRemove(path)
+	}
+	return os.Remove(path)
+}
+func (l *Local) syncDeletedDirectory(path string) error {
+	if l.deleteSync != nil {
+		return l.deleteSync(path)
+	}
+	return durable.SyncDirs([]string{path})
+}
 func (l *Local) DeleteVersion(_ context.Context, key, versionID string) error {
 	if err := l.allow("delete", RoleDeleter); err != nil {
 		return err
 	}
+	if versionID == "" {
+		return errors.New("objstore: deletion needs an exact version")
+	}
 	unlock := l.lock()
 	defer unlock()
+	dir := l.keyDir(key)
 	m, _, err := l.find(key, versionID)
 	if errors.Is(err, ErrNotFound) {
-		return nil // deleting an absent version succeeds, as in S3
+		// An absent manifest with leftover bytes is not proof of an authorized
+		// deletion: its former retention lock is unknown. Keep those bytes and
+		// report the inconsistency instead of claiming successful erasure.
+		entries, err := os.ReadDir(dir)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		suffix := "-" + versionID + ".data"
+		for _, entry := range entries {
+			name := entry.Name()
+			if !strings.HasSuffix(name, suffix) {
+				continue
+			}
+			sequence, err := strconv.Atoi(strings.TrimSuffix(name, suffix))
+			if err == nil && sequence > 0 {
+				return errors.New("objstore: exact-version bytes remain without their metadata; deletion cannot be confirmed")
+			}
+		}
+		// The last attempt may have removed both files but failed its final
+		// directory sync. A retry must not acknowledge before that barrier.
+		return l.syncDeletedDirectory(dir)
 	}
 	if err != nil {
 		return err
@@ -543,12 +588,21 @@ func (l *Local) DeleteVersion(_ context.Context, key, versionID string) error {
 	if time.Now().Before(m.LockedUntil) {
 		return ErrLocked
 	}
-	base := filepath.Join(l.keyDir(key), fmt.Sprintf("%08d-%s", m.Seq, m.VersionID))
-	if err := os.Remove(base + ".meta"); err != nil && !errors.Is(err, os.ErrNotExist) {
+	base := filepath.Join(dir, fmt.Sprintf("%08d-%s", m.Seq, m.VersionID))
+	// Keep the manifest until the bytes are gone, so any error has a durable
+	// retry handle. A missing data file is an idempotent partial deletion.
+	if err := l.removeDeletedPath(base + ".data"); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	os.Remove(base + ".data")
-	return durable.SyncDirs([]string{l.keyDir(key)})
+	// A crash must not persist manifest removal before data removal. Sync the
+	// first unlink while its retry metadata is still present.
+	if err := l.syncDeletedDirectory(dir); err != nil {
+		return err
+	}
+	if err := l.removeDeletedPath(base + ".meta"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return l.syncDeletedDirectory(dir)
 }
 
 // Lock sets a retention lock on a version (tests of locked deletion).
