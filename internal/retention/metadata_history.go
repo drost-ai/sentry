@@ -162,9 +162,7 @@ func (m *Metadata) compactTombstones(tx *store.Tx, stats *MetadataStats) error {
 	if _, err := tx.Get(metadataState, "tombstone_scan", &scan); err != nil {
 		return err
 	}
-	if scan.Cut.IsZero() {
-		scan.Cut = m.st.Now().Add(-seconds(m.cfg.Tombstones.LookupSeconds))
-	}
+	scan.clampCut(m.st.Now().Add(-seconds(m.cfg.Tombstones.LookupSeconds)))
 	type item struct{ key, id, target string }
 	var rows []item
 	more := false
@@ -281,9 +279,7 @@ func (m *Metadata) expireReceipts(tx *store.Tx, stats *MetadataStats) error {
 	if _, err := tx.Get(metadataState, "receipt_scan", &scan); err != nil {
 		return err
 	}
-	if scan.Cut.IsZero() {
-		scan.Cut = m.st.Now().Add(-seconds(m.cfg.Outcomes.ReceiptRetainSeconds))
-	}
+	scan.clampCut(m.st.Now().Add(-seconds(m.cfg.Outcomes.ReceiptRetainSeconds)))
 	type item struct{ key, id string }
 	var rows []item
 	more := false

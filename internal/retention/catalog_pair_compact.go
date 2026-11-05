@@ -21,9 +21,7 @@ func (m *Metadata) compactCatalogPairs(tx *store.Tx, stats *MetadataStats, budge
 	if _, err := tx.Get(metadataState, "pair_scan", &scan); err != nil {
 		return err
 	}
-	if scan.Cut.IsZero() {
-		scan.Cut = m.st.Now().Add(-seconds(m.cfg.Outcomes.LookupSeconds))
-	}
+	scan.clampCut(m.st.Now().Add(-seconds(m.cfg.Outcomes.LookupSeconds)))
 	type row struct{ key, id string }
 	var rows []row
 	more := false

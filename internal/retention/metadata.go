@@ -444,6 +444,16 @@ type scanState struct {
 	Cut   time.Time `json:"cut"`
 }
 
+// clampCut keeps a resumed pass no more aggressive than the current settings.
+// A larger history horizon (or a backward clock step) moves the safe cutoff
+// earlier. Previously completed work stays completed; pending rows retain the
+// newly promised history. Shortening a horizon does not expand a pass mid-scan.
+func (s *scanState) clampCut(current time.Time) {
+	if s.Cut.IsZero() || s.Cut.After(current) {
+		s.Cut = current
+	}
+}
+
 func (m *Metadata) compactOutcomes(tx *store.Tx, stats *MetadataStats, budget int) error {
 	if budget <= 0 {
 		return nil
@@ -452,9 +462,7 @@ func (m *Metadata) compactOutcomes(tx *store.Tx, stats *MetadataStats, budget in
 	if _, err := tx.Get(metadataState, "outcome_scan", &scan); err != nil {
 		return err
 	}
-	if scan.Cut.IsZero() {
-		scan.Cut = m.st.Now().Add(-seconds(m.cfg.Outcomes.LookupSeconds))
-	}
+	scan.clampCut(m.st.Now().Add(-seconds(m.cfg.Outcomes.LookupSeconds)))
 	var rows []outcomeMember
 	more := false
 	if err := tx.ForEach(bucketIntents, completedPrefix, scan.After, func(k string, raw []byte) error {
