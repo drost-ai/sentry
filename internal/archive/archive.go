@@ -1137,57 +1137,63 @@ func (a *Archiver) commit(ctx context.Context, lease work.Lease, seg *Segment) e
 		if err := tx.Delete(bucketActive, cur.ID); err != nil {
 			return err
 		}
-		// One catalog round trip each for the rows every record touches,
-		// instead of one per row (PostgreSQL): a segment holds thousands.
-		tx.Prefetch(bucketCustody, cur.Entries)
-		tx.PrefetchObservations(cur.Entries)
-		work.Prefetch(tx, QueueCustody, cur.Entries)
-		for _, ev := range cur.Entries {
-			c, err := GetCustody(tx, ev)
-			if err != nil {
-				return err
-			}
-			if c == nil {
-				continue
-			}
-			transition := contract.CustodyCommitted
-			if c.State == contract.ArchiveOverdue || c.State == contract.ArchiveLost {
-				transition = contract.CustodyRecovered
-			}
-			if trace == nil {
-				trace = &SegmentTrace{SegmentID: cur.ID, Target: cur.Target, Class: cur.Class, PlaintextBytes: cur.Bytes, ObjectBytes: cur.Size, ManifestBytes: len(manifest),
-					Parts: len(cur.Parts), FirstQueuedAt: c.QueuedAt, LastQueuedAt: c.QueuedAt, CreatedAt: cur.CreatedAt, CommittedAt: now}
-				if cur.SealedAt != nil {
-					trace.SealedAt = *cur.SealedAt
-				}
-				if cur.UploadedAt != nil {
-					trace.UploadedAt = *cur.UploadedAt
-				}
-			}
-			trace.Records++
-			if c.QueuedAt.Before(trace.FirstQueuedAt) {
-				trace.FirstQueuedAt = c.QueuedAt
-			}
-			if c.QueuedAt.After(trace.LastQueuedAt) {
-				trace.LastQueuedAt = c.QueuedAt
-			}
-			if err := appendRevision(tx, c, contract.ArchiveCommitted, transition, cur.ID, ""); err != nil {
-				return err
-			}
-			c.VersionID, c.CommittedAt = cur.VersionID, &now
-			if err := putCustody(tx, c); err != nil {
-				return err
-			}
-			if it, err := work.Get(tx, QueueCustody, ev); err != nil {
-				return err
-			} else if it != nil {
-				if err := work.Complete(tx, *it); err != nil {
+		// Bound read-cache memory while keeping the whole segment's publication
+		// atomic. Resetting cached snapshot values preserves writes, counters,
+		// rollback state and locks; every chunk remains in this transaction.
+		const commitReadChunk = 256
+		for offset := 0; offset < len(cur.Entries); offset += commitReadChunk {
+			ids := cur.Entries[offset:min(offset+commitReadChunk, len(cur.Entries))]
+			tx.DiscardReadCache()
+			tx.Prefetch(bucketCustody, ids)
+			tx.PrefetchArchiveState(ids)
+			work.Prefetch(tx, QueueCustody, ids)
+			for _, ev := range ids {
+				c, err := GetCustody(tx, ev)
+				if err != nil {
 					return err
 				}
-			}
-			if a.cfg.EvictLocalAfter > 0 {
-				if err := work.Enqueue(tx, QueueEvict, work.LaneBulk, ev, now.Add(a.cfg.EvictLocalAfter), nil); err != nil {
+				if c == nil {
+					continue
+				}
+				transition := contract.CustodyCommitted
+				if c.State == contract.ArchiveOverdue || c.State == contract.ArchiveLost {
+					transition = contract.CustodyRecovered
+				}
+				if trace == nil {
+					trace = &SegmentTrace{SegmentID: cur.ID, Target: cur.Target, Class: cur.Class, PlaintextBytes: cur.Bytes, ObjectBytes: cur.Size, ManifestBytes: len(manifest),
+						Parts: len(cur.Parts), FirstQueuedAt: c.QueuedAt, LastQueuedAt: c.QueuedAt, CreatedAt: cur.CreatedAt, CommittedAt: now}
+					if cur.SealedAt != nil {
+						trace.SealedAt = *cur.SealedAt
+					}
+					if cur.UploadedAt != nil {
+						trace.UploadedAt = *cur.UploadedAt
+					}
+				}
+				trace.Records++
+				if c.QueuedAt.Before(trace.FirstQueuedAt) {
+					trace.FirstQueuedAt = c.QueuedAt
+				}
+				if c.QueuedAt.After(trace.LastQueuedAt) {
+					trace.LastQueuedAt = c.QueuedAt
+				}
+				if err := appendRevision(tx, c, contract.ArchiveCommitted, transition, cur.ID, ""); err != nil {
 					return err
+				}
+				c.VersionID, c.CommittedAt = cur.VersionID, &now
+				if err := putCustody(tx, c); err != nil {
+					return err
+				}
+				if it, err := work.Get(tx, QueueCustody, ev); err != nil {
+					return err
+				} else if it != nil {
+					if err := work.Complete(tx, *it); err != nil {
+						return err
+					}
+				}
+				if a.cfg.EvictLocalAfter > 0 {
+					if err := work.Enqueue(tx, QueueEvict, work.LaneBulk, ev, now.Add(a.cfg.EvictLocalAfter), nil); err != nil {
+						return err
+					}
 				}
 			}
 		}

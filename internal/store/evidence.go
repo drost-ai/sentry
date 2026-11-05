@@ -771,6 +771,15 @@ func (t *Tx) RecordDigestMAC(evidenceID string) (string, bool, error) {
 	return entry.DigestMAC, found, err
 }
 
+// PrefetchArchiveState loads the record type and both projected-state formats
+// for one bounded chunk. It never reads a sealed record or body and stays in
+// the committing transaction's snapshot.
+func (t *Tx) PrefetchArchiveState(evidenceIDs []string) {
+	t.Prefetch(bucketRecords, evidenceIDs)
+	t.Prefetch(bucketObservations, evidenceIDs)
+	t.Prefetch(bucketSensorObs, evidenceIDs)
+}
+
 // SetArchiveState updates a committed record's projected archive state
 // (an HTTP observation or, E05, a sensor observation).
 func (t *Tx) SetArchiveState(evidenceID, state string) error {
