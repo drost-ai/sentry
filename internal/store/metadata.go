@@ -214,6 +214,18 @@ func (t *Tx) BackfillMetadataIdentities(limit int) (scanned, changed uint64, err
 // completed-deletion provenance: both retained receipts, or the terminal intent
 // pair after all configured history horizons. No body or envelope is removed here.
 func (t *Tx) DropMetadataTombstone(id string) error {
+	if _, yes, err := t.RecordLifecycleReference(id); err != nil {
+		return err
+	} else if yes {
+		return errors.New("cohort member must retire through its checked group rewrite")
+	}
+	if err := t.checkMetadataTombstoneRetirement(id); err != nil {
+		return err
+	}
+	return t.Delete(bucketRecords, id)
+}
+
+func (t *Tx) checkMetadataTombstoneRetirement(id string) error {
 	rec, err := t.MetadataRecord(id)
 	if err != nil {
 		return err
@@ -239,7 +251,7 @@ func (t *Tx) DropMetadataTombstone(id string) error {
 	if t.GetRaw(bucketEnvelopes, id) != nil {
 		return errors.New("tombstone still has an envelope")
 	}
-	return t.Delete(bucketRecords, id)
+	return nil
 }
 
 // SettledAbsentAt finds a source's retained loss assertion without walking

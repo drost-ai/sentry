@@ -241,6 +241,11 @@ func (m *Metadata) Step() (MetadataStats, error) {
 						return err
 					}
 				}
+				cohortProgress, err := m.compactLifecycle(tx, &out, &rangeBudget)
+				if err != nil {
+					return err
+				}
+				productiveBacklog = productiveBacklog || cohortProgress
 				if m.cfg.Tombstones.LookupSeconds > 0 {
 					prior := out.Tombstones
 					if err := m.compactTombstones(tx, &out); err != nil {
@@ -441,6 +446,7 @@ func changeOutcomeRefs(tx *store.Tx, in *Intent, delta int) error {
 }
 
 type outcomeMember struct {
+	cohort bool
 	paired bool
 	key    string
 	in     Intent
@@ -752,7 +758,15 @@ func (m *Metadata) writeReceipts(tx *store.Tx, rows []outcomeMember, stats *Meta
 		for _, row := range rows[:n] {
 			alias := row.in.Kind + "\x00" + row.in.Subject
 			current := tx.GetRaw(bucketIntentOf, alias)
-			if row.paired {
+			if row.cohort {
+				actual, yes, err := readLifecycleIntent(tx, row.in.Kind, row.in.Subject, current)
+				if err != nil {
+					return err
+				}
+				if !yes || actual == nil || actual.ID != row.in.ID {
+					return errors.New("cohort outcome changed before receipt publication")
+				}
+			} else if row.paired {
 				if current != nil {
 					return errors.New("paired outcome already has an alias")
 				}
@@ -764,7 +778,7 @@ func (m *Metadata) writeReceipts(tx *store.Tx, rows []outcomeMember, stats *Meta
 					return err
 				}
 			}
-			if row.paired || string(current) == row.key {
+			if row.cohort || row.paired || string(current) == row.key {
 				if row.in.State == contract.IntentDone {
 					if err := tx.PutRaw(bucketIntentOf, alias, []byte(doneReferencePrefix+r.ReceiptID)); err != nil {
 						return err
@@ -777,7 +791,11 @@ func (m *Metadata) writeReceipts(tx *store.Tx, rows []outcomeMember, stats *Meta
 			if err := changeOutcomeRefs(tx, &row.in, -1); err != nil {
 				return err
 			}
-			if row.record.DerivedExpiredAt != nil && tx.GetRaw(outcomeRefs, row.in.Subject) == nil {
+			_, cohortRecord, err := tx.RecordLifecycleReference(row.in.Subject)
+			if err != nil {
+				return err
+			}
+			if !cohortRecord && row.record.DerivedExpiredAt != nil && tx.GetRaw(outcomeRefs, row.in.Subject) == nil {
 				if err := tx.PutRaw(tombstoneDue, store.TimeKey(*row.record.DerivedExpiredAt)+"\x00"+row.in.Subject, []byte(row.record.Target)); err != nil {
 					return err
 				}

@@ -81,7 +81,8 @@ const (
 // Version 9 fences writers that cannot read compact catalog deletion pairs.
 // Version 10 fences writers that cannot retire direct receipt references.
 // Version 11 fences writers that cannot resolve lifecycle-cohort record rows.
-const SchemaVersion = 11
+// Version 12 fences writers that do not understand per-phase cohort compaction.
+const SchemaVersion = 12
 
 // Options configure Open.
 type Options struct {
@@ -337,6 +338,8 @@ func (s *Store) initMeta() error {
 			s.recovery.UpgradedFrom = 9
 		case string(v) == "10":
 			s.recovery.UpgradedFrom = 10
+		case string(v) == "11":
+			s.recovery.UpgradedFrom = 11
 		case string(v) == fmt.Sprint(SchemaVersion):
 		default:
 			return fmt.Errorf("unsupported catalog schema version %s", v)

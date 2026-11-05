@@ -137,16 +137,18 @@ type Faults struct {
 // releases keep individual outcomes until paired writes pass capacity gates.
 // Reading/compacting existing schema-9 pairs is always supported.
 var catalogPairWriteMode string
+var lifecycleCohortWriteMode string
 
 // Service runs retention for one installation.
 type Service struct {
-	st           *store.Store
-	arch         *Archive
-	log          *slog.Logger
-	Interval     time.Duration
-	Faults       *Faults
-	wake         func()
-	catalogPairs bool
+	st             *store.Store
+	arch           *Archive
+	log            *slog.Logger
+	Interval       time.Duration
+	Faults         *Faults
+	wake           func()
+	catalogPairs   bool
+	catalogCohorts bool
 
 	// Budget overrides WriterBudget (tests).
 	Budget time.Duration
@@ -250,12 +252,21 @@ func New(st *store.Store, arch *Archive, log *slog.Logger) *Service {
 	if catalogPairWriteMode != "" && catalogPairWriteMode != "paired" {
 		panic("unsupported catalog outcome qualification mode")
 	}
-	return &Service{st: st, arch: arch, log: log, Interval: defaultInterval, catalogPairs: catalogPairWriteMode == "paired"}
+	if lifecycleCohortWriteMode != "" && lifecycleCohortWriteMode != "cohorts" {
+		panic("unsupported lifecycle cohort qualification mode")
+	}
+	if lifecycleCohortWriteMode != "" && catalogPairWriteMode != "" {
+		panic("conflicting lifecycle qualification modes")
+	}
+	return &Service{st: st, arch: arch, log: log, Interval: defaultInterval, catalogPairs: catalogPairWriteMode == "paired", catalogCohorts: lifecycleCohortWriteMode == "cohorts"}
 }
 
 // CatalogOutcomeEncoding reports the actual writer representation to diagnostic
 // qualification tooling. It changes no lookup/read compatibility.
 func (s *Service) CatalogOutcomeEncoding() string {
+	if s.catalogCohorts {
+		return "cohorts"
+	}
 	if s.catalogPairs {
 		return "paired"
 	}
@@ -663,6 +674,11 @@ func intentOf(tx *store.Tx, kind, subject string) (*Intent, error) {
 			return nil, err
 		}
 		return pair.intent(kind), nil
+	}
+	if kind == KindRaw || kind == KindDerived {
+		if in, yes, err := readLifecycleIntent(tx, kind, subject, id); yes || err != nil {
+			return in, err
+		}
 	}
 	if _, ref, err := parseDoneReference(id); err != nil {
 		return nil, err
@@ -1173,6 +1189,9 @@ func prefetchIntents(tx *store.Tx, kind string, subjects []string) {
 	var ids []string
 	for _, k := range keys {
 		if id := tx.GetRaw(bucketIntentOf, k); id != nil {
+			if _, cohort, _ := store.ParseLifecycleReference(id); cohort {
+				continue
+			}
 			if _, ref, _ := parseDoneReference(id); !ref {
 				ids = append(ids, string(id))
 			}
@@ -1217,6 +1236,9 @@ func (s *Service) planPhase(lease work.Lease, pol *contract.RetentionPolicy, pha
 			if err := s.planRecord(tx, p, pol, live, phase, id); err != nil {
 				return err
 			}
+		}
+		if err := s.packLifecycle(tx, ids); err != nil {
+			return err
 		}
 		last := keys[len(keys)-1]
 		if err := tx.PutRaw(bucketCursors, ck, []byte(last)); err != nil {

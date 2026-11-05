@@ -31,3 +31,5 @@ func CheckReceiptRangesForTest(tx *store.Tx, r contract.DeletionReceipt, budget 
 	}
 	return handled, budget, err
 }
+
+func EnableLifecycleCohortsForTest(s *Service) { s.catalogCohorts = true; s.catalogPairs = false }

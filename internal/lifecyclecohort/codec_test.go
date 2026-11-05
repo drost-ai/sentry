@@ -163,7 +163,7 @@ func TestRejectsMalformedFramesEvenWithMatchingContentDigest(t *testing.T) {
 		"truncated":                testFrame(rawFixture(s, []Member{one})),
 		"expansion-bound":          testFrame(bytes.Repeat([]byte("a"), MaxDecoded+1)),
 	}
-	cases["unknown-version"][7] = 2
+	cases["unknown-version"][7] = 3
 	binary.BigEndian.PutUint32(cases["short-declared-length"][8:12], 1)
 	binary.BigEndian.PutUint32(cases["oversize-declared-length"][8:12], MaxDecoded+1)
 	binary.BigEndian.PutUint32(cases["expansion-bound"][8:12], MaxDecoded)
@@ -220,5 +220,55 @@ func TestFrameReaderLeavesTrailingBytesVisible(t *testing.T) {
 	z.Close()
 	if r.Len() != 3 {
 		t.Fatalf("flate consumed trailing bytes: %d", r.Len())
+	}
+}
+
+func TestPhaseCompactionHasAnExplicitVersionAndDropsExactFields(t *testing.T) {
+	s := sampleSource()
+	m := sampleMember(1)
+	oldID, old, _, err := Encode(s, []Member{m})
+	if err != nil || old[7] != 1 {
+		t.Fatal("full facts changed version", err)
+	}
+	partial := m
+	partial.RawID = ""
+	partial.RawOutcome = nil
+	id, b, refs, err := Encode(s, []Member{partial})
+	if err != nil || b[7] != 2 {
+		t.Fatal("partial facts not versioned", err)
+	}
+	c, err := Decode(id, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.Resolve(refs[0])
+	if err != nil || !reflect.DeepEqual(got, partial) {
+		t.Fatal("partial phase changed retained facts", err)
+	}
+	// Relabelling a partial frame as the old version is not a legacy fallback.
+	b[7] = 1
+	if _, err := Decode(digest(b), b); !errors.Is(err, ErrInvalid) {
+		t.Fatal("v1 accepted absent outcome")
+	}
+	if _, err := Decode(oldID, old); err != nil {
+		t.Fatal("old complete frame no longer reads", err)
+	}
+	partial.DerivedID = ""
+	partial.DerivedOutcome = nil
+	id, b, refs, err = Encode(s, []Member{partial})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err = Decode(id, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = c.Resolve(refs[0])
+	if err != nil || len(got.RawOutcome) != 0 || len(got.DerivedOutcome) != 0 || !bytes.Equal(got.Record, m.Record) {
+		t.Fatal("record-only cohort changed facts", err)
+	}
+	partial.Record = nil
+	if _, _, _, err := Encode(s, []Member{partial}); !errors.Is(err, ErrInvalid) {
+		t.Fatal("member without a record accepted")
 	}
 }

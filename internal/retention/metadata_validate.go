@@ -116,6 +116,10 @@ func ValidateMetadata(tx *store.Tx, limit int) ([]store.Problem, error) {
 	if err != nil || len(out) >= limit {
 		return out, err
 	}
+	err = validateLifecycle(tx, add)
+	if err != nil || len(out) >= limit {
+		return out, err
+	}
 	err = validateDoneReferences(tx, add)
 	return out, err
 }

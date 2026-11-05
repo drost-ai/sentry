@@ -114,7 +114,11 @@ func digest(b []byte) string {
 	return "lc1_" + hex.EncodeToString(h.Sum(nil))
 }
 
-func validateMembers(members []Member) error {
+// A record always remains while a member exists. Version 2 permits an
+// individual outcome to be absent after its phase has moved to an exact
+// receipt. Both its bytes and original ID disappear together; empty fields
+// never mean an unfinished or failed deletion.
+func validateMembers(members []Member, partial bool) error {
 	if len(members) == 0 || len(members) > MaxMembers {
 		return fmt.Errorf("%w: member count", ErrInvalid)
 	}
@@ -123,16 +127,20 @@ func validateMembers(members []Member) error {
 		if m.Sequence == 0 || i > 0 && m.Sequence <= members[i-1].Sequence {
 			return fmt.Errorf("%w: sequence order", ErrInvalid)
 		}
-		for _, id := range []string{m.RawID, m.DerivedID} {
-			if !contract.ValidID("dl", id) || ids[id] {
-				return fmt.Errorf("%w: outcome identity", ErrInvalid)
-			}
-			ids[id] = true
+		if len(m.Record) == 0 || len(m.Record) > MaxDecoded {
+			return fmt.Errorf("%w: record fact size", ErrInvalid)
 		}
-		for _, b := range [][]byte{m.Record, m.RawOutcome, m.DerivedOutcome} {
-			if len(b) == 0 || len(b) > MaxDecoded {
-				return fmt.Errorf("%w: fact size", ErrInvalid)
+		for _, phase := range []struct {
+			id   string
+			body []byte
+		}{{m.RawID, m.RawOutcome}, {m.DerivedID, m.DerivedOutcome}} {
+			if phase.id == "" && len(phase.body) == 0 && partial {
+				continue
 			}
+			if !contract.ValidID("dl", phase.id) || ids[phase.id] || len(phase.body) == 0 || len(phase.body) > MaxDecoded {
+				return fmt.Errorf("%w: outcome identity or facts", ErrInvalid)
+			}
+			ids[phase.id] = true
 		}
 	}
 	return nil
@@ -152,7 +160,7 @@ func Encode(source Source, members []Member) (string, []byte, []Reference, error
 	}
 	ordered := append([]Member(nil), members...)
 	sort.Slice(ordered, func(i, j int) bool { return ordered[i].Sequence < ordered[j].Sequence })
-	if err := validateMembers(ordered); err != nil {
+	if err := validateMembers(ordered, true); err != nil {
 		return invalid(err)
 	}
 	raw := make([]byte, 0, 4096)
@@ -198,6 +206,12 @@ func Encode(source Source, members []Member) (string, []byte, []Reference, error
 	}
 	encoded := append([]byte(nil), magic[:]...)
 	encoded[6] = mode
+	for _, m := range ordered {
+		if m.RawID == "" || m.DerivedID == "" {
+			encoded[7] = 2
+			break
+		}
+	}
 	encoded = binary.BigEndian.AppendUint32(encoded, uint32(len(raw)))
 	encoded = append(encoded, payload...)
 	if len(encoded) > MaxEncoded {
@@ -219,7 +233,7 @@ func Decode(expectedID string, encoded []byte) (*Cohort, error) {
 	if len(encoded) < headerSize || len(encoded) > MaxEncoded {
 		return invalid("encoded size")
 	}
-	if !bytes.Equal(encoded[:6], magic[:6]) || encoded[7] != magic[7] || encoded[6] > 1 {
+	if !bytes.Equal(encoded[:6], magic[:6]) || (encoded[7] != 1 && encoded[7] != 2) || encoded[6] > 1 {
 		return invalid("version")
 	}
 	if digest(encoded) != expectedID {
@@ -260,6 +274,12 @@ func Decode(expectedID string, encoded []byte) (*Cohort, error) {
 		m.Record = d.blob()
 		m.RawOutcome = d.blob()
 		m.DerivedOutcome = d.blob()
+		if len(m.RawOutcome) == 0 {
+			m.RawOutcome = nil
+		}
+		if len(m.DerivedOutcome) == 0 {
+			m.DerivedOutcome = nil
+		}
 		if d.err != nil {
 			return invalid("member framing")
 		}
@@ -268,7 +288,7 @@ func Decode(expectedID string, encoded []byte) (*Cohort, error) {
 	if d.off != len(d.b) {
 		return invalid("trailing facts")
 	}
-	if err := validateMembers(members); err != nil {
+	if err := validateMembers(members, encoded[7] == 2); err != nil {
 		return nil, err
 	}
 	return &Cohort{id: expectedID, source: source, members: members}, nil

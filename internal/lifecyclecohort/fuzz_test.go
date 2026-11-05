@@ -9,6 +9,11 @@ import (
 func FuzzDecode(f *testing.F) {
 	_, valid, _, _ := Encode(sampleSource(), []Member{sampleMember(1), sampleMember(99)})
 	f.Add(valid)
+	partial := sampleMember(1)
+	partial.RawID = ""
+	partial.RawOutcome = nil
+	_, partialFrame, _, _ := Encode(sampleSource(), []Member{partial})
+	f.Add(partialFrame)
 	f.Add([]byte("invalid"))
 	f.Fuzz(func(t *testing.T, b []byte) {
 		if len(b) > MaxEncoded+1 {

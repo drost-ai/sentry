@@ -158,6 +158,14 @@ func (r *Repository) Publish(ctx context.Context, source Source, members []Membe
 	if claim == nil || source.Installation != r.installation {
 		return "", ErrInvalid
 	}
+	// This isolated repository implements complete-pair publication only.
+	// Version-2 phase transitions belong to the production retention adapter.
+	for _, m := range members {
+		if m.RawID == "" || m.DerivedID == "" {
+			return "", ErrInvalid
+		}
+	}
+
 	id, encoded, refs, err := Encode(source, members)
 	if err != nil {
 		return "", err
