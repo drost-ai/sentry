@@ -38,7 +38,7 @@ type declaration struct {
 func main() {
 	out := flag.String("out", "", "output path (stdout if empty)")
 	flag.Parse()
-	dirs := []string{"internal/contract", "internal/store", "internal/archive", "internal/sensors", "internal/features", "internal/retention", "internal/work", "internal/preserve", "internal/keys", "internal/action", "internal/detect", "internal/auth"}
+	dirs := []string{"internal/contract", "internal/store", "internal/archive", "internal/sensors", "internal/features", "internal/retention", "internal/work", "internal/preserve", "internal/keys", "internal/action", "internal/detect", "internal/auth", "internal/assessments"}
 	roots := map[string]bool{"store.recordEntry": true, "store.blobMeta": true, "store.stagedBlob": true, "archive.Custody": true, "archive.Segment": true, "archive.Manifest": true, "archive.ManifestEntry": true, "features.handleEntry": true, "sensors.planeState": true, "retention.Intent": true, "work.Item": true, "work.Lease": true, "archive.recordItem": true, "archive.indexedCursor": true, "archive.indexedSweep": true}
 	for _, name := range []string{
 		"archive.PartInfo", "archive.SkippedRecord", "archive.ManifestPart",
@@ -46,6 +46,7 @@ func main() {
 		"store.sharedFileFacts", "store.sharedEnvelopeLocation", "store.sharedFileRow", "store.SharedPayloadStatus",
 		"action.actionRecord", "action.policyHead", "action.setState", "action.setSnapshot", "action.snapshotPolicy", "action.targetFlags", "action.storedPreview", "action.idemEntry", "action.executorInstance",
 		"detect.signalState", "detect.incidentState", "detect.failure", "detect.sourceState", "auth.principalRecord",
+		"assessments.IdemEntry", "assessments.stored", "assessments.content",
 	} {
 		roots[name] = true
 	}
