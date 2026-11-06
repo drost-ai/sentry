@@ -42,6 +42,7 @@ const inst = "arch-test"
 
 // env is a store with an archiver over a chosen object store.
 type env struct {
+	shared   bool
 	t        *testing.T
 	dir      string
 	keyFile  string
@@ -158,7 +159,7 @@ func (e *env) open() {
 		}
 		db = b
 	}
-	st, err := store.Open(store.Options{Dir: e.dir, KeyFile: e.keyFile, Installation: inst, Catalog: db, Clock: e.now})
+	st, err := store.Open(store.Options{ExperimentalSharedPayloads: e.shared, Dir: e.dir, KeyFile: e.keyFile, Installation: inst, Catalog: db, Clock: e.now})
 	if err != nil {
 		e.t.Fatal(err)
 	}

@@ -177,3 +177,7 @@ This does not establish a capacity tier or a whole-catalog history bound. The
 same-source off/on Linux screen is next. Repeated/control, sustained fresh/aged,
 protected-growth and physical footprint evidence, actual pending14 creation and
 upgrade, whole consumer/lifetime audit and provider qualification remain open.
+
+## Actual predecessor pending-work upgrade
+
+The [normal and race checks](qualification/concurrency-runs/shared-payloads/actual-pending-upgrade/result.json) create real schema-13 and schema-14 bbolt catalogs using the pinned older source. The schema-14 case publishes new shared data after upgrade, restarts with shared admission disabled, and archives and reads both the old pending record and new shared record with exact bodies. This is local format/recovery evidence; PostgreSQL migration and capacity are separate scopes.

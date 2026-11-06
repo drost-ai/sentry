@@ -99,16 +99,22 @@ func TestIndexedCatalogRefusesActualSchema13Writer(t *testing.T) {
 }
 
 func TestActualSchema13PendingStateUpgradesToMixedIndexedAdmission(t *testing.T) {
-	tool := os.Getenv("SENTRY_SCHEMA13_CREATE_PROBE")
+	actualPendingUpgrade(t, 13, os.Getenv("SENTRY_SCHEMA13_CREATE_PROBE"), false)
+}
+func TestActualSchema14PendingStateUpgradesToSharedAndIndexedAdmission(t *testing.T) {
+	actualPendingUpgrade(t, 14, os.Getenv("SENTRY_SCHEMA14_CREATE_PROBE"), true)
+}
+
+func actualPendingUpgrade(t *testing.T, version int, tool string, shared bool) {
 	if tool == "" {
-		t.Skip("requires actual schema13 state creator")
+		t.Skip("requires actual predecessor state creator")
 	}
 	e := newEnv(t, "local", archive.Config{SegmentMaxAge: time.Minute})
 	if err := e.st.Close(); err != nil {
 		t.Fatal(err)
 	}
-	sourceDir := filepath.Join(t.TempDir(), "old13-source")
-	archiveDir := filepath.Join(t.TempDir(), "old13-archive")
+	sourceDir := filepath.Join(t.TempDir(), fmt.Sprintf("old%d-source", version))
+	archiveDir := filepath.Join(t.TempDir(), fmt.Sprintf("old%d-archive", version))
 	raw, err := json.Marshal(struct {
 		Dir, KeyFile, Installation, RingDir, ArchiveDir string
 		At                                              time.Time
@@ -128,12 +134,13 @@ func TestActualSchema13PendingStateUpgradesToMixedIndexedAdmission(t *testing.T)
 		EvidenceID string
 		Schema     int
 	}
-	if err := json.Unmarshal(output, &created); err != nil || created.Schema != 13 || created.EvidenceID == "" {
+	if err := json.Unmarshal(output, &created); err != nil || created.Schema != version || created.EvidenceID == "" {
 		t.Fatalf("not an actual old catalog: %s %v", output, err)
 	}
 	e.dir = sourceDir
 	e.dsn = ""
 	e.seq = 1
+	e.shared = shared
 	e.cfg.IndexedWork = true
 	e.cfg.StagingDir = filepath.Join(sourceDir, "archive-staging")
 	e.writer, err = objstore.OpenLocal(archiveDir, inst, objstore.RoleWriter)
@@ -161,11 +168,24 @@ func TestActualSchema13PendingStateUpgradesToMixedIndexedAdmission(t *testing.T)
 		t.Fatal("old pending work was not retained")
 	}
 	body := []byte("new indexed after actual upgrade")
-	fresh := e.commit("/after-real13-upgrade", body)
+	fresh := e.commit(fmt.Sprintf("/after-real%d-upgrade", version), body)
 	if e.item(archive.QueueRecords, fresh) != nil {
 		t.Fatal("new data did not use indexed admission")
 	}
+	if shared {
+		status, err := e.st.SharedPayloadStatus()
+		if err != nil || !status.Admission || status.FilesPublished == 0 {
+			t.Fatalf("new data did not publish shared payloads: %+v %v", status, err)
+		}
+		// Disabling admission must still recover both actual old pending work
+		// and shared members published before this restart.
+		if err := e.st.Close(); err != nil {
+			t.Fatal(err)
+		}
+		e.shared = false
+		e.open()
+	}
 	e.archiveAll()
-	e.checkCommitted(created.EvidenceID, []byte("actual schema13 pending evidence"))
+	e.checkCommitted(created.EvidenceID, []byte(fmt.Sprintf("actual schema%d pending evidence", version)))
 	e.checkCommitted(fresh, body)
 }
