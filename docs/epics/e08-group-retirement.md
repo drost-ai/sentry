@@ -37,3 +37,9 @@ Journal replay retains its global ordered sequence and same-commit state/event p
 5. Repeated comparisons/control, >=30minutes and two configured history cycles, fresh AND aged working set larger than memory, overload/bursts/restart/restore and protected exceptions. Failed or incomplete observers are not capacity passes. Native/EKS/provider/legal/release qualifications remain separate.
 
 Privacy repairs from DA-01/02/03 are independent correctness work, with their own tests and no throughput claim. Final acceptance maps every gate to committed source and evidence. A prototype, a fast call hiding per-row work, or reduced key count is insufficient.
+
+## Implementation checkpoints
+
+- `291434d`: native storage/overlay foundation and initial N/10N primitive gate. This does not qualify the complete lifecycle.
+- Grouped sensor admission, independent protection owners, raw/derived retirement, archive segment summaries and snapshot verification are under implementation. The wider race suites and native/aged/throughput gates remain required.
+- [Group model](../../formal/groups/README.md): bounded model, negative controls and selected proof obligations passed; no full Go/SQL refinement or deadline theorem is claimed.
