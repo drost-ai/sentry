@@ -492,3 +492,38 @@ The existing 126 checks and 861 discharged obligations are scoped model evidence
 no additional theorem or whole-program refinement claim follows from telemetry.
 Real serialization retry, rollback, privacy and window-fencing tests validate the
 observer separately from the protocol models.
+
+
+## Current queued-work snapshots
+
+The storage consumer audit exposed a production input-fencing gap. A work
+item's queue/key identifies a location, while its ID identifies a particular
+job. A previous handler could complete, delay or attach failure to a replacement
+at that location. An old initial custody timer could therefore consume a fresh
+remote-copy check. Both catalogs reproduce the failure.
+
+`work.CheckItem` compares the current ID, queue/key, lane, due time, retry count
+and payload with the captured input. Complete/Retry/Defer propagate
+`ErrItemChanged` from inside the transaction, so preexisting stale consequences
+also roll back. Custody reconciliation checks its original captured item before
+using the current item to complete or defer work. The runner rereads changed
+work; lease loss remains higher priority. Absence retains the existing idempotent
+completion behavior. Handlers still require their current-domain guards and
+lease check; the helper does not authorize external effects.
+
+The conditional argument is transactional: mismatched input aborts before a
+successful mutation; a competing update after the snapshot conflicts with the
+row mutation under SERIALIZABLE, and the retried callback checks again. A real
+three-writer PostgreSQL test forces this ordering and verifies both the fresh
+payload and the absence of the old consequence. Identical coalesced requests
+retain their behavior. This is a keyed state-work queue, not a journal of every
+enqueue: equal current input is equivalent work. Applications needing stronger
+semantic versions must carry/check them in authoritative domain state or payload.
+
+No new stored field or schema transition is introduced. Existing worker/process
+fences, source/authority checks, custody and journal atomicity are not replaced.
+The five unsafe field/handler variants reproduce their regression assertions.
+This is implementation and conditional data-refinement evidence; there is no new
+TLA+/TLAPS theorem or whole-Go proof. Existing scoped model/proof results remain
+separate, and future indexed-work representation requires its own conformance
+and failure qualification.

@@ -1065,3 +1065,66 @@ store, diagnostic and benchmark packages pass with PostgreSQL required under
 three-writer race checking. The last fixture-only change adds the transient
 archive namespaces; its full package race and public-loop checks are separate
 from the earlier frozen normal run. No performance gain is claimed here.
+
+
+## 23. Full-workload namespace audit and selected structural reduction
+
+The [sealed full-rate audit](qualification/concurrency-runs/namespace-cost-screen.json)
+completed on the dedicated host at `cb07b56`: all 22 seal entries verified,
+namespace coverage complete, all 30,000 HTTP and 228,158 sensor items accounted.
+HTTP actual durable p95 was 492.3 ms; complete raw/derived expiry was 519.3/s
+against 860.5/s becoming eligible. Metadata retirement was 401.2/s and writer
+occupancy 98.54%. Capacity remains unqualified.
+
+The audit observed 12,182,000 logical mutations. `work_items` and `work_due`
+accounted for 2,075,479 (17.04%). Ingestion wrote 516,298 entries to each for
+258,149 record commits: one archival job and one initial custody timer per
+record. The archival target/class/bytes already live in custody; its queued time
+and pending status already live in the pending index. These are duplicate work
+representations, not extra captured evidence. Physical cost is not inferred
+from a mutation count, and underperforming cleanup is not a steady-state budget.
+
+Select **indexed custody as the source of pending archival and initial-overdue
+work** for the next bounded production candidate. It must replace common
+per-record dispatcher/timer copies, not hide them in another per-record outbox.
+Keep explicit fault checks, loss recovery and eviction work where they carry
+new information. The domain's leases, current custody and tombstone checks,
+bounded scans and crash rediscovery must still authorize every consequence.
+A lost wakeup or a concurrent enqueue must not lose work. Existing work and
+incomplete segments must remain recoverable across restart and upgrade. Public
+record receipts, global journal visibility, full bytes and assurance history
+remain unchanged. No reduction in retention horizons or lookup semantics is
+approved by this decision. Source indexing and compatibility require explicit
+qualification before enabling the candidate by default.
+
+Retry state is a genuine exception, not duplicate scheduling data. `sealDue`
+uses a job's `CreatedAt` to enforce maximum batch age; `DueAt`, `Attempts` and
+`LastError` support scheduling, backoff and failure visibility. After a skipped
+record is re-enqueued, its job age can differ from custody's original queued
+age. Preserve sparse retry jobs or an equivalent durable exception representation;
+do not derive their timing from the original pending key. Explicit local/remote
+fault payloads also carry new information and cannot be discarded as initial
+timer copies. The work ID is needed to distinguish replacement jobs with equal
+keys and payloads, as the new negative control demonstrates.
+
+A related field audit found that work identity is necessary for correctness:
+the current helpers could consume a replacement under the same queue/key. Both
+catalogs reproduce stale complete/retry/defer and an old custody timer consuming
+a new remote check. Correct that boundary before compacting work. The proposed
+fix uses the existing identity and scheduling/payload snapshot, with transaction
+rollback on change; it adds no new stored field. Shared immutable-byte storage
+and finite resource/history lifetimes remain separate unfinished obligations.
+
+
+[Work snapshot qualification](qualification/concurrency-runs/work-snapshot-checks.json)
+records the original assertion failures on both catalogs, the full normal suite,
+seven affected PostgreSQL/three-writer race packages and five deliberately unsafe
+variants. A real concurrent PostgreSQL update forces serialization retry before
+the stale input is rejected and its consequence rolled back. The correction is
+committed separately as `de34114`; no capacity gain is attributed to it.
+
+
+The [indexed archive-work implementation contract](indexed-archive-work.md)
+fixes the next candidate's production scope, legacy/sparse exception handling,
+control-role independence, old-writer fencing and qualification gates. It is a
+selected design, not an implemented or accepted scheduler.
