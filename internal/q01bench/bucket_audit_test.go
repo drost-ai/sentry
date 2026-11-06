@@ -12,6 +12,7 @@ import (
 // namespaces absent from its post-drain snapshot. Any omission is counted and
 // makes the scope incomplete; unknown labels are not emitted.
 var auditNamespaces = []string{
+	"evidence_groups", "evidence_group_open", "evidence_group_sealing", "evidence_group_due", "evidence_group_config", "evidence_group_exceptions", "evidence_group_protected_ids", "evidence_group_protected_usage", "evidence_group_archive_segments", "journal_groups", "journal_group_sealing",
 	"action_migrations", "archive_meta", "archive_segments", "audit", "checkpoints", "custody",
 	"archive_active", "custody_pending", "custody_exceptions",
 	"deletion_counts", "deletion_intent_of", "deletion_intents", "deletion_receipt_expiry", "deletion_receipt_ranges", "deletion_receipts",
