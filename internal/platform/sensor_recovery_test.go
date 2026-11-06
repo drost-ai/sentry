@@ -9,6 +9,7 @@ import (
 	"github.com/drost-ai/sentry/internal/apiclient"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/platform"
+	"github.com/drost-ai/sentry/internal/store"
 	"github.com/drost-ai/sentry/internal/testenv"
 )
 
@@ -20,7 +21,17 @@ import (
 // and coverage marks the loss. Runs on the configured catalog backend
 // (SENTRY_TEST_CATALOG=postgresql for PostgreSQL).
 func TestSensorEvidenceThroughBackupAndRestore(t *testing.T) {
-	env := testenv.Start(t, testenv.Options{Archive: "none", NoGateway: true})
+	sensorEvidenceThroughBackupAndRestore(t, false)
+}
+func TestGroupedSensorEvidenceThroughBackupAndRestore(t *testing.T) {
+	sensorEvidenceThroughBackupAndRestore(t, true)
+}
+func sensorEvidenceThroughBackupAndRestore(t *testing.T, grouped bool) {
+	opts := testenv.Options{Archive: "none", NoGateway: true}
+	if grouped {
+		opts.GroupRetention = &store.GroupRetention{BucketSeconds: 1, RawSeconds: 60, DerivedSeconds: 60, JournalSeconds: 10, HistorySeconds: 10, Slots: 256, MaxRecords: 1000, MaxSources: 8, MaxProtectedRecords: 128, MaxProtectedBytes: 16 << 20}
+	}
+	env := testenv.Start(t, opts)
 	ctx := context.Background()
 	const node = "2e98199c-4708-415c-bb8f-fd7322eb5a14"
 	cluster := contract.ClusterIncarnation(strings.Repeat("c", 64), "9d2643e6-2801-41b6-815c-f53dc14edde8")

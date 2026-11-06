@@ -49,7 +49,13 @@ func Inspect(ctx context.Context, b catalog.Backend, blobDir string) (Inventory,
 			}); err != nil {
 				return err
 			}
-			inv.Buckets[bucket] = n
+			logicalBucket := bucket
+			if _, name, alias := catalog.ParseGroupBucket(bucket); alias {
+				logicalBucket = name
+			} else if bucket == catalog.GroupRegistryBucket {
+				logicalBucket = "__catalog_groups"
+			}
+			inv.Buckets[logicalBucket] += n
 			c, err := tx.Counter(bucket)
 			if err != nil {
 				return err

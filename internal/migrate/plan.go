@@ -109,6 +109,20 @@ type Destination struct {
 // Wipe deletes every entry and counter of a backend (an aborted copy).
 func Wipe(ctx context.Context, b catalog.Backend) error {
 	return b.Update(ctx, func(tx catalog.Tx) error {
+		if g, ok := tx.(catalog.GroupTx); ok {
+			groups, err := g.Groups(true)
+			if err != nil {
+				return err
+			}
+			for _, state := range groups {
+				if err := g.RetireGroup(state.ID); err != nil {
+					return err
+				}
+				if err := g.PhysicalDropGroup(state.ID); err != nil {
+					return err
+				}
+			}
+		}
 		buckets, err := catalog.ListBuckets(tx)
 		if err != nil {
 			return err

@@ -869,7 +869,18 @@ func (t *ptx) WriteBatch(w catalog.Batch) error {
 	if len(w.PutBuckets) != len(w.PutKeys) || len(w.PutKeys) != len(w.PutValues) || len(w.DeleteBuckets) != len(w.DeleteKeys) || len(w.CounterBuckets) != len(w.CounterValues) {
 		return errors.New("invalid catalog batch")
 	}
-	flat := catalog.Batch{CounterBuckets: w.CounterBuckets, CounterValues: w.CounterValues}
+	flat := catalog.Batch{}
+	for i, b := range w.CounterBuckets {
+		_, _, alias := catalog.ParseGroupBucket(b)
+		if b == catalog.GroupRegistryBucket || alias {
+			if w.CounterValues[i] != 0 {
+				return errors.New("group export has no counters")
+			}
+			continue
+		}
+		flat.CounterBuckets = append(flat.CounterBuckets, b)
+		flat.CounterValues = append(flat.CounterValues, w.CounterValues[i])
+	}
 	for i, b := range w.PutBuckets {
 		handled, err := catalog.ExportGroupPut(t, b, w.PutKeys[i], w.PutValues[i])
 		if err != nil {
@@ -1042,6 +1053,12 @@ func (t *ptx) Scan(bucket string, o catalog.ScanOptions, fn func(k, v []byte) er
 }
 
 func (t *ptx) Counter(bucket string) (uint64, error) {
+	if bucket == catalog.GroupRegistryBucket {
+		return 0, nil
+	}
+	if _, _, ok := catalog.ParseGroupBucket(bucket); ok {
+		return 0, nil
+	}
 	var v int64
 	err := t.tx.QueryRow(t.ctx, "SELECT "+t.b.quoted+".counter_value($1)", bucket).Scan(&v)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1056,6 +1073,18 @@ func (t *ptx) Counter(bucket string) (uint64, error) {
 func (t *ptx) SetCounter(bucket string, value uint64) error {
 	if !t.writable {
 		return catalog.ErrReadOnly
+	}
+	if bucket == catalog.GroupRegistryBucket {
+		if value != 0 {
+			return errors.New("group export has no counters")
+		}
+		return nil
+	}
+	if _, _, ok := catalog.ParseGroupBucket(bucket); ok {
+		if value != 0 {
+			return errors.New("group export has no counters")
+		}
+		return nil
 	}
 	_, err := t.tx.Exec(t.ctx, "INSERT INTO "+t.b.quoted+".catalog_counters (bucket, value) VALUES ($1, $2) ON CONFLICT (bucket) DO UPDATE SET value = excluded.value", bucket, int64(value))
 	if err != nil {

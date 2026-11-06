@@ -288,6 +288,12 @@ func step(c *bbolt.Cursor, reverse bool) ([]byte, []byte) {
 }
 
 func (t *tx) Counter(bucket string) (uint64, error) {
+	if bucket == catalog.GroupRegistryBucket {
+		return 0, nil
+	}
+	if _, _, ok := catalog.ParseGroupBucket(bucket); ok {
+		return 0, nil
+	}
 	cb := t.tx.Bucket([]byte(counterBucket))
 	if cb != nil {
 		if v := cb.Get([]byte(bucket)); len(v) == 8 {
@@ -301,6 +307,16 @@ func (t *tx) Counter(bucket string) (uint64, error) {
 }
 
 func (t *tx) SetCounter(bucket string, value uint64) error {
+	if !t.Writable() {
+		return catalog.ErrReadOnly
+	}
+	_, _, alias := catalog.ParseGroupBucket(bucket)
+	if bucket == catalog.GroupRegistryBucket || alias {
+		if value != 0 {
+			return errors.New("group export has no counters")
+		}
+		return nil
+	}
 	cb, err := t.bucket(counterBucket, true)
 	if err != nil {
 		return err
