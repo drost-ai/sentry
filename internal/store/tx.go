@@ -21,6 +21,9 @@ import (
 // transaction fails with that error even if the function returns nil, so a
 // failed read can never be mistaken for an absent key in committed state.
 type Tx struct {
+	decodedGroups                    map[string]decodedGroup
+	decodedRecords                   map[string]decodedRecord
+	decodedBytes                     int
 	legacyOnly                       bool
 	groupExisting                    map[string]bool
 	custodyBatches                   map[string]uint64
@@ -283,6 +286,9 @@ func (t *Tx) Prefetch(bucket string, keys []string) {
 // It preserves the backend snapshot, pending writes/counters, rollback history,
 // commit callbacks and sticky errors. It does not make reads see newer state.
 func (t *Tx) DiscardReadCache() {
+	t.decodedGroups = nil
+	t.decodedRecords = nil
+	t.decodedBytes = 0
 	t.cohorts = nil
 	t.groupLocations = nil
 	t.reads = nil

@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -53,9 +54,12 @@ type EvidenceGroup struct {
 func (g EvidenceGroup) RawID() string     { return g.ID + "_r" }
 func (g EvidenceGroup) DerivedID() string { return g.ID + "_d" }
 func (t *Tx) EvidenceGroup(id string) (*EvidenceGroup, error) {
-	var g EvidenceGroup
-	found, err := t.Get(evidenceGroups, id, &g)
-	if err != nil || !found {
+	raw := t.GetRaw(evidenceGroups, id)
+	if raw == nil {
+		return nil, t.err
+	}
+	g, err := t.decodedGroupValue(id, raw)
+	if err != nil {
 		return nil, err
 	}
 	if g.ID != id || !catalog.ValidGroup(id) || g.Target == "" || g.Revision == 0 {
@@ -68,7 +72,15 @@ func (t *Tx) putEvidenceGroup(g *EvidenceGroup) error {
 		return ErrIntegrity
 	}
 	g.Revision++
-	return t.Put(evidenceGroups, g.ID, g)
+	raw, err := json.Marshal(g)
+	if err != nil {
+		return err
+	}
+	if err := t.PutRaw(evidenceGroups, g.ID, raw); err != nil {
+		return err
+	}
+	t.rememberDecodedGroup(g, raw)
+	return nil
 }
 
 // ConfigureEvidenceGroups is called before serving. The admission feature is

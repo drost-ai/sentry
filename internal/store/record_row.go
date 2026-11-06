@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"github.com/drost-ai/sentry/internal/contract"
@@ -23,6 +24,10 @@ func (t *Tx) readRecordEntry(key string, out *recordEntry) (bool, error) {
 // classified explicitly and require matching terminal facts; a decoding
 // failure never selects a legacy fallback.
 func (t *Tx) decodeRecordEntry(key string, raw []byte, out *recordEntry) error {
+	if cached, ok := t.decodedRecords[key]; ok && bytes.Equal(cached.raw, raw) {
+		*out = cloneRecordEntry(cached.value)
+		return t.groupRawExpiry(key, out)
+	}
 	ref, recognized, err := ParseLifecycleReference(raw)
 	if err != nil {
 		return err
@@ -31,6 +36,7 @@ func (t *Tx) decodeRecordEntry(key string, raw []byte, out *recordEntry) error {
 		if err := json.Unmarshal(raw, out); err != nil {
 			return err
 		}
+		t.rememberDecodedRecord(key, out, raw)
 		return t.groupRawExpiry(key, out)
 	}
 	if ref.Part != LifecycleRecord {
