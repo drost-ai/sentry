@@ -287,12 +287,21 @@ func (e *env) run() {
 	if err != nil {
 		e.t.Fatal(err)
 	}
+	sharedLease, err := work.Acquire(e.st, retention.SharedLeaseName, "shared-retention-test", 365*24*time.Hour)
+	if err != nil {
+		e.t.Fatal(err)
+	}
 	for i := 0; i < 50; i++ {
 		var items []work.Item
 		e.st.View(func(tx *store.Tx) error {
-			var err error
-			items, err = work.Due(tx, retention.Queue, e.now(), 64)
-			return err
+			for _, queue := range []string{retention.Queue, retention.SharedQueue} {
+				due, err := work.Due(tx, queue, e.now(), 64)
+				if err != nil {
+					return err
+				}
+				items = append(items, due...)
+			}
+			return nil
 		})
 		if len(items) == 0 {
 			return
@@ -300,7 +309,11 @@ func (e *env) run() {
 		progressed := false
 		stats := e.ret.Stats()
 		for _, it := range items {
-			err := e.ret.Handle(ctx, l, it)
+			lease := l
+			if it.Queue == retention.SharedQueue {
+				lease = sharedLease
+			}
+			err := e.ret.Handle(ctx, lease, it)
 			if err != nil {
 				// A blocked deletion is retried later with backoff.
 				e.st.Update(func(tx *store.Tx) error {

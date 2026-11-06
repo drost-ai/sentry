@@ -214,6 +214,14 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 	}
 	p.Retention = retention.New(st, retArchive, logger)
 	p.AddBackground(p.Retention.Runner().Run)
+	sharedStatus, err := st.SharedPayloadStatus()
+	if err != nil {
+		st.Close()
+		return nil, err
+	}
+	if sharedStatus.Admission || sharedStatus.FilesPublished > 0 {
+		p.AddBackground(p.Retention.SharedFileRunner().Run)
+	}
 	p.Layout = store.DefaultLayoutWorker()
 	p.AddBackground(func(ctx context.Context) {
 		p.Layout.Run(ctx, st, func(msg string, args ...any) { p.Log.Warn(msg, args...) })

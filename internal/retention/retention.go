@@ -67,7 +67,9 @@ const (
 	bucketMarks     = "preserved_marks"            // evidence ID -> nil (derived history kept)
 	bucketActive    = "deletion_active"            // target \x00 kind \x00 intent ID -> nil (planned, dispatched, blocked)
 	bucketCounts    = "deletion_counts"            // target \x00 state -> count
-	Queue           = "retention"                  // "t:" target and "s:" segment items (bulk lane)
+	SharedQueue     = "shared-file-collection"
+	SharedLeaseName = "shared-file-collector"
+	Queue           = "retention" // "t:" target and "s:" segment items (bulk lane)
 	LeaseName       = "retention"
 	planValidity    = time.Hour
 	passBatch       = 256 // most records a retention transaction takes
@@ -261,11 +263,13 @@ func New(st *store.Store, arch *Archive, log *slog.Logger) *Service {
 	}
 	svc := &Service{st: st, arch: arch, log: log, Interval: defaultInterval, catalogPairs: catalogPairWriteMode == "paired", catalogCohorts: lifecycleCohortWriteMode == "cohorts"}
 	st.AddSharedFileWork(func(tx *store.Tx, id string, created bool) error {
-		due := st.Now()
+		// A newly published file contains no retired members. Its first
+		// real retirement schedules collection atomically with that fact.
+		// Orphan preparation recovery has its separate directory collector.
 		if created {
-			due = due.Add(30 * time.Second)
+			return nil
 		}
-		return work.Enqueue(tx, Queue, work.LaneBulk, "f:"+id, due, nil)
+		return work.Enqueue(tx, SharedQueue, work.LaneBulk, "f:"+id, st.Now(), nil)
 	})
 	return svc
 }
@@ -915,6 +919,12 @@ func (s *Service) Runner() *work.Runner {
 	r := &work.Runner{Store: s.st, Name: LeaseName, Owner: "retention/" + contract.NewID("wk"), Queue: Queue, Handle: s.Handle, Log: s.log}
 	s.wake = r.Wake
 	return r
+}
+
+// SharedFileRunner keeps physical file work independent of target expiry.
+// Existing f: jobs in Queue still drain through Runner for compatibility.
+func (s *Service) SharedFileRunner() *work.Runner {
+	return &work.Runner{Store: s.st, Name: SharedLeaseName, Owner: "shared-collector/" + contract.NewID("wk"), Queue: SharedQueue, Handle: s.Handle, Log: s.log}
 }
 
 // Handle runs one retention item: a target pass ("t:") or a segment check

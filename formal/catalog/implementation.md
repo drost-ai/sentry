@@ -527,3 +527,9 @@ This is implementation and conditional data-refinement evidence; there is no new
 TLA+/TLAPS theorem or whole-Go proof. Existing scoped model/proof results remain
 separate, and future indexed-work representation requires its own conformance
 and failure qualification.
+
+## Executor lineage history and collector scheduling (schema16 candidate)
+
+The implementation audit found a source-level boundary not covered by the abstract owner predicates: `fenceInstance` retained only eight replaced lineage IDs and could re-admit the oldest after further replacements. A real service regression reproduces the failure. The correction stores exact retired IDs for the live executor principal, imports complete legacy prefixes transactionally and refuses unknown replacement when a legacy saturated prefix may already have discarded history. Current counters remain monotone; aborts publish neither a new current identity nor retirement. Older schema15 writers must refuse the new format. These checks do not add a credential/enrollment proof or a whole-authority space bound to the existing932 obligations.
+
+Independent logical-expiry and physical-collection workers continue to share the catalog's serializable transactions and per-store relocation mutex. Both must supply current lease/work authority and the unchanged revision checks; adding a worker does not authorize deletion. Existing one-relocation/exact-version model assumptions remain explicit. Queue isolation, atomic retirement wakeups, legacy jobs and blocked-collector progress have direct regressions; unqualified throughput and general liveness remain separate.
