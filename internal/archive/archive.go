@@ -143,30 +143,32 @@ func (c Config) withDefaults() Config {
 
 // Segment is the catalog row of one archive segment.
 type Segment struct {
-	ID          string          `json:"segment_id"`
-	Target      string          `json:"target"`
-	Class       string          `json:"class"`
-	State       string          `json:"state"`
-	Entries     []string        `json:"entries"` // evidence IDs
-	Skipped     []SkippedRecord `json:"skipped,omitempty"`
-	ObjectKey   string          `json:"object_key"`
-	ManifestKey string          `json:"manifest_key"`
-	CreatedAt   time.Time       `json:"created_at"`
-	SealedAt    *time.Time      `json:"sealed_at,omitempty"`
-	UploadedAt  *time.Time      `json:"uploaded_at,omitempty"`
-	CommittedAt *time.Time      `json:"committed_at,omitempty"`
-	Size        int64           `json:"size,omitempty"`
-	SHA256      string          `json:"sha256,omitempty"`   // base64 of the whole ciphertext
-	Checksum    string          `json:"checksum,omitempty"` // what the store must report
-	Key         *keys.WrappedKey
-	UploadID    string     `json:"upload_id,omitempty"`
-	VersionID   string     `json:"version_id,omitempty"`
-	ManifestVer string     `json:"manifest_version_id,omitempty"`
-	ManifestSum string     `json:"manifest_sha256,omitempty"`
-	ReplacedBy  string     `json:"replaced_by,omitempty"`
-	Conflict    string     `json:"conflict,omitempty"`
-	Bytes       int64      `json:"plaintext_bytes,omitempty"`
-	Parts       []PartInfo `json:"parts,omitempty"`
+	IsolatedCopy *IsolatedCopySource `json:"isolated_copy_source,omitempty"`
+	Unbound      bool                `json:"unbound_copy,omitempty"`
+	ID           string              `json:"segment_id"`
+	Target       string              `json:"target"`
+	Class        string              `json:"class"`
+	State        string              `json:"state"`
+	Entries      []string            `json:"entries"` // evidence IDs
+	Skipped      []SkippedRecord     `json:"skipped,omitempty"`
+	ObjectKey    string              `json:"object_key"`
+	ManifestKey  string              `json:"manifest_key"`
+	CreatedAt    time.Time           `json:"created_at"`
+	SealedAt     *time.Time          `json:"sealed_at,omitempty"`
+	UploadedAt   *time.Time          `json:"uploaded_at,omitempty"`
+	CommittedAt  *time.Time          `json:"committed_at,omitempty"`
+	Size         int64               `json:"size,omitempty"`
+	SHA256       string              `json:"sha256,omitempty"`   // base64 of the whole ciphertext
+	Checksum     string              `json:"checksum,omitempty"` // what the store must report
+	Key          *keys.WrappedKey
+	UploadID     string     `json:"upload_id,omitempty"`
+	VersionID    string     `json:"version_id,omitempty"`
+	ManifestVer  string     `json:"manifest_version_id,omitempty"`
+	ManifestSum  string     `json:"manifest_sha256,omitempty"`
+	ReplacedBy   string     `json:"replaced_by,omitempty"`
+	Conflict     string     `json:"conflict,omitempty"`
+	Bytes        int64      `json:"plaintext_bytes,omitempty"`
+	Parts        []PartInfo `json:"parts,omitempty"`
 }
 
 // PartInfo records a multipart part's digest (to compute the composite).
@@ -185,16 +187,19 @@ type SkippedRecord struct {
 
 // Custody is a record's archive assurance and its appended history.
 type Custody struct {
-	EvidenceID  string                     `json:"evidence_id"`
-	Target      string                     `json:"target"`
-	Class       string                     `json:"class"`
-	State       string                     `json:"state"`
-	SegmentID   string                     `json:"segment_id,omitempty"`
-	VersionID   string                     `json:"version_id,omitempty"`
-	QueuedAt    time.Time                  `json:"queued_at"`
-	CommittedAt *time.Time                 `json:"committed_at,omitempty"`
-	Bytes       int64                      `json:"bytes"`
-	History     []contract.CustodyRevision `json:"history"`
+	IsolationAttempts  int                        `json:"isolation_attempts,omitempty"`
+	Isolated           bool                       `json:"isolated,omitempty"`
+	ReplacementSegment string                     `json:"replacement_segment,omitempty"`
+	EvidenceID         string                     `json:"evidence_id"`
+	Target             string                     `json:"target"`
+	Class              string                     `json:"class"`
+	State              string                     `json:"state"`
+	SegmentID          string                     `json:"segment_id,omitempty"`
+	VersionID          string                     `json:"version_id,omitempty"`
+	QueuedAt           time.Time                  `json:"queued_at"`
+	CommittedAt        *time.Time                 `json:"committed_at,omitempty"`
+	Bytes              int64                      `json:"bytes"`
+	History            []contract.CustodyRevision `json:"history"`
 	// PendingKey is the record's entry in the pending index ("" when it
 	// is not awaiting commitment).
 	PendingKey string `json:"pending_key,omitempty"`
@@ -225,7 +230,15 @@ func putCustody(tx *store.Tx, c *Custody) error {
 	if err := tx.GroupCustodyTransition(c.EvidenceID, pendingBefore, pendingAfter); err != nil {
 		return err
 	}
-	if err := tx.GroupArchiveSegment(c.EvidenceID, prior.SegmentID, c.SegmentID); err != nil {
+	preserve := prior.State == contract.ArchiveCommitted
+	if !preserve && prior.SegmentID != "" && prior.SegmentID != c.SegmentID && prior.VersionID != "" {
+		source, err := GetSegment(tx, prior.SegmentID)
+		if err != nil {
+			return err
+		}
+		preserve = source != nil && source.CommittedAt != nil && source.VersionID == prior.VersionID && source.ManifestVer != ""
+	}
+	if err := tx.GroupArchiveSegmentMembership(c.EvidenceID, prior.SegmentID, c.SegmentID, preserve); err != nil {
 		return err
 	}
 	want := ""
@@ -411,6 +424,7 @@ func New(st *store.Store, cfg Config, writer, reader objstore.Store, kp keys.Pro
 			return nil, err
 		}
 	}
+	st.AddGroupRawPrepare(a.prepareGroupExceptions)
 	return a, nil
 }
 
@@ -679,6 +693,22 @@ func (a *Archiver) claim(lease work.Lease, target, class string, items []work.It
 		}
 		work.Prefetch(tx, QueueRecords, keys)
 		tx.Prefetch(bucketCustody, keys)
+		// Once protected data has an isolated object, later repairs keep it
+		// isolated too. Leave other queued items for the next segment.
+		for i, it := range items {
+			c, err := GetCustody(tx, it.Key)
+			if err != nil {
+				return err
+			}
+			if c != nil && c.Isolated {
+				if i == 0 {
+					items = items[:1]
+				} else {
+					items = items[:i]
+				}
+				break
+			}
+		}
 		for _, it := range items {
 			seg.Entries = append(seg.Entries, it.Key)
 			if err := work.Complete(tx, it); err != nil {
@@ -1115,6 +1145,33 @@ func (a *Archiver) conflict(lease work.Lease, seg *Segment, why string) error {
 		if err := tx.Delete(bucketActive, cur.ID); err != nil {
 			return err
 		}
+		if cur.IsolatedCopy != nil {
+			c, err := GetCustody(tx, cur.IsolatedCopy.EvidenceID)
+			if err != nil {
+				return err
+			}
+			if c != nil && c.ReplacementSegment == cur.ID {
+				c.ReplacementSegment = ""
+				needs, err := tx.GroupNeedsRaw(c.EvidenceID)
+				if err != nil {
+					return err
+				}
+				g, err := tx.EvidenceGroup(cur.IsolatedCopy.Group)
+				if err != nil {
+					return err
+				}
+				if needs && g != nil && g.RawRetiredAt == nil && c.State == contract.ArchiveCommitted && c.SegmentID == cur.IsolatedCopy.SegmentID && c.VersionID == cur.IsolatedCopy.VersionID && c.IsolationAttempts < 8 {
+					next, err := a.queueIsolatedCopy(tx, g.ID, c)
+					if err != nil {
+						return err
+					}
+					cur.ReplacedBy = next
+				} else if err := putCustody(tx, c); err != nil {
+					return err
+				}
+			}
+			return tx.Put(bucketSegments, cur.ID, cur)
+		}
 		for _, ev := range append(append([]string{}, cur.Entries...), skippedIDs(cur.Skipped)...) {
 			c, err := GetCustody(tx, ev)
 			if err != nil {
@@ -1177,6 +1234,9 @@ func (a *Archiver) commit(ctx context.Context, lease work.Lease, seg *Segment) e
 	for _, e := range opened.Entries() {
 		inIndex[e.EvidenceID] = true
 	}
+	if seg.IsolatedCopy != nil && (len(inIndex) != 1 || !inIndex[seg.IsolatedCopy.EvidenceID]) {
+		return a.conflict(lease, seg, "isolated protected copy has unrelated or missing evidence")
+	}
 	for _, ev := range seg.Entries {
 		if !inIndex[ev] {
 			return a.conflict(lease, seg, "the stored segment's index lacks record "+ev)
@@ -1226,6 +1286,9 @@ func (a *Archiver) commit(ctx context.Context, lease work.Lease, seg *Segment) e
 		}
 		now := a.st.Now()
 		cur.State, cur.CommittedAt, cur.ManifestVer, cur.ManifestSum = StateCommitted, &now, mv.VersionID, hex.EncodeToString(sum[:])
+		if cur.IsolatedCopy != nil {
+			return a.publishIsolatedCopy(tx, cur, seg, mv.VersionID, hex.EncodeToString(sum[:]))
+		}
 		if err := tx.Put(bucketSegments, cur.ID, cur); err != nil {
 			return err
 		}

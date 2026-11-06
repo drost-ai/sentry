@@ -2,8 +2,11 @@ package api_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/drost-ai/sentry/internal/apiclient"
+	"github.com/drost-ai/sentry/internal/archive"
+	"github.com/drost-ai/sentry/internal/archive/objstore"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/platform"
 	"github.com/drost-ai/sentry/internal/store"
@@ -109,6 +112,17 @@ func TestGroupedSensorPublicLifecycleAndRestart(t *testing.T) {
 	if len(events.Events) == 0 {
 		t.Fatal("versioned custody batch was not visible through the API")
 	}
+	var original *archive.Segment
+	if err := f.env.Store().View(func(tx *store.Tx) error {
+		c, err := archive.GetCustody(tx, held)
+		if err != nil {
+			return err
+		}
+		original, err = archive.GetSegment(tx, c.SegmentID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	f.advance(65 * time.Second)
 	f.env.WaitFor("raw and derived group physical collection", 20*time.Second, func() bool {
 		// Advance the explicit test clock so scheduled 100 ms transitions can run.
@@ -121,6 +135,38 @@ func TestGroupedSensorPublicLifecycleAndRestart(t *testing.T) {
 		})
 		return ready
 	})
+	var isolated *archive.Segment
+	if err := f.env.Store().View(func(tx *store.Tx) error {
+		c, err := archive.GetCustody(tx, held)
+		if err != nil {
+			return err
+		}
+		isolated, err = archive.GetSegment(tx, c.SegmentID)
+		if c.SegmentID == original.ID || c.ReplacementSegment != "" || !c.Isolated || isolated == nil || len(isolated.Entries) != 1 || isolated.Entries[0] != held || isolated.VersionID != c.VersionID {
+			t.Fatal("held copy was not independently committed", c)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.env.WaitFor("shared remote object released despite raw hold", 20*time.Second, func() bool {
+		f.advance(100 * time.Millisecond)
+		_, err := f.env.Platform.Archive.Reader.Head(ctx, original.ObjectKey, original.VersionID)
+		return errors.Is(err, objstore.ErrNotFound)
+	})
+	// Force the next raw read through the replacement object, not local bytes.
+	if err := f.env.Store().EvictLocal(held, func(tx *store.Tx) error {
+		c, err := archive.GetCustody(tx, held)
+		if err != nil {
+			return err
+		}
+		if c == nil || c.SegmentID != isolated.ID || c.VersionID != isolated.VersionID {
+			return store.ErrIntegrity
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	var raw contract.SensorRawEvidence
 	if err := defender.Do(ctx, "POST", "/v1/sensor/evidence/"+held+"/access", contract.RawAccessRequest{Reason: "remaining owner's copy"}, &raw); err != nil {
 		t.Fatal("remaining owner lost raw evidence", err)

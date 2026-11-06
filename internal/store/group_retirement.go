@@ -155,6 +155,16 @@ func (t *Tx) retireEvidenceGroup(id string, rawPeriod, derivedPeriod int64, auth
 		if err != nil {
 			return out, err
 		}
+		for _, prepare := range t.s.groupRawPrepare {
+			ready, err := prepare(t, g, exceptions)
+			if err != nil {
+				return out, err
+			}
+			if !ready {
+				out.Deferred = "protected_archive_copy"
+				return out, nil
+			}
+		}
 		for _, x := range exceptions {
 			if err := t.copyGroupException(g, x); err != nil {
 				return out, err
@@ -268,6 +278,24 @@ func (s *Store) CollectEvidenceGroup(ctx context.Context, id string, raw bool, a
 }
 func (s *Store) AddGroupRawRetired(fn func(*Tx, *EvidenceGroup) error) {
 	s.groupRawRetired = append(s.groupRawRetired, fn)
+}
+
+func (s *Store) AddGroupRawPrepare(fn func(*Tx, *EvidenceGroup, []GroupException) (bool, error)) {
+	s.groupRawPrepare = append(s.groupRawPrepare, fn)
+}
+func (s *Store) AddArchiveOrphanWork(fn func(*Tx, string) error) {
+	s.archiveOrphanWork = append(s.archiveOrphanWork, fn)
+}
+func (t *Tx) QueueArchiveOrphan(id string) error {
+	if len(t.s.archiveOrphanWork) == 0 {
+		return errors.New("archive orphan collector is not configured")
+	}
+	for _, fn := range t.s.archiveOrphanWork {
+		if err := fn(t, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 func (t *Tx) GroupedEvidence(id string) (bool, error) {
 	g, err := t.EvidenceGroupFor(id)

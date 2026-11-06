@@ -3,7 +3,10 @@ package store
 import (
 	"context"
 	"errors"
+	"github.com/drost-ai/sentry/internal/catalog"
+	"github.com/drost-ai/sentry/internal/catalog/writerdiag"
 	"sync"
+	"time"
 )
 
 var errPayloadScopeBusy = errors.New("payload storage scope is busy")
@@ -113,4 +116,33 @@ func (s *Store) withPayloadCollection(ctx context.Context, fn func() error) erro
 	}
 	defer release()
 	return fn()
+}
+
+// CollectArchiveEffect drains/pins the same readers and backups as native
+// collection, rechecks a dispatched exact-version intent, then performs only
+// external I/O outside a retryable transaction. effect must not enter Store.
+func (s *Store) CollectArchiveEffect(ctx context.Context, authorize func(*Tx) error, effect func() error) error {
+	if authorize == nil || effect == nil {
+		return errors.New("archive collection requires authorization and effect")
+	}
+	return s.withPayloadCollection(ctx, func() error {
+		var started time.Time
+		guardContext := writerdiag.WithClass(catalog.WithWriteLane(ctx, catalog.LaneRetention), writerdiag.ClassRetentionOther)
+		if err := s.db.Update(guardContext, func(raw catalog.Tx) error {
+			started = time.Now()
+			tx := newTx(s, raw)
+			if err := authorize(tx); err != nil {
+				return err
+			}
+			if tx.Writes() != 0 || len(tx.onCommit) != 0 {
+				return errors.New("archive collection guard must be read-only")
+			}
+			return tx.err
+		}); err != nil {
+			return err
+		}
+		s.commits.Add(1)
+		s.writerNanos.Add(int64(time.Since(started)))
+		return effect()
+	})
 }

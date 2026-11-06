@@ -21,6 +21,9 @@ type Config struct {
 }
 
 func (c Config) Validate() error {
+	if c.MaxProtectedRecords > 100000 {
+		return errors.New("group protection record budget exceeds 100000")
+	}
 	if c.ArchiveMaxRecords < 0 || c.ArchiveMaxRecords > 4096 || c.JournalSeconds < 1 || c.JournalSeconds > 365*86400 || c.HistorySeconds < 1 || c.HistorySeconds > 365*86400 || c.BucketSeconds < 1 || c.BucketSeconds > 3600 || c.RawSeconds < 1 || c.DerivedSeconds < c.RawSeconds || c.DerivedSeconds > 365*86400 || c.Slots < 16 || c.Slots > 4096 || c.MaxRecords < 1 || c.MaxRecords > 100000 || c.MaxSources < 1 || c.MaxSources > 256 || c.MaxProtectedRecords < 1 || c.MaxProtectedBytes < 1 {
 		return errors.New("group retention requires finite ordered periods, bounded slots/membership/sources and protected budgets")
 	}

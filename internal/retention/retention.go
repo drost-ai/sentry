@@ -262,6 +262,9 @@ func New(st *store.Store, arch *Archive, log *slog.Logger) *Service {
 		panic("conflicting lifecycle qualification modes")
 	}
 	svc := &Service{st: st, arch: arch, log: log, Interval: defaultInterval, catalogPairs: catalogPairWriteMode == "paired", catalogCohorts: lifecycleCohortWriteMode == "cohorts"}
+	st.AddArchiveOrphanWork(func(tx *store.Tx, id string) error {
+		return work.Enqueue(tx, Queue, work.LaneBulk, "s:"+id, st.Now(), nil)
+	})
 	st.AddSharedFileWork(func(tx *store.Tx, id string, created bool) error {
 		// A newly published file contains no retired members. Its first
 		// real retirement schedules collection atomically with that fact.
@@ -1936,7 +1939,7 @@ func (s *Service) dispatchDerivedTx(tx *store.Tx, p *protections, in Intent) err
 // bodies, individual outcomes and compact pairs play no part in this decision.
 // Read at most256 records at a time, stopping at the first blocker, while all
 // checks stay in the same serializable transaction and retain their locks.
-func (s *Service) segmentEligible(tx *store.Tx, ids []string) (bool, error) {
+func (s *Service) segmentEligible(tx *store.Tx, ids []string, source *archive.Segment) (bool, error) {
 	held, err := evidenceSet(tx, bucketHeld)
 	if err != nil {
 		return false, err
@@ -1953,6 +1956,21 @@ func (s *Service) segmentEligible(tx *store.Tx, ids []string) (bool, error) {
 		tx.PrefetchRecordFacts(chunk)
 		archive.PrefetchCustody(tx, chunk)
 		for _, id := range chunk {
+			if source != nil {
+				c, err := archive.GetCustody(tx, id)
+				if err != nil {
+					return false, err
+				}
+				if c != nil && c.State == contract.ArchiveCommitted && c.SegmentID != "" && c.SegmentID != source.ID {
+					copy, err := archive.GetSegment(tx, c.SegmentID)
+					if err != nil {
+						return false, err
+					}
+					if copy != nil && copy.State == archive.StateCommitted && !copy.Unbound && copy.VersionID == c.VersionID && len(copy.Entries) == 1 && copy.Entries[0] == id && copy.ManifestVer != "" && copy.Target == source.Target {
+						continue
+					}
+				}
+			}
 			f, err := tx.RecordFacts(id)
 			if err != nil {
 				return false, err
@@ -2002,20 +2020,39 @@ func (s *Service) segment(ctx context.Context, lease work.Lease, segID string) (
 			eligible, waiting = false, true
 			return nil
 		}
-		count, groupReady, exceptions, groupErr := tx.GroupSegmentEligibility(segID)
-		if groupErr != nil {
-			return groupErr
-		}
-		if count > uint64(len(seg.Entries)) {
-			return store.ErrIntegrity
-		}
-		if count == uint64(len(seg.Entries)) && count > 0 {
-			eligible = groupReady
-			if eligible {
-				eligible, err = s.segmentEligible(tx, exceptions)
+		if seg.IsolatedCopy != nil && seg.Unbound {
+			// This exact version was never published. It can never become a
+			// custody source after this terminal state; a held original is safe.
+			c, e := archive.GetCustody(tx, seg.IsolatedCopy.EvidenceID)
+			if e != nil {
+				return e
+			}
+			if c != nil && c.SegmentID == seg.ID {
+				return store.ErrIntegrity
 			}
 		} else {
-			eligible, err = s.segmentEligible(tx, seg.Entries)
+			count, groupReady, exceptions, groupErr := tx.GroupSegmentEligibility(segID)
+			if groupErr != nil {
+				return groupErr
+			}
+			if count > uint64(len(seg.Entries)) {
+				return store.ErrIntegrity
+			}
+			if !groupReady {
+				// Native membership is a sufficient blocker even for a mixed
+				// segment. Its group's retirement will durably enqueue this
+				// resource again; do not inspect ordinary members while waiting.
+				eligible = false
+				return nil
+			}
+			if count == uint64(len(seg.Entries)) && count > 0 {
+				eligible = groupReady
+				if eligible {
+					eligible, err = s.segmentEligible(tx, exceptions, seg)
+				}
+			} else {
+				eligible, err = s.segmentEligible(tx, seg.Entries, seg)
+			}
 		}
 		if err != nil || !eligible {
 			return err
@@ -2042,24 +2079,51 @@ func (s *Service) segment(ctx context.Context, lease work.Lease, segID string) (
 	if s.arch == nil || s.arch.Deleter == nil {
 		reason = "no retention deleter credentials are configured"
 	} else {
-		for _, v := range []struct{ key, version string }{{seg.ObjectKey, seg.VersionID}, {seg.ManifestKey, seg.ManifestVer}} {
-			if v.version == "" {
-				continue
-			}
-			err := s.arch.Deleter.DeleteVersion(ctx, v.key, v.version)
-			switch {
-			case err == nil, errors.Is(err, objstore.ErrNotFound):
-			case errors.Is(err, objstore.ErrLocked):
-				reason = "version " + v.version + " of " + v.key + " is locked by retention"
-			case errors.Is(err, objstore.ErrDenied):
-				reason = "deletion of " + v.key + " was denied"
-			default:
-				reason = "deletion of " + v.key + " failed: " + err.Error()
+		effect := func() error {
+			for _, v := range []struct{ key, version string }{{seg.ObjectKey, seg.VersionID}, {seg.ManifestKey, seg.ManifestVer}} {
+				if v.version == "" {
+					continue
+				}
+				err := s.arch.Deleter.DeleteVersion(ctx, v.key, v.version)
+				switch {
+				case err == nil, errors.Is(err, objstore.ErrNotFound):
+				case errors.Is(err, objstore.ErrLocked):
+					reason = "version " + v.version + " of " + v.key + " is locked by retention"
+				case errors.Is(err, objstore.ErrDenied):
+					reason = "deletion of " + v.key + " was denied"
+				default:
+					reason = "deletion of " + v.key + " failed: " + err.Error()
+				}
+				if reason != "" {
+					break
+				}
 			}
 			if reason != "" {
-				break
+				return errors.New(reason)
 			}
+			return nil
 		}
+		if s.st.GroupRetention() != nil {
+			effectErr := s.st.CollectArchiveEffect(ctx, func(tx *store.Tx) error {
+				if err := lease.Check(tx); err != nil {
+					return err
+				}
+				cur, err := intentOf(tx, KindSegment, segID)
+				if err != nil {
+					return err
+				}
+				if cur == nil || cur.ID != in.ID || cur.State != contract.IntentDispatched && cur.State != contract.IntentBlocked {
+					return store.ErrIntegrity
+				}
+				return nil
+			}, effect)
+			if effectErr != nil && reason == "" {
+				return false, effectErr
+			}
+		} else {
+			_ = effect()
+		}
+
 	}
 	err = s.update(func(tx *store.Tx) error {
 		if err := lease.Check(tx); err != nil {

@@ -257,11 +257,17 @@ func (a *Archiver) sealIndexedDue(ctx context.Context, lease work.Lease) error {
 					var size int64
 					for count < len(items) {
 						c := items[count]
+						if count > 0 && (c.Isolated || items[0].Isolated) {
+							break
+						}
 						if count > 0 && (count >= a.cfg.SegmentMaxRecords || size+c.Bytes > a.cfg.SegmentMaxBytes) {
 							break
 						}
 						count++
 						size += c.Bytes
+						if c.Isolated {
+							break
+						}
 					}
 					full := count >= a.cfg.SegmentMaxRecords || size >= a.cfg.SegmentMaxBytes || count < len(items)
 					if !full && now.Before(items[0].QueuedAt.Add(a.cfg.SegmentMaxAge)) {

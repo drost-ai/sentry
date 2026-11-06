@@ -16,6 +16,12 @@ type GroupSegmentReference struct {
 }
 
 func (t *Tx) GroupArchiveSegment(id, before, after string) error {
+	return t.GroupArchiveSegmentMembership(id, before, after, false)
+}
+
+// A committed original still physically contains a member after an isolated
+// copy is published. Retain that immutable membership for group-based GC.
+func (t *Tx) GroupArchiveSegmentMembership(id, before, after string, preserveBefore bool) error {
 	if t.s.groupRetention == nil || before == after {
 		return nil
 	}
@@ -36,6 +42,9 @@ func (t *Tx) GroupArchiveSegment(id, before, after string) error {
 		if change.id == "" {
 			continue
 		}
+		if !change.add && preserveBefore {
+			continue
+		}
 		key := change.id + "\x00" + g.ID
 		var ref GroupSegmentReference
 		found, err := t.Get(groupArchiveSegments, key, &ref)
@@ -49,7 +58,7 @@ func (t *Tx) GroupArchiveSegment(id, before, after string) error {
 			return ErrExpired
 		}
 		if change.add {
-			if len(g.Segments) >= 512 && g.Segments[change.id] == 0 {
+			if len(g.Segments) >= 512+t.s.groupRetention.MaxProtectedRecords && g.Segments[change.id] == 0 {
 				return ErrIntegrity
 			}
 			ref.Count++
