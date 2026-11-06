@@ -6,6 +6,7 @@ import (
 	"encoding"
 	"encoding/json"
 	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/seal"
 	"go.etcd.io/bbolt"
 	"os"
 	"path/filepath"
@@ -110,5 +111,43 @@ func TestFailedCheckpointCommitKeepsPriorCursor(t *testing.T) {
 	got, err := s.ReadCursor("cursor")
 	if err != nil || string(got) != "prior" {
 		t.Fatal("failed batch advanced checkpoint", err)
+	}
+}
+
+func TestCheckpointKeyReplacementRefusesWithoutAdvancingState(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "spool")
+	s := openSpool(t, dir, 0)
+	cursor := sensitiveCursor(t)
+	if _, err := s.Commit([]*contract.SensorRecord{exec("shop", "pending")}, map[string][]byte{"checkpoint": cursor}); err != nil {
+		t.Fatal(err)
+	}
+	opts := s.opts
+	epoch := s.Epoch("shop")
+	s.Close()
+	other := filepath.Join(filepath.Dir(dir), "other.key")
+	if _, err := seal.GenerateKeyFile(other, "replacement"); err != nil {
+		t.Fatal(err)
+	}
+	bad := opts
+	bad.KeyFile = other
+	if opened, err := Open(bad); err == nil {
+		opened.Close()
+		t.Fatal("wrong key silently reset checkpoint")
+	}
+	s, err := Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if s.Epoch("shop") != epoch {
+		t.Fatal("failed open advanced epoch")
+	}
+	got, err := s.ReadCursor("checkpoint")
+	if err != nil || !bytes.Equal(got, cursor) {
+		t.Fatal("failed open changed progress", err)
+	}
+	pending, err := s.PendingWindow("shop", 10, 1<<20)
+	if err != nil || len(pending) != 1 {
+		t.Fatal("failed open discarded outbox", len(pending), err)
 	}
 }
