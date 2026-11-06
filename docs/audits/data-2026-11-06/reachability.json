@@ -1,0 +1,287 @@
+{
+  "commands": [
+    "github.com/drost-ai/sentry/cmd/sentry-platform",
+    "github.com/drost-ai/sentry/cmd/sentry-gateway",
+    "github.com/drost-ai/sentry/cmd/sentry-sensor",
+    "github.com/drost-ai/sentry/cmd/sentry-frontdoor",
+    "github.com/drost-ai/sentry/cmd/sentry-restoration",
+    "github.com/drost-ai/sentry/cmd/drostctl",
+    "github.com/drost-ai/sentry/cmd/sentry-mcp"
+  ],
+  "internal_packages": {
+    "github.com/drost-ai/sentry/cmd/sentry-platform": [
+      "sentry-platform"
+    ],
+    "github.com/drost-ai/sentry/internal/action": [
+      "sentry-platform"
+    ],
+    "github.com/drost-ai/sentry/internal/api": [
+      "sentry-platform"
+    ],
+    "github.com/drost-ai/sentry/internal/archive": [
+      "sentry-platform"
+    ],
+    "github.com/drost-ai/sentry/internal/archive/objstore": [
+      "sentry-platform"
+    ],
+    "github.com/drost-ai/sentry/internal/archive/segment": [
+      "sentry-platform"
+    ],
+    "github.com/drost-ai/sentry/internal/assessments": [
+      "sentry-platform"
+    ],
+    "github.com/drost-ai/sentry/internal/auth": [
+      "sentry-platform"
+    ],
+    "github.com/drost-ai/sentry/internal/awsconf": [
+      "sentry-platform"
+    ],
+    "github.com/drost-ai/sentry/internal/bodymatch": [
+      "sentry-platform",
+      "sentry-gateway"
+    ],
+    "github.com/drost-ai/sentry/internal/catalog": [
+      "sentry-platform"
+    ],
+    "github.com/drost-ai/sentry/internal/catalog/boltcat": [
+      "sentry-platform"
+    ],
+    "github.com/drost-ai/sentry/internal/catalog/pgcat": [
+      "sentry-platform"
+    ],
+    "github.com/drost-ai/sentry/internal/catalog/writerdiag": [
+      "sentry-platform"
+    ],
+    "github.com/drost-ai/sentry/internal/cli": [
+      "sentry-platform",
+      "sentry-gateway",
+      "sentry-frontdoor",
+      "sentry-restoration",
+      "drostctl",
+      "sentry-mcp"
+    ],
+    "github.com/drost-ai/sentry/internal/contract": [
+      "sentry-platform",
+      "sentry-gateway",
+      "sentry-sensor",
+      "sentry-frontdoor",
+      "drostctl",
+      "sentry-mcp"
+    ],
+    "github.com/drost-ai/sentry/internal/contract/v1": [
+      "sentry-platform",
+      "sentry-gateway",
+      "sentry-sensor",
+      "sentry-frontdoor",
+      "drostctl",
+      "sentry-mcp"
+    ],
+    "github.com/drost-ai/sentry/internal/credential": [
+      "sentry-platform",
+      "drostctl"
+    ],
+    "github.com/drost-ai/sentry/internal/detect": [
+      "sentry-platform"
+    ],
+    "github.com/drost-ai/sentry/internal/durable": [
+      "sentry-platform",
+      "sentry-gateway",
+      "drostctl"
+    ],
+    "github.com/drost-ai/sentry/internal/emergency": [
+      "sentry-platform",
+      "sentry-frontdoor",
+      "drostctl"
+    ],
+    "github.com/drost-ai/sentry/internal/features": [
+      "sentry-platform"
+    ],
+    "github.com/drost-ai/sentry/internal/ingest": [
+      "sentry-platform"
+    ],
+    "github.com/drost-ai/sentry/internal/keys": [
+      "sentry-platform"
+    ],
+    "github.com/drost-ai/sentry/internal/keys/awskms": [
+      "sentry-platform"
+    ],
+    "github.com/drost-ai/sentry/internal/lifecyclecohort": [
+      "sentry-platform"
+    ],
+    "github.com/drost-ai/sentry/internal/metadataconfig": [
+      "sentry-platform",
+      "drostctl"
+    ],
+    "github.com/drost-ai/sentry/internal/migrate": [
+      "sentry-platform"
+    ],
+    "github.com/drost-ai/sentry/internal/platform": [
+      "sentry-platform"
+    ],
+    "github.com/drost-ai/sentry/internal/policy": [
+      "sentry-platform",
+      "sentry-gateway"
+    ],
+    "github.com/drost-ai/sentry/internal/preserve": [
+      "sentry-platform"
+    ],
+    "github.com/drost-ai/sentry/internal/probe": [
+      "sentry-platform",
+      "sentry-gateway"
+    ],
+    "github.com/drost-ai/sentry/internal/retention": [
+      "sentry-platform"
+    ],
+    "github.com/drost-ai/sentry/internal/satoken": [
+      "sentry-platform"
+    ],
+    "github.com/drost-ai/sentry/internal/schema": [
+      "sentry-platform",
+      "sentry-gateway",
+      "sentry-sensor",
+      "sentry-frontdoor",
+      "drostctl",
+      "sentry-mcp"
+    ],
+    "github.com/drost-ai/sentry/internal/seal": [
+      "sentry-platform",
+      "sentry-gateway",
+      "sentry-sensor",
+      "drostctl"
+    ],
+    "github.com/drost-ai/sentry/internal/sensors": [
+      "sentry-platform"
+    ],
+    "github.com/drost-ai/sentry/internal/store": [
+      "sentry-platform"
+    ],
+    "github.com/drost-ai/sentry/internal/targets": [
+      "sentry-platform"
+    ],
+    "github.com/drost-ai/sentry/internal/verify": [
+      "sentry-platform"
+    ],
+    "github.com/drost-ai/sentry/internal/version": [
+      "sentry-platform",
+      "sentry-gateway",
+      "sentry-sensor",
+      "sentry-frontdoor",
+      "sentry-restoration",
+      "drostctl",
+      "sentry-mcp"
+    ],
+    "github.com/drost-ai/sentry/internal/work": [
+      "sentry-platform"
+    ],
+    "github.com/drost-ai/sentry/cmd/sentry-gateway": [
+      "sentry-gateway"
+    ],
+    "github.com/drost-ai/sentry/internal/apiclient": [
+      "sentry-gateway",
+      "sentry-sensor",
+      "drostctl",
+      "sentry-mcp"
+    ],
+    "github.com/drost-ai/sentry/internal/gateway": [
+      "sentry-gateway"
+    ],
+    "github.com/drost-ai/sentry/internal/gateway/capture": [
+      "sentry-gateway"
+    ],
+    "github.com/drost-ai/sentry/internal/gateway/executor": [
+      "sentry-gateway"
+    ],
+    "github.com/drost-ai/sentry/internal/gateway/listener": [
+      "sentry-gateway",
+      "sentry-frontdoor"
+    ],
+    "github.com/drost-ai/sentry/internal/gateway/producer": [
+      "sentry-gateway"
+    ],
+    "github.com/drost-ai/sentry/internal/gateway/spool": [
+      "sentry-gateway"
+    ],
+    "github.com/drost-ai/sentry/internal/producerhistory": [
+      "sentry-gateway",
+      "sentry-sensor"
+    ],
+    "github.com/drost-ai/sentry/internal/tlsfiles": [
+      "sentry-gateway",
+      "sentry-restoration",
+      "drostctl"
+    ],
+    "github.com/drost-ai/sentry/cmd/sentry-sensor": [
+      "sentry-sensor"
+    ],
+    "github.com/drost-ai/sentry/internal/sensor/agent": [
+      "sentry-sensor"
+    ],
+    "github.com/drost-ai/sentry/internal/sensor/cloudwatch": [
+      "sentry-sensor"
+    ],
+    "github.com/drost-ai/sentry/internal/sensor/cri": [
+      "sentry-sensor"
+    ],
+    "github.com/drost-ai/sentry/internal/sensor/follow": [
+      "sentry-sensor"
+    ],
+    "github.com/drost-ai/sentry/internal/sensor/k8saudit": [
+      "sentry-sensor"
+    ],
+    "github.com/drost-ai/sentry/internal/sensor/kube": [
+      "sentry-sensor"
+    ],
+    "github.com/drost-ai/sentry/internal/sensor/spool": [
+      "sentry-sensor"
+    ],
+    "github.com/drost-ai/sentry/internal/sensor/tetragon": [
+      "sentry-sensor"
+    ],
+    "github.com/drost-ai/sentry/cmd/sentry-frontdoor": [
+      "sentry-frontdoor"
+    ],
+    "github.com/drost-ai/sentry/internal/frontdoor": [
+      "sentry-frontdoor"
+    ],
+    "github.com/drost-ai/sentry/cmd/sentry-restoration": [
+      "sentry-restoration"
+    ],
+    "github.com/drost-ai/sentry/internal/restorepath": [
+      "sentry-restoration",
+      "drostctl"
+    ],
+    "github.com/drost-ai/sentry/cmd/drostctl": [
+      "drostctl"
+    ],
+    "github.com/drost-ai/sentry/internal/adapters": [
+      "drostctl"
+    ],
+    "github.com/drost-ai/sentry/internal/deps": [
+      "drostctl"
+    ],
+    "github.com/drost-ai/sentry/internal/discovery": [
+      "drostctl"
+    ],
+    "github.com/drost-ai/sentry/internal/localctl": [
+      "drostctl"
+    ],
+    "github.com/drost-ai/sentry/internal/preview": [
+      "drostctl"
+    ],
+    "github.com/drost-ai/sentry/internal/release": [
+      "drostctl"
+    ],
+    "github.com/drost-ai/sentry/internal/sensorctl": [
+      "drostctl"
+    ],
+    "github.com/drost-ai/sentry/internal/supportscan": [
+      "drostctl"
+    ],
+    "github.com/drost-ai/sentry/cmd/sentry-mcp": [
+      "sentry-mcp"
+    ],
+    "github.com/drost-ai/sentry/internal/mcpbridge": [
+      "sentry-mcp"
+    ]
+  }
+}

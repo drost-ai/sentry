@@ -1,0 +1,26 @@
+package main
+import (
+ "encoding/json"
+ "os"
+ "path/filepath"
+ "time"
+ "github.com/drost-ai/sentry/internal/contract"
+ "github.com/drost-ai/sentry/internal/features"
+ "github.com/drost-ai/sentry/internal/seal"
+ "github.com/drost-ai/sentry/internal/store"
+)
+func main(){
+ root,err:=os.MkdirTemp("","sentry-audit-handles-fixture-");if err!=nil{panic(err)}
+ key:=filepath.Join(root,"key.json");if _,err:=seal.GenerateKeyFile(key,"audit");err!=nil{panic(err)}
+ s,err:=store.Open(store.Options{Dir:filepath.Join(root,"state"),KeyFile:key,Installation:"audit"});if err!=nil{panic(err)};defer s.Close()
+ marker:="Bearer AUDIT_SYNTHETIC_NOT_A_CREDENTIAL"
+ rec:=&contract.ProducerRecord{Identity:contract.EvidenceIdentity{Installation:"audit",Target:"demo-web",Producer:"gw",Epoch:contract.NewEpoch(),Sequence:1},ObservedAt:time.Now().UTC(),HTTP:&contract.HTTPTransaction{Request:contract.HTTPRequest{Method:"GET",RequestURI:"/audit",Headers:map[string][]string{"Authorization":{marker}}},Response:contract.HTTPResponse{Status:200,Origin:contract.OriginUpstream}}}
+ id:=rec.Identity.EvidenceID();var fs contract.RequestFeatures
+ if err:=s.Update(func(tx *store.Tx)error{var err error;fs,err=features.Derive(tx,rec,id,contract.TargetConfig{Target:"demo-web"});if err!=nil{return err};return tx.Put("request_features",id,fs)});err!=nil{panic(err)}
+ handle:="";projectionHidden:=true
+ for _,h:=range fs.Headers {if h.Name=="authorization" {handle=h.ValueHandle;projectionHidden=h.Value==""}}
+ if err:=s.Update(func(tx *store.Tx)error{return features.Delete(tx,id)});err!=nil{panic(err)}
+ retained:=false;featureAbsent:=false
+ if err:=s.View(func(tx *store.Tx)error{_,found,err:=features.Get(tx,id);if err!=nil{return err};featureAbsent=!found;value,found,err:=features.Resolve(tx,"demo-web",handle);retained=found&&value.Value==marker;return err});err!=nil{panic(err)}
+ json.NewEncoder(os.Stdout).Encode(map[string]any{"fixture":root,"synthetic_only":true,"authorization_value_hidden_in_projection":projectionHidden,"feature_row_removed":featureAbsent,"original_authorization_literal_still_resolves":retained,"scope":"Actual features.Derive/Delete/Resolve; Delete is the derived-expiry feature cleanup. This does not claim a full ingestion/retention integration run."})
+}

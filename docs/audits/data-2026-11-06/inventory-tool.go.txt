@@ -1,0 +1,187 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"flag"
+	"go/ast"
+	"go/parser"
+	"go/printer"
+	"go/token"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+type Definition struct {
+	Name, Value, File string
+	Line              int
+}
+type Site struct {
+	File, Function, Receiver, Method, Expression, Value string
+	Line                                                int
+}
+type Result struct {
+	Format, Scope                            string
+	Definitions                              []Definition
+	DirectCalls, UnresolvedCalls, FileWrites []Site
+}
+
+func resolve(e ast.Expr, m map[string]string) string {
+	switch x := e.(type) {
+	case *ast.BasicLit:
+		if x.Kind == token.STRING {
+			v, _ := strconv.Unquote(x.Value)
+			return v
+		}
+	case *ast.Ident:
+		return m[x.Name]
+	case *ast.CallExpr:
+		if len(x.Args) == 1 {
+			if _, ok := x.Fun.(*ast.ArrayType); ok {
+				return resolve(x.Args[0], m)
+			}
+		}
+	case *ast.BinaryExpr:
+		if x.Op == token.ADD {
+			a, b := resolve(x.X, m), resolve(x.Y, m)
+			if a != "" && b != "" {
+				return a + b
+			}
+		}
+	}
+	return ""
+}
+func main() {
+	root := flag.String("root", ".", "source root")
+	out := flag.String("out", "inventory.json", "output")
+	flag.Parse()
+	fs := token.NewFileSet()
+	files := map[string]*ast.File{}
+	symbols := map[string]map[string]string{}
+	for _, tree := range []string{"internal", "cmd"} {
+		err := filepath.WalkDir(filepath.Join(*root, tree), func(path string, d os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return nil
+			}
+			rel, _ := filepath.Rel(*root, path)
+			f, e := parser.ParseFile(fs, path, nil, parser.ParseComments)
+			if e != nil {
+				return e
+			}
+			files[rel] = f
+			return nil
+		})
+		if err != nil {
+			panic(err)
+		}
+	}
+	for pass := 0; pass < 3; pass++ {
+		for p, f := range files {
+			dir := filepath.Dir(p)
+			if symbols[dir] == nil {
+				symbols[dir] = map[string]string{}
+			}
+			m := symbols[dir]
+			for _, decl := range f.Decls {
+				g, ok := decl.(*ast.GenDecl)
+				if !ok {
+					continue
+				}
+				for _, spec := range g.Specs {
+					v, ok := spec.(*ast.ValueSpec)
+					if !ok {
+						continue
+					}
+					for i, n := range v.Names {
+						if i < len(v.Values) {
+							if val := resolve(v.Values[i], m); val != "" {
+								m[n.Name] = val
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	r := Result{Format: "drost.sentry.deep-storage-candidates.v1", Scope: "AST candidates over non-test internal/cmd Go. Declared bucket names, direct namespace calls and unresolved dynamic expressions; not semantic or full call-graph proof. Product reachability is separately supplied."}
+	expected := map[string]int{"Put": 3, "PutRaw": 3, "Get": 3, "GetRaw": 2, "GetForShare": 3, "Delete": 2, "ForEach": 4, "Prefetch": 2, "Counter": 1, "SetCounter": 2, "NextSequence": 1, "Bucket": 1, "CreateBucketIfNotExists": 1, "DeleteBucket": 1}
+	for p, f := range files {
+		m := symbols[filepath.Dir(p)]
+		for _, decl := range f.Decls {
+			if g, ok := decl.(*ast.GenDecl); ok {
+				for _, spec := range g.Specs {
+					v, ok := spec.(*ast.ValueSpec)
+					if !ok {
+						continue
+					}
+					for _, n := range v.Names {
+						if strings.Contains(strings.ToLower(n.Name), "bucket") {
+							if value := m[n.Name]; value != "" {
+								r.Definitions = append(r.Definitions, Definition{Name: n.Name, Value: value, File: p, Line: fs.Position(n.Pos()).Line})
+							}
+						}
+					}
+				}
+			}
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				c, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				s, ok := c.Fun.(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				site := Site{File: p, Function: fn.Name.Name, Method: s.Sel.Name, Line: fs.Position(c.Pos()).Line}
+				var b bytes.Buffer
+				printer.Fprint(&b, fs, s.X)
+				site.Receiver = b.String()
+				if len(c.Args) > 0 {
+					site.Value = resolve(c.Args[0], m)
+					b.Reset()
+					printer.Fprint(&b, fs, c.Args[0])
+					site.Expression = b.String()
+				}
+				if n, ok := expected[site.Method]; ok && len(c.Args) == n {
+					if site.Value != "" {
+						r.DirectCalls = append(r.DirectCalls, site)
+					} else {
+						r.UnresolvedCalls = append(r.UnresolvedCalls, site)
+					}
+				}
+				switch site.Method {
+				case "WriteFile", "OpenFile", "Rename", "MkdirAll", "CreateTemp", "Create":
+					r.FileWrites = append(r.FileWrites, site)
+				}
+				return true
+			})
+		}
+	}
+	sort.Slice(r.Definitions, func(i, j int) bool { a, b := r.Definitions[i], r.Definitions[j]; return a.File+a.Name < b.File+b.Name })
+	less := func(a, b Site) bool {
+		if a.File != b.File {
+			return a.File < b.File
+		}
+		return a.Line < b.Line
+	}
+	for _, a := range []*[]Site{&r.DirectCalls, &r.UnresolvedCalls, &r.FileWrites} {
+		sort.Slice(*a, func(i, j int) bool { return less((*a)[i], (*a)[j]) })
+	}
+	raw, err := json.MarshalIndent(r, "", "  ")
+	if err != nil {
+		panic(err)
+	}
+	if err = os.WriteFile(*out, append(raw, '\n'), 0644); err != nil {
+		panic(err)
+	}
+}

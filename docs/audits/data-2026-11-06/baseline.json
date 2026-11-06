@@ -1,0 +1,7 @@
+{
+  "commit": "811a6c8a5264ac684568651d4b294cccf6611592",
+  "source": "/var/folders/jf/5r5qmydd3mqgsnv02dh4b45w0000gn/T/sentry-deep-data-audit-yy933o8t/source",
+  "working_changes_excluded": " M internal/store/shared_gc.go\n M internal/store/store.go\n?? docs/shared-collection-batching.md\n?? internal/store/shared_batch.go\n?? internal/store/shared_batch_test.go\n",
+  "archive_sha256": "f914c0c6b819440cb1aa07fe0ce9ed3b5f34052b21929288c9f312ecfc4465b5",
+  "scope": "Committed shipped source for deep audit; uncommitted batch collector retained unchanged in original workspace."
+}

@@ -1,0 +1,27 @@
+{
+  "command": "go run ./scripts/exclusions -tree with temporary independent index including all new audit files",
+  "exit_code": 0,
+  "result": {
+    "allowed": [
+      {
+        "where": "tree",
+        "path": "internal/keys/awskms/awskms_test.go",
+        "kind": "AWS access key id"
+      },
+      {
+        "where": "tree",
+        "path": "internal/localctl/catalog_test.go",
+        "kind": "DSN with a password"
+      },
+      {
+        "where": "tree",
+        "path": "internal/supportscan/supportscan_test.go",
+        "kind": "Sentry bearer token"
+      }
+    ],
+    "findings": [],
+    "tracked_files": 4975
+  },
+  "real_git_index_unchanged": true,
+  "scope": "Repository exclusion patterns/allowlist; not a universal privacy proof."
+}

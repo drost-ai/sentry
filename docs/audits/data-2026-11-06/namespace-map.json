@@ -1,0 +1,5944 @@
+{
+  "namespaces": {
+    "platform": {
+      "executor_status": [
+        {
+          "file": "internal/action/executor.go",
+          "line": 11,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/action/executor.go",
+          "line": 36,
+          "function": "NotePoll",
+          "method": "Get"
+        },
+        {
+          "file": "internal/action/executor.go",
+          "line": 39,
+          "function": "NotePoll",
+          "method": "Put"
+        },
+        {
+          "file": "internal/action/executor.go",
+          "line": 75,
+          "function": "Dispatch",
+          "method": "Get"
+        },
+        {
+          "file": "internal/action/executor.go",
+          "line": 77,
+          "function": "Dispatch",
+          "method": "Put"
+        },
+        {
+          "file": "internal/action/executor.go",
+          "line": 182,
+          "function": "Ack",
+          "method": "Get"
+        },
+        {
+          "file": "internal/action/executor.go",
+          "line": 296,
+          "function": "Ack",
+          "method": "Put"
+        },
+        {
+          "file": "internal/action/executor.go",
+          "line": 363,
+          "function": "Executors",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/action/freshness.go",
+          "line": 114,
+          "function": "targetScope",
+          "method": "Get"
+        }
+      ],
+      "release_watch": [
+        {
+          "file": "internal/action/freshness.go",
+          "line": 27,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/action/freshness.go",
+          "line": 174,
+          "function": "retireStale",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/action/freshness.go",
+          "line": 187,
+          "function": "retireStale",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/action/freshness.go",
+          "line": 209,
+          "function": "watchRelease",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/action/freshness.go",
+          "line": 229,
+          "function": "Due",
+          "method": "ForEach"
+        }
+      ],
+      "executor_instances": [
+        {
+          "file": "internal/action/membership.go",
+          "line": 22,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/action/freshness.go",
+          "line": 106,
+          "function": "targetScope",
+          "method": "Get"
+        },
+        {
+          "file": "internal/action/membership.go",
+          "line": 243,
+          "function": "fenceInstance",
+          "method": "Get"
+        },
+        {
+          "file": "internal/action/membership.go",
+          "line": 248,
+          "function": "fenceInstance",
+          "method": "Put"
+        },
+        {
+          "file": "internal/action/membership.go",
+          "line": 308,
+          "function": "fenceInstance",
+          "method": "Put"
+        }
+      ],
+      "gateway_membership": [
+        {
+          "file": "internal/action/membership.go",
+          "line": 21,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/action/membership.go",
+          "line": 30,
+          "function": "Membership",
+          "method": "Get"
+        },
+        {
+          "file": "internal/action/membership.go",
+          "line": 67,
+          "function": "SetMembership",
+          "method": "Put"
+        }
+      ],
+      "executor_retired_instances": [
+        {
+          "file": "internal/action/membership.go",
+          "line": 23,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/action/membership.go",
+          "line": 266,
+          "function": "fenceInstance",
+          "method": "Put"
+        },
+        {
+          "file": "internal/action/membership.go",
+          "line": 276,
+          "function": "fenceInstance",
+          "method": "Get"
+        },
+        {
+          "file": "internal/action/membership.go",
+          "line": 288,
+          "function": "fenceInstance",
+          "method": "Get"
+        },
+        {
+          "file": "internal/action/membership.go",
+          "line": 302,
+          "function": "fenceInstance",
+          "method": "Put"
+        }
+      ],
+      "actions": [
+        {
+          "file": "internal/action/service.go",
+          "line": 22,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/action/restore.go",
+          "line": 70,
+          "function": "ValidateIndexes",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/action/restore.go",
+          "line": 79,
+          "function": "ValidateIndexes",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/action/restore.go",
+          "line": 89,
+          "function": "rawAction",
+          "method": "Get"
+        },
+        {
+          "file": "internal/action/service.go",
+          "line": 145,
+          "function": "getAction",
+          "method": "Get"
+        },
+        {
+          "file": "internal/action/service.go",
+          "line": 200,
+          "function": "putAction",
+          "method": "Put"
+        },
+        {
+          "file": "internal/action/upgrade.go",
+          "line": 239,
+          "function": "upgradeActions",
+          "method": "ForEach"
+        }
+      ],
+      "action_active": [
+        {
+          "file": "internal/action/service.go",
+          "line": 26,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/action/executor.go",
+          "line": 317,
+          "function": "MarkUnacknowledged",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/action/freshness.go",
+          "line": 220,
+          "function": "Due",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/action/policyset.go",
+          "line": 366,
+          "function": "TargetsWithControlsBy",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/action/restore.go",
+          "line": 53,
+          "function": "ValidateIndexes",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/action/service.go",
+          "line": 205,
+          "function": "putAction",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/action/service.go",
+          "line": 207,
+          "function": "putAction",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/action/service.go",
+          "line": 339,
+          "function": "forActive",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/action/service.go",
+          "line": 1264,
+          "function": "ExpireDue",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/action/upgrade.go",
+          "line": 125,
+          "function": "upgradeRecords",
+          "method": "ForEach"
+        }
+      ],
+      "body_preview_rate": [
+        {
+          "file": "internal/action/service.go",
+          "line": 36,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/action/service.go",
+          "line": 439,
+          "function": "bodyPreviewRate",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/action/service.go",
+          "line": 446,
+          "function": "bodyPreviewRate",
+          "method": "PutRaw"
+        }
+      ],
+      "action_by_target": [
+        {
+          "file": "internal/action/service.go",
+          "line": 25,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/action/policyset.go",
+          "line": 587,
+          "function": "RestorePolicySet",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/action/service.go",
+          "line": 638,
+          "function": "Create",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/action/service.go",
+          "line": 651,
+          "function": "Create",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/action/service.go",
+          "line": 1165,
+          "function": "List",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/action/service.go",
+          "line": 1362,
+          "function": "backfillRemovals",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/action/service.go",
+          "line": 1377,
+          "function": "backfillRemovals",
+          "method": "ForEach"
+        }
+      ],
+      "action_events": [
+        {
+          "file": "internal/action/service.go",
+          "line": 23,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/action/executor.go",
+          "line": 349,
+          "function": "lastTransitionAt",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/action/service.go",
+          "line": 223,
+          "function": "transition",
+          "method": "Put"
+        },
+        {
+          "file": "internal/action/service.go",
+          "line": 1146,
+          "function": "Events",
+          "method": "ForEach"
+        }
+      ],
+      "target_action_flags": [
+        {
+          "file": "internal/action/service.go",
+          "line": 32,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/action/policyset.go",
+          "line": 444,
+          "function": "setFlags",
+          "method": "Put"
+        },
+        {
+          "file": "internal/action/restore.go",
+          "line": 161,
+          "function": "FenceRestore",
+          "method": "Put"
+        },
+        {
+          "file": "internal/action/service.go",
+          "line": 350,
+          "function": "flagsFor",
+          "method": "Get"
+        }
+      ],
+      "action_idempotency": [
+        {
+          "file": "internal/action/service.go",
+          "line": 24,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/action/service.go",
+          "line": 602,
+          "function": "Create",
+          "method": "Get"
+        },
+        {
+          "file": "internal/action/service.go",
+          "line": 641,
+          "function": "Create",
+          "method": "Put"
+        },
+        {
+          "file": "internal/action/service.go",
+          "line": 654,
+          "function": "Create",
+          "method": "Put"
+        },
+        {
+          "file": "internal/action/upgrade.go",
+          "line": 317,
+          "function": "upgradeActions",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/action/upgrade.go",
+          "line": 343,
+          "function": "upgradeActions",
+          "method": "Put"
+        }
+      ],
+      "action_migrations": [
+        {
+          "file": "internal/action/service.go",
+          "line": 35,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/action/service.go",
+          "line": 1361,
+          "function": "backfillRemovals",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/action/service.go",
+          "line": 1371,
+          "function": "backfillRemovals",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/action/service.go",
+          "line": 1375,
+          "function": "backfillRemovals",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/action/service.go",
+          "line": 1391,
+          "function": "backfillRemovals",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/action/upgrade.go",
+          "line": 72,
+          "function": "UpgradeCatalog",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/action/upgrade.go",
+          "line": 77,
+          "function": "UpgradeCatalog",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/action/upgrade.go",
+          "line": 81,
+          "function": "UpgradeCatalog",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/action/upgrade.go",
+          "line": 87,
+          "function": "UpgradeCatalog",
+          "method": "PutRaw"
+        }
+      ],
+      "policies": [
+        {
+          "file": "internal/action/service.go",
+          "line": 28,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/action/policyset.go",
+          "line": 168,
+          "function": "exemptionAuthority",
+          "method": "Get"
+        },
+        {
+          "file": "internal/action/policyset.go",
+          "line": 562,
+          "function": "RestorePolicySet",
+          "method": "Get"
+        },
+        {
+          "file": "internal/action/policyset.go",
+          "line": 575,
+          "function": "RestorePolicySet",
+          "method": "Put"
+        },
+        {
+          "file": "internal/action/service.go",
+          "line": 534,
+          "function": "currentPolicy",
+          "method": "Get"
+        },
+        {
+          "file": "internal/action/service.go",
+          "line": 852,
+          "function": "authorize",
+          "method": "Put"
+        }
+      ],
+      "policy_revisions": [
+        {
+          "file": "internal/action/service.go",
+          "line": 29,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/action/restore.go",
+          "line": 58,
+          "function": "ValidateIndexes",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/action/service.go",
+          "line": 549,
+          "function": "policyRevision",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/action/service.go",
+          "line": 571,
+          "function": "SavePolicyRevision",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/action/upgrade.go",
+          "line": 150,
+          "function": "upgradePolicies",
+          "method": "ForEach"
+        }
+      ],
+      "impact_previews": [
+        {
+          "file": "internal/action/service.go",
+          "line": 33,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/action/service.go",
+          "line": 420,
+          "function": "Preview",
+          "method": "Put"
+        },
+        {
+          "file": "internal/action/service.go",
+          "line": 727,
+          "function": "authorize",
+          "method": "Get"
+        },
+        {
+          "file": "internal/action/upgrade.go",
+          "line": 115,
+          "function": "upgradeRecords",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/action/upgrade.go",
+          "line": 119,
+          "function": "upgradeRecords",
+          "method": "Delete"
+        }
+      ],
+      "action_rate": [
+        {
+          "file": "internal/action/service.go",
+          "line": 27,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/action/service.go",
+          "line": 657,
+          "function": "Create",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/action/service.go",
+          "line": 814,
+          "function": "authorize",
+          "method": "ForEach"
+        }
+      ],
+      "action_removals": [
+        {
+          "file": "internal/action/service.go",
+          "line": 34,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/action/executor.go",
+          "line": 253,
+          "function": "Ack",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/action/membership.go",
+          "line": 141,
+          "function": "refreshRollouts",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/action/service.go",
+          "line": 256,
+          "function": "transition",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/action/service.go",
+          "line": 260,
+          "function": "transition",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/action/service.go",
+          "line": 315,
+          "function": "bumpSet",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/action/service.go",
+          "line": 1286,
+          "function": "ExpireDue",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/action/service.go",
+          "line": 1367,
+          "function": "backfillRemovals",
+          "method": "PutRaw"
+        }
+      ],
+      "policy_set_history": [
+        {
+          "file": "internal/action/service.go",
+          "line": 31,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/action/executor.go",
+          "line": 189,
+          "function": "Ack",
+          "method": "Get"
+        },
+        {
+          "file": "internal/action/freshness.go",
+          "line": 58,
+          "function": "snapshotEffect",
+          "method": "Get"
+        },
+        {
+          "file": "internal/action/policyset.go",
+          "line": 522,
+          "function": "RestorePolicySet",
+          "method": "Get"
+        },
+        {
+          "file": "internal/action/service.go",
+          "line": 309,
+          "function": "bumpSet",
+          "method": "Put"
+        }
+      ],
+      "policy_sets": [
+        {
+          "file": "internal/action/service.go",
+          "line": 30,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/action/executor.go",
+          "line": 54,
+          "function": "Rebase",
+          "method": "Get"
+        },
+        {
+          "file": "internal/action/executor.go",
+          "line": 144,
+          "function": "Ack",
+          "method": "Get"
+        },
+        {
+          "file": "internal/action/freshness.go",
+          "line": 66,
+          "function": "noteAcknowledged",
+          "method": "Get"
+        },
+        {
+          "file": "internal/action/freshness.go",
+          "line": 73,
+          "function": "noteAcknowledged",
+          "method": "Put"
+        },
+        {
+          "file": "internal/action/freshness.go",
+          "line": 90,
+          "function": "targetScope",
+          "method": "Get"
+        },
+        {
+          "file": "internal/action/policyset.go",
+          "line": 22,
+          "function": "SetRevision",
+          "method": "Get"
+        },
+        {
+          "file": "internal/action/policyset.go",
+          "line": 393,
+          "function": "PolicySet",
+          "method": "Get"
+        },
+        {
+          "file": "internal/action/restore.go",
+          "line": 121,
+          "function": "FenceRestore",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/action/restore.go",
+          "line": 138,
+          "function": "FenceRestore",
+          "method": "Get"
+        },
+        {
+          "file": "internal/action/restore.go",
+          "line": 143,
+          "function": "FenceRestore",
+          "method": "Put"
+        },
+        {
+          "file": "internal/action/service.go",
+          "line": 286,
+          "function": "bumpSet",
+          "method": "Get"
+        },
+        {
+          "file": "internal/action/service.go",
+          "line": 291,
+          "function": "bumpSet",
+          "method": "Put"
+        }
+      ],
+      "frontdoor_audit_heads": [
+        {
+          "file": "internal/api/operator_restoration.go",
+          "line": 18,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/api/operator_restoration.go",
+          "line": 100,
+          "function": "registerOperatorRestorations",
+          "method": "Put"
+        },
+        {
+          "file": "internal/api/operator_restoration.go",
+          "line": 143,
+          "function": "registerOperatorRestorations",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/api/operator_restoration.go",
+          "line": 215,
+          "function": "loadFrontDoorHead",
+          "method": "Get"
+        }
+      ],
+      "operator_restorations": [
+        {
+          "file": "internal/api/operator_restoration.go",
+          "line": 17,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/api/operator_restoration.go",
+          "line": 110,
+          "function": "registerOperatorRestorations",
+          "method": "Put"
+        },
+        {
+          "file": "internal/api/operator_restoration.go",
+          "line": 231,
+          "function": "listOperatorRestorations",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/api/operator_restoration.go",
+          "line": 261,
+          "function": "restoration",
+          "method": "Get"
+        }
+      ],
+      "emergency_restoration_keys": [
+        {
+          "file": "internal/api/restoration.go",
+          "line": 14,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/api/restoration.go",
+          "line": 60,
+          "function": "registerRestorations",
+          "method": "Get"
+        },
+        {
+          "file": "internal/api/restoration.go",
+          "line": 115,
+          "function": "registerRestorations",
+          "method": "Put"
+        }
+      ],
+      "emergency_restorations": [
+        {
+          "file": "internal/api/restoration.go",
+          "line": 13,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/api/restoration.go",
+          "line": 93,
+          "function": "registerRestorations",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/api/restoration.go",
+          "line": 109,
+          "function": "registerRestorations",
+          "method": "Put"
+        },
+        {
+          "file": "internal/api/restoration.go",
+          "line": 169,
+          "function": "registerRestorations",
+          "method": "Put"
+        },
+        {
+          "file": "internal/api/restoration.go",
+          "line": 248,
+          "function": "registerRestorations",
+          "method": "Put"
+        },
+        {
+          "file": "internal/api/restoration.go",
+          "line": 282,
+          "function": "findRestoration",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/api/restoration.go",
+          "line": 317,
+          "function": "FenceRestorations",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/api/restoration.go",
+          "line": 337,
+          "function": "FenceRestorations",
+          "method": "Put"
+        }
+      ],
+      "archive_active": [
+        {
+          "file": "internal/archive/archive.go",
+          "line": 46,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/archive/archive.go",
+          "line": 685,
+          "function": "claim",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/archive/archive.go",
+          "line": 1087,
+          "function": "conflict",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/archive/archive.go",
+          "line": 1204,
+          "function": "commit",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/archive/archive.go",
+          "line": 1403,
+          "function": "Recover",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/archive/indexed.go",
+          "line": 283,
+          "function": "sealIndexedDue",
+          "method": "PutRaw"
+        }
+      ],
+      "custody": [
+        {
+          "file": "internal/archive/archive.go",
+          "line": 47,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/store/sensor_archive.go",
+          "line": 13,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/archive/archive.go",
+          "line": 243,
+          "function": "putCustody",
+          "method": "Put"
+        },
+        {
+          "file": "internal/archive/archive.go",
+          "line": 257,
+          "function": "IndexPending",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/archive/archive.go",
+          "line": 354,
+          "function": "New",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/archive/archive.go",
+          "line": 415,
+          "function": "Extend",
+          "method": "Get"
+        },
+        {
+          "file": "internal/archive/archive.go",
+          "line": 435,
+          "function": "ExtendSensor",
+          "method": "Get"
+        },
+        {
+          "file": "internal/archive/archive.go",
+          "line": 466,
+          "function": "GetCustody",
+          "method": "Get"
+        },
+        {
+          "file": "internal/archive/archive.go",
+          "line": 478,
+          "function": "PrefetchCustody",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/archive/archive.go",
+          "line": 665,
+          "function": "claim",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/archive/archive.go",
+          "line": 1214,
+          "function": "commit",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/archive/custody.go",
+          "line": 306,
+          "function": "DeleteCustody",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/archive/custody.go",
+          "line": 362,
+          "function": "ValidateIndexes",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/archive/custody.go",
+          "line": 424,
+          "function": "BackupFacts",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/archive/indexed.go",
+          "line": 224,
+          "function": "sealIndexedDue",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/archive/indexed.go",
+          "line": 381,
+          "function": "reconcileIndexed",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/store/sensor_archive.go",
+          "line": 27,
+          "function": "sensorArchiveState",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/sensor_archive.go",
+          "line": 95,
+          "function": "PrefetchSensorObservations",
+          "method": "Prefetch"
+        }
+      ],
+      "custody_exceptions": [
+        {
+          "file": "internal/archive/archive.go",
+          "line": 50,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/archive/archive.go",
+          "line": 1312,
+          "function": "appendRevision",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/archive/archive.go",
+          "line": 1317,
+          "function": "appendRevision",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/archive/custody.go",
+          "line": 302,
+          "function": "DeleteCustody",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/archive/custody.go",
+          "line": 340,
+          "function": "Exceptions",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/archive/custody.go",
+          "line": 387,
+          "function": "ValidateIndexes",
+          "method": "GetRaw"
+        }
+      ],
+      "archive_meta": [
+        {
+          "file": "internal/archive/archive.go",
+          "line": 55,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/archive/archive.go",
+          "line": 253,
+          "function": "IndexPending",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/archive/archive.go",
+          "line": 275,
+          "function": "IndexPending",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/archive/archive.go",
+          "line": 363,
+          "function": "New",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/archive/archive.go",
+          "line": 377,
+          "function": "New",
+          "method": "Put"
+        },
+        {
+          "file": "internal/archive/archive.go",
+          "line": 380,
+          "function": "New",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/archive/custody.go",
+          "line": 374,
+          "function": "ValidateIndexes",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/archive/custody.go",
+          "line": 390,
+          "function": "ValidateIndexes",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/archive/indexed.go",
+          "line": 62,
+          "function": "enqueueInitial",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/archive/indexed.go",
+          "line": 63,
+          "function": "enqueueInitial",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/archive/indexed.go",
+          "line": 69,
+          "function": "enqueueInitial",
+          "method": "Get"
+        },
+        {
+          "file": "internal/archive/indexed.go",
+          "line": 88,
+          "function": "enqueueInitial",
+          "method": "Put"
+        },
+        {
+          "file": "internal/archive/indexed.go",
+          "line": 158,
+          "function": "sealIndexedDue",
+          "method": "Get"
+        },
+        {
+          "file": "internal/archive/indexed.go",
+          "line": 294,
+          "function": "sealIndexedDue",
+          "method": "Put"
+        }
+      ],
+      "custody_pending": [
+        {
+          "file": "internal/archive/archive.go",
+          "line": 54,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/archive/archive.go",
+          "line": 224,
+          "function": "putCustody",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/archive/archive.go",
+          "line": 229,
+          "function": "putCustody",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/archive/archive.go",
+          "line": 239,
+          "function": "putCustody",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/archive/archive.go",
+          "line": 1455,
+          "function": "Overview",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/archive/custody.go",
+          "line": 371,
+          "function": "ValidateIndexes",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/archive/custody.go",
+          "line": 390,
+          "function": "ValidateIndexes",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/archive/custody.go",
+          "line": 402,
+          "function": "ValidateIndexes",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/archive/indexed.go",
+          "line": 197,
+          "function": "sealIndexedDue",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/archive/indexed.go",
+          "line": 348,
+          "function": "reconcileIndexed",
+          "method": "ForEach"
+        }
+      ],
+      "archive_segments": [
+        {
+          "file": "internal/archive/archive.go",
+          "line": 45,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/archive/archive.go",
+          "line": 483,
+          "function": "GetSegment",
+          "method": "Get"
+        },
+        {
+          "file": "internal/archive/archive.go",
+          "line": 682,
+          "function": "claim",
+          "method": "Put"
+        },
+        {
+          "file": "internal/archive/archive.go",
+          "line": 705,
+          "function": "putSegmentChecking",
+          "method": "Put"
+        },
+        {
+          "file": "internal/archive/archive.go",
+          "line": 714,
+          "function": "putSegment",
+          "method": "Put"
+        },
+        {
+          "file": "internal/archive/archive.go",
+          "line": 1109,
+          "function": "conflict",
+          "method": "Put"
+        },
+        {
+          "file": "internal/archive/archive.go",
+          "line": 1201,
+          "function": "commit",
+          "method": "Put"
+        },
+        {
+          "file": "internal/archive/archive.go",
+          "line": 1471,
+          "function": "Overview",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/archive/custody.go",
+          "line": 437,
+          "function": "BackupFacts",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/archive/indexed.go",
+          "line": 280,
+          "function": "sealIndexedDue",
+          "method": "Put"
+        }
+      ],
+      "assessments": [
+        {
+          "file": "internal/assessments/assessments.go",
+          "line": 23,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/assessments/assessments.go",
+          "line": 66,
+          "function": "Put",
+          "method": "Put"
+        },
+        {
+          "file": "internal/assessments/assessments.go",
+          "line": 74,
+          "function": "Get",
+          "method": "Get"
+        },
+        {
+          "file": "internal/assessments/assessments.go",
+          "line": 138,
+          "function": "SealLegacy",
+          "method": "ForEach"
+        }
+      ],
+      "assessment_idempotency": [
+        {
+          "file": "internal/assessments/assessments.go",
+          "line": 25,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/assessments/assessments.go",
+          "line": 160,
+          "function": "SealLegacy",
+          "method": "ForEach"
+        }
+      ],
+      "grant_head": [
+        {
+          "file": "internal/auth/auth.go",
+          "line": 26,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/auth/auth.go",
+          "line": 496,
+          "function": "putGrant",
+          "method": "Put"
+        },
+        {
+          "file": "internal/auth/auth.go",
+          "line": 518,
+          "function": "CurrentGrant",
+          "method": "Get"
+        }
+      ],
+      "grants": [
+        {
+          "file": "internal/auth/auth.go",
+          "line": 25,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/auth/auth.go",
+          "line": 493,
+          "function": "putGrant",
+          "method": "Put"
+        },
+        {
+          "file": "internal/auth/auth.go",
+          "line": 523,
+          "function": "CurrentGrant",
+          "method": "Get"
+        },
+        {
+          "file": "internal/auth/auth.go",
+          "line": 547,
+          "function": "AllGrants",
+          "method": "ForEach"
+        }
+      ],
+      "grants_by_principal": [
+        {
+          "file": "internal/auth/auth.go",
+          "line": 27,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/auth/auth.go",
+          "line": 403,
+          "function": "CreateGrant",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/auth/auth.go",
+          "line": 530,
+          "function": "GrantsFor",
+          "method": "ForEach"
+        }
+      ],
+      "principals": [
+        {
+          "file": "internal/auth/auth.go",
+          "line": 23,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/auth/auth.go",
+          "line": 75,
+          "function": "BootstrapAdmin",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/auth/auth.go",
+          "line": 105,
+          "function": "BootstrapAdmin",
+          "method": "Put"
+        },
+        {
+          "file": "internal/auth/auth.go",
+          "line": 121,
+          "function": "BootstrapAdmin",
+          "method": "Put"
+        },
+        {
+          "file": "internal/auth/auth.go",
+          "line": 150,
+          "function": "Authenticate",
+          "method": "Get"
+        },
+        {
+          "file": "internal/auth/auth.go",
+          "line": 167,
+          "function": "ProducerPrincipalExists",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/auth/auth.go",
+          "line": 187,
+          "function": "CreatePrincipal",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/auth/auth.go",
+          "line": 222,
+          "function": "CreatePrincipal",
+          "method": "Put"
+        },
+        {
+          "file": "internal/auth/auth.go",
+          "line": 240,
+          "function": "RotatePrincipal",
+          "method": "Get"
+        },
+        {
+          "file": "internal/auth/auth.go",
+          "line": 262,
+          "function": "RotatePrincipal",
+          "method": "Put"
+        },
+        {
+          "file": "internal/auth/auth.go",
+          "line": 280,
+          "function": "RotateSensorCredentials",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/auth/auth.go",
+          "line": 307,
+          "function": "RotateSensorCredentials",
+          "method": "Put"
+        },
+        {
+          "file": "internal/auth/auth.go",
+          "line": 325,
+          "function": "RevokePrincipal",
+          "method": "Get"
+        },
+        {
+          "file": "internal/auth/auth.go",
+          "line": 345,
+          "function": "RevokePrincipal",
+          "method": "Put"
+        },
+        {
+          "file": "internal/auth/auth.go",
+          "line": 363,
+          "function": "Principal",
+          "method": "Get"
+        },
+        {
+          "file": "internal/auth/auth.go",
+          "line": 371,
+          "function": "ListPrincipals",
+          "method": "ForEach"
+        }
+      ],
+      "principal_tokens": [
+        {
+          "file": "internal/auth/auth.go",
+          "line": 24,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/auth/auth.go",
+          "line": 98,
+          "function": "BootstrapAdmin",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/auth/auth.go",
+          "line": 109,
+          "function": "BootstrapAdmin",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/auth/auth.go",
+          "line": 124,
+          "function": "BootstrapAdmin",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/auth/auth.go",
+          "line": 145,
+          "function": "Authenticate",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/auth/auth.go",
+          "line": 225,
+          "function": "CreatePrincipal",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/auth/auth.go",
+          "line": 254,
+          "function": "RotatePrincipal",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/auth/auth.go",
+          "line": 265,
+          "function": "RotatePrincipal",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/auth/auth.go",
+          "line": 301,
+          "function": "RotateSensorCredentials",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/auth/auth.go",
+          "line": 310,
+          "function": "RotateSensorCredentials",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/auth/auth.go",
+          "line": 342,
+          "function": "RevokePrincipal",
+          "method": "Delete"
+        }
+      ],
+      "incident_by_evidence": [
+        {
+          "file": "internal/detect/engine.go",
+          "line": 34,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/detect/engine.go",
+          "line": 382,
+          "function": "ProcessAvailable",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/detect/engine.go",
+          "line": 389,
+          "function": "ProcessAvailable",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/detect/engine.go",
+          "line": 730,
+          "function": "apply",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/detect/engine.go",
+          "line": 856,
+          "function": "custodyChanged",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/metadata.go",
+          "line": 75,
+          "function": "MetadataReferenced",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/metadata.go",
+          "line": 121,
+          "function": "PrefetchMetadataReferences",
+          "method": "Prefetch"
+        }
+      ],
+      "incident_by_source": [
+        {
+          "file": "internal/detect/engine.go",
+          "line": 30,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/detect/engine.go",
+          "line": 674,
+          "function": "apply",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/detect/engine.go",
+          "line": 775,
+          "function": "apply",
+          "method": "PutRaw"
+        }
+      ],
+      "incident_by_target": [
+        {
+          "file": "internal/detect/engine.go",
+          "line": 31,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/detect/engine.go",
+          "line": 778,
+          "function": "apply",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/detect/engine.go",
+          "line": 1080,
+          "function": "List",
+          "method": "ForEach"
+        }
+      ],
+      "incident_head": [
+        {
+          "file": "internal/detect/engine.go",
+          "line": 28,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/detect/engine.go",
+          "line": 676,
+          "function": "apply",
+          "method": "Get"
+        },
+        {
+          "file": "internal/detect/engine.go",
+          "line": 772,
+          "function": "apply",
+          "method": "Put"
+        },
+        {
+          "file": "internal/detect/engine.go",
+          "line": 861,
+          "function": "custodyChanged",
+          "method": "Get"
+        },
+        {
+          "file": "internal/detect/engine.go",
+          "line": 874,
+          "function": "custodyChanged",
+          "method": "Put"
+        },
+        {
+          "file": "internal/detect/engine.go",
+          "line": 1055,
+          "function": "Current",
+          "method": "Get"
+        },
+        {
+          "file": "internal/detect/engine.go",
+          "line": 1072,
+          "function": "CurrentRevision",
+          "method": "Get"
+        },
+        {
+          "file": "internal/detect/engine.go",
+          "line": 1082,
+          "function": "List",
+          "method": "Get"
+        }
+      ],
+      "incident_revisions": [
+        {
+          "file": "internal/detect/engine.go",
+          "line": 29,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/detect/engine.go",
+          "line": 788,
+          "function": "apply",
+          "method": "Put"
+        },
+        {
+          "file": "internal/detect/engine.go",
+          "line": 1065,
+          "function": "Revision",
+          "method": "Get"
+        }
+      ],
+      "detector_source_state": [
+        {
+          "file": "internal/detect/engine.go",
+          "line": 35,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/detect/engine.go",
+          "line": 906,
+          "function": "scannerBurst",
+          "method": "Get"
+        },
+        {
+          "file": "internal/detect/engine.go",
+          "line": 919,
+          "function": "scannerBurst",
+          "method": "Put"
+        }
+      ],
+      "detector_transaction_rules": [
+        {
+          "file": "internal/detect/engine.go",
+          "line": 36,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/detect/engine.go",
+          "line": 654,
+          "function": "apply",
+          "method": "Get"
+        },
+        {
+          "file": "internal/detect/engine.go",
+          "line": 665,
+          "function": "apply",
+          "method": "Put"
+        }
+      ],
+      "request_features": [
+        {
+          "file": "internal/features/features.go",
+          "line": 47,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/features/features.go",
+          "line": 125,
+          "function": "Delete",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/features/features.go",
+          "line": 129,
+          "function": "Prefetch",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/features/features.go",
+          "line": 133,
+          "function": "Get",
+          "method": "Get"
+        },
+        {
+          "file": "internal/features/features.go",
+          "line": 161,
+          "function": "extendPrepared",
+          "method": "Put"
+        }
+      ],
+      "match_handles": [
+        {
+          "file": "internal/features/features.go",
+          "line": 48,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/features/features.go",
+          "line": 97,
+          "function": "register",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/features/features.go",
+          "line": 104,
+          "function": "register",
+          "method": "Put"
+        },
+        {
+          "file": "internal/features/features.go",
+          "line": 111,
+          "function": "Resolve",
+          "method": "Get"
+        }
+      ],
+      "preservation_job_keys": [
+        {
+          "file": "internal/preserve/preserve.go",
+          "line": 54,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/preserve/preserve.go",
+          "line": 149,
+          "function": "Create",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/preserve/preserve.go",
+          "line": 196,
+          "function": "Create",
+          "method": "PutRaw"
+        }
+      ],
+      "preservation_job_segment": [
+        {
+          "file": "internal/preserve/preserve.go",
+          "line": 55,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/preserve/preserve.go",
+          "line": 326,
+          "function": "Handle",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/preserve/preserve.go",
+          "line": 451,
+          "function": "seal",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/preserve/preserve.go",
+          "line": 587,
+          "function": "abandon",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/preserve/preserve.go",
+          "line": 645,
+          "function": "commit",
+          "method": "Delete"
+        }
+      ],
+      "preservation_jobs": [
+        {
+          "file": "internal/preserve/preserve.go",
+          "line": 53,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/preserve/preserve.go",
+          "line": 150,
+          "function": "Create",
+          "method": "Get"
+        },
+        {
+          "file": "internal/preserve/preserve.go",
+          "line": 193,
+          "function": "Create",
+          "method": "Put"
+        },
+        {
+          "file": "internal/preserve/preserve.go",
+          "line": 285,
+          "function": "Get",
+          "method": "Get"
+        },
+        {
+          "file": "internal/preserve/preserve.go",
+          "line": 323,
+          "function": "Handle",
+          "method": "Get"
+        },
+        {
+          "file": "internal/preserve/preserve.go",
+          "line": 520,
+          "function": "applyOutcomes",
+          "method": "Get"
+        },
+        {
+          "file": "internal/preserve/preserve.go",
+          "line": 528,
+          "function": "applyOutcomes",
+          "method": "Put"
+        },
+        {
+          "file": "internal/preserve/preserve.go",
+          "line": 649,
+          "function": "commit",
+          "method": "Get"
+        },
+        {
+          "file": "internal/preserve/preserve.go",
+          "line": 667,
+          "function": "commit",
+          "method": "Put"
+        },
+        {
+          "file": "internal/preserve/preserve.go",
+          "line": 728,
+          "function": "finalize",
+          "method": "Get"
+        },
+        {
+          "file": "internal/preserve/preserve.go",
+          "line": 747,
+          "function": "finalize",
+          "method": "Put"
+        }
+      ],
+      "preserved_records": [
+        {
+          "file": "internal/preserve/preserve.go",
+          "line": 56,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/preserve/preserve.go",
+          "line": 269,
+          "function": "getPreserved",
+          "method": "Get"
+        },
+        {
+          "file": "internal/preserve/preserve.go",
+          "line": 278,
+          "function": "IsPreserved",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/preserve/preserve.go",
+          "line": 655,
+          "function": "commit",
+          "method": "Put"
+        }
+      ],
+      "preserved_segments": [
+        {
+          "file": "internal/preserve/preserve.go",
+          "line": 57,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/preserve/preserve.go",
+          "line": 328,
+          "function": "Handle",
+          "method": "Get"
+        },
+        {
+          "file": "internal/preserve/preserve.go",
+          "line": 448,
+          "function": "seal",
+          "method": "Put"
+        },
+        {
+          "file": "internal/preserve/preserve.go",
+          "line": 569,
+          "function": "upload",
+          "method": "Put"
+        },
+        {
+          "file": "internal/preserve/preserve.go",
+          "line": 584,
+          "function": "abandon",
+          "method": "Put"
+        },
+        {
+          "file": "internal/preserve/preserve.go",
+          "line": 642,
+          "function": "commit",
+          "method": "Put"
+        },
+        {
+          "file": "internal/preserve/preserve.go",
+          "line": 782,
+          "function": "locate",
+          "method": "Get"
+        }
+      ],
+      "deletion_catalog_pairs": [
+        {
+          "file": "internal/retention/catalog_pair.go",
+          "line": 13,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/retention/catalog_pair.go",
+          "line": 84,
+          "function": "readCatalogPair",
+          "method": "Get"
+        },
+        {
+          "file": "internal/retention/catalog_pair.go",
+          "line": 156,
+          "function": "putCatalogPair",
+          "method": "Put"
+        },
+        {
+          "file": "internal/retention/catalog_pair.go",
+          "line": 202,
+          "function": "removeCatalogPhase",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/retention/catalog_pair.go",
+          "line": 204,
+          "function": "removeCatalogPhase",
+          "method": "Put"
+        },
+        {
+          "file": "internal/retention/catalog_pair_compact.go",
+          "line": 53,
+          "function": "compactCatalogPairs",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/retention/catalog_pair_compact.go",
+          "line": 184,
+          "function": "validateCatalogPairs",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/retention/lifecycle_cohort.go",
+          "line": 117,
+          "function": "packLifecycle",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 1246,
+          "function": "prefetchIntents",
+          "method": "Prefetch"
+        }
+      ],
+      "deletion_receipts": [
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 26,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 732,
+          "function": "writeReceipts",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/retention/metadata_history.go",
+          "line": 18,
+          "function": "readReceipt",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/metadata_history.go",
+          "line": 403,
+          "function": "expireReceipts",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/retention/metadata_validate.go",
+          "line": 24,
+          "function": "ValidateMetadata",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/retention/receipt_range_batch.go",
+          "line": 72,
+          "function": "checkRangeBatch",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/retention/receipt_reference.go",
+          "line": 100,
+          "function": "prefetchDoneReferences",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/retention/receipt_reference.go",
+          "line": 103,
+          "function": "prefetchDoneReferences",
+          "method": "GetRaw"
+        }
+      ],
+      "deletion_receipt_ranges": [
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 27,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 754,
+          "function": "writeReceipts",
+          "method": "Put"
+        },
+        {
+          "file": "internal/retention/metadata_history.go",
+          "line": 394,
+          "function": "expireReceipts",
+          "method": "Get"
+        },
+        {
+          "file": "internal/retention/metadata_history.go",
+          "line": 399,
+          "function": "expireReceipts",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/retention/metadata_validate.go",
+          "line": 32,
+          "function": "ValidateMetadata",
+          "method": "Get"
+        },
+        {
+          "file": "internal/retention/metadata_validate.go",
+          "line": 48,
+          "function": "ValidateMetadata",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/retention/receipt_range_batch.go",
+          "line": 52,
+          "function": "checkRangeBatch",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/retention/receipt_reference.go",
+          "line": 46,
+          "function": "referenceMember",
+          "method": "Get"
+        },
+        {
+          "file": "internal/retention/receipt_reference.go",
+          "line": 135,
+          "function": "prefetchDoneReferences",
+          "method": "Prefetch"
+        }
+      ],
+      "deletion_active": [
+        {
+          "file": "internal/retention/retention.go",
+          "line": 68,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 632,
+          "function": "status",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 775,
+          "function": "putIntent",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 780,
+          "function": "putIntent",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 1533,
+          "function": "dispatchPlanned",
+          "method": "ForEach"
+        }
+      ],
+      "preservation_claims": [
+        {
+          "file": "internal/retention/retention.go",
+          "line": 66,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 2084,
+          "function": "Claim",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 2090,
+          "function": "ReleaseClaim",
+          "method": "Delete"
+        }
+      ],
+      "deletion_counts": [
+        {
+          "file": "internal/retention/retention.go",
+          "line": 69,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/retention/catalog_pair.go",
+          "line": 169,
+          "function": "putCatalogPair",
+          "method": "Get"
+        },
+        {
+          "file": "internal/retention/catalog_pair.go",
+          "line": 172,
+          "function": "putCatalogPair",
+          "method": "Put"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 625,
+          "function": "status",
+          "method": "Get"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 766,
+          "function": "putIntent",
+          "method": "Get"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 769,
+          "function": "putIntent",
+          "method": "Put"
+        }
+      ],
+      "retention_cursors": [
+        {
+          "file": "internal/retention/retention.go",
+          "line": 63,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 1035,
+          "function": "nextEligibility",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 1278,
+          "function": "planPhase",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 1308,
+          "function": "planPhase",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 1472,
+          "function": "revisitDeferred",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 1487,
+          "function": "revisitDeferred",
+          "method": "PutRaw"
+        }
+      ],
+      "retention_deferred": [
+        {
+          "file": "internal/retention/retention.go",
+          "line": 65,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 718,
+          "function": "putIntent",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 791,
+          "function": "cancelPlanned",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 1353,
+          "function": "deferLate",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 1405,
+          "function": "planRecord",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 1474,
+          "function": "revisitDeferred",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 1513,
+          "function": "revisitDeferred",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 1748,
+          "function": "dispatchRawTx",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 1816,
+          "function": "expireDerived",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 1887,
+          "function": "dispatchDerivedTx",
+          "method": "PutRaw"
+        }
+      ],
+      "retention_frontier": [
+        {
+          "file": "internal/retention/retention.go",
+          "line": 64,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 1312,
+          "function": "planPhase",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 1313,
+          "function": "planPhase",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 1329,
+          "function": "Prefetch",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 1352,
+          "function": "deferLate",
+          "method": "GetRaw"
+        }
+      ],
+      "held": [
+        {
+          "file": "internal/retention/retention.go",
+          "line": 59,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 849,
+          "function": "PlaceHold",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 901,
+          "function": "ReleaseHold",
+          "method": "Delete"
+        }
+      ],
+      "hold_keys": [
+        {
+          "file": "internal/retention/retention.go",
+          "line": 60,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 808,
+          "function": "PlaceHold",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 858,
+          "function": "PlaceHold",
+          "method": "PutRaw"
+        }
+      ],
+      "holds": [
+        {
+          "file": "internal/retention/retention.go",
+          "line": 58,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 809,
+          "function": "PlaceHold",
+          "method": "Get"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 855,
+          "function": "PlaceHold",
+          "method": "Put"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 870,
+          "function": "GetHold",
+          "method": "Get"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 887,
+          "function": "ReleaseHold",
+          "method": "Get"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 906,
+          "function": "ReleaseHold",
+          "method": "Put"
+        }
+      ],
+      "deletion_intent_of": [
+        {
+          "file": "internal/retention/retention.go",
+          "line": 62,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/retention/catalog_pair.go",
+          "line": 103,
+          "function": "validatePairRecord",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/catalog_pair.go",
+          "line": 134,
+          "function": "putCatalogPair",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/catalog_pair_compact.go",
+          "line": 55,
+          "function": "compactCatalogPairs",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/retention/lifecycle_cohort.go",
+          "line": 125,
+          "function": "packLifecycle",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/lifecycle_cohort.go",
+          "line": 222,
+          "function": "retargetLifecycle",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/retention/lifecycle_cohort.go",
+          "line": 295,
+          "function": "validateLifecycle",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/retention/lifecycle_compact.go",
+          "line": 62,
+          "function": "compactLifecycle",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 413,
+          "function": "indexLegacyOutcomes",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 414,
+          "function": "indexLegacyOutcomes",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 511,
+          "function": "compactOutcomes",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 760,
+          "function": "writeReceipts",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 783,
+          "function": "writeReceipts",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 786,
+          "function": "writeReceipts",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/retention/metadata_history.go",
+          "line": 64,
+          "function": "doneReceipt",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/metadata_history.go",
+          "line": 122,
+          "function": "lookup",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/metadata_history.go",
+          "line": 251,
+          "function": "compactTombstones",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/metadata_history.go",
+          "line": 283,
+          "function": "compactTombstones",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/metadata_terminal.go",
+          "line": 49,
+          "function": "retireTerminal",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/metadata_terminal.go",
+          "line": 88,
+          "function": "retireTerminal",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/retention/receipt_reference.go",
+          "line": 88,
+          "function": "prefetchDoneReferences",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/retention/receipt_reference.go",
+          "line": 92,
+          "function": "prefetchDoneReferences",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/receipt_reference.go",
+          "line": 119,
+          "function": "prefetchDoneReferences",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/receipt_reference.go",
+          "line": 141,
+          "function": "dropDoneReferences",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/receipt_reference.go",
+          "line": 152,
+          "function": "dropDoneReferences",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/retention/receipt_reference.go",
+          "line": 185,
+          "function": "validateDoneReferences",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 677,
+          "function": "intentOf",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 735,
+          "function": "putIntent",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 751,
+          "function": "putIntent",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 1252,
+          "function": "prefetchIntents",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 1255,
+          "function": "prefetchIntents",
+          "method": "GetRaw"
+        }
+      ],
+      "deletion_intents": [
+        {
+          "file": "internal/retention/retention.go",
+          "line": 61,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/retention/lifecycle_cohort.go",
+          "line": 131,
+          "function": "packLifecycle",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/lifecycle_cohort.go",
+          "line": 190,
+          "function": "packLifecycle",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 385,
+          "function": "indexLegacyOutcomes",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 406,
+          "function": "indexLegacyOutcomes",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 409,
+          "function": "indexLegacyOutcomes",
+          "method": "Put"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 421,
+          "function": "indexLegacyOutcomes",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 483,
+          "function": "compactOutcomes",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 777,
+          "function": "writeReceipts",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/retention/metadata_terminal.go",
+          "line": 59,
+          "function": "retireTerminal",
+          "method": "Get"
+        },
+        {
+          "file": "internal/retention/metadata_terminal.go",
+          "line": 94,
+          "function": "retireTerminal",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 634,
+          "function": "status",
+          "method": "Get"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 703,
+          "function": "intentOf",
+          "method": "Get"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 731,
+          "function": "putIntent",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 738,
+          "function": "putIntent",
+          "method": "Get"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 741,
+          "function": "putIntent",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 748,
+          "function": "putIntent",
+          "method": "Put"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 1264,
+          "function": "prefetchIntents",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 1542,
+          "function": "dispatchPlanned",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 1545,
+          "function": "dispatchPlanned",
+          "method": "Get"
+        }
+      ],
+      "preserved_marks": [
+        {
+          "file": "internal/retention/retention.go",
+          "line": 67,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/retention/catalog_pair_compact.go",
+          "line": 57,
+          "function": "compactCatalogPairs",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/retention/lifecycle_compact.go",
+          "line": 65,
+          "function": "compactLifecycle",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 514,
+          "function": "compactOutcomes",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 640,
+          "function": "metadataProtected",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/metadata_history.go",
+          "line": 232,
+          "function": "compactTombstones",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 527,
+          "function": "blockerIn",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 1230,
+          "function": "prefetch",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 1368,
+          "function": "prefetchPlan",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 1637,
+          "function": "dispatchRaw",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 2096,
+          "function": "MarkPreserved",
+          "method": "PutRaw"
+        }
+      ],
+      "retention_plans": [
+        {
+          "file": "internal/retention/retention.go",
+          "line": 57,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 419,
+          "function": "Plan",
+          "method": "Put"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 558,
+          "function": "Apply",
+          "method": "Get"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 661,
+          "function": "PlanByID",
+          "method": "Get"
+        }
+      ],
+      "retention_policies": [
+        {
+          "file": "internal/retention/retention.go",
+          "line": 55,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 574,
+          "function": "Apply",
+          "method": "Get"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 578,
+          "function": "Apply",
+          "method": "Put"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 605,
+          "function": "Policy",
+          "method": "Get"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 1081,
+          "function": "policyOf",
+          "method": "Get"
+        }
+      ],
+      "retention_policy_revisions": [
+        {
+          "file": "internal/retention/retention.go",
+          "line": 56,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 581,
+          "function": "Apply",
+          "method": "Put"
+        }
+      ],
+      "sensor_coverage": [
+        {
+          "file": "internal/sensors/coverage.go",
+          "line": 19,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/sensors/coverage.go",
+          "line": 55,
+          "function": "load",
+          "method": "Get"
+        },
+        {
+          "file": "internal/sensors/coverage.go",
+          "line": 131,
+          "function": "LastReceived",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/sensors/coverage.go",
+          "line": 159,
+          "function": "update",
+          "method": "Put"
+        }
+      ],
+      "record_envelopes": [
+        {
+          "file": "internal/store/layout.go",
+          "line": 35,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/retention/catalog_pair_compact.go",
+          "line": 61,
+          "function": "compactCatalogPairs",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/retention/lifecycle_compact.go",
+          "line": 66,
+          "function": "compactLifecycle",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 529,
+          "function": "compactOutcomes",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/retention/metadata_history.go",
+          "line": 227,
+          "function": "compactTombstones",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/store/layout.go",
+          "line": 113,
+          "function": "sealedEnvelope",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/layout.go",
+          "line": 132,
+          "function": "putRecord",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/store/layout.go",
+          "line": 153,
+          "function": "dropEnvelope",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/store/layout.go",
+          "line": 333,
+          "function": "MigrateRecordLayoutStep",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/store/layout.go",
+          "line": 335,
+          "function": "MigrateRecordLayoutStep",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/layout.go",
+          "line": 501,
+          "function": "validateEnvelopes",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/layout.go",
+          "line": 512,
+          "function": "validateEnvelopes",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/layout.go",
+          "line": 522,
+          "function": "validateEnvelopes",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/store/lifecycle_write.go",
+          "line": 84,
+          "function": "IndividualTerminalRecord",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/lifecycle_write.go",
+          "line": 110,
+          "function": "PublishLifecycleCohort",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/store/metadata.go",
+          "line": 251,
+          "function": "checkMetadataTombstoneRetirement",
+          "method": "GetRaw"
+        }
+      ],
+      "record_lifecycle_cohorts": [
+        {
+          "file": "internal/store/lifecycle_cohort.go",
+          "line": 14,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/retention/lifecycle_cohort.go",
+          "line": 287,
+          "function": "validateLifecycle",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/store/lifecycle_cohort.go",
+          "line": 80,
+          "function": "lifecycleCohort",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/lifecycle_cohort.go",
+          "line": 153,
+          "function": "PrefetchLifecycleRecords",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/store/lifecycle_cohort.go",
+          "line": 161,
+          "function": "validateLifecycleCohorts",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/store/lifecycle_write.go",
+          "line": 127,
+          "function": "PublishLifecycleCohort",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/lifecycle_write.go",
+          "line": 130,
+          "function": "PublishLifecycleCohort",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/store/lifecycle_write.go",
+          "line": 194,
+          "function": "RewriteLifecycleCohort",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/lifecycle_write.go",
+          "line": 197,
+          "function": "RewriteLifecycleCohort",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/store/lifecycle_write.go",
+          "line": 218,
+          "function": "RewriteLifecycleCohort",
+          "method": "Delete"
+        }
+      ],
+      "metadata_evidence_references": [
+        {
+          "file": "internal/store/metadata.go",
+          "line": 13,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/store/metadata.go",
+          "line": 62,
+          "function": "ProtectEvidence",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/metadata.go",
+          "line": 65,
+          "function": "ProtectEvidence",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/store/metadata.go",
+          "line": 78,
+          "function": "MetadataReferenced",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/metadata.go",
+          "line": 120,
+          "function": "PrefetchMetadataReferences",
+          "method": "Prefetch"
+        }
+      ],
+      "settled_absent": [
+        {
+          "file": "internal/store/replay.go",
+          "line": 20,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/store/replay.go",
+          "line": 219,
+          "function": "Settle",
+          "method": "Put"
+        },
+        {
+          "file": "internal/store/replay.go",
+          "line": 308,
+          "function": "SettledAbsent",
+          "method": "ForEach"
+        }
+      ],
+      "settlement_keys": [
+        {
+          "file": "internal/store/replay.go",
+          "line": 25,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/store/replay.go",
+          "line": 153,
+          "function": "Settle",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/replay.go",
+          "line": 156,
+          "function": "Settle",
+          "method": "Put"
+        },
+        {
+          "file": "internal/store/replay.go",
+          "line": 172,
+          "function": "Settle",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/replay.go",
+          "line": 197,
+          "function": "Settle",
+          "method": "Put"
+        }
+      ],
+      "sensor_enrolled_pods": [
+        {
+          "file": "internal/store/sensor.go",
+          "line": 38,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/store/sensor.go",
+          "line": 155,
+          "function": "DeleteSensorEnrollment",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/store/sensor.go",
+          "line": 162,
+          "function": "DeleteSensorEnrollment",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/store/sensor.go",
+          "line": 194,
+          "function": "EnrolledPod",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/sensor.go",
+          "line": 203,
+          "function": "PutEnrolledPod",
+          "method": "Put"
+        }
+      ],
+      "sensor_enrollments": [
+        {
+          "file": "internal/store/sensor.go",
+          "line": 35,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/store/sensor.go",
+          "line": 125,
+          "function": "SensorEnrollment",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/sensor.go",
+          "line": 135,
+          "function": "SensorEnrollments",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/store/sensor.go",
+          "line": 148,
+          "function": "PutSensorEnrollment",
+          "method": "Put"
+        },
+        {
+          "file": "internal/store/sensor.go",
+          "line": 180,
+          "function": "DeleteSensorEnrollment",
+          "method": "Delete"
+        }
+      ],
+      "sensor_index": [
+        {
+          "file": "internal/store/sensor.go",
+          "line": 31,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/store/sensor.go",
+          "line": 425,
+          "function": "commitSensorRecord",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/store/sensor.go",
+          "line": 734,
+          "function": "expireSensorDerived",
+          "method": "Delete"
+        }
+      ],
+      "sensor_observations": [
+        {
+          "file": "internal/store/sensor.go",
+          "line": 25,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/store/evidence.go",
+          "line": 822,
+          "function": "PrefetchArchiveState",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/store/sensor.go",
+          "line": 491,
+          "function": "SensorObservation",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/sensor.go",
+          "line": 546,
+          "function": "SetSensorArchiveState",
+          "method": "Put"
+        },
+        {
+          "file": "internal/store/sensor.go",
+          "line": 708,
+          "function": "expireSensorDerived",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/sensor.go",
+          "line": 738,
+          "function": "expireSensorDerived",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/store/sensor.go",
+          "line": 763,
+          "function": "validateSensorIndexes",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/store/sensor_archive.go",
+          "line": 56,
+          "function": "putSensorObservation",
+          "method": "Put"
+        },
+        {
+          "file": "internal/store/sensor_archive.go",
+          "line": 64,
+          "function": "reflectSensorArchiveState",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/sensor_archive.go",
+          "line": 80,
+          "function": "reflectSensorArchiveState",
+          "method": "Put"
+        },
+        {
+          "file": "internal/store/sensor_archive.go",
+          "line": 83,
+          "function": "PrefetchSensorObservations",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/store/sensor_archive.go",
+          "line": 91,
+          "function": "PrefetchSensorObservations",
+          "method": "GetRaw"
+        }
+      ],
+      "sensor_sources": [
+        {
+          "file": "internal/store/sensor.go",
+          "line": 33,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/store/sensor.go",
+          "line": 84,
+          "function": "SensorSource",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/sensor.go",
+          "line": 94,
+          "function": "SensorSources",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/store/sensor.go",
+          "line": 119,
+          "function": "PutSensorSource",
+          "method": "Put"
+        },
+        {
+          "file": "internal/store/sensor.go",
+          "line": 233,
+          "function": "EnrollableSources",
+          "method": "ForEach"
+        }
+      ],
+      "sensor_superseded_pods": [
+        {
+          "file": "internal/store/sensor.go",
+          "line": 42,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/store/sensor.go",
+          "line": 169,
+          "function": "DeleteSensorEnrollment",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/store/sensor.go",
+          "line": 176,
+          "function": "DeleteSensorEnrollment",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/store/sensor.go",
+          "line": 217,
+          "function": "SupersededPod",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/sensor.go",
+          "line": 226,
+          "function": "PutSupersededPod",
+          "method": "Put"
+        }
+      ],
+      "sensor_by_time": [
+        {
+          "file": "internal/store/sensor.go",
+          "line": 27,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/store/sensor.go",
+          "line": 421,
+          "function": "commitSensorRecord",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/store/sensor.go",
+          "line": 712,
+          "function": "expireSensorDerived",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/store/sensor.go",
+          "line": 744,
+          "function": "validateSensorIndexes",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/store/sensor.go",
+          "line": 774,
+          "function": "validateSensorIndexes",
+          "method": "GetRaw"
+        }
+      ],
+      "shared_catalog_files": [
+        {
+          "file": "internal/store/shared_file.go",
+          "line": 217,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/store/blobs.go",
+          "line": 171,
+          "function": "CollectOrphans",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/shared_body.go",
+          "line": 24,
+          "function": "sharedBlobCipher",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/shared_file.go",
+          "line": 241,
+          "function": "adoptSharedSlot",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/shared_file.go",
+          "line": 265,
+          "function": "adoptSharedSlot",
+          "method": "Put"
+        },
+        {
+          "file": "internal/store/shared_file.go",
+          "line": 295,
+          "function": "sharedRecordEnvelope",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/shared_gc.go",
+          "line": 25,
+          "function": "wakeSharedFile",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/shared_gc.go",
+          "line": 33,
+          "function": "wakeSharedFile",
+          "method": "Put"
+        },
+        {
+          "file": "internal/store/shared_gc.go",
+          "line": 84,
+          "function": "CollectSharedFile",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/shared_gc.go",
+          "line": 181,
+          "function": "CollectSharedFile",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/shared_gc.go",
+          "line": 236,
+          "function": "CollectSharedFile",
+          "method": "Put"
+        },
+        {
+          "file": "internal/store/shared_gc.go",
+          "line": 279,
+          "function": "CollectSharedFile",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/shared_gc.go",
+          "line": 292,
+          "function": "CollectSharedFile",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/store/shared_gc.go",
+          "line": 327,
+          "function": "SharedFileRevision",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/snapshot.go",
+          "line": 80,
+          "function": "LeaseCommittedBlobs",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/store/store.go",
+          "line": 431,
+          "function": "recover",
+          "method": "ForEach"
+        }
+      ],
+      "audit": [
+        {
+          "file": "internal/store/store.go",
+          "line": 58,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/api/identity.go",
+          "line": 240,
+          "function": "registerAdmin",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/store/store.go",
+          "line": 917,
+          "function": "AuditSeq",
+          "method": "Put"
+        }
+      ],
+      "blobs": [
+        {
+          "file": "internal/store/store.go",
+          "line": 63,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/store/blobs.go",
+          "line": 168,
+          "function": "CollectOrphans",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/cold.go",
+          "line": 225,
+          "function": "EvictLocal",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/cold.go",
+          "line": 237,
+          "function": "EvictLocal",
+          "method": "Put"
+        },
+        {
+          "file": "internal/store/evidence.go",
+          "line": 298,
+          "function": "stageRow",
+          "method": "Put"
+        },
+        {
+          "file": "internal/store/evidence.go",
+          "line": 508,
+          "function": "prefetchCommit",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/store/evidence.go",
+          "line": 650,
+          "function": "commitRecord",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/evidence.go",
+          "line": 655,
+          "function": "commitRecord",
+          "method": "Put"
+        },
+        {
+          "file": "internal/store/retention.go",
+          "line": 103,
+          "function": "PrefetchExpiry",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/store/retention.go",
+          "line": 131,
+          "function": "ExpireRaw",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/retention.go",
+          "line": 143,
+          "function": "ExpireRaw",
+          "method": "Put"
+        },
+        {
+          "file": "internal/store/retention.go",
+          "line": 176,
+          "function": "RawFiles",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/retention.go",
+          "line": 248,
+          "function": "ExpireDerived",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/store/shared_body.go",
+          "line": 53,
+          "function": "bodyCipher",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/shared_body.go",
+          "line": 61,
+          "function": "putSharedBlob",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/shared_body.go",
+          "line": 74,
+          "function": "putSharedBlob",
+          "method": "Put"
+        },
+        {
+          "file": "internal/store/shared_body.go",
+          "line": 100,
+          "function": "sharedCurrentOwner",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/shared_body.go",
+          "line": 129,
+          "function": "rebindSharedOwner",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/shared_gc.go",
+          "line": 110,
+          "function": "CollectSharedFile",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/store/shared_gc.go",
+          "line": 197,
+          "function": "CollectSharedFile",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/store/shared_gc.go",
+          "line": 221,
+          "function": "CollectSharedFile",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/store/snapshot.go",
+          "line": 67,
+          "function": "LeaseCommittedBlobs",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/store/snapshot.go",
+          "line": 191,
+          "function": "ValidateIndexes",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/store.go",
+          "line": 421,
+          "function": "recover",
+          "method": "ForEach"
+        }
+      ],
+      "blob_bodies": [
+        {
+          "file": "internal/store/store.go",
+          "line": 66,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/store/cold.go",
+          "line": 244,
+          "function": "EvictLocal",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/store/evidence.go",
+          "line": 511,
+          "function": "prefetchCommit",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/store/retention.go",
+          "line": 151,
+          "function": "ExpireRaw",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/store/shared_body.go",
+          "line": 49,
+          "function": "bodyCipher",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/snapshot.go",
+          "line": 208,
+          "function": "ValidateIndexes",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/stage.go",
+          "line": 344,
+          "function": "StageBlobs",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/store/transactions.go",
+          "line": 460,
+          "function": "RecordBodyPrefixes",
+          "method": "Prefetch"
+        }
+      ],
+      "checkpoints": [
+        {
+          "file": "internal/store/store.go",
+          "line": 57,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/store/snapshot.go",
+          "line": 254,
+          "function": "ValidateIndexes",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/store/store.go",
+          "line": 888,
+          "function": "Checkpoint",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/store.go",
+          "line": 900,
+          "function": "SetCheckpoint",
+          "method": "PutRaw"
+        }
+      ],
+      "producer_epochs": [
+        {
+          "file": "internal/store/store.go",
+          "line": 67,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/store/evidence.go",
+          "line": 124,
+          "function": "RegisterEpoch",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/evidence.go",
+          "line": 129,
+          "function": "RegisterEpoch",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/store/evidence.go",
+          "line": 139,
+          "function": "RegisterEpoch",
+          "method": "Put"
+        },
+        {
+          "file": "internal/store/evidence.go",
+          "line": 147,
+          "function": "RegisterEpoch",
+          "method": "Put"
+        },
+        {
+          "file": "internal/store/evidence.go",
+          "line": 156,
+          "function": "ProducerState",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/store/evidence.go",
+          "line": 314,
+          "function": "existingBlob",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/evidence.go",
+          "line": 526,
+          "function": "commitRecord",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/evidence.go",
+          "line": 672,
+          "function": "commitRecord",
+          "method": "Put"
+        },
+        {
+          "file": "internal/store/evidence.go",
+          "line": 1274,
+          "function": "AllProducerEpochs",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/store/metadata.go",
+          "line": 86,
+          "function": "ReplayFloor",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/metadata.go",
+          "line": 136,
+          "function": "BackfillMetadataIdentities",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/store/metadata.go",
+          "line": 155,
+          "function": "BackfillMetadataIdentities",
+          "method": "Put"
+        },
+        {
+          "file": "internal/store/replay.go",
+          "line": 130,
+          "function": "Settle",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/replay.go",
+          "line": 228,
+          "function": "Settle",
+          "method": "Put"
+        },
+        {
+          "file": "internal/store/sensor.go",
+          "line": 110,
+          "function": "ProducerNameInUse",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/store/sensor.go",
+          "line": 365,
+          "function": "commitSensorRecord",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/sensor.go",
+          "line": 447,
+          "function": "commitSensorRecord",
+          "method": "Put"
+        },
+        {
+          "file": "internal/store/stage.go",
+          "line": 135,
+          "function": "StageBlobs",
+          "method": "Prefetch"
+        }
+      ],
+      "journal": [
+        {
+          "file": "internal/store/store.go",
+          "line": 56,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/store/journal.go",
+          "line": 40,
+          "function": "AppendEvent",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/store/journal.go",
+          "line": 60,
+          "function": "pruneJournal",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/store/journal.go",
+          "line": 194,
+          "function": "JournalState",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/journal_limits.go",
+          "line": 199,
+          "function": "MaintainJournal",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/store/journal_limits.go",
+          "line": 298,
+          "function": "MaintainJournal",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/store/journal_limits.go",
+          "line": 301,
+          "function": "MaintainJournal",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/journal_limits.go",
+          "line": 315,
+          "function": "MaintainJournal",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/store/journal_limits.go",
+          "line": 385,
+          "function": "ValidateJournalAccounting",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/store/snapshot.go",
+          "line": 248,
+          "function": "ValidateIndexes",
+          "method": "GetRaw"
+        }
+      ],
+      "meta": [
+        {
+          "file": "internal/store/store.go",
+          "line": 55,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/archive/indexed.go",
+          "line": 59,
+          "function": "enqueueInitial",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/migrate/plan.go",
+          "line": 273,
+          "function": "claimNewBlobDir",
+          "method": "Put"
+        },
+        {
+          "file": "internal/store/evidence.go",
+          "line": 331,
+          "function": "existingBlob",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/evidence.go",
+          "line": 660,
+          "function": "commitRecord",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/store/journal.go",
+          "line": 66,
+          "function": "pruneJournal",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/store/journal.go",
+          "line": 97,
+          "function": "RecordConsumerGap",
+          "method": "Put"
+        },
+        {
+          "file": "internal/store/journal.go",
+          "line": 113,
+          "function": "RecordConsumerInputGap",
+          "method": "Put"
+        },
+        {
+          "file": "internal/store/journal.go",
+          "line": 119,
+          "function": "LastConsumerGap",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/journal.go",
+          "line": 174,
+          "function": "JournalState",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/journal.go",
+          "line": 234,
+          "function": "Head",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/journal_limits.go",
+          "line": 52,
+          "function": "initJournalLimits",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/journal_limits.go",
+          "line": 67,
+          "function": "initJournalLimits",
+          "method": "Put"
+        },
+        {
+          "file": "internal/store/journal_limits.go",
+          "line": 107,
+          "function": "checkJournalAdmission",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/journal_limits.go",
+          "line": 153,
+          "function": "MaintainJournal",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/journal_limits.go",
+          "line": 192,
+          "function": "MaintainJournal",
+          "method": "Put"
+        },
+        {
+          "file": "internal/store/journal_limits.go",
+          "line": 236,
+          "function": "MaintainJournal",
+          "method": "Put"
+        },
+        {
+          "file": "internal/store/journal_limits.go",
+          "line": 326,
+          "function": "MaintainJournal",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/store/journal_limits.go",
+          "line": 365,
+          "function": "ValidateJournalAccounting",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/layout.go",
+          "line": 182,
+          "function": "LayoutStatus",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/layout.go",
+          "line": 188,
+          "function": "LayoutStatus",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/layout.go",
+          "line": 189,
+          "function": "LayoutStatus",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/layout.go",
+          "line": 268,
+          "function": "MigrateRecordLayoutStep",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/layout.go",
+          "line": 273,
+          "function": "MigrateRecordLayoutStep",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/layout.go",
+          "line": 281,
+          "function": "MigrateRecordLayoutStep",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/layout.go",
+          "line": 365,
+          "function": "MigrateRecordLayoutStep",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/store/layout.go",
+          "line": 368,
+          "function": "MigrateRecordLayoutStep",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/store/layout.go",
+          "line": 373,
+          "function": "MigrateRecordLayoutStep",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/store/lifecycle_write.go",
+          "line": 95,
+          "function": "PublishLifecycleCohort",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/retention.go",
+          "line": 245,
+          "function": "ExpireDerived",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/store/shared_status.go",
+          "line": 24,
+          "function": "sharedStats",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/shared_status.go",
+          "line": 67,
+          "function": "sharedStats",
+          "method": "Put"
+        },
+        {
+          "file": "internal/store/shared_status.go",
+          "line": 71,
+          "function": "SharedPayloadStatus",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/snapshot.go",
+          "line": 288,
+          "function": "ViewBackend",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/snapshot.go",
+          "line": 289,
+          "function": "ViewBackend",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/snapshot.go",
+          "line": 343,
+          "function": "RestorePoints",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/snapshot.go",
+          "line": 374,
+          "function": "BeginRestoreGeneration",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/store/store.go",
+          "line": 303,
+          "function": "initMeta",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/store.go",
+          "line": 307,
+          "function": "initMeta",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/store/store.go",
+          "line": 310,
+          "function": "initMeta",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/store.go",
+          "line": 314,
+          "function": "initMeta",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/store/store.go",
+          "line": 317,
+          "function": "initMeta",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/store.go",
+          "line": 370,
+          "function": "initMeta",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/store/store.go",
+          "line": 382,
+          "function": "initMeta",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/store.go",
+          "line": 386,
+          "function": "initMeta",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/store.go",
+          "line": 392,
+          "function": "newCatalogID",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/store/store.go",
+          "line": 395,
+          "function": "newCatalogID",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/store/store.go",
+          "line": 567,
+          "function": "claimBlobDir",
+          "method": "Delete"
+        }
+      ],
+      "obs_by_time": [
+        {
+          "file": "internal/store/store.go",
+          "line": 61,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/store/evidence.go",
+          "line": 630,
+          "function": "commitRecord",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/store/evidence.go",
+          "line": 1173,
+          "function": "QueryObservations",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/store/evidence.go",
+          "line": 1178,
+          "function": "QueryObservations",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/store/retention.go",
+          "line": 237,
+          "function": "ExpireDerived",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/store/retention.go",
+          "line": 265,
+          "function": "ObservationIndex",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/store/snapshot.go",
+          "line": 140,
+          "function": "ValidateIndexes",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/store/snapshot.go",
+          "line": 176,
+          "function": "ValidateIndexes",
+          "method": "GetRaw"
+        }
+      ],
+      "observations": [
+        {
+          "file": "internal/store/store.go",
+          "line": 60,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/store/evidence.go",
+          "line": 627,
+          "function": "commitRecord",
+          "method": "Put"
+        },
+        {
+          "file": "internal/store/evidence.go",
+          "line": 712,
+          "function": "Observation",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/evidence.go",
+          "line": 821,
+          "function": "PrefetchArchiveState",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/store/evidence.go",
+          "line": 836,
+          "function": "SetArchiveState",
+          "method": "Put"
+        },
+        {
+          "file": "internal/store/retention.go",
+          "line": 89,
+          "function": "PrefetchExpiry",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/store/retention.go",
+          "line": 240,
+          "function": "ExpireDerived",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/store/snapshot.go",
+          "line": 164,
+          "function": "ValidateIndexes",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/store/tx.go",
+          "line": 265,
+          "function": "PrefetchObservations",
+          "method": "Prefetch"
+        }
+      ],
+      "records": [
+        {
+          "file": "internal/store/store.go",
+          "line": 59,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/retention/catalog_pair_compact.go",
+          "line": 54,
+          "function": "compactCatalogPairs",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 512,
+          "function": "compactOutcomes",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/retention/metadata_history.go",
+          "line": 223,
+          "function": "compactTombstones",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/retention/metadata_history.go",
+          "line": 375,
+          "function": "expireReceipts",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/retention/receipt_reference.go",
+          "line": 89,
+          "function": "prefetchDoneReferences",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/store/cold.go",
+          "line": 251,
+          "function": "EvictLocal",
+          "method": "Put"
+        },
+        {
+          "file": "internal/store/evidence.go",
+          "line": 291,
+          "function": "stageRow",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/evidence.go",
+          "line": 498,
+          "function": "prefetchCommit",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/store/evidence.go",
+          "line": 820,
+          "function": "PrefetchArchiveState",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/store/layout.go",
+          "line": 129,
+          "function": "putRecord",
+          "method": "Put"
+        },
+        {
+          "file": "internal/store/layout.go",
+          "line": 286,
+          "function": "MigrateRecordLayoutStep",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/store/layout.go",
+          "line": 491,
+          "function": "validateEnvelopes",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/store/lifecycle_cohort.go",
+          "line": 135,
+          "function": "PrefetchLifecycleRecords",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/lifecycle_cohort.go",
+          "line": 177,
+          "function": "validateLifecycleCohorts",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/store/lifecycle_cohort.go",
+          "line": 179,
+          "function": "validateLifecycleCohorts",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/lifecycle_write.go",
+          "line": 36,
+          "function": "ReadLifecycleCohort",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/store/lifecycle_write.go",
+          "line": 43,
+          "function": "ReadLifecycleCohort",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/lifecycle_write.go",
+          "line": 51,
+          "function": "ReadLifecycleCohort",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/lifecycle_write.go",
+          "line": 63,
+          "function": "IndividualTerminalRecord",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/lifecycle_write.go",
+          "line": 109,
+          "function": "PublishLifecycleCohort",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/store/lifecycle_write.go",
+          "line": 138,
+          "function": "PublishLifecycleCohort",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/store/lifecycle_write.go",
+          "line": 204,
+          "function": "RewriteLifecycleCohort",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/store/lifecycle_write.go",
+          "line": 214,
+          "function": "RewriteLifecycleCohort",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/store/lifecycle_write.go",
+          "line": 230,
+          "function": "RecordLifecycleReference",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/metadata.go",
+          "line": 53,
+          "function": "ProtectEvidence",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/store/metadata.go",
+          "line": 181,
+          "function": "BackfillMetadataIdentities",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/store/metadata.go",
+          "line": 200,
+          "function": "BackfillMetadataIdentities",
+          "method": "Put"
+        },
+        {
+          "file": "internal/store/metadata.go",
+          "line": 225,
+          "function": "DropMetadataTombstone",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/store/record_row.go",
+          "line": 14,
+          "function": "readRecordEntry",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/replay.go",
+          "line": 257,
+          "function": "verifySettlement",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/store/replay.go",
+          "line": 264,
+          "function": "verifySettlement",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/retention.go",
+          "line": 50,
+          "function": "PrefetchRecordFacts",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/store/retention.go",
+          "line": 88,
+          "function": "PrefetchExpiry",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/store/retention.go",
+          "line": 160,
+          "function": "ExpireRaw",
+          "method": "Put"
+        },
+        {
+          "file": "internal/store/retention.go",
+          "line": 256,
+          "function": "ExpireDerived",
+          "method": "Put"
+        },
+        {
+          "file": "internal/store/sensor.go",
+          "line": 290,
+          "function": "CommitSensorRecords",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/store/sensor.go",
+          "line": 520,
+          "function": "PrefetchDetection",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/store/shared_file.go",
+          "line": 288,
+          "function": "putSharedRecord",
+          "method": "Put"
+        },
+        {
+          "file": "internal/store/shared_gc.go",
+          "line": 104,
+          "function": "CollectSharedFile",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/store/shared_gc.go",
+          "line": 196,
+          "function": "CollectSharedFile",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/store/shared_gc.go",
+          "line": 215,
+          "function": "CollectSharedFile",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/store/snapshot.go",
+          "line": 270,
+          "function": "ValidateIndexes",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/snapshot.go",
+          "line": 299,
+          "function": "EachLocalRecord",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/store/snapshot.go",
+          "line": 514,
+          "function": "VerifyPayloads",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/store/stage.go",
+          "line": 137,
+          "function": "StageBlobs",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/store/stage.go",
+          "line": 324,
+          "function": "StageBlobs",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/store/store.go",
+          "line": 447,
+          "function": "recover",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/store/transactions.go",
+          "line": 438,
+          "function": "RecordBodyPrefixes",
+          "method": "Prefetch"
+        }
+      ],
+      "staged_blobs": [
+        {
+          "file": "internal/store/store.go",
+          "line": 62,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/store/evidence.go",
+          "line": 283,
+          "function": "stageRow",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/evidence.go",
+          "line": 295,
+          "function": "stageRow",
+          "method": "Put"
+        },
+        {
+          "file": "internal/store/evidence.go",
+          "line": 318,
+          "function": "existingBlob",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/evidence.go",
+          "line": 499,
+          "function": "prefetchCommit",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/store/evidence.go",
+          "line": 555,
+          "function": "commitRecord",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/evidence.go",
+          "line": 565,
+          "function": "commitRecord",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/store/evidence.go",
+          "line": 646,
+          "function": "commitRecord",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/store/evidence.go",
+          "line": 1200,
+          "function": "BlobPrefix",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/stage.go",
+          "line": 136,
+          "function": "StageBlobs",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/store/stage.go",
+          "line": 323,
+          "function": "StageBlobs",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/store/store.go",
+          "line": 444,
+          "function": "recover",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/store/transactions.go",
+          "line": 437,
+          "function": "RecordBodyPrefixes",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/store/transactions.go",
+          "line": 442,
+          "function": "RecordBodyPrefixes",
+          "method": "Get"
+        }
+      ],
+      "transactions": [
+        {
+          "file": "internal/store/transactions.go",
+          "line": 24,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/store/evidence.go",
+          "line": 500,
+          "function": "prefetchCommit",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/store/retention.go",
+          "line": 233,
+          "function": "ExpireDerived",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/store/snapshot.go",
+          "line": 263,
+          "function": "ValidateIndexes",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/store/transactions.go",
+          "line": 77,
+          "function": "Transaction",
+          "method": "Get"
+        },
+        {
+          "file": "internal/store/transactions.go",
+          "line": 145,
+          "function": "applyTransaction",
+          "method": "Put"
+        },
+        {
+          "file": "internal/store/transactions.go",
+          "line": 201,
+          "function": "applySegment",
+          "method": "Put"
+        }
+      ],
+      "target_configs": [
+        {
+          "file": "internal/targets/targets.go",
+          "line": 16,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/targets/targets.go",
+          "line": 47,
+          "function": "Get",
+          "method": "Get"
+        },
+        {
+          "file": "internal/targets/targets.go",
+          "line": 94,
+          "function": "SealLegacy",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/targets/targets.go",
+          "line": 130,
+          "function": "SealLegacy",
+          "method": "Put"
+        },
+        {
+          "file": "internal/targets/targets.go",
+          "line": 138,
+          "function": "Exists",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/targets/targets.go",
+          "line": 143,
+          "function": "Names",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/targets/targets.go",
+          "line": 173,
+          "function": "Put",
+          "method": "Put"
+        }
+      ],
+      "work_due": [
+        {
+          "file": "internal/work/work.go",
+          "line": 32,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/work/work.go",
+          "line": 114,
+          "function": "Enqueue",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/work/work.go",
+          "line": 128,
+          "function": "Enqueue",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/work/work.go",
+          "line": 156,
+          "function": "Due",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/work/work.go",
+          "line": 184,
+          "function": "Complete",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/work/work.go",
+          "line": 199,
+          "function": "Retry",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/work/work.go",
+          "line": 211,
+          "function": "Retry",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/work/work.go",
+          "line": 225,
+          "function": "Defer",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/work/work.go",
+          "line": 239,
+          "function": "Defer",
+          "method": "PutRaw"
+        }
+      ],
+      "work_items": [
+        {
+          "file": "internal/work/work.go",
+          "line": 31,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/work/work.go",
+          "line": 105,
+          "function": "Enqueue",
+          "method": "Get"
+        },
+        {
+          "file": "internal/work/work.go",
+          "line": 125,
+          "function": "Enqueue",
+          "method": "Put"
+        },
+        {
+          "file": "internal/work/work.go",
+          "line": 138,
+          "function": "Prefetch",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/work/work.go",
+          "line": 144,
+          "function": "Get",
+          "method": "Get"
+        },
+        {
+          "file": "internal/work/work.go",
+          "line": 162,
+          "function": "Due",
+          "method": "Get"
+        },
+        {
+          "file": "internal/work/work.go",
+          "line": 187,
+          "function": "Complete",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/work/work.go",
+          "line": 208,
+          "function": "Retry",
+          "method": "Put"
+        },
+        {
+          "file": "internal/work/work.go",
+          "line": 236,
+          "function": "Defer",
+          "method": "Put"
+        },
+        {
+          "file": "internal/work/work.go",
+          "line": 266,
+          "function": "Stats",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/work/work.go",
+          "line": 392,
+          "function": "Overview",
+          "method": "ForEach"
+        }
+      ],
+      "work_leases": [
+        {
+          "file": "internal/work/work.go",
+          "line": 33,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/work/work.go",
+          "line": 318,
+          "function": "Acquire",
+          "method": "Get"
+        },
+        {
+          "file": "internal/work/work.go",
+          "line": 332,
+          "function": "Acquire",
+          "method": "Put"
+        },
+        {
+          "file": "internal/work/work.go",
+          "line": 343,
+          "function": "Takeover",
+          "method": "Get"
+        },
+        {
+          "file": "internal/work/work.go",
+          "line": 348,
+          "function": "Takeover",
+          "method": "Put"
+        },
+        {
+          "file": "internal/work/work.go",
+          "line": 360,
+          "function": "Renew",
+          "method": "Put"
+        },
+        {
+          "file": "internal/work/work.go",
+          "line": 369,
+          "function": "Check",
+          "method": "GetForShare"
+        },
+        {
+          "file": "internal/work/work.go",
+          "line": 382,
+          "function": "CurrentLease",
+          "method": "Get"
+        }
+      ],
+      "metadata_outcome_references": [
+        {
+          "file": "internal/retention/catalog_pair.go",
+          "line": 117,
+          "function": "validatePairRecord",
+          "method": "Get"
+        },
+        {
+          "file": "internal/retention/catalog_pair_compact.go",
+          "line": 56,
+          "function": "compactCatalogPairs",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/retention/catalog_pair_compact.go",
+          "line": 153,
+          "function": "retireCatalogPair",
+          "method": "Get"
+        },
+        {
+          "file": "internal/retention/lifecycle_compact.go",
+          "line": 64,
+          "function": "compactLifecycle",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/retention/lifecycle_compact.go",
+          "line": 158,
+          "function": "compactLifecycle",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 436,
+          "function": "changeOutcomeRefs",
+          "method": "Get"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 443,
+          "function": "changeOutcomeRefs",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 445,
+          "function": "changeOutcomeRefs",
+          "method": "Put"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 515,
+          "function": "compactOutcomes",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 798,
+          "function": "writeReceipts",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/metadata_history.go",
+          "line": 231,
+          "function": "compactTombstones",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/retention/metadata_history.go",
+          "line": 279,
+          "function": "compactTombstones",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/metadata_terminal.go",
+          "line": 39,
+          "function": "retireTerminal",
+          "method": "Get"
+        },
+        {
+          "file": "internal/retention/metadata_terminal.go",
+          "line": 101,
+          "function": "retireTerminal",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/metadata_validate.go",
+          "line": 101,
+          "function": "ValidateMetadata",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/retention.go",
+          "line": 1225,
+          "function": "prefetch",
+          "method": "Prefetch"
+        }
+      ],
+      "deletion_catalog_pair_due": [
+        {
+          "file": "internal/retention/catalog_pair.go",
+          "line": 159,
+          "function": "putCatalogPair",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/retention/catalog_pair.go",
+          "line": 190,
+          "function": "removeCatalogPhase",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/retention/catalog_pair.go",
+          "line": 207,
+          "function": "removeCatalogPhase",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/retention/catalog_pair_compact.go",
+          "line": 30,
+          "function": "compactCatalogPairs",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/retention/catalog_pair_compact.go",
+          "line": 192,
+          "function": "validateCatalogPairs",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/catalog_pair_compact.go",
+          "line": 199,
+          "function": "validateCatalogPairs",
+          "method": "ForEach"
+        }
+      ],
+      "metadata_lifecycle": [
+        {
+          "file": "internal/retention/catalog_pair_compact.go",
+          "line": 23,
+          "function": "compactCatalogPairs",
+          "method": "Get"
+        },
+        {
+          "file": "internal/retention/catalog_pair_compact.go",
+          "line": 131,
+          "function": "compactCatalogPairs",
+          "method": "Put"
+        },
+        {
+          "file": "internal/retention/lifecycle_compact.go",
+          "line": 23,
+          "function": "compactLifecycle",
+          "method": "Get"
+        },
+        {
+          "file": "internal/retention/lifecycle_compact.go",
+          "line": 36,
+          "function": "compactLifecycle",
+          "method": "Put"
+        },
+        {
+          "file": "internal/retention/lifecycle_compact.go",
+          "line": 198,
+          "function": "compactLifecycle",
+          "method": "Put"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 175,
+          "function": "Step",
+          "method": "Get"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 179,
+          "function": "Step",
+          "method": "Get"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 215,
+          "function": "Step",
+          "method": "Get"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 240,
+          "function": "Step",
+          "method": "Put"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 282,
+          "function": "Step",
+          "method": "Get"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 288,
+          "function": "Step",
+          "method": "Put"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 294,
+          "function": "Step",
+          "method": "Put"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 327,
+          "function": "Stats",
+          "method": "Get"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 331,
+          "function": "Stats",
+          "method": "Get"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 340,
+          "function": "indexReferences",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 343,
+          "function": "indexReferences",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 360,
+          "function": "indexReferences",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 363,
+          "function": "indexReferences",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 376,
+          "function": "indexLegacyOutcomes",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 379,
+          "function": "indexLegacyOutcomes",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 426,
+          "function": "indexLegacyOutcomes",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 428,
+          "function": "indexLegacyOutcomes",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 477,
+          "function": "compactOutcomes",
+          "method": "Get"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 633,
+          "function": "compactOutcomes",
+          "method": "Put"
+        },
+        {
+          "file": "internal/retention/metadata_history.go",
+          "line": 194,
+          "function": "compactTombstones",
+          "method": "Get"
+        },
+        {
+          "file": "internal/retention/metadata_history.go",
+          "line": 316,
+          "function": "compactTombstones",
+          "method": "Put"
+        },
+        {
+          "file": "internal/retention/metadata_history.go",
+          "line": 325,
+          "function": "expireReceipts",
+          "method": "Get"
+        },
+        {
+          "file": "internal/retention/metadata_history.go",
+          "line": 416,
+          "function": "expireReceipts",
+          "method": "Put"
+        },
+        {
+          "file": "internal/retention/metadata_terminal.go",
+          "line": 117,
+          "function": "countCompactedOutcome",
+          "method": "Get"
+        },
+        {
+          "file": "internal/retention/metadata_terminal.go",
+          "line": 120,
+          "function": "countCompactedOutcome",
+          "method": "Put"
+        }
+      ],
+      "metadata_tombstone_due": [
+        {
+          "file": "internal/retention/catalog_pair_compact.go",
+          "line": 159,
+          "function": "retireCatalogPair",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 540,
+          "function": "compactOutcomes",
+          "method": "Prefetch"
+        },
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 799,
+          "function": "writeReceipts",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/retention/metadata_history.go",
+          "line": 202,
+          "function": "compactTombstones",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/retention/metadata_history.go",
+          "line": 255,
+          "function": "compactTombstones",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/retention/metadata_history.go",
+          "line": 306,
+          "function": "compactTombstones",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/retention/metadata_terminal.go",
+          "line": 82,
+          "function": "retireTerminal",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/metadata_validate.go",
+          "line": 91,
+          "function": "ValidateMetadata",
+          "method": "ForEach"
+        }
+      ],
+      "retention_lifecycle_cohort_due": [
+        {
+          "file": "internal/retention/lifecycle_cohort.go",
+          "line": 75,
+          "function": "indexLifecycle",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/retention/lifecycle_cohort.go",
+          "line": 85,
+          "function": "unindexLifecycle",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/lifecycle_cohort.go",
+          "line": 88,
+          "function": "unindexLifecycle",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/retention/lifecycle_cohort.go",
+          "line": 260,
+          "function": "validateLifecycle",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/lifecycle_cohort.go",
+          "line": 315,
+          "function": "validateLifecycle",
+          "method": "ForEach"
+        }
+      ],
+      "retention_lifecycle_cohort_index": [
+        {
+          "file": "internal/retention/lifecycle_cohort.go",
+          "line": 78,
+          "function": "indexLifecycle",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/retention/lifecycle_cohort.go",
+          "line": 81,
+          "function": "unindexLifecycle",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/lifecycle_cohort.go",
+          "line": 91,
+          "function": "unindexLifecycle",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/retention/lifecycle_cohort.go",
+          "line": 250,
+          "function": "validateLifecycle",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/retention/lifecycle_cohort.go",
+          "line": 288,
+          "function": "validateLifecycle",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/lifecycle_cohort.go",
+          "line": 316,
+          "function": "validateLifecycle",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/lifecycle_compact.go",
+          "line": 39,
+          "function": "compactLifecycle",
+          "method": "GetRaw"
+        }
+      ],
+      "deletion_receipt_expiry": [
+        {
+          "file": "internal/retention/metadata.go",
+          "line": 740,
+          "function": "writeReceipts",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/retention/metadata_history.go",
+          "line": 333,
+          "function": "expireReceipts",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/retention/metadata_history.go",
+          "line": 406,
+          "function": "expireReceipts",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/retention/metadata_validate.go",
+          "line": 38,
+          "function": "ValidateMetadata",
+          "method": "GetRaw"
+        },
+        {
+          "file": "internal/retention/metadata_validate.go",
+          "line": 81,
+          "function": "ValidateMetadata",
+          "method": "ForEach"
+        }
+      ],
+      "journal_by_recorded_time": [
+        {
+          "file": "internal/store/journal_limits.go",
+          "line": 136,
+          "function": "trackJournalEvent",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/store/journal_limits.go",
+          "line": 168,
+          "function": "MaintainJournal",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/store/journal_limits.go",
+          "line": 174,
+          "function": "MaintainJournal",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/store/journal_limits.go",
+          "line": 220,
+          "function": "MaintainJournal",
+          "method": "PutRaw"
+        },
+        {
+          "file": "internal/store/journal_limits.go",
+          "line": 249,
+          "function": "MaintainJournal",
+          "method": "ForEach"
+        },
+        {
+          "file": "internal/store/journal_limits.go",
+          "line": 262,
+          "function": "MaintainJournal",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/store/journal_limits.go",
+          "line": 312,
+          "function": "MaintainJournal",
+          "method": "Delete"
+        },
+        {
+          "file": "internal/store/journal_limits.go",
+          "line": 416,
+          "function": "ValidateJournalAccounting",
+          "method": "ForEach"
+        }
+      ]
+    },
+    "adapter": {
+      "\u0000counters": [
+        {
+          "file": "internal/catalog/boltcat/boltcat.go",
+          "line": 24,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/catalog/boltcat/boltcat.go",
+          "line": 268,
+          "function": "Counter",
+          "method": "Bucket"
+        }
+      ]
+    },
+    "gateway_spool": {
+      "live": [
+        {
+          "file": "internal/gateway/spool/live.go",
+          "line": 35,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/gateway/spool/live.go",
+          "line": 375,
+          "function": "loadLive",
+          "method": "Bucket"
+        },
+        {
+          "file": "internal/gateway/spool/live.go",
+          "line": 393,
+          "function": "putLive",
+          "method": "Bucket"
+        },
+        {
+          "file": "internal/gateway/spool/live.go",
+          "line": 408,
+          "function": "deleteLive",
+          "method": "Bucket"
+        },
+        {
+          "file": "internal/gateway/spool/live.go",
+          "line": 414,
+          "function": "endLiveTx",
+          "method": "Bucket"
+        },
+        {
+          "file": "internal/gateway/spool/live.go",
+          "line": 464,
+          "function": "recoverLive",
+          "method": "CreateBucketIfNotExists"
+        }
+      ],
+      "meta": [
+        {
+          "file": "internal/gateway/spool/spool.go",
+          "line": 33,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/gateway/spool/settlement.go",
+          "line": 41,
+          "function": "history",
+          "method": "Bucket"
+        },
+        {
+          "file": "internal/gateway/spool/spool.go",
+          "line": 199,
+          "function": "initMeta",
+          "method": "CreateBucketIfNotExists"
+        },
+        {
+          "file": "internal/gateway/spool/spool.go",
+          "line": 1012,
+          "function": "Stats",
+          "method": "Bucket"
+        },
+        {
+          "file": "internal/gateway/spool/spool.go",
+          "line": 1039,
+          "function": "incr",
+          "method": "Bucket"
+        }
+      ],
+      "records": [
+        {
+          "file": "internal/gateway/spool/spool.go",
+          "line": 34,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/gateway/spool/live.go",
+          "line": 435,
+          "function": "committedTerminals",
+          "method": "Bucket"
+        },
+        {
+          "file": "internal/gateway/spool/settlement.go",
+          "line": 18,
+          "function": "terminalThrough",
+          "method": "Bucket"
+        },
+        {
+          "file": "internal/gateway/spool/settlement.go",
+          "line": 75,
+          "function": "RefineSettlement",
+          "method": "Bucket"
+        },
+        {
+          "file": "internal/gateway/spool/spool.go",
+          "line": 203,
+          "function": "initMeta",
+          "method": "CreateBucketIfNotExists"
+        },
+        {
+          "file": "internal/gateway/spool/spool.go",
+          "line": 250,
+          "function": "recover",
+          "method": "Bucket"
+        },
+        {
+          "file": "internal/gateway/spool/spool.go",
+          "line": 716,
+          "function": "sealBatch",
+          "method": "Bucket"
+        },
+        {
+          "file": "internal/gateway/spool/spool.go",
+          "line": 837,
+          "function": "NextPending",
+          "method": "Bucket"
+        },
+        {
+          "file": "internal/gateway/spool/spool.go",
+          "line": 878,
+          "function": "window",
+          "method": "Bucket"
+        },
+        {
+          "file": "internal/gateway/spool/spool.go",
+          "line": 908,
+          "function": "MarkDeliveredMany",
+          "method": "Bucket"
+        },
+        {
+          "file": "internal/gateway/spool/spool.go",
+          "line": 941,
+          "function": "MarkDelivered",
+          "method": "Bucket"
+        },
+        {
+          "file": "internal/gateway/spool/spool.go",
+          "line": 965,
+          "function": "MarkRejected",
+          "method": "Bucket"
+        },
+        {
+          "file": "internal/gateway/spool/spool.go",
+          "line": 999,
+          "function": "Stats",
+          "method": "Bucket"
+        }
+      ]
+    },
+    "prototype": {
+      "prototype_cohort_frames": [
+        {
+          "file": "internal/lifecyclecohort/repository.go",
+          "line": 16,
+          "function": null,
+          "method": null
+        }
+      ],
+      "prototype_cohort_exceptions": [
+        {
+          "file": "internal/lifecyclecohort/repository.go",
+          "line": 19,
+          "function": null,
+          "method": null
+        }
+      ],
+      "prototype_cohort_locations": [
+        {
+          "file": "internal/lifecyclecohort/repository.go",
+          "line": 17,
+          "function": null,
+          "method": null
+        }
+      ],
+      "prototype_cohort_outcomes": [
+        {
+          "file": "internal/lifecyclecohort/repository.go",
+          "line": 18,
+          "function": null,
+          "method": null
+        }
+      ],
+      "prototype_cohort_retirements": [
+        {
+          "file": "internal/lifecyclecohort/repository.go",
+          "line": 20,
+          "function": null,
+          "method": null
+        }
+      ],
+      "prototype_cohort_root": [
+        {
+          "file": "internal/lifecyclecohort/repository.go",
+          "line": 15,
+          "function": null,
+          "method": null
+        }
+      ]
+    },
+    "sensor_spool": {
+      "cursors": [
+        {
+          "file": "internal/sensor/spool/spool.go",
+          "line": 34,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/sensor/spool/spool.go",
+          "line": 674,
+          "function": "CommitChanges",
+          "method": "Bucket"
+        },
+        {
+          "file": "internal/sensor/spool/spool.go",
+          "line": 762,
+          "function": "Cursor",
+          "method": "Bucket"
+        }
+      ],
+      "meta": [
+        {
+          "file": "internal/sensor/spool/spool.go",
+          "line": 33,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/sensor/spool/settlement.go",
+          "line": 23,
+          "function": "history",
+          "method": "Bucket"
+        },
+        {
+          "file": "internal/sensor/spool/spool.go",
+          "line": 190,
+          "function": "load",
+          "method": "Bucket"
+        },
+        {
+          "file": "internal/sensor/spool/spool.go",
+          "line": 518,
+          "function": "putMeta",
+          "method": "Bucket"
+        },
+        {
+          "file": "internal/sensor/spool/spool.go",
+          "line": 710,
+          "function": "CommitChanges",
+          "method": "Bucket"
+        }
+      ],
+      "notices": [
+        {
+          "file": "internal/sensor/spool/spool.go",
+          "line": 49,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/sensor/spool/spool.go",
+          "line": 390,
+          "function": "putNotice",
+          "method": "Bucket"
+        },
+        {
+          "file": "internal/sensor/spool/spool.go",
+          "line": 395,
+          "function": "loadNotices",
+          "method": "Bucket"
+        },
+        {
+          "file": "internal/sensor/spool/spool.go",
+          "line": 694,
+          "function": "CommitChanges",
+          "method": "Bucket"
+        }
+      ],
+      "pending": [
+        {
+          "file": "internal/sensor/spool/spool.go",
+          "line": 39,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/sensor/spool/spool.go",
+          "line": 333,
+          "function": "quarantineUnreadable",
+          "method": "Bucket"
+        },
+        {
+          "file": "internal/sensor/spool/spool.go",
+          "line": 377,
+          "function": "opensWithKey",
+          "method": "Bucket"
+        },
+        {
+          "file": "internal/sensor/spool/spool.go",
+          "line": 680,
+          "function": "CommitChanges",
+          "method": "Bucket"
+        },
+        {
+          "file": "internal/sensor/spool/spool.go",
+          "line": 744,
+          "function": "PendingEvents",
+          "method": "Bucket"
+        }
+      ],
+      "quarantine": [
+        {
+          "file": "internal/sensor/spool/spool.go",
+          "line": 45,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/sensor/spool/spool.go",
+          "line": 269,
+          "function": "quarantineTarget",
+          "method": "Bucket"
+        },
+        {
+          "file": "internal/sensor/spool/spool.go",
+          "line": 333,
+          "function": "quarantineUnreadable",
+          "method": "Bucket"
+        },
+        {
+          "file": "internal/sensor/spool/spool.go",
+          "line": 425,
+          "function": "purgeQuarantine",
+          "method": "Bucket"
+        }
+      ],
+      "rejected": [
+        {
+          "file": "internal/sensor/spool/spool.go",
+          "line": 35,
+          "function": null,
+          "method": null
+        },
+        {
+          "file": "internal/sensor/spool/settlement.go",
+          "line": 66,
+          "function": "RefineSettlement",
+          "method": "Bucket"
+        },
+        {
+          "file": "internal/sensor/spool/spool.go",
+          "line": 835,
+          "function": "remove",
+          "method": "Bucket"
+        }
+      ]
+    }
+  },
+  "counter_calls": [
+    {
+      "File": "internal/retention/metadata.go",
+      "Function": "writeReceipts",
+      "Receiver": "tx",
+      "Method": "NextSequence",
+      "Expression": "\"metadata_receipt_generation\"",
+      "Value": "metadata_receipt_generation",
+      "Line": 719
+    },
+    {
+      "File": "internal/store/journal.go",
+      "Function": "AppendEvent",
+      "Receiver": "t",
+      "Method": "NextSequence",
+      "Expression": "bucketJournal",
+      "Value": "journal",
+      "Line": 25
+    },
+    {
+      "File": "internal/store/store.go",
+      "Function": "initMeta",
+      "Receiver": "tx",
+      "Method": "NextSequence",
+      "Expression": "\"store_opens\"",
+      "Value": "store_opens",
+      "Line": 377
+    },
+    {
+      "File": "internal/store/store.go",
+      "Function": "AuditSeq",
+      "Receiver": "t",
+      "Method": "NextSequence",
+      "Expression": "bucketAudit",
+      "Value": "audit",
+      "Line": 911
+    }
+  ]
+}

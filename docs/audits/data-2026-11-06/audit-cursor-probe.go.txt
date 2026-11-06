@@ -1,0 +1,30 @@
+package main
+import (
+ "bytes"
+ "encoding/json"
+ "os"
+ "path/filepath"
+ "time"
+ "github.com/drost-ai/sentry/internal/contract"
+ "github.com/drost-ai/sentry/internal/seal"
+ "github.com/drost-ai/sentry/internal/sensor/cri"
+ "github.com/drost-ai/sentry/internal/sensor/spool"
+ "go.etcd.io/bbolt"
+)
+func main(){
+ root,err:=os.MkdirTemp("","sentry-audit-cursor-fixture-");if err!=nil{panic(err)}
+ marker:=[]byte("AUDIT_SYNTHETIC_CONTENT_31_BYTES")
+ at:=time.Now().UTC();chains:=cri.Chains{}
+ fragment:=contract.LogFragment{Content:marker,Stream:contract.LogStdout,Tag:"P",Timestamp:&at,LastChunk:true}
+ if _,err:=chains.Add("demo-web",&fragment,"ev1_11111111111111111111111111111111");err!=nil{panic(err)}
+ encoded,err:=json.Marshal(struct{Chains cri.Chains `json:"chains"`}{chains});if err!=nil{panic(err)}
+ key:=filepath.Join(root,"key.json");if _,err:=seal.GenerateKeyFile(key,"audit");err!=nil{panic(err)}
+ s,err:=spool.Open(spool.Options{Dir:filepath.Join(root,"spool"),KeyFile:key,Installation:"audit",Producers:map[string]string{"demo-web":"node-audit"},MaxBytes:64});if err!=nil{panic(err)}
+ if _,err:=s.CommitChanges(nil,spool.Changes{Cursors:map[string][]byte{"cri:demo":encoded}});err!=nil{panic(err)}
+ raw:=s.Cursor("cri:demo");stats:=s.Stats();s.Close()
+ var recovered struct{Chains cri.Chains `json:"chains"`};if err:=json.Unmarshal(raw,&recovered);err!=nil{panic(err)}
+ db,err:=bbolt.Open(filepath.Join(root,"spool","spool.db"),0600,&bbolt.Options{ReadOnly:true});if err!=nil{panic(err)}
+ persisted:=false
+ if err:=db.View(func(tx *bbolt.Tx)error{persisted=bytes.Equal(tx.Bucket([]byte("cursors")).Get([]byte("cri:demo")),encoded);return nil});err!=nil{panic(err)};db.Close()
+ json.NewEncoder(os.Stdout).Encode(map[string]any{"fixture":root,"cursor_json_persisted_without_sealing":persisted,"original_content_recoverable_from_decoded_hash_state":bytes.Contains(recovered.Chains["demo-web"]["stdout"].Hash,marker),"literal_marker_search_in_json_finds_content":bytes.Contains(raw,marker),"synthetic_only":true,"cursor_bytes":len(encoded),"reported_used_bytes":stats.UsedBytes,"configured_payload_quota":stats.MaxBytes,"cursor_larger_than_quota_committed":int64(len(encoded))>stats.MaxBytes})
+}
