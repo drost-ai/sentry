@@ -1,7 +1,7 @@
 {
   "format": "drost.sentry.catalog-assurance.v1",
   "baseline": "1a55639",
-  "status": "Existing twelve scoped safety-model proofs and four packing laws replayed in13proof modules/861obligations; full142-case suite passes. Indexed routing additionally finite-model checked; general implementation/provider obligations remain explicit.",
+  "status": "153 formal cases and932 scoped proof obligations checked; draft production shared-file integration is not broadly qualified. Global implementation/provider/liveness obligations remain explicit.",
   "model_checked": false,
   "inductive_safety_proved": false,
   "implementation_formally_refined": false,
@@ -12,13 +12,14 @@
     "O-JOURNAL": "abstract positions/floors proved; three-lane journal stress and grouped receipt tests pass, including aborted transactions",
     "O-EXTERNAL": "local body adoption and process-directory ownership fixed in 6459ccb; default full PostgreSQL/race checks and old-writer refusal pass; remote scope separate",
     "O-EXT-RESTORE": "conditional model/proof checked with unquiesced/missing-version counterexamples; production remote restore must enforce quiescence or isolate verified copies; open under SC-17/provider qualification",
-    "O-ROUTING": "165 syntactic transaction sites including three production indexed startup/discovery/control entries; candidate-lane classification is not implemented routing proof",
+    "O-ROUTING": "Prior165site inventory is historical. Draft shared collector introduces transaction entrypoints; regenerate/review before integration qualification. Syntactic classification is not Go routing proof.",
     "O-FAIRNESS": "finite abstract detection progress checked under explicit fairness; runtime and retention progress pending",
     "O-AUTH": "current action/preservation/source semantics exercised by existing suites; mutable authority and request-admission lifetime are not formally modeled",
     "O-LOCAL-DIRECTORIES": "Implemented explicit owner-file/ancestor/new key/upload/rename barriers and recovery confirmation, with ten negative controls, frozen full normal and affected PostgreSQL race suites passing. Bounded cache stores only confirmed immutable versions. Hardware/filesystem power-loss qualification remains open; no general OS refinement claim.",
     "O-INDEXED-DISCOVERY": "Experimental schema14 indexed dispatch committed 7a3fe0d1ed46381b4c6591898289241913ee4ac3. Full normal 69 test packages and seven affected indexed PostgreSQL/three-writer race packages pass; seven unsafe code variants fail intended assertions on both catalogs. Final finite model16checks/8,435,610 distinct positive states; model-derived rewind failure reproduced and corrected in Go. Actual schema13 refusal/upgrade and mixed backup/restore covered. Default remains off; capacity unmeasured, no unbounded or implementation refinement theorem.",
     "O-TOOL-REPLAY": "Resolved through a separately reviewed exact replacement pin, not a hash bypass. Old prerelease artifact removed/mismatching bytes refused, historical lock retained. Official asset713498269/a24cc9895fc5829c85762b64a5bf904df4e318c95b9d186b5ea18ee8b19fa7df/versionefe4f2d verified; only tlapm/LS4 changed. Isolated candidate13proofs/861obligations pass before adoption; full final142cases including23models/79faults/27witnesses/13proofs pass with exact current lock. No new indexed theorem, Go refinement or Isabelle certificate claim.",
-    "O-PREPARED-RULES": "97d038c moves only pure per-observation evaluation outside writer admission. Full normal69packages and8affectedPG3race packages pass; current-role takeover and aborted/realSQLretry tests plus3unsafe variants onbothcatalogs pass intended assertions. Findings/facts cloned perattempt; mutable checkpoint,burst,deduplication,incident,custody/event publication remaintransactional. No durableformat change/newproof/throughputclaim."
+    "O-PREPARED-RULES": "97d038c moves only pure per-observation evaluation outside writer admission. Full normal69packages and8affectedPG3race packages pass; current-role takeover and aborted/realSQLretry tests plus3unsafe variants onbothcatalogs pass intended assertions. Findings/facts cloned perattempt; mutable checkpoint,burst,deduplication,incident,custody/event publication remaintransactional. No durableformat change/newproof/throughputclaim.",
+    "O-SHARED-INTEGRATION": "Under development in uncommitted schema15 source: real sensor/HTTP envelope publication, authenticated references, mixed restart/backup/restore, transaction/filesystem gate, bounded immutable-index cache, current-ref compaction and deletion recovery. Small-body packing, complete metrics/budgets, broad qualification, actual14predecessor, fullcapacity and finite sharedhistory remain."
   },
   "components": {
     "catalog_core": {
@@ -310,6 +311,19 @@
       },
       "tool_lock_sha256": "63f9ebe7e6bc743977c93ef8ce400ab455e76953c1c581d54352ea118d956d29",
       "implementation_checks": "docs/qualification/concurrency-runs/indexed-work-checks.json"
+    },
+    "shared_member_relocation": {
+      "model": "SharedRelocation.tla",
+      "proof": "SharedRelocationProof.tla",
+      "model_checked": true,
+      "proof_checked": true,
+      "proved_obligations": 71,
+      "finite_positive_distinct_states": 2265,
+      "unsafe_variants": 7,
+      "reachability_witnesses": 2,
+      "implementation_qualified": false,
+      "scope": "One serialized current relocation with exact old/new immutable versions. Arbitrary finiteRecords theorem; current job/owner authorization and validcatalog supplied by existing publication/work assumptions. No generalGo/SQL/OS/providerrefinement or liveness/deadline/spacebound proof.",
+      "evidence": "../../docs/qualification/concurrency-runs/shared-relocation-formal.json"
     }
   },
   "evidence": "runs/cohort-phases/results.json",

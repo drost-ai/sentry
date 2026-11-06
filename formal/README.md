@@ -290,3 +290,22 @@ suite passes 142 cases with the final lock: 23 models, 79 unsafe variants, 27 re
 witnesses and 13 proof modules / 861 obligations. The indexed scheduler has no new
 inductive theorem merely because the earlier proofs replay.
 [Replay evidence](../docs/qualification/concurrency-runs/formal-tool-replay-20261106.json).
+
+
+## Shared-member relocation
+
+`SharedRelocation.tla` / `SharedRelocationProof.tla` add the mixed-member boundary
+needed by production shared storage. One serialized relocation moves current
+live references to a fresh exact version while retired members remain retired;
+old admitted readers and copy/staging pins protect their versions until done.
+The proof checks 71 obligations for arbitrary finite record sets under its
+explicit publication, current-job/owner and immutable-content assumptions.
+
+The positive two-record configuration explores 2,265 states. Seven unsafe
+variants and two witnesses cover partial expiry with a protected survivor and
+an old reader after rebinding. The full replay passes 153 cases and 932 proof
+obligations. Initial incomplete inductive invariants and failed proof attempts
+are retained in [the evidence](../docs/qualification/concurrency-runs/shared-relocation-formal.json).
+This is not a Go/filesystem refinement, arbitrary simultaneous-mover theorem,
+space bound or unconditional progress/deadline proof. Production integration
+and its domain revision checks need separate implementation qualification.

@@ -53,4 +53,10 @@ class IndexedConfigurationGate(unittest.TestCase):
    check.require_checks("SPECIFICATION IndexedSpec\nINVARIANT TypeOK", "IndexedWork", "model", None)
   check.require_checks("SPECIFICATION IndexedSpec\nINVARIANTS IndexedInvariant IndexedSafety", "IndexedWork", "model", None)
 
+class RelocationConfigurationGate(unittest.TestCase):
+ def test_requires_member_and_collection_safety(self):
+  with self.assertRaises(ValueError):
+   check.require_checks("SPECIFICATION RelocationSpec\nINVARIANT TypeOK", "SharedRelocation", "model", None)
+  check.require_checks("SPECIFICATION RelocationSpec\nINVARIANTS RelocationInvariant RelocationSafety", "SharedRelocation", "model", None)
+
 if __name__=="__main__":unittest.main()

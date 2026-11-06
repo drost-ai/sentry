@@ -5,3 +5,5 @@ formal/catalog/runs/prepared-publication/** -whitespace
 formal/catalog/runs/physical-collection/** -whitespace
 # Preserve unified-diff context indentation in the retained qualification patch.
 docs/qualification/concurrency-runs/detection-preparation/final/candidate.patch -whitespace
+# Raw proof failure reports retain upstream whitespace exactly.
+docs/qualification/concurrency-runs/shared-relocation-formal/initial-failures/**/check.log -whitespace
