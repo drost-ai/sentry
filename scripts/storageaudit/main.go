@@ -37,8 +37,8 @@ type declaration struct {
 func main() {
 	out := flag.String("out", "", "output path (stdout if empty)")
 	flag.Parse()
-	dirs := []string{"internal/contract", "internal/store", "internal/archive", "internal/sensors", "internal/features", "internal/retention"}
-	roots := map[string]bool{"store.recordEntry": true, "store.blobMeta": true, "store.stagedBlob": true, "archive.Custody": true, "archive.Segment": true, "archive.Manifest": true, "archive.ManifestEntry": true, "features.handleEntry": true, "sensors.planeState": true, "retention.Intent": true}
+	dirs := []string{"internal/contract", "internal/store", "internal/archive", "internal/sensors", "internal/features", "internal/retention", "internal/work"}
+	roots := map[string]bool{"store.recordEntry": true, "store.blobMeta": true, "store.stagedBlob": true, "archive.Custody": true, "archive.Segment": true, "archive.Manifest": true, "archive.ManifestEntry": true, "features.handleEntry": true, "sensors.planeState": true, "retention.Intent": true, "work.Item": true, "work.Lease": true, "archive.recordItem": true, "archive.indexedCursor": true, "archive.indexedSweep": true}
 	// Every contract struct is inventoried: raw records, safe projections and
 	// response wrappers must not be mistaken for unused data merely because a
 	// detector never selects a particular field by name.

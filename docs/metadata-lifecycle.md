@@ -1128,3 +1128,46 @@ The [indexed archive-work implementation contract](indexed-archive-work.md)
 fixes the next candidate's production scope, legacy/sparse exception handling,
 control-role independence, old-writer fencing and qualification gates. It is a
 selected design, not an implemented or accepted scheduler.
+
+
+## 24. Feature, shared-handle and work-field review
+
+The [expanded review](qualification/concurrency-runs/storage-feature-work-review.json)
+adds88explicit field decisions: all66fields in seven nested request-feature types,
+15durable work/lease fields,6indexed cursor/legacy payload fields, and the new
+custody dispatch field. The refreshed declaration inventory contains270types and
+1,846fields. Inventory remains a syntactic count, not proof that all fields are
+stored, necessary, or reviewed.
+
+The review separates current detector inputs from public investigation/matching
+contracts and bounded diagnostics. Current HTTP detection directly consumes path
+and first-occurrence query handles, while reading raw evidence independently.
+Many safe shape/detail fields are public API outputs; their presence does not
+prove they are essential to the smallest possible detector. Removing them would
+change the existing product contract, and the effects on independent agents are
+not qualified. Lossless encoding or normalized immutable snapshots can preserve
+those outputs without persisting repeated JSON representations.
+
+Feature versions, parser ambiguity, capture completeness and historical route or
+trust facts must not be reconstructed under later mutable configuration. Raw
+bytes can also expire before a supported derived view. A shared mutable context
+row is therefore not an equivalent replacement for a historical snapshot.
+
+Shared handles remain a specific unbounded lifetime: deleting request features
+intentionally keeps their encrypted target/kind/name/value entries. Policy
+compilation resolves those values and emits literals or salted digests, while
+stored action requests retain their original handle references. Before retiring
+handles, trace all create/renew/revalidation/restore consumers and retained
+feature/reference owners under an explicit supported history contract. Do not
+assume one compiled policy removed every future reference.
+
+The audit also identifies unconditional feature-delete requests during sensor
+derived expiry. The logical write observer includes absent-key deletion requests;
+adding an existence read could cost more than deleting an absent key. This is a
+measured-cost question, not an automatic optimization or permission to leave
+unexpected data behind. No runtime deletion rule was changed by this review.
+
+Common archive scheduling duplication is now addressed by the experimental
+indexed candidate. Work identity, sparse retry age/backoff, exception payloads,
+current-owner fencing and durable scan coverage still carry necessary protocol
+facts. Whole-catalog field costs and finite shared histories remain open.
