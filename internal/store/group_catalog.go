@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/drost-ai/sentry/internal/catalog"
+	"github.com/drost-ai/sentry/internal/contract"
 )
 
 var groupedDomains = map[string]bool{
@@ -101,6 +102,25 @@ func (t *Tx) rememberGroup(bucket, key, id string) {
 		}
 	}
 }
+
+// A positive legacy record lookup establishes the placement of its related
+// rows. Existing records are not promoted piecemeal into native groups; exact
+// extracted exceptions copy these rows in the same transaction. Only a real
+// matching record identity from the backend snapshot is used, never an input
+// hint, an opaque-ID guess or an uncommitted partial copy.
+func (t *Tx) rememberLegacyRecord(key string, raw []byte) {
+	var row struct {
+		EvidenceID string                    `json:"evidence_id"`
+		Identity   contract.EvidenceIdentity `json:"identity"`
+		Group      string                    `json:"group,omitempty"`
+	}
+	if json.Unmarshal(raw, &row) != nil || row.EvidenceID != key || row.Identity.EvidenceID() != key || row.Group != "" {
+		return
+	}
+	for _, bucket := range []string{bucketSensorObs, "custody", bucketEnvelopes} {
+		t.rememberGroup(bucket, key, "")
+	}
+}
 func (t *Tx) groupLocation(bucket, key string) string {
 	if e, ok := t.ov.writes[bucket][key]; ok {
 		return e.group
@@ -115,21 +135,29 @@ func (t *Tx) groupLocation(bucket, key string) string {
 }
 func (t *Tx) groupFallback(bucket, key string, v []byte) ([]byte, error) {
 	if v != nil || !t.s.hasGroups || !groupedDomains[bucket] {
+		if v != nil && t.s.hasGroups && bucket == bucketRecords {
+			t.rememberLegacyRecord(key, v)
+		}
 		return v, nil
 	}
 	g, err := t.nativeGroups()
 	if err != nil {
 		return nil, err
 	}
-	t.s.backendReads.Add(1)
-	t.breads++
-	if id := t.groupLocations[bucket][key]; id != "" {
+	if id, known := t.groupLocations[bucket][key]; known {
+		if id == "" {
+			return nil, nil
+		}
+		t.s.backendReads.Add(1)
+		t.breads++
 		v, err := g.GetGroup(id, bucket, []byte(key))
 		if bucket == bucketEnvelopes && (errors.Is(err, catalog.ErrGroupRetired) || errors.Is(err, catalog.ErrGroupMissing)) {
 			return nil, nil
 		}
 		return v, err
 	}
+	t.s.backendReads.Add(1)
+	t.breads++
 	found, ok, err := g.GetGrouped(bucket, []byte(key))
 	if err != nil {
 		return nil, err
@@ -144,6 +172,13 @@ func (t *Tx) groupFallback(bucket, key string, v []byte) ([]byte, error) {
 func (t *Tx) groupPrefetch(bucket string, want [][]byte, got map[string][]byte) error {
 	if !t.s.hasGroups || !groupedDomains[bucket] {
 		return nil
+	}
+	if bucket == bucketRecords {
+		for _, k := range want {
+			if raw := got[string(k)]; raw != nil {
+				t.rememberLegacyRecord(string(k), raw)
+			}
+		}
 	}
 	var missing [][]byte
 	for _, k := range want {
@@ -165,7 +200,10 @@ func (t *Tx) groupPrefetch(bucket string, want [][]byte, got map[string][]byte) 
 		byGroup := map[string][][]byte{}
 		var unknown [][]byte
 		for _, k := range missing {
-			if id := t.groupLocations[bucket][string(k)]; id != "" {
+			if id, known := t.groupLocations[bucket][string(k)]; known {
+				if id == "" {
+					continue
+				}
 				byGroup[id] = append(byGroup[id], k)
 			} else {
 				unknown = append(unknown, k)
