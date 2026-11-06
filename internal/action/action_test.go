@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/features"
+	"github.com/drost-ai/sentry/internal/store"
 	"github.com/drost-ai/sentry/internal/testenv"
 )
 
@@ -769,5 +771,16 @@ func TestOperatorRecoveryStopRevokeAndRestore(t *testing.T) {
 		if err != nil || a.Origin != "operator_restore" || (a.RestoredFrom != a1.ActionID && a.RestoredFrom != a2.ActionID) {
 			t.Fatalf("restored action %+v %v", a, err)
 		}
+	}
+	// A pre-owner-index installation may already contain active operator
+	// restores. They have self-contained compiled policies and no request.
+	// Rebuilding literal owners must accept them without inventing handles.
+	if err := w.env.Store().Update(func(tx *store.Tx) error {
+		return tx.Delete("match_handle_lifecycle", "state")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := features.InitializeHandleActions(w.env.Store(), w.env.Platform.Actions.IndexActiveHandleOwners); err != nil {
+		t.Fatalf("owner index refuses an existing operator-restored control: %v", err)
 	}
 }

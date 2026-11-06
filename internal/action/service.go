@@ -1446,8 +1446,24 @@ func (s *Service) IndexActiveHandleOwners(tx *store.Tx) error {
 		if err != nil {
 			return err
 		}
-		if rec == nil || !contract.IsActiveState(rec.State) || rec.Request == nil {
+		if rec == nil || !contract.IsActiveState(rec.State) || rec.ActionID != key[i+1:] || rec.Target != key[:i] {
 			return store.ErrIntegrity
+		}
+		if rec.Request == nil {
+			// Operator restoration uses a sealed, self-contained compiled policy,
+			// rather than handles in an agent request. It is a valid legacy owner
+			// migration input and has no matching-literal references to retain.
+			if rec.Origin != "operator_restore" || rec.RestoredFrom == "" || rec.PolicyID == "" || rec.PolicyRevision < 1 {
+				return store.ErrIntegrity
+			}
+			p, found, err := policyRevision(tx, rec.PolicyID, rec.PolicyRevision)
+			if err != nil {
+				return err
+			}
+			if !found || p.ActionID != rec.ActionID || p.Target != rec.Target {
+				return store.ErrIntegrity
+			}
+			return nil
 		}
 		return features.SetHandleOwner(tx, "action/"+rec.ActionID, rec.Target, features.PredicateHandles(rec.Request.Predicate()))
 	})
