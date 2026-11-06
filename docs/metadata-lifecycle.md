@@ -1198,3 +1198,11 @@ The [direct-field review](qualification/concurrency-runs/storage-authority-histo
 Per-object bounds are insufficient: dormant detector source rows accumulate across distinct sources; grant revisions and policy-set snapshots retain history; retained actions and assessments keep evidence metadata and matching-handle dependencies. Finite deletion therefore needs a supported query/retry/restore horizon plus current references, rather than raw-evidence age. Audit retention also needs an explicit ordered floor and export semantics. Current authority, evidence limits and historical coverage/uncertainty cannot be inferred from later mutable settings.
 
 The executor instance fence retains only eight replaced lineages. That bound needs an oldest-lineage replay regression before claiming rejection across an arbitrary number of replacements. No authority or history rule is changed by this source review.
+
+## 27. Shared-file capacity screen
+
+The [same-source full-load pair](qualification/concurrency-runs/shared-payloads-comparison.json) at982e2d6 completed and verified22 sealed entries per mode. Both accounted for30,000 HTTP and228,158 sensor items, with no incomplete final HTTP evidence or unexplained capture. Actual durable HTTP p95 was412ms off/352ms on; escalation p95 was582ms/441ms. Complete raw and derived expiry was672/s off and69/s on, both below about1,033/s required with20% reserve. Shared metadata retirement was73/s and eligible debt grew423,562→660,984 during measurement. The integration fails capacity.
+
+Post-run database sizes6.24GB and6.11GB are not a steady-state saving: the runs reached different expiry states, and the shared mode also holds external ciphertext files. Its committed counters reported65,856 files published,43,329 collected, about3.04GB published ciphertext and0.86GB unlinked. Orphan preparations, backups, WAL and independent physical scan coverage remain outside those counters.
+
+The next correction separates physical collection from logical expiry scheduling and removes speculative inspections of live-only fresh files. This is a scheduling change whose result must be measured; fewer jobs alone cannot establish sustained reserve or bounded total growth. Historical shared-resource and authority lifetimes remain open.

@@ -1,6 +1,6 @@
 # Production shared-byte integration contract
 
-Status: experimental runtime `982e2d6` qualified for the recorded correctness scope; capacity comparison pending. Admission is off by default.
+Status: experimental runtime `982e2d6` qualified for the recorded correctness scope; its full-load off/on capacity screen failed, with shared expiry regressing. Admission is off by default. The independent-collector correction is being qualified separately.
 Owner: Codex. This continues ADR-CAP-01 and the isolated prepared-publication and
 physical-collection work. Indexed scheduling is an independent measured step.
 
@@ -181,3 +181,9 @@ upgrade, whole consumer/lifetime audit and provider qualification remain open.
 ## Actual predecessor pending-work upgrade
 
 The [normal and race checks](qualification/concurrency-runs/shared-payloads/actual-pending-upgrade/result.json) create real schema-13 and schema-14 bbolt catalogs using the pinned older source. The schema-14 case publishes new shared data after upgrade, restarts with shared admission disabled, and archives and reads both the old pending record and new shared record with exact bodies. This is local format/recovery evidence; PostgreSQL migration and capacity are separate scopes.
+
+## First full-load comparison and scheduler correction
+
+Both [sealed runs](qualification/concurrency-runs/shared-payloads-comparison.json) completed with all 44 hashes verified and every offered HTTP/sensor item accounted for. HTTP durable p95 improved from412ms to352ms, but complete raw/derived expiry fell from672/s to69/s against about1,033/s required with reserve. This is a failed single screening pair, not a capacity qualification or normalized physical-storage saving.
+
+The candidate scheduled each freshly published file for a no-garbage inspection and used the same worker queue for target expiry and physical collection. The measured run had75,246 commits versus21,373 in the baseline and far less target-expiry service. The correction removes initial inspections and schedules the first collection atomically with a real member retirement, on a separate leased worker. Legacy file jobs continue to drain. Current member revision, queued-job identity, lease, preservation, old-reader and directory durability checks remain necessary. A blocked collector test must show target expiry continuing before another unchanged-load comparison.
