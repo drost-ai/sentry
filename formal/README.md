@@ -36,7 +36,7 @@ only the runner's process group. No automatic cleanup or cache upgrade is
 performed. For TLC-only bootstrap use `fetch.py --tlc-only`.
 
 `tools.lock.json` pins TLC v1.7.4 and the native TLAPS1.6.0-pre artifact
-(version00846ce). TLAPS is explicitly a development pre-release. Its whole
+(version`efe4f2d`, immutable upstream asset`713498269`). TLAPS is explicitly a development pre-release. Its whole
 extraction is compared with the hashed upstream archive before proof runs.
 The selected backends are bundled Z3 4.8.9 and LS4. Isabelle certificate
 replay is **not** claimed. These tools/backends are part of the trusted
@@ -247,3 +247,46 @@ authority; implementation tests cover those boundaries. It is not a Go/SQL,
 cryptographic, provider or deadline proof. Direct retirement before receipt
 creation remains covered separately by `TerminalRetirement`. Evidence:
 `catalog/runs/receipt-references/results.json`.
+
+
+## Indexed archive discovery
+
+`IndexedWork.tla` checks the experimental production scheduler's routing
+protocol: atomic admission/discovery/cursor publication, earlier-arrival rewinds,
+young-group coverage, sparse retry deadlines, sticky draining after admission is
+disabled, current worker roles and retirement. The two-entry positive case
+explores 8,435,610 distinct states; 11 fault variants and 4 reachability witnesses
+complete its 16-case scope. The three-entry configuration is present but not
+qualified, and there is no cutoff theorem, unbounded indexed safety theorem,
+wall-clock deadline proof or general Go refinement claim.
+
+A model counterexample exposed a real deferred revisit advancing past an earlier
+arrival; the retained Go regression reproduced it before correction. Seven
+unsafe implementation variants fail intended assertions on both catalogs.
+[The implementation contract and mapping](../docs/indexed-archive-work.md) and
+[qualification](../docs/qualification/concurrency-runs/indexed-work-checks.json)
+retain the actual scope and earlier failures.
+
+## Proof tool replacement, 2026-11-06
+
+The rolling TLAPS prerelease removed the old asset`706074158`; its current bytes
+did not match the old pin and were refused. The historical lock is retained by
+its SHA256 under`formal/tools-history/`. No mismatching archive was executed
+under that lock.
+
+The replacement official asset`713498269` was independently verified against
+upstream's published SHA256`a24cc989…b19fa7df`. All pinned library files, Z3 and
+Zenon match the earlier bundle; the proof manager and LS4 binary changed. An
+isolated candidate replay discharged all 13 existing proof modules and 861
+obligations before adoption. The lock now selects the immutable asset endpoint
+with the required octet-stream header and exact archive/component digests.
+Deletion of that upstream asset will fail explicitly, never select a newer one.
+
+For a durable local development cache use`fetch.py --tools .formal-tools`;
+that directory is ignored and release packaging reads only tracked public
+paths. No proof tools are linked into Sentry runtime images. The existing
+proof scope and trusted-backend limitations remain unchanged. The full combined
+suite passes 142 cases with the final lock: 23 models, 79 unsafe variants, 27 reachability
+witnesses and 13 proof modules / 861 obligations. The indexed scheduler has no new
+inductive theorem merely because the earlier proofs replay.
+[Replay evidence](../docs/qualification/concurrency-runs/formal-tool-replay-20261106.json).

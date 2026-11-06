@@ -17,19 +17,19 @@
       "component": "tlaps",
       "tag": "1.6.0-pre",
       "prerelease": true,
-      "asset_id": 706074158,
-      "url": "https://github.com/tlaplus/tlapm/releases/download/1.6.0-pre/tlapm-1.6.0-pre-arm64-darwin.tar.gz",
-      "sha256": "3dbaeb669edff1223fcef3a6611176df3666feb2373072ae9a108df0d716b8de",
-      "upstream_digest": "sha256:3dbaeb669edff1223fcef3a6611176df3666feb2373072ae9a108df0d716b8de",
+      "asset_id": 713498269,
+      "url": "https://api.github.com/repos/tlaplus/tlapm/releases/assets/713498269",
+      "sha256": "a24cc9895fc5829c85762b64a5bf904df4e318c95b9d186b5ea18ee8b19fa7df",
+      "upstream_digest": "sha256:a24cc9895fc5829c85762b64a5bf904df4e318c95b9d186b5ea18ee8b19fa7df",
       "license": "BSD-2-Clause main code; translate/ LGPL-2.1-or-later with linking exception (development tool only)",
-      "version_output": "00846ce",
+      "version_output": "efe4f2d",
       "platform": "darwin/arm64",
       "verified_files": {
-        "bin/tlapm": "70f56820b60e604546c166269ce404d4ef6d947d1780f16a97e92ff9e5bd9038",
+        "bin/tlapm": "1cac86b4cf45fbf1b4bc13e5085a8bd8675dfabebe4bef6db9aa7bda37c4f43b",
         "lib/tlapm/stdlib/TLAPS.tla": "9afe54984062748a0568966434cc0945d682f8cd89fdbc38f73b5579751b0c55",
         "lib/tlapm/backends/bin/z3": "0207d927019e8d90c28acd18c4596796baef36a87583e6e853c81487a9cd0c27",
         "lib/tlapm/backends/bin/zenon": "9a46da30946abde68a926ec9252e83d0d4462fe830f956548df6d91a7e4d14ab",
-        "lib/tlapm/backends/bin/ls4": "0df52e3516cb554e5900148c7b1f1e61ff72bae0835e16564dac1b9df2b85bd2",
+        "lib/tlapm/backends/bin/ls4": "13a2267e0231f493ff8e6ea8f5bb425187b9295ee26482447c532528922a1841",
         "lib/tlapm/backends/bin/ptl_to_trp": "f1a23d75d495be47dc4f4dde9b662fbc07a16941a57fded2f03b91428eda4c0e",
         "lib/tlapm/stdlib/Bags.tla": "b655ca5e4866f2c81caa43b18a02d0eaa3517784ebc0025259ae4901fd40b814",
         "lib/tlapm/stdlib/BagsTheorems.tla": "af67c8abfb23b0f3ee0d0fa6d0427948f268a14de1b9bb408e7acda23a1d1db4",
@@ -48,7 +48,11 @@
         "lib/tlapm/stdlib/WellFoundedInduction.tla": "6f2f274c2e987d1edcf004d8e37b053f1f82b912e66d6a51bae0af8012ddcbec",
         "lib/tlapm/stdlib/WellFoundedInduction_proofs.tla": "f3af7b047663143f50d33c2587ca96cfeb27d47a80f365701cc0f1f7f569584c"
       },
-      "backends": "bundled Z3 4.8.9 and LS4; no Isabelle certificate replay claimed"
+      "backends": "bundled Z3 4.8.9 and LS4; no Isabelle certificate replay claimed",
+      "request_headers": {
+        "Accept": "application/octet-stream"
+      },
+      "published_at": "2026-11-05T13:23:41Z"
     }
   ]
 }

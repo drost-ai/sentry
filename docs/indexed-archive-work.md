@@ -17,7 +17,7 @@ establish physical IO savings or capacity.
   ingestion/archive/retention path in both modes; do not ship another isolated
   queue prototype as completion.
 - Fence old writers before writing indexed-only work. The baseline schema is 13;
-  schema14 refuses incompatible downgrade. Opening an older
+  schema 14 refuses incompatible downgrade. Opening an older
   catalog must not require an unbounded startup rewrite.
 - Mark custody's dispatch representation explicitly: legacy queued work,
   indexed common work, or sparse queued retry. Missing fields mean legacy.
@@ -97,7 +97,7 @@ this candidate does not redefine the full goal around queue savings alone.
 
 ## Implementation checkpoint
 
-Schema14 fences writers without indexed discovery. Producer hooks write the
+Schema 14 fences writers without indexed discovery. Producer hooks write the
 custody representation, typed index and one shared control marker atomically.
 Bulk scan, current-state checks, claim and durable cursor update use one catalogue
 transaction; producers read/rewind that cursor in their commit. New input also
@@ -106,8 +106,8 @@ rewound and replaced, not retained indefinitely. Sparse retries retain generic
 jobs and their real creation/due times. Existing indexed state drains after the
 admission setting is disabled.
 
-The new finite model passes16checks:8,435,610distinct states in the positive
-case,11unsafe variants and4reachability witnesses. It exposed an old deferred
+The new finite model passes 16 checks:8,435,610distinct states in the positive
+case, 11 unsafe variants and 4 reachability witnesses. It exposed an old deferred
 deadline undoing an earlier-arrival rewind; the production regression reproduced
 it, and both model and Go now clamp revisits backward. This is bounded model
 checking, not an unbounded proof or general Go refinement. A three-entry config
@@ -116,7 +116,9 @@ is present but has not been checked.
 The pinned TLC tool verified. The current TLAPS prerelease download failed its
 pinned digest and was not used; its pinned asset ID returns404. Prior scoped
 proof results remain historical; no new theorem or full proof replay is claimed.
-The lock has not been changed to accept the mismatching bundle.
+The lock was not relaxed to accept the mismatching bundle. A subsequent separately
+reviewed replacement tool pin and full 142-case / 861-obligation replay are recorded
+in the qualification report; the indexed model still has no inductive theorem.
 
 Initial integration passed; a broader indexed PostgreSQL race run found a
 confirmed-loss timeout caused by failing to reconsider a young group when a
@@ -158,8 +160,8 @@ crash/retry tests do not establish unconditional progress or wall-clock deadline
 The retained `indexed-work/predecessor/` evidence holds helper source text and
 hashes. In a separate checkout of `c04bc81652c717d1f284b4918a416a211f60f266`,
 copy each helper into its own `cmd/schema13probe/main.go` or
-`cmd/schema13state/main.go` and build it with Go1.27.3. These helpers link actual
-schema13 store/archive code; changing a version field in a new catalog is not
+`cmd/schema13state/main.go` and build it with Go 1.27.3. These helpers link actual
+schema 13 store/archive code; changing a version field in a new catalog is not
 the upgrade test. Set `SENTRY_SCHEMA13_WRITER_PROBE` and
 `SENTRY_SCHEMA13_CREATE_PROBE` to those executable paths when running the new
 archive tests. Actual old-state creation is bbolt; predecessor refusal is also

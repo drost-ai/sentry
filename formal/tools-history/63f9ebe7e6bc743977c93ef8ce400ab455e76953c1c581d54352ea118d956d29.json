@@ -1,0 +1,54 @@
+{
+  "format": "drost.sentry.formal-tools.v1",
+  "scope": "development tooling; not included in shipped binaries/images",
+  "tools": [
+    {
+      "component": "tlc",
+      "tag": "v1.7.4",
+      "prerelease": false,
+      "asset_id": 184694200,
+      "url": "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar",
+      "sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88",
+      "upstream_digest": null,
+      "license": "MIT",
+      "version_output": "TLC 2.19 of 08 August 2024 (release v1.7.4)"
+    },
+    {
+      "component": "tlaps",
+      "tag": "1.6.0-pre",
+      "prerelease": true,
+      "asset_id": 706074158,
+      "url": "https://github.com/tlaplus/tlapm/releases/download/1.6.0-pre/tlapm-1.6.0-pre-arm64-darwin.tar.gz",
+      "sha256": "3dbaeb669edff1223fcef3a6611176df3666feb2373072ae9a108df0d716b8de",
+      "upstream_digest": "sha256:3dbaeb669edff1223fcef3a6611176df3666feb2373072ae9a108df0d716b8de",
+      "license": "BSD-2-Clause main code; translate/ LGPL-2.1-or-later with linking exception (development tool only)",
+      "version_output": "00846ce",
+      "platform": "darwin/arm64",
+      "verified_files": {
+        "bin/tlapm": "70f56820b60e604546c166269ce404d4ef6d947d1780f16a97e92ff9e5bd9038",
+        "lib/tlapm/stdlib/TLAPS.tla": "9afe54984062748a0568966434cc0945d682f8cd89fdbc38f73b5579751b0c55",
+        "lib/tlapm/backends/bin/z3": "0207d927019e8d90c28acd18c4596796baef36a87583e6e853c81487a9cd0c27",
+        "lib/tlapm/backends/bin/zenon": "9a46da30946abde68a926ec9252e83d0d4462fe830f956548df6d91a7e4d14ab",
+        "lib/tlapm/backends/bin/ls4": "0df52e3516cb554e5900148c7b1f1e61ff72bae0835e16564dac1b9df2b85bd2",
+        "lib/tlapm/backends/bin/ptl_to_trp": "f1a23d75d495be47dc4f4dde9b662fbc07a16941a57fded2f03b91428eda4c0e",
+        "lib/tlapm/stdlib/Bags.tla": "b655ca5e4866f2c81caa43b18a02d0eaa3517784ebc0025259ae4901fd40b814",
+        "lib/tlapm/stdlib/BagsTheorems.tla": "af67c8abfb23b0f3ee0d0fa6d0427948f268a14de1b9bb408e7acda23a1d1db4",
+        "lib/tlapm/stdlib/BagsTheorems_proofs.tla": "749dcdc49aa7ac1717235c3d82b1f6cc1b389381a63033b40001db21174fba86",
+        "lib/tlapm/stdlib/FiniteSetTheorems.tla": "484bf0f9ab6a69ef45f7282f7f92dcf1e6ae139e44117b0d5a4427635818e773",
+        "lib/tlapm/stdlib/FiniteSetTheorems_proofs.tla": "a0c71d0b98986784096f9f56b4395edb76dd013bf621d6fa0b9659c1cdbf80a6",
+        "lib/tlapm/stdlib/FiniteSets.tla": "eca905df95c16fb12f0f205a38b429c216a11b5c8429d270af044f05600a6380",
+        "lib/tlapm/stdlib/Folds.tla": "aa59063fd600bb640b2ae24dc85ef770277ef5bf7955092b76b8b471790086da",
+        "lib/tlapm/stdlib/FunctionTheorems.tla": "f89871fb5b35d2fc54f583b12adb489dd6660be7aced67ab295fba0d4999c116",
+        "lib/tlapm/stdlib/Functions.tla": "b54ff63b7c76c327525c17c188d5f9f5e53d92f3fd701f5e2ba54f0f54391063",
+        "lib/tlapm/stdlib/NaturalsInduction.tla": "08f52420cdaaf11292ed366782b5ce5b596bb7cbe789526a1cfd8806dbf98624",
+        "lib/tlapm/stdlib/NaturalsInduction_proofs.tla": "8b48da8d05a2eb61698c5cd512a25c07cfe64ad6295976a853b3697e9640cddb",
+        "lib/tlapm/stdlib/RealTime.tla": "23078bd5961b783bb888cc5654a5c92ae6296fae4f426dc6e1f57a29109c52f0",
+        "lib/tlapm/stdlib/SequenceTheorems.tla": "1fdbed9077bba9db329e499535be29f8d2e6fba3a2b338e364c3b0ec56596bf9",
+        "lib/tlapm/stdlib/SequenceTheorems_proofs.tla": "8f30d6f458ac623df4db14c88ab758fcb2a97889e42427e67634dcfc61510b20",
+        "lib/tlapm/stdlib/WellFoundedInduction.tla": "6f2f274c2e987d1edcf004d8e37b053f1f82b912e66d6a51bae0af8012ddcbec",
+        "lib/tlapm/stdlib/WellFoundedInduction_proofs.tla": "f3af7b047663143f50d33c2587ca96cfeb27d47a80f365701cc0f1f7f569584c"
+      },
+      "backends": "bundled Z3 4.8.9 and LS4; no Isabelle certificate replay claimed"
+    }
+  ]
+}

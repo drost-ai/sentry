@@ -25,7 +25,7 @@ def main():
   name="tlc-1.7.4.jar" if tool["component"]=="tlc" else tool["url"].rsplit("/",1)[1]
   dest=root/name
   if not dest.exists():
-   req=urllib.request.Request(tool["url"],headers={"User-Agent":"Drost-Sentry-formal-development"})
+   req=urllib.request.Request(tool["url"],headers={"User-Agent":"Drost-Sentry-formal-development",**tool.get("request_headers",{})})
    with urllib.request.urlopen(req,timeout=60) as stream:
     raw=stream.read(64<<20)
     if stream.read(1):raise ValueError("tool exceeds the bounded download size")

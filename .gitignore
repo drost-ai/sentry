@@ -38,3 +38,6 @@ __pycache__/
 
 # Local proof-manager cache; formal runners use isolated output directories.
 /.tlacache/
+
+# Verified development proof tools; never shipped in release artifacts.
+/.formal-tools/

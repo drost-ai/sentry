@@ -1133,10 +1133,10 @@ selected design, not an implemented or accepted scheduler.
 ## 24. Feature, shared-handle and work-field review
 
 The [expanded review](qualification/concurrency-runs/storage-feature-work-review.json)
-adds88explicit field decisions: all66fields in seven nested request-feature types,
-15durable work/lease fields,6indexed cursor/legacy payload fields, and the new
-custody dispatch field. The refreshed declaration inventory contains270types and
-1,846fields. Inventory remains a syntactic count, not proof that all fields are
+adds 88 explicit field decisions: all 66 fields in seven nested request-feature types,
+15 durable work/lease fields,6 indexed cursor/legacy payload fields, and the new
+custody dispatch field. The refreshed declaration inventory contains 270 types and
+1,846 fields. Inventory remains a syntactic count, not proof that all fields are
 stored, necessary, or reviewed.
 
 The review separates current detector inputs from public investigation/matching
