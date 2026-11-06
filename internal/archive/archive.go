@@ -810,8 +810,17 @@ func (a *Archiver) build(ctx context.Context, lease work.Lease, seg *Segment) er
 	var entries []string
 	skipped := append([]SkippedRecord(nil), seg.Skipped...)
 	var plain int64
-	for _, ev := range seg.Entries {
-		n, err := a.addRecord(w, ev)
+	var prepared map[string]store.EnvelopeResult
+	for i, ev := range seg.Entries {
+		if i%32 == 0 {
+			var err error
+			prepared, err = a.st.RecordEnvelopeBatch(seg.Entries[i:min(i+32, len(seg.Entries))])
+			if err != nil {
+				return fail(err)
+			}
+		}
+		item := prepared[ev]
+		n, err := a.addPreparedRecord(w, ev, item.Bytes, item.Err)
 		if errors.Is(err, errSkip) {
 			skipped = append(skipped, SkippedRecord{EvidenceID: ev, Reason: err.Error()})
 			continue
@@ -911,6 +920,9 @@ func (a *Archiver) addRecord(w *segment.Writer, evidenceID string) (int64, error
 		env, err = tx.RecordEnvelope(evidenceID)
 		return err
 	})
+	return a.addPreparedRecord(w, evidenceID, env, err)
+}
+func (a *Archiver) addPreparedRecord(w *segment.Writer, evidenceID string, env []byte, err error) (int64, error) {
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) || errors.Is(err, store.ErrIntegrity) {
 			return 0, fmt.Errorf("%w: envelope: %v", errSkip, err)
@@ -1396,6 +1408,7 @@ func (a *Archiver) manifest(seg *Segment, opened *segment.Segment) ([]byte, erro
 		byRecord[e.EvidenceID] = append(byRecord[e.EvidenceID], e)
 	}
 	err := a.st.View(func(tx *store.Tx) error {
+		tx.PrefetchRecordFacts(seg.Entries)
 		for _, ev := range seg.Entries {
 			mac, _, err := tx.RecordDigestMAC(ev)
 			if err != nil {
