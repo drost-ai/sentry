@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/drost-ai/sentry/internal/credential"
+	"github.com/drost-ai/sentry/internal/groupconfig"
 	"github.com/drost-ai/sentry/internal/metadataconfig"
 	"github.com/drost-ai/sentry/internal/seal"
 )
@@ -103,6 +104,9 @@ func (p *Profile) PlatformConfig() map[string]any {
 		cfg["allow_non_loopback_listen"] = true
 		cfg["admin_allow_non_loopback"] = true
 	}
+	if p.GroupRetention != nil {
+		cfg["group_retention"] = p.GroupRetention
+	}
 	if p.Metadata != nil {
 		cfg["metadata"] = p.Metadata
 	}
@@ -185,14 +189,16 @@ type PlannedProcess struct {
 // target configuration) is reconciled through the admin API at start and is
 // listed for review.
 type Plan struct {
-	Metadata      *metadataconfig.Config `json:"metadata,omitempty"`
-	Format        string                 `json:"format"`
-	Installation  string                 `json:"installation"`
-	Mode          string                 `json:"mode"`
-	Profile       string                 `json:"profile"`
-	ProfileDigest string                 `json:"profile_digest"`
-	Binaries      map[string]string      `json:"binaries"`
-	Artifacts     map[string]string      `json:"artifacts,omitempty"`
+	GroupRetention      *groupconfig.Config    `json:"group_retention,omitempty"`
+	GroupRetentionClock string                 `json:"group_retention_clock,omitempty"`
+	Metadata            *metadataconfig.Config `json:"metadata,omitempty"`
+	Format              string                 `json:"format"`
+	Installation        string                 `json:"installation"`
+	Mode                string                 `json:"mode"`
+	Profile             string                 `json:"profile"`
+	ProfileDigest       string                 `json:"profile_digest"`
+	Binaries            map[string]string      `json:"binaries"`
+	Artifacts           map[string]string      `json:"artifacts,omitempty"`
 	// ComposeManifest is the generated manifest start runs, verbatim, so
 	// the reviewed plan shows every service, privilege, mount and port.
 	ComposeManifest json.RawMessage `json:"compose_manifest,omitempty"`
@@ -266,7 +272,10 @@ func BuildPlan(p *Profile) (*Plan, error) {
 		return nil, err
 	}
 	plan := &Plan{Format: PlanFormat, Installation: p.Installation, Mode: p.Mode, Profile: p.Path(), ProfileDigest: p.Digest(),
-		Binaries: map[string]string{}, StateDir: p.Layout().Root, Catalog: p.catalogPlan(), Archive: p.archivePlan(), Metadata: p.Metadata}
+		Binaries: map[string]string{}, StateDir: p.Layout().Root, Catalog: p.catalogPlan(), Archive: p.archivePlan(), Metadata: p.Metadata, GroupRetention: p.GroupRetention}
+	if p.GroupRetention != nil {
+		plan.GroupRetentionClock = "sealed_after_durable_publication"
+	}
 	if p.Mode == ModeNative {
 		for _, b := range Binaries {
 			d, err := fileDigest(filepath.Join(p.Bins(), b))

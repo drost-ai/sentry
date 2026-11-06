@@ -185,6 +185,9 @@ func (p *Profile) platformArchiveConfig() map[string]any {
 			c[k] = v
 		}
 	}
+	if p.GroupRetention != nil {
+		c["experimental_indexed_work"] = true
+	}
 	if a.Trace {
 		c["trace"] = true
 	}

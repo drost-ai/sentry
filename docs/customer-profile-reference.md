@@ -160,3 +160,30 @@ certificate (or on a release whose platform cannot present one), a
 capture-failure policy not chosen, an adapter not in the release, and any
 host or project diagnostic of severity `unsupported` or `error`. There is
 no silent fallback to a weaker topology.
+
+## Explicit grouped sensor retention (E08, unqualified capacity)
+
+The optional `group_retention` section applies to newly admitted sensor evidence. Existing evidence and HTTP retain their established retention rules. Its presence is bound into the reviewed plan and generated platform configuration; a customer release must advertise `group_retention_v1` or planning refuses it. Omission does not disable a configuration already persisted by the platform.
+
+```json
+{
+  "group_retention": {
+    "bucket_seconds": 10,
+    "raw_seconds": 60,
+    "derived_seconds": 120,
+    "journal_seconds": 600,
+    "history_seconds": 600,
+    "slots": 256,
+    "max_records": 10000,
+    "max_sources": 32,
+    "max_protected_records": 100,
+    "max_protected_bytes": 16777216
+  }
+}
+```
+
+These values illustrate the format; they are not a qualified production sizing preset. All periods and budgets must be finite. Derived retention must cover raw retention. The slot check is a minimum bound; actual target/kind count, membership limits, archive lag and protected-consumer lag also consume capacity. Admission refuses rather than overwrite live groups when capacity is exhausted. `archive_max_records` is optional (default 256, maximum 4096) and controls segment packaging, not capture completeness. Grouped profiles with an archive select indexed archive work.
+
+The plan reports `group_retention_clock: sealed_after_durable_publication`. Windows start after immutable membership has durably published and sealing has been finalized; source occurrence and observation timestamps remain available separately. Late first arrivals join a current group; retries cannot refresh their original retention. Raw bytes, derived/ID lookup data, journal replay and group-summary history have separate windows. Exact holds and citations may retain their own protected copies. After an opaque ID leaves retained history, Sentry cannot claim that it once existed or when it expired.
+
+Deletion still requires a custodian to review and apply a target retention policy through the scope/plan/policy API described in [custody operations](custody-operations.md). Disabled policies stop new retirement; already-dispatched physical work can finish. Existing installations are never silently assigned a destructive policy. Back up catalog, keys and archive versions before changing the contract; older writers cannot open the newer catalog schema. The [E08 contract](epics/e08-group-retirement.md) and [implementation ledger](epics/e08-implementation-ledger.md) state the remaining qualification limits.

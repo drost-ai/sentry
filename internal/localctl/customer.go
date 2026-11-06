@@ -18,6 +18,7 @@ import (
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/deps"
 	"github.com/drost-ai/sentry/internal/emergency"
+	"github.com/drost-ai/sentry/internal/groupconfig"
 	"github.com/drost-ai/sentry/internal/metadataconfig"
 )
 
@@ -32,6 +33,7 @@ const CustomerProfileFormat = "drost.sentry.customer-profile.v1"
 // customer's versioned customization: drostctl reads it and never rewrites
 // it; Revision and Owner record who changed it and when it changed.
 type CustomerProfile struct {
+	GroupRetention *groupconfig.Config            `json:"group_retention,omitempty"`
 	Metadata       *metadataconfig.Config         `json:"metadata,omitempty"`
 	Format         string                         `json:"format"`
 	Revision       int                            `json:"revision"`
@@ -176,7 +178,7 @@ func loadCustomerProfile(data []byte, abs string) (*Profile, error) {
 	}
 	p := &Profile{Format: CustomerProfileFormat, Installation: cp.Installation, Mode: ModeCompose, StateDir: cp.StateDir,
 		Platform: cp.Platform, Gateway: GatewayProfile{Producer: cp.Gateway.Producer, CaptureFailurePolicy: cp.Gateway.CaptureFailurePolicy, Limits: cp.Gateway.Limits},
-		Clients: cp.Clients, Catalog: cp.Catalog, Archive: cp.Archive, Metadata: cp.Metadata, path: abs, Customer: &cp}
+		Clients: cp.Clients, Catalog: cp.Catalog, Archive: cp.Archive, Metadata: cp.Metadata, GroupRetention: cp.GroupRetention, path: abs, Customer: &cp}
 	sum := sha256.Sum256(data)
 	p.customerDigest = hex.EncodeToString(sum[:])
 	if a, err := adapters.Lookup(cp.Adapter); err == nil && a.Kind == adapters.KindApplication {

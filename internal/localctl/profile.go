@@ -24,6 +24,7 @@ import (
 
 	"github.com/drost-ai/sentry/internal/adapters"
 	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/groupconfig"
 	"github.com/drost-ai/sentry/internal/metadataconfig"
 )
 
@@ -38,17 +39,18 @@ const (
 
 // Profile is the operator's declared local installation.
 type Profile struct {
-	Metadata     *metadataconfig.Config `json:"metadata,omitempty"`
-	Format       string                 `json:"format"`
-	Installation string                 `json:"installation"`
-	Mode         string                 `json:"mode"`
-	StateDir     string                 `json:"state_dir"`
-	BinDirPath   string                 `json:"bin_dir,omitempty"`
-	Platform     PlatformProfile        `json:"platform"`
-	Fixture      FixtureProfile         `json:"fixture"`
-	Gateway      GatewayProfile         `json:"gateway"`
-	Target       TargetProfile          `json:"target"`
-	Clients      []ClientProfile        `json:"clients"`
+	GroupRetention *groupconfig.Config    `json:"group_retention,omitempty"`
+	Metadata       *metadataconfig.Config `json:"metadata,omitempty"`
+	Format         string                 `json:"format"`
+	Installation   string                 `json:"installation"`
+	Mode           string                 `json:"mode"`
+	StateDir       string                 `json:"state_dir"`
+	BinDirPath     string                 `json:"bin_dir,omitempty"`
+	Platform       PlatformProfile        `json:"platform"`
+	Fixture        FixtureProfile         `json:"fixture"`
+	Gateway        GatewayProfile         `json:"gateway"`
+	Target         TargetProfile          `json:"target"`
+	Clients        []ClientProfile        `json:"clients"`
 	// Edge (v2 profiles) declares the E02 edge profile.
 	Edge *EdgeProfile `json:"edge,omitempty"`
 	// Catalog (E03) selects the catalog backend (default bbolt).
@@ -185,6 +187,9 @@ func loopbackListen(name, addr string) error {
 // reported before mutation.
 func (p *Profile) Validate() error {
 	var errs []error
+	if p.GroupRetention != nil {
+		errs = append(errs, p.GroupRetention.Validate())
+	}
 	if p.Metadata != nil {
 		errs = append(errs, p.Metadata.Validate())
 		j := p.Metadata.Journal

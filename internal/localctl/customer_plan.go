@@ -117,6 +117,9 @@ func (p *Profile) customerPlan() (*CustomerPlan, error) {
 	if out.Dependencies, err = p.dependencyPlan(); err != nil {
 		return nil, err
 	}
+	if p.GroupRetention != nil && !p.releaseReads(platformFeatureGroupRetention) {
+		return nil, errors.New("the selected release does not support group retention settings")
+	}
 	if p.Metadata != nil && !p.releaseReads(platformFeatureMetadata) {
 		return nil, errors.New("the selected release does not support metadata history settings")
 	}

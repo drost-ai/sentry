@@ -30,9 +30,10 @@ type customerRelease struct {
 // Optional platform configuration fields drostctl renders only for a
 // release whose platform reads them (platform.ConfigFeature*).
 const (
-	platformFeatureFrontDoors  = "frontdoors"
-	platformFeatureMetadata    = "metadata_lifecycle"
-	platformFeatureProbeClient = "probe_client_certificate"
+	platformFeatureFrontDoors     = "frontdoors"
+	platformFeatureMetadata       = "metadata_lifecycle"
+	platformFeatureGroupRetention = "group_retention_v1"
+	platformFeatureProbeClient    = "probe_client_certificate"
 )
 
 // releaseReads reports whether the installation's release lists an
