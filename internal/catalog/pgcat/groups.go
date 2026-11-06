@@ -162,7 +162,7 @@ func (t *ptx) GetGroupedMany(bucket string, keys [][]byte) (map[string]catalog.G
 		return out, nil
 	}
 	t.groupWork.Reads++
-	rows, err := t.tx.Query(t.ctx, t.groupedLookupSQL(), bucket, keys, slots)
+	rows, err := t.tx.Query(t.ctx, t.groupedLookupSQL(slots), bucket, keys, slots)
 	if err != nil {
 		return nil, t.failed("group get many", err)
 	}
@@ -280,6 +280,7 @@ func (t *ptx) scanGroups(bucket string, g *catalog.GroupState, o catalog.ScanOpt
 		} else {
 			args = append(args, slots)
 			fmt.Fprintf(&q, " AND e.slot=ANY($%d::integer[])", len(args))
+			q.WriteString(groupSlotPruning(slots))
 		}
 		if len(o.Prefix) > 0 {
 			add("e.key >=", o.Prefix)
@@ -441,7 +442,7 @@ func (t *ptx) GetGroupedForShare(bucket string, key []byte) (catalog.GroupValue,
 	if len(slots) == 0 {
 		return catalog.GroupValue{}, false, nil
 	}
-	rows, err := t.tx.Query(t.ctx, "SELECT g.group_id,e.value FROM "+t.b.quoted+".catalog_group_entries e JOIN "+t.b.quoted+".catalog_groups g ON g.slot=e.slot WHERE NOT g.retired AND e.bucket=$1 AND e.key=$2 AND e.slot=ANY($3::integer[]) FOR SHARE OF g,e", bucket, key, slots)
+	rows, err := t.tx.Query(t.ctx, "SELECT g.group_id,e.value FROM "+t.b.quoted+".catalog_group_entries e JOIN "+t.b.quoted+".catalog_groups g ON g.slot=e.slot WHERE NOT g.retired AND e.bucket=$1 AND e.key=$2 AND e.slot=ANY($3::integer[])"+groupSlotPruning(slots)+" FOR SHARE OF g,e", bucket, key, slots)
 	if err != nil {
 		return catalog.GroupValue{}, false, t.failed("group shared read", err)
 	}
@@ -460,6 +461,28 @@ func (t *ptx) GetGroupedForShare(bucket string, key []byte) (catalog.GroupValue,
 	return out, found, t.groupError("group shared read", rows.Err())
 }
 
-func (t *ptx) groupedLookupSQL() string {
-	return "SELECT g.group_id,e.key,e.value FROM " + t.b.quoted + ".catalog_group_entries e JOIN " + t.b.quoted + ".catalog_groups g ON g.slot=e.slot WHERE NOT g.retired AND e.bucket=$1 AND e.key=ANY($2::bytea[]) AND e.slot=ANY($3::integer[])"
+func (t *ptx) groupedLookupSQL(slots []int32) string {
+	return "SELECT g.group_id,e.key,e.value FROM " + t.b.quoted + ".catalog_group_entries e JOIN " + t.b.quoted + ".catalog_groups g ON g.slot=e.slot WHERE NOT g.retired AND e.bucket=$1 AND e.key=ANY($2::bytea[]) AND e.slot=ANY($3::integer[])" + groupSlotPruning(slots)
+}
+
+// PostgreSQL cannot execution-prune this ANY(array parameter) in a generic
+// prepared plan. Include the transaction's bounded integer slot set as plan
+// constants as well, so even a cached generic plan excludes unrelated native
+// partitions. Only typed integers read from the registry enter SQL; bucket,
+// keys and values remain bind parameters. The live registry join and the
+// parameter predicate remain authoritative, including after slot reuse.
+func groupSlotPruning(slots []int32) string {
+	if len(slots) == 0 {
+		return " AND false"
+	}
+	var q strings.Builder
+	q.WriteString(" AND e.slot IN (")
+	for i, slot := range slots {
+		if i > 0 {
+			q.WriteByte(',')
+		}
+		fmt.Fprint(&q, slot)
+	}
+	q.WriteByte(')')
+	return q.String()
 }

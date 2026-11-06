@@ -2,6 +2,7 @@ package pgcat
 
 import (
 	"encoding/json"
+	"fmt"
 	"github.com/drost-ai/sentry/internal/catalog"
 	"github.com/drost-ai/sentry/internal/catalog/catalogtest"
 	"github.com/jackc/pgx/v5"
@@ -132,8 +133,14 @@ func TestGroupedLookupPrunesInactiveProvisionedPartitions(t *testing.T) {
 	}
 	defer c.Close(ctx)
 	var raw []byte
-	query := "EXPLAIN (ANALYZE,FORMAT JSON) " + (&ptx{b: b}).groupedLookupSQL()
-	if err := c.QueryRow(ctx, query, "records", [][]byte{[]byte("key")}, []int32{int32(slot)}).Scan(&raw); err != nil {
+	if _, err := c.Exec(ctx, "SET plan_cache_mode=force_generic_plan"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Prepare(ctx, "group_lookup_pruning", (&ptx{b: b}).groupedLookupSQL([]int32{int32(slot)})); err != nil {
+		t.Fatal(err)
+	}
+	query := fmt.Sprintf("EXPLAIN (ANALYZE,FORMAT JSON) EXECUTE group_lookup_pruning('records',ARRAY[decode('6b6579','hex')],ARRAY[%d]::integer[])", slot)
+	if err := c.QueryRow(ctx, query).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
 	var plan []map[string]any
