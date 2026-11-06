@@ -1,6 +1,6 @@
 # Indexed archive work: implementation contract
 
-Status: experimental production candidate qualified for the recorded correctness scope at `7a3fe0d`. Capacity comparison remains pending; default admission is off.
+Status: experimental production candidate qualified for the recorded correctness scope at `7a3fe0d`. The first capacity comparison failed the fixed target; default admission is off.
 Owner: Codex. Baseline cost: `cb07b56`, source-correctness prerequisite `de34114`.
 
 The sealed namespace audit found 2,075,479 generic work-item/index mutations
@@ -167,3 +167,14 @@ the upgrade test. Set `SENTRY_SCHEMA13_WRITER_PROBE` and
 archive tests. Actual old-state creation is bbolt; predecessor refusal is also
 exercised with a PostgreSQL catalog. Mixed-representation backup/restore tests
 run under either configured source catalog.
+
+
+## First full-workload screen
+
+The same-binary off/on pair is complete and sealed. Common queue mutations fell
+99.55 percent, but complete expiry measured 543.8/s and 519.8/s against 860.5/s and
+861.1/s becoming eligible. Both writers remained about 98.5 percent occupied;
+metadata retirement stayed below input. Full capture was accounted for. This
+candidate is not a capacity solution and remains off by default. The comparison
+and profiles are retained in the qualification report; no sustained/repeated,
+aged or physical-growth acceptance is claimed.
