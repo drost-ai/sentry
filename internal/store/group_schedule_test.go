@@ -162,3 +162,62 @@ func TestLastCustodyCompletionDurablyWakesDeferredGroup(t *testing.T) {
 	defer s.Close()
 	check(1)
 }
+
+func TestArchiveMetadataWaitsForNativeDerivedRetirement(t *testing.T) {
+	e := newEnv(t)
+	s := e.open(t, nil)
+	defer s.Close()
+	if err := s.ConfigureEvidenceGroups(testGroupRetention()); err != nil {
+		t.Fatal(err)
+	}
+	id := commitSensor(t, s, 1)
+	const segment = "sg_aaaaaaaaaaaaaaaaaaaaaaaaaa"
+	var gid string
+	if err := s.Update(func(tx *Tx) error {
+		g, err := tx.EvidenceGroupFor(id)
+		if err != nil {
+			return err
+		}
+		gid = g.ID
+		return tx.GroupArchiveSegment(id, "", segment)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.View(func(tx *Tx) error {
+		ready, err := tx.GroupSegmentMetadataRetired(segment)
+		if ready {
+			t.Fatal("live metadata ignored")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Update(func(tx *Tx) error {
+		g, err := tx.EvidenceGroup(gid)
+		if err != nil {
+			return err
+		}
+		if err := tx.RetireCatalogGroup(g.DerivedID()); err != nil {
+			return err
+		}
+		now := s.Now()
+		g.DerivedRetiredAt = &now
+		if err := tx.putEvidenceGroup(g); err != nil {
+			return err
+		}
+		return tx.retireGroupSegmentMetadata(g)
+	}); err == nil {
+		// The helper correctly requires a raw retirement first. This is an
+		// intentionally incomplete sequence and must roll back in full.
+		t.Fatal("derived source metadata retired without its raw prerequisite")
+	}
+	if err := s.View(func(tx *Tx) error {
+		ready, err := tx.GroupSegmentMetadataRetired(segment)
+		if ready {
+			t.Fatal("aborted retirement escaped")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

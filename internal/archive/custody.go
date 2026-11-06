@@ -298,6 +298,11 @@ func DeleteCustody(tx *store.Tx, evidenceID string) error {
 	if err != nil || c == nil {
 		return err
 	}
+	if c.LegacyCounted {
+		if err := changeLegacyReference(tx, c.SegmentID, -1); err != nil {
+			return err
+		}
+	}
 	if exceptional(c.State) {
 		if err := tx.Delete(bucketExceptions, exceptionKey(c.Target, c.State, c.EvidenceID)); err != nil {
 			return err

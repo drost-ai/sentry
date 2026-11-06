@@ -778,6 +778,9 @@ func putIntent(tx *store.Tx, in *Intent, prev string) error {
 	if err := tx.PutRaw(bucketIntentOf, in.Kind+"\x00"+in.Subject, []byte(key)); err != nil {
 		return err
 	}
+	if err := scheduleResourceHistory(tx, in); err != nil {
+		return err
+	}
 	if prev == in.State {
 		return nil
 	}
@@ -2139,9 +2142,6 @@ func (s *Service) segment(ctx context.Context, lease work.Lease, segID string) (
 			cur.Attempts++
 		} else {
 			cur.State, cur.Reason = contract.IntentDone, ""
-			if err := tx.ForgetGroupSegmentReferences(segID); err != nil {
-				return err
-			}
 		}
 		return putIntent(tx, cur, prev)
 	})

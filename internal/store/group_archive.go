@@ -8,11 +8,122 @@ import (
 const groupArchiveSegments = "evidence_group_archive_segments"
 
 type GroupSegmentReference struct {
-	Group      string   `json:"group"`
-	Segment    string   `json:"segment"`
-	Count      uint64   `json:"count"`
-	RawRetired bool     `json:"raw_retired"`
-	Protected  []string `json:"raw_protected_exceptions,omitempty"`
+	Group          string   `json:"group"`
+	Segment        string   `json:"segment"`
+	Count          uint64   `json:"count"`
+	RawRetired     bool     `json:"raw_retired"`
+	DerivedRetired bool     `json:"derived_retired"`
+	Protected      []string `json:"raw_protected_exceptions,omitempty"`
+}
+
+func (t *Tx) retireGroupSegmentMetadata(g *EvidenceGroup) error {
+	for seg, count := range g.Segments {
+		key := seg + "\x00" + g.ID
+		var ref GroupSegmentReference
+		found, err := t.Get(groupArchiveSegments, key, &ref)
+		if err != nil {
+			return err
+		}
+		if !found || ref.Count != count || !ref.RawRetired {
+			return ErrIntegrity
+		}
+		ref.DerivedRetired = true
+		if err := t.Put(groupArchiveSegments, key, ref); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Resource metadata cannot disappear before every native metadata unit that
+// refers to it has retired. This inspects one reference per group, not members.
+func (t *Tx) GroupSegmentMetadataRetired(seg string) (bool, error) {
+	ready := true
+	err := t.ForEach(groupArchiveSegments, seg+"\x00", "", func(_ string, raw []byte) error {
+		var ref GroupSegmentReference
+		if err := json.Unmarshal(raw, &ref); err != nil {
+			return err
+		}
+		if ref.Segment != seg || ref.Count == 0 {
+			return ErrIntegrity
+		}
+		refReady := ref.DerivedRetired
+		if !refReady {
+			g, err := t.EvidenceGroup(ref.Group)
+			if err != nil {
+				return err
+			}
+			if g != nil {
+				ready = ready && (g.DerivedRetiredAt != nil)
+				return nil
+			}
+			native, err := t.nativeGroups()
+			if err != nil {
+				return err
+			}
+			state, found, err := native.GroupState(ref.Group + "_d")
+			if err != nil {
+				return err
+			}
+			refReady = !found || state.Retired
+		}
+		ready = ready && refReady
+
+		return nil
+	})
+	return ready, err
+}
+
+func (t *Tx) BackfillGroupArchiveReferences(limit int) (bool, error) {
+	if string(t.GetRaw(bucketMeta, "resource_group_refs_done")) == "1" {
+		return true, nil
+	}
+	after := string(t.GetRaw(bucketMeta, "resource_group_refs_after"))
+	n := 0
+	err := t.ForEach(evidenceGroups, "", after, func(id string, raw []byte) error {
+		var g EvidenceGroup
+		if err := json.Unmarshal(raw, &g); err != nil {
+			return err
+		}
+		if g.ID != id {
+			return ErrIntegrity
+		}
+		for seg, count := range g.Segments {
+			key := seg + "\x00" + g.ID
+			var ref GroupSegmentReference
+			found, err := t.Get(groupArchiveSegments, key, &ref)
+			if err != nil {
+				return err
+			}
+			if !found {
+				if g.RawRetiredAt == nil {
+					return ErrIntegrity
+				}
+				ref = GroupSegmentReference{Group: g.ID, Segment: seg, Count: count, RawRetired: true}
+			}
+			if g.DerivedRetiredAt != nil {
+				ref.DerivedRetired = true
+			}
+			if !found || g.DerivedRetiredAt != nil {
+				if err := t.Put(groupArchiveSegments, key, ref); err != nil {
+					return err
+				}
+			}
+		}
+		after = id
+		n++
+		if n >= limit {
+			return ErrStop
+		}
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	if n < limit {
+		return true, t.PutRaw(bucketMeta, "resource_group_refs_done", []byte("1"))
+	}
+	return false, t.PutRaw(bucketMeta, "resource_group_refs_after", []byte(after))
 }
 
 func (t *Tx) GroupArchiveSegment(id, before, after string) error {

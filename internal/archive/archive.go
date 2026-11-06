@@ -143,32 +143,33 @@ func (c Config) withDefaults() Config {
 
 // Segment is the catalog row of one archive segment.
 type Segment struct {
-	IsolatedCopy *IsolatedCopySource `json:"isolated_copy_source,omitempty"`
-	Unbound      bool                `json:"unbound_copy,omitempty"`
-	ID           string              `json:"segment_id"`
-	Target       string              `json:"target"`
-	Class        string              `json:"class"`
-	State        string              `json:"state"`
-	Entries      []string            `json:"entries"` // evidence IDs
-	Skipped      []SkippedRecord     `json:"skipped,omitempty"`
-	ObjectKey    string              `json:"object_key"`
-	ManifestKey  string              `json:"manifest_key"`
-	CreatedAt    time.Time           `json:"created_at"`
-	SealedAt     *time.Time          `json:"sealed_at,omitempty"`
-	UploadedAt   *time.Time          `json:"uploaded_at,omitempty"`
-	CommittedAt  *time.Time          `json:"committed_at,omitempty"`
-	Size         int64               `json:"size,omitempty"`
-	SHA256       string              `json:"sha256,omitempty"`   // base64 of the whole ciphertext
-	Checksum     string              `json:"checksum,omitempty"` // what the store must report
-	Key          *keys.WrappedKey
-	UploadID     string     `json:"upload_id,omitempty"`
-	VersionID    string     `json:"version_id,omitempty"`
-	ManifestVer  string     `json:"manifest_version_id,omitempty"`
-	ManifestSum  string     `json:"manifest_sha256,omitempty"`
-	ReplacedBy   string     `json:"replaced_by,omitempty"`
-	Conflict     string     `json:"conflict,omitempty"`
-	Bytes        int64      `json:"plaintext_bytes,omitempty"`
-	Parts        []PartInfo `json:"parts,omitempty"`
+	MetadataRetiredAt *time.Time          `json:"metadata_retired_at,omitempty"`
+	IsolatedCopy      *IsolatedCopySource `json:"isolated_copy_source,omitempty"`
+	Unbound           bool                `json:"unbound_copy,omitempty"`
+	ID                string              `json:"segment_id"`
+	Target            string              `json:"target"`
+	Class             string              `json:"class"`
+	State             string              `json:"state"`
+	Entries           []string            `json:"entries"` // evidence IDs
+	Skipped           []SkippedRecord     `json:"skipped,omitempty"`
+	ObjectKey         string              `json:"object_key"`
+	ManifestKey       string              `json:"manifest_key"`
+	CreatedAt         time.Time           `json:"created_at"`
+	SealedAt          *time.Time          `json:"sealed_at,omitempty"`
+	UploadedAt        *time.Time          `json:"uploaded_at,omitempty"`
+	CommittedAt       *time.Time          `json:"committed_at,omitempty"`
+	Size              int64               `json:"size,omitempty"`
+	SHA256            string              `json:"sha256,omitempty"`   // base64 of the whole ciphertext
+	Checksum          string              `json:"checksum,omitempty"` // what the store must report
+	Key               *keys.WrappedKey
+	UploadID          string     `json:"upload_id,omitempty"`
+	VersionID         string     `json:"version_id,omitempty"`
+	ManifestVer       string     `json:"manifest_version_id,omitempty"`
+	ManifestSum       string     `json:"manifest_sha256,omitempty"`
+	ReplacedBy        string     `json:"replaced_by,omitempty"`
+	Conflict          string     `json:"conflict,omitempty"`
+	Bytes             int64      `json:"plaintext_bytes,omitempty"`
+	Parts             []PartInfo `json:"parts,omitempty"`
 }
 
 // PartInfo records a multipart part's digest (to compute the composite).
@@ -187,6 +188,7 @@ type SkippedRecord struct {
 
 // Custody is a record's archive assurance and its appended history.
 type Custody struct {
+	LegacyCounted      bool                       `json:"legacy_reference_counted,omitempty"`
 	IsolationAttempts  int                        `json:"isolation_attempts,omitempty"`
 	Isolated           bool                       `json:"isolated,omitempty"`
 	ReplacementSegment string                     `json:"replacement_segment,omitempty"`
@@ -223,6 +225,9 @@ func putCustody(tx *store.Tx, c *Custody) error {
 	var prior Custody
 	found, err := tx.Get(bucketCustody, c.EvidenceID, &prior)
 	if err != nil {
+		return err
+	}
+	if err := updateLegacyReference(tx, &prior, c); err != nil {
 		return err
 	}
 	pendingBefore := found && prior.State != contract.ArchiveCommitted
@@ -425,6 +430,7 @@ func New(st *store.Store, cfg Config, writer, reader objstore.Store, kp keys.Pro
 		}
 	}
 	st.AddGroupRawPrepare(a.prepareGroupExceptions)
+	st.AddGroupExceptionCopied(countExtractedCustody)
 	return a, nil
 }
 

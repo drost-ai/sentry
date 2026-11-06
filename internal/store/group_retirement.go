@@ -92,6 +92,11 @@ func (t *Tx) copyGroupException(g *EvidenceGroup, x GroupException) error {
 			return err
 		}
 	}
+	for _, hook := range t.s.groupExceptionCopied {
+		if err := hook(t, x.EvidenceID); err != nil {
+			return err
+		}
+	}
 	return t.err
 }
 
@@ -223,6 +228,9 @@ func (t *Tx) retireEvidenceGroup(id string, rawPeriod, derivedPeriod int64, auth
 				if err := t.RetireCatalogGroup(g.DerivedID()); err != nil {
 					return out, err
 				}
+				if err := t.retireGroupSegmentMetadata(g); err != nil {
+					return out, err
+				}
 				g.DerivedRetiredAt = &now
 				t.expiredDerived += int(g.Count - g.Exceptions)
 				out.Derived = g.Count
@@ -282,6 +290,9 @@ func (s *Store) AddGroupRawRetired(fn func(*Tx, *EvidenceGroup) error) {
 
 func (s *Store) AddGroupRawPrepare(fn func(*Tx, *EvidenceGroup, []GroupException) (bool, error)) {
 	s.groupRawPrepare = append(s.groupRawPrepare, fn)
+}
+func (s *Store) AddGroupExceptionCopied(fn func(*Tx, string) error) {
+	s.groupExceptionCopied = append(s.groupExceptionCopied, fn)
 }
 func (s *Store) AddArchiveOrphanWork(fn func(*Tx, string) error) {
 	s.archiveOrphanWork = append(s.archiveOrphanWork, fn)

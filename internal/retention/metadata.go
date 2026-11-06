@@ -409,6 +409,9 @@ func (m *Metadata) indexLegacyOutcomes(tx *store.Tx) (bool, error) {
 		if err := tx.Put(bucketIntents, key, r.in); err != nil {
 			return false, err
 		}
+		if err := scheduleResourceHistory(tx, &r.in); err != nil {
+			return false, err
+		}
 		alias := r.in.Kind + "\x00" + r.in.Subject
 		if string(tx.GetRaw(bucketIntentOf, alias)) == r.key {
 			if err := tx.PutRaw(bucketIntentOf, alias, []byte(key)); err != nil {

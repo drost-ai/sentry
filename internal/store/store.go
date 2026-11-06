@@ -87,7 +87,8 @@ const (
 // Version15 fences writers that cannot read shared local envelope files.
 // Version16 fences writers that forget retired executor lineages.
 // Version19 fences protected archive replacement publication and immutable membership.
-const SchemaVersion = 19
+// Version20 requires archive resource reference/horizon accounting on every writer.
+const SchemaVersion = 20
 
 // Options configure Open.
 type Options struct {
@@ -150,6 +151,7 @@ type Store struct {
 	groupRawRetired                                   []func(*Tx, *EvidenceGroup) error
 	groupRawPrepare                                   []func(*Tx, *EvidenceGroup, []GroupException) (bool, error)
 	archiveOrphanWork                                 []func(*Tx, string) error
+	groupExceptionCopied                              []func(*Tx, string) error
 	groupRetention                                    *GroupRetention
 	hasGroups                                         bool
 	lifeMu                                            sync.Mutex
@@ -419,6 +421,8 @@ func (s *Store) initMeta() error {
 			s.recovery.UpgradedFrom = 17
 		case string(v) == "18":
 			s.recovery.UpgradedFrom = 18
+		case string(v) == "19":
+			s.recovery.UpgradedFrom = 19
 		case string(v) == fmt.Sprint(SchemaVersion):
 		default:
 			return fmt.Errorf("unsupported catalog schema version %s", v)
