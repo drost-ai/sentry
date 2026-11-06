@@ -473,3 +473,22 @@ three focused repetitions. The initial failures and five causal negative control
 are retained. This is a data-refinement integration result, not a new formal
 whole-program theorem or a measured capacity gain. Include added custody lookup
 and normalization costs in the matched workload comparison.
+
+
+## Committed-write observation for the storage audit
+
+The bounded namespace diagnostic observes `Store.updateLane` only after the
+backend returns success. It traverses the last attempt's final write overlay
+outside the catalog transaction, without reading evidence values or changing
+catalog state. Savepoint rollback already removed failed members. Grouped calls
+are counted at the group's successful commit, and retry attempts are not added
+to committed-work totals. Explicit allowlists, finite windows and captured window
+handles bound the diagnostic and prevent old observations entering a new window.
+Uncertain commit replies remain outside this observer's knowledge.
+
+This adds no catalog update site or protocol transition. The syntactic inventory
+still has 162 sites; regenerated differences are source line numbers only.
+The existing 126 checks and 861 discharged obligations are scoped model evidence;
+no additional theorem or whole-program refinement claim follows from telemetry.
+Real serialization retry, rollback, privacy and window-fencing tests validate the
+observer separately from the protocol models.

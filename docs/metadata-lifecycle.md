@@ -1018,3 +1018,50 @@ states, so the separately sampled database sizes are not an isolated byte-saving
 comparison. The measured change preserves information and is an encouraging
 screen, while full field/lifetime review, larger production work reduction,
 finite shared histories and sustained reserve/fault qualification remain open.
+
+
+## 22. Committed namespace-write audit
+
+The opt-in `SENTRY_Q01_BUCKET_AUDIT=1` diagnostic records successful catalog
+commit observations by fixed writer class and explicitly allowlisted namespace.
+It is separate from the ordinary attempted-work counters. Collection traverses
+only the final successful attempt's overlay, after the backend reports commit
+success and releases writer admission. Savepoint rollbacks, aborted retries and
+grouped child counters do not count again. Overwritten overlay keys count once.
+
+Each window permits at most 128 declared namespaces, uses bounded classes and
+expires within 10 minutes. No evidence key, value, target, request ID or SQL text
+is retained. Unknown namespaces contribute only an unlisted-mutation count; a
+nonzero count makes the benchmark's namespace audit fail. Q01 starts collection
+after warmup, stops it before drain, records the flag and coverage result, and
+emits the window boundaries in `writer.json`. A measurement longer than the cap
+has a shorter audit window; coverage means namespace coverage in that window.
+A captured old window cannot redirect a late observation into its successor.
+
+Puts and deletes are final logical requests, including deletion of absent keys.
+Value-byte totals count put values; they do not estimate bytes reclaimed,
+physical IO, WAL, affected rows or per-namespace latency. Counter-only namespaces
+are included. Backend commits with uncertain/lost replies are not observed by
+this collector; durable receipt and replay accounting remain separate. These
+metrics are not a physical commit ledger or a replacement for capture accounting.
+
+The initial small public-loop run preserved capture and executed expiry, but
+reported 895 unlisted mutations: a row-footprint snapshot omitted counter-only
+namespaces and transient archive indexes. Adding the counters exposed 641
+remaining mutations in the transient indexes; the explicit coverage gate refused
+that second run. Source inspection identified `archive_active`, `custody_pending`
+and `custody_exceptions`. The final smoke observed 652 successful commits across
+43 active namespaces with zero unlisted mutations, all 75 HTTP/248 sensor items
+accounted for, and 217 records completing raw and derived expiry. Both incomplete
+runs are retained. The corrected allowlist also uses the actual reference and
+settlement namespace names. These small local runs validate measurement, not
+capacity or native sensor behavior.
+
+
+[Diagnostic qualification](qualification/concurrency-runs/bucket-write-audit-checks.json)
+retains both incomplete runs, the complete smoke, actual check exit codes and
+negative controls. The normal suite passed with 69 test packages; the final
+store, diagnostic and benchmark packages pass with PostgreSQL required under
+three-writer race checking. The last fixture-only change adds the transient
+archive namespaces; its full package race and public-loop checks are separate
+from the earlier frozen normal run. No performance gain is claimed here.
