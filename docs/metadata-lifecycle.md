@@ -1180,3 +1180,13 @@ member expiry, relocation, read/backup lifetimes and exact physical collection.
 A file pinned by one protected member must not silently retain unbounded expired
 unprotected bytes. This is an implementation contract, not a completed storage
 change or capacity result.
+
+## 25. Archive and preservation field review; corrected inventory
+
+The [resource field review](qualification/concurrency-runs/storage-archive-preservation-review.json) follows every direct field in routine archive segments, nested part/skipped data, manifests, wrapped keys/bindings, preservation segments, preserved-copy references and public preservation outcomes. It distinguishes active protocol facts, immutable public evidence, deliberately protected data, completed scratch and declarations with no named consumer. No raw information is removed.
+
+The [expanded inventory](qualification/concurrency-runs/storage-field-inventory-resources.json) corrects a real coverage bug: the earlier tool skipped exported fields without JSON tags, although encoding/json stores them. In particular, archive.Segment.Key is persisted as `Key`. The new tool checks actual archive serialization, includes default names and marks embedded declarations explicitly. Its 301 types and 2,006 declaration entries are not flattened JSON fields or proof of necessity; historical smaller inventory counts remain historical evidence.
+
+Completed routine deletion still leaves full segment membership and resource history. Routine cold reads require the live segment's exact version and size; preservation keeps separate resources and keys. The first finite resource boundary must therefore combine exact successful deletion, current reference absence and an explicit history horizon. A timestamp or zero routine body references alone is insufficient. Unresolved/conflicting uploads and blocked deletions remain visible work. Deliberately preserved resources require separate storage budgets and explicit release semantics.
+
+Source review also identifies completed multipart scratch and duplicated wrapped-key metadata as candidates for smaller committed rows. `ReplacedBy` has no production assignment or read in the reviewed source and normally occupies no stored bytes because it is omitted when empty. These findings do not establish a throughput gain, authorize changing committed manifests or complete the remaining incident/authority/handle/audit review.
