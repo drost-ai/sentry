@@ -35,6 +35,8 @@ func classify(path, method, function string) (string, string) {
 		return "sensitive_literal_owner_lifecycle", "retention"
 	case path == "internal/store/group_catalog.go" && strings.HasSuffix(function, ".PhysicalGroupDrop"):
 		return "native_group_physical_dispatch", "retention"
+	case path == "internal/store/payload_scope.go" && strings.HasSuffix(function, ".CollectArchiveEffect"):
+		return "external_archive_effect_authorization", "retention"
 	case path == "internal/store/group_catalog.go" || path == "internal/store/evidence_groups.go":
 		return "exclusive_group_configuration", "exclusive_startup_or_offline"
 	case strings.HasPrefix(path, "internal/preparedpublication/"):
