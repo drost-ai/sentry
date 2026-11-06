@@ -121,3 +121,26 @@ Required before enabling:
 Shared handles, audit, incidents and authority histories still need their own
 finite lifetime contracts. A bounded shared-byte file format does not bound the
 number of retained resource or history rows.
+
+
+## Current implementation checkpoint
+
+An uncommitted schema15 candidate now connects real sensor and HTTP/stream
+record envelopes to shared local files. It reuses original SSB1 ciphertexts
+inside the existing authenticated DSA1 container; raw returned bytes, identities
+and public receipts stay unchanged. Shared references bind catalog, installation,
+target, record digest, exact file and member alias. The store's transaction gate
+protects snapshots through file reads; long backups postpone collection. A
+bounded borrowed index cache stores immutable file/index identity only.
+
+Current-reference relocation, a durable deleting state, exact unlink/directory
+barriers and restart recovery are implemented. Retention owns one work item per
+file. A membership revision fences no-garbage queue completion, because an expiry
+can coalesce into an unchanged generic work item. Physical deletion is never
+inferred from the pointer change. Focused tests pass, including mixed backup and
+restore and expiry while preparing a move. Broad Go/backend/race qualification,
+actual schema14 predecessor refusal, small body packing, full metrics/budgets
+and sustained performance remain unfinished. The feature is disabled by default.
+
+The new model and its 71-obligation theorem are recorded in the formal ledger;
+its assumptions do not automatically qualify the evolving Go implementation.
