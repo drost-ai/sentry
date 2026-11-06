@@ -75,6 +75,9 @@ func (t *Tx) ProtectEvidence(kind, owner, target string, ids []string) error {
 // MetadataReferenced is independent of retention: provenance cannot be
 // forgotten while an incident, action or assessment still refers to it.
 func (t *Tx) MetadataReferenced(id string) (bool, error) {
+	if t.s.groupRetention != nil && t.GetRaw(groupProtectedByID, id) != nil {
+		return true, t.err
+	}
 	if t.GetRaw("incident_by_evidence", id) != nil {
 		return true, t.err
 	}
@@ -120,6 +123,7 @@ func (t *Tx) seek(bucket string, opts catalog.ScanOptions) (key string, value []
 // a batch. Reference markers are monotonic while owners are retained; owner
 // history deletion must explicitly rebuild them before clearing one.
 func (t *Tx) PrefetchMetadataReferences(ids []string) {
+	t.PrefetchGroupProtection(ids)
 	t.Prefetch(bucketMetadataReferences, ids)
 	t.Prefetch("incident_by_evidence", ids)
 }

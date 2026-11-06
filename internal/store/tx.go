@@ -21,6 +21,9 @@ import (
 // transaction fails with that error even if the function returns nil, so a
 // failed read can never be mistaken for an absent key in committed state.
 type Tx struct {
+	legacyOnly                       bool
+	groupExisting                    map[string]bool
+	custodyBatches                   map[string]uint64
 	groupAdmissionID, groupAdmission string
 	groupRoutes                      map[string]string
 	groupLocations                   map[string]map[string]string
@@ -370,8 +373,8 @@ func (t *Tx) scan(bucket string, o catalog.ScanOptions, fn func(key string, raw 
 		return t.err
 	}
 	var pending []string
-	for k := range t.ov.writes[bucket] {
-		if inRange(k, o) {
+	for k, e := range t.ov.writes[bucket] {
+		if inRange(k, o) && (!t.legacyOnly || e.group == "") {
 			pending = append(pending, k)
 		}
 	}
@@ -390,6 +393,12 @@ func (t *Tx) scan(bucket string, o catalog.ScanOptions, fn func(key string, raw 
 	stopped := false
 	visit := func(k string, backend []byte, fromBackend bool) error {
 		if e, ok := t.ov.writes[bucket][k]; ok {
+			if t.legacyOnly && e.group != "" {
+				if fromBackend {
+					return fn(k, backend)
+				}
+				return nil
+			}
 			if e.deleted {
 				return nil
 			}
@@ -633,4 +642,22 @@ func (t *Tx) committedBucketWrites() []writerdiag.BucketWrite {
 		out = append(out, row)
 	}
 	return out
+}
+
+func (t *Tx) NativeGroupWork() catalog.GroupWork {
+	if reporter, ok := t.btx.(catalog.GroupWorkReporter); ok {
+		return reporter.GroupWork()
+	}
+	return catalog.GroupWork{}
+}
+func (t *Tx) BackendReadsInAttempt() int { return t.breads }
+
+// ForEachLegacy is for the established individual lifecycle only. Ordinary
+// grouped members are visited through their summaries, while extracted copies
+// and all pre-activation records retain their existing individual policy.
+func (t *Tx) ForEachLegacy(bucket, prefix, after string, fn func(string, []byte) error) error {
+	old := t.legacyOnly
+	t.legacyOnly = true
+	defer func() { t.legacyOnly = old }()
+	return t.ForEach(bucket, prefix, after, fn)
 }

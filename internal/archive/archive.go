@@ -1354,6 +1354,11 @@ func appendRevision(tx *store.Tx, c *Custody, state, transition, segmentID, reas
 		// Sensor records' custody changes are opt-in (E05), like their
 		// records, so an E01-E04 client never meets a sensor evidence ID.
 		eventType = contract.EventSensorCustody
+		if _, handled, err := tx.AppendGroupCustodyChange(c.Target, c.EvidenceID, rev); err != nil {
+			return err
+		} else if handled {
+			return nil
+		}
 	}
 	event, err := tx.AppendEvent(contract.Event{Type: eventType, Target: c.Target, Subject: contract.Subject{Kind: "observation", ID: c.EvidenceID}, Data: data})
 	if err != nil {

@@ -384,6 +384,9 @@ func (s *Service) Plan(p contract.Principal, req contract.RetentionPlanRequest) 
 			plan.Warnings = append(plan.Warnings, "no retention deleter credentials are configured: archived versions are not deleted and their intents stay blocked")
 		}
 	}
+	if s.st.GroupRetention() != nil {
+		plan.Warnings = append(plan.Warnings, "Grouped sensor periods start after publication and sealing. Impact uses group summaries plus exceptions; raw byte estimates count sealed envelopes, not physical storage.")
+	}
 	if !spec.Enabled {
 		plan.Warnings = append(plan.Warnings, "the policy disables deletion for the target")
 	}
@@ -503,6 +506,17 @@ func (s *Service) impact(tx *store.Tx, spec contract.RetentionPolicySpec, now ti
 			return im, err
 		}
 	}
+	grouped, err := tx.GroupRetentionImpact(spec.Target, spec.RawSeconds, spec.DerivedSeconds, now)
+	if err != nil {
+		return im, err
+	}
+	im.RawEligible += grouped.RawEligible
+	im.RawBytes += grouped.RawBytes
+	im.DerivedEligible += grouped.DerivedEligible
+	im.Held += grouped.Held
+	im.Preserved += grouped.Preserved
+	im.ArchivePending += grouped.ArchivePending
+	im.Scanned += grouped.Scanned
 	return im, nil
 }
 
@@ -519,6 +533,13 @@ func (s *Service) blockerFor(tx *store.Tx, evidenceID, phase string) (string, er
 
 // blockerIn is blockerFor with a pass's protections (nil: each looked up).
 func (s *Service) blockerIn(tx *store.Tx, p *protections, evidenceID, phase string) (string, error) {
+	if phase == KindRaw {
+		if raw, err := tx.GroupNeedsRaw(evidenceID); err != nil {
+			return "", err
+		} else if raw {
+			return "held", nil
+		}
+	}
 	if pending, err := tx.PendingConsumer(evidenceID); err != nil {
 		return "", err
 	} else if pending {
@@ -576,6 +597,9 @@ func (s *Service) Apply(p contract.Principal, target string, req contract.ApplyR
 		}
 		out = contract.RetentionPolicy{RetentionPolicySpec: plan.Policy, Revision: cur.Revision + 1, PlanID: plan.PlanID, AppliedBy: p.PrincipalID, AppliedAt: now}
 		if err := tx.Put(bucketPolicies, target, out); err != nil {
+			return err
+		}
+		if err := tx.WakeEvidenceGroups(target); err != nil {
 			return err
 		}
 		if err := tx.Put(bucketRevisions, fmt.Sprintf("%s\x00%08d", target, out.Revision), out); err != nil {
@@ -1225,6 +1249,7 @@ func evidenceSet(tx *store.Tx, bucket string) (map[string]bool, error) {
 // single writer, about ten per record and phase, and retention fell far
 // behind sensor ingest (KS-19, Q-01).
 func prefetch(tx *store.Tx, phase string, ids []string) (*protections, error) {
+	tx.PrefetchGroupProtection(ids)
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -1924,6 +1949,7 @@ func (s *Service) segmentEligible(tx *store.Tx, ids []string) (bool, error) {
 	for offset := 0; offset < len(ids); offset += 256 {
 		chunk := ids[offset:min(offset+256, len(ids))]
 		tx.DiscardReadCache()
+		tx.PrefetchGroupProtection(chunk)
 		tx.PrefetchRecordFacts(chunk)
 		archive.PrefetchCustody(tx, chunk)
 		for _, id := range chunk {

@@ -42,7 +42,11 @@ func (t *Tx) copyGroupException(g *EvidenceGroup, x GroupException) error {
 		if envelope == nil {
 			return ErrIntegrity
 		}
+		if _, err := t.RecordEnvelope(x.EvidenceID); err != nil {
+			return fmt.Errorf("%w: protected envelope verification failed", ErrIntegrity)
+		}
 	}
+	row.OriginGroup = row.Group
 	row.Group = ""
 	if !keepRaw {
 		at := t.s.clock()
@@ -217,7 +221,7 @@ func (t *Tx) retireEvidenceGroup(id string, rawPeriod, derivedPeriod int64, auth
 	}
 	if out.Raw > 0 || out.Derived > 0 {
 		data, _ := json.Marshal(map[string]any{"group_id": g.ID, "member_count": g.Count, "raw_retired": out.Raw > 0, "derived_retired": out.Derived > 0})
-		event, err := t.AppendEvent(contract.Event{Type: "sensor.group.retired.v1", Target: g.Target, Subject: contract.Subject{Kind: "evidence_group", ID: g.ID}, Data: data})
+		event, err := t.AppendEvent(contract.Event{Type: contract.EventSensorGroupRetired, Target: g.Target, Subject: contract.Subject{Kind: "evidence_group", ID: g.ID}, Data: data})
 		if err != nil {
 			return out, err
 		}
@@ -269,9 +273,12 @@ func (t *Tx) GroupedEvidence(id string) (bool, error) {
 	g, err := t.EvidenceGroupFor(id)
 	return g != nil, err
 }
-func (t *Tx) groupRawExpiry(row *recordEntry) error {
+func (t *Tx) groupRawExpiry(key string, row *recordEntry) error {
 	if row.Group == "" {
 		return nil
+	}
+	if row.EvidenceID != key || row.Identity.EvidenceID() != key || row.Format != contract.FormatSensorRecord || t.groupLocation(bucketRecords, key) != row.Group+"_d" {
+		return fmt.Errorf("%w: grouped record identity/placement mismatch", ErrIntegrity)
 	}
 	g, err := t.EvidenceGroup(row.Group)
 	if err != nil {
@@ -279,6 +286,9 @@ func (t *Tx) groupRawExpiry(row *recordEntry) error {
 	}
 	if g == nil {
 		return fmt.Errorf("%w: missing evidence group", ErrIntegrity)
+	}
+	if row.Target != g.Target || row.Kind != g.Kind {
+		return fmt.Errorf("%w: grouped record scope mismatch", ErrIntegrity)
 	}
 	if g.RawRetiredAt != nil {
 		row.ExpiredAt = g.RawRetiredAt
@@ -331,6 +341,11 @@ func (t *Tx) RetireGroupHistory(id string, authorize func(*Tx) error) (bool, err
 	_, floor := t.Head()
 	if floor < g.LastEvent || t.s.clock().Before(g.DerivedRetiredAt.Add(time.Duration(c.HistorySeconds)*time.Second)) {
 		return false, nil
+	}
+	if g.DueKey != "" {
+		if err := t.Delete(evidenceGroupDue, g.DueKey); err != nil {
+			return false, err
+		}
 	}
 	return true, t.Delete(evidenceGroups, g.ID)
 }

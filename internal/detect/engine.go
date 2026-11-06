@@ -222,7 +222,7 @@ func (d *Detector) ProcessAvailable() (int, error) {
 	d.store.View(func(tx *store.Tx) error { checkpoint = tx.Checkpoint(checkpointName); return nil })
 	events, last, _, floor, err := d.store.ReadEvents(checkpoint, eventBatchSize, 4096, func(e *contract.Event) bool {
 		switch e.Type {
-		case contract.EventObservationRecorded, contract.EventCustodyChanged, contract.EventSensorCustody:
+		case contract.EventObservationRecorded, contract.EventCustodyChanged, contract.EventSensorCustody, contract.EventSensorCustodyBatch:
 			return true
 		case contract.EventSensorRecorded:
 			// Kinds no rule evaluates (most of a node's records) are not
@@ -255,7 +255,7 @@ func (d *Detector) ProcessAvailable() (int, error) {
 	// advancing its checkpoint just because the journal scan reached it.
 	observations := 0
 	for i, ev := range events {
-		if ev.Type == contract.EventCustodyChanged || ev.Type == contract.EventSensorCustody {
+		if ev.Type == contract.EventCustodyChanged || ev.Type == contract.EventSensorCustody || ev.Type == contract.EventSensorCustodyBatch {
 			continue
 		}
 		if observations == batchSize {
@@ -269,12 +269,13 @@ func (d *Detector) ProcessAvailable() (int, error) {
 	// revises the assurance of incidents citing the record (it is never
 	// evaluated as new evidence).
 	type step struct {
-		in       *Input
-		custody  string
-		outside  string // a record loaded outside the batch's transaction
-		sequence uint64
-		expired  string
-		rules    preparedRules
+		in           *Input
+		custodyBatch []string
+		custody      string
+		outside      string // a record loaded outside the batch's transaction
+		sequence     uint64
+		expired      string
+		rules        preparedRules
 	}
 	// The batch's records load in one read transaction, their rows read
 	// together: one transaction per event, each with its round trips, left
@@ -285,7 +286,7 @@ func (d *Detector) ProcessAvailable() (int, error) {
 		var sensorIDs, recordIDs []string
 		for _, ev := range events {
 			switch ev.Type {
-			case contract.EventCustodyChanged, contract.EventSensorCustody:
+			case contract.EventCustodyChanged, contract.EventSensorCustody, contract.EventSensorCustodyBatch:
 			case contract.EventSensorRecorded:
 				sensorIDs = append(sensorIDs, ev.Subject.ID)
 			default:
@@ -295,7 +296,25 @@ func (d *Detector) ProcessAvailable() (int, error) {
 		tx.PrefetchDetection(sensorIDs, recordIDs)
 		features.Prefetch(tx, recordIDs)
 		for _, ev := range events {
-			if ev.Type == contract.EventCustodyChanged || ev.Type == contract.EventSensorCustody {
+			if ev.Type == contract.EventSensorCustodyBatch {
+				var data contract.SensorCustodyBatchData
+				if err := json.Unmarshal(ev.Data, &data); err != nil {
+					return err
+				}
+				if data.Format != contract.FormatSensorCustodyBatch || len(data.Changes) == 0 || len(data.Changes) > contract.MaxSensorCustodyChanges {
+					return store.ErrIntegrity
+				}
+				st := step{sequence: ev.Sequence}
+				for _, change := range data.Changes {
+					if !contract.ValidEvidenceID(change.EvidenceID) {
+						return store.ErrIntegrity
+					}
+					st.custodyBatch = append(st.custodyBatch, change.EvidenceID)
+				}
+				inputs = append(inputs, st)
+				continue
+			}
+			if ev.Type == contract.EventCustodyChanged || ev.Type == contract.EventSensorCustody || ev.Type == contract.EventSensorCustodyBatch {
 				inputs = append(inputs, step{custody: ev.Subject.ID, sequence: ev.Sequence})
 				continue
 			}
@@ -375,6 +394,7 @@ func (d *Detector) ProcessAvailable() (int, error) {
 		// read their incident links in one round trip (PostgreSQL).
 		var custody []string
 		for _, st := range inputs {
+			custody = append(custody, st.custodyBatch...)
 			if st.custody != "" {
 				custody = append(custody, st.custody)
 			}
@@ -382,6 +402,27 @@ func (d *Detector) ProcessAvailable() (int, error) {
 		tx.Prefetch(bucketByEvidence, custody)
 		effects := 0
 		for _, st := range inputs {
+			if len(st.custodyBatch) > 0 {
+				var relevant []string
+				for _, id := range st.custodyBatch {
+					if tx.GetRaw(bucketByEvidence, id) != nil {
+						relevant = append(relevant, id)
+					}
+				}
+				// A frame is indivisible at the consumer checkpoint. Repeating a frame
+				// cannot permanently spend the batch budget on its first few members.
+				if effects+len(relevant) > batchSize {
+					committedThrough = st.sequence - 1
+					break
+				}
+				for _, id := range relevant {
+					if err := d.custodyChanged(tx, id); err != nil {
+						return err
+					}
+				}
+				effects += len(relevant)
+				continue
+			}
 			// Check mutable links in the committing transaction. An earlier
 			// observation in this batch may have created the link, and a
 			// serialization retry may see a different set of links. Only

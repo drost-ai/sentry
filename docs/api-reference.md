@@ -236,6 +236,7 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 
 ## Schema formats
 
+- `drost.sentry.sensor-custody-batch.v1`
 - `drost.sentry.producer-record.v1`
 - `drost.sentry.producer-record.v2`
 - `drost.sentry.observation.v1`

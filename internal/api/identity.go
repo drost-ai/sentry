@@ -41,6 +41,13 @@ func (s *Server) registerIdentity() {
 		if err != nil {
 			return nil, err
 		}
+		capabilities := append([]contract.CapabilityEntry{}, contract.LocalFoundationCapabilities...)
+		status, note := contract.StatusUnavailable, "Grouped retirement is disabled; legacy evidence retention applies."
+		if s.opts.Store.GroupRetention() != nil {
+			status = contract.StatusUnqualified
+			note = "Explicit grouped sensor admission and group journal enabled. Current owner, source, custody, consumer and per-owner protection fences apply. E08 sustained/aged capacity qualification is pending."
+		}
+		capabilities = append(capabilities, contract.CapabilityEntry{ID: "evidence.group_retirement.v1", Area: "evidence", Status: status, Note: note})
 		return contract.Capabilities{
 			Format:        contract.FormatCapabilities,
 			APIVersion:    contract.APIVersion,
@@ -48,7 +55,7 @@ func (s *Server) registerIdentity() {
 			Profile:       "local-foundation",
 			Build:         s.opts.Build,
 			SchemaFormats: contract.SchemaFormats,
-			Capabilities:  contract.LocalFoundationCapabilities,
+			Capabilities:  capabilities,
 			Actions:       contract.ImplementedActions(),
 			EventTypes:    contract.EventTypes,
 			Limits:        contract.DefaultLimits(),

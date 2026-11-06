@@ -67,6 +67,7 @@ type committedBlob struct {
 // (which contains both) is sealed.
 type recordEntry struct {
 	EvidenceID     string   `json:"evidence_id"`
+	OriginGroup    string   `json:"origin_group,omitempty"`
 	Group          string   `json:"group,omitempty"`
 	GroupIndexKeys []string `json:"group_index_keys,omitempty"`
 	// Format is the record's format when it is not a producer record

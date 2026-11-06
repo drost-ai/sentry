@@ -133,6 +133,9 @@ func (c *Config) Validate() error {
 		if err := c.GroupRetention.Validate(); err != nil {
 			return err
 		}
+		if c.Archive != nil && !c.Archive.ExperimentalIndexedWork {
+			return errors.New("group_retention requires indexed archive work to avoid per-record telemetry jobs")
+		}
 	}
 	if c.Metadata != nil {
 		if err := c.Metadata.Validate(); err != nil {

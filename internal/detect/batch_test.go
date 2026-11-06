@@ -348,3 +348,52 @@ func TestDetectorRetryDoesNotKeepAbortedShortPrefix(t *testing.T) {
 		t.Fatalf("retry kept aborted short prefix: n=%d head=%d cp=%d escalations=%d err=%v", n, head, e.checkpoint(t), e.escalations, err)
 	}
 }
+
+func TestDetectorCustodyFramesNeverPartiallyAdvanceCheckpoint(t *testing.T) {
+	e := newBatchEnv(t)
+	e.write(t, func(tx *store.Tx) error {
+		for i := 0; i < 96; i++ {
+			if _, err := batchObservation(tx, i, false); err != nil {
+				return err
+			}
+			if err := batchIncident(tx, i); err != nil {
+				return err
+			}
+		}
+		for offset := 0; offset < 96; offset += 16 {
+			data := contract.SensorCustodyBatchData{Format: contract.FormatSensorCustodyBatch, GroupID: "eg_0000000000000001", BatchKey: "fixture"}
+			for i := offset; i < offset+16; i++ {
+				data.Changes = append(data.Changes, contract.CustodyEventData{EvidenceID: batchID(i)})
+			}
+			raw, _ := json.Marshal(data)
+			if _, err := tx.AppendEvent(contract.Event{Type: contract.EventSensorCustodyBatch, Target: "demo-web", Subject: contract.Subject{Kind: "evidence_group", ID: data.GroupID}, Data: raw}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	target := e.st.JournalHead()
+	for i := 0; i < 10 && e.checkpoint(t) < target; i++ {
+		if _, err := e.d.ProcessAvailable(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if e.checkpoint(t) < target {
+		t.Fatal("consumer stuck repeating a frame", e.checkpoint(t), target)
+	}
+	if err := e.st.View(func(tx *store.Tx) error {
+		for i := 0; i < 96; i++ {
+			var inc incidentState
+			found, err := tx.Get(bucketHead, fmt.Sprintf("incident-%d", i), &inc)
+			if err != nil {
+				return err
+			}
+			if !found || inc.Archive != contract.ArchiveCommitted || inc.Envelope != 2 {
+				t.Fatal("frame skipped or repeated incident change", i, inc)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

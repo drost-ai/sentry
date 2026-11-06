@@ -70,7 +70,11 @@ func (t *Tx) RecordIndex(index, target, after string, until time.Time, fn func(k
 	}
 	prefix := target + "\x00"
 	limit := prefix + TimeKey(until) + "\x01"
-	return t.ForEach(index, prefix, after, func(k string, _ []byte) error {
+	iterate := t.ForEach
+	if t.s.groupRetention != nil && index == IndexSensor {
+		iterate = t.ForEachLegacy
+	}
+	return iterate(index, prefix, after, func(k string, _ []byte) error {
 		if k > limit {
 			return ErrStop
 		}
@@ -447,7 +451,7 @@ func (t *Tx) commitSensorRecord(b ProducerBinding, rec *contract.SensorRecord, h
 	} else if err := t.putRecord(entry, envelope); err != nil {
 		return receipt, err
 	}
-	if err := t.finishSensorGroup(group, rec, event.Sequence); err != nil {
+	if err := t.finishSensorGroup(group, rec, event.Sequence, len(envelope)); err != nil {
 		return receipt, err
 	}
 	epoch.markMetadata()

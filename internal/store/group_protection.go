@@ -3,6 +3,7 @@ package store
 import (
 	"encoding/json"
 	"errors"
+	"github.com/drost-ai/sentry/internal/contract"
 	"strings"
 )
 
@@ -41,20 +42,29 @@ func (t *Tx) ProtectGroupEvidence(id, kind, owner string, raw bool) error {
 	if !found {
 		return ErrExpired
 	}
-	if row.Group == "" {
+	if raw && row.ExpiredAt != nil || row.DerivedExpiredAt != nil {
+		return ErrExpired
+	}
+	group := row.Group
+	if group == "" {
+		group = row.OriginGroup
+	}
+	if group == "" {
 		return nil
-	} // legacy/copy protection remains with legacy owners
-	g, err := t.EvidenceGroup(row.Group)
+	}
+	g, err := t.EvidenceGroup(group)
 	if err != nil {
 		return err
 	}
-	if g == nil {
-		return ErrIntegrity
+	if row.Group != "" {
+		if g == nil {
+			return ErrIntegrity
+		}
+		if g.DerivedRetiredAt != nil || raw && g.RawRetiredAt != nil {
+			return ErrExpired
+		}
 	}
-	if g.DerivedRetiredAt != nil || raw && g.RawRetiredAt != nil {
-		return ErrExpired
-	}
-	key := g.ID + "\x00" + id
+	key := group + "\x00" + id
 	var x GroupException
 	exists, err := t.Get(groupExceptions, key, &x)
 	if err != nil {
@@ -62,7 +72,7 @@ func (t *Tx) ProtectGroupEvidence(id, kind, owner string, raw bool) error {
 	}
 	ownerKey := kind + "\x00" + owner
 	if exists {
-		if x.Group != g.ID || x.EvidenceID != id || x.Owners == nil {
+		if x.Group != group || x.EvidenceID != id || x.Owners == nil {
 			return ErrIntegrity
 		}
 		if current, ok := x.Owners[ownerKey]; ok && (current || !raw) {
@@ -81,16 +91,18 @@ func (t *Tx) ProtectGroupEvidence(id, kind, owner string, raw bool) error {
 		}
 		c := t.s.groupRetention
 		if used.Records >= c.MaxProtectedRecords || size > c.MaxProtectedBytes-used.Bytes {
-			return errors.New("group protected-evidence budget exceeded")
+			return contract.Errorf(contract.ErrUnavailable, "protected-evidence budget is exhausted; existing protection remains intact").WithDetail("reason", "protected_evidence_capacity")
 		}
 		used.Records++
 		used.Bytes += size
 		if err := t.Put(groupProtectedUsage, "current", used); err != nil {
 			return err
 		}
-		x = GroupException{EvidenceID: id, Group: g.ID, Owners: map[string]bool{}, ReservedBytes: size}
-		g.Exceptions++
-		if err := t.PutRaw(groupProtectedByID, id, []byte(g.ID)); err != nil {
+		x = GroupException{EvidenceID: id, Group: group, Owners: map[string]bool{}, ReservedBytes: size}
+		if g != nil {
+			g.Exceptions++
+		}
+		if err := t.PutRaw(groupProtectedByID, id, []byte(group)); err != nil {
 			return err
 		}
 	}
@@ -101,7 +113,10 @@ func (t *Tx) ProtectGroupEvidence(id, kind, owner string, raw bool) error {
 	if err := t.Put(groupExceptions, key, x); err != nil {
 		return err
 	}
-	return t.putEvidenceGroup(g)
+	if g != nil {
+		return t.putEvidenceGroup(g)
+	}
+	return nil
 }
 func (t *Tx) ReleaseGroupEvidence(id, kind, owner string) error {
 	group := t.GetRaw(groupProtectedByID, id)
@@ -168,4 +183,41 @@ func (t *Tx) groupExceptionsFor(g *EvidenceGroup) ([]GroupException, error) {
 		err = ErrIntegrity
 	}
 	return out, err
+}
+
+func (t *Tx) PrefetchGroupProtection(ids []string) {
+	if t.s.groupRetention == nil {
+		return
+	}
+	t.Prefetch(groupProtectedByID, ids)
+	var keys []string
+	for _, id := range ids {
+		if group := t.GetRaw(groupProtectedByID, id); group != nil {
+			keys = append(keys, string(group)+"\x00"+id)
+		}
+	}
+	t.Prefetch(groupExceptions, keys)
+}
+func (t *Tx) GroupNeedsRaw(id string) (bool, error) {
+	if t.s.groupRetention == nil {
+		return false, nil
+	}
+	group := t.GetRaw(groupProtectedByID, id)
+	if group == nil {
+		return false, t.err
+	}
+	var x GroupException
+	found, err := t.Get(groupExceptions, string(group)+"\x00"+id, &x)
+	if err != nil {
+		return false, err
+	}
+	if !found {
+		return false, ErrIntegrity
+	}
+	for _, raw := range x.Owners {
+		if raw {
+			return true, nil
+		}
+	}
+	return false, nil
 }

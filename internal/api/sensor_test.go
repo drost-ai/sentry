@@ -36,10 +36,15 @@ type sensorFixture struct {
 }
 
 func newSensorFixture(t *testing.T, extraKinds ...string) *sensorFixture {
+	return newSensorFixtureWithOptions(t, testenv.Options{}, extraKinds...)
+}
+func newSensorFixtureWithOptions(t *testing.T, opts testenv.Options, extraKinds ...string) *sensorFixture {
 	t.Helper()
 	clock := &atomic.Int64{}
 	clock.Store(time.Now().UnixNano())
-	env := testenv.Start(t, testenv.Options{NoGateway: true, PlatformClock: func() time.Time { return time.Unix(0, clock.Load()) }})
+	opts.NoGateway = true
+	opts.PlatformClock = func() time.Time { return time.Unix(0, clock.Load()) }
+	env := testenv.Start(t, opts)
 	f := &sensorFixture{t: t, env: env, clock: clock}
 	admin := env.AdminClient()
 	ctx := context.Background()

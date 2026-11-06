@@ -34,14 +34,20 @@ func (t *Tx) AppendEvent(e contract.Event) (contract.Event, error) {
 	if err != nil {
 		return e, err
 	}
-	if err := t.trackJournalEvent(e, data); err != nil {
-		return e, err
-	}
-	if err := t.PutRaw(bucketJournal, seqKey(seq), data); err != nil {
-		return e, err
+	if t.s.groupRetention != nil {
+		if err := t.appendGroupedJournal(e, data); err != nil {
+			return e, err
+		}
+	} else {
+		if err := t.trackJournalEvent(e, data); err != nil {
+			return e, err
+		}
+		if err := t.PutRaw(bucketJournal, seqKey(seq), data); err != nil {
+			return e, err
+		}
 	}
 	t.appended = true
-	if t.s.retention > 0 && !t.s.journal.Enabled() {
+	if t.s.groupRetention == nil && t.s.retention > 0 && !t.s.journal.Enabled() {
 		if err := t.pruneJournal(seq); err != nil {
 			return e, err
 		}

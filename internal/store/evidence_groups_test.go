@@ -10,7 +10,7 @@ import (
 )
 
 func testGroupRetention() GroupRetention {
-	return GroupRetention{HistorySeconds: 10, BucketSeconds: 1, RawSeconds: 2, DerivedSeconds: 3, Slots: 16, MaxRecords: 100, MaxSources: 4, MaxProtectedRecords: 32, MaxProtectedBytes: 4 << 20}
+	return GroupRetention{JournalSeconds: 10, HistorySeconds: 10, BucketSeconds: 1, RawSeconds: 2, DerivedSeconds: 3, Slots: 64, MaxRecords: 100, MaxSources: 4, MaxProtectedRecords: 32, MaxProtectedBytes: 4 << 20}
 }
 func TestSensorAdmissionGroupsSealWithoutLateJoins(t *testing.T) {
 	e := newEnv(t)
@@ -55,7 +55,7 @@ func TestSensorAdmissionGroupsSealWithoutLateJoins(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if g.SealedAt == nil || g.Count != 2 {
+		if !g.Closed || g.Count != 2 {
 			t.Fatal("old group not immutable", g)
 		}
 		var row recordEntry
@@ -94,7 +94,6 @@ func TestSensorAdmissionGroupsSealWithoutLateJoins(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	_ = catalog.ErrGroupRetired
 }
 func TestSensorGroupRejectedBatchMemberRollsBackMembership(t *testing.T) {
 	e := newEnv(t)
@@ -122,7 +121,7 @@ func TestSensorGroupRejectedBatchMemberRollsBackMembership(t *testing.T) {
 		var groups []catalog.GroupState
 		native, _ := tx.nativeGroups()
 		groups, err = native.Groups(true)
-		if len(groups) != 2 {
+		if len(groups) != 3 {
 			t.Fatal("rejected group leaked", groups)
 		}
 		return err
@@ -162,7 +161,7 @@ func TestGroupRetirementExtractsOwnersAndFencesReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	now = now.Add(2 * time.Second)
-	if err := s.Update(func(tx *Tx) error { _, err := tx.SealEvidenceGroups(16); return err }); err != nil {
+	if err := sealTestEvidenceGroups(s); err != nil {
 		t.Fatal(err)
 	}
 	// Settlement names only already committed identities and is durable before
@@ -236,7 +235,7 @@ func TestGroupRetirementRechecksPendingWorkOwnerAndPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	now = now.Add(2 * time.Second)
-	s.Update(func(tx *Tx) error { _, err := tx.SealEvidenceGroups(16); return err })
+	sealTestEvidenceGroups(s)
 	now = now.Add(4 * time.Second)
 	if err := s.Update(func(tx *Tx) error {
 		out, err := tx.RetireEvidenceGroup(gid, func(*Tx) error { return nil })
@@ -301,7 +300,7 @@ func TestCitationBetweenRawAndDerivedRetirementIsExtracted(t *testing.T) {
 		return nil
 	})
 	now = now.Add(2 * time.Second)
-	if err := s.Update(func(tx *Tx) error { _, err := tx.SealEvidenceGroups(16); return err }); err != nil {
+	if err := sealTestEvidenceGroups(s); err != nil {
 		t.Fatal(err)
 	}
 	now = now.Add(3 * time.Second)
@@ -363,5 +362,261 @@ func TestGroupedBackupVerificationIncludesSealedEnvelopes(t *testing.T) {
 	check, err = s.VerifyPayloads(context.Background(), s.db, s.BlobDir())
 	if err != nil || check.Err() == nil || check.CorruptCount != 1 {
 		t.Fatal("group payload corruption escaped backup check", check, err)
+	}
+}
+
+func sealTestEvidenceGroups(s *Store) error {
+	for range 2 {
+		if err := s.Update(func(tx *Tx) error { _, err := tx.SealEvidenceGroups(16); return err }); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func TestClosedGroupAnchorWaitsForPublishingCommit(t *testing.T) {
+	e := newEnv(t)
+	s := e.open(t, nil)
+	defer s.Close()
+	now := time.Now().UTC()
+	s.clock = func() time.Time { return now }
+	c := testGroupRetention()
+	c.MaxRecords = 1
+	if err := s.ConfigureEvidenceGroups(c); err != nil {
+		t.Fatal(err)
+	}
+	commitSensor(t, s, 1)
+	hook := func(tx *Tx, rec *contract.SensorRecord, id string, obs *contract.SensorObservation) error {
+		if rec.Identity.Sequence == 4 {
+			now = now.Add(100 * time.Second)
+		}
+		return nil
+	}
+	records := []*contract.SensorRecord{layoutSensorRecord(2), layoutSensorRecord(3), layoutSensorRecord(4)}
+	results, err := s.CommitSensorRecords(layoutSensor, records, []SensorHook{hook})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range results {
+		if r.Err != nil {
+			t.Fatal(r.Err)
+		}
+	}
+	committedAt := now
+	var gid string
+	if err := s.View(func(tx *Tx) error {
+		g, err := tx.EvidenceGroupFor(records[0].Identity.EvidenceID())
+		if err != nil {
+			return err
+		}
+		gid = g.ID
+		if !g.Closed || g.SealedAt != nil {
+			t.Fatal("group anchored inside publishing transaction", g)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sealTestEvidenceGroups(s); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.View(func(tx *Tx) error {
+		g, err := tx.EvidenceGroup(gid)
+		if err != nil {
+			return err
+		}
+		if g.SealedAt == nil || g.SealedAt.Before(committedAt) {
+			t.Fatal("retention predates publication", g.SealedAt, committedAt)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Second)
+	if err := s.Update(func(tx *Tx) error {
+		out, err := tx.RetireEvidenceGroup(gid, func(*Tx) error { return nil })
+		if out.Raw != 0 || out.Deferred != "raw_period" {
+			t.Fatal("evidence expired before its promised period", out, err)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestProtectedCopyOwnerTransferRemainsBudgetedAfterGroupHistory(t *testing.T) {
+	e := newEnv(t)
+	s := e.open(t, nil)
+	defer s.Close()
+	now := time.Now().UTC()
+	s.clock = func() time.Time { return now }
+	c := testGroupRetention()
+	c.JournalSeconds = 1
+	c.HistorySeconds = 1
+	if err := s.ConfigureEvidenceGroups(c); err != nil {
+		t.Fatal(err)
+	}
+	id := commitSensor(t, s, 1)
+	var gid string
+	if err := s.Update(func(tx *Tx) error {
+		g, err := tx.EvidenceGroupFor(id)
+		if err != nil {
+			return err
+		}
+		gid = g.ID
+		return tx.ProtectGroupEvidence(id, "hold", "first", true)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	req := settlement(1, "transfer-settle", s.Incarnation())
+	req.Epoch = layoutEpoch
+	if _, err := s.Settle(layoutSensor, req); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(2 * time.Second)
+	if err := sealTestEvidenceGroups(s); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(4 * time.Second)
+	if err := s.Update(func(tx *Tx) error { _, err := tx.RetireEvidenceGroup(gid, func(*Tx) error { return nil }); return err }); err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []bool{true, false} {
+		if err := s.CollectEvidenceGroup(context.Background(), gid, raw, func(*Tx) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Update(func(tx *Tx) error {
+		if err := tx.ProtectGroupEvidence(id, "hold", "second", true); err != nil {
+			return err
+		}
+		return tx.ReleaseGroupEvidence(id, "hold", "first")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		now = now.Add(2 * time.Second)
+		if err := s.Update(func(tx *Tx) error { return tx.MaintainJournal(64) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Update(func(tx *Tx) error {
+		done, err := tx.RetireGroupHistory(gid, func(*Tx) error { return nil })
+		if !done {
+			t.Fatal("summary did not expire")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Update(func(tx *Tx) error {
+		if err := tx.ProtectGroupEvidence(id, "hold", "third", true); err != nil {
+			return err
+		}
+		return tx.ReleaseGroupEvidence(id, "hold", "second")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.View(func(tx *Tx) error {
+		var used groupProtectionUsage
+		if _, err := tx.Get(groupProtectedUsage, "current", &used); err != nil {
+			return err
+		}
+		if used.Records != 1 || used.Bytes == 0 {
+			t.Fatal("ownership transfer escaped budget", used)
+		}
+		raw, err := tx.GroupNeedsRaw(id)
+		if !raw {
+			t.Fatal("remaining owner not protected")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Update(func(tx *Tx) error { return tx.ReleaseGroupEvidence(id, "hold", "third") }); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Update(func(tx *Tx) error { return tx.ProtectGroupEvidence(id, "hold", "new-owner", true) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.View(func(tx *Tx) error {
+		var used groupProtectionUsage
+		_, err := tx.Get(groupProtectedUsage, "current", &used)
+		if used.Records != 1 {
+			t.Fatal("reprotected copy escaped budget", used)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+func TestGroupRetirementRefusesUnverifiedProtectedEnvelope(t *testing.T) {
+	e := newEnv(t)
+	s := e.open(t, nil)
+	defer s.Close()
+	now := time.Now().UTC()
+	s.clock = func() time.Time { return now }
+	if err := s.ConfigureEvidenceGroups(testGroupRetention()); err != nil {
+		t.Fatal(err)
+	}
+	id := commitSensor(t, s, 1)
+	var gid string
+	if err := s.Update(func(tx *Tx) error {
+		g, err := tx.EvidenceGroupFor(id)
+		if err != nil {
+			return err
+		}
+		gid = g.ID
+		if err := tx.ProtectGroupEvidence(id, "hold", "owner", true); err != nil {
+			return err
+		}
+		return tx.PutRaw(bucketEnvelopes, id, []byte("corrupt"))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(2 * time.Second)
+	if err := sealTestEvidenceGroups(s); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(4 * time.Second)
+	if err := s.Update(func(tx *Tx) error { _, err := tx.RetireEvidenceGroup(gid, func(*Tx) error { return nil }); return err }); !errors.Is(err, ErrIntegrity) {
+		t.Fatal("corrupt copy accepted", err)
+	}
+	if err := s.View(func(tx *Tx) error {
+		g, err := tx.EvidenceGroup(gid)
+		if err != nil {
+			return err
+		}
+		if g.RawRetiredAt != nil || g.RawCollected {
+			t.Fatal("failed copy allowed retirement")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGroupedRecordMetadataCannotPointAtAnotherPhysicalGroup(t *testing.T) {
+	e := newEnv(t)
+	s := e.open(t, nil)
+	defer s.Close()
+	if err := s.ConfigureEvidenceGroups(testGroupRetention()); err != nil {
+		t.Fatal(err)
+	}
+	id := commitSensor(t, s, 1)
+	if err := s.Update(func(tx *Tx) error {
+		var row recordEntry
+		if found, err := tx.Get(bucketRecords, id, &row); err != nil {
+			return err
+		} else if !found {
+			return ErrIntegrity
+		}
+		row.Group = "eg_000000000000ffff"
+		return tx.Put(bucketRecords, id, row)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.View(func(tx *Tx) error { _, err := tx.RecordFacts(id); return err }); !errors.Is(err, ErrIntegrity) {
+		t.Fatal("group binding not checked", err)
 	}
 }

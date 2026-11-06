@@ -39,7 +39,11 @@ const (
 	EventSensorRecorded = "sensor.recorded"
 	EventSensorCoverage = "sensor.coverage_changed"
 	// EventSensorCustody (E05) is custody.changed for a sensor record.
-	EventSensorCustody = "sensor.custody_changed"
+	EventSensorCustody       = "sensor.custody_changed"
+	EventSensorCustodyBatch  = "sensor.custody_batch.v1"
+	EventSensorGroupRetired  = "sensor.group.retired.v1"
+	FormatSensorCustodyBatch = "drost.sentry.sensor-custody-batch.v1"
+	MaxSensorCustodyChanges  = 16
 )
 
 // LegacyEventTypes are the E01-E04 types an unfiltered event read returns.
@@ -54,12 +58,12 @@ var EventTypes = []string{
 	EventObservationRecorded, EventCaptureGap, EventIncidentRevised, EventEscalationRaised,
 	EventAssessmentRecorded, EventActionTransitioned, EventPolicySetChanged, EventGrantChanged,
 	EventCoverageChanged, EventCustodyChanged, EventReassessmentRequested, EventPlatformRestored,
-	EventSensorRecorded, EventSensorCoverage, EventSensorCustody,
+	EventSensorRecorded, EventSensorCoverage, EventSensorCustody, EventSensorCustodyBatch, EventSensorGroupRetired,
 }
 
 // Subject identifies what an event is about.
 type Subject struct {
-	Kind     string `json:"kind" schema:"enum=observation|incident|assessment|action|policy_set|grant|coverage|platform"`
+	Kind     string `json:"kind" schema:"enum=observation|incident|assessment|action|policy_set|grant|coverage|platform|evidence_group"`
 	ID       string `json:"id" schema:"maxLength=64"`
 	Revision int    `json:"revision,omitempty" schema:"min=0"`
 }
@@ -71,7 +75,7 @@ type Event struct {
 	Format     string          `json:"format" schema:"enum=drost.sentry.event.v1"`
 	EventID    string          `json:"event_id" schema:"pattern=^je_[0-9a-f]{16}$"`
 	Sequence   uint64          `json:"sequence" schema:"min=1"`
-	Type       string          `json:"type" schema:"enum=observation.recorded|capture.gap|incident.revised|escalation.raised|assessment.recorded|action.transitioned|policy_set.changed|grant.changed|coverage.changed|custody.changed|action.reassessment_requested|platform.restored|sensor.recorded|sensor.coverage_changed|sensor.custody_changed"`
+	Type       string          `json:"type" schema:"enum=observation.recorded|capture.gap|incident.revised|escalation.raised|assessment.recorded|action.transitioned|policy_set.changed|grant.changed|coverage.changed|custody.changed|action.reassessment_requested|platform.restored|sensor.recorded|sensor.coverage_changed|sensor.custody_changed|sensor.custody_batch.v1|sensor.group.retired.v1"`
 	Target     string          `json:"target" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
 	RecordedAt time.Time       `json:"recorded_at"`
 	Subject    Subject         `json:"subject"`
@@ -189,4 +193,13 @@ type ReassessmentEventData struct {
 type CustodyEventData struct {
 	EvidenceID string `json:"evidence_id" schema:"pattern=^ev1_[0-9a-f]{32}$"`
 	CustodyRevision
+}
+
+// SensorCustodyBatchData carries exact identities and revisions. No future
+// member lookup or unproven source interval is needed to replay it.
+type SensorCustodyBatchData struct {
+	Format   string             `json:"format" schema:"enum=drost.sentry.sensor-custody-batch.v1"`
+	GroupID  string             `json:"group_id" schema:"pattern=^eg_[0-9a-f]{16}$"`
+	BatchKey string             `json:"batch_key" schema:"maxLength=512"`
+	Changes  []CustodyEventData `json:"changes" schema:"maxItems=16"`
 }

@@ -99,6 +99,11 @@ func journalTimeKey(at time.Time, seq uint64) string { return TimeKey(at) + "\x0
 // checkJournalAdmission runs after exact-duplicate checks and again for the
 // actual serialized event size. No ordinary receipt is returned on refusal.
 func (t *Tx) checkJournalAdmission(additional int) error {
+	if t.s.groupRetention != nil {
+		if err := t.requireGroupSlots(1, groupControlReserve); err != nil {
+			return err
+		}
+	}
 	l := t.s.journal
 	if l.HardCapBytes == 0 {
 		return nil
@@ -143,6 +148,19 @@ func (t *Tx) trackJournalEvent(e contract.Event, raw []byte) error {
 // applies the most advanced requested age/count/byte floor, capped by every
 // protected consumer. It is called in the metadata worker's transaction.
 func (t *Tx) MaintainJournal(limit int) error {
+	if t.s.groupRetention != nil {
+		var a journalAccounting
+		if _, err := t.Get(bucketMeta, journalAccountingKey, &a); err != nil {
+			return err
+		}
+		if t.s.journal.Enabled() && a.Phase != "ready" {
+			return t.maintainIndividualJournal(limit)
+		}
+		return t.maintainGroupedJournal(limit)
+	}
+	return t.maintainIndividualJournal(limit)
+}
+func (t *Tx) maintainIndividualJournal(limit int) error {
 	if !t.s.journal.Enabled() {
 		return nil
 	}
@@ -238,6 +256,13 @@ func (t *Tx) MaintainJournal(limit int) error {
 	default:
 		return errors.New("unknown journal accounting phase")
 	}
+	if t.s.groupRetention != nil {
+		boundary := t.GetRaw(bucketMeta, journalGroupBoundary)
+		if len(boundary) != 8 {
+			return ErrIntegrity
+		}
+		head = min(head, binary.BigEndian.Uint64(boundary))
+	}
 	l := t.s.journal
 	wanted := floor
 	if t.s.retention > 0 && head > t.s.retention {
@@ -330,7 +355,7 @@ func (t *Tx) MaintainJournal(limit int) error {
 // Turning one into a permanent per-record rejection would lose its outbox.
 func retryableJournalError(err error) bool {
 	var e *contract.APIError
-	return errors.As(err, &e) && e.Code == contract.ErrUnavailable && (e.Details["reason"] == "journal_capacity" || e.Details["reason"] == "journal_accounting_pending")
+	return errors.As(err, &e) && e.Code == contract.ErrUnavailable && (e.Details["reason"] == "journal_capacity" || e.Details["reason"] == "journal_accounting_pending" || e.Details["reason"] == "group_capacity")
 }
 
 // PendingConsumer keeps a record's processing input while a protected
@@ -405,7 +430,11 @@ func (t *Tx) ValidateJournalAccounting() error {
 		}
 		bytes += uint64(len(raw))
 		events++
-		mix(&expected, journalTimeKey(e.RecordedAt, seq), []byte(k))
+		if boundary := t.GetRaw(bucketMeta, journalGroupBoundary); len(boundary) != 8 || seq <= binary.BigEndian.Uint64(boundary) {
+			mix(&expected, journalTimeKey(e.RecordedAt, seq), []byte(k))
+		} else {
+			events--
+		}
 		return nil
 	}); err != nil {
 		return err

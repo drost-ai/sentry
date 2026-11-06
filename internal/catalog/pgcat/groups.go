@@ -65,6 +65,7 @@ func (t *ptx) GroupState(id string) (catalog.GroupState, bool, error) {
 	return s, err == nil, t.groupError("group state", err)
 }
 func (t *ptx) Groups(retired bool) ([]catalog.GroupState, error) {
+	t.groupWork.Reads++
 	rows, err := t.tx.Query(t.ctx, "SELECT group_id,slot,generation,retired FROM "+t.b.quoted+".catalog_groups WHERE $1 OR NOT retired ORDER BY group_id", retired)
 	if err != nil {
 		return nil, t.failed("group list", err)
@@ -331,6 +332,7 @@ func (t *ptx) groupError(op string, err error) error {
 func (t *ptx) GroupWork() catalog.GroupWork { return t.groupWork }
 
 func (t *ptx) GroupBuckets(id string) ([]string, error) {
+	t.groupWork.Reads++
 	state, err := t.liveGroup(id)
 	if err != nil {
 		return nil, err

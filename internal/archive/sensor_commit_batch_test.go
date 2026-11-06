@@ -2,6 +2,7 @@ package archive_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -162,5 +163,66 @@ func TestArchiveCommitChunksRemainAtomicOnLateProjectionError(t *testing.T) {
 		if c := e.custody(id); c == nil || c.State != contract.ArchiveCommitted {
 			t.Fatalf("retry did not commit: %+v", c)
 		}
+	}
+}
+
+func TestGroupedSensorArchivePublishesExactBatchedCustody(t *testing.T) {
+	e := newEnv(t, "local", archive.Config{SegmentMaxAge: time.Second, IndexedWork: true})
+	if err := e.st.ConfigureEvidenceGroups(store.GroupRetention{JournalSeconds: 600, HistorySeconds: 600, BucketSeconds: 10, RawSeconds: 60, DerivedSeconds: 60, Slots: 256, MaxRecords: 100000, MaxSources: 8, MaxProtectedRecords: 1024, MaxProtectedBytes: 128 << 20}); err != nil {
+		t.Fatal(err)
+	}
+	ids := sensorArchiveRecords(t, e, 128)
+	// Existing fixture helpers drive real segment writes and verified commits.
+	e.advance(2 * time.Second)
+	if err := e.step(e.lease("grouped")); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]int{}
+	events, _, _, _, err := e.st.ReadEvents(0, 500, 10000, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frames := 0
+	for _, ev := range events {
+		if ev.Type != contract.EventSensorCustodyBatch {
+			continue
+		}
+		frames++
+		var data contract.SensorCustodyBatchData
+		if err := json.Unmarshal(ev.Data, &data); err != nil {
+			t.Fatal(err)
+		}
+		for _, change := range data.Changes {
+			if change.Transition == contract.CustodyCommitted {
+				seen[change.EvidenceID]++
+			}
+		}
+	}
+	if frames == 0 || frames >= len(ids) {
+		t.Fatal("custody did not batch", frames)
+	}
+	if err := e.st.View(func(tx *store.Tx) error {
+		for _, id := range ids {
+			if seen[id] != 1 {
+				t.Fatal("missing/duplicate custody", id, seen[id])
+			}
+			c, err := archive.GetCustody(tx, id)
+			if err != nil {
+				return err
+			}
+			if c == nil || c.State != contract.ArchiveCommitted {
+				t.Fatal("false commitment", c)
+			}
+			g, err := tx.EvidenceGroupFor(id)
+			if err != nil {
+				return err
+			}
+			if g == nil || g.PendingCustody != 0 {
+				t.Fatal("pending summary not discharged", g)
+			}
+		}
+		return tx.ValidateJournalAccounting()
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

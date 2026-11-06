@@ -80,6 +80,7 @@ func (t *tx) GroupState(id string) (catalog.GroupState, bool, error) {
 	return s, true, err
 }
 func (t *tx) Groups(retired bool) ([]catalog.GroupState, error) {
+	t.groupWork.Reads++
 	var out []catalog.GroupState
 	b, _ := t.bucket(groupStates, false)
 	if b == nil {

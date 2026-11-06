@@ -2011,7 +2011,7 @@
             "items": {
               "type": "string"
             },
-            "maxItems": 16,
+            "maxItems": 32,
             "type": "array"
           },
           "format": {
@@ -3447,7 +3447,9 @@
               "platform.restored",
               "sensor.recorded",
               "sensor.coverage_changed",
-              "sensor.custody_changed"
+              "sensor.custody_changed",
+              "sensor.custody_batch.v1",
+              "sensor.group.retired.v1"
             ],
             "type": "string"
           }
@@ -10338,7 +10340,8 @@
               "policy_set",
               "grant",
               "coverage",
-              "platform"
+              "platform",
+              "evidence_group"
             ],
             "type": "string"
           },

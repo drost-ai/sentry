@@ -69,7 +69,7 @@ type Capabilities struct {
 	SchemaFormats []string           `json:"schema_formats" schema:"maxItems=32"`
 	Capabilities  []CapabilityEntry  `json:"capabilities" schema:"maxItems=128"`
 	Actions       []ActionCapability `json:"actions" schema:"maxItems=8"`
-	EventTypes    []string           `json:"event_types" schema:"maxItems=16"`
+	EventTypes    []string           `json:"event_types" schema:"maxItems=32"`
 	Limits        Limits             `json:"limits"`
 	Canonicalize  string             `json:"canonicalization" schema:"maxLength=64"`
 	Caller        *Whoami            `json:"caller,omitempty"`
@@ -77,7 +77,7 @@ type Capabilities struct {
 
 // SchemaFormats lists every format identifier the platform reads or writes.
 var SchemaFormats = []string{
-	FormatProducerRecord, FormatProducerRecordV2, FormatObservation, FormatRawEvidence, FormatEvent,
+	FormatSensorCustodyBatch, FormatProducerRecord, FormatProducerRecordV2, FormatObservation, FormatRawEvidence, FormatEvent,
 	FormatIncidentRevision, FormatRequestFeatures, FormatAssessment, FormatTargetConfig,
 	FormatActionRequest, FormatAction, FormatImpactPreview, FormatGatewayPolicy,
 	FormatPolicySet, FormatExecutorAck, FormatVerification, FormatCapabilities,

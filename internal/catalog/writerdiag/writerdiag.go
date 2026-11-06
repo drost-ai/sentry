@@ -46,8 +46,9 @@ const (
 	ClassAPI               = "api"
 	// ClassGroup is a group commit's own transaction: it carries calls
 	// of several classes, each also measured under its own class.
-	ClassGroup = "group"
-	ClassOther = "other"
+	ClassGroup         = "group"
+	ClassOther         = "other"
+	ClassGroupPhysical = "group_physical"
 )
 
 // Phases (durations).
@@ -118,15 +119,18 @@ var PhaseNesting = map[string]string{
 
 // Counters.
 const (
-	CountTransactions = "transactions"
-	CountAttempts     = "attempts"
-	CountRetries      = "retries"
-	CountFailed       = "failed"
-	CountReads        = "backend_reads"
-	CountWrites       = "keys_written"
-	CountWriteBytes   = "bytes_written"
-	CountGroupCalls   = "group_calls"
-	CountRollbacks    = "rollbacks"
+	CountTransactions      = "transactions"
+	CountAttempts          = "attempts"
+	CountRetries           = "retries"
+	CountFailed            = "failed"
+	CountReads             = "backend_reads"
+	CountWrites            = "keys_written"
+	CountWriteBytes        = "bytes_written"
+	CountGroupCalls        = "group_calls"
+	CountRollbacks         = "rollbacks"
+	CountNativeGroupReads  = "native_group_read_requests"
+	CountNativeGroupWrites = "native_group_write_requests"
+	CountNativeGroupDrops  = "native_group_physical_drops"
 )
 
 type ctxKey struct{}

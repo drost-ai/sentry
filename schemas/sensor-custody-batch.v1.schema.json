@@ -1,0 +1,94 @@
+{
+  "$defs": {
+    "CustodyEventData": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "evidence_id": {
+          "pattern": "^ev1_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "reason": {
+          "maxLength": 256,
+          "type": "string"
+        },
+        "revision": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "segment_id": {
+          "pattern": "^sg_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "local_only",
+            "pending",
+            "remote_committed",
+            "overdue",
+            "confirmed_lost"
+          ],
+          "type": "string"
+        },
+        "transition": {
+          "enum": [
+            "queued",
+            "committed",
+            "overdue",
+            "lost",
+            "recovered",
+            "expired"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "evidence_id",
+        "revision",
+        "state",
+        "transition"
+      ],
+      "type": "object"
+    },
+    "SensorCustodyBatchData": {
+      "additionalProperties": false,
+      "properties": {
+        "batch_key": {
+          "maxLength": 512,
+          "type": "string"
+        },
+        "changes": {
+          "items": {
+            "$ref": "#/$defs/CustodyEventData"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "format": {
+          "enum": [
+            "drost.sentry.sensor-custody-batch.v1"
+          ],
+          "type": "string"
+        },
+        "group_id": {
+          "pattern": "^eg_[0-9a-f]{16}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "batch_key",
+        "changes",
+        "format",
+        "group_id"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:drost:sentry:schema:sensor-custody-batch.v1",
+  "$ref": "#/$defs/SensorCustodyBatchData",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

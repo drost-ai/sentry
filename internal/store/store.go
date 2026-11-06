@@ -144,16 +144,18 @@ type RecoveryReport struct {
 
 // Store is the open catalog.
 type Store struct {
-	groupRawRetired  []func(*Tx, *EvidenceGroup) error
-	groupRetention   *GroupRetention
-	hasGroups        bool
-	lifeMu           sync.Mutex
-	lifeCond         *sync.Cond
-	activeOps        int
-	closing          bool
-	closeOnce        sync.Once
-	closeErr         error
-	releaseDirectory func() error
+	groupReadRequests, groupWriteRequests, groupDrops atomic.Uint64
+	groupPhysicalNanos                                atomic.Int64
+	groupRawRetired                                   []func(*Tx, *EvidenceGroup) error
+	groupRetention                                    *GroupRetention
+	hasGroups                                         bool
+	lifeMu                                            sync.Mutex
+	lifeCond                                          *sync.Cond
+	activeOps                                         int
+	closing                                           bool
+	closeOnce                                         sync.Once
+	closeErr                                          error
+	releaseDirectory                                  func() error
 	// commits counts committed write transactions, views read-only
 	// transactions, and backendReads the read requests sent to the
 	// backend: point reads, batched reads and scans; backendWrites the keys
@@ -721,8 +723,10 @@ func (s *Store) UpdateLane(lane catalog.WriteLane, fn func(*Tx) error) error {
 // function's start to the end of the commit; a retried transaction counts
 // its last attempt).
 type Cost struct {
-	Writes int
-	Hold   time.Duration
+	NativeGroups catalog.GroupWork
+	Reads        int
+	Writes       int
+	Hold         time.Duration
 }
 
 // UpdateCost is Update, reporting the transaction's cost.
@@ -816,6 +820,10 @@ func (s *Store) updateLane(lane catalog.WriteLane, class string, fn func(*Tx) er
 	// Commit callbacks may open another transaction; release before calling them.
 	leavePayloads()
 	cost := Cost{Writes: writes}
+	if last != nil {
+		cost.NativeGroups = last.NativeGroupWork()
+		cost.Reads = last.breads
+	}
 	if !start.IsZero() {
 		cost.Hold = time.Since(start)
 	}
@@ -823,6 +831,7 @@ func (s *Store) updateLane(lane catalog.WriteLane, class string, fn func(*Tx) er
 		s.commits.Add(1)
 		s.backendWrites.Add(uint64(writes))
 		s.writerNanos.Add(int64(cost.Hold))
+		s.recordGroupWork(class, cost.NativeGroups)
 	}
 	if err == nil && last != nil {
 		if audit := writerdiag.ActiveBucketAudit(); audit != nil {
@@ -996,4 +1005,23 @@ func (s *Store) WriterLaneStats() (catalog.WriterStats, bool) {
 		return r.WriterStats(), true
 	}
 	return catalog.WriterStats{}, false
+}
+
+// NativeGroupStatistics is separate from overlay-key accounting: a backend
+// request can mutate a whole group. Physical time is included in WriterTime.
+type NativeGroupStatistics struct {
+	Reads, Writes, Drops uint64
+	PhysicalNanos        int64
+}
+
+func (s *Store) NativeGroupStatistics() NativeGroupStatistics {
+	return NativeGroupStatistics{Reads: s.groupReadRequests.Load(), Writes: s.groupWriteRequests.Load(), Drops: s.groupDrops.Load(), PhysicalNanos: s.groupPhysicalNanos.Load()}
+}
+func (s *Store) recordGroupWork(class string, w catalog.GroupWork) {
+	s.groupReadRequests.Add(w.Reads)
+	s.groupWriteRequests.Add(w.Writes)
+	s.groupDrops.Add(w.PhysicalDrops)
+	writerdiag.Count(class, writerdiag.CountNativeGroupReads, w.Reads)
+	writerdiag.Count(class, writerdiag.CountNativeGroupWrites, w.Writes)
+	writerdiag.Count(class, writerdiag.CountNativeGroupDrops, w.PhysicalDrops)
 }

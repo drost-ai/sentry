@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/drost-ai/sentry/internal/catalog/writerdiag"
 	"sort"
+	"time"
 
 	"github.com/drost-ai/sentry/internal/catalog"
 )
@@ -175,17 +177,25 @@ func (s *Store) PhysicalGroupDrop(ctx context.Context, id string, authorize func
 		return err
 	}
 	defer finish()
+	wait := time.Now()
 	release, err := s.payloads.collect(ctx)
 	if err != nil {
 		return err
 	}
 	defer release()
-	return s.db.Update(ctx, func(raw catalog.Tx) error {
+	writerdiag.Record(writerdiag.ClassGroupPhysical, "group_quiescence_wait", time.Since(wait))
+	var last *Tx
+	var started time.Time
+	ctx = catalog.WithWriteLane(ctx, catalog.LaneRetention)
+	ctx = writerdiag.WithClass(ctx, writerdiag.ClassGroupPhysical)
+	err = s.db.Update(ctx, func(raw catalog.Tx) error {
+		started = time.Now()
 		tx := newTx(s, raw)
+		last = tx
 		if err := authorize(tx); err != nil {
 			return err
 		}
-		if len(tx.onCommit) > 0 {
+		if len(tx.onCommit) > 0 || tx.appended {
 			return errors.New("physical maintenance may not register commit callbacks")
 		}
 		g, err := tx.nativeGroups()
@@ -197,6 +207,18 @@ func (s *Store) PhysicalGroupDrop(ctx context.Context, id string, authorize func
 		}
 		return tx.flush()
 	})
+	if err == nil && last != nil {
+		held := time.Since(started)
+		s.commits.Add(1)
+		s.backendWrites.Add(uint64(last.Writes()))
+		s.writerNanos.Add(int64(held))
+		s.groupPhysicalNanos.Add(int64(held))
+		s.recordGroupWork(writerdiag.ClassGroupPhysical, last.NativeGroupWork())
+		if audit := writerdiag.ActiveBucketAudit(); audit != nil {
+			audit.RecordCommitted(writerdiag.ClassGroupPhysical, last.committedBucketWrites())
+		}
+	}
+	return err
 }
 func (t *Tx) flushGroups() error {
 	groups := map[string]catalog.Batch{}
@@ -246,7 +268,7 @@ func (t *Tx) flushGroups() error {
 // Legacy exception copies take precedence for an identical key. The safe page
 // frontier prevents one source's next page from being skipped by the other.
 func (t *Tx) scanCommitted(bucket string, o catalog.ScanOptions, fn func([]byte, []byte) error) error {
-	if !t.s.hasGroups || !groupedDomains[bucket] {
+	if t.legacyOnly || !t.s.hasGroups || !groupedDomains[bucket] {
 		return t.btx.Scan(bucket, o, fn)
 	}
 	g, err := t.nativeGroups()
