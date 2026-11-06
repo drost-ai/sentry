@@ -36,7 +36,13 @@ func (a *Agent) followAudit(ctx context.Context) {
 	for ctx.Err() == nil {
 		if f == nil {
 			var cp *follow.Checkpoint
-			if raw := a.sp.Cursor(cursorName); raw != nil {
+			raw, cursorErr := a.sp.ReadCursor(cursorName)
+			if cursorErr != nil {
+				a.setAuditSource(contract.SourceUnavailable, "audit checkpoint unavailable: "+cursorErr.Error())
+				sleepCtx(ctx, time.Second)
+				continue
+			}
+			if raw != nil {
 				var c follow.Checkpoint
 				if json.Unmarshal(raw, &c) == nil {
 					cp = &c

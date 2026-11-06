@@ -187,10 +187,16 @@ func (s *Spool) load(tx *bbolt.Tx) error {
 			return err
 		}
 	}
+	legacy := true
 	if raw := tx.Bucket([]byte(bucketMeta)).Get([]byte("meta")); raw != nil {
-		if err := json.Unmarshal(raw, &s.meta); err != nil {
+		var err error
+		legacy, err = decodeSpoolMeta(raw, &s.meta)
+		if err != nil {
 			return fmt.Errorf("sensor spool meta: %w", err)
 		}
+	}
+	if err := s.migrateCursors(tx, legacy); err != nil {
+		return err
 	}
 	if s.meta.Targets == nil {
 		s.meta.Targets = map[string]*targetMeta{}
@@ -511,7 +517,7 @@ func (s *Spool) oldestProducer(b *bbolt.Bucket, target string, m *targetMeta) (s
 }
 
 func (s *Spool) putMeta(tx *bbolt.Tx) error {
-	raw, err := json.Marshal(s.meta)
+	raw, err := json.Marshal([]any{spoolStateFormat, s.meta})
 	if err != nil {
 		return err
 	}
@@ -673,7 +679,14 @@ func (s *Spool) CommitChanges(recs []*contract.SensorRecord, ch Changes) ([]cont
 		}
 		cb := tx.Bucket([]byte(bucketCursors))
 		for k, v := range cursors {
-			if err := cb.Put([]byte(k), v); err != nil {
+			if len(v) > MaxCursorBytes {
+				return errors.New("sensor checkpoint exceeds its size bound")
+			}
+			encrypted, err := seal.SealBytes(s.key, s.cursorContext(k), v)
+			if err != nil {
+				return err
+			}
+			if err := cb.Put([]byte(k), encrypted); err != nil {
 				return err
 			}
 		}
@@ -710,7 +723,7 @@ func (s *Spool) CommitChanges(recs []*contract.SensorRecord, ch Changes) ([]cont
 			raw = append(raw, tx.Bucket([]byte(bucketMeta)).Get([]byte("meta"))...)
 			return nil
 		})
-		json.Unmarshal(raw, &s.meta)
+		decodeSpoolMeta(raw, &s.meta)
 		return nil, err
 	}
 	if len(ch.AckNotices) > 0 {
@@ -756,14 +769,7 @@ func (s *Spool) PendingEvents(max int) (map[string][]byte, []string, error) {
 }
 
 // Cursor returns a stored source cursor.
-func (s *Spool) Cursor(name string) []byte {
-	var out []byte
-	s.db.View(func(tx *bbolt.Tx) error {
-		out = append(out, tx.Bucket([]byte(bucketCursors)).Get([]byte(name))...)
-		return nil
-	})
-	return out
-}
+func (s *Spool) Cursor(name string) []byte { value, _ := s.ReadCursor(name); return value }
 
 // Pending is one sealed record awaiting delivery.
 type Pending struct {

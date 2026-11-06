@@ -153,7 +153,13 @@ func (a *Agent) discoverCRI(files map[string]*criFile, released map[string]bool)
 		}
 		cf := &criFile{path: path, cursor: "cri:" + cl.PodUID + "/" + cl.ContainerName + "/" + fmt.Sprint(cl.RestartCount), life: cl, self: self, chains: cri.Chains{}}
 		var cp *follow.Checkpoint
-		if raw := a.sp.Cursor(cf.cursor); raw != nil {
+		raw, cursorErr := a.sp.ReadCursor(cf.cursor)
+		if cursorErr != nil {
+			now := a.clock()
+			a.noteGap(contract.PlaneLog, contract.GapSourceUnavailable, now, now, 0, false, "container log checkpoint unavailable: "+cursorErr.Error())
+			continue
+		}
+		if raw != nil {
 			var c criCursor
 			if json.Unmarshal(raw, &c) == nil {
 				cp, cf.line = &c.Checkpoint, c.Line

@@ -48,7 +48,13 @@ func (a *Agent) followCloudWatch(ctx context.Context) {
 				continue
 			}
 			client = &cloudwatch.Client{Region: cw.Region, Endpoint: cw.Endpoint, Creds: creds, RequestsPerSecond: cw.rate(), HTTP: &http.Client{Timeout: 60 * time.Second}}
-			r, err := cloudwatch.NewReader(cloudwatch.Config{LogGroup: cw.LogGroup, StreamPrefix: cw.StreamPrefix, Overlap: cw.overlap(), MaxPages: cw.MaxPagesPerPoll}, client, a.sp.Cursor(cursorName))
+			cursor, cursorErr := a.sp.ReadCursor(cursorName)
+			if cursorErr != nil {
+				a.setAuditSource(contract.SourceUnavailable, "cloudwatch checkpoint unavailable: "+cursorErr.Error())
+				sleepCtx(ctx, cw.poll())
+				continue
+			}
+			r, err := cloudwatch.NewReader(cloudwatch.Config{LogGroup: cw.LogGroup, StreamPrefix: cw.StreamPrefix, Overlap: cw.overlap(), MaxPages: cw.MaxPagesPerPoll}, client, cursor)
 			if r == nil {
 				a.setAuditSource(contract.SourceUnavailable, "cloudwatch reader: "+err.Error())
 				sleepCtx(ctx, cw.poll())

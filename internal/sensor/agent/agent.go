@@ -919,7 +919,13 @@ func (a *Agent) followTetragon(ctx context.Context) {
 	for ctx.Err() == nil {
 		if f == nil {
 			var cp *follow.Checkpoint
-			if raw := a.sp.Cursor(cursorName); raw != nil {
+			raw, cursorErr := a.sp.ReadCursor(cursorName)
+			if cursorErr != nil {
+				a.setSource(contract.SourceUnavailable, "collector checkpoint unavailable: "+cursorErr.Error())
+				sleepCtx(ctx, time.Second)
+				continue
+			}
+			if raw != nil {
 				var c follow.Checkpoint
 				if json.Unmarshal(raw, &c) == nil {
 					cp = &c
@@ -1320,7 +1326,11 @@ func (a *Agent) observeCollector(s LossSample, now time.Time) []gapNote {
 			// restarted collectors, so no restart was stated.
 			var cursor []byte
 			if a.sp != nil {
-				cursor = a.sp.Cursor(collectorCursor)
+				var cursorErr error
+				cursor, cursorErr = a.sp.ReadCursor(collectorCursor)
+				if cursorErr != nil {
+					notes = append(notes, restartGaps(now, now, "collector checkpoint unavailable; prior continuity is unknown")...)
+				}
 			}
 			if first, last, ok := CollectorRestart(cursor, s.StartTime, now); ok {
 				notes = restartGaps(first, last, "the collector restarted while no agent watched it: events from when it was last seen until it started again are unknown")
