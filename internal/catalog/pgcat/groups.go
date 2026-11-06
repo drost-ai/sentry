@@ -1,0 +1,374 @@
+package pgcat
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/drost-ai/sentry/internal/catalog"
+	"github.com/jackc/pgx/v5"
+)
+
+func (t *ptx) PrepareGroupSlots(n int) error {
+	if !t.writable {
+		return catalog.ErrReadOnly
+	}
+	if n < 1 || n > 4096 {
+		return errors.New("invalid group capacity")
+	}
+	_, err := t.tx.Exec(t.ctx, "SELECT "+t.b.quoted+".group_slots_prepare($1)", n)
+	return t.groupError("group provision", err)
+}
+func (t *ptx) CreateGroup(id string) error {
+	if !catalog.ValidGroup(id) {
+		return errors.New("invalid group name")
+	}
+	if !t.writable {
+		return catalog.ErrReadOnly
+	}
+	state, found, err := t.GroupState(id)
+	if err != nil {
+		return err
+	}
+	if found {
+		if state.Retired {
+			return catalog.ErrGroupRetired
+		}
+		return nil
+	}
+	var slot int
+	var gen int64
+	err = t.tx.QueryRow(t.ctx, "SELECT slot,generation FROM "+t.b.quoted+".catalog_group_slots WHERE group_id IS NULL ORDER BY slot LIMIT 1 FOR UPDATE SKIP LOCKED").Scan(&slot, &gen)
+	t.groupWork.Reads++
+	if errors.Is(err, pgx.ErrNoRows) {
+		return catalog.ErrGroupCapacity
+	}
+	if err != nil {
+		return t.failed("group slot", err)
+	}
+	if _, err = t.tx.Exec(t.ctx, "UPDATE "+t.b.quoted+".catalog_group_slots SET group_id=$1,generation=generation+1 WHERE slot=$2", id, slot); err != nil {
+		return t.failed("group claim", err)
+	}
+	_, err = t.tx.Exec(t.ctx, "INSERT INTO "+t.b.quoted+".catalog_groups(group_id,slot,generation,retired) VALUES($1,$2,$3,false)", id, slot, gen+1)
+	t.groupWork.Writes += 2
+	return t.groupError("group create", err)
+}
+func (t *ptx) GroupState(id string) (catalog.GroupState, bool, error) {
+	var s catalog.GroupState
+	var gen int64
+	t.groupWork.Reads++
+	err := t.tx.QueryRow(t.ctx, "SELECT group_id,slot,generation,retired FROM "+t.b.quoted+".catalog_groups WHERE group_id=$1", id).Scan(&s.ID, &s.Slot, &gen, &s.Retired)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return s, false, nil
+	}
+	s.Generation = uint64(gen)
+	return s, err == nil, t.groupError("group state", err)
+}
+func (t *ptx) Groups(retired bool) ([]catalog.GroupState, error) {
+	rows, err := t.tx.Query(t.ctx, "SELECT group_id,slot,generation,retired FROM "+t.b.quoted+".catalog_groups WHERE $1 OR NOT retired ORDER BY group_id", retired)
+	if err != nil {
+		return nil, t.failed("group list", err)
+	}
+	defer rows.Close()
+	var out []catalog.GroupState
+	for rows.Next() {
+		var s catalog.GroupState
+		var gen int64
+		if err := rows.Scan(&s.ID, &s.Slot, &gen, &s.Retired); err != nil {
+			return nil, t.failed("group list", err)
+		}
+		s.Generation = uint64(gen)
+		out = append(out, s)
+	}
+	return out, t.groupError("group list", rows.Err())
+}
+func (t *ptx) liveGroup(id string) (catalog.GroupState, error) {
+	s, found, err := t.GroupState(id)
+	if err != nil {
+		return s, err
+	}
+	if !found {
+		return s, catalog.ErrGroupMissing
+	}
+	if s.Retired {
+		return s, catalog.ErrGroupRetired
+	}
+	return s, nil
+}
+func (t *ptx) GetGroup(id, bucket string, key []byte) ([]byte, error) {
+	s, err := t.liveGroup(id)
+	if err != nil {
+		return nil, err
+	}
+	var v []byte
+	t.groupWork.Reads++
+	err = t.tx.QueryRow(t.ctx, "SELECT value FROM "+t.b.quoted+".catalog_group_entries WHERE slot=$1 AND bucket=$2 AND key=$3", s.Slot, bucket, key).Scan(&v)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return v, t.groupError("group get", err)
+}
+func (t *ptx) GetGrouped(bucket string, key []byte) (catalog.GroupValue, bool, error) {
+	m, err := t.GetGroupedMany(bucket, [][]byte{key})
+	v, found := m[string(key)]
+	return v, found, err
+}
+func (t *ptx) GetGroupedMany(bucket string, keys [][]byte) (map[string]catalog.GroupValue, error) {
+	out := map[string]catalog.GroupValue{}
+	if len(keys) == 0 {
+		return out, nil
+	}
+	t.groupWork.Reads++
+	rows, err := t.tx.Query(t.ctx, "SELECT g.group_id,e.key,e.value FROM "+t.b.quoted+".catalog_group_entries e JOIN "+t.b.quoted+".catalog_groups g ON g.slot=e.slot WHERE NOT g.retired AND e.bucket=$1 AND e.key=ANY($2::bytea[])", bucket, keys)
+	if err != nil {
+		return nil, t.failed("group get many", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var g string
+		var k, v []byte
+		if err := rows.Scan(&g, &k, &v); err != nil {
+			return nil, t.failed("group get many", err)
+		}
+		if _, found := out[string(k)]; found {
+			return nil, catalog.ErrDuplicateGroupedKey
+		}
+		if v == nil {
+			v = []byte{}
+		}
+		out[string(k)] = catalog.GroupValue{Group: g, Value: v}
+	}
+	return out, t.groupError("group get many", rows.Err())
+}
+func (t *ptx) PutGroup(id, bucket string, key, value []byte) error {
+	return t.WriteGroupBatch(id, catalog.Batch{PutBuckets: []string{bucket}, PutKeys: [][]byte{key}, PutValues: [][]byte{value}})
+}
+func (t *ptx) DeleteGroupKey(id, bucket string, key []byte) error {
+	return t.WriteGroupBatch(id, catalog.Batch{DeleteBuckets: []string{bucket}, DeleteKeys: [][]byte{key}})
+}
+func (t *ptx) WriteGroupBatch(id string, b catalog.Batch) error {
+	if !t.writable {
+		return catalog.ErrReadOnly
+	}
+	if len(b.PutBuckets) != len(b.PutKeys) || len(b.PutKeys) != len(b.PutValues) || len(b.DeleteBuckets) != len(b.DeleteKeys) || len(b.CounterBuckets) > 0 {
+		return errors.New("invalid group batch")
+	}
+	s, err := t.liveGroup(id)
+	if err != nil {
+		return err
+	}
+	if len(b.PutKeys) > 0 {
+		values := make([][]byte, len(b.PutValues))
+		for i, v := range b.PutValues {
+			if v == nil {
+				v = []byte{}
+			}
+			values[i] = v
+		}
+		_, err = t.tx.Exec(t.ctx, "INSERT INTO "+t.b.quoted+".catalog_group_entries(slot,bucket,key,value) SELECT $1,b,k,v FROM unnest($2::text[],$3::bytea[],$4::bytea[]) AS x(b,k,v) ON CONFLICT(slot,bucket,key) DO UPDATE SET value=excluded.value", s.Slot, b.PutBuckets, b.PutKeys, values)
+		t.groupWork.Writes++
+		if err != nil {
+			return t.failed("group put batch", err)
+		}
+	}
+	if len(b.DeleteKeys) > 0 {
+		_, err = t.tx.Exec(t.ctx, "DELETE FROM "+t.b.quoted+".catalog_group_entries e USING unnest($2::text[],$3::bytea[]) AS x(b,k) WHERE e.slot=$1 AND e.bucket=x.b AND e.key=x.k", s.Slot, b.DeleteBuckets, b.DeleteKeys)
+		t.groupWork.Writes++
+		if err != nil {
+			return t.failed("group delete batch", err)
+		}
+	}
+	return nil
+}
+func (t *ptx) ScanGroup(id, bucket string, o catalog.ScanOptions, fn func([]byte, []byte) error) error {
+	s, err := t.liveGroup(id)
+	if err != nil {
+		return err
+	}
+	return t.scanGroups(bucket, &s, o, func(_ string, k, v []byte) error { return fn(k, v) })
+}
+func (t *ptx) ScanGrouped(bucket string, o catalog.ScanOptions, fn func(string, []byte, []byte) error) error {
+	return t.scanGroups(bucket, nil, o, fn)
+}
+func (t *ptx) scanGroups(bucket string, g *catalog.GroupState, o catalog.ScanOptions, fn func(string, []byte, []byte) error) error {
+	after := o.Start
+	exclusive := o.Exclusive
+	end := catalog.PrefixEnd(o.Prefix)
+	pageRows := 256
+	if o.PageRows > 0 && o.PageRows < pageRows {
+		pageRows = o.PageRows
+	}
+	for {
+		args := []any{bucket}
+		var q strings.Builder
+		q.WriteString("SELECT g.group_id,e.key,e.value FROM " + t.b.quoted + ".catalog_group_entries e JOIN " + t.b.quoted + ".catalog_groups g ON g.slot=e.slot WHERE NOT g.retired AND e.bucket=$1")
+		add := func(expr string, v any) { args = append(args, v); fmt.Fprintf(&q, " AND %s $%d", expr, len(args)) }
+		if g != nil {
+			add("e.slot =", g.Slot)
+		}
+		if len(o.Prefix) > 0 {
+			add("e.key >=", o.Prefix)
+		}
+		if end != nil {
+			add("e.key <", end)
+		}
+		if after != nil {
+			op := ">="
+			if exclusive {
+				op = ">"
+			}
+			if o.Reverse {
+				op = "<="
+				if exclusive {
+					op = "<"
+				}
+			}
+			add("e.key "+op, after)
+		}
+		q.WriteString(" ORDER BY e.key")
+		if o.Reverse {
+			q.WriteString(" DESC")
+		}
+		fmt.Fprintf(&q, " LIMIT %d", pageRows+1)
+		rows, err := t.tx.Query(t.ctx, q.String(), args...)
+		t.groupWork.Reads++
+		if err != nil {
+			return t.failed("group scan", err)
+		}
+		type row struct {
+			g    string
+			k, v []byte
+		}
+		var batch []row
+		pageBytes := 0
+		bounded := false
+		for rows.Next() {
+			var r row
+			if err := rows.Scan(&r.g, &r.k, &r.v); err != nil {
+				rows.Close()
+				return t.failed("group scan", err)
+			}
+			if r.v == nil {
+				r.v = []byte{}
+			}
+			batch = append(batch, r)
+			pageBytes += len(r.k) + len(r.v)
+			// Keep one lookahead row to detect a duplicate at the page boundary.
+			if bounded {
+				break
+			}
+			if pageBytes >= scanPageBytes {
+				bounded = true
+				pageRows = len(batch)
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return t.failed("group scan", err)
+		}
+		if len(batch) > pageRows {
+			if string(batch[pageRows-1].k) == string(batch[pageRows].k) {
+				return catalog.ErrDuplicateGroupedKey
+			}
+			batch = batch[:pageRows]
+		}
+		for i, r := range batch {
+			if i > 0 && string(r.k) == string(batch[i-1].k) {
+				return catalog.ErrDuplicateGroupedKey
+			}
+			if err := fn(r.g, r.k, r.v); err != nil {
+				if errors.Is(err, catalog.ErrStop) {
+					return nil
+				}
+				return err
+			}
+		}
+		if len(batch) < pageRows {
+			return nil
+		}
+		after = batch[len(batch)-1].k
+		exclusive = true
+	}
+}
+func (t *ptx) RetireGroup(id string) error {
+	if !t.writable {
+		return catalog.ErrReadOnly
+	}
+	tag, err := t.tx.Exec(t.ctx, "UPDATE "+t.b.quoted+".catalog_groups SET retired=true WHERE group_id=$1", id)
+	t.groupWork.Writes++
+	if err != nil {
+		return t.failed("group retire", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return catalog.ErrGroupMissing
+	}
+	return nil
+}
+func (t *ptx) PhysicalDropGroup(id string) error {
+	if !t.writable {
+		return catalog.ErrReadOnly
+	}
+	state, found, err := t.GroupState(id)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return nil
+	}
+	if !state.Retired {
+		return catalog.ErrGroupRetired
+	}
+	_, err = t.tx.Exec(t.ctx, "SELECT "+t.b.quoted+".group_slot_drop($1)", id)
+	t.groupWork.PhysicalDrops++
+	return t.groupError("group physical drop", err)
+}
+func (t *ptx) groupError(op string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return t.failed(op, err)
+}
+func (t *ptx) GroupWork() catalog.GroupWork { return t.groupWork }
+
+func (t *ptx) GroupBuckets(id string) ([]string, error) {
+	state, err := t.liveGroup(id)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := t.tx.Query(t.ctx, "SELECT DISTINCT bucket FROM "+t.b.quoted+".catalog_group_entries WHERE slot=$1 ORDER BY bucket", state.Slot)
+	if err != nil {
+		return nil, t.failed("group buckets", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var b string
+		if err := rows.Scan(&b); err != nil {
+			return nil, t.failed("group buckets", err)
+		}
+		out = append(out, b)
+	}
+	return out, t.groupError("group buckets", rows.Err())
+}
+func (t *ptx) GetGroupedForShare(bucket string, key []byte) (catalog.GroupValue, bool, error) {
+	if !t.writable {
+		return catalog.GroupValue{}, false, catalog.ErrReadOnly
+	}
+	rows, err := t.tx.Query(t.ctx, "SELECT g.group_id,e.value FROM "+t.b.quoted+".catalog_group_entries e JOIN "+t.b.quoted+".catalog_groups g ON g.slot=e.slot WHERE NOT g.retired AND e.bucket=$1 AND e.key=$2 FOR SHARE OF g,e", bucket, key)
+	if err != nil {
+		return catalog.GroupValue{}, false, t.failed("group shared read", err)
+	}
+	defer rows.Close()
+	var out catalog.GroupValue
+	found := false
+	for rows.Next() {
+		if found {
+			return out, false, catalog.ErrDuplicateGroupedKey
+		}
+		if err := rows.Scan(&out.Group, &out.Value); err != nil {
+			return out, false, t.failed("group shared read", err)
+		}
+		found = true
+	}
+	return out, found, t.groupError("group shared read", rows.Err())
+}

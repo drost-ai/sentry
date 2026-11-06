@@ -158,7 +158,7 @@ func TestCounterHelperUpgradeKeepsVersionOneData(t *testing.T) {
 		t.Fatal(err)
 	}
 	rep, err := Migrate(ctx, MigrateOptions{OwnerDSN: db.OwnerDSN, Schema: "sentry_cat", RuntimeRole: "sentry_runtime", AllowInsecureLocal: true})
-	if err != nil || rep.From != 1 || rep.To != 2 || len(rep.Applied) != 1 || rep.Applied[0] != 2 {
+	if err != nil || rep.From != 1 || rep.To != SchemaVersion || len(rep.Applied) != SchemaVersion-1 || rep.Applied[0] != 2 {
 		t.Fatalf("upgrade %+v: %v", rep, err)
 	}
 	b := open(t, db)

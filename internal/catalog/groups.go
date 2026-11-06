@@ -1,0 +1,59 @@
+package catalog
+
+import (
+	"errors"
+	"regexp"
+)
+
+var (
+	ErrGroupRetired        = errors.New("catalog group is retired")
+	ErrGroupMissing        = errors.New("catalog group does not exist")
+	ErrGroupCapacity       = errors.New("catalog group capacity exhausted")
+	ErrDuplicateGroupedKey = errors.New("catalog key exists in multiple live groups")
+	groupName              = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
+)
+
+func ValidGroup(id string) bool { return groupName.MatchString(id) }
+
+type GroupState struct {
+	ID         string
+	Generation uint64
+	Slot       int
+	Retired    bool
+}
+type GroupValue struct {
+	Group string
+	Value []byte
+}
+
+// GroupTx is a physically grouped namespace. Logical retirement is atomic
+// with ordinary catalog writes. PhysicalDropGroup requires caller quiescence
+// of earlier snapshots (in Store, the payload/backup gate) and current owner
+// authorization; it must never silently discard an active group.
+// Logical retirement does not promise constant physical page/byte work.
+type GroupTx interface {
+	PrepareGroupSlots(n int) error
+	CreateGroup(id string) error
+	GroupState(id string) (GroupState, bool, error)
+	Groups(includeRetired bool) ([]GroupState, error)
+	GroupBuckets(id string) ([]string, error)
+	GetGroup(id, bucket string, key []byte) ([]byte, error)
+	GetGrouped(bucket string, key []byte) (GroupValue, bool, error)
+	GetGroupedMany(bucket string, keys [][]byte) (map[string]GroupValue, error)
+	PutGroup(id, bucket string, key, value []byte) error
+	DeleteGroupKey(id, bucket string, key []byte) error
+	WriteGroupBatch(id string, b Batch) error
+	ScanGroup(id, bucket string, opts ScanOptions, fn func(key, value []byte) error) error
+	ScanGrouped(bucket string, opts ScanOptions, fn func(group string, key, value []byte) error) error
+	RetireGroup(id string) error
+	PhysicalDropGroup(id string) error
+}
+
+type GroupWork struct{ Reads, Writes, PhysicalDrops uint64 }
+type GroupWorkReporter interface{ GroupWork() GroupWork }
+
+// GroupShareReader pins both existing member and group state against writes
+// through this transaction. Absent keys do not acquire an existence lock.
+type GroupShareReader interface {
+	GetGroupedForShare(bucket string, key []byte) (GroupValue, bool, error)
+}

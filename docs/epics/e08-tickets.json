@@ -1,0 +1,70 @@
+{
+  "epic": 1282,
+  "tickets": [
+    {
+      "key": "BR-01",
+      "id": 1283,
+      "scope": "retention contract"
+    },
+    {
+      "key": "BR-02",
+      "id": 1284,
+      "scope": "formal protocol"
+    },
+    {
+      "key": "BR-03",
+      "id": 1285,
+      "scope": "native group backend and gate"
+    },
+    {
+      "key": "BR-04",
+      "id": 1286,
+      "scope": "admission and queries"
+    },
+    {
+      "key": "BR-05",
+      "id": 1287,
+      "scope": "exception ownership"
+    },
+    {
+      "key": "BR-06",
+      "id": 1288,
+      "scope": "group expiry and cleanup"
+    },
+    {
+      "key": "BR-07",
+      "id": 1289,
+      "scope": "custody and journal"
+    },
+    {
+      "key": "BR-08",
+      "id": 1290,
+      "scope": "migration/customer integration"
+    },
+    {
+      "key": "BR-09",
+      "id": 1291,
+      "scope": "checkpoint/spool privacy"
+    },
+    {
+      "key": "BR-10",
+      "id": 1292,
+      "scope": "matching literal lifetime"
+    },
+    {
+      "key": "BR-11",
+      "id": 1293,
+      "scope": "correctness/cost qualification"
+    },
+    {
+      "key": "BR-12",
+      "id": 1294,
+      "scope": "sustained/aged qualification"
+    },
+    {
+      "key": "BR-13",
+      "id": 1295,
+      "scope": "lead acceptance"
+    }
+  ]
+}

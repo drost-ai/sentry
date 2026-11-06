@@ -86,7 +86,7 @@ const (
 // Version14 fences writers that cannot discover indexed-only archive work.
 // Version15 fences writers that cannot read shared local envelope files.
 // Version16 fences writers that forget retired executor lineages.
-const SchemaVersion = 16
+const SchemaVersion = 17
 
 // Options configure Open.
 type Options struct {
@@ -144,6 +144,7 @@ type RecoveryReport struct {
 
 // Store is the open catalog.
 type Store struct {
+	hasGroups        bool
 	lifeMu           sync.Mutex
 	lifeCond         *sync.Cond
 	activeOps        int
@@ -284,6 +285,25 @@ func Open(opts Options) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := s.db.View(context.Background(), func(raw catalog.Tx) error {
+		v, err := raw.Get(bucketMeta, []byte("grouped_catalog_format"))
+		if err != nil {
+			return err
+		}
+		if len(v) > 0 && string(v) != "v1" {
+			return ErrIntegrity
+		}
+		s.hasGroups = len(v) > 0
+		if s.hasGroups {
+			if _, ok := raw.(catalog.GroupTx); !ok {
+				return errors.New("catalog cannot read grouped data")
+			}
+		}
+		return nil
+	}); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if err := s.recover(); err != nil {
 		db.Close()
 		return nil, err
@@ -363,6 +383,8 @@ func (s *Store) initMeta() error {
 			s.recovery.UpgradedFrom = 14
 		case string(v) == "15":
 			s.recovery.UpgradedFrom = 15
+		case string(v) == "16":
+			s.recovery.UpgradedFrom = 16
 		case string(v) == fmt.Sprint(SchemaVersion):
 		default:
 			return fmt.Errorf("unsupported catalog schema version %s", v)

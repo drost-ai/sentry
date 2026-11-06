@@ -1,0 +1,421 @@
+package boltcat
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/drost-ai/sentry/internal/catalog"
+	"go.etcd.io/bbolt"
+)
+
+const groupStates = "\x00group_states"
+const groupData = "\x00group_data"
+
+func (t *tx) PrepareGroupSlots(n int) error {
+	if !t.Writable() {
+		return catalog.ErrReadOnly
+	}
+	if n < 1 || n > 4096 {
+		return errors.New("invalid group capacity")
+	}
+	root, err := t.bucket(groupData, true)
+	if err != nil {
+		return err
+	}
+	if root.Sequence() < uint64(n) {
+		return root.SetSequence(uint64(n))
+	}
+	return nil
+}
+func (t *tx) CreateGroup(id string) error {
+	if !catalog.ValidGroup(id) {
+		return errors.New("invalid group name")
+	}
+	if !t.Writable() {
+		return catalog.ErrReadOnly
+	}
+	if state, found, err := t.GroupState(id); err != nil {
+		return err
+	} else if found {
+		if state.Retired {
+			return catalog.ErrGroupRetired
+		}
+		return nil
+	}
+	states, err := t.bucket(groupStates, true)
+	if err != nil {
+		return err
+	}
+	root, err := t.bucket(groupData, true)
+	if err != nil {
+		return err
+	}
+	if uint64(states.Stats().KeyN) >= root.Sequence() {
+		return catalog.ErrGroupCapacity
+	}
+	if _, err := root.CreateBucket([]byte(id)); err != nil {
+		return err
+	}
+	raw, _ := json.Marshal(catalog.GroupState{ID: id, Generation: 1})
+	t.groupWork.Writes++
+	return states.Put([]byte(id), raw)
+}
+func (t *tx) GroupState(id string) (catalog.GroupState, bool, error) {
+	var s catalog.GroupState
+	t.groupWork.Reads++
+	b, _ := t.bucket(groupStates, false)
+	if b == nil {
+		return s, false, nil
+	}
+	raw := b.Get([]byte(id))
+	if raw == nil {
+		return s, false, nil
+	}
+	err := json.Unmarshal(raw, &s)
+	if err == nil && s.ID != id {
+		err = errors.New("group identity mismatch")
+	}
+	return s, true, err
+}
+func (t *tx) Groups(retired bool) ([]catalog.GroupState, error) {
+	var out []catalog.GroupState
+	b, _ := t.bucket(groupStates, false)
+	if b == nil {
+		return out, nil
+	}
+	err := b.ForEach(func(k, v []byte) error {
+		var s catalog.GroupState
+		if err := json.Unmarshal(v, &s); err != nil {
+			return err
+		}
+		if s.ID != string(k) {
+			return errors.New("group identity mismatch")
+		}
+		if retired || !s.Retired {
+			out = append(out, s)
+		}
+		return nil
+	})
+	return out, err
+}
+func (t *tx) groupBucket(id, bucket string, write bool) (*bbolt.Bucket, error) {
+	s, found, err := t.GroupState(id)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, catalog.ErrGroupMissing
+	}
+	if s.Retired {
+		return nil, catalog.ErrGroupRetired
+	}
+	root, _ := t.bucket(groupData, false)
+	if root == nil {
+		return nil, errors.New("group data missing")
+	}
+	g := root.Bucket([]byte(id))
+	if g == nil {
+		return nil, errors.New("group data missing")
+	}
+	b := g.Bucket([]byte(bucket))
+	if b == nil && write {
+		if !t.Writable() {
+			return nil, catalog.ErrReadOnly
+		}
+		return g.CreateBucket([]byte(bucket))
+	}
+	return b, nil
+}
+func (t *tx) GetGroup(id, bucket string, key []byte) ([]byte, error) {
+	b, err := t.groupBucket(id, bucket, false)
+	if err != nil {
+		return nil, err
+	}
+	if b == nil {
+		return nil, nil
+	}
+	t.groupWork.Reads++
+	return bytes.Clone(b.Get(key)), nil
+}
+func (t *tx) GetGrouped(bucket string, key []byte) (catalog.GroupValue, bool, error) {
+	m, err := t.GetGroupedMany(bucket, [][]byte{key})
+	v, found := m[string(key)]
+	return v, found, err
+}
+func (t *tx) GetGroupedMany(bucket string, keys [][]byte) (map[string]catalog.GroupValue, error) {
+	out := map[string]catalog.GroupValue{}
+	groups, err := t.Groups(false)
+	if err != nil {
+		return nil, err
+	}
+	for _, g := range groups {
+		b, err := t.groupBucket(g.ID, bucket, false)
+		if err != nil {
+			return nil, err
+		}
+		if b == nil {
+			continue
+		}
+		for _, k := range keys {
+			v := b.Get(k)
+			if v == nil {
+				continue
+			}
+			if _, found := out[string(k)]; found {
+				return nil, catalog.ErrDuplicateGroupedKey
+			}
+			out[string(k)] = catalog.GroupValue{Group: g.ID, Value: bytes.Clone(v)}
+		}
+	}
+	return out, nil
+}
+func (t *tx) PutGroup(id, bucket string, key, value []byte) error {
+	if !t.Writable() {
+		return catalog.ErrReadOnly
+	}
+	b, err := t.groupBucket(id, bucket, true)
+	if err != nil {
+		return err
+	}
+	t.groupWork.Writes++
+	return b.Put(key, value)
+}
+func (t *tx) DeleteGroupKey(id, bucket string, key []byte) error {
+	if !t.Writable() {
+		return catalog.ErrReadOnly
+	}
+	b, err := t.groupBucket(id, bucket, false)
+	if err != nil {
+		return err
+	}
+	if b == nil {
+		return nil
+	}
+	t.groupWork.Writes++
+	return b.Delete(key)
+}
+func (t *tx) WriteGroupBatch(id string, b catalog.Batch) error {
+	if len(b.PutBuckets) != len(b.PutKeys) || len(b.PutKeys) != len(b.PutValues) || len(b.DeleteBuckets) != len(b.DeleteKeys) || len(b.CounterBuckets) > 0 {
+		return errors.New("invalid group batch")
+	}
+	for i, k := range b.PutKeys {
+		if err := t.PutGroup(id, b.PutBuckets[i], k, b.PutValues[i]); err != nil {
+			return err
+		}
+	}
+	for i, k := range b.DeleteKeys {
+		if err := t.DeleteGroupKey(id, b.DeleteBuckets[i], k); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+func (t *tx) ScanGroup(id, bucket string, o catalog.ScanOptions, fn func(k, v []byte) error) error {
+	b, err := t.groupBucket(id, bucket, false)
+	if err != nil {
+		return err
+	}
+	if b == nil {
+		return nil
+	}
+	return scanGroupBucket(b, o, fn)
+}
+func scanGroupBucket(b *bbolt.Bucket, o catalog.ScanOptions, fn func(k, v []byte) error) error {
+	c := b.Cursor()
+	var k, v []byte
+	if o.Reverse {
+		if o.Start != nil && (catalog.PrefixEnd(o.Prefix) == nil || bytes.Compare(o.Start, catalog.PrefixEnd(o.Prefix)) < 0) {
+			k, v = c.Seek(o.Start)
+			if k == nil {
+				k, v = c.Last()
+			} else if bytes.Compare(k, o.Start) > 0 || o.Exclusive && bytes.Equal(k, o.Start) {
+				k, v = c.Prev()
+			}
+		} else if end := catalog.PrefixEnd(o.Prefix); end != nil {
+			k, v = c.Seek(end)
+			if k == nil {
+				k, v = c.Last()
+			} else {
+				k, v = c.Prev()
+			}
+		} else {
+			k, v = c.Last()
+		}
+	} else {
+		start := o.Start
+		if start == nil || bytes.Compare(start, o.Prefix) < 0 {
+			start = o.Prefix
+		}
+		k, v = c.Seek(start)
+		if o.Exclusive && bytes.Equal(k, o.Start) {
+			k, v = c.Next()
+		}
+	}
+	for k != nil && bytes.HasPrefix(k, o.Prefix) {
+		if err := fn(bytes.Clone(k), bytes.Clone(v)); err != nil {
+			if errors.Is(err, catalog.ErrStop) {
+				return nil
+			}
+			return err
+		}
+		if o.Reverse {
+			k, v = c.Prev()
+		} else {
+			k, v = c.Next()
+		}
+	}
+	return nil
+}
+func (t *tx) ScanGrouped(bucket string, o catalog.ScanOptions, fn func(string, []byte, []byte) error) error {
+	groups, err := t.Groups(false)
+	if err != nil {
+		return err
+	}
+	type cursor struct {
+		g    string
+		c    *bbolt.Cursor
+		k, v []byte
+	}
+	var cursors []*cursor
+	for _, g := range groups {
+		b, err := t.groupBucket(g.ID, bucket, false)
+		if err != nil {
+			return err
+		}
+		if b == nil {
+			continue
+		}
+		c := &cursor{g: g.ID, c: b.Cursor()}
+		if o.Reverse {
+			if o.Start != nil && (catalog.PrefixEnd(o.Prefix) == nil || bytes.Compare(o.Start, catalog.PrefixEnd(o.Prefix)) < 0) {
+				c.k, c.v = c.c.Seek(o.Start)
+				if c.k == nil {
+					c.k, c.v = c.c.Last()
+				} else if bytes.Compare(c.k, o.Start) > 0 || o.Exclusive && bytes.Equal(c.k, o.Start) {
+					c.k, c.v = c.c.Prev()
+				}
+			} else if end := catalog.PrefixEnd(o.Prefix); end != nil {
+				c.k, c.v = c.c.Seek(end)
+				if c.k == nil {
+					c.k, c.v = c.c.Last()
+				} else {
+					c.k, c.v = c.c.Prev()
+				}
+			} else {
+				c.k, c.v = c.c.Last()
+			}
+		} else {
+			start := o.Start
+			if start == nil || bytes.Compare(start, o.Prefix) < 0 {
+				start = o.Prefix
+			}
+			c.k, c.v = c.c.Seek(start)
+			if o.Exclusive && bytes.Equal(c.k, o.Start) {
+				c.k, c.v = c.c.Next()
+			}
+		}
+		if c.k != nil && bytes.HasPrefix(c.k, o.Prefix) {
+			cursors = append(cursors, c)
+		}
+	}
+	for len(cursors) > 0 {
+		best := 0
+		for i := 1; i < len(cursors); i++ {
+			n := bytes.Compare(cursors[i].k, cursors[best].k)
+			if n == 0 {
+				return catalog.ErrDuplicateGroupedKey
+			}
+			if !o.Reverse && n < 0 || o.Reverse && n > 0 {
+				best = i
+			}
+		}
+		c := cursors[best]
+		if err := fn(c.g, bytes.Clone(c.k), bytes.Clone(c.v)); err != nil {
+			if errors.Is(err, catalog.ErrStop) {
+				return nil
+			}
+			return err
+		}
+		if o.Reverse {
+			c.k, c.v = c.c.Prev()
+		} else {
+			c.k, c.v = c.c.Next()
+		}
+		if c.k == nil || !bytes.HasPrefix(c.k, o.Prefix) {
+			cursors = append(cursors[:best], cursors[best+1:]...)
+		}
+	}
+	return nil
+}
+
+func (t *tx) RetireGroup(id string) error {
+	if !t.Writable() {
+		return catalog.ErrReadOnly
+	}
+	s, found, err := t.GroupState(id)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return catalog.ErrGroupMissing
+	}
+	if s.Retired {
+		return nil
+	}
+	s.Retired = true
+	raw, _ := json.Marshal(s)
+	b, _ := t.bucket(groupStates, false)
+	t.groupWork.Writes++
+	return b.Put([]byte(id), raw)
+}
+func (t *tx) PhysicalDropGroup(id string) error {
+	if !t.Writable() {
+		return catalog.ErrReadOnly
+	}
+	s, found, err := t.GroupState(id)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return nil
+	}
+	if !s.Retired {
+		return fmt.Errorf("%w: active group", catalog.ErrGroupRetired)
+	}
+	root, _ := t.bucket(groupData, false)
+	if root != nil {
+		if err := root.DeleteBucket([]byte(id)); err != nil && !errors.Is(err, bbolt.ErrBucketNotFound) {
+			return err
+		}
+	}
+	b, _ := t.bucket(groupStates, false)
+	t.groupWork.PhysicalDrops++
+	return b.Delete([]byte(id))
+}
+func (t *tx) GroupWork() catalog.GroupWork { return t.groupWork }
+
+func (t *tx) GroupBuckets(id string) ([]string, error) {
+	state, found, err := t.GroupState(id)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, catalog.ErrGroupMissing
+	}
+	if state.Retired {
+		return nil, catalog.ErrGroupRetired
+	}
+	root, _ := t.bucket(groupData, false)
+	g := root.Bucket([]byte(id))
+	var out []string
+	err = g.ForEachBucket(func(k []byte) error { out = append(out, string(k)); return nil })
+	return out, err
+}
+func (t *tx) GetGroupedForShare(bucket string, key []byte) (catalog.GroupValue, bool, error) {
+	if !t.Writable() {
+		return catalog.GroupValue{}, false, catalog.ErrReadOnly
+	}
+	return t.GetGrouped(bucket, key)
+}

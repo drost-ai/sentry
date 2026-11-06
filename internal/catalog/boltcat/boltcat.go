@@ -131,7 +131,10 @@ func (b *Backend) View(ctx context.Context, fn func(catalog.Tx) error) error {
 	return b.db.View(func(btx *bbolt.Tx) error { return fn(&tx{tx: btx}) })
 }
 
-type tx struct{ tx *bbolt.Tx }
+type tx struct {
+	tx        *bbolt.Tx
+	groupWork catalog.GroupWork
+}
 
 func (t *tx) Writable() bool { return t.tx.Writable() }
 
@@ -140,6 +143,9 @@ func (t *tx) Buckets() ([]string, error) {
 	seen := map[string]bool{}
 	var out []string
 	err := t.tx.ForEach(func(name []byte, b *bbolt.Bucket) error {
+		if string(name) == groupStates || string(name) == groupData {
+			return nil
+		}
 		if string(name) == counterBucket {
 			return b.ForEach(func(k, _ []byte) error {
 				if !seen[string(k)] {
@@ -155,6 +161,11 @@ func (t *tx) Buckets() ([]string, error) {
 		}
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	extra, err := catalog.ExportGroupBuckets(t)
+	out = append(out, extra...)
 	return out, err
 }
 
@@ -172,6 +183,9 @@ func (t *tx) bucket(name string, create bool) (*bbolt.Bucket, error) {
 }
 
 func (t *tx) Get(bucket string, key []byte) ([]byte, error) {
+	if v, handled, err := catalog.ExportGroupGet(t, bucket, key); handled {
+		return v, err
+	}
 	b, _ := t.bucket(bucket, false)
 	if b == nil {
 		return nil, nil
@@ -184,6 +198,9 @@ func (t *tx) Get(bucket string, key []byte) ([]byte, error) {
 }
 
 func (t *tx) Put(bucket string, key, value []byte) error {
+	if handled, err := catalog.ExportGroupPut(t, bucket, key, value); handled {
+		return err
+	}
 	b, err := t.bucket(bucket, true)
 	if err != nil {
 		return err
@@ -195,6 +212,9 @@ func (t *tx) Put(bucket string, key, value []byte) error {
 }
 
 func (t *tx) Delete(bucket string, key []byte) error {
+	if handled, err := catalog.ExportGroupDelete(t, bucket, key); handled {
+		return err
+	}
 	if !t.tx.Writable() {
 		return catalog.ErrReadOnly
 	}
@@ -206,6 +226,9 @@ func (t *tx) Delete(bucket string, key []byte) error {
 }
 
 func (t *tx) Scan(bucket string, o catalog.ScanOptions, fn func(k, v []byte) error) error {
+	if handled, err := catalog.ExportGroupScan(t, bucket, o, fn); handled {
+		return err
+	}
 	b, _ := t.bucket(bucket, false)
 	if b == nil {
 		return nil

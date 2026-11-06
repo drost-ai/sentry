@@ -21,12 +21,15 @@ import (
 // transaction fails with that error even if the function returns nil, so a
 // failed read can never be mistaken for an absent key in committed state.
 type Tx struct {
-	btx      catalog.Tx
-	s        *Store
-	ov       overlay
-	appended bool
-	onCommit []func()
-	err      error
+	groupRoutes    map[string]string
+	groupLocations map[string]map[string]string
+	groupCreates   map[string]bool
+	btx            catalog.Tx
+	s              *Store
+	ov             overlay
+	appended       bool
+	onCommit       []func()
+	err            error
 	// reads caches the backend's value of each key read in this
 	// transaction (nil: absent). The backend does not change under a
 	// transaction and every write goes to the overlay first, so a key read
@@ -54,6 +57,7 @@ type overlay struct {
 }
 
 type entry struct {
+	group   string
 	value   []byte
 	deleted bool
 }
@@ -160,6 +164,19 @@ func (t *Tx) GetForShare(bucket, key string, out any) (bool, error) {
 	t.s.backendReads.Add(1)
 	t.breads++
 	raw, err := t.btx.GetForShare(bucket, []byte(key))
+	if err == nil && raw == nil && t.s.hasGroups && groupedDomains[bucket] {
+		if g, ok := t.btx.(catalog.GroupShareReader); ok {
+			var value catalog.GroupValue
+			var found bool
+			value, found, err = g.GetGroupedForShare(bucket, []byte(key))
+			if found {
+				raw = value.Value
+				t.rememberGroup(bucket, key, value.Group)
+			}
+		} else {
+			err = errors.New("grouped shared read unavailable")
+		}
+	}
 	if err != nil {
 		t.fail(err)
 		return false, err
@@ -194,6 +211,9 @@ func (t *Tx) GetRaw(bucket, key string) []byte {
 	t.s.backendReads.Add(1)
 	t.breads++
 	v, err := t.btx.Get(bucket, []byte(key))
+	if err == nil {
+		v, err = t.groupFallback(bucket, key, v)
+	}
 	if err != nil {
 		t.fail(err)
 		return nil
@@ -237,6 +257,9 @@ func (t *Tx) Prefetch(bucket string, keys []string) {
 	t.s.backendReads.Add(1)
 	t.breads++
 	got, err := br.GetMany(bucket, want)
+	if err == nil {
+		err = t.groupPrefetch(bucket, want, got)
+	}
 	if err != nil {
 		t.fail(err)
 		return
@@ -257,6 +280,7 @@ func (t *Tx) Prefetch(bucket string, keys []string) {
 // commit callbacks and sticky errors. It does not make reads see newer state.
 func (t *Tx) DiscardReadCache() {
 	t.cohorts = nil
+	t.groupLocations = nil
 	t.reads = nil
 	t.nreads = 0
 }
@@ -278,12 +302,17 @@ func (t *Tx) PutRaw(bucket, key string, data []byte) error {
 	if data == nil {
 		data = []byte{}
 	}
-	return t.write(bucket, key, &entry{value: bytes.Clone(data)})
+	group := t.groupRoutes[bucket]
+	if group == "" {
+		group = t.groupLocation(bucket, key)
+	}
+	return t.write(bucket, key, &entry{value: bytes.Clone(data), group: group})
 }
 
 // Delete removes bucket/key.
 func (t *Tx) Delete(bucket, key string) error {
-	return t.write(bucket, key, &entry{deleted: true})
+	group := t.groupLocation(bucket, key)
+	return t.write(bucket, key, &entry{deleted: true, group: group})
 }
 
 // ErrStop ends a ForEach scan early without error.
@@ -372,7 +401,7 @@ func (t *Tx) scan(bucket string, o catalog.ScanOptions, fn func(key string, raw 
 	}
 	t.s.backendReads.Add(1)
 	t.breads++
-	err := t.btx.Scan(bucket, o, func(kb, v []byte) error {
+	err := t.scanCommitted(bucket, o, func(kb, v []byte) error {
 		k := string(kb)
 		for len(pending) > 0 && before(pending[0], k) {
 			ok := pending[0]
@@ -478,6 +507,9 @@ func (t *Tx) flush() error {
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
+			if t.ov.writes[b][k].group != "" {
+				continue
+			}
 			if e := t.ov.writes[b][k]; e.deleted {
 				w.DeleteBuckets, w.DeleteKeys = append(w.DeleteBuckets, b), append(w.DeleteKeys, []byte(k))
 			} else {
@@ -494,6 +526,9 @@ func (t *Tx) flush() error {
 	sort.Strings(names)
 	for _, b := range names {
 		w.CounterBuckets, w.CounterValues = append(w.CounterBuckets, b), append(w.CounterValues, t.ov.counters[b].value)
+	}
+	if err := t.flushGroups(); err != nil {
+		return err
 	}
 	if bw, ok := t.btx.(catalog.BatchWriter); ok {
 		return bw.WriteBatch(w)

@@ -1,0 +1,18 @@
+package boltcat
+
+import (
+	"github.com/drost-ai/sentry/internal/catalog"
+	"github.com/drost-ai/sentry/internal/catalog/catalogtest"
+	"path/filepath"
+	"testing"
+)
+
+func TestNativeGroups(t *testing.T) {
+	catalogtest.RunGroups(t, func(t *testing.T) catalog.Backend {
+		b, err := Open(filepath.Join(t.TempDir(), "groups.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	})
+}

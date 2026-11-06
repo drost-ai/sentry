@@ -638,11 +638,12 @@ func (b *Backend) View(ctx context.Context, fn func(catalog.Tx) error) error {
 }
 
 type ptx struct {
-	ctx      context.Context
-	tx       pgx.Tx
-	b        *Backend
-	writable bool
-	err      error
+	groupWork catalog.GroupWork
+	ctx       context.Context
+	tx        pgx.Tx
+	b         *Backend
+	writable  bool
+	err       error
 }
 
 func (t *ptx) Writable() bool { return t.writable }
@@ -665,6 +666,11 @@ func (t *ptx) Buckets() ([]string, error) {
 	if err := rows.Err(); err != nil {
 		return nil, t.failed("list", err)
 	}
+	extra, err := catalog.ExportGroupBuckets(t)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, extra...)
 	return out, nil
 }
 
@@ -672,6 +678,18 @@ func (t *ptx) Buckets() ([]string, error) {
 func (b *Backend) Truncate(ctx context.Context) error {
 	return b.Update(ctx, func(tx catalog.Tx) error {
 		t := tx.(*ptx)
+		groups, err := t.Groups(true)
+		if err != nil {
+			return err
+		}
+		for _, g := range groups {
+			if err := t.RetireGroup(g.ID); err != nil {
+				return err
+			}
+			if err := t.PhysicalDropGroup(g.ID); err != nil {
+				return err
+			}
+		}
 		if _, err := t.tx.Exec(t.ctx, "DELETE FROM "+b.quoted+".catalog_entries"); err != nil {
 			return t.failed("truncate", err)
 		}
@@ -698,6 +716,9 @@ func (t *ptx) failed(op string, err error) error {
 }
 
 func (t *ptx) Get(bucket string, key []byte) ([]byte, error) {
+	if v, handled, err := catalog.ExportGroupGet(t, bucket, key); handled {
+		return v, err
+	}
 	var v []byte
 	err := t.tx.QueryRow(t.ctx, "SELECT value FROM "+t.b.quoted+".catalog_entries WHERE bucket = $1 AND key = $2", bucket, key).Scan(&v)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -718,6 +739,28 @@ func (t *ptx) GetForShare(bucket string, key []byte) ([]byte, error) {
 	if !t.writable {
 		return nil, catalog.ErrReadOnly
 	}
+	if bucket == catalog.GroupRegistryBucket {
+		var id string
+		err := t.tx.QueryRow(t.ctx, "SELECT group_id FROM "+t.b.quoted+".catalog_groups WHERE group_id=$1 FOR SHARE", string(key)).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, t.failed("group share", err)
+		}
+		return t.Get(bucket, key)
+	}
+	if id, b, ok := catalog.ParseGroupBucket(bucket); ok {
+		var v []byte
+		err := t.tx.QueryRow(t.ctx, "SELECT e.value FROM "+t.b.quoted+".catalog_groups g JOIN "+t.b.quoted+".catalog_group_entries e ON e.slot=g.slot WHERE g.group_id=$1 AND NOT g.retired AND e.bucket=$2 AND e.key=$3 FOR SHARE OF g,e", id, b, key).Scan(&v)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, t.failed("group share", err)
+		}
+		return v, nil
+	}
 	var v []byte
 	err := t.tx.QueryRow(t.ctx, "SELECT value FROM "+t.b.quoted+".catalog_entries WHERE bucket=$1 AND key=$2 FOR SHARE", bucket, key).Scan(&v)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -734,6 +777,33 @@ func (t *ptx) GetForShare(bucket string, key []byte) ([]byte, error) {
 
 // GetMany reads the given keys of bucket in one round trip.
 func (t *ptx) GetMany(bucket string, keys [][]byte) (map[string][]byte, error) {
+	if bucket == catalog.GroupRegistryBucket {
+		out := map[string][]byte{}
+		for _, k := range keys {
+			v, err := t.Get(bucket, k)
+			if err != nil {
+				return nil, err
+			}
+			if v != nil {
+				out[string(k)] = v
+			}
+		}
+		return out, nil
+	}
+	if id, b, ok := catalog.ParseGroupBucket(bucket); ok {
+		out := map[string][]byte{}
+		for _, k := range keys {
+			v, err := t.GetGroup(id, b, k)
+			if err != nil {
+				return nil, err
+			}
+			if v != nil {
+				out[string(k)] = v
+			}
+		}
+		return out, nil
+	}
+
 	out := make(map[string][]byte, len(keys))
 	if len(keys) == 0 {
 		return out, nil
@@ -760,6 +830,9 @@ func (t *ptx) GetMany(bucket string, keys [][]byte) (map[string][]byte, error) {
 }
 
 func (t *ptx) Put(bucket string, key, value []byte) error {
+	if handled, err := catalog.ExportGroupPut(t, bucket, key, value); handled {
+		return err
+	}
 	if !t.writable {
 		return catalog.ErrReadOnly
 	}
@@ -774,6 +847,9 @@ func (t *ptx) Put(bucket string, key, value []byte) error {
 }
 
 func (t *ptx) Delete(bucket string, key []byte) error {
+	if handled, err := catalog.ExportGroupDelete(t, bucket, key); handled {
+		return err
+	}
 	if !t.writable {
 		return catalog.ErrReadOnly
 	}
@@ -788,6 +864,32 @@ func (t *ptx) WriteBatch(w catalog.Batch) error {
 	if !t.writable {
 		return catalog.ErrReadOnly
 	}
+	if len(w.PutBuckets) != len(w.PutKeys) || len(w.PutKeys) != len(w.PutValues) || len(w.DeleteBuckets) != len(w.DeleteKeys) || len(w.CounterBuckets) != len(w.CounterValues) {
+		return errors.New("invalid catalog batch")
+	}
+	flat := catalog.Batch{CounterBuckets: w.CounterBuckets, CounterValues: w.CounterValues}
+	for i, b := range w.PutBuckets {
+		handled, err := catalog.ExportGroupPut(t, b, w.PutKeys[i], w.PutValues[i])
+		if err != nil {
+			return err
+		}
+		if !handled {
+			flat.PutBuckets = append(flat.PutBuckets, b)
+			flat.PutKeys = append(flat.PutKeys, w.PutKeys[i])
+			flat.PutValues = append(flat.PutValues, w.PutValues[i])
+		}
+	}
+	for i, b := range w.DeleteBuckets {
+		handled, err := catalog.ExportGroupDelete(t, b, w.DeleteKeys[i])
+		if err != nil {
+			return err
+		}
+		if !handled {
+			flat.DeleteBuckets = append(flat.DeleteBuckets, b)
+			flat.DeleteKeys = append(flat.DeleteKeys, w.DeleteKeys[i])
+		}
+	}
+	w = flat
 	diag, class, last := writerdiag.Enabled(), "", time.Time{}
 	if diag {
 		class, last = writerdiag.ClassOf(t.ctx), time.Now()
@@ -836,6 +938,9 @@ const (
 )
 
 func (t *ptx) Scan(bucket string, o catalog.ScanOptions, fn func(k, v []byte) error) error {
+	if handled, err := catalog.ExportGroupScan(t, bucket, o, fn); handled {
+		return err
+	}
 	end := catalog.PrefixEnd(o.Prefix)
 	pageRows := scanPageRows
 	if o.PageRows > 0 {

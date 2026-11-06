@@ -44,6 +44,37 @@ var migrations = []migration{
 		`CREATE FUNCTION {{schema}}.counter_value(text) RETURNS bigint LANGUAGE SQL STABLE STRICT SECURITY INVOKER SET enable_seqscan=off SET search_path=pg_catalog AS $$SELECT coalesce((SELECT value FROM {{schema}}.catalog_counters WHERE bucket=$1),0)$$`,
 		`REVOKE ALL ON FUNCTION {{schema}}.counter_value(text) FROM PUBLIC`,
 	}},
+	{3, "physically grouped catalog", []string{
+		`CREATE TABLE {{schema}}.catalog_group_slots(slot integer PRIMARY KEY CHECK(slot>=0 AND slot<4096),generation bigint NOT NULL DEFAULT 0 CHECK(generation>=0),group_id text UNIQUE)`,
+		`CREATE TABLE {{schema}}.catalog_groups(group_id text PRIMARY KEY,slot integer UNIQUE NOT NULL REFERENCES {{schema}}.catalog_group_slots(slot),generation bigint NOT NULL CHECK(generation>0),retired boolean NOT NULL DEFAULT false)`,
+		`CREATE TABLE {{schema}}.catalog_group_entries(slot integer NOT NULL,bucket text COLLATE "C" NOT NULL,key bytea NOT NULL,value bytea NOT NULL,PRIMARY KEY(slot,bucket,key)) PARTITION BY LIST(slot)`,
+		`CREATE FUNCTION {{schema}}.group_slots_prepare(n integer) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $body$
+		DECLARE i integer;
+		BEGIN
+		 IF n<1 OR n>4096 THEN RAISE EXCEPTION 'invalid group capacity'; END IF;
+		 FOR i IN 0..n-1 LOOP
+		  IF NOT EXISTS(SELECT 1 FROM {{schema}}.catalog_group_slots WHERE slot=i) THEN
+		   EXECUTE 'CREATE TABLE {{schema}}.group_data_'||i||' PARTITION OF {{schema}}.catalog_group_entries FOR VALUES IN ('||i||')';
+		   EXECUTE 'CREATE INDEX ON {{schema}}.group_data_'||i||'(key,bucket)';
+		   INSERT INTO {{schema}}.catalog_group_slots(slot) VALUES(i);
+		  END IF;
+		 END LOOP;
+		END $body$`,
+		`CREATE FUNCTION {{schema}}.group_slot_drop(g text) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $body$
+		DECLARE s integer; generation_id bigint; is_retired boolean; slot_group text; slot_generation bigint;
+		BEGIN
+		 SELECT slot,generation,retired INTO s,generation_id,is_retired FROM {{schema}}.catalog_groups WHERE group_id=g FOR UPDATE;
+		 IF NOT FOUND THEN RETURN; END IF;
+		 IF NOT is_retired THEN RAISE EXCEPTION 'group is active'; END IF;
+		 SELECT group_id,generation INTO slot_group,slot_generation FROM {{schema}}.catalog_group_slots WHERE slot=s FOR UPDATE;
+		 IF slot_group IS DISTINCT FROM g OR slot_generation<>generation_id THEN RAISE EXCEPTION 'group slot was replaced'; END IF;
+		 EXECUTE 'TRUNCATE TABLE {{schema}}.group_data_'||s;
+		 DELETE FROM {{schema}}.catalog_groups WHERE group_id=g;
+		 UPDATE {{schema}}.catalog_group_slots SET group_id=NULL WHERE slot=s;
+		END $body$`,
+		`REVOKE ALL ON FUNCTION {{schema}}.group_slots_prepare(integer) FROM PUBLIC`,
+		`REVOKE ALL ON FUNCTION {{schema}}.group_slot_drop(text) FROM PUBLIC`,
+	}},
 }
 
 // SchemaVersion is the newest catalog schema this binary knows.
@@ -199,6 +230,8 @@ func Migrate(ctx context.Context, o MigrateOptions) (MigrationReport, error) {
 			"GRANT SELECT, UPDATE ON " + q + ".catalog_owner TO " + r,
 			"GRANT SELECT ON " + q + ".schema_migrations TO " + r,
 			"GRANT EXECUTE ON FUNCTION " + q + ".counter_value(text) TO " + r,
+			"GRANT SELECT,INSERT,UPDATE,DELETE ON " + q + ".catalog_group_slots," + q + ".catalog_groups," + q + ".catalog_group_entries TO " + r,
+			"GRANT EXECUTE ON FUNCTION " + q + ".group_slots_prepare(integer)," + q + ".group_slot_drop(text) TO " + r,
 		} {
 			if _, err := tx.Exec(ctx, s); err != nil {
 				return safeError("grant", err)

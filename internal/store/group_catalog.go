@@ -1,0 +1,345 @@
+package store
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"sort"
+
+	"github.com/drost-ai/sentry/internal/catalog"
+)
+
+var groupedDomains = map[string]bool{
+	"records": true, "record_envelopes": true, "sensor_observations": true, "sensor_by_time": true, "sensor_index": true,
+	"custody": true, "custody_pending": true, "custody_exceptions": true, "journal": true, "journal_by_recorded_time": true,
+}
+
+// EnableGroupedCatalog provisions bounded native storage before serving
+// traffic. Existing persisted groups remain readable without new admission.
+func (s *Store) EnableGroupedCatalog(slots int) error {
+	err := s.Update(func(tx *Tx) error {
+		g, ok := tx.btx.(catalog.GroupTx)
+		if !ok {
+			return errors.New("catalog has no native groups")
+		}
+		if err := g.PrepareGroupSlots(slots); err != nil {
+			return err
+		}
+		return tx.PutRaw(bucketMeta, "grouped_catalog_format", []byte("v1"))
+	})
+	if err == nil {
+		s.hasGroups = true
+	}
+	return err
+}
+func (t *Tx) nativeGroups() (catalog.GroupTx, error) {
+	g, ok := t.btx.(catalog.GroupTx)
+	if !ok {
+		return nil, errors.New("catalog has no native groups")
+	}
+	return g, nil
+}
+
+// RouteGroup is an admission scope, restored on every return path. Writes are
+// still in the ordinary overlay, so savepoint rollback also discards placement.
+func (t *Tx) RouteGroup(id string, buckets ...string) (func(), error) {
+	if !catalog.ValidGroup(id) {
+		return nil, ErrIntegrity
+	}
+	if !t.s.hasGroups {
+		return nil, errors.New("grouped catalog not enabled")
+	}
+	old := t.groupRoutes
+	t.groupRoutes = map[string]string{}
+	for b, g := range old {
+		t.groupRoutes[b] = g
+	}
+	for _, b := range buckets {
+		if !groupedDomains[b] {
+			t.groupRoutes = old
+			return nil, errors.New("namespace is not grouped")
+		}
+		t.groupRoutes[b] = id
+	}
+	return func() { t.groupRoutes = old }, nil
+}
+func (t *Tx) CreateCatalogGroup(id string) error {
+	if !catalog.ValidGroup(id) {
+		return ErrIntegrity
+	}
+	if t.groupCreates == nil {
+		t.groupCreates = map[string]bool{}
+	}
+	t.groupCreates[id] = true
+	return nil
+}
+func (t *Tx) rememberGroup(bucket, key, id string) {
+	if t.groupLocations == nil {
+		t.groupLocations = map[string]map[string]string{}
+	}
+	if t.groupLocations[bucket] == nil {
+		t.groupLocations[bucket] = map[string]string{}
+	}
+	t.groupLocations[bucket][key] = id
+}
+func (t *Tx) groupLocation(bucket, key string) string {
+	if e, ok := t.ov.writes[bucket][key]; ok {
+		return e.group
+	}
+	if id, ok := t.groupLocations[bucket][key]; ok {
+		return id
+	}
+	if t.s.hasGroups && groupedDomains[bucket] {
+		t.GetRaw(bucket, key)
+	}
+	return t.groupLocations[bucket][key]
+}
+func (t *Tx) groupFallback(bucket, key string, v []byte) ([]byte, error) {
+	if v != nil || !t.s.hasGroups || !groupedDomains[bucket] {
+		return v, nil
+	}
+	g, err := t.nativeGroups()
+	if err != nil {
+		return nil, err
+	}
+	t.s.backendReads.Add(1)
+	t.breads++
+	found, ok, err := g.GetGrouped(bucket, []byte(key))
+	if err != nil {
+		return nil, err
+	}
+	if ok {
+		t.rememberGroup(bucket, key, found.Group)
+		return found.Value, nil
+	}
+	t.rememberGroup(bucket, key, "")
+	return nil, nil
+}
+func (t *Tx) groupPrefetch(bucket string, want [][]byte, got map[string][]byte) error {
+	if !t.s.hasGroups || !groupedDomains[bucket] {
+		return nil
+	}
+	var missing [][]byte
+	for _, k := range want {
+		if got[string(k)] == nil {
+			missing = append(missing, k)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	g, err := t.nativeGroups()
+	if err != nil {
+		return err
+	}
+	t.s.backendReads.Add(1)
+	t.breads++
+	rows, err := g.GetGroupedMany(bucket, missing)
+	if err != nil {
+		return err
+	}
+	for _, k := range missing {
+		v, found := rows[string(k)]
+		if found {
+			got[string(k)] = v.Value
+			t.rememberGroup(bucket, string(k), v.Group)
+		} else {
+			t.rememberGroup(bucket, string(k), "")
+		}
+	}
+	return nil
+}
+func (t *Tx) RetireCatalogGroup(id string) error {
+	g, err := t.nativeGroups()
+	if err != nil {
+		return err
+	}
+	if err := g.RetireGroup(id); err != nil {
+		return err
+	}
+	t.DiscardReadCache()
+	return nil
+}
+
+// PhysicalGroupDrop drains Store readers/backups before invoking the native
+// transactional physical operation. It never waits for those readers holding
+// the catalog writer. authorize receives the raw transaction, without entering
+// Store's gate recursively; commit callbacks are not permitted here.
+func (s *Store) PhysicalGroupDrop(ctx context.Context, id string, authorize func(*Tx) error) error {
+	if authorize == nil || !catalog.ValidGroup(id) {
+		return ErrIntegrity
+	}
+	finish, err := s.operation()
+	if err != nil {
+		return err
+	}
+	defer finish()
+	release, err := s.payloads.collect(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return s.db.Update(ctx, func(raw catalog.Tx) error {
+		tx := newTx(s, raw)
+		if err := authorize(tx); err != nil {
+			return err
+		}
+		if len(tx.onCommit) > 0 {
+			return errors.New("physical maintenance may not register commit callbacks")
+		}
+		g, err := tx.nativeGroups()
+		if err != nil {
+			return err
+		}
+		if err := g.PhysicalDropGroup(id); err != nil {
+			return err
+		}
+		return tx.flush()
+	})
+}
+func (t *Tx) flushGroups() error {
+	groups := map[string]catalog.Batch{}
+	for bucket, rows := range t.ov.writes {
+		for key, e := range rows {
+			if e.group == "" {
+				continue
+			}
+			b := groups[e.group]
+			if e.deleted {
+				b.DeleteBuckets = append(b.DeleteBuckets, bucket)
+				b.DeleteKeys = append(b.DeleteKeys, []byte(key))
+			} else {
+				b.PutBuckets = append(b.PutBuckets, bucket)
+				b.PutKeys = append(b.PutKeys, []byte(key))
+				b.PutValues = append(b.PutValues, e.value)
+			}
+			groups[e.group] = b
+		}
+	}
+	if len(groups) == 0 {
+		return nil
+	}
+	g, err := t.nativeGroups()
+	if err != nil {
+		return err
+	}
+	ids := make([]string, 0, len(groups))
+	for id := range groups {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		if t.groupCreates[id] {
+			if err := g.CreateGroup(id); err != nil {
+				return err
+			}
+		}
+		if err := g.WriteGroupBatch(id, groups[id]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// scanCommitted merges bounded pages from legacy and native group storage.
+// Legacy exception copies take precedence for an identical key. The safe page
+// frontier prevents one source's next page from being skipped by the other.
+func (t *Tx) scanCommitted(bucket string, o catalog.ScanOptions, fn func([]byte, []byte) error) error {
+	if !t.s.hasGroups || !groupedDomains[bucket] {
+		return t.btx.Scan(bucket, o, fn)
+	}
+	g, err := t.nativeGroups()
+	if err != nil {
+		return err
+	}
+	type row struct {
+		k, v  []byte
+		group string
+	}
+	before := func(a, b []byte) bool {
+		if o.Reverse {
+			return bytes.Compare(a, b) > 0
+		}
+		return bytes.Compare(a, b) < 0
+	}
+	for {
+		var legacy, native []row
+		lf, nf := false, false
+		pageBytes := map[*[]row]int{}
+		collect := func(rows *[]row, full *bool, group string, k, v []byte) error {
+			*rows = append(*rows, row{bytes.Clone(k), bytes.Clone(v), group})
+			pageBytes[rows] += len(k) + len(v)
+			if len(*rows) >= 128 || pageBytes[rows] >= 8<<20 {
+				*full = true
+				return catalog.ErrStop
+			}
+			return nil
+		}
+		if err := t.btx.Scan(bucket, o, func(k, v []byte) error { return collect(&legacy, &lf, "", k, v) }); err != nil {
+			return err
+		}
+		if err := g.ScanGrouped(bucket, o, func(id string, k, v []byte) error { return collect(&native, &nf, id, k, v) }); err != nil {
+			return err
+		}
+		if len(legacy) == 0 && len(native) == 0 {
+			return nil
+		}
+		var frontier []byte
+		if lf {
+			frontier = legacy[len(legacy)-1].k
+		}
+		if nf && (frontier == nil || before(native[len(native)-1].k, frontier)) {
+			frontier = native[len(native)-1].k
+		}
+		i, j := 0, 0
+		var last []byte
+		for i < len(legacy) || j < len(native) {
+			var r row
+			if j == len(native) || i < len(legacy) && before(legacy[i].k, native[j].k) {
+				r = legacy[i]
+				i++
+			} else if i == len(legacy) || before(native[j].k, legacy[i].k) {
+				r = native[j]
+				j++
+			} else {
+				r = legacy[i]
+				i++
+				j++
+			}
+			if frontier != nil && before(frontier, r.k) {
+				break
+			}
+			t.rememberGroup(bucket, string(r.k), r.group)
+			last = r.k
+			if err := fn(r.k, r.v); err != nil {
+				if errors.Is(err, catalog.ErrStop) {
+					return nil
+				}
+				return err
+			}
+		}
+		if !lf && !nf {
+			return nil
+		}
+		if last == nil {
+			return errors.New("group scan made no progress")
+		}
+		o.Start = last
+		o.Exclusive = true
+	}
+}
+
+func (t *Tx) PutLegacyRaw(bucket, key string, data []byte) error {
+	if data == nil {
+		data = []byte{}
+	}
+	return t.write(bucket, key, &entry{value: bytes.Clone(data)})
+}
+func (t *Tx) PutLegacy(bucket, key string, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return t.PutLegacyRaw(bucket, key, b)
+}
