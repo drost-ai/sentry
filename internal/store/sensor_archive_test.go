@@ -192,7 +192,7 @@ func TestSensorCustodyLayoutRefusesSchema12Writer(t *testing.T) {
 	}
 	out, err := exec.Command(probe, path).CombinedOutput()
 	exit, ok := err.(*exec.ExitError)
-	if !ok || exit.ExitCode() != 42 || !strings.Contains(string(out), "schema=12: unsupported catalog schema version 13") {
+	if !ok || exit.ExitCode() != 42 || !strings.Contains(string(out), fmt.Sprintf("schema=12: unsupported catalog schema version %d", SchemaVersion)) {
 		t.Fatalf("predecessor not refused: %s %v", out, err)
 	}
 	reopened := e.open(t, nil)

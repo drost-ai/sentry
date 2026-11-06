@@ -28,6 +28,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/drost-ai/sentry/internal/archive/objstore"
@@ -70,6 +71,8 @@ const (
 
 // Config bounds archival. Zero values take the defaults of the contract.
 type Config struct {
+	// IndexedWork admits common pending work through custody indexes (experimental).
+	IndexedWork        bool
 	Class              string
 	SegmentMaxBytes    int64
 	SegmentMaxRecords  int
@@ -195,6 +198,9 @@ type Custody struct {
 	// PendingKey is the record's entry in the pending index ("" when it
 	// is not awaiting commitment).
 	PendingKey string `json:"pending_key,omitempty"`
+	// Dispatch is empty for legacy jobs, indexed for common work, or retry
+	// for a sparse generic job whose age/due semantics must be retained.
+	Dispatch string `json:"dispatch,omitempty"`
 }
 
 func awaiting(state string) bool {
@@ -225,6 +231,14 @@ func putCustody(tx *store.Tx, c *Custody) error {
 			}
 		}
 		c.PendingKey = want
+	}
+	if c.Dispatch != "" && c.Dispatch != dispatchIndexed && c.Dispatch != dispatchRetry {
+		return fmt.Errorf("%w: unknown archive dispatch representation", store.ErrIntegrity)
+	}
+	if want != "" && c.Dispatch != "" {
+		if err := tx.PutRaw(bucketPending, want, pendingFlags(c)); err != nil {
+			return err
+		}
 	}
 	return tx.Put(bucketCustody, c.EvidenceID, c)
 }
@@ -304,19 +318,22 @@ type ManifestPart struct {
 // Faults are test hooks at the archive's crash windows.
 type Faults struct {
 	AfterSeal, AfterUpload, AfterManifest, BeforeCommit func() error
+	// AfterIndexedScan is a test-only transaction boundary hook.
+	AfterIndexedScan func() error
 }
 
 // Archiver runs archival for one installation.
 type Archiver struct {
-	st     *store.Store
-	cfg    Config
-	writer objstore.Store
-	reader objstore.Store
-	keys   keys.Provider
-	log    *slog.Logger
-	owner  string
-	Faults *Faults
-	wake   chan struct{}
+	st            *store.Store
+	cfg           Config
+	writer        objstore.Store
+	reader        objstore.Store
+	keys          keys.Provider
+	log           *slog.Logger
+	owner         string
+	Faults        *Faults
+	wake          chan struct{}
+	indexedActive atomic.Bool
 }
 
 // New creates the archiver.
@@ -335,10 +352,50 @@ func New(st *store.Store, cfg Config, writer, reader objstore.Store, kp keys.Pro
 	// read them for a whole batch at once (PostgreSQL).
 	st.AddPrefetcher(func(tx *store.Tx, ids []string) {
 		tx.Prefetch(bucketCustody, ids)
-		work.Prefetch(tx, QueueCustody, ids)
-		work.Prefetch(tx, QueueRecords, ids)
+		if !cfg.IndexedWork {
+			work.Prefetch(tx, QueueCustody, ids)
+			work.Prefetch(tx, QueueRecords, ids)
+		}
 	})
-	return &Archiver{st: st, cfg: cfg, writer: writer, reader: reader, keys: kp, log: log, owner: "archiver/" + contract.NewID("wk"), wake: make(chan struct{}, 1)}, nil
+	a := &Archiver{st: st, cfg: cfg, writer: writer, reader: reader, keys: kp, log: log, owner: "archiver/" + contract.NewID("wk"), wake: make(chan struct{}, 1)}
+	active := cfg.IndexedWork
+	if err := st.View(func(tx *store.Tx) error {
+		v := tx.GetRaw(bucketMeta, indexedWorkMarker)
+		if len(v) > 0 {
+			if string(v) != "1" {
+				return store.ErrIntegrity
+			}
+			active = true
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	a.indexedActive.Store(active)
+	if active {
+		if err := st.Update(func(tx *store.Tx) error {
+			if err := tx.Put(bucketMeta, indexedCursorKey, indexedCursor{}); err != nil {
+				return err
+			}
+			if err := tx.PutRaw(bucketMeta, indexedWorkMarker, []byte("1")); err != nil {
+				return err
+			}
+			cur, err := work.Get(tx, QueueIndexedCustody, sweepKey)
+			if err != nil {
+				return err
+			}
+			if cur == nil {
+				return work.Enqueue(tx, QueueIndexedCustody, work.LaneControl, sweepKey, st.Now(), nil)
+			}
+			if len(cur.Payload) > 0 {
+				return work.Enqueue(tx, QueueIndexedCustody, work.LaneControl, sweepKey, cur.DueAt, indexedSweep{})
+			}
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return a, nil
 }
 
 // Config returns the effective configuration.
@@ -358,17 +415,15 @@ func (a *Archiver) Extend(tx *store.Tx, rec *contract.ProducerRecord, evidenceID
 	if found, err := tx.Get(bucketCustody, evidenceID, &Custody{}); err != nil || found {
 		return err
 	}
+	if a.cfg.IndexedWork {
+		c.Dispatch = dispatchIndexed
+	}
 	if err := putCustody(tx, &c); err != nil {
 		return err
 	}
 	obs.Durability.Archive = contract.ArchivePending
 	tx.OnCommit(a.Wake)
-	// The custody item comes due when the record would become overdue;
-	// its commitment completes it first.
-	if err := work.Enqueue(tx, QueueCustody, work.LaneControl, evidenceID, now.Add(a.cfg.OverdueAfter), nil); err != nil {
-		return err
-	}
-	return work.Enqueue(tx, QueueRecords, work.LaneBulk, evidenceID, now, recordItem{Target: rec.Identity.Target, Class: a.cfg.Class, Bytes: size})
+	return a.enqueueInitial(tx, &c)
 }
 
 // ExtendSensor is Extend for sensor records (store.SensorHook): the
@@ -380,15 +435,15 @@ func (a *Archiver) ExtendSensor(tx *store.Tx, rec *contract.SensorRecord, eviden
 	if found, err := tx.Get(bucketCustody, evidenceID, &Custody{}); err != nil || found {
 		return err
 	}
+	if a.cfg.IndexedWork {
+		c.Dispatch = dispatchIndexed
+	}
 	if err := putCustody(tx, &c); err != nil {
 		return err
 	}
 	obs.Durability.Archive = contract.ArchivePending
 	tx.OnCommit(a.Wake)
-	if err := work.Enqueue(tx, QueueCustody, work.LaneControl, evidenceID, now.Add(a.cfg.OverdueAfter), nil); err != nil {
-		return err
-	}
-	return work.Enqueue(tx, QueueRecords, work.LaneBulk, evidenceID, now, recordItem{Target: rec.Identity.Target, Class: a.cfg.Class})
+	return a.enqueueInitial(tx, &c)
 }
 
 type recordItem struct {
@@ -411,6 +466,9 @@ func GetCustody(tx *store.Tx, evidenceID string) (*Custody, error) {
 	found, err := tx.Get(bucketCustody, evidenceID, &c)
 	if err != nil || !found {
 		return nil, err
+	}
+	if c.Dispatch != "" && c.Dispatch != dispatchIndexed && c.Dispatch != dispatchRetry {
+		return nil, fmt.Errorf("%w: unknown archive dispatch", store.ErrIntegrity)
 	}
 	return &c, nil
 }
@@ -505,7 +563,13 @@ func (a *Archiver) Step(ctx context.Context, lease work.Lease) error {
 			break
 		}
 	}
-	return a.sealDue(ctx, lease)
+	if err := a.sealDue(ctx, lease); err != nil {
+		return err
+	}
+	if a.indexedActive.Load() {
+		return a.sealIndexedDue(ctx, lease)
+	}
+	return nil
 }
 
 // sealDue groups due queued records by target and class and creates a
@@ -1032,6 +1096,9 @@ func (a *Archiver) conflict(lease work.Lease, seg *Segment, why string) error {
 				continue
 			}
 			c.SegmentID = ""
+			if c.Dispatch != "" {
+				c.Dispatch = dispatchRetry
+			}
 			if err := putCustody(tx, c); err != nil {
 				return err
 			}
@@ -1208,6 +1275,9 @@ func (a *Archiver) commit(ctx context.Context, lease work.Lease, seg *Segment) e
 				continue
 			}
 			c.SegmentID = ""
+			if c.Dispatch != "" {
+				c.Dispatch = dispatchRetry
+			}
 			if err := putCustody(tx, c); err != nil {
 				return err
 			}
@@ -1384,10 +1454,11 @@ func Overview(tx *store.Tx, now time.Time, limit int) (Stats, error) {
 	var st Stats
 	err := tx.ForEach(bucketPending, "", "", func(key string, _ []byte) error {
 		if st.Pending == 0 {
-			var ns int64
-			if _, err := fmt.Sscanf(key[:16], "%016x", &ns); err == nil {
-				st.OldestPending = max(0, now.Sub(time.Unix(0, ns)))
+			queued, err := pendingTime(key)
+			if err != nil {
+				return err
 			}
+			st.OldestPending = max(0, now.Sub(queued))
 		}
 		if st.Pending++; st.Pending >= limit {
 			return store.ErrStop

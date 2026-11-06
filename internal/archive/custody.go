@@ -1,6 +1,7 @@
 package archive
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -163,10 +164,16 @@ func (a *Archiver) Reconcile(ctx context.Context, lease work.Lease, it work.Item
 func (a *Archiver) requeue(tx *store.Tx, c *Custody, transition, reason string) error {
 	now := a.st.Now()
 	c.SegmentID, c.VersionID, c.CommittedAt, c.QueuedAt = "", "", nil, now
+	if c.Dispatch != "" {
+		c.Dispatch = dispatchIndexed
+	}
 	if err := AppendRevision(tx, c, contract.ArchivePending, transition, "", reason); err != nil {
 		return err
 	}
 	tx.OnCommit(a.Wake)
+	if c.Dispatch == dispatchIndexed {
+		return a.enqueueInitial(tx, c)
+	}
 	return work.Enqueue(tx, QueueRecords, work.LaneBulk, c.EvidenceID, now, recordItem{Target: c.Target, Class: c.Class, Bytes: c.Bytes})
 }
 
@@ -275,6 +282,9 @@ func (a *Archiver) Evict(_ context.Context, lease work.Lease, it work.Item) erro
 // evictor as work runners.
 func (a *Archiver) Runners() []*work.Runner {
 	out := []*work.Runner{{Store: a.st, Name: ReconcilerLease, Owner: "reconciler/" + contract.NewID("wk"), Queue: QueueCustody, Handle: a.Reconcile, Log: a.log}}
+	if a.indexedActive.Load() {
+		out = append(out, &work.Runner{Store: a.st, Name: IndexedCustodyLease, Owner: "indexed-custody/" + contract.NewID("wk"), Queue: QueueIndexedCustody, Handle: a.reconcileIndexed, Log: a.log})
+	}
 	if a.cfg.EvictLocalAfter > 0 {
 		out = append(out, &work.Runner{Store: a.st, Name: EvictorLease, Owner: "evictor/" + contract.NewID("wk"), Queue: QueueEvict, Handle: a.Evict, Log: a.log})
 	}
@@ -353,6 +363,17 @@ func ValidateIndexes(tx *store.Tx, limit int) ([]store.Problem, error) {
 		var c Custody
 		if err := json.Unmarshal(raw, &c); err != nil {
 			return add(store.Problem{Check: "custody", Subject: id, Detail: "undecodable custody row", Repair: "restore it from the source catalog"})
+		}
+		if c.Dispatch != "" && c.Dispatch != dispatchIndexed && c.Dispatch != dispatchRetry {
+			return add(store.Problem{Check: "custody_dispatch", Subject: id, Detail: "unknown dispatch representation", Repair: "restore the custody row"})
+		}
+		if awaiting(c.State) && c.Dispatch != "" {
+			if !bytes.Equal(tx.GetRaw(bucketPending, c.PendingKey), pendingFlags(&c)) {
+				return add(store.Problem{Check: "custody_dispatch", Subject: id, Detail: "pending dispatch flags disagree with custody", Repair: "rebuild the pending entry from custody"})
+			}
+			if string(tx.GetRaw(bucketMeta, indexedWorkMarker)) != "1" {
+				return add(store.Problem{Check: "custody_dispatch", Subject: id, Detail: "indexed work without its feature marker", Repair: "restore the indexed-work marker"})
+			}
 		}
 		if c.State == contract.ArchiveCommitted {
 			seg, err := GetSegment(tx, c.SegmentID)

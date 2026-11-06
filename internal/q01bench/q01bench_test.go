@@ -76,15 +76,16 @@ type phases struct {
 //	SENTRY_Q01_POST_READ   the bound in seconds on reading the journal
 //	                       back after the drain (default 300)
 type config struct {
-	BucketAudit      bool          `json:"bucket_write_audit"`
-	ArchiveMode      string        `json:"archive_mode"`
-	DatasetGiB       int           `json:"dataset_cap_gib"`
-	Metadata         bool          `json:"metadata_lifecycle"`
-	StreamAccounting bool          `json:"stream_accounting"`
-	AccountingPollMS int           `json:"accounting_poll_ms"`
-	Timeline         time.Duration `json:"maintenance_sample_interval_ns,omitempty"`
-	Load             load
-	Phases           phases
+	IndexedArchiveWork bool          `json:"indexed_archive_work"`
+	BucketAudit        bool          `json:"bucket_write_audit"`
+	ArchiveMode        string        `json:"archive_mode"`
+	DatasetGiB         int           `json:"dataset_cap_gib"`
+	Metadata           bool          `json:"metadata_lifecycle"`
+	StreamAccounting   bool          `json:"stream_accounting"`
+	AccountingPollMS   int           `json:"accounting_poll_ms"`
+	Timeline           time.Duration `json:"maintenance_sample_interval_ns,omitempty"`
+	Load               load
+	Phases             phases
 }
 
 func loadConfig() (config, error) {
@@ -102,6 +103,13 @@ func loadConfig() (config, error) {
 	if c.BucketAudit && os.Getenv("SENTRY_Q01_DIAG") == "0" {
 		return c, fmt.Errorf("bucket write audit requires diagnostics")
 	}
+	switch os.Getenv("SENTRY_Q01_INDEXED_ARCHIVE_WORK") {
+	case "", "0":
+	case "1":
+		c.IndexedArchiveWork = true
+	default:
+		return c, fmt.Errorf("SENTRY_Q01_INDEXED_ARCHIVE_WORK must be 0 or1")
+	}
 	c.ArchiveMode = os.Getenv("SENTRY_TEST_ARCHIVE")
 	switch c.ArchiveMode {
 	case "", "none":
@@ -109,6 +117,9 @@ func loadConfig() (config, error) {
 	case "local", "s3":
 	default:
 		return c, fmt.Errorf("SENTRY_TEST_ARCHIVE must be none, local, or s3 (the test-only fixture)")
+	}
+	if c.IndexedArchiveWork && c.ArchiveMode == "none" {
+		return c, fmt.Errorf("indexed archive work requires an archive")
 	}
 	ints := []struct {
 		name     string

@@ -648,6 +648,15 @@ func (e *Env) setupArchive(secrets string) {
 	default:
 		e.T.Fatalf("unknown archive %q", kind)
 	}
+	// Qualification can exercise every archive-enabled platform fixture in
+	// indexed mode. Explicit per-test tuning remains authoritative.
+	switch os.Getenv("SENTRY_TEST_INDEXED_ARCHIVE_WORK") {
+	case "", "0":
+	case "1":
+		a.ExperimentalIndexedWork = true
+	default:
+		e.T.Fatal("SENTRY_TEST_INDEXED_ARCHIVE_WORK must be 0 or1")
+	}
 	if e.Opts.ArchiveTune != nil {
 		e.Opts.ArchiveTune(a)
 	}

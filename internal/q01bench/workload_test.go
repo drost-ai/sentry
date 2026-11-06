@@ -30,6 +30,7 @@ import (
 	"github.com/drost-ai/sentry/internal/catalog/writerdiag"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/pgtest"
+	"github.com/drost-ai/sentry/internal/platform"
 	"github.com/drost-ai/sentry/internal/retention"
 	"github.com/drost-ai/sentry/internal/store"
 	"github.com/drost-ai/sentry/internal/testenv"
@@ -200,6 +201,7 @@ func newBench(t *testing.T, out string, cfg config) *bench {
 	t.Cleanup(func() { writerdiag.Enable(false) })
 	acks := &ackObserver{}
 	opts := testenv.Options{Archive: cfg.ArchiveMode, PlatformTransport: ackTransport{base: &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 8, IdleConnTimeout: 90 * time.Second, ResponseHeaderTimeout: 60 * time.Second}, observer: acks}}
+	opts.ArchiveTune = func(a *platform.ArchiveConfig) { a.ExperimentalIndexedWork = cfg.IndexedArchiveWork }
 	if cfg.Metadata {
 		metadata := retention.MetadataConfig{Journal: store.JournalLimits{RetainSeconds: 600, HardCapBytes: 1 << 30, ControlReserveBytes: 8 << 20, ConsumerLagDegradedSeconds: 2, GapAlertSeconds: 86400}}
 		metadata.Outcomes.LookupSeconds = 60

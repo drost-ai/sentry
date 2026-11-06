@@ -23,11 +23,12 @@ import (
 // encrypted segments (docs/e03-custody-contract.md section 8). Absent, the
 // platform has no archive and records stay local_only.
 type ArchiveConfig struct {
-	Adapter string            `json:"adapter"` // local | s3
-	Class   string            `json:"class,omitempty"`
-	Local   *LocalArchive     `json:"local,omitempty"`
-	S3      *S3Archive        `json:"s3,omitempty"`
-	Keys    ArchiveKeysConfig `json:"keys"`
+	ExperimentalIndexedWork bool              `json:"experimental_indexed_work,omitempty"`
+	Adapter                 string            `json:"adapter"` // local | s3
+	Class                   string            `json:"class,omitempty"`
+	Local                   *LocalArchive     `json:"local,omitempty"`
+	S3                      *S3Archive        `json:"s3,omitempty"`
+	Keys                    ArchiveKeysConfig `json:"keys"`
 	// PreservationKeys (optional) is the separate key provider preserved
 	// copies are wrapped by (never the routine one); preservation is
 	// unavailable without it.
@@ -297,7 +298,7 @@ func (p *Platform) openArchive(cfg *Config, logger *slog.Logger) (*ArchiveRuntim
 		ttl = *a.Keys.CacheTTLSeconds
 	}
 	rt.Cache = keys.NewCache(rt.Keys, entries, time.Duration(ttl)*time.Second)
-	acfg := archive.Config{Class: a.Class, SegmentMaxBytes: a.SegmentMaxBytes, SegmentMaxRecords: a.SegmentMaxRecords, SegmentMaxAge: time.Duration(a.SegmentMaxAgeSeconds) * time.Second,
+	acfg := archive.Config{IndexedWork: a.ExperimentalIndexedWork, Class: a.Class, SegmentMaxBytes: a.SegmentMaxBytes, SegmentMaxRecords: a.SegmentMaxRecords, SegmentMaxAge: time.Duration(a.SegmentMaxAgeSeconds) * time.Second,
 		MultipartThreshold: a.MultipartThreshold, OverdueAfter: time.Duration(a.OverdueAfterSeconds) * time.Second, StagingDir: filepath.Join(cfg.Path(cfg.StateDir), "archive-staging"),
 		EvictLocalAfter: time.Duration(a.EvictLocalAfterSeconds) * time.Second, LostRecheck: time.Duration(a.LostRecheckSeconds) * time.Second, Trace: trace}
 	rt.Archiver, err = archive.New(p.Store, acfg, rt.Writer, rt.Reader, rt.Cache, logger)
