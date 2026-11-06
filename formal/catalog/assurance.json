@@ -1,7 +1,7 @@
 {
   "format": "drost.sentry.catalog-assurance.v1",
   "baseline": "1a55639",
-  "status": "twelve scoped safety-model proofs and four pure packing laws checked; general implementation/provider obligations remain explicit",
+  "status": "twelve scoped safety-model proofs and four pure packing laws previously checked; indexed routing additionally finite-model checked; general implementation/provider obligations remain explicit",
   "model_checked": false,
   "inductive_safety_proved": false,
   "implementation_formally_refined": false,
@@ -12,10 +12,12 @@
     "O-JOURNAL": "abstract positions/floors proved; three-lane journal stress and grouped receipt tests pass, including aborted transactions",
     "O-EXTERNAL": "local body adoption and process-directory ownership fixed in 6459ccb; default full PostgreSQL/race checks and old-writer refusal pass; remote scope separate",
     "O-EXT-RESTORE": "conditional model/proof checked with unquiesced/missing-version counterexamples; production remote restore must enforce quiescence or isolate verified copies; open under SC-17/provider qualification",
-    "O-ROUTING": "142 existing syntactic transaction entry points plus 5 isolated lifecycle-prototype and 15 isolated publication/lifetime/collection entries (162 total); prototype-only classification is not production routing",
+    "O-ROUTING": "165 syntactic transaction sites including three production indexed startup/discovery/control entries; candidate-lane classification is not implemented routing proof",
     "O-FAIRNESS": "finite abstract detection progress checked under explicit fairness; runtime and retention progress pending",
     "O-AUTH": "current action/preservation/source semantics exercised by existing suites; mutable authority and request-admission lifetime are not formally modeled",
-    "O-LOCAL-DIRECTORIES": "Implemented explicit owner-file/ancestor/new key/upload/rename barriers and recovery confirmation, with ten negative controls, frozen full normal and affected PostgreSQL race suites passing. Bounded cache stores only confirmed immutable versions. Hardware/filesystem power-loss qualification remains open; no general OS refinement claim."
+    "O-LOCAL-DIRECTORIES": "Implemented explicit owner-file/ancestor/new key/upload/rename barriers and recovery confirmation, with ten negative controls, frozen full normal and affected PostgreSQL race suites passing. Bounded cache stores only confirmed immutable versions. Hardware/filesystem power-loss qualification remains open; no general OS refinement claim.",
+    "O-INDEXED-DISCOVERY": "Experimental schema14 indexed dispatch committed 7a3fe0d1ed46381b4c6591898289241913ee4ac3. Full normal 69 test packages and seven affected indexed PostgreSQL/three-writer race packages pass; seven unsafe code variants fail intended assertions on both catalogs. Final finite model16checks/8,435,610 distinct positive states; model-derived rewind failure reproduced and corrected in Go. Actual schema13 refusal/upgrade and mixed backup/restore covered. Default remains off; capacity unmeasured, no unbounded or implementation refinement theorem.",
+    "O-TOOL-REPLAY": "Pinned TLC1.7.4 downloaded and verified. Current TLAPS prerelease URL differs from pinned hash; refused. Pinned immutable asset706074158 returns404. Lock unchanged, no mismatching proof binary executed. Prior861 discharged obligations remain historical checked evidence; no new TLAPS theorem or current full proof replay is claimed."
   },
   "components": {
     "catalog_core": {
@@ -269,6 +271,44 @@
       "witnesses": 3,
       "scope": "local synchronous I/O, durable operation pins, current collection authorization, exact immutable versions, failed pin cleanup, local process death and quiesced history fences; object-store durability assumed",
       "limits": "not a whole-program/batch refinement, filesystem/power-loss proof, full backup-rollback proof, provider-cancellation guarantee, metadata bound or capacity/deadline guarantee"
+    },
+    "indexed_archive_work": {
+      "model": "IndexedWork.tla",
+      "model_checked": true,
+      "proof_checked": false,
+      "finite_checks": [
+        {
+          "routing_entries": 2,
+          "roles": 2,
+          "page_size": 1,
+          "distinct_states": 8435610
+        }
+      ],
+      "unsafe_variants": 11,
+      "reachability_witnesses": 4,
+      "scope": "Atomic SERIALIZABLE catalogue transitions, current custody/record input, backward queue-time insertion, deferred discovery, sparse retries and sticky admission disable. No unbounded theorem, general liveness/deadline proof or Go/SQL/OS refinement. The three-entry configuration is not checked; no cutoff theorem is claimed.",
+      "models_sha256": {
+        "IndexedFault_cross_scope.cfg": "7b43e931af2bddb17c422535383e52af8e2c76f40a32bdb5403e18a11cb9c609",
+        "IndexedFault_defer.cfg": "a73b2437c3b5e873e5c01708c76736ba32a9dcf5e0c9775dd8aa71eb1d7785d5",
+        "IndexedFault_defer_advances.cfg": "74c23a30b16625e87b2059aeaa7f655afd28fd03126bd8ceb6f38f9bbfffef7e",
+        "IndexedFault_disable.cfg": "d796bbbc61fd179d65869299d19c6e93bd86b0ea3a0f006b10ed7194f093b6c4",
+        "IndexedFault_early_drop.cfg": "7e9fd575977dbaadf9cbe8d22fbb78ac472ac4c9216f8e8c6f1e169207fbd4c9",
+        "IndexedFault_owner.cfg": "550819b359408b065b4adf67058d9a09263b065d77f3dd83d39307953712fb9f",
+        "IndexedFault_retired.cfg": "cf91305d3299dc19d5cada75bc53ee7ea628ca9ca5bbc263d5b209faf25d6566",
+        "IndexedFault_retry_age.cfg": "8717213f9ccd5897133b97c9a66d8e1ef04d336695d5bbae7b045035ad038321",
+        "IndexedFault_rewind.cfg": "ba456a1238fe77306fe8b6044bea29048a02f0aa374a9ee523aaf0bb8f9a30d9",
+        "IndexedFault_split_cursor.cfg": "afdfed9dd97004433f48419b93fc2542365236fca5425e8ca1f133fff2df2765",
+        "IndexedFault_timer_loss.cfg": "8b7f2d5bfe9b8146d22b6a4f08d83fbb67ff4fb1d312435045f941174f3bc672",
+        "IndexedSmall.cfg": "b7d36b110cc588ded64789f6a9bf64f058ca45b6916096a6a747007f0f7402a5",
+        "IndexedThree.cfg": "51aa11f0d32f8d7bf109379749042b58ff09d2d101decb7cd804eef99c3924cc",
+        "IndexedWitnessCommitted.cfg": "0e1c35be2a6c1ac9891360be28cf92cd54c4cc6b55e358cb5f3a6612fc2edce3",
+        "IndexedWitnessDisabledDrain.cfg": "e2311a7957136d66e32bd1f5ed8b4610da5838d9e3664aa977448550ed564d8e",
+        "IndexedWitnessRewind.cfg": "2d2530d6e1bd8e7fc6c92275d76607003efe2ff7fee19a1550660e748d79b3ab",
+        "IndexedWitnessSparseRecovery.cfg": "20007e88828a25db590efba01ec3330f25d8e3f7f73f759b6dd054aaab593a97",
+        "IndexedWork.tla": "9f7c7a8abf198da2dde078f6c9bdfa4d677ccac3fc0220027695d6781663fa00"
+      },
+      "tool_lock_sha256": "63f9ebe7e6bc743977c93ef8ce400ab455e76953c1c581d54352ea118d956d29",
+      "implementation_checks": "docs/qualification/concurrency-runs/indexed-work-checks.json"
     }
   },
   "evidence": "runs/cohort-phases/results.json",

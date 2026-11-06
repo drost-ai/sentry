@@ -47,4 +47,10 @@ class VerificationVerdicts(unittest.TestCase):
    check.require_checks("SPECIFICATION CollectionSpec\nINVARIANT TypeOK", "PhysicalCollection", "model", None)
   check.require_checks("SPECIFICATION CollectionSpec\nINVARIANTS CollectionInvariant CollectionSafety", "PhysicalCollection", "model", None)
 
+class IndexedConfigurationGate(unittest.TestCase):
+ def test_requires_discovery_safety_not_only_typing(self):
+  with self.assertRaises(ValueError):
+   check.require_checks("SPECIFICATION IndexedSpec\nINVARIANT TypeOK", "IndexedWork", "model", None)
+  check.require_checks("SPECIFICATION IndexedSpec\nINVARIANTS IndexedInvariant IndexedSafety", "IndexedWork", "model", None)
+
 if __name__=="__main__":unittest.main()
