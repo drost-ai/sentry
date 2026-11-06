@@ -1,6 +1,6 @@
 # Production shared-byte integration contract
 
-Status: implementation boundary selected; not implemented or capacity-qualified.
+Status: experimental runtime `982e2d6` qualified for the recorded correctness scope; capacity comparison pending. Admission is off by default.
 Owner: Codex. This continues ADR-CAP-01 and the isolated prepared-publication and
 physical-collection work. Indexed scheduling is an independent measured step.
 
@@ -144,3 +144,36 @@ and sustained performance remain unfinished. The feature is disabled by default.
 
 The new model and its 71-obligation theorem are recorded in the formal ledger;
 its assumptions do not automatically qualify the evolving Go implementation.
+
+
+## Qualified experimental path at 982e2d6
+
+The implementation now covers sensor, HTTP and stream envelopes plus small body
+payloads. Large body files keep their existing streaming path. Existing SSB1
+ciphertexts are packed into DSA1 without dropping or rewriting raw information.
+File kind and current owner bindings separate envelopes from staged/committed
+body references. Publication and replay still use current catalog authority.
+
+Physical collection rechecks every current reference, copies live ciphertexts
+outside the writer, atomically rebinds unchanged evidence and records deletion
+intent, then drains old catalog readers before unlink/directory barriers.
+Backup snapshots and current readers postpone deletion; old files are not kept
+forever merely because another member remains live. The cache holds at most 64
+borrowed immutable authenticated indexes and closes descriptors before unlink.
+A membership revision prevents an older no-garbage inspection from consuming a
+coalesced expiry hint. Committed status reports publication, relocation, pending
+deletion and physical unlink separately from logical expiry. Unacknowledged
+preparations/orphans, database/WAL, backups and remote versions remain distinct
+physical accounting, not implied erased by those counters.
+
+Full normal and eight-package PostgreSQL/three-writer race checks pass. Actual
+schema 14 writer refusal, public HTTP/sensor preservation on shared storage,
+real hold/physical-compaction and mixed backup/restore tests pass. Three unsafe
+variants fail intended assertions on both catalogs; shared-reference metadata
+fuzzing ran 60 s / about 2 million cases without crashes or content mismatch.
+[Exact qualification and limits](qualification/concurrency-runs/shared-payloads-checks.json).
+
+This does not establish a capacity tier or a whole-catalog history bound. The
+same-source off/on Linux screen is next. Repeated/control, sustained fresh/aged,
+protected-growth and physical footprint evidence, actual pending14 creation and
+upgrade, whole consumer/lifetime audit and provider qualification remain open.

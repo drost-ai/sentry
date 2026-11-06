@@ -43,7 +43,7 @@ func classify(path, method string) (string, string) {
 		return "exclusive_lifecycle", "exclusive_startup_or_offline"
 	case path == "internal/store/group.go" || path == "internal/store/store.go":
 		return "transaction_dispatch", "dispatch"
-	case strings.Contains(path, "/retention/") || strings.Contains(path, "/archive/") || path == "internal/store/cold.go" || path == "internal/store/layout.go":
+	case strings.Contains(path, "/retention/") || strings.Contains(path, "/archive/") || path == "internal/store/cold.go" || path == "internal/store/layout.go" || path == "internal/store/shared_gc.go":
 		return "maintenance_and_external_custody", "retention"
 	case path == "internal/store/evidence.go" || path == "internal/store/sensor.go" || path == "internal/store/stage.go" || path == "internal/store/replay.go":
 		return "ingest_identity_and_replay", "ingest"
