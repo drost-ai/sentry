@@ -87,7 +87,7 @@ func (t *Tx) RecordTombstone(evidenceID string) (*Tombstone, error) {
 func (t *Tx) PrefetchExpiry(evidenceIDs []string, derived bool) {
 	t.Prefetch(bucketRecords, evidenceIDs)
 	t.Prefetch(bucketObservations, evidenceIDs)
-	t.Prefetch(bucketSensorObs, evidenceIDs)
+	t.PrefetchSensorObservations(evidenceIDs)
 	if derived {
 		return
 	}

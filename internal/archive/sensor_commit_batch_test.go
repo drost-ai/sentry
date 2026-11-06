@@ -1,6 +1,7 @@
 package archive_test
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 	"testing"
@@ -56,6 +57,15 @@ func TestSensorArchiveCommitBatchesReadsAndPublishesEveryRecord(t *testing.T) {
 	var traces []archive.SegmentTrace
 	e = newEnv(t, "local", archive.Config{SegmentMaxAge: time.Second, Trace: func(tr archive.SegmentTrace) { reads = e.st.BackendReads() - before; traces = append(traces, tr) }})
 	ids := sensorArchiveRecords(t, e, 600)
+	projectionBefore := map[string][]byte{}
+	if err := e.st.View(func(tx *store.Tx) error {
+		for _, id := range ids {
+			projectionBefore[id] = append([]byte(nil), tx.GetRaw("sensor_observations", id)...)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	for i := 0; i < 3; i++ {
 		e.commit(fmt.Sprintf("/mixed/%d", i), []byte("HTTP body"))
 	}
@@ -70,6 +80,16 @@ func TestSensorArchiveCommitBatchesReadsAndPublishesEveryRecord(t *testing.T) {
 	t.Logf("603 mixed records, %d commit backend reads", reads)
 	if e.dsn != "" && reads > 100 {
 		t.Fatalf("sensor archive commit still reads per record: %d", reads)
+	}
+	if err := e.st.View(func(tx *store.Tx) error {
+		for _, id := range ids {
+			if !bytes.Equal(projectionBefore[id], tx.GetRaw("sensor_observations", id)) {
+				return fmt.Errorf("archive rewrote projection %s", id)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 	for _, id := range ids {
 		c := e.custody(id)

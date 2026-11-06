@@ -789,7 +789,7 @@ func (t *Tx) SetArchiveState(evidenceID, state string) error {
 		return err
 	}
 	if !found {
-		return t.SetSensorArchiveState(evidenceID, state)
+		return t.reflectSensorArchiveState(evidenceID, state)
 	}
 	obs.Durability.Archive = state
 	return t.Put(bucketObservations, evidenceID, obs)

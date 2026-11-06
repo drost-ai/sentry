@@ -92,8 +92,8 @@ func (t *Tx) IndividualTerminalRecord(id string) (MetadataRecord, []byte, bool, 
 // count. Retention must validate and consume its exact individual outcomes in
 // this same transaction and publish matching aliases/indexes before commit.
 func (t *Tx) PublishLifecycleCohort(source lifecyclecohort.Source, members []lifecyclecohort.Member) (LifecycleImage, error) {
-	if string(t.GetRaw(bucketMeta, "schema_version")) != "12" {
-		return LifecycleImage{}, errors.New("lifecycle publication requires the schema-12 writer fence")
+	if string(t.GetRaw(bucketMeta, "schema_version")) != fmt.Sprint(SchemaVersion) {
+		return LifecycleImage{}, errors.New("lifecycle publication requires the current writer fence")
 	}
 	if source.Installation != t.s.inst {
 		return LifecycleImage{}, ErrIntegrity

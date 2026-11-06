@@ -61,3 +61,7 @@ func APICodeForTest(err error) string { return apiCode(err) }
 func InstallRecordCohortForTest(t *testing.T, s *Store, ids []string) (string, []byte, map[string][]byte) {
 	return installRecordCohort(t, s, ids)
 }
+
+func CommitLinkedSensorForTest(t *testing.T, s *Store, seq uint64) string {
+	return linkedSensor(t, s, seq)
+}

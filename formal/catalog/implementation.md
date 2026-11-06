@@ -444,3 +444,32 @@ agent coverage test failure and its test-only synchronization correction are
 retained in the qualification record. No storage-format change or capacity win
 is claimed; the next integration boundary is durable shared-byte storage using
 the caller's existing store transaction, source settlement and snapshot leases.
+
+
+## Sensor archive-state normalization (schema 13)
+
+The consumer audit selected a duplicated mutable field: archive transitions
+rewrote the full sensor projection solely for Durability.Archive. New archived
+sensor rows now declare a custody link. Store.SensorObservation resolves only
+that public field from the same transaction's authoritative custody row;
+immutable projection bytes do not change on archival transitions. Legacy rows,
+unarchived data and explicit setters retain their existing behavior. Missing,
+foreign or invalid declared custody fails closed. Public shape, journal events,
+raw capture and source/permission checks are unchanged. Older writers refuse
+schema 13; no startup-wide projection rewrite is needed.
+
+Queries prefetch bounded projection/custody batches and retain cursor/filter
+semantics. Unlinked records retain the original detector read budget. Derived
+index cleanup uses stored immutable facts after custody deletion; it does not
+need assurance from a public-view reader during teardown. Backup/restore and an
+actual schema-12 predecessor check pass. Existing late-corruption segment
+atomicity assertions are preserved. A real 603-record archive commit uses 18
+backend reads, and all 600 sensor projection values remain byte-identical.
+
+The full normal suite passed before the final conditional-prefetch correction;
+affected PG3 race packages all passed except that original read-budget assertion.
+The final store/detect/API race and static checks pass after the correction, plus
+three focused repetitions. The initial failures and five causal negative controls
+are retained. This is a data-refinement integration result, not a new formal
+whole-program theorem or a measured capacity gain. Include added custody lookup
+and normalization costs in the matched workload comparison.

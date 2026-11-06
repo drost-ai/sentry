@@ -82,7 +82,8 @@ const (
 // Version 10 fences writers that cannot retire direct receipt references.
 // Version 11 fences writers that cannot resolve lifecycle-cohort record rows.
 // Version 12 fences writers that do not understand per-phase cohort compaction.
-const SchemaVersion = 12
+// Version13 supports sensor archive-state links to authoritative custody.
+const SchemaVersion = 13
 
 // Options configure Open.
 type Options struct {
@@ -341,6 +342,8 @@ func (s *Store) initMeta() error {
 			s.recovery.UpgradedFrom = 10
 		case string(v) == "11":
 			s.recovery.UpgradedFrom = 11
+		case string(v) == "12":
+			s.recovery.UpgradedFrom = 12
 		case string(v) == fmt.Sprint(SchemaVersion):
 		default:
 			return fmt.Errorf("unsupported catalog schema version %s", v)

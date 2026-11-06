@@ -399,7 +399,7 @@ func (t *Tx) commitSensorRecord(b ProducerBinding, rec *contract.SensorRecord, h
 			return receipt, err
 		}
 	}
-	if err := t.Put(bucketSensorObs, p.evidenceID, obs); err != nil {
+	if err := t.putSensorObservation(obs); err != nil {
 		return receipt, err
 	}
 	target, tk := rec.Identity.Target, TimeKey(rec.Times.ObservedAt)
@@ -468,9 +468,22 @@ func sensorIndexKeys(rec *contract.SensorRecord, tk, evidenceID string) []string
 
 // SensorObservation returns a stored sensor projection.
 func (t *Tx) SensorObservation(evidenceID string) (contract.SensorObservation, bool, error) {
-	var obs contract.SensorObservation
-	found, err := t.Get(bucketSensorObs, evidenceID, &obs)
-	return obs, found, err
+	var stored storedSensorObservation
+	found, err := t.Get(bucketSensorObs, evidenceID, &stored)
+	if err != nil || !found {
+		return stored.SensorObservation, found, err
+	}
+	if stored.ArchiveFromCustody {
+		state, found, err := t.sensorArchiveState(evidenceID, stored.Target)
+		if err != nil {
+			return contract.SensorObservation{}, false, err
+		}
+		if !found {
+			return contract.SensorObservation{}, false, fmt.Errorf("%w: linked sensor custody is missing", ErrIntegrity)
+		}
+		stored.Durability.Archive = state
+	}
+	return stored.SensorObservation, true, nil
 }
 
 // PrefetchDetection reads the rows detection loads for a batch of journal
@@ -478,7 +491,7 @@ func (t *Tx) SensorObservation(evidenceID string) (contract.SensorObservation, b
 // (Prefetch): the sensor records' projections and the producer records'
 // catalog rows.
 func (t *Tx) PrefetchDetection(sensorIDs, recordIDs []string) {
-	t.Prefetch(bucketSensorObs, sensorIDs)
+	t.PrefetchSensorObservations(sensorIDs)
 	// Even a sensor kind with no rule needs its tombstone checked for the
 	// existing input-gap behavior. Fetch those small metadata rows together;
 	// log/flow-heavy batches otherwise issue one extra query per ignored record.
@@ -605,13 +618,58 @@ func (s *Store) QuerySensorObservations(q SensorScan) (out []contract.SensorObse
 			}
 			return pageEnd(&next, k, prefix, scanned, q.ScanLimit)
 		}
+		type item struct {
+			k string
+			v []byte
+		}
+		var batch []item
+		ended := false
+		flush := func() error {
+			if len(batch) == 0 {
+				return nil
+			}
+			rows := batch
+			batch = nil
+			tx.DiscardReadCache()
+			ids := make([]string, 0, len(rows))
+			for _, row := range rows {
+				ids = append(ids, row.k[strings.LastIndexByte(row.k, 0)+1:])
+			}
+			tx.PrefetchSensorObservations(ids)
+			for _, row := range rows {
+				if err := visit(row.k, row.v); err != nil {
+					if errors.Is(err, ErrStop) {
+						ended = true
+					}
+					return err
+				}
+			}
+			return nil
+		}
+		collect := func(k string, v []byte) error {
+			batch = append(batch, item{k, append([]byte(nil), v...)})
+			if len(batch) == 128 {
+				return flush()
+			}
+			return nil
+		}
+		var scanErr error
 		if q.After != "" {
-			return tx.ForEach(bucket, prefix, start, visit)
+			scanErr = tx.ForEach(bucket, prefix, start, collect)
+		} else if start != "" {
+			scanErr = tx.forEachFrom(bucket, prefix, start, collect)
+		} else {
+			scanErr = tx.ForEach(bucket, prefix, "", collect)
 		}
-		if start != "" {
-			return tx.forEachFrom(bucket, prefix, start, visit)
+		if scanErr != nil && !errors.Is(scanErr, ErrStop) {
+			return scanErr
 		}
-		return tx.ForEach(bucket, prefix, "", visit)
+		if !ended {
+			if err := flush(); err != nil && !errors.Is(err, ErrStop) {
+				return err
+			}
+		}
+		return nil
 	})
 	return out, next, scanned, err
 }
@@ -627,7 +685,8 @@ func pageEnd(next *string, k, prefix string, scanned, limit int) error {
 
 // expireSensorDerived removes a sensor record's projection and indexes.
 func (t *Tx) expireSensorDerived(entry recordEntry) error {
-	obs, found, err := t.SensorObservation(entry.EvidenceID)
+	var obs contract.SensorObservation
+	found, err := t.Get(bucketSensorObs, entry.EvidenceID, &obs)
 	if err != nil || !found {
 		return err
 	}
@@ -683,9 +742,15 @@ func (t *Tx) validateSensorIndexes(add func(Problem) error) error {
 		return err
 	}
 	return t.ForEach(bucketSensorObs, "", "", func(id string, raw []byte) error {
-		var obs contract.SensorObservation
-		if err := json.Unmarshal(raw, &obs); err != nil {
+		var stored storedSensorObservation
+		if err := json.Unmarshal(raw, &stored); err != nil {
 			return add(Problem{"sensor_observation", id, "undecodable sensor observation", "restore it from the source catalog"})
+		}
+		obs := stored.SensorObservation
+		if stored.ArchiveFromCustody {
+			if _, found, err := t.sensorArchiveState(id, obs.Target); err != nil || !found {
+				return add(Problem{"sensor_custody", id, "linked projection has missing or inconsistent custody", "restore both records from one consistent snapshot"})
+			}
 		}
 		if t.GetRaw(bucketSensorTime, obs.Target+"\x00"+TimeKey(obs.Times.ObservedAt)+"\x00"+id) == nil {
 			if err := add(Problem{"sensor_index", id, "sensor observation without a time index entry", "rebuild the sensor time index from the sensor observations"}); err != nil {
