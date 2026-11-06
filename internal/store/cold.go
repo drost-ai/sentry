@@ -225,9 +225,20 @@ func (s *Store) EvictLocal(evidenceID string, allow func(tx *Tx) error) error {
 			if _, err := tx.Get(bucketBlobs, b.BlobID, &meta); err != nil {
 				return err
 			}
+			shared := meta.Shared != nil
+			if shared {
+				if err := tx.wakeSharedFile(meta.Shared.FileID, false); err != nil {
+					return err
+				}
+				meta.Shared = nil
+				meta.SharedTarget = ""
+			}
 			meta.State = "evicted"
 			if err := tx.Put(bucketBlobs, b.BlobID, meta); err != nil {
 				return err
+			}
+			if shared {
+				continue
 			}
 			if meta.Catalog {
 				if err := tx.Delete(bucketBodies, b.BlobID); err != nil {

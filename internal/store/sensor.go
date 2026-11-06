@@ -264,6 +264,21 @@ func (s *Store) CommitSensorRecords(b ProducerBinding, recs []*contract.SensorRe
 	if err != nil {
 		return nil, err
 	}
+	if s.sharedPayloads {
+		values := make([]*prepared, len(preps))
+		for i := range preps {
+			values[i] = &preps[i].prepared
+		}
+		files, err := s.attachSharedEnvelopes(b.Target, values)
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			for _, file := range files {
+				file.release()
+			}
+		}()
+	}
 	results := make([]CommitResult, len(recs))
 	err = s.UpdateGroupedLane(catalog.LaneIngest, func(tx *Tx) error {
 		ids := make([]string, 0, len(recs))
@@ -416,7 +431,11 @@ func (t *Tx) commitSensorRecord(b ProducerBinding, rec *contract.SensorRecord, h
 		ObservedAt: rec.Times.ObservedAt, CompletedAt: rec.Times.ObservedAt, SealedAt: rec.Times.SealedAt, LocalDurableAt: now,
 		DigestMAC: p.digestMAC, JournalSeq: event.Sequence,
 	}
-	if err := t.putRecord(entry, envelope); err != nil {
+	if p.shared != nil {
+		if err := t.putSharedRecord(entry, p.shared); err != nil {
+			return receipt, err
+		}
+	} else if err := t.putRecord(entry, envelope); err != nil {
 		return receipt, err
 	}
 	epoch.markMetadata()

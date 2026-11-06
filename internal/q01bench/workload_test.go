@@ -200,7 +200,7 @@ func newBench(t *testing.T, out string, cfg config) *bench {
 	writerdiag.Enable(diag)
 	t.Cleanup(func() { writerdiag.Enable(false) })
 	acks := &ackObserver{}
-	opts := testenv.Options{Archive: cfg.ArchiveMode, PlatformTransport: ackTransport{base: &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 8, IdleConnTimeout: 90 * time.Second, ResponseHeaderTimeout: 60 * time.Second}, observer: acks}}
+	opts := testenv.Options{SharedPayloads: cfg.SharedPayloads, Archive: cfg.ArchiveMode, PlatformTransport: ackTransport{base: &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 8, IdleConnTimeout: 90 * time.Second, ResponseHeaderTimeout: 60 * time.Second}, observer: acks}}
 	opts.ArchiveTune = func(a *platform.ArchiveConfig) { a.ExperimentalIndexedWork = cfg.IndexedArchiveWork }
 	if cfg.Metadata {
 		metadata := retention.MetadataConfig{Journal: store.JournalLimits{RetainSeconds: 600, HardCapBytes: 1 << 30, ControlReserveBytes: 8 << 20, ConsumerLagDegradedSeconds: 2, GapAlertSeconds: 86400}}
@@ -392,6 +392,20 @@ func (b *bench) guard() string {
 	size, err := b.dbSize()
 	if err != nil {
 		return "cannot read the database size: " + err.Error()
+	}
+	if b.cfg.SharedPayloads {
+		shared, e := b.env.Store().SharedPayloadStatus()
+		if e != nil {
+			return "cannot read shared payload storage: " + e.Error()
+		}
+		if shared.CipherBytesUnlinked > shared.CipherBytesPublished || shared.CipherBytesPublished-shared.CipherBytesUnlinked > uint64(1<<63-1) {
+			return "shared payload byte counters are inconsistent"
+		}
+		extra := int64(shared.CipherBytesPublished - shared.CipherBytesUnlinked)
+		if size > int64(1<<63-1)-extra {
+			return "primary storage byte count overflow"
+		}
+		size += extra
 	}
 	limit := int64(b.cfg.DatasetGiB) << 30
 	if b.cfg.DatasetGiB == 0 {

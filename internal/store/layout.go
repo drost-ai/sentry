@@ -105,6 +105,8 @@ func (e *recordEntry) completedTombstone() bool {
 // whose envelope is missing is an integrity failure.
 func (t *Tx) sealedEnvelope(e *recordEntry) ([]byte, error) {
 	switch e.Layout {
+	case layoutSharedEnvelope:
+		return t.sharedRecordEnvelope(e)
 	case layoutEmbedded:
 		return e.Envelope, nil
 	case layoutSplit:
@@ -134,6 +136,16 @@ func (t *Tx) putRecord(e recordEntry, envelope []byte) error {
 // from its row, or by key without reading it. The caller writes the row.
 func (t *Tx) dropEnvelope(e *recordEntry) error {
 	switch e.Layout {
+	case layoutSharedEnvelope:
+		if e.SharedEnvelope == nil {
+			return ErrIntegrity
+		}
+		if err := t.wakeSharedFile(e.SharedEnvelope.FileID, false); err != nil {
+			return err
+		}
+		e.SharedEnvelope = nil
+		e.Layout = layoutSplit
+		return nil
 	case layoutEmbedded:
 		e.Envelope = nil
 		return nil
@@ -282,7 +294,7 @@ func (s *Store) MigrateRecordLayoutStep(b LayoutBudget) (LayoutStep, error) {
 				return ErrStop
 			}
 			switch e.Layout {
-			case layoutSplit:
+			case layoutSplit, layoutSharedEnvelope:
 				if e.EvidenceID != k {
 					stop = inconsistent(k, "the row names evidence "+strconv.Quote(e.EvidenceID))
 					return ErrStop
@@ -488,6 +500,10 @@ func (t *Tx) validateEnvelopes(add func(Problem) error) error {
 			}
 			if t.GetRaw(bucketEnvelopes, k) != nil {
 				return add(Problem{"record_envelope", k, "a sealed envelope exists for an embedded row", "restore the record from a backup; the layout migration refuses it until then"})
+			}
+		case layoutSharedEnvelope:
+			if _, err := t.sharedRecordEnvelope(&e); err != nil {
+				return add(Problem{"record", k, err.Error(), "restore the shared envelope and its current metadata"})
 			}
 		case layoutSplit:
 			if e.EvidenceID != k {

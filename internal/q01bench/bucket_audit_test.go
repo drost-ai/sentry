@@ -17,7 +17,7 @@ var auditNamespaces = []string{
 	"deletion_counts", "deletion_intent_of", "deletion_intents", "deletion_receipt_expiry", "deletion_receipt_ranges", "deletion_receipts",
 	"executor_status", "grant_head", "grants", "grants_by_principal", "incident_by_evidence", "incident_by_source", "incident_by_target", "incident_head", "incident_revisions",
 	"journal", "journal_by_recorded_time", "match_handles", "meta", "metadata_lifecycle", "metadata_outcome_references", "principal_tokens", "principals", "producer_epochs",
-	"record_envelopes", "records", "retention_cursors", "retention_deferred", "retention_frontier", "retention_plans", "retention_policies", "retention_policy_revisions",
+	"shared_catalog_files", "record_envelopes", "records", "retention_cursors", "retention_deferred", "retention_frontier", "retention_plans", "retention_policies", "retention_policy_revisions",
 	"sensor_by_time", "sensor_coverage", "sensor_index", "sensor_observations", "sensor_sources", "work_due", "work_items", "work_leases",
 	"observations", "obs_by_time", "request_features", "transactions", "staged_blobs", "blobs", "blob_bodies", "deletion_active", "metadata_tombstone_due", "metadata_evidence_references",
 	"held", "holds", "hold_keys", "preservation_claims", "preserved_marks",

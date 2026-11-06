@@ -102,9 +102,9 @@ type Intent struct {
 	// Blobs are the blob files a dispatched raw intent still has to
 	// remove.
 	Blobs []string `json:"blobs,omitempty"`
-	// CatalogOnly marks a deletion with nothing outside the catalog to
-	// remove: its checked transaction committed the tombstone and the done
-	// state together, without a dispatched step.
+	// CatalogOnly marks a logical deletion with no standalone blob files.
+	// Shared catalog payload pages have separate, visible resource collection;
+	// the tombstone does not claim their bytes are physically reclaimed.
 	CatalogOnly bool `json:"catalog_only,omitempty"`
 }
 
@@ -125,6 +125,7 @@ type Archive struct {
 
 // Faults are test hooks at retention's crash windows.
 type Faults struct {
+	BeforeSharedComplete func() error
 	// BeforePlan runs after a pass read its target's policy and before it
 	// plans.
 	BeforePlan func() error
@@ -258,7 +259,15 @@ func New(st *store.Store, arch *Archive, log *slog.Logger) *Service {
 	if lifecycleCohortWriteMode != "" && catalogPairWriteMode != "" {
 		panic("conflicting lifecycle qualification modes")
 	}
-	return &Service{st: st, arch: arch, log: log, Interval: defaultInterval, catalogPairs: catalogPairWriteMode == "paired", catalogCohorts: lifecycleCohortWriteMode == "cohorts"}
+	svc := &Service{st: st, arch: arch, log: log, Interval: defaultInterval, catalogPairs: catalogPairWriteMode == "paired", catalogCohorts: lifecycleCohortWriteMode == "cohorts"}
+	st.AddSharedFileWork(func(tx *store.Tx, id string, created bool) error {
+		due := st.Now()
+		if created {
+			due = due.Add(30 * time.Second)
+		}
+		return work.Enqueue(tx, Queue, work.LaneBulk, "f:"+id, due, nil)
+	})
+	return svc
 }
 
 // CatalogOutcomeEncoding reports the actual writer representation to diagnostic
@@ -916,6 +925,46 @@ func (s *Service) Handle(ctx context.Context, lease work.Lease, it work.Item) er
 	switch {
 	case strings.HasPrefix(it.Key, "t:"):
 		more, err = s.pass(ctx, lease, strings.TrimPrefix(it.Key, "t:"))
+	case strings.HasPrefix(it.Key, "f:"):
+		done, report, err := s.st.CollectSharedFile(ctx, strings.TrimPrefix(it.Key, "f:"), func(tx *store.Tx) error {
+			if err := lease.Check(tx); err != nil {
+				return err
+			}
+			current, err := work.Get(tx, it.Queue, it.Key)
+			if err != nil {
+				return err
+			}
+			if current == nil {
+				return work.ErrItemChanged
+			}
+			return work.CheckItem(current, it)
+		})
+		if err != nil {
+			return err
+		}
+		if s.Faults != nil && s.Faults.BeforeSharedComplete != nil {
+			if err := s.Faults.BeforeSharedComplete(); err != nil {
+				return err
+			}
+		}
+		return s.update(func(tx *store.Tx) error {
+			if err := lease.Check(tx); err != nil {
+				return err
+			}
+			if done {
+				if report.NoGarbage {
+					revision, found, err := tx.SharedFileRevision(strings.TrimPrefix(it.Key, "f:"))
+					if err != nil {
+						return err
+					}
+					if !found || revision != report.Revision {
+						return work.ErrItemChanged
+					}
+				}
+				return complete(tx, it)
+			}
+			return work.Defer(tx, it, s.st.Now().Add(100*time.Millisecond), nil)
+		})
 	case strings.HasPrefix(it.Key, "s:"):
 		var done bool
 		done, err = s.segment(ctx, lease, strings.TrimPrefix(it.Key, "s:"))

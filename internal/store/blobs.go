@@ -1,6 +1,8 @@
 package store
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -166,20 +168,38 @@ func (s *Store) CollectOrphans(minAge time.Duration) (CollectReport, error) {
 				if found, err := tx.Get(bucketBlobs, id, &m); err != nil {
 					return err
 				} else if !found || m.State == "evicted" || m.State == "expired" {
-					orphans = append(orphans, id)
+					if tx.GetRaw(bucketSharedFiles, id) == nil {
+						orphans = append(orphans, id)
+					}
 				}
 			}
 			return nil
 		}); err != nil {
 			return rep, err
 		}
-		for _, id := range orphans {
-			if !s.leases.removable(id) {
-				rep.SkippedBusy++
-				continue
+		for i, id := range orphans {
+			ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+			err := s.withPayloadCollection(ctx, func() error {
+				if !s.leases.removable(id) {
+					rep.SkippedBusy++
+					return nil
+				}
+				if err := s.sharedIndexes.drop(id); err != nil {
+					return err
+				}
+				if os.Remove(filepath.Join(dir, id+".ssb")) == nil {
+					rep.RemovedOrphans++
+				}
+				return nil
+			})
+			cancel()
+			if errors.Is(err, errPayloadScopeBusy) || errors.Is(err, context.DeadlineExceeded) {
+				// One bounded attempt, not a timeout per file under a long read.
+				rep.SkippedBusy += len(orphans) - i
+				return rep, nil
 			}
-			if os.Remove(filepath.Join(dir, id+".ssb")) == nil {
-				rep.RemovedOrphans++
+			if err != nil {
+				return rep, err
 			}
 		}
 	}

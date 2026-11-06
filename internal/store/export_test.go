@@ -65,3 +65,24 @@ func InstallRecordCohortForTest(t *testing.T, s *Store, ids []string) (string, [
 func CommitLinkedSensorForTest(t *testing.T, s *Store, seq uint64) string {
 	return linkedSensor(t, s, seq)
 }
+
+// EnableSharedPayloadsForTest enables experimental file admission before a
+// representation test publishes records. It is not part of a shipped binary.
+func EnableSharedPayloadsForTest(s *Store) { s.sharedPayloads = true }
+
+func StageInlineAndCommitForTest(t *testing.T, s *Store, seq uint64, body []byte) contract.RecordReceipt {
+	t.Helper()
+	epoch := contract.NewEpoch()
+	if _, err := s.RegisterEpoch(binding, epoch); err != nil {
+		t.Fatal(err)
+	}
+	out, err := s.StageBlobs(binding, []InlineBlob{{Epoch: epoch, Seq: seq, Part: contract.PartRequestBody, SHA256: digest(body), Data: body}})
+	if err != nil || len(out) != 1 || out[0].Err != nil {
+		t.Fatal("inline shared stage", out, err)
+	}
+	receipt, err := s.CommitRecord(binding, makeRecord(epoch, seq, "/inline-backup", nil, body, nil), project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return receipt
+}

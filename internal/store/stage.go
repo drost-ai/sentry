@@ -89,6 +89,7 @@ func (s *Store) StageBlobs(b ProducerBinding, blobs []InlineBlob) ([]StageResult
 		err               error // a failure other than a digest mismatch
 		mismatch          bool
 		newShard          bool
+		shared            *preparedSharedSlot
 		sealed            []byte // the catalog-stored bytes (nil: a file)
 	}
 	var todo []*work
@@ -268,6 +269,47 @@ func (s *Store) StageBlobs(b ProducerBinding, blobs []InlineBlob) ([]StageResult
 			return nil, err
 		}
 	}
+	if s.sharedPayloads {
+		var files []*preparedSharedFile
+		defer func() {
+			for _, file := range files {
+				file.release()
+			}
+		}()
+		for start := 0; start < len(todo); {
+			var values []sharedCipherMember
+			var aliases []string
+			var positions []int
+			size := 0
+			for start < len(todo) {
+				w := todo[start]
+				if w.sealed == nil {
+					start++
+					continue
+				}
+				if len(values) > 0 && (len(values) == maxSharedMembers || len(w.sealed) > maxSharedBytes-size) {
+					break
+				}
+				values = append(values, sharedCipherMember{w.evidenceID, w.sealed})
+				aliases = append(aliases, "blob-"+w.blobID)
+				positions = append(positions, start)
+				size += len(w.sealed)
+				start++
+			}
+			if len(values) == 0 {
+				continue
+			}
+			file, err := s.prepareSharedFileNamed(b.Target, "blob", values, aliases)
+			if err != nil {
+				cleanup()
+				return nil, err
+			}
+			files = append(files, file)
+			for i, pos := range positions {
+				todo[pos].shared = &preparedSharedSlot{file, i}
+			}
+		}
+	}
 	raced := make([]*contract.BlobReceipt, len(todo))
 	rowErr := make([]error, len(todo))
 	err := s.UpdateGroupedLane(catalog.LaneIngest, func(tx *Tx) error {
@@ -283,7 +325,7 @@ func (s *Store) StageBlobs(b ProducerBinding, blobs []InlineBlob) ([]StageResult
 		for j, w := range todo {
 			raced[j], rowErr[j] = nil, nil
 			sp := tx.Savepoint()
-			r, err := tx.stageRow(w.evidenceID, blobs[w.i].Part, blobs[w.i].SHA256, w.mac, w.blobID, w.size, w.sealed != nil)
+			r, err := tx.stageRow(w.evidenceID, blobs[w.i].Part, blobs[w.i].SHA256, w.mac, w.blobID, w.size, w.sealed != nil && w.shared == nil)
 			if err != nil {
 				var apiErr *contract.APIError
 				if !errors.As(err, &apiErr) || tx.err != nil {
@@ -294,7 +336,11 @@ func (s *Store) StageBlobs(b ProducerBinding, blobs []InlineBlob) ([]StageResult
 				continue
 			}
 			raced[j] = r
-			if r == nil && w.sealed != nil {
+			if r == nil && w.shared != nil {
+				if err := tx.putSharedBlob(w.blobID, b.Target, w.shared); err != nil {
+					return err
+				}
+			} else if r == nil && w.sealed != nil {
 				if err := tx.PutRaw(bucketBodies, w.blobID, w.sealed); err != nil {
 					return err
 				}

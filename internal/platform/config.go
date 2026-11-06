@@ -35,18 +35,21 @@ const (
 
 // ConfigFeatures are the optional configuration fields this platform
 // reads; release manifests list them (compatibility.platform_config_features).
-var ConfigFeatures = []string{ConfigFeatureFrontDoors, ConfigFeatureProbeClient, ConfigFeatureSensorCatalogLimit, ConfigFeatureMetadata, ConfigFeatureWriterLanes}
+const ConfigFeatureSharedPayloads = "shared_payload_files"
+
+var ConfigFeatures = []string{ConfigFeatureSharedPayloads, ConfigFeatureFrontDoors, ConfigFeatureProbeClient, ConfigFeatureSensorCatalogLimit, ConfigFeatureMetadata, ConfigFeatureWriterLanes}
 
 // Config is the platform process configuration. Relative paths resolve
 // against the configuration file's directory.
 type Config struct {
-	Format               string `json:"format"`
-	Installation         string `json:"installation"`
-	StateDir             string `json:"state_dir"`
-	KeyFile              string `json:"key_file"`
-	Listen               string `json:"listen"`
-	AdminTokenDigestFile string `json:"admin_token_sha256_file"`
-	ProbeKeyFile         string `json:"probe_key_file,omitempty"`
+	ExperimentalSharedPayloads bool   `json:"experimental_shared_payloads,omitempty"`
+	Format                     string `json:"format"`
+	Installation               string `json:"installation"`
+	StateDir                   string `json:"state_dir"`
+	KeyFile                    string `json:"key_file"`
+	Listen                     string `json:"listen"`
+	AdminTokenDigestFile       string `json:"admin_token_sha256_file"`
+	ProbeKeyFile               string `json:"probe_key_file,omitempty"`
 	// EmergencyKeyFile (E02) is the key shared with a pre-staged emergency
 	// restoration path; without it restorations cannot be issued.
 	EmergencyKeyFile string `json:"emergency_key_file,omitempty"`

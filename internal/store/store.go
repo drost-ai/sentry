@@ -84,7 +84,8 @@ const (
 // Version 12 fences writers that do not understand per-phase cohort compaction.
 // Version13 supports sensor archive-state links to authoritative custody.
 // Version14 fences writers that cannot discover indexed-only archive work.
-const SchemaVersion = 14
+// Version15 fences writers that cannot read shared local envelope files.
+const SchemaVersion = 15
 
 // Options configure Open.
 type Options struct {
@@ -110,12 +111,17 @@ type Options struct {
 	// section 3.
 	ProtectedConsumers []string
 	Faults             *Faults
+	// ExperimentalSharedPayloads enables envelope file admission.
+	// Existing shared files remain readable when later disabled.
+	ExperimentalSharedPayloads bool
 }
 
 // Faults are test-only hooks at durability boundaries. A hook returning an
 // error aborts the operation at that point; a hook may also terminate the
 // process to simulate a crash.
 type Faults struct {
+	BeforeSharedRebind func() error
+	AfterSharedUnlink  func() error
 	AfterBlobSync      func() error
 	AfterBlobRename    func() error
 	BeforeSensorSeal   func() error // before immutable sensor encryption, outside the writer
@@ -156,6 +162,7 @@ type Store struct {
 	writerNanos    atomic.Int64
 	db             catalog.Backend
 	dir            string
+	sharedPayloads bool
 	key            *seal.Key
 	mac            []byte
 	inst           string
@@ -174,12 +181,16 @@ type Store struct {
 	txMu   sync.Mutex
 	inTx   map[uint64]int
 
-	catalogID    string
-	openGen      uint64
-	ownerPending bool
-	leases       blobLeases
-	groups       [catalog.LaneCount]grouper
-	writerLanes  int
+	catalogID       string
+	openGen         uint64
+	ownerPending    bool
+	sharedIndexes   sharedIndexCache
+	sharedCollectMu sync.Mutex
+	sharedFileWork  []func(*Tx, string, bool) error
+	payloads        payloadScope
+	leases          blobLeases
+	groups          [catalog.LaneCount]grouper
+	writerLanes     int
 	// prefetchers read, at the start of a record batch's transaction, the
 	// rows their projections will read for those records (AddPrefetcher).
 	prefetchers []func(*Tx, []string)
@@ -259,7 +270,7 @@ func Open(opts Options) (*Store, error) {
 		clock = func() time.Time { return time.Now().UTC() }
 	}
 	s := &Store{
-		db: db, dir: opts.Dir, key: key, mac: key.Subkey(seal.PurposeMAC), inst: opts.Installation,
+		db: db, dir: opts.Dir, key: key, mac: key.Subkey(seal.PurposeMAC), inst: opts.Installation, sharedPayloads: opts.ExperimentalSharedPayloads,
 		clock: clock, retention: opts.JournalRetention, journal: opts.JournalLimits, protected: opts.ProtectedConsumers, faults: opts.Faults, notifyCh: make(chan struct{}),
 	}
 	s.writerLanes = 1
@@ -347,6 +358,8 @@ func (s *Store) initMeta() error {
 			s.recovery.UpgradedFrom = 12
 		case string(v) == "13":
 			s.recovery.UpgradedFrom = 13
+		case string(v) == "14":
+			s.recovery.UpgradedFrom = 14
 		case string(v) == fmt.Sprint(SchemaVersion):
 		default:
 			return fmt.Errorf("unsupported catalog schema version %s", v)
@@ -408,6 +421,19 @@ func (s *Store) recover() error {
 				return err
 			}
 			known[k] = m.State != "evicted" && m.State != "expired"
+			return nil
+		}); err != nil {
+			return err
+		}
+		if err := tx.ForEach(bucketSharedFiles, "", "", func(k string, raw []byte) error {
+			var row sharedFileRow
+			if err := json.Unmarshal(raw, &row); err != nil {
+				return err
+			}
+			if row.File.ID != k || !contract.ValidID("bl", k) {
+				return ErrIntegrity
+			}
+			known[k] = true
 			return nil
 		}); err != nil {
 			return err
@@ -575,7 +601,7 @@ func (s *Store) Close() error {
 		}
 		s.lifeMu.Unlock()
 		s.stopGrouper()
-		s.closeErr = errors.Join(s.db.Close(), s.releaseDirectory())
+		s.closeErr = errors.Join(s.sharedIndexes.close(), s.db.Close(), s.releaseDirectory())
 	})
 	return s.closeErr
 }
@@ -697,6 +723,11 @@ func (s *Store) updateAs(class string, fn func(*Tx) error) (Cost, error) {
 	return s.updateLane(catalog.LaneControl, class, fn)
 }
 func (s *Store) updateLane(lane catalog.WriteLane, class string, fn func(*Tx) error) (Cost, error) {
+	leavePayloads, scopeErr := s.payloads.shared(context.Background(), false)
+	if scopeErr != nil {
+		return Cost{}, scopeErr
+	}
+	defer leavePayloads()
 	var last *Tx
 	var start time.Time
 	writes := 0
@@ -732,6 +763,8 @@ func (s *Store) updateLane(lane catalog.WriteLane, class string, fn func(*Tx) er
 	} else {
 		pprof.Do(ctx, pprof.Labels("writer_class", class), func(ctx context.Context) { err = s.db.Update(ctx, callback) })
 	}
+	// Commit callbacks may open another transaction; release before calling them.
+	leavePayloads()
 	cost := Cost{Writes: writes}
 	if !start.IsZero() {
 		cost.Hold = time.Since(start)
@@ -791,6 +824,11 @@ func (s *Store) View(fn func(*Tx) error) error {
 func (s *Store) view(fn func(*Tx) error) error { return s.viewContext(context.Background(), fn) }
 
 func (s *Store) viewContext(ctx context.Context, fn func(*Tx) error) error {
+	release, err := s.payloads.shared(ctx, false)
+	if err != nil {
+		return err
+	}
+	defer release()
 	s.views.Add(1)
 	return s.db.View(ctx, func(btx catalog.Tx) error {
 		if err := ctx.Err(); err != nil {

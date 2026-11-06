@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -89,7 +90,7 @@ func TestIndexedCatalogRefusesActualSchema13Writer(t *testing.T) {
 	}
 	out, err := exec.Command(probe, path).CombinedOutput()
 	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 42 || !strings.Contains(string(out), "schema=13: unsupported catalog schema version 14") {
+	if !errors.As(err, &exit) || exit.ExitCode() != 42 || !strings.Contains(string(out), fmt.Sprintf("schema=13: unsupported catalog schema version %d", store.SchemaVersion)) {
 		t.Fatalf("actual old writer not refused: %s %v", out, err)
 	}
 	e.open()
@@ -149,7 +150,7 @@ func TestActualSchema13PendingStateUpgradesToMixedIndexedAdmission(t *testing.T)
 	}
 	e.open()
 	if err := e.st.View(func(tx *store.Tx) error {
-		if string(tx.GetRaw("meta", "schema_version")) != "14" {
+		if string(tx.GetRaw("meta", "schema_version")) != fmt.Sprint(store.SchemaVersion) {
 			t.Fatal("catalog was not upgraded")
 		}
 		return nil

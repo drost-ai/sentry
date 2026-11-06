@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/drost-ai/sentry/internal/catalog"
+	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/seal"
 )
 
@@ -35,6 +37,11 @@ func (s *Store) Snapshot(ctx context.Context, fn func(tx *Tx, raw catalog.Tx, bu
 		return opErr
 	}
 	defer finish()
+	leaveSnapshot, err := s.payloads.shared(ctx, true)
+	if err != nil {
+		return err
+	}
+	defer leaveSnapshot()
 	release := s.leases.snapshot()
 	defer release()
 	return s.View(func(tx *Tx) error {
@@ -62,12 +69,27 @@ func (t *Tx) LeaseCommittedBlobs() ([]string, func(), error) {
 		if err := json.Unmarshal(raw, &m); err != nil {
 			return err
 		}
-		if m.State == "committed" && !m.Catalog {
+		if m.State == "committed" && !m.Catalog && m.Shared == nil {
 			ids = append(ids, k) // catalog-stored bodies travel with the snapshot
 		}
 		return nil
 	})
 	if err != nil {
+		return nil, func() {}, err
+	}
+	if err := t.ForEach(bucketSharedFiles, "", "", func(k string, raw []byte) error {
+		var row sharedFileRow
+		if err := json.Unmarshal(raw, &row); err != nil {
+			return err
+		}
+		if row.File.ID != k || !contract.ValidID("bl", k) {
+			return ErrIntegrity
+		}
+		if !row.Deleting {
+			ids = append(ids, k)
+		}
+		return nil
+	}); err != nil {
 		return nil, func() {}, err
 	}
 	releases := make([]func(), 0, len(ids))
@@ -175,6 +197,13 @@ func (t *Tx) ValidateIndexes(limit int) ([]Problem, error) {
 					return err
 				}
 				continue
+			}
+			if meta.Shared != nil && meta.State == "committed" {
+				if _, err := t.sharedBlobCipher(b.BlobID, meta); err != nil {
+					if err := add(Problem{"shared_body", id, err.Error(), "restore the exact shared body and its metadata"}); err != nil {
+						return err
+					}
+				}
 			}
 			if meta.Catalog && meta.State == "committed" && t.GetRaw(bucketBodies, b.BlobID) == nil {
 				if err := add(Problem{"blob_body", id, "catalog-stored body " + b.BlobID + " is missing", "restore the body row from the source catalog"}); err != nil {
@@ -383,8 +412,10 @@ type PayloadCheck struct {
 	Required int
 	// Files and Catalog count the verified ones held as files and in the
 	// catalog; Bytes is their plaintext size.
-	Files, Catalog int
-	Bytes          int64
+	Files, Catalog  int
+	SharedEnvelopes int
+	SharedBodies    int
+	Bytes           int64
 	// Missing and Corrupt name failing payloads as "blob ID (evidence
 	// ID part)", sorted, at most 64 each; MissingCount and CorruptCount
 	// count all of them.
@@ -409,6 +440,8 @@ func (c PayloadCheck) Err() error {
 // digest. Evicted and expired payloads are not required.
 func (s *Store) VerifyPayloads(ctx context.Context, snap catalog.Backend, blobDir string) (PayloadCheck, error) {
 	var c PayloadCheck
+	checker := &Store{dir: filepath.Dir(blobDir), key: s.key, mac: s.mac, inst: s.inst, catalogID: s.catalogID, clock: s.clock}
+	defer checker.sharedIndexes.close()
 	note := func(list *[]string, n *int, id string, m blobMeta) {
 		if *n++; len(*list) < 64 {
 			*list = append(*list, fmt.Sprintf("%s (%s %s)", id, m.EvidenceID, m.Part))
@@ -430,7 +463,14 @@ func (s *Store) VerifyPayloads(ctx context.Context, snap catalog.Backend, blobDi
 				return err
 			}
 			var src io.Reader
-			if m.Catalog {
+			if m.Shared != nil {
+				sealed, e := newTx(checker, tx).sharedBlobCipher(id, m)
+				if e != nil {
+					note(&c.Corrupt, &c.CorruptCount, id, m)
+					return nil
+				}
+				src = bytes.NewReader(sealed)
+			} else if m.Catalog {
 				sealed, err := tx.Get(bucketBodies, k)
 				if err != nil {
 					return err
@@ -457,7 +497,9 @@ func (s *Store) VerifyPayloads(ctx context.Context, snap catalog.Backend, blobDi
 				note(&c.Corrupt, &c.CorruptCount, id, m)
 				return nil
 			}
-			if m.Catalog {
+			if m.Shared != nil {
+				c.SharedBodies++
+			} else if m.Catalog {
 				c.Catalog++
 			} else {
 				c.Files++
@@ -466,6 +508,36 @@ func (s *Store) VerifyPayloads(ctx context.Context, snap catalog.Backend, blobDi
 			return ctx.Err()
 		})
 	})
+	if err == nil {
+		err = snap.View(ctx, func(raw catalog.Tx) error {
+			tx := newTx(checker, raw)
+			return tx.ForEach(bucketRecords, "", "", func(k string, value []byte) error {
+				var e recordEntry
+				if err := tx.decodeRecordEntry(k, value, &e); err != nil {
+					return err
+				}
+				if e.Layout != layoutSharedEnvelope || e.ExpiredAt != nil || e.EvictedAt != nil {
+					return nil
+				}
+				c.Required++
+				sealed, readErr := tx.sharedRecordEnvelope(&e)
+				var plain []byte
+				if readErr == nil {
+					plain, readErr = seal.OpenBytes(s.key, envelopeContext(k), sealed, MaxEnvelopeBytes)
+				}
+				if readErr != nil || s.MAC([]byte("record"), plain) != e.DigestMAC {
+					c.CorruptCount++
+					if len(c.Corrupt) < 64 {
+						c.Corrupt = append(c.Corrupt, k+" (shared envelope)")
+					}
+					return nil
+				}
+				c.SharedEnvelopes++
+				c.Bytes += int64(len(plain))
+				return ctx.Err()
+			})
+		})
+	}
 	sort.Strings(c.Missing)
 	sort.Strings(c.Corrupt)
 	return c, err

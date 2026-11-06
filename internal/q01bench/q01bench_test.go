@@ -76,6 +76,7 @@ type phases struct {
 //	SENTRY_Q01_POST_READ   the bound in seconds on reading the journal
 //	                       back after the drain (default 300)
 type config struct {
+	SharedPayloads     bool          `json:"shared_payloads"`
 	IndexedArchiveWork bool          `json:"indexed_archive_work"`
 	BucketAudit        bool          `json:"bucket_write_audit"`
 	ArchiveMode        string        `json:"archive_mode"`
@@ -92,6 +93,13 @@ func loadConfig() (config, error) {
 	c := config{
 		DatasetGiB: 3, AccountingPollMS: 5000, Load: load{SensorPerSecond: 765, HTTPPerSecond: 100, HTTPBytes: 4096, HTTPMode: modeExchange},
 		Phases: phases{Warmup: 30 * time.Second, Measure: 180 * time.Second, Drain: 60 * time.Second, Profile: 60 * time.Second, Post: 300 * time.Second},
+	}
+	switch os.Getenv("SENTRY_Q01_SHARED_PAYLOADS") {
+	case "", "0":
+	case "1":
+		c.SharedPayloads = true
+	default:
+		return c, fmt.Errorf("SENTRY_Q01_SHARED_PAYLOADS must be0or1")
 	}
 	switch os.Getenv("SENTRY_Q01_BUCKET_AUDIT") {
 	case "", "0":

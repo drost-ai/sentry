@@ -425,6 +425,12 @@ func (p *Platform) health(targets []string, all bool) []contract.ComponentHealth
 		}
 	}
 	out = append(out, cc)
+	if shared, err := p.Store.SharedPayloadStatus(); err != nil {
+		out = append(out, contract.ComponentHealth{Component: "shared_payloads", Status: "degraded", LastSeen: &now, Detail: "shared storage state could not be read"})
+	} else if shared.Admission || shared.FilesPublished > 0 {
+		state := "ok"
+		out = append(out, contract.ComponentHealth{Component: "shared_payloads", Status: state, LastSeen: &now, Detail: truncate(fmt.Sprintf("experimental admission %t; %d of %d files collected, %d deleting; %d of %d ciphertext bytes unlinked; %d members relocated; logical expiry is separate", shared.Admission, shared.FilesCollected, shared.FilesPublished, shared.FilesDeleting, shared.CipherBytesUnlinked, shared.CipherBytesPublished, shared.MembersRelocated), 256)})
+	}
 	if ls, err := p.Store.LayoutStatus(); err != nil {
 		out = append(out, contract.ComponentHealth{Component: "catalog_layout", Status: "degraded", LastSeen: &now, Detail: truncate(err.Error(), 256)})
 	} else if ws := p.layoutState(); ws.Failures > 0 {

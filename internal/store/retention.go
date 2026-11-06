@@ -131,9 +131,20 @@ func (t *Tx) ExpireRaw(evidenceID, reason string) ([]string, error) {
 		if _, err := t.Get(bucketBlobs, b.BlobID, &meta); err != nil {
 			return nil, err
 		}
+		shared := meta.Shared != nil
+		if shared {
+			if err := t.wakeSharedFile(meta.Shared.FileID, false); err != nil {
+				return nil, err
+			}
+			meta.Shared = nil
+			meta.SharedTarget = ""
+		}
 		meta.State = "expired"
 		if err := t.Put(bucketBlobs, b.BlobID, meta); err != nil {
 			return nil, err
+		}
+		if shared {
+			continue
 		}
 		if meta.Catalog {
 			// A body stored in the catalog goes with this transaction.
@@ -165,7 +176,7 @@ func (t *Tx) RawFiles(evidenceID string) (int, error) {
 		if _, err := t.Get(bucketBlobs, b.BlobID, &meta); err != nil {
 			return 0, err
 		}
-		if !meta.Catalog {
+		if !meta.Catalog && meta.Shared == nil {
 			n++
 		}
 	}

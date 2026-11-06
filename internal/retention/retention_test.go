@@ -62,6 +62,7 @@ type env struct {
 	seq         uint64
 	binding     store.ProducerBinding
 	epoch       string
+	shared      bool
 	paired      bool
 	protected   []string
 	journal     store.JournalLimits
@@ -147,7 +148,7 @@ func (e *env) open() {
 	if e.wrapCatalog != nil && db != nil {
 		db = e.wrapCatalog(db)
 	}
-	st, err := store.Open(store.Options{Dir: e.dir, KeyFile: e.keyFile, Installation: inst, Catalog: db, Clock: e.now, ProtectedConsumers: e.protected, JournalLimits: e.journal})
+	st, err := store.Open(store.Options{Dir: e.dir, KeyFile: e.keyFile, Installation: inst, Catalog: db, Clock: e.now, ProtectedConsumers: e.protected, JournalLimits: e.journal, ExperimentalSharedPayloads: e.shared})
 	if err != nil {
 		e.t.Fatal(err)
 	}

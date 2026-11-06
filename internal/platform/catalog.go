@@ -111,7 +111,7 @@ func OpenStore(cfg *Config, logger *slog.Logger) (*store.Store, error) {
 	if cfg.Metadata != nil {
 		journal = cfg.Metadata.Journal
 	}
-	st, err := store.Open(store.Options{Dir: cfg.Path(cfg.StateDir), KeyFile: cfg.Path(cfg.KeyFile), Installation: cfg.Installation, JournalRetention: cfg.JournalRetention, JournalLimits: journal,
+	st, err := store.Open(store.Options{ExperimentalSharedPayloads: cfg.ExperimentalSharedPayloads, Dir: cfg.Path(cfg.StateDir), KeyFile: cfg.Path(cfg.KeyFile), Installation: cfg.Installation, JournalRetention: cfg.JournalRetention, JournalLimits: journal,
 		ProtectedConsumers: protectedConsumers, CatalogFactory: func() (catalog.Backend, error) { return openCatalog(cfg, logger) }, Clock: cfg.Clock})
 	return st, err
 }

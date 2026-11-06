@@ -11,12 +11,12 @@ import (
 // replay, policy or custody authority; those are checked in every commit attempt.
 type preparedSensorRecord struct {
 	prepared
-	envelope []byte
 }
 
 // prepareSensorRecords performs bounded encryption before writer admission.
 // No durable receipt, journal position or mutable projection is prepared here.
-// The unchanged SSB1 envelope travels through the existing atomic catalog path.
+// The unchanged SSB1 bytes are published through the catalog or the explicit
+// experimental shared-file path; only immutable data is prepared here.
 func (s *Store) prepareSensorRecords(b ProducerBinding, recs []*contract.SensorRecord) ([]preparedSensorRecord, error) {
 	out := make([]preparedSensorRecord, len(recs))
 	fatal := make([]error, len(recs))

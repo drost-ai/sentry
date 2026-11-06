@@ -44,12 +44,14 @@ type stagedBlob struct {
 }
 
 type blobMeta struct {
-	EvidenceID  string     `json:"evidence_id"`
-	Part        string     `json:"part"`
-	Size        int64      `json:"size"`
-	State       string     `json:"state"` // staged | committed
-	StagedAt    time.Time  `json:"staged_at"`
-	CommittedAt *time.Time `json:"committed_at,omitempty"`
+	Shared       *sharedEnvelopeLocation `json:"shared,omitempty"`
+	SharedTarget string                  `json:"shared_target,omitempty"`
+	EvidenceID   string                  `json:"evidence_id"`
+	Part         string                  `json:"part"`
+	Size         int64                   `json:"size"`
+	State        string                  `json:"state"` // staged | committed
+	StagedAt     time.Time               `json:"staged_at"`
+	CommittedAt  *time.Time              `json:"committed_at,omitempty"`
 	// Catalog: the sealed bytes are in bucketBodies, not a file.
 	Catalog bool `json:"catalog,omitempty"`
 }
@@ -78,10 +80,11 @@ type recordEntry struct {
 	DigestMAC      string                    `json:"digest_mac"`
 	// Envelope is the sealed envelope of a layoutEmbedded row (schema
 	// 2); a layoutSplit row keeps it in bucketEnvelopes (layout.go).
-	Envelope   []byte          `json:"envelope,omitempty"`
-	Layout     int             `json:"layout,omitempty"`
-	Blobs      []committedBlob `json:"blobs"`
-	JournalSeq uint64          `json:"journal_seq"`
+	SharedEnvelope *sharedEnvelopeLocation `json:"shared_envelope,omitempty"`
+	Envelope       []byte                  `json:"envelope,omitempty"`
+	Layout         int                     `json:"layout,omitempty"`
+	Blobs          []committedBlob         `json:"blobs"`
+	JournalSeq     uint64                  `json:"journal_seq"`
 	// EvictedAt is set when the local bytes were evicted after archival
 	// (the envelope is then empty and the blob files are gone).
 	EvictedAt *time.Time `json:"evicted_at,omitempty"`
@@ -369,10 +372,17 @@ type CommitResult struct {
 type prepared struct {
 	evidenceID, digestMAC string
 	canonical             []byte
+	envelope              []byte
+	shared                *preparedSharedSlot
 	err                   error
 }
 
 func (s *Store) CommitRecords(b ProducerBinding, recs []*contract.ProducerRecord, project Projector) ([]CommitResult, error) {
+	finish, opErr := s.operation()
+	if opErr != nil {
+		return nil, opErr
+	}
+	defer finish()
 	preps := make([]prepared, len(recs))
 	for i, rec := range recs {
 		switch {
@@ -388,6 +398,29 @@ func (s *Store) CommitRecords(b ProducerBinding, recs []*contract.ProducerRecord
 			preps[i] = prepared{evidenceID: rec.Identity.EvidenceID(), canonical: canonical, digestMAC: s.MAC([]byte("record"), canonical)}
 		}
 	}
+	if s.sharedPayloads {
+		values := make([]*prepared, len(preps))
+		for i := range preps {
+			values[i] = &preps[i]
+			if preps[i].err != nil {
+				continue
+			}
+			sealed, err := seal.SealBytes(s.key, envelopeContext(preps[i].evidenceID), preps[i].canonical)
+			if err != nil {
+				return nil, err
+			}
+			preps[i].envelope = sealed
+		}
+		files, err := s.attachSharedEnvelopes(b.Target, values)
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			for _, file := range files {
+				file.release()
+			}
+		}()
+	}
 	results := make([]CommitResult, len(recs))
 	err := s.UpdateGroupedLane(catalog.LaneIngest, func(tx *Tx) error {
 		tx.prefetchCommit(recs, preps)
@@ -398,7 +431,7 @@ func (s *Store) CommitRecords(b ProducerBinding, recs []*contract.ProducerRecord
 				continue
 			}
 			sp := tx.Savepoint()
-			receipt, err := tx.commitRecord(b, rec, project, preps[i].evidenceID, preps[i].canonical, preps[i].digestMAC)
+			receipt, err := tx.commitRecord(b, rec, project, preps[i].evidenceID, preps[i].canonical, preps[i].digestMAC, preps[i].shared)
 			if err != nil {
 				var apiErr *contract.APIError
 				if errors.As(err, &apiErr) && tx.err == nil && !retryableJournalError(err) {
@@ -485,7 +518,7 @@ func (t *Tx) prefetchCommit(recs []*contract.ProducerRecord, preps []prepared) {
 }
 
 // commitRecord publishes one record inside tx (see CommitRecords).
-func (t *Tx) commitRecord(b ProducerBinding, rec *contract.ProducerRecord, project Projector, evidenceID string, canonical []byte, digestMAC string) (contract.RecordReceipt, error) {
+func (t *Tx) commitRecord(b ProducerBinding, rec *contract.ProducerRecord, project Projector, evidenceID string, canonical []byte, digestMAC string, shared ...*preparedSharedSlot) (contract.RecordReceipt, error) {
 	s, tx := t.s, t
 	var receipt contract.RecordReceipt
 	err := func() error {
@@ -533,9 +566,13 @@ func (t *Tx) commitRecord(b ProducerBinding, rec *contract.ProducerRecord, proje
 				return contract.Errorf(contract.ErrConflict, "staged blob %s is not referenced by the record", part).WithDetail("reason", "unreferenced_staged_blob")
 			}
 		}
-		envelope, err := seal.SealBytes(s.key, envelopeContext(evidenceID), canonical)
-		if err != nil {
-			return err
+		var envelope []byte
+		var err error
+		if len(shared) == 0 || shared[0] == nil {
+			envelope, err = seal.SealBytes(s.key, envelopeContext(evidenceID), canonical)
+			if err != nil {
+				return err
+			}
 		}
 		now := s.clock()
 		obs, err := project(tx, rec, evidenceID)
@@ -598,7 +635,11 @@ func (t *Tx) commitRecord(b ProducerBinding, rec *contract.ProducerRecord, proje
 			ObservedAt: rec.ObservedAt, CompletedAt: rec.CompletedAt, SealedAt: rec.SealedAt, LocalDurableAt: now,
 			DigestMAC: digestMAC, Blobs: blobs, JournalSeq: event.Sequence,
 		}
-		if err := tx.putRecord(entry, envelope); err != nil {
+		if len(shared) > 0 && shared[0] != nil {
+			if err := tx.putSharedRecord(entry, shared[0]); err != nil {
+				return err
+			}
+		} else if err := tx.putRecord(entry, envelope); err != nil {
 			return err
 		}
 		for _, cb := range blobs {
@@ -906,7 +947,11 @@ func (b *BodyReader) Close() error {
 func (s *Store) catalogBody(blobID string) ([]byte, error) {
 	var sealed []byte
 	err := s.View(func(tx *Tx) error {
-		if raw := tx.GetRaw(bucketBodies, blobID); raw != nil {
+		raw, err := tx.bodyCipher(blobID)
+		if err != nil {
+			return err
+		}
+		if raw != nil {
 			sealed = append([]byte(nil), raw...)
 		}
 		return nil
@@ -1179,8 +1224,12 @@ func (t *Tx) BlobPrefix(evidenceID, part string, max int) ([]byte, error) {
 	}
 	defer t.s.leases.reading(blobID)()
 	var src io.Reader
-	if sealed := t.GetRaw(bucketBodies, blobID); sealed != nil {
-		src = bytes.NewReader(append([]byte(nil), sealed...))
+	sealed, bodyErr := t.bodyCipher(blobID)
+	if bodyErr != nil {
+		return nil, bodyErr
+	}
+	if sealed != nil {
+		src = bytes.NewReader(sealed)
 	} else {
 		f, err := os.Open(t.s.blobPath(blobID))
 		if err != nil {
