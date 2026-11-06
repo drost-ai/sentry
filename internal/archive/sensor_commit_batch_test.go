@@ -167,11 +167,14 @@ func TestArchiveCommitChunksRemainAtomicOnLateProjectionError(t *testing.T) {
 }
 
 func TestGroupedSensorArchivePublishesExactBatchedCustody(t *testing.T) {
-	e := newEnv(t, "local", archive.Config{SegmentMaxAge: time.Second, IndexedWork: true})
+	var before, reads uint64
+	var e *env
+	e = newEnv(t, "local", archive.Config{SegmentMaxAge: time.Second, IndexedWork: true, Trace: func(archive.SegmentTrace) { reads = e.st.BackendReads() - before }})
 	if err := e.st.ConfigureEvidenceGroups(store.GroupRetention{JournalSeconds: 600, HistorySeconds: 600, BucketSeconds: 10, RawSeconds: 60, DerivedSeconds: 60, Slots: 256, MaxRecords: 100000, MaxSources: 8, MaxProtectedRecords: 1024, MaxProtectedBytes: 128 << 20}); err != nil {
 		t.Fatal(err)
 	}
 	ids := sensorArchiveRecords(t, e, 128)
+	e.ar.Faults = &archive.Faults{BeforeCommit: func() error { before = e.st.BackendReads(); return nil }}
 	// Existing fixture helpers drive real segment writes and verified commits.
 	e.advance(2 * time.Second)
 	if err := e.step(e.lease("grouped")); err != nil {
@@ -197,6 +200,10 @@ func TestGroupedSensorArchivePublishesExactBatchedCustody(t *testing.T) {
 				seen[change.EvidenceID]++
 			}
 		}
+	}
+	t.Logf("128 grouped records, %d commit read requests", reads)
+	if e.dsn != "" && reads > 100 {
+		t.Fatalf("grouped archive commit performs member index lookups: %d reads", reads)
 	}
 	if frames == 0 || frames >= len(ids) {
 		t.Fatal("custody did not batch", frames)

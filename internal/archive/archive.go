@@ -234,12 +234,12 @@ func putCustody(tx *store.Tx, c *Custody) error {
 	}
 	if c.PendingKey != want {
 		if c.PendingKey != "" {
-			if err := tx.Delete(bucketPending, c.PendingKey); err != nil {
+			if err := tx.DeleteRelated(bucketPending, c.PendingKey, bucketCustody, c.EvidenceID); err != nil {
 				return err
 			}
 		}
 		if want != "" {
-			if err := tx.PutRaw(bucketPending, want, nil); err != nil {
+			if err := tx.PutRelatedRaw(bucketPending, want, bucketCustody, c.EvidenceID, nil); err != nil {
 				return err
 			}
 		}
@@ -249,7 +249,7 @@ func putCustody(tx *store.Tx, c *Custody) error {
 		return fmt.Errorf("%w: unknown archive dispatch representation", store.ErrIntegrity)
 	}
 	if want != "" && c.Dispatch != "" {
-		if err := tx.PutRaw(bucketPending, want, pendingFlags(c)); err != nil {
+		if err := tx.PutRelatedRaw(bucketPending, want, bucketCustody, c.EvidenceID, pendingFlags(c)); err != nil {
 			return err
 		}
 	}
@@ -1322,12 +1322,12 @@ func appendRevision(tx *store.Tx, c *Custody, state, transition, segmentID, reas
 		rev.Reason = rev.Reason[:256]
 	}
 	if exceptional(c.State) {
-		if err := tx.Delete(bucketExceptions, exceptionKey(c.Target, c.State, c.EvidenceID)); err != nil {
+		if err := tx.DeleteRelated(bucketExceptions, exceptionKey(c.Target, c.State, c.EvidenceID), bucketCustody, c.EvidenceID); err != nil {
 			return err
 		}
 	}
 	if exceptional(state) {
-		if err := tx.PutRaw(bucketExceptions, exceptionKey(c.Target, state, c.EvidenceID), nil); err != nil {
+		if err := tx.PutRelatedRaw(bucketExceptions, exceptionKey(c.Target, state, c.EvidenceID), bucketCustody, c.EvidenceID, nil); err != nil {
 			return err
 		}
 	}

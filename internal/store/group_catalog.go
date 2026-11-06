@@ -365,3 +365,34 @@ func (t *Tx) PutLegacy(bucket, key string, v any) error {
 	}
 	return t.PutLegacyRaw(bucket, key, b)
 }
+
+// Related indexes share their authoritative row's physical group. Resolving
+// their location by a second opaque-key lookup is unnecessary and expensive;
+// no record-level location row is created. Legacy authority stays legacy.
+func (t *Tx) relatedGroup(originBucket, originKey, bucket string) (string, error) {
+	if !groupedDomains[originBucket] || !groupedDomains[bucket] {
+		return "", ErrIntegrity
+	}
+	group := t.groupRoutes[originBucket]
+	if group == "" {
+		group = t.groupLocation(originBucket, originKey)
+	}
+	return group, t.err
+}
+func (t *Tx) DeleteRelated(bucket, key, originBucket, originKey string) error {
+	group, err := t.relatedGroup(originBucket, originKey, bucket)
+	if err != nil {
+		return err
+	}
+	return t.write(bucket, key, &entry{deleted: true, group: group})
+}
+func (t *Tx) PutRelatedRaw(bucket, key, originBucket, originKey string, value []byte) error {
+	group, err := t.relatedGroup(originBucket, originKey, bucket)
+	if err != nil {
+		return err
+	}
+	if value == nil {
+		value = []byte{}
+	}
+	return t.write(bucket, key, &entry{value: bytes.Clone(value), group: group})
+}
