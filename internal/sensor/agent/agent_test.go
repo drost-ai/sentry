@@ -166,6 +166,7 @@ func TestAgentDeliversAttributedEventsThroughThePlatform(t *testing.T) {
 	}
 	defender := env.Client("defender")
 	var execs []contract.SensorObservation
+	wantBinaries := []string{"echo", "cat", "nc", "mv", "sleep"}
 	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
 		var page contract.SensorObservationPage
@@ -173,7 +174,17 @@ func TestAgentDeliversAttributedEventsThroughThePlatform(t *testing.T) {
 			t.Fatal(err)
 		}
 		execs = page.Observations
-		if len(execs) >= 20 {
+		present := map[string]bool{}
+		for _, obs := range execs {
+			if obs.Process != nil {
+				present[obs.Process.BinaryName] = true
+			}
+		}
+		complete := len(execs) >= 20
+		for _, want := range wantBinaries {
+			complete = complete && present[want]
+		}
+		if complete {
 			break
 		}
 		time.Sleep(200 * time.Millisecond)
@@ -191,7 +202,7 @@ func TestAgentDeliversAttributedEventsThroughThePlatform(t *testing.T) {
 			t.Fatalf("scope/source %+v %+v", o.Scope, o.Source)
 		}
 	}
-	for _, want := range []string{"echo", "cat", "nc", "mv", "sleep"} {
+	for _, want := range wantBinaries {
 		if binaries[want] == 0 {
 			t.Fatalf("no %s exec arrived: %v", want, binaries)
 		}

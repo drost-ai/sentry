@@ -42,4 +42,4 @@ Privacy repairs from DA-01/02/03 are independent correctness work, with their ow
 
 - `291434d`: native storage/overlay foundation and initial N/10N primitive gate. This does not qualify the complete lifecycle.
 - Grouped sensor admission, independent protection owners, raw/derived retirement, archive segment summaries and snapshot verification are under implementation. The wider race suites and native/aged/throughput gates remain required.
-- [Group model](../../formal/groups/README.md): bounded model, negative controls and selected proof obligations passed; no full Go/SQL refinement or deadline theorem is claimed.
+- Group model (`formal/groups/README.md`), with [retained results](../qualification/e08-runs/group-formal/results.json): bounded model, negative controls and selected proof obligations passed; no full Go/SQL refinement or deadline theorem is claimed.
