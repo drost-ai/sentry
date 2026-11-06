@@ -59,6 +59,9 @@ func (t *Tx) ProtectEvidence(kind, owner, target string, ids []string) error {
 		if !rec.Found || rec.Target != target {
 			continue
 		}
+		if err := t.ProtectGroupEvidence(id, kind, owner, false); err != nil {
+			return err
+		}
 		if t.GetRaw(bucketMetadataReferences, id) != nil {
 			continue
 		}

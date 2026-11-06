@@ -215,6 +215,19 @@ func pendingKey(c *Custody) string {
 // putCustody writes a custody row and keeps the pending index in step
 // with its state and queue time.
 func putCustody(tx *store.Tx, c *Custody) error {
+	var prior Custody
+	found, err := tx.Get(bucketCustody, c.EvidenceID, &prior)
+	if err != nil {
+		return err
+	}
+	pendingBefore := found && prior.State != contract.ArchiveCommitted
+	pendingAfter := c.State != contract.ArchiveCommitted
+	if err := tx.GroupCustodyTransition(c.EvidenceID, pendingBefore, pendingAfter); err != nil {
+		return err
+	}
+	if err := tx.GroupArchiveSegment(c.EvidenceID, prior.SegmentID, c.SegmentID); err != nil {
+		return err
+	}
 	want := ""
 	if awaiting(c.State) {
 		want = pendingKey(c)
@@ -1342,8 +1355,11 @@ func appendRevision(tx *store.Tx, c *Custody, state, transition, segmentID, reas
 		// records, so an E01-E04 client never meets a sensor evidence ID.
 		eventType = contract.EventSensorCustody
 	}
-	_, err = tx.AppendEvent(contract.Event{Type: eventType, Target: c.Target, Subject: contract.Subject{Kind: "observation", ID: c.EvidenceID}, Data: data})
-	return err
+	event, err := tx.AppendEvent(contract.Event{Type: eventType, Target: c.Target, Subject: contract.Subject{Kind: "observation", ID: c.EvidenceID}, Data: data})
+	if err != nil {
+		return err
+	}
+	return tx.GroupJournalDependency(c.EvidenceID, event.Sequence)
 }
 
 func exceptional(state string) bool {

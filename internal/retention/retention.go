@@ -846,6 +846,9 @@ func (s *Service) PlaceHold(p contract.Principal, req contract.HoldRequest) (con
 				outcome = contract.HoldOutcome{EvidenceID: ev, Outcome: "too_late", IntentState: contract.IntentDone}
 			}
 			if outcome.Outcome == "held" {
+				if err := tx.ProtectGroupEvidence(ev, "hold", out.HoldID, true); err != nil {
+					return err
+				}
 				if err := tx.PutRaw(bucketHeld, ev+"\x00"+out.HoldID, nil); err != nil {
 					return err
 				}
@@ -898,6 +901,9 @@ func (s *Service) ReleaseHold(p contract.Principal, id string, req contract.Rele
 		out.State, out.ReleasedAt = "released", &now
 		for _, r := range out.Records {
 			if r.Outcome == "held" {
+				if err := tx.ReleaseGroupEvidence(r.EvidenceID, "hold", id); err != nil {
+					return err
+				}
 				if err := tx.Delete(bucketHeld, r.EvidenceID+"\x00"+id); err != nil {
 					return err
 				}
@@ -1342,6 +1348,11 @@ func Extend(tx *store.Tx, rec *contract.ProducerRecord, evidenceID string, _ con
 
 // ExtendSensor is Extend for sensor records (store.SensorHook).
 func ExtendSensor(tx *store.Tx, rec *contract.SensorRecord, evidenceID string, _ *contract.SensorObservation) error {
+	if grouped, err := tx.GroupedEvidence(evidenceID); err != nil {
+		return err
+	} else if grouped {
+		return nil
+	}
 	return deferLate(tx, store.IndexSensor, rec.Identity.Target, rec.Times.ObservedAt, evidenceID)
 }
 
@@ -1385,6 +1396,9 @@ func (s *Service) planRecord(tx *store.Tx, p *protections, pol *contract.Retenti
 	f, err := tx.RecordFacts(id)
 	if err != nil || !f.Found {
 		return err
+	}
+	if f.Group != "" {
+		return nil
 	}
 	if phase == KindRaw && f.Tombstone != nil || phase == KindDerived && f.Tombstone != nil && f.Tombstone.DerivedExpiredAt != nil {
 		return nil
@@ -1962,7 +1976,21 @@ func (s *Service) segment(ctx context.Context, lease work.Lease, segID string) (
 			eligible, waiting = false, true
 			return nil
 		}
-		eligible, err = s.segmentEligible(tx, seg.Entries)
+		count, groupReady, exceptions, groupErr := tx.GroupSegmentEligibility(segID)
+		if groupErr != nil {
+			return groupErr
+		}
+		if count > uint64(len(seg.Entries)) {
+			return store.ErrIntegrity
+		}
+		if count == uint64(len(seg.Entries)) && count > 0 {
+			eligible = groupReady
+			if eligible {
+				eligible, err = s.segmentEligible(tx, exceptions)
+			}
+		} else {
+			eligible, err = s.segmentEligible(tx, seg.Entries)
+		}
 		if err != nil || !eligible {
 			return err
 		}
@@ -2021,6 +2049,9 @@ func (s *Service) segment(ctx context.Context, lease work.Lease, segID string) (
 			cur.Attempts++
 		} else {
 			cur.State, cur.Reason = contract.IntentDone, ""
+			if err := tx.ForgetGroupSegmentReferences(segID); err != nil {
+				return err
+			}
 		}
 		return putIntent(tx, cur, prev)
 	})
@@ -2081,18 +2112,27 @@ func Claim(tx *store.Tx, evidenceID, jobID string) (bool, string, error) {
 			return false, "routine deletion " + in.ID + " was already " + in.State, nil
 		}
 	}
+	if err := tx.ProtectGroupEvidence(evidenceID, "preservation", jobID, true); err != nil {
+		return false, "", err
+	}
 	return true, "", tx.PutRaw(bucketClaims, evidenceID+"\x00"+jobID, nil)
 }
 
 // ReleaseClaim ends job's claim on a record (its job reached a final
 // state).
 func ReleaseClaim(tx *store.Tx, evidenceID, jobID string) error {
+	if err := tx.ReleaseGroupEvidence(evidenceID, "preservation", jobID); err != nil {
+		return err
+	}
 	return tx.Delete(bucketClaims, evidenceID+"\x00"+jobID)
 }
 
 // MarkPreserved records that a record has a verified preserved copy: its
 // derived history is kept, while its routine raw copies may expire.
 func MarkPreserved(tx *store.Tx, evidenceID string) error {
+	if err := tx.ProtectGroupEvidence(evidenceID, "preserved", "verified-copy", false); err != nil {
+		return err
+	}
 	return tx.PutRaw(bucketMarks, evidenceID, nil)
 }
 

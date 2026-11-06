@@ -1,0 +1,336 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/drost-ai/sentry/internal/catalog"
+	"github.com/drost-ai/sentry/internal/contract"
+)
+
+// GroupRetirement reports logical work separately from physical collection.
+type GroupRetirement struct {
+	Raw, Derived uint64
+	Deferred     string
+}
+
+func (t *Tx) copyGroupException(g *EvidenceGroup, x GroupException) error {
+	var row recordEntry
+	found, err := t.readRecordEntry(x.EvidenceID, &row)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return ErrIntegrity
+	}
+	if row.Group == "" {
+		return nil
+	} // an earlier phase already extracted it
+	if row.Group != g.ID {
+		return ErrIntegrity
+	}
+	keepRaw := false
+	for _, raw := range x.Owners {
+		keepRaw = keepRaw || raw
+	}
+	var envelope []byte
+	if keepRaw {
+		envelope = t.GetRaw(bucketEnvelopes, x.EvidenceID)
+		if envelope == nil {
+			return ErrIntegrity
+		}
+	}
+	row.Group = ""
+	if !keepRaw {
+		at := t.s.clock()
+		row.ExpiredAt = &at
+		row.ExpiryReason = "group raw period ended"
+		row.SharedEnvelope = nil
+		row.Envelope = nil
+	}
+	bytes := len(envelope)
+	put := func(bucket, key string, v []byte) error {
+		bytes += len(key) + len(v)
+		if int64(bytes) > x.ReservedBytes {
+			return errors.New("protected evidence exceeded reserved bytes; group remains retained")
+		}
+		if v == nil {
+			return nil
+		}
+		return t.PutLegacyRaw(bucket, key, v)
+	}
+	if keepRaw {
+		if err := put(bucketEnvelopes, x.EvidenceID, envelope); err != nil {
+			return err
+		}
+	}
+	raw, err := json.Marshal(row)
+	if err != nil {
+		return err
+	}
+	if err := put(bucketRecords, x.EvidenceID, raw); err != nil {
+		return err
+	}
+	for _, bucket := range []string{bucketSensorObs, "custody"} {
+		if err := put(bucket, x.EvidenceID, t.GetRaw(bucket, x.EvidenceID)); err != nil {
+			return err
+		}
+	}
+	timeKey := row.Target + "\x00" + TimeKey(row.ObservedAt) + "\x00" + x.EvidenceID
+	if err := put(bucketSensorTime, timeKey, t.GetRaw(bucketSensorTime, timeKey)); err != nil {
+		return err
+	}
+	for _, key := range row.GroupIndexKeys {
+		if err := put(bucketSensorIndex, key, t.GetRaw(bucketSensorIndex, key)); err != nil {
+			return err
+		}
+	}
+	return t.err
+}
+
+// RetireEvidenceGroup performs no ordinary member read or delete. Exceptions
+// alone are extracted. The group descriptor is the conflict point shared with
+// admission, custody changes and registration of each protection owner.
+func (t *Tx) RetireEvidenceGroup(id string, authorize func(*Tx) error) (GroupRetirement, error) {
+	return t.retireEvidenceGroup(id, 0, 0, authorize)
+}
+
+// RetireEvidenceGroupForPolicy runs after the caller reads the current enabled
+// target policy in this transaction. No target policy can shorten the explicit
+// grouped-mode periods. Disabling it prevents new transitions in the worker.
+func (t *Tx) RetireEvidenceGroupForPolicy(id string, raw, derived int64, authorize func(*Tx) error) (GroupRetirement, error) {
+	if raw < 1 || derived < raw {
+		return GroupRetirement{}, ErrIntegrity
+	}
+	return t.retireEvidenceGroup(id, raw, derived, authorize)
+}
+func (t *Tx) retireEvidenceGroup(id string, rawPeriod, derivedPeriod int64, authorize func(*Tx) error) (GroupRetirement, error) {
+	var out GroupRetirement
+	if authorize == nil {
+		return out, ErrIntegrity
+	}
+	if err := authorize(t); err != nil {
+		return out, err
+	}
+	g, err := t.EvidenceGroup(id)
+	if err != nil || g == nil {
+		return out, err
+	}
+	if g.SealedAt == nil {
+		out.Deferred = "membership_open"
+		return out, nil
+	}
+	var cfg GroupRetention
+	if found, err := t.Get(evidenceGroupConfig, "current", &cfg); err != nil {
+		return out, err
+	} else if !found {
+		return out, ErrIntegrity
+	}
+	if err := cfg.Validate(); err != nil {
+		return out, err
+	}
+	cfg.RawSeconds = max(cfg.RawSeconds, rawPeriod)
+	cfg.DerivedSeconds = max(cfg.DerivedSeconds, derivedPeriod)
+	now := t.s.clock()
+	if g.RawRetiredAt == nil {
+		switch {
+		case now.Before(g.SealedAt.Add(time.Duration(cfg.RawSeconds) * time.Second)):
+			out.Deferred = "raw_period"
+			return out, nil
+		case g.PendingCustody > 0:
+			out.Deferred = "pending_custody"
+			return out, nil
+		case t.protectedFloor() < g.JournalThrough:
+			out.Deferred = "consumer"
+			return out, nil
+		}
+		exceptions, err := t.groupExceptionsFor(g)
+		if err != nil {
+			return out, err
+		}
+		for _, x := range exceptions {
+			if err := t.copyGroupException(g, x); err != nil {
+				return out, err
+			}
+		}
+		if err := t.retireGroupSegments(g, exceptions); err != nil {
+			return out, err
+		}
+		if err := t.RetireCatalogGroup(g.RawID()); err != nil {
+			return out, err
+		}
+		g.RawRetiredAt = &now
+		protectedRaw := uint64(0)
+		for _, x := range exceptions {
+			for _, raw := range x.Owners {
+				if raw {
+					protectedRaw++
+					break
+				}
+			}
+		}
+		t.expiredRaw += int(g.Count - protectedRaw)
+		out.Raw = g.Count
+		for _, hook := range t.s.groupRawRetired {
+			if err := hook(t, g); err != nil {
+				return out, err
+			}
+		}
+	}
+	if g.DerivedRetiredAt == nil && !now.Before(g.SealedAt.Add(time.Duration(cfg.DerivedSeconds)*time.Second)) {
+		if t.protectedFloor() < g.JournalThrough {
+			out.Deferred = "consumer"
+		} else {
+			// Bounds are only an accelerator for the durable settlement floor test;
+			// no exact membership is inferred from a source interval.
+			for _, src := range g.Sources {
+				floor, err := t.ReplayFloor(src.Identity)
+				if err != nil {
+					return out, err
+				}
+				if floor < src.Last {
+					out.Deferred = "unsettled_source"
+					break
+				}
+			}
+			if out.Deferred == "" {
+				exceptions, err := t.groupExceptionsFor(g)
+				if err != nil {
+					return out, err
+				}
+				for _, x := range exceptions {
+					if err := t.copyGroupException(g, x); err != nil {
+						return out, err
+					}
+				}
+				if err := t.RetireCatalogGroup(g.DerivedID()); err != nil {
+					return out, err
+				}
+				g.DerivedRetiredAt = &now
+				t.expiredDerived += int(g.Count - g.Exceptions)
+				out.Derived = g.Count
+			}
+		}
+	}
+	if out.Raw > 0 || out.Derived > 0 {
+		data, _ := json.Marshal(map[string]any{"group_id": g.ID, "member_count": g.Count, "raw_retired": out.Raw > 0, "derived_retired": out.Derived > 0})
+		event, err := t.AppendEvent(contract.Event{Type: "sensor.group.retired.v1", Target: g.Target, Subject: contract.Subject{Kind: "evidence_group", ID: g.ID}, Data: data})
+		if err != nil {
+			return out, err
+		}
+		g.LastEvent = event.Sequence
+		if err := t.putEvidenceGroup(g); err != nil {
+			return out, err
+		}
+	}
+	return out, nil
+}
+
+// CollectEvidenceGroup checks the exact current descriptor under the store
+// reader/backup gate. Native deletion and progress share a durable transaction.
+// An old worker's authorization is rechecked on every retry.
+func (s *Store) CollectEvidenceGroup(ctx context.Context, id string, raw bool, authorize func(*Tx) error) error {
+	native := id + "_d"
+	if raw {
+		native = id + "_r"
+	}
+	return s.PhysicalGroupDrop(ctx, native, func(tx *Tx) error {
+		if authorize == nil {
+			return ErrIntegrity
+		}
+		if err := authorize(tx); err != nil {
+			return err
+		}
+		g, err := tx.EvidenceGroup(id)
+		if err != nil {
+			return err
+		}
+		if g == nil {
+			return ErrIntegrity
+		}
+		if raw && g.RawRetiredAt == nil || !raw && g.DerivedRetiredAt == nil {
+			return catalog.ErrGroupRetired
+		}
+		if raw {
+			g.RawCollected = true
+		} else {
+			g.DerivedCollected = true
+		}
+		return tx.putEvidenceGroup(g)
+	})
+}
+func (s *Store) AddGroupRawRetired(fn func(*Tx, *EvidenceGroup) error) {
+	s.groupRawRetired = append(s.groupRawRetired, fn)
+}
+func (t *Tx) GroupedEvidence(id string) (bool, error) {
+	g, err := t.EvidenceGroupFor(id)
+	return g != nil, err
+}
+func (t *Tx) groupRawExpiry(row *recordEntry) error {
+	if row.Group == "" {
+		return nil
+	}
+	g, err := t.EvidenceGroup(row.Group)
+	if err != nil {
+		return err
+	}
+	if g == nil {
+		return fmt.Errorf("%w: missing evidence group", ErrIntegrity)
+	}
+	if g.RawRetiredAt != nil {
+		row.ExpiredAt = g.RawRetiredAt
+		row.ExpiryReason = "group raw period ended"
+	}
+	return nil
+}
+
+// EvidenceGroups is bounded by configured physical capacity plus summaries in
+// their explicit history horizon. Callers rotate the cursor to avoid starvation.
+func (t *Tx) EvidenceGroups(after string, limit int) ([]EvidenceGroup, error) {
+	if limit < 1 || limit > 256 {
+		return nil, ErrIntegrity
+	}
+	var out []EvidenceGroup
+	err := t.ForEach(evidenceGroups, "", after, func(key string, raw []byte) error {
+		var g EvidenceGroup
+		if err := json.Unmarshal(raw, &g); err != nil {
+			return err
+		}
+		if g.ID != key {
+			return ErrIntegrity
+		}
+		out = append(out, g)
+		if len(out) >= limit {
+			return ErrStop
+		}
+		return nil
+	})
+	return out, err
+}
+func (t *Tx) RetireGroupHistory(id string, authorize func(*Tx) error) (bool, error) {
+	if authorize == nil {
+		return false, ErrIntegrity
+	}
+	if err := authorize(t); err != nil {
+		return false, err
+	}
+	g, err := t.EvidenceGroup(id)
+	if err != nil || g == nil {
+		return false, err
+	}
+	if !g.RawCollected || !g.DerivedCollected || g.DerivedRetiredAt == nil {
+		return false, nil
+	}
+	var c GroupRetention
+	if _, err := t.Get(evidenceGroupConfig, "current", &c); err != nil {
+		return false, err
+	}
+	_, floor := t.Head()
+	if floor < g.LastEvent || t.s.clock().Before(g.DerivedRetiredAt.Add(time.Duration(c.HistorySeconds)*time.Second)) {
+		return false, nil
+	}
+	return true, t.Delete(evidenceGroups, g.ID)
+}

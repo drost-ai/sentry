@@ -38,6 +38,7 @@ type Tombstone struct {
 
 // RecordFacts are the catalog facts of a committed record retention needs.
 type RecordFacts struct {
+	Group      string
 	Found      bool
 	Target     string
 	ObservedAt time.Time
@@ -56,7 +57,7 @@ func (t *Tx) RecordFacts(evidenceID string) (RecordFacts, error) {
 	if err != nil || !found {
 		return RecordFacts{}, err
 	}
-	f := RecordFacts{Found: true, Target: entry.Target, ObservedAt: entry.ObservedAt, Tombstone: entry.tombstone()}
+	f := RecordFacts{Group: entry.Group, Found: true, Target: entry.Target, ObservedAt: entry.ObservedAt, Tombstone: entry.tombstone()}
 	for _, b := range entry.Blobs {
 		f.Bytes += b.Size
 	}

@@ -113,7 +113,16 @@ func OpenStore(cfg *Config, logger *slog.Logger) (*store.Store, error) {
 	}
 	st, err := store.Open(store.Options{ExperimentalSharedPayloads: cfg.ExperimentalSharedPayloads, Dir: cfg.Path(cfg.StateDir), KeyFile: cfg.Path(cfg.KeyFile), Installation: cfg.Installation, JournalRetention: cfg.JournalRetention, JournalLimits: journal,
 		ProtectedConsumers: protectedConsumers, CatalogFactory: func() (catalog.Backend, error) { return openCatalog(cfg, logger) }, Clock: cfg.Clock})
-	return st, err
+	if err != nil {
+		return nil, err
+	}
+	if cfg.GroupRetention != nil {
+		if err := st.ConfigureEvidenceGroups(*cfg.GroupRetention); err != nil {
+			st.Close()
+			return nil, err
+		}
+	}
+	return st, nil
 }
 
 // MigrateCatalog creates or upgrades the PostgreSQL catalog schema as the

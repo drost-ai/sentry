@@ -28,7 +28,10 @@ func (t *Tx) decodeRecordEntry(key string, raw []byte, out *recordEntry) error {
 		return err
 	}
 	if !recognized {
-		return json.Unmarshal(raw, out)
+		if err := json.Unmarshal(raw, out); err != nil {
+			return err
+		}
+		return t.groupRawExpiry(out)
 	}
 	if ref.Part != LifecycleRecord {
 		return fmt.Errorf("%w: wrong cohort reference part", ErrIntegrity)

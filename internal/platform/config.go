@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/drost-ai/sentry/internal/store"
 	"net"
 	"os"
 	"path/filepath"
@@ -37,19 +38,20 @@ const (
 // reads; release manifests list them (compatibility.platform_config_features).
 const ConfigFeatureSharedPayloads = "shared_payload_files"
 
-var ConfigFeatures = []string{ConfigFeatureSharedPayloads, ConfigFeatureFrontDoors, ConfigFeatureProbeClient, ConfigFeatureSensorCatalogLimit, ConfigFeatureMetadata, ConfigFeatureWriterLanes}
+var ConfigFeatures = []string{"group_retention_v1", ConfigFeatureSharedPayloads, ConfigFeatureFrontDoors, ConfigFeatureProbeClient, ConfigFeatureSensorCatalogLimit, ConfigFeatureMetadata, ConfigFeatureWriterLanes}
 
 // Config is the platform process configuration. Relative paths resolve
 // against the configuration file's directory.
 type Config struct {
-	ExperimentalSharedPayloads bool   `json:"experimental_shared_payloads,omitempty"`
-	Format                     string `json:"format"`
-	Installation               string `json:"installation"`
-	StateDir                   string `json:"state_dir"`
-	KeyFile                    string `json:"key_file"`
-	Listen                     string `json:"listen"`
-	AdminTokenDigestFile       string `json:"admin_token_sha256_file"`
-	ProbeKeyFile               string `json:"probe_key_file,omitempty"`
+	GroupRetention             *store.GroupRetention `json:"group_retention,omitempty"`
+	ExperimentalSharedPayloads bool                  `json:"experimental_shared_payloads,omitempty"`
+	Format                     string                `json:"format"`
+	Installation               string                `json:"installation"`
+	StateDir                   string                `json:"state_dir"`
+	KeyFile                    string                `json:"key_file"`
+	Listen                     string                `json:"listen"`
+	AdminTokenDigestFile       string                `json:"admin_token_sha256_file"`
+	ProbeKeyFile               string                `json:"probe_key_file,omitempty"`
 	// EmergencyKeyFile (E02) is the key shared with a pre-staged emergency
 	// restoration path; without it restorations cannot be issued.
 	EmergencyKeyFile string `json:"emergency_key_file,omitempty"`
@@ -127,6 +129,11 @@ func LoadConfig(path string) (*Config, error) {
 
 // Validate checks the configuration.
 func (c *Config) Validate() error {
+	if c.GroupRetention != nil {
+		if err := c.GroupRetention.Validate(); err != nil {
+			return err
+		}
+	}
 	if c.Metadata != nil {
 		if err := c.Metadata.Validate(); err != nil {
 			return err

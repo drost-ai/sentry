@@ -21,15 +21,16 @@ import (
 // transaction fails with that error even if the function returns nil, so a
 // failed read can never be mistaken for an absent key in committed state.
 type Tx struct {
-	groupRoutes    map[string]string
-	groupLocations map[string]map[string]string
-	groupCreates   map[string]bool
-	btx            catalog.Tx
-	s              *Store
-	ov             overlay
-	appended       bool
-	onCommit       []func()
-	err            error
+	groupAdmissionID, groupAdmission string
+	groupRoutes                      map[string]string
+	groupLocations                   map[string]map[string]string
+	groupCreates                     map[string]bool
+	btx                              catalog.Tx
+	s                                *Store
+	ov                               overlay
+	appended                         bool
+	onCommit                         []func()
+	err                              error
 	// reads caches the backend's value of each key read in this
 	// transaction (nil: absent). The backend does not change under a
 	// transaction and every write goes to the overlay first, so a key read

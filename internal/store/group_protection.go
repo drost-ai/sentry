@@ -1,0 +1,171 @@
+package store
+
+import (
+	"encoding/json"
+	"errors"
+	"strings"
+)
+
+const groupExceptions = "evidence_group_exceptions"
+const groupProtectedByID = "evidence_group_protected_ids"
+const groupProtectedUsage = "evidence_group_protected_usage"
+
+// GroupException records each owner separately. Its presence is bounded by
+// configured admission budgets; ordinary members have no exception row.
+type GroupException struct {
+	EvidenceID    string          `json:"evidence_id"`
+	Group         string          `json:"group"`
+	Owners        map[string]bool `json:"owners"` // true requires raw, false derived only
+	ReservedBytes int64           `json:"reserved_bytes"`
+}
+type groupProtectionUsage struct {
+	Records int   `json:"records"`
+	Bytes   int64 `json:"reserved_bytes"`
+}
+
+// ProtectGroupEvidence races with retirement on the current descriptor. A
+// successful raw reference cannot be created after raw retirement. A derived
+// reference does not implicitly retain raw bytes.
+func (t *Tx) ProtectGroupEvidence(id, kind, owner string, raw bool) error {
+	if t.s.groupRetention == nil {
+		return nil
+	}
+	if id == "" || kind == "" || owner == "" || strings.ContainsRune(kind, 0) || strings.ContainsRune(owner, 0) {
+		return ErrIntegrity
+	}
+	var row recordEntry
+	found, err := t.readRecordEntry(id, &row)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return ErrExpired
+	}
+	if row.Group == "" {
+		return nil
+	} // legacy/copy protection remains with legacy owners
+	g, err := t.EvidenceGroup(row.Group)
+	if err != nil {
+		return err
+	}
+	if g == nil {
+		return ErrIntegrity
+	}
+	if g.DerivedRetiredAt != nil || raw && g.RawRetiredAt != nil {
+		return ErrExpired
+	}
+	key := g.ID + "\x00" + id
+	var x GroupException
+	exists, err := t.Get(groupExceptions, key, &x)
+	if err != nil {
+		return err
+	}
+	ownerKey := kind + "\x00" + owner
+	if exists {
+		if x.Group != g.ID || x.EvidenceID != id || x.Owners == nil {
+			return ErrIntegrity
+		}
+		if current, ok := x.Owners[ownerKey]; ok && (current || !raw) {
+			return nil
+		}
+	} else {
+		// Reserve stable payload/index bytes plus bounded metadata headroom. Copy
+		// publication also checks its actual bytes against this reservation.
+		size := int64(len(t.GetRaw(bucketRecords, id)) + len(t.GetRaw(bucketEnvelopes, id)) + len(t.GetRaw(bucketSensorObs, id)) + len(t.GetRaw("custody", id)) + (64 << 10))
+		for _, k := range row.GroupIndexKeys {
+			size += int64(len(k))
+		}
+		var used groupProtectionUsage
+		if _, err := t.Get(groupProtectedUsage, "current", &used); err != nil {
+			return err
+		}
+		c := t.s.groupRetention
+		if used.Records >= c.MaxProtectedRecords || size > c.MaxProtectedBytes-used.Bytes {
+			return errors.New("group protected-evidence budget exceeded")
+		}
+		used.Records++
+		used.Bytes += size
+		if err := t.Put(groupProtectedUsage, "current", used); err != nil {
+			return err
+		}
+		x = GroupException{EvidenceID: id, Group: g.ID, Owners: map[string]bool{}, ReservedBytes: size}
+		g.Exceptions++
+		if err := t.PutRaw(groupProtectedByID, id, []byte(g.ID)); err != nil {
+			return err
+		}
+	}
+	if len(x.Owners) >= 256 {
+		return errors.New("too many owners of protected evidence")
+	}
+	x.Owners[ownerKey] = x.Owners[ownerKey] || raw
+	if err := t.Put(groupExceptions, key, x); err != nil {
+		return err
+	}
+	return t.putEvidenceGroup(g)
+}
+func (t *Tx) ReleaseGroupEvidence(id, kind, owner string) error {
+	group := t.GetRaw(groupProtectedByID, id)
+	if group == nil {
+		return t.err
+	}
+	key := string(group) + "\x00" + id
+	var x GroupException
+	found, err := t.Get(groupExceptions, key, &x)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return ErrIntegrity
+	}
+	delete(x.Owners, kind+"\x00"+owner)
+	if len(x.Owners) > 0 {
+		return t.Put(groupExceptions, key, x)
+	}
+	g, err := t.EvidenceGroup(string(group))
+	if err != nil {
+		return err
+	}
+	if g != nil {
+		if g.Exceptions == 0 {
+			return ErrIntegrity
+		}
+		g.Exceptions--
+		if err := t.putEvidenceGroup(g); err != nil {
+			return err
+		}
+	}
+	var used groupProtectionUsage
+	if _, err := t.Get(groupProtectedUsage, "current", &used); err != nil {
+		return err
+	}
+	if used.Records < 1 || used.Bytes < x.ReservedBytes {
+		return ErrIntegrity
+	}
+	used.Records--
+	used.Bytes -= x.ReservedBytes
+	if err := t.Put(groupProtectedUsage, "current", used); err != nil {
+		return err
+	}
+	if err := t.Delete(groupProtectedByID, id); err != nil {
+		return err
+	}
+	return t.Delete(groupExceptions, key)
+}
+func (t *Tx) groupExceptionsFor(g *EvidenceGroup) ([]GroupException, error) {
+	var out []GroupException
+	err := t.ForEach(groupExceptions, g.ID+"\x00", "", func(_ string, raw []byte) error {
+		var x GroupException
+		if err := json.Unmarshal(raw, &x); err != nil {
+			return err
+		}
+		if x.Group != g.ID || len(x.Owners) == 0 {
+			return ErrIntegrity
+		}
+		out = append(out, x)
+		return nil
+	})
+	if uint64(len(out)) != g.Exceptions && err == nil {
+		err = ErrIntegrity
+	}
+	return out, err
+}

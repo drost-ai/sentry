@@ -264,7 +264,7 @@ func (s *Store) CommitSensorRecords(b ProducerBinding, recs []*contract.SensorRe
 	if err != nil {
 		return nil, err
 	}
-	if s.sharedPayloads {
+	if s.sharedPayloads && s.groupRetention == nil {
 		values := make([]*prepared, len(preps))
 		for i := range preps {
 			values[i] = &preps[i].prepared
@@ -385,6 +385,11 @@ func (t *Tx) commitSensorRecord(b ProducerBinding, rec *contract.SensorRecord, h
 	if err := t.checkJournalAdmission(0); err != nil {
 		return receipt, err
 	}
+	group, restore, err := t.beginSensorGroup(rec, p.evidenceID)
+	if err != nil {
+		return receipt, err
+	}
+	defer restore()
 	envelope := p.envelope
 	now := s.clock()
 	obs := contract.ProjectSensor(rec, p.evidenceID)
@@ -431,11 +436,18 @@ func (t *Tx) commitSensorRecord(b ProducerBinding, rec *contract.SensorRecord, h
 		ObservedAt: rec.Times.ObservedAt, CompletedAt: rec.Times.ObservedAt, SealedAt: rec.Times.SealedAt, LocalDurableAt: now,
 		DigestMAC: p.digestMAC, JournalSeq: event.Sequence,
 	}
+	if group != nil {
+		entry.Group = group.ID
+		entry.GroupIndexKeys = sensorIndexKeys(rec, tk, p.evidenceID)
+	}
 	if p.shared != nil {
 		if err := t.putSharedRecord(entry, p.shared); err != nil {
 			return receipt, err
 		}
 	} else if err := t.putRecord(entry, envelope); err != nil {
+		return receipt, err
+	}
+	if err := t.finishSensorGroup(group, rec, event.Sequence); err != nil {
 		return receipt, err
 	}
 	epoch.markMetadata()

@@ -144,6 +144,8 @@ type RecoveryReport struct {
 
 // Store is the open catalog.
 type Store struct {
+	groupRawRetired  []func(*Tx, *EvidenceGroup) error
+	groupRetention   *GroupRetention
 	hasGroups        bool
 	lifeMu           sync.Mutex
 	lifeCond         *sync.Cond
@@ -294,6 +296,23 @@ func Open(opts Options) (*Store, error) {
 			return ErrIntegrity
 		}
 		s.hasGroups = len(v) > 0
+		cfg, err := raw.Get(evidenceGroupConfig, []byte("current"))
+		if err != nil {
+			return err
+		}
+		if len(cfg) > 0 {
+			var c GroupRetention
+			if err := json.Unmarshal(cfg, &c); err != nil {
+				return err
+			}
+			if err := c.Validate(); err != nil {
+				return err
+			}
+			if !s.hasGroups {
+				return ErrIntegrity
+			}
+			s.groupRetention = &c
+		}
 		if s.hasGroups {
 			if _, ok := raw.(catalog.GroupTx); !ok {
 				return errors.New("catalog cannot read grouped data")
@@ -303,6 +322,12 @@ func Open(opts Options) (*Store, error) {
 	}); err != nil {
 		db.Close()
 		return nil, err
+	}
+	if s.groupRetention != nil {
+		if err := s.EnableGroupedCatalog(s.groupRetention.Slots); err != nil {
+			db.Close()
+			return nil, err
+		}
 	}
 	if err := s.recover(); err != nil {
 		db.Close()

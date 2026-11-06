@@ -214,6 +214,15 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 	}
 	p.Retention = retention.New(st, retArchive, logger)
 	p.AddBackground(p.Retention.Runner().Run)
+	p.AddBackground(p.Retention.RunGroups)
+	st.AddGroupRawRetired(func(tx *store.Tx, g *store.EvidenceGroup) error {
+		for id := range g.Segments {
+			if err := work.Enqueue(tx, retention.Queue, work.LaneBulk, "s:"+id, st.Now(), nil); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	sharedStatus, err := st.SharedPayloadStatus()
 	if err != nil {
 		st.Close()

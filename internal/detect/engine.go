@@ -727,6 +727,9 @@ func (d *Detector) apply(tx *store.Tx, in *Input, prepared preparedRules) (*cont
 		inc.EvidenceCount++
 		if len(inc.Evidence) < maxIncidentEvents {
 			inc.Evidence = append(inc.Evidence, in.EvidenceID)
+			if err := tx.ProtectGroupEvidence(in.EvidenceID, "incident", inc.IncidentID, false); err != nil {
+				return nil, err
+			}
 			if err := tx.PutRaw(bucketByEvidence, in.EvidenceID, []byte(inc.IncidentID)); err != nil {
 				return nil, err
 			}

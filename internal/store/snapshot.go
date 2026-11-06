@@ -414,6 +414,7 @@ type PayloadCheck struct {
 	// catalog; Bytes is their plaintext size.
 	Files, Catalog  int
 	SharedEnvelopes int
+	GroupEnvelopes  int
 	SharedBodies    int
 	Bytes           int64
 	// Missing and Corrupt name failing payloads as "blob ID (evidence
@@ -440,7 +441,7 @@ func (c PayloadCheck) Err() error {
 // digest. Evicted and expired payloads are not required.
 func (s *Store) VerifyPayloads(ctx context.Context, snap catalog.Backend, blobDir string) (PayloadCheck, error) {
 	var c PayloadCheck
-	checker := &Store{dir: filepath.Dir(blobDir), key: s.key, mac: s.mac, inst: s.inst, catalogID: s.catalogID, clock: s.clock}
+	checker := &Store{hasGroups: s.hasGroups, dir: filepath.Dir(blobDir), key: s.key, mac: s.mac, inst: s.inst, catalogID: s.catalogID, clock: s.clock}
 	defer checker.sharedIndexes.close()
 	note := func(list *[]string, n *int, id string, m blobMeta) {
 		if *n++; len(*list) < 64 {
@@ -516,11 +517,11 @@ func (s *Store) VerifyPayloads(ctx context.Context, snap catalog.Backend, blobDi
 				if err := tx.decodeRecordEntry(k, value, &e); err != nil {
 					return err
 				}
-				if e.Layout != layoutSharedEnvelope || e.ExpiredAt != nil || e.EvictedAt != nil {
+				if (e.Layout != layoutSharedEnvelope && e.Group == "") || e.ExpiredAt != nil || e.EvictedAt != nil {
 					return nil
 				}
 				c.Required++
-				sealed, readErr := tx.sharedRecordEnvelope(&e)
+				sealed, readErr := tx.sealedEnvelope(&e)
 				var plain []byte
 				if readErr == nil {
 					plain, readErr = seal.OpenBytes(s.key, envelopeContext(k), sealed, MaxEnvelopeBytes)
@@ -532,7 +533,11 @@ func (s *Store) VerifyPayloads(ctx context.Context, snap catalog.Backend, blobDi
 					}
 					return nil
 				}
-				c.SharedEnvelopes++
+				if e.Group != "" {
+					c.GroupEnvelopes++
+				} else {
+					c.SharedEnvelopes++
+				}
 				c.Bytes += int64(len(plain))
 				return ctx.Err()
 			})

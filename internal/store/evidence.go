@@ -66,7 +66,9 @@ type committedBlob struct {
 // plaintext request content and no plaintext body digests: the envelope
 // (which contains both) is sealed.
 type recordEntry struct {
-	EvidenceID string `json:"evidence_id"`
+	EvidenceID     string   `json:"evidence_id"`
+	Group          string   `json:"group,omitempty"`
+	GroupIndexKeys []string `json:"group_index_keys,omitempty"`
 	// Format is the record's format when it is not a producer record
 	// (E05: sensor records); empty for every E01-E04 record.
 	Format         string                    `json:"format,omitempty"`
