@@ -481,6 +481,7 @@ type snapshot struct {
 	ProcIO             map[string]uint64                    `json:"postgresql_process_io,omitempty"`
 	TakenIn            time.Duration                        `json:"taken_in"`
 	GeneratorSeq       []uint64                             `json:"generator_sequences"`
+	GroupLifecycle     map[string]uint64                    `json:"group_lifecycle,omitempty"`
 }
 
 func (b *bench) snapshot() snapshot {
@@ -514,10 +515,64 @@ func (b *bench) snapshot() snapshot {
 		s.Blocked = pol.Status.Blocked
 	}
 	s.setRetentionCounts()
+	if b.cfg.GroupRetention {
+		s.GroupLifecycle = b.groupLifecycle()
+	}
 	s.PG = b.pgCounters()
 	s.ProcIO = b.procIO()
 	s.TakenIn = time.Since(s.At)
 	return s
+}
+
+// Census of the fixture's group summaries in one read snapshot. The fixture
+// has exactly one protected consumer (detector). No ordinary members or raw
+// envelopes are read. These are diagnostic blockers under the configured
+// minimum periods, not authorization for deletion or a policy-impact answer.
+func (b *bench) groupLifecycle() map[string]uint64 {
+	out := map[string]uint64{}
+	c := b.env.Store().GroupRetention()
+	err := b.env.Store().View(func(tx *store.Tx) error {
+		floor := tx.Checkpoint("detector")
+		now := b.env.Store().Now()
+		return tx.ForEach("evidence_groups", "", "", func(_ string, raw []byte) error {
+			var g store.EvidenceGroup
+			if err := json.Unmarshal(raw, &g); err != nil {
+				return err
+			}
+			out["groups"]++
+			out["members"] += g.Count
+			out["pending_custody_members"] += g.PendingCustody
+			state := "raw_ready"
+			switch {
+			case g.RawRetiredAt != nil:
+				state = "raw_retired"
+			case g.SealedAt == nil:
+				state = "membership_open"
+			case now.Before(g.SealedAt.Add(time.Duration(c.RawSeconds) * time.Second)):
+				state = "raw_period"
+			case g.PendingCustody > 0:
+				state = "raw_pending_custody"
+			case floor < g.JournalThrough:
+				state = "raw_consumer"
+			}
+			out[state+"_groups"]++
+			out[state+"_members"] += g.Count
+			if g.RawRetiredAt != nil && !g.RawCollected {
+				out["raw_physical_pending_groups"]++
+			}
+			if g.DerivedRetiredAt != nil {
+				out["derived_retired_members"] += g.Count
+				if !g.DerivedCollected {
+					out["derived_physical_pending_groups"]++
+				}
+			}
+			return nil
+		})
+	})
+	if err != nil {
+		b.t.Fatalf("group lifecycle census: %v", err)
+	}
+	return out
 }
 
 // Only intentional raw holds/claims are excluded. Operational blockers,
@@ -1513,13 +1568,14 @@ func (b *bench) sampleWriter(stop <-chan struct{}) map[string]any {
 	}
 	defer conn.Close(context.Background())
 	counts := map[string]int{}
+	queryClasses := map[string]int{}
 	pids := map[int32]bool{}
 	samples, none, multiple, failed := 0, 0, 0, 0
 	predicateSamples, predicateFailed, relationSamples, rootRelationSamples, counterRelationSamples := 0, 0, 0, 0, 0
 	predicateMax := map[string]int{}
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
-	q := `SELECT a.pid, coalesce(a.state, ''), coalesce(a.wait_event_type || ':' || a.wait_event, ''), coalesce(split_part(ltrim(a.query), ' ', 1), '')
+	q := `SELECT a.pid, coalesce(a.state, ''), coalesce(a.wait_event_type || ':' || a.wait_event, ''), coalesce(a.query, '')
 		FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
 		WHERE l.locktype = 'relation' AND l.relation = $1::regclass AND l.mode = 'RowShareLock' AND l.granted AND a.backend_type = 'client backend'`
 	owner := pgx.Identifier{b.schema, "catalog_owner"}.Sanitize()
@@ -1532,7 +1588,7 @@ func (b *bench) sampleWriter(stop <-chan struct{}) map[string]any {
 			}
 			sort.Slice(ps, func(i, j int) bool { return ps[i] < ps[j] })
 			return map[string]any{"samples": samples, "no_writer_transaction": none, "multiple_matches_unclassified": multiple, "failed_samples": failed,
-				"writer_pids": ps, "writer_states": counts,
+				"writer_pids": ps, "writer_states": counts, "writer_query_classes": queryClasses,
 				"predicate_samples": predicateSamples, "predicate_failed_samples": predicateFailed, "catalog_relation_predicate_samples": relationSamples, "catalog_root_relation_predicate_samples": rootRelationSamples, "counter_relation_predicate_samples": counterRelationSamples, "predicate_locks_max": predicateMax,
 				"note": "the writer is the client backend holding catalog_owner's RowShareLock (its ownership check to its commit); BEGIN to that check is not covered"}
 		case <-tick.C:
@@ -1583,7 +1639,8 @@ func (b *bench) sampleWriter(stop <-chan struct{}) map[string]any {
 		case 1:
 			r := got[0]
 			pids[r.pid] = true
-			verb := strings.ToUpper(r.verb)
+			queryClasses[writerQueryClass(r.verb)]++
+			verb := strings.ToUpper(strings.SplitN(strings.TrimSpace(r.verb), " ", 2)[0])
 			switch {
 			case r.state == "idle in transaction":
 				counts["between commands, waiting for the client (after "+verb+")"]++
@@ -1597,6 +1654,47 @@ func (b *bench) sampleWriter(stop <-chan struct{}) map[string]any {
 		default:
 			multiple++
 		}
+	}
+}
+
+// Return fixed diagnostic labels only. Never persist SQL, bind values or
+// evidence in activity samples. Unrecognized statements remain unclassified.
+func writerQueryClass(q string) string {
+	q = strings.ToLower(q)
+	switch {
+	case strings.Contains(q, ".catalog_group_entries"):
+		switch {
+		case strings.HasPrefix(q, "insert"):
+			return "group.write"
+		case strings.HasPrefix(q, "delete"):
+			return "group.delete"
+		case strings.Contains(q, "order by e.key"):
+			return "group.scan"
+		case strings.Contains(q, "e.key=any") || strings.Contains(q, "e.key=$"):
+			return "group.lookup"
+		default:
+			return "group.other"
+		}
+	case strings.Contains(q, ".catalog_groups"):
+		return "group.registry"
+	case strings.Contains(q, ".catalog_entries"):
+		if strings.HasPrefix(q, "select") {
+			if strings.Contains(q, "order by") {
+				return "legacy.scan"
+			}
+			return "legacy.lookup"
+		}
+		return "legacy.write"
+	case strings.Contains(q, ".catalog_counters"):
+		return "counter"
+	case strings.Contains(q, ".catalog_owner"):
+		return "owner"
+	case strings.HasPrefix(q, "commit"):
+		return "commit"
+	case strings.HasPrefix(q, "begin"):
+		return "begin"
+	default:
+		return "other"
 	}
 }
 
