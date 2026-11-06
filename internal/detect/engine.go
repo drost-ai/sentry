@@ -141,6 +141,9 @@ type Detector struct {
 
 	owner string
 	lease *work.Lease
+
+	// Test barrier around immutable evaluation, never an authority callback.
+	beforeEvaluate func(string) error
 }
 
 // LeaseName is the detector's lease.
@@ -271,6 +274,7 @@ func (d *Detector) ProcessAvailable() (int, error) {
 		outside  string // a record loaded outside the batch's transaction
 		sequence uint64
 		expired  string
+		rules    preparedRules
 	}
 	// The batch's records load in one read transaction, their rows read
 	// together: one transaction per event, each with its round trips, left
@@ -342,6 +346,19 @@ func (d *Detector) ProcessAvailable() (int, error) {
 		}
 		inputs[i] = step{in: in, sequence: st.sequence}
 	}
+	// Rules use only these decoded immutable inputs. Regex/body work does not
+	// occupy the shared writer; every mutable consequence still runs below.
+	for i := range inputs {
+		if inputs[i].in == nil {
+			continue
+		}
+		if d.beforeEvaluate != nil {
+			if err := d.beforeEvaluate(inputs[i].in.EvidenceID); err != nil {
+				return 0, err
+			}
+		}
+		inputs[i].rules = evaluatePrepared(inputs[i].in)
+	}
 	var escalations []contract.EscalationEventData
 	var committedThrough uint64
 	// Grouped with concurrent ingest commits: one catalog sync for both.
@@ -392,7 +409,7 @@ func (d *Detector) ProcessAvailable() (int, error) {
 			if st.in == nil {
 				continue
 			}
-			esc, err := d.apply(tx, st.in)
+			esc, err := d.apply(tx, st.in, st.rules)
 			if err != nil {
 				return err
 			}
@@ -618,13 +635,10 @@ func unhex(c byte) byte {
 }
 
 // apply folds one observation into incident state.
-func (d *Detector) apply(tx *store.Tx, in *Input) (*contract.EscalationEventData, error) {
-	var findings []Finding
-	ruleSet := RuleSetVersion
-	if in.Sensor != nil {
-		findings, ruleSet = EvaluateSensor(in.Sensor), SensorRuleSetVersion
-	} else {
-		findings = Evaluate(in)
+func (d *Detector) apply(tx *store.Tx, in *Input, prepared preparedRules) (*contract.EscalationEventData, error) {
+	findings := prepared.forAttempt()
+	ruleSet := prepared.ruleSet
+	if in.Sensor == nil {
 		if burst, ok, err := d.scannerBurst(tx, in); err != nil {
 			return nil, err
 		} else if ok {
