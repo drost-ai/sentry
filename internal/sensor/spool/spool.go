@@ -182,7 +182,7 @@ func Open(opts Options) (*Spool, error) {
 // reads the meta, quarantines what the node can no longer deliver,
 // purges the quarantine and reads the notices.
 func (s *Spool) load(tx *bbolt.Tx) error {
-	for _, b := range []string{bucketMeta, bucketCursors, bucketRejected, bucketPending, bucketQuarantine, bucketNotices} {
+	for _, b := range []string{bucketMeta, bucketCursors, bucketRejected, bucketPending, bucketQuarantine, bucketNotices, bucketUsage} {
 		if _, err := tx.CreateBucketIfNotExists([]byte(b)); err != nil {
 			return err
 		}
@@ -263,7 +263,14 @@ func (s *Spool) load(tx *bbolt.Tx) error {
 	if err := s.loadNotices(tx); err != nil {
 		return err
 	}
-	return s.putMeta(tx)
+	data, err := json.Marshal([]any{spoolStateFormat, s.meta})
+	if err != nil {
+		return err
+	}
+	if err := tx.Bucket([]byte(bucketMeta)).Put([]byte("meta"), data); err != nil {
+		return err
+	}
+	return s.rebuildUsage(tx)
 }
 
 // quarantineTarget moves every record of a target's outbox into the
@@ -521,7 +528,7 @@ func (s *Spool) putMeta(tx *bbolt.Tx) error {
 	if err != nil {
 		return err
 	}
-	return tx.Bucket([]byte(bucketMeta)).Put([]byte("meta"), raw)
+	return s.putValue(tx, bucketMeta, []byte("meta"), raw)
 }
 
 // Close closes the spool.
@@ -668,16 +675,13 @@ func (s *Spool) CommitChanges(recs []*contract.SensorRecord, ch Changes) ([]cont
 		pending[k] = data
 		added += int64(len(data))
 	}
-	if s.opts.MaxBytes > 0 && s.meta.UsedBytes+added > s.opts.MaxBytes {
-		return nil, ErrFull
-	}
 	err := s.db.Update(func(tx *bbolt.Tx) error {
+		before, _ := logicalUsage(tx)
 		for _, r := range out {
-			if err := tx.Bucket([]byte(recordsPrefix+r.target)).Put(seqKey(r.seq), r.data); err != nil {
+			if err := s.putValue(tx, recordsPrefix+r.target, seqKey(r.seq), r.data); err != nil {
 				return err
 			}
 		}
-		cb := tx.Bucket([]byte(bucketCursors))
 		for k, v := range cursors {
 			if len(v) > MaxCursorBytes {
 				return errors.New("sensor checkpoint exceeds its size bound")
@@ -686,27 +690,29 @@ func (s *Spool) CommitChanges(recs []*contract.SensorRecord, ch Changes) ([]cont
 			if err != nil {
 				return err
 			}
-			if err := cb.Put([]byte(k), encrypted); err != nil {
+			if err := s.putValue(tx, bucketCursors, []byte(k), encrypted); err != nil {
 				return err
 			}
 		}
 		pb := tx.Bucket([]byte(bucketPending))
 		for k, v := range pending {
-			if err := pb.Put([]byte(k), v); err != nil {
+			if old := pb.Get([]byte(k)); old != nil {
+				added -= int64(len(old))
+			}
+			if err := s.putValue(tx, bucketPending, []byte(k), v); err != nil {
 				return err
 			}
 		}
 		for _, k := range ch.PendingResolve {
 			if v := pb.Get([]byte(k)); v != nil {
 				added -= int64(len(v))
-				if err := pb.Delete([]byte(k)); err != nil {
+				if err := s.deleteValue(tx, bucketPending, []byte(k)); err != nil {
 					return err
 				}
 			}
 		}
-		nb := tx.Bucket([]byte(bucketNotices))
 		for _, k := range ch.AckNotices {
-			if err := nb.Delete([]byte(k)); err != nil {
+			if err := s.deleteValue(tx, bucketNotices, []byte(k)); err != nil {
 				return err
 			}
 		}
@@ -714,7 +720,14 @@ func (s *Spool) CommitChanges(recs []*contract.SensorRecord, ch Changes) ([]cont
 			s.meta.Targets[t].LastSeq = seq
 		}
 		s.meta.UsedBytes += added
-		return s.putMeta(tx)
+		if err := s.putMeta(tx); err != nil {
+			return err
+		}
+		after, _ := logicalUsage(tx)
+		if s.opts.MaxBytes > 0 && after > s.opts.MaxBytes && after > before {
+			return ErrFull
+		}
+		return nil
 	})
 	if err != nil {
 		// Revert the in-memory sequence advance.
@@ -819,6 +832,9 @@ func (s *Spool) MarkDelivered(target string, seqs []uint64) error {
 // outbox, keeping a bounded copy of the reason for the operator. They are
 // lost evidence; the caller reports them as a gap.
 func (s *Spool) MarkRejected(target string, seqs []uint64, reason string) error {
+	if len(reason) > 512 {
+		reason = reason[:512]
+	}
 	return s.remove(target, seqs, true, reason)
 }
 
@@ -833,14 +849,13 @@ func (s *Spool) remove(target string, seqs []uint64, rejected bool, reason strin
 				continue
 			}
 			s.meta.UsedBytes -= int64(len(v))
-			if err := b.Delete(seqKey(seq)); err != nil {
+			if err := s.deleteValue(tx, recordsPrefix+target, seqKey(seq)); err != nil {
 				return err
 			}
 			if rejected {
 				s.meta.Rejected++
-				rb := tx.Bucket([]byte(bucketRejected))
 				key := rejectedKey(target, s.meta.Targets[target].Epoch, seq)
-				if err := rb.Put(key, []byte(reason)); err != nil {
+				if err := s.putValue(tx, bucketRejected, key, []byte(reason)); err != nil {
 					return err
 				}
 			} else {
@@ -862,21 +877,25 @@ func rejectedKey(target, epoch string, seq uint64) []byte {
 
 // Stats summarizes the spool.
 type Stats struct {
-	UsedBytes        int64          `json:"used_bytes"`
-	MaxBytes         int64          `json:"max_bytes"`
-	Pending          map[string]int `json:"pending_records"`
-	Delivered        uint64         `json:"delivered_records"`
-	Rejected         uint64         `json:"rejected_records"`
-	Quarantined      uint64         `json:"quarantined_records"`
-	QuarantinedBytes int64          `json:"quarantined_bytes"`
-	Purged           uint64         `json:"purged_records"`
-	Notices          int            `json:"unstated_notices"`
+	PayloadBytes     int64            `json:"payload_bytes"`
+	FileBytes        int64            `json:"file_bytes"`
+	ClassBytes       map[string]int64 `json:"class_bytes"`
+	OverQuota        bool             `json:"over_quota"`
+	UsedBytes        int64            `json:"used_bytes"`
+	MaxBytes         int64            `json:"max_bytes"`
+	Pending          map[string]int   `json:"pending_records"`
+	Delivered        uint64           `json:"delivered_records"`
+	Rejected         uint64           `json:"rejected_records"`
+	Quarantined      uint64           `json:"quarantined_records"`
+	QuarantinedBytes int64            `json:"quarantined_bytes"`
+	Purged           uint64           `json:"purged_records"`
+	Notices          int              `json:"unstated_notices"`
 }
 
 // Stats returns the spool's accounting.
 func (s *Spool) Stats() Stats {
 	s.mu.Lock()
-	st := Stats{UsedBytes: s.meta.UsedBytes, MaxBytes: s.opts.MaxBytes, Pending: map[string]int{}, Delivered: s.meta.Delivered, Rejected: s.meta.Rejected,
+	st := Stats{PayloadBytes: s.meta.UsedBytes, MaxBytes: s.opts.MaxBytes, Pending: map[string]int{}, Delivered: s.meta.Delivered, Rejected: s.meta.Rejected,
 		Quarantined: s.meta.Quarantined, QuarantinedBytes: s.meta.QuarantinedBytes, Purged: s.meta.Purged, Notices: len(s.notices)}
 	targets := make([]string, 0, len(s.meta.Targets))
 	for t := range s.meta.Targets {
@@ -884,6 +903,8 @@ func (s *Spool) Stats() Stats {
 	}
 	s.mu.Unlock()
 	s.db.View(func(tx *bbolt.Tx) error {
+		st.UsedBytes, st.ClassBytes = logicalUsage(tx)
+		st.OverQuota = st.MaxBytes > 0 && st.UsedBytes > st.MaxBytes
 		for _, t := range targets {
 			if b := tx.Bucket([]byte(recordsPrefix + t)); b != nil {
 				st.Pending[t] = b.Stats().KeyN
@@ -891,5 +912,8 @@ func (s *Spool) Stats() Stats {
 		}
 		return nil
 	})
+	if info, err := os.Stat(s.db.Path()); err == nil {
+		st.FileBytes = info.Size()
+	}
 	return st
 }

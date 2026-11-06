@@ -112,6 +112,11 @@ func TestQuotaRefusesWithoutPartialWrites(t *testing.T) {
 	if p, _ := s.PendingWindow("shop", 10, 1<<20); len(p) != 1 || s.Cursor("c") != nil {
 		t.Fatal("a refused commit wrote something")
 	}
+	// The quota now includes metadata/cursors too. Reclaim acknowledged
+	// evidence before retrying; rejection itself must not consume a sequence.
+	if err := s.MarkDelivered("shop", []uint64{1}); err != nil {
+		t.Fatal(err)
+	}
 	if ids, err := s.Commit([]*contract.SensorRecord{exec("shop", "small")}, nil); err != nil || ids[0].Sequence != 2 {
 		t.Fatalf("sequence after a refused commit: %v %v", ids, err)
 	}

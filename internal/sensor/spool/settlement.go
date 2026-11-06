@@ -1,6 +1,7 @@
 package spool
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -49,7 +50,7 @@ func (s *Spool) history(target string, fn func(*producerhistory.State, uint64, p
 		if err != nil {
 			return err
 		}
-		return b.Put(key, data)
+		return s.putValue(tx, bucketMeta, key, data)
 	})
 }
 func (s *Spool) PrepareSettlement(target string, remote contract.ProducerState) (req *contract.ProducerSettlement, err error) {
@@ -71,8 +72,29 @@ func (s *Spool) RefineSettlement(target string, req contract.ProducerSettlement,
 	})
 }
 func (s *Spool) ConfirmSettlement(target string, req contract.ProducerSettlement, r contract.SettlementReceipt) error {
-	return s.history(target, func(st *producerhistory.State, _ uint64, _ producerhistory.Scope, _ *bbolt.Tx) error {
-		return st.Confirm(req, r)
+	return s.history(target, func(st *producerhistory.State, _ uint64, scope producerhistory.Scope, tx *bbolt.Tx) error {
+		if err := st.Confirm(req, r); err != nil {
+			return err
+		}
+		// These reasons are only required while an absence must still be proved.
+		// A validated durable settlement floor fences their terminal identities.
+		prefix := []byte(target + "/" + scope.Epoch + "/")
+		until := rejectedKey(target, scope.Epoch, r.ReplayFloor)
+		b := tx.Bucket([]byte(bucketRejected))
+		c := b.Cursor()
+		var keys [][]byte
+		for key, _ := c.Seek(prefix); key != nil && bytes.HasPrefix(key, prefix) && bytes.Compare(key, until) <= 0; key, _ = c.Next() {
+			keys = append(keys, append([]byte(nil), key...))
+			if len(keys) >= 4096 {
+				break
+			}
+		}
+		for _, key := range keys {
+			if err := s.deleteValue(tx, bucketRejected, key); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 func (s *Spool) RebaseSettlement(target string, req contract.ProducerSettlement) error {

@@ -101,7 +101,7 @@ func TestRebindQuarantinesRecordsWithTheirContext(t *testing.T) {
 	if len(n) != 1 || n[0].Target != "shop" || n[0].Producer != "sn-old" || n[0].Epoch != ids[0].Epoch || n[0].ByPlane[contract.PlaneProcess] != 2 || n[0].Key == "" {
 		t.Fatalf("notices %+v", n)
 	}
-	if st := s.Stats(); st.UsedBytes != 0 || st.QuarantinedBytes == 0 {
+	if st := s.Stats(); st.PayloadBytes != 0 || st.QuarantinedBytes == 0 {
 		t.Fatalf("quarantined bytes still charged to the outbox: %+v", st)
 	}
 }
@@ -296,7 +296,7 @@ func TestReplacedKeyQuarantinesUnread(t *testing.T) {
 				t.Fatalf("legacy %v: %s quarantined as %+v", legacy, k, q)
 			}
 		}
-		if st := s.Stats(); st.Quarantined != 4 || st.UsedBytes != 0 || st.Pending["shop"] != 0 {
+		if st := s.Stats(); st.Quarantined != 4 || st.PayloadBytes != 0 || st.Pending["shop"] != 0 {
 			t.Fatalf("legacy %v: %+v", legacy, st)
 		}
 		if ev, _, err := s.PendingEvents(10); err != nil || len(ev) != 0 {
