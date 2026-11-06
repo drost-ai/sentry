@@ -932,3 +932,32 @@ Read-side costs must be included in the next workload; no capacity gain is
 inferred from projected bytes avoided. Historical context normalization, HTTP
 index review, event payload variants and whole shared-history budgets remain
 open audit work.
+
+
+### HTTP and journal consumer review
+
+The [HTTP and event review](qualification/concurrency-runs/storage-http-event-review.json)
+traces six HTTP storage groups and every public journal type, including both
+coverage payloads and the custody-only incident variant. This closes the first
+source-consumer pass for those groups; their per-field workload costs and the
+whole-catalog audit remain open. No raw field or public payload is removed.
+
+HTTP has one target/time observation index, consumed by bounded queries, expiry
+and the platform's action-impact baseline. Method, route, source and status
+filters do not each create another HTTP index. The index therefore has concrete
+consumers; its read/write cost still belongs in the workload. Request features
+provide safe opaque matching to independent agents. Recomputing them under a
+later parser or target configuration would not preserve the historical view.
+
+A journal event is an event-time fact, whereas an observation or action row can
+change or expire. Current-row lookup cannot replace old event payloads. The
+request ID, stage and completeness fields specifically keep full-capture
+accounting valid after ordinary evidence expiry. Compact internal encoding is
+a candidate; dropping these facts is not.
+
+The next candidates exposed by this pass are HTTP archive-state normalization,
+reference-aware retirement of shared handles, and closed-stream hash-checkpoint
+retirement. Their priority depends on measured writer and footprint cost.
+Representation equivalence, current authority/protection checks, backup/restore
+and supported lookup horizons remain acceptance conditions. Full capture stays
+fixed while redundant copies, rewrites and completed bookkeeping are reduced.
