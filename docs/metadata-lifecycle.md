@@ -984,3 +984,37 @@ incident/authority history and legacy producer state in the unfinished scope.
 A bounded record or bounded evidence list does not establish a bounded number
 of such objects. Capacity acceptance requires complete expiry and all metadata,
 with active/protected growth measured separately from ordinary retained history.
+
+
+## 21. First audited reduction: matched screening result
+
+The [sealed comparison](qualification/concurrency-runs/custody-normalization-screen.json)
+compares `48765d5` (schema 12) with `8ca394c` (schema 13): one writer, individual
+outcomes, identical full HTTP/sensor workload, local archive, history settings,
+4 CPU/8 GiB and strict guards. Both fresh runs completed and every remote seal
+entry verified (21 baseline, 23 candidate). Selected source records and their
+hashes are retained under `custody-normalization/`.
+
+| Measured result | Baseline | Normalized custody lookup |
+| --- | ---: | ---: |
+| HTTP actual durable receipt p95 | 546.8 ms | 464.4 ms |
+| Sensor actual durable receipt p95 | 243.2 ms | 208.9 ms |
+| Committed escalation observation p95 | 657.1 ms | 564.6 ms |
+| Complete raw and derived expiry | 475.0/s | 550.6/s |
+| Tombstones retired | 345.7/s | 388.9/s |
+| Newly eligible records | 860.5/s | 860.5/s |
+| Required complete expiry with 20% reserve | 1,032.6/s | 1,032.6/s |
+
+Both windows account for all 30,000 HTTP requests and 228,157/228,158 sensor
+records, with no incomplete final HTTP evidence or unexplained loss. The
+archive writer's logical value bytes fell from 833,426,366 to 459,352,516;
+this agrees with eliminating repeated full projection writes. Writer occupancy
+remained about 99%. The candidate's eligible backlog still grew from 112,023
+to 204,991 during measurement. Capacity is **not met**.
+
+This one pair does not establish a replicated causal performance gain or final
+latency qualification. Different expiry progress also leaves different live
+states, so the separately sampled database sizes are not an isolated byte-saving
+comparison. The measured change preserves information and is an encouraging
+screen, while full field/lifetime review, larger production work reduction,
+finite shared histories and sustained reserve/fault qualification remain open.
