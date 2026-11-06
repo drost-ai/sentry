@@ -202,6 +202,9 @@ func newBench(t *testing.T, out string, cfg config) *bench {
 	acks := &ackObserver{}
 	opts := testenv.Options{SharedPayloads: cfg.SharedPayloads, Archive: cfg.ArchiveMode, PlatformTransport: ackTransport{base: &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 8, IdleConnTimeout: 90 * time.Second, ResponseHeaderTimeout: 60 * time.Second}, observer: acks}}
 	opts.ArchiveTune = func(a *platform.ArchiveConfig) { a.ExperimentalIndexedWork = cfg.IndexedArchiveWork }
+	if cfg.GroupRetention {
+		opts.GroupRetention = &store.GroupRetention{BucketSeconds: 10, RawSeconds: 60, DerivedSeconds: 60, JournalSeconds: 600, HistorySeconds: 180, Slots: 256, MaxRecords: 100000, MaxSources: 32, MaxProtectedRecords: 2048, MaxProtectedBytes: 128 << 20}
+	}
 	if cfg.Metadata {
 		metadata := retention.MetadataConfig{Journal: store.JournalLimits{RetainSeconds: 600, HardCapBytes: 1 << 30, ControlReserveBytes: 8 << 20, ConsumerLagDegradedSeconds: 2, GapAlertSeconds: 86400}}
 		metadata.Outcomes.LookupSeconds = 60
@@ -1335,15 +1338,15 @@ func (b *bench) pgCounters() map[string]any {
 		out["wal_lsn_bytes"] = wal
 	}
 	var ins, upd, hot, del, live, dead, av, heapR, heapH, idxR, idxH, toastR, toastH int64
-	err = conn.QueryRow(ctx, `WITH RECURSIVE data_relations(oid) AS (
-        SELECT to_regclass(format('%I.catalog_entries',$1::text))::oid
-        UNION ALL SELECT i.inhrelid FROM pg_inherits i JOIN data_relations d ON i.inhparent=d.oid
+	err = conn.QueryRow(ctx, `WITH data_relations(oid) AS (
+        SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1::text AND c.relkind IN ('r','m')
     ) SELECT coalesce(sum(s.n_tup_ins),0)::bigint,coalesce(sum(s.n_tup_upd),0)::bigint,coalesce(sum(s.n_tup_hot_upd),0)::bigint,coalesce(sum(s.n_tup_del),0)::bigint,
         coalesce(sum(s.n_live_tup),0)::bigint,coalesce(sum(s.n_dead_tup),0)::bigint,coalesce(sum(s.autovacuum_count),0)::bigint,
         coalesce(sum(io.heap_blks_read),0)::bigint,coalesce(sum(io.heap_blks_hit),0)::bigint,coalesce(sum(io.idx_blks_read),0)::bigint,coalesce(sum(io.idx_blks_hit),0)::bigint,coalesce(sum(io.toast_blks_read),0)::bigint,coalesce(sum(io.toast_blks_hit),0)::bigint
         FROM data_relations d JOIN pg_class c ON c.oid=d.oid AND c.relkind='r' JOIN pg_stat_user_tables s ON s.relid=d.oid JOIN pg_statio_user_tables io USING(relid)`, b.schema).
 		Scan(&ins, &upd, &hot, &del, &live, &dead, &av, &heapR, &heapH, &idxR, &idxH, &toastR, &toastH)
 	if err == nil {
+		out["catalog_scope"] = "all schema heap/partition/control relations; historical catalog_entries counter label"
 		out["catalog_entries"] = map[string]int64{"inserted": ins, "updated": upd, "hot_updated": hot, "deleted": del, "live_estimate": live, "dead_estimate": dead, "autovacuums": av,
 			"heap_blks_read": heapR, "heap_blks_hit": heapH, "idx_blks_read": idxR, "idx_blks_hit": idxH, "toast_blks_read": toastR, "toast_blks_hit": toastH}
 	} else {
@@ -1397,6 +1400,12 @@ func (b *bench) pgStats() map[string]any {
 		out["layout_error"] = err.Error()
 	} else {
 		out["layout"] = map[string]any{"relation_kind": relationKind, "partition_key": partitionKey, "data_relations": leaves}
+		var nativeLeaves int
+		nativeErr := conn.QueryRow(ctx, "SELECT count(*) FROM pg_inherits WHERE inhparent=to_regclass(format('%I.catalog_group_entries',$1::text))", b.schema).Scan(&nativeLeaves)
+		out["native_group_partitions"] = nativeLeaves
+		if nativeErr != nil {
+			out["native_group_layout_error"] = nativeErr.Error()
+		}
 	}
 	settings, details, settingsErr := readPGSettings(ctx, conn)
 	out["settings"], out["settings_detail"], out["settings_complete"] = settings, details, settingsErr == nil

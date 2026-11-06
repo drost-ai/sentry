@@ -75,3 +75,25 @@ func TestFootprintRejectsPartialOrOverBudgetResults(t *testing.T) {
 		t.Fatal("expired read reported a footprint")
 	}
 }
+
+func TestFootprintIncludesNativeGroupsRetiredDataAndControl(t *testing.T) {
+	c, schema := footprintDatabase(t)
+	ctx := context.Background()
+	_, err := c.Exec(ctx, `CREATE TABLE footprint.catalog_groups(group_id text,slot int,retired boolean);CREATE TABLE footprint.catalog_group_slots(slot int,group_id text);CREATE TABLE footprint.catalog_group_entries(slot int,bucket text,key bytea,value bytea);INSERT INTO footprint.catalog_groups VALUES('live',1,false),('retired',2,true);INSERT INTO footprint.catalog_group_slots VALUES(1,'live'),(2,'retired'),(3,NULL);INSERT INTO footprint.catalog_group_entries VALUES(1,'records','key','one'),(2,'records','key','two'),(3,'records','key','unbound')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := readBucketFootprint(ctx, c, schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := map[string]int64{}
+	for _, x := range got {
+		rows[x.Bucket] = x.Rows
+	}
+	for key, want := range map[string]int64{"grouped/records": 1, "grouped_retired/records": 1, "grouped_orphan/records": 1, "@native/group_registry": 2, "@native/slots": 3} {
+		if rows[key] != want {
+			t.Fatal("native storage omitted", key, rows)
+		}
+	}
+}

@@ -76,6 +76,7 @@ type phases struct {
 //	SENTRY_Q01_POST_READ   the bound in seconds on reading the journal
 //	                       back after the drain (default 300)
 type config struct {
+	GroupRetention     bool          `json:"group_retention"`
 	SharedPayloads     bool          `json:"shared_payloads"`
 	IndexedArchiveWork bool          `json:"indexed_archive_work"`
 	BucketAudit        bool          `json:"bucket_write_audit"`
@@ -93,6 +94,13 @@ func loadConfig() (config, error) {
 	c := config{
 		DatasetGiB: 3, AccountingPollMS: 5000, Load: load{SensorPerSecond: 765, HTTPPerSecond: 100, HTTPBytes: 4096, HTTPMode: modeExchange},
 		Phases: phases{Warmup: 30 * time.Second, Measure: 180 * time.Second, Drain: 60 * time.Second, Profile: 60 * time.Second, Post: 300 * time.Second},
+	}
+	switch os.Getenv("SENTRY_Q01_GROUP_RETENTION") {
+	case "", "0":
+	case "1":
+		c.GroupRetention = true
+	default:
+		return c, fmt.Errorf("SENTRY_Q01_GROUP_RETENTION must be0or1")
 	}
 	switch os.Getenv("SENTRY_Q01_SHARED_PAYLOADS") {
 	case "", "0":
@@ -207,6 +215,9 @@ func loadConfig() (config, error) {
 			return c, fmt.Errorf("SENTRY_Q01_TIMELINE_SECONDS requires metadata and an interval within1–60 seconds")
 		}
 		c.Timeline = time.Duration(n) * time.Second
+	}
+	if c.GroupRetention && (!c.Metadata || c.ArchiveMode != "none" && !c.IndexedArchiveWork) {
+		return c, fmt.Errorf("grouped fixture requires metadata and indexed archive work when archival is enabled")
 	}
 	c.Phases.Profile = min(c.Phases.Profile, c.Phases.Measure)
 	return c, nil
