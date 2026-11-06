@@ -1171,3 +1171,12 @@ Common archive scheduling duplication is now addressed by the experimental
 indexed candidate. Work identity, sparse retry age/backoff, exception payloads,
 current-owner fencing and durable scan coverage still carry necessary protocol
 facts. Whole-catalog field costs and finite shared histories remain open.
+
+
+The next [production shared-byte boundary](shared-byte-integration.md) is concrete:
+prepare immutable encrypted bytes before writer admission, atomically publish
+current authorized references and ordered receipts, and qualify independent
+member expiry, relocation, read/backup lifetimes and exact physical collection.
+A file pinned by one protected member must not silently retain unbounded expired
+unprotected bytes. This is an implementation contract, not a completed storage
+change or capacity result.

@@ -1,0 +1,123 @@
+# Production shared-byte integration contract
+
+Status: implementation boundary selected; not implemented or capacity-qualified.
+Owner: Codex. This continues ADR-CAP-01 and the isolated prepared-publication and
+physical-collection work. Indexed scheduling is an independent measured step.
+
+## What moves and what stays transactional
+
+Move immutable encrypted record envelopes and eligible small body payloads out
+of catalog value rewrites into durable shared local files. Preserve every byte,
+per-record identity, content binding, current safe projection, receipt and journal
+position. Begin with the existing prepared sensor-envelope path, then cover HTTP
+and streamed/body inputs before claiming the complete storage integration.
+Sensor-only success cannot complete the full workload or storage objective.
+
+Current `store.prepareSensorRecords` prepares authenticated SSB1 envelopes outside
+writer admission but still stores those envelopes in each catalog row. The
+isolated publication repository demonstrates publication and collection rules;
+it is not a production ingestion adapter. In particular, copying its two durable
+pin transactions into every ordinary read would add writer traffic and must not
+be treated as a free integration.
+
+The catalog retains compact record metadata, exact immutable location, replay and
+settlement fences, current custody, lifecycle/protection facts, projections,
+ordered events and mandatory consumer progress. This changes representation,
+not the information available to detection, agents, raw reads or preservation.
+
+## Preparation and atomic publication
+
+1. Admit preparation under the store's exclusive filesystem-scope lifetime,
+   before entering a catalog transaction. Generate bounded immutable member
+   bytes and a bounded member index. Reuse authenticated encryption/context
+   rules; do not invent an unauthenticated offset-to-record mapping.
+2. Complete and sync the file and every required directory before a catalog
+   transaction can publish a location. Record an exact immutable version and
+   authenticated member bounds. A changed/truncated/swapped member is an
+   integrity error, never an empty record or an ordinary not-found result.
+3. Publish each member only after current process/restore/source ownership,
+   enrollment, scope, replay and settlement checks. A prepared object carries
+   bytes, not authority. Serializable retries re-run all mutable checks and
+   publish no aborted receipt, progress, event or reference count.
+4. Existing identities replay their existing receipt only for the same content.
+   Do not replace an old location or resurrect an expired member as a side effect
+   of a duplicate request. Frame membership, record location and global ordered
+   notification become visible together at the existing publication boundary.
+5. Mixed old/new layouts need explicit decoding, bounded validated migration,
+   incompatible-writer refusal, restart and real predecessor tests. Unknown or
+   contradictory layout fields fail closed. No unbounded startup rewrite.
+
+Orphan discovery must distinguish a live preparation from an abandoned file.
+The scope lifetime and durable ownership/history fence must prevent collection
+from racing a preparer or a superseded process. If a durable reservation is used,
+it is genuine recoverable state with a bounded lifecycle, not a permanent
+per-record outbox that recreates the scheduling cost just removed.
+
+## Readers, collection and lock ordering
+
+Admit store operations before their catalog transaction, and keep that admission
+through any immutable IO they authorize. Scope quiescence refuses new admission
+and drains existing operations before destructive history or filesystem changes.
+Do not hold a catalog writer while waiting for a lifetime lock held by a collector
+that needs the catalog. Do not open nested top-level store transactions.
+
+Use existing snapshots and current record references to authorize reads. A cache
+can reuse only confirmed immutable version metadata or verified immutable bytes;
+it cannot cache current grants, source ownership, retention eligibility or holds.
+Bound its memory and include misses/cold reads in the envelope.
+
+Collection needs a durable exact-version intent and a current no-reference/no-pin
+check. Commit completion only after the required unlink/directory barriers.
+Unknown delete outcomes remain recoverable. Read, backup and preparation pins,
+current owners and restore history must remain protected. A process-local counter
+alone does not establish safe cross-process or restored-history collection.
+
+## Mixed live and expired members
+
+An all-members-retired collector is insufficient. One protected member can pin a
+file containing many expired unprotected members indefinitely. Removing only
+catalog pointers does not establish a physical retention bound or selective
+erasure: a wrapped key stored inside a retained immutable file also remains.
+
+Implement bounded live-member relocation or an equally qualified independent
+physical/key lifetime. A relocation prepares and verifies a replacement outside
+the writer, then rechecks each member's exact old location, current lifecycle,
+owner and history before atomically rebinding unchanged evidence to identical
+bytes. Concurrent expiry must not be undone; concurrent preservation must not
+lose its readable version. Existing receipts and evidence/journal identities
+remain unchanged. Failed or uncertain relocation keeps the old committed copy.
+
+Collect the old version only after its current references and read/backup pins
+are gone. Bound work and extra space while relocation is pending; expose
+protected growth separately from reclaimable unprotected bytes. Partial-file
+expiry/compaction under holds belongs in capacity and recovery qualification.
+
+## Backup, restore and required evidence
+
+A backup must capture and verify every immutable member its catalog snapshot
+references, with a read/backup lifetime that prevents deletion while copying.
+Missing or corrupt data fails the backup without a success manifest. Restore
+checks exact versions, installs an isolated storage scope or enforces actual
+quiescence, then creates a new history incarnation before accepting mutations.
+Old acknowledgements, work handles and prepared locations cannot cross that
+boundary merely because an ID or revision number matches.
+
+Required before enabling:
+
+- Executable publication/relocation/collection model with stale owner, stale
+  history, partial expiry, hold/preservation, backup/read pin and failed-publication
+  counterexamples; stated filesystem/provider assumptions and selected proofs.
+- Both catalogs, real PostgreSQL serializable retries/three-writer races, public
+  clients, exact bytes and projections, legacy/mixed restart and real predecessor
+  upgrade/refusal. No standalone prototype is the final production result.
+- Faults before/after file durability, commit/receipt, current-owner change,
+  partial retirement, relocation, uncertain collection and restored history.
+- Full archival/preservation/expiry/metadata workload with cold/aged reads and
+  physical file/index/WAL accounting, unchanged capture and horizons, 20 percent
+  cleanup reserve and bounded unprotected growth. Include preparation, pins,
+  orphan recovery and compaction cost; count neither a pointer deletion nor a
+  key-reference deletion as proven physical reclamation.
+
+Shared handles, audit, incidents and authority histories still need their own
+finite lifetime contracts. A bounded shared-byte file format does not bound the
+number of retained resource or history rows.
