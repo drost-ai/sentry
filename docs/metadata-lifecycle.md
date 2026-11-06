@@ -961,3 +961,26 @@ retirement. Their priority depends on measured writer and footprint cost.
 Representation equivalence, current authority/protection checks, backup/restore
 and supported lookup horizons remain acceptance conditions. Full capture stays
 fixed while redundant copies, rewrites and completed bookkeeping are reduced.
+
+
+### Populated namespace review
+
+The [sealed baseline namespace review](qualification/concurrency-runs/storage-bucket-consumer-review.json)
+assigns every one of its 46 populated catalog namespaces to a purpose, consumer
+and lifecycle decision. This is complete for that snapshot's namespace coverage,
+not for field-level necessity or product workflows absent from the fixture.
+Its 2,149,639,542 logical key/value bytes and the separately sampled database
+size exclude different costs; neither is a steady-state sizing result.
+
+Sensor indexes have concrete node, pod, container, process-lifetime and audit
+query consumers; parent-process indexing deliberately finds a child's exec from
+its parent. The time index also carries plane/kind so a filtered read can skip
+payloads. Their representation and write amplification remain optimization
+candidates. Removing them without equivalent bounded query behavior would
+change the investigation interface.
+
+The lifecycle review explicitly keeps shared archive resources, handles, audit,
+incident/authority history and legacy producer state in the unfinished scope.
+A bounded record or bounded evidence list does not establish a bounded number
+of such objects. Capacity acceptance requires complete expiry and all metadata,
+with active/protected growth measured separately from ordinary retained history.
