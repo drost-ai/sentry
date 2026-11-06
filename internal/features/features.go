@@ -66,10 +66,11 @@ const (
 var lowerB32 = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
 
 type handleEntry struct {
-	Target string `json:"target"`
-	Kind   string `json:"kind"`
-	Name   string `json:"name"`
-	Sealed []byte `json:"sealed"`
+	References uint64 `json:"references,omitempty"`
+	Target     string `json:"target"`
+	Kind       string `json:"kind"`
+	Name       string `json:"name"`
+	Sealed     []byte `json:"sealed"`
 }
 
 // Resolved is the platform-internal value behind a handle.
@@ -122,7 +123,12 @@ func Resolve(tx *store.Tx, target, handle string) (Resolved, bool, error) {
 // Get returns stored features for evidenceID.
 // Delete removes a record's features (retention's derived history; match
 // handles are shared and stay).
-func Delete(tx *store.Tx, evidenceID string) error { return tx.Delete(bucketFeatures, evidenceID) }
+func Delete(tx *store.Tx, evidenceID string) error {
+	if err := ReleaseHandleOwner(tx, "feature/"+evidenceID); err != nil {
+		return err
+	}
+	return tx.Delete(bucketFeatures, evidenceID)
+}
 
 // Prefetch reads the features of evidenceIDs in one round trip where the
 // backend can (store.Tx.Prefetch).
@@ -295,6 +301,9 @@ func derivePrepared(tx *store.Tx, rec *contract.ProducerRecord, evidenceID strin
 				}
 			}
 		}
+	}
+	if err := SetHandleOwner(tx, "feature/"+evidenceID, f.Target, featureHandles(f)); err != nil {
+		return f, err
 	}
 	return f, nil
 }

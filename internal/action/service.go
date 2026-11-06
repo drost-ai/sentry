@@ -14,6 +14,7 @@ import (
 	"github.com/drost-ai/sentry/internal/auth"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/detect"
+	"github.com/drost-ai/sentry/internal/features"
 	"github.com/drost-ai/sentry/internal/store"
 	"github.com/drost-ai/sentry/internal/targets"
 )
@@ -196,6 +197,13 @@ func putAction(tx *store.Tx, rec *actionRecord) error {
 		if err := tx.ProtectEvidence("action", rec.ActionID, rec.Target, rec.Request.Citations.EvidenceIDs); err != nil {
 			return err
 		}
+	}
+	if contract.IsActiveState(rec.State) && rec.Request != nil {
+		if err := features.SetHandleOwner(tx, "action/"+rec.ActionID, rec.Target, features.PredicateHandles(rec.Request.Predicate())); err != nil {
+			return err
+		}
+	} else if err := features.ReleaseHandleOwner(tx, "action/"+rec.ActionID); err != nil {
+		return err
 	}
 	if err := tx.Put(bucketActions, rec.ActionID, &stored); err != nil {
 		return err
@@ -1426,4 +1434,21 @@ func IndexMetadataReferences(tx *store.Tx, id string) error {
 		return nil
 	}
 	return tx.ProtectEvidence("action", id, rec.Target, rec.Request.Citations.EvidenceIDs)
+}
+
+func (s *Service) IndexActiveHandleOwners(tx *store.Tx) error {
+	return tx.ForEach(bucketActive, "", "", func(key string, _ []byte) error {
+		i := strings.LastIndexByte(key, 0)
+		if i < 0 {
+			return store.ErrIntegrity
+		}
+		rec, err := getAction(tx, key[i+1:])
+		if err != nil {
+			return err
+		}
+		if rec == nil || !contract.IsActiveState(rec.State) || rec.Request == nil {
+			return store.ErrIntegrity
+		}
+		return features.SetHandleOwner(tx, "action/"+rec.ActionID, rec.Target, features.PredicateHandles(rec.Request.Predicate()))
+	})
 }

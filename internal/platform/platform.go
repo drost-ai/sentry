@@ -202,6 +202,13 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 	if upgrade.Ran {
 		logger.Info("catalog upgraded", "upgrade", upgrade)
 	}
+	if err := features.InitializeHandleActions(st, p.Actions.IndexActiveHandleOwners); err != nil {
+		st.Close()
+		return nil, err
+	}
+	p.AddBackground(func(ctx context.Context) {
+		features.RunHandleLifecycle(ctx, st, func(err error) { p.Log.Warn("match handle lifecycle deferred", "error", err.Error()) })
+	})
 	p.API.RegisterActions(p.Actions)
 	p.AddBackground(func(ctx context.Context) { p.Actions.RunExpiry(ctx, time.Second) })
 	p.AddBackground(p.Actions.RevalidationRunner().Run)
