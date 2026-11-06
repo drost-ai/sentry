@@ -88,7 +88,8 @@ const (
 // Version16 fences writers that forget retired executor lineages.
 // Version19 fences protected archive replacement publication and immutable membership.
 // Version20 requires archive resource reference/horizon accounting on every writer.
-const SchemaVersion = 20
+// Version21 requires authenticated archive member classification for indexed segments.
+const SchemaVersion = 21
 
 // Options configure Open.
 type Options struct {
@@ -423,6 +424,8 @@ func (s *Store) initMeta() error {
 			s.recovery.UpgradedFrom = 18
 		case string(v) == "19":
 			s.recovery.UpgradedFrom = 19
+		case string(v) == "20":
+			s.recovery.UpgradedFrom = 20
 		case string(v) == fmt.Sprint(SchemaVersion):
 		default:
 			return fmt.Errorf("unsupported catalog schema version %s", v)

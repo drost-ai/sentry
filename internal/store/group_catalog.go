@@ -133,6 +133,29 @@ func (t *Tx) groupLocation(bucket, key string) string {
 	}
 	return t.groupLocations[bucket][key]
 }
+
+// RecordUsesNativeGroup reports actual record placement already resolved by
+// PrefetchRecordFacts. It does not infer placement from an evidence hash.
+func (t *Tx) RecordUsesNativeGroup(id string) (bool, error) {
+	location := t.groupLocation(bucketRecords, id)
+	return strings.HasPrefix(location, "eg_") && strings.HasSuffix(location, "_d"), t.err
+}
+
+// KnownLegacyArchiveMembers accepts only the archive's authenticated legacy
+// classification or its retired group's extracted exceptions. These records
+// can never be promoted independently to native storage. Unknown API evidence
+// identifiers must not use this internal optimization.
+func (t *Tx) KnownLegacyArchiveMembers(ids []string) error {
+	for _, id := range ids {
+		if !contract.ValidEvidenceID(id) {
+			return ErrIntegrity
+		}
+		for _, bucket := range []string{bucketRecords, bucketSensorObs, "custody", bucketEnvelopes} {
+			t.rememberGroup(bucket, id, "")
+		}
+	}
+	return nil
+}
 func (t *Tx) groupFallback(bucket, key string, v []byte) ([]byte, error) {
 	if v != nil || !t.s.hasGroups || !groupedDomains[bucket] {
 		if v != nil && t.s.hasGroups && bucket == bucketRecords {

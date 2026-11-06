@@ -141,6 +141,9 @@ func (a *Archiver) queueIsolatedCopy(tx *store.Tx, group string, c *Custody) (st
 
 	id := contract.NewID("sg")
 	copy := Segment{ID: id, Target: c.Target, Class: c.Class, State: StateBuilding, Entries: []string{c.EvidenceID}, Bytes: c.Bytes, CreatedAt: a.st.Now(), ObjectKey: "seg/" + id + ".dsa", ManifestKey: "manifests/" + id + ".json", IsolatedCopy: &IsolatedCopySource{Group: group, EvidenceID: c.EvidenceID, SegmentID: c.SegmentID, VersionID: c.VersionID, Revision: c.Revision()}}
+	if err := a.indexSegmentMembers(tx, &copy); err != nil {
+		return "", err
+	}
 	if err := tx.Put(bucketSegments, id, copy); err != nil {
 		return "", err
 	}

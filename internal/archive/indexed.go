@@ -283,6 +283,9 @@ func (a *Archiver) sealIndexedDue(ctx context.Context, lease work.Lease) error {
 						}
 						seg.Entries = append(seg.Entries, c.EvidenceID)
 					}
+					if err := a.indexSegmentMembers(tx, &seg); err != nil {
+						return err
+					}
 					if err := tx.Put(bucketSegments, id, seg); err != nil {
 						return err
 					}

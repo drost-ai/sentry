@@ -1942,7 +1942,10 @@ func (s *Service) dispatchDerivedTx(tx *store.Tx, p *protections, in Intent) err
 // bodies, individual outcomes and compact pairs play no part in this decision.
 // Read at most256 records at a time, stopping at the first blocker, while all
 // checks stay in the same serializable transaction and retain their locks.
-func (s *Service) segmentEligible(tx *store.Tx, ids []string, source *archive.Segment) (bool, error) {
+func (s *Service) segmentEligible(tx *store.Tx, ids []string, source *archive.Segment, legacyOnly bool) (bool, error) {
+	if len(ids) == 0 {
+		return true, nil
+	}
 	held, err := evidenceSet(tx, bucketHeld)
 	if err != nil {
 		return false, err
@@ -1955,6 +1958,11 @@ func (s *Service) segmentEligible(tx *store.Tx, ids []string, source *archive.Se
 	for offset := 0; offset < len(ids); offset += 256 {
 		chunk := ids[offset:min(offset+256, len(ids))]
 		tx.DiscardReadCache()
+		if legacyOnly {
+			if err := tx.KnownLegacyArchiveMembers(chunk); err != nil {
+				return false, err
+			}
+		}
 		tx.PrefetchGroupProtection(chunk)
 		tx.PrefetchRecordFacts(chunk)
 		archive.PrefetchCustody(tx, chunk)
@@ -2048,13 +2056,22 @@ func (s *Service) segment(ctx context.Context, lease work.Lease, segID string) (
 				eligible = false
 				return nil
 			}
-			if count == uint64(len(seg.Entries)) && count > 0 {
+			if seg.MemberIndex != 0 {
+				if err := archive.ValidateMemberIndex(tx, seg); err != nil {
+					return err
+				}
+				if count != seg.NativeMembers {
+					return store.ErrIntegrity
+				}
+				members := append(append([]string(nil), seg.LegacyMembers...), exceptions...)
+				eligible, err = s.segmentEligible(tx, members, seg, true)
+			} else if count == uint64(len(seg.Entries)) && count > 0 {
 				eligible = groupReady
 				if eligible {
-					eligible, err = s.segmentEligible(tx, exceptions, seg)
+					eligible, err = s.segmentEligible(tx, exceptions, seg, true)
 				}
 			} else {
-				eligible, err = s.segmentEligible(tx, seg.Entries, seg)
+				eligible, err = s.segmentEligible(tx, seg.Entries, seg, false)
 			}
 		}
 		if err != nil || !eligible {

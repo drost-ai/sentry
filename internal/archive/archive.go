@@ -143,6 +143,10 @@ func (c Config) withDefaults() Config {
 
 // Segment is the catalog row of one archive segment.
 type Segment struct {
+	MemberIndex       int                 `json:"member_index_version,omitempty"`
+	NativeMembers     uint64              `json:"native_members,omitempty"`
+	LegacyMembers     []string            `json:"legacy_members,omitempty"`
+	MemberMAC         string              `json:"member_classification_mac,omitempty"`
 	MetadataRetiredAt *time.Time          `json:"metadata_retired_at,omitempty"`
 	IsolatedCopy      *IsolatedCopySource `json:"isolated_copy_source,omitempty"`
 	Unbound           bool                `json:"unbound_copy,omitempty"`
@@ -731,6 +735,9 @@ func (a *Archiver) claim(lease work.Lease, target, class string, items []work.It
 				}
 			}
 		}
+		if err := a.indexSegmentMembers(tx, &seg); err != nil {
+			return err
+		}
 		if err := tx.Put(bucketSegments, id, seg); err != nil {
 			return err
 		}
@@ -745,6 +752,9 @@ func (a *Archiver) claim(lease work.Lease, target, class string, items []work.It
 // putSegmentChecking records a segment and asks custody reconciliation to
 // check the local copies of records its build skipped.
 func (a *Archiver) putSegmentChecking(lease work.Lease, seg *Segment, skipped []string) error {
+	if err := a.refreshSegmentMembers(seg); err != nil {
+		return err
+	}
 	return a.st.Update(func(tx *store.Tx) error {
 		if err := lease.Check(tx); err != nil {
 			return err
@@ -822,6 +832,11 @@ func (a *Archiver) advance(ctx context.Context, lease work.Lease, id string) err
 // build writes the segment file (fresh payload key, verified local bytes),
 // syncs it and records it sealed.
 func (a *Archiver) build(ctx context.Context, lease work.Lease, seg *Segment) error {
+	if seg.MemberIndex != 0 {
+		if err := a.st.View(func(tx *store.Tx) error { return ValidateMemberIndex(tx, seg) }); err != nil {
+			return err
+		}
+	}
 	path := a.stagingPath(seg.ID)
 	os.Remove(path)
 	h := segment.Header{SegmentID: seg.ID, Installation: a.st.Installation(), Target: seg.Target, Class: seg.Class, CreatedAt: seg.CreatedAt.Truncate(time.Hour)}
