@@ -901,3 +901,34 @@ floor semantics. Each requires both-backend restore, retry and active-reference
 regressions before enabling deletion. Protected and deliberately retained
 history must have separate metrics and admission/storage budgets. No finite
 production sizing preset is qualified while these lifecycles remain open.
+
+## 20. Consumer and representation audit (first reviewed hot path)
+
+The serialized inventory includes all 265 contract/hot-path declarations and
+1,824 fields; declaration presence is not semantic necessity. The linked review
+enumerates every field in the reviewed evidence/projection/custody/lifecycle
+types with its consumer, lifetime constraint and decision. Other declarations
+remain explicitly unreviewed. No raw capture or information deletion is approved.
+[Field inventory](qualification/concurrency-runs/storage-field-inventory.json),
+[consumer decisions](qualification/concurrency-runs/storage-consumer-review.json),
+[fixture sizes](qualification/concurrency-runs/storage-fixture-field-sizes.json).
+
+The actual Q01 generator (1,000 synthetic records, no live platform/network)
+produces mean raw/projected JSON sizes of 2,642/1,559 bytes for log fragments,
+1,347/1,661 for exec, 1,129/1,456 for exit and 1,320/1,619 for sockets. These
+include JSON field names; field-value sizes and distinct counts are separate in
+the artifact. One producer/instant deliberately exposes repetition and does not
+establish a production deduplication ratio. In every fixture record, workload
+metadata contributes 248 value bytes and scope 173; source contains both shared
+collector metadata and a unique native ID, so it cannot all be shared blindly.
+Raw log contents and argv are already excluded from safe projections.
+
+First selected change: keep every safe projection field, but derive its archive
+state from the authoritative custody row in the same snapshot. Current custody
+transitions rewrite the entire sensor projection solely to update that field.
+Legacy compatibility, corruption detection, no-archive/custom-hook behavior,
+citations, query pagination, expiry and backup/restore must remain valid.
+Read-side costs must be included in the next workload; no capacity gain is
+inferred from projected bytes avoided. Historical context normalization, HTTP
+index review, event payload variants and whole shared-history budgets remain
+open audit work.
