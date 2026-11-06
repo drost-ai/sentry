@@ -166,3 +166,74 @@ func asPlans(v any) []map[string]any {
 	}
 	return out
 }
+
+func TestGroupNamespaceIndexTracksNewNamespaceWithinTransaction(t *testing.T) {
+	_, db := setup(t)
+	b := open(t, db)
+	defer b.Close()
+	if err := b.Update(ctx, func(tx catalog.Tx) error {
+		g := tx.(catalog.GroupTx)
+		if err := g.PrepareGroupSlots(2); err != nil {
+			return err
+		}
+		if err := g.CreateGroup("one"); err != nil {
+			return err
+		}
+		if err := g.PutGroup("one", "records", []byte("first"), []byte("a")); err != nil {
+			return err
+		}
+		if _, found, err := g.GetGrouped("other", []byte("second")); err != nil || found {
+			t.Fatal(found, err)
+		}
+		if err := g.PutGroup("one", "other", []byte("second"), []byte("b")); err != nil {
+			return err
+		}
+		v, found, err := g.GetGrouped("other", []byte("second"))
+		if !found || string(v.Value) != "b" {
+			t.Fatal("new namespace hidden by cached index", v, found, err)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+func TestGroupNamespaceIndexUpgradesRealVersionThreeData(t *testing.T) {
+	_, db := setup(t)
+	b := open(t, db)
+	if err := b.Update(ctx, func(tx catalog.Tx) error {
+		g := tx.(catalog.GroupTx)
+		if err := g.PrepareGroupSlots(2); err != nil {
+			return err
+		}
+		if err := g.CreateGroup("older"); err != nil {
+			return err
+		}
+		return g.PutGroup("older", "records", []byte("key"), []byte("retained"))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	b.Close()
+	owner, err := pgx.Connect(ctx, db.OwnerDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owner.Exec(ctx, "ALTER TABLE sentry_cat.catalog_groups DROP COLUMN buckets; DELETE FROM sentry_cat.schema_migrations WHERE version=4"); err != nil {
+		t.Fatal(err)
+	}
+	owner.Close(ctx)
+	rep, err := Migrate(ctx, MigrateOptions{OwnerDSN: db.OwnerDSN, Schema: "sentry_cat", RuntimeRole: "sentry_runtime", AllowInsecureLocal: true})
+	if err != nil || rep.From != 3 {
+		t.Fatal(rep, err)
+	}
+	b = open(t, db)
+	defer b.Close()
+	if err := b.View(ctx, func(tx catalog.Tx) error {
+		v, found, err := tx.(catalog.GroupTx).GetGrouped("records", []byte("key"))
+		if !found || string(v.Value) != "retained" {
+			t.Fatal("migration hid old grouped data", v, found, err)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

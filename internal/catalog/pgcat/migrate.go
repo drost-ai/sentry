@@ -75,6 +75,10 @@ var migrations = []migration{
 		`REVOKE ALL ON FUNCTION {{schema}}.group_slots_prepare(integer) FROM PUBLIC`,
 		`REVOKE ALL ON FUNCTION {{schema}}.group_slot_drop(text) FROM PUBLIC`,
 	}},
+	{4, "indexed group namespaces", []string{
+		`ALTER TABLE {{schema}}.catalog_groups ADD COLUMN buckets text[] NOT NULL DEFAULT '{}'`,
+		`UPDATE {{schema}}.catalog_groups g SET buckets=coalesce((SELECT array_agg(DISTINCT e.bucket ORDER BY e.bucket) FROM {{schema}}.catalog_group_entries e WHERE e.slot=g.slot),'{}')`,
+	}},
 }
 
 // SchemaVersion is the newest catalog schema this binary knows.

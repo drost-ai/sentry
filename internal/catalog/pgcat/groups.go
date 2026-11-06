@@ -3,6 +3,7 @@ package pgcat
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/drost-ai/sentry/internal/catalog"
@@ -60,7 +61,7 @@ func (t *ptx) GroupState(id string) (catalog.GroupState, bool, error) {
 	var s catalog.GroupState
 	var gen int64
 	t.groupWork.Reads++
-	err := t.tx.QueryRow(t.ctx, "SELECT group_id,slot,generation,retired FROM "+t.b.quoted+".catalog_groups WHERE group_id=$1", id).Scan(&s.ID, &s.Slot, &gen, &s.Retired)
+	err := t.tx.QueryRow(t.ctx, "SELECT group_id,slot,generation,retired,buckets FROM "+t.b.quoted+".catalog_groups WHERE group_id=$1", id).Scan(&s.ID, &s.Slot, &gen, &s.Retired, &s.Buckets)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return s, false, nil
 	}
@@ -73,7 +74,7 @@ func (t *ptx) GroupState(id string) (catalog.GroupState, bool, error) {
 func (t *ptx) Groups(retired bool) ([]catalog.GroupState, error) {
 	if !t.groupSnapshotLoaded {
 		t.groupWork.Reads++
-		rows, err := t.tx.Query(t.ctx, "SELECT group_id,slot,generation,retired FROM "+t.b.quoted+".catalog_groups ORDER BY group_id")
+		rows, err := t.tx.Query(t.ctx, "SELECT group_id,slot,generation,retired,buckets FROM "+t.b.quoted+".catalog_groups ORDER BY group_id")
 		if err != nil {
 			return nil, t.failed("group list", err)
 		}
@@ -81,7 +82,7 @@ func (t *ptx) Groups(retired bool) ([]catalog.GroupState, error) {
 		for rows.Next() {
 			var s catalog.GroupState
 			var gen int64
-			if err := rows.Scan(&s.ID, &s.Slot, &gen, &s.Retired); err != nil {
+			if err := rows.Scan(&s.ID, &s.Slot, &gen, &s.Retired, &s.Buckets); err != nil {
 				rows.Close()
 				return nil, t.failed("group list", err)
 			}
@@ -98,19 +99,22 @@ func (t *ptx) Groups(retired bool) ([]catalog.GroupState, error) {
 	var out []catalog.GroupState
 	for _, g := range t.groupSnapshot {
 		if retired || !g.Retired {
+			g.Buckets = append([]string(nil), g.Buckets...)
 			out = append(out, g)
 		}
 	}
 	return out, nil
 }
-func (t *ptx) liveGroupSlots() ([]int32, error) {
+func (t *ptx) liveGroupSlots(bucket string) ([]int32, error) {
 	groups, err := t.Groups(false)
 	if err != nil {
 		return nil, err
 	}
 	slots := make([]int32, 0, len(groups))
 	for _, g := range groups {
-		slots = append(slots, int32(g.Slot))
+		if slices.Contains(g.Buckets, bucket) {
+			slots = append(slots, int32(g.Slot))
+		}
 	}
 	return slots, nil
 }
@@ -150,7 +154,7 @@ func (t *ptx) GetGroupedMany(bucket string, keys [][]byte) (map[string]catalog.G
 	if len(keys) == 0 {
 		return out, nil
 	}
-	slots, err := t.liveGroupSlots()
+	slots, err := t.liveGroupSlots(bucket)
 	if err != nil {
 		return nil, err
 	}
@@ -197,6 +201,24 @@ func (t *ptx) WriteGroupBatch(id string, b catalog.Batch) error {
 		return err
 	}
 	if len(b.PutKeys) > 0 {
+		names := append([]string(nil), s.Buckets...)
+		changed := false
+		for _, bucket := range b.PutBuckets {
+			if !slices.Contains(names, bucket) {
+				names = append(names, bucket)
+				changed = true
+			}
+		}
+		if changed {
+			slices.Sort(names)
+			if _, err := t.tx.Exec(t.ctx, "UPDATE "+t.b.quoted+".catalog_groups SET buckets=$2::text[] WHERE group_id=$1", id, names); err != nil {
+				return t.failed("group namespace index", err)
+			}
+			t.groupWork.Writes++
+			t.groupSnapshotLoaded = false
+		}
+	}
+	if len(b.PutKeys) > 0 {
 		values := make([][]byte, len(b.PutValues))
 		for i, v := range b.PutValues {
 			if v == nil {
@@ -233,7 +255,7 @@ func (t *ptx) scanGroups(bucket string, g *catalog.GroupState, o catalog.ScanOpt
 	var slots []int32
 	if g == nil {
 		var err error
-		slots, err = t.liveGroupSlots()
+		slots, err = t.liveGroupSlots(bucket)
 		if err != nil {
 			return err
 		}
@@ -412,7 +434,7 @@ func (t *ptx) GetGroupedForShare(bucket string, key []byte) (catalog.GroupValue,
 	if !t.writable {
 		return catalog.GroupValue{}, false, catalog.ErrReadOnly
 	}
-	slots, err := t.liveGroupSlots()
+	slots, err := t.liveGroupSlots(bucket)
 	if err != nil {
 		return catalog.GroupValue{}, false, err
 	}

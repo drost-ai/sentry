@@ -16,6 +16,7 @@ var (
 func ValidGroup(id string) bool { return groupName.MatchString(id) }
 
 type GroupState struct {
+	Buckets    []string
 	ID         string
 	Generation uint64
 	Slot       int
