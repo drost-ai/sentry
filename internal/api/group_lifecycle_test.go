@@ -19,6 +19,9 @@ import (
 func TestGroupedSensorPublicLifecycleAndRestart(t *testing.T) {
 	cfg := &store.GroupRetention{BucketSeconds: 1, RawSeconds: 60, DerivedSeconds: 60, JournalSeconds: 10, HistorySeconds: 10, Slots: 256, MaxRecords: 100000, MaxSources: 8, MaxProtectedRecords: 128, MaxProtectedBytes: 16 << 20}
 	f := newSensorFixtureWithOptions(t, testenv.Options{GroupRetention: cfg, Archive: "local", ArchiveTune: func(a *platform.ArchiveConfig) { a.ExperimentalIndexedWork = true; a.SegmentMaxAgeSeconds = 1 }})
+	if f.env.Platform.Archive.Archiver.Config().SegmentMaxRecords != 256 {
+		t.Fatal("group archive publication bound not applied")
+	}
 	ctx := context.Background()
 	admin := f.env.AdminClient()
 	var issued contract.IssuedCredential

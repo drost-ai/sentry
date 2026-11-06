@@ -352,6 +352,9 @@ type Archiver struct {
 // New creates the archiver.
 func New(st *store.Store, cfg Config, writer, reader objstore.Store, kp keys.Provider, log *slog.Logger) (*Archiver, error) {
 	cfg = cfg.withDefaults()
+	if grouped := st.GroupRetention(); grouped != nil {
+		cfg.SegmentMaxRecords = min(cfg.SegmentMaxRecords, grouped.ArchivePublicationBound())
+	}
 	if cfg.StagingDir == "" {
 		return nil, errors.New("archive: staging directory required")
 	}

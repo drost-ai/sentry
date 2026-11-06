@@ -20,6 +20,7 @@ const evidenceGroupSealing = "evidence_group_sealing"
 // unchanged; these periods start when immutable admission membership is sealed.
 // Increasing policy periods applies to already sealed groups as well.
 type GroupRetention struct {
+	ArchiveMaxRecords   int   `json:"archive_max_records,omitempty"`
 	JournalSeconds      int64 `json:"journal_seconds"`
 	HistorySeconds      int64 `json:"history_seconds"`
 	BucketSeconds       int64 `json:"bucket_seconds"`
@@ -33,7 +34,7 @@ type GroupRetention struct {
 }
 
 func (c GroupRetention) Validate() error {
-	if c.JournalSeconds < 1 || c.JournalSeconds > 365*86400 || c.HistorySeconds < 1 || c.HistorySeconds > 365*86400 || c.BucketSeconds < 1 || c.BucketSeconds > 3600 || c.RawSeconds < 1 || c.DerivedSeconds < c.RawSeconds || c.DerivedSeconds > 365*86400 || c.Slots < 16 || c.Slots > 4096 || c.MaxRecords < 1 || c.MaxRecords > 100000 || c.MaxSources < 1 || c.MaxSources > 256 || c.MaxProtectedRecords < 1 || c.MaxProtectedBytes < 1 {
+	if c.ArchiveMaxRecords < 0 || c.ArchiveMaxRecords > 4096 || c.JournalSeconds < 1 || c.JournalSeconds > 365*86400 || c.HistorySeconds < 1 || c.HistorySeconds > 365*86400 || c.BucketSeconds < 1 || c.BucketSeconds > 3600 || c.RawSeconds < 1 || c.DerivedSeconds < c.RawSeconds || c.DerivedSeconds > 365*86400 || c.Slots < 16 || c.Slots > 4096 || c.MaxRecords < 1 || c.MaxRecords > 100000 || c.MaxSources < 1 || c.MaxSources > 256 || c.MaxProtectedRecords < 1 || c.MaxProtectedBytes < 1 {
 		return errors.New("group retention requires finite ordered periods, bounded slots/membership/sources and protected budgets")
 	}
 	// Each target/kind may need more groups than this lower bound. Actual slot
@@ -341,4 +342,14 @@ func (t *Tx) SealEvidenceGroups(limit int) (int, error) {
 		}
 	}
 	return len(groups) + len(sealing), nil
+}
+
+// ArchivePublicationBound closes archive segments before their atomic custody
+// publication becomes a long shared-writer operation. It changes packaging,
+// never capture, byte completeness or the segment's atomic commitment proof.
+func (c GroupRetention) ArchivePublicationBound() int {
+	if c.ArchiveMaxRecords > 0 {
+		return c.ArchiveMaxRecords
+	}
+	return 256
 }
