@@ -51,6 +51,9 @@ func (t *ptx) CreateGroup(id string) error {
 	}
 	_, err = t.tx.Exec(t.ctx, "INSERT INTO "+t.b.quoted+".catalog_groups(group_id,slot,generation,retired) VALUES($1,$2,$3,false)", id, slot, gen+1)
 	t.groupWork.Writes += 2
+	if err == nil {
+		t.groupSnapshotLoaded = false
+	}
 	return t.groupError("group create", err)
 }
 func (t *ptx) GroupState(id string) (catalog.GroupState, bool, error) {
@@ -64,24 +67,52 @@ func (t *ptx) GroupState(id string) (catalog.GroupState, bool, error) {
 	s.Generation = uint64(gen)
 	return s, err == nil, t.groupError("group state", err)
 }
+
+// Groups is a transaction-local registry snapshot. Native mutations invalidate
+// it, so it cannot hide a group created or retired by the same transaction.
 func (t *ptx) Groups(retired bool) ([]catalog.GroupState, error) {
-	t.groupWork.Reads++
-	rows, err := t.tx.Query(t.ctx, "SELECT group_id,slot,generation,retired FROM "+t.b.quoted+".catalog_groups WHERE $1 OR NOT retired ORDER BY group_id", retired)
-	if err != nil {
-		return nil, t.failed("group list", err)
-	}
-	defer rows.Close()
-	var out []catalog.GroupState
-	for rows.Next() {
-		var s catalog.GroupState
-		var gen int64
-		if err := rows.Scan(&s.ID, &s.Slot, &gen, &s.Retired); err != nil {
+	if !t.groupSnapshotLoaded {
+		t.groupWork.Reads++
+		rows, err := t.tx.Query(t.ctx, "SELECT group_id,slot,generation,retired FROM "+t.b.quoted+".catalog_groups ORDER BY group_id")
+		if err != nil {
 			return nil, t.failed("group list", err)
 		}
-		s.Generation = uint64(gen)
-		out = append(out, s)
+		var all []catalog.GroupState
+		for rows.Next() {
+			var s catalog.GroupState
+			var gen int64
+			if err := rows.Scan(&s.ID, &s.Slot, &gen, &s.Retired); err != nil {
+				rows.Close()
+				return nil, t.failed("group list", err)
+			}
+			s.Generation = uint64(gen)
+			all = append(all, s)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, t.failed("group list", err)
+		}
+		t.groupSnapshot = all
+		t.groupSnapshotLoaded = true
 	}
-	return out, t.groupError("group list", rows.Err())
+	var out []catalog.GroupState
+	for _, g := range t.groupSnapshot {
+		if retired || !g.Retired {
+			out = append(out, g)
+		}
+	}
+	return out, nil
+}
+func (t *ptx) liveGroupSlots() ([]int32, error) {
+	groups, err := t.Groups(false)
+	if err != nil {
+		return nil, err
+	}
+	slots := make([]int32, 0, len(groups))
+	for _, g := range groups {
+		slots = append(slots, int32(g.Slot))
+	}
+	return slots, nil
 }
 func (t *ptx) liveGroup(id string) (catalog.GroupState, error) {
 	s, found, err := t.GroupState(id)
@@ -119,8 +150,15 @@ func (t *ptx) GetGroupedMany(bucket string, keys [][]byte) (map[string]catalog.G
 	if len(keys) == 0 {
 		return out, nil
 	}
+	slots, err := t.liveGroupSlots()
+	if err != nil {
+		return nil, err
+	}
+	if len(slots) == 0 {
+		return out, nil
+	}
 	t.groupWork.Reads++
-	rows, err := t.tx.Query(t.ctx, "SELECT g.group_id,e.key,e.value FROM "+t.b.quoted+".catalog_group_entries e JOIN "+t.b.quoted+".catalog_groups g ON g.slot=e.slot WHERE NOT g.retired AND e.bucket=$1 AND e.key=ANY($2::bytea[])", bucket, keys)
+	rows, err := t.tx.Query(t.ctx, t.groupedLookupSQL(), bucket, keys, slots)
 	if err != nil {
 		return nil, t.failed("group get many", err)
 	}
@@ -192,6 +230,17 @@ func (t *ptx) ScanGrouped(bucket string, o catalog.ScanOptions, fn func(string, 
 	return t.scanGroups(bucket, nil, o, fn)
 }
 func (t *ptx) scanGroups(bucket string, g *catalog.GroupState, o catalog.ScanOptions, fn func(string, []byte, []byte) error) error {
+	var slots []int32
+	if g == nil {
+		var err error
+		slots, err = t.liveGroupSlots()
+		if err != nil {
+			return err
+		}
+		if len(slots) == 0 {
+			return nil
+		}
+	}
 	after := o.Start
 	exclusive := o.Exclusive
 	end := catalog.PrefixEnd(o.Prefix)
@@ -206,6 +255,9 @@ func (t *ptx) scanGroups(bucket string, g *catalog.GroupState, o catalog.ScanOpt
 		add := func(expr string, v any) { args = append(args, v); fmt.Fprintf(&q, " AND %s $%d", expr, len(args)) }
 		if g != nil {
 			add("e.slot =", g.Slot)
+		} else {
+			args = append(args, slots)
+			fmt.Fprintf(&q, " AND e.slot=ANY($%d::integer[])", len(args))
 		}
 		if len(o.Prefix) > 0 {
 			add("e.key >=", o.Prefix)
@@ -300,6 +352,7 @@ func (t *ptx) RetireGroup(id string) error {
 	if err != nil {
 		return t.failed("group retire", err)
 	}
+	t.groupSnapshotLoaded = false
 	if tag.RowsAffected() == 0 {
 		return catalog.ErrGroupMissing
 	}
@@ -321,6 +374,9 @@ func (t *ptx) PhysicalDropGroup(id string) error {
 	}
 	_, err = t.tx.Exec(t.ctx, "SELECT "+t.b.quoted+".group_slot_drop($1)", id)
 	t.groupWork.PhysicalDrops++
+	if err == nil {
+		t.groupSnapshotLoaded = false
+	}
 	return t.groupError("group physical drop", err)
 }
 func (t *ptx) groupError(op string, err error) error {
@@ -356,7 +412,14 @@ func (t *ptx) GetGroupedForShare(bucket string, key []byte) (catalog.GroupValue,
 	if !t.writable {
 		return catalog.GroupValue{}, false, catalog.ErrReadOnly
 	}
-	rows, err := t.tx.Query(t.ctx, "SELECT g.group_id,e.value FROM "+t.b.quoted+".catalog_group_entries e JOIN "+t.b.quoted+".catalog_groups g ON g.slot=e.slot WHERE NOT g.retired AND e.bucket=$1 AND e.key=$2 FOR SHARE OF g,e", bucket, key)
+	slots, err := t.liveGroupSlots()
+	if err != nil {
+		return catalog.GroupValue{}, false, err
+	}
+	if len(slots) == 0 {
+		return catalog.GroupValue{}, false, nil
+	}
+	rows, err := t.tx.Query(t.ctx, "SELECT g.group_id,e.value FROM "+t.b.quoted+".catalog_group_entries e JOIN "+t.b.quoted+".catalog_groups g ON g.slot=e.slot WHERE NOT g.retired AND e.bucket=$1 AND e.key=$2 AND e.slot=ANY($3::integer[]) FOR SHARE OF g,e", bucket, key, slots)
 	if err != nil {
 		return catalog.GroupValue{}, false, t.failed("group shared read", err)
 	}
@@ -373,4 +436,8 @@ func (t *ptx) GetGroupedForShare(bucket string, key []byte) (catalog.GroupValue,
 		found = true
 	}
 	return out, found, t.groupError("group shared read", rows.Err())
+}
+
+func (t *ptx) groupedLookupSQL() string {
+	return "SELECT g.group_id,e.key,e.value FROM " + t.b.quoted + ".catalog_group_entries e JOIN " + t.b.quoted + ".catalog_groups g ON g.slot=e.slot WHERE NOT g.retired AND e.bucket=$1 AND e.key=ANY($2::bytea[]) AND e.slot=ANY($3::integer[])"
 }

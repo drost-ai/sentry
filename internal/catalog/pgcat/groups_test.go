@@ -1,9 +1,11 @@
 package pgcat
 
 import (
+	"encoding/json"
 	"github.com/drost-ai/sentry/internal/catalog"
 	"github.com/drost-ai/sentry/internal/catalog/catalogtest"
 	"github.com/jackc/pgx/v5"
+	"strings"
 	"testing"
 )
 
@@ -59,4 +61,108 @@ func TestNativeGroupFunctionsKeepRuntimePrivilegesScoped(t *testing.T) {
 	if err := c.QueryRow(ctx, "SELECT count(*) FROM sentry_cat.catalog_group_slots").Scan(&slots); err != nil || slots != 2 {
 		t.Fatal("invalid capacity changed partitions", slots, err)
 	}
+}
+
+func TestActiveGroupSnapshotTracksNativeMutations(t *testing.T) {
+	_, db := setup(t)
+	b := open(t, db)
+	defer b.Close()
+	if err := b.Update(ctx, func(tx catalog.Tx) error {
+		g := tx.(catalog.GroupTx)
+		if err := g.PrepareGroupSlots(4); err != nil {
+			return err
+		}
+		if groups, err := g.Groups(false); err != nil || len(groups) != 0 {
+			t.Fatal(groups, err)
+		}
+		if err := g.CreateGroup("one"); err != nil {
+			return err
+		}
+		if err := g.PutGroup("one", "records", []byte("k"), []byte("one")); err != nil {
+			return err
+		}
+		if value, found, err := g.GetGrouped("records", []byte("k")); err != nil || !found || string(value.Value) != "one" {
+			t.Fatal("created group hidden by old snapshot", value, found, err)
+		}
+		if err := g.RetireGroup("one"); err != nil {
+			return err
+		}
+		if _, found, err := g.GetGrouped("records", []byte("k")); err != nil || found {
+			t.Fatal("retired group remained visible", found, err)
+		}
+		if err := g.CreateGroup("two"); err != nil {
+			return err
+		}
+		if err := g.PutGroup("two", "records", []byte("k"), []byte("two")); err != nil {
+			return err
+		}
+		if value, found, err := g.GetGrouped("records", []byte("k")); err != nil || !found || string(value.Value) != "two" {
+			t.Fatal("new generation hidden", value, found, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+func TestGroupedLookupPrunesInactiveProvisionedPartitions(t *testing.T) {
+	_, db := setup(t)
+	b := open(t, db)
+	defer b.Close()
+	var slot int
+	if err := b.Update(ctx, func(tx catalog.Tx) error {
+		g := tx.(catalog.GroupTx)
+		if err := g.PrepareGroupSlots(32); err != nil {
+			return err
+		}
+		if err := g.CreateGroup("active"); err != nil {
+			return err
+		}
+		state, _, err := g.GroupState("active")
+		if err != nil {
+			return err
+		}
+		slot = state.Slot
+		return g.PutGroup("active", "records", []byte("key"), []byte("value"))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := pgx.Connect(ctx, db.RuntimeDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close(ctx)
+	var raw []byte
+	query := "EXPLAIN (ANALYZE,FORMAT JSON) " + (&ptx{b: b}).groupedLookupSQL()
+	if err := c.QueryRow(ctx, query, "records", [][]byte{[]byte("key")}, []int32{int32(slot)}).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var plan []map[string]any
+	if err := json.Unmarshal(raw, &plan); err != nil {
+		t.Fatal(err)
+	}
+	touched := 0
+	var walk func(map[string]any)
+	walk = func(n map[string]any) {
+		if name, ok := n["Relation Name"].(string); ok && strings.HasPrefix(name, "group_data_") {
+			if loops, _ := n["Actual Loops"].(float64); loops > 0 {
+				touched++
+			}
+		}
+		for _, child := range asPlans(n["Plans"]) {
+			walk(child)
+		}
+	}
+	walk(plan[0]["Plan"].(map[string]any))
+	if touched != 1 {
+		t.Fatalf("lookup scanned %d partitions for one active group", touched)
+	}
+}
+func asPlans(v any) []map[string]any {
+	var out []map[string]any
+	if rows, ok := v.([]any); ok {
+		for _, r := range rows {
+			out = append(out, r.(map[string]any))
+		}
+	}
+	return out
 }

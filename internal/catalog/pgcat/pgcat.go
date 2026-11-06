@@ -638,12 +638,14 @@ func (b *Backend) View(ctx context.Context, fn func(catalog.Tx) error) error {
 }
 
 type ptx struct {
-	groupWork catalog.GroupWork
-	ctx       context.Context
-	tx        pgx.Tx
-	b         *Backend
-	writable  bool
-	err       error
+	groupSnapshot       []catalog.GroupState
+	groupSnapshotLoaded bool
+	groupWork           catalog.GroupWork
+	ctx                 context.Context
+	tx                  pgx.Tx
+	b                   *Backend
+	writable            bool
+	err                 error
 }
 
 func (t *ptx) Writable() bool { return t.writable }
