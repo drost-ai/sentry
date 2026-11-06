@@ -85,7 +85,8 @@ const (
 // Version13 supports sensor archive-state links to authoritative custody.
 // Version14 fences writers that cannot discover indexed-only archive work.
 // Version15 fences writers that cannot read shared local envelope files.
-const SchemaVersion = 15
+// Version16 fences writers that forget retired executor lineages.
+const SchemaVersion = 16
 
 // Options configure Open.
 type Options struct {
@@ -360,6 +361,8 @@ func (s *Store) initMeta() error {
 			s.recovery.UpgradedFrom = 13
 		case string(v) == "14":
 			s.recovery.UpgradedFrom = 14
+		case string(v) == "15":
+			s.recovery.UpgradedFrom = 15
 		case string(v) == fmt.Sprint(SchemaVersion):
 		default:
 			return fmt.Errorf("unsupported catalog schema version %s", v)

@@ -367,6 +367,15 @@ patterns and literals are sealed at rest.
   counter persisted before the first acknowledgment; a new lineage (a
   replacement process with fresh state) supersedes the previous one, whose
   acknowledgments are then refused.
+  Catalog schema16 keeps exact retired-lineage fences per executor principal,
+  rather than forgetting the oldest after eight replacements. Current-lineage
+  start counters still move monotonically. A legacy row containing eight retired
+  IDs may already have lost history: it permits its current lineage to continue,
+  but refuses an unknown lineage with `executor_history_incomplete`. Recovery
+  enrolls a new executor principal and updates membership; it does not clear the
+  old fence. Exact retired IDs are active fencing state while the old credential
+  can acknowledge, not ordinary TTL history. The existing abstract proofs do not
+  establish correctness of this credential/enrollment protocol.
 - A membership change re-bases active controls; a control applied or verified
   under the previous generation that a new member has not acknowledged
   returns to `dispatched` (ED-18). Its `verification` moves to

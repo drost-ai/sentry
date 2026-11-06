@@ -269,9 +269,14 @@ func TestSharedSensorPublicationRestartPartialFailureAndReplay(t *testing.T) {
 }
 
 func TestSharedCatalogRefusesActualSchema14Writer(t *testing.T) {
-	probe := os.Getenv("SENTRY_SCHEMA14_WRITER_PROBE")
+	actualPredecessorRefused(t, 14, os.Getenv("SENTRY_SCHEMA14_WRITER_PROBE"))
+}
+func TestCatalogRefusesActualSchema15Writer(t *testing.T) {
+	actualPredecessorRefused(t, 15, os.Getenv("SENTRY_SCHEMA15_WRITER_PROBE"))
+}
+func actualPredecessorRefused(t *testing.T, version int, probe string) {
 	if probe == "" {
-		t.Skip("actual schema14 predecessor required")
+		t.Skip("actual predecessor writer required")
 	}
 	e := newEnv(t)
 	s := e.open(t, nil)
@@ -290,7 +295,7 @@ func TestSharedCatalogRefusesActualSchema14Writer(t *testing.T) {
 	}
 	out, err := exec.Command(probe, name).CombinedOutput()
 	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 42 || !strings.Contains(string(out), fmt.Sprintf("schema=14: unsupported catalog schema version %d", SchemaVersion)) {
+	if !errors.As(err, &exit) || exit.ExitCode() != 42 || !strings.Contains(string(out), fmt.Sprintf("schema=%d: unsupported catalog schema version %d", version, SchemaVersion)) {
 		t.Fatal("old writer accepted shared catalog", string(out), err)
 	}
 	s = e.open(t, nil)

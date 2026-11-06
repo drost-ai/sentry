@@ -18,8 +18,9 @@ import (
 // generation.
 
 const (
-	bucketMembership = "gateway_membership"
-	bucketInstances  = "executor_instances"
+	bucketMembership       = "gateway_membership"
+	bucketInstances        = "executor_instances"
+	bucketRetiredInstances = "executor_retired_instances"
 )
 
 // Membership returns target's gateway membership: generation 0 and no
@@ -209,9 +210,14 @@ func isApplied(state string) bool {
 // executorInstance is the last instance an executor acknowledged from, and
 // the lineages it replaced.
 type executorInstance struct {
-	Lineage string   `json:"lineage"`
-	Counter uint64   `json:"counter"`
-	Retired []string `json:"retired,omitempty"`
+	Lineage string `json:"lineage"`
+	Counter uint64 `json:"counter"`
+	// Retired is the legacy, potentially truncated list. Version1 moves
+	// known lineages into separate exact fence rows and clears this slice.
+	Retired           []string `json:"retired,omitempty"`
+	HistoryVersion    int      `json:"history_version,omitempty"`
+	HistoryIncomplete bool     `json:"history_incomplete,omitempty"`
+	RetiredCount      uint64   `json:"retired_count,omitempty"`
 }
 
 // fenceInstance refuses an acknowledgment from an instance older than the
@@ -219,28 +225,84 @@ type executorInstance struct {
 // lineage a newer one replaced. A new lineage (a replacement process with a
 // fresh state directory) supersedes the previous one.
 func fenceInstance(tx *store.Tx, executor string, inst contract.ExecutorInstance) error {
+	validLineage := func(s string) bool {
+		if len(s) != 26 {
+			return false
+		}
+		for _, c := range s {
+			if !(c >= 'a' && c <= 'z' || c >= '2' && c <= '7') {
+				return false
+			}
+		}
+		return true
+	}
+	if !validLineage(inst.Lineage) || inst.Counter == 0 {
+		return fmt.Errorf("%w: invalid executor instance", store.ErrIntegrity)
+	}
 	var cur executorInstance
 	found, err := tx.Get(bucketInstances, executor, &cur)
 	if err != nil {
 		return err
 	}
-	switch {
-	case !found:
-		cur = executorInstance{Lineage: inst.Lineage, Counter: inst.Counter}
-	case inst.Lineage == cur.Lineage && inst.Counter < cur.Counter:
-		return contract.Errorf(contract.ErrStaleRevision, "executor instance %s is older than the current %s/%d", inst, cur.Lineage, cur.Counter)
-	case inst.Lineage == cur.Lineage:
-		cur.Counter = inst.Counter
-	default:
-		for _, l := range cur.Retired {
-			if l == inst.Lineage {
-				return contract.Errorf(contract.ErrStaleRevision, "executor instance lineage %s was replaced", inst.Lineage)
+	if !found {
+		return tx.Put(bucketInstances, executor, executorInstance{Lineage: inst.Lineage, Counter: inst.Counter, HistoryVersion: 1})
+	}
+	if !validLineage(cur.Lineage) || cur.Counter == 0 || cur.HistoryVersion < 0 || cur.HistoryVersion > 1 {
+		return fmt.Errorf("%w: invalid executor instance history", store.ErrIntegrity)
+	}
+	if cur.HistoryVersion == 0 {
+		// Exactly eight retained IDs is ambiguous: the old writer kept at
+		// most eight, so more may already have been forgotten. Refuse a
+		// new lineage in that case; a current process can still restart.
+		if len(cur.Retired) > 8 || cur.HistoryIncomplete || cur.RetiredCount != 0 {
+			return fmt.Errorf("%w: invalid legacy executor history", store.ErrIntegrity)
+		}
+		seen := map[string]bool{cur.Lineage: true}
+		for _, lineage := range cur.Retired {
+			if !validLineage(lineage) || seen[lineage] {
+				return fmt.Errorf("%w: inconsistent legacy executor history", store.ErrIntegrity)
+			}
+			seen[lineage] = true
+			if err := tx.Put(bucketRetiredInstances, executor+"\x00"+lineage, true); err != nil {
+				return err
 			}
 		}
-		cur.Retired = append(cur.Retired, cur.Lineage)
-		if len(cur.Retired) > 8 {
-			cur.Retired = cur.Retired[len(cur.Retired)-8:]
+		cur.HistoryVersion, cur.HistoryIncomplete, cur.RetiredCount = 1, len(cur.Retired) == 8, uint64(len(cur.Retired))
+		cur.Retired = nil
+	} else if len(cur.Retired) != 0 {
+		return fmt.Errorf("%w: mixed executor history representations", store.ErrIntegrity)
+	}
+	var currentRetired bool
+	if retired, err := tx.Get(bucketRetiredInstances, executor+"\x00"+cur.Lineage, &currentRetired); err != nil {
+		return err
+	} else if retired {
+		return fmt.Errorf("%w: current executor lineage is retired", store.ErrIntegrity)
+	}
+	if inst.Lineage == cur.Lineage {
+		if inst.Counter < cur.Counter {
+			return contract.Errorf(contract.ErrStaleRevision, "executor instance %s is older than the current %s/%d", inst, cur.Lineage, cur.Counter)
 		}
+		cur.Counter = inst.Counter
+	} else {
+		var retired bool
+		if found, err := tx.Get(bucketRetiredInstances, executor+"\x00"+inst.Lineage, &retired); err != nil {
+			return err
+		} else if found {
+			if !retired {
+				return fmt.Errorf("%w: invalid retired executor fence", store.ErrIntegrity)
+			}
+			return contract.Errorf(contract.ErrStaleRevision, "executor instance lineage %s was replaced", inst.Lineage)
+		}
+		if cur.HistoryIncomplete {
+			return contract.Errorf(contract.ErrStaleRevision, "executor history was truncated by an earlier build; a new lineage requires a newly enrolled executor principal; the current lineage may continue").WithDetail("reason", "executor_history_incomplete")
+		}
+		if cur.RetiredCount == ^uint64(0) {
+			return fmt.Errorf("%w: executor retirement count overflow", store.ErrIntegrity)
+		}
+		if err := tx.Put(bucketRetiredInstances, executor+"\x00"+cur.Lineage, true); err != nil {
+			return err
+		}
+		cur.RetiredCount++
 		cur.Lineage, cur.Counter = inst.Lineage, inst.Counter
 	}
 	return tx.Put(bucketInstances, executor, cur)
