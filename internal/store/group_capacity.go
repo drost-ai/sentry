@@ -7,6 +7,34 @@ import (
 
 const groupControlReserve = 8
 
+// GroupStorageUsage counts bounded native slots, not all retained summary
+// history. Retired-but-uncollected groups still occupy their physical slot.
+func (t *Tx) GroupStorageUsage() (allocated, retired, capacity int, err error) {
+	if t.s.groupRetention == nil {
+		return
+	}
+	capacity = t.s.groupRetention.Slots
+	g, err := t.nativeGroups()
+	if err != nil {
+		return
+	}
+	states, err := g.Groups(true)
+	if err != nil {
+		return
+	}
+	for _, s := range states {
+		allocated++
+		if s.Retired {
+			retired++
+		}
+	}
+	return
+}
+
+// GroupConsumerCheckpoint is the current transaction's minimum protected
+// consumer checkpoint, also used by the authoritative retirement guard.
+func (t *Tx) GroupConsumerCheckpoint() uint64 { return t.protectedFloor() }
+
 // Free-group estimates are transaction-local admission accelerators. Native
 // slot ownership remains authoritative and rejects races rather than reusing
 // live data. Savepoint-discarded creation markers do not reserve capacity.

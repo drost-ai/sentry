@@ -128,6 +128,20 @@ func TestGroupedSensorPublicLifecycleAndRestart(t *testing.T) {
 	if err := defender.Do(ctx, "POST", "/v1/sensor/evidence/"+ordinary+"/access", contract.RawAccessRequest{Reason: "expired history"}, nil); apiCode(err) != contract.ErrNotFound {
 		t.Fatal("retired ID mapping did not expire", err)
 	}
+	unknownIdentity := records[0].Identity
+	unknownIdentity.Sequence = 999999
+	var previous *apiclient.Error
+	for _, id := range []string{ordinary, unknownIdentity.EvidenceID()} {
+		err := defender.Do(ctx, "POST", "/v1/sensor/evidence/"+id+"/access", contract.RawAccessRequest{Reason: "retained-history contract"}, nil)
+		detail, ok := err.(*apiclient.Error)
+		if !ok || detail.Body.Code != contract.ErrNotFound || detail.Body.Message != "evidence not found within retained history available to this caller" {
+			t.Fatalf("opaque lookup invented an expiry/existence fact: %v", err)
+		}
+		if previous != nil && previous.Body.Message != detail.Body.Message {
+			t.Fatal("expired opaque identity distinguishable from unknown")
+		}
+		previous = detail
+	}
 	var page contract.SensorObservationPage
 	if err := defender.Do(ctx, "POST", "/v1/sensor/observations/query", contract.SensorQuery{Target: testenv.Target}, &page); err != nil {
 		t.Fatal(err)

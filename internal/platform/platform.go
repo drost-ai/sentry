@@ -472,6 +472,9 @@ func (p *Platform) health(targets []string, all bool) []contract.ComponentHealth
 		out = append(out, p.Metadata.Health())
 	}
 	if p.Retention != nil {
+		if grouped := p.Retention.GroupHealth(); grouped != nil {
+			out = append(out, *grouped)
+		}
 		// What retention cost the catalog's single writer (KS-19 Q-01).
 		rs := p.Retention.Stats()
 		out = append(out, contract.ComponentHealth{Component: "retention", Status: "ok", LastSeen: &now,

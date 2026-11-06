@@ -79,6 +79,11 @@ func (s *Server) RegisterMetadata(svc MetadataService) {
 }
 
 func (s *Server) evidenceNotFound() error {
+	if s.opts.Store.GroupRetention() != nil {
+		// An opaque ID carries no group or clock. Once its lookup data is
+		// gone, no exact prior-existence or observed-time cutoff can be given.
+		return contract.Errorf(contract.ErrNotFound, "evidence not found within retained history available to this caller").WithDetail("history_horizon_basis", "grouped_retained_history")
+	}
 	if s.metadataHistory != nil {
 		if cutoff, ok := s.metadataHistory.Horizon(); ok {
 			return contract.Errorf(contract.ErrNotFound, "evidence not found within retained history available to this caller").WithDetail("history_horizon", cutoff.UTC().Format(time.RFC3339Nano)).WithDetail("history_horizon_basis", "derived_expired_at")
