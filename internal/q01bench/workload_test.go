@@ -577,6 +577,8 @@ func (b *bench) run(cs caseSpec) {
 	}
 	// Measurement: [T0, T1).
 	writerdiag.Reset()
+	stopBucketAudit := b.startBucketAudit()
+	defer stopBucketAudit()
 	gaps0 := b.env.Gateway.Spool.Stats().GapTotals
 	s0 := b.snapshot()
 	ph["measure"] = s0.At
@@ -652,6 +654,7 @@ func (b *bench) run(cs caseSpec) {
 	}
 	s1 := b.snapshot()
 	accountingCalls1, accountingTime1 := b.accountingCalls, b.accountingTime
+	stopBucketAudit()
 	snap := writerdiag.Take()
 	close(sampling)
 	close(profStop)
@@ -849,6 +852,14 @@ func (b *bench) run(cs caseSpec) {
 		t.Fatal(err)
 	}
 
+	if b.cfg.BucketAudit {
+		auditErr := auditCoverage(snap.BucketAudit)
+		res["bucket_audit_namespace_coverage_complete"] = auditErr == nil
+		if auditErr != nil {
+			res["bucket_audit_error"] = auditErr.Error()
+			t.Errorf("incomplete namespace audit: %v", auditErr)
+		}
+	}
 	write(t, filepath.Join(dir, "summary.json"), res)
 	write(t, filepath.Join(dir, "writer.json"), map[string]any{"snapshot": snap, "phase_nesting": writerdiag.PhaseNesting})
 	if err := os.WriteFile(filepath.Join(dir, "report.txt"), []byte(reportText(cs, w, tallies, acc, res, writerSamples)), 0o600); err != nil {

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/drost-ai/sentry/internal/catalog"
+	"github.com/drost-ai/sentry/internal/catalog/writerdiag"
 )
 
 // Tx is a catalog transaction. Reads see this transaction's own writes;
@@ -561,4 +562,39 @@ func (t *Tx) Writes() int {
 		}
 	}
 	return n
+}
+
+// committedBucketWrites reads only the successful attempt's final overlay.
+// Coalesced overwrites count once; rolled-back savepoints are already absent.
+// It runs after commit, outside the backend's writer admission/transaction.
+func (t *Tx) committedBucketWrites() []writerdiag.BucketWrite {
+	rows := make(map[string]writerdiag.BucketWrite, len(t.ov.writes))
+	for bucket, changes := range t.ov.writes {
+		row := writerdiag.BucketWrite{Bucket: bucket}
+		for key, e := range changes {
+			row.KeyBytes += uint64(len(key))
+			if e.deleted {
+				row.Deletes++
+			} else {
+				row.Puts++
+				row.ValueBytes += uint64(len(e.value))
+			}
+		}
+		if row.Puts+row.Deletes > 0 {
+			rows[bucket] = row
+		}
+	}
+	for bucket, c := range t.ov.counters {
+		if c.dirty {
+			row := rows[bucket]
+			row.Bucket = bucket
+			row.CounterWrites++
+			rows[bucket] = row
+		}
+	}
+	out := make([]writerdiag.BucketWrite, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, row)
+	}
+	return out
 }

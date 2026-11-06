@@ -307,17 +307,18 @@ type Counter struct {
 
 // Snapshot is everything recorded since the last Reset.
 type Snapshot struct {
-	Since    time.Time     `json:"since"`
-	Elapsed  time.Duration `json:"elapsed_ns"`
-	Phases   []Phase       `json:"phases"`
-	Counters []Counter     `json:"counters"`
+	Since       time.Time       `json:"since"`
+	Elapsed     time.Duration   `json:"elapsed_ns"`
+	Phases      []Phase         `json:"phases"`
+	Counters    []Counter       `json:"counters"`
+	BucketAudit *BucketSnapshot `json:"bucket_audit,omitempty"`
 }
 
 // Take returns the current snapshot, sorted by class and phase.
 func Take() Snapshot {
 	mu.Lock()
 	defer mu.Unlock()
-	s := Snapshot{Since: started, Elapsed: time.Since(started)}
+	s := Snapshot{Since: started, Elapsed: time.Since(started), BucketAudit: takeBuckets()}
 	for k, h := range hists {
 		s.Phases = append(s.Phases, Phase{Class: k[0], Phase: k[1], N: h.n, Sum: h.sum, P50: h.quantile(0.5), P95: h.quantile(0.95), P99: h.quantile(0.99), Max: h.max})
 	}
@@ -343,5 +344,6 @@ func Take() Snapshot {
 func Reset() {
 	mu.Lock()
 	hists, counters, started = map[[2]string]*hist{}, map[[2]string]uint64{}, time.Now()
+	resetBuckets()
 	mu.Unlock()
 }

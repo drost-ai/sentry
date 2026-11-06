@@ -739,6 +739,9 @@ func (s *Store) updateLane(lane catalog.WriteLane, class string, fn func(*Tx) er
 		s.writerNanos.Add(int64(cost.Hold))
 	}
 	if err == nil && last != nil {
+		if audit := writerdiag.ActiveBucketAudit(); audit != nil {
+			audit.RecordCommitted(class, last.committedBucketWrites())
+		}
 		if last.appended {
 			s.notify()
 		}

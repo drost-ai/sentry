@@ -1,0 +1,97 @@
+package q01bench
+
+import (
+	"fmt"
+	"github.com/drost-ai/sentry/internal/catalog/writerdiag"
+	"testing"
+	"time"
+)
+
+// This allowlist is declared storage structure, never derived from record data.
+// It covers the sealed baseline's 46 populated namespaces plus HTTP/temporary
+// namespaces absent from its post-drain snapshot. Any omission is counted and
+// makes the scope incomplete; unknown labels are not emitted.
+var auditNamespaces = []string{
+	"action_migrations", "archive_meta", "archive_segments", "audit", "checkpoints", "custody",
+	"archive_active", "custody_pending", "custody_exceptions",
+	"deletion_counts", "deletion_intent_of", "deletion_intents", "deletion_receipt_expiry", "deletion_receipt_ranges", "deletion_receipts",
+	"executor_status", "grant_head", "grants", "grants_by_principal", "incident_by_evidence", "incident_by_source", "incident_by_target", "incident_head", "incident_revisions",
+	"journal", "journal_by_recorded_time", "match_handles", "meta", "metadata_lifecycle", "metadata_outcome_references", "principal_tokens", "principals", "producer_epochs",
+	"record_envelopes", "records", "retention_cursors", "retention_deferred", "retention_frontier", "retention_plans", "retention_policies", "retention_policy_revisions",
+	"sensor_by_time", "sensor_coverage", "sensor_index", "sensor_observations", "sensor_sources", "work_due", "work_items", "work_leases",
+	"observations", "obs_by_time", "request_features", "transactions", "staged_blobs", "blobs", "blob_bodies", "deletion_active", "metadata_tombstone_due", "metadata_evidence_references",
+	"held", "holds", "hold_keys", "preservation_claims", "preserved_marks",
+	"journal_value_bytes", "metadata_receipt_generation", "store_opens", "settlement_keys", "settled_absent",
+}
+
+func (b *bench) startBucketAudit() func() {
+	if !b.cfg.BucketAudit {
+		return func() {}
+	}
+	stop, err := writerdiag.StartBucketAudit(auditNamespaces, min(b.cfg.Phases.Measure, 10*time.Minute))
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	return stop
+}
+
+func TestBucketAuditConfigurationIsExplicitAndBounded(t *testing.T) {
+	t.Setenv("SENTRY_Q01_BUCKET_AUDIT", "0")
+	c, err := loadConfig()
+	if err != nil || c.BucketAudit {
+		t.Fatal(c, err)
+	}
+	t.Setenv("SENTRY_Q01_BUCKET_AUDIT", "1")
+	t.Setenv("SENTRY_Q01_DIAG", "1")
+	c, err = loadConfig()
+	if err != nil || !c.BucketAudit {
+		t.Fatal(c, err)
+	}
+	stop, err := writerdiag.StartBucketAudit(auditNamespaces, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	t.Setenv("SENTRY_Q01_DIAG", "0")
+	if _, err := loadConfig(); err == nil {
+		t.Fatal("audit silently enabled without diagnostics")
+	}
+	t.Setenv("SENTRY_Q01_BUCKET_AUDIT", "bad")
+	if _, err := loadConfig(); err == nil {
+		t.Fatal("invalid audit flag ignored")
+	}
+}
+
+// auditCoverage checks namespace coverage for the collected observation window,
+// not capacity or coverage of an entire measurement longer than the 10min cap.
+func auditCoverage(s *writerdiag.BucketSnapshot) error {
+	if s == nil {
+		return fmt.Errorf("missing bucket audit snapshot")
+	}
+	if s.Active {
+		return fmt.Errorf("bucket audit window is still active")
+	}
+	if s.UnlistedMutations != 0 {
+		return fmt.Errorf("bucket audit omitted %d unlisted mutations", s.UnlistedMutations)
+	}
+	if s.Transactions == 0 || len(s.Writes) == 0 {
+		return fmt.Errorf("bucket audit has no successful commit observations")
+	}
+	return nil
+}
+
+func TestBucketAuditDoesNotAcceptTheIncompleteFirstSmoke(t *testing.T) {
+	// The first real public-loop smoke accounted for capture but omitted 895
+	// counter-only mutations. Successful capture must not certify its cost audit.
+	first := &writerdiag.BucketSnapshot{Transactions: 785, UnlistedMutations: 895, Writes: []writerdiag.BucketWrite{{Bucket: "records", Puts: 1}}}
+	if err := auditCoverage(first); err == nil {
+		t.Fatal("incomplete namespace audit was accepted")
+	}
+	first.UnlistedMutations = 0
+	if err := auditCoverage(first); err != nil {
+		t.Fatal(err)
+	}
+	if err := auditCoverage(nil); err == nil {
+		t.Fatal("missing audit accepted")
+	}
+}

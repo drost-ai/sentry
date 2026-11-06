@@ -76,6 +76,7 @@ type phases struct {
 //	SENTRY_Q01_POST_READ   the bound in seconds on reading the journal
 //	                       back after the drain (default 300)
 type config struct {
+	BucketAudit      bool          `json:"bucket_write_audit"`
 	ArchiveMode      string        `json:"archive_mode"`
 	DatasetGiB       int           `json:"dataset_cap_gib"`
 	Metadata         bool          `json:"metadata_lifecycle"`
@@ -90,6 +91,16 @@ func loadConfig() (config, error) {
 	c := config{
 		DatasetGiB: 3, AccountingPollMS: 5000, Load: load{SensorPerSecond: 765, HTTPPerSecond: 100, HTTPBytes: 4096, HTTPMode: modeExchange},
 		Phases: phases{Warmup: 30 * time.Second, Measure: 180 * time.Second, Drain: 60 * time.Second, Profile: 60 * time.Second, Post: 300 * time.Second},
+	}
+	switch os.Getenv("SENTRY_Q01_BUCKET_AUDIT") {
+	case "", "0":
+	case "1":
+		c.BucketAudit = true
+	default:
+		return c, fmt.Errorf("SENTRY_Q01_BUCKET_AUDIT must be 0 or 1")
+	}
+	if c.BucketAudit && os.Getenv("SENTRY_Q01_DIAG") == "0" {
+		return c, fmt.Errorf("bucket write audit requires diagnostics")
 	}
 	c.ArchiveMode = os.Getenv("SENTRY_TEST_ARCHIVE")
 	switch c.ArchiveMode {
