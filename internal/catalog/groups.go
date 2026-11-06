@@ -53,6 +53,12 @@ type GroupTx interface {
 type GroupWork struct{ Reads, Writes, PhysicalDrops uint64 }
 type GroupWorkReporter interface{ GroupWork() GroupWork }
 
+// GroupBatchReader reads related values whose authoritative placement was
+// already resolved in this transaction. It never changes registry visibility.
+type GroupBatchReader interface {
+	GetGroupMany(id, bucket string, keys [][]byte) (map[string][]byte, error)
+}
+
 // GroupShareReader pins both existing member and group state against writes
 // through this transaction. Absent keys do not acquire an existence lock.
 type GroupShareReader interface {

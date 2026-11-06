@@ -16,6 +16,61 @@ import (
 // only without outstanding snapshots, matching the caller-quiescence contract.
 func RunGroups(t *testing.T, factory func(*testing.T) catalog.Backend) {
 	ctx := context.Background()
+	t.Run("scoped_batch_keeps_identity_and_retirement", func(t *testing.T) {
+		b := factory(t)
+		defer b.Close()
+		if err := b.Update(ctx, func(tx catalog.Tx) error {
+			g := tx.(catalog.GroupTx)
+			if err := g.PrepareGroupSlots(2); err != nil {
+				return err
+			}
+			for _, id := range []string{"first", "second"} {
+				if err := g.CreateGroup(id); err != nil {
+					return err
+				}
+				if err := g.PutGroup(id, "related", []byte("same"), []byte(id)); err != nil {
+					return err
+				}
+				if err := g.PutGroup(id, "related", []byte("empty"), nil); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.View(ctx, func(tx catalog.Tx) error {
+			reader := tx.(catalog.GroupBatchReader)
+			for _, id := range []string{"first", "second"} {
+				rows, err := reader.GetGroupMany(id, "related", [][]byte{[]byte("same"), []byte("empty"), []byte("absent")})
+				if err != nil {
+					return err
+				}
+				if len(rows) != 2 || string(rows["same"]) != id || rows["empty"] == nil {
+					t.Fatal("scoped identity/empty/missing changed", rows)
+				}
+			}
+			_, err := tx.(catalog.GroupTx).GetGroupedMany("related", [][]byte{[]byte("same")})
+			if !errors.Is(err, catalog.ErrDuplicateGroupedKey) {
+				t.Fatal("unscoped lookup lost duplicate guard", err)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.Update(ctx, func(tx catalog.Tx) error { return tx.(catalog.GroupTx).RetireGroup("first") }); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.View(ctx, func(tx catalog.Tx) error {
+			_, err := tx.(catalog.GroupBatchReader).GetGroupMany("first", "related", [][]byte{[]byte("same")})
+			if !errors.Is(err, catalog.ErrGroupRetired) {
+				t.Fatal("retired related bytes visible", err)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
 	t.Run("lifecycle_abort_slot_reuse", func(t *testing.T) {
 		b := factory(t)
 		defer b.Close()

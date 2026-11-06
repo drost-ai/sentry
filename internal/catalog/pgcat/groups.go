@@ -119,6 +119,17 @@ func (t *ptx) liveGroupSlots(bucket string) ([]int32, error) {
 	return slots, nil
 }
 func (t *ptx) liveGroup(id string) (catalog.GroupState, error) {
+	if t.groupSnapshotLoaded {
+		for _, s := range t.groupSnapshot {
+			if s.ID == id {
+				if s.Retired {
+					return s, catalog.ErrGroupRetired
+				}
+				return s, nil
+			}
+		}
+		return catalog.GroupState{}, catalog.ErrGroupMissing
+	}
 	s, found, err := t.GroupState(id)
 	if err != nil {
 		return s, err
@@ -130,6 +141,34 @@ func (t *ptx) liveGroup(id string) (catalog.GroupState, error) {
 		return s, catalog.ErrGroupRetired
 	}
 	return s, nil
+}
+
+func (t *ptx) GetGroupMany(id, bucket string, keys [][]byte) (map[string][]byte, error) {
+	out := map[string][]byte{}
+	if len(keys) == 0 {
+		return out, nil
+	}
+	s, err := t.liveGroup(id)
+	if err != nil {
+		return nil, err
+	}
+	t.groupWork.Reads++
+	rows, err := t.tx.Query(t.ctx, "SELECT key,value FROM "+t.b.quoted+".catalog_group_entries WHERE slot=$1 AND bucket=$2 AND key=ANY($3::bytea[])", s.Slot, bucket, keys)
+	if err != nil {
+		return nil, t.failed("group scoped read", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k, v []byte
+		if err := rows.Scan(&k, &v); err != nil {
+			return nil, t.failed("group scoped read", err)
+		}
+		if v == nil {
+			v = []byte{}
+		}
+		out[string(k)] = v
+	}
+	return out, t.groupError("group scoped read", rows.Err())
 }
 func (t *ptx) GetGroup(id, bucket string, key []byte) ([]byte, error) {
 	s, err := t.liveGroup(id)

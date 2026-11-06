@@ -1670,6 +1670,8 @@ func writerQueryClass(q string) string {
 			return "group.delete"
 		case strings.Contains(q, "order by e.key"):
 			return "group.scan"
+		case strings.Contains(q, "where slot=$1"):
+			return "group.scoped_lookup"
 		case strings.Contains(q, "e.key=any") || strings.Contains(q, "e.key=$"):
 			return "group.lookup"
 		default:

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"github.com/drost-ai/sentry/internal/catalog/writerdiag"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/drost-ai/sentry/internal/catalog"
@@ -84,6 +85,21 @@ func (t *Tx) rememberGroup(bucket, key, id string) {
 		t.groupLocations[bucket] = map[string]string{}
 	}
 	t.groupLocations[bucket][key] = id
+	// Only an actual native record lookup establishes these related placements.
+	// No persisted ID directory, decoded envelope or caller-supplied hint is
+	// trusted. Legacy exception rows still take precedence at every read.
+	if bucket == bucketRecords && strings.HasPrefix(id, "eg_") && strings.HasSuffix(id, "_d") {
+		for _, related := range []string{bucketSensorObs, "custody", bucketEnvelopes} {
+			if t.groupLocations[related] == nil {
+				t.groupLocations[related] = map[string]string{}
+			}
+			location := id
+			if related == bucketEnvelopes {
+				location = strings.TrimSuffix(id, "_d") + "_r"
+			}
+			t.groupLocations[related][key] = location
+		}
+	}
 }
 func (t *Tx) groupLocation(bucket, key string) string {
 	if e, ok := t.ov.writes[bucket][key]; ok {
@@ -107,6 +123,13 @@ func (t *Tx) groupFallback(bucket, key string, v []byte) ([]byte, error) {
 	}
 	t.s.backendReads.Add(1)
 	t.breads++
+	if id := t.groupLocations[bucket][key]; id != "" {
+		v, err := g.GetGroup(id, bucket, []byte(key))
+		if bucket == bucketEnvelopes && (errors.Is(err, catalog.ErrGroupRetired) || errors.Is(err, catalog.ErrGroupMissing)) {
+			return nil, nil
+		}
+		return v, err
+	}
 	found, ok, err := g.GetGrouped(bucket, []byte(key))
 	if err != nil {
 		return nil, err
@@ -134,6 +157,43 @@ func (t *Tx) groupPrefetch(bucket string, want [][]byte, got map[string][]byte) 
 	g, err := t.nativeGroups()
 	if err != nil {
 		return err
+	}
+	// Once the record's physical location is known, related projections and
+	// custody/envelope values need only that group. Unknown identities still
+	// use the full duplicate-detecting lookup across all relevant live groups.
+	if scoped, ok := g.(catalog.GroupBatchReader); ok {
+		byGroup := map[string][][]byte{}
+		var unknown [][]byte
+		for _, k := range missing {
+			if id := t.groupLocations[bucket][string(k)]; id != "" {
+				byGroup[id] = append(byGroup[id], k)
+			} else {
+				unknown = append(unknown, k)
+			}
+		}
+		ids := make([]string, 0, len(byGroup))
+		for id := range byGroup {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		for _, id := range ids {
+			t.s.backendReads.Add(1)
+			t.breads++
+			values, err := scoped.GetGroupMany(id, bucket, byGroup[id])
+			if bucket == bucketEnvelopes && (errors.Is(err, catalog.ErrGroupRetired) || errors.Is(err, catalog.ErrGroupMissing)) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			for k, v := range values {
+				got[k] = v
+			}
+		}
+		missing = unknown
+		if len(missing) == 0 {
+			return nil
+		}
 	}
 	t.s.backendReads.Add(1)
 	t.breads++

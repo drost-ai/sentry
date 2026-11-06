@@ -140,6 +140,27 @@ func (t *tx) GetGroup(id, bucket string, key []byte) ([]byte, error) {
 	t.groupWork.Reads++
 	return bytes.Clone(b.Get(key)), nil
 }
+
+func (t *tx) GetGroupMany(id, bucket string, keys [][]byte) (map[string][]byte, error) {
+	out := map[string][]byte{}
+	if len(keys) == 0 {
+		return out, nil
+	}
+	b, err := t.groupBucket(id, bucket, false)
+	if err != nil {
+		return nil, err
+	}
+	if b == nil {
+		return out, nil
+	}
+	t.groupWork.Reads++
+	for _, k := range keys {
+		if v := b.Get(k); v != nil {
+			out[string(k)] = bytes.Clone(v)
+		}
+	}
+	return out, nil
+}
 func (t *tx) GetGrouped(bucket string, key []byte) (catalog.GroupValue, bool, error) {
 	m, err := t.GetGroupedMany(bucket, [][]byte{key})
 	v, found := m[string(key)]

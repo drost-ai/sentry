@@ -1239,8 +1239,8 @@ func (a *Archiver) commit(ctx context.Context, lease work.Lease, seg *Segment) e
 		for offset := 0; offset < len(cur.Entries); offset += commitReadChunk {
 			ids := cur.Entries[offset:min(offset+commitReadChunk, len(cur.Entries))]
 			tx.DiscardReadCache()
-			tx.Prefetch(bucketCustody, ids)
 			tx.PrefetchArchiveState(ids)
+			tx.Prefetch(bucketCustody, ids)
 			work.Prefetch(tx, QueueCustody, ids)
 			for _, ev := range ids {
 				c, err := GetCustody(tx, ev)
