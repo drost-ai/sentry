@@ -98,6 +98,9 @@ func (a *Archiver) Reconcile(ctx context.Context, lease work.Lease, it work.Item
 		if err != nil || cur == nil {
 			return err
 		}
+		if err := work.CheckItem(cur, it); err != nil {
+			return err
+		}
 		now := a.st.Now()
 		c, err := GetCustody(tx, it.Key)
 		if err != nil {

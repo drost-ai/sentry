@@ -16,6 +16,7 @@
 package work
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -56,6 +57,24 @@ type Item struct {
 	Attempts  int             `json:"attempts"`
 	LastError string          `json:"last_error,omitempty"`
 	Payload   json.RawMessage `json:"payload,omitempty"`
+}
+
+// ErrItemChanged means a handler's captured work item is no longer the
+// current input. Returning it from a transaction rolls back stale consequences.
+var ErrItemChanged = errors.New("work item changed; process its current snapshot")
+
+// CheckItem guards the input of work prepared outside this transaction.
+// An identical enqueue remains coalesced; changed identity, scheduling,
+// retry state or payload requires a fresh handler. No new stored version is
+// necessary: these facts already identify the current durable request.
+func CheckItem(current *Item, captured Item) error {
+	if current == nil {
+		return nil
+	}
+	if current.ID == "" || current.ID != captured.ID || current.Queue != captured.Queue || current.Key != captured.Key || current.Lane != captured.Lane || !current.DueAt.Equal(captured.DueAt) || current.Attempts != captured.Attempts || !bytes.Equal(current.Payload, captured.Payload) {
+		return ErrItemChanged
+	}
+	return nil
 }
 
 func itemKey(queue, key string) string { return queue + "\x00" + key }
@@ -159,6 +178,9 @@ func Complete(tx *store.Tx, it Item) error {
 	if err != nil || cur == nil {
 		return err
 	}
+	if err := CheckItem(cur, it); err != nil {
+		return err
+	}
 	if err := tx.Delete(bucketDue, dueKey(it.Queue, cur.DueAt, it.Key)); err != nil {
 		return err
 	}
@@ -169,6 +191,9 @@ func Complete(tx *store.Tx, it Item) error {
 func Retry(tx *store.Tx, it Item, at time.Time, cause string) error {
 	cur, err := Get(tx, it.Queue, it.Key)
 	if err != nil || cur == nil {
+		return err
+	}
+	if err := CheckItem(cur, it); err != nil {
 		return err
 	}
 	if err := tx.Delete(bucketDue, dueKey(it.Queue, cur.DueAt, it.Key)); err != nil {
@@ -192,6 +217,9 @@ func Retry(tx *store.Tx, it Item, at time.Time, cause string) error {
 func Defer(tx *store.Tx, it Item, at time.Time, payload any) error {
 	cur, err := Get(tx, it.Queue, it.Key)
 	if err != nil || cur == nil {
+		return err
+	}
+	if err := CheckItem(cur, it); err != nil {
 		return err
 	}
 	if err := tx.Delete(bucketDue, dueKey(it.Queue, cur.DueAt, it.Key)); err != nil {

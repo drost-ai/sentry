@@ -124,6 +124,9 @@ func (r *Runner) drain(ctx context.Context, lease Lease) bool {
 				r.Log.Warn("work lease lost; not committing", "worker", r.Name, "item", it.Key)
 				return true
 			}
+			if errors.Is(err, ErrItemChanged) {
+				continue
+			}
 			if ctx.Err() != nil {
 				return false
 			}

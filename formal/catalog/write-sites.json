@@ -437,7 +437,7 @@
     {
       "file": "internal/archive/custody.go",
       "function": "*Archiver.Evict",
-      "line": 261,
+      "line": 264,
       "receiver": "a.st",
       "method": "Update",
       "domain": "maintenance_and_external_custody",
@@ -1427,7 +1427,7 @@
     {
       "file": "internal/work/runner.go",
       "function": "*Runner.drain",
-      "line": 131,
+      "line": 134,
       "receiver": "r.Store",
       "method": "Update",
       "domain": "authority_audit_and_coordination",
@@ -1436,7 +1436,7 @@
     {
       "file": "internal/work/work.go",
       "function": "Acquire",
-      "line": 287,
+      "line": 315,
       "receiver": "st",
       "method": "Update",
       "domain": "authority_audit_and_coordination",
@@ -1445,7 +1445,7 @@
     {
       "file": "internal/work/work.go",
       "function": "Takeover",
-      "line": 313,
+      "line": 341,
       "receiver": "st",
       "method": "Update",
       "domain": "authority_audit_and_coordination",
@@ -1454,7 +1454,7 @@
     {
       "file": "internal/work/work.go",
       "function": "Renew",
-      "line": 327,
+      "line": 355,
       "receiver": "st",
       "method": "Update",
       "domain": "authority_audit_and_coordination",
