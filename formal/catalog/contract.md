@@ -211,3 +211,31 @@ lemma or absent implementation mapping is called a completed proof.
 References: [PostgreSQL serializable transactions](https://www.postgresql.org/docs/17/transaction-iso.html#XACT-SERIALIZABLE),
 [TLA+ tools](https://lamport.azurewebsites.net/tla/tools.html),
 [TLAPS](https://github.com/tlaplus/tlapm).
+
+
+## Pure detector evaluation before writer admission
+
+The production detector may evaluate its already-decoded immutable observation
+snapshot before entering the shared writer. Only `Evaluate` / `EvaluateSensor`
+and their fixed rule-set versions belong to that preparation. This moves CPU
+work; it adds no durable state and carries no current publication authority.
+The existing record-loading and mandatory-consumer protocol remains in force.
+
+The committing transaction still checks the current process/role lease and
+expected checkpoint, discovers current custody-to-incident links, evaluates
+stateful burst history, filters rules already fired for the request, updates
+incidents and assurance, and appends events with its checkpoint. Serializable
+retries repeat those mutable operations and reset any transaction-local result.
+Callbacks observing an escalation run only after committed publication.
+
+Prepared findings live only for one bounded loaded batch. Every application
+attempt owns fresh finding and fact slices: filtering or augmenting an aborted
+attempt cannot change the next attempt's pure input. No current grant, policy,
+source ownership, hold or checkpoint is cached as authority by this mechanism.
+Rule-set versions are process constants in this implementation; adding mutable
+rule configuration would require an explicit publication/version contract.
+
+This correspondence uses the existing atomic-publication and retry assumptions.
+It is not a new theorem about the regex engine or a general Go refinement proof.
+Writer availability, takeover between preparation and publication, intentional
+abort and actual PostgreSQL serialization retry are implementation obligations.

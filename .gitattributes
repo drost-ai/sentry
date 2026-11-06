@@ -3,3 +3,5 @@
 formal/catalog/runs/**/development-failure/*.log -whitespace
 formal/catalog/runs/prepared-publication/** -whitespace
 formal/catalog/runs/physical-collection/** -whitespace
+# Preserve unified-diff context indentation in the retained qualification patch.
+docs/qualification/concurrency-runs/detection-preparation/final/candidate.patch -whitespace
