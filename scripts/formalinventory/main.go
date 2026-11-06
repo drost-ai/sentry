@@ -27,8 +27,16 @@ type site struct {
 	CandidateLane string `json:"candidate_lane"`
 }
 
-func classify(path, method string) (string, string) {
+func classify(path, method, function string) (string, string) {
 	switch {
+	case path == "internal/features/lifecycle.go" && function == "InitializeHandleActions":
+		return "exclusive_lifecycle", "exclusive_startup_or_offline"
+	case path == "internal/features/lifecycle.go":
+		return "sensitive_literal_owner_lifecycle", "retention"
+	case path == "internal/store/group_catalog.go" && strings.HasSuffix(function, ".PhysicalGroupDrop"):
+		return "native_group_physical_dispatch", "retention"
+	case path == "internal/store/group_catalog.go" || path == "internal/store/evidence_groups.go":
+		return "exclusive_group_configuration", "exclusive_startup_or_offline"
 	case strings.HasPrefix(path, "internal/preparedpublication/"):
 		return "isolated_publication_prototype", "prototype_only"
 	case strings.HasPrefix(path, "internal/lifecyclecohort/"):
@@ -100,7 +108,7 @@ func main() {
 					var b bytes.Buffer
 					printer.Fprint(&b, fset, sel.X)
 					path = filepath.ToSlash(path)
-					domain, lane := classify(path, method)
+					domain, lane := classify(path, method, name)
 					sites = append(sites, site{path, name, fset.Position(sel.Pos()).Line, b.String(), method, domain, lane})
 					return true
 				})
