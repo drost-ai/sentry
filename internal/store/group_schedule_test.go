@@ -93,3 +93,72 @@ func TestEvidenceGroupScheduleWaitsAndPolicyWakeIsAtomic(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestLastCustodyCompletionDurablyWakesDeferredGroup(t *testing.T) {
+	e := newEnv(t)
+	s := e.open(t, nil)
+	now := time.Now().UTC()
+	s.clock = func() time.Time { return now }
+	if err := s.ConfigureEvidenceGroups(testGroupRetention()); err != nil {
+		t.Fatal(err)
+	}
+	a, b := commitSensor(t, s, 1), commitSensor(t, s, 2)
+	var gid string
+	if err := s.Update(func(tx *Tx) error {
+		g, err := tx.EvidenceGroupFor(a)
+		if err != nil {
+			return err
+		}
+		gid = g.ID
+		if err := tx.GroupCustodyTransition(a, false, true); err != nil {
+			return err
+		}
+		return tx.GroupCustodyTransition(b, false, true)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(2 * time.Second)
+	if err := sealTestEvidenceGroups(s); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(10 * time.Second)
+	pol := &contract.RetentionPolicy{RetentionPolicySpec: contract.RetentionPolicySpec{Enabled: true, Target: layoutSensor.Target, RawSeconds: 2, DerivedSeconds: 3}}
+	if err := s.Update(func(tx *Tx) error { return tx.NextGroupAttempt(gid, pol, now) }); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want int) {
+		t.Helper()
+		if err := s.View(func(tx *Tx) error {
+			due, err := tx.DueEvidenceGroups(now.Add(2*time.Second), 32)
+			if len(due) != want {
+				t.Fatalf("durable wake: got%d due groups, want%d", len(due), want)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(0)
+	if err := s.Update(func(tx *Tx) error { return tx.GroupCustodyTransition(a, true, false) }); err != nil {
+		t.Fatal(err)
+	}
+	check(0)
+	if err := s.Update(func(tx *Tx) error {
+		if err := tx.GroupCustodyTransition(b, true, false); err != nil {
+			return err
+		}
+		return ErrIntegrity
+	}); err == nil {
+		t.Fatal("aborted completion committed")
+	}
+	check(0)
+	if err := s.Update(func(tx *Tx) error { return tx.GroupCustodyTransition(b, true, false) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = e.open(t, nil)
+	defer s.Close()
+	check(1)
+}

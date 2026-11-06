@@ -246,6 +246,11 @@ func (t *Tx) GroupCustodyTransition(id string, before, after bool) error {
 		}
 		g.PendingCustody--
 	}
+	if g.PendingCustody == 0 && g.Closed {
+		// This durable hint is committed with the last archive completion.
+		// A stopped worker therefore discovers the wake after restart too.
+		return t.scheduleEvidenceGroup(g, t.s.clock())
+	}
 	return t.putEvidenceGroup(g)
 }
 func (t *Tx) SealEvidenceGroups(limit int) (int, error) {

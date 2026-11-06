@@ -126,6 +126,12 @@ func (t *Tx) NextGroupAttempt(id string, pol *contract.RetentionPolicy, now time
 				seconds = max(c.DerivedSeconds, pol.DerivedSeconds)
 			}
 			due := g.SealedAt.Add(time.Duration(seconds) * time.Second)
+			if g.RawRetiredAt == nil && g.PendingCustody > 0 && !due.After(now) {
+				// Last-custody publication wakes this group atomically. Keep a
+				// bounded fallback, without polling every unfinished group each
+				// second while its archive work is still being produced.
+				at = now.Add(30 * time.Second)
+			}
 			if due.After(at) {
 				at = due
 			}
