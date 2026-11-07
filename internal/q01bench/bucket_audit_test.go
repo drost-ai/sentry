@@ -13,6 +13,7 @@ import (
 // makes the scope incomplete; unknown labels are not emitted.
 var auditNamespaces = []string{
 	"match_handle_owners", "match_handle_lifecycle",
+	"group_settlement_wait", "group_settlement_wake",
 	"evidence_groups", "evidence_group_open", "evidence_group_sealing", "evidence_group_due", "evidence_group_config", "evidence_group_exceptions", "evidence_group_protected_ids", "evidence_group_protected_usage", "evidence_group_archive_segments", "journal_groups", "journal_group_sealing",
 	"action_migrations", "archive_meta", "archive_legacy_refs", "resource_history_due", "resource_history_state", "archive_segments", "audit", "checkpoints", "custody",
 	"archive_active", "custody_pending", "custody_exceptions",
