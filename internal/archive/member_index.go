@@ -24,6 +24,8 @@ func (a *Archiver) indexSegmentMembers(tx *store.Tx, seg *Segment) error {
 	}
 	tx.PrefetchRecordFacts(seg.Entries)
 	seg.MemberIndex = 1
+	var hints store.ArchivePlacements
+	usePlacements := a.placements.enabled.Load()
 	for _, id := range seg.Entries {
 		native, err := tx.RecordUsesNativeGroup(id)
 		if err != nil {
@@ -31,11 +33,25 @@ func (a *Archiver) indexSegmentMembers(tx *store.Tx, seg *Segment) error {
 		}
 		if native {
 			seg.NativeMembers++
+			if usePlacements {
+				if hints.Groups == nil {
+					hints = store.ArchivePlacements{History: tx.ArchivePlacementHistory(), Groups: map[string]string{}}
+				}
+				group, err := tx.RecordNativePlacement(id)
+				if err != nil {
+					return err
+				}
+				hints.Groups[id] = group
+			}
 		} else {
 			seg.LegacyMembers = append(seg.LegacyMembers, id)
 		}
 	}
 	seg.MemberMAC = memberMAC(a.st, seg)
+	if len(hints.Groups) > 0 {
+		id := seg.ID
+		tx.OnCommit(func() { a.placements.remember(id, hints) })
+	}
 	return nil
 }
 

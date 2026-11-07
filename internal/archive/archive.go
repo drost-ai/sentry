@@ -370,6 +370,7 @@ type Archiver struct {
 	Faults        *Faults
 	wake          chan struct{}
 	indexedActive atomic.Bool
+	placements    archivePlacementCache
 }
 
 // New creates the archiver.
@@ -814,6 +815,7 @@ func (a *Archiver) advance(ctx context.Context, lease work.Lease, id string) err
 		case StateUploaded:
 			err = a.commit(ctx, lease, seg)
 		case StateCommitted, StateConflict:
+			a.placements.forget(id)
 			return a.st.Update(func(tx *store.Tx) error {
 				if err := lease.Check(tx); err != nil {
 					return err
@@ -869,7 +871,7 @@ func (a *Archiver) build(ctx context.Context, lease work.Lease, seg *Segment) er
 	for i, ev := range seg.Entries {
 		if i%32 == 0 {
 			var err error
-			prepared, err = a.st.RecordEnvelopeBatch(seg.Entries[i:min(i+32, len(seg.Entries))])
+			prepared, err = a.st.RecordEnvelopeBatchPlaced(seg.Entries[i:min(i+32, len(seg.Entries))], a.placements.get(seg.ID))
 			if err != nil {
 				return fail(err)
 			}
@@ -1327,6 +1329,7 @@ func (a *Archiver) commit(ctx context.Context, lease work.Lease, seg *Segment) e
 		for offset := 0; offset < len(cur.Entries); offset += commitReadChunk {
 			ids := cur.Entries[offset:min(offset+commitReadChunk, len(cur.Entries))]
 			tx.DiscardReadCache()
+			tx.PrefetchArchivePlacements(ids, a.placements.get(cur.ID))
 			tx.PrefetchArchiveState(ids)
 			tx.Prefetch(bucketCustody, ids)
 			work.Prefetch(tx, QueueCustody, ids)

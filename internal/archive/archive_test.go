@@ -169,6 +169,9 @@ func (e *env) open() {
 		e.t.Fatal(err)
 	}
 	e.ar = ar
+	if os.Getenv("SENTRY_TEST_ARCHIVE_PLACEMENTS") == "1" {
+		ar.EnablePlacementHintsExperiment()
+	}
 	e.ing = ingest.New(st, nil)
 	e.ing.AddExtender(ar.Extend)
 	if _, err := st.RegisterEpoch(e.binding, e.epoch); err != nil {

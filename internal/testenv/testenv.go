@@ -280,6 +280,9 @@ func (e *Env) StartPlatform() {
 	if e.Opts.SetupPlatform != nil {
 		e.Opts.SetupPlatform(p)
 	}
+	if os.Getenv("SENTRY_TEST_ARCHIVE_PLACEMENTS") == "1" && p.Archive != nil {
+		p.Archive.Archiver.EnablePlacementHintsExperiment()
+	}
 	ln := listenStable(e.T, e.PlatformAddr)
 	e.PlatformAddr = ln.Addr().String()
 	ctx, cancel := context.WithCancel(context.Background())

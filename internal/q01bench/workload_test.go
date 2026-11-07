@@ -196,6 +196,7 @@ type bench struct {
 var benchmarkWriterLanes string
 var benchmarkIngestPriority string
 var benchmarkArchiveMaxRecords string
+var benchmarkArchivePlacements string
 
 func archivePublicationBound(value string, grouped bool) (int, error) {
 	if value == "" {
@@ -215,6 +216,17 @@ func newBench(t *testing.T, out string, cfg config) *bench {
 	acks := &ackObserver{}
 	opts := testenv.Options{SharedPayloads: cfg.SharedPayloads, Archive: cfg.ArchiveMode, PlatformTransport: ackTransport{base: &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 8, IdleConnTimeout: 90 * time.Second, ResponseHeaderTimeout: 60 * time.Second}, observer: acks}}
 	opts.ArchiveTune = func(a *platform.ArchiveConfig) { a.ExperimentalIndexedWork = cfg.IndexedArchiveWork }
+	if benchmarkArchivePlacements != "" && benchmarkArchivePlacements != "0" && benchmarkArchivePlacements != "1" {
+		t.Fatal("archive placements must be0or1")
+	}
+	if benchmarkArchivePlacements == "1" {
+		opts.SetupPlatform = func(p *platform.Platform) {
+			if p.Archive == nil {
+				t.Fatal("archive placements require archive")
+			}
+			p.Archive.Archiver.EnablePlacementHintsExperiment()
+		}
+	}
 	archiveBound, err := archivePublicationBound(benchmarkArchiveMaxRecords, cfg.GroupRetention)
 	if err != nil {
 		t.Fatal(err)
@@ -893,6 +905,9 @@ func (b *bench) run(cs caseSpec) {
 		res["maintenance_timeline_note"] = "observational counters bracketed around a metadata snapshot; no row scans or history pinning; final point after drain"
 	}
 	res["producer_history"] = b.stats()
+	if b.env.Platform.Archive != nil {
+		res["archive_placement_hints"] = b.env.Platform.Archive.Archiver.PlacementHintsInfo()
+	}
 	res["snapshots"] = map[string]any{"start": s0, "end": s1}
 	storeResult := map[string]any{"commits": s1.Commits - s0.Commits, "backend_reads": s1.Reads - s0.Reads, "backend_writes": s1.Writes - s0.Writes,
 		"writer_time_s": (s1.WriterTime - s0.WriterTime).Seconds(), "writer_lanes": s1.WriterLanes.Mode, "group": b.env.Store().GroupCommitStats(),
