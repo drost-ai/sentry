@@ -194,6 +194,7 @@ type SkippedRecord struct {
 type Custody struct {
 	LegacyCounted      bool                       `json:"legacy_reference_counted,omitempty"`
 	IsolationAttempts  int                        `json:"isolation_attempts,omitempty"`
+	IsolationLimit     int                        `json:"isolation_limit,omitempty"`
 	Isolated           bool                       `json:"isolated,omitempty"`
 	ReplacementSegment string                     `json:"replacement_segment,omitempty"`
 	EvidenceID         string                     `json:"evidence_id"`
@@ -509,6 +510,9 @@ func GetCustody(tx *store.Tx, evidenceID string) (*Custody, error) {
 	}
 	if c.Dispatch != "" && c.Dispatch != dispatchIndexed && c.Dispatch != dispatchRetry {
 		return nil, fmt.Errorf("%w: unknown archive dispatch", store.ErrIntegrity)
+	}
+	if c.isolationLimit() < copyBudget || c.isolationLimit() > maxCopyAttempts || c.isolationLimit()%copyBudget != 0 || c.IsolationAttempts < 0 || c.IsolationAttempts > c.isolationLimit() {
+		return nil, fmt.Errorf("%w: invalid protected-copy budget", store.ErrIntegrity)
 	}
 	return &c, nil
 }
@@ -1181,7 +1185,7 @@ func (a *Archiver) conflict(lease work.Lease, seg *Segment, why string) error {
 				if err != nil {
 					return err
 				}
-				if needs && g != nil && g.RawRetiredAt == nil && c.State == contract.ArchiveCommitted && c.SegmentID == cur.IsolatedCopy.SegmentID && c.VersionID == cur.IsolatedCopy.VersionID && c.IsolationAttempts < 8 {
+				if needs && g != nil && g.RawRetiredAt == nil && c.State == contract.ArchiveCommitted && c.SegmentID == cur.IsolatedCopy.SegmentID && c.VersionID == cur.IsolatedCopy.VersionID && c.IsolationAttempts < c.isolationLimit() {
 					next, err := a.queueIsolatedCopy(tx, g.ID, c)
 					if err != nil {
 						return err

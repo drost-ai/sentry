@@ -98,6 +98,25 @@ If a segment is reported `conflict`, a different object exists at its key:
 - Its records are archived again under a new segment.
 - Investigate who wrote the object.
 
+## Protected-copy conflict budget recovery
+
+Grouped retention isolates a raw-protected member before deleting its shared archive object. Eight automatic object-key conflicts stop replacement attempts. The original committed segment/version and the hold remain intact; the group waits and reports `protected_archive_copy`. Investigate and stop the conflicting writer first. Never remove a hold or delete a foreign object to clear this condition.
+
+A local operator can authorize another eight attempts using the stopped installation's configuration and keys:
+
+```sh
+sentry-platform archive-copy-inspect -config platform.json -evidence ev_ID > retry.json
+# Review the catalog, recovery history, group, source segment/version,
+# custody revision and attempt limit. Set a nonempty operational reason.
+sentry-platform archive-copy-retry -config platform.json -request retry.json
+```
+
+Both commands require exclusive catalog ownership; stop the platform before inspection and restart it after authorization. They do not contact the archive or start workers. A successful retry reserves a new copy durably and audits the authorization in the same transaction. The normal worker must still prove the replacement and publish it against current source, protection and lease. Until then the original proof remains authoritative.
+
+Repeat the same reviewed request if command output is lost. Its expected limit is the renewal generation: a repeat returns `already_applied` without granting another budget, including after the replacement commits. A changed source/history or a later renewal is refused as stale. Obtain a fresh inspection only after investigating another exhausted budget. Requests are bounded to 16 KiB, reject unknown fields and require a reason of at most 1,024 UTF-8 bytes; keep evidence text and credentials out of that reason.
+
+The lifetime limit is 64 copy attempts per record, including explicitly authorized retries. At that limit the source stays retained and further renewal is refused; retain the state and obtain a reviewed recovery change. No command edits custody by hand, weakens protection, replaces foreign bytes or resets the attempt count. Catalog schema22 fences older writers that cannot preserve the renewed budget. This is local recovery support, not AWS/provider qualification.
+
 ## Key rotation and key loss
 
 - **Local rings.** Add the next key with a new file `archive-<n+1>.key`;

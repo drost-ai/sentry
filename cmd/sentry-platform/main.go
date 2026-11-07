@@ -15,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/drost-ai/sentry/internal/archive"
 	"github.com/drost-ai/sentry/internal/cli"
 	"github.com/drost-ai/sentry/internal/migrate"
 	"github.com/drost-ai/sentry/internal/platform"
@@ -31,6 +32,8 @@ func main() {
 		{Name: "restore", Summary: "restore a backup into new, empty state and fence it", Run: restore},
 		{Name: "init-archive-keys", Summary: "create the local archive and preservation key rings the configuration names (existing rings are kept)", Run: initArchiveKeys},
 		{Name: "preflight", Summary: "check the catalog, archive bucket and key providers of a stopped installation (writes nothing)", Run: preflight},
+		{Name: "archive-copy-inspect", Summary: "inspect a protected copy's exact retry preconditions (platform must be stopped)", Run: archiveCopyInspect},
+		{Name: "archive-copy-retry", Summary: "authorize one bounded protected-copy retry budget from a reviewed request (platform must be stopped)", Run: archiveCopyRetry},
 	})
 }
 
@@ -232,4 +235,69 @@ func preflight(args []string, stdout, _ io.Writer) error {
 		return err
 	}
 	return rep.Err()
+}
+
+func archiveCopyInspect(args []string, stdout, _ io.Writer) error {
+	flags, path, _ := configFlag("archive-copy-inspect", args)
+	id := flags.String("evidence", "", "protected evidence ID")
+	if err := flags.Parse(args); err != nil {
+		return fmt.Errorf("%w: %v", cli.ErrUsage, err)
+	}
+	if *path == "" || *id == "" || flags.NArg() != 0 {
+		return fmt.Errorf("%w: -config and -evidence are required", cli.ErrUsage)
+	}
+	cfg, err := platform.LoadConfig(*path)
+	if err != nil {
+		return err
+	}
+	req, err := platform.InspectProtectedCopy(cfg, *id)
+	if err != nil {
+		return err
+	}
+	return writeJSON(stdout, req)
+}
+
+func archiveCopyRetry(args []string, stdout, _ io.Writer) error {
+	flags, path, _ := configFlag("archive-copy-retry", args)
+	request := flags.String("request", "", "reviewed JSON request from archive-copy-inspect, with a reason")
+	if err := flags.Parse(args); err != nil {
+		return fmt.Errorf("%w: %v", cli.ErrUsage, err)
+	}
+	if *path == "" || *request == "" || flags.NArg() != 0 {
+		return fmt.Errorf("%w: -config and -request are required", cli.ErrUsage)
+	}
+	f, err := os.Open(*request)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, (16<<10)+1))
+	if err != nil {
+		return err
+	}
+	if len(raw) > 16<<10 {
+		return fmt.Errorf("protected-copy retry request exceeds 16 KiB")
+	}
+	d := json.NewDecoder(strings.NewReader(string(raw)))
+	d.DisallowUnknownFields()
+	var req archive.ProtectedCopyRetry
+	if err := d.Decode(&req); err != nil {
+		return err
+	}
+	var extra any
+	if err := d.Decode(&extra); err != io.EOF {
+		return fmt.Errorf("request must contain one JSON object")
+	}
+	if err := req.Validate(); err != nil {
+		return err
+	}
+	cfg, err := platform.LoadConfig(*path)
+	if err != nil {
+		return err
+	}
+	rep, err := platform.RetryProtectedCopy(cfg, req)
+	if err != nil {
+		return err
+	}
+	return writeJSON(stdout, rep)
 }

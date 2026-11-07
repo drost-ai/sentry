@@ -134,7 +134,7 @@ func (a *Archiver) publishIsolatedCopy(tx *store.Tx, cur, sealed *Segment, manif
 }
 
 func (a *Archiver) queueIsolatedCopy(tx *store.Tx, group string, c *Custody) (string, error) {
-	if c.IsolationAttempts >= 8 {
+	if c.IsolationAttempts >= c.isolationLimit() {
 		return "", contract.Errorf(contract.ErrUnavailable, "protected archive replacement exhausted its conflict budget; source remains retained")
 	}
 	c.IsolationAttempts++
