@@ -92,7 +92,8 @@ const (
 // Schema22 fences writers that cannot preserve operator-renewed, bounded
 // protected-copy budgets during custody updates.
 // Schema23 fences writers that do not maintain native allocation accounting.
-const SchemaVersion = 23
+// Schema24 fences writers that do not track native record-key membership.
+const SchemaVersion = 24
 
 // Options configure Open.
 type Options struct {
@@ -151,6 +152,7 @@ type RecoveryReport struct {
 
 // Store is the open catalog.
 type Store struct {
+	keyFilters                                        atomic.Pointer[keyFilterRuntime]
 	groupReadRequests, groupWriteRequests, groupDrops atomic.Uint64
 	groupPhysicalNanos                                atomic.Int64
 	groupRawRetired                                   []func(*Tx, *EvidenceGroup) error
@@ -434,6 +436,8 @@ func (s *Store) initMeta() error {
 			s.recovery.UpgradedFrom = 21
 		case string(v) == "22":
 			s.recovery.UpgradedFrom = 22
+		case string(v) == "23":
+			s.recovery.UpgradedFrom = 23
 		case string(v) == fmt.Sprint(SchemaVersion):
 		default:
 			return fmt.Errorf("unsupported catalog schema version %s", v)

@@ -179,9 +179,8 @@ func (t *Tx) groupFallback(bucket, key string, v []byte) ([]byte, error) {
 		}
 		return v, err
 	}
-	t.s.backendReads.Add(1)
-	t.breads++
-	found, ok, err := g.GetGrouped(bucket, []byte(key))
+	values, err := t.getGroupedValues(bucket, [][]byte{[]byte(key)})
+	found, ok := values[key]
 	if err != nil {
 		return nil, err
 	}
@@ -256,9 +255,7 @@ func (t *Tx) groupPrefetch(bucket string, want [][]byte, got map[string][]byte) 
 			return nil
 		}
 	}
-	t.s.backendReads.Add(1)
-	t.breads++
-	rows, err := g.GetGroupedMany(bucket, missing)
+	rows, err := t.getGroupedValues(bucket, missing)
 	if err != nil {
 		return err
 	}

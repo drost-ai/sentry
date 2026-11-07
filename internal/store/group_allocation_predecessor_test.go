@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,9 +13,15 @@ import (
 )
 
 func TestAllocationCatalogRefusesActualSchema22Writer(t *testing.T) {
-	probe := os.Getenv("SENTRY_SCHEMA22_WRITER_PROBE")
+	actualGroupFormatWriterRefused(t, 22, os.Getenv("SENTRY_SCHEMA22_WRITER_PROBE"))
+}
+func TestMembershipCatalogRefusesActualSchema23Writer(t *testing.T) {
+	actualGroupFormatWriterRefused(t, 23, os.Getenv("SENTRY_SCHEMA23_WRITER_PROBE"))
+}
+func actualGroupFormatWriterRefused(t *testing.T, version int, probe string) {
+	t.Helper()
 	if probe == "" {
-		t.Skip("actual schema-22 predecessor executable required")
+		t.Skip("actual predecessor executable required")
 	}
 	e := newEnv(t)
 	s := e.open(t, nil)
@@ -35,10 +42,10 @@ func TestAllocationCatalogRefusesActualSchema22Writer(t *testing.T) {
 	}
 	out, err := exec.CommandContext(context.Background(), probe, input).CombinedOutput()
 	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 42 || !strings.Contains(string(out), "schema=22:") {
+	if !errors.As(err, &exit) || exit.ExitCode() != 42 || !strings.Contains(string(out), fmt.Sprintf("schema=%d:", version)) {
 		t.Fatalf("predecessor was not refused: %s %v", out, err)
 	}
-	if !strings.Contains(string(out), "unsupported catalog schema version 23") && !strings.Contains(string(out), "newer") {
+	if !strings.Contains(string(out), fmt.Sprintf("unsupported catalog schema version %d", SchemaVersion)) && !strings.Contains(string(out), "newer") {
 		t.Fatalf("predecessor failed for a reason other than the version fence: %s", out)
 	}
 	s = e.open(t, nil)
