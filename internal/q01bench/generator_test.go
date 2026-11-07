@@ -408,9 +408,14 @@ func (g *gen) request(i, size int) {
 		var resp *http.Response
 		resp, err = g.client.Do(req)
 		if err == nil {
-			io.Copy(io.Discard, resp.Body)
-			resp.Body.Close()
 			line.S, line.ID = resp.StatusCode, resp.Header.Get("Sentry-Request-Id")
+			_, readErr := io.Copy(io.Discard, resp.Body)
+			closeErr := resp.Body.Close()
+			if readErr != nil {
+				err = readErr
+			} else if closeErr != nil {
+				err = closeErr
+			}
 		}
 	}
 	line.R = time.Now().UnixNano()
