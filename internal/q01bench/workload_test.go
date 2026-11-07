@@ -29,6 +29,7 @@ import (
 	"github.com/drost-ai/sentry/internal/catalog"
 	"github.com/drost-ai/sentry/internal/catalog/writerdiag"
 	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/gateway"
 	"github.com/drost-ai/sentry/internal/pgtest"
 	"github.com/drost-ai/sentry/internal/platform"
 	"github.com/drost-ai/sentry/internal/retention"
@@ -215,6 +216,9 @@ func newBench(t *testing.T, out string, cfg config) *bench {
 	t.Cleanup(func() { writerdiag.Enable(false) })
 	acks := &ackObserver{}
 	opts := testenv.Options{SharedPayloads: cfg.SharedPayloads, Archive: cfg.ArchiveMode, PlatformTransport: ackTransport{base: &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 8, IdleConnTimeout: 90 * time.Second, ResponseHeaderTimeout: 60 * time.Second}, observer: acks}}
+	if cfg.DeliveryTrace {
+		opts.Diagnostics = &gateway.Diagnostics{DeliveryTrace: true}
+	}
 	opts.ArchiveTune = func(a *platform.ArchiveConfig) { a.ExperimentalIndexedWork = cfg.IndexedArchiveWork }
 	if benchmarkArchivePlacements != "" && benchmarkArchivePlacements != "0" && benchmarkArchivePlacements != "1" {
 		t.Fatal("archive placements must be0or1")
@@ -831,6 +835,13 @@ func (b *bench) run(cs caseSpec) {
 	}
 	comps := b.completions(offers)
 	w := window{Start: s0.At, End: s1.At, StartSeq: s0.JournalSeq, EndSeq: s1.JournalSeq, DrainSeq: drainSeq}
+	if b.cfg.DeliveryTrace {
+		trace, err := snapshotDeliveryTrace(filepath.Join(b.env.Dir, "gateway-state", "delivery-trace.jsonl"), filepath.Join(dir, "delivery-trace.jsonl"), w)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res["delivery_trace"] = trace
+	}
 	tallies := account(offers, comps, w)
 	acc := map[string]any{}
 	total := tally{}
