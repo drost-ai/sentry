@@ -215,11 +215,31 @@ func (t *Tx) GetRaw(bucket, key string) []byte {
 	if v, ok := t.reads[bucket][key]; ok {
 		return v
 	}
-	t.s.backendReads.Add(1)
-	t.breads++
-	v, err := t.btx.Get(bucket, []byte(key))
-	if err == nil {
-		v, err = t.groupFallback(bucket, key, v)
+	var v []byte
+	var err error
+	reader, merged := t.btx.(catalog.GroupOverlayReader)
+	if id := t.groupLocations[bucket][key]; merged && t.s.hasGroups && groupedDomains[bucket] && id != "" {
+		t.s.backendReads.Add(1)
+		t.breads++
+		var rows map[string]catalog.GroupValue
+		rows, err = reader.GetGroupOverlayMany(id, bucket, [][]byte{[]byte(key)})
+		if bucket == bucketEnvelopes && (errors.Is(err, catalog.ErrGroupRetired) || errors.Is(err, catalog.ErrGroupMissing)) {
+			err = nil
+		}
+		if row, found := rows[key]; found {
+			v = row.Value
+			t.rememberGroup(bucket, key, row.Group)
+			if bucket == bucketRecords && row.Group == "" {
+				t.rememberLegacyRecord(key, row.Value)
+			}
+		}
+	} else {
+		t.s.backendReads.Add(1)
+		t.breads++
+		v, err = t.btx.Get(bucket, []byte(key))
+		if err == nil {
+			v, err = t.groupFallback(bucket, key, v)
+		}
 	}
 	if err != nil {
 		t.fail(err)
@@ -261,11 +281,22 @@ func (t *Tx) Prefetch(bucket string, keys []string) {
 	if len(want) == 0 {
 		return
 	}
-	t.s.backendReads.Add(1)
-	t.breads++
-	got, err := br.GetMany(bucket, want)
-	if err == nil {
-		err = t.groupPrefetch(bucket, want, got)
+	got, remaining, err := t.prefetchGroupOverlay(bucket, want)
+	if err == nil && len(remaining) > 0 {
+		t.s.backendReads.Add(1)
+		t.breads++
+		var legacy map[string][]byte
+		legacy, err = br.GetMany(bucket, remaining)
+		if err == nil {
+			err = t.groupPrefetch(bucket, remaining, legacy)
+		}
+		if got == nil {
+			got = legacy
+		} else {
+			for k, v := range legacy {
+				got[k] = v
+			}
+		}
 	}
 	if err != nil {
 		t.fail(err)

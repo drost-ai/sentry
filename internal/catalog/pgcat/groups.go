@@ -170,6 +170,54 @@ func (t *ptx) GetGroupMany(id, bucket string, keys [][]byte) (map[string][]byte,
 	}
 	return out, t.groupError("group scoped read", rows.Err())
 }
+
+// GetGroupOverlayMany preserves the ordinary-first lookup while using one SQL
+// round trip for both locations. The current registry still fences retirement
+// and slot reuse; this is never a global evidence-ID lookup shortcut.
+func (t *ptx) GetGroupOverlayMany(id, bucket string, keys [][]byte) (map[string]catalog.GroupValue, error) {
+	out := map[string]catalog.GroupValue{}
+	if len(keys) == 0 {
+		return out, nil
+	}
+	s, err := t.liveGroup(id)
+	if err != nil {
+		if !errors.Is(err, catalog.ErrGroupMissing) && !errors.Is(err, catalog.ErrGroupRetired) {
+			return nil, err
+		}
+		legacy, readErr := t.GetMany(bucket, keys)
+		if readErr != nil {
+			return nil, readErr
+		}
+		for k, v := range legacy {
+			out[k] = catalog.GroupValue{Value: v}
+		}
+		for _, k := range keys {
+			if _, ok := out[string(k)]; !ok {
+				return out, err
+			}
+		}
+		return out, nil
+	}
+	t.groupWork.Reads++
+	query := "SELECT DISTINCT ON (key) key,value,group_id FROM (SELECT key,value,''::text AS group_id,0 AS precedence FROM " + t.b.quoted + ".catalog_entries WHERE bucket=$1 AND key=ANY($2::bytea[]) UNION ALL SELECT key,value,$4::text AS group_id,1 AS precedence FROM " + t.b.quoted + ".catalog_group_entries WHERE slot=$3 AND bucket=$1 AND key=ANY($2::bytea[])) values_by_location ORDER BY key,precedence"
+	rows, err := t.tx.Query(t.ctx, query, bucket, keys, s.Slot, id)
+	if err != nil {
+		return nil, t.failed("group overlay read", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k, v []byte
+		var group string
+		if err := rows.Scan(&k, &v, &group); err != nil {
+			return nil, t.failed("group overlay read", err)
+		}
+		if v == nil {
+			v = []byte{}
+		}
+		out[string(k)] = catalog.GroupValue{Group: group, Value: v}
+	}
+	return out, t.groupError("group overlay read", rows.Err())
+}
 func (t *ptx) GetGroup(id, bucket string, key []byte) ([]byte, error) {
 	s, err := t.liveGroup(id)
 	if err != nil {

@@ -59,6 +59,15 @@ type GroupBatchReader interface {
 	GetGroupMany(id, bucket string, keys [][]byte) (map[string][]byte, error)
 }
 
+// GroupOverlayReader combines ordinary values and one already resolved native
+// group in the same snapshot. Ordinary values retain precedence, including
+// empty values. Unknown identities still require GetGroupedMany, not this API.
+// On a missing/retired group, any ordinary values are returned with the group
+// error only if at least one requested key still needs the native lookup.
+type GroupOverlayReader interface {
+	GetGroupOverlayMany(id, bucket string, keys [][]byte) (map[string]GroupValue, error)
+}
+
 // GroupShareReader pins both existing member and group state against writes
 // through this transaction. Absent keys do not acquire an existence lock.
 type GroupShareReader interface {

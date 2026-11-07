@@ -273,6 +273,54 @@ func (t *Tx) groupPrefetch(bucket string, want [][]byte, got map[string][]byte) 
 	}
 	return nil
 }
+
+// prefetchGroupOverlay combines known native placement with its ordinary
+// override in the backend snapshot. It removes a network round trip, never the
+// override lookup itself. Unknown identities and backends without this optional
+// operation retain the existing global duplicate-detecting path.
+func (t *Tx) prefetchGroupOverlay(bucket string, want [][]byte) (map[string][]byte, [][]byte, error) {
+	reader, ok := t.btx.(catalog.GroupOverlayReader)
+	if !ok || !t.s.hasGroups || !groupedDomains[bucket] {
+		return nil, want, nil
+	}
+	byGroup := map[string][][]byte{}
+	var remaining [][]byte
+	for _, k := range want {
+		if id, known := t.groupLocations[bucket][string(k)]; known && id != "" {
+			byGroup[id] = append(byGroup[id], k)
+		} else {
+			remaining = append(remaining, k)
+		}
+	}
+	if len(byGroup) == 0 {
+		return nil, want, nil
+	}
+	got := map[string][]byte{}
+	ids := make([]string, 0, len(byGroup))
+	for id := range byGroup {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		t.s.backendReads.Add(1)
+		t.breads++
+		rows, err := reader.GetGroupOverlayMany(id, bucket, byGroup[id])
+		if bucket == bucketEnvelopes && (errors.Is(err, catalog.ErrGroupRetired) || errors.Is(err, catalog.ErrGroupMissing)) {
+			err = nil
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		for key, row := range rows {
+			got[key] = row.Value
+			t.rememberGroup(bucket, key, row.Group)
+			if bucket == bucketRecords && row.Group == "" {
+				t.rememberLegacyRecord(key, row.Value)
+			}
+		}
+	}
+	return got, remaining, nil
+}
 func (t *Tx) RetireCatalogGroup(id string) error {
 	g, err := t.nativeGroups()
 	if err != nil {
