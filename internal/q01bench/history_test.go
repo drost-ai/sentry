@@ -112,12 +112,16 @@ func (g *gen) maintainHistory(p int, deliveryDone <-chan struct{}) {
 			g.historyRetries.Add(1)
 		}
 	}
+	parent := g.historyCtx
+	if parent == nil {
+		parent = context.Background()
+	}
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for {
 		select {
 		case <-deliveryDone:
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 			step(ctx) // learn the actual floor even when no new sensor record was sent
 			for g.settled[p].Load() < g.seq[p].Load() && g.fatalMessage() == "" && !g.historyBroken.Load() && ctx.Err() == nil {
 				before := g.settled[p].Load()
@@ -132,7 +136,7 @@ func (g *gen) maintainHistory(p int, deliveryDone <-chan struct{}) {
 			}
 			return
 		case <-tick.C:
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			ctx, cancel := context.WithTimeout(parent, 3*time.Second)
 			step(ctx)
 			cancel()
 		}

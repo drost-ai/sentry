@@ -139,6 +139,8 @@ type gen struct {
 	failed          atomic.Uint64
 	backlog         [producers]atomic.Int64
 	client          *http.Client
+	historyCtx      context.Context
+	requestCtx      context.Context
 	outboxes        [producers]*sensorspool.Spool
 	spoolBytes      [producers]atomic.Int64
 	pendingRecords  [producers]atomic.Int64
@@ -270,33 +272,41 @@ func (g *gen) run(stop <-chan struct{}) <-chan struct{} {
 	}(stop)
 	stop = merged
 	deliveryCtx, cancelDelivery := context.WithCancel(context.Background())
-	finished := make(chan struct{})
+	historyCtx, cancelHistory := context.WithCancel(context.Background())
+	g.historyCtx, g.requestCtx = historyCtx, deliveryCtx
+	allDone := make(chan struct{})
 	go func() {
+		defer cancelDelivery()
+		defer cancelHistory()
 		select {
-		case <-finished:
+		case <-allDone:
 			return
 		case <-stop:
 		}
 		if g.fatalMessage() != "" {
-			cancelDelivery()
 			return
 		}
-		bound := time.Duration(g.cfg.DrainSeconds) * time.Second
-		if bound <= 0 {
-			bound = 60 * time.Second
+		total := time.Duration(g.cfg.DrainSeconds) * time.Second
+		if total <= 0 {
+			total = 60 * time.Second
 		}
-		// Leave time for the final settlement check and ledger flush inside
-		// the parent's unchanged total drain deadline.
-		if bound > 15*time.Second {
-			bound -= 15 * time.Second
-		}
-		timer := time.NewTimer(bound)
-		defer timer.Stop()
-		select {
-		case <-finished:
-			return
-		case <-timer.C:
-			cancelDelivery()
+		// Reserve final history and flush time even for a short parent drain.
+		// For the reference60s drain these are the existing45s/10s/5s budgets.
+		flush := min(5*time.Second, total/6)
+		history := min(10*time.Second, total/3)
+		deliveryTimer := time.NewTimer(total - flush - history)
+		historyTimer := time.NewTimer(total - flush)
+		defer deliveryTimer.Stop()
+		defer historyTimer.Stop()
+		for {
+			select {
+			case <-allDone:
+				return
+			case <-deliveryTimer.C:
+				cancelDelivery()
+			case <-historyTimer.C:
+				return
+			}
 		}
 	}()
 	for p := range producers {
@@ -341,7 +351,7 @@ func (g *gen) run(stop <-chan struct{}) <-chan struct{} {
 		}()
 	}
 	deliveryDone := make(chan struct{})
-	go func() { wg.Wait(); cancelDelivery(); close(finished); close(deliveryDone) }()
+	go func() { wg.Wait(); cancelDelivery(); close(deliveryDone) }()
 	var histories sync.WaitGroup
 	if g.cfg.History {
 		for p := range producers {
@@ -349,9 +359,8 @@ func (g *gen) run(stop <-chan struct{}) <-chan struct{} {
 			go func(p int) { defer histories.Done(); g.maintainHistory(p, deliveryDone) }(p)
 		}
 	}
-	done := make(chan struct{})
-	go func() { <-deliveryDone; histories.Wait(); close(done) }()
-	return done
+	go func() { <-deliveryDone; histories.Wait(); cancelHistory(); close(allDone) }()
+	return allDone
 }
 
 // burst sends n concurrent requests at once and waits for every answer.
@@ -392,6 +401,9 @@ func (g *gen) request(i, size int) {
 	}
 	line := ledgerLine{K: "h", T: time.Now().UnixNano()}
 	if err == nil {
+		if g.requestCtx != nil {
+			req = req.WithContext(g.requestCtx)
+		}
 		req.Header.Set("Content-Type", "application/octet-stream")
 		var resp *http.Response
 		resp, err = g.client.Do(req)
