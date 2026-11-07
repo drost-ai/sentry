@@ -50,3 +50,12 @@ rollback, no plaintext at rest, guard-removal controls and both-backend races.
 Then run the unchanged full workload, original limits/guards, exact accounting
 and a same-source composition-off control. Safety and fewer writes are not
 throughput evidence. Long fresh and aged qualification remains separate.
+
+The initial6914322candidate also needed a compatibility correction: all
+existing-body checks must sample the batch's starting state before sibling
+staging writes. Otherwise malformed bytes in a fresh duplicate can be treated
+as an unneeded resend after an earlier sibling stages valid bytes. The actual
+PostgreSQL regression fails on6914322and passes with the snapshot correction.
+The ongoing valid-traffic6914322throughput run is diagnostic only; it cannot
+qualify the corrected candidate. The finite reference above and real tests
+state their separate scopes.

@@ -101,10 +101,26 @@ func (p *preparedInlineBatch) stage(tx *Tx) (map[int]error, error) {
 	tx.Prefetch(bucketEpochs, epochs)
 	tx.Prefetch(bucketStaged, staged)
 	tx.Prefetch(bucketRecords, records)
+	// Snapshot the batch's starting staging state before any sibling writes.
+	// Newly provided bytes still need their own digest check even when an
+	// earlier item in this transaction stages the same identity and part.
+	checks := make([]struct {
+		done bool
+		err  error
+	}, len(p.items))
+	for i, b := range p.items {
+		_, checks[i].done, checks[i].err = tx.existingBlob(p.binding, b.input.Epoch, b.id, b.input.Part, b.input.SHA256, b.mac)
+		if err := checks[i].err; err != nil {
+			var apiErr *contract.APIError
+			if !errors.As(err, &apiErr) || tx.err != nil {
+				return nil, err
+			}
+		}
+	}
 	failed := map[int]error{}
-	for _, b := range p.items {
+	for i, b := range p.items {
 		sp := tx.Savepoint()
-		_, done, err := tx.existingBlob(p.binding, b.input.Epoch, b.id, b.input.Part, b.input.SHA256, b.mac)
+		done, err := checks[i].done, checks[i].err
 		if err == nil && !done {
 			err = b.invalid
 			if err == nil {
