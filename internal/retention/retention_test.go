@@ -139,7 +139,7 @@ func (e *env) advance(d time.Duration) { e.mu.Lock(); *e.clock = e.clock.Add(d);
 func (e *env) open() {
 	var db catalog.Backend
 	if e.dsn != "" {
-		b, err := pgcat.Open(ctx, pgcat.Options{ExperimentalWriterLanes: pgtest.WriterLanes(), DSN: e.dsn, Schema: "sentry_ret", AllowInsecureLocal: true})
+		b, err := pgcat.Open(ctx, pgcat.Options{ExperimentalWriterLanes: pgtest.WriterLanes(), ExperimentalIngestPriority: os.Getenv("SENTRY_TEST_INGEST_PRIORITY") == "1" && pgtest.WriterLanes() != 3, DSN: e.dsn, Schema: "sentry_ret", AllowInsecureLocal: true})
 		if err != nil {
 			e.t.Fatal(err)
 		}

@@ -779,7 +779,7 @@
     {
       "file": "internal/catalog/pgcat/pgcat.go",
       "function": "*Backend.Truncate",
-      "line": 681,
+      "line": 701,
       "receiver": "b",
       "method": "Update",
       "domain": "catalog_adapter",
@@ -1454,7 +1454,7 @@
     {
       "file": "internal/store/group.go",
       "function": "*Store.UpdateGrouped",
-      "line": 72,
+      "line": 73,
       "receiver": "s",
       "method": "UpdateGroupedLane",
       "domain": "transaction_dispatch",
@@ -1463,7 +1463,7 @@
     {
       "file": "internal/store/group.go",
       "function": "*Store.commitGroup",
-      "line": 150,
+      "line": 161,
       "receiver": "s",
       "method": "updateLane",
       "domain": "transaction_dispatch",

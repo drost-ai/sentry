@@ -73,7 +73,7 @@ func (e env) backend() (catalog.Backend, error) {
 	if os.Getenv("SENTRY_TEST_WRITER_LANES") == "3" {
 		lanes = 3
 	}
-	return pgcat.Open(context.Background(), pgcat.Options{DSN: e.runtimeDSN, Schema: pgSchema, AllowInsecureLocal: true, ExperimentalWriterLanes: lanes})
+	return pgcat.Open(context.Background(), pgcat.Options{DSN: e.runtimeDSN, Schema: pgSchema, AllowInsecureLocal: true, ExperimentalWriterLanes: lanes, ExperimentalIngestPriority: os.Getenv("SENTRY_TEST_INGEST_PRIORITY") == "1" && lanes != 3})
 }
 
 func (e env) tryOpen(o Options) (*Store, error) {

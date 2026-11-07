@@ -30,8 +30,9 @@ type groupCall struct {
 	queuedAt time.Time
 	// class and taken: the call's writer diagnostics class ("" while they
 	// are off) and when the committer took it from the queue.
-	class string
-	taken time.Time
+	class         string
+	requestedLane catalog.WriteLane
+	taken         time.Time
 }
 
 // GroupStats are the committer's counters.
@@ -75,6 +76,7 @@ func (s *Store) UpdateGroupedLane(lane catalog.WriteLane, fn func(*Tx) error) er
 	if !lane.Valid() {
 		return errors.New("invalid catalog writer lane")
 	}
+	requestedLane := lane
 	if s.writerLanes != 3 {
 		lane = catalog.LaneControl
 	}
@@ -84,7 +86,7 @@ func (s *Store) UpdateGroupedLane(lane catalog.WriteLane, fn func(*Tx) error) er
 		return opErr
 	}
 	defer finish()
-	c := &groupCall{fn: fn, done: make(chan error, 1), queuedAt: time.Now()}
+	c := &groupCall{fn: fn, done: make(chan error, 1), queuedAt: time.Now(), requestedLane: requestedLane}
 	if writerdiag.Enabled() {
 		c.class = writerdiag.Caller(1)
 	}
@@ -147,7 +149,16 @@ func (s *Store) commitGroup(g *grouper, lane catalog.WriteLane, calls []*groupCa
 	if writerdiag.Enabled() {
 		class = writerdiag.ClassGroup
 	}
-	_, err := s.updateLane(lane, class, func(tx *Tx) error {
+	admissionLane := lane
+	if s.writerLanes == 1 {
+		for _, c := range calls {
+			if c.requestedLane == catalog.LaneIngest {
+				admissionLane = catalog.LaneIngest
+				break
+			}
+		}
+	}
+	_, err := s.updateLane(admissionLane, class, func(tx *Tx) error {
 		for i, c := range calls {
 			if c.class == "" {
 				sp := tx.Savepoint()

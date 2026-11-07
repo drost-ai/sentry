@@ -118,7 +118,8 @@ type Options struct {
 	// uses SENTRY_TEST_CATALOG, else bbolt.
 	Catalog string
 	// WriterLanes opts PostgreSQL fixtures into the experimental scheduler.
-	WriterLanes int
+	WriterLanes    int
+	IngestPriority bool
 }
 
 // CatalogBackend returns the backend the environment's platform uses.
@@ -596,6 +597,7 @@ func (e *Env) setupCatalog(secrets string) {
 	if e.Opts.WriterLanes == 0 && os.Getenv("SENTRY_TEST_WRITER_LANES") == "3" {
 		e.PlatformCfg.Catalog.PostgreSQL.ExperimentalWriterLanes = 3
 	}
+	e.PlatformCfg.Catalog.PostgreSQL.ExperimentalIngestPriority = e.Opts.IngestPriority || (os.Getenv("SENTRY_TEST_INGEST_PRIORITY") == "1" && e.PlatformCfg.Catalog.PostgreSQL.ExperimentalWriterLanes != 3)
 	if _, err := platform.MigrateCatalog(e.PlatformCfg, filepath.Join(secrets, "catalog-owner.dsn"), "sentry_runtime"); err != nil {
 		e.T.Fatal(err)
 	}

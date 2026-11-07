@@ -69,20 +69,25 @@ type Options struct {
 	MaxConns int32
 	// ExperimentalWriterLanes is 0/1 (serialized) or 3 (one writer per lane).
 	ExperimentalWriterLanes int
-	Log                     *slog.Logger
+	// ExperimentalIngestPriority keeps one writer, preferring ingest at a
+	// bounded 2:1 grant ratio while ordinary work is queued. Default is FIFO.
+	ExperimentalIngestPriority bool
+	Log                        *slog.Logger
 }
 
 // Backend is an open PostgreSQL catalog.
 type Backend struct {
-	pool        *pgxpool.Pool
-	lockConn    *pgx.Conn
-	schema      string
-	quoted      string
-	generation  int64
-	version     string
-	location    string
-	writerLanes int
-	writerSlots [catalog.LaneCount]chan struct{}
+	pool           *pgxpool.Pool
+	lockConn       *pgx.Conn
+	schema         string
+	quoted         string
+	generation     int64
+	version        string
+	location       string
+	writerLanes    int
+	writerSlots    [catalog.LaneCount]chan struct{}
+	ingestPriority bool
+	admission      singleAdmission
 	// A failed concurrent attempt retries exclusively. A waiting exclusive
 	// writer prevents newer concurrent attempts from starving the retry.
 	retryGate                sync.RWMutex
@@ -259,6 +264,9 @@ func Open(ctx context.Context, o Options) (*Backend, error) {
 	if o.ExperimentalWriterLanes == 3 && o.MaxConns > 0 && o.MaxConns < 4 {
 		return nil, errors.New("postgresql catalog: three writers require at least four pool connections")
 	}
+	if o.ExperimentalWriterLanes == 3 && o.ExperimentalIngestPriority {
+		return nil, errors.New("postgresql catalog: ingest-priority admission requires one writer")
+	}
 	if !ValidSchema(o.Schema) {
 		return nil, errors.New("postgresql catalog: invalid schema name")
 	}
@@ -276,6 +284,7 @@ func Open(ctx context.Context, o Options) (*Backend, error) {
 	}
 	b := &Backend{schema: o.Schema, quoted: quoteIdent(o.Schema), location: location + "/" + o.Schema, stop: make(chan struct{}), stopped: make(chan struct{}), log: o.Log}
 	b.writerLanes = 1
+	b.ingestPriority = o.ExperimentalIngestPriority
 	if o.ExperimentalWriterLanes == 3 {
 		b.writerLanes = 3
 	}
@@ -409,6 +418,8 @@ func (b *Backend) Describe() catalog.Description {
 	isolation := "serializable (whole-transaction retry; writes serialized in process)"
 	if b.writerLanes == 3 {
 		isolation = "serializable (whole-transaction retry; three experimental writer lanes)"
+	} else if b.ingestPriority {
+		isolation = "serializable (whole-transaction retry; one writer, experimental bounded ingest-priority admission)"
 	}
 	return catalog.Description{Kind: "postgresql", Version: b.version, Isolation: isolation, Location: b.location, WriterLanes: b.writerLanes,
 		Durability: "WAL flushed before a commit returns (synchronous_commit off is refused or replaced; server fsync and full_page_writes on)"}
@@ -466,6 +477,7 @@ func (b *Backend) Update(ctx context.Context, fn func(catalog.Tx) error) (result
 	if !lane.Valid() {
 		return errors.New("postgresql catalog: invalid writer lane")
 	}
+	requestedLane := lane
 	if b.writerLanes == 1 {
 		lane = catalog.LaneControl
 	} else {
@@ -474,11 +486,19 @@ func (b *Backend) Update(ctx context.Context, fn func(catalog.Tx) error) (result
 		ctx, cancel = context.WithTimeout(ctx, time.Minute)
 		defer cancel()
 	}
-	select {
-	case b.writerSlots[lane] <- struct{}{}:
-		defer func() { <-b.writerSlots[lane] }()
-	case <-ctx.Done():
-		return ctx.Err()
+	if b.ingestPriority {
+		release, err := b.admission.acquire(ctx, requestedLane == catalog.LaneIngest)
+		if err != nil {
+			return err
+		}
+		defer release()
+	} else {
+		select {
+		case b.writerSlots[lane] <- struct{}{}:
+			defer func() { <-b.writerSlots[lane] }()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 	counters := &b.laneStats[lane]
 	held := time.Now()

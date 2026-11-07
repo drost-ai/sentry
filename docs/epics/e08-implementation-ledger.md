@@ -27,9 +27,11 @@ Seeded-debt tests at the same source reached 1,104/s with diagnostics and 1,095/
 
 ## Required remaining work
 
-- Actual archive-resource N-to-10N cost evidence including signed member bytes/CPU, creation, sealing, exceptions and physical effects; current partial-copy/resource/native backup/restore and migration assurance.
+- Complete partial-copy/resource/native backup/restore and migration assurance. The complete fixed-resource archive lifecycle gate now passes on both backends at 100 and 1,000 native members, with one legacy HTTP member and a real raw hold. It includes actual native/remote deletion, metadata/journal retirement and a protected cold read; bytes/time are counted separately.
 - Visible deliberate protection/authority/audit history budgets and footprint. No silent audit/history deletion or loss of forensic inputs. The protected-copy conflict budget now has an offline audited recovery command, exact generation/source/history binding and a 64-attempt lifetime cap; transition backup/restore assurance remains open.
 - Repeated reserve and at least 30-minute/two-history-cycle measurements on fresh and genuinely aged catalogs exceeding assigned memory, with all maintenance and operational reads active, overload/burst/debt recovery and worker/restart/restore faults. Qualify actual durable completion, not before-commit timestamps. Neither short screens nor smaller bookkeeping counts discharge this.
 - Final current-source compatibility/race/PostgreSQL/fuzz/vulnerability/exclusion checks, implementation/model mapping and lead review. E03/E05/provider/release work stays separately open.
 
 Only the dedicated Sentry VPS is used. example-app/Aurora/AWS/EKS are outside scope. Preserve all run directories and existing resources; no cleanup, merge, push or publication follows from this epic. The old `fv-collector-20261106i` is terminal failed and must never be restarted from its stale historical launch label.
+
+The opt-in single-writer admission experiment passed affected default/PostgreSQL race suites and bounded models, with preference/hint negative controls. It keeps FIFO defaults and current transaction/protection rules. Capacity evidence is still pending; [details](../catalog-admission.md).

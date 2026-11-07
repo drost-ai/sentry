@@ -194,6 +194,7 @@ type bench struct {
 // two artifacts for a guarded run. Only this test binary consumes it; shipped
 // platform defaults are unchanged. The effective mode is recorded in snapshots.
 var benchmarkWriterLanes string
+var benchmarkIngestPriority string
 
 func newBench(t *testing.T, out string, cfg config) *bench {
 	diag := os.Getenv("SENTRY_Q01_DIAG") != "0"
@@ -218,6 +219,12 @@ func newBench(t *testing.T, out string, cfg config) *bench {
 			t.Fatal("benchmark writer lanes must be 1 or 3")
 		}
 		opts.WriterLanes = n
+	}
+	if benchmarkIngestPriority != "" {
+		if benchmarkIngestPriority != "0" && benchmarkIngestPriority != "1" {
+			t.Fatal("benchmark ingest priority must be0or1")
+		}
+		opts.IngestPriority = benchmarkIngestPriority == "1"
 	}
 	env := testenv.Start(t, opts)
 	b := &bench{t: t, out: out, env: env, cfg: cfg, acks: acks, profile: os.Getenv("SENTRY_Q01_PROFILE") != "0", diag: diag,
@@ -631,7 +638,7 @@ func (b *bench) run(cs caseSpec) {
 		t.Fatal(err)
 	}
 	ph := map[string]time.Time{"setup": time.Now()}
-	res := map[string]any{"case": cs, "config": b.cfg, "diagnostics": b.diag, "profiled": b.profile}
+	res := map[string]any{"case": cs, "config": b.cfg, "diagnostics": b.diag, "profiled": b.profile, "catalog": b.env.Store().Catalog()}
 	abort := func(guard string) {
 		b.stopLoad(b.cfg.Phases.Drain)
 		res["guard"], res["phase_starts"] = guard, ph
