@@ -32,11 +32,19 @@ func resourceSettings() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if profile == "default" {
-		return nil, nil
-	}
+	var args []string
 	// One GiB is allocated to PostgreSQL within the combined8GiB container.
 	// max_wal_size is a soft threshold, not a disk cap; external guards still
 	// enforce the declared run budget. Larger WAL requires recovery qualification.
-	return []string{"-c", "shared_buffers=1GB", "-c", "max_wal_size=8GB"}, nil
+	if profile != "default" {
+		args = []string{"-c", "shared_buffers=1GB", "-c", "max_wal_size=8GB"}
+	}
+	switch os.Getenv("SENTRY_PGTEST_SQL_STATEMENTS") {
+	case "", "0":
+	case "1":
+		args = append(args, "-c", "shared_preload_libraries=pg_stat_statements", "-c", "pg_stat_statements.track_planning=on", "-c", "pg_stat_statements.track_utility=off")
+	default:
+		return nil, fmt.Errorf("SENTRY_PGTEST_SQL_STATEMENTS must be0or1")
+	}
+	return args, nil
 }

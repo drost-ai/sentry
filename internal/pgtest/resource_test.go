@@ -10,6 +10,7 @@ import (
 )
 
 func TestResourceProfileKeepsDefaultAndRejectsDrift(t *testing.T) {
+	t.Setenv("SENTRY_PGTEST_SQL_STATEMENTS", "")
 	saved := resourceProfile
 	resourceProfile = ""
 	t.Cleanup(func() { resourceProfile = saved })

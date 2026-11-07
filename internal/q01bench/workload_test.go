@@ -247,6 +247,7 @@ func newBench(t *testing.T, out string, cfg config) *bench {
 		schema:  "sentry_" + strings.ReplaceAll(testenv.Installation, "-", "_"),
 		gcfg:    genConfig{PlatformURL: env.PlatformURL(), GatewayURL: env.GatewayURL(), Installation: env.Store().Installation(), Target: testenv.Target, History: cfg.Metadata},
 		obsByID: map[string]completion{}, seenID: map[string]int{}, httpByReq: map[string]completion{}}
+	b.enableSQLProfile()
 	ctx := context.Background()
 	admin := env.AdminClient()
 	for i := 0; i < producers; i++ {
@@ -678,6 +679,14 @@ func (b *bench) run(cs caseSpec) {
 	defer stopBucketAudit()
 	gaps0 := b.env.Gateway.Spool.Stats().GapTotals
 	s0 := b.snapshot()
+	sqlEnabled, sqlErr := sqlProfileRequested()
+	if sqlErr != nil {
+		t.Fatal(sqlErr)
+	}
+	var sql0 statementSnapshot
+	if sqlEnabled {
+		sql0 = b.sqlSnapshot()
+	}
 	ph["measure"] = s0.At
 	accountingCalls0, accountingTime0 := b.accountingCalls, b.accountingTime
 	var maintenance []maintenancePoint
@@ -750,6 +759,9 @@ func (b *bench) run(cs caseSpec) {
 		<-wait
 	}
 	s1 := b.snapshot()
+	if sqlEnabled {
+		res["postgresql_statement_profile"] = statementDifference(sql0, b.sqlSnapshot())
+	}
 	accountingCalls1, accountingTime1 := b.accountingCalls, b.accountingTime
 	stopBucketAudit()
 	snap := writerdiag.Take()
