@@ -41,9 +41,6 @@ import (
 // runs must declare their cap in both configuration and host manifest.
 const defaultDatasetSize = 3 << 30
 
-// retentionPeriod is the policy the expiring cases apply (the minimum).
-var retentionPeriod = time.Duration(contract.MinRetentionSeconds) * time.Second
-
 // TestQ01Workload runs the cases named by SENTRY_Q01_CASES (default
 // ingest,expiry,mixed), writing owner-only results under the directory
 // SENTRY_Q01_BENCH names. It needs the PostgreSQL catalog
@@ -91,6 +88,7 @@ func TestQ01Workload(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := newBench(t, out, cfg)
+	retentionPeriod := time.Duration(cfg.RetentionSeconds) * time.Second
 	b.minFree = int64(minFreeGB) << 30
 	t.Cleanup(func() { b.stopLoad(cfg.Phases.Drain) })
 	for _, c := range cases {
@@ -212,6 +210,15 @@ func archivePublicationBound(value string, grouped bool) (int, error) {
 }
 
 func newBench(t *testing.T, out string, cfg config) *bench {
+	if cfg.RetentionSeconds == 0 {
+		cfg.RetentionSeconds = 60
+	}
+	if cfg.GroupBucketSeconds == 0 {
+		cfg.GroupBucketSeconds = 10
+	}
+	if cfg.GroupSlots == 0 {
+		cfg.GroupSlots = 256
+	}
 	diag := os.Getenv("SENTRY_Q01_DIAG") != "0"
 	writerdiag.Enable(diag)
 	t.Cleanup(func() { writerdiag.Enable(false) })
@@ -245,7 +252,7 @@ func newBench(t *testing.T, out string, cfg config) *bench {
 		t.Fatal(err)
 	}
 	if cfg.GroupRetention {
-		opts.GroupRetention = &store.GroupRetention{ArchiveMaxRecords: archiveBound, BucketSeconds: 10, RawSeconds: 60, DerivedSeconds: 60, JournalSeconds: 600, HistorySeconds: 180, Slots: 256, MaxRecords: 100000, MaxSources: 32, MaxProtectedRecords: 2048, MaxProtectedBytes: 128 << 20}
+		opts.GroupRetention = &store.GroupRetention{ArchiveMaxRecords: archiveBound, BucketSeconds: cfg.GroupBucketSeconds, RawSeconds: cfg.RetentionSeconds, DerivedSeconds: cfg.RetentionSeconds, JournalSeconds: 600, HistorySeconds: 180, Slots: cfg.GroupSlots, MaxRecords: 100000, MaxSources: 32, MaxProtectedRecords: 2048, MaxProtectedBytes: 128 << 20}
 	}
 	if cfg.Metadata {
 		metadata := retention.MetadataConfig{Journal: store.JournalLimits{RetainSeconds: 600, HardCapBytes: 1 << 30, ControlReserveBytes: 8 << 20, ConsumerLagDegradedSeconds: 2, GapAlertSeconds: 86400}}
@@ -325,7 +332,7 @@ func (b *bench) applyRetention() {
 		b.t.Fatal("retention scope belongs to another fixture")
 	}
 	spec := contract.RetentionPolicySpec{Format: contract.FormatRetentionPolicy, Target: testenv.Target, Enabled: true,
-		RawSeconds: contract.MinRetentionSeconds, DerivedSeconds: contract.MinRetentionSeconds,
+		RawSeconds: b.cfg.RetentionSeconds, DerivedSeconds: b.cfg.RetentionSeconds,
 		Scope: scope}
 	var plan contract.RetentionPlan
 	if err := b.custodian.Do(ctx, "POST", "/v1/retention/plans", contract.RetentionPlanRequest{Policy: spec}, &plan); err != nil {
@@ -699,6 +706,16 @@ func (b *bench) run(cs caseSpec) {
 	if cs.SeedBacklog {
 		b.applyRetention()
 	}
+	if b.cfg.AgedProfile != "" {
+		physical, err := b.agedPhysicalBytes()
+		res["aged_live_relations_before_bytes"] = physical
+		if err != nil {
+			abort("aged physical footprint: " + err.Error())
+		}
+		if physical <= 8<<30 {
+			abort("aged live relations do not exceed assigned 8 GiB memory")
+		}
+	}
 	// Measurement: [T0, T1).
 	writerdiag.Reset()
 	stopBucketAudit := b.startBucketAudit()
@@ -891,7 +908,7 @@ func (b *bench) run(cs caseSpec) {
 	acc["journal_request_fields"] = map[string]any{"note": "since the bench started: record events carrying request_id (and stage and completeness)", "events": b.reqFields,
 		"bytes": b.reqFieldBytes, "bytes_per_event": float64(b.reqFieldBytes) / float64(max(1, b.reqFields))}
 	if b.retained {
-		acc["retention"] = retentionAccount(b.records, retentionPeriod, w, s0.Ret, s1.Ret)
+		acc["retention"] = retentionAccount(b.records, time.Duration(b.cfg.RetentionSeconds)*time.Second, w, s0.Ret, s1.Ret)
 	}
 	if cs.Burst > 0 {
 		burst := burstTimes(comps, s0.At, lastResponse)
@@ -970,6 +987,19 @@ func (b *bench) run(cs caseSpec) {
 		}
 	}
 	res["postgresql_after"] = b.pgStats()
+	if b.cfg.AgedProfile != "" {
+		logical, err := agedLogicalBytes(res["postgresql_after"].(map[string]any))
+		res["aged_live_logical_after_bytes"] = logical
+		res["aged_footprint_note"] = "before: allocated current live-group and ordinary relation/index bytes; after: exact live key+value lengths excluding retired/orphan/native-control rows; not a claim every payload page was read"
+		if err == nil && logical <= 8<<30 {
+			err = fmt.Errorf("retained live logical catalog does not exceed assigned 8 GiB memory")
+		}
+		res["aged_size_gate_complete"] = err == nil
+		if err != nil {
+			res["aged_size_gate_error"] = err.Error()
+			t.Errorf("aged size gate: %v", err)
+		}
+	}
 	// Read retry reasons only in the post phase. A diagnostic run whose
 	// retention worker is failing must not look like ordinary capacity lag.
 	var workFailures []map[string]any

@@ -76,6 +76,10 @@ type phases struct {
 //	SENTRY_Q01_POST_READ   the bound in seconds on reading the journal
 //	                       back after the drain (default 300)
 type config struct {
+	AgedProfile        string        `json:"aged_profile,omitempty"`
+	RetentionSeconds   int64         `json:"retention_seconds"`
+	GroupBucketSeconds int64         `json:"group_bucket_seconds"`
+	GroupSlots         int           `json:"group_slots"`
 	DeliveryTrace      bool          `json:"delivery_trace"`
 	GroupRetention     bool          `json:"group_retention"`
 	SharedPayloads     bool          `json:"shared_payloads"`
@@ -93,8 +97,20 @@ type config struct {
 
 func loadConfig() (config, error) {
 	c := config{
+		RetentionSeconds: 60, GroupBucketSeconds: 10, GroupSlots: 256,
 		DatasetGiB: 3, AccountingPollMS: 5000, Load: load{SensorPerSecond: 765, HTTPPerSecond: 100, HTTPBytes: 4096, HTTPMode: modeExchange},
 		Phases: phases{Warmup: 30 * time.Second, Measure: 180 * time.Second, Drain: 60 * time.Second, Profile: 60 * time.Second, Post: 300 * time.Second},
+	}
+	maxDataset, maxWarmup := 16, 600
+	switch os.Getenv("SENTRY_Q01_AGED_PROFILE") {
+	case "":
+	case "one-hour-v1":
+		c.AgedProfile = "one-hour-v1"
+		c.RetentionSeconds, c.GroupBucketSeconds, c.GroupSlots = 3600, 300, 512
+		c.DatasetGiB = 48
+		maxDataset, maxWarmup = 64, 7200
+	default:
+		return c, fmt.Errorf("SENTRY_Q01_AGED_PROFILE must be empty or one-hour-v1")
 	}
 	switch os.Getenv("SENTRY_Q01_DELIVERY_TRACE") {
 	case "", "0":
@@ -150,7 +166,7 @@ func loadConfig() (config, error) {
 		dst      *int
 		min, max int
 	}{
-		{"SENTRY_Q01_DATASET_GIB", &c.DatasetGiB, 1, 16},
+		{"SENTRY_Q01_DATASET_GIB", &c.DatasetGiB, 1, maxDataset},
 		{"SENTRY_Q01_ACCOUNT_POLL_MS", &c.AccountingPollMS, 100, 5000},
 		{"SENTRY_Q01_SENSOR_RPS", &c.Load.SensorPerSecond, 0, 20000},
 		{"SENTRY_Q01_HTTP_RPS", &c.Load.HTTPPerSecond, 0, 5000},
@@ -170,7 +186,7 @@ func loadConfig() (config, error) {
 		dst      *time.Duration
 		min, max int
 	}{
-		{"SENTRY_Q01_WARMUP", &c.Phases.Warmup, 0, 600},
+		{"SENTRY_Q01_WARMUP", &c.Phases.Warmup, 0, maxWarmup},
 		{"SENTRY_Q01_SECONDS", &c.Phases.Measure, 5, 3600},
 		{"SENTRY_Q01_DRAIN", &c.Phases.Drain, 5, 300},
 		{"SENTRY_Q01_POST_READ", &c.Phases.Post, 30, 3600},
@@ -226,6 +242,11 @@ func loadConfig() (config, error) {
 	}
 	if c.GroupRetention && (!c.Metadata || c.ArchiveMode != "none" && !c.IndexedArchiveWork) {
 		return c, fmt.Errorf("grouped fixture requires metadata and indexed archive work when archival is enabled")
+	}
+	if c.AgedProfile != "" {
+		if c.DatasetGiB <= 8 || !c.GroupRetention || !c.Metadata || !c.StreamAccounting || c.ArchiveMode == "none" || !c.IndexedArchiveWork || os.Getenv("SENTRY_Q01_CASES") != "mixed" || c.Phases.Warmup < 3960*time.Second || c.Phases.Measure < 1800*time.Second || c.Load.SensorPerSecond != 765 || c.Load.HTTPPerSecond != 100 || c.Load.HTTPBytes != 4096 || c.Load.HTTPMode != modeExchange {
+			return c, fmt.Errorf("aged profile requires dataset cap >8GiB, full reference load, grouped/archive/metadata/streaming accounting, mixed case, >=3960s real warmup and >=1800s measurement")
+		}
 	}
 	c.Phases.Profile = min(c.Phases.Profile, c.Phases.Measure)
 	return c, nil
