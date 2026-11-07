@@ -226,6 +226,9 @@ func isolatedBatchService(t *testing.T) (*store.Store, *ingest.Service) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
+	// Match the platform's feature-owner dependency prefetch. This fixture
+	// deliberately excludes unrelated workers, not production batch wiring.
+	st.AddPrefetcher(func(tx *store.Tx, ids []string) { features.PrefetchHandleOwners(tx, ids, false) })
 	service := ingest.New(st, nil)
 	service.AddPreparedExtender(features.Extender, func(st *store.Store, recs []*contract.ProducerRecord) []ingest.Extender {
 		prepared := features.PrepareBatch(st, recs)
