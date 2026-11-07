@@ -1,6 +1,11 @@
 package store
 
-import "testing"
+import (
+	"bytes"
+	"testing"
+
+	"github.com/drost-ai/sentry/internal/contract"
+)
 
 // A mixed catalog must not search every sensor partition to discover that
 // a known HTTP record has no sensor projection or custody row. Its positive
@@ -49,5 +54,63 @@ func TestLegacyRecordRelatedReadsDoNotSearchNativeGroups(t *testing.T) {
 		if cost.NativeGroups.Reads != 0 {
 			t.Fatalf("known legacy relationships searched native storage: %+v", cost)
 		}
+	}
+}
+
+func TestLegacySplitPublicationDoesNotSearchNativeEnvelopes(t *testing.T) {
+	e := newEnv(t)
+	s := e.open(t, nil)
+	defer s.Close()
+	if err := s.ConfigureEvidenceGroups(testGroupRetention()); err != nil {
+		t.Fatal(err)
+	}
+	_ = commitSensor(t, s, 1)
+	id := (contract.EvidenceIdentity{Installation: testInstallation, Target: "demo-web", Producer: "new-http", Epoch: "0123456789abcdef", Sequence: 1}).EvidenceID()
+	cost, err := s.UpdateCost(func(tx *Tx) error {
+		// Placement is an explicit current write, not a guessed negative
+		// identity lookup or a persisted per-record location directory.
+		r := recordEntry{EvidenceID: id, Target: "demo-web"}
+		if err := tx.PutLegacy(bucketRecords, id, r); err != nil {
+			return err
+		}
+		return tx.putRecord(r, []byte("new sealed legacy envelope"))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cost.NativeGroups.Reads != 0 {
+		t.Fatal("legacy publication searched native envelopes", cost)
+	}
+}
+
+func TestLegacySplitPublicationRollbackRestoresNativeEnvelope(t *testing.T) {
+	e := newEnv(t)
+	s := e.open(t, nil)
+	defer s.Close()
+	if err := s.ConfigureEvidenceGroups(testGroupRetention()); err != nil {
+		t.Fatal(err)
+	}
+	id := commitSensor(t, s, 1)
+	var before []byte
+	if err := s.View(func(tx *Tx) error { var err error; before, err = tx.RecordEnvelope(id); return err }); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Update(func(tx *Tx) error {
+		sp := tx.Savepoint()
+		r := recordEntry{EvidenceID: id, Target: "demo-web"}
+		if err := tx.PutLegacy(bucketRecords, id, r); err != nil {
+			return err
+		}
+		if err := tx.putRecord(r, []byte("uncommitted temporary copy")); err != nil {
+			return err
+		}
+		tx.RollbackTo(sp)
+		got, err := tx.RecordEnvelope(id)
+		if err == nil && !bytes.Equal(got, before) {
+			t.Fatal("legacy publication left a native read hint after rollback")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -129,6 +129,14 @@ func (t *Tx) putRecord(e recordEntry, envelope []byte) error {
 	if err := t.Put(bucketRecords, e.EvidenceID, e); err != nil {
 		return err
 	}
+	// The record write above selected this value's physical placement. A
+	// legacy record's new envelope belongs beside it; resolving the opaque
+	// envelope ID across unrelated native groups cannot change that choice.
+	// Do not cache a hint: both writes must roll back together, and an
+	// explicit raw-group route continues to govern native sensor admission.
+	if t.groupRoutes[bucketEnvelopes] == "" && t.groupLocation(bucketRecords, e.EvidenceID) == "" {
+		return t.PutLegacyRaw(bucketEnvelopes, e.EvidenceID, envelope)
+	}
 	return t.PutRaw(bucketEnvelopes, e.EvidenceID, envelope)
 }
 
