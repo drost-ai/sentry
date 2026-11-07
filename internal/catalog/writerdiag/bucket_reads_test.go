@@ -1,0 +1,61 @@
+package writerdiag
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestBucketReadAuditUsesWindowAndDoesNotLeakUnknownLabels(t *testing.T) {
+	Enable(true)
+	defer Enable(false)
+	stop, err := StartBucketAudit([]string{"records"}, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	read := BeginBucketRead(ClassArchive, "records", "batch", 7)
+	read()
+	unknown := BeginBucketRead(ClassArchive, "secret-unknown-label", "point", 1)
+	unknown()
+	s := Take().BucketAudit
+	if s == nil || len(s.Reads) != 1 || s.UnlistedReads != 1 || s.Reads[0].Calls != 1 || s.Reads[0].Keys != 7 || s.Reads[0].Class != ClassArchive || s.Reads[0].Bucket != "records" || s.Reads[0].Nanos < 0 {
+		t.Fatal("read attribution missing or ambiguous", s)
+	}
+	raw, _ := json.Marshal(s)
+	if strings.Contains(string(raw), "secret-unknown-label") {
+		t.Fatal("unknown read label leaked")
+	}
+	late := BeginBucketRead(ClassArchive, "records", "point", 1)
+	stop()
+	replacement, err := StartBucketAudit([]string{"records"}, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replacement()
+	late()
+	if got := Take().BucketAudit; len(got.Reads) != 0 || got.UnlistedReads != 0 {
+		t.Fatal("old read moved into replacement audit window", got)
+	}
+}
+
+func TestBucketReadAuditDisabledAndReset(t *testing.T) {
+	Enable(true)
+	defer Enable(false)
+	stop, err := StartBucketAudit([]string{"records"}, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	BeginBucketRead(ClassOther, "records", "point", 1)()
+	Reset()
+	if got := Take().BucketAudit; len(got.Reads) != 0 || got.UnlistedReads != 0 {
+		t.Fatal("read counters did not reset")
+	}
+	Enable(false)
+	BeginBucketRead(ClassOther, "records", "point", 1)()
+	if got := Take().BucketAudit; len(got.Reads) != 0 {
+		t.Fatal("disabled diagnostics retained read work")
+	}
+}

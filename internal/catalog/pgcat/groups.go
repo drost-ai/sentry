@@ -3,6 +3,7 @@ package pgcat
 import (
 	"errors"
 	"fmt"
+	"github.com/drost-ai/sentry/internal/catalog/writerdiag"
 	"slices"
 	"strings"
 
@@ -149,6 +150,10 @@ func (t *ptx) liveGroup(id string) (catalog.GroupState, error) {
 }
 
 func (t *ptx) GetGroupMany(id, bucket string, keys [][]byte) (map[string][]byte, error) {
+	if t.writable {
+		defer writerdiag.BeginBucketRead(writerdiag.ClassOf(t.ctx), bucket, "native_batch", len(keys))()
+	}
+
 	out := map[string][]byte{}
 	if len(keys) == 0 {
 		return out, nil
@@ -180,6 +185,10 @@ func (t *ptx) GetGroupMany(id, bucket string, keys [][]byte) (map[string][]byte,
 // round trip for both locations. The current registry still fences retirement
 // and slot reuse; this is never a global evidence-ID lookup shortcut.
 func (t *ptx) GetGroupOverlayMany(id, bucket string, keys [][]byte) (map[string]catalog.GroupValue, error) {
+	if t.writable {
+		defer writerdiag.BeginBucketRead(writerdiag.ClassOf(t.ctx), bucket, "native_overlay", len(keys))()
+	}
+
 	out := map[string]catalog.GroupValue{}
 	if len(keys) == 0 {
 		return out, nil
@@ -224,6 +233,10 @@ func (t *ptx) GetGroupOverlayMany(id, bucket string, keys [][]byte) (map[string]
 	return out, t.groupError("group overlay read", rows.Err())
 }
 func (t *ptx) GetGroup(id, bucket string, key []byte) ([]byte, error) {
+	if t.writable {
+		defer writerdiag.BeginBucketRead(writerdiag.ClassOf(t.ctx), bucket, "native_point", 1)()
+	}
+
 	s, err := t.liveGroup(id)
 	if err != nil {
 		return nil, err
@@ -242,6 +255,10 @@ func (t *ptx) GetGrouped(bucket string, key []byte) (catalog.GroupValue, bool, e
 	return v, found, err
 }
 func (t *ptx) GetGroupedMany(bucket string, keys [][]byte) (map[string]catalog.GroupValue, error) {
+	if t.writable {
+		defer writerdiag.BeginBucketRead(writerdiag.ClassOf(t.ctx), bucket, "native_global", len(keys))()
+	}
+
 	out := map[string]catalog.GroupValue{}
 	if len(keys) == 0 {
 		return out, nil
@@ -343,6 +360,10 @@ func (t *ptx) ScanGroup(id, bucket string, o catalog.ScanOptions, fn func([]byte
 	return t.scanGroups(bucket, &s, o, func(_ string, k, v []byte) error { return fn(k, v) })
 }
 func (t *ptx) ScanGrouped(bucket string, o catalog.ScanOptions, fn func(string, []byte, []byte) error) error {
+	if t.writable {
+		defer writerdiag.BeginBucketRead(writerdiag.ClassOf(t.ctx), bucket, "native_scan", 0)()
+	}
+
 	return t.scanGroups(bucket, nil, o, fn)
 }
 func (t *ptx) scanGroups(bucket string, g *catalog.GroupState, o catalog.ScanOptions, fn func(string, []byte, []byte) error) error {

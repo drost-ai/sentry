@@ -24,6 +24,8 @@ type BucketWrite struct {
 }
 
 type BucketSnapshot struct {
+	Reads             []BucketRead  `json:"read_attempts,omitempty"`
+	UnlistedReads     uint64        `json:"unlisted_read_attempts"`
 	Since             time.Time     `json:"since"`
 	NotAfter          time.Time     `json:"not_after"`
 	StoppedAt         *time.Time    `json:"stopped_at,omitempty"`
@@ -35,6 +37,8 @@ type BucketSnapshot struct {
 
 // BucketAudit is one bounded collection window; its state is not shared with a successor.
 type BucketAudit struct {
+	reads                  map[[3]string]BucketRead
+	unlistedReads          uint64
 	closed                 atomic.Bool
 	mu                     sync.Mutex
 	since, deadline        time.Time
@@ -171,6 +175,19 @@ func takeBuckets() *BucketSnapshot {
 		at := *a.stopped
 		s.StoppedAt = &at
 	}
+	s.UnlistedReads = a.unlistedReads
+	for _, value := range a.reads {
+		s.Reads = append(s.Reads, value)
+	}
+	sort.Slice(s.Reads, func(i, j int) bool {
+		if s.Reads[i].Class != s.Reads[j].Class {
+			return s.Reads[i].Class < s.Reads[j].Class
+		}
+		if s.Reads[i].Bucket != s.Reads[j].Bucket {
+			return s.Reads[i].Bucket < s.Reads[j].Bucket
+		}
+		return s.Reads[i].Operation < s.Reads[j].Operation
+	})
 	for _, w := range a.writes {
 		s.Writes = append(s.Writes, w)
 	}
@@ -191,6 +208,8 @@ func resetBuckets() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.writes = map[[2]string]BucketWrite{}
+	a.reads = map[[3]string]BucketRead{}
+	a.unlistedReads = 0
 	a.transactions, a.unlisted = 0, 0
 	a.since = time.Now()
 	// Reset does not extend the original window or revive a stopped audit.

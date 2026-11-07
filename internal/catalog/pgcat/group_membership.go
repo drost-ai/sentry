@@ -2,6 +2,7 @@ package pgcat
 
 import (
 	"errors"
+	"github.com/drost-ai/sentry/internal/catalog/writerdiag"
 	"slices"
 
 	"github.com/drost-ai/sentry/internal/catalog"
@@ -70,6 +71,10 @@ func (t *ptx) InstallGroupKeyFilter(expected catalog.GroupState, head, bitmap []
 }
 
 func (t *ptx) GetGroupedSubset(bucket string, keys [][]byte, ids []string) (map[string]catalog.GroupValue, error) {
+	if t.writable {
+		defer writerdiag.BeginBucketRead(writerdiag.ClassOf(t.ctx), bucket, "native_global", len(keys))()
+	}
+
 	out := map[string]catalog.GroupValue{}
 	if len(keys) == 0 || len(ids) == 0 {
 		return out, nil

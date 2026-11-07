@@ -738,6 +738,10 @@ func (t *ptx) failed(op string, err error) error {
 }
 
 func (t *ptx) Get(bucket string, key []byte) ([]byte, error) {
+	if t.writable {
+		defer writerdiag.BeginBucketRead(writerdiag.ClassOf(t.ctx), bucket, "point", 1)()
+	}
+
 	if v, handled, err := catalog.ExportGroupGet(t, bucket, key); handled {
 		return v, err
 	}
@@ -758,6 +762,10 @@ func (t *ptx) Get(bucket string, key []byte) ([]byte, error) {
 // GetForShare pins the row through commit, so a successful takeover
 // cannot return while a previously checked writer can still commit.
 func (t *ptx) GetForShare(bucket string, key []byte) ([]byte, error) {
+	if t.writable {
+		defer writerdiag.BeginBucketRead(writerdiag.ClassOf(t.ctx), bucket, "share", 1)()
+	}
+
 	if !t.writable {
 		return nil, catalog.ErrReadOnly
 	}
@@ -799,6 +807,10 @@ func (t *ptx) GetForShare(bucket string, key []byte) ([]byte, error) {
 
 // GetMany reads the given keys of bucket in one round trip.
 func (t *ptx) GetMany(bucket string, keys [][]byte) (map[string][]byte, error) {
+	if t.writable {
+		defer writerdiag.BeginBucketRead(writerdiag.ClassOf(t.ctx), bucket, "batch", len(keys))()
+	}
+
 	if bucket == catalog.GroupRegistryBucket {
 		out := map[string][]byte{}
 		for _, k := range keys {
