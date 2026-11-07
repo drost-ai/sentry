@@ -2,7 +2,6 @@ package detect
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"sync"
@@ -12,7 +11,6 @@ import (
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/store"
 	"github.com/drost-ai/sentry/internal/work"
-	"github.com/jackc/pgx/v5"
 )
 
 func TestEvaluationPreparationLeavesCatalogWriterAvailable(t *testing.T) {
@@ -144,15 +142,20 @@ func TestPreparedFindingsSurviveActualPostgresRetry(t *testing.T) {
 	in, p := preparedHTTPFixture(t, e)
 	before, _ := json.Marshal(p.findings)
 	incidentID := contract.DerivedID("in", "drost.sentry.incident.v1", in.Target, in.SourceKey, p.ruleSet, in.EvidenceID)
-	probe := e.db.FailCommitOnce(t, "detect_batch", bucketHead, []byte(incidentID), func(ctx context.Context, c *pgx.Conn) error {
-		raw, err := json.Marshal(remainingPreparedRules(p))
-		if err != nil {
-			return err
-		}
-		_, err = c.Exec(ctx, "UPDATE detect_batch.catalog_entries SET value=$3 WHERE bucket=$1 AND key=$2", bucketTxRules, []byte(in.Target+"\x00"+in.RequestID), raw)
-		return err
-	})
+	// The first apply writes the rules row, so a second connection cannot
+	// change it while that attempt waits inside its deferred commit trigger.
+	// That creates a row-lock/advisory-lock cycle in the test itself. Force a
+	// real 40001 at commit, then install the different fixture state in the
+	// retried transaction before applying the same immutable findings again.
+	probe := e.db.FailCommitOnce(t, "detect_batch", bucketHead, []byte(incidentID), nil)
+	attempts := 0
 	err := e.st.Update(func(tx *store.Tx) error {
+		attempts++
+		if attempts > 1 {
+			if err := tx.Put(bucketTxRules, in.Target+"\x00"+in.RequestID, remainingPreparedRules(p)); err != nil {
+				return err
+			}
+		}
 		esc, err := e.d.apply(tx, in, p)
 		if err != nil {
 			return err
@@ -163,6 +166,9 @@ func TestPreparedFindingsSurviveActualPostgresRetry(t *testing.T) {
 		return nil
 	})
 	probe.Wait(t)
+	if attempts < 2 {
+		t.Fatal("fixture did not exercise a real PostgreSQL retry", attempts)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
