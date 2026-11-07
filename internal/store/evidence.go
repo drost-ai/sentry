@@ -381,6 +381,10 @@ type prepared struct {
 }
 
 func (s *Store) CommitRecords(b ProducerBinding, recs []*contract.ProducerRecord, project Projector) ([]CommitResult, error) {
+	return s.commitRecords(b, recs, project, nil)
+}
+
+func (s *Store) commitRecords(b ProducerBinding, recs []*contract.ProducerRecord, project Projector, inline *preparedInlineBatch) ([]CommitResult, error) {
 	finish, opErr := s.operation()
 	if opErr != nil {
 		return nil, opErr
@@ -427,10 +431,22 @@ func (s *Store) CommitRecords(b ProducerBinding, recs []*contract.ProducerRecord
 	results := make([]CommitResult, len(recs))
 	err := s.UpdateGroupedLane(catalog.LaneIngest, func(tx *Tx) error {
 		tx.prefetchCommit(recs, preps)
+		var stageErrors map[string]error
+		if inline != nil {
+			var err error
+			stageErrors, err = inline.stage(tx)
+			if err != nil {
+				return err
+			}
+		}
 		for i, rec := range recs {
 			results[i] = CommitResult{}
 			if preps[i].err != nil {
 				results[i].Err = preps[i].err
+				continue
+			}
+			if err := stageErrors[preps[i].evidenceID]; err != nil {
+				results[i].Err = err
 				continue
 			}
 			sp := tx.Savepoint()
