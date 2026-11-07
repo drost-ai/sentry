@@ -111,6 +111,30 @@ func SetHandleOwner(tx *store.Tx, owner, target string, handles []string) error 
 	return tx.Put(bucketHandleOwners, owner, handleOwner{Target: target, Handles: handles})
 }
 func ReleaseHandleOwner(tx *store.Tx, owner string) error { return SetHandleOwner(tx, owner, "", nil) }
+
+// PrefetchHandleOwners batches dependency lookups without changing ownership
+// or trusting the cached data beyond this transaction's authoritative reads.
+func PrefetchHandleOwners(tx *store.Tx, ids []string, release bool) {
+	keys := make([]string, 0, len(ids))
+	for _, id := range ids {
+		keys = append(keys, "feature/"+id)
+	}
+	tx.Prefetch(bucketHandleOwners, keys)
+	if !release {
+		return
+	}
+	var handles []string
+	for _, key := range keys {
+		var owner handleOwner
+		if found, err := tx.Get(bucketHandleOwners, key, &owner); err == nil && found {
+			handles = append(handles, owner.Handles...)
+		}
+	}
+	sort.Strings(handles)
+	handles = slices.Compact(handles)
+	tx.Prefetch(bucketHandles, handles)
+	tx.Prefetch(bucketHandleLifecycle, []string{"state"})
+}
 func featureHandles(f contract.RequestFeatures) []string {
 	out := []string{f.Path.Handle}
 	for _, fields := range [][]contract.FieldFeature{f.Query, f.Headers, f.Body.FormFields} {

@@ -1263,6 +1263,9 @@ func prefetch(tx *store.Tx, phase string, ids []string) (*protections, error) {
 	tx.PrefetchExpiry(ids, phase == KindDerived)
 	archive.PrefetchCustody(tx, ids)
 	prefetchIntents(tx, phase, ids)
+	// Catalog-only raw expiry can finish derived deletion in this same
+	// checked transaction, so ownership release must be prefetched here too.
+	features.PrefetchHandleOwners(tx, ids, true)
 	if phase == KindDerived {
 		tx.Prefetch(bucketMarks, ids)
 	}
