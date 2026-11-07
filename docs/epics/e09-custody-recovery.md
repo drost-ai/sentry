@@ -1,0 +1,42 @@
+# E09: sustained custody recovery
+
+Canonical epic #1313. Codex owns research, product, engineering, formal assurance and implementation. E08 remains open; this recovery work supplies its missing engineering and qualification evidence.
+
+The failed long run exhausted physical group capacity after archive custody lag. Global lookup/scan fan-out increased writer cost; the fixture skipped refused batches and froze settlement. Per-member overdue work, global collection coordination, unnecessary journal slot admission and lifecycle error propagation amplify the problem. The failed artifacts remain evidence, not a successful capacity claim.
+
+## Required guarantees
+
+Preserve every captured record and retained byte, stable identity and exact duplicate/conflict behavior, current authority/source/protection/custody/consumer/replay checks, and same-commit global journal/state/receipts. No artificial loss declaration may manufacture settlement progress. Unknown or incomplete routing metadata cannot exclude storage. Restore history and group generation fence references. Do not assume kind-local groups share an admission bucket or source sequences are contiguous. Membership filters and source/bucket indexing require explicit completeness/mutation/rollback/restore arguments before exclusion is enabled.
+
+## Tickets
+
+| Ticket | Board | Objective |
+| --- | --- | --- |
+| CR-01 | #1314 | Instrument custody, slots, queries and delivery over time |
+| CR-02 | #1315 | Deliver benchmark sensor records through a faithful bounded outbox |
+| CR-03 | #1316 | Reserve actual slot growth and preserve lifecycle progress |
+| CR-04 | #1317 | Specify and model source/admission routing completeness |
+| CR-05 | #1318 | Preserve synchronous global identity integrity with bounded discovery |
+| CR-06 | #1319 | Carry validated group references through custody and archive |
+| CR-07 | #1320 | Represent overdue custody without per-member amplification |
+| CR-08 | #1321 | Scope reader pins and coordinate collectors safely |
+| CR-09 | #1322 | Isolate stalled sources and size group capacity honestly |
+| CR-10 | #1323 | Migrate and fence routing across backup and restore |
+| CR-11 | #1324 | Gate safety and cost as live groups grow |
+| CR-12 | #1325 | Qualify sustained fresh and aged custody recovery |
+| CR-13 | #1326 | Integrate recovery into the deployable platform and review acceptance |
+
+## First implementation checkpoint
+
+CR-01 adds bounded per-interval writer query classes/states, explicit failed/unclassified samples and live group/slot/blocker observations. It reuses existing activity samples without storing SQL or payloads. Group descriptor and service samples are closely bracketed, not one atomic observation. Statement-planning, CPU and delivery measurements and their observer-overhead controls remain part of this ticket.
+
+CR-02 has a tested delivery component backed by the actual encrypted sensor spool. It retains the selected records under503/unknown outcomes, validates every result before deletion, caps retry backoff and preserves bytes/identities across reopen. Mixed recoverable results retain the complete batch until all records have durable receipts; permanent rejection fails qualification and stays pending. Integration into the generator, lifecycle/settlement wiring and overflow/drain accounting remain required. No new benchmark uses the old skip-on-503 behavior as a qualified sender.
+
+CR-03 moves native-slot admission to actual journal allocation. An HTTP record may append to an existing journal without reserving a slot it does not use. A new journal allocation still preserves the control reserve; producer byte limits and control exhaustion behavior remain intact. A real failing-before/passing-after Store regression covers both reuse and rotation. Free-capacity registry accounting, lifecycle transient-error isolation and wakes remain required.
+
+## Qualification
+
+Unchanged full100HTTP exchanges/s with4KiB request AND response plus765nominal sensors/s,4CPU/8GiB including PostgreSQL, archival/operational reads/protected examples. Require actual receiptp95<=500ms, committed escalation<=2s, raw AND derived20%reserve/debt drain and bounded ordinary logical/physical/index/journal growth. Add growing-live-group8->128cost gates, normal interleaving, overlaps/fragmentation, source stalls, failed commits, restart/restore and meaningful guard-removal controls before repeated long fresh/aged qualification. Include indexing/filter maintenance, CPU, bytes and physical work; no hidden relocation of costs.
+
+No throughput or full implementation theorem is claimed by these first component tests. Preserve all previous failures. Dedicated Sentry VPS192.0.2.10 only; no example-app/Aurora/AWS/EKS, cleanup, merge, push or publication is inferred.
+
