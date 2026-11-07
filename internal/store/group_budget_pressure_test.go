@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/drost-ai/sentry/internal/contract"
@@ -14,6 +15,54 @@ func protectionUsage(t *testing.T, s *Store) groupProtectionUsage {
 		t.Fatal(err)
 	}
 	return used
+}
+
+func TestProtectionOwnerLimitStillAllowsExistingOwnerRawUpgrade(t *testing.T) {
+	e := newEnv(t)
+	s := e.open(t, nil)
+	defer s.Close()
+	if err := s.ConfigureEvidenceGroups(testGroupRetention()); err != nil {
+		t.Fatal(err)
+	}
+	id := commitSensor(t, s, 1)
+	if err := s.Update(func(tx *Tx) error {
+		for i := 0; i < 256; i++ {
+			if err := tx.ProtectGroupEvidence(id, "owner", fmt.Sprint(i), false); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before := protectionUsage(t, s)
+	if err := s.Update(func(tx *Tx) error { return tx.ProtectGroupEvidence(id, "owner", "new", true) }); err == nil {
+		t.Fatal("new owner bypassed count limit")
+	}
+	if err := s.Update(func(tx *Tx) error { return tx.ProtectGroupEvidence(id, "owner", "0", true) }); err != nil {
+		t.Fatal("existing owner upgrade incorrectly consumes a new owner slot", err)
+	}
+	if got := protectionUsage(t, s); got != before {
+		t.Fatal("upgrade changed record/byte reservation", got, before)
+	}
+	if err := s.View(func(tx *Tx) error {
+		needs, err := tx.GroupNeedsRaw(id)
+		if err != nil {
+			return err
+		}
+		if !needs {
+			t.Error("existing owner's raw protection absent")
+		}
+		var x GroupException
+		group := tx.GetRaw(groupProtectedByID, id)
+		_, err = tx.Get(groupExceptions, string(group)+"\x00"+id, &x)
+		if len(x.Owners) != 256 || !x.Owners["owner\x000"] {
+			t.Error("owner set changed unexpectedly")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestProtectionCapacityKeepsOtherOwnersAndReusesReleasedBudget(t *testing.T) {

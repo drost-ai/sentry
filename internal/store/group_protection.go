@@ -106,7 +106,7 @@ func (t *Tx) ProtectGroupEvidence(id, kind, owner string, raw bool) error {
 			return err
 		}
 	}
-	if len(x.Owners) >= 256 {
+	if _, known := x.Owners[ownerKey]; !known && len(x.Owners) >= 256 {
 		return errors.New("too many owners of protected evidence")
 	}
 	x.Owners[ownerKey] = x.Owners[ownerKey] || raw
