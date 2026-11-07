@@ -940,7 +940,7 @@ func (b *bench) run(cs caseSpec) {
 		point.Phase = "post"
 		maintenance = append(maintenance, point)
 		res["maintenance_timeline"] = maintenance
-		res["maintenance_timeline_note"] = "observational counters bracketed around a metadata snapshot; no row scans or history pinning; final point after drain"
+		res["maintenance_timeline_note"] = "closely bracketed service counters and bounded metadata/group-descriptor snapshots, not one atomic cross-service observation; no evidence payload/member scans or history pinning; final point after drain"
 	}
 	res["producer_history"] = b.stats()
 	if b.env.Platform.Archive != nil {
@@ -1666,6 +1666,7 @@ func (b *bench) procIO() map[string]uint64 {
 // commands, waiting for its client; "active" with no wait event is not a
 // CPU measurement, only the absence of a reported wait.
 func (b *bench) sampleWriter(stop <-chan struct{}) map[string]any {
+	timeline := writerTimeline{start: time.Now().UTC(), width: b.cfg.Timeline}
 	// Only a superuser sees another role's activity.
 	conn, err := b.pgConn(b.env.PGServer.SuperDSN(b.env.PG.Name))
 	if err != nil {
@@ -1693,6 +1694,7 @@ func (b *bench) sampleWriter(stop <-chan struct{}) map[string]any {
 			}
 			sort.Slice(ps, func(i, j int) bool { return ps[i] < ps[j] })
 			return map[string]any{"samples": samples, "no_writer_transaction": none, "multiple_matches_unclassified": multiple, "failed_samples": failed,
+				"query_class_timeline": timeline.result(), "timeline_overflow_samples": timeline.overflow,
 				"writer_pids": ps, "writer_states": counts, "writer_query_classes": queryClasses,
 				"predicate_samples": predicateSamples, "predicate_failed_samples": predicateFailed, "catalog_relation_predicate_samples": relationSamples, "catalog_root_relation_predicate_samples": rootRelationSamples, "counter_relation_predicate_samples": counterRelationSamples, "predicate_locks_max": predicateMax,
 				"note": "the writer is the client backend holding catalog_owner's RowShareLock (its ownership check to its commit); BEGIN to that check is not covered"}
@@ -1701,6 +1703,7 @@ func (b *bench) sampleWriter(stop <-chan struct{}) map[string]any {
 		rows, err := conn.Query(context.Background(), q, owner)
 		if err != nil {
 			failed++
+			timeline.add(time.Now().UTC(), "", "", 0, true)
 			continue
 		}
 		type row struct {
@@ -1708,13 +1711,21 @@ func (b *bench) sampleWriter(stop <-chan struct{}) map[string]any {
 			state, wait, verb string
 		}
 		var got []row
+		scanFailed := false
 		for rows.Next() {
 			var r row
 			if rows.Scan(&r.pid, &r.state, &r.wait, &r.verb) == nil {
 				got = append(got, r)
+			} else {
+				scanFailed = true
 			}
 		}
 		rows.Close()
+		if err := rows.Err(); err != nil || scanFailed {
+			failed++
+			timeline.add(time.Now().UTC(), "", "", 0, true)
+			continue
+		}
 		samples++
 		if samples%20 == 0 {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -1741,10 +1752,12 @@ func (b *bench) sampleWriter(stop <-chan struct{}) map[string]any {
 		switch len(got) {
 		case 0:
 			none++
+			timeline.add(time.Now().UTC(), "", "", 0, false)
 		case 1:
 			r := got[0]
 			pids[r.pid] = true
 			queryClasses[writerQueryClass(r.verb)]++
+			timeline.add(time.Now().UTC(), writerQueryClass(r.verb), r.state+"/"+r.wait, 1, false)
 			verb := strings.ToUpper(strings.SplitN(strings.TrimSpace(r.verb), " ", 2)[0])
 			switch {
 			case r.state == "idle in transaction":
@@ -1758,6 +1771,7 @@ func (b *bench) sampleWriter(stop <-chan struct{}) map[string]any {
 			}
 		default:
 			multiple++
+			timeline.add(time.Now().UTC(), "", "", len(got), false)
 		}
 	}
 }

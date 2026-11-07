@@ -28,6 +28,11 @@ type maintenancePoint struct {
 	JournalAgeOverrun       time.Duration                `json:"journal_age_overrun_ns"`
 	JournalConsumers        []store.ConsumerState        `json:"journal_consumers"`
 	DatabaseBytes           int64                        `json:"database_bytes"`
+	Groups                  map[string]uint64            `json:"group_lifecycle,omitempty"`
+	SlotsAllocated          int                          `json:"slots_allocated,omitempty"`
+	SlotsRetired            int                          `json:"slots_retired_uncollected,omitempty"`
+	SlotsCapacity           int                          `json:"slots_capacity,omitempty"`
+	GroupsObservedAt        time.Time                    `json:"groups_observed_at,omitempty"`
 	ReadTime                time.Duration                `json:"read_time_ns"`
 }
 
@@ -41,6 +46,18 @@ func (b *bench) maintenancePoint() (point maintenancePoint, err error) {
 	}
 	point.RetentionAfter = b.env.Platform.Retention.Stats()
 	point.Scheduling = b.env.Platform.Metadata.Scheduling()
+	if b.cfg.GroupRetention {
+		point.Groups = b.groupLifecycle()
+		err = b.env.Store().View(func(tx *store.Tx) error {
+			var e error
+			point.SlotsAllocated, point.SlotsRetired, point.SlotsCapacity, e = tx.GroupStorageUsage()
+			return e
+		})
+		if err != nil {
+			return point, err
+		}
+		point.GroupsObservedAt = time.Now().UTC()
+	}
 	journal, err := b.env.Store().JournalState()
 	if err != nil {
 		return point, err
