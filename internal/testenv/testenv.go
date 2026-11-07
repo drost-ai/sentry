@@ -66,6 +66,8 @@ func (b *SyncBuffer) String() string {
 
 // Options customize the environment.
 type Options struct {
+	// InlineCommit enables the default-off small-body composition before serving.
+	InlineCommit      bool
 	StoreFaults       *store.Faults
 	GroupRetention    *store.GroupRetention
 	SharedPayloads    bool
@@ -279,6 +281,9 @@ func (e *Env) StartPlatform() {
 	})
 	if e.Opts.SetupPlatform != nil {
 		e.Opts.SetupPlatform(p)
+	}
+	if e.Opts.InlineCommit || os.Getenv("SENTRY_TEST_INLINE_COMMIT") == "1" {
+		p.Ingest.EnableInlineCommitExperiment()
 	}
 	if os.Getenv("SENTRY_TEST_ARCHIVE_PLACEMENTS") == "1" && p.Archive != nil {
 		p.Archive.Archiver.EnablePlacementHintsExperiment()

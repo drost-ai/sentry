@@ -198,6 +198,7 @@ var benchmarkWriterLanes string
 var benchmarkIngestPriority string
 var benchmarkArchiveMaxRecords string
 var benchmarkArchivePlacements string
+var benchmarkInlineCommit string
 
 func archivePublicationBound(value string, grouped bool) (int, error) {
 	if value == "" {
@@ -223,12 +224,20 @@ func newBench(t *testing.T, out string, cfg config) *bench {
 	if benchmarkArchivePlacements != "" && benchmarkArchivePlacements != "0" && benchmarkArchivePlacements != "1" {
 		t.Fatal("archive placements must be0or1")
 	}
-	if benchmarkArchivePlacements == "1" {
+	if benchmarkInlineCommit != "" && benchmarkInlineCommit != "0" && benchmarkInlineCommit != "1" {
+		t.Fatal("inline composition must be0or1")
+	}
+	if benchmarkArchivePlacements == "1" || benchmarkInlineCommit == "1" {
 		opts.SetupPlatform = func(p *platform.Platform) {
-			if p.Archive == nil {
-				t.Fatal("archive placements require archive")
+			if benchmarkArchivePlacements == "1" {
+				if p.Archive == nil {
+					t.Fatal("archive placements require archive")
+				}
+				p.Archive.Archiver.EnablePlacementHintsExperiment()
 			}
-			p.Archive.Archiver.EnablePlacementHintsExperiment()
+			if benchmarkInlineCommit == "1" {
+				p.Ingest.EnableInlineCommitExperiment()
+			}
 		}
 	}
 	archiveBound, err := archivePublicationBound(benchmarkArchiveMaxRecords, cfg.GroupRetention)
@@ -672,6 +681,7 @@ func (b *bench) run(cs caseSpec) {
 	}
 	ph := map[string]time.Time{"setup": time.Now()}
 	res := map[string]any{"case": cs, "config": b.cfg, "diagnostics": b.diag, "profiled": b.profile, "catalog": b.env.Store().Catalog()}
+	res["inline_commit_experiment"] = benchmarkInlineCommit == "1"
 	abort := func(guard string) {
 		b.stopLoad(b.cfg.Phases.Drain)
 		res["guard"], res["phase_starts"] = guard, ph

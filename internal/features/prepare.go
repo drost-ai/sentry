@@ -45,12 +45,55 @@ func Prepare(st *store.Store, rec *contract.ProducerRecord) preparedExtender {
 // PrepareBatch shares the catalog read across the bounded ingest batch. Pure
 // analysis runs after that snapshot closes, without holding a database slot.
 func PrepareBatch(st *store.Store, recs []*contract.ProducerRecord) []preparedExtender {
+	return PrepareBatchInline(st, recs, nil)
+}
+
+// PrepareBatchInline analyzes supplied prefixes without publishing or trusting
+// them as stored evidence. Every attempt still compares the authenticated
+// transactional prefix and falls back if it differs. Missing inline parts use
+// the established bounded snapshot read. Returned closures retain no plaintext.
+func PrepareBatchInline(st *store.Store, recs []*contract.ProducerRecord, inputs []store.InlineBlob) []preparedExtender {
 	out := make([]preparedExtender, len(recs))
+	type key struct {
+		epoch string
+		seq   uint64
+		part  string
+	}
+	provided := map[key]store.InlineBlob{}
+	for _, in := range inputs {
+		k := key{in.Epoch, in.Seq, in.Part}
+		if _, found := provided[k]; !found {
+			provided[k] = in
+		}
+	}
 	var bodies []*contract.ProducerRecord
 	var indexes []int
 	for i, rec := range recs {
 		out[i] = Extender
 		if rec.HTTP != nil && rec.HTTP.Request.Body.Retained > 0 && hasRequestBlob(rec) {
+			in, found := provided[key{rec.Identity.Epoch, rec.Identity.Sequence, contract.PartRequestBody}]
+			if found {
+				matched := false
+				for _, ref := range rec.Blobs {
+					if ref.Part == contract.PartRequestBody && ref.SHA256 == in.SHA256 && ref.Size == int64(len(in.Data)) {
+						prefix := in.Data
+						if len(prefix) > BodyInspectBytes {
+							prefix = prefix[:BodyInspectBytes]
+						}
+						prepared := analyzeBody(prefix)
+						out[i] = func(tx *store.Tx, actual *contract.ProducerRecord, id string, cfg contract.TargetConfig, obs *contract.Observation) error {
+							return extendPrepared(tx, actual, id, cfg, obs, prepared)
+						}
+						matched = true
+						break
+					}
+				}
+				// A matched prefix has its own immutable analysis. If no
+				// reference matched, use the ordinary snapshot path instead.
+				if matched {
+					continue
+				}
+			}
 			bodies = append(bodies, rec)
 			indexes = append(indexes, i)
 		}

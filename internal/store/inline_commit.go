@@ -29,6 +29,7 @@ type preparedInline struct {
 	sealed          []byte
 	size            int64
 	invalid         error
+	owner           int
 }
 type preparedInlineBatch struct {
 	binding ProducerBinding
@@ -42,18 +43,28 @@ type preparedInlineBatch struct {
 // admission; every attempt still checks current epochs, identities and staged
 // or committed bytes. Per-record rejection preserves valid staged parts,
 // just as the existing batch route does; a whole failed call claims nothing.
-func (s *Store) CommitRecordsWithInline(b ProducerBinding, recs []*contract.ProducerRecord, blobs []InlineBlob, project Projector) ([]CommitResult, error) {
+// owners maps each body to its index in recs; -1 preserves a staged part for a
+// record already rejected by the caller's schema checks. Indices, not evidence
+// IDs, keep conflicting records for one identity from sharing an error outcome.
+func (s *Store) CommitRecordsWithInline(b ProducerBinding, recs []*contract.ProducerRecord, blobs []InlineBlob, owners []int, project Projector) ([]CommitResult, error) {
 	finish, err := s.operation()
 	if err != nil {
 		return nil, err
 	}
 	defer finish()
-	if !s.InlineCommitSupported(blobs) || len(recs) > contract.MaxBatchRecords {
+	if !s.InlineCommitSupported(blobs) || len(recs) > contract.MaxBatchRecords || len(owners) != len(blobs) {
 		return nil, contract.Errorf(contract.ErrInvalidRequest, "inline composition requires bounded catalog-stored bodies")
 	}
 	prepared := &preparedInlineBatch{binding: b, items: make([]preparedInline, len(blobs))}
 	for i, in := range blobs {
 		p := &prepared.items[i]
+		p.owner = owners[i]
+		if p.owner < -1 || p.owner >= len(recs) {
+			return nil, contract.Errorf(contract.ErrInvalidRequest, "inline blob names an invalid record index")
+		}
+		if p.owner >= 0 && (recs[p.owner].Identity.Epoch != in.Epoch || recs[p.owner].Identity.Sequence != in.Seq) {
+			return nil, contract.Errorf(contract.ErrInvalidRequest, "inline blob's epoch and sequence differ from its record")
+		}
 		// Retain identity/size/digest only. The caller's mutable plaintext is
 		// not used after this preparation returns.
 		p.input = InlineBlob{Epoch: in.Epoch, Seq: in.Seq, Part: in.Part, SHA256: in.SHA256}
@@ -80,7 +91,7 @@ func (s *Store) CommitRecordsWithInline(b ProducerBinding, recs []*contract.Prod
 	return s.commitRecords(b, recs, project, prepared)
 }
 
-func (p *preparedInlineBatch) stage(tx *Tx) (map[string]error, error) {
+func (p *preparedInlineBatch) stage(tx *Tx) (map[int]error, error) {
 	var epochs, staged, records []string
 	for _, b := range p.items {
 		epochs = append(epochs, epochKey(p.binding, b.input.Epoch))
@@ -90,7 +101,7 @@ func (p *preparedInlineBatch) stage(tx *Tx) (map[string]error, error) {
 	tx.Prefetch(bucketEpochs, epochs)
 	tx.Prefetch(bucketStaged, staged)
 	tx.Prefetch(bucketRecords, records)
-	failed := map[string]error{}
+	failed := map[int]error{}
 	for _, b := range p.items {
 		sp := tx.Savepoint()
 		_, done, err := tx.existingBlob(p.binding, b.input.Epoch, b.id, b.input.Part, b.input.SHA256, b.mac)
@@ -110,8 +121,8 @@ func (p *preparedInlineBatch) stage(tx *Tx) (map[string]error, error) {
 				return nil, err
 			}
 			tx.RollbackTo(sp)
-			if failed[b.id] == nil {
-				failed[b.id] = err
+			if failed[b.owner] == nil {
+				failed[b.owner] = err
 			}
 		}
 	}

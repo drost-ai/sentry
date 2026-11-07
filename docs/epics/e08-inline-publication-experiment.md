@@ -1,7 +1,7 @@
 # Small inline bodies and publication in one transaction
 
-Status: isolated Store prototype, not connected to public ingest or qualified
-for throughput. Standalone staging and all file-backed/shared-payload paths
+Status: isolated default-off Store and HTTP prototype, not qualified for
+throughput. Standalone staging and all file-backed/shared-payload paths
 keep their existing protocol. No default is changed.
 
 The public batch route currently stages inline bodies in one write transaction,
@@ -34,11 +34,14 @@ catalog-body, batch count and request byte limits. Larger bodies and shared
 payloads do not enter this composition. No file/remote operation occurs in a
 retryable transaction callback, and no new persistent format is introduced.
 
-Before enabling HTTP use, pure feature analysis must also accept supplied
-inline prefixes outside the writer. Its existing transactional authenticated
-prefix comparison must remain authoritative, with fallback if the speculative
-prefix differs. Preparation grants no access to another producer's stored data.
-The service's preparation admission limit must cover sealing through publication.
+The HTTP experiment prepares pure feature analysis from supplied inline
+prefixes outside the writer. Its existing transactional authenticated-prefix
+comparison remains authoritative, with fallback if speculative bytes differ.
+Preparation grants no access to another producer's stored data. The service's
+preparation admission limit covers analysis and sealing through publication.
+Per-body errors carry their exact record index, including a stage-only marker
+for a record excluded during validation; conflicting identities never share
+an error outcome merely because their evidence IDs match.
 
 Required next gates: public-client equivalence for mixed valid/invalid bodies,
 identity and current-epoch/replay failures, lost replies and duplicates, actual

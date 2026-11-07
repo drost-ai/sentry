@@ -30,11 +30,16 @@ type Extender func(tx *store.Tx, rec *contract.ProducerRecord, evidenceID string
 
 // Service implements the producer routes.
 type Service struct {
-	store     *store.Store
-	log       *slog.Logger
-	extenders []projectionExtender
-	preparing chan struct{}
+	store        *store.Store
+	log          *slog.Logger
+	extenders    []projectionExtender
+	preparing    chan struct{}
+	inlineCommit bool
 }
+
+// EnableInlineCommitExperiment must be called before serving. It composes only
+// small catalog-stored inline bodies; defaults and separate staging stay intact.
+func (s *Service) EnableInlineCommitExperiment() { s.inlineCommit = true }
 
 // New creates the ingest service.
 func New(st *store.Store, log *slog.Logger) *Service {
@@ -49,16 +54,26 @@ func (s *Service) AddExtender(e Extender) { s.AddPreparedExtender(e, nil) }
 // still run inside every committing attempt and must recheck any mutable
 // input they used. A nil or incorrectly sized result uses ordinary extenders.
 type ExtenderPreparer func(*store.Store, []*contract.ProducerRecord) []Extender
+type InlineExtenderPreparer func(*store.Store, []*contract.ProducerRecord, []store.InlineBlob) []Extender
 type projectionExtender struct {
 	commit  Extender
 	prepare ExtenderPreparer
+	inline  InlineExtenderPreparer
 }
 
 func (s *Service) AddPreparedExtender(e Extender, prepare ExtenderPreparer) {
-	s.extenders = append(s.extenders, projectionExtender{commit: e, prepare: prepare})
+	s.AddPreparedExtenderWithInline(e, prepare, nil)
+}
+
+func (s *Service) AddPreparedExtenderWithInline(e Extender, prepare ExtenderPreparer, inline InlineExtenderPreparer) {
+	s.extenders = append(s.extenders, projectionExtender{commit: e, prepare: prepare, inline: inline})
 }
 
 func (s *Service) prepareProjector(b store.ProducerBinding, recs []*contract.ProducerRecord) store.Projector {
+	return s.prepareProjectorInline(b, recs, nil)
+}
+
+func (s *Service) prepareProjectorInline(b store.ProducerBinding, recs []*contract.ProducerRecord, inputs []store.InlineBlob) store.Projector {
 	prepared := make(map[*contract.ProducerRecord][]Extender, len(recs))
 	var scoped []*contract.ProducerRecord
 	for _, rec := range recs {
@@ -72,7 +87,9 @@ func (s *Service) prepareProjector(b store.ProducerBinding, recs []*contract.Pro
 	}
 	for i, e := range s.extenders {
 		var batch []Extender
-		if e.prepare != nil && len(scoped) > 0 {
+		if e.inline != nil && len(inputs) > 0 && len(scoped) > 0 {
+			batch = e.inline(s.store, scoped, inputs)
+		} else if e.prepare != nil && len(scoped) > 0 {
 			batch = e.prepare(s.store, scoped)
 		}
 		for j, rec := range scoped {
@@ -91,6 +108,10 @@ func (s *Service) prepareProjector(b store.ProducerBinding, recs []*contract.Pro
 // rather than accumulating prepared requests behind the writer. Existing
 // request/body limits still apply. Cancellation while queued starts no work.
 func (s *Service) commitPrepared(ctx context.Context, b store.ProducerBinding, recs []*contract.ProducerRecord) ([]store.CommitResult, error) {
+	return s.commitPreparedInline(ctx, b, recs, nil, nil)
+}
+
+func (s *Service) commitPreparedInline(ctx context.Context, b store.ProducerBinding, recs []*contract.ProducerRecord, inputs []store.InlineBlob, owners []int) ([]store.CommitResult, error) {
 	select {
 	case s.preparing <- struct{}{}:
 	case <-ctx.Done():
@@ -100,9 +121,12 @@ func (s *Service) commitPrepared(ctx context.Context, b store.ProducerBinding, r
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	project := s.prepareProjector(b, recs)
+	project := s.prepareProjectorInline(b, recs, inputs)
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if inputs != nil {
+		return s.store.CommitRecordsWithInline(b, recs, inputs, owners, project)
 	}
 	return s.store.CommitRecords(b, recs, project)
 }
@@ -247,7 +271,20 @@ func (s *Service) commitBatch(ctx context.Context, b store.ProducerBinding, body
 		}
 		reject(&results[i], err)
 	}
-	if err := s.stageInline(b, env.Blobs, recs, results); err != nil {
+	var combined []store.InlineBlob
+	var combinedOwners []int
+	if s.inlineCommit {
+		inputs, owners, err := s.inlineInputs(env.Blobs, recs, results)
+		if err != nil {
+			return out, err
+		}
+		if s.store.InlineCommitSupported(inputs) {
+			combined = inputs
+			combinedOwners = owners
+		} else if err := s.stageInputs(b, inputs, owners, results); err != nil {
+			return out, err
+		}
+	} else if err := s.stageInline(b, env.Blobs, recs, results); err != nil {
 		return out, err
 	}
 	valid, validIdx = valid[:0], validIdx[:0]
@@ -257,8 +294,21 @@ func (s *Service) commitBatch(ctx context.Context, b store.ProducerBinding, body
 			validIdx = append(validIdx, i)
 		}
 	}
-	if len(valid) > 0 {
-		committed, err := s.commitPrepared(ctx, b, valid)
+	if len(valid) > 0 || combined != nil {
+		if combined != nil {
+			indexes := make(map[int]int, len(validIdx))
+			for j, i := range validIdx {
+				indexes[i] = j
+			}
+			for j, i := range combinedOwners {
+				if index, found := indexes[i]; found {
+					combinedOwners[j] = index
+				} else {
+					combinedOwners[j] = -1
+				}
+			}
+		}
+		committed, err := s.commitPreparedInline(ctx, b, valid, combined, combinedOwners)
 		if err != nil {
 			return out, err
 		}
@@ -283,14 +333,19 @@ func (s *Service) commitBatch(ctx context.Context, b store.ProducerBinding, body
 // Each must belong to a valid record of the batch that references that part
 // with that size; a body that cannot be staged rejects its record.
 func (s *Service) stageInline(b store.ProducerBinding, blobs []contract.InlineBlob, recs []*contract.ProducerRecord, results []contract.BatchResult) error {
-	if len(blobs) == 0 {
-		return nil
+	inputs, owners, err := s.inlineInputs(blobs, recs, results)
+	if err != nil {
+		return err
 	}
+	return s.stageInputs(b, inputs, owners, results)
+}
+
+func (s *Service) inlineInputs(blobs []contract.InlineBlob, recs []*contract.ProducerRecord, results []contract.BatchResult) ([]store.InlineBlob, []int, error) {
 	var inputs []store.InlineBlob
 	var owners []int
 	for _, ib := range blobs {
 		if ib.Record < 0 || ib.Record >= len(recs) {
-			return contract.Errorf(contract.ErrSchemaViolation, "inline blob names record %d, outside the batch", ib.Record)
+			return nil, nil, contract.Errorf(contract.ErrSchemaViolation, "inline blob names record %d, outside the batch", ib.Record)
 		}
 		rec := recs[ib.Record]
 		if rec == nil || results[ib.Record].Status != "" {
@@ -309,6 +364,10 @@ func (s *Service) stageInline(b store.ProducerBinding, blobs []contract.InlineBl
 		inputs = append(inputs, store.InlineBlob{Epoch: rec.Identity.Epoch, Seq: rec.Identity.Sequence, Part: ib.Part, SHA256: ref.SHA256, Data: ib.Data})
 		owners = append(owners, ib.Record)
 	}
+	return inputs, owners, nil
+}
+
+func (s *Service) stageInputs(b store.ProducerBinding, inputs []store.InlineBlob, owners []int, results []contract.BatchResult) error {
 	if len(inputs) == 0 {
 		return nil
 	}

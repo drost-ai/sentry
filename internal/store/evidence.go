@@ -431,7 +431,7 @@ func (s *Store) commitRecords(b ProducerBinding, recs []*contract.ProducerRecord
 	results := make([]CommitResult, len(recs))
 	err := s.UpdateGroupedLane(catalog.LaneIngest, func(tx *Tx) error {
 		tx.prefetchCommit(recs, preps)
-		var stageErrors map[string]error
+		var stageErrors map[int]error
 		if inline != nil {
 			var err error
 			stageErrors, err = inline.stage(tx)
@@ -441,12 +441,12 @@ func (s *Store) commitRecords(b ProducerBinding, recs []*contract.ProducerRecord
 		}
 		for i, rec := range recs {
 			results[i] = CommitResult{}
-			if preps[i].err != nil {
-				results[i].Err = preps[i].err
+			if err := stageErrors[i]; err != nil {
+				results[i].Err = err
 				continue
 			}
-			if err := stageErrors[preps[i].evidenceID]; err != nil {
-				results[i].Err = err
+			if preps[i].err != nil {
+				results[i].Err = preps[i].err
 				continue
 			}
 			sp := tx.Savepoint()

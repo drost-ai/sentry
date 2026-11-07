@@ -12,6 +12,22 @@ import (
 	"github.com/drost-ai/sentry/internal/pgtest"
 )
 
+// These fixtures use unique identities per call. Ambiguous duplicate identities
+// are exercised separately through explicit per-item owners.
+func commitInlineFixture(s *Store, b ProducerBinding, recs []*contract.ProducerRecord, inputs []InlineBlob, project Projector) ([]CommitResult, error) {
+	owners := make([]int, len(inputs))
+	for i, in := range inputs {
+		owners[i] = -1
+		for j, r := range recs {
+			if r.Identity.Epoch == in.Epoch && r.Identity.Sequence == in.Seq {
+				owners[i] = j
+				break
+			}
+		}
+	}
+	return s.CommitRecordsWithInline(b, recs, inputs, owners, project)
+}
+
 func inlineInputs(rec *contract.ProducerRecord, req, resp []byte) []InlineBlob {
 	out := []InlineBlob{}
 	for part, raw := range map[string][]byte{contract.PartRequestBody: req, contract.PartResponseBody: resp} {
@@ -33,7 +49,7 @@ func TestInlineCompositionOneCommitBytesAndDuplicate(t *testing.T) {
 	request, response := bytes.Repeat([]byte("request-private-body"), 128), bytes.Repeat([]byte("response-private-body"), 128)
 	rec := makeRecord(epoch, 1, "/upload", nil, request, response)
 	before := s.Commits()
-	results, err := s.CommitRecordsWithInline(binding, []*contract.ProducerRecord{rec}, inlineInputs(rec, request, response), project)
+	results, err := commitInlineFixture(s, binding, []*contract.ProducerRecord{rec}, inlineInputs(rec, request, response), project)
 	if err != nil || len(results) != 1 || results[0].Err != nil {
 		t.Fatalf("commit %+v %v", results, err)
 	}
@@ -59,11 +75,11 @@ func TestInlineCompositionOneCommitBytesAndDuplicate(t *testing.T) {
 	// digest, just like StageBlobs: unneeded resent bytes cannot rewrite it.
 	ignored := inlineInputs(rec, request, response)
 	ignored[0].Data = bytes.Repeat([]byte("x"), len(ignored[0].Data))
-	duplicate, err := s.CommitRecordsWithInline(binding, []*contract.ProducerRecord{rec}, ignored, project)
+	duplicate, err := commitInlineFixture(s, binding, []*contract.ProducerRecord{rec}, ignored, project)
 	if err != nil || duplicate[0].Err != nil || !duplicate[0].Receipt.Duplicate {
 		t.Fatalf("existing content changed by unused resend %+v %v", duplicate, err)
 	}
-	again, err := s.CommitRecordsWithInline(binding, []*contract.ProducerRecord{rec}, inlineInputs(rec, request, response), project)
+	again, err := commitInlineFixture(s, binding, []*contract.ProducerRecord{rec}, inlineInputs(rec, request, response), project)
 	if err != nil || again[0].Err != nil || !again[0].Receipt.Duplicate || again[0].Receipt.JournalSeq != results[0].Receipt.JournalSeq || !again[0].Receipt.LocalDurableAt.Equal(results[0].Receipt.LocalDurableAt) {
 		t.Fatalf("replay %+v %v", again, err)
 	}
@@ -93,7 +109,7 @@ func TestInlineCompositionCurrentEpochAndRealRetry(t *testing.T) {
 	body := []byte("immutable input across real retry")
 	rec := makeRecord(epoch, 1, "/upload", nil, body, nil)
 	inputs := inlineInputs(rec, body, nil)
-	out, err := s.CommitRecordsWithInline(binding, []*contract.ProducerRecord{rec}, inputs, project)
+	out, err := commitInlineFixture(s, binding, []*contract.ProducerRecord{rec}, inputs, project)
 	if err != nil || out[0].Err == nil {
 		t.Fatalf("unregistered epoch accepted %+v %v", out, err)
 	}
@@ -110,7 +126,7 @@ func TestInlineCompositionCurrentEpochAndRealRetry(t *testing.T) {
 	}
 	probe := db.FailCommitOnce(t, pgSchema, bucketRecords, []byte(rec.Identity.EvidenceID()), nil)
 	attempts := 0
-	out, err = s.CommitRecordsWithInline(binding, []*contract.ProducerRecord{rec}, inputs, func(tx *Tx, r *contract.ProducerRecord, id string) (contract.Observation, error) {
+	out, err = commitInlineFixture(s, binding, []*contract.ProducerRecord{rec}, inputs, func(tx *Tx, r *contract.ProducerRecord, id string) (contract.Observation, error) {
 		attempts++
 		// The prepared sealed body must remain independent of caller buffers.
 		for i := range inputs[0].Data {
@@ -153,7 +169,7 @@ func TestInlineCompositionPartialFailurePreservesValidStages(t *testing.T) {
 		}
 	}
 	inputs = append(inputs, inlineInputs(good, body, nil)...)
-	out, err := s.CommitRecordsWithInline(binding, []*contract.ProducerRecord{bad, good}, inputs, project)
+	out, err := commitInlineFixture(s, binding, []*contract.ProducerRecord{bad, good}, inputs, project)
 	if err != nil || out[0].Err == nil || out[1].Err != nil {
 		t.Fatalf("partial %+v %v", out, err)
 	}
@@ -167,7 +183,7 @@ func TestInlineCompositionPartialFailurePreservesValidStages(t *testing.T) {
 	}); err != nil || !kept {
 		t.Fatalf("valid part lost %v", err)
 	}
-	out, err = s.CommitRecordsWithInline(binding, []*contract.ProducerRecord{bad}, inlineInputs(bad, body, body), project)
+	out, err = commitInlineFixture(s, binding, []*contract.ProducerRecord{bad}, inlineInputs(bad, body, body), project)
 	if err != nil || out[0].Err != nil {
 		t.Fatalf("corrected retry %+v %v", out, err)
 	}
@@ -184,7 +200,7 @@ func TestInlineCompositionFatalRollbackLeavesNoStagedBytes(t *testing.T) {
 	body := []byte("not committed on failed transaction")
 	rec := makeRecord(epoch, 1, "/upload", nil, body, nil)
 	abort := errors.New("abort publication")
-	if _, err := s.CommitRecordsWithInline(binding, []*contract.ProducerRecord{rec}, inlineInputs(rec, body, nil), func(*Tx, *contract.ProducerRecord, string) (contract.Observation, error) {
+	if _, err := commitInlineFixture(s, binding, []*contract.ProducerRecord{rec}, inlineInputs(rec, body, nil), func(*Tx, *contract.ProducerRecord, string) (contract.Observation, error) {
 		return contract.Observation{}, abort
 	}); !errors.Is(err, abort) {
 		t.Fatalf("error %v", err)
@@ -200,6 +216,26 @@ func TestInlineCompositionFatalRollbackLeavesNoStagedBytes(t *testing.T) {
 		}
 		return nil
 	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInlineCompositionConflictingBodyRejectsOnlyItsOwner(t *testing.T) {
+	e := newEnv(t)
+	s := e.open(t, nil)
+	defer s.Close()
+	epoch := contract.NewEpoch()
+	if _, err := s.RegisterEpoch(binding, epoch); err != nil {
+		t.Fatal(err)
+	}
+	a, b := []byte("first valid body"), []byte("different body")
+	first, conflict := makeRecord(epoch, 1, "/upload", nil, a, nil), makeRecord(epoch, 1, "/upload", nil, b, nil)
+	inputs := append(inlineInputs(first, a, nil), inlineInputs(conflict, b, nil)...)
+	out, err := s.CommitRecordsWithInline(binding, []*contract.ProducerRecord{first, conflict}, inputs, []int{0, 1}, project)
+	if err != nil || out[0].Err != nil || out[1].Err == nil {
+		t.Fatalf("conflict contaminated another owner: %+v %v", out, err)
+	}
+	if err := s.VerifyRecord(first.Identity.EvidenceID()); err != nil {
 		t.Fatal(err)
 	}
 }
