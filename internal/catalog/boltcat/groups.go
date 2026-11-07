@@ -2,6 +2,7 @@ package boltcat
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 
 const groupStates = "\x00group_states"
 const groupData = "\x00group_data"
+const groupAllocation = "\x00group_allocation"
 
 func (t *tx) PrepareGroupSlots(n int) error {
 	if !t.Writable() {
@@ -25,9 +27,70 @@ func (t *tx) PrepareGroupSlots(n int) error {
 		return err
 	}
 	if root.Sequence() < uint64(n) {
-		return root.SetSequence(uint64(n))
+		if err := root.SetSequence(uint64(n)); err != nil {
+			return err
+		}
 	}
-	return nil
+	// One-time conversion of older group registries, before serving. Native
+	// metadata is excluded from generic backups; imported groups recount it.
+	meta, err := t.bucket(groupAllocation, true)
+	if err != nil {
+		return err
+	}
+	if meta.Get([]byte("occupied")) == nil {
+		var count uint64
+		states, _ := t.bucket(groupStates, false)
+		if states != nil {
+			if err := states.ForEach(func(k, v []byte) error {
+				var state catalog.GroupState
+				if err := json.Unmarshal(v, &state); err != nil {
+					return err
+				}
+				if state.ID != string(k) || root.Bucket(k) == nil {
+					return errors.New("group allocation identity mismatch")
+				}
+				count++
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+		if count > root.Sequence() {
+			return errors.New("invalid group allocation count")
+		}
+		if err := t.setAllocatedGroupCount(count); err != nil {
+			return err
+		}
+	}
+	_, err = t.AllocatedGroupCount()
+	return err
+}
+func (t *tx) AllocatedGroupCount() (int, error) {
+	t.groupWork.Reads++
+	meta, _ := t.bucket(groupAllocation, false)
+	root, _ := t.bucket(groupData, false)
+	if meta == nil || root == nil {
+		return 0, errors.New("group allocation accounting not initialized")
+	}
+	raw := meta.Get([]byte("occupied"))
+	if len(raw) != 8 {
+		return 0, errors.New("invalid group allocation count")
+	}
+	n := binary.BigEndian.Uint64(raw)
+	if n > root.Sequence() || n > 4096 {
+		return 0, errors.New("invalid group allocation count")
+	}
+	return int(n), nil
+}
+func (t *tx) setAllocatedGroupCount(n uint64) error {
+	meta, err := t.bucket(groupAllocation, true)
+	if err != nil {
+		return err
+	}
+	var raw [8]byte
+	binary.BigEndian.PutUint64(raw[:], n)
+	t.groupWork.Writes++
+	return meta.Put([]byte("occupied"), raw[:])
 }
 func (t *tx) CreateGroup(id string) error {
 	if !catalog.ValidGroup(id) {
@@ -52,7 +115,16 @@ func (t *tx) CreateGroup(id string) error {
 	if err != nil {
 		return err
 	}
-	if uint64(states.Stats().KeyN) >= root.Sequence() {
+	if root.Sequence() == 0 {
+		// Generic snapshot import provisions slots after a capacity refusal.
+		// This is an unprovisioned catalog, not inconsistent accounting.
+		return catalog.ErrGroupCapacity
+	}
+	occupied, err := t.AllocatedGroupCount()
+	if err != nil {
+		return err
+	}
+	if uint64(occupied) >= root.Sequence() {
 		return catalog.ErrGroupCapacity
 	}
 	if _, err := root.CreateBucket([]byte(id)); err != nil {
@@ -60,7 +132,10 @@ func (t *tx) CreateGroup(id string) error {
 	}
 	raw, _ := json.Marshal(catalog.GroupState{ID: id, Generation: 1})
 	t.groupWork.Writes++
-	return states.Put([]byte(id), raw)
+	if err := states.Put([]byte(id), raw); err != nil {
+		return err
+	}
+	return t.setAllocatedGroupCount(uint64(occupied + 1))
 }
 func (t *tx) GroupState(id string) (catalog.GroupState, bool, error) {
 	var s catalog.GroupState
@@ -412,9 +487,19 @@ func (t *tx) PhysicalDropGroup(id string) error {
 			return err
 		}
 	}
+	occupied, err := t.AllocatedGroupCount()
+	if err != nil {
+		return err
+	}
+	if occupied < 1 {
+		return errors.New("group allocation underflow")
+	}
 	b, _ := t.bucket(groupStates, false)
 	t.groupWork.PhysicalDrops++
-	return b.Delete([]byte(id))
+	if err := b.Delete([]byte(id)); err != nil {
+		return err
+	}
+	return t.setAllocatedGroupCount(uint64(occupied - 1))
 }
 func (t *tx) GroupWork() catalog.GroupWork { return t.groupWork }
 

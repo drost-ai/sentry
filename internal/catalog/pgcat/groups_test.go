@@ -224,7 +224,7 @@ func TestGroupNamespaceIndexUpgradesRealVersionThreeData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := owner.Exec(ctx, "ALTER TABLE sentry_cat.catalog_groups DROP COLUMN buckets; DELETE FROM sentry_cat.schema_migrations WHERE version=4"); err != nil {
+	if _, err := owner.Exec(ctx, "DROP TRIGGER group_allocation_changed ON sentry_cat.catalog_groups; DROP FUNCTION sentry_cat.group_allocation_changed(); DROP TABLE sentry_cat.catalog_group_allocation; ALTER TABLE sentry_cat.catalog_groups DROP COLUMN buckets; DELETE FROM sentry_cat.schema_migrations WHERE version>=4"); err != nil {
 		t.Fatal(err)
 	}
 	owner.Close(ctx)

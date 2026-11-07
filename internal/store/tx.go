@@ -26,6 +26,7 @@ type Tx struct {
 	decodedBytes                     int
 	legacyOnly                       bool
 	groupExisting                    map[string]bool
+	groupAllocated                   *int
 	custodyBatches                   map[string]uint64
 	groupAdmissionID, groupAdmission string
 	groupRoutes                      map[string]string

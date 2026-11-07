@@ -143,7 +143,7 @@ func (t *tx) Buckets() ([]string, error) {
 	seen := map[string]bool{}
 	var out []string
 	err := t.tx.ForEach(func(name []byte, b *bbolt.Bucket) error {
-		if string(name) == groupStates || string(name) == groupData {
+		if string(name) == groupStates || string(name) == groupData || string(name) == groupAllocation {
 			return nil
 		}
 		if string(name) == counterBucket {

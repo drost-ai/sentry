@@ -79,6 +79,22 @@ var migrations = []migration{
 		`ALTER TABLE {{schema}}.catalog_groups ADD COLUMN buckets text[] NOT NULL DEFAULT '{}'`,
 		`UPDATE {{schema}}.catalog_groups g SET buckets=coalesce((SELECT array_agg(DISTINCT e.bucket ORDER BY e.bucket) FROM {{schema}}.catalog_group_entries e WHERE e.slot=g.slot),'{}')`,
 	}},
+	{5, "constant-cost native allocation accounting", []string{
+		`CREATE TABLE {{schema}}.catalog_group_allocation(id integer PRIMARY KEY CHECK(id=1),allocated integer NOT NULL CHECK(allocated>=0 AND allocated<=4096))`,
+		`INSERT INTO {{schema}}.catalog_group_allocation SELECT 1,count(*) FROM {{schema}}.catalog_groups`,
+		`CREATE FUNCTION {{schema}}.group_allocation_changed() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $body$
+        BEGIN
+          IF TG_OP='INSERT' THEN
+            UPDATE {{schema}}.catalog_group_allocation SET allocated=allocated+1 WHERE id=1;
+          ELSE
+            UPDATE {{schema}}.catalog_group_allocation SET allocated=allocated-1 WHERE id=1;
+          END IF;
+          IF NOT FOUND THEN RAISE EXCEPTION 'group allocation accounting missing'; END IF;
+          RETURN NULL;
+        END $body$`,
+		`REVOKE ALL ON FUNCTION {{schema}}.group_allocation_changed() FROM PUBLIC`,
+		`CREATE TRIGGER group_allocation_changed AFTER INSERT OR DELETE ON {{schema}}.catalog_groups FOR EACH ROW EXECUTE FUNCTION {{schema}}.group_allocation_changed()`,
+	}},
 }
 
 // SchemaVersion is the newest catalog schema this binary knows.
@@ -232,7 +248,7 @@ func Migrate(ctx context.Context, o MigrateOptions) (MigrationReport, error) {
 			"REVOKE ALL ON ALL TABLES IN SCHEMA " + q + " FROM " + r,
 			"GRANT SELECT, INSERT, UPDATE, DELETE ON " + q + ".catalog_entries, " + q + ".catalog_counters TO " + r,
 			"GRANT SELECT, UPDATE ON " + q + ".catalog_owner TO " + r,
-			"GRANT SELECT ON " + q + ".schema_migrations TO " + r,
+			"GRANT SELECT ON " + q + ".schema_migrations," + q + ".catalog_group_allocation TO " + r,
 			"GRANT EXECUTE ON FUNCTION " + q + ".counter_value(text) TO " + r,
 			"GRANT SELECT,INSERT,UPDATE,DELETE ON " + q + ".catalog_group_slots," + q + ".catalog_groups," + q + ".catalog_group_entries TO " + r,
 			"GRANT EXECUTE ON FUNCTION " + q + ".group_slots_prepare(integer)," + q + ".group_slot_drop(text) TO " + r,

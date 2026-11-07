@@ -33,6 +33,7 @@ type GroupValue struct {
 // authorization; it must never silently discard an active group.
 // Logical retirement does not promise constant physical page/byte work.
 type GroupTx interface {
+	GroupAllocationReader
 	PrepareGroupSlots(n int) error
 	CreateGroup(id string) error
 	GroupState(id string) (GroupState, bool, error)
@@ -72,4 +73,12 @@ type GroupOverlayReader interface {
 // through this transaction. Absent keys do not acquire an existence lock.
 type GroupShareReader interface {
 	GetGroupedForShare(bucket string, key []byte) (GroupValue, bool, error)
+}
+
+// GroupAllocationReader returns occupied physical slots in this transaction,
+// including retired groups awaiting collection. Backends maintain the count
+// with native allocation/drop, never by scanning the live group registry.
+// Backups reconstruct it from imported native groups rather than copying it.
+type GroupAllocationReader interface {
+	AllocatedGroupCount() (int, error)
 }

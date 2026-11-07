@@ -16,6 +16,139 @@ import (
 // only without outstanding snapshots, matching the caller-quiescence contract.
 func RunGroups(t *testing.T, factory func(*testing.T) catalog.Backend) {
 	ctx := context.Background()
+
+	t.Run("allocation_count_is_native_and_transactional", func(t *testing.T) {
+		b := factory(t)
+		defer b.Close()
+		update := func(fn func(catalog.GroupTx) error) error {
+			return b.Update(ctx, func(tx catalog.Tx) error { return fn(tx.(catalog.GroupTx)) })
+		}
+		check := func(g catalog.GroupTx, want int) error {
+			got, err := g.AllocatedGroupCount()
+			if err != nil {
+				return err
+			}
+			if got != want {
+				return fmt.Errorf("allocated%d want%d", got, want)
+			}
+			return nil
+		}
+		if err := update(func(g catalog.GroupTx) error {
+			if err := g.PrepareGroupSlots(2); err != nil {
+				return err
+			}
+			if err := check(g, 0); err != nil {
+				return err
+			}
+			if err := g.CreateGroup("first"); err != nil {
+				return err
+			}
+			if err := g.CreateGroup("first"); err != nil {
+				return err
+			}
+			return check(g, 1)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		abort := errors.New("abort native allocation")
+		if err := update(func(g catalog.GroupTx) error {
+			if err := g.CreateGroup("second"); err != nil {
+				return err
+			}
+			if err := check(g, 2); err != nil {
+				return err
+			}
+			return abort
+		}); !errors.Is(err, abort) {
+			t.Fatal(err)
+		}
+		if err := update(func(g catalog.GroupTx) error {
+			if err := check(g, 1); err != nil {
+				return err
+			}
+			if err := g.RetireGroup("first"); err != nil {
+				return err
+			}
+			return check(g, 1)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := update(func(g catalog.GroupTx) error {
+			if err := g.PhysicalDropGroup("first"); err != nil {
+				return err
+			}
+			if err := check(g, 0); err != nil {
+				return err
+			}
+			if err := g.CreateGroup("second"); err != nil {
+				return err
+			}
+			if err := check(g, 1); err != nil {
+				return err
+			}
+			return abort
+		}); !errors.Is(err, abort) {
+			t.Fatal(err)
+		}
+		if err := update(func(g catalog.GroupTx) error {
+			if err := check(g, 1); err != nil {
+				return err
+			}
+			if err := g.PhysicalDropGroup("first"); err != nil {
+				return err
+			}
+			if err := g.PhysicalDropGroup("first"); err != nil {
+				return err
+			}
+			return check(g, 0)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := update(func(g catalog.GroupTx) error {
+			if err := g.CreateGroup("first"); err != nil {
+				return err
+			}
+			return check(g, 1)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("allocation_reads_do_not_load_registry", func(t *testing.T) {
+		b := factory(t)
+		defer b.Close()
+		for _, n := range []int{8, 128} {
+			if err := b.Update(ctx, func(tx catalog.Tx) error {
+				g := tx.(catalog.GroupTx)
+				if err := g.PrepareGroupSlots(128); err != nil {
+					return err
+				}
+				for i := 0; i < n; i++ {
+					if err := g.CreateGroup(fmt.Sprintf("allocation_%04d", i)); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := b.View(ctx, func(tx catalog.Tx) error {
+				g := tx.(catalog.GroupTx)
+				work := tx.(catalog.GroupWorkReporter)
+				before := work.GroupWork()
+				got, err := g.AllocatedGroupCount()
+				if err != nil {
+					return err
+				}
+				after := work.GroupWork()
+				if got != n || after.Reads-before.Reads != 1 || after.Writes != before.Writes {
+					t.Fatalf("allocation count grew with registry: count%d want%d work%+v->%+v", got, n, before, after)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
 	t.Run("scoped_batch_keeps_identity_and_retirement", func(t *testing.T) {
 		b := factory(t)
 		defer b.Close()

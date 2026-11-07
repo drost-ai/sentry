@@ -51,7 +51,7 @@ func (t *ptx) CreateGroup(id string) error {
 		return t.failed("group claim", err)
 	}
 	_, err = t.tx.Exec(t.ctx, "INSERT INTO "+t.b.quoted+".catalog_groups(group_id,slot,generation,retired) VALUES($1,$2,$3,false)", id, slot, gen+1)
-	t.groupWork.Writes += 2
+	t.groupWork.Writes += 3
 	if err == nil {
 		t.groupSnapshotLoaded = false
 	}
@@ -572,4 +572,11 @@ func groupSlotPruning(slots []int32) string {
 	}
 	q.WriteByte(')')
 	return q.String()
+}
+
+func (t *ptx) AllocatedGroupCount() (int, error) {
+	t.groupWork.Reads++
+	var n int
+	err := t.tx.QueryRow(t.ctx, "SELECT allocated FROM "+t.b.quoted+".catalog_group_allocation WHERE id=1").Scan(&n)
+	return n, t.groupError("group allocation count", err)
 }

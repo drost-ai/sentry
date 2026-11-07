@@ -1,6 +1,7 @@
 package store
 
 import (
+	"github.com/drost-ai/sentry/internal/catalog"
 	"github.com/drost-ai/sentry/internal/contract"
 	"strings"
 )
@@ -42,23 +43,38 @@ func (t *Tx) freeGroupSlots() (int, error) {
 	if t.s.groupRetention == nil {
 		return 0, nil
 	}
-	if t.groupExisting == nil {
-		native, err := t.nativeGroups()
-		if err != nil {
-			return 0, err
-		}
-		groups, err := native.Groups(true)
-		if err != nil {
-			return 0, err
-		}
-		t.groupExisting = map[string]bool{}
-		for _, g := range groups {
-			t.groupExisting[g.ID] = true
-		}
+
+	native, err := t.nativeGroups()
+	if err != nil {
+		return 0, err
 	}
-	used := len(t.groupExisting)
+	if t.groupAllocated == nil {
+		count, ok := native.(catalog.GroupAllocationReader)
+		if !ok {
+			return 0, ErrIntegrity
+		}
+		n, err := count.AllocatedGroupCount()
+		if err != nil {
+			return 0, err
+		}
+		if n < 0 {
+			return 0, ErrIntegrity
+		}
+		t.groupAllocated = &n
+		t.groupExisting = map[string]bool{}
+	}
+	used := *t.groupAllocated
 	for id := range t.groupCreates {
-		if t.groupExisting[id] {
+		exists, known := t.groupExisting[id]
+		if !known {
+			_, found, err := native.GroupState(id)
+			if err != nil {
+				return 0, err
+			}
+			exists = found
+			t.groupExisting[id] = exists
+		}
+		if exists {
 			continue
 		}
 		bucket, key := journalGroups, id
