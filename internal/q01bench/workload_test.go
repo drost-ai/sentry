@@ -737,6 +737,10 @@ func (b *bench) run(cs caseSpec) {
 	accountingCalls1, accountingTime1 := b.accountingCalls, b.accountingTime
 	stopBucketAudit()
 	snap := writerdiag.Take()
+	// Keep measured facts even if later accounting fails. These remain
+	// diagnostic-only until complete request and receipt accounting succeeds.
+	res["measured_snapshots"] = map[string]any{"start": s0, "end": s1}
+	res["measured_writer_diagnostics"] = snap
 	close(sampling)
 	close(profStop)
 	writerSamples := <-sampled
@@ -1098,7 +1102,7 @@ func (b *bench) readJournalTo(limit uint64, deadline time.Time) (err error) {
 	}
 	for b.scanned < limit {
 		if !deadline.IsZero() && time.Now().After(deadline) {
-			return fmt.Errorf("read to %d of %d by the deadline", b.scanned, limit)
+			return fmt.Errorf("%w: read to %d of %d by the deadline", context.DeadlineExceeded, b.scanned, limit)
 		}
 		events, _, _, _, err := b.env.Store().ReadEventsContext(ctx, b.scanned, 4096, 1<<26, nil)
 		visibleAt := time.Now()
