@@ -38,10 +38,7 @@ func (t *Tx) PrefetchArchivePlacements(ids []string, hints ArchivePlacements) {
 	if !t.s.hasGroups || len(hints.Groups) == 0 || hints.History != t.ArchivePlacementHistory() || t.err != nil {
 		return
 	}
-	br, ok := t.btx.(catalog.BatchReader)
-	if !ok {
-		return
-	}
+	br, batchLegacy := t.btx.(catalog.BatchReader)
 	g, err := t.nativeGroups()
 	if err != nil {
 		t.fail(err)
@@ -66,9 +63,26 @@ func (t *Tx) PrefetchArchivePlacements(ids []string, hints ArchivePlacements) {
 	if len(want) == 0 {
 		return
 	}
-	t.s.backendReads.Add(1)
-	t.breads++
-	legacy, err := br.GetMany(bucketRecords, want)
+	var legacy map[string][]byte
+	if batchLegacy {
+		t.s.backendReads.Add(1)
+		t.breads++
+		legacy, err = br.GetMany(bucketRecords, want)
+	} else {
+		legacy = map[string][]byte{}
+		for _, key := range want {
+			t.s.backendReads.Add(1)
+			t.breads++
+			var value []byte
+			value, err = t.btx.Get(bucketRecords, key)
+			if err != nil {
+				break
+			}
+			if value != nil {
+				legacy[string(key)] = value
+			}
+		}
+	}
 	if err != nil {
 		t.fail(err)
 		return

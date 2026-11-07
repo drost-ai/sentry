@@ -221,8 +221,8 @@ func (a *Archiver) sealIndexedDue(ctx context.Context, lease work.Lease) error {
 					return err
 				}
 			}
+			tx.PrefetchArchivePendingFacts(keys)
 			tx.Prefetch(bucketCustody, ids)
-			tx.PrefetchRecordFacts(ids)
 			groups := map[string][]*Custody{}
 			for i, id := range ids {
 				c, err := GetCustody(tx, id)
@@ -384,11 +384,13 @@ func (a *Archiver) reconcileIndexed(_ context.Context, lease work.Lease, it work
 			return err
 		}
 		ids := make([]string, len(selected))
+		keys := make([]string, len(selected))
 		for i, e := range selected {
 			ids[i] = e.id
+			keys[i] = e.key
 		}
+		tx.PrefetchArchivePendingFacts(keys)
 		tx.Prefetch(bucketCustody, ids)
-		tx.PrefetchRecordFacts(ids)
 		for _, e := range selected {
 			c, err := GetCustody(tx, e.id)
 			if err != nil {
