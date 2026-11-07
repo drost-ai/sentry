@@ -6,6 +6,7 @@ import (
 )
 
 var (
+	ErrGroupChanged        = errors.New("catalog group membership changed")
 	ErrGroupRetired        = errors.New("catalog group is retired")
 	ErrGroupMissing        = errors.New("catalog group does not exist")
 	ErrGroupCapacity       = errors.New("catalog group capacity exhausted")
@@ -16,11 +17,14 @@ var (
 func ValidGroup(id string) bool { return groupName.MatchString(id) }
 
 type GroupState struct {
-	Buckets    []string
-	ID         string
-	Generation uint64
-	Slot       int
-	Retired    bool
+	NamespaceComplete bool
+	KeyRevision       uint64
+	KeyFilterHead     []byte
+	Buckets           []string
+	ID                string
+	Generation        uint64
+	Slot              int
+	Retired           bool
 }
 type GroupValue struct {
 	Group string
@@ -82,3 +86,15 @@ type GroupShareReader interface {
 type GroupAllocationReader interface {
 	AllocatedGroupCount() (int, error)
 }
+
+// GroupMembershipTx exposes version-fenced immutable record-key summaries.
+// Unknown/unready heads are never absence proofs. Key-set mutations advance
+// KeyRevision and clear the head atomically, including native bulk writes.
+type GroupMembershipTx interface {
+	MembershipGroups() ([]GroupState, error)
+	ScanGroupRecordKeys(id string, fn func([]byte) error) error
+	InstallGroupKeyFilter(expected GroupState, head, bitmap []byte) error
+	GetGroupedSubset(bucket string, keys [][]byte, groups []string) (map[string]GroupValue, error)
+}
+
+const RecordKeyFilterBucket = "group_key_filter"

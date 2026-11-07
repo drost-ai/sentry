@@ -59,13 +59,15 @@ func (t *ptx) CreateGroup(id string) error {
 }
 func (t *ptx) GroupState(id string) (catalog.GroupState, bool, error) {
 	var s catalog.GroupState
-	var gen int64
+	var gen, revision int64
 	t.groupWork.Reads++
-	err := t.tx.QueryRow(t.ctx, "SELECT group_id,slot,generation,retired,buckets FROM "+t.b.quoted+".catalog_groups WHERE group_id=$1", id).Scan(&s.ID, &s.Slot, &gen, &s.Retired, &s.Buckets)
+	err := t.tx.QueryRow(t.ctx, "SELECT group_id,slot,generation,retired,buckets,key_revision,key_filter_head FROM "+t.b.quoted+".catalog_groups WHERE group_id=$1", id).Scan(&s.ID, &s.Slot, &gen, &s.Retired, &s.Buckets, &revision, &s.KeyFilterHead)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return s, false, nil
 	}
+	s.NamespaceComplete = true
 	s.Generation = uint64(gen)
+	s.KeyRevision = uint64(revision)
 	return s, err == nil, t.groupError("group state", err)
 }
 
@@ -74,19 +76,21 @@ func (t *ptx) GroupState(id string) (catalog.GroupState, bool, error) {
 func (t *ptx) Groups(retired bool) ([]catalog.GroupState, error) {
 	if !t.groupSnapshotLoaded {
 		t.groupWork.Reads++
-		rows, err := t.tx.Query(t.ctx, "SELECT group_id,slot,generation,retired,buckets FROM "+t.b.quoted+".catalog_groups ORDER BY group_id")
+		rows, err := t.tx.Query(t.ctx, "SELECT group_id,slot,generation,retired,buckets,key_revision,key_filter_head FROM "+t.b.quoted+".catalog_groups ORDER BY group_id")
 		if err != nil {
 			return nil, t.failed("group list", err)
 		}
 		var all []catalog.GroupState
 		for rows.Next() {
 			var s catalog.GroupState
-			var gen int64
-			if err := rows.Scan(&s.ID, &s.Slot, &gen, &s.Retired, &s.Buckets); err != nil {
+			var gen, revision int64
+			if err := rows.Scan(&s.ID, &s.Slot, &gen, &s.Retired, &s.Buckets, &revision, &s.KeyFilterHead); err != nil {
 				rows.Close()
 				return nil, t.failed("group list", err)
 			}
+			s.NamespaceComplete = true
 			s.Generation = uint64(gen)
+			s.KeyRevision = uint64(revision)
 			all = append(all, s)
 		}
 		rows.Close()
@@ -100,6 +104,7 @@ func (t *ptx) Groups(retired bool) ([]catalog.GroupState, error) {
 	for _, g := range t.groupSnapshot {
 		if retired || !g.Retired {
 			g.Buckets = append([]string(nil), g.Buckets...)
+			g.KeyFilterHead = append([]byte(nil), g.KeyFilterHead...)
 			out = append(out, g)
 		}
 	}
@@ -306,6 +311,7 @@ func (t *ptx) WriteGroupBatch(id string, b catalog.Batch) error {
 		}
 	}
 	if len(b.PutKeys) > 0 {
+		t.groupSnapshotLoaded = false
 		values := make([][]byte, len(b.PutValues))
 		for i, v := range b.PutValues {
 			if v == nil {
@@ -320,6 +326,7 @@ func (t *ptx) WriteGroupBatch(id string, b catalog.Batch) error {
 		}
 	}
 	if len(b.DeleteKeys) > 0 {
+		t.groupSnapshotLoaded = false
 		_, err = t.tx.Exec(t.ctx, "DELETE FROM "+t.b.quoted+".catalog_group_entries e USING unnest($2::text[],$3::bytea[]) AS x(b,k) WHERE e.slot=$1 AND e.bucket=x.b AND e.key=x.k", s.Slot, b.DeleteBuckets, b.DeleteKeys)
 		t.groupWork.Writes++
 		if err != nil {

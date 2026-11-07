@@ -30,7 +30,12 @@ func TestGroupAllocationBackfillsLegacyRegistryAtomically(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Earlier native formats had these groups but no allocation metadata.
-	if err := b.DB().Update(func(tx *bbolt.Tx) error { return tx.DeleteBucket([]byte(groupAllocation)) }); err != nil {
+	if err := b.DB().Update(func(tx *bbolt.Tx) error {
+		if err := tx.Bucket([]byte(groupData)).Delete([]byte("\x00membership_format")); err != nil {
+			return err
+		}
+		return tx.DeleteBucket([]byte(groupAllocation))
+	}); err != nil {
 		t.Fatal(err)
 	}
 	abort := errors.New("abort allocation conversion")

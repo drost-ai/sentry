@@ -16,3 +16,13 @@ func TestNativeGroups(t *testing.T) {
 		return b
 	})
 }
+
+func TestNativeGroupMembership(t *testing.T) {
+	catalogtest.RunGroupMembership(t, func(t *testing.T) catalog.Backend {
+		b, err := Open(filepath.Join(t.TempDir(), "membership.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	})
+}

@@ -95,6 +95,41 @@ var migrations = []migration{
 		`REVOKE ALL ON FUNCTION {{schema}}.group_allocation_changed() FROM PUBLIC`,
 		`CREATE TRIGGER group_allocation_changed AFTER INSERT OR DELETE ON {{schema}}.catalog_groups FOR EACH ROW EXECUTE FUNCTION {{schema}}.group_allocation_changed()`,
 	}},
+	{6, "fenced native record-key membership", []string{
+		`ALTER TABLE {{schema}}.catalog_groups ADD COLUMN key_revision bigint NOT NULL DEFAULT 0 CHECK(key_revision>=0),ADD COLUMN key_filter_head bytea`,
+		`CREATE FUNCTION {{schema}}.group_keys_inserted() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $body$ BEGIN
+ UPDATE {{schema}}.catalog_groups SET key_revision=key_revision+1,key_filter_head=NULL,buckets=CASE WHEN 'records'=ANY(buckets) THEN buckets ELSE array_append(buckets,'records') END WHERE slot IN (SELECT DISTINCT slot FROM new_rows WHERE bucket='records'); RETURN NULL; END $body$`,
+		`CREATE FUNCTION {{schema}}.group_keys_deleted() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $body$ BEGIN
+ UPDATE {{schema}}.catalog_groups SET key_revision=key_revision+1,key_filter_head=NULL,buckets=CASE WHEN 'records'=ANY(buckets) THEN buckets ELSE array_append(buckets,'records') END WHERE slot IN (SELECT DISTINCT slot FROM old_rows WHERE bucket='records'); RETURN NULL; END $body$`,
+		`CREATE FUNCTION {{schema}}.group_keys_updated() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $body$ BEGIN
+ UPDATE {{schema}}.catalog_groups SET key_revision=key_revision+1,key_filter_head=NULL,buckets=CASE WHEN 'records'=ANY(buckets) THEN buckets ELSE array_append(buckets,'records') END WHERE slot IN (
+ SELECT DISTINCT slot FROM (
+ (SELECT slot,bucket,key FROM new_rows EXCEPT SELECT slot,bucket,key FROM old_rows)
+ UNION ALL (SELECT slot,bucket,key FROM old_rows EXCEPT SELECT slot,bucket,key FROM new_rows)
+ ) changed WHERE bucket='records'); RETURN NULL; END $body$`,
+		`REVOKE ALL ON FUNCTION {{schema}}.group_keys_inserted(),{{schema}}.group_keys_deleted(),{{schema}}.group_keys_updated() FROM PUBLIC`,
+		`CREATE FUNCTION {{schema}}.group_key_triggers(t text) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $body$ BEGIN
+ EXECUTE 'CREATE TRIGGER group_keys_inserted AFTER INSERT ON {{schema}}.'||quote_ident(t)||' REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION {{schema}}.group_keys_inserted()';
+ EXECUTE 'CREATE TRIGGER group_keys_deleted AFTER DELETE ON {{schema}}.'||quote_ident(t)||' REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION {{schema}}.group_keys_deleted()';
+ EXECUTE 'CREATE TRIGGER group_keys_updated AFTER UPDATE ON {{schema}}.'||quote_ident(t)||' REFERENCING NEW TABLE AS new_rows OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION {{schema}}.group_keys_updated()';
+ END $body$`,
+		`REVOKE ALL ON FUNCTION {{schema}}.group_key_triggers(text) FROM PUBLIC`,
+		`SELECT {{schema}}.group_key_triggers('catalog_group_entries')`,
+		`DO $body$ DECLARE s integer; BEGIN FOR s IN SELECT slot FROM {{schema}}.catalog_group_slots LOOP PERFORM {{schema}}.group_key_triggers('group_data_'||s); END LOOP; END $body$`,
+		`CREATE OR REPLACE FUNCTION {{schema}}.group_slots_prepare(n integer) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $body$
+ DECLARE i integer;
+ BEGIN
+  IF n<1 OR n>4096 THEN RAISE EXCEPTION 'invalid group capacity'; END IF;
+  FOR i IN 0..n-1 LOOP
+   IF NOT EXISTS(SELECT 1 FROM {{schema}}.catalog_group_slots WHERE slot=i) THEN
+    EXECUTE 'CREATE TABLE {{schema}}.group_data_'||i||' PARTITION OF {{schema}}.catalog_group_entries FOR VALUES IN ('||i||')';
+    EXECUTE 'CREATE INDEX ON {{schema}}.group_data_'||i||'(key,bucket)';
+    INSERT INTO {{schema}}.catalog_group_slots(slot) VALUES(i);
+    PERFORM {{schema}}.group_key_triggers('group_data_'||i);
+   END IF;
+  END LOOP;
+ END $body$`,
+	}},
 }
 
 // SchemaVersion is the newest catalog schema this binary knows.

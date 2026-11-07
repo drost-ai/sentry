@@ -30,6 +30,7 @@ func TestGroupAllocationMigrationCountsExistingRetiredSlots(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer owner.Close(ctx)
+	removeMembershipFixture(t, owner)
 	// Recreate the exact v4 catalog surface, preserving its real native data.
 	for _, sql := range []string{
 		"DROP TRIGGER group_allocation_changed ON sentry_cat.catalog_groups",

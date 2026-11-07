@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 
 	"github.com/drost-ai/sentry/internal/catalog"
 	"go.etcd.io/bbolt"
@@ -37,6 +38,15 @@ func (t *tx) PrepareGroupSlots(n int) error {
 	if err != nil {
 		return err
 	}
+	format := root.Get([]byte("\x00membership_format"))
+	if format != nil {
+		if !bytes.Equal(format, []byte{1}) {
+			return errors.New("unsupported native membership format")
+		}
+		if meta.Get([]byte("occupied")) == nil || !bytes.Equal(meta.Get([]byte("birth_ready")), []byte{1}) {
+			return errors.New("native membership accounting is missing")
+		}
+	}
 	if meta.Get([]byte("occupied")) == nil {
 		var count uint64
 		states, _ := t.bucket(groupStates, false)
@@ -59,6 +69,76 @@ func (t *tx) PrepareGroupSlots(n int) error {
 			return errors.New("invalid group allocation count")
 		}
 		if err := t.setAllocatedGroupCount(count); err != nil {
+			return err
+		}
+	}
+	if meta.Get([]byte("birth_ready")) == nil {
+		var maximum uint64
+		states, _ := t.bucket(groupStates, false)
+		if states != nil {
+			if err := states.ForEach(func(k, v []byte) error {
+				var g catalog.GroupState
+				if err := json.Unmarshal(v, &g); err != nil {
+					return err
+				}
+				maximum = max(maximum, g.Generation)
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+		if err := meta.SetSequence(maximum); err != nil {
+			return err
+		}
+		if err := meta.Put([]byte("birth_ready"), []byte{1}); err != nil {
+			return err
+		}
+	}
+	if root.Get([]byte("\x00namespace_ready")) == nil {
+		states, _ := t.bucket(groupStates, false)
+		var updates []catalog.GroupState
+		if states != nil {
+			if err := states.ForEach(func(k, v []byte) error {
+				var g catalog.GroupState
+				if err := json.Unmarshal(v, &g); err != nil {
+					return err
+				}
+				data := root.Bucket(k)
+				if data == nil {
+					return errors.New("group data missing while indexing namespaces")
+				}
+				g.Buckets = nil
+				if err := data.ForEach(func(k, v []byte) error {
+					if v == nil {
+						g.Buckets = append(g.Buckets, string(k))
+					}
+					return nil
+				}); err != nil {
+					return err
+				}
+				g.NamespaceComplete = true
+				updates = append(updates, g)
+				return nil
+			}); err != nil {
+				return err
+			}
+			for _, g := range updates {
+				raw, err := json.Marshal(g)
+				if err != nil {
+					return err
+				}
+				if err := states.Put([]byte(g.ID), raw); err != nil {
+					return err
+				}
+				t.groupWork.Writes++
+			}
+		}
+		if err := root.Put([]byte("\x00namespace_ready"), []byte{1}); err != nil {
+			return err
+		}
+	}
+	if format == nil {
+		if err := root.Put([]byte("\x00membership_format"), []byte{1}); err != nil {
 			return err
 		}
 	}
@@ -130,7 +210,15 @@ func (t *tx) CreateGroup(id string) error {
 	if _, err := root.CreateBucket([]byte(id)); err != nil {
 		return err
 	}
-	raw, _ := json.Marshal(catalog.GroupState{ID: id, Generation: 1})
+	meta, _ := t.bucket(groupAllocation, false)
+	if meta == nil || meta.Sequence() == math.MaxUint64 {
+		return errors.New("native group generation unavailable")
+	}
+	birth, err := meta.NextSequence()
+	if err != nil {
+		return err
+	}
+	raw, _ := json.Marshal(catalog.GroupState{ID: id, Generation: birth, NamespaceComplete: true})
 	t.groupWork.Writes++
 	if err := states.Put([]byte(id), raw); err != nil {
 		return err
@@ -200,7 +288,23 @@ func (t *tx) groupBucket(id, bucket string, write bool) (*bbolt.Bucket, error) {
 		if !t.Writable() {
 			return nil, catalog.ErrReadOnly
 		}
-		return g.CreateBucket([]byte(bucket))
+		created, err := g.CreateBucket([]byte(bucket))
+		if err != nil {
+			return nil, err
+		}
+		if s.NamespaceComplete {
+			s.Buckets = append(s.Buckets, bucket)
+			raw, err := json.Marshal(s)
+			if err != nil {
+				return nil, err
+			}
+			states, _ := t.bucket(groupStates, false)
+			if err := states.Put([]byte(id), raw); err != nil {
+				return nil, err
+			}
+			t.groupWork.Writes++
+		}
+		return created, nil
 	}
 	return b, nil
 }
@@ -269,43 +373,91 @@ func (t *tx) GetGroupedMany(bucket string, keys [][]byte) (map[string]catalog.Gr
 	return out, nil
 }
 func (t *tx) PutGroup(id, bucket string, key, value []byte) error {
+	changed, err := t.putGroupData(id, bucket, key, value)
+	if err != nil {
+		return err
+	}
+	if changed {
+		return t.invalidateRecordMembership(id)
+	}
+	return nil
+}
+func (t *tx) putGroupData(id, bucket string, key, value []byte) (bool, error) {
 	if !t.Writable() {
-		return catalog.ErrReadOnly
+		return false, catalog.ErrReadOnly
 	}
 	b, err := t.groupBucket(id, bucket, true)
 	if err != nil {
-		return err
+		return false, err
 	}
+	changed := bucket == "records" && b.Get(key) == nil
 	t.groupWork.Writes++
-	return b.Put(key, value)
+	return changed, b.Put(key, value)
 }
 func (t *tx) DeleteGroupKey(id, bucket string, key []byte) error {
-	if !t.Writable() {
-		return catalog.ErrReadOnly
-	}
-	b, err := t.groupBucket(id, bucket, false)
+	changed, err := t.deleteGroupData(id, bucket, key)
 	if err != nil {
 		return err
 	}
-	if b == nil {
-		return nil
+	if changed {
+		return t.invalidateRecordMembership(id)
 	}
+	return nil
+}
+func (t *tx) deleteGroupData(id, bucket string, key []byte) (bool, error) {
+	if !t.Writable() {
+		return false, catalog.ErrReadOnly
+	}
+	b, err := t.groupBucket(id, bucket, false)
+	if err != nil || b == nil {
+		return false, err
+	}
+	changed := bucket == "records" && b.Get(key) != nil
 	t.groupWork.Writes++
-	return b.Delete(key)
+	return changed, b.Delete(key)
+}
+func (t *tx) invalidateRecordMembership(id string) error {
+	g, found, err := t.GroupState(id)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return catalog.ErrGroupMissing
+	}
+	if g.KeyRevision == math.MaxUint64 {
+		return errors.New("record membership revision exhausted")
+	}
+	g.KeyRevision++
+	g.KeyFilterHead = nil
+	raw, err := json.Marshal(g)
+	if err != nil {
+		return err
+	}
+	b, _ := t.bucket(groupStates, false)
+	t.groupWork.Writes++
+	return b.Put([]byte(id), raw)
 }
 func (t *tx) WriteGroupBatch(id string, b catalog.Batch) error {
 	if len(b.PutBuckets) != len(b.PutKeys) || len(b.PutKeys) != len(b.PutValues) || len(b.DeleteBuckets) != len(b.DeleteKeys) || len(b.CounterBuckets) > 0 {
 		return errors.New("invalid group batch")
 	}
+	changed := false
 	for i, k := range b.PutKeys {
-		if err := t.PutGroup(id, b.PutBuckets[i], k, b.PutValues[i]); err != nil {
+		yes, err := t.putGroupData(id, b.PutBuckets[i], k, b.PutValues[i])
+		if err != nil {
 			return err
 		}
+		changed = changed || yes
 	}
 	for i, k := range b.DeleteKeys {
-		if err := t.DeleteGroupKey(id, b.DeleteBuckets[i], k); err != nil {
+		yes, err := t.deleteGroupData(id, b.DeleteBuckets[i], k)
+		if err != nil {
 			return err
 		}
+		changed = changed || yes
+	}
+	if changed {
+		return t.invalidateRecordMembership(id)
 	}
 	return nil
 }

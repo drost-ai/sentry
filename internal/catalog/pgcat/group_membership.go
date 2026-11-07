@@ -1,0 +1,115 @@
+package pgcat
+
+import (
+	"errors"
+	"slices"
+
+	"github.com/drost-ai/sentry/internal/catalog"
+)
+
+func (t *ptx) MembershipGroups() ([]catalog.GroupState, error) {
+	// Refresh even after direct SQL mutation in this transaction. A cached
+	// certificate may never override a trigger's invalidation.
+	t.groupSnapshotLoaded = false
+	return t.Groups(false)
+}
+
+func (t *ptx) ScanGroupRecordKeys(id string, fn func([]byte) error) error {
+	s, err := t.liveGroup(id)
+	if err != nil {
+		return err
+	}
+	t.groupWork.Reads++
+	rows, err := t.tx.Query(t.ctx, "SELECT key FROM "+t.b.quoted+".catalog_group_entries WHERE slot=$1 AND bucket='records' ORDER BY key", s.Slot)
+	if err != nil {
+		return t.failed("group record keys", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key []byte
+		if err := rows.Scan(&key); err != nil {
+			return t.failed("group record keys", err)
+		}
+		if err := fn(key); err != nil {
+			if errors.Is(err, catalog.ErrStop) {
+				return nil
+			}
+			return err
+		}
+	}
+	return t.groupError("group record keys", rows.Err())
+}
+
+func (t *ptx) InstallGroupKeyFilter(expected catalog.GroupState, head, bitmap []byte) error {
+	if !t.writable {
+		return catalog.ErrReadOnly
+	}
+	if len(head) == 0 || len(head) > 4096 || len(bitmap) == 0 || len(bitmap) > 1<<20 {
+		return errors.New("invalid bounded group filter")
+	}
+	current, found, err := t.GroupState(expected.ID)
+	if err != nil {
+		return err
+	}
+	if !found || current.Retired || current.Slot != expected.Slot || current.Generation != expected.Generation || current.KeyRevision != expected.KeyRevision {
+		return catalog.ErrGroupChanged
+	}
+	if err := t.PutGroup(expected.ID, catalog.RecordKeyFilterBucket, []byte("bitmap"), bitmap); err != nil {
+		return err
+	}
+	tag, err := t.tx.Exec(t.ctx, "UPDATE "+t.b.quoted+".catalog_groups SET key_filter_head=$5 WHERE group_id=$1 AND slot=$2 AND generation=$3 AND key_revision=$4 AND NOT retired", expected.ID, expected.Slot, int64(expected.Generation), int64(expected.KeyRevision), head)
+	if err != nil {
+		return t.failed("group filter publish", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return catalog.ErrGroupChanged
+	}
+	t.groupWork.Writes++
+	t.groupSnapshotLoaded = false
+	return nil
+}
+
+func (t *ptx) GetGroupedSubset(bucket string, keys [][]byte, ids []string) (map[string]catalog.GroupValue, error) {
+	out := map[string]catalog.GroupValue{}
+	if len(keys) == 0 || len(ids) == 0 {
+		return out, nil
+	}
+	groups, err := t.Groups(false)
+	if err != nil {
+		return nil, err
+	}
+	want := map[string]bool{}
+	for _, id := range ids {
+		want[id] = true
+	}
+	var slots []int32
+	for _, group := range groups {
+		if want[group.ID] && slices.Contains(group.Buckets, bucket) {
+			slots = append(slots, int32(group.Slot))
+		}
+	}
+	if len(slots) == 0 {
+		return out, nil
+	}
+	t.groupWork.Reads++
+	rows, err := t.tx.Query(t.ctx, t.groupedLookupSQL(slots), bucket, keys, slots)
+	if err != nil {
+		return nil, t.failed("group candidate lookup", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var group string
+		var key, value []byte
+		if err := rows.Scan(&group, &key, &value); err != nil {
+			return nil, t.failed("group candidate lookup", err)
+		}
+		if _, duplicate := out[string(key)]; duplicate {
+			return nil, catalog.ErrDuplicateGroupedKey
+		}
+		if value == nil {
+			value = []byte{}
+		}
+		out[string(key)] = catalog.GroupValue{Group: group, Value: value}
+	}
+	return out, t.groupError("group candidate lookup", rows.Err())
+}
