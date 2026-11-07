@@ -171,7 +171,7 @@ func TestQ01Generator(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := &gen{cfg: cfg, led: led, client: &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{MaxIdleConnsPerHost: 256}}}
-	if cfg.Load.SensorPerSecond > 0 {
+	if cfg.Load.SensorPerSecond > 0 || len(cfg.Outboxes) != 0 {
 		t.Cleanup(func() {
 			for _, sp := range g.outboxes {
 				if sp != nil {
@@ -299,14 +299,23 @@ func (g *gen) run(stop <-chan struct{}) <-chan struct{} {
 			cancelDelivery()
 		}
 	}()
-	for p := 0; p < producers && per > 0; p++ {
+	for p := range producers {
+		if per <= 0 && g.outboxes[p] == nil {
+			continue
+		}
 		if g.outboxes[p] == nil {
 			g.fail(fmt.Errorf("producer%d has no durable outbox", p))
 			break
 		}
 		captureDone := make(chan struct{})
-		wg.Add(2)
-		go func(p int) { defer wg.Done(); defer close(captureDone); g.captureDurable(p, per, stop) }(p)
+		if per > 0 {
+			wg.Add(1)
+			go func(p int) { defer wg.Done(); defer close(captureDone); g.captureDurable(p, per, stop) }(p)
+		} else {
+			// Recovery still delivers captured work when new offering is off.
+			close(captureDone)
+		}
+		wg.Add(1)
 		go func(p int) { defer wg.Done(); g.deliverDurable(deliveryCtx, p, captureDone) }(p)
 	}
 	if rate := g.cfg.Load.HTTPPerSecond; rate > 0 {
