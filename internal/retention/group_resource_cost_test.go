@@ -82,9 +82,9 @@ func TestNativeArchiveResourceLifecycleCostGate(t *testing.T) {
 		t.Skip("explicit archive resource lifecycle cost gate")
 	}
 	type result struct {
-		Members                                                                                                              int
-		Admission, Archive, LegacyRetirement, Preparation, Replacement, Retirement, NativePhysical, RemotePhysical, Metadata resourcePhaseCost
-		ObjectBytes, MemberMetadataBytes                                                                                     int
+		Members                                                                                                                                  int
+		Admission, Archive, LegacyRetirement, Preparation, Replacement, Retirement, NativePhysical, RemotePhysical, HistoryPreparation, Metadata resourcePhaseCost
+		ObjectBytes, MemberMetadataBytes                                                                                                         int
 	}
 	var results []result
 	for _, n := range []int{100, 1000} {
@@ -212,6 +212,37 @@ func TestNativeArchiveResourceLifecycleCostGate(t *testing.T) {
 		if _, err := e.reader.Head(ctx, copy.ObjectKey, copy.VersionID); err != nil {
 			t.Fatal("protected version lost", err)
 		}
+		// Journal closure and its post-publication anchor are separate commits.
+		// Establish them before advancing the history clock; otherwise a late
+		// first maintenance pass only starts the journal's horizon.
+		e.advance(11 * time.Second)
+		r.HistoryPreparation = measureResourcePhase(t, e.st, func() error {
+			// Existing legacy accounting must finish its bounded startup
+			// phases before grouped publication anchors can be finalized.
+			for range 8 {
+				resourceStep(t, e)
+				ready := true
+				if err := e.st.View(func(tx *store.Tx) error {
+					return tx.ForEach("journal_groups", "", "", func(_ string, raw []byte) error {
+						var g struct {
+							Closed   bool       `json:"closed"`
+							SealedAt *time.Time `json:"sealed_at"`
+						}
+						if err := json.Unmarshal(raw, &g); err != nil {
+							return err
+						}
+						ready = ready && g.Closed && g.SealedAt != nil
+						return nil
+					})
+				}); err != nil {
+					return err
+				}
+				if ready {
+					return nil
+				}
+			}
+			return fmt.Errorf("journal publication anchors did not settle")
+		})
 		e.advance(11 * time.Minute)
 		r.Metadata = measureResourcePhase(t, e.st, func() error {
 			for range 6 {
@@ -235,6 +266,14 @@ func TestNativeArchiveResourceLifecycleCostGate(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
+		if r.Metadata.Native.Drops == 0 {
+			_ = e.st.View(func(tx *store.Tx) error {
+				h, f := tx.Head()
+				t.Log("history diagnostic", e.now(), h, f)
+				return tx.ForEach("journal_groups", "", "", func(k string, v []byte) error { t.Log(k, string(v)); return nil })
+			})
+			t.Fatal("history phase did not physically collect any journal unit", r.Metadata)
+		}
 		if err := e.st.EvictLocal(ids[0], func(*store.Tx) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
@@ -257,6 +296,7 @@ func TestNativeArchiveResourceLifecycleCostGate(t *testing.T) {
 		{"native physical", func(r result) resourcePhaseCost { return r.NativePhysical }},
 		{"remote physical", func(r result) resourcePhaseCost { return r.RemotePhysical }},
 		{"resource and journal history", func(r result) resourcePhaseCost { return r.Metadata }},
+		{"journal publication anchor", func(r result) resourcePhaseCost { return r.HistoryPreparation }},
 	} {
 		a, b := stage.pick(results[0]), stage.pick(results[1])
 		if a.Reads != b.Reads || a.Keys != b.Keys || a.Commits != b.Commits || a.Native.Reads != b.Native.Reads || a.Native.Writes != b.Native.Writes {
