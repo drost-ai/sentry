@@ -212,7 +212,9 @@ func (t *Tx) retireEvidenceGroup(id string, rawPeriod, derivedPeriod int64, auth
 				}
 				if floor < src.Last {
 					out.Deferred = "unsettled_source"
-					break
+					if err := t.waitForGroupSettlement(g, src); err != nil {
+						return out, err
+					}
 				}
 			}
 			if out.Deferred == "" {
@@ -229,6 +231,9 @@ func (t *Tx) retireEvidenceGroup(id string, rawPeriod, derivedPeriod int64, auth
 					return out, err
 				}
 				if err := t.retireGroupSegmentMetadata(g); err != nil {
+					return out, err
+				}
+				if err := t.clearGroupSettlementWaiters(g); err != nil {
 					return out, err
 				}
 				g.DerivedRetiredAt = &now
@@ -380,6 +385,9 @@ func (t *Tx) RetireGroupHistory(id string, authorize func(*Tx) error) (bool, err
 	_, floor := t.Head()
 	if floor < g.LastEvent || t.s.clock().Before(g.DerivedRetiredAt.Add(time.Duration(c.HistorySeconds)*time.Second)) {
 		return false, nil
+	}
+	if err := t.clearGroupSettlementWaiters(g); err != nil {
+		return false, err
 	}
 	if g.DueKey != "" {
 		if err := t.Delete(evidenceGroupDue, g.DueKey); err != nil {

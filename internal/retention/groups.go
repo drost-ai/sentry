@@ -48,6 +48,9 @@ func (s *Service) GroupStep(ctx context.Context, lease work.Lease, _ string) (st
 		if err := lease.Check(tx); err != nil {
 			return err
 		}
+		if err := tx.DrainGroupSettlementWakes(32, lease.Check); err != nil {
+			return err
+		}
 		if err := s.resourceHistoryStep(tx, 32); err != nil {
 			return err
 		}

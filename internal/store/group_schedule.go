@@ -132,6 +132,19 @@ func (t *Tx) NextGroupAttempt(id string, pol *contract.RetentionPolicy, now time
 				// second while its archive work is still being produced.
 				at = now.Add(30 * time.Second)
 			}
+
+			if g.RawRetiredAt != nil && !due.After(now) {
+				for _, source := range g.Sources {
+					floor, err := t.ReplayFloor(source.Identity)
+					if err != nil {
+						return err
+					}
+					if floor < source.Last {
+						at = now.Add(30 * time.Second)
+						break
+					}
+				}
+			}
 			if due.After(at) {
 				at = due
 			}

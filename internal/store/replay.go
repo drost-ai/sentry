@@ -228,6 +228,12 @@ func (s *Store) Settle(b ProducerBinding, req contract.ProducerSettlement) (cont
 		if err := tx.Put(bucketEpochs, key, e); err != nil {
 			return err
 		}
+		if s.groupRetention != nil {
+			source := contract.EvidenceIdentity{Installation: s.inst, Target: b.Target, Producer: b.Producer, Epoch: req.Epoch}
+			if err := tx.Put(groupSettlementWake, sourceBoundsKey(source), source); err != nil {
+				return err
+			}
+		}
 		if err := tx.Audit(contract.AuditEntry{Principal: b.Principal, Operation: "producer.settlement", Target: b.Target, Subject: req.Epoch, Outcome: "allowed",
 			Reason: fmt.Sprintf("settled through %d (revision %d): %d committed, %d declared absent", req.SettledThrough, revision, committed, absent)}); err != nil {
 			return err
