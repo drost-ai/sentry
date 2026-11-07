@@ -12,6 +12,7 @@ import (
 // samples so a consumer cannot mistake their timing skew for lost metadata.
 // No evidence rows are scanned and this observer pins no journal history.
 type maintenancePoint struct {
+	Resources               *cgroupResources             `json:"cgroup_resources,omitempty"`
 	Phase                   string                       `json:"phase"`
 	At                      time.Time                    `json:"at"`
 	RetentionBefore         retention.Stats              `json:"retention_before"`
@@ -76,6 +77,13 @@ func (b *bench) maintenancePoint() (point maintenancePoint, err error) {
 		}
 	}
 	point.DatabaseBytes, err = b.dbSize()
+	if err == nil && b.cfg.CgroupDiagnostics {
+		var resources cgroupResources
+		resources, err = readCgroupResources("/sys/fs/cgroup")
+		if err == nil {
+			point.Resources = &resources
+		}
+	}
 	point.ReadTime = time.Since(point.At)
 	return
 }

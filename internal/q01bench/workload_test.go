@@ -1805,6 +1805,8 @@ func writerQueryClass(q string) string {
 		default:
 			return "group.other"
 		}
+	case strings.Contains(q, ".catalog_group_allocation"):
+		return "group.capacity"
 	case strings.Contains(q, ".catalog_groups"):
 		return "group.registry"
 	case strings.Contains(q, ".catalog_entries"):

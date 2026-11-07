@@ -76,6 +76,7 @@ type phases struct {
 //	SENTRY_Q01_POST_READ   the bound in seconds on reading the journal
 //	                       back after the drain (default 300)
 type config struct {
+	CgroupDiagnostics  bool          `json:"cgroup_diagnostics"`
 	AgedProfile        string        `json:"aged_profile,omitempty"`
 	RetentionSeconds   int64         `json:"retention_seconds"`
 	GroupBucketSeconds int64         `json:"group_bucket_seconds"`
@@ -239,6 +240,17 @@ func loadConfig() (config, error) {
 			return c, fmt.Errorf("SENTRY_Q01_TIMELINE_SECONDS requires metadata and an interval within1–60 seconds")
 		}
 		c.Timeline = time.Duration(n) * time.Second
+	}
+
+	switch os.Getenv("SENTRY_Q01_CGROUP_DIAG") {
+	case "", "0":
+	case "1":
+		if c.Timeline <= 0 {
+			return c, fmt.Errorf("cgroup diagnostics requires a maintenance timeline")
+		}
+		c.CgroupDiagnostics = true
+	default:
+		return c, fmt.Errorf("SENTRY_Q01_CGROUP_DIAG must be0or1")
 	}
 	if c.GroupRetention && (!c.Metadata || c.ArchiveMode != "none" && !c.IndexedArchiveWork) {
 		return c, fmt.Errorf("grouped fixture requires metadata and indexed archive work when archival is enabled")
