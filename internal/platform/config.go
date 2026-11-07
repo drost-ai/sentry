@@ -89,6 +89,8 @@ type Config struct {
 	// Clock replaces the wall clock of the catalog (tests only; never read
 	// from configuration files).
 	Clock func() time.Time `json:"-"`
+	// StoreFaults supplies in-process qualification hooks, never configuration input.
+	StoreFaults *store.Faults `json:"-"`
 
 	dir string
 }

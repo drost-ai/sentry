@@ -1481,7 +1481,7 @@
     {
       "file": "internal/store/group_catalog.go",
       "function": "*Store.PhysicalGroupDrop",
-      "line": 312,
+      "line": 317,
       "receiver": "s.db",
       "method": "Update",
       "domain": "native_group_physical_dispatch",
@@ -1553,7 +1553,7 @@
     {
       "file": "internal/store/store.go",
       "function": "*Store.initMeta",
-      "line": 357,
+      "line": 358,
       "receiver": "s",
       "method": "update",
       "domain": "transaction_dispatch",
@@ -1562,7 +1562,7 @@
     {
       "file": "internal/store/store.go",
       "function": "*Store.claimBlobDir",
-      "line": 634,
+      "line": 635,
       "receiver": "s",
       "method": "update",
       "domain": "transaction_dispatch",
@@ -1571,7 +1571,7 @@
     {
       "file": "internal/store/store.go",
       "function": "*Store.Update",
-      "line": 717,
+      "line": 718,
       "receiver": "s",
       "method": "UpdateLane",
       "domain": "transaction_dispatch",
@@ -1580,7 +1580,7 @@
     {
       "file": "internal/store/store.go",
       "function": "*Store.UpdateLane",
-      "line": 735,
+      "line": 736,
       "receiver": "s",
       "method": "updateLane",
       "domain": "transaction_dispatch",
@@ -1589,7 +1589,7 @@
     {
       "file": "internal/store/store.go",
       "function": "*Store.UpdateCost",
-      "line": 752,
+      "line": 753,
       "receiver": "s",
       "method": "UpdateCostLane",
       "domain": "transaction_dispatch",
@@ -1598,7 +1598,7 @@
     {
       "file": "internal/store/store.go",
       "function": "*Store.UpdateCostLane",
-      "line": 768,
+      "line": 769,
       "receiver": "s",
       "method": "updateLane",
       "domain": "transaction_dispatch",
@@ -1607,7 +1607,7 @@
     {
       "file": "internal/store/store.go",
       "function": "*Store.update",
-      "line": 772,
+      "line": 773,
       "receiver": "s",
       "method": "updateCost",
       "domain": "transaction_dispatch",
@@ -1616,7 +1616,7 @@
     {
       "file": "internal/store/store.go",
       "function": "*Store.updateCost",
-      "line": 781,
+      "line": 782,
       "receiver": "s",
       "method": "updateAs",
       "domain": "transaction_dispatch",
@@ -1625,7 +1625,7 @@
     {
       "file": "internal/store/store.go",
       "function": "*Store.updateClass",
-      "line": 787,
+      "line": 788,
       "receiver": "s",
       "method": "updateAs",
       "domain": "transaction_dispatch",
@@ -1634,7 +1634,7 @@
     {
       "file": "internal/store/store.go",
       "function": "*Store.updateAs",
-      "line": 795,
+      "line": 796,
       "receiver": "s",
       "method": "updateLane",
       "domain": "transaction_dispatch",
@@ -1643,7 +1643,7 @@
     {
       "file": "internal/store/store.go",
       "function": "*Store.updateLane",
-      "line": 834,
+      "line": 835,
       "receiver": "s.db",
       "method": "Update",
       "domain": "transaction_dispatch",
@@ -1652,7 +1652,7 @@
     {
       "file": "internal/store/store.go",
       "function": "*Store.updateLane",
-      "line": 836,
+      "line": 837,
       "receiver": "s.db",
       "method": "Update",
       "domain": "transaction_dispatch",

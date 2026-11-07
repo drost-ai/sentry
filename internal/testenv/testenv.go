@@ -66,6 +66,7 @@ func (b *SyncBuffer) String() string {
 
 // Options customize the environment.
 type Options struct {
+	StoreFaults       *store.Faults
 	GroupRetention    *store.GroupRetention
 	SharedPayloads    bool
 	FailurePolicy     string
@@ -215,7 +216,7 @@ func Start(t testing.TB, opts Options) *Env {
 	e.PlatformCfg = &platform.Config{GroupRetention: opts.GroupRetention, ExperimentalSharedPayloads: opts.SharedPayloads || os.Getenv("SENTRY_TEST_SHARED_PAYLOADS") == "1",
 		Format: platform.ConfigFormat, Installation: Installation, StateDir: "platform-state", KeyFile: "secrets/platform.key",
 		Listen: "127.0.0.1:0", AdminTokenDigestFile: "secrets/admin.token.sha256", ProbeKeyFile: "secrets/probe.key",
-		JournalRetention: opts.JournalRetention, Metadata: opts.Metadata, ProbeCAFile: opts.ProbeCAFile, Clock: opts.PlatformClock,
+		JournalRetention: opts.JournalRetention, Metadata: opts.Metadata, ProbeCAFile: opts.ProbeCAFile, Clock: opts.PlatformClock, StoreFaults: opts.StoreFaults,
 	}
 	if opts.EmergencyKey {
 		if _, err := seal.GenerateKeyFile(filepath.Join(secrets, "emergency.key"), "emergency.key"); err != nil {

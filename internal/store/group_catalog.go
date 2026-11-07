@@ -298,6 +298,11 @@ func (s *Store) PhysicalGroupDrop(ctx context.Context, id string, authorize func
 		return err
 	}
 	defer finish()
+	if s.faults != nil && s.faults.BeforeGroupPhysical != nil {
+		if err := s.faults.BeforeGroupPhysical(id); err != nil {
+			return err
+		}
+	}
 	wait := time.Now()
 	release, err := s.payloads.collect(ctx)
 	if err != nil {
