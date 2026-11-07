@@ -195,6 +195,18 @@ type bench struct {
 // platform defaults are unchanged. The effective mode is recorded in snapshots.
 var benchmarkWriterLanes string
 var benchmarkIngestPriority string
+var benchmarkArchiveMaxRecords string
+
+func archivePublicationBound(value string, grouped bool) (int, error) {
+	if value == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(value)
+	if err != nil || n < 1 || n > 4096 || !grouped {
+		return 0, fmt.Errorf("benchmark archive record bound requires grouped retention and1..4096 records")
+	}
+	return n, nil
+}
 
 func newBench(t *testing.T, out string, cfg config) *bench {
 	diag := os.Getenv("SENTRY_Q01_DIAG") != "0"
@@ -203,8 +215,12 @@ func newBench(t *testing.T, out string, cfg config) *bench {
 	acks := &ackObserver{}
 	opts := testenv.Options{SharedPayloads: cfg.SharedPayloads, Archive: cfg.ArchiveMode, PlatformTransport: ackTransport{base: &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 8, IdleConnTimeout: 90 * time.Second, ResponseHeaderTimeout: 60 * time.Second}, observer: acks}}
 	opts.ArchiveTune = func(a *platform.ArchiveConfig) { a.ExperimentalIndexedWork = cfg.IndexedArchiveWork }
+	archiveBound, err := archivePublicationBound(benchmarkArchiveMaxRecords, cfg.GroupRetention)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if cfg.GroupRetention {
-		opts.GroupRetention = &store.GroupRetention{BucketSeconds: 10, RawSeconds: 60, DerivedSeconds: 60, JournalSeconds: 600, HistorySeconds: 180, Slots: 256, MaxRecords: 100000, MaxSources: 32, MaxProtectedRecords: 2048, MaxProtectedBytes: 128 << 20}
+		opts.GroupRetention = &store.GroupRetention{ArchiveMaxRecords: archiveBound, BucketSeconds: 10, RawSeconds: 60, DerivedSeconds: 60, JournalSeconds: 600, HistorySeconds: 180, Slots: 256, MaxRecords: 100000, MaxSources: 32, MaxProtectedRecords: 2048, MaxProtectedBytes: 128 << 20}
 	}
 	if cfg.Metadata {
 		metadata := retention.MetadataConfig{Journal: store.JournalLimits{RetainSeconds: 600, HardCapBytes: 1 << 30, ControlReserveBytes: 8 << 20, ConsumerLagDegradedSeconds: 2, GapAlertSeconds: 86400}}
