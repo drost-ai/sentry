@@ -858,7 +858,7 @@ func (m *Middleware) buildRecord(r *http.Request, pr peer, headers http.Header, 
 	if cl := respHeaders.Get("Content-Length"); cl != "" {
 		fmt.Sscan(cl, &respBody.Declared)
 	}
-	if resp.received == 0 {
+	if respBody.Received == 0 {
 		respBody.Termination = contract.TermNoBody
 	}
 	st.mu.Lock()
