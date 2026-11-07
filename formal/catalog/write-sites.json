@@ -464,7 +464,7 @@
     {
       "file": "internal/archive/indexed.go",
       "function": "*Archiver.sealIndexedDue",
-      "line": 160,
+      "line": 151,
       "receiver": "a.st",
       "method": "Update",
       "domain": "maintenance_and_external_custody",
@@ -473,7 +473,7 @@
     {
       "file": "internal/archive/indexed.go",
       "function": "*Archiver.reconcileIndexed",
-      "line": 366,
+      "line": 338,
       "receiver": "a.st",
       "method": "Update",
       "domain": "maintenance_and_external_custody",

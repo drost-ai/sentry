@@ -23,7 +23,7 @@ Short ingest-4 met its fresh ingestion latency gates. Mixed screens 1–8 failed
 
 The sequential writer comparison at `5f597f0` kept the single-writer default: three lanes worsened actual HTTP p95 to 2.33 s and expiry to 280/s, with increased retries. The one-writer arm kept pace at 867/s but HTTP p95 remained 593 ms. All offers were accounted for in both arms.
 
-Seeded-debt tests at the same source reached 1,104/s with diagnostics and 1,095/s without them: 27–28% above incoming volume, with debt draining. They fail combined latency: HTTP p95 is 1.30–1.35 s and escalation 2.70–3.40 s. This is short reserve evidence, not sustained/aged acceptance. Archive assignment has since been bounded to one segment's record budget per transaction, preserving class visibility, continuations and total assignment progress; complete default/PostgreSQL archive race suites and a bound-removal negative control pass. Its throughput comparison remains outstanding.
+Seeded-debt tests at the same source reached 1,104/s with diagnostics and 1,095/s without them: 27–28% above incoming volume, with debt draining. They fail combined latency: HTTP p95 is 1.30–1.35 s and escalation 2.70–3.40 s. This is short reserve evidence, not sustained/aged acceptance. A bounded assignment split passed correctness tests but failed its controlled throughput comparison: expiry fell to 611/s and actual HTTP p95 rose to 2.76 s, against the control's 1,105/s and 1.49 s. The split is removed from the production path; source, tests, profiles and failures remain recorded. Short expiry reserve has now repeated across three controls, but the combined latency gate remains unmet.
 
 ## Required remaining work
 
