@@ -907,6 +907,13 @@ func (s *Store) viewContext(ctx context.Context, fn func(*Tx) error) error {
 		return err
 	}
 	defer release()
+	return s.viewSnapshot(ctx, fn)
+}
+
+// viewSnapshot requires the caller to hold the payload reader scope. Keeping
+// its acquisition separate lets an archive reader retain that scope after its
+// catalog snapshot has closed, without recursively entering the admission gate.
+func (s *Store) viewSnapshot(ctx context.Context, fn func(*Tx) error) error {
 	s.views.Add(1)
 	return s.db.View(ctx, func(btx catalog.Tx) error {
 		if err := ctx.Err(); err != nil {

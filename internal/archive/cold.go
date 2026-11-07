@@ -35,11 +35,12 @@ import (
 // payload key, like the key cache, and the entries' plaintext digests):
 // at most coldCacheEntries for coldCacheTTL, in memory only.
 type Cold struct {
-	st      *store.Store
-	reader  objstore.Store
-	keys    keys.Provider
-	locate  func(evidenceID string) (Location, error)
-	missing func(evidenceID string)
+	st       *store.Store
+	reader   objstore.Store
+	keys     keys.Provider
+	locate   func(evidenceID string) (Location, error)
+	locateTx func(*store.Tx, string) (Location, error)
+	missing  func(evidenceID string)
 
 	mu   sync.Mutex
 	open map[string]openSegment
@@ -69,7 +70,7 @@ const (
 // archive's reader role.
 func NewCold(st *store.Store, reader objstore.Store, kp keys.Provider) *Cold {
 	c := &Cold{st: st, reader: reader, keys: kp, open: map[string]openSegment{}}
-	c.locate, c.missing = c.locateCustody, c.queueReconcile
+	c.locateTx, c.missing = c.locateCustodyTx, c.queueReconcile
 	return c
 }
 
@@ -100,28 +101,45 @@ func (c *Cold) Envelope(ctx context.Context, evidenceID string) ([]byte, error) 
 // OpenPart streams one archived entry of a record ("envelope" or a body
 // part), verified as it is read.
 func (c *Cold) OpenPart(ctx context.Context, evidenceID, part string) (io.ReadCloser, error) {
-	seg, err := c.locate(evidenceID)
+	var seg Location
+	var err error
+	release := func() {}
+	if c.locateTx != nil {
+		release, err = c.st.ViewArchivePayload(ctx, func(tx *store.Tx) error {
+			var err error
+			seg, err = c.locateTx(tx, evidenceID)
+			return err
+		})
+	} else {
+		seg, err = c.locate(evidenceID)
+	}
 	if err != nil {
 		return nil, err
 	}
+	// Reconciliation may open a Store transaction. Release first on failures,
+	// or it could wait behind a collector that is waiting for this reader.
+	fail := func(err error) (io.ReadCloser, error) {
+		release()
+		return nil, c.classify(evidenceID, err)
+	}
 	s, err := c.segment(ctx, seg)
 	if err != nil {
-		return nil, c.classify(evidenceID, err)
+		return fail(err)
 	}
 	e, ok := s.Find(evidenceID, part)
 	if !ok {
-		return nil, fmt.Errorf("%w: archived segment %s has no entry %s/%s", store.ErrIntegrity, seg.SegmentID, evidenceID, part)
+		return fail(fmt.Errorf("%w: archived segment %s has no entry %s/%s", store.ErrIntegrity, seg.SegmentID, evidenceID, part))
 	}
 	body, err := c.reader.GetRange(ctx, seg.ObjectKey, seg.VersionID, e.Offset, e.Length)
 	if err != nil {
-		return nil, c.classify(evidenceID, &segment.ReadError{Err: err})
+		return fail(&segment.ReadError{Err: err})
 	}
 	r, err := s.OpenEntryStream(e, body)
 	if err != nil {
 		body.Close()
-		return nil, c.classify(evidenceID, err)
+		return fail(err)
 	}
-	return &coldEntry{c: c, evidenceID: evidenceID, r: r, body: body}, nil
+	return &coldEntry{c: c, evidenceID: evidenceID, r: r, body: body, release: release}, nil
 }
 
 type coldEntry struct {
@@ -129,23 +147,50 @@ type coldEntry struct {
 	evidenceID string
 	r          *segment.EntryReader
 	body       io.ReadCloser
+	release    func()
+	terminal   error
 }
 
 func (e *coldEntry) Read(p []byte) (int, error) {
+	if e.terminal != nil {
+		return 0, e.terminal
+	}
 	n, err := e.r.Read(p)
+	if err != nil {
+		e.terminal = err
+		e.release()
+	}
 	if err != nil && err != io.EOF {
 		err = e.c.classify(e.evidenceID, err)
+		e.terminal = err
 	}
 	return n, err
 }
 
-func (e *coldEntry) Close() error { return e.body.Close() }
+func (e *coldEntry) Close() error {
+	err := e.body.Close()
+	if e.terminal == nil {
+		e.terminal = io.ErrClosedPipe
+	}
+	e.release()
+	return err
+}
 
 // locateCustody finds the committed segment row holding a record's exact
 // archived version.
-func (c *Cold) locateCustody(evidenceID string) (Location, error) {
+func (c *Cold) locateCustodyTx(tx *store.Tx, evidenceID string) (Location, error) {
 	var seg *Segment
-	err := c.st.View(func(tx *store.Tx) error {
+	err := func() error {
+		facts, err := tx.RecordFacts(evidenceID)
+		if err != nil {
+			return err
+		}
+		if !facts.Found {
+			return fmt.Errorf("%w: no retained routine record", store.ErrCopyMissing)
+		}
+		if facts.Tombstone != nil {
+			return store.ErrExpired
+		}
 		cu, err := GetCustody(tx, evidenceID)
 		if err != nil {
 			return err
@@ -161,7 +206,7 @@ func (c *Cold) locateCustody(evidenceID string) (Location, error) {
 			return fmt.Errorf("%w: the committed segment row is missing", store.ErrCopyMissing)
 		}
 		return nil
-	})
+	}()
 	if err != nil {
 		return Location{}, err
 	}
