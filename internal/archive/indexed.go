@@ -145,7 +145,16 @@ func deferIndexed(cursor *indexedCursor, key string) {
 // an insertion into a scanned range cannot be skipped across a successful
 // SERIALIZABLE cursor commit. Wakeups and process-local callbacks are only hints.
 func (a *Archiver) sealIndexedDue(ctx context.Context, lease work.Lease) error {
-	for page := 0; page < 4; page++ {
+	// Preserve a turn's assignment capacity, splitting it across commits.
+	// Full discovery pages still see interleaved classes, so a young class
+	// cannot hide another class's newly full segment. Re-scans are bounded
+	// separately and included in the measured cost of this split.
+	scanLimit := max(indexedScanLimit, 4*a.cfg.SegmentMaxRecords)
+	pages := 4 * ((scanLimit + a.cfg.SegmentMaxRecords - 1) / a.cfg.SegmentMaxRecords)
+	for page := 0; page < pages; page++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		var segments []string
 		more := false
 		err := a.st.Update(func(tx *store.Tx) error {
@@ -195,7 +204,7 @@ func (a *Archiver) sealIndexedDue(ctx context.Context, lease work.Lease) error {
 			n := 0
 			var keys, ids []string
 			if err := tx.ForEach(bucketPending, "", start, func(k string, v []byte) error {
-				if n == max(indexedScanLimit, 4*a.cfg.SegmentMaxRecords) {
+				if n == scanLimit {
 					more = true
 					return store.ErrStop
 				}
@@ -250,6 +259,8 @@ func (a *Archiver) sealIndexedDue(ctx context.Context, lease work.Lease) error {
 				order = append(order, k)
 			}
 			sort.Strings(order)
+			assigned := 0
+			resume := ""
 			for _, k := range order {
 				items := groups[k]
 				for len(items) > 0 {
@@ -274,6 +285,16 @@ func (a *Archiver) sealIndexedDue(ctx context.Context, lease work.Lease) error {
 						deferIndexed(&cursor, items[0].PendingKey)
 						break
 					}
+					if assigned+count > a.cfg.SegmentMaxRecords {
+						// Do not partially assign a segment or advance past
+						// mature work left for the next transaction. A time
+						// prefix starts before all records sharing that time.
+						before := items[0].PendingKey[:17]
+						if resume == "" || before < resume {
+							resume = before
+						}
+						break
+					}
 					id := contract.NewID("sg")
 					seg := Segment{ID: id, Target: items[0].Target, Class: items[0].Class, State: StateBuilding, ObjectKey: "seg/" + id + ".dsa", ManifestKey: "manifests/" + id + ".json", CreatedAt: now}
 					for _, c := range items[:count] {
@@ -296,10 +317,17 @@ func (a *Archiver) sealIndexedDue(ctx context.Context, lease work.Lease) error {
 						return err
 					}
 					segments = append(segments, id)
+					assigned += count
 					items = items[count:]
 				}
 			}
 			cursor.After = last
+			if resume != "" {
+				if cursor.After == "" || resume < cursor.After {
+					cursor.After = resume
+				}
+				more = true
+			}
 			return tx.Put(bucketMeta, indexedCursorKey, cursor)
 		})
 		if err != nil {

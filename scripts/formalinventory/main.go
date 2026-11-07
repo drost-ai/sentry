@@ -29,6 +29,8 @@ type site struct {
 
 func classify(path, method, function string) (string, string) {
 	switch {
+	case path == "internal/archive/copy_recovery.go" && function == "RetryProtectedCopy":
+		return "exclusive_protected_copy_budget_recovery", "exclusive_startup_or_offline"
 	case path == "internal/features/lifecycle.go" && function == "InitializeHandleActions":
 		return "exclusive_lifecycle", "exclusive_startup_or_offline"
 	case path == "internal/features/lifecycle.go":
