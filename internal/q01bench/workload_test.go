@@ -197,6 +197,7 @@ var benchmarkIngestPriority string
 var benchmarkArchiveMaxRecords string
 var benchmarkArchivePlacements string
 var benchmarkInlineCommit string
+var benchmarkGroupKeyRouting string
 
 func archivePublicationBound(value string, grouped bool) (int, error) {
 	if value == "" {
@@ -234,8 +235,17 @@ func newBench(t *testing.T, out string, cfg config) *bench {
 	if benchmarkInlineCommit != "" && benchmarkInlineCommit != "0" && benchmarkInlineCommit != "1" {
 		t.Fatal("inline composition must be0or1")
 	}
-	if benchmarkArchivePlacements == "1" || benchmarkInlineCommit == "1" {
+	if benchmarkGroupKeyRouting != "" && benchmarkGroupKeyRouting != "0" && benchmarkGroupKeyRouting != "1" {
+		t.Fatal("benchmarkGroupKeyRouting must be0or1")
+	}
+	if benchmarkArchivePlacements == "1" || benchmarkInlineCommit == "1" || benchmarkGroupKeyRouting == "1" {
 		opts.SetupPlatform = func(p *platform.Platform) {
+			if benchmarkGroupKeyRouting == "1" {
+				if err := p.Store.EnableGroupKeyRouting(); err != nil {
+					t.Fatal(err)
+				}
+			}
+
 			if benchmarkArchivePlacements == "1" {
 				if p.Archive == nil {
 					t.Fatal("archive placements require archive")
@@ -710,6 +720,7 @@ func (b *bench) run(cs caseSpec) {
 	ph := map[string]time.Time{"setup": time.Now()}
 	res := map[string]any{"case": cs, "config": b.cfg, "diagnostics": b.diag, "profiled": b.profile, "catalog": b.env.Store().Catalog()}
 	res["inline_commit_experiment"] = benchmarkInlineCommit == "1"
+	res["group_key_routing_enabled"] = b.env.Store().GroupKeyRoutingEnabled()
 	abort := func(guard string) {
 		b.stopLoad(b.cfg.Phases.Drain)
 		res["guard"], res["phase_starts"] = guard, ph
@@ -1103,6 +1114,7 @@ func (b *bench) run(cs caseSpec) {
 			t.Errorf("incomplete namespace audit: %v", auditErr)
 		}
 	}
+	res["group_key_routing"] = b.env.Store().GroupKeyRoutingStatistics()
 	write(t, filepath.Join(dir, "summary.json"), res)
 	write(t, filepath.Join(dir, "writer.json"), map[string]any{"snapshot": snap, "phase_nesting": writerdiag.PhaseNesting})
 	if err := os.WriteFile(filepath.Join(dir, "report.txt"), []byte(reportText(cs, w, tallies, acc, res, writerSamples)), 0o600); err != nil {

@@ -17,6 +17,13 @@ func (s *Service) RunGroups(ctx context.Context) {
 	if s.st.GroupRetention() == nil {
 		return
 	}
+	filterDone := make(chan struct{})
+	if s.st.GroupKeyRoutingEnabled() {
+		go func() { defer close(filterDone); s.RunGroupKeyFilters(ctx) }()
+	} else {
+		close(filterDone)
+	}
+	defer func() { <-filterDone }()
 	owner := "group-retention/" + contract.NewID("wk")
 	lastLog := time.Time{}
 	timer := time.NewTimer(0)
