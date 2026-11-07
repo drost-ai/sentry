@@ -9,7 +9,12 @@ import (
 	"time"
 )
 
-var errPayloadScopeBusy = errors.New("payload storage scope is busy")
+// ErrPayloadScopeBusy means physical collection was not admitted because a
+// reader, backup or another collector still owns the scope. No physical effect
+// was started; lifecycle workers may continue independent candidates and retry.
+var ErrPayloadScopeBusy = errors.New("payload storage scope is busy")
+
+var errPayloadScopeBusy = ErrPayloadScopeBusy
 
 // ViewArchivePayload resolves a remote archive payload in one catalog snapshot
 // and pins remote collection until release. Native collection needs only the

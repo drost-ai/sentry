@@ -2,6 +2,8 @@ package retention
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/store"
 	"github.com/drost-ai/sentry/internal/work"
@@ -63,9 +65,19 @@ func (s *Service) GroupStep(ctx context.Context, lease work.Lease, _ string) (st
 	if err != nil {
 		return "", err
 	}
+	// Collection contention is local to an effect, not evidence that the
+	// worker lost ownership or that another candidate is unsafe. Preserve the
+	// pending object and report contention after attempting independent work.
+	var deferred error
 	for _, id := range journal {
-		if err := s.st.CollectJournalGroup(ctx, id, lease.Check); err != nil {
+		if err := ctx.Err(); err != nil {
 			return "", err
+		}
+		if err := s.st.CollectJournalGroup(ctx, id, lease.Check); err != nil {
+			if !errors.Is(err, store.ErrPayloadScopeBusy) {
+				return "", err
+			}
+			deferred = errors.Join(deferred, fmt.Errorf("journal group %s: %w", id, err))
 		}
 	}
 	for _, candidate := range candidates {
@@ -73,8 +85,13 @@ func (s *Service) GroupStep(ctx context.Context, lease work.Lease, _ string) (st
 			return "", ctx.Err()
 		}
 		if err := s.groupCandidate(ctx, lease, candidate.ID); err != nil {
-			// A failed/blocked effect remains pending. Move only the scheduling hint,
-			// under the current worker fence, so other due groups are not starved.
+			// Unknown failures, cancellation and lost ownership stop this pass.
+			// Only positively classified collection contention is retryable here.
+			if !errors.Is(err, store.ErrPayloadScopeBusy) {
+				return "", err
+			}
+			// Move only the hint under the current fence. The durable effect and
+			// every retirement/protection check remain unchanged.
 			deferErr := s.st.Update(func(tx *store.Tx) error {
 				if err := lease.Check(tx); err != nil {
 					return err
@@ -84,10 +101,10 @@ func (s *Service) GroupStep(ctx context.Context, lease work.Lease, _ string) (st
 			if deferErr != nil {
 				return "", deferErr
 			}
-			return "", err
+			deferred = errors.Join(deferred, fmt.Errorf("evidence group %s: %w", candidate.ID, err))
 		}
 	}
-	return "", nil
+	return "", deferred
 }
 func (s *Service) groupCandidate(ctx context.Context, lease work.Lease, id string) error {
 	var current *store.EvidenceGroup
