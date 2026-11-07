@@ -165,6 +165,18 @@ no silent fallback to a weaker topology.
 
 The optional `group_retention` section applies to newly admitted sensor evidence. Existing evidence and HTTP retain their established retention rules. Its presence is bound into the reviewed plan and generated platform configuration; a customer release must advertise `group_retention_v1` or planning refuses it. Omission does not disable a configuration already persisted by the platform.
 
+For a retained installation whose journal has never had a finite policy, enable
+the reviewed `metadata.journal` horizon first, start the platform so that policy
+is persisted, and then plan/apply `group_retention` as a second change. Setting
+both sections for the first time in one upgrade is insufficient: grouped
+storage is opened before the new metadata worker starts. The platform refuses
+this order with `configure legacy journal retention before enabling grouped
+mode on retained history`. This protects existing history from an implicit
+retention decision. Choose the history horizons and admission cap explicitly;
+the grouping section does not choose them for the customer. Fresh empty
+installations do not need this preparatory restart. See the
+[staged upgrade procedure](custody-operations.md#enabling-groups-on-retained-state).
+
 ```json
 {
   "group_retention": {

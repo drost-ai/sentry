@@ -165,6 +165,38 @@ Then:
 
 Details are in [recovery.md](recovery.md).
 
+## Enabling groups on retained state
+
+Existing records keep their original retention rules. Group admission does not
+migrate their retention clock or authorize deletion. On an installation with
+retained journal history and no finite journal policy, use two reviewed changes:
+
+1. Keep `group_retention` absent. Set the chosen `metadata.journal` history and
+   admission limits in the profile, review the plan, apply it and start the
+   platform. Confirm health before continuing. These are real history choices;
+   do not copy test retention periods into a customer deployment.
+2. Add the explicit `group_retention` windows and protected budgets, make a new
+   plan and apply/start it. Confirm old evidence/incident/action IDs and verify
+   the live path. Retention deletion still needs the custodian's scoped policy.
+
+Local profiles use `drostctl local plan`, `apply`, `start` and `stop`. Customer
+Compose profiles use the existing `install plan`/`prepare` upgrade procedure
+and its disclosed maintenance conditions; do not bypass it by editing generated
+configuration. Every plan is bound to its complete profile. Keep the preceding
+profile, plans, backups and state for recovery.
+
+The first stage persists the legacy journal policy before grouped storage is
+opened at the next start. Trying both settings for the first time together on
+retained history is refused; repeat with the staged sequence instead of changing
+catalog rows. No data or keys need to be removed.
+
+Consumers must handle `410 cursor_expired` once their cursor falls outside the
+chosen replay horizon and resynchronize through the public journal contract.
+An old client that always begins replay at sequence zero does not prove a
+capture defect when it receives that response. Point lookup of still-retained
+evidence, incidents and actions remains available under its own authority and
+history rules.
+
 ## Stop and recover
 
 - `drostctl local stop` stops processes or containers. It keeps evidence,
