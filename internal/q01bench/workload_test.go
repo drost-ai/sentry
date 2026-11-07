@@ -505,6 +505,9 @@ func (b *bench) guard() string {
 
 // sleepGuarded waits d, checking the guard every five seconds.
 func (b *bench) sleepGuarded(d time.Duration) string {
+	return b.sleepGuardedObserved(d, nil)
+}
+func (b *bench) sleepGuardedObserved(d time.Duration, observe func() error) string {
 	end := time.Now().Add(d)
 	var nextGuard time.Time
 	for time.Now().Before(end) {
@@ -517,7 +520,16 @@ func (b *bench) sleepGuarded(d time.Duration) string {
 		if err := b.streamAccounting(); err != nil {
 			return "streaming accounting: " + err.Error()
 		}
-		time.Sleep(min(b.accountingInterval(), time.Until(end)))
+		if observe != nil {
+			if err := observe(); err != nil {
+				return "warmup observation: " + err.Error()
+			}
+		}
+		wait := b.accountingInterval()
+		if observe != nil && b.cfg.Timeline > 0 {
+			wait = min(wait, b.cfg.Timeline)
+		}
+		time.Sleep(min(wait, time.Until(end)))
 	}
 	return ""
 }
@@ -707,9 +719,52 @@ func (b *bench) run(cs caseSpec) {
 	if cs.Load {
 		b.startLoad(dir, cs)
 	}
+
+	sqlEnabled, sqlErr := sqlProfileRequested()
+	if sqlErr != nil {
+		t.Fatal(sqlErr)
+	}
+	var warmSQL statementSnapshot
+	if sqlEnabled {
+		warmSQL = b.sqlSnapshot()
+	}
+	warmStop := make(chan struct{})
+	warmResult := make(chan map[string]any, 1)
+	go func() {
+		if !b.diag || cs.Warmup <= 0 {
+			warmResult <- nil
+			return
+		}
+		warmResult <- b.sampleWriterWindow(warmStop, 7201)
+	}()
+	stopWarm := sync.OnceValue(func() map[string]any { close(warmStop); return <-warmResult })
+	defer stopWarm()
+	var warmMaintenance []maintenancePoint
+	var nextWarm time.Time
 	ph["warmup"] = time.Now()
-	if g := b.sleepGuarded(cs.Warmup); g != "" {
-		abort(g)
+	warmGuard := b.sleepGuardedObserved(cs.Warmup, func() error {
+		if b.cfg.Timeline <= 0 || time.Now().Before(nextWarm) {
+			return nil
+		}
+		point, err := b.maintenancePoint()
+		if err != nil {
+			return err
+		}
+		point.Phase = "warmup"
+		if len(warmMaintenance) >= 7201 {
+			return fmt.Errorf("warmup timeline exceeds declared bound")
+		}
+		warmMaintenance = append(warmMaintenance, point)
+		nextWarm = point.At.Add(b.cfg.Timeline)
+		return nil
+	})
+	res["warmup_writer_samples"] = stopWarm()
+	res["warmup_maintenance_timeline"] = warmMaintenance
+	if sqlEnabled {
+		res["warmup_postgresql_statement_profile"] = statementDifference(warmSQL, b.sqlSnapshot())
+	}
+	if warmGuard != "" {
+		abort(warmGuard)
 	}
 
 	if cs.SeedBacklog {
@@ -731,10 +786,6 @@ func (b *bench) run(cs caseSpec) {
 	defer stopBucketAudit()
 	gaps0 := b.env.Gateway.Spool.Stats().GapTotals
 	s0 := b.snapshot()
-	sqlEnabled, sqlErr := sqlProfileRequested()
-	if sqlErr != nil {
-		t.Fatal(sqlErr)
-	}
 	var sql0 statementSnapshot
 	if sqlEnabled {
 		sql0 = b.sqlSnapshot()
@@ -796,7 +847,11 @@ func (b *bench) run(cs caseSpec) {
 			maintenance = append(maintenance, point)
 			nextMaintenance = point.At.Add(b.cfg.Timeline)
 		}
-		wait := time.After(min(b.accountingInterval(), time.Until(end)))
+		interval := b.accountingInterval()
+		if b.cfg.Timeline > 0 {
+			interval = min(interval, b.cfg.Timeline)
+		}
+		wait := time.After(min(interval, time.Until(end)))
 		if cs.Burst > 0 {
 			b.statMu.Lock()
 			done := b.burstDone
@@ -1675,7 +1730,10 @@ func (b *bench) procIO() map[string]uint64 {
 // commands, waiting for its client; "active" with no wait event is not a
 // CPU measurement, only the absence of a reported wait.
 func (b *bench) sampleWriter(stop <-chan struct{}) map[string]any {
-	timeline := writerTimeline{start: time.Now().UTC(), width: b.cfg.Timeline}
+	return b.sampleWriterWindow(stop, 3601)
+}
+func (b *bench) sampleWriterWindow(stop <-chan struct{}, maxIntervals int) map[string]any {
+	timeline := writerTimeline{start: time.Now().UTC(), width: b.cfg.Timeline, maxIntervals: maxIntervals}
 	// Only a superuser sees another role's activity.
 	conn, err := b.pgConn(b.env.PGServer.SuperDSN(b.env.PG.Name))
 	if err != nil {

@@ -17,10 +17,11 @@ type writerInterval struct {
 // Retains fixed labels and counters only, never SQL/bind values. The bound
 // covers the fixture's maximum one-hour measured interval at1second buckets.
 type writerTimeline struct {
-	start     time.Time
-	width     time.Duration
-	intervals map[int]*writerInterval
-	overflow  int
+	start        time.Time
+	width        time.Duration
+	intervals    map[int]*writerInterval
+	overflow     int
+	maxIntervals int
 }
 
 func (t *writerTimeline) add(at time.Time, class, state string, matches int, failed bool) {
@@ -28,7 +29,11 @@ func (t *writerTimeline) add(at time.Time, class, state string, matches int, fai
 		return
 	}
 	n := int(at.Sub(t.start) / t.width)
-	if at.Before(t.start) || n < 0 || n >= 3601 {
+	limit := t.maxIntervals
+	if limit <= 0 || limit > 7201 {
+		limit = 3601
+	}
+	if at.Before(t.start) || n < 0 || n >= limit {
 		t.overflow++
 		return
 	}
