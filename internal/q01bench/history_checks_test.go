@@ -116,6 +116,16 @@ func TestGeneratorHistoryClosesItsActualAcknowledgedPrefix(t *testing.T) {
 	}
 	defer ledger.close()
 	g := &gen{cfg: b.gcfg, led: ledger}
+	if err := g.openDurableOutboxes(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		for _, sp := range g.outboxes {
+			if sp != nil {
+				sp.Close()
+			}
+		}
+	})
 	g.cfg.History = true
 	g.cfg.Load = load{SensorPerSecond: 20}
 	stop := make(chan struct{})

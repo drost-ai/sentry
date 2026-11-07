@@ -284,6 +284,11 @@ func newBench(t *testing.T, out string, cfg config) *bench {
 	admin := env.AdminClient()
 	for i := 0; i < producers; i++ {
 		name := producerName(i)
+		outbox, err := prepareGeneratorOutbox(out, env.Store().Installation(), testenv.Target, i)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.gcfg.Outboxes = append(b.gcfg.Outboxes, outbox)
 		req := contract.SensorSourceRequest{Target: testenv.Target, Producer: name, Cluster: cluster, NodeUID: nodeUID(i), NodeName: name,
 			Kinds: []string{contract.SensorProcessExec, contract.SensorProcessExit, contract.SensorSocket, contract.SensorLogFragment, contract.SensorGap, contract.SensorHeartbeat}}
 		if err := admin.Do(ctx, "POST", "/v1/admin/sensor-sources", req, nil); err != nil {
@@ -293,7 +298,7 @@ func newBench(t *testing.T, out string, cfg config) *bench {
 		if err := admin.Do(ctx, "POST", "/v1/admin/principals", contract.CreatePrincipalRequest{Name: name, Role: contract.RoleSensor, Target: testenv.Target, Producer: name}, &issued); err != nil {
 			t.Fatalf("credential %s: %v", name, err)
 		}
-		if err := apiclient.New(env.PlatformURL(), issued.Token, nil).Do(ctx, "POST", "/v1/sensor-producer/epochs", contract.ProducerEpochRequest{Epoch: epoch}, nil); err != nil {
+		if err := apiclient.New(env.PlatformURL(), issued.Token, nil).Do(ctx, "POST", "/v1/sensor-producer/epochs", contract.ProducerEpochRequest{Epoch: outbox.Epoch}, nil); err != nil {
 			t.Fatalf("epoch %s: %v", name, err)
 		}
 		b.gcfg.Tokens = append(b.gcfg.Tokens, issued.Token)
@@ -354,6 +359,7 @@ func (b *bench) startLoad(dir string, cs caseSpec) {
 		return
 	}
 	c := b.gcfg
+	c.DrainSeconds = int(b.cfg.Phases.Drain / time.Second)
 	c.Load = b.cfg.Load
 	c.Ledger = filepath.Join(dir, fmt.Sprintf("ledger-%d.jsonl", len(b.ledgers)+1))
 	if cs.Burst > 0 {
@@ -445,6 +451,9 @@ func (b *bench) stats() genStats {
 // its data directory) and temporary files. A check that cannot read its
 // input is itself a stop.
 func (b *bench) guard() string {
+	if message := b.stats().Fatal; message != "" {
+		return "generator failed: " + message
+	}
 	if b.stats().HistoryBroken {
 		return "producer history contradicted acknowledged evidence"
 	}
@@ -1114,7 +1123,7 @@ func (b *bench) readLedgers() ([]offer, time.Time, error) {
 		}
 	}
 	for k, r := range recs {
-		id := contract.EvidenceIdentity{Installation: b.gcfg.Installation, Target: b.gcfg.Target, Producer: producerName(int(k[0])), Epoch: epoch, Sequence: k[1]}.EvidenceID()
+		id := contract.EvidenceIdentity{Installation: b.gcfg.Installation, Target: b.gcfg.Target, Producer: producerName(int(k[0])), Epoch: b.gcfg.sourceEpoch(int(k[0])), Sequence: k[1]}.EvidenceID()
 		failed := r.failed || !r.acked
 		offers = append(offers, offer{Kind: kindSensor, Key: id, At: r.at, Ack: r.ack, Failed: failed})
 		if r.probe {

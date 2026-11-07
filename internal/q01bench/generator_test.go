@@ -19,8 +19,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/drost-ai/sentry/internal/apiclient"
 	"github.com/drost-ai/sentry/internal/contract"
+	sensorspool "github.com/drost-ai/sentry/internal/sensor/spool"
 )
 
 var cluster = contract.ClusterIncarnation(strings.Repeat("c", 64), "9d2643e6-2801-41b6-815c-f53dc14edde8")
@@ -30,12 +30,13 @@ const epoch = "q01benchepoch00000"
 // genConfig is what the generator process needs; the parent passes it in
 // the environment (SENTRY_Q01_GEN), never on a command line.
 type genConfig struct {
-	PlatformURL  string   `json:"platform_url"`
-	GatewayURL   string   `json:"gateway_url"`
-	Installation string   `json:"installation"`
-	Target       string   `json:"target"`
-	Tokens       []string `json:"tokens"`
-	Load         load     `json:"load"`
+	Outboxes     []generatorOutboxConfig `json:"outboxes,omitempty"`
+	PlatformURL  string                  `json:"platform_url"`
+	GatewayURL   string                  `json:"gateway_url"`
+	Installation string                  `json:"installation"`
+	Target       string                  `json:"target"`
+	Tokens       []string                `json:"tokens"`
+	Load         load                    `json:"load"`
 	// Ledger is the owner-only file the generator writes every offered
 	// item to; Burst, when positive, makes it send that many concurrent
 	// requests once instead of a steady load.
@@ -45,22 +46,27 @@ type genConfig struct {
 	Start         []uint64 `json:"start,omitempty"`
 	TerminalStart []uint64 `json:"terminal_start,omitempty"`
 	History       bool     `json:"history,omitempty"`
+	DrainSeconds  int      `json:"drain_seconds,omitempty"`
 }
 
 // genStats is the generator's running count, printed once a second.
 type genStats struct {
-	Terminal       []uint64 `json:"terminal_prefix"`
-	Settled        []uint64 `json:"settled_prefix"`
-	HistoryRetries uint64   `json:"history_retries"`
-	HistoryBroken  bool     `json:"history_broken"`
-	Sent           uint64   `json:"sent"`
-	HTTP           uint64   `json:"http"`
-	HTTPErrors     uint64   `json:"http_errors"`
-	Failed         uint64   `json:"failed"`
-	Backlog        []int64  `json:"backlog_batches"`
-	Seq            []uint64 `json:"seq"`
-	BurstDone      bool     `json:"burst_done,omitempty"`
-	Final          bool     `json:"final,omitempty"`
+	Terminal        []uint64 `json:"terminal_prefix"`
+	Settled         []uint64 `json:"settled_prefix"`
+	HistoryRetries  uint64   `json:"history_retries"`
+	HistoryBroken   bool     `json:"history_broken"`
+	Sent            uint64   `json:"sent"`
+	HTTP            uint64   `json:"http"`
+	HTTPErrors      uint64   `json:"http_errors"`
+	Failed          uint64   `json:"failed"`
+	Backlog         []int64  `json:"backlog_batches"`
+	Seq             []uint64 `json:"seq"`
+	BurstDone       bool     `json:"burst_done,omitempty"`
+	Final           bool     `json:"final,omitempty"`
+	Fatal           string   `json:"fatal,omitempty"`
+	OutboxBytes     []int64  `json:"outbox_bytes,omitempty"`
+	PendingRecords  []int64  `json:"pending_records,omitempty"`
+	DeliveryRetries uint64   `json:"delivery_retries"`
 }
 
 // Ledger lines. A sealed sensor batch ("seal") names its producer, first
@@ -133,11 +139,18 @@ type gen struct {
 	failed          atomic.Uint64
 	backlog         [producers]atomic.Int64
 	client          *http.Client
+	outboxes        [producers]*sensorspool.Spool
+	spoolBytes      [producers]atomic.Int64
+	pendingRecords  [producers]atomic.Int64
+	deliveryRetries atomic.Uint64
+	fatal           atomic.Pointer[string]
+	halt            chan struct{}
+	haltOnce        sync.Once
 }
 
 func (g *gen) stats() genStats {
 	return genStats{Terminal: []uint64{g.terminal[0].Load(), g.terminal[1].Load()}, Settled: []uint64{g.settled[0].Load(), g.settled[1].Load()}, HistoryRetries: g.historyRetries.Load(), HistoryBroken: g.historyBroken.Load(), Sent: g.sent.Load(), HTTP: g.httpSent.Load(), HTTPErrors: g.httpErrs.Load(), Failed: g.failed.Load(),
-		Backlog: []int64{g.backlog[0].Load(), g.backlog[1].Load()}, Seq: []uint64{g.seq[0].Load(), g.seq[1].Load()}}
+		Backlog: []int64{g.backlog[0].Load(), g.backlog[1].Load()}, Seq: []uint64{g.seq[0].Load(), g.seq[1].Load()}, Fatal: g.fatalMessage(), OutboxBytes: []int64{g.spoolBytes[0].Load(), g.spoolBytes[1].Load()}, PendingRecords: []int64{g.pendingRecords[0].Load(), g.pendingRecords[1].Load()}, DeliveryRetries: g.deliveryRetries.Load()}
 }
 
 // TestQ01Generator is the generator process TestQ01Workload starts (with
@@ -158,11 +171,27 @@ func TestQ01Generator(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := &gen{cfg: cfg, led: led, client: &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{MaxIdleConnsPerHost: 256}}}
+	if cfg.Load.SensorPerSecond > 0 {
+		t.Cleanup(func() {
+			for _, sp := range g.outboxes {
+				if sp != nil {
+					sp.Close()
+				}
+			}
+		})
+		if err := g.openDurableOutboxes(); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if len(cfg.Start) > producers || len(cfg.TerminalStart) > producers {
 		t.Fatal("too many producer prefixes")
 	}
 	for p, s := range cfg.Start {
-		g.seq[p].Store(s)
+		if g.outboxes[p] == nil {
+			g.seq[p].Store(s)
+		} else if s > g.seq[p].Load() {
+			t.Fatal("parent sequence exceeds durable outbox allocation")
+		}
 	}
 	for p, terminal := range cfg.TerminalStart {
 		if terminal > g.seq[p].Load() {
@@ -227,104 +256,58 @@ func TestQ01Generator(t *testing.T) {
 func (g *gen) run(stop <-chan struct{}) <-chan struct{} {
 	var wg sync.WaitGroup
 	per := g.cfg.Load.SensorPerSecond / producers * int(batchInterval) / int(time.Second)
+	g.halt = make(chan struct{})
+	if g.fatalMessage() != "" {
+		g.haltOnce.Do(func() { close(g.halt) })
+	}
+	merged := make(chan struct{})
+	go func(source <-chan struct{}) {
+		select {
+		case <-source:
+		case <-g.halt:
+		}
+		close(merged)
+	}(stop)
+	stop = merged
+	deliveryCtx, cancelDelivery := context.WithCancel(context.Background())
+	finished := make(chan struct{})
+	go func() {
+		select {
+		case <-finished:
+			return
+		case <-stop:
+		}
+		if g.fatalMessage() != "" {
+			cancelDelivery()
+			return
+		}
+		bound := time.Duration(g.cfg.DrainSeconds) * time.Second
+		if bound <= 0 {
+			bound = 60 * time.Second
+		}
+		// Leave time for the final settlement check and ledger flush inside
+		// the parent's unchanged total drain deadline.
+		if bound > 15*time.Second {
+			bound -= 15 * time.Second
+		}
+		timer := time.NewTimer(bound)
+		defer timer.Stop()
+		select {
+		case <-finished:
+			return
+		case <-timer.C:
+			cancelDelivery()
+		}
+	}()
 	for p := 0; p < producers && per > 0; p++ {
-		client := apiclient.New(g.cfg.PlatformURL, g.cfg.Tokens[p], nil)
-		queue := make(chan []contract.SensorRecord, 1<<14)
+		if g.outboxes[p] == nil {
+			g.fail(fmt.Errorf("producer%d has no durable outbox", p))
+			break
+		}
+		captureDone := make(chan struct{})
 		wg.Add(2)
-		go func(p int) { // seal
-			defer wg.Done()
-			defer close(queue)
-			tick := time.NewTicker(batchInterval)
-			defer tick.Stop()
-			last := time.Now()
-			for n := 0; ; n++ {
-				select {
-				case <-stop:
-					return
-				case now := <-tick.C:
-					probe := now.Sub(last) >= escalateEvery*producers
-					if probe {
-						last = now
-					}
-					recs := g.batch(p, per, now, probe, n%int(10*time.Second/batchInterval) == 0)
-					line := ledgerLine{K: "seal", P: p, Q: recs[0].Identity.Sequence, N: len(recs), O: now.UnixNano()}
-					if probe {
-						line.Probe = recs[per].Identity.Sequence
-					}
-					select {
-					case queue <- recs:
-						g.backlog[p].Add(1)
-						g.led.add(line)
-					default:
-						// Queue full: the batch is offered and refused here,
-						// never silent.
-						line.E = "generator queue full"
-						g.led.add(line)
-						g.failed.Add(uint64(len(recs)))
-					}
-				}
-			}
-		}(p)
-		go func(p int) { // deliver
-			defer wg.Done()
-			var carry []contract.SensorRecord
-			for open := true; open || carry != nil; {
-				recs := carry
-				carry = nil
-				if recs == nil {
-					first, ok := <-queue
-					if !ok {
-						return
-					}
-					g.backlog[p].Add(-1)
-					recs = first
-				}
-			more:
-				for open {
-					select {
-					case next, ok := <-queue:
-						if !ok {
-							open = false
-							break more
-						}
-						g.backlog[p].Add(-1)
-						if len(recs)+len(next) > contract.MaxSensorBatchRecords {
-							carry = next
-							break more
-						}
-						recs = append(recs, next...)
-					default:
-						break more
-					}
-				}
-				line := ledgerLine{K: "ack", P: p, Q: recs[0].Identity.Sequence, N: len(recs)}
-				var receipt contract.ProducerBatchReceipt
-				err := client.Do(context.Background(), "POST", "/v1/sensor-producer/record-batches", contract.SensorBatch{Format: contract.FormatSensorBatch, Records: recs}, &receipt)
-				line.T = time.Now().UnixNano()
-				if err != nil {
-					line.E = err.Error()
-					g.failed.Add(uint64(len(recs)))
-				} else {
-					through, receiptErr := acknowledgedPrefix(g.terminal[p].Load(), recs, receipt)
-					if receiptErr != nil {
-						g.historyBroken.Store(true)
-						g.failed.Add(uint64(len(recs)))
-						line.E = receiptErr.Error()
-						g.led.add(line)
-						continue
-					}
-					g.terminal[p].Store(through)
-					for _, r := range receipt.Results {
-						if r.Status != contract.BatchCommitted && r.Status != contract.BatchDuplicate {
-							line.Bad = append(line.Bad, recs[r.Index].Identity.Sequence)
-							g.failed.Add(1)
-						}
-					}
-					g.sent.Add(uint64(len(recs)))
-				}
-				g.led.add(line)
-			}
-		}(p)
+		go func(p int) { defer wg.Done(); defer close(captureDone); g.captureDurable(p, per, stop) }(p)
+		go func(p int) { defer wg.Done(); g.deliverDurable(deliveryCtx, p, captureDone) }(p)
 	}
 	if rate := g.cfg.Load.HTTPPerSecond; rate > 0 {
 		wg.Add(1)
@@ -349,7 +332,7 @@ func (g *gen) run(stop <-chan struct{}) <-chan struct{} {
 		}()
 	}
 	deliveryDone := make(chan struct{})
-	go func() { wg.Wait(); close(deliveryDone) }()
+	go func() { wg.Wait(); cancelDelivery(); close(finished); close(deliveryDone) }()
 	var histories sync.WaitGroup
 	if g.cfg.History {
 		for p := range producers {
@@ -457,7 +440,7 @@ func (g *gen) base(p int, kind string, now time.Time) contract.SensorRecord {
 	seq := g.seq[p].Add(1)
 	return contract.SensorRecord{
 		Format:       contract.FormatSensorRecord,
-		Identity:     contract.EvidenceIdentity{Installation: g.cfg.Installation, Target: g.cfg.Target, Producer: producerName(p), Epoch: epoch, Sequence: seq},
+		Identity:     contract.EvidenceIdentity{Installation: g.cfg.Installation, Target: g.cfg.Target, Producer: producerName(p), Epoch: g.cfg.sourceEpoch(p), Sequence: seq},
 		Kind:         kind,
 		Source:       contract.SensorSourceInfo{Collector: "tetragon", CollectorVersion: "v1.7.1", PolicyRevision: strings.Repeat("a", 64), NativeID: fmt.Sprintf("%s:%d", kind, seq)},
 		Scope:        contract.SensorScope{Cluster: cluster, NodeUID: nodeUID(p), NodeName: producerName(p), BootID: "c1652f5a-7b36-4f26-8287-e1a0303a2f7e"},

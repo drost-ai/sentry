@@ -52,9 +52,9 @@ func acknowledgedPrefix(before uint64, recs []contract.SensorRecord, receipt con
 
 func (g *gen) maintainHistory(p int, deliveryDone <-chan struct{}) {
 	var state producerhistory.State
-	scope := producerhistory.Scope{Epoch: epoch, Target: g.cfg.Target, Producer: producerName(p)}
+	scope := producerhistory.Scope{Epoch: g.cfg.sourceEpoch(p), Target: g.cfg.Target, Producer: producerName(p)}
 	worker := producerhistory.Worker{Client: func() *apiclient.Client { return apiclient.New(g.cfg.PlatformURL, g.cfg.Tokens[p], nil) }, Prefix: "/v1/sensor-producer", Installation: g.cfg.Installation,
-		Local: producerhistory.Local{Epoch: func() string { return epoch },
+		Local: producerhistory.Local{Epoch: func() string { return g.cfg.sourceEpoch(p) },
 			Prepare: func(remote contract.ProducerState) (*contract.ProducerSettlement, error) {
 				floor, err := producerhistory.Floor(remote, scope)
 				if err != nil {
@@ -78,6 +78,35 @@ func (g *gen) maintainHistory(p int, deliveryDone <-chan struct{}) {
 			},
 			Rebase: func(r contract.ProducerSettlement) error { return state.Rebase(r) },
 		}}
+	if sp := g.outboxes[p]; sp != nil {
+		worker.Local.Prepare = func(remote contract.ProducerState) (*contract.ProducerSettlement, error) {
+			floor, err := producerhistory.Floor(remote, scope)
+			if err != nil {
+				return nil, err
+			}
+			g.settled[p].Store(floor)
+			g.historyVerified[p].Store(true)
+			g.noteTerminal(p, floor)
+			req, err := sp.PrepareSettlement(g.cfg.Target, remote)
+			if err == nil && req != nil {
+				if len(req.Absent) != 0 {
+					g.historyBroken.Store(true)
+					return nil, errors.New("fixture outbox attempted to declare absent records")
+				}
+				g.noteTerminal(p, req.SettledThrough)
+			}
+			return req, err
+		}
+		worker.Local.Confirm = func(req contract.ProducerSettlement, r contract.SettlementReceipt) error {
+			if err := sp.ConfirmSettlement(g.cfg.Target, req, r); err != nil {
+				g.historyBroken.Store(true)
+				return err
+			}
+			g.settled[p].Store(r.ReplayFloor)
+			return nil
+		}
+		worker.Local.Rebase = func(req contract.ProducerSettlement) error { return sp.RebaseSettlement(g.cfg.Target, req) }
+	}
 	step := func(ctx context.Context) {
 		if err := worker.Step(ctx); err != nil {
 			g.historyRetries.Add(1)
@@ -90,7 +119,7 @@ func (g *gen) maintainHistory(p int, deliveryDone <-chan struct{}) {
 		case <-deliveryDone:
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			step(ctx) // learn the actual floor even when no new sensor record was sent
-			for g.settled[p].Load() < g.terminal[p].Load() && !g.historyBroken.Load() && ctx.Err() == nil {
+			for g.settled[p].Load() < g.seq[p].Load() && g.fatalMessage() == "" && !g.historyBroken.Load() && ctx.Err() == nil {
 				before := g.settled[p].Load()
 				step(ctx)
 				if before == g.settled[p].Load() {
@@ -111,6 +140,9 @@ func (g *gen) maintainHistory(p int, deliveryDone <-chan struct{}) {
 }
 
 func (g *gen) validateHistoryFinal() error {
+	if message := g.fatalMessage(); message != "" {
+		return fmt.Errorf("generator failed with pending evidence retained: %s", message)
+	}
 	if !g.cfg.History {
 		return nil
 	}
