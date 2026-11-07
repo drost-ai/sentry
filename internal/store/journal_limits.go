@@ -99,11 +99,8 @@ func journalTimeKey(at time.Time, seq uint64) string { return TimeKey(at) + "\x0
 // checkJournalAdmission runs after exact-duplicate checks and again for the
 // actual serialized event size. No ordinary receipt is returned on refusal.
 func (t *Tx) checkJournalAdmission(additional int) error {
-	if t.s.groupRetention != nil {
-		if err := t.requireGroupSlots(1, groupControlReserve); err != nil {
-			return err
-		}
-	}
+	// Native slot admission is checked at actual journal-group allocation.
+	// Appending to an existing group consumes bytes, not another physical slot.
 	l := t.s.journal
 	if l.HardCapBytes == 0 {
 		return nil

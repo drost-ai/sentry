@@ -89,6 +89,11 @@ func (t *Tx) appendGroupedJournal(e contract.Event, raw []byte) error {
 			return ErrIntegrity
 		}
 		if g.Count >= uint64(t.s.groupRetention.MaxRecords) || !e.RecordedAt.Before(g.OpenedAt.Add(time.Duration(t.s.groupRetention.BucketSeconds)*time.Second)) {
+			if producerEvent(e.Type) {
+				if err := t.requireGroupSlots(1, groupControlReserve); err != nil {
+					return err
+				}
+			}
 			free, err := t.freeGroupSlots()
 			if err != nil {
 				return err
@@ -102,6 +107,11 @@ func (t *Tx) appendGroupedJournal(e contract.Event, raw []byte) error {
 		}
 	}
 	if g == nil {
+		if producerEvent(e.Type) {
+			if err := t.requireGroupSlots(1, groupControlReserve); err != nil {
+				return err
+			}
+		}
 		ordinal, err := t.NextSequence(journalGroups)
 		if err != nil {
 			return err
