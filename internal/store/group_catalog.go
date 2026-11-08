@@ -389,7 +389,16 @@ func (s *Store) physicalGroupDrop(ctx context.Context, id string, authorize func
 		defer func() { endNative(attempted) }()
 		release, err = s.payloads.nativeEffect(ctx)
 	} else {
-		release, err = s.payloads.collect(ctx)
+		// Retain the global exclusion required by bbolt and the conservative
+		// PostgreSQL path, but do not stop new Store traffic indefinitely while
+		// old readers or queued transactions drain. This deadline bounds only
+		// admission to collection; no database effect has started yet.
+		drain, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+		release, err = s.payloads.collect(drain)
+		cancel()
+		if err != nil && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+			return ErrPayloadScopeBusy
+		}
 	}
 	if err != nil {
 		return err

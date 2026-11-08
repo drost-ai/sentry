@@ -153,8 +153,21 @@ func testNativePhysicalUnrelatedReader(t *testing.T, s *Store) {
 		if err != nil {
 			t.Error("PostgreSQL collection waited for an unrelated reader", err)
 		}
-	} else if !errors.Is(err, context.DeadlineExceeded) {
-		t.Error("bbolt bypassed conservative mmap/snapshot gate", err)
+	} else {
+		// The conservative gate still excludes the physical effect, but its
+		// own shorter drain budget yields a no-effect retry before this parent
+		// deadline. An unrelated reader must not stop all new Store traffic.
+		if !errors.Is(err, ErrPayloadScopeBusy) {
+			t.Error("bbolt bypassed conservative mmap/snapshot gate", err)
+		}
+		if err := s.View(func(tx *Tx) error {
+			if tx.GetRaw("meta", "physical-progress") != nil {
+				t.Error("timed-out drain published physical progress")
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	close(release)
 	if err := <-done; err != nil {
