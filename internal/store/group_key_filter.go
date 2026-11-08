@@ -66,6 +66,7 @@ func (h groupKeyHead) valid(tx *Tx, state catalog.GroupState) bool {
 }
 
 type keyFilterRuntime struct {
+	pendingWriter, pendingReader                          pendingScanCounters
 	disableJournalRanges                                  bool
 	journalHeads                                          map[[32]byte]journalRangeHead
 	journalHeadOrder                                      [][32]byte
@@ -188,6 +189,7 @@ func (s *Store) JournalRangeRoutingEnabled() bool {
 }
 
 type GroupKeyRoutingStats struct {
+	PendingWriter, PendingReader                             PendingScanStats
 	Considered, Excluded, Candidates, Fallback               uint64
 	CacheHits, CacheMisses, ScannedKeys                      uint64
 	Published, Stale                                         uint64
@@ -209,6 +211,7 @@ func (s *Store) GroupKeyRoutingStatistics() GroupKeyRoutingStats {
 	value.Considered, value.Excluded, value.Candidates, value.Fallback = r.considered.Load(), r.excluded.Load(), r.candidates.Load(), r.fallback.Load()
 	value.CacheHits, value.CacheMisses, value.ScannedKeys = r.hits.Load(), r.misses.Load(), r.scanned.Load()
 	value.Published, value.Stale = r.published.Load(), r.stale.Load()
+	value.PendingWriter, value.PendingReader = r.pendingWriter.snapshot(), r.pendingReader.snapshot()
 	value.JournalConsidered, value.JournalCandidates, value.JournalFallback = r.journalConsidered.Load(), r.journalCandidates.Load(), r.journalFallback.Load()
 	value.JournalCacheHits, value.JournalCacheMisses = r.journalCacheHits.Load(), r.journalCacheMisses.Load()
 	value.JournalScannedKeys, value.JournalPublished, value.JournalStale = r.journalScanned.Load(), r.journalPublished.Load(), r.journalStale.Load()

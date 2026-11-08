@@ -439,7 +439,10 @@ func (t *ptx) scanGroups(bucket string, g *catalog.GroupState, o catalog.ScanOpt
 			batch = batch[:pageRows]
 		}
 		for i, r := range batch {
-			if i > 0 && string(r.k) == string(batch[i-1].k) {
+			// Detect a duplicate before delivering its first copy. A callback
+			// may stop here; comparing only with the previous row could then
+			// hide the second copy beyond the caller's exclusive frontier.
+			if i+1 < len(batch) && string(r.k) == string(batch[i+1].k) {
 				return catalog.ErrDuplicateGroupedKey
 			}
 			if err := fn(r.g, r.k, r.v); err != nil {

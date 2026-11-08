@@ -486,6 +486,15 @@ func (t *Tx) scanCommitted(bucket string, o catalog.ScanOptions, fn func([]byte,
 	if t.legacyOnly || !t.s.hasGroups || !groupedDomains[bucket] {
 		return t.btx.Scan(bucket, o, fn)
 	}
+	// Align the merge frontier with the native/legacy scan pages. Stopping a
+	// native scan halfway through its page could skip a duplicate at that
+	// frontier, and ignored one-row hints caused 128 unnecessary seek reads.
+	pageRows := 256
+	if o.PageRows > 0 && o.PageRows < pageRows {
+		pageRows = o.PageRows
+	}
+	o.PageRows = pageRows
+
 	g, err := t.nativeGroups()
 	if err != nil {
 		return err
@@ -515,7 +524,7 @@ func (t *Tx) scanCommitted(bucket string, o catalog.ScanOptions, fn func([]byte,
 		collect := func(rows *[]row, full *bool, group string, k, v []byte) error {
 			*rows = append(*rows, row{bytes.Clone(k), bytes.Clone(v), group})
 			pageBytes[rows] += len(k) + len(v)
-			if len(*rows) >= 128 || pageBytes[rows] >= 8<<20 {
+			if len(*rows) >= pageRows || pageBytes[rows] >= 8<<20 {
 				*full = true
 				return catalog.ErrStop
 			}
@@ -529,7 +538,20 @@ func (t *Tx) scanCommitted(bucket string, o catalog.ScanOptions, fn func([]byte,
 		if journalBounded {
 			nativeErr = t.btx.(catalog.GroupSubsetScanner).ScanGroupedSubset(bucket, o, t.journalScanIDs(journalPlan, o), scan)
 		} else if bounded {
-			nativeErr = t.btx.(catalog.GroupSubsetScanner).ScanGroupedSubset(bucket, o, pendingScanIDs(plan, o), scan)
+			ids := pendingScanIDs(plan, o)
+			counters := t.pendingScanCounters()
+			if counters != nil {
+				counters.selection(len(ids))
+			}
+			started := time.Now()
+			nativeErr = t.btx.(catalog.GroupSubsetScanner).ScanGroupedSubset(bucket, o, ids, scan)
+			if counters != nil {
+				counters.nativeNS.Add(uint64(time.Since(started)))
+				counters.rows.Add(uint64(len(native)))
+				if nativeErr == nil && len(native) == 0 {
+					counters.empty.Add(1)
+				}
+			}
 		} else {
 			nativeErr = g.ScanGrouped(bucket, o, scan)
 		}

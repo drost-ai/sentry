@@ -3,6 +3,7 @@ package store
 import (
 	"encoding/hex"
 	"slices"
+	"time"
 
 	"github.com/drost-ai/sentry/internal/catalog"
 )
@@ -23,7 +24,13 @@ func (t *Tx) pendingScanPlan(bucket string) ([]pendingScanCandidate, bool, error
 	}
 	t.s.backendReads.Add(1)
 	t.breads++
+	started := time.Now()
 	groups, err := member.MembershipGroups()
+	counters := t.pendingScanCounters()
+	if counters != nil {
+		counters.plans.Add(1)
+		counters.registryNS.Add(uint64(time.Since(started)))
+	}
 	if err != nil {
 		return nil, false, err
 	}
@@ -33,9 +40,17 @@ func (t *Tx) pendingScanPlan(bucket string) ([]pendingScanCandidate, bool, error
 		if group.NamespaceComplete && !slices.Contains(group.Buckets, bucket) {
 			continue
 		}
+		if counters != nil {
+			counters.considered.Add(1)
+		}
 		candidate := pendingScanCandidate{group: group.ID}
 		if head, valid := runtime.head(group.KeyFilterHead, t.s); valid && head.matches(t.s.catalogID, history, group) {
 			candidate.head = &head
+			if counters != nil {
+				counters.certified.Add(1)
+			}
+		} else if counters != nil {
+			counters.fallback.Add(1)
 		}
 		plan = append(plan, candidate)
 	}

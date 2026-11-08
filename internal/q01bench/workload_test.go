@@ -595,6 +595,7 @@ func (b *bench) sleepGuardedObserved(d time.Duration, observe func() error) stri
 // in-process counters first (read together), then retention's small
 // state and PostgreSQL's counters.
 type snapshot struct {
+	GroupRouting       store.GroupKeyRoutingStats           `json:"group_key_routing"`
 	At                 time.Time                            `json:"at"`
 	JournalSeq         uint64                               `json:"journal_sequence"`
 	Commits            uint64                               `json:"commits"`
@@ -621,6 +622,7 @@ type snapshot struct {
 func (b *bench) snapshot() snapshot {
 	st := b.env.Store()
 	s := snapshot{At: time.Now()}
+	s.GroupRouting = st.GroupKeyRoutingStatistics()
 	s.JournalSeq = st.JournalHead()
 	s.Commits, s.Reads, s.Writes, s.WriterTime = st.Commits(), st.BackendReads(), st.BackendWrites(), st.WriterTime()
 	s.WriterLanes, _ = st.WriterLaneStats()
