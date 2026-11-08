@@ -192,3 +192,63 @@ func TestOperatorSetupFailureCapturesBeforeCleanupWithPrivateFiles(t *testing.T)
 		t.Fatalf("missing bounded private failure stack: %v", err)
 	}
 }
+
+// Standard tests remove their fixture tree at cleanup. Preserve failure-only
+// evidence outside it; actual benchmark directories already have a retention
+// and sealing protocol. Print only the directory and sanitized call entries.
+func operatorSetupFailureDirectory(dir string) (string, error) {
+	if os.Getenv("SENTRY_Q01_BENCH") != "" {
+		return dir, nil
+	}
+	return os.MkdirTemp("", "sentry-q01-operator-setup-failure-")
+}
+
+func retainOperatorSetupFailure(from, to string) error {
+	var result error
+	for _, name := range []string{"operator-setup.json", "operator-setup-failure-goroutines.txt", "operator-setup-failure-platform.log", "operator-setup-failure-gateway.log", "operator-setup-failure-writer.json", "operator-setup-failure-postgresql.json"} {
+		raw, err := os.ReadFile(filepath.Join(from, name))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err == nil {
+			err = os.WriteFile(filepath.Join(to, name), raw, 0600)
+		}
+		result = errors.Join(result, err)
+	}
+	return result
+}
+
+func TestOperatorSetupFailureSurvivesFixtureCleanup(t *testing.T) {
+	t.Setenv("SENTRY_Q01_BENCH", "")
+	var fixture, retained string
+	t.Run("fixture", func(t *testing.T) {
+		fixture = t.TempDir()
+		var err error
+		retained, err = operatorSetupFailureDirectory(fixture)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = (&bench{}).operatorSetupFailure(fixture); err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(filepath.Join(fixture, "operator-setup.json"), []byte(`{"complete":false}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err = retainOperatorSetupFailure(fixture, retained); err != nil {
+			t.Fatal(err)
+		}
+	})
+	defer os.RemoveAll(retained)
+	if _, err := os.Stat(fixture); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("fixture did not clean up", err)
+	}
+	for _, name := range []string{"operator-setup.json", "operator-setup-failure-goroutines.txt"} {
+		info, err := os.Stat(filepath.Join(retained, name))
+		if err != nil || info.Mode().Perm() != 0600 {
+			t.Fatal("lost private failure evidence", name, err)
+		}
+	}
+	if info, err := os.Stat(retained); err != nil || info.Mode().Perm() != 0700 {
+		t.Fatal("failure directory permissions", err)
+	}
+}

@@ -111,7 +111,14 @@ func (b *bench) prepareOperators(dir, phase string) (result *operatorRun, setupE
 	}
 	defer func() {
 		record := map[string]any{"started": began, "finished": time.Now(), "complete": setupErr == nil, "cohort_phase": phase, "grant_valid_until": grantUntil, "calls": trace.calls, "timing_scope": "complete calls including body decode; capture_set is the bounded four-worker aggregate"}
+		failureDir := dir
 		if setupErr != nil {
+			if retained, err := operatorSetupFailureDirectory(dir); err != nil {
+				record["failure_persistence_error"] = err.Error()
+			} else {
+				failureDir = retained
+			}
+			record["failure_artifact_directory"] = failureDir
 			record["error"] = setupErr.Error()
 			if err := b.operatorSetupFailure(dir); err != nil {
 				record["failure_observer_error"] = err.Error()
@@ -130,6 +137,17 @@ func (b *bench) prepareOperators(dir, phase string) (result *operatorRun, setupE
 		raw, _ := json.MarshalIndent(record, "", "  ")
 		if err := os.WriteFile(filepath.Join(dir, "operator-setup.json"), raw, 0600); err != nil {
 			setupErr = errors.Join(setupErr, err)
+		}
+		if setupErr != nil {
+			if failureDir != dir {
+				if err := retainOperatorSetupFailure(dir, failureDir); err != nil {
+					setupErr = errors.Join(setupErr, err)
+				}
+			}
+			if b.t != nil {
+				calls, _ := json.Marshal(trace.calls)
+				b.t.Logf("operator setup failure calls=%s; private diagnostic files: %s", calls, failureDir)
+			}
 		}
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
