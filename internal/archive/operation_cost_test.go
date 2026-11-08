@@ -3,6 +3,7 @@ package archive_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"runtime"
 	"testing"
 	"time"
@@ -14,6 +15,15 @@ import (
 )
 
 func TestArchiveWholeStepClaimAndPublicationCost(t *testing.T) {
+	runArchiveWholeStepCost(t, 1)
+}
+
+func TestArchiveMixedTargetWholeStepCost(t *testing.T) {
+	runArchiveWholeStepCost(t, 32)
+}
+
+func runArchiveWholeStepCost(t *testing.T, targets int) {
+	t.Helper()
 	var segments []archive.SegmentTrace
 	e := newEnv(t, "local", archive.Config{SegmentMaxAge: time.Second, SegmentMaxRecords: 256, IndexedWork: true, Trace: func(s archive.SegmentTrace) { segments = append(segments, s) }})
 	if err := e.st.ConfigureEvidenceGroups(store.GroupRetention{JournalSeconds: 600, HistorySeconds: 600, BucketSeconds: 10, RawSeconds: 60, DerivedSeconds: 60, Slots: 256, MaxRecords: 100000, MaxSources: 8, MaxProtectedRecords: 1024, MaxProtectedBytes: 128 << 20}); err != nil {
@@ -24,7 +34,10 @@ func TestArchiveWholeStepClaimAndPublicationCost(t *testing.T) {
 	}
 	e.ar.EnableGroupSummariesExperiment()
 	e.ar.EnablePlacementHintsExperiment()
-	ids := sensorArchiveRecords(t, e, 1024)
+	var ids []string
+	for i := 0; i < targets; i++ {
+		ids = append(ids, sensorArchiveRecordsForTarget(t, e, fmt.Sprintf("archive-shop-%02d", i), 1024/targets)...)
+	}
 	e.advance(2 * time.Second)
 	writerdiag.Enable(true)
 	writerdiag.Reset()
@@ -54,7 +67,7 @@ func TestArchiveWholeStepClaimAndPublicationCost(t *testing.T) {
 			t.Fatalf("unexpected failed operation: %+v", p)
 		}
 	}
-	if claims == 0 || publications != 4 {
+	if claims == 0 || publications == 0 || targets == 1 && publications != 4 || publications != len(segments) {
 		t.Fatalf("missing operation costs: claims=%d publications=%d", claims, publications)
 	}
 	for _, id := range ids {
@@ -63,13 +76,14 @@ func TestArchiveWholeStepClaimAndPublicationCost(t *testing.T) {
 		}
 	}
 	raw, err := json.Marshal(struct {
+		Targets          int
 		Members          int
 		ElapsedNS        int64
 		GoAllocatedBytes uint64
 		GoAllocations    uint64
 		Segments         []archive.SegmentTrace
 		Snapshot         writerdiag.Snapshot
-	}{len(ids), elapsed.Nanoseconds(), memoryAfter.TotalAlloc - memoryBefore.TotalAlloc, memoryAfter.Mallocs - memoryBefore.Mallocs, segments, snap})
+	}{targets, len(ids), elapsed.Nanoseconds(), memoryAfter.TotalAlloc - memoryBefore.TotalAlloc, memoryAfter.Mallocs - memoryBefore.Mallocs, segments, snap})
 	if err != nil {
 		t.Fatal(err)
 	}

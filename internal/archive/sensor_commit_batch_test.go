@@ -14,8 +14,12 @@ import (
 )
 
 func sensorArchiveRecords(t *testing.T, e *env, n int) []string {
+	return sensorArchiveRecordsForTarget(t, e, "demo-web", n)
+}
+
+func sensorArchiveRecordsForTarget(t *testing.T, e *env, target string, n int) []string {
 	t.Helper()
-	b := store.ProducerBinding{Principal: "pr_bbbbbbbbbbbbbbbbbbbbbbbbbb", Target: "demo-web", Producer: "sensor-bulk"}
+	b := store.ProducerBinding{Principal: "pr_bbbbbbbbbbbbbbbbbbbbbbbbbb", Target: target, Producer: "sensor-bulk"}
 	cluster := contract.ClusterIncarnation(strings.Repeat("c", 64), "9d2643e6-2801-41b6-815c-f53dc14edde8")
 	const node = "2e98199c-4708-415c-bb8f-fd7322eb5a14"
 	const epoch = "sensorarchive0001"
