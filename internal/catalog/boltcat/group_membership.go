@@ -112,6 +112,43 @@ func (t *tx) ScanGroupPendingKeys(id string, fn func([]byte) error) error {
 	return err
 }
 
+func (t *tx) ScanGroupJournalKeys(id string, fn func([]byte) error) error {
+	b, err := t.groupBucket(id, "journal", false)
+	if err != nil || b == nil {
+		return err
+	}
+	t.groupWork.Reads++
+	err = b.ForEach(func(key, _ []byte) error { return fn(bytes.Clone(key)) })
+	if errors.Is(err, catalog.ErrStop) {
+		return nil
+	}
+	return err
+}
+
+func (t *tx) InstallGroupRangeHead(expected catalog.GroupState, head []byte) error {
+	if !t.Writable() {
+		return catalog.ErrReadOnly
+	}
+	if len(head) == 0 || len(head) > 4096 {
+		return errors.New("invalid bounded native range head")
+	}
+	current, found, err := t.GroupState(expected.ID)
+	if err != nil {
+		return err
+	}
+	if !found || current.Retired || current.Slot != expected.Slot || current.Generation != expected.Generation || current.KeyRevision != expected.KeyRevision {
+		return catalog.ErrGroupChanged
+	}
+	current.KeyFilterHead = bytes.Clone(head)
+	raw, err := json.Marshal(current)
+	if err != nil {
+		return err
+	}
+	b, _ := t.bucket(groupStates, false)
+	t.groupWork.Writes++
+	return b.Put([]byte(current.ID), raw)
+}
+
 func (t *tx) ScanGroupedSubset(bucket string, opts catalog.ScanOptions, ids []string, fn func(string, []byte, []byte) error) error {
 	want := make(map[string]bool, len(ids))
 	for _, id := range ids {

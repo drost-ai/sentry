@@ -157,6 +157,20 @@ var migrations = []migration{
 		// Protocol barrier: pre-v9 binaries cannot reopen after a quiescent upgrade.
 		`SELECT 1`,
 	}},
+	{10, "actual journal-key range protocol", []string{
+		`UPDATE {{schema}}.catalog_groups g SET buckets=ARRAY(SELECT DISTINCT unnest(g.buckets||ARRAY['journal']) ORDER BY 1) WHERE EXISTS(SELECT 1 FROM {{schema}}.catalog_group_entries e WHERE e.slot=g.slot AND e.bucket='journal')`,
+		`CREATE OR REPLACE FUNCTION {{schema}}.group_keys_inserted() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $body$ BEGIN
+ WITH changed AS (SELECT slot,array_agg(DISTINCT bucket) AS namespaces,bool_or(bucket IN ('records','custody','custody_pending','journal')) AS revise FROM new_rows GROUP BY slot)
+ UPDATE {{schema}}.catalog_groups g SET key_revision=key_revision+CASE WHEN c.revise THEN 1 ELSE 0 END,key_filter_head=CASE WHEN c.revise THEN NULL ELSE key_filter_head END,buckets=ARRAY(SELECT DISTINCT unnest(g.buckets||c.namespaces) ORDER BY 1)
+ FROM changed c WHERE g.slot=c.slot AND(c.revise OR NOT g.buckets @> c.namespaces); RETURN NULL; END $body$`,
+		`CREATE OR REPLACE FUNCTION {{schema}}.group_keys_deleted() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $body$ BEGIN
+ UPDATE {{schema}}.catalog_groups SET key_revision=key_revision+1,key_filter_head=NULL WHERE slot IN(SELECT DISTINCT slot FROM old_rows WHERE bucket IN('records','custody','journal')); RETURN NULL; END $body$`,
+		`CREATE OR REPLACE FUNCTION {{schema}}.group_keys_updated() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $body$ BEGIN
+ WITH difference AS ((SELECT slot,bucket,key FROM new_rows EXCEPT SELECT slot,bucket,key FROM old_rows) UNION ALL (SELECT slot,bucket,key FROM old_rows EXCEPT SELECT slot,bucket,key FROM new_rows)),
+ changed AS (SELECT slot,bool_or(bucket IN('records','custody','custody_pending','journal')) AS revise FROM difference GROUP BY slot)
+ UPDATE {{schema}}.catalog_groups g SET key_revision=key_revision+CASE WHEN c.revise THEN 1 ELSE 0 END,key_filter_head=CASE WHEN c.revise THEN NULL ELSE key_filter_head END,buckets=ARRAY(SELECT DISTINCT unnest(g.buckets||coalesce((SELECT array_agg(DISTINCT bucket) FROM new_rows n WHERE n.slot=g.slot),'{}'::text[])) ORDER BY 1)
+ FROM changed c WHERE g.slot=c.slot; RETURN NULL; END $body$`,
+	}},
 }
 
 // SchemaVersion is the newest catalog schema this binary knows.

@@ -34,6 +34,11 @@ func (t *Tx) journalGroup(id string) (*JournalGroup, error) {
 	var g JournalGroup
 	found, err := t.Get(journalGroups, id, &g)
 	if err != nil || !found {
+		var syntax *json.SyntaxError
+		var shape *json.UnmarshalTypeError
+		if errors.As(err, &syntax) || errors.As(err, &shape) {
+			return nil, errors.Join(ErrIntegrity, err)
+		}
 		return nil, err
 	}
 	if g.ID != id || g.First == 0 || g.Last < g.First || g.Count != g.Last-g.First+1 {

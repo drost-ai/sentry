@@ -494,6 +494,10 @@ func (t *Tx) scanCommitted(bucket string, o catalog.ScanOptions, fn func([]byte,
 	if err != nil {
 		return err
 	}
+	journalPlan, journalBounded, err := t.journalScanPlan(bucket)
+	if err != nil {
+		return err
+	}
 	type row struct {
 		k, v  []byte
 		group string
@@ -522,7 +526,9 @@ func (t *Tx) scanCommitted(bucket string, o catalog.ScanOptions, fn func([]byte,
 		}
 		scan := func(id string, k, v []byte) error { return collect(&native, &nf, id, k, v) }
 		var nativeErr error
-		if bounded {
+		if journalBounded {
+			nativeErr = t.btx.(catalog.GroupSubsetScanner).ScanGroupedSubset(bucket, o, t.journalScanIDs(journalPlan, o), scan)
+		} else if bounded {
 			nativeErr = t.btx.(catalog.GroupSubsetScanner).ScanGroupedSubset(bucket, o, pendingScanIDs(plan, o), scan)
 		} else {
 			nativeErr = g.ScanGrouped(bucket, o, scan)

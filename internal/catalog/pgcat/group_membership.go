@@ -8,6 +8,51 @@ import (
 	"github.com/drost-ai/sentry/internal/catalog"
 )
 
+func (t *ptx) ScanGroupJournalKeys(id string, fn func([]byte) error) error {
+	state, err := t.liveGroup(id)
+	if err != nil {
+		return err
+	}
+	t.groupWork.Reads++
+	rows, err := t.tx.Query(t.ctx, "SELECT key FROM "+t.b.quoted+".catalog_group_entries WHERE slot=$1 AND bucket='journal'"+knownGroupSlotClause(state.Slot)+" ORDER BY key", state.Slot)
+	if err != nil {
+		return t.failed("group journal keys", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key []byte
+		if err := rows.Scan(&key); err != nil {
+			return t.failed("group journal keys", err)
+		}
+		if err := fn(key); err != nil {
+			if errors.Is(err, catalog.ErrStop) {
+				return nil
+			}
+			return err
+		}
+	}
+	return t.groupError("group journal keys", rows.Err())
+}
+
+func (t *ptx) InstallGroupRangeHead(expected catalog.GroupState, head []byte) error {
+	if !t.writable {
+		return catalog.ErrReadOnly
+	}
+	if len(head) == 0 || len(head) > 4096 {
+		return errors.New("invalid bounded native range head")
+	}
+	tag, err := t.tx.Exec(t.ctx, "UPDATE "+t.b.quoted+".catalog_groups SET key_filter_head=$5 WHERE group_id=$1 AND slot=$2 AND generation=$3 AND key_revision=$4 AND NOT retired", expected.ID, expected.Slot, int64(expected.Generation), int64(expected.KeyRevision), head)
+	if err != nil {
+		return t.failed("group range head", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return catalog.ErrGroupChanged
+	}
+	t.groupSnapshotLoaded = false
+	t.groupWork.Writes++
+	return nil
+}
+
 func (t *ptx) MembershipGroups() ([]catalog.GroupState, error) {
 	// Refresh even after direct SQL mutation in this transaction. A cached
 	// certificate may never override a trigger's invalidation.

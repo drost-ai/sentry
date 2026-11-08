@@ -95,6 +95,8 @@ type GroupMembershipTx interface {
 	ScanGroupRecordKeys(id string, fn func([]byte) error) error
 	ScanGroupIdentityKeys(id string, fn func([]byte) error) error
 	ScanGroupPendingKeys(id string, fn func([]byte) error) error
+	ScanGroupJournalKeys(id string, fn func([]byte) error) error
+	InstallGroupRangeHead(expected GroupState, head []byte) error
 	InstallGroupKeyFilter(expected GroupState, head, bitmap []byte) error
 	GetGroupedSubset(bucket string, keys [][]byte, groups []string) (map[string]GroupValue, error)
 }

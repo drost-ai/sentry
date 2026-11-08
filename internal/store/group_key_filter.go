@@ -66,16 +66,21 @@ func (h groupKeyHead) valid(tx *Tx, state catalog.GroupState) bool {
 }
 
 type keyFilterRuntime struct {
-	heads                     map[[32]byte]groupKeyHead
-	headOrder                 [][32]byte
-	mu                        sync.Mutex
-	cache                     map[string][]byte
-	order                     []string
-	bytes                     int
-	considered, excluded      atomic.Uint64
-	fallback, candidates      atomic.Uint64
-	hits, misses              atomic.Uint64
-	scanned, published, stale atomic.Uint64
+	journalHeads                                          map[[32]byte]journalRangeHead
+	journalHeadOrder                                      [][32]byte
+	journalConsidered, journalCandidates, journalFallback atomic.Uint64
+	journalCacheHits, journalCacheMisses                  atomic.Uint64
+	journalScanned, journalPublished, journalStale        atomic.Uint64
+	heads                                                 map[[32]byte]groupKeyHead
+	headOrder                                             [][32]byte
+	mu                                                    sync.Mutex
+	cache                                                 map[string][]byte
+	order                                                 []string
+	bytes                                                 int
+	considered, excluded                                  atomic.Uint64
+	fallback, candidates                                  atomic.Uint64
+	hits, misses                                          atomic.Uint64
+	scanned, published, stale                             atomic.Uint64
 }
 
 // Cache authentication of immutable head bytes, never current-scope validity.
@@ -163,10 +168,14 @@ func (s *Store) EnableGroupKeyRouting() error {
 func (s *Store) GroupKeyRoutingEnabled() bool { return s.keyFilters.Load() != nil }
 
 type GroupKeyRoutingStats struct {
-	Considered, Excluded, Candidates, Fallback uint64
-	CacheHits, CacheMisses, ScannedKeys        uint64
-	Published, Stale                           uint64
-	BitmapBytes, BitmapEntries, HeadEntries    int
+	Considered, Excluded, Candidates, Fallback               uint64
+	CacheHits, CacheMisses, ScannedKeys                      uint64
+	Published, Stale                                         uint64
+	BitmapBytes, BitmapEntries, HeadEntries                  int
+	JournalConsidered, JournalCandidates, JournalFallback    uint64
+	JournalCacheHits, JournalCacheMisses, JournalScannedKeys uint64
+	JournalPublished, JournalStale                           uint64
+	JournalHeadEntries                                       int
 }
 
 func (s *Store) GroupKeyRoutingStatistics() GroupKeyRoutingStats {
@@ -175,11 +184,14 @@ func (s *Store) GroupKeyRoutingStatistics() GroupKeyRoutingStats {
 		return GroupKeyRoutingStats{}
 	}
 	r.mu.Lock()
-	value := GroupKeyRoutingStats{BitmapBytes: r.bytes, BitmapEntries: len(r.cache), HeadEntries: len(r.heads)}
+	value := GroupKeyRoutingStats{BitmapBytes: r.bytes, BitmapEntries: len(r.cache), HeadEntries: len(r.heads), JournalHeadEntries: len(r.journalHeads)}
 	r.mu.Unlock()
 	value.Considered, value.Excluded, value.Candidates, value.Fallback = r.considered.Load(), r.excluded.Load(), r.candidates.Load(), r.fallback.Load()
 	value.CacheHits, value.CacheMisses, value.ScannedKeys = r.hits.Load(), r.misses.Load(), r.scanned.Load()
 	value.Published, value.Stale = r.published.Load(), r.stale.Load()
+	value.JournalConsidered, value.JournalCandidates, value.JournalFallback = r.journalConsidered.Load(), r.journalCandidates.Load(), r.journalFallback.Load()
+	value.JournalCacheHits, value.JournalCacheMisses = r.journalCacheHits.Load(), r.journalCacheMisses.Load()
+	value.JournalScannedKeys, value.JournalPublished, value.JournalStale = r.journalScanned.Load(), r.journalPublished.Load(), r.journalStale.Load()
 	return value
 }
 
@@ -345,6 +357,44 @@ func (t *Tx) getGroupedValues(bucket string, keys [][]byte) (map[string]catalog.
 	read := func() { t.s.backendReads.Add(1); t.breads++ }
 	runtime := t.s.keyFilters.Load()
 	membership, supported := t.btx.(catalog.GroupMembershipTx)
+	if runtime != nil && bucket == bucketJournal && supported {
+		read()
+		groups, err := membership.MembershipGroups()
+		if err != nil {
+			return nil, err
+		}
+		var candidates []string
+		for _, state := range groups {
+			if state.NamespaceComplete && !slices.Contains(state.Buckets, bucket) {
+				continue
+			}
+			runtime.journalConsidered.Add(1)
+			head, valid := t.journalRangeHead(state)
+			if !valid {
+				runtime.journalFallback.Add(1)
+			}
+			maybe := !valid
+			if valid {
+				for _, key := range keys {
+					if len(key) != 8 {
+						maybe = true
+						break
+					}
+					seq := binary.BigEndian.Uint64(key)
+					if seq >= head.First && seq <= head.Last {
+						maybe = true
+						break
+					}
+				}
+			}
+			if maybe {
+				runtime.journalCandidates.Add(1)
+				candidates = append(candidates, state.ID)
+			}
+		}
+		read()
+		return membership.GetGroupedSubset(bucket, keys, candidates)
+	}
 	if runtime == nil || (bucket != bucketRecords && bucket != "custody") || !supported {
 		read()
 		return native.GetGroupedMany(bucket, keys)
