@@ -11,8 +11,8 @@ func FuzzGroupKeyFilterHead(f *testing.F) {
 	s := &Store{mac: []byte("fixed-fuzz-only-membership-key")}
 	bitmap := make([]byte, 256)
 	digest := sha256.Sum256(bitmap)
-	head := groupKeyHead{Format: 1, Catalog: "test", History: "history", Group: "eg_test_d", Generation: 1, Revision: 1, Bytes: 256, Keys: 1, Digest: hex.EncodeToString(digest[:])}
-	head.MAC = s.MAC([]byte("native-record-key-filter/v1"), head.signing())
+	head := groupKeyHead{Format: 2, Catalog: "test", History: "history", Group: "eg_test_d", Generation: 1, Revision: 1, Bytes: 256, Keys: 1, Digest: hex.EncodeToString(digest[:])}
+	head.MAC = s.MAC([]byte("native-identity-key-filter/v2"), head.signing())
 	raw, _ := json.Marshal(head)
 	f.Add(raw)
 	f.Add([]byte(`{}`))

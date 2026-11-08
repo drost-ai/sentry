@@ -40,10 +40,10 @@ func (h groupKeyHead) signing() []byte {
 	return raw
 }
 func (h groupKeyHead) authentic(s *Store) bool {
-	if h.Format != 1 || h.Bytes < 256 || h.Bytes > keyFilterMaxBytes || h.Bytes&(h.Bytes-1) != 0 || h.Keys == 0 || h.Keys > 1000000 || len(h.Digest) != 64 {
+	if h.Format != 2 || h.Bytes < 256 || h.Bytes > keyFilterMaxBytes || h.Bytes&(h.Bytes-1) != 0 || h.Keys == 0 || h.Keys > 1000000 || len(h.Digest) != 64 {
 		return false
 	}
-	want := s.MAC([]byte("native-record-key-filter/v1"), h.signing())
+	want := s.MAC([]byte("native-identity-key-filter/v2"), h.signing())
 	return subtle.ConstantTimeCompare([]byte(h.MAC), []byte(want)) == 1
 }
 func (h groupKeyHead) matches(catalogID, history string, state catalog.GroupState) bool {
@@ -228,8 +228,8 @@ func (s *Store) PrepareGroupKeyFilter(ctx context.Context, logical string) (*Pre
 			size *= 2
 		}
 		p := &PreparedGroupKeyFilter{logical: logical, state: state, bitmap: make([]byte, size)}
-		p.head = groupKeyHead{Format: 1, Catalog: s.catalogID, History: tx.ArchivePlacementHistory(), Group: state.ID, Slot: state.Slot, Generation: state.Generation, Revision: state.KeyRevision, Bytes: size}
-		err = membership.ScanGroupRecordKeys(state.ID, func(key []byte) error {
+		p.head = groupKeyHead{Format: 2, Catalog: s.catalogID, History: tx.ArchivePlacementHistory(), Group: state.ID, Slot: state.Slot, Generation: state.Generation, Revision: state.KeyRevision, Bytes: size}
+		err = membership.ScanGroupIdentityKeys(state.ID, func(key []byte) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -279,7 +279,7 @@ func (s *Store) PublishGroupKeyFilter(p *PreparedGroupKeyFilter, authorize func(
 			return ErrIntegrity
 		}
 		head := p.head
-		head.MAC = s.MAC([]byte("native-record-key-filter/v1"), head.signing())
+		head.MAC = s.MAC([]byte("native-identity-key-filter/v2"), head.signing())
 		raw, err := json.Marshal(head)
 		if err != nil {
 			return err
@@ -311,7 +311,7 @@ func (t *Tx) getGroupedValues(bucket string, keys [][]byte) (map[string]catalog.
 	read := func() { t.s.backendReads.Add(1); t.breads++ }
 	runtime := t.s.keyFilters.Load()
 	membership, supported := t.btx.(catalog.GroupMembershipTx)
-	if runtime == nil || bucket != bucketRecords || !supported {
+	if runtime == nil || (bucket != bucketRecords && bucket != "custody") || !supported {
 		read()
 		return native.GetGroupedMany(bucket, keys)
 	}
@@ -327,7 +327,7 @@ func (t *Tx) getGroupedValues(bucket string, keys [][]byte) (map[string]catalog.
 	history := t.ArchivePlacementHistory()
 	var candidates []string
 	for _, group := range groups {
-		if group.NamespaceComplete && !slices.Contains(group.Buckets, bucketRecords) {
+		if group.NamespaceComplete && !slices.Contains(group.Buckets, bucket) {
 			continue
 		}
 		runtime.considered.Add(1)

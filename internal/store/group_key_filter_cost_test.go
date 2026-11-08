@@ -55,6 +55,21 @@ func TestCertifiedGroupDiscoveryCostAsLiveGroupsGrow(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		if err := s.Update(func(tx *Tx) error {
+			var ids []string
+			for i := 1; i <= n; i++ {
+				ids = append(ids, layoutSensorRecord(uint64(i)).Identity.EvidenceID())
+			}
+			tx.PrefetchRecordFacts(ids)
+			for _, id := range ids {
+				if err := tx.PutRelatedRaw("custody", id, bucketRecords, id, []byte("cost custody")); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 		if err := s.EnableGroupKeyRouting(); err != nil {
 			t.Fatal(err)
 		}
@@ -101,8 +116,9 @@ func TestCertifiedGroupDiscoveryCostAsLiveGroupsGrow(t *testing.T) {
 		start := time.Now()
 		if err := s.Update(func(tx *Tx) error {
 			tx.PrefetchRecordFacts(ids)
+			tx.Prefetch("custody", ids)
 			for _, id := range ids {
-				if tx.GetRaw(bucketRecords, id) != nil {
+				if tx.GetRaw(bucketRecords, id) != nil || tx.GetRaw("custody", id) != nil {
 					return fmt.Errorf("invented evidence")
 				}
 			}
@@ -113,7 +129,7 @@ func TestCertifiedGroupDiscoveryCostAsLiveGroupsGrow(t *testing.T) {
 		after := s.NativeGroupStatistics()
 		r.DiscoveryReads, r.DiscoveryHeldNS, r.DiscoveryWallNS = s.BackendReads()-reads, int64(s.WriterTime()-held), int64(time.Since(start))
 		r.DiscoveryNative = NativeGroupStatistics{Reads: after.Reads - native.Reads, Writes: after.Writes - native.Writes, Drops: after.Drops - native.Drops}
-		if r.DiscoveryNative.Reads != 1 {
+		if r.DiscoveryNative.Reads != 2 {
 			t.Fatalf("certified miss probed physical members: %+v", r)
 		}
 		records = nil

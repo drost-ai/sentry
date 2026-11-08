@@ -93,7 +93,8 @@ const (
 // protected-copy budgets during custody updates.
 // Schema23 fences writers that do not maintain native allocation accounting.
 // Schema24 fences writers that do not track native record-key membership.
-const SchemaVersion = 24
+// Schema25 fences custody-key membership mutations.
+const SchemaVersion = 25
 
 // Options configure Open.
 type Options struct {
@@ -438,6 +439,8 @@ func (s *Store) initMeta() error {
 			s.recovery.UpgradedFrom = 22
 		case string(v) == "23":
 			s.recovery.UpgradedFrom = 23
+		case string(v) == "24":
+			s.recovery.UpgradedFrom = 24
 		case string(v) == fmt.Sprint(SchemaVersion):
 		default:
 			return fmt.Errorf("unsupported catalog schema version %s", v)
