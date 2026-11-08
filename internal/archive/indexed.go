@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/drost-ai/sentry/internal/catalog/writerdiag"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/store"
 	"github.com/drost-ai/sentry/internal/work"
@@ -148,7 +149,7 @@ func (a *Archiver) sealIndexedDue(ctx context.Context, lease work.Lease) error {
 	for page := 0; page < 4; page++ {
 		var segments []string
 		more := false
-		err := a.summaryUpdate(func(tx *store.Tx) error {
+		err := a.measuredSummaryUpdate(writerdiag.PhaseArchiveClaimCommitted, writerdiag.PhaseArchiveClaimFailed, func(tx *store.Tx) error {
 			segments = nil
 			more = false
 			if err := lease.Check(tx); err != nil {
@@ -194,28 +195,33 @@ func (a *Archiver) sealIndexedDue(ctx context.Context, lease work.Lease) error {
 			start, last := cursor.After, cursor.After
 			n := 0
 			var keys, ids []string
-			if err := tx.ForEach(bucketPending, "", start, func(k string, v []byte) error {
-				if n == max(indexedScanLimit, 4*a.cfg.SegmentMaxRecords) {
-					more = true
-					return store.ErrStop
-				}
-				n++
-				last = k
-				flags, err := indexedFlags(v)
-				if err != nil {
-					return err
-				}
-				if flags&flagUnassigned != 0 {
-					if _, err := pendingTime(k); err != nil {
+			err := func() error {
+				defer writerdiag.Begin(writerdiag.ClassArchive, writerdiag.PhaseArchiveClaimScan)()
+				return tx.ForEach(bucketPending, "", start, func(k string, v []byte) error {
+					if n == max(indexedScanLimit, 4*a.cfg.SegmentMaxRecords) {
+						more = true
+						return store.ErrStop
+					}
+					n++
+					last = k
+					flags, err := indexedFlags(v)
+					if err != nil {
 						return err
 					}
-					keys = append(keys, k)
-					ids = append(ids, k[17:])
-				}
-				return nil
-			}); err != nil {
+					if flags&flagUnassigned != 0 {
+						if _, err := pendingTime(k); err != nil {
+							return err
+						}
+						keys = append(keys, k)
+						ids = append(ids, k[17:])
+					}
+					return nil
+				})
+			}()
+			if err != nil {
 				return err
 			}
+			defer writerdiag.Begin(writerdiag.ClassArchive, writerdiag.PhaseArchiveClaimMembers)()
 			if a.Faults != nil && a.Faults.AfterIndexedScan != nil {
 				if err := a.Faults.AfterIndexedScan(); err != nil {
 					return err

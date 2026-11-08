@@ -33,6 +33,7 @@ import (
 
 	"github.com/drost-ai/sentry/internal/archive/objstore"
 	"github.com/drost-ai/sentry/internal/archive/segment"
+	"github.com/drost-ai/sentry/internal/catalog/writerdiag"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/durable"
 	"github.com/drost-ai/sentry/internal/keys"
@@ -1303,7 +1304,7 @@ func (a *Archiver) commit(ctx context.Context, lease work.Lease, seg *Segment) e
 	// 4. One transaction commits the segment and its records' custody.
 	sum := sha256.Sum256(manifest)
 	var trace *SegmentTrace
-	err = a.summaryUpdate(func(tx *store.Tx) error {
+	err = a.measuredSummaryUpdate(writerdiag.PhaseArchivePublishCommitted, writerdiag.PhaseArchivePublishFailed, func(tx *store.Tx) error {
 		trace = nil
 		if err := lease.Check(tx); err != nil {
 			return err
@@ -1329,59 +1330,67 @@ func (a *Archiver) commit(ctx context.Context, lease work.Lease, seg *Segment) e
 		const commitReadChunk = 256
 		for offset := 0; offset < len(cur.Entries); offset += commitReadChunk {
 			ids := cur.Entries[offset:min(offset+commitReadChunk, len(cur.Entries))]
+			endPrefetch := writerdiag.Begin(writerdiag.ClassArchive, writerdiag.PhaseArchivePublishPrefetch)
 			tx.DiscardReadCache()
 			tx.PrefetchArchivePlacements(ids, a.placements.get(cur.ID))
 			tx.PrefetchArchiveState(ids)
 			tx.Prefetch(bucketCustody, ids)
 			work.Prefetch(tx, QueueCustody, ids)
-			for _, ev := range ids {
-				c, err := GetCustody(tx, ev)
-				if err != nil {
-					return err
-				}
-				if c == nil {
-					continue
-				}
-				transition := contract.CustodyCommitted
-				if c.State == contract.ArchiveOverdue || c.State == contract.ArchiveLost {
-					transition = contract.CustodyRecovered
-				}
-				if trace == nil {
-					trace = &SegmentTrace{SegmentID: cur.ID, Target: cur.Target, Class: cur.Class, PlaintextBytes: cur.Bytes, ObjectBytes: cur.Size, ManifestBytes: len(manifest),
-						Parts: len(cur.Parts), FirstQueuedAt: c.QueuedAt, LastQueuedAt: c.QueuedAt, CreatedAt: cur.CreatedAt, CommittedAt: now}
-					if cur.SealedAt != nil {
-						trace.SealedAt = *cur.SealedAt
-					}
-					if cur.UploadedAt != nil {
-						trace.UploadedAt = *cur.UploadedAt
-					}
-				}
-				trace.Records++
-				if c.QueuedAt.Before(trace.FirstQueuedAt) {
-					trace.FirstQueuedAt = c.QueuedAt
-				}
-				if c.QueuedAt.After(trace.LastQueuedAt) {
-					trace.LastQueuedAt = c.QueuedAt
-				}
-				if err := appendRevision(tx, c, contract.ArchiveCommitted, transition, cur.ID, ""); err != nil {
-					return err
-				}
-				c.VersionID, c.CommittedAt = cur.VersionID, &now
-				if err := putCustody(tx, c); err != nil {
-					return err
-				}
-				if it, err := work.Get(tx, QueueCustody, ev); err != nil {
-					return err
-				} else if it != nil {
-					if err := work.Complete(tx, *it); err != nil {
+			endPrefetch()
+			if err := func() error {
+				defer writerdiag.Begin(writerdiag.ClassArchive, writerdiag.PhaseArchivePublishMembers)()
+				for _, ev := range ids {
+					c, err := GetCustody(tx, ev)
+					if err != nil {
 						return err
 					}
-				}
-				if a.cfg.EvictLocalAfter > 0 {
-					if err := work.Enqueue(tx, QueueEvict, work.LaneBulk, ev, now.Add(a.cfg.EvictLocalAfter), nil); err != nil {
+					if c == nil {
+						continue
+					}
+					transition := contract.CustodyCommitted
+					if c.State == contract.ArchiveOverdue || c.State == contract.ArchiveLost {
+						transition = contract.CustodyRecovered
+					}
+					if trace == nil {
+						trace = &SegmentTrace{SegmentID: cur.ID, Target: cur.Target, Class: cur.Class, PlaintextBytes: cur.Bytes, ObjectBytes: cur.Size, ManifestBytes: len(manifest),
+							Parts: len(cur.Parts), FirstQueuedAt: c.QueuedAt, LastQueuedAt: c.QueuedAt, CreatedAt: cur.CreatedAt, CommittedAt: now}
+						if cur.SealedAt != nil {
+							trace.SealedAt = *cur.SealedAt
+						}
+						if cur.UploadedAt != nil {
+							trace.UploadedAt = *cur.UploadedAt
+						}
+					}
+					trace.Records++
+					if c.QueuedAt.Before(trace.FirstQueuedAt) {
+						trace.FirstQueuedAt = c.QueuedAt
+					}
+					if c.QueuedAt.After(trace.LastQueuedAt) {
+						trace.LastQueuedAt = c.QueuedAt
+					}
+					if err := appendRevision(tx, c, contract.ArchiveCommitted, transition, cur.ID, ""); err != nil {
 						return err
 					}
+					c.VersionID, c.CommittedAt = cur.VersionID, &now
+					if err := putCustody(tx, c); err != nil {
+						return err
+					}
+					if it, err := work.Get(tx, QueueCustody, ev); err != nil {
+						return err
+					} else if it != nil {
+						if err := work.Complete(tx, *it); err != nil {
+							return err
+						}
+					}
+					if a.cfg.EvictLocalAfter > 0 {
+						if err := work.Enqueue(tx, QueueEvict, work.LaneBulk, ev, now.Add(a.cfg.EvictLocalAfter), nil); err != nil {
+							return err
+						}
+					}
 				}
+				return nil
+			}(); err != nil {
+				return err
 			}
 		}
 		for _, sk := range cur.Skipped {

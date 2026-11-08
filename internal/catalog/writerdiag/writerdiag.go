@@ -90,6 +90,17 @@ const (
 	PhaseMetadataPairs      = "metadata_pairs"
 	PhaseMetadataTombstones = "metadata_tombstones"
 	PhaseMetadataReceipts   = "metadata_receipts"
+	// Archive committed phases are final callback-to-commit cost only, not
+	// admission or all-attempt occupancy. The nested phases include failed
+	// attempts; their totals must not be added to these or to PhaseCallback.
+	PhaseArchiveClaimCommitted   = "archive_claim_committed"
+	PhaseArchiveClaimFailed      = "archive_claim_failed_final_attempt"
+	PhaseArchivePublishCommitted = "archive_publish_committed"
+	PhaseArchivePublishFailed    = "archive_publish_failed_final_attempt"
+	PhaseArchiveClaimScan        = "archive_claim_scan"
+	PhaseArchiveClaimMembers     = "archive_claim_members"
+	PhaseArchivePublishPrefetch  = "archive_publish_prefetch"
+	PhaseArchivePublishMembers   = "archive_publish_members"
 )
 
 // PhaseNesting names, for each phase recorded inside another, the phase
@@ -99,22 +110,30 @@ const (
 // callback (under the call's class) lies inside the group class's
 // callback. Nested totals must not be added to their container's.
 var PhaseNesting = map[string]string{
-	PhaseBegin:              PhaseHeld,
-	PhaseOwner:              PhaseHeld,
-	PhaseCallback:           PhaseHeld,
-	PhaseCommit:             PhaseHeld,
-	PhaseBackoff:            PhaseHeld,
-	PhaseRetryGate:          PhaseHeld,
-	PhaseFlush:              PhaseCallback,
-	PhaseWritePut:           PhaseFlush,
-	PhaseWriteDelete:        PhaseFlush,
-	PhaseWriteCounter:       PhaseFlush,
-	PhaseRollback:           PhaseCallback,
-	PhaseMetadataJournal:    PhaseCallback,
-	PhaseMetadataOutcomes:   PhaseCallback,
-	PhaseMetadataPairs:      PhaseCallback,
-	PhaseMetadataTombstones: PhaseCallback,
-	PhaseMetadataReceipts:   PhaseCallback,
+	PhaseBegin:                   PhaseHeld,
+	PhaseOwner:                   PhaseHeld,
+	PhaseCallback:                PhaseHeld,
+	PhaseCommit:                  PhaseHeld,
+	PhaseBackoff:                 PhaseHeld,
+	PhaseRetryGate:               PhaseHeld,
+	PhaseFlush:                   PhaseCallback,
+	PhaseWritePut:                PhaseFlush,
+	PhaseWriteDelete:             PhaseFlush,
+	PhaseWriteCounter:            PhaseFlush,
+	PhaseRollback:                PhaseCallback,
+	PhaseMetadataJournal:         PhaseCallback,
+	PhaseMetadataOutcomes:        PhaseCallback,
+	PhaseMetadataPairs:           PhaseCallback,
+	PhaseMetadataTombstones:      PhaseCallback,
+	PhaseMetadataReceipts:        PhaseCallback,
+	PhaseArchiveClaimCommitted:   PhaseHeld,
+	PhaseArchiveClaimFailed:      PhaseHeld,
+	PhaseArchivePublishCommitted: PhaseHeld,
+	PhaseArchivePublishFailed:    PhaseHeld,
+	PhaseArchiveClaimScan:        PhaseCallback,
+	PhaseArchiveClaimMembers:     PhaseCallback,
+	PhaseArchivePublishPrefetch:  PhaseCallback,
+	PhaseArchivePublishMembers:   PhaseCallback,
 }
 
 // Counters.
