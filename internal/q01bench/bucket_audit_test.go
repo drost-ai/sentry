@@ -118,7 +118,7 @@ func auditCoverage(s *writerdiag.BucketSnapshot) error {
 		return fmt.Errorf("bucket audit window is still active")
 	}
 	if s.UnlistedReads > 0 {
-		return fmt.Errorf("%d backend read attempts used unlisted namespaces", s.UnlistedReads)
+		return fmt.Errorf("%d backend read attempts used unlisted namespaces or operation types", s.UnlistedReads)
 	}
 	if s.UnlistedMutations != 0 {
 		return fmt.Errorf("bucket audit omitted %d unlisted mutations", s.UnlistedMutations)

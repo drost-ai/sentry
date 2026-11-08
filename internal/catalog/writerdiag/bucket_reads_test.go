@@ -59,3 +59,23 @@ func TestBucketReadAuditDisabledAndReset(t *testing.T) {
 		t.Fatal("disabled diagnostics retained read work")
 	}
 }
+
+func TestBucketReadAuditAccountsMultiGroupAndRejectsUnknownOperations(t *testing.T) {
+	Enable(true)
+	defer Enable(false)
+	stop, err := StartBucketAudit([]string{"records"}, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	BeginBucketRead(ClassArchive, "records", "native_multi_overlay", 256)()
+	BeginBucketRead(ClassArchive, "records", "private-unknown-operation", 1)()
+	got := Take().BucketAudit
+	if got == nil || len(got.Reads) != 1 || got.Reads[0].Operation != "native_multi_overlay" || got.Reads[0].Calls != 1 || got.Reads[0].Keys != 256 || got.UnlistedReads != 1 {
+		t.Fatalf("omitted or mislabelled backend work: %+v", got)
+	}
+	raw, _ := json.Marshal(got)
+	if strings.Contains(string(raw), "private-unknown-operation") {
+		t.Fatal("unbounded operation label leaked")
+	}
+}

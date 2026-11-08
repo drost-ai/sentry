@@ -120,5 +120,5 @@ func (t *ptx) multiGroupOverlayQuery(bucket string, requests map[string][][]byte
 		args = append(args, ordinaryOnly)
 		arms = append(arms, fmt.Sprintf("SELECT key,value,''::text AS group_id FROM %s.catalog_entries WHERE bucket=$1 AND key=ANY($%d::bytea[])", t.b.quoted, keyArg))
 	}
-	return strings.Join(arms, " UNION ALL "), args
+	return "/* sentry:group_multi_overlay */ " + strings.Join(arms, " UNION ALL "), args
 }

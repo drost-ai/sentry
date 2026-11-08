@@ -17,3 +17,17 @@ func TestWriterQueryClassesContainNoSQLOrEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestWriterQueryClassDoesNotConfusePlaceholderNumbers(t *testing.T) {
+	for _, test := range []struct{ q, want string }{
+		{"SELECT key FROM s.catalog_group_entries WHERE slot=$1 AND bucket=$2", "group.scoped_lookup"},
+		{"SELECT key FROM s.catalog_group_entries WHERE slot=$12 AND bucket=$2", "group.other"},
+		{"SELECT key FROM s.catalog_group_entries WHERE slot=$15", "group.other"},
+		{"/* sentry:group_multi_overlay */ SELECT key FROM s.catalog_group_entries WHERE slot=$12", "group.multi_overlay"},
+		{"/* sentry:group_multi_overlay */ SELECT key FROM s.catalog_entries", "group.multi_overlay"},
+	} {
+		if got := writerQueryClass(test.q); got != test.want {
+			t.Fatalf("class=%s want=%s", got, test.want)
+		}
+	}
+}

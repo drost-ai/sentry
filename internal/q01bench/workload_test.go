@@ -2167,6 +2167,8 @@ func (b *bench) sampleWriterWindow(stop <-chan struct{}, maxIntervals int) map[s
 func writerQueryClass(q string) string {
 	q = strings.ToLower(q)
 	switch {
+	case strings.HasPrefix(q, "/* sentry:group_multi_overlay */"):
+		return "group.multi_overlay"
 	case strings.Contains(q, ".catalog_group_entries"):
 		switch {
 		case strings.HasPrefix(q, "insert"):
@@ -2175,7 +2177,7 @@ func writerQueryClass(q string) string {
 			return "group.delete"
 		case strings.Contains(q, "order by e.key"):
 			return "group.scan"
-		case strings.Contains(q, "where slot=$1"):
+		case exactSQLParameter(q, "where slot=$1"):
 			return "group.scoped_lookup"
 		case strings.Contains(q, "e.key=any") || strings.Contains(q, "e.key=$"):
 			return "group.lookup"
@@ -2204,6 +2206,21 @@ func writerQueryClass(q string) string {
 		return "begin"
 	default:
 		return "other"
+	}
+}
+
+// Match a generated placeholder without conflating $1 with $12 or $15.
+func exactSQLParameter(q, needle string) bool {
+	for {
+		at := strings.Index(q, needle)
+		if at < 0 {
+			return false
+		}
+		end := at + len(needle)
+		if end == len(q) || q[end] < '0' || q[end] > '9' {
+			return true
+		}
+		q = q[end:]
 	}
 }
 
