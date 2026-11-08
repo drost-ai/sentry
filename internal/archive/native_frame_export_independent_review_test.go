@@ -24,3 +24,34 @@ func CommitNativeFrameForIndependentReview(a *Archiver, lease work.Lease, id str
 	}
 	return a.commit(context.Background(), lease, seg)
 }
+
+func ConflictNativeFrameForIndependentReview(a *Archiver, lease work.Lease, id string) error {
+	var seg *Segment
+	if err := a.st.View(func(tx *store.Tx) error { var err error; seg, err = GetSegment(tx, id); return err }); err != nil {
+		return err
+	}
+	return a.conflict(lease, seg, "independent stale-assignment disposition")
+}
+
+func ClaimRequeuedNativeForIndependentReview(a *Archiver, lease work.Lease, id string) (string, error) {
+	var c *Custody
+	var item *work.Item
+	if err := a.st.Update(func(tx *store.Tx) error {
+		var err error
+		c, err = GetCustody(tx, id)
+		if err != nil {
+			return err
+		}
+		if c == nil || c.SegmentID != "" || !awaiting(c.State) {
+			return store.ErrIntegrity
+		}
+		if err := work.Enqueue(tx, QueueRecords, work.LaneBulk, id, a.st.Now(), recordItem{Target: c.Target, Class: c.Class, Bytes: c.Bytes}); err != nil {
+			return err
+		}
+		item, err = work.Get(tx, QueueRecords, id)
+		return err
+	}); err != nil {
+		return "", err
+	}
+	return a.claim(lease, c.Target, c.Class, []work.Item{*item})
+}

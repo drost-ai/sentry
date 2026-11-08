@@ -40,6 +40,28 @@ func checkCustodyRuntimePlan(t *testing.T, runtime string) {
 	if before == changed.Digest {
 		t.Fatal("runtime drift did not change review digest")
 	}
+	// An older release may understand v1 without understanding v2. Keep all
+	// unrelated feature support, so rejection is specifically the new runtime.
+	var v1Only []string
+	for _, feature := range platform.ConfigFeatures {
+		if feature != platform.ConfigFeatureCustodyRuntimeV2 {
+			v1Only = append(v1Only, feature)
+		}
+	}
+	testPlatformFeatures = v1Only
+	t.Cleanup(func() { testPlatformFeatures = platform.ConfigFeatures })
+	older, err := LoadProfile(writeCustomerProfile(t, settings))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, olderErr := BuildPlan(older)
+	if runtime == "grouped-v2" {
+		if olderErr == nil || !strings.Contains(olderErr.Error(), "custody runtime") {
+			t.Fatal("v1-only release accepted v2", olderErr)
+		}
+	} else if olderErr != nil {
+		t.Fatal("v1-only release lost existing v1 support", olderErr)
+	}
 	testPlatformFeatures = nil
 	t.Cleanup(func() { testPlatformFeatures = platform.ConfigFeatures })
 	p, err = LoadProfile(writeCustomerProfile(t, settings))
