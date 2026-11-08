@@ -160,6 +160,7 @@ type RecoveryReport struct {
 type Store struct {
 	groupSummaryEncodes                               atomic.Uint64
 	keyFilters                                        atomic.Pointer[keyFilterRuntime]
+	multiGroupPrefetch                                atomic.Bool
 	groupReadRequests, groupWriteRequests, groupDrops atomic.Uint64
 	groupPhysicalNanos                                atomic.Int64
 	groupRawRetired                                   []func(*Tx, *EvidenceGroup) error

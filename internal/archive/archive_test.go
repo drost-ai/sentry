@@ -164,6 +164,9 @@ func (e *env) open() {
 		e.t.Fatal(err)
 	}
 	e.st = st
+	if os.Getenv("SENTRY_TEST_MULTI_GROUP_PREFETCH") == "1" {
+		st.EnableMultiGroupPrefetchExperiment()
+	}
 	ar, err := archive.New(st, e.cfg, e.writer, e.reader, e.kp, nil)
 	if err != nil {
 		e.t.Fatal(err)

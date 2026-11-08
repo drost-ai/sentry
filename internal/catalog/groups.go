@@ -73,6 +73,23 @@ type GroupOverlayReader interface {
 	GetGroupOverlayMany(id, bucket string, keys [][]byte) (map[string]GroupValue, error)
 }
 
+// GroupOverlayBatch contains positive ordinary/native values and classified
+// unavailable requested groups. Unresolved keys are NOT an absence proof.
+// Callers decide whether an unavailable location requires global fallback or
+// is an error under their authoritative origin semantics.
+type GroupOverlayBatch struct {
+	Values      map[string]GroupValue
+	Unavailable map[string]error
+}
+
+// MultiGroupOverlayReader reads exact (group,key) pairs in one snapshot, with
+// ordinary values taking precedence (including empty bytes). A key requested
+// from different groups is invalid. Backend/reader-fence errors are fatal;
+// missing/retired groups are reported separately without hiding other values.
+type MultiGroupOverlayReader interface {
+	GetGroupsOverlayMany(bucket string, requests map[string][][]byte) (GroupOverlayBatch, error)
+}
+
 // GroupShareReader pins both existing member and group state against writes
 // through this transaction. Absent keys do not acquire an existence lock.
 type GroupShareReader interface {

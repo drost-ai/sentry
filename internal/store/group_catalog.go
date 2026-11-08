@@ -236,6 +236,45 @@ func (t *Tx) groupPrefetch(bucket string, want [][]byte, got map[string][]byte) 
 			ids = append(ids, id)
 		}
 		sort.Strings(ids)
+		if reader, ok := g.(catalog.MultiGroupOverlayReader); ok && t.s.multiGroupPrefetch.Load() && len(byGroup) > 1 {
+			t.s.backendReads.Add(1)
+			t.breads++
+			batch, err := reader.GetGroupsOverlayMany(bucket, byGroup)
+			if err != nil {
+				return err
+			}
+			for group, unavailable := range batch.Unavailable {
+				if bucket == bucketEnvelopes {
+					continue
+				}
+				for _, key := range byGroup[group] {
+					if _, found := batch.Values[string(key)]; !found {
+						return unavailable
+					}
+				}
+			}
+			for key, row := range batch.Values {
+				got[key] = row.Value
+				t.rememberGroup(bucket, key, row.Group)
+			}
+			missing = unknown
+			if len(missing) == 0 {
+				return nil
+			}
+			rows, err := t.getGroupedValues(bucket, missing)
+			if err != nil {
+				return err
+			}
+			for _, key := range missing {
+				if row, found := rows[string(key)]; found {
+					got[string(key)] = row.Value
+					t.rememberGroup(bucket, string(key), row.Group)
+				} else {
+					t.rememberGroup(bucket, string(key), "")
+				}
+			}
+			return nil
+		}
 		for _, id := range ids {
 			t.s.backendReads.Add(1)
 			t.breads++
@@ -291,6 +330,33 @@ func (t *Tx) prefetchGroupOverlay(bucket string, want [][]byte) (map[string][]by
 	}
 	if len(byGroup) == 0 {
 		return nil, want, nil
+	}
+	if reader, ok := t.btx.(catalog.MultiGroupOverlayReader); ok && t.s.multiGroupPrefetch.Load() && len(byGroup) > 1 {
+		t.s.backendReads.Add(1)
+		t.breads++
+		batch, err := reader.GetGroupsOverlayMany(bucket, byGroup)
+		if err != nil {
+			return nil, nil, err
+		}
+		for group, unavailable := range batch.Unavailable {
+			if bucket == bucketEnvelopes {
+				continue
+			}
+			for _, key := range byGroup[group] {
+				if _, found := batch.Values[string(key)]; !found {
+					return nil, nil, unavailable
+				}
+			}
+		}
+		got := map[string][]byte{}
+		for key, row := range batch.Values {
+			got[key] = row.Value
+			t.rememberGroup(bucket, key, row.Group)
+			if bucket == bucketRecords && row.Group == "" {
+				t.rememberLegacyRecord(key, row.Value)
+			}
+		}
+		return got, remaining, nil
 	}
 	got := map[string][]byte{}
 	ids := make([]string, 0, len(byGroup))

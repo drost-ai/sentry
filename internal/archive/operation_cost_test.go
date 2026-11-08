@@ -26,10 +26,21 @@ func TestArchive64NativeWholeStepCost(t *testing.T)  { runArchiveWholeStepCost(t
 func TestArchive128NativeWholeStepCost(t *testing.T) { runArchiveWholeStepCost(t, 8) }
 
 func runArchiveWholeStepCost(t *testing.T, targets int) {
+	runArchiveWholeStepCostWithGroupBound(t, targets, 100000)
+}
+
+func TestArchiveFourGroupsPerSegmentWholeStepCost(t *testing.T) {
+	runArchiveWholeStepCostWithGroupBound(t, 1, 64)
+}
+func TestArchiveEightGroupsPerSegmentWholeStepCost(t *testing.T) {
+	runArchiveWholeStepCostWithGroupBound(t, 1, 32)
+}
+
+func runArchiveWholeStepCostWithGroupBound(t *testing.T, targets, maxGroupRecords int) {
 	t.Helper()
 	var segments []archive.SegmentTrace
 	e := newEnv(t, "local", archive.Config{SegmentMaxAge: time.Second, SegmentMaxRecords: 256, IndexedWork: true, Trace: func(s archive.SegmentTrace) { segments = append(segments, s) }})
-	if err := e.st.ConfigureEvidenceGroups(store.GroupRetention{JournalSeconds: 600, HistorySeconds: 600, BucketSeconds: 10, RawSeconds: 60, DerivedSeconds: 60, Slots: 256, MaxRecords: 100000, MaxSources: 8, MaxProtectedRecords: 1024, MaxProtectedBytes: 128 << 20}); err != nil {
+	if err := e.st.ConfigureEvidenceGroups(store.GroupRetention{JournalSeconds: 600, HistorySeconds: 600, BucketSeconds: 10, RawSeconds: 60, DerivedSeconds: 60, Slots: 256, MaxRecords: maxGroupRecords, MaxSources: 8, MaxProtectedRecords: 1024, MaxProtectedBytes: 128 << 20}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.st.EnableGroupKeyRouting(); err != nil {

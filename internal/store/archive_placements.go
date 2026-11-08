@@ -87,27 +87,31 @@ func (t *Tx) PrefetchArchivePlacements(ids []string, hints ArchivePlacements) {
 		t.fail(err)
 		return
 	}
-	cache := func(id string, value []byte, group string) {
-		if t.reads == nil {
-			t.reads = map[string]map[string][]byte{}
-		}
-		if t.reads[bucketRecords] == nil {
-			t.reads[bucketRecords] = map[string][]byte{}
-		}
-		t.reads[bucketRecords][id] = value
-		t.rememberGroup(bucketRecords, id, group)
-		if group == "" {
-			t.rememberLegacyRecord(id, value)
-		}
-	}
 	byGroup := map[string][][]byte{}
 	for _, key := range want {
 		id := string(key)
 		if value := legacy[id]; value != nil {
-			cache(id, value, "")
+			t.cacheArchivePlacement(id, value, "")
 		} else if catalog.ValidGroup(hints.Groups[id]) {
 			byGroup[hints.Groups[id]] = append(byGroup[hints.Groups[id]], key)
 		}
+	}
+	if reader, ok := g.(catalog.MultiGroupOverlayReader); ok && t.s.multiGroupPrefetch.Load() && len(byGroup) > 1 {
+		// Ordinary exceptions were read FIRST. Never pin a hinted native
+		// resource for a record already resolved authoritatively in legacy.
+		t.s.backendReads.Add(1)
+		t.breads++
+		rows, err := reader.GetGroupsOverlayMany(bucketRecords, byGroup)
+		if err != nil {
+			t.fail(err)
+			return
+		}
+		for id, row := range rows.Values {
+			t.cacheArchivePlacement(id, row.Value, row.Group)
+		}
+		// Wrong/unavailable hints remain unresolved, never cached absent.
+		t.PrefetchRecordFacts(ids)
+		return
 	}
 	groups := make([]string, 0, len(byGroup))
 	for group := range byGroup {
@@ -126,9 +130,23 @@ func (t *Tx) PrefetchArchivePlacements(ids []string, hints ArchivePlacements) {
 			return
 		}
 		for id, value := range values {
-			cache(id, value, group)
+			t.cacheArchivePlacement(id, value, group)
 		}
 	}
 	// Unresolved values are intentionally not cached as absent here.
 	t.PrefetchRecordFacts(ids)
+}
+
+func (t *Tx) cacheArchivePlacement(id string, value []byte, group string) {
+	if t.reads == nil {
+		t.reads = map[string]map[string][]byte{}
+	}
+	if t.reads[bucketRecords] == nil {
+		t.reads[bucketRecords] = map[string][]byte{}
+	}
+	t.reads[bucketRecords][id] = value
+	t.rememberGroup(bucketRecords, id, group)
+	if group == "" {
+		t.rememberLegacyRecord(id, value)
+	}
 }
