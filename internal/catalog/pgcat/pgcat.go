@@ -337,8 +337,21 @@ func Open(ctx context.Context, o Options) (*Backend, error) {
 	if owner == "" {
 		owner = "sentry-platform"
 	}
-	if err := b.lockConn.QueryRow(ctx, "UPDATE "+b.quoted+".catalog_owner SET generation = generation + 1, owner = $1, acquired_at = now() WHERE id = 1 RETURNING generation", owner).Scan(&b.generation); err != nil {
+	handoff, err := b.lockConn.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return fail(safeError("owner handoff begin", err))
+	}
+	defer handoff.Rollback(context.Background())
+	// Readers acquire this relation lock before their first snapshot-bearing
+	// query. Wait them out before publishing a replacement owner generation.
+	if _, err := handoff.Exec(ctx, "LOCK TABLE "+b.quoted+".catalog_owner IN ACCESS EXCLUSIVE MODE"); err != nil {
+		return fail(safeError("owner reader drain", err))
+	}
+	if err := handoff.QueryRow(ctx, "UPDATE "+b.quoted+".catalog_owner SET generation = generation + 1, owner = $1, acquired_at = now() WHERE id = 1 RETURNING generation", owner).Scan(&b.generation); err != nil {
 		return fail(safeError("owner generation", err))
+	}
+	if err := handoff.Commit(ctx); err != nil {
+		return fail(safeError("owner handoff commit", err))
 	}
 	go b.watchLease()
 	return b, nil
@@ -667,6 +680,19 @@ func (b *Backend) View(ctx context.Context, fn func(catalog.Tx) error) error {
 		return safeError("begin", err)
 	}
 	defer tx.Rollback(context.Background())
+	// LOCK is a utility command and does not establish the RR snapshot. If
+	// it waits behind a handoff, the first SELECT must see the new generation.
+	if _, err := tx.Exec(ctx, "LOCK TABLE "+b.quoted+".catalog_owner IN ACCESS SHARE MODE"); err != nil {
+		return safeError("reader owner lock", err)
+	}
+	var generation int64
+	if err := tx.QueryRow(ctx, "SELECT generation FROM "+b.quoted+".catalog_owner WHERE id=1").Scan(&generation); err != nil {
+		return safeError("reader owner check", err)
+	}
+	if generation != b.generation {
+		b.fenced.Store(true)
+		return catalog.ErrFenced
+	}
 	t := &ptx{ctx: ctx, tx: tx, b: b}
 	if err := fn(t); err != nil {
 		return err
@@ -798,8 +824,15 @@ func (t *ptx) GetForShare(bucket string, key []byte) ([]byte, error) {
 		return t.Get(bucket, key)
 	}
 	if id, b, ok := catalog.ParseGroupBucket(bucket); ok {
+		state, err := t.liveGroup(id)
+		if errors.Is(err, catalog.ErrGroupMissing) || errors.Is(err, catalog.ErrGroupRetired) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
 		var v []byte
-		err := t.tx.QueryRow(t.ctx, "SELECT e.value FROM "+t.b.quoted+".catalog_groups g JOIN "+t.b.quoted+".catalog_group_entries e ON e.slot=g.slot WHERE g.group_id=$1 AND NOT g.retired AND e.bucket=$2 AND e.key=$3 FOR SHARE OF g,e", id, b, key).Scan(&v)
+		err = t.tx.QueryRow(t.ctx, "SELECT e.value FROM "+t.b.quoted+".catalog_groups g JOIN "+t.b.quoted+".catalog_group_entries e ON e.slot=g.slot WHERE g.group_id=$1 AND NOT g.retired AND e.bucket=$2 AND e.key=$3"+groupSlotPruning([]int32{int32(state.Slot)})+" FOR SHARE OF g,e", id, b, key).Scan(&v)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, nil
 		}

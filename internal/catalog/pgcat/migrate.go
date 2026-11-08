@@ -153,6 +153,10 @@ var migrations = []migration{
  UNION ALL (SELECT slot,bucket,key FROM old_rows EXCEPT SELECT slot,bucket,key FROM new_rows)
  ) changed WHERE bucket IN ('records','custody','custody_pending')); RETURN NULL; END $body$`,
 	}},
+	{9, "reader-aware owner handoff protocol", []string{
+		// Protocol barrier: pre-v9 binaries cannot reopen after a quiescent upgrade.
+		`SELECT 1`,
+	}},
 }
 
 // SchemaVersion is the newest catalog schema this binary knows.
@@ -213,9 +217,62 @@ func Migrate(ctx context.Context, o MigrateOptions) (MigrationReport, error) {
 		return rep, errors.New("postgresql catalog: the schema owner and the runtime role must be different roles")
 	}
 	q := quoteIdent(o.Schema)
+	// Upgrades cross reader/owner protocol boundaries. Refuse a live runtime
+	// before changing any schema step, and hold its owner lease for the entire
+	// migration. A stopped old process/all old connections remains required:
+	// no instantaneous session scan can fence dormant pre-protocol code.
+	var versionTable bool
+	if err := pool.QueryRow(ctx, "SELECT to_regclass($1) IS NOT NULL", q+".schema_migrations").Scan(&versionTable); err != nil {
+		return rep, safeError("migration preflight", err)
+	}
+	needsUpgrade := !versionTable
+	if versionTable {
+		before, err := appliedVersions(ctx, pool, o.Schema)
+		if err != nil {
+			return rep, err
+		}
+		if err := compareApplied(before); err != nil {
+			return rep, err
+		}
+		needsUpgrade = len(before) < len(migrations)
+	}
+	var offline *pgx.Conn
+	if needsUpgrade {
+		lease, err := pgx.ConnectConfig(ctx, cfg.ConnConfig)
+		if err != nil {
+			return rep, safeError("offline migration lease", err)
+		}
+		defer lease.Close(context.Background())
+		if _, err := durableCommit(ctx, lease); err != nil {
+			return rep, err
+		}
+		var held bool
+		if err := lease.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", lockKey(o.Schema)).Scan(&held); err != nil {
+			return rep, safeError("offline migration lease", err)
+		}
+		if !held {
+			return rep, errors.New("postgresql catalog: stop the old platform before schema migration; its owner lease is active")
+		}
+		var sessions int
+		if err := lease.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity a WHERE a.datname=current_database() AND a.pid<>pg_backend_pid() AND (a.usename=$1 OR (a.usename<>$2 AND pg_has_role(a.usesysid,(SELECT oid FROM pg_roles WHERE rolname=$1),'MEMBER')))`, o.RuntimeRole, owner).Scan(&sessions); err != nil {
+			return rep, safeError("offline reader check", err)
+		}
+		if sessions != 0 {
+			return rep, fmt.Errorf("postgresql catalog: close all old runtime connections before schema migration; %d remain", sessions)
+		}
+		offline = lease
+	}
 	fence := lockKey("migrate:" + o.Schema)
 	step := func(fn func(pgx.Tx) error) error {
-		tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+		var tx pgx.Tx
+		var err error
+		if offline != nil {
+			// Lease and mutations must use the same physical session. Losing
+			// that session then aborts the step rather than dropping its fence.
+			tx, err = offline.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+		} else {
+			tx, err = pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+		}
 		if err != nil {
 			return safeError("migrate", err)
 		}
