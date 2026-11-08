@@ -25,6 +25,7 @@ func TestWriterQueryClassDoesNotConfusePlaceholderNumbers(t *testing.T) {
 		{"SELECT key FROM s.catalog_group_entries WHERE slot=$15", "group.other"},
 		{"/* sentry:group_multi_overlay */ SELECT key FROM s.catalog_group_entries WHERE slot=$12", "group.multi_overlay"},
 		{"/* sentry:group_multi_overlay */ SELECT key FROM s.catalog_entries", "group.multi_overlay"},
+		{"/* sentry:group_multi_native */ SELECT key FROM s.catalog_group_entries WHERE slot=$1", "group.multi_native"},
 	} {
 		if got := writerQueryClass(test.q); got != test.want {
 			t.Fatalf("class=%s want=%s", got, test.want)

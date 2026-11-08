@@ -79,3 +79,18 @@ func TestBucketReadAuditAccountsMultiGroupAndRejectsUnknownOperations(t *testing
 		t.Fatal("unbounded operation label leaked")
 	}
 }
+
+func TestNativeBatchReadOperationIsAccounted(t *testing.T) {
+	Enable(true)
+	defer Enable(false)
+	stop, err := StartBucketAudit([]string{"records"}, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	BeginBucketRead(ClassArchive, "records", "native_multi", 256)()
+	got := Take().BucketAudit
+	if got == nil || got.UnlistedReads != 0 || len(got.Reads) != 1 || got.Reads[0].Operation != "native_multi" || got.Reads[0].Keys != 256 {
+		t.Fatal("native-only batch attribution omitted", got)
+	}
+}

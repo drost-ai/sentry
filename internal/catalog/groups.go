@@ -90,6 +90,14 @@ type MultiGroupOverlayReader interface {
 	GetGroupsOverlayMany(bucket string, requests map[string][][]byte) (GroupOverlayBatch, error)
 }
 
+// MultiGroupBatchReader reads native-only exact (group,key) pairs, matching
+// repeated GroupBatchReader.GetGroupMany calls. It does not inspect ordinary
+// storage. Callers needing ordinary precedence must resolve it first or use
+// MultiGroupOverlayReader. Unresolved keys never certify global absence.
+type MultiGroupBatchReader interface {
+	GetGroupsMany(bucket string, requests map[string][][]byte) (GroupOverlayBatch, error)
+}
+
 // GroupShareReader pins both existing member and group state against writes
 // through this transaction. Absent keys do not acquire an existence lock.
 type GroupShareReader interface {

@@ -2167,6 +2167,8 @@ func (b *bench) sampleWriterWindow(stop <-chan struct{}, maxIntervals int) map[s
 func writerQueryClass(q string) string {
 	q = strings.ToLower(q)
 	switch {
+	case strings.HasPrefix(q, "/* sentry:group_multi_native */"):
+		return "group.multi_native"
 	case strings.HasPrefix(q, "/* sentry:group_multi_overlay */"):
 		return "group.multi_overlay"
 	case strings.Contains(q, ".catalog_group_entries"):

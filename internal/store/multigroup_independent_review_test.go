@@ -14,13 +14,21 @@ type reviewMultiTrackingTx struct {
 	catalog.BatchReader
 	catalog.GroupBatchReader
 	catalog.GroupOverlayReader
-	inner catalog.MultiGroupOverlayReader
-	calls *int
+	inner       catalog.MultiGroupOverlayReader
+	native      catalog.MultiGroupBatchReader
+	nativeCalls *int
+	calls       *int
 }
 
 func (t *reviewMultiTrackingTx) GetGroupsOverlayMany(bucket string, requests map[string][][]byte) (catalog.GroupOverlayBatch, error) {
 	*t.calls++
 	return t.inner.GetGroupsOverlayMany(bucket, requests)
+}
+
+func (t *reviewMultiTrackingTx) GetGroupsMany(bucket string, requests map[string][][]byte) (catalog.GroupOverlayBatch, error) {
+	*t.calls++
+	*t.nativeCalls++
+	return t.native.GetGroupsMany(bucket, requests)
 }
 
 func TestReviewMultiOverlayDefaultOffGatesAllThreeStorePaths(t *testing.T) {
@@ -47,13 +55,14 @@ func TestReviewMultiOverlayDefaultOffGatesAllThreeStorePaths(t *testing.T) {
 			t.Fatal("unexpected process flag")
 		}
 		calls := 0
+		nativeCalls := 0
 		if err := s.View(func(tx *Tx) error {
 			raw := tx.btx
 			inner, ok := raw.(catalog.MultiGroupOverlayReader)
 			if !ok {
 				t.Skip("optional PostgreSQL primitive")
 			}
-			tx.btx = &reviewMultiTrackingTx{Tx: raw, GroupTx: raw.(catalog.GroupTx), BatchReader: raw.(catalog.BatchReader), GroupBatchReader: raw.(catalog.GroupBatchReader), GroupOverlayReader: raw.(catalog.GroupOverlayReader), inner: inner, calls: &calls}
+			tx.btx = &reviewMultiTrackingTx{Tx: raw, GroupTx: raw.(catalog.GroupTx), BatchReader: raw.(catalog.BatchReader), GroupBatchReader: raw.(catalog.GroupBatchReader), GroupOverlayReader: raw.(catalog.GroupOverlayReader), inner: inner, native: raw.(catalog.MultiGroupBatchReader), nativeCalls: &nativeCalls, calls: &calls}
 			groups := map[string]string{}
 			for _, key := range ids {
 				g, err := tx.EvidenceGroupFor(key)
@@ -79,6 +88,13 @@ func TestReviewMultiOverlayDefaultOffGatesAllThreeStorePaths(t *testing.T) {
 		}
 		if calls != want {
 			t.Fatal("flag did not gate each Store integration path", enabled, calls, want)
+		}
+		wantNative := 0
+		if enabled {
+			wantNative = 1
+		}
+		if nativeCalls != wantNative {
+			t.Fatal("record hints did not use the native-only branch", nativeCalls, wantNative)
 		}
 	}
 }

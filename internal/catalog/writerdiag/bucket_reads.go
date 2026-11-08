@@ -25,7 +25,7 @@ func BeginBucketRead(class, bucket, operation string, keys int) func() {
 	}
 	knownOperation := false
 	switch operation {
-	case "point", "batch", "share", "scan", "native_point", "native_batch", "native_overlay", "native_global", "native_scan", "native_multi_overlay":
+	case "point", "batch", "share", "scan", "native_point", "native_batch", "native_overlay", "native_global", "native_scan", "native_multi_overlay", "native_multi":
 		knownOperation = true
 	}
 	started := time.Now()

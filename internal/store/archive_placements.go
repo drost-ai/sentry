@@ -96,12 +96,12 @@ func (t *Tx) PrefetchArchivePlacements(ids []string, hints ArchivePlacements) {
 			byGroup[hints.Groups[id]] = append(byGroup[hints.Groups[id]], key)
 		}
 	}
-	if reader, ok := g.(catalog.MultiGroupOverlayReader); ok && t.s.multiGroupPrefetch.Load() && len(byGroup) > 1 {
+	if reader, ok := g.(catalog.MultiGroupBatchReader); ok && t.s.multiGroupPrefetch.Load() && len(byGroup) > 1 {
 		// Ordinary exceptions were read FIRST. Never pin a hinted native
 		// resource for a record already resolved authoritatively in legacy.
 		t.s.backendReads.Add(1)
 		t.breads++
-		rows, err := reader.GetGroupsOverlayMany(bucketRecords, byGroup)
+		rows, err := reader.GetGroupsMany(bucketRecords, byGroup)
 		if err != nil {
 			t.fail(err)
 			return

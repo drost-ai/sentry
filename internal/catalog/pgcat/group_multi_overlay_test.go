@@ -109,3 +109,64 @@ func TestMultiGroupOverlayMatchesCurrentSingleGroupSemantics(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestMultiGroupNativeMatchesExactNativeReads(t *testing.T) {
+	_, db := setup(t)
+	b := open(t, db)
+	defer b.Close()
+	if err := b.Update(ctx, func(tx catalog.Tx) error {
+		g := tx.(catalog.GroupTx)
+		if err := g.PrepareGroupSlots(8); err != nil {
+			return err
+		}
+		for _, id := range []string{"native_a", "native_b", "native_dead", "native_foreign"} {
+			if err := g.CreateGroup(id); err != nil {
+				return err
+			}
+		}
+		for _, id := range []string{"native_a", "native_b"} {
+			if err := g.PutGroup(id, "records", []byte(id), []byte("native/"+id)); err != nil {
+				return err
+			}
+			if err := tx.Put("records", []byte(id), []byte("ordinary/"+id)); err != nil {
+				return err
+			}
+		}
+		if err := g.PutGroup("native_foreign", "records", []byte("wrong"), []byte("foreign")); err != nil {
+			return err
+		}
+		if err := tx.Put("records", []byte("legacy-only"), []byte("retained")); err != nil {
+			return err
+		}
+		return g.RetireGroup("native_dead")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.View(ctx, func(tx catalog.Tx) error {
+		requests := map[string][][]byte{"native_a": {[]byte("native_a"), []byte("wrong")}, "native_b": {[]byte("native_b")}, "native_dead": {[]byte("legacy-only")}, "native_missing": {[]byte("absent")}}
+		before := tx.(catalog.GroupWorkReporter).GroupWork()
+		got, err := tx.(catalog.MultiGroupBatchReader).GetGroupsMany("records", requests)
+		if err != nil {
+			return err
+		}
+		after := tx.(catalog.GroupWorkReporter).GroupWork()
+		if after.Reads-before.Reads != 3 {
+			t.Fatal("native pipeline must perform only requested state plus two native SQL reads", after.Reads-before.Reads)
+		}
+		if len(got.Values) != 2 || !errors.Is(got.Unavailable["native_dead"], catalog.ErrGroupRetired) || !errors.Is(got.Unavailable["native_missing"], catalog.ErrGroupMissing) {
+			t.Fatalf("native-only result changed: %+v", got)
+		}
+		for _, id := range []string{"native_a", "native_b"} {
+			exact, err := tx.(catalog.GroupBatchReader).GetGroupMany(id, "records", requests[id])
+			if err != nil {
+				return err
+			}
+			if string(got.Values[id].Value) != string(exact[id]) || got.Values[id].Group != id {
+				t.Fatal("native pipeline read ordinary or foreign value", id)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
