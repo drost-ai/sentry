@@ -116,7 +116,7 @@ func TestQ01Workload(t *testing.T) {
 			// at T0, so expiry can demonstrate headroom above continuing input.
 			b.run(caseSpec{Name: "reserve", Load: true, Expiring: true, SeedBacklog: true, Warmup: max(cfg.Phases.Warmup, 2*retentionPeriod)})
 		case "mature-reserve":
-			if len(cases) != 1 || !cfg.GroupRetention || cfg.AgedProfile != "" || (cfg.CustodyRuntime != platform.GroupedCustodyV1 && cfg.CustodyRuntime != platform.GroupedCustodyV2) || cfg.OperatorProfile != "reference-v1" || !cfg.Metadata || !cfg.StreamAccounting || !cfg.BucketAudit || cfg.ArchiveMode != "local" || cfg.Phases.Warmup < 600*time.Second || cfg.Phases.Measure < 180*time.Second || cfg.RetentionSeconds != 60 || cfg.GroupBucketSeconds != 10 || cfg.GroupSlots != 256 || cfg.Load.SensorPerSecond != 765 || cfg.Load.HTTPPerSecond != 100 || cfg.Load.HTTPBytes != 4096 || cfg.Load.HTTPMode != modeExchange {
+			if len(cases) != 1 || !cfg.GroupRetention || cfg.AgedProfile != "" || (cfg.CustodyRuntime != platform.GroupedCustodyV1 && cfg.CustodyRuntime != platform.GroupedCustodyV2 && cfg.CustodyRuntime != platform.GroupedCustodyV3) || cfg.OperatorProfile != "reference-v1" || !cfg.Metadata || !cfg.StreamAccounting || !cfg.BucketAudit || cfg.ArchiveMode != "local" || cfg.Phases.Warmup < 600*time.Second || cfg.Phases.Measure < 180*time.Second || cfg.RetentionSeconds != 60 || cfg.GroupBucketSeconds != 10 || cfg.GroupSlots != 256 || cfg.Load.SensorPerSecond != 765 || cfg.Load.HTTPPerSecond != 100 || cfg.Load.HTTPBytes != 4096 || cfg.Load.HTTPMode != modeExchange {
 				t.Fatal("mature-reserve is a separate fresh grouped reference fixture; aged protection needs an early cohort")
 			}
 			b.applyRetention()
@@ -823,6 +823,7 @@ func (b *bench) run(cs caseSpec) {
 	res["group_key_routing_enabled"] = b.env.Store().GroupKeyRoutingEnabled()
 	res["journal_range_routing_enabled"] = b.env.Store().JournalRangeRoutingEnabled()
 	res["archive_group_summaries_enabled"] = b.env.Platform.Archive != nil && b.env.Platform.Archive.Archiver.GroupSummariesEnabled()
+	res["multi_group_prefetch_enabled"] = b.env.Store().MultiGroupPrefetchEnabled()
 	if a := b.env.Platform.Archive; a != nil {
 		res["archive_native_frames_initial"] = a.Archiver.NativeFramePublicationInfo()
 	}

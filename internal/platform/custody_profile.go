@@ -11,9 +11,11 @@ const ConfigFeatureCustodyRuntime = "grouped_custody_runtime_v1"
 // Eligible native revisions share the segment's transaction observation time.
 const GroupedCustodyV2 = "grouped-v2"
 const ConfigFeatureCustodyRuntimeV2 = "grouped_custody_runtime_v2"
+const GroupedCustodyV3 = "grouped-v3"
+const ConfigFeatureCustodyRuntimeV3 = "grouped_custody_runtime_v3"
 
 func (c *Config) groupedCustodyRuntime() bool {
-	return c.CustodyRuntime == GroupedCustodyV1 || c.CustodyRuntime == GroupedCustodyV2
+	return c.CustodyRuntime == GroupedCustodyV1 || c.CustodyRuntime == GroupedCustodyV2 || c.CustodyRuntime == GroupedCustodyV3
 }
 
 func (c *Config) validateCustodyRuntime() error {
@@ -21,7 +23,7 @@ func (c *Config) validateCustodyRuntime() error {
 		return nil
 	}
 	if !c.groupedCustodyRuntime() {
-		return errors.New("custody_runtime must be empty, grouped-v1 or grouped-v2")
+		return errors.New("custody_runtime must be empty, grouped-v1, grouped-v2 or grouped-v3")
 	}
 	if c.GroupRetention == nil || c.Metadata == nil || c.Archive == nil || !c.Archive.ExperimentalIndexedWork {
 		return errors.New("grouped-v1 requires explicit group retention, metadata lifecycle and indexed archive settings")

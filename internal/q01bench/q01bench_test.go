@@ -106,10 +106,10 @@ func loadConfig() (config, error) {
 	}
 	switch os.Getenv("SENTRY_Q01_CUSTODY_RUNTIME") {
 	case "":
-	case "grouped-v1", "grouped-v2":
+	case "grouped-v1", "grouped-v2", "grouped-v3":
 		c.CustodyRuntime = os.Getenv("SENTRY_Q01_CUSTODY_RUNTIME")
 	default:
-		return c, fmt.Errorf("SENTRY_Q01_CUSTODY_RUNTIME must be empty, grouped-v1 or grouped-v2")
+		return c, fmt.Errorf("SENTRY_Q01_CUSTODY_RUNTIME must be empty, grouped-v1, grouped-v2 or grouped-v3")
 	}
 	switch os.Getenv("SENTRY_Q01_OPERATOR_PROFILE") {
 	case "":

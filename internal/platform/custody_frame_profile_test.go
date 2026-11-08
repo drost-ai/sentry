@@ -21,10 +21,13 @@ func TestFrameRuntimeSelectionFollowsCurrentConfigurationOnRestart(t *testing.T)
 		}
 	}
 	check(true)
-	for _, runtime := range []string{"", platform.GroupedCustodyV1, platform.GroupedCustodyV2} {
+	for _, runtime := range []string{"", platform.GroupedCustodyV1, platform.GroupedCustodyV2, platform.GroupedCustodyV3} {
 		e.StopPlatform()
 		e.PlatformCfg.CustodyRuntime = runtime
 		e.StartPlatform()
-		check(runtime == platform.GroupedCustodyV2)
+		check(runtime == platform.GroupedCustodyV2 || runtime == platform.GroupedCustodyV3)
+		if e.Store().MultiGroupPrefetchEnabled() != (runtime == platform.GroupedCustodyV3) {
+			t.Fatal("multi-group runtime survived disabled config")
+		}
 	}
 }

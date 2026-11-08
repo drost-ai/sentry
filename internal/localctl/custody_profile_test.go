@@ -7,7 +7,7 @@ import (
 )
 
 func TestCustodyRuntimeIsBoundToCustomerPlanAndRelease(t *testing.T) {
-	for _, runtime := range []string{"grouped-v1", "grouped-v2"} {
+	for _, runtime := range []string{"grouped-v1", "grouped-v2", "grouped-v3"} {
 		t.Run(runtime, func(t *testing.T) { checkCustodyRuntimePlan(t, runtime) })
 	}
 }
@@ -44,7 +44,7 @@ func checkCustodyRuntimePlan(t *testing.T, runtime string) {
 	// unrelated feature support, so rejection is specifically the new runtime.
 	var v1Only []string
 	for _, feature := range platform.ConfigFeatures {
-		if feature != platform.ConfigFeatureCustodyRuntimeV2 {
+		if feature != platform.ConfigFeatureCustodyRuntimeV2 && feature != platform.ConfigFeatureCustodyRuntimeV3 {
 			v1Only = append(v1Only, feature)
 		}
 	}
@@ -55,7 +55,7 @@ func checkCustodyRuntimePlan(t *testing.T, runtime string) {
 		t.Fatal(err)
 	}
 	_, olderErr := BuildPlan(older)
-	if runtime == "grouped-v2" {
+	if runtime != "grouped-v1" {
 		if olderErr == nil || !strings.Contains(olderErr.Error(), "custody runtime") {
 			t.Fatal("v1-only release accepted v2", olderErr)
 		}
@@ -76,5 +76,11 @@ func checkCustodyRuntimePlan(t *testing.T, runtime string) {
 	}
 	if platformFeatureCustodyRuntimeV2 != platform.ConfigFeatureCustodyRuntimeV2 {
 		t.Fatal("v2 feature mismatch")
+	}
+}
+
+func TestV3FeatureNameMatchesPlatform(t *testing.T) {
+	if platformFeatureCustodyRuntimeV3 != platform.ConfigFeatureCustodyRuntimeV3 {
+		t.Fatal("v3 feature mismatch")
 	}
 }
