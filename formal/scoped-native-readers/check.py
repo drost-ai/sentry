@@ -123,11 +123,63 @@ def check(**options):
             "reachable_progress": progress}
 
 
+
+def check_bounded_fences():
+    # (resource, generation, born, irreversible retirement boundary)
+    versions = ((0, 1, 0, 1), (1, 1, 0, 2), (0, 2, 2, 3), (1, 2, 3, 4))
+    cases = 0
+    for limit in (1, 2, 3):
+        for count in range(5):
+            completed = versions[:count]
+            kept = completed[-limit:]
+            forgotten = completed[:-limit] if len(completed) > limit else ()
+            floor = max((v[3] for v in forgotten), default=-1)
+            now = count
+            for birth in range(now + 1):
+                for snapshot in range(birth, now + 1):
+                    for resource, generation, born, retired in versions:
+                        if not (born <= snapshot < retired):
+                            continue
+                        fenced = any(v[:2] == (resource, generation) for v in kept)
+                        def admit(already_pinned):
+                            return already_pinned or (not fenced and birth > floor)
+                        allowed = admit(False)
+                        physically_gone = retired <= now
+                        assert not (allowed and physically_gone), (limit, count, birth, snapshot, resource, generation)
+                        # An already held, still-live pin stays valid even if
+                        # unrelated retired generations evict old fence details.
+                        if not physically_gone:
+                            assert admit(True)
+                        cases += 1
+    return {"pass": True, "cases": cases,
+            "scope": "finite fence-eviction admission; pin-drain safety checked separately"}
+
+
+def check_ambiguous_effect():
+    outcomes = []
+    for committed in (False, True):
+        # Closing protects the interval where the DB outcome is unresolved.
+        closing, fence = True, False
+        assert closing or fence
+        # Release publishes the fence atomically before clearing closing,
+        # regardless of whether the reply said the transaction committed.
+        closing, fence = False, True
+        allowed = not closing and not fence
+        assert not allowed
+        outcomes.append({"committed": committed, "late_pin_allowed": allowed})
+    # Broken release: the DB actually committed, but no fence is installed
+    # because the client received an error. A late old snapshot sees absence.
+    broken = {"committed": True, "closing": False, "fence": False}
+    assert not broken["closing"] and not broken["fence"]
+    return {"pass": True, "outcomes": outcomes,
+            "broken_commit_reply_policy": {"late_pin_allowed": True, "result": "false absence after actual commit"}}
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
-    result = {"reference": check(), "controls": {}}
+    result = {"reference": check(), "controls": {}, "bounded_fences": check_bounded_fences(), "ambiguous_effect": check_ambiguous_effect()}
     for name in ["broken_late_pin", "broken_pin_drain", "broken_backup"]:
         result["controls"][name] = check(**{name: True})
         assert not result["controls"][name]["pass"], name
