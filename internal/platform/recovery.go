@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -209,7 +210,8 @@ func PlanMigration(ctx context.Context, srcPath, dstPath string) (migrate.Plan, 
 	if plan.Source, err = migrate.InspectBolt(ctx, catalogFile(src), blobDir(src)); err != nil {
 		return plan, err
 	}
-	if v := plan.Source.SchemaVersion; v != "1" && v != "2" && v != "3" && v != "4" && v != "5" && v != "6" && v != "7" && v != "8" && v != "9" && v != "10" && v != "11" && v != "12" && v != "13" && v != "14" && v != "15" && v != "16" && v != "17" && v != "18" && v != "19" && v != "20" && v != "21" && v != "22" {
+	schemaNumber, schemaErr := strconv.Atoi(plan.Source.SchemaVersion)
+	if schemaErr != nil || schemaNumber < 1 || schemaNumber > store.SchemaVersion || strconv.Itoa(schemaNumber) != plan.Source.SchemaVersion {
 		refuse("unknown source catalog schema version " + plan.Source.SchemaVersion)
 	}
 	// Validate the source read-only: a corrupt source is refused before
