@@ -1,0 +1,209 @@
+package q01bench
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"github.com/drost-ai/sentry/internal/contract"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/drost-ai/sentry/internal/apiclient"
+)
+
+func TestOperatorScheduleAccountsForEveryDueSlotAndCancellation(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{}`)
+	}))
+	defer server.Close()
+	path := filepath.Join(t.TempDir(), "operator.jsonl")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op := &operatorRun{client: apiclient.New(server.URL, "test", nil), bodyClient: server.Client(), ledger: f, done: make(chan struct{}), held: make([]protectedEvidence, 32)}
+	op.start(time.Now(), 5*time.Second, server.URL)
+	// Cancellation must stop the schedule promptly, retain every unoffered slot
+	// as an explicit failure, close the file, and join outstanding requests.
+	time.Sleep(20 * time.Millisecond)
+	started := time.Now()
+	op.close()
+	if time.Since(started) > time.Second {
+		t.Fatal("operator cleanup blocked on the original window")
+	}
+	if len(op.entries) != 40 || op.result()["complete"] != false {
+		t.Fatal(op.result())
+	}
+	seen := map[int]bool{}
+	for _, entry := range op.entries {
+		if seen[entry.Ordinal] {
+			t.Fatal("duplicate schedule entry")
+		}
+		seen[entry.Ordinal] = true
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(strings.Split(strings.TrimSpace(string(raw)), "\n")) != 40 {
+		t.Fatal("unsealed operator outcomes missing")
+	}
+}
+
+func TestOperatorBodyMustBeFullyConsumedAndMatchExactBytes(t *testing.T) {
+	body := strings.Repeat("b", 4096)
+	sum := sha256.Sum256([]byte(body))
+	for _, which := range []string{"correct", "truncated", "wrong", "denied"} {
+		t.Run(which, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch which {
+				case "denied":
+					w.WriteHeader(403)
+				case "truncated":
+					io.WriteString(w, body[:4000])
+				case "wrong":
+					io.WriteString(w, strings.Repeat("a", 4096))
+				default:
+					io.WriteString(w, body)
+				}
+			}))
+			defer server.Close()
+			op := &operatorRun{bodyClient: server.Client()}
+			record := protectedEvidence{Part: "/body", BodySize: 4096, BodyDigest: hex.EncodeToString(sum[:])}
+			err := op.readBody(context.Background(), &record, server.URL)
+			if (err == nil) != (which == "correct") {
+				t.Fatal("body verification result", err)
+			}
+		})
+	}
+}
+
+func TestOperatorProfileConfigurationIsExplicit(t *testing.T) {
+	t.Setenv("SENTRY_Q01_OPERATOR_PROFILE", "wrong")
+	if _, err := loadConfig(); err == nil {
+		t.Fatal("unknown operator workload accepted")
+	}
+	t.Setenv("SENTRY_Q01_OPERATOR_PROFILE", "reference-v1")
+	cfg, err := loadConfig()
+	if err != nil || cfg.OperatorProfile != "reference-v1" {
+		t.Fatal(cfg, err)
+	}
+	raw, _ := json.Marshal(cfg)
+	if !strings.Contains(string(raw), `"operator_profile":"reference-v1"`) {
+		t.Fatal("profile missing from result configuration")
+	}
+}
+
+func TestOperatorCaptureChecksEveryBodyAgainstVerifiedEnvelope(t *testing.T) {
+	for _, corrupt := range []bool{false, true} {
+		t.Run(fmt.Sprint(corrupt), func(t *testing.T) {
+			body := strings.Repeat("c", 4096)
+			sum := sha256.Sum256([]byte(body))
+			digest := hex.EncodeToString(sum[:])
+			id := "ev1_" + strings.Repeat("a", 32)
+			var bodies atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/access") {
+					raw := contract.RawEvidence{EvidenceID: id, Verified: true, Record: contract.ProducerRecord{Blobs: []contract.BlobRef{{Part: "request_body", SHA256: digest, Size: 4096}, {Part: "response_body", SHA256: digest, Size: 4096}}}, BodyURLs: []contract.BodyURL{{Part: "request_body", Path: "/request", Size: 4096}, {Part: "response_body", Path: "/response", Size: 4096}}}
+					json.NewEncoder(w).Encode(raw)
+					return
+				}
+				bodies.Add(1)
+				if corrupt && r.URL.Path == "/response" {
+					io.WriteString(w, strings.Repeat("d", 4096))
+				} else {
+					io.WriteString(w, body)
+				}
+			}))
+			defer server.Close()
+			op := &operatorRun{client: apiclient.New(server.URL, "test", nil), bodyClient: server.Client()}
+			record := protectedEvidence{ID: id}
+			err := op.capture(context.Background(), &record, server.URL)
+			if (err != nil) != corrupt || bodies.Load() != 2 {
+				t.Fatal("did not verify both request and response", corrupt, err, bodies.Load())
+			}
+			if !corrupt && len(record.Bodies) != 2 {
+				t.Fatal(record)
+			}
+		})
+	}
+}
+
+func TestOperatorCaptureKeepsSeparateRequestDeadlines(t *testing.T) {
+	body := "body"
+	sum := sha256.Sum256([]byte(body))
+	digest := hex.EncodeToString(sum[:])
+	id := "ev1_" + strings.Repeat("b", 32)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(1200 * time.Millisecond)
+		if strings.HasSuffix(r.URL.Path, "/access") {
+			json.NewEncoder(w).Encode(contract.RawEvidence{EvidenceID: id, Verified: true, Record: contract.ProducerRecord{Blobs: []contract.BlobRef{{Part: "request_body", SHA256: digest, Size: 4}}}, BodyURLs: []contract.BodyURL{{Part: "request_body", Path: "/body", Size: 4}}})
+		} else {
+			io.WriteString(w, body)
+		}
+	}))
+	defer server.Close()
+	op := &operatorRun{client: apiclient.New(server.URL, "test", nil), bodyClient: server.Client()}
+	record := protectedEvidence{ID: id}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	start := time.Now()
+	if err := op.capture(ctx, &record, server.URL); err != nil {
+		t.Fatal("separate successful requests shared a deadline", err)
+	}
+	if time.Since(start) < 2400*time.Millisecond {
+		t.Fatal("one of the distinct requests was skipped")
+	}
+}
+
+func TestOperatorReleasedExpiryRequiresExplicitDeletionAndEveryBody(t *testing.T) {
+	for _, mode := range []string{"expired", "never", "denied", "missing_copy", "body_still_present"} {
+		t.Run(mode, func(t *testing.T) {
+			var bodyCalls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				code := contract.ErrEvidenceExpired
+				if strings.HasSuffix(r.URL.Path, "/access") {
+					switch mode {
+					case "never":
+						io.WriteString(w, `{}`)
+						return
+					case "denied":
+						code = contract.ErrRawReadNotGranted
+					case "missing_copy":
+						code = contract.ErrEvidenceMissing
+					}
+				} else {
+					bodyCalls.Add(1)
+					if mode == "body_still_present" {
+						io.WriteString(w, `{}`)
+						return
+					}
+				}
+				w.WriteHeader(contract.StatusFor(code))
+				json.NewEncoder(w).Encode(contract.ErrorBody{Error: contract.ErrorDetail{Code: code}})
+			}))
+			defer server.Close()
+			op := &operatorRun{client: apiclient.New(server.URL, "test", nil)}
+			ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+			defer cancel()
+			n, err := op.waitRecordExpiry(ctx, server.URL, protectedEvidence{ID: "test", Bodies: []protectedBody{{Part: "request", Path: "/req"}, {Part: "response", Path: "/resp"}}})
+			if mode == "expired" {
+				if err != nil || n != 2 || bodyCalls.Load() != 2 {
+					t.Fatal(n, err, bodyCalls.Load())
+				}
+			} else if err == nil {
+				t.Fatal("non-expiry treated as deletion", mode)
+			}
+		})
+	}
+}

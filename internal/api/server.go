@@ -61,6 +61,7 @@ type Options struct {
 
 // Server is the API server.
 type Server struct {
+	rawReadObserver func(RawReadSpan)
 	metadataHistory MetadataService
 	opts            Options
 	mux             *http.ServeMux

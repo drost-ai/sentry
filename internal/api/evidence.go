@@ -160,6 +160,7 @@ func (s *Server) rawGrant(c *Call, evidenceID, reason string) (contract.Observat
 	var auditSeq uint64
 	var source string
 	var denial error
+	finishStage := s.rawReadStage(c, "authorization_and_audit")
 	err := s.opts.Store.Update(func(tx *store.Tx) error {
 		denial, auditSeq, source = nil, 0, ""
 		scope, err := auth.LoadScope(tx, c.Principal, s.opts.Store.Now())
@@ -180,6 +181,7 @@ func (s *Server) rawGrant(c *Call, evidenceID, reason string) (contract.Observat
 		auditSeq, err = tx.AuditSeq(contract.AuditEntry{Principal: c.Principal.PrincipalID, Operation: "evidence.raw_read", Target: obs.Target, Subject: evidenceID, Outcome: "allowed", Source: source, Reason: reason})
 		return err
 	})
+	finishStage(err)
 	if err != nil {
 		return obs, 0, "", err
 	}
@@ -223,7 +225,9 @@ func (s *Server) readRawBody(c *Call) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	finishOpen := s.rawReadStage(c, "body_resolution")
 	body, err := s.opts.Store.OpenBody(evidenceID, part)
+	finishOpen(err)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, notFound()
 	}
@@ -232,7 +236,9 @@ func (s *Server) readRawBody(c *Call) (any, error) {
 		return nil, retrievalError(err)
 	}
 	defer body.Close()
+	finishHeader := s.rawReadStage(c, "header_record")
 	rec, _, err := s.opts.Store.RawRecord(evidenceID)
+	finishHeader(err)
 	if err != nil {
 		s.auditFailure(c, obs.Target, evidenceID, source, err, "body:"+part)
 		return nil, retrievalError(err)
@@ -247,7 +253,14 @@ func (s *Server) readRawBody(c *Call) (any, error) {
 	}
 	c.MarkStreamed(http.StatusOK)
 	w.WriteHeader(http.StatusOK)
-	if _, err := io.Copy(w, body); err != nil || !body.Verified() {
+	finishTransfer := s.rawReadStage(c, "body_transfer")
+	_, copyErr := io.Copy(w, body)
+	if copyErr != nil || !body.Verified() {
+		finishTransfer(store.ErrIntegrity)
+	} else {
+		finishTransfer(nil)
+	}
+	if err := copyErr; err != nil || !body.Verified() {
 		// Never let a client receive unverified bytes as a complete body:
 		// abort the connection so the transfer is visibly truncated.
 		s.log.Error("raw body stream aborted", "request_id", c.RequestID, "integrity", errors.Is(err, store.ErrIntegrity))

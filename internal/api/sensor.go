@@ -146,6 +146,7 @@ func (s *Server) accessSensor(c *Call) (any, error) {
 	var auditSeq uint64
 	var source string
 	var denial error
+	finishAudit := s.rawReadStage(c, "authorization_and_audit")
 	err := s.opts.Store.Update(func(tx *store.Tx) error {
 		denial, auditSeq, source = nil, 0, ""
 		scope, err := auth.LoadScope(tx, c.Principal, s.opts.Store.Now())
@@ -166,6 +167,7 @@ func (s *Server) accessSensor(c *Call) (any, error) {
 		auditSeq, err = tx.AuditSeq(contract.AuditEntry{Principal: c.Principal.PrincipalID, Operation: "evidence.raw_read", Target: obs.Target, Subject: evidenceID, Outcome: "allowed", Source: source, Reason: req.Reason})
 		return err
 	})
+	finishAudit(err)
 	if err != nil {
 		return nil, err
 	}
@@ -175,7 +177,9 @@ func (s *Server) accessSensor(c *Call) (any, error) {
 		})
 		return nil, denial
 	}
+	finishRead := s.rawReadStage(c, "sensor_resolution")
 	rec, _, err := s.opts.Store.RawSensorRecord(evidenceID)
+	finishRead(err)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, notFound()
 	}

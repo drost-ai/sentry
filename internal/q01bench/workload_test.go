@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -143,18 +144,20 @@ type caseSpec struct {
 }
 
 type bench struct {
-	t         *testing.T
-	out       string
-	env       *testenv.Env
-	cfg       config
-	gcfg      genConfig
-	custodian *apiclient.Client
-	schema    string
-	acks      *ackObserver
-	retained  bool
-	profile   bool
-	diag      bool
-	minFree   int64 // bytes
+	t              *testing.T
+	out            string
+	env            *testenv.Env
+	cfg            config
+	gcfg           genConfig
+	custodian      *apiclient.Client
+	activeOperator *operatorRun
+	rawStages      *rawStageRecorder
+	schema         string
+	acks           *ackObserver
+	retained       bool
+	profile        bool
+	diag           bool
+	minFree        int64 // bytes
 
 	loadMu    sync.Mutex
 	proc      *exec.Cmd
@@ -254,13 +257,25 @@ func newBench(t *testing.T, out string, cfg config) *bench {
 		t.Fatal("benchmarkArchiveGroupSummaries must be0or1")
 	}
 	opts.ScopedNativeReads = benchmarkScopedNativeReads == "1"
-	if benchmarkArchivePlacements == "1" || benchmarkInlineCommit == "1" || benchmarkGroupKeyRouting == "1" || benchmarkArchiveGroupSummaries == "1" {
+	var rawStages *rawStageRecorder
+	if cfg.OperatorProfile != "" {
+		f, err := os.OpenFile(filepath.Join(out, "raw-read-stages.jsonl"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rawStages = &rawStageRecorder{file: f}
+		t.Cleanup(rawStages.close)
+	}
+	if benchmarkArchivePlacements == "1" || benchmarkInlineCommit == "1" || benchmarkGroupKeyRouting == "1" || benchmarkArchiveGroupSummaries == "1" || rawStages != nil {
 		opts.SetupPlatform = func(p *platform.Platform) {
 			if benchmarkArchiveGroupSummaries == "1" {
 				if p.Archive == nil {
 					t.Fatal("archive summaries require archive")
 				}
 				p.Archive.Archiver.EnableGroupSummariesExperiment()
+			}
+			if rawStages != nil {
+				p.API.SetRawReadObserver(rawStages.record)
 			}
 			if benchmarkGroupKeyRouting == "1" {
 				if err := p.Store.EnableGroupKeyRoutingWithOptions(store.GroupKeyRoutingOptions{DisableJournalRanges: benchmarkJournalRangeRouting == "0"}); err != nil {
@@ -307,7 +322,7 @@ func newBench(t *testing.T, out string, cfg config) *bench {
 		opts.IngestPriority = benchmarkIngestPriority == "1"
 	}
 	env := testenv.Start(t, opts)
-	b := &bench{t: t, out: out, env: env, cfg: cfg, acks: acks, profile: os.Getenv("SENTRY_Q01_PROFILE") != "0", diag: diag,
+	b := &bench{rawStages: rawStages, t: t, out: out, env: env, cfg: cfg, acks: acks, profile: os.Getenv("SENTRY_Q01_PROFILE") != "0", diag: diag,
 		schema:  "sentry_" + strings.ReplaceAll(testenv.Installation, "-", "_"),
 		gcfg:    genConfig{PlatformURL: env.PlatformURL(), GatewayURL: env.GatewayURL(), Installation: env.Store().Installation(), Target: testenv.Target, History: cfg.Metadata},
 		obsByID: map[string]completion{}, seenID: map[string]int{}, httpByReq: map[string]completion{}}
@@ -483,6 +498,16 @@ func (b *bench) stats() genStats {
 // its data directory) and temporary files. A check that cannot read its
 // input is itself a stop.
 func (b *bench) guard() string {
+	if b.rawStages != nil {
+		if err := b.rawStages.err(); err != nil {
+			return "raw-read stage tracing: " + err.Error()
+		}
+	}
+	if b.activeOperator != nil {
+		if err := b.activeOperator.err(); err != nil {
+			return "operator workload: " + err.Error()
+		}
+	}
 	if message := b.stats().Fatal; message != "" {
 		return "generator failed: " + message
 	}
@@ -746,7 +771,19 @@ func (b *bench) run(cs caseSpec) {
 	res["group_key_routing_enabled"] = b.env.Store().GroupKeyRoutingEnabled()
 	res["journal_range_routing_enabled"] = b.env.Store().JournalRangeRoutingEnabled()
 	res["archive_group_summaries_enabled"] = b.env.Platform.Archive != nil && b.env.Platform.Archive.Archiver.GroupSummariesEnabled()
+	var operator *operatorRun
+	var finishPremeasurement func() map[string]any
 	abort := func(guard string) {
+		if finishPremeasurement != nil {
+			res["warmup_writer_samples"] = finishPremeasurement()
+		}
+		if sqlEnabledForAbort, err := sqlProfileRequested(); err == nil && sqlEnabledForAbort {
+			res["failed_phase_postgresql_snapshot"] = b.sqlSnapshot()
+		}
+		if operator != nil {
+			operator.close()
+			res["operator"] = operator.result()
+		}
 		b.stopLoad(b.cfg.Phases.Drain)
 		res["guard"], res["phase_starts"] = guard, ph
 		write(t, filepath.Join(dir, "summary.json"), res)
@@ -774,6 +811,7 @@ func (b *bench) run(cs caseSpec) {
 		warmResult <- b.sampleWriterWindow(warmStop, 7201)
 	}()
 	stopWarm := sync.OnceValue(func() map[string]any { close(warmStop); return <-warmResult })
+	finishPremeasurement = stopWarm
 	defer stopWarm()
 	var warmMaintenance []maintenancePoint
 	var nextWarm time.Time
@@ -794,15 +832,27 @@ func (b *bench) run(cs caseSpec) {
 		nextWarm = point.At.Add(b.cfg.Timeline)
 		return nil
 	})
-	res["warmup_writer_samples"] = stopWarm()
 	res["warmup_maintenance_timeline"] = warmMaintenance
-	if sqlEnabled {
-		res["warmup_postgresql_statement_profile"] = statementDifference(warmSQL, b.sqlSnapshot())
-	}
 	if warmGuard != "" {
 		abort(warmGuard)
 	}
 
+	if b.cfg.OperatorProfile != "" {
+		if !cs.Load || cs.Burst > 0 {
+			abort("operator reference profile requires steady load")
+		}
+		var err error
+		operator, err = b.prepareOperators(dir)
+		if err != nil {
+			abort("operator setup: " + err.Error())
+		}
+		defer operator.close()
+	}
+	res["warmup_writer_samples"] = stopWarm()
+	res["warmup_writer_samples_include_operator_setup"] = operator != nil
+	if sqlEnabled {
+		res["warmup_postgresql_statement_profile"] = statementDifference(warmSQL, b.sqlSnapshot())
+	}
 	if cs.SeedBacklog {
 		b.applyRetention()
 	}
@@ -827,6 +877,11 @@ func (b *bench) run(cs caseSpec) {
 		sql0 = b.sqlSnapshot()
 	}
 	ph["measure"] = s0.At
+	if operator != nil {
+		b.activeOperator = operator
+		operator.start(s0.At, b.cfg.Phases.Measure, b.env.PlatformURL())
+		defer func() { b.activeOperator = nil }()
+	}
 	accountingCalls0, accountingTime0 := b.accountingCalls, b.accountingTime
 	var maintenance []maintenancePoint
 	var bucketAuditSamples []map[string]any
@@ -1159,6 +1214,17 @@ func (b *bench) run(cs caseSpec) {
 			res["bucket_audit_measurement_error"] = measurementErr.Error()
 			t.Errorf("incomplete measurement audit: %v", measurementErr)
 		}
+	}
+	if operator != nil {
+		operator.expiryCrossed = time.Since(operator.preparedAt) > time.Duration(b.cfg.RetentionSeconds+b.cfg.GroupBucketSeconds)*time.Second
+		if err := operator.verifyAndRelease(b.env.PlatformURL()); err != nil {
+			operator.mu.Lock()
+			operator.failure = errors.Join(operator.failure, err)
+			operator.mu.Unlock()
+			res["operator_verification_error"] = err.Error()
+			t.Errorf("operator/protection qualification: %v", err)
+		}
+		res["operator"] = operator.result()
 	}
 	res["group_key_routing"] = b.env.Store().GroupKeyRoutingStatistics()
 	res["group_summary_encode_attempts_total"] = b.env.Store().GroupSummaryEncodes()

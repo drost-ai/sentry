@@ -76,6 +76,7 @@ type phases struct {
 //	SENTRY_Q01_POST_READ   the bound in seconds on reading the journal
 //	                       back after the drain (default 300)
 type config struct {
+	OperatorProfile    string        `json:"operator_profile,omitempty"`
 	CgroupDiagnostics  bool          `json:"cgroup_diagnostics"`
 	AgedProfile        string        `json:"aged_profile,omitempty"`
 	RetentionSeconds   int64         `json:"retention_seconds"`
@@ -101,6 +102,13 @@ func loadConfig() (config, error) {
 		RetentionSeconds: 60, GroupBucketSeconds: 10, GroupSlots: 256,
 		DatasetGiB: 3, AccountingPollMS: 5000, Load: load{SensorPerSecond: 765, HTTPPerSecond: 100, HTTPBytes: 4096, HTTPMode: modeExchange},
 		Phases: phases{Warmup: 30 * time.Second, Measure: 180 * time.Second, Drain: 60 * time.Second, Profile: 60 * time.Second, Post: 300 * time.Second},
+	}
+	switch os.Getenv("SENTRY_Q01_OPERATOR_PROFILE") {
+	case "":
+	case "reference-v1":
+		c.OperatorProfile = "reference-v1"
+	default:
+		return c, fmt.Errorf("SENTRY_Q01_OPERATOR_PROFILE must be empty or reference-v1")
 	}
 	maxDataset, maxWarmup := 16, 600
 	switch os.Getenv("SENTRY_Q01_AGED_PROFILE") {
