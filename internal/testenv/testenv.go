@@ -71,6 +71,7 @@ type Options struct {
 	StoreFaults       *store.Faults
 	GroupRetention    *store.GroupRetention
 	SharedPayloads    bool
+	ScopedNativeReads bool
 	FailurePolicy     string
 	GatewayLimits     gateway.Limits
 	FailWrites        *atomic.Bool
@@ -215,7 +216,7 @@ func Start(t testing.TB, opts Options) *Env {
 	token, digest := auth.NewToken(contract.RoleAdmin)
 	e.AdminToken = token
 	writeSecret(t, filepath.Join(secrets, "admin.token.sha256"), digest)
-	e.PlatformCfg = &platform.Config{GroupRetention: opts.GroupRetention, ExperimentalSharedPayloads: opts.SharedPayloads || os.Getenv("SENTRY_TEST_SHARED_PAYLOADS") == "1",
+	e.PlatformCfg = &platform.Config{ExperimentalScopedNativeReads: opts.ScopedNativeReads, GroupRetention: opts.GroupRetention, ExperimentalSharedPayloads: opts.SharedPayloads || os.Getenv("SENTRY_TEST_SHARED_PAYLOADS") == "1",
 		Format: platform.ConfigFormat, Installation: Installation, StateDir: "platform-state", KeyFile: "secrets/platform.key",
 		Listen: "127.0.0.1:0", AdminTokenDigestFile: "secrets/admin.token.sha256", ProbeKeyFile: "secrets/probe.key",
 		JournalRetention: opts.JournalRetention, Metadata: opts.Metadata, ProbeCAFile: opts.ProbeCAFile, Clock: opts.PlatformClock, StoreFaults: opts.StoreFaults,

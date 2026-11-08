@@ -38,21 +38,23 @@ const (
 // reads; release manifests list them (compatibility.platform_config_features).
 const ConfigFeatureSharedPayloads = "shared_payload_files"
 const ConfigFeatureGroupRetention = "group_retention_v1"
+const ConfigFeatureScopedNativeReads = "scoped_native_readers"
 
-var ConfigFeatures = []string{ConfigFeatureGroupRetention, ConfigFeatureSharedPayloads, ConfigFeatureFrontDoors, ConfigFeatureProbeClient, ConfigFeatureSensorCatalogLimit, ConfigFeatureMetadata, ConfigFeatureWriterLanes}
+var ConfigFeatures = []string{ConfigFeatureScopedNativeReads, ConfigFeatureGroupRetention, ConfigFeatureSharedPayloads, ConfigFeatureFrontDoors, ConfigFeatureProbeClient, ConfigFeatureSensorCatalogLimit, ConfigFeatureMetadata, ConfigFeatureWriterLanes}
 
 // Config is the platform process configuration. Relative paths resolve
 // against the configuration file's directory.
 type Config struct {
-	GroupRetention             *store.GroupRetention `json:"group_retention,omitempty"`
-	ExperimentalSharedPayloads bool                  `json:"experimental_shared_payloads,omitempty"`
-	Format                     string                `json:"format"`
-	Installation               string                `json:"installation"`
-	StateDir                   string                `json:"state_dir"`
-	KeyFile                    string                `json:"key_file"`
-	Listen                     string                `json:"listen"`
-	AdminTokenDigestFile       string                `json:"admin_token_sha256_file"`
-	ProbeKeyFile               string                `json:"probe_key_file,omitempty"`
+	GroupRetention                *store.GroupRetention `json:"group_retention,omitempty"`
+	ExperimentalSharedPayloads    bool                  `json:"experimental_shared_payloads,omitempty"`
+	ExperimentalScopedNativeReads bool                  `json:"experimental_scoped_native_reads,omitempty"`
+	Format                        string                `json:"format"`
+	Installation                  string                `json:"installation"`
+	StateDir                      string                `json:"state_dir"`
+	KeyFile                       string                `json:"key_file"`
+	Listen                        string                `json:"listen"`
+	AdminTokenDigestFile          string                `json:"admin_token_sha256_file"`
+	ProbeKeyFile                  string                `json:"probe_key_file,omitempty"`
 	// EmergencyKeyFile (E02) is the key shared with a pre-staged emergency
 	// restoration path; without it restorations cannot be issued.
 	EmergencyKeyFile string `json:"emergency_key_file,omitempty"`

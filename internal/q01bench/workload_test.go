@@ -198,6 +198,7 @@ var benchmarkArchiveMaxRecords string
 var benchmarkArchivePlacements string
 var benchmarkInlineCommit string
 var benchmarkGroupKeyRouting string
+var benchmarkScopedNativeReads string
 
 func archivePublicationBound(value string, grouped bool) (int, error) {
 	if value == "" {
@@ -238,6 +239,10 @@ func newBench(t *testing.T, out string, cfg config) *bench {
 	if benchmarkGroupKeyRouting != "" && benchmarkGroupKeyRouting != "0" && benchmarkGroupKeyRouting != "1" {
 		t.Fatal("benchmarkGroupKeyRouting must be0or1")
 	}
+	if benchmarkScopedNativeReads != "" && benchmarkScopedNativeReads != "0" && benchmarkScopedNativeReads != "1" {
+		t.Fatal("benchmarkScopedNativeReads must be0or1")
+	}
+	opts.ScopedNativeReads = benchmarkScopedNativeReads == "1"
 	if benchmarkArchivePlacements == "1" || benchmarkInlineCommit == "1" || benchmarkGroupKeyRouting == "1" {
 		opts.SetupPlatform = func(p *platform.Platform) {
 			if benchmarkGroupKeyRouting == "1" {
@@ -720,6 +725,7 @@ func (b *bench) run(cs caseSpec) {
 	ph := map[string]time.Time{"setup": time.Now()}
 	res := map[string]any{"case": cs, "config": b.cfg, "diagnostics": b.diag, "profiled": b.profile, "catalog": b.env.Store().Catalog()}
 	res["inline_commit_experiment"] = benchmarkInlineCommit == "1"
+	res["scoped_native_reads_experiment"] = benchmarkScopedNativeReads == "1"
 	res["group_key_routing_enabled"] = b.env.Store().GroupKeyRoutingEnabled()
 	abort := func(guard string) {
 		b.stopLoad(b.cfg.Phases.Drain)
