@@ -14,6 +14,10 @@ func TestNativeGroups(t *testing.T) {
 	catalogtest.RunGroups(t, func(t *testing.T) catalog.Backend { _, db := setup(t); return open(t, db) })
 }
 
+func TestNativeGroupReadGuard(t *testing.T) {
+	catalogtest.RunGroupReadGuard(t, func(t *testing.T) catalog.Backend { _, db := setup(t); return open(t, db) })
+}
+
 func TestNativeGroupFunctionsKeepRuntimePrivilegesScoped(t *testing.T) {
 	_, db := setup(t)
 	b := open(t, db)

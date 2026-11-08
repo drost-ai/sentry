@@ -275,6 +275,9 @@ func (t *tx) groupBucket(id, bucket string, write bool) (*bbolt.Bucket, error) {
 	if s.Retired {
 		return nil, catalog.ErrGroupRetired
 	}
+	if err := t.checkGroupRead(s); err != nil {
+		return nil, err
+	}
 	root, _ := t.bucket(groupData, false)
 	if root == nil {
 		return nil, errors.New("group data missing")
@@ -671,6 +674,9 @@ func (t *tx) GroupBuckets(id string) ([]string, error) {
 	}
 	if state.Retired {
 		return nil, catalog.ErrGroupRetired
+	}
+	if err := t.checkGroupRead(state); err != nil {
+		return nil, err
 	}
 	root, _ := t.bucket(groupData, false)
 	g := root.Bucket([]byte(id))

@@ -26,3 +26,13 @@ func TestNativeGroupMembership(t *testing.T) {
 		return b
 	})
 }
+
+func TestNativeGroupReadGuard(t *testing.T) {
+	catalogtest.RunGroupReadGuard(t, func(t *testing.T) catalog.Backend {
+		b, err := Open(filepath.Join(t.TempDir(), "read-guard.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	})
+}

@@ -90,6 +90,9 @@ func (t *ptx) GetGroupedSubset(bucket string, keys [][]byte, ids []string) (map[
 	var slots []int32
 	for _, group := range groups {
 		if want[group.ID] && slices.Contains(group.Buckets, bucket) {
+			if err := t.checkGroupRead(group); err != nil {
+				return nil, err
+			}
 			slots = append(slots, int32(group.Slot))
 		}
 	}

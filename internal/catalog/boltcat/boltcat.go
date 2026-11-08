@@ -89,8 +89,12 @@ func (b *Backend) Update(ctx context.Context, fn func(catalog.Tx) error) error {
 	}
 	if !writerdiag.Enabled() {
 		return b.db.Update(func(btx *bbolt.Tx) error {
-			if err := fn(&tx{tx: btx}); err != nil {
+			t := &tx{tx: btx, ctx: ctx}
+			if err := fn(t); err != nil {
 				return err
+			}
+			if t.guardErr != nil {
+				return t.guardErr
 			}
 			return ctx.Err()
 		})
@@ -101,7 +105,11 @@ func (b *Backend) Update(ctx context.Context, fn func(catalog.Tx) error) error {
 	var held, done time.Time
 	err := b.db.Update(func(btx *bbolt.Tx) error {
 		held = time.Now()
-		err := fn(&tx{tx: btx})
+		t := &tx{tx: btx, ctx: ctx}
+		err := fn(t)
+		if err == nil {
+			err = t.guardErr
+		}
 		done = time.Now()
 		if err != nil {
 			return err
@@ -128,10 +136,21 @@ func (b *Backend) View(ctx context.Context, fn func(catalog.Tx) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return b.db.View(func(btx *bbolt.Tx) error { return fn(&tx{tx: btx}) })
+	return b.db.View(func(btx *bbolt.Tx) error {
+		t := &tx{tx: btx, ctx: ctx}
+		if err := fn(t); err != nil {
+			return err
+		}
+		if t.guardErr != nil {
+			return t.guardErr
+		}
+		return ctx.Err()
+	})
 }
 
 type tx struct {
+	ctx       context.Context
+	guardErr  error
 	tx        *bbolt.Tx
 	groupWork catalog.GroupWork
 }
@@ -332,4 +351,12 @@ func (t *tx) GetForShare(bucket string, key []byte) ([]byte, error) {
 		return nil, catalog.ErrReadOnly
 	}
 	return t.Get(bucket, key)
+}
+
+func (t *tx) checkGroupRead(state catalog.GroupState) error {
+	err := catalog.CheckGroupRead(t.ctx, state)
+	if err != nil && t.guardErr == nil {
+		t.guardErr = err
+	}
+	return err
 }

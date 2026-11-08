@@ -125,6 +125,9 @@ func (t *ptx) liveGroupSlotsSubset(bucket string, wanted map[string]bool) ([]int
 			continue
 		}
 		if slices.Contains(g.Buckets, bucket) {
+			if err := t.checkGroupRead(g); err != nil {
+				return nil, err
+			}
 			slots = append(slots, int32(g.Slot))
 		}
 	}
@@ -137,7 +140,7 @@ func (t *ptx) liveGroup(id string) (catalog.GroupState, error) {
 				if s.Retired {
 					return s, catalog.ErrGroupRetired
 				}
-				return s, nil
+				return s, t.checkGroupRead(s)
 			}
 		}
 		return catalog.GroupState{}, catalog.ErrGroupMissing
@@ -152,7 +155,7 @@ func (t *ptx) liveGroup(id string) (catalog.GroupState, error) {
 	if s.Retired {
 		return s, catalog.ErrGroupRetired
 	}
-	return s, nil
+	return s, t.checkGroupRead(s)
 }
 
 func (t *ptx) GetGroupMany(id, bucket string, keys [][]byte) (map[string][]byte, error) {
@@ -618,4 +621,12 @@ func (t *ptx) scanPageQuery(bucket string, g *catalog.GroupState, slots []int32,
 	}
 	fmt.Fprintf(&q, " LIMIT %d", pageRows+1)
 	return q.String(), args
+}
+
+func (t *ptx) checkGroupRead(state catalog.GroupState) error {
+	err := catalog.CheckGroupRead(t.ctx, state)
+	if err != nil && t.err == nil {
+		t.err = err
+	}
+	return err
 }
