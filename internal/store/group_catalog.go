@@ -335,12 +335,28 @@ func (t *Tx) RetireCatalogGroup(id string) error {
 // the catalog writer. authorize receives the raw transaction, without entering
 // Store's gate recursively; commit callbacks are not permitted here.
 func (s *Store) PhysicalGroupDrop(ctx context.Context, id string, authorize func(*Tx) error) error {
+	return s.physicalGroupDrop(ctx, id, authorize, nil)
+}
+
+func (s *Store) physicalGroupDrop(ctx context.Context, id string, authorize func(*Tx) error, observed func(time.Time, time.Time, uint64)) (result error) {
+	var observedStart time.Time
+	if observed != nil {
+		observedStart = time.Now()
+	}
+	var physicalDrops uint64
 	if authorize == nil || !catalog.ValidGroup(id) {
 		return ErrIntegrity
 	}
 	finish, err := s.operation()
 	if err != nil {
 		return err
+	}
+	if observed != nil {
+		defer func() {
+			if result == nil && physicalDrops > 0 {
+				observed(observedStart, time.Now(), physicalDrops)
+			}
+		}()
 	}
 	defer finish()
 	if s.faults != nil && s.faults.BeforeGroupPhysical != nil {
@@ -423,6 +439,7 @@ func (s *Store) PhysicalGroupDrop(ctx context.Context, id string, authorize func
 		err = nativeCollectionRetry(err, attempted)
 	}
 	if err == nil && last != nil {
+		physicalDrops = last.NativeGroupWork().PhysicalDrops
 		held := time.Since(started)
 		s.commits.Add(1)
 		s.backendWrites.Add(uint64(last.Writes()))

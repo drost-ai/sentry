@@ -33,3 +33,6 @@ func CheckReceiptRangesForTest(tx *store.Tx, r contract.DeletionReceipt, budget 
 }
 
 func EnableLifecycleCohortsForTest(s *Service) { s.catalogCohorts = true; s.catalogPairs = false }
+
+// UpdateForExpiryObserverTest exercises known commit/rollback observation paths.
+func UpdateForExpiryObserverTest(s *Service, fn func(*store.Tx) error) error { return s.update(fn) }

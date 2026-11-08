@@ -133,14 +133,15 @@ type Options struct {
 // error aborts the operation at that point; a hook may also terminate the
 // process to simulate a crash.
 type Faults struct {
-	BeforeGroupPhysical func(string) error
-	BeforeSharedRebind  func() error
-	AfterSharedUnlink   func() error
-	AfterBlobSync       func() error
-	AfterBlobRename     func() error
-	BeforeSensorSeal    func() error // before immutable sensor encryption, outside the writer
-	BeforeRecordCommit  func() error
-	AfterRecordCommit   func()
+	BeforeGroupPhysical        func(string) error
+	AfterEvidenceGroupPhysical func(EvidenceGroupPhysical)
+	BeforeSharedRebind         func() error
+	AfterSharedUnlink          func() error
+	AfterBlobSync              func() error
+	AfterBlobRename            func() error
+	BeforeSensorSeal           func() error // before immutable sensor encryption, outside the writer
+	BeforeRecordCommit         func() error
+	AfterRecordCommit          func()
 }
 
 // RecoveryReport describes what Open repaired.

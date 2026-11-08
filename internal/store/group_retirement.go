@@ -259,12 +259,35 @@ func (t *Tx) retireEvidenceGroup(id string, rawPeriod, derivedPeriod int64, auth
 // CollectEvidenceGroup checks the exact current descriptor under the store
 // reader/backup gate. Native deletion and progress share a durable transaction.
 // An old worker's authorization is rechecked on every retry.
+// EvidenceGroupPhysical is an optional in-process qualification observation.
+// It never authorizes or mutates storage. Only positively committed drops are
+// observed, after resource and lifecycle gates release. Observers must not access Store.
+type EvidenceGroupPhysical struct {
+	Group       string
+	Target      string
+	Kind        string
+	Raw         bool
+	Members     uint64
+	Drops       uint64
+	StartedAt   time.Time
+	CompletedAt time.Time
+}
+
 func (s *Store) CollectEvidenceGroup(ctx context.Context, id string, raw bool, authorize func(*Tx) error) error {
 	native := id + "_d"
 	if raw {
 		native = id + "_r"
 	}
-	return s.PhysicalGroupDrop(ctx, native, func(tx *Tx) error {
+	var members uint64
+	var target, kind string
+	var observed func(time.Time, time.Time, uint64)
+	if s.faults != nil && s.faults.AfterEvidenceGroupPhysical != nil {
+		observer := s.faults.AfterEvidenceGroupPhysical
+		observed = func(start, end time.Time, drops uint64) {
+			observer(EvidenceGroupPhysical{Group: id, Target: target, Kind: kind, Raw: raw, Members: members, Drops: drops, StartedAt: start, CompletedAt: end})
+		}
+	}
+	return s.physicalGroupDrop(ctx, native, func(tx *Tx) error {
 		if authorize == nil {
 			return ErrIntegrity
 		}
@@ -281,13 +304,14 @@ func (s *Store) CollectEvidenceGroup(ctx context.Context, id string, raw bool, a
 		if raw && g.RawRetiredAt == nil || !raw && g.DerivedRetiredAt == nil {
 			return catalog.ErrGroupRetired
 		}
+		members, target, kind = g.Count, g.Target, g.Kind
 		if raw {
 			g.RawCollected = true
 		} else {
 			g.DerivedCollected = true
 		}
 		return tx.putEvidenceGroup(g)
-	})
+	}, observed)
 }
 func (s *Store) AddGroupRawRetired(fn func(*Tx, *EvidenceGroup) error) {
 	s.groupRawRetired = append(s.groupRawRetired, fn)

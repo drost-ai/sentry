@@ -38,6 +38,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/drost-ai/sentry/internal/archive"
@@ -142,16 +143,28 @@ type Faults struct {
 var catalogPairWriteMode string
 var lifecycleCohortWriteMode string
 
+// ExpiryCommit is optional in-process qualification evidence, never authority.
+// Its full span includes admission, commit, accounting and the normal yield.
+type ExpiryCommit struct {
+	Sequence    uint64
+	StartedAt   time.Time
+	CompletedAt time.Time
+	Raw         uint64
+	Derived     uint64
+}
+
 // Service runs retention for one installation.
 type Service struct {
-	st             *store.Store
-	arch           *Archive
-	log            *slog.Logger
-	Interval       time.Duration
-	Faults         *Faults
-	wake           func()
-	catalogPairs   bool
-	catalogCohorts bool
+	expiryObserver            func(ExpiryCommit)
+	expiryObservationSequence atomic.Uint64
+	st                        *store.Store
+	arch                      *Archive
+	log                       *slog.Logger
+	Interval                  time.Duration
+	Faults                    *Faults
+	wake                      func()
+	catalogPairs              bool
+	catalogCohorts            bool
 
 	// Budget overrides WriterBudget (tests).
 	Budget time.Duration
@@ -201,10 +214,28 @@ func (s *Service) Stats() Stats {
 	return st
 }
 
-// update runs one of retention's write transactions, counting what it
-// did once it commits.
-func (s *Service) update(fn func(*store.Tx) error) error {
+// SetExpiryObserver is for bounded in-process qualification. Install before
+// serving; the observer must not call Store or alter retention state.
+func (s *Service) SetExpiryObserver(fn func(ExpiryCommit)) { s.expiryObserver = fn }
+
+// update counts only confirmed successful retirement transactions.
+func (s *Service) update(fn func(*store.Tx) error) (result error) {
+	observer := s.expiryObserver
+	confirmed := false
+	var began time.Time
+	var sequence uint64
+	if observer != nil {
+		began = time.Now()
+		sequence = s.expiryObservationSequence.Add(1)
+	}
 	var raw, derived, intents int
+	if observer != nil {
+		defer func() {
+			if confirmed && result == nil && (raw > 0 || derived > 0) {
+				observer(ExpiryCommit{Sequence: sequence, StartedAt: began, CompletedAt: time.Now(), Raw: uint64(raw), Derived: uint64(derived)})
+			}
+		}()
+	}
 	cost, err := s.st.UpdateCostLane(catalog.LaneRetention, func(tx *store.Tx) error {
 		if err := fn(tx); err != nil {
 			return err
@@ -216,6 +247,7 @@ func (s *Service) update(fn func(*store.Tx) error) error {
 	if err != nil {
 		return err
 	}
+	confirmed = true
 	budget := s.Budget
 	if budget <= 0 {
 		budget = WriterBudget
