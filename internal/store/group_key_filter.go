@@ -66,6 +66,7 @@ func (h groupKeyHead) valid(tx *Tx, state catalog.GroupState) bool {
 }
 
 type keyFilterRuntime struct {
+	disableJournalRanges                                  bool
 	journalHeads                                          map[[32]byte]journalRangeHead
 	journalHeadOrder                                      [][32]byte
 	journalConsidered, journalCandidates, journalFallback atomic.Uint64
@@ -150,7 +151,18 @@ func (r *keyFilterRuntime) put(digest string, value []byte) {
 
 // EnableGroupKeyRouting is an explicit experimental switch, before serving.
 // Existing certificates never alter discovery unless this switch is enabled.
+type GroupKeyRoutingOptions struct {
+	// DisableJournalRanges keeps the exact exhaustive journal path for a
+	// matched qualification control. Record/custody routing stays enabled.
+	DisableJournalRanges bool
+}
+
 func (s *Store) EnableGroupKeyRouting() error {
+	return s.EnableGroupKeyRoutingWithOptions(GroupKeyRoutingOptions{})
+}
+
+// EnableGroupKeyRoutingWithOptions is immutable once enabled, before serving.
+func (s *Store) EnableGroupKeyRoutingWithOptions(opts GroupKeyRoutingOptions) error {
 	if s.GroupRetention() == nil {
 		return errors.New("record-key routing requires grouped retention")
 	}
@@ -162,10 +174,18 @@ func (s *Store) EnableGroupKeyRouting() error {
 	}); err != nil {
 		return err
 	}
-	s.keyFilters.CompareAndSwap(nil, &keyFilterRuntime{})
+	if !s.keyFilters.CompareAndSwap(nil, &keyFilterRuntime{disableJournalRanges: opts.DisableJournalRanges}) {
+		if s.keyFilters.Load().disableJournalRanges != opts.DisableJournalRanges {
+			return errors.New("group key routing options cannot change while serving")
+		}
+	}
 	return nil
 }
 func (s *Store) GroupKeyRoutingEnabled() bool { return s.keyFilters.Load() != nil }
+func (s *Store) JournalRangeRoutingEnabled() bool {
+	r := s.keyFilters.Load()
+	return r != nil && !r.disableJournalRanges
+}
 
 type GroupKeyRoutingStats struct {
 	Considered, Excluded, Candidates, Fallback               uint64
@@ -357,7 +377,7 @@ func (t *Tx) getGroupedValues(bucket string, keys [][]byte) (map[string]catalog.
 	read := func() { t.s.backendReads.Add(1); t.breads++ }
 	runtime := t.s.keyFilters.Load()
 	membership, supported := t.btx.(catalog.GroupMembershipTx)
-	if runtime != nil && bucket == bucketJournal && supported {
+	if runtime != nil && !runtime.disableJournalRanges && bucket == bucketJournal && supported {
 		read()
 		groups, err := membership.MembershipGroups()
 		if err != nil {

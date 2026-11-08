@@ -51,7 +51,7 @@ func (s *Service) RunGroupKeyFilters(ctx context.Context) {
 }
 
 func (s *Service) JournalKeyRangeStep(ctx context.Context, lease work.Lease, after string) (string, error) {
-	if !s.st.GroupKeyRoutingEnabled() {
+	if !s.st.JournalRangeRoutingEnabled() {
 		return "", nil
 	}
 	var groups []string

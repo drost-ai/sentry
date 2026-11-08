@@ -198,6 +198,7 @@ var benchmarkArchiveMaxRecords string
 var benchmarkArchivePlacements string
 var benchmarkInlineCommit string
 var benchmarkGroupKeyRouting string
+var benchmarkJournalRangeRouting string
 var benchmarkScopedNativeReads string
 
 func archivePublicationBound(value string, grouped bool) (int, error) {
@@ -242,11 +243,17 @@ func newBench(t *testing.T, out string, cfg config) *bench {
 	if benchmarkScopedNativeReads != "" && benchmarkScopedNativeReads != "0" && benchmarkScopedNativeReads != "1" {
 		t.Fatal("benchmarkScopedNativeReads must be0or1")
 	}
+	if benchmarkJournalRangeRouting != "" && benchmarkJournalRangeRouting != "0" && benchmarkJournalRangeRouting != "1" {
+		t.Fatal("benchmarkJournalRangeRouting must be0or1")
+	}
+	if benchmarkJournalRangeRouting == "1" && benchmarkGroupKeyRouting != "1" {
+		t.Fatal("journal ranges require grouped key routing")
+	}
 	opts.ScopedNativeReads = benchmarkScopedNativeReads == "1"
 	if benchmarkArchivePlacements == "1" || benchmarkInlineCommit == "1" || benchmarkGroupKeyRouting == "1" {
 		opts.SetupPlatform = func(p *platform.Platform) {
 			if benchmarkGroupKeyRouting == "1" {
-				if err := p.Store.EnableGroupKeyRouting(); err != nil {
+				if err := p.Store.EnableGroupKeyRoutingWithOptions(store.GroupKeyRoutingOptions{DisableJournalRanges: benchmarkJournalRangeRouting == "0"}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -727,6 +734,7 @@ func (b *bench) run(cs caseSpec) {
 	res["inline_commit_experiment"] = benchmarkInlineCommit == "1"
 	res["scoped_native_reads_experiment"] = benchmarkScopedNativeReads == "1"
 	res["group_key_routing_enabled"] = b.env.Store().GroupKeyRoutingEnabled()
+	res["journal_range_routing_enabled"] = b.env.Store().JournalRangeRoutingEnabled()
 	abort := func(guard string) {
 		b.stopLoad(b.cfg.Phases.Drain)
 		res["guard"], res["phase_starts"] = guard, ph

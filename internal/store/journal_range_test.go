@@ -471,3 +471,35 @@ func FuzzJournalRangeIntersection(f *testing.F) {
 		}
 	})
 }
+
+func TestJournalRangeControlKeepsOtherRoutingAndCannotChangeLive(t *testing.T) {
+	s, groups := journalRangeFixture(t, 3)
+	certifyJournalRanges(t, s, groups)
+	s.keyFilters.Store(nil) // construction-time control; no concurrent serving
+	opts := GroupKeyRoutingOptions{DisableJournalRanges: true}
+	if err := s.EnableGroupKeyRoutingWithOptions(opts); err != nil {
+		t.Fatal(err)
+	}
+	if !s.GroupKeyRoutingEnabled() || s.JournalRangeRoutingEnabled() {
+		t.Fatal("control disabled record routing or enabled journal optimization")
+	}
+	if err := s.EnableGroupKeyRoutingWithOptions(opts); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EnableGroupKeyRouting(); err == nil {
+		t.Fatal("live experiment mutation accepted")
+	}
+	if err := s.View(func(tx *Tx) error {
+		_, bounded, err := tx.journalScanPlan(bucketJournal)
+		if bounded {
+			t.Fatal("control still prunes")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	events, _, _, _, err := s.ReadEvents(0, 100, 100, nil)
+	if err != nil || len(events) != 9 {
+		t.Fatal(len(events), err)
+	}
+}

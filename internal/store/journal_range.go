@@ -250,7 +250,7 @@ type journalScanCandidate struct {
 }
 
 func (t *Tx) journalScanPlan(bucket string) ([]journalScanCandidate, bool, error) {
-	if bucket != bucketJournal || t.s.keyFilters.Load() == nil {
+	if bucket != bucketJournal || !t.s.JournalRangeRoutingEnabled() {
 		return nil, false, nil
 	}
 	member, ok := t.btx.(catalog.GroupMembershipTx)
