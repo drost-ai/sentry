@@ -3,13 +3,25 @@ package localctl
 import "errors"
 
 const platformFeatureCustodyRuntime = "grouped_custody_runtime_v1"
+const platformFeatureCustodyRuntimeV2 = "grouped_custody_runtime_v2"
+
+func (p *Profile) groupedCustodyRuntime() bool {
+	return p.CustodyRuntime == "grouped-v1" || p.CustodyRuntime == "grouped-v2"
+}
+
+func (p *Profile) custodyRuntimeFeature() string {
+	if p.CustodyRuntime == "grouped-v2" {
+		return platformFeatureCustodyRuntimeV2
+	}
+	return platformFeatureCustodyRuntime
+}
 
 func (p *Profile) validateCustodyRuntime() error {
 	if p.CustodyRuntime == "" {
 		return nil
 	}
-	if p.CustodyRuntime != "grouped-v1" {
-		return errors.New("custody_runtime must be empty or grouped-v1")
+	if !p.groupedCustodyRuntime() {
+		return errors.New("custody_runtime must be empty, grouped-v1 or grouped-v2")
 	}
 	if p.GroupRetention == nil || p.Metadata == nil || p.Archive == nil || p.postgres() == nil {
 		return errors.New("grouped-v1 requires explicit group retention, metadata lifecycle, archive and PostgreSQL settings")

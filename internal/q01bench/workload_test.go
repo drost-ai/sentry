@@ -817,12 +817,15 @@ func (b *bench) run(cs caseSpec) {
 	}
 	ph := map[string]time.Time{"setup": time.Now()}
 	res := map[string]any{"case": cs, "config": b.cfg, "diagnostics": b.diag, "profiled": b.profile, "catalog": b.env.Store().Catalog()}
-	res["inline_commit_experiment"] = b.cfg.CustodyRuntime == platform.GroupedCustodyV1 || benchmarkInlineCommit == "1"
+	res["inline_commit_experiment"] = b.cfg.CustodyRuntime != "" || benchmarkInlineCommit == "1"
 	res["inline_commit_linker_requested"] = benchmarkInlineCommit == "1"
 	res["scoped_native_reads_experiment"] = benchmarkScopedNativeReads == "1"
 	res["group_key_routing_enabled"] = b.env.Store().GroupKeyRoutingEnabled()
 	res["journal_range_routing_enabled"] = b.env.Store().JournalRangeRoutingEnabled()
 	res["archive_group_summaries_enabled"] = b.env.Platform.Archive != nil && b.env.Platform.Archive.Archiver.GroupSummariesEnabled()
+	if a := b.env.Platform.Archive; a != nil {
+		res["archive_native_frames_initial"] = a.Archiver.NativeFramePublicationInfo()
+	}
 	var operator *operatorRun
 	var reserveStart matureDebt
 	var finishPremeasurement func() map[string]any
@@ -839,6 +842,9 @@ func (b *bench) run(cs caseSpec) {
 		}
 		b.stopLoad(b.cfg.Phases.Drain)
 		res["guard"], res["phase_starts"] = guard, ph
+		if a := b.env.Platform.Archive; a != nil {
+			res["archive_native_frames_final"] = a.Archiver.NativeFramePublicationInfo()
+		}
 		write(t, filepath.Join(dir, "summary.json"), res)
 		t.Fatalf("guard stopped case %s: %s", cs.Name, guard)
 	}
@@ -1010,6 +1016,9 @@ func (b *bench) run(cs caseSpec) {
 		sql0 = b.sqlSnapshot()
 	}
 	ph["measure"] = s0.At
+	if a := b.env.Platform.Archive; a != nil {
+		res["archive_native_frames_measure_start"] = a.Archiver.NativeFramePublicationInfo()
+	}
 	if operator != nil {
 		b.activeOperator = operator
 		operator.start(s0.At, b.cfg.Phases.Measure, b.env.PlatformURL())
@@ -1123,6 +1132,9 @@ func (b *bench) run(cs caseSpec) {
 	// Keep measured facts even if later accounting fails. These remain
 	// diagnostic-only until complete request and receipt accounting succeeds.
 	res["measured_snapshots"] = map[string]any{"start": s0, "end": s1}
+	if a := b.env.Platform.Archive; a != nil {
+		res["archive_native_frames_measure_end"] = a.Archiver.NativeFramePublicationInfo()
+	}
 	if cs.MatureSeed {
 		debt, err := b.matureDebtSnapshot()
 		if err != nil {

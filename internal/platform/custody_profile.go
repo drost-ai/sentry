@@ -7,12 +7,21 @@ import "errors"
 const GroupedCustodyV1 = "grouped-v1"
 const ConfigFeatureCustodyRuntime = "grouped_custody_runtime_v1"
 
+// V2 retains ordinary custody rows and enables complete-frame publication.
+// Eligible native revisions share the segment's transaction observation time.
+const GroupedCustodyV2 = "grouped-v2"
+const ConfigFeatureCustodyRuntimeV2 = "grouped_custody_runtime_v2"
+
+func (c *Config) groupedCustodyRuntime() bool {
+	return c.CustodyRuntime == GroupedCustodyV1 || c.CustodyRuntime == GroupedCustodyV2
+}
+
 func (c *Config) validateCustodyRuntime() error {
 	if c.CustodyRuntime == "" {
 		return nil
 	}
-	if c.CustodyRuntime != GroupedCustodyV1 {
-		return errors.New("custody_runtime must be empty or grouped-v1")
+	if !c.groupedCustodyRuntime() {
+		return errors.New("custody_runtime must be empty, grouped-v1 or grouped-v2")
 	}
 	if c.GroupRetention == nil || c.Metadata == nil || c.Archive == nil || !c.Archive.ExperimentalIndexedWork {
 		return errors.New("grouped-v1 requires explicit group retention, metadata lifecycle and indexed archive settings")

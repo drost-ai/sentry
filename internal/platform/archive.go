@@ -301,7 +301,7 @@ func (p *Platform) openArchive(cfg *Config, logger *slog.Logger) (*ArchiveRuntim
 	acfg := archive.Config{IndexedWork: a.ExperimentalIndexedWork, Class: a.Class, SegmentMaxBytes: a.SegmentMaxBytes, SegmentMaxRecords: a.SegmentMaxRecords, SegmentMaxAge: time.Duration(a.SegmentMaxAgeSeconds) * time.Second,
 		MultipartThreshold: a.MultipartThreshold, OverdueAfter: time.Duration(a.OverdueAfterSeconds) * time.Second, StagingDir: filepath.Join(cfg.Path(cfg.StateDir), "archive-staging"),
 		EvictLocalAfter: time.Duration(a.EvictLocalAfterSeconds) * time.Second, LostRecheck: time.Duration(a.LostRecheckSeconds) * time.Second, Trace: trace}
-	if cfg.CustodyRuntime == GroupedCustodyV1 {
+	if cfg.groupedCustodyRuntime() {
 		acfg.SegmentMaxRecords = 256
 	}
 	rt.Archiver, err = archive.New(p.Store, acfg, rt.Writer, rt.Reader, rt.Cache, logger)

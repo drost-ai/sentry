@@ -17,7 +17,7 @@ func TestReviewCustodyConfigPrerequisitesAreCheckedWithoutState(t *testing.T) {
 		return cfg
 	}
 	for name, mutate := range map[string]func(*Config){
-		"unknown":              func(c *Config) { c.CustodyRuntime = "grouped-v2" },
+		"unknown":              func(c *Config) { c.CustodyRuntime = "grouped-future" },
 		"missing groups":       func(c *Config) { c.GroupRetention = nil },
 		"missing metadata":     func(c *Config) { c.Metadata = nil },
 		"missing archive":      func(c *Config) { c.Archive = nil },

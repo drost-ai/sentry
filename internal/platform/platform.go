@@ -332,7 +332,7 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 	p.API.SetHealthSource(p.health)
 	// Activate after recovery and assembly, at the same before-serving boundary
 	// as the qualified runtime. Recovery keeps its existing transaction path.
-	if cfg.CustodyRuntime == GroupedCustodyV1 {
+	if cfg.groupedCustodyRuntime() {
 		if err := st.EnableGroupKeyRouting(); err != nil {
 			st.Close()
 			return nil, err
@@ -340,6 +340,9 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 		p.Ingest.EnableInlineCommitExperiment()
 		p.Archive.Archiver.EnablePlacementHintsExperiment()
 		p.Archive.Archiver.EnableGroupSummariesExperiment()
+		if cfg.CustodyRuntime == GroupedCustodyV2 {
+			p.Archive.Archiver.EnableNativeFramePublicationExperiment()
+		}
 	}
 	return p, nil
 }

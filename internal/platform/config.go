@@ -40,7 +40,7 @@ const ConfigFeatureSharedPayloads = "shared_payload_files"
 const ConfigFeatureGroupRetention = "group_retention_v1"
 const ConfigFeatureScopedNativeReads = "scoped_native_readers"
 
-var ConfigFeatures = []string{ConfigFeatureCustodyRuntime, ConfigFeatureScopedNativeReads, ConfigFeatureGroupRetention, ConfigFeatureSharedPayloads, ConfigFeatureFrontDoors, ConfigFeatureProbeClient, ConfigFeatureSensorCatalogLimit, ConfigFeatureMetadata, ConfigFeatureWriterLanes}
+var ConfigFeatures = []string{ConfigFeatureCustodyRuntimeV2, ConfigFeatureCustodyRuntime, ConfigFeatureScopedNativeReads, ConfigFeatureGroupRetention, ConfigFeatureSharedPayloads, ConfigFeatureFrontDoors, ConfigFeatureProbeClient, ConfigFeatureSensorCatalogLimit, ConfigFeatureMetadata, ConfigFeatureWriterLanes}
 
 // Config is the platform process configuration. Relative paths resolve
 // against the configuration file's directory.

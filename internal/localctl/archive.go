@@ -188,7 +188,7 @@ func (p *Profile) platformArchiveConfig() map[string]any {
 	if p.GroupRetention != nil {
 		c["experimental_indexed_work"] = true
 	}
-	if p.CustodyRuntime == "grouped-v1" {
+	if p.groupedCustodyRuntime() {
 		c["segment_max_records"] = 256
 	}
 	if a.Trace {

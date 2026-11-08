@@ -15,7 +15,13 @@ import (
 )
 
 func TestProductionCustodyRuntimeArchivesAndRestartsWithoutSetupSwitches(t *testing.T) {
-	e := testenv.Start(t, testenv.Options{Catalog: "postgresql", Archive: "local", CustodyRuntime: platform.GroupedCustodyV1,
+	for _, runtime := range []string{platform.GroupedCustodyV1, platform.GroupedCustodyV2} {
+		t.Run(runtime, func(t *testing.T) { productionCustodyJourney(t, runtime) })
+	}
+}
+
+func productionCustodyJourney(t *testing.T, runtime string) {
+	e := testenv.Start(t, testenv.Options{Catalog: "postgresql", Archive: "local", CustodyRuntime: runtime,
 		GroupRetention: &store.GroupRetention{BucketSeconds: 10, RawSeconds: 60, DerivedSeconds: 60, JournalSeconds: 600, HistorySeconds: 180, Slots: 256, MaxRecords: 100000, MaxSources: 32, MaxProtectedRecords: 128, MaxProtectedBytes: 16 << 20, ArchiveMaxRecords: 256},
 		Metadata:       &retention.MetadataConfig{Journal: store.JournalLimits{RetainSeconds: 600, HardCapBytes: 1 << 30, ControlReserveBytes: 8 << 20}},
 		ArchiveTune:    func(a *platform.ArchiveConfig) { a.ExperimentalIndexedWork = true },
@@ -27,6 +33,9 @@ func TestProductionCustodyRuntimeArchivesAndRestartsWithoutSetupSwitches(t *test
 		}
 		if stats, ok := e.Store().WriterLaneStats(); !ok || stats.Mode != 1 {
 			t.Fatal("profile changed writer count", stats, ok)
+		}
+		if e.Platform.Archive.Archiver.NativeFramePublicationInfo()["enabled"] != (runtime == platform.GroupedCustodyV2) {
+			t.Fatal("frame selection does not follow runtime config")
 		}
 	}
 	check()
