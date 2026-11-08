@@ -22,6 +22,9 @@ func TestArchiveMixedTargetWholeStepCost(t *testing.T) {
 	runArchiveWholeStepCost(t, 32)
 }
 
+func TestArchive64NativeWholeStepCost(t *testing.T)  { runArchiveWholeStepCost(t, 16) }
+func TestArchive128NativeWholeStepCost(t *testing.T) { runArchiveWholeStepCost(t, 8) }
+
 func runArchiveWholeStepCost(t *testing.T, targets int) {
 	t.Helper()
 	var segments []archive.SegmentTrace
@@ -83,7 +86,8 @@ func runArchiveWholeStepCost(t *testing.T, targets int) {
 		GoAllocations    uint64
 		Segments         []archive.SegmentTrace
 		Snapshot         writerdiag.Snapshot
-	}{targets, len(ids), elapsed.Nanoseconds(), memoryAfter.TotalAlloc - memoryBefore.TotalAlloc, memoryAfter.Mallocs - memoryBefore.Mallocs, segments, snap})
+		NativeFrames     map[string]any
+	}{targets, len(ids), elapsed.Nanoseconds(), memoryAfter.TotalAlloc - memoryBefore.TotalAlloc, memoryAfter.Mallocs - memoryBefore.Mallocs, segments, snap, e.ar.NativeFramePublicationInfo()})
 	if err != nil {
 		t.Fatal(err)
 	}

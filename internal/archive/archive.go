@@ -361,19 +361,20 @@ type Faults struct {
 
 // Archiver runs archival for one installation.
 type Archiver struct {
-	st             *store.Store
-	cfg            Config
-	writer         objstore.Store
-	reader         objstore.Store
-	keys           keys.Provider
-	log            *slog.Logger
-	owner          string
-	Faults         *Faults
-	wake           chan struct{}
-	indexedActive  atomic.Bool
-	groupSummaries atomic.Bool
-	nativeFrames   atomic.Bool
-	placements     archivePlacementCache
+	st               *store.Store
+	cfg              Config
+	writer           objstore.Store
+	reader           objstore.Store
+	keys             keys.Provider
+	log              *slog.Logger
+	owner            string
+	Faults           *Faults
+	wake             chan struct{}
+	indexedActive    atomic.Bool
+	groupSummaries   atomic.Bool
+	nativeFrames     atomic.Bool
+	nativeFrameStats nativeFrameStatistics
+	placements       archivePlacementCache
 }
 
 // New creates the archiver.

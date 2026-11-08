@@ -101,6 +101,7 @@ const (
 	PhaseArchiveClaimMembers     = "archive_claim_members"
 	PhaseArchivePublishPrefetch  = "archive_publish_prefetch"
 	PhaseArchivePublishMembers   = "archive_publish_members"
+	PhaseArchiveNativePlan       = "archive_native_plan"
 )
 
 // PhaseNesting names, for each phase recorded inside another, the phase
@@ -134,6 +135,7 @@ var PhaseNesting = map[string]string{
 	PhaseArchiveClaimMembers:     PhaseCallback,
 	PhaseArchivePublishPrefetch:  PhaseCallback,
 	PhaseArchivePublishMembers:   PhaseCallback,
+	PhaseArchiveNativePlan:       PhaseCallback,
 }
 
 // Counters.
