@@ -1137,9 +1137,15 @@ func (b *bench) run(cs caseSpec) {
 	close(profStop)
 	writerSamples := <-sampled
 	<-profDone
+	// These are diagnostic observations, including a failed measured window.
+	// Preserve them before the guard aborts; a failed run must not lose the
+	// timeline needed to distinguish growing custody debt from a short stall.
+	res["postgresql_writer"] = writerSamples
+	res["maintenance_timeline"] = maintenance
+	res["maintenance_timeline_note"] = "closely bracketed measured-window observations; no post-drain point until successful drain; diagnostic only until complete accounting"
 	if guard != "" {
 		close(spoolSampling)
-		<-spoolSampled
+		res["gateway_spool"] = <-spoolSampled
 		abort(guard)
 	}
 
