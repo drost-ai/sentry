@@ -66,6 +66,12 @@ func RunGroupReadGuard(t *testing.T, factory func(*testing.T) catalog.Backend) {
 		{"identity_keys", func(t *testing.T, tx catalog.Tx) error {
 			return tx.(catalog.GroupMembershipTx).ScanGroupIdentityKeys("guarded", func([]byte) error { t.Error("read after refusal"); return nil })
 		}},
+		{"pending_keys", func(t *testing.T, tx catalog.Tx) error {
+			return tx.(catalog.GroupMembershipTx).ScanGroupPendingKeys("guarded", func([]byte) error { t.Error("read after refusal"); return nil })
+		}},
+		{"subset_scan", func(t *testing.T, tx catalog.Tx) error {
+			return tx.(catalog.GroupSubsetScanner).ScanGroupedSubset("records", catalog.ScanOptions{}, []string{"guarded"}, func(string, []byte, []byte) error { t.Error("read after refusal"); return nil })
+		}},
 		{"group_scan", func(t *testing.T, tx catalog.Tx) error {
 			return tx.(catalog.GroupTx).ScanGroup("guarded", "records", catalog.ScanOptions{}, func([]byte, []byte) error { t.Error("read after refusal"); return nil })
 		}},

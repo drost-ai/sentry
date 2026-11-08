@@ -9,6 +9,7 @@ import (
 
 	"github.com/drost-ai/sentry/internal/catalog"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func (t *ptx) PrepareGroupSlots(n int) error {
@@ -172,7 +173,7 @@ func (t *ptx) GetGroupMany(id, bucket string, keys [][]byte) (map[string][]byte,
 		return nil, err
 	}
 	t.groupWork.Reads++
-	rows, err := t.tx.Query(t.ctx, "SELECT key,value FROM "+t.b.quoted+".catalog_group_entries WHERE slot=$1 AND bucket=$2 AND key=ANY($3::bytea[])", s.Slot, bucket, keys)
+	rows, err := t.tx.Query(t.ctx, "SELECT key,value FROM "+t.b.quoted+".catalog_group_entries WHERE slot=$1 AND bucket=$2 AND key=ANY($3::bytea[])"+knownGroupSlotClause(s.Slot), s.Slot, bucket, keys)
 	if err != nil {
 		return nil, t.failed("group scoped read", err)
 	}
@@ -222,7 +223,7 @@ func (t *ptx) GetGroupOverlayMany(id, bucket string, keys [][]byte) (map[string]
 		return out, nil
 	}
 	t.groupWork.Reads++
-	query := "SELECT DISTINCT ON (key) key,value,group_id FROM (SELECT key,value,''::text AS group_id,0 AS precedence FROM " + t.b.quoted + ".catalog_entries WHERE bucket=$1 AND key=ANY($2::bytea[]) UNION ALL SELECT key,value,$4::text AS group_id,1 AS precedence FROM " + t.b.quoted + ".catalog_group_entries WHERE slot=$3 AND bucket=$1 AND key=ANY($2::bytea[])) values_by_location ORDER BY key,precedence"
+	query := "SELECT DISTINCT ON (key) key,value,group_id FROM (SELECT key,value,''::text AS group_id,0 AS precedence FROM " + t.b.quoted + ".catalog_entries WHERE bucket=$1 AND key=ANY($2::bytea[]) UNION ALL SELECT key,value,$4::text AS group_id,1 AS precedence FROM " + t.b.quoted + ".catalog_group_entries WHERE slot=$3 AND bucket=$1 AND key=ANY($2::bytea[])" + knownGroupSlotClause(s.Slot) + ") values_by_location ORDER BY key,precedence"
 	rows, err := t.tx.Query(t.ctx, query, bucket, keys, s.Slot, id)
 	if err != nil {
 		return nil, t.failed("group overlay read", err)
@@ -252,7 +253,7 @@ func (t *ptx) GetGroup(id, bucket string, key []byte) ([]byte, error) {
 	}
 	var v []byte
 	t.groupWork.Reads++
-	err = t.tx.QueryRow(t.ctx, "SELECT value FROM "+t.b.quoted+".catalog_group_entries WHERE slot=$1 AND bucket=$2 AND key=$3", s.Slot, bucket, key).Scan(&v)
+	err = t.tx.QueryRow(t.ctx, "SELECT value FROM "+t.b.quoted+".catalog_group_entries WHERE slot=$1 AND bucket=$2 AND key=$3"+knownGroupSlotClause(s.Slot), s.Slot, bucket, key).Scan(&v)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -484,10 +485,23 @@ func (t *ptx) PhysicalDropGroup(id string) error {
 	if !state.Retired {
 		return catalog.ErrGroupRetired
 	}
+	if budget := catalog.GroupPhysicalLockBudget(t.ctx); budget > 0 {
+		ms := budget.Milliseconds()
+		if ms < 1 || ms > 1000 {
+			return errors.New("invalid native physical lock budget")
+		}
+		if _, err := t.tx.Exec(t.ctx, "SELECT pg_catalog.set_config('lock_timeout',$1,true)", fmt.Sprintf("%dms", ms)); err != nil {
+			return t.failed("physical lock budget", err)
+		}
+	}
 	_, err = t.tx.Exec(t.ctx, "SELECT "+t.b.quoted+".group_slot_drop($1)", id)
 	t.groupWork.PhysicalDrops++
 	if err == nil {
 		t.groupSnapshotLoaded = false
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+		return errors.Join(catalog.ErrGroupPhysicalBusy, t.failed("group physical lock", err))
 	}
 	return t.groupError("group physical drop", err)
 }
@@ -505,7 +519,7 @@ func (t *ptx) GroupBuckets(id string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := t.tx.Query(t.ctx, "SELECT DISTINCT bucket FROM "+t.b.quoted+".catalog_group_entries WHERE slot=$1 ORDER BY bucket", state.Slot)
+	rows, err := t.tx.Query(t.ctx, "SELECT DISTINCT bucket FROM "+t.b.quoted+".catalog_group_entries WHERE slot=$1"+knownGroupSlotClause(state.Slot)+" ORDER BY bucket", state.Slot)
 	if err != nil {
 		return nil, t.failed("group buckets", err)
 	}
@@ -591,6 +605,7 @@ func (t *ptx) scanPageQuery(bucket string, g *catalog.GroupState, slots []int32,
 	add := func(expr string, v any) { args = append(args, v); fmt.Fprintf(&q, " AND %s $%d", expr, len(args)) }
 	if g != nil {
 		add("e.slot =", g.Slot)
+		q.WriteString(groupSlotPruning([]int32{int32(g.Slot)}))
 	} else {
 		args = append(args, slots)
 		fmt.Fprintf(&q, " AND e.slot=ANY($%d::integer[])", len(args))
@@ -630,3 +645,7 @@ func (t *ptx) checkGroupRead(state catalog.GroupState) error {
 	}
 	return err
 }
+
+// Keep pruning at plan time even when PostgreSQL chooses a generic plan.
+// A parameter alone can acquire locks on unrelated partitions before pruning.
+func knownGroupSlotClause(slot int) string { return fmt.Sprintf(" AND slot=%d", slot) }

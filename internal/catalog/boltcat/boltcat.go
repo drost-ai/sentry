@@ -25,8 +25,9 @@ const counterBucket = "\x00counters"
 
 // Backend is an open bbolt catalog.
 type Backend struct {
-	db   *bbolt.DB
-	path string
+	readScopes catalog.GroupReadScopes
+	db         *bbolt.DB
+	path       string
 }
 
 // Open opens or creates the catalog file at path (mode 0600). The
@@ -84,6 +85,14 @@ func (b *Backend) Size(context.Context) (catalog.Size, error) {
 
 // Update runs fn in a read-write transaction.
 func (b *Backend) Update(ctx context.Context, fn func(catalog.Tx) error) error {
+	var releaseScope func()
+	var scopeErr error
+	ctx, releaseScope, scopeErr = b.readScopes.Enter(ctx)
+	if scopeErr != nil {
+		return scopeErr
+	}
+	defer releaseScope()
+
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -133,6 +142,14 @@ func (b *Backend) Update(ctx context.Context, fn func(catalog.Tx) error) error {
 
 // View runs fn in a read-only transaction.
 func (b *Backend) View(ctx context.Context, fn func(catalog.Tx) error) error {
+	var releaseScope func()
+	var scopeErr error
+	ctx, releaseScope, scopeErr = b.readScopes.Enter(ctx)
+	if scopeErr != nil {
+		return scopeErr
+	}
+	defer releaseScope()
+
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -359,4 +376,8 @@ func (t *tx) checkGroupRead(state catalog.GroupState) error {
 		t.guardErr = err
 	}
 	return err
+}
+
+func (b *Backend) InstallGroupReadScope(factory func(context.Context) (context.Context, func(), error)) error {
+	return b.readScopes.Install(factory)
 }

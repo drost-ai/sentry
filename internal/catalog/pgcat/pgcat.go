@@ -77,6 +77,7 @@ type Options struct {
 
 // Backend is an open PostgreSQL catalog.
 type Backend struct {
+	readScopes     catalog.GroupReadScopes
 	pool           *pgxpool.Pool
 	lockConn       *pgx.Conn
 	schema         string
@@ -467,6 +468,14 @@ func backoff(attempt int) time.Duration {
 // Update runs fn in a SERIALIZABLE transaction, retrying the whole
 // transaction after a serialization failure or deadlock.
 func (b *Backend) Update(ctx context.Context, fn func(catalog.Tx) error) (result error) {
+	var releaseScope func()
+	var scopeErr error
+	ctx, releaseScope, scopeErr = b.readScopes.Enter(ctx)
+	if scopeErr != nil {
+		return scopeErr
+	}
+	defer releaseScope()
+
 	queued := time.Now()
 	diag, class := writerdiag.Enabled(), ""
 	var waited time.Time
@@ -642,6 +651,14 @@ func (b *Backend) attempt(ctx context.Context, fn func(catalog.Tx) error) error 
 
 // View runs fn in a REPEATABLE READ READ ONLY transaction.
 func (b *Backend) View(ctx context.Context, fn func(catalog.Tx) error) error {
+	var releaseScope func()
+	var scopeErr error
+	ctx, releaseScope, scopeErr = b.readScopes.Enter(ctx)
+	if scopeErr != nil {
+		return scopeErr
+	}
+	defer releaseScope()
+
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -1123,4 +1140,8 @@ func (t *ptx) SetCounter(bucket string, value uint64) error {
 		return t.failed("counter", err)
 	}
 	return nil
+}
+
+func (b *Backend) InstallGroupReadScope(factory func(context.Context) (context.Context, func(), error)) error {
+	return b.readScopes.Install(factory)
 }

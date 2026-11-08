@@ -21,7 +21,7 @@ func (t *ptx) ScanGroupRecordKeys(id string, fn func([]byte) error) error {
 		return err
 	}
 	t.groupWork.Reads++
-	rows, err := t.tx.Query(t.ctx, "SELECT key FROM "+t.b.quoted+".catalog_group_entries WHERE slot=$1 AND bucket='records' ORDER BY key", s.Slot)
+	rows, err := t.tx.Query(t.ctx, "SELECT key FROM "+t.b.quoted+".catalog_group_entries WHERE slot=$1 AND bucket='records'"+knownGroupSlotClause(s.Slot)+" ORDER BY key", s.Slot)
 	if err != nil {
 		return t.failed("group record keys", err)
 	}
@@ -128,7 +128,7 @@ func (t *ptx) ScanGroupIdentityKeys(id string, fn func([]byte) error) error {
 		return err
 	}
 	t.groupWork.Reads++
-	rows, err := t.tx.Query(t.ctx, "SELECT key FROM "+t.b.quoted+".catalog_group_entries WHERE slot=$1 AND bucket IN ('records','custody') ORDER BY bucket,key", state.Slot)
+	rows, err := t.tx.Query(t.ctx, "SELECT key FROM "+t.b.quoted+".catalog_group_entries WHERE slot=$1 AND bucket IN ('records','custody')"+knownGroupSlotClause(state.Slot)+" ORDER BY bucket,key", state.Slot)
 	if err != nil {
 		return t.failed("group identity keys", err)
 	}
@@ -154,7 +154,7 @@ func (t *ptx) ScanGroupPendingKeys(id string, fn func([]byte) error) error {
 		return err
 	}
 	t.groupWork.Reads++
-	rows, err := t.tx.Query(t.ctx, "SELECT key FROM "+t.b.quoted+".catalog_group_entries WHERE slot=$1 AND bucket='custody_pending' ORDER BY key", state.Slot)
+	rows, err := t.tx.Query(t.ctx, "SELECT key FROM "+t.b.quoted+".catalog_group_entries WHERE slot=$1 AND bucket='custody_pending'"+knownGroupSlotClause(state.Slot)+" ORDER BY key", state.Slot)
 	if err != nil {
 		return t.failed("group pending keys", err)
 	}
