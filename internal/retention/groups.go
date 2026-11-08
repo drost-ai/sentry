@@ -84,7 +84,7 @@ func (s *Service) GroupStep(ctx context.Context, lease work.Lease, _ string) (st
 			return "", err
 		}
 		if err := s.st.CollectJournalGroup(ctx, id, lease.Check); err != nil {
-			if !errors.Is(err, store.ErrPayloadScopeBusy) {
+			if !errors.Is(err, store.ErrPayloadScopeBusy) && !errors.Is(err, store.ErrNativeCollectionRetry) {
 				return "", err
 			}
 			deferred = errors.Join(deferred, fmt.Errorf("journal group %s: %w", id, err))
@@ -97,7 +97,7 @@ func (s *Service) GroupStep(ctx context.Context, lease work.Lease, _ string) (st
 		if err := s.groupCandidate(ctx, lease, candidate.ID); err != nil {
 			// Unknown failures, cancellation and lost ownership stop this pass.
 			// Only positively classified collection contention is retryable here.
-			if !errors.Is(err, store.ErrPayloadScopeBusy) {
+			if !errors.Is(err, store.ErrPayloadScopeBusy) && !errors.Is(err, store.ErrNativeCollectionRetry) {
 				return "", err
 			}
 			// Move only the hint under the current fence. The durable effect and

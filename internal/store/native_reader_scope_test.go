@@ -83,8 +83,13 @@ func TestNativeScopeWaitsOnlyForItsActualResource(t *testing.T) {
 	}
 	finish(true)
 	finish(false) // one terminal outcome, even with an erroneous duplicate call
-	if _, err := scope.collect(t.Context(), a); !errors.Is(err, errNativeSnapshotExpired) {
-		t.Fatal("completed binding admitted a duplicate effect", err)
+	retry, err := scope.collect(t.Context(), a)
+	if err != nil {
+		t.Fatal("fenced binding prevented an authorized cleanup retry", err)
+	}
+	retry(true)
+	if len(scope.fences) != 1 || len(scope.retired) != 1 {
+		t.Fatal("retry duplicated a fence")
 	}
 	if err := later.pin(a); !errors.Is(err, errNativeSnapshotExpired) {
 		t.Fatal("completed resource became readable", err)

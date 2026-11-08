@@ -67,7 +67,8 @@ func (s *nativeReaderScope) nextLocked() (uint64, error) {
 }
 
 // begin precedes creation of the backend snapshot, including its first SQL
-// statement. A retry uses a new ticket; callbacks are never silently replayed.
+// statement. A ticket may conservatively span a backend operation's retries.
+// It is released after the operation has committed or rolled back completely.
 func (s *nativeReaderScope) begin() (*nativeReadTicket, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -149,18 +150,16 @@ func (s *nativeReaderScope) snapshot(ctx context.Context) (func(), error) {
 }
 
 // collect is called only after durable logical retirement and authoritative
-// resource resolution. finish(true) is permitted only after the exact current
-// binding/history/lease check and physical transaction committed. Its wait owns
-// no database writer. Unrelated resources remain accessible.
+// resource resolution. finish(true) fences the resource after any physical
+// attempt that may have committed, including a lost commit reply. False is
+// allowed only for confirmed no-effect paths. A fenced resource can be retried
+// after authoritative metadata resolution; fences are not duplicated. Its wait
+// owns no database writer. Unrelated resources remain accessible.
 func (s *nativeReaderScope) collect(ctx context.Context, resource nativeResource) (finish func(bool), err error) {
 	s.mu.Lock()
 	if resource.id == "" || resource.generation == 0 {
 		s.mu.Unlock()
 		return nil, ErrIntegrity
-	}
-	if s.retired[resource] != 0 {
-		s.mu.Unlock()
-		return nil, errNativeSnapshotExpired
 	}
 	if s.backups > 0 || s.closing[resource] {
 		s.mu.Unlock()
@@ -208,7 +207,7 @@ func (s *nativeReaderScope) collect(ctx context.Context, resource nativeResource
 		once.Do(func() {
 			s.mu.Lock()
 			defer s.mu.Unlock()
-			if committed {
+			if committed && s.retired[resource] == 0 {
 				if s.retired == nil {
 					s.retired = map[nativeResource]uint64{}
 				}

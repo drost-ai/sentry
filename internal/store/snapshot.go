@@ -37,6 +37,13 @@ func (s *Store) Snapshot(ctx context.Context, fn func(tx *Tx, raw catalog.Tx, bu
 		return opErr
 	}
 	defer finish()
+	if s.scopedNative {
+		release, err := s.nativeReaders.snapshot(ctx)
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
 	leaveSnapshot, err := s.payloads.shared(ctx, true)
 	if err != nil {
 		return err

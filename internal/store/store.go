@@ -123,6 +123,10 @@ type Options struct {
 	// ExperimentalSharedPayloads enables envelope file admission.
 	// Existing shared files remain readable when later disabled.
 	ExperimentalSharedPayloads bool
+	// ExperimentalScopedNativeReads registers exact native reader lifetimes.
+	// It must be selected at Open; changing admission on a live Store is forbidden.
+	// Physical collection retains its conservative gate until separately enabled.
+	ExperimentalScopedNativeReads bool
 }
 
 // Faults are test-only hooks at durability boundaries. A hook returning an
@@ -207,6 +211,9 @@ type Store struct {
 	sharedCollectMu sync.Mutex
 	sharedFileWork  []func(*Tx, string, bool) error
 	payloads        payloadScope
+	nativeReaders   nativeReaderScope
+	scopedNative    bool
+	scopedPhysical  bool
 	leases          blobLeases
 	groups          [catalog.LaneCount]grouper
 	writerLanes     int
@@ -295,6 +302,21 @@ func Open(opts Options) (*Store, error) {
 	s.writerLanes = 1
 	if db.Describe().WriterLanes == 3 {
 		s.writerLanes = 3
+	}
+	if opts.ExperimentalScopedNativeReads {
+		installer, ok := db.(catalog.GroupReadScopeInstaller)
+		if !ok || s.writerLanes != 1 {
+			db.Close()
+			return nil, errors.New("scoped native reads require a supported single-writer backend")
+		}
+		if err := installer.InstallGroupReadScope(s.nativeReadContext); err != nil {
+			db.Close()
+			return nil, err
+		}
+		s.scopedNative = true
+		// bbolt read snapshots hold the database-wide mmap lock. Preserve its
+		// conservative physical gate; PostgreSQL can scope effects by binding.
+		s.scopedPhysical = db.Describe().Kind == "postgresql"
 	}
 	s.lifeCond = sync.NewCond(&s.lifeMu)
 	s.releaseDirectory = releaseDirectory

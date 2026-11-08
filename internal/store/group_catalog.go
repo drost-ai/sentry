@@ -349,7 +349,32 @@ func (s *Store) PhysicalGroupDrop(ctx context.Context, id string, authorize func
 		}
 	}
 	wait := time.Now()
-	release, err := s.payloads.collect(ctx)
+	var input *nativeCollectionInput
+	attempted := false
+	if s.scopedPhysical {
+		input, err = s.nativeCollectionInput(ctx, id)
+		if err != nil {
+			return err
+		}
+	}
+	var release func()
+	if s.scopedPhysical && input != nil {
+		drain, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+		endNative, scopeErr := s.nativeReaders.collect(drain, nativeResource{input.state.ID, input.state.Slot, input.state.Generation})
+		cancel()
+		if scopeErr != nil {
+			if ctx.Err() == nil && errors.Is(scopeErr, context.DeadlineExceeded) {
+				return nativeCollectionRetry(scopeErr, false)
+			}
+			return scopeErr
+		}
+		// Closing remains installed throughout the DB attempt. Even an unknown
+		// commit result installs a sticky generation fence before reopening it.
+		defer func() { endNative(attempted) }()
+		release, err = s.payloads.nativeEffect(ctx)
+	} else {
+		release, err = s.payloads.collect(ctx)
+	}
 	if err != nil {
 		return err
 	}
@@ -357,6 +382,14 @@ func (s *Store) PhysicalGroupDrop(ctx context.Context, id string, authorize func
 	writerdiag.Record(writerdiag.ClassGroupPhysical, "group_quiescence_wait", time.Since(wait))
 	var last *Tx
 	var started time.Time
+	parent := ctx
+	var effectCtx context.Context
+	if s.scopedPhysical && input != nil {
+		var cancel context.CancelFunc
+		effectCtx, cancel = context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		ctx = catalog.WithGroupPhysicalLockBudget(effectCtx, 50*time.Millisecond)
+	}
 	ctx = catalog.WithWriteLane(ctx, catalog.LaneRetention)
 	ctx = writerdiag.WithClass(ctx, writerdiag.ClassGroupPhysical)
 	err = s.db.Update(ctx, func(raw catalog.Tx) error {
@@ -369,15 +402,26 @@ func (s *Store) PhysicalGroupDrop(ctx context.Context, id string, authorize func
 		if len(tx.onCommit) > 0 || tx.appended {
 			return errors.New("physical maintenance may not register commit callbacks")
 		}
+		if s.scopedPhysical {
+			if err := checkNativeCollectionInput(tx, id, input); err != nil {
+				return err
+			}
+		}
 		g, err := tx.nativeGroups()
 		if err != nil {
 			return err
+		}
+		if s.scopedPhysical && input != nil {
+			attempted = true
 		}
 		if err := g.PhysicalDropGroup(id); err != nil {
 			return err
 		}
 		return tx.flush()
 	})
+	if err != nil && input != nil && parent.Err() == nil && (errors.Is(err, catalog.ErrGroupPhysicalBusy) || effectCtx.Err() != nil) {
+		err = nativeCollectionRetry(err, attempted)
+	}
 	if err == nil && last != nil {
 		held := time.Since(started)
 		s.commits.Add(1)

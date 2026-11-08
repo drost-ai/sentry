@@ -56,13 +56,14 @@ func (s *Store) ViewArchivePayload(ctx context.Context, resolve func(*Tx) error)
 // Long backup snapshots postpone collection instead of blocking new traffic.
 // DirectoryReservation supplies cross-process exclusion; this gate is local.
 type payloadScope struct {
-	mu                      sync.Mutex
-	changed                 chan struct{}
-	transactions, snapshots int
-	exclusive               bool
-	archiveCollect          bool
-	epoch                   uint64
-	readers                 map[uint64]int
+	mu                            sync.Mutex
+	changed                       chan struct{}
+	transactions, snapshots       int
+	nativeEffects, generalWaiters int
+	exclusive                     bool
+	archiveCollect                bool
+	epoch                         uint64
+	readers                       map[uint64]int
 }
 
 // A remote stream can outlive its catalog snapshot. It must delay remote
@@ -104,7 +105,7 @@ func (p *payloadScope) signal() {
 }
 func (p *payloadScope) shared(ctx context.Context, snapshot bool) (func(), error) {
 	p.mu.Lock()
-	for p.exclusive || snapshot && p.archiveCollect {
+	for p.exclusive || snapshot && (p.archiveCollect || p.nativeEffects > 0 || p.generalWaiters > 0) {
 		if p.changed == nil {
 			p.changed = make(chan struct{})
 		}
@@ -160,6 +161,39 @@ func (p *payloadScope) collect(ctx context.Context) (func(), error) {
 		p.mu.Unlock()
 		return nil, err
 	}
+	// Prefer a waiting general collector over NEW native effects, while live
+	// transactions continue until the short native effects have finished.
+	p.generalWaiters++
+	p.signal()
+	for p.nativeEffects > 0 {
+		ch := p.changed
+		if ch == nil {
+			ch = make(chan struct{})
+			p.changed = ch
+		}
+		p.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			p.mu.Lock()
+			p.generalWaiters--
+			p.signal()
+			p.mu.Unlock()
+			return nil, ctx.Err()
+		case <-ch:
+		}
+		p.mu.Lock()
+	}
+	p.generalWaiters--
+	if p.exclusive || p.archiveCollect || p.snapshots > 0 {
+		p.signal()
+		p.mu.Unlock()
+		return nil, errPayloadScopeBusy
+	}
+	if err := ctx.Err(); err != nil {
+		p.signal()
+		p.mu.Unlock()
+		return nil, err
+	}
 	p.exclusive = true
 	for p.transactions > 0 {
 		if p.changed == nil {
@@ -190,7 +224,7 @@ func (p *payloadScope) collect(ctx context.Context) (func(), error) {
 // Backups neither cross the boundary nor prolong a collector already waiting.
 func (p *payloadScope) collectArchive(ctx context.Context) (func(), error) {
 	p.mu.Lock()
-	if p.exclusive || p.archiveCollect || p.snapshots > 0 {
+	if p.exclusive || p.archiveCollect || p.snapshots > 0 || p.generalWaiters > 0 {
 		p.mu.Unlock()
 		return nil, errPayloadScopeBusy
 	}
@@ -233,6 +267,27 @@ func (p *payloadScope) collectArchive(ctx context.Context) (func(), error) {
 	p.mu.Unlock()
 	var once sync.Once
 	return func() { once.Do(func() { p.mu.Lock(); p.archiveCollect = false; p.signal(); p.mu.Unlock() }) }, nil
+}
+
+// nativeEffect coordinates short DB-only collection effects with general file
+// GC and backups. Actual native readers are drained by nativeReaderScope; this
+// gate never drains or blocks ordinary transactions. Remote archive collection
+// has its own reader lifetime and irreversible retirement and may run alongside
+// a DB-only truncate. No callback here may create new payload references.
+func (p *payloadScope) nativeEffect(ctx context.Context) (func(), error) {
+	p.mu.Lock()
+	if p.exclusive || p.snapshots > 0 || p.generalWaiters > 0 {
+		p.mu.Unlock()
+		return nil, errPayloadScopeBusy
+	}
+	if err := ctx.Err(); err != nil {
+		p.mu.Unlock()
+		return nil, err
+	}
+	p.nativeEffects++
+	p.mu.Unlock()
+	var once sync.Once
+	return func() { once.Do(func() { p.mu.Lock(); p.nativeEffects--; p.signal(); p.mu.Unlock() }) }, nil
 }
 
 // withPayloadCollection runs filesystem work only, after existing catalog
