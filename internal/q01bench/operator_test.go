@@ -103,15 +103,19 @@ func (b *bench) prepareOperators(dir, phase string) (result *operatorRun, setupE
 	}
 	var op *operatorRun
 	began := time.Now()
+	trace := operatorSetupTrace{start: began}
 	var grantUntil *time.Time
 	if lifetime := operatorGrantLifetime(b.cfg); lifetime > 0 {
 		until := began.Add(lifetime).UTC()
 		grantUntil = &until
 	}
 	defer func() {
-		record := map[string]any{"started": began, "finished": time.Now(), "complete": setupErr == nil, "cohort_phase": phase, "grant_valid_until": grantUntil}
+		record := map[string]any{"started": began, "finished": time.Now(), "complete": setupErr == nil, "cohort_phase": phase, "grant_valid_until": grantUntil, "calls": trace.calls, "timing_scope": "complete calls including body decode; capture_set is the bounded four-worker aggregate"}
 		if setupErr != nil {
 			record["error"] = setupErr.Error()
+			if err := b.operatorSetupFailure(dir); err != nil {
+				record["failure_observer_error"] = err.Error()
+			}
 		}
 		if op != nil {
 			record["held"] = op.held
@@ -132,18 +136,18 @@ func (b *bench) prepareOperators(dir, phase string) (result *operatorRun, setupE
 	defer cancel()
 	admin := b.env.AdminClient()
 	var issued contract.IssuedCredential
-	if err := admin.Do(ctx, "POST", "/v1/admin/principals", contract.CreatePrincipalRequest{Name: "q01-operator-" + filepath.Base(dir), Role: contract.RoleReader}, &issued); err != nil {
+	if err := trace.do(ctx, "principal_create", admin, "POST", "/v1/admin/principals", contract.CreatePrincipalRequest{Name: "q01-operator-" + filepath.Base(dir), Role: contract.RoleReader}, &issued); err != nil {
 		return nil, err
 	}
 	constraints := contract.GrantConstraints{MaxDurationSeconds: 900, MaxConcurrentActions: 1, MaxActionsPerHour: 1, MaxImpactFraction: 0.1, OnInsufficientBaseline: "deny", MinEvidenceDurability: contract.DurabilityLocalDurable, MaxEvidenceAgeSeconds: 600, MaxPredicateConditions: 4}
-	if err := admin.Do(ctx, "POST", "/v1/admin/grants", contract.GrantSpec{Principal: issued.Principal.PrincipalID, Targets: []string{testenv.Target}, Capabilities: []string{contract.CapRawRead}, Constraints: constraints, ValidUntil: grantUntil}, nil); err != nil {
+	if err := trace.do(ctx, "raw_grant_create", admin, "POST", "/v1/admin/grants", contract.GrantSpec{Principal: issued.Principal.PrincipalID, Targets: []string{testenv.Target}, Capabilities: []string{contract.CapRawRead}, Constraints: constraints, ValidUntil: grantUntil}, nil); err != nil {
 		return nil, err
 	}
 	var who contract.Whoami
-	if err := b.custodian.Do(ctx, "GET", "/v1/whoami", nil, &who); err != nil {
+	if err := trace.do(ctx, "custodian_whoami", b.custodian, "GET", "/v1/whoami", nil, &who); err != nil {
 		return nil, err
 	}
-	if err := admin.Do(ctx, "POST", "/v1/admin/grants", contract.GrantSpec{Principal: who.Principal.PrincipalID, Targets: []string{testenv.Target}, Capabilities: []string{contract.CapEvidenceHold}, Constraints: constraints, ValidUntil: grantUntil}, nil); err != nil {
+	if err := trace.do(ctx, "hold_grant_create", admin, "POST", "/v1/admin/grants", contract.GrantSpec{Principal: who.Principal.PrincipalID, Targets: []string{testenv.Target}, Capabilities: []string{contract.CapEvidenceHold}, Constraints: constraints, ValidUntil: grantUntil}, nil); err != nil {
 		return nil, err
 	}
 	op = &operatorRun{cohortPhase: phase, grantUntil: grantUntil, client: apiclient.New(b.env.PlatformURL(), issued.Token, nil), token: issued.Token, custodian: b.custodian, bodyClient: &http.Client{Transport: &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 4, ResponseHeaderTimeout: 2 * time.Second}}, done: make(chan struct{})}
@@ -153,7 +157,7 @@ func (b *bench) prepareOperators(dir, phase string) (result *operatorRun, setupE
 	}
 	since := time.Now().Add(-selectionAge)
 	var sensor contract.SensorObservationPage
-	if err := op.client.Do(ctx, "POST", "/v1/sensor/observations/query", contract.SensorQuery{Target: testenv.Target, Since: &since, Kinds: []string{contract.SensorLogFragment}, Limit: 64}, &sensor); err != nil {
+	if err := trace.do(ctx, "sensor_select", op.client, "POST", "/v1/sensor/observations/query", contract.SensorQuery{Target: testenv.Target, Since: &since, Kinds: []string{contract.SensorLogFragment}, Limit: 64}, &sensor); err != nil {
 		return nil, err
 	}
 	var selected []protectedEvidence
@@ -170,7 +174,7 @@ func (b *bench) prepareOperators(dir, phase string) (result *operatorRun, setupE
 	query := contract.ObservationQuery{Target: testenv.Target, Since: &since, Until: &until, Kinds: []string{contract.KindHTTPTransaction}, Limit: 100}
 	for page := 0; page < 8 && len(selected) < 64; page++ {
 		var httpPage contract.ObservationPage
-		if err := op.client.Do(ctx, "POST", "/v1/observations/query", query, &httpPage); err != nil {
+		if err := trace.do(ctx, "http_select_page", op.client, "POST", "/v1/observations/query", query, &httpPage); err != nil {
 			return nil, err
 		}
 		for _, o := range httpPage.Observations {
@@ -206,13 +210,13 @@ func (b *bench) prepareOperators(dir, phase string) (result *operatorRun, setupE
 			op.preserved = append(op.preserved, record)
 		}
 	}
-	if err := op.custodian.Do(ctx, "POST", "/v1/holds", contract.HoldRequest{Target: testenv.Target, EvidenceIDs: holdIDs, Reason: "bounded capacity qualification raw hold", IdempotencyKey: "q01-hold-" + filepath.Base(dir)}, &op.hold); err != nil {
+	if err := trace.do(ctx, "first_hold_create", op.custodian, "POST", "/v1/holds", contract.HoldRequest{Target: testenv.Target, EvidenceIDs: holdIDs, Reason: "bounded capacity qualification raw hold", IdempotencyKey: "q01-hold-" + filepath.Base(dir)}, &op.hold); err != nil {
 		return nil, err
 	}
 	if err := validateOperatorHold(op.hold, testenv.Target, holdIDs); err != nil {
 		return nil, err
 	}
-	if err := op.custodian.Do(ctx, "POST", "/v1/holds", contract.HoldRequest{Target: testenv.Target, EvidenceIDs: []string{op.held[0].ID, op.held[16].ID}, Reason: "independent hold ownership", IdempotencyKey: "q01-second-hold-" + filepath.Base(dir)}, &op.second); err != nil {
+	if err := trace.do(ctx, "second_hold_create", op.custodian, "POST", "/v1/holds", contract.HoldRequest{Target: testenv.Target, EvidenceIDs: []string{op.held[0].ID, op.held[16].ID}, Reason: "independent hold ownership", IdempotencyKey: "q01-second-hold-" + filepath.Base(dir)}, &op.second); err != nil {
 		return nil, err
 	}
 	if op.second.HoldID == op.hold.HoldID {
@@ -221,7 +225,7 @@ func (b *bench) prepareOperators(dir, phase string) (result *operatorRun, setupE
 	if err := validateOperatorHold(op.second, testenv.Target, []string{op.held[0].ID, op.held[16].ID}); err != nil {
 		return nil, err
 	}
-	if err := op.custodian.Do(ctx, "POST", "/v1/preservation/jobs", contract.PreservationRequest{Target: testenv.Target, EvidenceIDs: preserveIDs, Reason: "bounded capacity qualification preservation", IdempotencyKey: "q01-preserve-" + filepath.Base(dir)}, &op.job); err != nil {
+	if err := trace.do(ctx, "preservation_create", op.custodian, "POST", "/v1/preservation/jobs", contract.PreservationRequest{Target: testenv.Target, EvidenceIDs: preserveIDs, Reason: "bounded capacity qualification preservation", IdempotencyKey: "q01-preserve-" + filepath.Base(dir)}, &op.job); err != nil {
 		return nil, err
 	}
 	for op.job.State == contract.PreservationRunning {
@@ -230,7 +234,7 @@ func (b *bench) prepareOperators(dir, phase string) (result *operatorRun, setupE
 			return nil, ctx.Err()
 		case <-time.After(100 * time.Millisecond):
 		}
-		if err := op.custodian.Do(ctx, "GET", "/v1/preservation/jobs/"+op.job.JobID, nil, &op.job); err != nil {
+		if err := trace.do(ctx, "preservation_poll", op.custodian, "GET", "/v1/preservation/jobs/"+op.job.JobID, nil, &op.job); err != nil {
 			return nil, err
 		}
 	}
@@ -250,11 +254,11 @@ func (b *bench) prepareOperators(dir, phase string) (result *operatorRun, setupE
 	if err := exactOperatorIDs(preserveIDs, actualPreserved); err != nil {
 		return nil, err
 	}
-	if err := op.captureSet(ctx, b.env.PlatformURL(), op.held, op.preserved); err != nil {
+	if err := trace.call(ctx, "capture_set", func() error { return op.captureSet(ctx, b.env.PlatformURL(), op.held, op.preserved) }); err != nil {
 		return nil, err
 	}
 	var incidents contract.IncidentList
-	if err := op.client.Do(ctx, "GET", "/v1/incidents?target="+testenv.Target+"&limit=1", nil, &incidents); err != nil {
+	if err := trace.do(ctx, "incident_select", op.client, "GET", "/v1/incidents?target="+testenv.Target+"&limit=1", nil, &incidents); err != nil {
 		return nil, err
 	}
 	if len(incidents.Incidents) == 0 {
@@ -262,7 +266,7 @@ func (b *bench) prepareOperators(dir, phase string) (result *operatorRun, setupE
 	}
 	op.incident = incidents.Incidents[0]
 	var revision contract.IncidentRevision
-	if err := op.client.Do(ctx, "GET", fmt.Sprintf("/v1/incidents/%s/revisions/%d", op.incident.IncidentID, op.incident.CurrentRevision), nil, &revision); err != nil {
+	if err := trace.do(ctx, "incident_revision", op.client, "GET", fmt.Sprintf("/v1/incidents/%s/revisions/%d", op.incident.IncidentID, op.incident.CurrentRevision), nil, &revision); err != nil {
 		return nil, err
 	}
 	if revision.IncidentID != op.incident.IncidentID || revision.Revision != op.incident.CurrentRevision || revision.Digest == "" {
