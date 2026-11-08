@@ -3,6 +3,7 @@ package archive_test
 import (
 	"encoding/json"
 	"errors"
+	"runtime"
 	"testing"
 	"time"
 
@@ -13,7 +14,8 @@ import (
 )
 
 func TestArchiveWholeStepClaimAndPublicationCost(t *testing.T) {
-	e := newEnv(t, "local", archive.Config{SegmentMaxAge: time.Second, SegmentMaxRecords: 256, IndexedWork: true})
+	var segments []archive.SegmentTrace
+	e := newEnv(t, "local", archive.Config{SegmentMaxAge: time.Second, SegmentMaxRecords: 256, IndexedWork: true, Trace: func(s archive.SegmentTrace) { segments = append(segments, s) }})
 	if err := e.st.ConfigureEvidenceGroups(store.GroupRetention{JournalSeconds: 600, HistorySeconds: 600, BucketSeconds: 10, RawSeconds: 60, DerivedSeconds: 60, Slots: 256, MaxRecords: 100000, MaxSources: 8, MaxProtectedRecords: 1024, MaxProtectedBytes: 128 << 20}); err != nil {
 		t.Fatal(err)
 	}
@@ -27,9 +29,12 @@ func TestArchiveWholeStepClaimAndPublicationCost(t *testing.T) {
 	writerdiag.Enable(true)
 	writerdiag.Reset()
 	defer writerdiag.Enable(false)
+	var memoryBefore, memoryAfter runtime.MemStats
+	runtime.ReadMemStats(&memoryBefore)
 	began := time.Now()
 	err := e.step(e.lease("archive-operation-cost"))
 	elapsed := time.Since(began)
+	runtime.ReadMemStats(&memoryAfter)
 	snap := writerdiag.Take()
 	writerdiag.Enable(false)
 	if err != nil {
@@ -58,10 +63,13 @@ func TestArchiveWholeStepClaimAndPublicationCost(t *testing.T) {
 		}
 	}
 	raw, err := json.Marshal(struct {
-		Members   int
-		ElapsedNS int64
-		Snapshot  writerdiag.Snapshot
-	}{len(ids), elapsed.Nanoseconds(), snap})
+		Members          int
+		ElapsedNS        int64
+		GoAllocatedBytes uint64
+		GoAllocations    uint64
+		Segments         []archive.SegmentTrace
+		Snapshot         writerdiag.Snapshot
+	}{len(ids), elapsed.Nanoseconds(), memoryAfter.TotalAlloc - memoryBefore.TotalAlloc, memoryAfter.Mallocs - memoryBefore.Mallocs, segments, snap})
 	if err != nil {
 		t.Fatal(err)
 	}
