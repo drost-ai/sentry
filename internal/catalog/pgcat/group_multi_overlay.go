@@ -1,9 +1,11 @@
 package pgcat
 
 import (
+	"errors"
 	"fmt"
 	"sort"
-	"strings"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/drost-ai/sentry/internal/catalog"
 	"github.com/drost-ai/sentry/internal/catalog/writerdiag"
@@ -76,33 +78,70 @@ func (t *ptx) GetGroupsOverlayMany(bucket string, requests map[string][][]byte) 
 			return out, err
 		}
 	}
-	query, args := t.multiGroupOverlayQuery(bucket, requests, ids, states, out.Unavailable)
-	t.groupWork.Reads++
-	values, err := t.tx.Query(t.ctx, query, args...)
+	queries := t.multiGroupOverlayQueries(bucket, requests, ids, states, out.Unavailable)
+	values, err := t.readMultiGroupOverlay(queries)
 	if err != nil {
-		return out, t.failed("group multi overlay", err)
+		return out, err
 	}
-	defer values.Close()
-	for values.Next() {
-		var key, value []byte
-		var group string
-		if err := values.Scan(&key, &value, &group); err != nil {
-			return out, t.failed("group multi overlay", err)
-		}
-		if value == nil {
-			value = []byte{}
-		}
-		out.Values[string(key)] = catalog.GroupValue{Group: group, Value: value}
-	}
-	return out, t.groupError("group multi overlay", values.Err())
+	out.Values = values
+	return out, nil
 }
 
-// Each arm preserves the existing single-group slot-literal + key-ANY index
-// operation. Request keys are disjoint across groups, so combining these
-// ordinary-first results requires no outer sort/dedup or cross-product join.
-func (t *ptx) multiGroupOverlayQuery(bucket string, requests map[string][][]byte, ids []string, states map[string]catalog.GroupState, unavailable map[string]error) (string, []any) {
-	args := []any{bucket}
-	var arms []string
+type groupOverlayRead struct {
+	query string
+	args  []any
+}
+
+// Pipeline the existing indexed single-group operations. This keeps G SQL
+// statements and their current bindings, rather than building one larger plan.
+// All exact resources were admitted before SendBatch; no fallback query or
+// connection reuse is allowed until every result has been closed.
+func (t *ptx) readMultiGroupOverlay(queries []groupOverlayRead) (values map[string]catalog.GroupValue, resultErr error) {
+	values = map[string]catalog.GroupValue{}
+	if len(queries) == 0 {
+		return values, nil
+	}
+	batch := &pgx.Batch{}
+	for _, read := range queries {
+		batch.Queue(read.query, read.args...)
+	}
+	t.groupWork.Reads += uint64(len(queries))
+	results := t.tx.SendBatch(t.ctx, batch)
+	defer func() {
+		if err := results.Close(); err != nil {
+			resultErr = errors.Join(resultErr, t.failed("group multi overlay batch close", err))
+		}
+	}()
+	for range queries {
+		rows, err := results.Query()
+		if err != nil {
+			return values, t.failed("group multi overlay batch", err)
+		}
+		for rows.Next() {
+			var key, value []byte
+			var group string
+			if err := rows.Scan(&key, &value, &group); err != nil {
+				rows.Close()
+				return values, t.failed("group multi overlay batch", err)
+			}
+			if value == nil {
+				value = []byte{}
+			}
+			values[string(key)] = catalog.GroupValue{Group: group, Value: value}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return values, t.failed("group multi overlay batch", err)
+		}
+	}
+	return values, nil
+}
+
+// Every read retains its own exact key set, validated literal slot and
+// ordinary-first resolution. Unavailable origins contribute ordinary reads only.
+func (t *ptx) multiGroupOverlayQueries(bucket string, requests map[string][][]byte, ids []string, states map[string]catalog.GroupState, unavailable map[string]error) []groupOverlayRead {
+	var reads []groupOverlayRead
 	var ordinaryOnly [][]byte
 	for _, id := range ids {
 		if unavailable[id] != nil {
@@ -110,15 +149,12 @@ func (t *ptx) multiGroupOverlayQuery(bucket string, requests map[string][][]byte
 			continue
 		}
 		s := states[id]
-		keyArg, slotArg, groupArg := len(args)+1, len(args)+2, len(args)+3
-		args = append(args, requests[id], s.Slot, id)
-		arm := fmt.Sprintf("SELECT key,value,group_id FROM (SELECT DISTINCT ON (key) key,value,group_id FROM (SELECT key,value,''::text AS group_id,0 AS precedence FROM %s.catalog_entries WHERE bucket=$1 AND key=ANY($%d::bytea[]) UNION ALL SELECT key,value,$%d::text AS group_id,1 AS precedence FROM %s.catalog_group_entries WHERE slot=$%d AND bucket=$1 AND key=ANY($%d::bytea[]) AND slot=%d) values_by_location ORDER BY key,precedence) resolved", t.b.quoted, keyArg, groupArg, t.b.quoted, slotArg, keyArg, s.Slot)
-		arms = append(arms, arm)
+		query := "/* sentry:group_multi_overlay */ SELECT DISTINCT ON (key) key,value,group_id FROM (SELECT key,value,''::text AS group_id,0 AS precedence FROM " + t.b.quoted + ".catalog_entries WHERE bucket=$1 AND key=ANY($2::bytea[]) UNION ALL SELECT key,value,$4::text AS group_id,1 AS precedence FROM " + t.b.quoted + ".catalog_group_entries WHERE slot=$3 AND bucket=$1 AND key=ANY($2::bytea[])" + knownGroupSlotClause(s.Slot) + ") values_by_location ORDER BY key,precedence"
+		reads = append(reads, groupOverlayRead{query, []any{bucket, requests[id], s.Slot, id}})
 	}
 	if len(ordinaryOnly) > 0 {
-		keyArg := len(args) + 1
-		args = append(args, ordinaryOnly)
-		arms = append(arms, fmt.Sprintf("SELECT key,value,''::text AS group_id FROM %s.catalog_entries WHERE bucket=$1 AND key=ANY($%d::bytea[])", t.b.quoted, keyArg))
+		query := fmt.Sprintf("/* sentry:group_multi_overlay */ SELECT key,value,''::text AS group_id FROM %s.catalog_entries WHERE bucket=$1 AND key=ANY($2::bytea[])", t.b.quoted)
+		reads = append(reads, groupOverlayRead{query, []any{bucket, ordinaryOnly}})
 	}
-	return "/* sentry:group_multi_overlay */ " + strings.Join(arms, " UNION ALL "), args
+	return reads
 }

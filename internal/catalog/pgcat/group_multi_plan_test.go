@@ -69,43 +69,52 @@ func TestMultiOverlayPlanTouchesOnlyRequestedPartitions(t *testing.T) {
 					if len(result.Values) != 256 || len(result.Unavailable) != 0 {
 						return fmt.Errorf("lost exact pairs: %d", len(result.Values))
 					}
-					query, args := tx.multiGroupOverlayQuery("records", requests, ids, states, map[string]error{})
-					var plan []byte
-					if err := tx.tx.QueryRow(tx.ctx, "EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) "+query, args...).Scan(&plan); err != nil {
-						return err
-					}
-					var decoded []struct {
-						Plan      map[string]any `json:"Plan"`
-						Planning  float64        `json:"Planning Time"`
-						Execution float64        `json:"Execution Time"`
-					}
-					if err := json.Unmarshal(plan, &decoded); err != nil {
-						return err
+					reads := tx.multiGroupOverlayQueries("records", requests, ids, states, map[string]error{})
+					if len(reads) != 6 {
+						return fmt.Errorf("wrong exact query count: %d", len(reads))
 					}
 					leaves := map[string]bool{}
-					var visit func(map[string]any)
-					visit = func(node map[string]any) {
-						if name, ok := node["Relation Name"].(string); ok && strings.HasPrefix(name, "group_data_") {
-							if loops, ok := node["Actual Loops"].(float64); ok && loops > 0 {
-								leaves[name] = true
+					var planning, execution float64
+					for _, read := range reads {
+						var plan []byte
+						if err := tx.tx.QueryRow(tx.ctx, "EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) "+read.query, read.args...).Scan(&plan); err != nil {
+							return err
+						}
+						var decoded []struct {
+							Plan      map[string]any `json:"Plan"`
+							Planning  float64        `json:"Planning Time"`
+							Execution float64        `json:"Execution Time"`
+						}
+						if err := json.Unmarshal(plan, &decoded); err != nil {
+							return err
+						}
+						var visit func(map[string]any)
+						visit = func(node map[string]any) {
+							if name, ok := node["Relation Name"].(string); ok && strings.HasPrefix(name, "group_data_") {
+								if loops, ok := node["Actual Loops"].(float64); ok && loops > 0 {
+									leaves[name] = true
+								}
+							}
+							if children, ok := node["Plans"].([]any); ok {
+								for _, child := range children {
+									visit(child.(map[string]any))
+								}
 							}
 						}
-						if children, ok := node["Plans"].([]any); ok {
-							for _, child := range children {
-								visit(child.(map[string]any))
-							}
-						}
+						visit(decoded[0].Plan)
+						planning += decoded[0].Planning
+						execution += decoded[0].Execution
 					}
-					visit(decoded[0].Plan)
 					if len(leaves) != 6 {
 						return fmt.Errorf("unrelated partitions scanned: %v", leaves)
 					}
+
 					for _, s := range states {
 						if !leaves[fmt.Sprintf("group_data_%d", s.Slot)] {
 							return fmt.Errorf("requested leaf missing: %v", s)
 						}
 					}
-					t.Logf("live=%d requested=6 keys=256 value_bytes=1024 mode=%s planning_ms=%f execution_ms=%f plan=%s", count, mode, decoded[0].Planning, decoded[0].Execution, plan)
+					t.Logf("live=%d requested=6 keys=256 value_bytes=1024 mode=%s planning_ms=%f execution_ms=%f leaves=%v", count, mode, planning, execution, leaves)
 					return nil
 				}); err != nil {
 					t.Fatal(err)

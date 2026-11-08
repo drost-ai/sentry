@@ -62,8 +62,8 @@ func TestMultiGroupOverlayMatchesCurrentSingleGroupSemantics(t *testing.T) {
 			return err
 		}
 		after := tx.(catalog.GroupWorkReporter).GroupWork()
-		if after.Reads-before.Reads != 2 {
-			t.Fatalf("multi-group operation did not stay two SQL requests: %d", after.Reads-before.Reads)
+		if after.Reads-before.Reads != 4 {
+			t.Fatalf("pipeline must count one registry, two native overlays and one ordinary query: %d", after.Reads-before.Reads)
 		}
 		if !errors.Is(got.Unavailable["retired"], catalog.ErrGroupRetired) || !errors.Is(got.Unavailable["not_created"], catalog.ErrGroupMissing) {
 			t.Fatal("unavailable groups hidden", got.Unavailable)
