@@ -29,10 +29,13 @@ func runArchiveWholeStepCost(t *testing.T, targets int) {
 	runArchiveWholeStepCostWithGroupBound(t, targets, 100000)
 }
 
-func TestArchiveFourGroupsPerSegmentWholeStepCost(t *testing.T) {
+func TestArchive16LogicalGroupsWholeStepCost(t *testing.T) {
 	runArchiveWholeStepCostWithGroupBound(t, 1, 64)
 }
-func TestArchiveEightGroupsPerSegmentWholeStepCost(t *testing.T) {
+func TestArchive6LogicalGroupsWholeStepCost(t *testing.T) {
+	runArchiveWholeStepCostWithGroupBound(t, 1, 171)
+}
+func TestArchive32LogicalGroupsWholeStepCost(t *testing.T) {
 	runArchiveWholeStepCostWithGroupBound(t, 1, 32)
 }
 
@@ -84,21 +87,56 @@ func runArchiveWholeStepCostWithGroupBound(t *testing.T, targets, maxGroupRecord
 	if claims == 0 || publications == 0 || targets == 1 && publications != 4 || publications != len(segments) {
 		t.Fatalf("missing operation costs: claims=%d publications=%d", claims, publications)
 	}
+	memberGroups := map[string]string{}
+	if err := e.st.View(func(tx *store.Tx) error {
+		tx.PrefetchRecordFacts(ids)
+		for _, id := range ids {
+			facts, err := tx.RecordFacts(id)
+			if err != nil {
+				return err
+			}
+			if facts.Group == "" {
+				return fmt.Errorf("missing native fixture group: %s", id)
+			}
+			memberGroups[id] = facts.Group
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	groupsBySegment := map[string]map[string]bool{}
+	allGroups := map[string]bool{}
 	for _, id := range ids {
 		if c := e.custody(id); c == nil || c.State != contract.ArchiveCommitted {
 			t.Fatalf("uncommitted %s: %+v", id, c)
+		} else {
+			if groupsBySegment[c.SegmentID] == nil {
+				groupsBySegment[c.SegmentID] = map[string]bool{}
+			}
+			groupsBySegment[c.SegmentID][memberGroups[id]] = true
+			allGroups[memberGroups[id]] = true
 		}
 	}
+	actualGroups := map[string]int{}
+	for segment, groups := range groupsBySegment {
+		actualGroups[segment] = len(groups)
+	}
+	if maxGroupRecords < 100000 && len(allGroups) != (1024+maxGroupRecords-1)/maxGroupRecords {
+		t.Fatal("fixture group count differs", len(allGroups))
+	}
 	raw, err := json.Marshal(struct {
-		Targets          int
-		Members          int
-		ElapsedNS        int64
-		GoAllocatedBytes uint64
-		GoAllocations    uint64
-		Segments         []archive.SegmentTrace
-		Snapshot         writerdiag.Snapshot
-		NativeFrames     map[string]any
-	}{targets, len(ids), elapsed.Nanoseconds(), memoryAfter.TotalAlloc - memoryBefore.TotalAlloc, memoryAfter.Mallocs - memoryBefore.Mallocs, segments, snap, e.ar.NativeFramePublicationInfo()})
+		Targets                int
+		Members                int
+		ElapsedNS              int64
+		GoAllocatedBytes       uint64
+		GoAllocations          uint64
+		Segments               []archive.SegmentTrace
+		Snapshot               writerdiag.Snapshot
+		NativeFrames           map[string]any
+		ActualGroupsPerSegment map[string]int
+		LogicalGroups          int
+		MultiGroupEnabled      bool
+	}{targets, len(ids), elapsed.Nanoseconds(), memoryAfter.TotalAlloc - memoryBefore.TotalAlloc, memoryAfter.Mallocs - memoryBefore.Mallocs, segments, snap, e.ar.NativeFramePublicationInfo(), actualGroups, len(allGroups), e.st.MultiGroupPrefetchEnabled()})
 	if err != nil {
 		t.Fatal(err)
 	}
