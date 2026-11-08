@@ -372,6 +372,7 @@ type Archiver struct {
 	wake           chan struct{}
 	indexedActive  atomic.Bool
 	groupSummaries atomic.Bool
+	nativeFrames   atomic.Bool
 	placements     archivePlacementCache
 }
 
@@ -1318,6 +1319,10 @@ func (a *Archiver) commit(ctx context.Context, lease work.Lease, seg *Segment) e
 		if cur.IsolatedCopy != nil {
 			return a.publishIsolatedCopy(tx, cur, seg, mv.VersionID, hex.EncodeToString(sum[:]))
 		}
+		frames, err := a.planNativeFrames(tx, cur, now)
+		if err != nil {
+			return err
+		}
 		if err := tx.Put(bucketSegments, cur.ID, cur); err != nil {
 			return err
 		}
@@ -1331,16 +1336,28 @@ func (a *Archiver) commit(ctx context.Context, lease work.Lease, seg *Segment) e
 		for offset := 0; offset < len(cur.Entries); offset += commitReadChunk {
 			ids := cur.Entries[offset:min(offset+commitReadChunk, len(cur.Entries))]
 			endPrefetch := writerdiag.Begin(writerdiag.ClassArchive, writerdiag.PhaseArchivePublishPrefetch)
-			tx.DiscardReadCache()
-			tx.PrefetchArchivePlacements(ids, a.placements.get(cur.ID))
-			tx.PrefetchArchiveState(ids)
-			tx.Prefetch(bucketCustody, ids)
-			work.Prefetch(tx, QueueCustody, ids)
+			if frames == nil {
+				tx.DiscardReadCache()
+				tx.PrefetchArchivePlacements(ids, a.placements.get(cur.ID))
+				tx.PrefetchArchiveState(ids)
+				tx.Prefetch(bucketCustody, ids)
+				work.Prefetch(tx, QueueCustody, ids)
+			}
 			endPrefetch()
 			if err := func() error {
 				defer writerdiag.Begin(writerdiag.ClassArchive, writerdiag.PhaseArchivePublishMembers)()
 				for _, ev := range ids {
-					c, err := GetCustody(tx, ev)
+					var c *Custody
+					var err error
+					member, prepared := nativePublicationMember{}, false
+					if frames != nil {
+						member, prepared = frames.members[ev]
+					}
+					if prepared {
+						c = member.custody
+					} else {
+						c, err = GetCustody(tx, ev)
+					}
 					if err != nil {
 						return err
 					}
@@ -1368,12 +1385,28 @@ func (a *Archiver) commit(ctx context.Context, lease work.Lease, seg *Segment) e
 					if c.QueuedAt.After(trace.LastQueuedAt) {
 						trace.LastQueuedAt = c.QueuedAt
 					}
-					if err := appendRevision(tx, c, contract.ArchiveCommitted, transition, cur.ID, ""); err != nil {
+					if prepared {
+						if c.Revision()+1 != member.revision.Revision {
+							return store.ErrIntegrity
+						}
+						err = appendRevisionValue(tx, c, member.revision, false)
+					} else {
+						err = appendRevision(tx, c, contract.ArchiveCommitted, transition, cur.ID, "")
+					}
+					if err != nil {
 						return err
 					}
 					c.VersionID, c.CommittedAt = cur.VersionID, &now
 					if err := putCustody(tx, c); err != nil {
 						return err
+					}
+					if prepared {
+						frame := frames.frames[member.frame]
+						if frame.first == ev {
+							if err := tx.AppendCompleteCustodyFrame(cur.Target, frame.group, frame.changes); err != nil {
+								return err
+							}
+						}
 					}
 					if it, err := work.Get(tx, QueueCustody, ev); err != nil {
 						return err
@@ -1437,6 +1470,11 @@ func appendRevision(tx *store.Tx, c *Custody, state, transition, segmentID, reas
 	if len(rev.Reason) > 256 {
 		rev.Reason = rev.Reason[:256]
 	}
+	return appendRevisionValue(tx, c, rev, true)
+}
+
+func appendRevisionValue(tx *store.Tx, c *Custody, rev contract.CustodyRevision, emit bool) error {
+	state, transition := rev.State, rev.Transition
 	if exceptional(c.State) {
 		if err := tx.DeleteRelated(bucketExceptions, exceptionKey(c.Target, c.State, c.EvidenceID), bucketCustody, c.EvidenceID); err != nil {
 			return err
@@ -1458,6 +1496,9 @@ func appendRevision(tx *store.Tx, c *Custody, state, transition, segmentID, reas
 	c.State = state
 	if err := tx.SetArchiveState(c.EvidenceID, state); err != nil {
 		return err
+	}
+	if !emit {
+		return nil
 	}
 	data, err := json.Marshal(contract.CustodyEventData{EvidenceID: c.EvidenceID, CustodyRevision: rev})
 	if err != nil {

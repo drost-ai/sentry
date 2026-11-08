@@ -175,6 +175,9 @@ func (e *env) open() {
 	if os.Getenv("SENTRY_TEST_ARCHIVE_PLACEMENTS") == "1" {
 		ar.EnablePlacementHintsExperiment()
 	}
+	if os.Getenv("SENTRY_TEST_ARCHIVE_NATIVE_FRAMES") == "1" {
+		ar.EnableNativeFramePublicationExperiment()
+	}
 	e.ing = ingest.New(st, nil)
 	e.ing.AddExtender(ar.Extend)
 	if _, err := st.RegisterEpoch(e.binding, e.epoch); err != nil {
