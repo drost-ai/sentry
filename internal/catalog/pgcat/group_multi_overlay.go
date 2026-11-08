@@ -1,7 +1,9 @@
 package pgcat
 
 import (
+	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/drost-ai/sentry/internal/catalog"
 	"github.com/drost-ai/sentry/internal/catalog/writerdiag"
@@ -58,9 +60,6 @@ func (t *ptx) GetGroupsOverlayMany(bucket string, requests map[string][][]byte) 
 	if err != nil {
 		return out, t.failed("group batch state", err)
 	}
-	var slots, placedSlots []int32
-	var placedKeys [][]byte
-	var placedGroups []string
 	for _, id := range ids {
 		s, found := states[id]
 		if !found {
@@ -76,24 +75,10 @@ func (t *ptx) GetGroupsOverlayMany(bucket string, requests map[string][][]byte) 
 		if err := t.checkGroupRead(s); err != nil {
 			return out, err
 		}
-		slots = append(slots, int32(s.Slot))
-		seen := map[string]bool{}
-		for _, key := range requests[id] {
-			if seen[string(key)] {
-				continue
-			}
-			seen[string(key)] = true
-			placedSlots = append(placedSlots, int32(s.Slot))
-			placedKeys = append(placedKeys, key)
-			placedGroups = append(placedGroups, id)
-		}
 	}
-	query := "SELECT DISTINCT ON (key) key,value,group_id FROM (" +
-		"SELECT key,value,''::text AS group_id,0 AS precedence FROM " + t.b.quoted + ".catalog_entries WHERE bucket=$1 AND key=ANY($2::bytea[]) UNION ALL " +
-		"SELECT e.key,e.value,r.group_id,1 AS precedence FROM unnest($3::integer[],$4::bytea[],$5::text[]) AS r(slot,key,group_id) JOIN " + t.b.quoted + ".catalog_group_entries e ON e.slot=r.slot AND e.bucket=$1 AND e.key=r.key WHERE true" +
-		groupSlotPruning(slots) + ") values_by_location ORDER BY key,precedence"
+	query, args := t.multiGroupOverlayQuery(bucket, requests, ids, states, out.Unavailable)
 	t.groupWork.Reads++
-	values, err := t.tx.Query(t.ctx, query, bucket, allKeys, placedSlots, placedKeys, placedGroups)
+	values, err := t.tx.Query(t.ctx, query, args...)
 	if err != nil {
 		return out, t.failed("group multi overlay", err)
 	}
@@ -110,4 +95,30 @@ func (t *ptx) GetGroupsOverlayMany(bucket string, requests map[string][][]byte) 
 		out.Values[string(key)] = catalog.GroupValue{Group: group, Value: value}
 	}
 	return out, t.groupError("group multi overlay", values.Err())
+}
+
+// Each arm preserves the existing single-group slot-literal + key-ANY index
+// operation. Request keys are disjoint across groups, so combining these
+// ordinary-first results requires no outer sort/dedup or cross-product join.
+func (t *ptx) multiGroupOverlayQuery(bucket string, requests map[string][][]byte, ids []string, states map[string]catalog.GroupState, unavailable map[string]error) (string, []any) {
+	args := []any{bucket}
+	var arms []string
+	var ordinaryOnly [][]byte
+	for _, id := range ids {
+		if unavailable[id] != nil {
+			ordinaryOnly = append(ordinaryOnly, requests[id]...)
+			continue
+		}
+		s := states[id]
+		keyArg, slotArg, groupArg := len(args)+1, len(args)+2, len(args)+3
+		args = append(args, requests[id], s.Slot, id)
+		arm := fmt.Sprintf("SELECT key,value,group_id FROM (SELECT DISTINCT ON (key) key,value,group_id FROM (SELECT key,value,''::text AS group_id,0 AS precedence FROM %s.catalog_entries WHERE bucket=$1 AND key=ANY($%d::bytea[]) UNION ALL SELECT key,value,$%d::text AS group_id,1 AS precedence FROM %s.catalog_group_entries WHERE slot=$%d AND bucket=$1 AND key=ANY($%d::bytea[]) AND slot=%d) values_by_location ORDER BY key,precedence) resolved", t.b.quoted, keyArg, groupArg, t.b.quoted, slotArg, keyArg, s.Slot)
+		arms = append(arms, arm)
+	}
+	if len(ordinaryOnly) > 0 {
+		keyArg := len(args) + 1
+		args = append(args, ordinaryOnly)
+		arms = append(arms, fmt.Sprintf("SELECT key,value,''::text AS group_id FROM %s.catalog_entries WHERE bucket=$1 AND key=ANY($%d::bytea[])", t.b.quoted, keyArg))
+	}
+	return strings.Join(arms, " UNION ALL "), args
 }
