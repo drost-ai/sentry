@@ -115,6 +115,12 @@ func TestQ01Workload(t *testing.T) {
 			// A full retention period of already-eligible backlog is available
 			// at T0, so expiry can demonstrate headroom above continuing input.
 			b.run(caseSpec{Name: "reserve", Load: true, Expiring: true, SeedBacklog: true, Warmup: max(cfg.Phases.Warmup, 2*retentionPeriod)})
+		case "mature-reserve":
+			if len(cases) != 1 || !cfg.GroupRetention || cfg.AgedProfile != "" || cfg.CustodyRuntime != "grouped-v1" || cfg.OperatorProfile != "reference-v1" || !cfg.Metadata || !cfg.StreamAccounting || !cfg.BucketAudit || cfg.ArchiveMode != "local" || cfg.Phases.Warmup < 600*time.Second || cfg.Phases.Measure < 180*time.Second || cfg.RetentionSeconds != 60 || cfg.GroupBucketSeconds != 10 || cfg.GroupSlots != 256 || cfg.Load.SensorPerSecond != 765 || cfg.Load.HTTPPerSecond != 100 || cfg.Load.HTTPBytes != 4096 || cfg.Load.HTTPMode != modeExchange {
+				t.Fatal("mature-reserve is a separate fresh grouped reference fixture; aged protection needs an early cohort")
+			}
+			b.applyRetention()
+			b.run(caseSpec{Name: "mature-reserve", Load: true, Expiring: true, MatureSeed: true, Warmup: max(cfg.Phases.Warmup, 600*time.Second)})
 		case "mixed":
 			b.applyRetention()
 			b.run(caseSpec{Name: "mixed", Load: true, Expiring: true, Warmup: max(cfg.Phases.Warmup, retentionPeriod)})
@@ -141,23 +147,25 @@ type caseSpec struct {
 	Burst       int           `json:"burst,omitempty"`
 	Warmup      time.Duration `json:"warmup"`
 	SeedBacklog bool          `json:"seed_backlog,omitempty"`
+	MatureSeed  bool          `json:"mature_seed,omitempty"`
 }
 
 type bench struct {
-	t              *testing.T
-	out            string
-	env            *testenv.Env
-	cfg            config
-	gcfg           genConfig
-	custodian      *apiclient.Client
-	activeOperator *operatorRun
-	rawStages      *rawStageRecorder
-	schema         string
-	acks           *ackObserver
-	retained       bool
-	profile        bool
-	diag           bool
-	minFree        int64 // bytes
+	t               *testing.T
+	out             string
+	env             *testenv.Env
+	cfg             config
+	gcfg            genConfig
+	custodian       *apiclient.Client
+	activeOperator  *operatorRun
+	rawStages       *rawStageRecorder
+	retirementSpans *retirementSpans
+	schema          string
+	acks            *ackObserver
+	retained        bool
+	profile         bool
+	diag            bool
+	minFree         int64 // bytes
 
 	loadMu    sync.Mutex
 	proc      *exec.Cmd
@@ -256,6 +264,16 @@ func newBench(t *testing.T, out string, cfg config) *bench {
 	if benchmarkArchiveGroupSummaries != "" && benchmarkArchiveGroupSummaries != "0" && benchmarkArchiveGroupSummaries != "1" {
 		t.Fatal("benchmarkArchiveGroupSummaries must be0or1")
 	}
+	var spanRecorder *retirementSpans
+	if os.Getenv("SENTRY_Q01_CASES") == "mature-reserve" {
+		spanRecorder = &retirementSpans{}
+		t.Cleanup(func() {
+			if err := spanRecorder.err(); err != nil {
+				t.Errorf("retirement span evidence: %v", err)
+			}
+		})
+		opts.StoreFaults = &store.Faults{AfterEvidenceGroupPhysical: spanRecorder.physicalCommit}
+	}
 	opts.CustodyRuntime = cfg.CustodyRuntime
 	opts.ScopedNativeReads = benchmarkScopedNativeReads == "1"
 	var rawStages *rawStageRecorder
@@ -271,8 +289,11 @@ func newBench(t *testing.T, out string, cfg config) *bench {
 			}
 		})
 	}
-	if benchmarkArchivePlacements == "1" || benchmarkInlineCommit == "1" || benchmarkGroupKeyRouting == "1" || benchmarkArchiveGroupSummaries == "1" || rawStages != nil {
+	if benchmarkArchivePlacements == "1" || benchmarkInlineCommit == "1" || benchmarkGroupKeyRouting == "1" || benchmarkArchiveGroupSummaries == "1" || rawStages != nil || spanRecorder != nil {
 		opts.SetupPlatform = func(p *platform.Platform) {
+			if spanRecorder != nil {
+				p.Retention.SetExpiryObserver(spanRecorder.logicalCommit)
+			}
 			if cfg.CustodyRuntime == "" && benchmarkArchiveGroupSummaries == "1" {
 				if p.Archive == nil {
 					t.Fatal("archive summaries require archive")
@@ -327,7 +348,7 @@ func newBench(t *testing.T, out string, cfg config) *bench {
 		opts.IngestPriority = benchmarkIngestPriority == "1"
 	}
 	env := testenv.Start(t, opts)
-	b := &bench{rawStages: rawStages, t: t, out: out, env: env, cfg: cfg, acks: acks, profile: os.Getenv("SENTRY_Q01_PROFILE") != "0", diag: diag,
+	b := &bench{retirementSpans: spanRecorder, rawStages: rawStages, t: t, out: out, env: env, cfg: cfg, acks: acks, profile: os.Getenv("SENTRY_Q01_PROFILE") != "0", diag: diag,
 		schema:  "sentry_" + strings.ReplaceAll(testenv.Installation, "-", "_"),
 		gcfg:    genConfig{PlatformURL: env.PlatformURL(), GatewayURL: env.GatewayURL(), Installation: env.Store().Installation(), Target: testenv.Target, History: cfg.Metadata},
 		obsByID: map[string]completion{}, seenID: map[string]int{}, httpByReq: map[string]completion{}}
@@ -380,25 +401,43 @@ func (b *bench) applyRetention() {
 	if b.retained {
 		return
 	}
-	ctx := context.Background()
-	var scope contract.RetentionScope
-	if err := b.custodian.Do(ctx, "GET", "/v1/retention/scope?target="+url.QueryEscape(testenv.Target), nil, &scope); err != nil {
+	if err := b.transitionRetention(true); err != nil {
 		b.t.Fatal(err)
 	}
-	if scope.Installation != testenv.Installation || scope.CatalogID != b.env.Store().CatalogID() {
-		b.t.Fatal("retention scope belongs to another fixture")
+}
+
+// transitionRetention uses a fresh public plan/apply/readback even when a policy
+// already exists. A mature reserve run must actually disable and resume it;
+// toggling only fixture bookkeeping would fabricate the seeded workload.
+func (b *bench) transitionRetention(enabled bool) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var scope contract.RetentionScope
+	if err := b.custodian.Do(ctx, "GET", "/v1/retention/scope?target="+url.QueryEscape(testenv.Target), nil, &scope); err != nil {
+		return err
 	}
-	spec := contract.RetentionPolicySpec{Format: contract.FormatRetentionPolicy, Target: testenv.Target, Enabled: true,
+	if scope.Installation != testenv.Installation || scope.CatalogID != b.env.Store().CatalogID() {
+		return fmt.Errorf("retention scope belongs to another fixture")
+	}
+	spec := contract.RetentionPolicySpec{Format: contract.FormatRetentionPolicy, Target: testenv.Target, Enabled: enabled,
 		RawSeconds: b.cfg.RetentionSeconds, DerivedSeconds: b.cfg.RetentionSeconds,
 		Scope: scope}
 	var plan contract.RetentionPlan
 	if err := b.custodian.Do(ctx, "POST", "/v1/retention/plans", contract.RetentionPlanRequest{Policy: spec}, &plan); err != nil {
-		b.t.Fatal(err)
+		return err
 	}
 	if err := b.custodian.Do(ctx, "PUT", "/v1/retention/policies/"+testenv.Target, contract.ApplyRetentionRequest{PlanID: plan.PlanID, Reason: "Q-01 diagnostic workload"}, nil); err != nil {
-		b.t.Fatal(err)
+		return err
 	}
-	b.retained = true
+	var current contract.RetentionPolicy
+	if err := b.custodian.Do(ctx, "GET", "/v1/retention/policies/"+testenv.Target, nil, &current); err != nil {
+		return err
+	}
+	if current.Enabled != enabled || current.RawSeconds != b.cfg.RetentionSeconds || current.DerivedSeconds != b.cfg.RetentionSeconds || current.Scope.Installation != scope.Installation || current.Scope.CatalogID != scope.CatalogID {
+		return fmt.Errorf("public retention transition readback differs from the intended policy")
+	}
+	b.retained = enabled
+	return nil
 }
 
 // startLoad starts a generator process (this test binary running
@@ -503,6 +542,11 @@ func (b *bench) stats() genStats {
 // its data directory) and temporary files. A check that cannot read its
 // input is itself a stop.
 func (b *bench) guard() string {
+	if b.retirementSpans != nil {
+		if err := b.retirementSpans.err(); err != nil {
+			return "retirement span evidence: " + err.Error()
+		}
+	}
 	if b.rawStages != nil {
 		if err := b.rawStages.err(); err != nil {
 			return "raw-read stage tracing: " + err.Error()
@@ -780,6 +824,7 @@ func (b *bench) run(cs caseSpec) {
 	res["journal_range_routing_enabled"] = b.env.Store().JournalRangeRoutingEnabled()
 	res["archive_group_summaries_enabled"] = b.env.Platform.Archive != nil && b.env.Platform.Archive.Archiver.GroupSummariesEnabled()
 	var operator *operatorRun
+	var reserveStart matureDebt
 	var finishPremeasurement func() map[string]any
 	abort := func(guard string) {
 		if finishPremeasurement != nil {
@@ -845,6 +890,42 @@ func (b *bench) run(cs caseSpec) {
 		abort(warmGuard)
 	}
 
+	if cs.MatureSeed {
+		before, err := b.matureDebtSnapshot()
+		if err != nil {
+			abort("mature seed census: " + err.Error())
+		}
+		needed := 2*6*((matureSeedSeconds+b.cfg.GroupBucketSeconds-1)/b.cfg.GroupBucketSeconds+1) + 9
+		res["mature_seed_precondition"] = map[string]any{"census": before, "required_free_slots": needed, "declared_kind_bound": 6, "duration_seconds": matureSeedSeconds, "scope": "fixture estimate; admission and all host guards stay authoritative"}
+		if int64(before.Capacity-before.Allocated) < needed {
+			abort("insufficient physical slots for declared mature seed")
+		}
+		ph["seed_disable"] = time.Now()
+		if err := b.transitionRetention(false); err != nil {
+			abort("mature seed policy disable: " + err.Error())
+		}
+		ph["seed"] = time.Now()
+		var seedTimeline []maintenancePoint
+		var nextSeed time.Time
+		guard := b.sleepGuardedObserved(time.Duration(matureSeedSeconds)*time.Second, func() error {
+			if b.cfg.Timeline <= 0 || time.Now().Before(nextSeed) {
+				return nil
+			}
+			point, err := b.maintenancePoint()
+			if err != nil {
+				return err
+			}
+			point.Phase = "seed"
+			seedTimeline = append(seedTimeline, point)
+			nextSeed = point.At.Add(b.cfg.Timeline)
+			return nil
+		})
+		res["mature_seed_timeline"] = seedTimeline
+		if guard != "" {
+			abort("mature seed: " + guard)
+		}
+	}
+
 	if b.cfg.OperatorProfile != "" {
 		if !cs.Load || cs.Burst > 0 {
 			abort("operator reference profile requires steady load")
@@ -855,6 +936,19 @@ func (b *bench) run(cs caseSpec) {
 			abort("operator setup: " + err.Error())
 		}
 		defer operator.close()
+	}
+	if cs.MatureSeed {
+		var err error
+		reserveStart, err = b.matureDebtSnapshot()
+		if err != nil {
+			abort("mature initial debt: " + err.Error())
+		}
+		need := uint64(math.Ceil(.2 * float64(b.cfg.Load.SensorPerSecond+b.cfg.Load.HTTPPerSecond) * b.cfg.Phases.Measure.Seconds()))
+		res["mature_initial_debt"] = reserveStart
+		res["mature_initial_ready_required"] = need
+		if reserveStart.RawReady < need || reserveStart.DerivedReady < need {
+			abort("insufficient separately proved raw and derived seed debt")
+		}
 	}
 	res["warmup_writer_samples"] = stopWarm()
 	res["warmup_writer_samples_include_operator_setup"] = operator != nil
@@ -889,6 +983,15 @@ func (b *bench) run(cs caseSpec) {
 		b.activeOperator = operator
 		operator.start(s0.At, b.cfg.Phases.Measure, b.env.PlatformURL())
 		defer func() { b.activeOperator = nil }()
+	}
+	if cs.MatureSeed {
+		// T0 and operator scheduling precede this public plan/apply/readback;
+		// transition and replanning costs belong to the measured window.
+		ph["seed_resume"] = time.Now()
+		if err := b.transitionRetention(true); err != nil {
+			abort("mature seed policy resume: " + err.Error())
+		}
+		res["mature_policy_resumed_at"] = time.Now()
 	}
 	accountingCalls0, accountingTime0 := b.accountingCalls, b.accountingTime
 	var maintenance []maintenancePoint
@@ -989,6 +1092,15 @@ func (b *bench) run(cs caseSpec) {
 	// Keep measured facts even if later accounting fails. These remain
 	// diagnostic-only until complete request and receipt accounting succeeds.
 	res["measured_snapshots"] = map[string]any{"start": s0, "end": s1}
+	if cs.MatureSeed {
+		debt, err := b.matureDebtSnapshot()
+		if err != nil {
+			guard = "mature final debt: " + err.Error()
+		} else {
+			res["mature_final_debt"] = debt
+			res["mature_final_debt_note"] = "post-window diagnostic; not credited to reserve counts or in-window debt/slot proof"
+		}
+	}
 	res["measured_writer_diagnostics"] = snap
 	close(sampling)
 	close(profStop)
@@ -1233,6 +1345,30 @@ func (b *bench) run(cs caseSpec) {
 			t.Errorf("operator/protection qualification: %v", err)
 		}
 		res["operator"] = operator.result()
+	}
+	if cs.MatureSeed {
+		rec := acc["records"].(map[string]any)
+		incoming := uint64(max(rec["offered"].(int), rec["committed_in_window"].(int)))
+		incoming = max(incoming, uint64(math.Ceil(float64(b.cfg.Load.SensorPerSecond+b.cfg.Load.HTTPPerSecond)*w.seconds())))
+		sensorIncoming := uint64(max(tallies[kindSensor].Offered, tallies[kindSensor].Arrivals))
+		sensorIncoming = max(sensorIncoming, uint64(math.Ceil(float64(b.cfg.Load.SensorPerSecond)*w.seconds())))
+		if b.retirementSpans == nil {
+			t.Error("mature reserve collection observers missing")
+		} else {
+			ledger, done, err := b.retirementSpans.capture(w.Start, w.Start.Add(b.cfg.Phases.Measure), w.End)
+			write(t, filepath.Join(dir, "retirement-spans.json"), ledger)
+			if err != nil {
+				t.Errorf("mature reserve observations: %v", err)
+				res["mature_reserve_error"] = err.Error()
+			} else {
+				assessment, err := assessMatureReserve(reserveStart, incoming, sensorIncoming, done)
+				res["mature_reserve_assessment"] = assessment
+				if err != nil {
+					res["mature_reserve_error"] = err.Error()
+					t.Errorf("mature reserve: %v", err)
+				}
+			}
+		}
 	}
 	res["group_key_routing"] = b.env.Store().GroupKeyRoutingStatistics()
 	res["group_summary_encode_attempts_total"] = b.env.Store().GroupSummaryEncodes()
