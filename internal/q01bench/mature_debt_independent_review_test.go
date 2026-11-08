@@ -142,4 +142,3 @@ func TestReviewMatureReadyFollowsActualGroupGuards(t *testing.T) {
 		t.Fatal("retired/physical-pending distinction lost", d)
 	}
 }
-
