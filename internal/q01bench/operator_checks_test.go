@@ -110,16 +110,17 @@ func TestOperatorCaptureChecksEveryBodyAgainstVerifiedEnvelope(t *testing.T) {
 			body := strings.Repeat("c", 4096)
 			sum := sha256.Sum256([]byte(body))
 			digest := hex.EncodeToString(sum[:])
-			id := "ev1_" + strings.Repeat("a", 32)
+			identity := contract.EvidenceIdentity{Installation: "fixture", Target: "fixture", Producer: "fixture", Epoch: "fixture", Sequence: 1}
+			id := identity.EvidenceID()
 			var bodies atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if strings.HasSuffix(r.URL.Path, "/access") {
-					raw := contract.RawEvidence{EvidenceID: id, Verified: true, Record: contract.ProducerRecord{Blobs: []contract.BlobRef{{Part: "request_body", SHA256: digest, Size: 4096}, {Part: "response_body", SHA256: digest, Size: 4096}}}, BodyURLs: []contract.BodyURL{{Part: "request_body", Path: "/request", Size: 4096}, {Part: "response_body", Path: "/response", Size: 4096}}}
+					raw := contract.RawEvidence{EvidenceID: id, Verified: true, Record: contract.ProducerRecord{Identity: identity, Blobs: []contract.BlobRef{{Part: "request_body", SHA256: digest, Size: 4096}, {Part: "response_body", SHA256: digest, Size: 4096}}}, BodyURLs: []contract.BodyURL{{Part: "request_body", Path: "/v1/evidence/" + id + "/body/request_body", Size: 4096}, {Part: "response_body", Path: "/v1/evidence/" + id + "/body/response_body", Size: 4096}}}
 					json.NewEncoder(w).Encode(raw)
 					return
 				}
 				bodies.Add(1)
-				if corrupt && r.URL.Path == "/response" {
+				if corrupt && strings.HasSuffix(r.URL.Path, "/response_body") {
 					io.WriteString(w, strings.Repeat("d", 4096))
 				} else {
 					io.WriteString(w, body)
@@ -140,14 +141,15 @@ func TestOperatorCaptureChecksEveryBodyAgainstVerifiedEnvelope(t *testing.T) {
 }
 
 func TestOperatorCaptureKeepsSeparateRequestDeadlines(t *testing.T) {
-	body := "body"
+	body := strings.Repeat("b", 4096)
 	sum := sha256.Sum256([]byte(body))
 	digest := hex.EncodeToString(sum[:])
-	id := "ev1_" + strings.Repeat("b", 32)
+	identity := contract.EvidenceIdentity{Installation: "fixture", Target: "fixture", Producer: "fixture", Epoch: "fixture", Sequence: 1}
+	id := identity.EvidenceID()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(1200 * time.Millisecond)
 		if strings.HasSuffix(r.URL.Path, "/access") {
-			json.NewEncoder(w).Encode(contract.RawEvidence{EvidenceID: id, Verified: true, Record: contract.ProducerRecord{Blobs: []contract.BlobRef{{Part: "request_body", SHA256: digest, Size: 4}}}, BodyURLs: []contract.BodyURL{{Part: "request_body", Path: "/body", Size: 4}}})
+			json.NewEncoder(w).Encode(contract.RawEvidence{EvidenceID: id, Verified: true, Record: contract.ProducerRecord{Identity: identity, Blobs: []contract.BlobRef{{Part: "request_body", SHA256: digest, Size: 4096}, {Part: "response_body", SHA256: digest, Size: 4096}}}, BodyURLs: []contract.BodyURL{{Part: "request_body", Path: "/v1/evidence/" + id + "/body/request_body", Size: 4096}, {Part: "response_body", Path: "/v1/evidence/" + id + "/body/response_body", Size: 4096}}})
 		} else {
 			io.WriteString(w, body)
 		}
@@ -205,5 +207,65 @@ func TestOperatorReleasedExpiryRequiresExplicitDeletionAndEveryBody(t *testing.T
 				t.Fatal("non-expiry treated as deletion", mode)
 			}
 		})
+	}
+}
+
+func TestOperatorPreservationRequiresActualRoutineExpiry(t *testing.T) {
+	for _, mode := range []string{"preserved_only", "local_only", "both", "no_expiry"} {
+		t.Run(mode, func(t *testing.T) {
+			now := time.Now()
+			a := contract.CustodyAvailability{State: contract.AvailabilityAvailable, Sources: []string{contract.SourcePreserved}, ExpiredAt: &now}
+			switch mode {
+			case "local_only":
+				a.LocalCopy = true
+				a.Sources = []string{contract.SourceLocal}
+			case "both":
+				a.LocalCopy = true
+				a.Sources = append(a.Sources, contract.SourceLocal)
+			case "no_expiry":
+				a.ExpiredAt = nil
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				json.NewEncoder(w).Encode(contract.CustodyStatus{EvidenceID: "known", Availability: a})
+			}))
+			defer srv.Close()
+			op := &operatorRun{client: apiclient.New(srv.URL, "test", nil), preserved: []protectedEvidence{{ID: "known"}}}
+			err := op.verifyPreservedOnly(context.Background())
+			if (err == nil) != (mode == "preserved_only") {
+				t.Fatal(mode, err)
+			}
+		})
+	}
+}
+func TestOperatorReferenceRejectsConsistentlyOmittedResponse(t *testing.T) {
+	body := strings.Repeat("q", 4096)
+	sum := sha256.Sum256([]byte(body))
+	digest := hex.EncodeToString(sum[:])
+	identity := contract.EvidenceIdentity{Installation: "fixture", Target: "fixture", Producer: "fixture", Epoch: "fixture", Sequence: 1}
+	id := identity.EvidenceID()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/access") {
+			json.NewEncoder(w).Encode(contract.RawEvidence{EvidenceID: id, Verified: true, Record: contract.ProducerRecord{Identity: identity, Blobs: []contract.BlobRef{{Part: contract.PartRequestBody, SHA256: digest, Size: 4096}}}, BodyURLs: []contract.BodyURL{{Part: contract.PartRequestBody, Path: "/v1/evidence/" + id + "/body/request_body", Size: 4096}}})
+			return
+		}
+		io.WriteString(w, body)
+	}))
+	defer srv.Close()
+	op := &operatorRun{client: apiclient.New(srv.URL, "test", nil), bodyClient: srv.Client()}
+	r := protectedEvidence{ID: id}
+	if err := op.capture(context.Background(), &r, srv.URL); err == nil {
+		t.Fatal("reference accepted consistently missing response body")
+	}
+}
+
+func TestOperatorOutcomesMustMatchExactSelections(t *testing.T) {
+	for _, got := range [][]string{{"a", "b"}, {"a", "a"}, {"a", "c"}, {"a"}} {
+		err := exactOperatorIDs([]string{"a", "b"}, got)
+		if (err == nil) != (len(got) == 2 && got[1] == "b") {
+			t.Fatal(got, err)
+		}
+	}
+	if err := exactOperatorIDs([]string{"a", "a"}, []string{"a", "a"}); err == nil {
+		t.Fatal("duplicate selected identities accepted")
 	}
 }

@@ -46,27 +46,29 @@ type protectedEvidence struct {
 	BodySize   int64
 }
 type operatorRun struct {
-	client                *apiclient.Client
-	bodyClient            *http.Client
-	token                 string
-	custodian             *apiclient.Client
-	held, preserved       []protectedEvidence
-	hold, second          contract.Hold
-	job                   contract.PreservationJob
-	incident              contract.IncidentSummary
-	mu                    sync.Mutex
-	entries               []operatorEntry
-	failure               error
-	done                  chan struct{}
-	ledger                *os.File
-	cancel                context.CancelFunc
-	closeOnce             sync.Once
-	expected              int
-	preparedAt            time.Time
-	expiryCrossed         bool
-	released              bool
-	releasedExpired       int
-	releasedBodiesExpired int
+	client                  *apiclient.Client
+	bodyClient              *http.Client
+	token                   string
+	custodian               *apiclient.Client
+	held, preserved         []protectedEvidence
+	hold, second            contract.Hold
+	job                     contract.PreservationJob
+	incident                contract.IncidentSummary
+	incidentDigest          string
+	mu                      sync.Mutex
+	entries                 []operatorEntry
+	failure                 error
+	done                    chan struct{}
+	ledger                  *os.File
+	cancel                  context.CancelFunc
+	closeOnce               sync.Once
+	expected                int
+	preparedAt              time.Time
+	expiryCrossed           bool
+	released                bool
+	releasedExpired         int
+	releasedBodiesExpired   int
+	preservedRoutineExpired int
 }
 
 func recordDigest(v any) string {
@@ -147,6 +149,13 @@ func (b *bench) prepareOperators(dir string) (result *operatorRun, setupErr erro
 	if len(selected) != 64 {
 		return nil, fmt.Errorf("operator profile needs32 recent final HTTP records, got%d", len(selected)-32)
 	}
+	var allIDs []string
+	for _, r := range selected {
+		allIDs = append(allIDs, r.ID)
+	}
+	if err := exactOperatorIDs(allIDs, allIDs); err != nil {
+		return nil, err
+	}
 	var holdIDs, preserveIDs []string
 	for i, record := range selected {
 		if i%32 < 16 {
@@ -160,15 +169,16 @@ func (b *bench) prepareOperators(dir string) (result *operatorRun, setupErr erro
 	if err := op.custodian.Do(ctx, "POST", "/v1/holds", contract.HoldRequest{Target: testenv.Target, EvidenceIDs: holdIDs, Reason: "bounded capacity qualification raw hold", IdempotencyKey: "q01-hold-" + filepath.Base(dir)}, &op.hold); err != nil {
 		return nil, err
 	}
-	if len(op.hold.Records) != 32 {
-		return nil, errors.New("hold omitted outcomes")
-	}
-	for _, r := range op.hold.Records {
-		if r.Outcome != "held" {
-			return nil, fmt.Errorf("hold refused %s: %s", r.EvidenceID, r.Outcome)
-		}
+	if err := validateOperatorHold(op.hold, testenv.Target, holdIDs); err != nil {
+		return nil, err
 	}
 	if err := op.custodian.Do(ctx, "POST", "/v1/holds", contract.HoldRequest{Target: testenv.Target, EvidenceIDs: []string{op.held[0].ID, op.held[16].ID}, Reason: "independent hold ownership", IdempotencyKey: "q01-second-hold-" + filepath.Base(dir)}, &op.second); err != nil {
+		return nil, err
+	}
+	if op.second.HoldID == op.hold.HoldID {
+		return nil, errors.New("second hold reused first hold identity")
+	}
+	if err := validateOperatorHold(op.second, testenv.Target, []string{op.held[0].ID, op.held[16].ID}); err != nil {
 		return nil, err
 	}
 	if err := op.custodian.Do(ctx, "POST", "/v1/preservation/jobs", contract.PreservationRequest{Target: testenv.Target, EvidenceIDs: preserveIDs, Reason: "bounded capacity qualification preservation", IdempotencyKey: "q01-preserve-" + filepath.Base(dir)}, &op.job); err != nil {
@@ -187,10 +197,18 @@ func (b *bench) prepareOperators(dir string) (result *operatorRun, setupErr erro
 	if op.job.State != contract.PreservationComplete || len(op.job.Records) != 32 {
 		return nil, fmt.Errorf("preservation incomplete: %+v", op.job)
 	}
+	if op.job.JobID == "" || op.job.Target != testenv.Target {
+		return nil, errors.New("preservation identity/target missing")
+	}
+	var actualPreserved []string
 	for _, r := range op.job.Records {
+		actualPreserved = append(actualPreserved, r.EvidenceID)
 		if r.State != contract.PreservedDone {
 			return nil, fmt.Errorf("preservation missing outcome: %+v", r)
 		}
+	}
+	if err := exactOperatorIDs(preserveIDs, actualPreserved); err != nil {
+		return nil, err
 	}
 	if err := op.captureSet(ctx, b.env.PlatformURL(), op.held, op.preserved); err != nil {
 		return nil, err
@@ -203,6 +221,14 @@ func (b *bench) prepareOperators(dir string) (result *operatorRun, setupErr erro
 		return nil, errors.New("operator profile requires a real detected incident")
 	}
 	op.incident = incidents.Incidents[0]
+	var revision contract.IncidentRevision
+	if err := op.client.Do(ctx, "GET", fmt.Sprintf("/v1/incidents/%s/revisions/%d", op.incident.IncidentID, op.incident.CurrentRevision), nil, &revision); err != nil {
+		return nil, err
+	}
+	if revision.IncidentID != op.incident.IncidentID || revision.Revision != op.incident.CurrentRevision || revision.Digest == "" {
+		return nil, errors.New("incident revision identity missing")
+	}
+	op.incidentDigest = revision.Digest
 	f, err := os.OpenFile(filepath.Join(dir, "operator.jsonl"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return nil, err
@@ -218,7 +244,7 @@ func (op *operatorRun) capture(ctx context.Context, r *protectedEvidence, base s
 		if err := op.rawCall(ctx, "POST", "/v1/sensor/evidence/"+r.ID+"/access", contract.RawAccessRequest{Reason: "capacity profile exact sensor verification"}, &raw); err != nil {
 			return err
 		}
-		if !raw.Verified || raw.EvidenceID != r.ID {
+		if !raw.Verified || raw.EvidenceID != r.ID || raw.Record.Identity.EvidenceID() != r.ID {
 			return errors.New("raw sensor not verified")
 		}
 		got := recordDigest(raw.Record)
@@ -232,7 +258,7 @@ func (op *operatorRun) capture(ctx context.Context, r *protectedEvidence, base s
 	if err := op.rawCall(ctx, "POST", "/v1/evidence/"+r.ID+"/access", contract.RawAccessRequest{Reason: "capacity profile exact HTTP verification"}, &raw); err != nil {
 		return err
 	}
-	if !raw.Verified || raw.EvidenceID != r.ID {
+	if !raw.Verified || raw.EvidenceID != r.ID || raw.Record.Identity.EvidenceID() != r.ID {
 		return errors.New("raw HTTP not verified")
 	}
 	got := recordDigest(raw.Record)
@@ -241,12 +267,18 @@ func (op *operatorRun) capture(ctx context.Context, r *protectedEvidence, base s
 	}
 	r.Digest = got
 
-	if len(raw.BodyURLs) == 0 || len(raw.BodyURLs) != len(raw.Record.Blobs) {
+	if len(raw.BodyURLs) != 2 || len(raw.Record.Blobs) != 2 {
 		return errors.New("HTTP body reference set missing")
 	}
 	var bodies []protectedBody
 	seen := map[string]bool{}
 	for _, part := range raw.BodyURLs {
+		if part.Part != contract.PartRequestBody && part.Part != contract.PartResponseBody {
+			return errors.New("unexpected HTTP body part in reference profile")
+		}
+		if part.Path != "/v1/evidence/"+r.ID+"/body/"+part.Part || part.Size != 4096 {
+			return errors.New("HTTP body URL or size differs from full reference profile")
+		}
 		if seen[part.Part] {
 			return errors.New("duplicate HTTP body reference")
 		}
@@ -353,28 +385,72 @@ func (op *operatorRun) record(e operatorEntry) {
 }
 func (op *operatorRun) read(ctx context.Context, i int, base string) error {
 	sensor, httpEvidence := op.held[(i/8)%16], op.held[16+(i/8)%16]
-	var out json.RawMessage
 	switch i % 8 {
 	case 0:
 		since := time.Now().Add(-30 * time.Second)
-		return op.client.Do(ctx, "POST", "/v1/observations/query", contract.ObservationQuery{Target: testenv.Target, Since: &since, Limit: 50}, &out)
+		var out contract.ObservationPage
+		if err := op.client.Do(ctx, "POST", "/v1/observations/query", contract.ObservationQuery{Target: testenv.Target, Since: &since, Limit: 50}, &out); err != nil {
+			return err
+		}
+		if len(out.Observations) == 0 {
+			return errors.New("active HTTP query returned no observations")
+		}
+		for _, r := range out.Observations {
+			if r.Target != testenv.Target || r.EvidenceID == "" {
+				return errors.New("HTTP query returned wrong target/identity")
+			}
+		}
+		return nil
 	case 1:
-		return op.client.Do(ctx, "GET", "/v1/sensor/observations/"+sensor.ID, nil, &out)
+		var out contract.SensorObservation
+		if err := op.client.Do(ctx, "GET", "/v1/sensor/observations/"+sensor.ID, nil, &out); err != nil {
+			return err
+		}
+		if out.EvidenceID != sensor.ID || out.Target != testenv.Target {
+			return errors.New("sensor point identity differs")
+		}
+		return nil
 	case 2:
-		return op.client.Do(ctx, "GET", "/v1/observations/"+httpEvidence.ID, nil, &out)
+		var out contract.Observation
+		if err := op.client.Do(ctx, "GET", "/v1/observations/"+httpEvidence.ID, nil, &out); err != nil {
+			return err
+		}
+		if out.EvidenceID != httpEvidence.ID || out.Target != testenv.Target {
+			return errors.New("HTTP point identity differs")
+		}
+		return nil
 	case 3:
-		return op.client.Do(ctx, "GET", "/v1/evidence/"+sensor.ID+"/custody", nil, &out)
-	case 4:
-		return op.client.Do(ctx, "GET", "/v1/incidents/"+op.incident.IncidentID, nil, &out)
-	case 5:
-		return op.client.Do(ctx, "GET", fmt.Sprintf("/v1/incidents/%s/revisions/%d", op.incident.IncidentID, op.incident.CurrentRevision), nil, &out)
+		var out contract.CustodyStatus
+		if err := op.client.Do(ctx, "GET", "/v1/evidence/"+sensor.ID+"/custody", nil, &out); err != nil {
+			return err
+		}
+		if out.EvidenceID != sensor.ID || out.Target != testenv.Target {
+			return errors.New("custody point identity differs")
+		}
+		return nil
+	case 4, 5:
+		path := "/v1/incidents/" + op.incident.IncidentID
+		if i%8 == 5 {
+			path = fmt.Sprintf("%s/revisions/%d", path, op.incident.CurrentRevision)
+		}
+		var out contract.IncidentRevision
+		if err := op.client.Do(ctx, "GET", path, nil, &out); err != nil {
+			return err
+		}
+		if out.IncidentID != op.incident.IncidentID || out.Target != testenv.Target || out.Revision < op.incident.CurrentRevision {
+			return errors.New("incident identity or revision differs")
+		}
+		if i%8 == 5 && (out.Revision != op.incident.CurrentRevision || out.Digest != op.incidentDigest) {
+			return errors.New("immutable incident revision changed")
+		}
+		return nil
 	case 6:
 		return op.capture(ctx, &sensor, base)
 	default:
 		if len(httpEvidence.Bodies) == 0 {
 			return errors.New("operator HTTP body reference missing")
 		}
-		part := httpEvidence.Bodies[(i/8)%len(httpEvidence.Bodies)]
+		part := httpEvidence.Bodies[((i/8)/16)%len(httpEvidence.Bodies)]
 		httpEvidence.Part, httpEvidence.BodyDigest, httpEvidence.BodySize = part.Path, part.Digest, part.Size
 		return op.readBody(ctx, &httpEvidence, base)
 	}
@@ -382,7 +458,11 @@ func (op *operatorRun) read(ctx context.Context, i int, base string) error {
 func (op *operatorRun) result() map[string]any {
 	op.mu.Lock()
 	defer op.mu.Unlock()
-	result := map[string]any{"profile": "reference-v1", "rate_per_second": operatorRate, "max_in_flight": operatorConcurrency, "completed_entries": len(op.entries), "held": op.held, "preserved": op.preserved, "hold_id": op.hold.HoldID, "second_hold_id": op.second.HoldID, "preservation_job": op.job.JobID, "expected_entries": op.expected, "raw_expiry_crossed": op.expiryCrossed, "holds_released": op.released, "released_raw_expired": op.releasedExpired, "released_bodies_expired": op.releasedBodiesExpired, "complete": op.failure == nil && len(op.entries) == op.expected}
+	wantBodies := 0
+	for _, r := range op.held {
+		wantBodies += len(r.Bodies)
+	}
+	result := map[string]any{"profile": "reference-v1", "rate_per_second": operatorRate, "max_in_flight": operatorConcurrency, "completed_entries": len(op.entries), "held": op.held, "preserved": op.preserved, "hold_id": op.hold.HoldID, "second_hold_id": op.second.HoldID, "preservation_job": op.job.JobID, "expected_entries": op.expected, "raw_expiry_crossed": op.expiryCrossed, "holds_released": op.released, "released_raw_expired": op.releasedExpired, "released_bodies_expired": op.releasedBodiesExpired, "preserved_routine_expired": op.preservedRoutineExpired, "complete": op.failure == nil && op.expected > 0 && len(op.entries) == op.expected && op.expiryCrossed && op.released && op.releasedExpired == len(op.held) && op.releasedBodiesExpired == wantBodies && op.preservedRoutineExpired == len(op.preserved)}
 	if op.failure != nil {
 		result["error"] = op.failure.Error()
 	}
@@ -435,12 +515,45 @@ func (op *operatorRun) verifyAndRelease(base string) error {
 	if err := op.captureSet(ctx, base, op.held, op.preserved); err != nil {
 		return err
 	}
+	if err := op.verifyPreservedOnly(ctx); err != nil {
+		return err
+	}
 	var released contract.Hold
 	if err := op.custodian.Do(ctx, "POST", "/v1/holds/"+op.hold.HoldID+"/release", contract.ReleaseHoldRequest{Reason: "qualification release after expiry verification"}, &released); err != nil {
 		return err
 	}
 	if released.State != "released" {
 		return errors.New("hold release not committed")
+	}
+	// Prove retention has progressed before testing the remaining owner.
+	// Otherwise an immediate read could succeed only because deletion has not
+	// run yet, even if releasing the first hold incorrectly dropped both owners.
+	var routine, secondOwned []protectedEvidence
+	for i, r := range op.held {
+		if i == 0 || i == 16 {
+			secondOwned = append(secondOwned, r)
+		} else {
+			routine = append(routine, r)
+		}
+	}
+	expiryCtx, expiryCancel := context.WithTimeout(context.Background(), 60*time.Second)
+	if err := op.waitReleasedExpiry(expiryCtx, base, routine); err != nil {
+		expiryCancel()
+		return err
+	}
+	expiryCancel()
+	ownerCtx, ownerCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer ownerCancel()
+	ctx = ownerCtx
+	var remaining contract.Hold
+	if err := op.custodian.Do(ctx, "GET", "/v1/holds/"+op.second.HoldID, nil, &remaining); err != nil {
+		return err
+	}
+	if remaining.HoldID != op.second.HoldID {
+		return errors.New("second hold identity changed")
+	}
+	if err := validateOperatorHold(remaining, testenv.Target, []string{op.held[0].ID, op.held[16].ID}); err != nil {
+		return err
 	}
 	// Releasing one owner must not release the second hold's raw dependency.
 	for _, r := range []protectedEvidence{op.held[0], op.held[16]} {
@@ -459,9 +572,9 @@ func (op *operatorRun) verifyAndRelease(base string) error {
 	// This is post-measurement lifecycle verification, not additional measured
 	// operator traffic. The worker keeps running; every public call still has
 	// its own two-second bound and at most four records are checked at once.
-	expiryCtx, expiryCancel := context.WithTimeout(context.Background(), 60*time.Second)
+	expiryCtx, expiryCancel = context.WithTimeout(context.Background(), 60*time.Second)
 	defer expiryCancel()
-	return op.waitReleasedExpiry(expiryCtx, base)
+	return op.waitReleasedExpiry(expiryCtx, base, secondOwned)
 }
 
 func (op *operatorRun) rawCall(ctx context.Context, method, path string, in, out any) error {
@@ -518,9 +631,9 @@ func (op *operatorRun) captureSet(ctx context.Context, base string, sets ...[]pr
 // waitReleasedExpiry rejects transient failures as proof of deletion. Only the
 // scoped API's explicit expired/not-found answers count, after successful raw
 // reads before release. Every HTTP body URL is checked too.
-func (op *operatorRun) waitReleasedExpiry(ctx context.Context, base string) error {
-	queue := make(chan protectedEvidence, len(op.held))
-	for _, r := range op.held {
+func (op *operatorRun) waitReleasedExpiry(ctx context.Context, base string, records []protectedEvidence) error {
+	queue := make(chan protectedEvidence, len(records))
+	for _, r := range records {
 		queue <- r
 	}
 	close(queue)
@@ -577,4 +690,58 @@ func (op *operatorRun) waitRecordExpiry(ctx context.Context, base string, r prot
 		case <-timer.C:
 		}
 	}
+}
+
+func (op *operatorRun) verifyPreservedOnly(ctx context.Context) error {
+	for _, r := range op.preserved {
+		var custody contract.CustodyStatus
+		callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		err := op.client.Do(callCtx, "GET", "/v1/evidence/"+r.ID+"/custody", nil, &custody)
+		cancel()
+		if err != nil {
+			return err
+		}
+		a := custody.Availability
+		if custody.EvidenceID != r.ID || a.ExpiredAt == nil || a.LocalCopy || a.State != contract.AvailabilityAvailable || len(a.Sources) != 1 || a.Sources[0] != contract.SourcePreserved {
+			return fmt.Errorf("preservation not yet the sole surviving source for %s: %+v", r.ID, a)
+		}
+		op.preservedRoutineExpired++
+	}
+	return nil
+}
+
+func exactOperatorIDs(want, got []string) error {
+	if len(want) == 0 || len(want) != len(got) {
+		return errors.New("operator selection size differs")
+	}
+	expected := map[string]bool{}
+	for _, id := range want {
+		if id == "" || expected[id] {
+			return errors.New("operator selection has duplicate/empty identities")
+		}
+		expected[id] = true
+	}
+	for _, id := range got {
+		if !expected[id] {
+			return errors.New("operator outcome identity differs or repeats")
+		}
+		delete(expected, id)
+	}
+	if len(expected) > 0 {
+		return errors.New("operator outcomes omitted selected identities")
+	}
+	return nil
+}
+func validateOperatorHold(h contract.Hold, target string, ids []string) error {
+	if h.HoldID == "" || h.Target != target || h.State != "active" {
+		return errors.New("operator hold identity/target/state invalid")
+	}
+	var actual []string
+	for _, r := range h.Records {
+		if r.Outcome != "held" {
+			return fmt.Errorf("hold refused %s: %s", r.EvidenceID, r.Outcome)
+		}
+		actual = append(actual, r.EvidenceID)
+	}
+	return exactOperatorIDs(ids, actual)
 }
