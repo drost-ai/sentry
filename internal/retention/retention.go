@@ -262,6 +262,7 @@ func New(st *store.Store, arch *Archive, log *slog.Logger) *Service {
 		panic("conflicting lifecycle qualification modes")
 	}
 	svc := &Service{st: st, arch: arch, log: log, Interval: defaultInterval, catalogPairs: catalogPairWriteMode == "paired", catalogCohorts: lifecycleCohortWriteMode == "cohorts"}
+	st.AddGroupExceptionCopied(revisitOrdinaryEvidence)
 	st.AddArchiveOrphanWork(func(tx *store.Tx, id string) error {
 		return work.Enqueue(tx, Queue, work.LaneBulk, "s:"+id, st.Now(), nil)
 	})
@@ -925,6 +926,14 @@ func (s *Service) ReleaseHold(p contract.Principal, id string, req contract.Rele
 			return contract.Errorf(contract.ErrNotFound, "hold not found")
 		}
 		if out.State == "released" {
+			// A retry can also repair a copy stranded by an older writer.
+			for _, r := range out.Records {
+				if r.Outcome == "held" {
+					if err := revisitOrdinaryEvidence(tx, r.EvidenceID); err != nil {
+						return err
+					}
+				}
+			}
 			return nil
 		}
 		now := s.st.Now()
@@ -935,6 +944,9 @@ func (s *Service) ReleaseHold(p contract.Principal, id string, req contract.Rele
 					return err
 				}
 				if err := tx.Delete(bucketHeld, r.EvidenceID+"\x00"+id); err != nil {
+					return err
+				}
+				if err := revisitOrdinaryEvidence(tx, r.EvidenceID); err != nil {
 					return err
 				}
 			}
@@ -1401,6 +1413,29 @@ func deferLate(tx *store.Tx, index, target string, observed time.Time, evidenceI
 		}
 	}
 	return nil
+}
+
+// revisitOrdinaryEvidence preserves discovery when group extraction or owner
+// release happens behind the ordinary planner's exclusive cursor. Its markers
+// and wake commit with the copy/release; deletion still rechecks every owner,
+// current policy and custody fact. No ordinary group member is scanned.
+func revisitOrdinaryEvidence(tx *store.Tx, evidenceID string) error {
+	f, err := tx.RecordFacts(evidenceID)
+	if err != nil || !f.Found || f.Group != "" {
+		return err
+	}
+	sensor, err := tx.IsSensorRecord(evidenceID)
+	if err != nil {
+		return err
+	}
+	index := store.IndexObservations
+	if sensor {
+		index = store.IndexSensor
+	}
+	if err := deferLate(tx, index, f.Target, f.ObservedAt, evidenceID); err != nil {
+		return err
+	}
+	return work.Enqueue(tx, Queue, work.LaneBulk, "t:"+f.Target, tx.Store().Now(), nil)
 }
 
 // prefetchPlan is prefetch for planning: raw planning may also expire
@@ -2234,7 +2269,10 @@ func ReleaseClaim(tx *store.Tx, evidenceID, jobID string) error {
 	if err := tx.ReleaseGroupEvidence(evidenceID, "preservation", jobID); err != nil {
 		return err
 	}
-	return tx.Delete(bucketClaims, evidenceID+"\x00"+jobID)
+	if err := tx.Delete(bucketClaims, evidenceID+"\x00"+jobID); err != nil {
+		return err
+	}
+	return revisitOrdinaryEvidence(tx, evidenceID)
 }
 
 // MarkPreserved records that a record has a verified preserved copy: its
