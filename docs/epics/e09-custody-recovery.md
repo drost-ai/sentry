@@ -25,6 +25,10 @@ Preserve every captured record and retained byte, stable identity and exact dupl
 | CR-11 | #1324 | Gate safety and cost as live groups grow |
 | CR-12 | #1325 | Qualify sustained fresh and aged custody recovery |
 | CR-13 | #1326 | Integrate recovery into the deployable platform and review acceptance |
+| CR-14 | #1327 | Fence snapshot readers across PostgreSQL owner handoff |
+| CR-15 | #1328 | Qualify operator reads and raw protection under full reference load |
+| CR-16 | #1329 | Bound mature journal lookup plans and measure complete windows |
+| CR-17 | #1330 | Publish native sensor custody through authenticated segment state; first gate is complete-frame publication with ordinary rows |
 
 ## First implementation checkpoint
 
@@ -38,5 +42,5 @@ CR-03 moves native-slot admission to actual journal allocation. An HTTP record m
 
 Unchanged full100HTTP exchanges/s with4KiB request AND response plus765nominal sensors/s,4CPU/8GiB including PostgreSQL, archival/operational reads/protected examples. Require actual receiptp95<=500ms, committed escalation<=2s, raw AND derived20%reserve/debt drain and bounded ordinary logical/physical/index/journal growth. Add growing-live-group8->128cost gates, normal interleaving, overlaps/fragmentation, source stalls, failed commits, restart/restore and meaningful guard-removal controls before repeated long fresh/aged qualification. Include indexing/filter maintenance, CPU, bytes and physical work; no hidden relocation of costs.
 
-No throughput or full implementation theorem is claimed by these first component tests. Preserve all previous failures. Dedicated Sentry VPS192.0.2.10 only; no example-app/Aurora/AWS/EKS, cleanup, merge, push or publication is inferred.
+No throughput or full implementation theorem is claimed by these first component tests. Preserve all previous failures. operator delegated autonomous control of dedicated Sentry VPS192.0.2.10 on2026-11-08, including routine cleanup without further approval prompts; note#1331 records the instruction. Strict qualification guards and evidence preservation still apply. No example-app/Aurora/AWS/EKS, main merge/push or public release is inferred.
 

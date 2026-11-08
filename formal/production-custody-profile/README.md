@@ -25,3 +25,30 @@ read attempts as well as mutations. Earlier 5648 unknown reads remain disclosed.
 Configuration support is not a capacity, provider or release qualification.
 The strict repeated workload, retirement reserve, sustained/aged state and
 recovery tests remain required. Offline schema coordination is separate work.
+
+## Complete-frame runtime
+
+`custody_runtime: grouped-v2` adds complete native custody-frame publication to
+the same configuration prerequisites and single-writer assembly. It retains
+ordinary custody rows, existing event schemas, and the existing catalog schemas.
+The selected release must advertise `grouped_custody_runtime_v2`; support for v1
+alone is insufficient. Activation occurs after recovery and before serving.
+
+The first algorithm skips preparation below 64 native members and falls back for
+unsupported shapes/states. It never changes segment packing or drops input.
+Frame payloads contain at most 16 changes; several group keys may produce more
+than 16 frames in one segment. Each full frame is admitted at its first member's
+position, including its actual journal byte/slot cost. The maximum dependency of
+the frame's current group protects every member.
+
+Eligible native history and frame revisions use the segment's one immutable
+transaction observation timestamp. This differs from per-member clock sampling;
+it is not durable completion time or a receipt-latency clock. Ordinary custody,
+projection, queue and event publication still share one commit. Current record
+assignment is rechecked before publication; obsolete segment work cannot
+overwrite a reconciler's newer assignment.
+
+Both profiles pass public custody/body and configuration-restart tests. Full
+affected race suites pass locally. The new Linux reference is still being
+qualified. Selecting v2 does not assert sustained capacity or enable the separate
+authenticated linked-storage proposal.
