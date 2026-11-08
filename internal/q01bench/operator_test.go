@@ -45,7 +45,15 @@ type protectedEvidence struct {
 	BodyDigest string
 	BodySize   int64
 }
+type operatorExpiryState struct {
+	Attempts        int                `json:"attempts"`
+	LastAvailableAt *time.Time         `json:"last_available_at,omitempty"`
+	LastErrorCode   contract.ErrorCode `json:"last_error_code,omitempty"`
+	LastError       string             `json:"last_error,omitempty"`
+	Expired         bool               `json:"expired"`
+}
 type operatorRun struct {
+	expiryChecks            map[string]operatorExpiryState
 	client                  *apiclient.Client
 	bodyClient              *http.Client
 	token                   string
@@ -462,7 +470,7 @@ func (op *operatorRun) result() map[string]any {
 	for _, r := range op.held {
 		wantBodies += len(r.Bodies)
 	}
-	result := map[string]any{"profile": "reference-v1", "rate_per_second": operatorRate, "max_in_flight": operatorConcurrency, "completed_entries": len(op.entries), "held": op.held, "preserved": op.preserved, "hold_id": op.hold.HoldID, "second_hold_id": op.second.HoldID, "preservation_job": op.job.JobID, "expected_entries": op.expected, "raw_expiry_crossed": op.expiryCrossed, "holds_released": op.released, "released_raw_expired": op.releasedExpired, "released_bodies_expired": op.releasedBodiesExpired, "preserved_routine_expired": op.preservedRoutineExpired, "complete": op.failure == nil && op.expected > 0 && len(op.entries) == op.expected && op.expiryCrossed && op.released && op.releasedExpired == len(op.held) && op.releasedBodiesExpired == wantBodies && op.preservedRoutineExpired == len(op.preserved)}
+	result := map[string]any{"profile": "reference-v1", "rate_per_second": operatorRate, "max_in_flight": operatorConcurrency, "completed_entries": len(op.entries), "held": op.held, "preserved": op.preserved, "hold_id": op.hold.HoldID, "second_hold_id": op.second.HoldID, "preservation_job": op.job.JobID, "expected_entries": op.expected, "raw_expiry_crossed": op.expiryCrossed, "holds_released": op.released, "released_raw_expired": op.releasedExpired, "released_bodies_expired": op.releasedBodiesExpired, "preserved_routine_expired": op.preservedRoutineExpired, "expiry_checks": op.expiryChecks, "complete": op.failure == nil && op.expected > 0 && len(op.entries) == op.expected && op.expiryCrossed && op.released && op.releasedExpired == len(op.held) && op.releasedBodiesExpired == wantBodies && op.preservedRoutineExpired == len(op.preserved)}
 	if op.failure != nil {
 		result["error"] = op.failure.Error()
 	}
@@ -668,6 +676,7 @@ func (op *operatorRun) waitRecordExpiry(ctx context.Context, base string, r prot
 	for {
 		var out json.RawMessage
 		err := op.rawCall(ctx, "POST", path, contract.RawAccessRequest{Reason: "qualification verifies released raw expiry"}, &out)
+		op.noteExpiry(r.ID, err)
 		if code := apiclient.Code(err); code == contract.ErrEvidenceExpired || code == contract.ErrNotFound {
 			for _, body := range r.Bodies {
 				callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -744,4 +753,28 @@ func validateOperatorHold(h contract.Hold, target string, ids []string) error {
 		actual = append(actual, r.EvidenceID)
 	}
 	return exactOperatorIDs(ids, actual)
+}
+
+func (op *operatorRun) noteExpiry(id string, err error) {
+	op.mu.Lock()
+	defer op.mu.Unlock()
+	if op.expiryChecks == nil {
+		op.expiryChecks = map[string]operatorExpiryState{}
+	}
+	if _, ok := op.expiryChecks[id]; !ok && len(op.expiryChecks) >= 64 {
+		op.failure = errors.Join(op.failure, errors.New("expiry diagnostics exceed64identities"))
+		return
+	}
+	state := op.expiryChecks[id]
+	state.Attempts++
+	state.LastErrorCode = apiclient.Code(err)
+	if err == nil {
+		at := time.Now()
+		state.LastAvailableAt = &at
+		state.LastError = ""
+	} else {
+		state.LastError = err.Error()
+	}
+	state.Expired = state.LastErrorCode == contract.ErrEvidenceExpired || state.LastErrorCode == contract.ErrNotFound
+	op.expiryChecks[id] = state
 }

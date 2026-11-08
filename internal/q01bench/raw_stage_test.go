@@ -33,8 +33,9 @@ func (r *rawStageRecorder) record(span api.RawReadSpan) {
 	r.events++
 }
 func (r *rawStageRecorder) err() error { r.mu.Lock(); defer r.mu.Unlock(); return r.failure }
-func (r *rawStageRecorder) close() {
+func (r *rawStageRecorder) close() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.failure = errors.Join(r.failure, r.file.Sync(), r.file.Close())
+	return r.failure
 }

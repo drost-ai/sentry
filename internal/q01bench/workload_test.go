@@ -264,7 +264,11 @@ func newBench(t *testing.T, out string, cfg config) *bench {
 			t.Fatal(err)
 		}
 		rawStages = &rawStageRecorder{file: f}
-		t.Cleanup(rawStages.close)
+		t.Cleanup(func() {
+			if err := rawStages.close(); err != nil {
+				t.Errorf("raw-read stage trace: %v", err)
+			}
+		})
 	}
 	if benchmarkArchivePlacements == "1" || benchmarkInlineCommit == "1" || benchmarkGroupKeyRouting == "1" || benchmarkArchiveGroupSummaries == "1" || rawStages != nil {
 		opts.SetupPlatform = func(p *platform.Platform) {
