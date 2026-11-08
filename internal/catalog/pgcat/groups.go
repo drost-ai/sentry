@@ -425,7 +425,9 @@ func (t *ptx) scanGroups(bucket string, g *catalog.GroupState, o catalog.ScanOpt
 			}
 			if pageBytes >= scanPageBytes {
 				bounded = true
-				pageRows = len(batch)
+				// The byte frontier may shrink the delivered page, never promote
+				// a SQL lookahead row without fetching another lookahead.
+				pageRows = min(pageRows, len(batch))
 			}
 		}
 		rows.Close()
