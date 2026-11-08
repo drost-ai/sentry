@@ -78,3 +78,23 @@ func (t *tx) GetGroupedSubset(bucket string, keys [][]byte, ids []string) (map[s
 	}
 	return out, nil
 }
+
+func (t *tx) ScanGroupIdentityKeys(id string, fn func([]byte) error) error {
+	for _, bucket := range []string{"records", "custody"} {
+		b, err := t.groupBucket(id, bucket, false)
+		if err != nil {
+			return err
+		}
+		if b == nil {
+			continue
+		}
+		t.groupWork.Reads++
+		if err := b.ForEach(func(key, _ []byte) error { return fn(bytes.Clone(key)) }); err != nil {
+			if errors.Is(err, catalog.ErrStop) {
+				return nil
+			}
+			return err
+		}
+	}
+	return nil
+}

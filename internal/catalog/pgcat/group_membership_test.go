@@ -91,7 +91,31 @@ func TestMembershipTriggersCoverDirectLeafWritesAndFreshSnapshots(t *testing.T) 
 		if err == nil && groups[0].KeyRevision != current.KeyRevision+2 {
 			return fmt.Errorf("leaf deletion did not advance membership: %+v", groups[0])
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		previous := groups[0].KeyRevision
+		if _, err := tx.tx.Exec(tx.ctx, "INSERT INTO "+leaf+"(slot,bucket,key,value) VALUES($1,'custody',$2,$3)", original.Slot, []byte("custody-only"), []byte("value")); err != nil {
+			return err
+		}
+		groups, err = m.MembershipGroups()
+		if err != nil {
+			return err
+		}
+		if groups[0].KeyRevision != previous+1 || len(groups[0].KeyFilterHead) != 0 {
+			return fmt.Errorf("custody insertion bypassed membership fence")
+		}
+		if _, err := tx.tx.Exec(tx.ctx, "UPDATE "+leaf+" SET value=$1 WHERE slot=$2 AND bucket='custody' AND key=$3", []byte("changed"), original.Slot, []byte("custody-only")); err != nil {
+			return err
+		}
+		groups, err = m.MembershipGroups()
+		if err != nil {
+			return err
+		}
+		if groups[0].KeyRevision != previous+1 {
+			return fmt.Errorf("custody value-only update changed membership")
+		}
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +156,7 @@ func removeMembershipFixture(t *testing.T, owner *pgx.Conn) {
 		"DROP FUNCTION sentry_cat.group_key_triggers(text)",
 		"DROP FUNCTION sentry_cat.group_keys_inserted(),sentry_cat.group_keys_updated(),sentry_cat.group_keys_deleted()",
 		"ALTER TABLE sentry_cat.catalog_groups DROP COLUMN key_revision,DROP COLUMN key_filter_head",
-		"DELETE FROM sentry_cat.schema_migrations WHERE version=6",
+		"DELETE FROM sentry_cat.schema_migrations WHERE version>=6",
 	} {
 		if _, err := owner.Exec(ctx, sql); err != nil {
 			t.Fatal(err)

@@ -93,6 +93,7 @@ type GroupAllocationReader interface {
 type GroupMembershipTx interface {
 	MembershipGroups() ([]GroupState, error)
 	ScanGroupRecordKeys(id string, fn func([]byte) error) error
+	ScanGroupIdentityKeys(id string, fn func([]byte) error) error
 	InstallGroupKeyFilter(expected GroupState, head, bitmap []byte) error
 	GetGroupedSubset(bucket string, keys [][]byte, groups []string) (map[string]GroupValue, error)
 }

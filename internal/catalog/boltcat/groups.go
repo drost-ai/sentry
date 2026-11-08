@@ -390,7 +390,7 @@ func (t *tx) putGroupData(id, bucket string, key, value []byte) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	changed := bucket == "records" && b.Get(key) == nil
+	changed := (bucket == "records" || bucket == "custody") && b.Get(key) == nil
 	t.groupWork.Writes++
 	return changed, b.Put(key, value)
 }
@@ -412,7 +412,7 @@ func (t *tx) deleteGroupData(id, bucket string, key []byte) (bool, error) {
 	if err != nil || b == nil {
 		return false, err
 	}
-	changed := bucket == "records" && b.Get(key) != nil
+	changed := (bucket == "records" || bucket == "custody") && b.Get(key) != nil
 	t.groupWork.Writes++
 	return changed, b.Delete(key)
 }

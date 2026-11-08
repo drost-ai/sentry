@@ -130,6 +130,19 @@ var migrations = []migration{
   END LOOP;
  END $body$`,
 	}},
+	{7, "fenced custody identity-key membership", []string{
+		`UPDATE {{schema}}.catalog_groups SET key_revision=key_revision+1,key_filter_head=NULL`,
+		`CREATE OR REPLACE FUNCTION {{schema}}.group_keys_inserted() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $body$ BEGIN
+ UPDATE {{schema}}.catalog_groups SET key_revision=key_revision+1,key_filter_head=NULL,buckets=ARRAY(SELECT DISTINCT unnest(buckets||ARRAY['records','custody']) ORDER BY 1) WHERE slot IN (SELECT DISTINCT slot FROM new_rows WHERE bucket IN ('records','custody')); RETURN NULL; END $body$`,
+		`CREATE OR REPLACE FUNCTION {{schema}}.group_keys_deleted() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $body$ BEGIN
+ UPDATE {{schema}}.catalog_groups SET key_revision=key_revision+1,key_filter_head=NULL WHERE slot IN (SELECT DISTINCT slot FROM old_rows WHERE bucket IN ('records','custody')); RETURN NULL; END $body$`,
+		`CREATE OR REPLACE FUNCTION {{schema}}.group_keys_updated() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $body$ BEGIN
+ UPDATE {{schema}}.catalog_groups SET key_revision=key_revision+1,key_filter_head=NULL,buckets=ARRAY(SELECT DISTINCT unnest(buckets||ARRAY['records','custody']) ORDER BY 1) WHERE slot IN (
+ SELECT DISTINCT slot FROM (
+ (SELECT slot,bucket,key FROM new_rows EXCEPT SELECT slot,bucket,key FROM old_rows)
+ UNION ALL (SELECT slot,bucket,key FROM old_rows EXCEPT SELECT slot,bucket,key FROM new_rows)
+ ) changed WHERE bucket IN ('records','custody')); RETURN NULL; END $body$`,
+	}},
 }
 
 // SchemaVersion is the newest catalog schema this binary knows.

@@ -118,3 +118,29 @@ func (t *ptx) GetGroupedSubset(bucket string, keys [][]byte, ids []string) (map[
 	}
 	return out, t.groupError("group candidate lookup", rows.Err())
 }
+
+func (t *ptx) ScanGroupIdentityKeys(id string, fn func([]byte) error) error {
+	state, err := t.liveGroup(id)
+	if err != nil {
+		return err
+	}
+	t.groupWork.Reads++
+	rows, err := t.tx.Query(t.ctx, "SELECT key FROM "+t.b.quoted+".catalog_group_entries WHERE slot=$1 AND bucket IN ('records','custody') ORDER BY bucket,key", state.Slot)
+	if err != nil {
+		return t.failed("group identity keys", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key []byte
+		if err := rows.Scan(&key); err != nil {
+			return t.failed("group identity keys", err)
+		}
+		if err := fn(key); err != nil {
+			if errors.Is(err, catalog.ErrStop) {
+				return nil
+			}
+			return err
+		}
+	}
+	return t.groupError("group identity keys", rows.Err())
+}
