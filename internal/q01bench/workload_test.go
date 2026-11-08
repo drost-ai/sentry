@@ -810,6 +810,8 @@ func (b *bench) run(cs caseSpec) {
 	ph["measure"] = s0.At
 	accountingCalls0, accountingTime0 := b.accountingCalls, b.accountingTime
 	var maintenance []maintenancePoint
+	var bucketAuditSamples []map[string]any
+	nextBucketAudit := s0.At
 	nextMaintenance := s0.At
 	sampling := make(chan struct{})
 	sampled := make(chan map[string]any, 1)
@@ -845,6 +847,15 @@ func (b *bench) run(cs caseSpec) {
 	guard := ""
 	var nextGuard time.Time
 	for time.Now().Before(end) {
+		if b.cfg.BucketAudit && !time.Now().Before(nextBucketAudit) {
+			if len(bucketAuditSamples) > 62 {
+				guard = "bucket audit samples exceed bounded qualification count"
+				break
+			}
+			at := time.Now()
+			bucketAuditSamples = append(bucketAuditSamples, map[string]any{"at": at, "cumulative": writerdiag.TakeBucketAudit()})
+			nextBucketAudit = at.Add(time.Minute)
+		}
 		if !time.Now().Before(nextGuard) {
 			if guard = b.guard(); guard != "" {
 				break
@@ -889,6 +900,10 @@ func (b *bench) run(cs caseSpec) {
 	accountingCalls1, accountingTime1 := b.accountingCalls, b.accountingTime
 	stopBucketAudit()
 	snap := writerdiag.Take()
+	if b.cfg.BucketAudit {
+		bucketAuditSamples = append(bucketAuditSamples, map[string]any{"at": time.Now(), "cumulative": snap.BucketAudit})
+		res["bucket_audit_cumulative_samples"] = bucketAuditSamples
+	}
 	// Keep measured facts even if later accounting fails. These remain
 	// diagnostic-only until complete request and receipt accounting succeeds.
 	res["measured_snapshots"] = map[string]any{"start": s0, "end": s1}
@@ -1118,6 +1133,12 @@ func (b *bench) run(cs caseSpec) {
 		if auditErr != nil {
 			res["bucket_audit_error"] = auditErr.Error()
 			t.Errorf("incomplete namespace audit: %v", auditErr)
+		}
+		measurementErr := auditMeasurementCoverage(snap.BucketAudit, s0.At, s1.At)
+		res["bucket_audit_measurement_coverage_complete"] = measurementErr == nil
+		if measurementErr != nil {
+			res["bucket_audit_measurement_error"] = measurementErr.Error()
+			t.Errorf("incomplete measurement audit: %v", measurementErr)
 		}
 	}
 	res["group_key_routing"] = b.env.Store().GroupKeyRoutingStatistics()

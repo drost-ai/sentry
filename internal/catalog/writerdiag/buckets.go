@@ -55,8 +55,19 @@ var bucketWindow atomic.Pointer[BucketAudit]
 // retained. Ordinary writer diagnostics must also be enabled. The returned stop
 // function closes only this window, even if a later window has replaced it.
 func StartBucketAudit(names []string, duration time.Duration) (func(), error) {
-	if len(names) == 0 || len(names) > 128 || duration <= 0 || duration > 10*time.Minute {
-		return nil, errors.New("bucket audit requires 1-128 unique namespaces and a duration within 10 minutes")
+	return startBucketAuditBounded(names, duration, 10*time.Minute)
+}
+
+// StartQualificationBucketAudit retains the same fixed-cardinality, metadata-
+// only counters over a declared longer test phase. No keys or values are kept.
+// The ordinary debug API keeps its ten-minute bound.
+func StartQualificationBucketAudit(names []string, duration time.Duration) (func(), error) {
+	return startBucketAuditBounded(names, duration, 2*time.Hour)
+}
+
+func startBucketAuditBounded(names []string, duration, maxDuration time.Duration) (func(), error) {
+	if len(names) == 0 || len(names) > 128 || duration <= 0 || duration > maxDuration {
+		return nil, errors.New("bucket audit requires 1-128 unique namespaces and a duration within its declared bound")
 	}
 	allowed := make(map[string]bool, len(names))
 	for _, name := range names {
@@ -101,6 +112,10 @@ func StartBucketAudit(names []string, duration time.Duration) (func(), error) {
 // BucketAuditEnabled avoids traversing transaction overlays unless explicitly
 // requested. Expiry is also checked under the audit lock when adding a commit.
 func BucketAuditEnabled() bool { return ActiveBucketAudit() != nil }
+
+// TakeBucketAudit returns cumulative fixed-label counters without resetting the
+// window, so long qualifications can attribute late intervals without gaps.
+func TakeBucketAudit() *BucketSnapshot { return takeBuckets() }
 
 // ActiveBucketAudit captures the window before a caller traverses its overlay.
 // Holding this handle never redirects an old commit into a replacement window.

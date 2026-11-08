@@ -31,11 +31,51 @@ func (b *bench) startBucketAudit() func() {
 	if !b.cfg.BucketAudit {
 		return func() {}
 	}
-	stop, err := writerdiag.StartBucketAudit(auditNamespaces, min(b.cfg.Phases.Measure, 10*time.Minute))
+	// Starts before the initial snapshot and stops after the final one. The
+	// margin is checked against actual T0/T1; it is not assumed sufficient.
+	stop, err := writerdiag.StartQualificationBucketAudit(auditNamespaces, b.cfg.Phases.Measure+2*time.Minute)
 	if err != nil {
 		b.t.Fatal(err)
 	}
 	return stop
+}
+
+func auditMeasurementCoverage(s *writerdiag.BucketSnapshot, start, end time.Time) error {
+	if s == nil {
+		return fmt.Errorf("missing measurement audit")
+	}
+	if !end.After(start) || s.Since.After(start) {
+		return fmt.Errorf("audit does not cover measurement start")
+	}
+	if s.StoppedAt == nil || s.Active {
+		return fmt.Errorf("measurement audit is not stopped")
+	}
+	coveredUntil := s.NotAfter
+	if s.StoppedAt.Before(coveredUntil) {
+		coveredUntil = *s.StoppedAt
+	}
+	if coveredUntil.Before(end) {
+		return fmt.Errorf("audit ends before measurement: covers %s of %s", coveredUntil.Sub(start), end.Sub(start))
+	}
+	return nil
+}
+
+func TestAuditMeasurementCoverageRejectsOldTenMinuteWindow(t *testing.T) {
+	start := time.Now()
+	end := start.Add(30 * time.Minute)
+	stopped := end.Add(time.Millisecond)
+	s := &writerdiag.BucketSnapshot{Since: start.Add(-time.Second), NotAfter: start.Add(10 * time.Minute), StoppedAt: &stopped}
+	if err := auditMeasurementCoverage(s, start, end); err == nil {
+		t.Fatal("partial ten-minute audit claimed a thirty-minute window")
+	}
+	s.NotAfter = end.Add(time.Minute)
+	if err := auditMeasurementCoverage(s, start, end); err != nil {
+		t.Fatal(err)
+	}
+	s.Since = start.Add(time.Millisecond)
+	if err := auditMeasurementCoverage(s, start, end); err == nil {
+		t.Fatal("late replacement audit claimed complete coverage")
+	}
 }
 
 func TestBucketAuditConfigurationIsExplicitAndBounded(t *testing.T) {
