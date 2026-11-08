@@ -12,6 +12,9 @@ import (
 // namespaces absent from its post-drain snapshot. Any omission is counted and
 // makes the scope incomplete; unknown labels are not emitted.
 var auditNamespaces = []string{
+	"cursors", "group_key_filter",
+	// Explicit compiled namespaces read by authority, operator and lifecycle checks.
+	"action_active", "action_by_target", "action_events", "action_idempotency", "action_rate", "action_removals", "actions", "assessment_idempotency", "assessments", "body_preview_rate", "deletion_catalog_pairs", "detector_source_state", "detector_transaction_rules", "emergency_restoration_keys", "emergency_restorations", "executor_instances", "executor_retired_instances", "frontdoor_audit_heads", "gateway_membership", "impact_previews", "operator_restorations", "policies", "policy_revisions", "policy_set_history", "policy_sets", "preservation_job_keys", "preservation_job_segment", "preservation_jobs", "preserved_records", "preserved_segments", "release_watch", "sensor_enrolled_pods", "sensor_enrollments", "sensor_superseded_pods", "target_action_flags", "target_configs", "record_lifecycle_cohorts", "retention_lifecycle_cohort_index",
 	"match_handle_owners", "match_handle_lifecycle",
 	"group_settlement_wait", "group_settlement_wake",
 	"evidence_groups", "evidence_group_open", "evidence_group_sealing", "evidence_group_due", "evidence_group_config", "evidence_group_exceptions", "evidence_group_protected_ids", "evidence_group_protected_usage", "evidence_group_archive_segments", "journal_groups", "journal_group_sealing",
@@ -114,6 +117,9 @@ func auditCoverage(s *writerdiag.BucketSnapshot) error {
 	if s.Active {
 		return fmt.Errorf("bucket audit window is still active")
 	}
+	if s.UnlistedReads > 0 {
+		return fmt.Errorf("%d backend read attempts used unlisted namespaces", s.UnlistedReads)
+	}
 	if s.UnlistedMutations != 0 {
 		return fmt.Errorf("bucket audit omitted %d unlisted mutations", s.UnlistedMutations)
 	}
@@ -136,5 +142,16 @@ func TestBucketAuditDoesNotAcceptTheIncompleteFirstSmoke(t *testing.T) {
 	}
 	if err := auditCoverage(nil); err == nil {
 		t.Fatal("missing audit accepted")
+	}
+}
+
+func TestAuditNamespaceCoverageRequiresReadsAsWellAsMutations(t *testing.T) {
+	s := &writerdiag.BucketSnapshot{Transactions: 1, Writes: []writerdiag.BucketWrite{{Class: writerdiag.ClassAPI, Bucket: "records", Puts: 1}}}
+	if err := auditCoverage(s); err != nil {
+		t.Fatal("valid control rejected", err)
+	}
+	s.UnlistedReads = 1
+	if err := auditCoverage(s); err == nil {
+		t.Fatal("unattributed reads claimed complete namespace scope")
 	}
 }
