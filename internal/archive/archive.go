@@ -1500,6 +1500,9 @@ func (a *Archiver) manifest(seg *Segment, opened *segment.Segment) ([]byte, erro
 		byRecord[e.EvidenceID] = append(byRecord[e.EvidenceID], e)
 	}
 	err := a.st.View(func(tx *store.Tx) error {
+		// Use only the same validated positive placements as build/publication.
+		// Eviction, restart or a changed history keeps exhaustive fallback.
+		tx.PrefetchArchivePlacements(seg.Entries, a.placements.get(seg.ID))
 		tx.PrefetchRecordFacts(seg.Entries)
 		for _, ev := range seg.Entries {
 			mac, _, err := tx.RecordDigestMAC(ev)
