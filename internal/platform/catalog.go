@@ -99,7 +99,7 @@ func openCatalog(cfg *Config, logger *slog.Logger) (catalog.Backend, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	return pgcat.Open(ctx, pgcat.Options{DSN: dsn, Schema: p.Schema, AllowInsecureLocal: p.AllowInsecureLocal, MaxConns: int32(p.MaxConns), ExperimentalWriterLanes: p.ExperimentalWriterLanes, ExperimentalIngestPriority: p.ExperimentalIngestPriority, Owner: "sentry-platform/" + cfg.Installation, Log: logger})
+	return pgcat.Open(ctx, pgcat.Options{DSN: dsn, Schema: p.Schema, AllowInsecureLocal: p.AllowInsecureLocal, MaxConns: int32(p.MaxConns), ExperimentalWriterLanes: p.ExperimentalWriterLanes, ExperimentalIngestPriority: p.ExperimentalIngestPriority || cfg.CustodyRuntime == GroupedCustodyV1, Owner: "sentry-platform/" + cfg.Installation, Log: logger})
 }
 
 // protectedConsumers are the platform's journal consumers whose
@@ -108,6 +108,9 @@ var protectedConsumers = []string{detect.CheckpointName}
 
 // OpenStore opens the platform's store with its configured catalog.
 func OpenStore(cfg *Config, logger *slog.Logger) (*store.Store, error) {
+	if err := cfg.validateCustodyRuntime(); err != nil {
+		return nil, err
+	}
 	if logger == nil {
 		logger = slog.Default()
 	}

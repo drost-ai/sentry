@@ -40,11 +40,12 @@ const ConfigFeatureSharedPayloads = "shared_payload_files"
 const ConfigFeatureGroupRetention = "group_retention_v1"
 const ConfigFeatureScopedNativeReads = "scoped_native_readers"
 
-var ConfigFeatures = []string{ConfigFeatureScopedNativeReads, ConfigFeatureGroupRetention, ConfigFeatureSharedPayloads, ConfigFeatureFrontDoors, ConfigFeatureProbeClient, ConfigFeatureSensorCatalogLimit, ConfigFeatureMetadata, ConfigFeatureWriterLanes}
+var ConfigFeatures = []string{ConfigFeatureCustodyRuntime, ConfigFeatureScopedNativeReads, ConfigFeatureGroupRetention, ConfigFeatureSharedPayloads, ConfigFeatureFrontDoors, ConfigFeatureProbeClient, ConfigFeatureSensorCatalogLimit, ConfigFeatureMetadata, ConfigFeatureWriterLanes}
 
 // Config is the platform process configuration. Relative paths resolve
 // against the configuration file's directory.
 type Config struct {
+	CustodyRuntime                string                `json:"custody_runtime,omitempty"`
 	GroupRetention                *store.GroupRetention `json:"group_retention,omitempty"`
 	ExperimentalSharedPayloads    bool                  `json:"experimental_shared_payloads,omitempty"`
 	ExperimentalScopedNativeReads bool                  `json:"experimental_scoped_native_reads,omitempty"`
@@ -134,6 +135,9 @@ func LoadConfig(path string) (*Config, error) {
 
 // Validate checks the configuration.
 func (c *Config) Validate() error {
+	if err := c.validateCustodyRuntime(); err != nil {
+		return err
+	}
 	if c.GroupRetention != nil {
 		if err := c.GroupRetention.Validate(); err != nil {
 			return err

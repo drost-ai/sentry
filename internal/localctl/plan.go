@@ -104,6 +104,9 @@ func (p *Profile) PlatformConfig() map[string]any {
 		cfg["allow_non_loopback_listen"] = true
 		cfg["admin_allow_non_loopback"] = true
 	}
+	if p.CustodyRuntime != "" {
+		cfg["custody_runtime"] = p.CustodyRuntime
+	}
 	if p.GroupRetention != nil {
 		cfg["group_retention"] = p.GroupRetention
 	}
@@ -189,6 +192,7 @@ type PlannedProcess struct {
 // target configuration) is reconciled through the admin API at start and is
 // listed for review.
 type Plan struct {
+	CustodyRuntime      string                 `json:"custody_runtime,omitempty"`
 	GroupRetention      *groupconfig.Config    `json:"group_retention,omitempty"`
 	GroupRetentionClock string                 `json:"group_retention_clock,omitempty"`
 	Metadata            *metadataconfig.Config `json:"metadata,omitempty"`
@@ -271,7 +275,7 @@ func BuildPlan(p *Profile) (*Plan, error) {
 	if err := p.Validate(); err != nil {
 		return nil, err
 	}
-	plan := &Plan{Format: PlanFormat, Installation: p.Installation, Mode: p.Mode, Profile: p.Path(), ProfileDigest: p.Digest(),
+	plan := &Plan{CustodyRuntime: p.CustodyRuntime, Format: PlanFormat, Installation: p.Installation, Mode: p.Mode, Profile: p.Path(), ProfileDigest: p.Digest(),
 		Binaries: map[string]string{}, StateDir: p.Layout().Root, Catalog: p.catalogPlan(), Archive: p.archivePlan(), Metadata: p.Metadata, GroupRetention: p.GroupRetention}
 	if p.GroupRetention != nil {
 		plan.GroupRetentionClock = "sealed_after_durable_publication"

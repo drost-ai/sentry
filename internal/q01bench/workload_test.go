@@ -256,6 +256,7 @@ func newBench(t *testing.T, out string, cfg config) *bench {
 	if benchmarkArchiveGroupSummaries != "" && benchmarkArchiveGroupSummaries != "0" && benchmarkArchiveGroupSummaries != "1" {
 		t.Fatal("benchmarkArchiveGroupSummaries must be0or1")
 	}
+	opts.CustodyRuntime = cfg.CustodyRuntime
 	opts.ScopedNativeReads = benchmarkScopedNativeReads == "1"
 	var rawStages *rawStageRecorder
 	if cfg.OperatorProfile != "" {
@@ -272,7 +273,7 @@ func newBench(t *testing.T, out string, cfg config) *bench {
 	}
 	if benchmarkArchivePlacements == "1" || benchmarkInlineCommit == "1" || benchmarkGroupKeyRouting == "1" || benchmarkArchiveGroupSummaries == "1" || rawStages != nil {
 		opts.SetupPlatform = func(p *platform.Platform) {
-			if benchmarkArchiveGroupSummaries == "1" {
+			if cfg.CustodyRuntime == "" && benchmarkArchiveGroupSummaries == "1" {
 				if p.Archive == nil {
 					t.Fatal("archive summaries require archive")
 				}
@@ -281,19 +282,19 @@ func newBench(t *testing.T, out string, cfg config) *bench {
 			if rawStages != nil {
 				p.API.SetRawReadObserver(rawStages.record)
 			}
-			if benchmarkGroupKeyRouting == "1" {
+			if cfg.CustodyRuntime == "" && benchmarkGroupKeyRouting == "1" {
 				if err := p.Store.EnableGroupKeyRoutingWithOptions(store.GroupKeyRoutingOptions{DisableJournalRanges: benchmarkJournalRangeRouting == "0"}); err != nil {
 					t.Fatal(err)
 				}
 			}
 
-			if benchmarkArchivePlacements == "1" {
+			if cfg.CustodyRuntime == "" && benchmarkArchivePlacements == "1" {
 				if p.Archive == nil {
 					t.Fatal("archive placements require archive")
 				}
 				p.Archive.Archiver.EnablePlacementHintsExperiment()
 			}
-			if benchmarkInlineCommit == "1" {
+			if cfg.CustodyRuntime == "" && benchmarkInlineCommit == "1" {
 				p.Ingest.EnableInlineCommitExperiment()
 			}
 		}
@@ -772,7 +773,8 @@ func (b *bench) run(cs caseSpec) {
 	}
 	ph := map[string]time.Time{"setup": time.Now()}
 	res := map[string]any{"case": cs, "config": b.cfg, "diagnostics": b.diag, "profiled": b.profile, "catalog": b.env.Store().Catalog()}
-	res["inline_commit_experiment"] = benchmarkInlineCommit == "1"
+	res["inline_commit_experiment"] = b.cfg.CustodyRuntime == platform.GroupedCustodyV1 || benchmarkInlineCommit == "1"
+	res["inline_commit_linker_requested"] = benchmarkInlineCommit == "1"
 	res["scoped_native_reads_experiment"] = benchmarkScopedNativeReads == "1"
 	res["group_key_routing_enabled"] = b.env.Store().GroupKeyRoutingEnabled()
 	res["journal_range_routing_enabled"] = b.env.Store().JournalRangeRoutingEnabled()

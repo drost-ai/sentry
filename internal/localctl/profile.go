@@ -39,6 +39,7 @@ const (
 
 // Profile is the operator's declared local installation.
 type Profile struct {
+	CustodyRuntime string                 `json:"custody_runtime,omitempty"`
 	GroupRetention *groupconfig.Config    `json:"group_retention,omitempty"`
 	Metadata       *metadataconfig.Config `json:"metadata,omitempty"`
 	Format         string                 `json:"format"`
@@ -187,6 +188,7 @@ func loopbackListen(name, addr string) error {
 // reported before mutation.
 func (p *Profile) Validate() error {
 	var errs []error
+	errs = append(errs, p.validateCustodyRuntime())
 	if p.GroupRetention != nil {
 		errs = append(errs, p.GroupRetention.Validate())
 	}
