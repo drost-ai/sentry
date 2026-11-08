@@ -93,8 +93,8 @@ const (
 // protected-copy budgets during custody updates.
 // Schema23 fences writers that do not maintain native allocation accounting.
 // Schema24 fences writers that do not track native record-key membership.
-// Schema25 fences custody-key membership mutations.
-const SchemaVersion = 25
+// Schema26 fences pending range writers; Schema25 fences custody-key membership mutations.
+const SchemaVersion = 26
 
 // Options configure Open.
 type Options struct {
@@ -439,6 +439,8 @@ func (s *Store) initMeta() error {
 			s.recovery.UpgradedFrom = 22
 		case string(v) == "23":
 			s.recovery.UpgradedFrom = 23
+		case string(v) == "25":
+			s.recovery.UpgradedFrom = 25
 		case string(v) == "24":
 			s.recovery.UpgradedFrom = 24
 		case string(v) == fmt.Sprint(SchemaVersion):

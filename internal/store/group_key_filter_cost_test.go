@@ -7,11 +7,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/drost-ai/sentry/internal/catalog"
 	"github.com/drost-ai/sentry/internal/contract"
 )
 
 func TestCertifiedGroupDiscoveryCostAsLiveGroupsGrow(t *testing.T) {
 	type result struct {
+		PendingScanNative NativeGroupStatistics
+		PendingScanGroups int
+		PendingScanReads  uint64
+		PendingScanHeldNS int64
 		Groups            int
 		DiscoveryReads    uint64
 		DiscoveryNative   NativeGroupStatistics
@@ -61,7 +66,10 @@ func TestCertifiedGroupDiscoveryCostAsLiveGroupsGrow(t *testing.T) {
 				ids = append(ids, layoutSensorRecord(uint64(i)).Identity.EvidenceID())
 			}
 			tx.PrefetchRecordFacts(ids)
-			for _, id := range ids {
+			for i, id := range ids {
+				if err := tx.PutRelatedRaw("custody_pending", fmt.Sprintf("p%04d\x00%s", i+1, id), bucketRecords, id, []byte("pending")); err != nil {
+					return err
+				}
 				if err := tx.PutRelatedRaw("custody", id, bucketRecords, id, []byte("cost custody")); err != nil {
 					return err
 				}
@@ -132,6 +140,34 @@ func TestCertifiedGroupDiscoveryCostAsLiveGroupsGrow(t *testing.T) {
 		if r.DiscoveryNative.Reads != 2 {
 			t.Fatalf("certified miss probed physical members: %+v", r)
 		}
+
+		reads, native, held = s.BackendReads(), s.NativeGroupStatistics(), s.WriterTime()
+		if err := s.Update(func(tx *Tx) error {
+			raw := tx.btx
+			wrapped := &pendingScanObservedTx{Tx: raw, GroupTx: raw.(catalog.GroupTx), GroupMembershipTx: raw.(catalog.GroupMembershipTx), GroupWorkReporter: raw.(catalog.GroupWorkReporter), GroupSubsetScanner: raw.(catalog.GroupSubsetScanner)}
+			tx.btx = wrapped
+			rows := 0
+			if err := tx.scanCommitted("custody_pending", catalog.ScanOptions{Prefix: []byte("p0001\x00")}, func(k, v []byte) error { rows++; return nil }); err != nil {
+				return err
+			}
+			if rows != 1 {
+				return fmt.Errorf("pending scan lost actual member: %d", rows)
+			}
+			for _, ids := range wrapped.selected {
+				r.PendingScanGroups = max(r.PendingScanGroups, len(ids))
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		after = s.NativeGroupStatistics()
+		r.PendingScanReads = s.BackendReads() - reads
+		r.PendingScanHeldNS = int64(s.WriterTime() - held)
+		r.PendingScanNative = NativeGroupStatistics{Reads: after.Reads - native.Reads, Writes: after.Writes - native.Writes}
+		if r.PendingScanGroups != 1 {
+			t.Fatal("pending scan searched unrelated partitions", r)
+		}
+
 		records = nil
 		for i := 1; i <= 32; i++ {
 			records = append(records, layoutSensorRecord(uint64(n+i)))
@@ -156,6 +192,9 @@ func TestCertifiedGroupDiscoveryCostAsLiveGroupsGrow(t *testing.T) {
 	t.Log(string(raw))
 	if results[1].DiscoveryReads > results[0].DiscoveryReads+1 || results[1].DiscoveryNative.Reads != results[0].DiscoveryNative.Reads || results[1].DiscoveryNative.Writes != 0 {
 		t.Fatal("discovery cost grew into member probes", results)
+	}
+	if results[1].PendingScanReads > results[0].PendingScanReads+1 || results[1].PendingScanNative.Reads > results[0].PendingScanNative.Reads+1 || results[1].PendingScanNative.Writes != 0 {
+		t.Fatal("pending scan cost grew into unrelated member probes", results)
 	}
 	// CPU/bytes and real admission costs are reported, not assumed constant.
 }

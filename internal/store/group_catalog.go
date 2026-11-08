@@ -446,6 +446,10 @@ func (t *Tx) scanCommitted(bucket string, o catalog.ScanOptions, fn func([]byte,
 	if err != nil {
 		return err
 	}
+	plan, bounded, err := t.pendingScanPlan(bucket)
+	if err != nil {
+		return err
+	}
 	type row struct {
 		k, v  []byte
 		group string
@@ -472,8 +476,15 @@ func (t *Tx) scanCommitted(bucket string, o catalog.ScanOptions, fn func([]byte,
 		if err := t.btx.Scan(bucket, o, func(k, v []byte) error { return collect(&legacy, &lf, "", k, v) }); err != nil {
 			return err
 		}
-		if err := g.ScanGrouped(bucket, o, func(id string, k, v []byte) error { return collect(&native, &nf, id, k, v) }); err != nil {
-			return err
+		scan := func(id string, k, v []byte) error { return collect(&native, &nf, id, k, v) }
+		var nativeErr error
+		if bounded {
+			nativeErr = t.btx.(catalog.GroupSubsetScanner).ScanGroupedSubset(bucket, o, pendingScanIDs(plan, o), scan)
+		} else {
+			nativeErr = g.ScanGrouped(bucket, o, scan)
+		}
+		if nativeErr != nil {
+			return nativeErr
 		}
 		if len(legacy) == 0 && len(native) == 0 {
 			return nil

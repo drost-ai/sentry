@@ -21,17 +21,20 @@ const keyFilterCacheBytes = 64 << 20
 const keyFilterMaxBytes = 1 << 20
 
 type groupKeyHead struct {
-	Format     int    `json:"format"`
-	Catalog    string `json:"catalog"`
-	History    string `json:"history"`
-	Group      string `json:"group"`
-	Slot       int    `json:"slot"`
-	Generation uint64 `json:"generation"`
-	Revision   uint64 `json:"revision"`
-	Bytes      int    `json:"bytes"`
-	Keys       uint64 `json:"keys"`
-	Digest     string `json:"sha256"`
-	MAC        string `json:"mac"`
+	Format      int    `json:"format"`
+	Catalog     string `json:"catalog"`
+	History     string `json:"history"`
+	Group       string `json:"group"`
+	Slot        int    `json:"slot"`
+	Generation  uint64 `json:"generation"`
+	Revision    uint64 `json:"revision"`
+	Bytes       int    `json:"bytes"`
+	Keys        uint64 `json:"keys"`
+	PendingKeys uint64 `json:"pending_keys"`
+	PendingMin  string `json:"pending_min_hex,omitempty"`
+	PendingMax  string `json:"pending_max_hex,omitempty"`
+	Digest      string `json:"sha256"`
+	MAC         string `json:"mac"`
 }
 
 func (h groupKeyHead) signing() []byte {
@@ -40,10 +43,19 @@ func (h groupKeyHead) signing() []byte {
 	return raw
 }
 func (h groupKeyHead) authentic(s *Store) bool {
-	if h.Format != 2 || h.Bytes < 256 || h.Bytes > keyFilterMaxBytes || h.Bytes&(h.Bytes-1) != 0 || h.Keys == 0 || h.Keys > 1000000 || len(h.Digest) != 64 {
+	if h.Format != 3 || h.Bytes < 256 || h.Bytes > keyFilterMaxBytes || h.Bytes&(h.Bytes-1) != 0 || h.Keys == 0 || h.Keys > 1000000 || len(h.Digest) != 64 || h.PendingKeys > 1000000 {
 		return false
 	}
-	want := s.MAC([]byte("native-identity-key-filter/v2"), h.signing())
+	if len(h.PendingMin) > 1024 || len(h.PendingMax) > 1024 || h.PendingMin > h.PendingMax || h.PendingKeys == 0 && (h.PendingMin != "" || h.PendingMax != "") {
+		return false
+	}
+	if _, err := hex.DecodeString(h.PendingMin); err != nil {
+		return false
+	}
+	if _, err := hex.DecodeString(h.PendingMax); err != nil {
+		return false
+	}
+	want := s.MAC([]byte("native-identity-key-filter/v3"), h.signing())
 	return subtle.ConstantTimeCompare([]byte(h.MAC), []byte(want)) == 1
 }
 func (h groupKeyHead) matches(catalogID, history string, state catalog.GroupState) bool {
@@ -228,7 +240,7 @@ func (s *Store) PrepareGroupKeyFilter(ctx context.Context, logical string) (*Pre
 			size *= 2
 		}
 		p := &PreparedGroupKeyFilter{logical: logical, state: state, bitmap: make([]byte, size)}
-		p.head = groupKeyHead{Format: 2, Catalog: s.catalogID, History: tx.ArchivePlacementHistory(), Group: state.ID, Slot: state.Slot, Generation: state.Generation, Revision: state.KeyRevision, Bytes: size}
+		p.head = groupKeyHead{Format: 3, Catalog: s.catalogID, History: tx.ArchivePlacementHistory(), Group: state.ID, Slot: state.Slot, Generation: state.Generation, Revision: state.KeyRevision, Bytes: size}
 		err = membership.ScanGroupIdentityKeys(state.ID, func(key []byte) error {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -246,6 +258,28 @@ func (s *Store) PrepareGroupKeyFilter(ctx context.Context, logical string) (*Pre
 		if err != nil || p.head.Keys == 0 {
 			return err
 		}
+		// These bounds cover actual pending keys, never an inferred source or
+		// admission-time range. Deletions leave a conservative superset; a new
+		// key or key move invalidates the same native revision before publication.
+		if err := membership.ScanGroupPendingKeys(state.ID, func(key []byte) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if len(key) > 512 || p.head.PendingKeys >= 1000000 {
+				return ErrIntegrity
+			}
+			encoded := hex.EncodeToString(key)
+			if p.head.PendingKeys == 0 || encoded < p.head.PendingMin {
+				p.head.PendingMin = encoded
+			}
+			if p.head.PendingKeys == 0 || encoded > p.head.PendingMax {
+				p.head.PendingMax = encoded
+			}
+			p.head.PendingKeys++
+			return nil
+		}); err != nil {
+			return err
+		}
 		digest := sha256.Sum256(p.bitmap)
 		p.head.Digest = hex.EncodeToString(digest[:])
 		prepared = p
@@ -253,7 +287,7 @@ func (s *Store) PrepareGroupKeyFilter(ctx context.Context, logical string) (*Pre
 	})
 	if err == nil && prepared != nil {
 		if runtime := s.keyFilters.Load(); runtime != nil {
-			runtime.scanned.Add(prepared.head.Keys)
+			runtime.scanned.Add(prepared.head.Keys + prepared.head.PendingKeys)
 		}
 	}
 	return prepared, err
@@ -279,7 +313,7 @@ func (s *Store) PublishGroupKeyFilter(p *PreparedGroupKeyFilter, authorize func(
 			return ErrIntegrity
 		}
 		head := p.head
-		head.MAC = s.MAC([]byte("native-identity-key-filter/v2"), head.signing())
+		head.MAC = s.MAC([]byte("native-identity-key-filter/v3"), head.signing())
 		raw, err := json.Marshal(head)
 		if err != nil {
 			return err

@@ -21,6 +21,10 @@ func TestMembershipCatalogRefusesActualSchema23Writer(t *testing.T) {
 func TestIdentityMembershipCatalogRefusesActualSchema24Writer(t *testing.T) {
 	actualGroupFormatWriterRefused(t, 24, os.Getenv("SENTRY_SCHEMA24_WRITER_PROBE"))
 }
+
+func TestPendingRangeCatalogRefusesActualSchema25Writer(t *testing.T) {
+	actualGroupFormatWriterRefused(t, 25, os.Getenv("SENTRY_SCHEMA25_WRITER_PROBE"))
+}
 func actualGroupFormatWriterRefused(t *testing.T, version int, probe string) {
 	t.Helper()
 	if probe == "" {
