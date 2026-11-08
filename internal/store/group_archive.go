@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"math"
 	"strings"
 )
 
@@ -205,7 +206,16 @@ func (t *Tx) GroupJournalDependency(id string, seq uint64) error {
 	if g.DerivedRetiredAt != nil {
 		return ErrExpired
 	}
-	g.JournalThrough = max(g.JournalThrough, seq)
+	// Preserve the existing retired/exhausted guards, but do not rewrite the
+	// whole descriptor for each member of one already-covered custody frame.
+	// Any newly allocated frame raises the maximum and still changes Revision.
+	if g.Revision == math.MaxUint64 {
+		return ErrIntegrity
+	}
+	if seq <= g.JournalThrough {
+		return nil
+	}
+	g.JournalThrough = seq
 	return t.putEvidenceGroup(g)
 }
 func (t *Tx) retireGroupSegments(g *EvidenceGroup, xs []GroupException) error {
