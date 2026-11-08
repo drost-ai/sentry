@@ -72,6 +72,8 @@ type operatorRun struct {
 	closeOnce               sync.Once
 	expected                int
 	preparedAt              time.Time
+	cohortPhase             string
+	grantUntil              *time.Time
 	expiryCrossed           bool
 	released                bool
 	releasedExpired         int
@@ -85,11 +87,29 @@ func recordDigest(v any) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (b *bench) prepareOperators(dir string) (result *operatorRun, setupErr error) {
+const operatorAfterWarmup = "after_warmup"
+const operatorBeforeAgedWarmup = "before_aged_warmup"
+
+func operatorGrantLifetime(cfg config) time.Duration {
+	if cfg.AgedProfile == "" {
+		return 0
+	}
+	return cfg.Phases.Warmup + cfg.Phases.Measure + cfg.Phases.Drain + cfg.Phases.Post + 300*time.Second
+}
+
+func (b *bench) prepareOperators(dir, phase string) (result *operatorRun, setupErr error) {
+	if b.cfg.AgedProfile != "" && phase != operatorBeforeAgedWarmup || b.cfg.AgedProfile == "" && phase != operatorAfterWarmup {
+		return nil, errors.New("operator cohort preparation phase does not match the declared retention profile")
+	}
 	var op *operatorRun
 	began := time.Now()
+	var grantUntil *time.Time
+	if lifetime := operatorGrantLifetime(b.cfg); lifetime > 0 {
+		until := began.Add(lifetime).UTC()
+		grantUntil = &until
+	}
 	defer func() {
-		record := map[string]any{"started": began, "finished": time.Now(), "complete": setupErr == nil}
+		record := map[string]any{"started": began, "finished": time.Now(), "complete": setupErr == nil, "cohort_phase": phase, "grant_valid_until": grantUntil}
 		if setupErr != nil {
 			record["error"] = setupErr.Error()
 		}
@@ -116,24 +136,24 @@ func (b *bench) prepareOperators(dir string) (result *operatorRun, setupErr erro
 		return nil, err
 	}
 	constraints := contract.GrantConstraints{MaxDurationSeconds: 900, MaxConcurrentActions: 1, MaxActionsPerHour: 1, MaxImpactFraction: 0.1, OnInsufficientBaseline: "deny", MinEvidenceDurability: contract.DurabilityLocalDurable, MaxEvidenceAgeSeconds: 600, MaxPredicateConditions: 4}
-	if err := admin.Do(ctx, "POST", "/v1/admin/grants", contract.GrantSpec{Principal: issued.Principal.PrincipalID, Targets: []string{testenv.Target}, Capabilities: []string{contract.CapRawRead}, Constraints: constraints}, nil); err != nil {
+	if err := admin.Do(ctx, "POST", "/v1/admin/grants", contract.GrantSpec{Principal: issued.Principal.PrincipalID, Targets: []string{testenv.Target}, Capabilities: []string{contract.CapRawRead}, Constraints: constraints, ValidUntil: grantUntil}, nil); err != nil {
 		return nil, err
 	}
 	var who contract.Whoami
 	if err := b.custodian.Do(ctx, "GET", "/v1/whoami", nil, &who); err != nil {
 		return nil, err
 	}
-	if err := admin.Do(ctx, "POST", "/v1/admin/grants", contract.GrantSpec{Principal: who.Principal.PrincipalID, Targets: []string{testenv.Target}, Capabilities: []string{contract.CapEvidenceHold}, Constraints: constraints}, nil); err != nil {
+	if err := admin.Do(ctx, "POST", "/v1/admin/grants", contract.GrantSpec{Principal: who.Principal.PrincipalID, Targets: []string{testenv.Target}, Capabilities: []string{contract.CapEvidenceHold}, Constraints: constraints, ValidUntil: grantUntil}, nil); err != nil {
 		return nil, err
 	}
-	op = &operatorRun{client: apiclient.New(b.env.PlatformURL(), issued.Token, nil), token: issued.Token, custodian: b.custodian, bodyClient: &http.Client{Transport: &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 4, ResponseHeaderTimeout: 2 * time.Second}}, done: make(chan struct{})}
-	since := time.Now().Add(-5 * time.Second)
+	op = &operatorRun{cohortPhase: phase, grantUntil: grantUntil, client: apiclient.New(b.env.PlatformURL(), issued.Token, nil), token: issued.Token, custodian: b.custodian, bodyClient: &http.Client{Transport: &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 4, ResponseHeaderTimeout: 2 * time.Second}}, done: make(chan struct{})}
+	selectionAge := 5 * time.Second
+	if phase == operatorBeforeAgedWarmup {
+		selectionAge = time.Minute
+	}
+	since := time.Now().Add(-selectionAge)
 	var sensor contract.SensorObservationPage
 	if err := op.client.Do(ctx, "POST", "/v1/sensor/observations/query", contract.SensorQuery{Target: testenv.Target, Since: &since, Kinds: []string{contract.SensorLogFragment}, Limit: 64}, &sensor); err != nil {
-		return nil, err
-	}
-	var httpPage contract.ObservationPage
-	if err := op.client.Do(ctx, "POST", "/v1/observations/query", contract.ObservationQuery{Target: testenv.Target, Since: &since, Kinds: []string{contract.KindHTTPTransaction}, Limit: 100}, &httpPage); err != nil {
 		return nil, err
 	}
 	var selected []protectedEvidence
@@ -146,13 +166,25 @@ func (b *bench) prepareOperators(dir string) (result *operatorRun, setupErr erro
 	if len(selected) != 32 {
 		return nil, fmt.Errorf("operator profile needs32 recent sensor records, got%d", len(selected))
 	}
-	for _, o := range httpPage.Observations {
-		if len(selected) == 64 {
+	until := time.Now()
+	query := contract.ObservationQuery{Target: testenv.Target, Since: &since, Until: &until, Kinds: []string{contract.KindHTTPTransaction}, Limit: 100}
+	for page := 0; page < 8 && len(selected) < 64; page++ {
+		var httpPage contract.ObservationPage
+		if err := op.client.Do(ctx, "POST", "/v1/observations/query", query, &httpPage); err != nil {
+			return nil, err
+		}
+		for _, o := range httpPage.Observations {
+			if len(selected) == 64 {
+				break
+			}
+			if o.HTTP != nil && (o.Stage == "" || o.Stage == contract.StageFinal) && o.Completeness.Status == contract.CompletenessComplete && o.HTTP.Request.Retained > 0 {
+				selected = append(selected, protectedEvidence{ID: o.EvidenceID})
+			}
+		}
+		if httpPage.Next == "" {
 			break
 		}
-		if o.HTTP != nil && (o.Stage == "" || o.Stage == contract.StageFinal) && o.Completeness.Status == contract.CompletenessComplete && o.HTTP.Request.Retained > 0 {
-			selected = append(selected, protectedEvidence{ID: o.EvidenceID})
-		}
+		query.After = httpPage.Next
 	}
 	if len(selected) != 64 {
 		return nil, fmt.Errorf("operator profile needs32 recent final HTTP records, got%d", len(selected)-32)
@@ -470,7 +502,7 @@ func (op *operatorRun) result() map[string]any {
 	for _, r := range op.held {
 		wantBodies += len(r.Bodies)
 	}
-	result := map[string]any{"profile": "reference-v1", "rate_per_second": operatorRate, "max_in_flight": operatorConcurrency, "completed_entries": len(op.entries), "held": op.held, "preserved": op.preserved, "hold_id": op.hold.HoldID, "second_hold_id": op.second.HoldID, "preservation_job": op.job.JobID, "expected_entries": op.expected, "raw_expiry_crossed": op.expiryCrossed, "holds_released": op.released, "released_raw_expired": op.releasedExpired, "released_bodies_expired": op.releasedBodiesExpired, "preserved_routine_expired": op.preservedRoutineExpired, "expiry_checks": op.expiryChecks, "complete": op.failure == nil && op.expected > 0 && len(op.entries) == op.expected && op.expiryCrossed && op.released && op.releasedExpired == len(op.held) && op.releasedBodiesExpired == wantBodies && op.preservedRoutineExpired == len(op.preserved)}
+	result := map[string]any{"profile": "reference-v1", "cohort_phase": op.cohortPhase, "cohort_prepared_at": op.preparedAt, "grant_valid_until": op.grantUntil, "rate_per_second": operatorRate, "max_in_flight": operatorConcurrency, "completed_entries": len(op.entries), "held": op.held, "preserved": op.preserved, "hold_id": op.hold.HoldID, "second_hold_id": op.second.HoldID, "preservation_job": op.job.JobID, "expected_entries": op.expected, "raw_expiry_crossed": op.expiryCrossed, "holds_released": op.released, "released_raw_expired": op.releasedExpired, "released_bodies_expired": op.releasedBodiesExpired, "preserved_routine_expired": op.preservedRoutineExpired, "expiry_checks": op.expiryChecks, "complete": op.failure == nil && op.expected > 0 && len(op.entries) == op.expected && op.expiryCrossed && op.released && op.releasedExpired == len(op.held) && op.releasedBodiesExpired == wantBodies && op.preservedRoutineExpired == len(op.preserved)}
 	if op.failure != nil {
 		result["error"] = op.failure.Error()
 	}
@@ -478,6 +510,9 @@ func (op *operatorRun) result() map[string]any {
 }
 
 func (op *operatorRun) readBody(ctx context.Context, r *protectedEvidence, base string) error {
+	if err := op.grantLive(0); err != nil {
+		return err
+	}
 	req, err := http.NewRequestWithContext(ctx, "GET", base+r.Part, nil)
 	if err != nil {
 		return err
@@ -490,6 +525,9 @@ func (op *operatorRun) readBody(ctx context.Context, r *protectedEvidence, base 
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
+		return err
+	}
+	if err := op.grantLive(0); err != nil {
 		return err
 	}
 	sum := sha256.Sum256(body)
@@ -511,6 +549,9 @@ func (op *operatorRun) close() {
 }
 func (op *operatorRun) err() error { op.mu.Lock(); defer op.mu.Unlock(); return op.failure }
 func (op *operatorRun) verifyAndRelease(base string) error {
+	if err := op.grantLive(240 * time.Second); err != nil {
+		return err
+	}
 	<-op.done
 	if err := op.err(); err != nil {
 		return err
@@ -588,7 +629,14 @@ func (op *operatorRun) verifyAndRelease(base string) error {
 func (op *operatorRun) rawCall(ctx context.Context, method, path string, in, out any) error {
 	callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	return op.client.Do(callCtx, method, path, in, out)
+	if err := op.grantLive(0); err != nil {
+		return err
+	}
+	err := op.client.Do(callCtx, method, path, in, out)
+	if liveErr := op.grantLive(0); liveErr != nil {
+		return liveErr
+	}
+	return err
 }
 
 // Preparation is bounded by the same four-in-flight ceiling as measurement.
@@ -680,7 +728,15 @@ func (op *operatorRun) waitRecordExpiry(ctx context.Context, base string, r prot
 		if code := apiclient.Code(err); code == contract.ErrEvidenceExpired || code == contract.ErrNotFound {
 			for _, body := range r.Bodies {
 				callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+				if err := op.grantLive(0); err != nil {
+					cancel()
+					return 0, err
+				}
 				err := op.client.Do(callCtx, "GET", body.Path, nil, &out)
+				if liveErr := op.grantLive(0); liveErr != nil {
+					cancel()
+					return 0, liveErr
+				}
 				cancel()
 				if code := apiclient.Code(err); code != contract.ErrEvidenceExpired && code != contract.ErrNotFound {
 					return 0, fmt.Errorf("released body %s remains available or failed: %w", body.Part, err)
@@ -777,4 +833,14 @@ func (op *operatorRun) noteExpiry(id string, err error) {
 	}
 	state.Expired = state.LastErrorCode == contract.ErrEvidenceExpired || state.LastErrorCode == contract.ErrNotFound
 	op.expiryChecks[id] = state
+}
+
+// An authorization deadline cannot be treated as evidence expiry. In this
+// isolated fixture the issued grant is immutable; check its known real deadline
+// before and after responses and retain a full verification budget before proof.
+func (op *operatorRun) grantLive(remaining time.Duration) error {
+	if op.grantUntil != nil && !time.Now().Add(remaining).Before(*op.grantUntil) {
+		return errors.New("operator grant validity is insufficient; denial cannot prove evidence expiry")
+	}
+	return nil
 }

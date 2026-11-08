@@ -56,7 +56,7 @@ func TestWarmupWriterTimelineCoversTwoHoursWithinItsOwnBound(t *testing.T) {
 		t.Fatal("warmup diagnostics lost the end of the supported two-hour window")
 	}
 	// Unsupported larger allocations cannot silently expand the bound.
-	timeline = writerTimeline{start: start, width: time.Second, maxIntervals: 7202}
+	timeline = writerTimeline{start: start, width: time.Second, maxIntervals: 7322}
 	timeline.add(start.Add(3601*time.Second), "other", "active/", 1, false)
 	if timeline.overflow != 1 || len(timeline.result()) != 0 {
 		t.Fatal("invalid diagnostic bound was accepted")

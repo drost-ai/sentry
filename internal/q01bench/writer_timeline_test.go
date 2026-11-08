@@ -15,7 +15,8 @@ type writerInterval struct {
 }
 
 // Retains fixed labels and counters only, never SQL/bind values. The bound
-// covers the fixture's maximum one-hour measured interval at1second buckets.
+// covers the declared warmup/measurement bounds and at most two minutes of
+// explicit aged-cohort preparation, at one-second resolution.
 type writerTimeline struct {
 	start        time.Time
 	width        time.Duration
@@ -30,7 +31,7 @@ func (t *writerTimeline) add(at time.Time, class, state string, matches int, fai
 	}
 	n := int(at.Sub(t.start) / t.width)
 	limit := t.maxIntervals
-	if limit <= 0 || limit > 7201 {
+	if limit <= 0 || limit > 7321 {
 		limit = 3601
 	}
 	if at.Before(t.start) || n < 0 || n >= limit {

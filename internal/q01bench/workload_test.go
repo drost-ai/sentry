@@ -861,13 +861,37 @@ func (b *bench) run(cs caseSpec) {
 			warmResult <- nil
 			return
 		}
-		warmResult <- b.sampleWriterWindow(warmStop, 7201)
+		warmBound := 7201
+		if b.cfg.AgedProfile != "" && b.cfg.OperatorProfile != "" {
+			warmBound += 120
+		}
+		warmResult <- b.sampleWriterWindow(warmStop, warmBound)
 	}()
 	stopWarm := sync.OnceValue(func() map[string]any { close(warmStop); return <-warmResult })
 	finishPremeasurement = stopWarm
 	defer stopWarm()
 	var warmMaintenance []maintenancePoint
 	var nextWarm time.Time
+	if b.cfg.AgedProfile != "" && b.cfg.OperatorProfile != "" {
+		if !cs.Load || cs.Burst > 0 {
+			abort("early aged operator cohort requires steady full input")
+		}
+		ph["aged_cohort_collection"] = time.Now()
+		// Capture enough public evidence and the first scheduled escalation.
+		// This is explicit real load, with the ordinary guards/accounting.
+		if guard := b.sleepGuardedObserved(10*time.Second, nil); guard != "" {
+			abort("early aged cohort: " + guard)
+		}
+		ph["aged_cohort_prepare"] = time.Now()
+		var err error
+		operator, err = b.prepareOperators(dir, operatorBeforeAgedWarmup)
+		if err != nil {
+			abort("early aged operator setup: " + err.Error())
+		}
+		defer operator.close()
+		res["operator_cohort_phase"] = operatorBeforeAgedWarmup
+		res["operator_cohort_prepared_at"] = operator.preparedAt
+	}
 	ph["warmup"] = time.Now()
 	warmGuard := b.sleepGuardedObserved(cs.Warmup, func() error {
 		if b.cfg.Timeline <= 0 || time.Now().Before(nextWarm) {
@@ -926,12 +950,12 @@ func (b *bench) run(cs caseSpec) {
 		}
 	}
 
-	if b.cfg.OperatorProfile != "" {
+	if b.cfg.OperatorProfile != "" && operator == nil {
 		if !cs.Load || cs.Burst > 0 {
 			abort("operator reference profile requires steady load")
 		}
 		var err error
-		operator, err = b.prepareOperators(dir)
+		operator, err = b.prepareOperators(dir, operatorAfterWarmup)
 		if err != nil {
 			abort("operator setup: " + err.Error())
 		}
@@ -966,6 +990,13 @@ func (b *bench) run(cs caseSpec) {
 		}
 		if physical <= 8<<30 {
 			abort("aged live relations do not exceed assigned 8 GiB memory")
+		}
+	}
+	if b.cfg.AgedProfile != "" && operator != nil {
+		age := time.Since(operator.preparedAt)
+		res["operator_cohort_age_before_measurement_ns"] = age.Nanoseconds()
+		if age < time.Duration(b.cfg.RetentionSeconds+b.cfg.GroupBucketSeconds)*time.Second {
+			abort("aged protected cohort has not crossed its real retention and bucket horizon")
 		}
 	}
 	// Measurement: [T0, T1).
