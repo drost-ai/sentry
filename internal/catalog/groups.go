@@ -94,8 +94,15 @@ type GroupMembershipTx interface {
 	MembershipGroups() ([]GroupState, error)
 	ScanGroupRecordKeys(id string, fn func([]byte) error) error
 	ScanGroupIdentityKeys(id string, fn func([]byte) error) error
+	ScanGroupPendingKeys(id string, fn func([]byte) error) error
 	InstallGroupKeyFilter(expected GroupState, head, bitmap []byte) error
 	GetGroupedSubset(bucket string, keys [][]byte, groups []string) (map[string]GroupValue, error)
+}
+
+// GroupSubsetScanner reads only current native bindings named by the caller.
+// It supplies no absence proof; callers must conservatively select candidates.
+type GroupSubsetScanner interface {
+	ScanGroupedSubset(bucket string, opts ScanOptions, groups []string, fn func(group string, key, value []byte) error) error
 }
 
 const RecordKeyFilterBucket = "group_key_filter"

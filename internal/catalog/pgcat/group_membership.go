@@ -144,3 +144,40 @@ func (t *ptx) ScanGroupIdentityKeys(id string, fn func([]byte) error) error {
 	}
 	return t.groupError("group identity keys", rows.Err())
 }
+
+func (t *ptx) ScanGroupPendingKeys(id string, fn func([]byte) error) error {
+	state, err := t.liveGroup(id)
+	if err != nil {
+		return err
+	}
+	t.groupWork.Reads++
+	rows, err := t.tx.Query(t.ctx, "SELECT key FROM "+t.b.quoted+".catalog_group_entries WHERE slot=$1 AND bucket='custody_pending' ORDER BY key", state.Slot)
+	if err != nil {
+		return t.failed("group pending keys", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key []byte
+		if err := rows.Scan(&key); err != nil {
+			return t.failed("group pending keys", err)
+		}
+		if err := fn(key); err != nil {
+			if errors.Is(err, catalog.ErrStop) {
+				return nil
+			}
+			return err
+		}
+	}
+	return t.groupError("group pending keys", rows.Err())
+}
+
+func (t *ptx) ScanGroupedSubset(bucket string, opts catalog.ScanOptions, ids []string, fn func(string, []byte, []byte) error) error {
+	if t.writable {
+		defer writerdiag.BeginBucketRead(writerdiag.ClassOf(t.ctx), bucket, "native_scan", 0)()
+	}
+	want := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		want[id] = true
+	}
+	return t.scanGroups(bucket, nil, opts, fn, want)
+}

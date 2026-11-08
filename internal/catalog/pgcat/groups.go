@@ -112,12 +112,18 @@ func (t *ptx) Groups(retired bool) ([]catalog.GroupState, error) {
 	return out, nil
 }
 func (t *ptx) liveGroupSlots(bucket string) ([]int32, error) {
+	return t.liveGroupSlotsSubset(bucket, nil)
+}
+func (t *ptx) liveGroupSlotsSubset(bucket string, wanted map[string]bool) ([]int32, error) {
 	groups, err := t.Groups(false)
 	if err != nil {
 		return nil, err
 	}
 	slots := make([]int32, 0, len(groups))
 	for _, g := range groups {
+		if wanted != nil && !wanted[g.ID] {
+			continue
+		}
 		if slices.Contains(g.Buckets, bucket) {
 			slots = append(slots, int32(g.Slot))
 		}
@@ -357,20 +363,20 @@ func (t *ptx) ScanGroup(id, bucket string, o catalog.ScanOptions, fn func([]byte
 	if err != nil {
 		return err
 	}
-	return t.scanGroups(bucket, &s, o, func(_ string, k, v []byte) error { return fn(k, v) })
+	return t.scanGroups(bucket, &s, o, func(_ string, k, v []byte) error { return fn(k, v) }, nil)
 }
 func (t *ptx) ScanGrouped(bucket string, o catalog.ScanOptions, fn func(string, []byte, []byte) error) error {
 	if t.writable {
 		defer writerdiag.BeginBucketRead(writerdiag.ClassOf(t.ctx), bucket, "native_scan", 0)()
 	}
 
-	return t.scanGroups(bucket, nil, o, fn)
+	return t.scanGroups(bucket, nil, o, fn, nil)
 }
-func (t *ptx) scanGroups(bucket string, g *catalog.GroupState, o catalog.ScanOptions, fn func(string, []byte, []byte) error) error {
+func (t *ptx) scanGroups(bucket string, g *catalog.GroupState, o catalog.ScanOptions, fn func(string, []byte, []byte) error, wanted map[string]bool) error {
 	var slots []int32
 	if g == nil {
 		var err error
-		slots, err = t.liveGroupSlots(bucket)
+		slots, err = t.liveGroupSlotsSubset(bucket, wanted)
 		if err != nil {
 			return err
 		}
@@ -380,48 +386,13 @@ func (t *ptx) scanGroups(bucket string, g *catalog.GroupState, o catalog.ScanOpt
 	}
 	after := o.Start
 	exclusive := o.Exclusive
-	end := catalog.PrefixEnd(o.Prefix)
 	pageRows := 256
 	if o.PageRows > 0 && o.PageRows < pageRows {
 		pageRows = o.PageRows
 	}
 	for {
-		args := []any{bucket}
-		var q strings.Builder
-		q.WriteString("SELECT g.group_id,e.key,e.value FROM " + t.b.quoted + ".catalog_group_entries e JOIN " + t.b.quoted + ".catalog_groups g ON g.slot=e.slot WHERE NOT g.retired AND e.bucket=$1")
-		add := func(expr string, v any) { args = append(args, v); fmt.Fprintf(&q, " AND %s $%d", expr, len(args)) }
-		if g != nil {
-			add("e.slot =", g.Slot)
-		} else {
-			args = append(args, slots)
-			fmt.Fprintf(&q, " AND e.slot=ANY($%d::integer[])", len(args))
-			q.WriteString(groupSlotPruning(slots))
-		}
-		if len(o.Prefix) > 0 {
-			add("e.key >=", o.Prefix)
-		}
-		if end != nil {
-			add("e.key <", end)
-		}
-		if after != nil {
-			op := ">="
-			if exclusive {
-				op = ">"
-			}
-			if o.Reverse {
-				op = "<="
-				if exclusive {
-					op = "<"
-				}
-			}
-			add("e.key "+op, after)
-		}
-		q.WriteString(" ORDER BY e.key")
-		if o.Reverse {
-			q.WriteString(" DESC")
-		}
-		fmt.Fprintf(&q, " LIMIT %d", pageRows+1)
-		rows, err := t.tx.Query(t.ctx, q.String(), args...)
+		query, args := t.scanPageQuery(bucket, g, slots, o, after, exclusive, pageRows)
+		rows, err := t.tx.Query(t.ctx, query, args...)
 		t.groupWork.Reads++
 		if err != nil {
 			return t.failed("group scan", err)
@@ -607,4 +578,44 @@ func (t *ptx) AllocatedGroupCount() (int, error) {
 	var n int
 	err := t.tx.QueryRow(t.ctx, "SELECT allocated FROM "+t.b.quoted+".catalog_group_allocation WHERE id=1").Scan(&n)
 	return n, t.groupError("group allocation count", err)
+}
+
+// scanPageQuery is shared by execution and partition-plan conformance tests.
+func (t *ptx) scanPageQuery(bucket string, g *catalog.GroupState, slots []int32, o catalog.ScanOptions, after []byte, exclusive bool, pageRows int) (string, []any) {
+	args := []any{bucket}
+	var q strings.Builder
+	q.WriteString("SELECT g.group_id,e.key,e.value FROM " + t.b.quoted + ".catalog_group_entries e JOIN " + t.b.quoted + ".catalog_groups g ON g.slot=e.slot WHERE NOT g.retired AND e.bucket=$1")
+	add := func(expr string, v any) { args = append(args, v); fmt.Fprintf(&q, " AND %s $%d", expr, len(args)) }
+	if g != nil {
+		add("e.slot =", g.Slot)
+	} else {
+		args = append(args, slots)
+		fmt.Fprintf(&q, " AND e.slot=ANY($%d::integer[])", len(args))
+		q.WriteString(groupSlotPruning(slots))
+	}
+	if len(o.Prefix) > 0 {
+		add("e.key >=", o.Prefix)
+	}
+	if end := catalog.PrefixEnd(o.Prefix); end != nil {
+		add("e.key <", end)
+	}
+	if after != nil {
+		op := ">="
+		if exclusive {
+			op = ">"
+		}
+		if o.Reverse {
+			op = "<="
+			if exclusive {
+				op = "<"
+			}
+		}
+		add("e.key "+op, after)
+	}
+	q.WriteString(" ORDER BY e.key")
+	if o.Reverse {
+		q.WriteString(" DESC")
+	}
+	fmt.Fprintf(&q, " LIMIT %d", pageRows+1)
+	return q.String(), args
 }

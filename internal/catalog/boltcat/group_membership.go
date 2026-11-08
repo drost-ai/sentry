@@ -98,3 +98,24 @@ func (t *tx) ScanGroupIdentityKeys(id string, fn func([]byte) error) error {
 	}
 	return nil
 }
+
+func (t *tx) ScanGroupPendingKeys(id string, fn func([]byte) error) error {
+	b, err := t.groupBucket(id, "custody_pending", false)
+	if err != nil || b == nil {
+		return err
+	}
+	t.groupWork.Reads++
+	err = b.ForEach(func(key, _ []byte) error { return fn(bytes.Clone(key)) })
+	if errors.Is(err, catalog.ErrStop) {
+		return nil
+	}
+	return err
+}
+
+func (t *tx) ScanGroupedSubset(bucket string, opts catalog.ScanOptions, ids []string, fn func(string, []byte, []byte) error) error {
+	want := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		want[id] = true
+	}
+	return t.scanGroupedSubset(bucket, opts, want, fn)
+}

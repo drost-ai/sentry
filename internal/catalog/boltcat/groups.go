@@ -390,7 +390,7 @@ func (t *tx) putGroupData(id, bucket string, key, value []byte) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	changed := (bucket == "records" || bucket == "custody") && b.Get(key) == nil
+	changed := (bucket == "records" || bucket == "custody" || bucket == "custody_pending") && b.Get(key) == nil
 	t.groupWork.Writes++
 	return changed, b.Put(key, value)
 }
@@ -518,6 +518,9 @@ func scanGroupBucket(b *bbolt.Bucket, o catalog.ScanOptions, fn func(k, v []byte
 	return nil
 }
 func (t *tx) ScanGrouped(bucket string, o catalog.ScanOptions, fn func(string, []byte, []byte) error) error {
+	return t.scanGroupedSubset(bucket, o, nil, fn)
+}
+func (t *tx) scanGroupedSubset(bucket string, o catalog.ScanOptions, wanted map[string]bool, fn func(string, []byte, []byte) error) error {
 	groups, err := t.Groups(false)
 	if err != nil {
 		return err
@@ -529,6 +532,9 @@ func (t *tx) ScanGrouped(bucket string, o catalog.ScanOptions, fn func(string, [
 	}
 	var cursors []*cursor
 	for _, g := range groups {
+		if wanted != nil && !wanted[g.ID] {
+			continue
+		}
 		b, err := t.groupBucket(g.ID, bucket, false)
 		if err != nil {
 			return err
