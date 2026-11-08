@@ -157,6 +157,7 @@ type RecoveryReport struct {
 
 // Store is the open catalog.
 type Store struct {
+	groupSummaryEncodes                               atomic.Uint64
 	keyFilters                                        atomic.Pointer[keyFilterRuntime]
 	groupReadRequests, groupWriteRequests, groupDrops atomic.Uint64
 	groupPhysicalNanos                                atomic.Int64

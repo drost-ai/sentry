@@ -54,6 +54,9 @@ type EvidenceGroup struct {
 func (g EvidenceGroup) RawID() string     { return g.ID + "_r" }
 func (g EvidenceGroup) DerivedID() string { return g.ID + "_d" }
 func (t *Tx) EvidenceGroup(id string) (*EvidenceGroup, error) {
+	if g, handled, err := t.bufferedEvidenceGroup(id); handled || err != nil {
+		return g, err
+	}
 	raw := t.GetRaw(evidenceGroups, id)
 	if raw == nil {
 		return nil, t.err
@@ -72,6 +75,15 @@ func (t *Tx) putEvidenceGroup(g *EvidenceGroup) error {
 		return ErrIntegrity
 	}
 	g.Revision++
+	if b := t.groupSummaries; b != nil && !b.disabled && !b.flushing {
+		if canonicalGroupSummaryDTO(g) {
+			return t.bufferGroupSummary(g, true)
+		}
+		if err := t.disableGroupSummaries(); err != nil {
+			return err
+		}
+	}
+	t.s.groupSummaryEncodes.Add(1)
 	raw, err := json.Marshal(g)
 	if err != nil {
 		return err

@@ -199,6 +199,7 @@ var benchmarkArchivePlacements string
 var benchmarkInlineCommit string
 var benchmarkGroupKeyRouting string
 var benchmarkJournalRangeRouting string
+var benchmarkArchiveGroupSummaries string
 var benchmarkScopedNativeReads string
 
 func archivePublicationBound(value string, grouped bool) (int, error) {
@@ -249,9 +250,18 @@ func newBench(t *testing.T, out string, cfg config) *bench {
 	if benchmarkJournalRangeRouting == "1" && benchmarkGroupKeyRouting != "1" {
 		t.Fatal("journal ranges require grouped key routing")
 	}
+	if benchmarkArchiveGroupSummaries != "" && benchmarkArchiveGroupSummaries != "0" && benchmarkArchiveGroupSummaries != "1" {
+		t.Fatal("benchmarkArchiveGroupSummaries must be0or1")
+	}
 	opts.ScopedNativeReads = benchmarkScopedNativeReads == "1"
-	if benchmarkArchivePlacements == "1" || benchmarkInlineCommit == "1" || benchmarkGroupKeyRouting == "1" {
+	if benchmarkArchivePlacements == "1" || benchmarkInlineCommit == "1" || benchmarkGroupKeyRouting == "1" || benchmarkArchiveGroupSummaries == "1" {
 		opts.SetupPlatform = func(p *platform.Platform) {
+			if benchmarkArchiveGroupSummaries == "1" {
+				if p.Archive == nil {
+					t.Fatal("archive summaries require archive")
+				}
+				p.Archive.Archiver.EnableGroupSummariesExperiment()
+			}
 			if benchmarkGroupKeyRouting == "1" {
 				if err := p.Store.EnableGroupKeyRoutingWithOptions(store.GroupKeyRoutingOptions{DisableJournalRanges: benchmarkJournalRangeRouting == "0"}); err != nil {
 					t.Fatal(err)
@@ -735,6 +745,7 @@ func (b *bench) run(cs caseSpec) {
 	res["scoped_native_reads_experiment"] = benchmarkScopedNativeReads == "1"
 	res["group_key_routing_enabled"] = b.env.Store().GroupKeyRoutingEnabled()
 	res["journal_range_routing_enabled"] = b.env.Store().JournalRangeRoutingEnabled()
+	res["archive_group_summaries_enabled"] = b.env.Platform.Archive != nil && b.env.Platform.Archive.Archiver.GroupSummariesEnabled()
 	abort := func(guard string) {
 		b.stopLoad(b.cfg.Phases.Drain)
 		res["guard"], res["phase_starts"] = guard, ph
@@ -1150,6 +1161,7 @@ func (b *bench) run(cs caseSpec) {
 		}
 	}
 	res["group_key_routing"] = b.env.Store().GroupKeyRoutingStatistics()
+	res["group_summary_encode_attempts_total"] = b.env.Store().GroupSummaryEncodes()
 	write(t, filepath.Join(dir, "summary.json"), res)
 	write(t, filepath.Join(dir, "writer.json"), map[string]any{"snapshot": snap, "phase_nesting": writerdiag.PhaseNesting})
 	if err := os.WriteFile(filepath.Join(dir, "report.txt"), []byte(reportText(cs, w, tallies, acc, res, writerSamples)), 0o600); err != nil {

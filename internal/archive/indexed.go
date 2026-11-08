@@ -148,7 +148,7 @@ func (a *Archiver) sealIndexedDue(ctx context.Context, lease work.Lease) error {
 	for page := 0; page < 4; page++ {
 		var segments []string
 		more := false
-		err := a.st.Update(func(tx *store.Tx) error {
+		err := a.summaryUpdate(func(tx *store.Tx) error {
 			segments = nil
 			more = false
 			if err := lease.Check(tx); err != nil {
@@ -335,7 +335,7 @@ func (a *Archiver) reconcileIndexed(_ context.Context, lease work.Lease, it work
 	if len(it.Payload) > 0 && json.Unmarshal(it.Payload, &scan) != nil {
 		return store.ErrIntegrity
 	}
-	return a.st.Update(func(tx *store.Tx) error {
+	return a.summaryUpdate(func(tx *store.Tx) error {
 		if err := lease.Check(tx); err != nil {
 			return err
 		}

@@ -360,17 +360,18 @@ type Faults struct {
 
 // Archiver runs archival for one installation.
 type Archiver struct {
-	st            *store.Store
-	cfg           Config
-	writer        objstore.Store
-	reader        objstore.Store
-	keys          keys.Provider
-	log           *slog.Logger
-	owner         string
-	Faults        *Faults
-	wake          chan struct{}
-	indexedActive atomic.Bool
-	placements    archivePlacementCache
+	st             *store.Store
+	cfg            Config
+	writer         objstore.Store
+	reader         objstore.Store
+	keys           keys.Provider
+	log            *slog.Logger
+	owner          string
+	Faults         *Faults
+	wake           chan struct{}
+	indexedActive  atomic.Bool
+	groupSummaries atomic.Bool
+	placements     archivePlacementCache
 }
 
 // New creates the archiver.
@@ -592,7 +593,7 @@ func (a *Archiver) Step(ctx context.Context, lease work.Lease) error {
 			}
 			if err != nil {
 				a.log.Warn("archive segment step failed; retrying", "segment", it.Key, "error", err.Error())
-				if rerr := a.st.Update(func(tx *store.Tx) error {
+				if rerr := a.summaryUpdate(func(tx *store.Tx) error {
 					if err := lease.Check(tx); err != nil {
 						return err
 					}
@@ -681,7 +682,7 @@ func (a *Archiver) sealDue(ctx context.Context, lease work.Lease) error {
 }
 
 func (a *Archiver) retrySegment(lease work.Lease, id string, cause error) {
-	a.st.Update(func(tx *store.Tx) error {
+	a.summaryUpdate(func(tx *store.Tx) error {
 		if err := lease.Check(tx); err != nil {
 			return err
 		}
@@ -697,7 +698,7 @@ func (a *Archiver) retrySegment(lease work.Lease, id string, cause error) {
 // queues the segment's own work item, in one transaction.
 func (a *Archiver) claim(lease work.Lease, target, class string, items []work.Item) (string, error) {
 	id := contract.NewID("sg")
-	err := a.st.Update(func(tx *store.Tx) error {
+	err := a.summaryUpdate(func(tx *store.Tx) error {
 		if err := lease.Check(tx); err != nil {
 			return err
 		}
@@ -760,7 +761,7 @@ func (a *Archiver) putSegmentChecking(lease work.Lease, seg *Segment, skipped []
 	if err := a.refreshSegmentMembers(seg); err != nil {
 		return err
 	}
-	return a.st.Update(func(tx *store.Tx) error {
+	return a.summaryUpdate(func(tx *store.Tx) error {
 		if err := lease.Check(tx); err != nil {
 			return err
 		}
@@ -774,7 +775,7 @@ func (a *Archiver) putSegmentChecking(lease work.Lease, seg *Segment, skipped []
 }
 
 func (a *Archiver) putSegment(lease work.Lease, seg *Segment) error {
-	return a.st.Update(func(tx *store.Tx) error {
+	return a.summaryUpdate(func(tx *store.Tx) error {
 		if err := lease.Check(tx); err != nil {
 			return err
 		}
@@ -816,7 +817,7 @@ func (a *Archiver) advance(ctx context.Context, lease work.Lease, id string) err
 			err = a.commit(ctx, lease, seg)
 		case StateCommitted, StateConflict:
 			a.placements.forget(id)
-			return a.st.Update(func(tx *store.Tx) error {
+			return a.summaryUpdate(func(tx *store.Tx) error {
 				if err := lease.Check(tx); err != nil {
 					return err
 				}
@@ -1160,7 +1161,7 @@ func (a *Archiver) adoptOrConflict(lease work.Lease, seg *Segment, v objstore.Ve
 
 func (a *Archiver) conflict(lease work.Lease, seg *Segment, why string) error {
 	a.log.Error("archive segment conflict; its records are archived again under a new segment", "segment", seg.ID, "reason", why)
-	return a.st.Update(func(tx *store.Tx) error {
+	return a.summaryUpdate(func(tx *store.Tx) error {
 		if err := lease.Check(tx); err != nil {
 			return err
 		}
@@ -1302,7 +1303,7 @@ func (a *Archiver) commit(ctx context.Context, lease work.Lease, seg *Segment) e
 	// 4. One transaction commits the segment and its records' custody.
 	sum := sha256.Sum256(manifest)
 	var trace *SegmentTrace
-	err = a.st.Update(func(tx *store.Tx) error {
+	err = a.summaryUpdate(func(tx *store.Tx) error {
 		trace = nil
 		if err := lease.Check(tx); err != nil {
 			return err
@@ -1526,7 +1527,7 @@ func (a *Archiver) manifest(seg *Segment, opened *segment.Segment) ([]byte, erro
 // Recover queues every active segment for another step (at start).
 func (a *Archiver) Recover() (int, error) {
 	n := 0
-	err := a.st.Update(func(tx *store.Tx) error {
+	err := a.summaryUpdate(func(tx *store.Tx) error {
 		n = 0
 		return tx.ForEach(bucketActive, "", "", func(k string, _ []byte) error {
 			n++

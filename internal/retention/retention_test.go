@@ -165,6 +165,9 @@ func (e *env) open() {
 		e.t.Fatal(err)
 	}
 	e.ar = ar
+	if os.Getenv("SENTRY_TEST_ARCHIVE_GROUP_SUMMARIES") == "1" {
+		ar.EnableGroupSummariesExperiment()
+	}
 	st.SetColdReader(archive.NewCold(st, e.reader, e.kp))
 	e.ing = ingest.New(st, nil)
 	e.ing.AddExtender(ar.Extend)

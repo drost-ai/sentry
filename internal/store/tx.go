@@ -21,6 +21,7 @@ import (
 // transaction fails with that error even if the function returns nil, so a
 // failed read can never be mistaken for an absent key in committed state.
 type Tx struct {
+	groupSummaries                   *groupSummaryBatch
 	decodedGroups                    map[string]decodedGroup
 	decodedRecords                   map[string]decodedRecord
 	decodedBytes                     int
@@ -65,9 +66,10 @@ type overlay struct {
 }
 
 type entry struct {
-	group   string
-	value   []byte
-	deleted bool
+	summaryPending bool
+	group          string
+	value          []byte
+	deleted        bool
 }
 
 type counterState struct {
@@ -108,12 +110,18 @@ type Savepoint struct {
 
 // Savepoint returns a mark RollbackTo can return to.
 func (t *Tx) Savepoint() Savepoint {
+	if err := t.materializeGroupSummaries(); err != nil {
+		t.fail(err)
+	}
 	return Savepoint{undo: len(t.ov.undo), onCommit: len(t.onCommit)}
 }
 
 // RollbackTo discards every write, counter change and OnCommit callback
 // made after sp. Earlier writes stay.
 func (t *Tx) RollbackTo(sp Savepoint) {
+	if b := t.groupSummaries; b != nil && !b.flushing {
+		b.rows = map[string]bufferedGroupSummary{}
+	}
 	for len(t.ov.undo) > sp.undo {
 		u := t.ov.undo[len(t.ov.undo)-1]
 		t.ov.undo = t.ov.undo[:len(t.ov.undo)-1]
@@ -137,6 +145,11 @@ func (t *Tx) RollbackTo(sp Savepoint) {
 }
 
 func (t *Tx) write(bucket, key string, e *entry) error {
+	if b := t.groupSummaries; bucket == evidenceGroups && b != nil && !b.flushing && !b.storing && !b.disabled {
+		if err := t.exposeGroupSummaries(); err != nil {
+			return err
+		}
+	}
 	if !t.btx.Writable() {
 		return catalog.ErrReadOnly
 	}
@@ -166,6 +179,11 @@ func (t *Tx) Get(bucket, key string, out any) (bool, error) {
 // cached. Overlay writes still take precedence. Read failures are sticky
 // just like GetRaw; a failed fence read cannot look like missing state.
 func (t *Tx) GetForShare(bucket, key string, out any) (bool, error) {
+	if bucket == evidenceGroups {
+		if err := t.exposeGroupSummaries(); err != nil {
+			return false, err
+		}
+	}
 	if t.err != nil {
 		return false, t.err
 	}
@@ -204,6 +222,11 @@ func (t *Tx) GetForShare(bucket, key string, out any) (bool, error) {
 // GetRaw returns the raw value, or nil if absent (or if the read failed,
 // which fails the transaction).
 func (t *Tx) GetRaw(bucket, key string) []byte {
+	if bucket == evidenceGroups {
+		if err := t.exposeGroupSummaries(); err != nil {
+			return nil
+		}
+	}
 	if e, ok := t.ov.writes[bucket][key]; ok {
 		if e.deleted {
 			return nil
@@ -318,6 +341,9 @@ func (t *Tx) Prefetch(bucket string, keys []string) {
 // It preserves the backend snapshot, pending writes/counters, rollback history,
 // commit callbacks and sticky errors. It does not make reads see newer state.
 func (t *Tx) DiscardReadCache() {
+	if err := t.exposeGroupSummaries(); err != nil {
+		t.fail(err)
+	}
 	t.decodedGroups = nil
 	t.decodedRecords = nil
 	t.decodedBytes = 0
@@ -341,6 +367,11 @@ func (t *Tx) Put(bucket, key string, v any) error {
 
 // PutRaw stores raw bytes (copied).
 func (t *Tx) PutRaw(bucket, key string, data []byte) error {
+	if bucket == evidenceGroups {
+		if err := t.exposeGroupSummaries(); err != nil {
+			return err
+		}
+	}
 	if data == nil {
 		data = []byte{}
 	}
@@ -353,6 +384,11 @@ func (t *Tx) PutRaw(bucket, key string, data []byte) error {
 
 // Delete removes bucket/key.
 func (t *Tx) Delete(bucket, key string) error {
+	if bucket == evidenceGroups {
+		if err := t.exposeGroupSummaries(); err != nil {
+			return err
+		}
+	}
 	group := t.groupLocation(bucket, key)
 	return t.write(bucket, key, &entry{deleted: true, group: group})
 }
@@ -407,6 +443,11 @@ func inRange(key string, o catalog.ScanOptions) bool {
 // scan starts; each visited key's value is read from the overlay at visit
 // time, so a key deleted earlier in the same scan is not visited again.
 func (t *Tx) scan(bucket string, o catalog.ScanOptions, fn func(key string, raw []byte) error) error {
+	if bucket == evidenceGroups {
+		if err := t.exposeGroupSummaries(); err != nil {
+			return err
+		}
+	}
 	if t.err != nil {
 		return t.err
 	}
@@ -430,6 +471,11 @@ func (t *Tx) scan(bucket string, o catalog.ScanOptions, fn func(key string, raw 
 	}
 	stopped := false
 	visit := func(k string, backend []byte, fromBackend bool) error {
+		if bucket == evidenceGroups {
+			if err := t.exposeGroupSummaries(); err != nil {
+				return err
+			}
+		}
 		if e, ok := t.ov.writes[bucket][k]; ok {
 			if t.legacyOnly && e.group != "" {
 				if fromBackend {
@@ -539,6 +585,19 @@ func (t *Tx) Sequence(bucket string) uint64 {
 // flush applies the overlay to the backend transaction in key order, as
 // one batch when the backend supports it.
 func (t *Tx) flush() error {
+	if err := t.materializeGroupSummaries(); err != nil {
+		return err
+	}
+	// A malformed/abnormally exited summary scope must never turn a placeholder
+	// into an encoded zero-length group row, even if its caller recovers.
+	for _, rows := range t.ov.writes {
+		for _, entry := range rows {
+			if entry.summaryPending {
+				return ErrIntegrity
+			}
+		}
+	}
+
 	if t.err != nil {
 		return t.err
 	}
@@ -602,6 +661,9 @@ func (t *Tx) flush() error {
 // writeBytes reports how many value bytes the transaction writes (writer
 // diagnostics).
 func (t *Tx) writeBytes() int {
+	if err := t.materializeGroupSummaries(); err != nil {
+		t.fail(err)
+	}
 	n := 0
 	for _, b := range t.ov.writes {
 		for _, e := range b {
@@ -614,11 +676,23 @@ func (t *Tx) writeBytes() int {
 }
 
 // WritesIn reports how many keys of bucket the transaction changes.
-func (t *Tx) WritesIn(bucket string) int { return len(t.ov.writes[bucket]) }
+func (t *Tx) WritesIn(bucket string) int {
+	if bucket == evidenceGroups {
+		if err := t.materializeGroupSummaries(); err != nil {
+			t.fail(err)
+		}
+	}
+	return len(t.ov.writes[bucket])
+}
 
 // PutsIn counts value writes, excluding removed keys. A row move has one
 // put and one delete; WritesIn/BackendWrites still count both operations.
 func (t *Tx) PutsIn(bucket string) int {
+	if bucket == evidenceGroups {
+		if err := t.materializeGroupSummaries(); err != nil {
+			t.fail(err)
+		}
+	}
 	n := 0
 	for _, e := range t.ov.writes[bucket] {
 		if !e.deleted {
@@ -635,6 +709,9 @@ func (t *Tx) Expired() (raw, derived int) { return t.expiredRaw, t.expiredDerive
 // Writes reports how many keys and counters the transaction changes
 // (diagnostics and tests).
 func (t *Tx) Writes() int {
+	if err := t.materializeGroupSummaries(); err != nil {
+		t.fail(err)
+	}
 	n := 0
 	for _, b := range t.ov.writes {
 		n += len(b)

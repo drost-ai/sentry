@@ -167,11 +167,19 @@ func TestArchiveCommitChunksRemainAtomicOnLateProjectionError(t *testing.T) {
 }
 
 func TestGroupedSensorArchivePublishesExactBatchedCustody(t *testing.T) {
+	for _, summaries := range []bool{false, true} {
+		t.Run(fmt.Sprint(summaries), func(t *testing.T) { testGroupedSensorArchivePublishesExactBatchedCustody(t, summaries) })
+	}
+}
+func testGroupedSensorArchivePublishesExactBatchedCustody(t *testing.T, summaries bool) {
 	var before, reads uint64
 	var e *env
 	e = newEnv(t, "local", archive.Config{SegmentMaxAge: time.Second, IndexedWork: true, Trace: func(archive.SegmentTrace) { reads = e.st.BackendReads() - before }})
 	if err := e.st.ConfigureEvidenceGroups(store.GroupRetention{JournalSeconds: 600, HistorySeconds: 600, BucketSeconds: 10, RawSeconds: 60, DerivedSeconds: 60, Slots: 256, MaxRecords: 100000, MaxSources: 8, MaxProtectedRecords: 1024, MaxProtectedBytes: 128 << 20}); err != nil {
 		t.Fatal(err)
+	}
+	if summaries {
+		e.ar.EnableGroupSummariesExperiment()
 	}
 	ids := sensorArchiveRecords(t, e, 128)
 	e.ar.Faults = &archive.Faults{BeforeCommit: func() error { before = e.st.BackendReads(); return nil }}
