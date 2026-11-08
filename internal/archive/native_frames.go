@@ -118,11 +118,17 @@ func (a *Archiver) planNativeFrames(tx *store.Tx, seg *Segment, at time.Time) (*
 		return nil, nil
 	}
 	a.nativeFrameStats.prepared.Add(1)
+	return p, nil
+}
+
+func (a *Archiver) nativeFramesPublished(tx *store.Tx, p *nativePublicationPlan) {
+	if p == nil {
+		return
+	}
 	native, frames := uint64(len(p.members)), uint64(len(p.frames))
 	tx.OnCommit(func() {
 		a.nativeFrameStats.committed.Add(1)
 		a.nativeFrameStats.members.Add(native)
 		a.nativeFrameStats.frames.Add(frames)
 	})
-	return p, nil
 }

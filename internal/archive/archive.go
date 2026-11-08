@@ -1172,6 +1172,9 @@ func (a *Archiver) conflict(lease work.Lease, seg *Segment, why string) error {
 		if err != nil || cur == nil {
 			return err
 		}
+		if cur.State == StateCommitted || cur.State == StateConflict {
+			return nil
+		}
 		cur.State, cur.Conflict = StateConflict, why
 		if err := tx.Delete(bucketActive, cur.ID); err != nil {
 			return err
@@ -1208,7 +1211,7 @@ func (a *Archiver) conflict(lease work.Lease, seg *Segment, why string) error {
 			if err != nil {
 				return err
 			}
-			if c == nil || c.State == contract.ArchiveCommitted {
+			if c == nil || c.State == contract.ArchiveCommitted || c.SegmentID != cur.ID {
 				continue
 			}
 			c.SegmentID = ""
@@ -1363,7 +1366,16 @@ func (a *Archiver) commit(ctx context.Context, lease work.Lease, seg *Segment) e
 						return err
 					}
 					if c == nil {
-						continue
+						return errSegmentSuperseded
+					}
+					if c.EvidenceID != ev || c.Target != cur.Target || c.Class != cur.Class {
+						return store.ErrIntegrity
+					}
+					if c.SegmentID != cur.ID {
+						return errSegmentSuperseded
+					}
+					if c.State == contract.ArchiveCommitted {
+						return store.ErrIntegrity
 					}
 					transition := contract.CustodyCommitted
 					if c.State == contract.ArchiveOverdue || c.State == contract.ArchiveLost {
@@ -1434,7 +1446,7 @@ func (a *Archiver) commit(ctx context.Context, lease work.Lease, seg *Segment) e
 			if err != nil || c == nil {
 				return err
 			}
-			if c.State == contract.ArchiveLost || c.State == contract.ArchiveCommitted {
+			if c.State == contract.ArchiveLost || c.State == contract.ArchiveCommitted || c.SegmentID != cur.ID {
 				continue
 			}
 			c.SegmentID = ""
@@ -1456,8 +1468,15 @@ func (a *Archiver) commit(ctx context.Context, lease work.Lease, seg *Segment) e
 			}
 		}
 		tx.OnCommit(func() { os.Remove(a.stagingPath(cur.ID)) })
+		a.nativeFramesPublished(tx, frames)
 		return nil
 	})
+	if errors.Is(err, errSegmentSuperseded) {
+		// The failed publication transaction has rolled back in full. Recheck
+		// the current lease/segment and retire the old job, requeuing ONLY the
+		// members it still owns. Never overwrite the reconciler's new work.
+		return a.conflict(lease, seg, "member was requeued or reassigned before publication")
+	}
 	if err == nil && trace != nil && a.cfg.Trace != nil {
 		a.cfg.Trace(*trace)
 	}
