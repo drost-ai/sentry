@@ -3,6 +3,9 @@
 
 GO        ?= go
 PYTHON    ?= python3
+# Real PostgreSQL fixtures are process-local: cap concurrent test packages so
+# they do not start an unbounded number of durable clusters on one disk.
+TEST_PACKAGE_PARALLELISM ?= 4
 BIN       := bin
 VERSION   ?= 0.0.0-dev
 LDFLAGS   := -s -w -X github.com/drost-ai/sentry/internal/version.Version=$(VERSION)
@@ -22,10 +25,10 @@ build:
 	done
 
 test:
-	$(GO) test ./...
+	$(GO) test -p $(TEST_PACKAGE_PARALLELISM) ./...
 
 race:
-	$(GO) test -race ./...
+	$(GO) test -race -p $(TEST_PACKAGE_PARALLELISM) ./...
 
 vet:
 	$(GO) vet ./...
