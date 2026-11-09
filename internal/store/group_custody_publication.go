@@ -49,8 +49,10 @@ type preparedCustodyCellPublication struct {
 	CommittedAt             *time.Time
 }
 type CustodyPublicationMember struct {
-	Group  string
-	Member CustodyMember
+	Group          string
+	Member         CustodyMember
+	OverdueAt      *time.Time
+	OverdueSegment string
 }
 type PreparedCustodyPublication struct {
 	proof    CustodyObjectProof
@@ -65,7 +67,14 @@ func (p *PreparedCustodyPublication) Members() []CustodyPublicationMember {
 	if p == nil {
 		return nil
 	}
-	return append([]CustodyPublicationMember(nil), p.members...)
+	out := append([]CustodyPublicationMember(nil), p.members...)
+	for i := range out {
+		if out[i].OverdueAt != nil {
+			at := *out[i].OverdueAt
+			out[i].OverdueAt = &at
+		}
+	}
+	return out
 }
 func (p *PreparedCustodyPublication) Proof() CustodyObjectProof {
 	if p == nil {
@@ -125,7 +134,7 @@ func (s *Store) PrepareCustodyPublication(ctx context.Context, proof CustodyObje
 				return catalog.ErrGroupChanged
 			}
 			assignment, found := cell.Assignments[ref.Segment]
-			if !found || ref.ClaimMAC != assignment.ClaimMAC || ref.History != assignment.History {
+			if !found || assignment.Cancelled || ref.ClaimMAC != assignment.ClaimMAC || ref.History != assignment.History {
 				return catalog.ErrGroupChanged
 			}
 			if assignment.CommittedAt == nil && assignment.History != p.history {
@@ -149,18 +158,26 @@ func (s *Store) PrepareCustodyPublication(ctx context.Context, proof CustodyObje
 			}
 			for i, m := range members {
 				if assignment.Active.has(i) {
+					overdueAt, overdueSegment, notified := cell.overdueAt(i)
 					due := m.QueuedAt.Add(group.CustodyOverdueAfter())
-					if assignment.CommittedAt == nil && (p.deadline.IsZero() || due.Before(p.deadline)) {
-						p.deadline = due
-					}
-					if assignment.CommittedAt == nil && !s.clock().Before(m.QueuedAt.Add(group.CustodyOverdueAfter())) {
-						return fmt.Errorf("%w: native overdue transition is not yet installed", ErrIntegrity)
+					if assignment.CommittedAt == nil && !notified {
+						if p.deadline.IsZero() || due.Before(p.deadline) {
+							p.deadline = due
+						}
+						if !s.clock().Before(due) {
+							return fmt.Errorf("%w: native overdue transition must be committed first", ErrIntegrity)
+						}
 					}
 					if seenMembers[m.EvidenceID] {
 						return ErrIntegrity
 					}
 					seenMembers[m.EvidenceID] = true
-					p.members = append(p.members, CustodyPublicationMember{ref.Group, m})
+					item := CustodyPublicationMember{Group: ref.Group, Member: m, OverdueSegment: overdueSegment}
+					if notified {
+						at := overdueAt
+						item.OverdueAt = &at
+					}
+					p.members = append(p.members, item)
 				}
 			}
 		}
@@ -211,7 +228,7 @@ func (t *Tx) checkCustodyPublication(p *PreparedCustodyPublication) ([]checkedCu
 			return nil, false, catalog.ErrGroupChanged
 		}
 		assignment, found := cell.Assignments[p.proof.Segment]
-		if !found || assignment.ClaimMAC != c.ClaimMAC || assignment.Active != c.Active {
+		if !found || assignment.Cancelled || assignment.ClaimMAC != c.ClaimMAC || assignment.Active != c.Active {
 			return nil, false, catalog.ErrGroupChanged
 		}
 		if assignment.CommittedAt != nil {

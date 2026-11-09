@@ -49,15 +49,17 @@ func (b custodyBits) without(other custodyBits) (out custodyBits) {
 }
 
 type groupCoverageState struct {
-	Root         string `json:"root"`
-	Version      uint64 `json:"version"`
-	CellsCreated int    `json:"cells_created"`
-	NextCell     int    `json:"next_cell"`
-	Committed    uint64 `json:"committed"`
-	Excluded     uint64 `json:"excluded"`
-	MAC          string `json:"mac"`
+	Allocated    [7]uint64 `json:"allocated_cells"`
+	Root         string    `json:"root"`
+	Version      uint64    `json:"version"`
+	CellsCreated int       `json:"cells_created"`
+	NextCell     int       `json:"next_cell"`
+	Committed    uint64    `json:"committed"`
+	Excluded     uint64    `json:"excluded"`
+	MAC          string    `json:"mac"`
 }
 type coverageAssignment struct {
+	Cancelled       bool        `json:"cancelled,omitempty"`
 	Segment         string      `json:"segment"`
 	Grant           custodyBits `json:"original_grant"`
 	Active          custodyBits `json:"active"`
@@ -70,6 +72,7 @@ type coverageAssignment struct {
 	CommittedAt     *time.Time  `json:"committed_at,omitempty"`
 }
 type groupCoverageCell struct {
+	Overdue     []custodyOverdueSpan          `json:"overdue,omitempty"`
 	Root        string                        `json:"root"`
 	Index       int                           `json:"index"`
 	Count       int                           `json:"count"`
@@ -126,6 +129,12 @@ func (t *Tx) custodyCoverage(h *GroupCustodySeal) (groupCoverageState, error) {
 	if !found || v.Root != h.MAC || v.Version == 0 || v.CellsCreated < 0 || v.CellsCreated > len(h.PageDigests) || v.NextCell < 0 || v.NextCell > v.CellsCreated || v.Committed > h.Count || v.Excluded > h.Count-v.Committed || len(v.MAC) != 64 || subtle.ConstantTimeCompare([]byte(v.MAC), []byte(t.s.coverageStateMAC(v))) != 1 {
 		return v, ErrIntegrity
 	}
+	for index := 0; index < 7*64; index++ {
+		allocated := v.Allocated[index/64]&(1<<uint(index%64)) != 0
+		if index >= len(h.PageDigests) && allocated || index < v.CellsCreated && !allocated {
+			return v, ErrIntegrity
+		}
+	}
 	return v, nil
 }
 func (t *Tx) custodyCoverageCell(h *GroupCustodySeal, v groupCoverageState, index int) (groupCoverageCell, bool, error) {
@@ -134,18 +143,36 @@ func (t *Tx) custodyCoverageCell(h *GroupCustodySeal, v groupCoverageState, inde
 	if err != nil {
 		return cell, false, err
 	}
-	if index < 0 || index >= len(h.PageDigests) || index > v.CellsCreated {
+	if index < 0 || index >= len(h.PageDigests) {
 		return cell, found, ErrIntegrity
 	}
 	count := int(min(uint64(custodySealPageSize), h.Count-uint64(index*custodySealPageSize)))
 	if !found {
-		if index != v.CellsCreated {
+		if v.Allocated[index/64]&(1<<uint(index%64)) != 0 || index < v.CellsCreated {
 			return cell, false, fmt.Errorf("%w: allocated custody cell missing", ErrIntegrity)
 		}
 		return groupCoverageCell{Root: h.MAC, Index: index, Count: count, Version: 1, Unclaimed: fullCustodyBits(count), Assignments: map[string]coverageAssignment{}}, false, nil
 	}
+	if v.Allocated[index/64]&(1<<uint(index%64)) == 0 {
+		return cell, true, ErrIntegrity
+	}
 	if cell.Root != h.MAC || cell.Index != index || cell.Count != count || cell.Version == 0 || len(cell.MAC) != 64 || subtle.ConstantTimeCompare([]byte(cell.MAC), []byte(t.s.coverageCellMAC(cell))) != 1 {
 		return cell, true, ErrIntegrity
+	}
+	var notified custodyBits
+	if len(cell.Overdue) > cell.Count {
+		return cell, true, ErrIntegrity
+	}
+	for _, span := range cell.Overdue {
+		if span.At.IsZero() || span.Mask.count() == 0 || span.Mask.without(fullCustodyBits(count)).count() != 0 {
+			return cell, true, ErrIntegrity
+		}
+		for i := range notified {
+			if notified[i]&span.Mask[i] != 0 {
+				return cell, true, ErrIntegrity
+			}
+			notified[i] |= span.Mask[i]
+		}
 	}
 	seen := cell.Unclaimed
 	add := func(mask custodyBits) bool {
@@ -161,7 +188,10 @@ func (t *Tx) custodyCoverageCell(h *GroupCustodySeal, v groupCoverageState, inde
 		return cell, true, ErrIntegrity
 	}
 	for key, a := range cell.Assignments {
-		if key != a.Segment || !contract.ValidID("sg", key) || len(a.ClaimMAC) != 64 || a.Active.without(a.Grant).count() != 0 || !add(a.Active) || (a.CommittedAt == nil && (a.VersionID != "" || a.ManifestVersion != "")) || (a.CommittedAt != nil && (a.VersionID == "" || a.ManifestVersion == "")) {
+		if a.Cancelled && (a.Active.count() != 0 || a.CommittedAt != nil) {
+			return cell, true, ErrIntegrity
+		}
+		if key != a.Segment || !contract.ValidID("sg", key) || !shaRE.MatchString(a.ClaimMAC) || !shaRE.MatchString(a.History) || a.Grant.count() == 0 || a.Grant.without(fullCustodyBits(count)).count() != 0 || a.Active.without(a.Grant).count() != 0 || !add(a.Active) || (a.CommittedAt == nil && (a.VersionID != "" || a.ManifestVersion != "")) || (a.CommittedAt != nil && !validCustodyObjectProof(CustodyObjectProof{Segment: key, ObjectVersion: a.VersionID, ObjectSHA256: a.ObjectSHA256, ManifestVersion: a.ManifestVersion, ManifestSHA256: a.ManifestSHA256})) {
 			return cell, true, ErrIntegrity
 		}
 	}
@@ -301,7 +331,7 @@ func (t *Tx) ApplyCustodyClaim(p *PreparedCustodyClaim, authorize func(*Tx) erro
 		return err
 	}
 	if a, found := cell.Assignments[p.segment]; found {
-		if a.ClaimMAC == p.mac && a.Grant == p.selected {
+		if !a.Cancelled && a.ClaimMAC == p.mac && a.Grant == p.selected {
 			return nil
 		}
 		return catalog.ErrGroupChanged
@@ -317,12 +347,13 @@ func (t *Tx) ApplyCustodyClaim(p *PreparedCustodyClaim, authorize func(*Tx) erro
 	cell.Version++
 	cell.MAC = t.s.coverageCellMAC(cell)
 	if !existed {
-		v.CellsCreated++
+		v.Allocated[cell.Index/64] |= 1 << uint(cell.Index%64)
 	}
+	v.CellsCreated = max(v.CellsCreated, cell.Index+1)
 	if cell.Unclaimed.count() == 0 {
 		v.NextCell++
 	}
-	for v.NextCell < v.CellsCreated && v.NextCell != cell.Index {
+	for v.NextCell < len(h.PageDigests) && v.NextCell != cell.Index && v.Allocated[v.NextCell/64]&(1<<uint(v.NextCell%64)) != 0 {
 		next, _, err := t.custodyCoverageCell(h, v, v.NextCell)
 		if err != nil {
 			return err
@@ -332,6 +363,7 @@ func (t *Tx) ApplyCustodyClaim(p *PreparedCustodyClaim, authorize func(*Tx) erro
 		}
 		v.NextCell++
 	}
+	v.CellsCreated = max(v.CellsCreated, v.NextCell)
 	v.Version++
 	v.MAC = t.s.coverageStateMAC(v)
 	if err := t.putCoverageValue(h.Group, coverageCellKey(h.Group, cell.Index), cell); err != nil {

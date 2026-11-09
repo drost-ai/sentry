@@ -47,7 +47,15 @@ func (t *Tx) PublishNativeCustody(p *PreparedCustodyPublication, authorize func(
 					return ErrIntegrity
 				}
 				frameSeen[id] = true
-				changes = append(changes, contract.CustodyEventData{EvidenceID: id, CustodyRevision: contract.CustodyRevision{Revision: 2, State: contract.ArchiveCommitted, Transition: contract.CustodyCommitted, At: at, SegmentID: p.proof.Segment}})
+				revision, transition := 2, contract.CustodyCommitted
+				if m.OverdueAt != nil {
+					revision = 3
+					transition = contract.CustodyRecovered
+					if at.Before(*m.OverdueAt) {
+						return ErrIntegrity
+					}
+				}
+				changes = append(changes, contract.CustodyEventData{EvidenceID: id, CustodyRevision: contract.CustodyRevision{Revision: revision, State: contract.ArchiveCommitted, Transition: transition, At: at, SegmentID: p.proof.Segment}})
 			}
 			g, err := tx.EvidenceGroup(group)
 			if err != nil {
@@ -56,7 +64,12 @@ func (t *Tx) PublishNativeCustody(p *PreparedCustodyPublication, authorize func(
 			if g == nil || !g.SealedCustody() || g.Target != target || g.RawRetiredAt != nil || g.DerivedRetiredAt != nil {
 				return ErrIntegrity
 			}
-			key := group + "\x00" + target + "\x00" + contract.CustodyCommitted + "\x00" + p.proof.Segment + "\x00" + contract.ArchiveCommitted
+			for _, change := range changes {
+				if change.Transition != changes[0].Transition {
+					return ErrIntegrity
+				}
+			}
+			key := group + "\x00" + target + "\x00" + changes[0].Transition + "\x00" + p.proof.Segment + "\x00" + contract.ArchiveCommitted
 			data, err := json.Marshal(contract.SensorCustodyBatchData{Format: contract.FormatSensorCustodyBatch, GroupID: group, BatchKey: key, Changes: changes})
 			if err != nil {
 				return err

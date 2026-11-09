@@ -126,7 +126,7 @@ func (t *Tx) ResolveNativeCustody(id string) (*NativeCustody, bool, error) {
 		return nil, true, err
 	}
 	index := int((member.Ordinal - 1) / custodySealPageSize)
-	if index >= state.CellsCreated {
+	if index >= state.CellsCreated && state.Allocated[index/64]&(1<<uint(index%64)) == 0 {
 		return c, true, nil
 	}
 	cell, exists, err := t.custodyCoverageCell(h, state, index)
@@ -137,6 +137,11 @@ func (t *Tx) ResolveNativeCustody(id string) (*NativeCustody, bool, error) {
 		return nil, true, ErrIntegrity
 	}
 	offset := int((member.Ordinal - 1) % custodySealPageSize)
+	overdueAt, overdueSegment, overdue := cell.overdueAt(offset)
+	if overdue {
+		c.State = contract.ArchiveOverdue
+		c.History = append(c.History, contract.CustodyRevision{Revision: 2, State: contract.ArchiveOverdue, Transition: contract.CustodyOverdue, At: overdueAt, SegmentID: overdueSegment, Reason: "pending beyond the authenticated archive bound (not a loss claim)"})
+	}
 	if cell.Unclaimed.has(offset) {
 		return c, true, nil
 	}
@@ -151,7 +156,11 @@ func (t *Tx) ResolveNativeCustody(id string) (*NativeCustody, bool, error) {
 				c.VersionID = a.VersionID
 				at := *a.CommittedAt
 				c.CommittedAt = &at
-				c.History = append(c.History, contract.CustodyRevision{Revision: 2, State: contract.ArchiveCommitted, Transition: contract.CustodyCommitted, At: at, SegmentID: a.Segment})
+				transition := contract.CustodyCommitted
+				if overdue {
+					transition = contract.CustodyRecovered
+				}
+				c.History = append(c.History, contract.CustodyRevision{Revision: len(c.History) + 1, State: contract.ArchiveCommitted, Transition: transition, At: at, SegmentID: a.Segment})
 			}
 			return c, true, nil
 		}

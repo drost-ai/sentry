@@ -229,6 +229,9 @@ func pendingKey(c *Custody) string {
 // putCustody writes a custody row and keeps the pending index in step
 // with its state and queue time.
 func putCustody(tx *store.Tx, c *Custody) error {
+	if _, err := materializeNativeCustody(tx, c.EvidenceID); err != nil {
+		return err
+	}
 	var prior Custody
 	found, err := tx.Get(bucketCustody, c.EvidenceID, &prior)
 	if err != nil {
@@ -1212,6 +1215,9 @@ func (a *Archiver) conflict(lease work.Lease, seg *Segment, why string) error {
 		if cur.State == StateCommitted || cur.State == StateConflict {
 			return nil
 		}
+		if cur.MemberIndex == 2 {
+			return a.conflictNativeSegment(tx, lease, cur, why)
+		}
 		cur.State, cur.Conflict = StateConflict, why
 		if err := tx.Delete(bucketActive, cur.ID); err != nil {
 			return err
@@ -1537,6 +1543,20 @@ func appendRevision(tx *store.Tx, c *Custody, state, transition, segmentID, reas
 }
 
 func appendRevisionValue(tx *store.Tx, c *Custody, rev contract.CustodyRevision, emit bool) error {
+	if detached, err := materializeNativeCustody(tx, c.EvidenceID); err != nil {
+		return err
+	} else if detached {
+		current, err := GetCustody(tx, c.EvidenceID)
+		if err != nil {
+			return err
+		}
+		if current == nil {
+			return store.ErrIntegrity
+		}
+		c.LegacyCounted = current.LegacyCounted
+		c.PendingKey = current.PendingKey
+		c.Dispatch = current.Dispatch
+	}
 	state, transition := rev.State, rev.Transition
 	if exceptional(c.State) {
 		if err := tx.DeleteRelated(bucketExceptions, exceptionKey(c.Target, c.State, c.EvidenceID), bucketCustody, c.EvidenceID); err != nil {

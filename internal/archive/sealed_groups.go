@@ -10,6 +10,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/drost-ai/sentry/internal/catalog"
 	"github.com/drost-ai/sentry/internal/catalog/writerdiag"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/store"
@@ -17,6 +18,9 @@ import (
 )
 
 func (a *Archiver) sealNativeDue(ctx context.Context, lease work.Lease) error {
+	if err := a.sweepNativeOverdue(ctx, lease); err != nil {
+		return err
+	}
 	if err := a.summaryUpdate(func(tx *store.Tx) error {
 		if err := lease.Check(tx); err != nil {
 			return err
@@ -141,13 +145,19 @@ func (a *Archiver) publishNativeSegment(ctx context.Context, lease work.Lease, s
 	}
 	sum := sha256.Sum256(manifest)
 	proof := store.CustodyObjectProof{Segment: seg.ID, ObjectVersion: seg.VersionID, ObjectSHA256: hex.EncodeToString(raw), ManifestVersion: manifestVersion, ManifestSHA256: hex.EncodeToString(sum[:])}
+	if err := a.markNativeOverdue(ctx, lease, seg.NativeClaims); err != nil {
+		return err
+	}
 	prepared, err := a.st.PrepareCustodyPublication(ctx, proof, seg.NativeClaims)
 	if err != nil {
+		if errors.Is(err, catalog.ErrGroupChanged) {
+			return a.conflict(lease, seg, "native claim ownership changed before publication")
+		}
 		return err
 	}
 	members := prepared.Members()
 	if len(members) != len(seg.Entries) {
-		return store.ErrIntegrity
+		return a.conflict(lease, seg, "native member became a detached exception before publication")
 	}
 	byID := map[string]store.CustodyPublicationMember{}
 	for _, m := range members {
@@ -202,10 +212,14 @@ func (a *Archiver) publishNativeSegment(ctx context.Context, lease work.Lease, s
 			which := map[string]int{}
 			for _, id := range seg.Entries {
 				m := byID[id]
-				i, found := active[m.Group]
+				frameKey := m.Group
+				if m.OverdueAt != nil {
+					frameKey += "/recovered"
+				}
+				i, found := active[frameKey]
 				if !found || len(frames[i].ids) == contract.MaxSensorCustodyChanges {
 					i = len(frames)
-					active[m.Group] = i
+					active[frameKey] = i
 					frames = append(frames, frame{group: m.Group})
 				}
 				frames[i].ids = append(frames[i].ids, id)
@@ -275,4 +289,56 @@ func (a *Archiver) publishNativeSegment(ctx context.Context, lease work.Lease, s
 		a.cfg.Trace(*trace)
 	}
 	return err
+}
+
+func (a *Archiver) markNativeOverdue(ctx context.Context, lease work.Lease, refs []store.CustodyClaimReference) error {
+	for _, ref := range refs {
+		plan, err := a.st.PrepareCustodyOverdue(ctx, ref.Group, ref.Cell)
+		if err != nil {
+			return err
+		}
+		if plan == nil {
+			continue
+		}
+		if err := a.summaryUpdate(func(tx *store.Tx) error { return tx.ApplyCustodyOverdue(plan, lease.Check) }); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *Archiver) sweepNativeOverdue(ctx context.Context, lease work.Lease) error {
+	due, err := a.st.DueNativeOverdue(ctx, 8)
+	if err != nil {
+		return err
+	}
+	for _, item := range due {
+		var pages int
+		if err := a.st.View(func(tx *store.Tx) error {
+			h, err := tx.GroupCustodySeal(item.Group)
+			if err != nil {
+				return err
+			}
+			pages = len(h.PageDigests)
+			return nil
+		}); err != nil {
+			return err
+		}
+		end := min(item.NextCell+4, pages)
+		for index := item.NextCell; index < end; index++ {
+			plan, err := a.st.PrepareCustodyOverdue(ctx, item.Group, index)
+			if err != nil {
+				return err
+			}
+			if plan != nil {
+				if err := a.summaryUpdate(func(tx *store.Tx) error { return tx.ApplyCustodyOverdue(plan, lease.Check) }); err != nil {
+					return err
+				}
+			}
+		}
+		if err := a.summaryUpdate(func(tx *store.Tx) error { return tx.AdvanceNativeOverdue(item, end, lease.Check) }); err != nil {
+			return err
+		}
+	}
+	return nil
 }

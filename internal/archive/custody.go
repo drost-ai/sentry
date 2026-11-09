@@ -162,6 +162,9 @@ func (a *Archiver) Reconcile(ctx context.Context, lease work.Lease, it work.Item
 
 // requeue makes a record pending again and queues it for archival.
 func (a *Archiver) requeue(tx *store.Tx, c *Custody, transition, reason string) error {
+	if err := reloadMaterializedCustody(tx, c); err != nil {
+		return err
+	}
 	now := a.st.Now()
 	c.SegmentID, c.VersionID, c.CommittedAt, c.QueuedAt = "", "", nil, now
 	if c.Dispatch != "" {
@@ -179,6 +182,9 @@ func (a *Archiver) requeue(tx *store.Tx, c *Custody, transition, reason string) 
 
 // lost records a confirmed loss and stops archiving the record.
 func (a *Archiver) lost(tx *store.Tx, c *Custody, reason string) error {
+	if err := reloadMaterializedCustody(tx, c); err != nil {
+		return err
+	}
 	if err := AppendRevision(tx, c, contract.ArchiveLost, contract.CustodyLost, c.SegmentID, reason); err != nil {
 		return err
 	}

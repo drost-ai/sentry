@@ -292,7 +292,17 @@ func (t *Tx) activateCustodySeal(p *preparedGroupCustodySeal) error {
 	if err := t.Delete(nativeCustodySealQueue, p.head.Group); err != nil {
 		return err
 	}
-	return t.PutRaw(nativeCustodyReadyQueue, p.head.Group, []byte("1"))
+	if err := t.PutRaw(nativeCustodyReadyQueue, p.head.Group, []byte("1")); err != nil {
+		return err
+	}
+	group, err := t.EvidenceGroup(p.head.Group)
+	if err != nil {
+		return err
+	}
+	if group == nil {
+		return ErrIntegrity
+	}
+	return t.scheduleNativeOverdue(group)
 }
 
 // SealGroupCustody stages bounded pages, then atomically publishes a small root.
