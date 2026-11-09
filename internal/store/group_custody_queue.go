@@ -10,6 +10,12 @@ const nativeCustodySealQueue = "native_custody_seal_queue"
 const nativeCustodyReadyQueue = "native_custody_ready_queue"
 
 func (s *Store) NativeCustodyQueueGroups(ctx context.Context, sealing bool, limit int) ([]EvidenceGroup, error) {
+	return s.NativeCustodyQueueGroupsAfter(ctx, sealing, "", limit)
+}
+
+// After is a bounded discovery cursor only. Claim/retirement authority never
+// derives from queue position or from absence in this page.
+func (s *Store) NativeCustodyQueueGroupsAfter(ctx context.Context, sealing bool, after string, limit int) ([]EvidenceGroup, error) {
 	if limit < 1 || limit > 256 {
 		return nil, ErrIntegrity
 	}
@@ -19,7 +25,7 @@ func (s *Store) NativeCustodyQueueGroups(ctx context.Context, sealing bool, limi
 	}
 	var groups []EvidenceGroup
 	err := s.custodyView(ctx, func(tx *Tx) error {
-		return tx.ForEach(bucket, "", "", func(id string, value []byte) error {
+		return tx.ForEach(bucket, "", after, func(id string, value []byte) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}

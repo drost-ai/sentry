@@ -17,9 +17,15 @@ import (
 	"github.com/drost-ai/sentry/internal/work"
 )
 
+const nativeReadyCursor = "native_ready_discovery_cursor"
+
 func (a *Archiver) sealNativeDue(ctx context.Context, lease work.Lease) error {
+	var failures error
 	if err := a.sweepNativeOverdue(ctx, lease); err != nil {
-		return err
+		if ctx.Err() != nil || errors.Is(err, work.ErrLeaseLost) {
+			return err
+		}
+		failures = errors.Join(failures, err)
 	}
 	sealing, err := a.st.HasEvidenceGroupsToSeal(ctx)
 	if err != nil {
@@ -41,7 +47,6 @@ func (a *Archiver) sealNativeDue(ctx context.Context, lease work.Lease) error {
 	if err != nil {
 		return err
 	}
-	var failures error
 	for offset := 0; offset < len(groups); offset += 8 {
 		var ids []string
 		for _, g := range groups[offset:min(offset+8, len(groups))] {
@@ -60,21 +65,35 @@ func (a *Archiver) sealNativeDue(ctx context.Context, lease work.Lease) error {
 			}
 		}
 	}
+	var initial string
+	if err := a.st.View(func(tx *store.Tx) error { _, err := tx.Get(bucketMeta, nativeReadyCursor, &initial); return err }); err != nil {
+		return errors.Join(failures, err)
+	}
+	after := initial
+	progressed := false
+	skipped := map[string]bool{}
 	for page := 0; page < 4; page++ {
-		groups, err := a.st.NativeCustodyQueueGroups(ctx, false, 64)
+		groups, err := a.st.NativeCustodyQueueGroupsAfter(ctx, false, after, 64)
 		if err != nil {
 			return errors.Join(failures, err)
 		}
 		if len(groups) == 0 {
+			if after != "" {
+				after = ""
+				continue
+			}
 			break
 		}
 		id := contract.NewID("sg")
-		seg := Segment{ID: id, Target: groups[0].Target, Class: groups[0].Identity.ArchiveClass, State: StateBuilding, ObjectKey: "seg/" + id + ".dsa", ManifestKey: "manifests/" + id + ".json", CreatedAt: a.st.Now(), MemberIndex: 2}
+		seg := Segment{ID: id, State: StateBuilding, ObjectKey: "seg/" + id + ".dsa", ManifestKey: "manifests/" + id + ".json", CreatedAt: a.st.Now(), MemberIndex: 2}
 		var claims []*store.PreparedCustodyClaim
 		var first time.Time
 		var size int64
 		for _, g := range groups {
-			if g.Target != seg.Target || g.Identity.ArchiveClass != seg.Class {
+			if skipped[g.ID] {
+				continue
+			}
+			if seg.Target != "" && (g.Target != seg.Target || g.Identity.ArchiveClass != seg.Class) {
 				continue
 			}
 			remaining := min(a.cfg.SegmentMaxRecords, 256) - len(seg.Entries)
@@ -83,10 +102,20 @@ func (a *Archiver) sealNativeDue(ctx context.Context, lease work.Lease) error {
 			}
 			claim, err := a.st.PrepareCustodyClaim(ctx, g.ID, id, min(256, remaining))
 			if err != nil {
-				return errors.Join(failures, err)
+				if ctx.Err() != nil || errors.Is(err, work.ErrLeaseLost) {
+					return err
+				}
+				failures = errors.Join(failures, err)
+				skipped[g.ID] = true
+				continue
 			}
 			if claim == nil {
+				skipped[g.ID] = true
 				continue
+			}
+			if seg.Target == "" {
+				seg.Target = g.Target
+				seg.Class = g.Identity.ArchiveClass
 			}
 			members := claim.Members()
 			count := 0
@@ -117,11 +146,17 @@ func (a *Archiver) sealNativeDue(ctx context.Context, lease work.Lease) error {
 			}
 		}
 		if len(claims) == 0 {
-			break
+			after = groups[len(groups)-1].ID
+			continue
 		}
 		if len(seg.Entries) < min(a.cfg.SegmentMaxRecords, 256) && size < a.cfg.SegmentMaxBytes && a.st.Now().Before(first.Add(a.cfg.SegmentMaxAge)) {
-			break
+			for _, p := range claims {
+				skipped[p.Group()] = true
+			}
+			after = claims[len(claims)-1].Group()
+			continue
 		}
+		after = ""
 		seg.NativeMembers = uint64(len(seg.Entries))
 		seg.Bytes = size
 		seg.MemberMAC = memberMAC(a.st, &seg)
@@ -145,7 +180,24 @@ func (a *Archiver) sealNativeDue(ctx context.Context, lease work.Lease) error {
 		if err != nil {
 			return errors.Join(failures, err)
 		}
+		progressed = true
 		if err := a.advance(ctx, lease, id); err != nil {
+			return errors.Join(failures, err)
+		}
+	}
+	// Keep the ordinary packing order when work progressed. If the entire
+	// bounded scan was blocked, rotate its advisory cursor across calls so a
+	// prefix of damaged/young groups cannot permanently hide later scopes.
+	if progressed {
+		after = ""
+	}
+	if after != initial {
+		if err := a.summaryUpdate(func(tx *store.Tx) error {
+			if err := lease.Check(tx); err != nil {
+				return err
+			}
+			return tx.Put(bucketMeta, nativeReadyCursor, after)
+		}); err != nil {
 			return errors.Join(failures, err)
 		}
 	}
