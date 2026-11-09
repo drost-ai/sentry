@@ -47,15 +47,35 @@ const (
 
 // SyncBuffer is a goroutine-safe log sink.
 type SyncBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	mirror    io.Writer
+	mirrorErr error
 }
 
 func (b *SyncBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.buf.Write(p)
+	n, err := b.buf.Write(p)
+	if err == nil && b.mirror != nil {
+		written, writeErr := b.mirror.Write(p)
+		if writeErr == nil && written != len(p) {
+			writeErr = io.ErrShortWrite
+		}
+		if writeErr != nil {
+			if b.mirrorErr == nil {
+				b.mirrorErr = writeErr
+			}
+			return n, writeErr
+		}
+	}
+	return n, err
 }
+
+// SetMirror preserves live metadata logs independently of test teardown. The
+// buffer still retains its usual contents; errors remain sticky for the guard.
+func (b *SyncBuffer) SetMirror(w io.Writer) { b.mu.Lock(); defer b.mu.Unlock(); b.mirror = w }
+func (b *SyncBuffer) MirrorError() error    { b.mu.Lock(); defer b.mu.Unlock(); return b.mirrorErr }
 
 // String returns everything written.
 func (b *SyncBuffer) String() string {

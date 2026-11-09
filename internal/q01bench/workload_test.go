@@ -352,11 +352,30 @@ func newBench(t *testing.T, out string, cfg config) *bench {
 		opts.IngestPriority = benchmarkIngestPriority == "1"
 	}
 	env := testenv.Start(t, opts)
+	for name, sink := range map[string]*testenv.SyncBuffer{"platform-live.jsonl": env.PlatformLogs, "gateway-live.jsonl": env.GatewayLogs} {
+		file, err := os.OpenFile(filepath.Join(out, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sink.SetMirror(file)
+		t.Cleanup(func() {
+			sink.SetMirror(nil)
+			if err := file.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+	}
 	b := &bench{retirementSpans: spanRecorder, rawStages: rawStages, t: t, out: out, env: env, cfg: cfg, acks: acks, profile: os.Getenv("SENTRY_Q01_PROFILE") != "0", diag: diag,
 		schema:  "sentry_" + strings.ReplaceAll(testenv.Installation, "-", "_"),
 		gcfg:    genConfig{PlatformURL: env.PlatformURL(), GatewayURL: env.GatewayURL(), Installation: env.Store().Installation(), Target: testenv.Target, History: cfg.Metadata},
 		obsByID: map[string]completion{}, seenID: map[string]int{}, httpByReq: map[string]completion{}}
 	b.enableSQLProfile()
+	t.Cleanup(func() {
+		if t.Failed() {
+			write(t, filepath.Join(out, "failed-native-custody.json"), b.nativeAbortSnapshot())
+			write(t, filepath.Join(out, "failed-generator-stats.json"), b.stats())
+		}
+	})
 	ctx := context.Background()
 	admin := env.AdminClient()
 	for i := 0; i < producers; i++ {
@@ -546,6 +565,12 @@ func (b *bench) stats() genStats {
 // its data directory) and temporary files. A check that cannot read its
 // input is itself a stop.
 func (b *bench) guard() string {
+	if err := b.env.PlatformLogs.MirrorError(); err != nil {
+		return "platform log capture: " + err.Error()
+	}
+	if err := b.env.GatewayLogs.MirrorError(); err != nil {
+		return "gateway log capture: " + err.Error()
+	}
 	if b.retirementSpans != nil {
 		if err := b.retirementSpans.err(); err != nil {
 			return "retirement span evidence: " + err.Error()
@@ -730,7 +755,15 @@ func (b *bench) groupLifecycle() map[string]uint64 {
 			}
 			out["groups"]++
 			out["members"] += g.Count
-			out["pending_custody_members"] += g.PendingCustody
+			pending := g.PendingCustody
+			if g.SealedCustody() {
+				var err error
+				pending, err = tx.NativeGroupPending(&g)
+				if err != nil {
+					return err
+				}
+			}
+			out["pending_custody_members"] += pending
 			state := "raw_ready"
 			switch {
 			case g.RawRetiredAt != nil:
@@ -739,7 +772,7 @@ func (b *bench) groupLifecycle() map[string]uint64 {
 				state = "membership_open"
 			case now.Before(g.SealedAt.Add(time.Duration(c.RawSeconds) * time.Second)):
 				state = "raw_period"
-			case g.PendingCustody > 0:
+			case pending > 0:
 				state = "raw_pending_custody"
 			case floor < g.JournalThrough:
 				state = "raw_consumer"
@@ -846,6 +879,8 @@ func (b *bench) run(cs caseSpec) {
 			res["operator"] = operator.result()
 		}
 		b.stopLoad(b.cfg.Phases.Drain)
+		res["producer_history"] = b.stats()
+		write(t, filepath.Join(dir, "native-custody-at-abort.json"), b.nativeAbortSnapshot())
 		res["guard"], res["phase_starts"] = guard, ph
 		if a := b.env.Platform.Archive; a != nil {
 			res["archive_native_frames_final"] = a.Archiver.NativeFramePublicationInfo()
