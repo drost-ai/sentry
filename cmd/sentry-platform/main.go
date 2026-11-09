@@ -26,6 +26,7 @@ func main() {
 		{Name: "serve", Summary: "run the platform API and background services", Run: serve},
 		{Name: "check-config", Summary: "validate a platform configuration file", Run: checkConfig},
 		{Name: "recover-admin", Summary: "replace the admin credential (platform must be stopped)", Run: recoverAdmin},
+		{Name: "inspect-catalog", Summary: "inspect PostgreSQL migration and ownership state without acquiring ownership or changing data", Run: inspectCatalog},
 		{Name: "migrate-catalog", Summary: "create or upgrade the PostgreSQL catalog schema as the schema owner", Run: migrateCatalog},
 		{Name: "migrate-plan", Summary: "plan a copy migration of a stopped bbolt platform into a separate PostgreSQL destination", Run: migratePlan},
 		{Name: "migrate-apply", Summary: "apply a migration plan (the source is never modified)", Run: migrateApply},
@@ -300,4 +301,25 @@ func archiveCopyRetry(args []string, stdout, _ io.Writer) error {
 		return err
 	}
 	return writeJSON(stdout, rep)
+}
+
+func inspectCatalog(args []string, stdout, _ io.Writer) error {
+	flags, path, _ := configFlag("inspect-catalog", args)
+	owner := flags.String("owner-dsn-file", "", "owner-only schema-owner connection file")
+	role := flags.String("runtime-role", "", "runtime role whose surviving sessions are reported")
+	if err := flags.Parse(args); err != nil {
+		return fmt.Errorf("%w: %v", cli.ErrUsage, err)
+	}
+	if *owner == "" || *role == "" {
+		return fmt.Errorf("%w: -owner-dsn-file and -runtime-role are required", cli.ErrUsage)
+	}
+	cfg, err := platform.LoadConfig(*path)
+	if err != nil {
+		return err
+	}
+	r, err := platform.InspectCatalog(cfg, *owner, *role)
+	if err != nil {
+		return err
+	}
+	return writeJSON(stdout, r)
 }

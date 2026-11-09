@@ -155,3 +155,18 @@ func MigrateCatalog(cfg *Config, ownerDSNFile, runtimeRole string) (pgcat.Migrat
 	defer cancel()
 	return pgcat.Migrate(ctx, pgcat.MigrateOptions{OwnerDSN: dsn, Schema: cfg.Catalog.PostgreSQL.Schema, RuntimeRole: runtimeRole, AllowInsecureLocal: cfg.Catalog.PostgreSQL.AllowInsecureLocal})
 }
+
+// InspectCatalog checks the owner's target without opening the runtime catalog
+// or modifying its ownership. It is safe while the old platform is serving.
+func InspectCatalog(cfg *Config, ownerDSNFile, runtimeRole string) (pgcat.Inspection, error) {
+	if cfg.Catalog == nil || cfg.Catalog.Backend != "postgresql" || cfg.Catalog.PostgreSQL == nil {
+		return pgcat.Inspection{}, errors.New("the configuration does not select a postgresql catalog")
+	}
+	dsn, err := ReadSecretFile(ownerDSNFile)
+	if err != nil {
+		return pgcat.Inspection{}, fmt.Errorf("owner dsn file: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return pgcat.Inspect(ctx, pgcat.MigrateOptions{OwnerDSN: dsn, Schema: cfg.Catalog.PostgreSQL.Schema, RuntimeRole: runtimeRole, AllowInsecureLocal: cfg.Catalog.PostgreSQL.AllowInsecureLocal})
+}
