@@ -1424,6 +1424,16 @@ func (b *bench) run(cs caseSpec) {
 			}
 		}
 	}
+	if cs.Load && b.cfg.OperatorProfile == "reference-v1" {
+		planned := w
+		planned.End = w.Start.Add(b.cfg.Phases.Measure)
+		schedule, err := assessOfferedSchedule(b.ledgers, b.cfg.Load, planned)
+		res["offered_schedule"] = schedule
+		if err != nil {
+			res["offered_schedule_error"] = err.Error()
+			t.Errorf("offered workload is incomplete: %v", err)
+		}
+	}
 	res["group_key_routing"] = b.env.Store().GroupKeyRoutingStatistics()
 	res["group_summary_encode_attempts_total"] = b.env.Store().GroupSummaryEncodes()
 	write(t, filepath.Join(dir, "summary.json"), res)

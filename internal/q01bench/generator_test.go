@@ -75,6 +75,8 @@ type genStats struct {
 // sequences the platform did not commit; an HTTP request ("h") names its
 // send and response times, status and the gateway's request ID.
 type ledgerLine struct {
+	Due   int64    `json:"due,omitempty"`
+	Base  int      `json:"base_n,omitempty"`
 	K     string   `json:"k"`
 	P     int      `json:"p,omitempty"`
 	Q     uint64   `json:"q,omitempty"`
@@ -257,7 +259,8 @@ func TestQ01Generator(t *testing.T) {
 // drained.
 func (g *gen) run(stop <-chan struct{}) <-chan struct{} {
 	var wg sync.WaitGroup
-	per := g.cfg.Load.SensorPerSecond / producers * int(batchInterval) / int(time.Second)
+	scheduleStart := time.Now()
+	g.led.add(ledgerLine{K: "schedule", O: scheduleStart.UnixNano(), N: g.cfg.Load.SensorPerSecond, S: g.cfg.Load.HTTPPerSecond})
 	g.halt = make(chan struct{})
 	if g.fatalMessage() != "" {
 		g.haltOnce.Do(func() { close(g.halt) })
@@ -310,7 +313,7 @@ func (g *gen) run(stop <-chan struct{}) <-chan struct{} {
 		}
 	}()
 	for p := range producers {
-		if per <= 0 && g.outboxes[p] == nil {
+		if g.cfg.Load.SensorPerSecond <= 0 && g.outboxes[p] == nil {
 			continue
 		}
 		if g.outboxes[p] == nil {
@@ -318,9 +321,9 @@ func (g *gen) run(stop <-chan struct{}) <-chan struct{} {
 			break
 		}
 		captureDone := make(chan struct{})
-		if per > 0 {
+		if g.cfg.Load.SensorPerSecond > 0 {
 			wg.Add(1)
-			go func(p int) { defer wg.Done(); defer close(captureDone); g.captureDurable(p, per, stop) }(p)
+			go func(p int) { defer wg.Done(); defer close(captureDone); g.captureDurable(p, scheduleStart, stop) }(p)
 		} else {
 			// Recovery still delivers captured work when new offering is off.
 			close(captureDone)
@@ -332,21 +335,20 @@ func (g *gen) run(stop <-chan struct{}) <-chan struct{} {
 		wg.Add(1)
 		go func() { // HTTP through the gateway
 			defer wg.Done()
-			tick := time.NewTicker(time.Second / time.Duration(rate))
-			defer tick.Stop()
 			var inflight sync.WaitGroup
 			defer inflight.Wait()
 			for i := 0; ; i++ {
-				select {
-				case <-stop:
+				due := scheduleStart.Add(time.Duration(i+1) * time.Second / time.Duration(rate))
+				_, ready, err := awaitOffer(stop, due)
+				if err != nil {
+					g.fail(err)
 					return
-				case <-tick.C:
-					inflight.Add(1)
-					go func(i int) {
-						defer inflight.Done()
-						g.request(i, g.cfg.Load.HTTPBytes)
-					}(i)
 				}
+				if !ready {
+					return
+				}
+				inflight.Add(1)
+				go func(i int, due time.Time) { defer inflight.Done(); g.requestScheduled(i, g.cfg.Load.HTTPBytes, due) }(i, due)
 			}
 		}()
 	}
@@ -380,7 +382,8 @@ func (g *gen) burst(n int) {
 }
 
 // request sends one HTTP request in the configured mode and ledgers it.
-func (g *gen) request(i, size int) {
+func (g *gen) request(i, size int) { g.requestScheduled(i, size, time.Time{}) }
+func (g *gen) requestScheduled(i, size int, due time.Time) {
 	body := bytes.Repeat([]byte("q"), size)
 	var req *http.Request
 	var err error
@@ -400,6 +403,9 @@ func (g *gen) request(i, size int) {
 		req, err = http.NewRequest("POST", g.cfg.GatewayURL+"/api/exchange?n="+strconv.Itoa(i), bytes.NewReader(body))
 	}
 	line := ledgerLine{K: "h", T: time.Now().UnixNano()}
+	if !due.IsZero() {
+		line.Due = due.UnixNano()
+	}
 	if err == nil {
 		if g.requestCtx != nil {
 			req = req.WithContext(g.requestCtx)

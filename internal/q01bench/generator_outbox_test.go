@@ -157,23 +157,31 @@ func (g *gen) sampleOutbox(p int) {
 	}
 }
 
-func (g *gen) captureDurable(p, per int, stop <-chan struct{}) {
+func (g *gen) captureDurable(p int, start time.Time, stop <-chan struct{}) {
 	sp := g.outboxes[p]
-	tick := time.NewTicker(batchInterval)
-	defer tick.Stop()
-	last := time.Now()
+	last := start
 	for n := 0; ; n++ {
-		select {
-		case <-stop:
+		due := start.Add(time.Duration(n+1) * batchInterval)
+		now, ready, err := awaitOffer(stop, due)
+		if err != nil {
+			g.fail(err)
 			return
-		case now := <-tick.C:
+		}
+		if !ready {
+			return
+		}
+		per := sensorBaseQuota(g.cfg.Load.SensorPerSecond, p, uint64(n))
+		{
 			probe := now.Sub(last) >= escalateEvery*producers
 			if probe {
 				last = now
 			}
 			before := g.seq[p].Load()
 			recs := g.batch(p, per, now, probe, n%int(10*time.Second/batchInterval) == 0)
-			line := ledgerLine{K: "seal", P: p, Q: recs[0].Identity.Sequence, N: len(recs), O: now.UnixNano()}
+			if len(recs) == 0 {
+				continue
+			}
+			line := ledgerLine{Due: due.UnixNano(), Base: per, K: "seal", P: p, Q: recs[0].Identity.Sequence, N: len(recs), O: now.UnixNano()}
 			if probe {
 				line.Probe = recs[per].Identity.Sequence
 			}
@@ -183,7 +191,7 @@ func (g *gen) captureDurable(p, per int, stop <-chan struct{}) {
 			}
 			cursor := make([]byte, 8)
 			binary.BigEndian.PutUint64(cursor, g.seq[p].Load())
-			_, err := sp.Commit(pointers, map[string][]byte{generatorCursor: cursor})
+			_, err = sp.Commit(pointers, map[string][]byte{generatorCursor: cursor})
 			if err != nil {
 				// Overflow is a failed offered workload, never a fabricated gap or
 				// a silently lowered capture rate. Existing pending bytes survive.

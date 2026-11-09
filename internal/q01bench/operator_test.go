@@ -435,6 +435,9 @@ func (op *operatorRun) start(start time.Time, duration time.Duration, base strin
 	}()
 }
 func (op *operatorRun) record(e operatorEntry) {
+	if e.Error == "" && !e.Due.IsZero() && (e.Started.Before(e.Due) || e.Finished.Before(e.Started) || e.Finished.After(e.Due.Add(2*time.Second))) {
+		e.Error = "operator response did not complete within its scheduled two-second budget"
+	}
 	op.mu.Lock()
 	defer op.mu.Unlock()
 	if e.Error != "" && op.failure == nil {
