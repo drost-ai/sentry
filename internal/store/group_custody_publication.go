@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"fmt"
 	"math"
 	"time"
 	"unicode/utf8"
@@ -52,11 +53,12 @@ type CustodyPublicationMember struct {
 	Member CustodyMember
 }
 type PreparedCustodyPublication struct {
-	proof   CustodyObjectProof
-	history string
-	cells   []preparedCustodyCellPublication
-	members []CustodyPublicationMember
-	mac     string
+	proof    CustodyObjectProof
+	history  string
+	cells    []preparedCustodyCellPublication
+	members  []CustodyPublicationMember
+	mac      string
+	deadline time.Time
 }
 
 func (p *PreparedCustodyPublication) Members() []CustodyPublicationMember {
@@ -73,11 +75,12 @@ func (p *PreparedCustodyPublication) Proof() CustodyObjectProof {
 }
 func (s *Store) publicationMAC(p *PreparedCustodyPublication) string {
 	raw, _ := json.Marshal(struct {
-		Proof   CustodyObjectProof
-		History string
-		Cells   []preparedCustodyCellPublication
-		Members []CustodyPublicationMember
-	}{p.proof, p.history, p.cells, p.members})
+		Proof    CustodyObjectProof
+		History  string
+		Cells    []preparedCustodyCellPublication
+		Members  []CustodyPublicationMember
+		Deadline time.Time
+	}{p.proof, p.history, p.cells, p.members, p.deadline})
 	return s.MAC([]byte("custody-prepared-publication/v1"), raw)
 }
 func validCustodyObjectProof(p CustodyObjectProof) bool {
@@ -125,6 +128,9 @@ func (s *Store) PrepareCustodyPublication(ctx context.Context, proof CustodyObje
 			if !found || ref.ClaimMAC != assignment.ClaimMAC || ref.History != assignment.History {
 				return catalog.ErrGroupChanged
 			}
+			if assignment.CommittedAt == nil && assignment.History != p.history {
+				return catalog.ErrGroupChanged
+			}
 			if assignment.CommittedAt != nil && (assignment.VersionID != proof.ObjectVersion || assignment.ManifestVersion != proof.ManifestVersion || assignment.ObjectSHA256 != proof.ObjectSHA256 || assignment.ManifestSHA256 != proof.ManifestSHA256) {
 				return catalog.ErrGroupChanged
 			}
@@ -134,8 +140,22 @@ func (s *Store) PrepareCustodyPublication(ctx context.Context, proof CustodyObje
 			if err != nil {
 				return err
 			}
+			group, err := t.EvidenceGroup(ref.Group)
+			if err != nil {
+				return err
+			}
+			if group == nil {
+				return ErrIntegrity
+			}
 			for i, m := range members {
 				if assignment.Active.has(i) {
+					due := m.QueuedAt.Add(group.CustodyOverdueAfter())
+					if assignment.CommittedAt == nil && (p.deadline.IsZero() || due.Before(p.deadline)) {
+						p.deadline = due
+					}
+					if assignment.CommittedAt == nil && !s.clock().Before(m.QueuedAt.Add(group.CustodyOverdueAfter())) {
+						return fmt.Errorf("%w: native overdue transition is not yet installed", ErrIntegrity)
+					}
 					if seenMembers[m.EvidenceID] {
 						return ErrIntegrity
 					}
@@ -206,6 +226,9 @@ func (t *Tx) checkCustodyPublication(p *PreparedCustodyPublication) ([]checkedCu
 	}
 	if complete != 0 && complete != len(out) {
 		return nil, false, ErrIntegrity
+	}
+	if complete != len(out) && !p.deadline.IsZero() && !t.s.clock().Before(p.deadline) {
+		return nil, false, fmt.Errorf("%w: native overdue transition is not yet installed", ErrIntegrity)
 	}
 	return out, complete == len(out), nil
 }

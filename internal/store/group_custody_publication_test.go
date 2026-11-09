@@ -156,7 +156,22 @@ func TestCustodyClaimReferencesFenceOriginAndPreserveImportedClaimHistory(t *tes
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := one.PrepareCustodyPublication(context.Background(), p.proof, []CustodyClaimReference{ref}); err != nil {
-		t.Fatal("retained claim origin confused with new preparation history", err)
+	if _, err := one.PrepareCustodyPublication(context.Background(), p.proof, []CustodyClaimReference{ref}); !errors.Is(err, catalog.ErrGroupChanged) {
+		t.Fatal("uncommitted old-history claim requires explicit recovery", err)
+	}
+}
+
+func TestNativePublicationCannotCrossUnimplementedOverdueBoundary(t *testing.T) {
+	s, _, claim, p := custodyPublicationFixture(t)
+	at := s.Now().Add(11 * time.Minute)
+	s.clock = func() time.Time { return at }
+	if _, err := s.PrepareCustodyPublication(context.Background(), p.proof, []CustodyClaimReference{claim.Reference()}); !errors.Is(err, ErrIntegrity) {
+		t.Fatal("late fresh publication skipped overdue transition", err)
+	}
+	called := false
+	if err := s.Update(func(tx *Tx) error {
+		return tx.ApplyCustodyPublication(p, func(*Tx, CustodyObjectProof) error { return nil }, func(*Tx, time.Time) error { called = true; return nil })
+	}); !errors.Is(err, ErrIntegrity) || called {
+		t.Fatal("prepared publication crossed missing history boundary", err, called)
 	}
 }

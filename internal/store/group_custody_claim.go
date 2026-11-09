@@ -322,10 +322,26 @@ func (t *Tx) ApplyCustodyClaim(p *PreparedCustodyClaim, authorize func(*Tx) erro
 	if cell.Unclaimed.count() == 0 {
 		v.NextCell++
 	}
+	for v.NextCell < v.CellsCreated && v.NextCell != cell.Index {
+		next, _, err := t.custodyCoverageCell(h, v, v.NextCell)
+		if err != nil {
+			return err
+		}
+		if next.Unclaimed.count() != 0 {
+			break
+		}
+		v.NextCell++
+	}
 	v.Version++
 	v.MAC = t.s.coverageStateMAC(v)
 	if err := t.putCoverageValue(h.Group, coverageCellKey(h.Group, cell.Index), cell); err != nil {
 		return err
 	}
-	return t.putCoverageValue(h.Group, coverageStateKey(h.Group), v)
+	if err := t.putCoverageValue(h.Group, coverageStateKey(h.Group), v); err != nil {
+		return err
+	}
+	if v.NextCell == len(h.PageDigests) {
+		return t.Delete(nativeCustodyReadyQueue, h.Group)
+	}
+	return nil
 }
