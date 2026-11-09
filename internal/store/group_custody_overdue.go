@@ -234,12 +234,25 @@ type NativeOverdueWork struct {
 	Due      time.Time
 }
 
-func (t *Tx) scheduleNativeOverdue(g *EvidenceGroup) error {
-	due := g.LastPublishedAt.Add(g.CustodyOverdueAfter())
-	if g.LastPublishedAt.IsZero() {
-		due = g.OpenedAt.Add(g.CustodyOverdueAfter())
+func nativeGroupOverdueDue(g *EvidenceGroup) time.Time {
+	at := g.LastPublishedAt
+	if at.IsZero() {
+		at = g.OpenedAt
 	}
+	return at.Add(g.CustodyOverdueAfter())
+}
+func (t *Tx) scheduleNativeOverdue(g *EvidenceGroup) error {
+	due := nativeGroupOverdueDue(g)
 	return t.Put(nativeCustodyOverdueQueue, TimeKey(due)+"\x00"+g.ID, NativeOverdueWork{Group: g.ID, Due: due})
+}
+func (t *Tx) clearNativeCustodyWork(g *EvidenceGroup) error {
+	if err := t.Delete(nativeCustodySealQueue, g.ID); err != nil {
+		return err
+	}
+	if err := t.Delete(nativeCustodyReadyQueue, g.ID); err != nil {
+		return err
+	}
+	return t.Delete(nativeCustodyOverdueQueue, TimeKey(nativeGroupOverdueDue(g))+"\x00"+g.ID)
 }
 func (s *Store) DueNativeOverdue(ctx context.Context, limit int) ([]NativeOverdueWork, error) {
 	if limit < 1 || limit > 256 {

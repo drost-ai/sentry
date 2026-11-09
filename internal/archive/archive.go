@@ -1737,6 +1737,14 @@ func Overview(tx *store.Tx, now time.Time, limit int) (Stats, error) {
 	if err != nil && err != store.ErrStop {
 		return st, err
 	}
+	if tx.Store().UsesSealedCustody() {
+		pending, oldest, err := tx.NativeCustodyOverview(now)
+		if err != nil {
+			return st, err
+		}
+		st.Pending += int(pending)
+		st.OldestPending = max(st.OldestPending, oldest)
+	}
 	err = tx.ForEach(bucketSegments, "", "", func(_ string, raw []byte) error {
 		var s Segment
 		if err := json.Unmarshal(raw, &s); err != nil {

@@ -20,7 +20,7 @@ func TestIncompleteStructuralLifecycleCannotDeletePendingSealedEvidence(t *testi
 		if err != nil {
 			return err
 		}
-		if got.Raw != 0 || got.Derived != 0 || got.Deferred != "sealed_custody_lifecycle_unavailable" {
+		if got.Raw != 0 || got.Derived != 0 || got.Deferred != "pending_custody" {
 			t.Fatal("legacy counters authorized structural deletion", got)
 		}
 		return nil

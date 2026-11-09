@@ -69,7 +69,15 @@ func (s *Service) GroupHealth() *contract.ComponentHealth {
 			}
 			overdue++
 			oldest = max(oldest, age)
-			if g.RawRetiredAt == nil && g.PendingCustody > 0 {
+			pending := g.PendingCustody
+			if g.SealedCustody() {
+				var err error
+				pending, err = tx.NativeGroupPending(&g)
+				if err != nil {
+					return err
+				}
+			}
+			if g.RawRetiredAt == nil && pending > 0 {
 				custody++
 			}
 			if floor < g.JournalThrough {

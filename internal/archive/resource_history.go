@@ -25,6 +25,21 @@ func CompactDeletedSegment(tx *store.Tx, id string, at time.Time) error {
 	if seg.MetadataRetiredAt != nil {
 		return nil
 	}
+	if seg.MemberIndex == 2 {
+		gone, err := tx.GroupSegmentMetadataRetired(id)
+		if err != nil {
+			return err
+		}
+		refs, err := LegacyReferences(tx, id)
+		if err != nil {
+			return err
+		}
+		// A live derived member or detached historical/raw reference still
+		// needs this authenticated classification and origin grant.
+		if !gone || refs > 0 {
+			return nil
+		}
+	}
 	seg.MetadataRetiredAt = &at
 	seg.Entries = nil
 	seg.Skipped = nil
@@ -38,6 +53,23 @@ func CompactDeletedSegment(tx *store.Tx, id string, at time.Time) error {
 }
 
 func DropDeletedSegmentMetadata(tx *store.Tx, id string) error {
+	seg, err := GetSegment(tx, id)
+	if err != nil {
+		return err
+	}
+	if seg != nil && seg.MemberIndex == 2 {
+		gone, err := tx.GroupSegmentMetadataRetired(id)
+		if err != nil {
+			return err
+		}
+		refs, err := LegacyReferences(tx, id)
+		if err != nil {
+			return err
+		}
+		if !gone || refs > 0 {
+			return store.ErrIntegrity
+		}
+	}
 	if tx.GetRaw(bucketActive, id) != nil {
 		return store.ErrIntegrity
 	}

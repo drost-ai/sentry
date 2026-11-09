@@ -268,6 +268,29 @@ func (t *Tx) GroupSegmentEligibility(seg string) (count uint64, ready bool, exce
 			return ErrIntegrity
 		}
 		count += ref.Count
+		if !ref.RawRetired {
+			g, err := t.EvidenceGroup(ref.Group)
+			if err != nil {
+				return err
+			}
+			if g != nil && g.SealedCustody() {
+				ready = ready && g.RawRetiredAt != nil
+				xs, err := t.groupExceptionsFor(g)
+				if err != nil {
+					return err
+				}
+				for _, x := range xs {
+					requiresRaw := false
+					for _, raw := range x.Owners {
+						requiresRaw = requiresRaw || raw
+					}
+					if requiresRaw {
+						exceptions = append(exceptions, x.EvidenceID)
+					}
+				}
+				return nil
+			}
+		}
 		ready = ready && ref.RawRetired
 		exceptions = append(exceptions, ref.Protected...)
 		return nil

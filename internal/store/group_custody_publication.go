@@ -330,6 +330,11 @@ func (t *Tx) applyCustodyPublication(p *PreparedCustodyPublication, authorize fu
 		if err := t.putCoverageValue(c.head.Group, coverageStateKey(c.head.Group), state); err != nil {
 			return err
 		}
+		if state.Committed+state.Excluded == c.head.Count {
+			if err := t.ScheduleEvidenceGroup(c.head.Group, t.s.clock()); err != nil {
+				return err
+			}
+		}
 	}
 	finished = true
 	return nil

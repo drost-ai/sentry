@@ -263,6 +263,11 @@ func (t *Tx) MaterializeNativeCustody(id string, writeCustody func(*Tx, NativeCu
 	if err := t.putCoverageValue(g.ID, coverageStateKey(g.ID), state); err != nil {
 		return false, err
 	}
+	if state.Committed+state.Excluded == h.Count {
+		if err := t.ScheduleEvidenceGroup(g.ID, t.s.clock()); err != nil {
+			return false, err
+		}
+	}
 	if state.NextCell == len(h.PageDigests) {
 		if err := t.Delete(nativeCustodyReadyQueue, g.ID); err != nil {
 			return false, err

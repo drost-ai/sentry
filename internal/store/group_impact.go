@@ -56,14 +56,22 @@ func (t *Tx) GroupRetentionImpact(target string, rawSeconds, derivedSeconds int6
 				}
 			}
 		}
+		pending := g.PendingCustody
+		if g.SealedCustody() {
+			var err error
+			pending, err = t.NativeGroupPending(&g)
+			if err != nil {
+				return err
+			}
+		}
 		consumerReady := t.protectedFloor() >= g.JournalThrough
 		rawReady := g.RawRetiredAt != nil
-		if !rawReady && !now.Before(g.SealedAt.Add(time.Duration(rawSeconds)*time.Second)) && g.PendingCustody == 0 && consumerReady {
+		if !rawReady && !now.Before(g.SealedAt.Add(time.Duration(rawSeconds)*time.Second)) && pending == 0 && consumerReady {
 			im.RawEligible += int(g.Count - rawProtected)
 			im.RawBytes += max(int64(0), g.EnvelopeBytes-rawProtectedBytes)
 			rawReady = true
 		}
-		im.ArchivePending += int(g.PendingCustody)
+		im.ArchivePending += int(pending)
 		if rawReady && consumerReady && !now.Before(g.SealedAt.Add(time.Duration(derivedSeconds)*time.Second)) {
 			for _, src := range g.Sources {
 				floor, err := t.ReplayFloor(src.Identity)

@@ -192,3 +192,119 @@ func TestNativePublicationRetriesAfterMemberBecomesSparseException(t *testing.T)
 		}
 	}
 }
+
+func TestNativeRawRetirementDetachesIndependentProtectionOwners(t *testing.T) {
+	var traces []archive.SegmentTrace
+	e := mixedCostEnv(t, &traces)
+	nativeReviewEnable(t, e, e.ar.Config().Class)
+	ids := nativeReviewAdmit(t, e, "demo-web", 0, 1, 3)
+	keep := ids[0]
+	e.advance(31 * time.Second)
+	lease := e.lease("native-protected-retirement")
+	for range 3 {
+		if err := e.ar.Step(ctx, lease); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var group string
+	var raw []byte
+	if err := e.st.Update(func(tx *store.Tx) error {
+		g, err := tx.EvidenceGroupFor(keep)
+		if err != nil {
+			return err
+		}
+		group = g.ID
+		raw, err = tx.RecordEnvelope(keep)
+		if err != nil {
+			return err
+		}
+		if err := tx.ProtectGroupEvidence(keep, "hold", "raw-owner", true); err != nil {
+			return err
+		}
+		return tx.ProtectGroupEvidence(keep, "citation", "metadata-owner", false)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.advance(70 * time.Second)
+	auth := func(*store.Tx) error { return nil }
+	for attempt := 0; attempt < 4; attempt++ {
+		if err := e.st.Update(func(tx *store.Tx) error { _, err := tx.RetireEvidenceGroup(group, auth); return err }); err != nil {
+			t.Fatal("protected native retirement", err)
+		}
+		if err := e.ar.Step(ctx, lease); err != nil {
+			t.Fatal("isolated copy", err)
+		}
+	}
+	if err := e.st.CollectEvidenceGroup(ctx, group, true, auth); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.View(func(tx *store.Tx) error {
+		g, err := tx.EvidenceGroup(group)
+		if err != nil {
+			return err
+		}
+		if g.RawRetiredAt == nil {
+			t.Fatal("raw group did not retire")
+		}
+		got, err := tx.RecordEnvelope(keep)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(got, raw) {
+			t.Fatal("held raw bytes lost")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.Update(func(tx *store.Tx) error {
+		if err := tx.ReleaseGroupEvidence(keep, "citation", "metadata-owner"); err != nil {
+			return err
+		}
+		needed, err := tx.GroupNeedsRaw(keep)
+		if err != nil {
+			return err
+		}
+		if !needed {
+			t.Fatal("metadata release removed independent raw owner")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	c := e.custody(keep)
+	if c == nil || c.State != contract.ArchiveCommitted || !c.Isolated {
+		t.Fatal("protected copy provenance lost", c)
+	}
+}
+
+func TestNativeProofCompactionWaitsForDerivedAndDetachedDependents(t *testing.T) {
+	var traces []archive.SegmentTrace
+	e := mixedCostEnv(t, &traces)
+	nativeReviewEnable(t, e, e.ar.Config().Class)
+	ids := nativeReviewAdmit(t, e, "demo-web", 0, 1, 3)
+	e.advance(31 * time.Second)
+	lease := e.lease("native-proof-lifetime")
+	for range 3 {
+		if err := e.ar.Step(ctx, lease); err != nil {
+			t.Fatal(err)
+		}
+	}
+	segment := e.custody(ids[0]).SegmentID
+	before := e.segment(segment)
+	if err := e.st.Update(func(tx *store.Tx) error { return archive.CompactDeletedSegment(tx, segment, e.now()) }); err != nil {
+		t.Fatal(err)
+	}
+	after := e.segment(segment)
+	if after.MetadataRetiredAt != nil || after.MemberMAC != before.MemberMAC || len(after.Entries) != len(before.Entries) {
+		t.Fatal("live native proof was compacted")
+	}
+	if err := e.st.Update(func(tx *store.Tx) error { return archive.DropDeletedSegmentMetadata(tx, segment) }); err == nil {
+		t.Fatal("direct caller dropped proof with live derived dependents")
+	}
+	for _, id := range ids {
+		if c := e.custody(id); c.State != contract.ArchiveCommitted {
+			t.Fatal("proof refusal changed custody")
+		}
+	}
+}

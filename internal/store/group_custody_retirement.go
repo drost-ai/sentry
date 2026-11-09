@@ -1,0 +1,163 @@
+package store
+
+import (
+	"encoding/json"
+	"time"
+
+	"github.com/drost-ai/sentry/internal/contract"
+)
+
+func (t *Tx) retireNativeCustodyGroup(g *EvidenceGroup, rawPeriod, derivedPeriod int64, authorize func(*Tx) error) (out GroupRetirement, err error) {
+	if g.SealedAt == nil {
+		out.Deferred = "membership_open"
+		return out, nil
+	}
+	var cfg GroupRetention
+	found, err := t.Get(evidenceGroupConfig, "current", &cfg)
+	if err != nil {
+		return out, err
+	}
+	if !found {
+		return out, ErrIntegrity
+	}
+	if err := cfg.Validate(); err != nil {
+		return out, err
+	}
+	cfg.RawSeconds = max(cfg.RawSeconds, rawPeriod)
+	cfg.DerivedSeconds = max(cfg.DerivedSeconds, derivedPeriod)
+	now := t.s.clock()
+	if g.RawRetiredAt == nil {
+		if now.Before(g.SealedAt.Add(time.Duration(cfg.RawSeconds) * time.Second)) {
+			out.Deferred = "raw_period"
+			return out, nil
+		}
+		h, err := t.GroupCustodySeal(g.ID)
+		if err != nil {
+			return out, err
+		}
+		state, err := t.custodyCoverage(h)
+		if err != nil {
+			return out, err
+		}
+		if state.Committed+state.Excluded != g.Count {
+			out.Deferred = "pending_custody"
+			return out, nil
+		}
+		if t.protectedFloor() < g.JournalThrough {
+			out.Deferred = "consumer"
+			return out, nil
+		}
+		exceptions, err := t.groupExceptionsFor(g)
+		if err != nil {
+			return out, err
+		}
+		for _, prepare := range t.s.groupRawPrepare {
+			ready, err := prepare(t, g, exceptions)
+			if err != nil {
+				return out, err
+			}
+			if !ready {
+				out.Deferred = "protected_archive_copy"
+				return out, nil
+			}
+		}
+		// Hooks may materialize protected records and alter their cell ownership.
+		// Re-read the complete authority before making raw bytes unavailable.
+		h, err = t.GroupCustodySeal(g.ID)
+		if err != nil {
+			return out, err
+		}
+		state, err = t.custodyCoverage(h)
+		if err != nil {
+			return out, err
+		}
+		if state.Committed+state.Excluded != g.Count {
+			return out, ErrIntegrity
+		}
+		for _, x := range exceptions {
+			if err := t.copyGroupException(g, x); err != nil {
+				return out, err
+			}
+		}
+		current, err := t.EvidenceGroup(g.ID)
+		if err != nil {
+			return out, err
+		}
+		if current == nil {
+			return out, ErrIntegrity
+		}
+		g = current
+		if err := authorize(t); err != nil {
+			return out, err
+		}
+		if err := t.RetireCatalogGroup(g.RawID()); err != nil {
+			return out, err
+		}
+		if err := t.clearNativeCustodyWork(g); err != nil {
+			return out, err
+		}
+		g.RawRetiredAt = &now
+		out.Raw = g.Count
+		// Only still-native base members expire here. Detached exceptions retain
+		// their own ordinary retention policy and independent payload reference.
+		t.expiredRaw += int(g.Count - state.Excluded)
+		for _, hook := range t.s.groupRawRetired {
+			if err := hook(t, g); err != nil {
+				return out, err
+			}
+		}
+	}
+	if g.DerivedRetiredAt == nil && !now.Before(g.SealedAt.Add(time.Duration(cfg.DerivedSeconds)*time.Second)) {
+		if t.protectedFloor() < g.JournalThrough {
+			out.Deferred = "consumer"
+		} else {
+			for _, source := range g.Sources {
+				floor, err := t.ReplayFloor(source.Identity)
+				if err != nil {
+					return out, err
+				}
+				if floor < source.Last {
+					out.Deferred = "unsettled_source"
+					if err := t.waitForGroupSettlement(g, source); err != nil {
+						return out, err
+					}
+				}
+			}
+			if out.Deferred == "" {
+				exceptions, err := t.groupExceptionsFor(g)
+				if err != nil {
+					return out, err
+				}
+				for _, x := range exceptions {
+					if err := t.copyGroupException(g, x); err != nil {
+						return out, err
+					}
+				}
+				if err := authorize(t); err != nil {
+					return out, err
+				}
+				if err := t.RetireCatalogGroup(g.DerivedID()); err != nil {
+					return out, err
+				}
+				if err := t.clearGroupSettlementWaiters(g); err != nil {
+					return out, err
+				}
+				g.DerivedRetiredAt = &now
+				out.Derived = g.Count
+				t.expiredDerived += int(g.Count - g.Exceptions)
+			}
+		}
+	}
+	if out.Raw > 0 || out.Derived > 0 {
+		data, _ := json.Marshal(map[string]any{"group_id": g.ID, "member_count": g.Count, "raw_retired": out.Raw > 0, "derived_retired": out.Derived > 0})
+		event, err := t.AppendEvent(contract.Event{Type: contract.EventSensorGroupRetired, Target: g.Target, Subject: contract.Subject{Kind: "evidence_group", ID: g.ID}, Data: data})
+		if err != nil {
+			return out, err
+		}
+		g.LastEvent = event.Sequence
+		if err := t.putEvidenceGroup(g); err != nil {
+			return out, err
+		}
+	}
+	return out, nil
+}

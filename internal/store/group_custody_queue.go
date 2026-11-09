@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"crypto/subtle"
+	"time"
 )
 
 const nativeCustodySealQueue = "native_custody_seal_queue"
@@ -85,4 +86,55 @@ func (t *Tx) RegisterNativeArchiveReference(group, segment string, count uint64)
 		return err
 	}
 	return t.putEvidenceGroup(g)
+}
+
+func (t *Tx) NativeGroupPending(g *EvidenceGroup) (uint64, error) {
+	if g == nil || !g.SealedCustody() {
+		return 0, ErrIntegrity
+	}
+	if g.DerivedRetiredAt != nil {
+		return 0, nil
+	}
+	var head GroupCustodySeal
+	found, err := t.sealGet(g.ID, "head/"+g.ID, &head)
+	if err != nil {
+		return 0, err
+	}
+	if !found {
+		return g.Count, nil
+	}
+	h, err := t.GroupCustodySeal(g.ID)
+	if err != nil {
+		return 0, err
+	}
+	state, err := t.custodyCoverage(h)
+	if err != nil {
+		return 0, err
+	}
+	return h.Count - state.Committed - state.Excluded, nil
+}
+
+// NativeCustodyOverview counts only native base members. Detached exceptions
+// are counted by the ordinary pending index. The opening observation is a
+// conservative age bound; exact per-member queued clocks remain on reads.
+func (t *Tx) NativeCustodyOverview(now time.Time) (pending uint64, oldest time.Duration, err error) {
+	err = t.ForEach(evidenceGroups, "", "", func(id string, _ []byte) error {
+		g, err := t.EvidenceGroup(id)
+		if err != nil {
+			return err
+		}
+		if g == nil || !g.SealedCustody() || g.DerivedRetiredAt != nil {
+			return nil
+		}
+		n, err := t.NativeGroupPending(g)
+		if err != nil {
+			return err
+		}
+		pending += n
+		if n > 0 {
+			oldest = max(oldest, max(time.Duration(0), now.Sub(g.OpenedAt)))
+		}
+		return nil
+	})
+	return
 }

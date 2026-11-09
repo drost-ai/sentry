@@ -22,6 +22,11 @@ type IsolatedCopySource struct {
 func (a *Archiver) prepareGroupExceptions(tx *store.Tx, g *store.EvidenceGroup, xs []store.GroupException) (bool, error) {
 	ready := true
 	for _, x := range xs {
+		if g.SealedCustody() {
+			if _, err := materializeNativeCustody(tx, x.EvidenceID); err != nil {
+				return false, err
+			}
+		}
 		raw := false
 		for _, v := range x.Owners {
 			raw = raw || v
