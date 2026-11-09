@@ -154,6 +154,9 @@ func (t *Tx) retireNativeCustodyGroup(g *EvidenceGroup, rawPeriod, derivedPeriod
 			return out, err
 		}
 		g.RawRetiredAt = &now
+		if err := t.putEvidenceGroup(g); err != nil {
+			return out, err
+		}
 		out.Raw = g.Count
 		// Only still-native base members expire here. Detached exceptions retain
 		// their own ordinary retention policy and independent payload reference.
@@ -185,6 +188,7 @@ func (t *Tx) retireNativeCustodyGroup(g *EvidenceGroup, rawPeriod, derivedPeriod
 				if err != nil {
 					return out, err
 				}
+				derivedOwners, _ := json.Marshal(exceptions)
 				for _, x := range exceptions {
 					if err := t.copyGroupException(g, x); err != nil {
 						return out, err
@@ -193,6 +197,50 @@ func (t *Tx) retireNativeCustodyGroup(g *EvidenceGroup, rawPeriod, derivedPeriod
 				if err := authorize(t); err != nil {
 					return out, err
 				}
+				final, err := t.EvidenceGroup(g.ID)
+				if err != nil {
+					return out, err
+				}
+				if final == nil {
+					return out, ErrIntegrity
+				}
+				owners, err := t.groupExceptionsFor(final)
+				if err != nil {
+					return out, err
+				}
+				ownersRaw, _ := json.Marshal(owners)
+				if !bytes.Equal(ownersRaw, derivedOwners) {
+					out.Deferred = "protection_changed"
+					return out, nil
+				}
+				if t.protectedFloor() < final.JournalThrough {
+					out.Deferred = "consumer"
+					return out, nil
+				}
+				var latest GroupRetention
+				if found, err := t.Get(evidenceGroupConfig, "current", &latest); err != nil {
+					return out, err
+				} else if !found {
+					return out, ErrIntegrity
+				}
+				if err := latest.Validate(); err != nil {
+					return out, err
+				}
+				if now.Before(final.SealedAt.Add(time.Duration(max(latest.DerivedSeconds, derivedPeriod)) * time.Second)) {
+					out.Deferred = "derived_period"
+					return out, nil
+				}
+				for _, source := range final.Sources {
+					floor, err := t.ReplayFloor(source.Identity)
+					if err != nil {
+						return out, err
+					}
+					if floor < source.Last {
+						out.Deferred = "unsettled_source"
+						return out, nil
+					}
+				}
+				g = final
 				if err := t.RetireCatalogGroup(g.DerivedID()); err != nil {
 					return out, err
 				}

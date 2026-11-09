@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"github.com/drost-ai/sentry/internal/catalog"
 	"github.com/drost-ai/sentry/internal/contract"
 )
 
@@ -56,6 +57,14 @@ func (s *Store) RebindImportedNativeCustody(ctx context.Context) error {
 				return err
 			}
 			if !found {
+				var coverage groupCoverageState
+				active, err := tx.coverageGet(id, coverageStateKey(id), &coverage)
+				if err != nil {
+					return err
+				}
+				if active {
+					return ErrIntegrity
+				}
 				return nil
 			}
 			if h.Version != 1 || h.Group != id || h.AdmissionMAC != g.Identity.MAC || h.Count != g.Count || len(h.PageDigests) != int((h.Count+255)/256) || len(h.MAC) != 64 || subtle.ConstantTimeCompare([]byte(h.MAC), []byte(s.sealMAC(h))) != 1 {
@@ -72,6 +81,7 @@ func (s *Store) RebindImportedNativeCustody(ctx context.Context) error {
 			if !exists || state.Retired {
 				return ErrIntegrity
 			}
+			expected := map[string]bool{}
 			for page, digest := range h.PageDigests {
 				raw, err := native.GetGroup(g.DerivedID(), custodyMemberPages, []byte(pageKey(h.MAC, page)))
 				if err != nil {
@@ -85,6 +95,10 @@ func (s *Store) RebindImportedNativeCustody(ctx context.Context) error {
 					return ErrIntegrity
 				}
 				for index, m := range members {
+					if expected[m.EvidenceID] {
+						return ErrIntegrity
+					}
+					expected[m.EvidenceID] = true
 					if m.Ordinal != uint64(page*256+index+1) {
 						return ErrIntegrity
 					}
@@ -93,7 +107,7 @@ func (s *Store) RebindImportedNativeCustody(ctx context.Context) error {
 						return err
 					}
 					var row recordEntry
-					if raw == nil || json.Unmarshal(raw, &row) != nil || row.Group != g.ID || row.Target != g.Target || row.Format != contract.FormatSensorRecord {
+					if raw == nil || json.Unmarshal(raw, &row) != nil || row.Group != g.ID || row.Target != g.Target || row.Format != contract.FormatSensorRecord || row.ExpiredAt != nil || row.EvictedAt != nil || row.DerivedExpiredAt != nil {
 						return ErrIntegrity
 					}
 					actual := memberFromRecord(&row)
@@ -107,6 +121,19 @@ func (s *Store) RebindImportedNativeCustody(ctx context.Context) error {
 						return ErrIntegrity
 					}
 				}
+			}
+			actualCount := 0
+			if err := native.ScanGroup(g.DerivedID(), bucketRecords, catalog.ScanOptions{}, func(key, value []byte) error {
+				if !expected[string(key)] {
+					return ErrIntegrity
+				}
+				actualCount++
+				return nil
+			}); err != nil {
+				return err
+			}
+			if actualCount != len(expected) || uint64(actualCount) != h.Count {
+				return ErrIntegrity
 			}
 			return tx.installCustodyBinding(&h, custodyNativeBinding{ID: state.ID, Slot: state.Slot, Generation: state.Generation, ValueRevision: state.ValueRevision})
 		}); err != nil {

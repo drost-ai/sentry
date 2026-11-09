@@ -152,10 +152,13 @@ func TestReviewNativeRetirementRechecksConsumerAfterPrepareDependency(t *testing
 	}); err != nil {
 		t.Fatal(err)
 	}
-	s.AddGroupRawPrepare(func(tx *Tx, _ *EvidenceGroup, _ []GroupException) (bool, error) {
-		event, err := tx.AppendEvent(contract.Event{Type: contract.EventSensorRecorded, Target: layoutSensor.Target, Subject: contract.Subject{Kind: "observation", ID: ids[0]}, Data: []byte(`{}`)})
+	s.AddGroupRawPrepare(func(tx *Tx, g *EvidenceGroup, _ []GroupException) (bool, error) {
+		event, err := tx.AppendEvent(contract.Event{Type: contract.EventPolicySetChanged, Target: g.Target, Subject: contract.Subject{Kind: "policy_set", ID: "retirement-review"}, Data: []byte("{}")})
 		if err != nil {
 			return false, err
+		}
+		if event.Sequence <= g.JournalThrough {
+			t.Fatal("fixture failed to advance actual journal dependency", event.Sequence, g.JournalThrough)
 		}
 		return true, tx.GroupJournalDependency(ids[0], event.Sequence)
 	})
@@ -170,5 +173,81 @@ func TestReviewNativeRetirementRechecksConsumerAfterPrepareDependency(t *testing
 	}
 	if out.Raw != 0 {
 		t.Fatalf("raw bytes retired after hook advanced dependency beyond protected consumer: %+v", out)
+	}
+}
+
+func TestReviewNativeRetirementCannotGrantRawOwnerFromRetiredHook(t *testing.T) {
+	s, group, ids := retirementReviewFixture(t)
+	keep := ids[0]
+	s.AddGroupRawRetired(func(tx *Tx, _ *EvidenceGroup) error {
+		return tx.ProtectGroupEvidence(keep, "hold", "late-retired-hook-owner", true)
+	})
+	err := s.Update(func(tx *Tx) error {
+		_, err := tx.RetireEvidenceGroup(group, func(*Tx) error { return nil })
+		return err
+	})
+	if err != nil {
+		return
+	}
+	if err := s.View(func(tx *Tx) error {
+		needed, err := tx.GroupNeedsRaw(keep)
+		if err != nil {
+			return err
+		}
+		if needed {
+			if _, err := tx.RecordEnvelope(keep); err != nil {
+				t.Fatal("raw-retired hook granted an owner over inaccessible raw evidence", err)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReviewNativeDerivedRetirementRechecksOwnerAfterFinalAuthorization(t *testing.T) {
+	s, group, ids := retirementReviewFixture(t)
+	keep := ids[0]
+	if err := s.Update(func(tx *Tx) error {
+		_, err := tx.RetireEvidenceGroup(group, func(*Tx) error { return nil })
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SettleSensorForTest(s, 3, "derived-owner-review", s.Incarnation()); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	granted := false
+	err := s.Update(func(tx *Tx) error {
+		_, err := tx.RetireEvidenceGroup(group, func(tx *Tx) error {
+			calls++
+			if calls == 2 {
+				if err := tx.ProtectGroupEvidence(keep, "citation", "late-derived-owner", false); err != nil {
+					return err
+				}
+				granted = true
+			}
+			return nil
+		})
+		return err
+	})
+	if err != nil {
+		return
+	}
+	if !granted {
+		t.Fatal("did not reach final derived authorization")
+	}
+	if err := s.View(func(tx *Tx) error {
+		record, err := tx.MetadataRecord(keep)
+		if err != nil {
+			return err
+		}
+		if !record.Found {
+			t.Fatal("derived retirement hid newly protected metadata")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
