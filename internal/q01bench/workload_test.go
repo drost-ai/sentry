@@ -1263,6 +1263,14 @@ func (b *bench) run(cs caseSpec) {
 		}
 	}
 	acc["durable_acknowledgment"] = b.acknowledgmentStats(offers, w)
+	if b.cfg.OperatorProfile == "reference-v1" {
+		if err := b.writeAckPopulation(filepath.Join(dir, "acknowledgment-population.jsonl"), offers, w); err != nil {
+			t.Fatal(err)
+		}
+		res["acknowledgment_population"] = "acknowledgment-population.jsonl"
+		res["planned_operator_window_end"] = w.Start.Add(b.cfg.Phases.Measure)
+		res["measurement_end_overrun_ns"] = w.End.Sub(w.Start.Add(b.cfg.Phases.Measure))
+	}
 	acc["records"] = map[string]any{"offered": total.Offered, "offered_per_s": float64(total.Offered) / w.seconds(),
 		"committed_in_window": total.Arrivals, "committed_in_window_per_s": float64(total.Arrivals) / w.seconds(),
 		"missing": total.Missing, "completed_in_drain": total.Late, "failed": total.Failed}
