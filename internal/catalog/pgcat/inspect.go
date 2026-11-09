@@ -52,6 +52,14 @@ func Inspect(ctx context.Context, o MigrateOptions) (Inspection, error) {
 		return r, errors.New("postgresql catalog: inspection requires the distinct schema owner, not the runtime role")
 	}
 	q := quoteIdent(o.Schema)
+	var schemaOwner string
+	err = tx.QueryRow(ctx, "SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname=$1", o.Schema).Scan(&schemaOwner)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return r, safeError("inspect schema ownership", err)
+	}
+	if err == nil && schemaOwner != role {
+		return r, errors.New("postgresql catalog: the inspection connection does not own the selected schema")
+	}
 	exists := func(table string) (bool, error) {
 		var yes bool
 		err := tx.QueryRow(ctx, "SELECT to_regclass($1) IS NOT NULL", q+"."+table).Scan(&yes)
