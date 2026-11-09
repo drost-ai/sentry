@@ -192,12 +192,22 @@ func TestSealedCustodyConstantReadyFrontierWithGrowingTail(t *testing.T) {
 	seen := map[string]bool{}
 	nativeCount, httpCount := 0, 0
 	var objectBytes int64
+	var packing []string
 	for _, tr := range frozenTraces {
 		seg := e.segment(tr.SegmentID)
 		if seg == nil || seg.State != archive.StateCommitted {
 			t.Fatal("hot trace lacks committed segment")
 		}
 		objectBytes += seg.Bytes
+		packed, err := json.Marshal(struct {
+			Target  string
+			Class   string
+			Members []string
+		}{seg.Target, seg.Class, seg.Entries})
+		if err != nil {
+			t.Fatal(err)
+		}
+		packing = append(packing, string(packed))
 		for _, id := range seg.Entries {
 			if !expected[id] || seen[id] {
 				t.Fatal("normal Step changed or duplicated the oldest exact frontier", id)
@@ -221,12 +231,15 @@ func TestSealedCustodyConstantReadyFrontierWithGrowingTail(t *testing.T) {
 	sort.Strings(hotIDs)
 	sum := sha256.Sum256([]byte(strings.Join(hotIDs, "\n")))
 	semantics, frames := realCostCustodySemantics(t, e, hotIDs)
+	sort.Strings(packing) // Segment IDs are random; ordered member lists are not.
+	packingSum := sha256.Sum256([]byte(strings.Join(packing, "\n")))
+
 	hotCPUOK := cpuOK && cpuOK2 && cpu1 >= cpu0
 	var hotCPU uint64
 	if hotCPUOK {
 		hotCPU = cpu1 - cpu0
 	}
-	hot := map[string]any{"wall_ns": wall.Nanoseconds(), "backend_held_all_classes_ns": held, "store_successful_ns": int64(successful), "backend_reads": hotReads, "backend_writes": hotWrites, "commits": hotCommits, "cgroup_cpu_available": hotCPUOK, "cgroup_cpu_ns": hotCPU, "native": nativeCount, "http": httpCount, "plaintext_object_bytes": objectBytes, "identity_digest": hex.EncodeToString(sum[:]), "custody_semantics_digest": semantics, "custody_frames": frames, "traces": frozenTraces, "writer": snapshot}
+	hot := map[string]any{"wall_ns": wall.Nanoseconds(), "backend_held_all_classes_ns": held, "store_successful_ns": int64(successful), "backend_reads": hotReads, "backend_writes": hotWrites, "commits": hotCommits, "cgroup_cpu_available": hotCPUOK, "cgroup_cpu_ns": hotCPU, "native": nativeCount, "http": httpCount, "plaintext_object_bytes": objectBytes, "identity_digest": hex.EncodeToString(sum[:]), "packing_digest": hex.EncodeToString(packingSum[:]), "custody_semantics_digest": semantics, "custody_frames": frames, "traces": frozenTraces, "writer": snapshot}
 	all := append(append(append([]string(nil), frontier...), tail...), http...)
 	for range (len(all)+1023)/1024 + 8 {
 		n := 0
