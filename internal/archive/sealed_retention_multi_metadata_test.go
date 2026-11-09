@@ -447,3 +447,99 @@ func TestNativeDerivedExpiryDoesNotRecountReleasedMaterializedMembers(t *testing
 		t.Fatal(err)
 	}
 }
+
+func TestNativeDerivedPreparationAfterRawOwnerReleaseKeepsMetadataAndProgresses(t *testing.T) {
+	e, ids, group := metadataCitationFixture(t)
+	cfg := *e.st.GroupRetention()
+	cfg.DerivedSeconds = 120
+	if err := e.st.ConfigureEvidenceGroups(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.Update(func(tx *store.Tx) error { return tx.ProtectGroupEvidence(ids[0], "hold", "temporary-raw", true) }); err != nil {
+		t.Fatal(err)
+	}
+	lease := e.lease("metadata-preparation-boundaries")
+	retired := false
+	for range 8 {
+		if err := e.st.Update(func(tx *store.Tx) error {
+			out, err := tx.RetireEvidenceGroup(group, func(*store.Tx) error { return nil })
+			retired = err == nil && out.Raw == 3
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if retired {
+			break
+		}
+		if err := e.ar.Step(ctx, lease); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !retired {
+		t.Fatal("raw base never retired")
+	}
+	if err := e.st.CollectEvidenceGroup(ctx, group, true, func(*store.Tx) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.Update(func(tx *store.Tx) error { return tx.ReleaseGroupEvidence(ids[0], "hold", "temporary-raw") }); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.View(func(tx *store.Tx) error { _, err := tx.RecordEnvelope(ids[0]); return err }); err != nil {
+		t.Fatal("fixture lacks live detached raw copy", err)
+	}
+	b := store.ProducerBinding{Principal: "pr_bbbbbbbbbbbbbbbbbbbbbbbbbb", Target: "demo-web", Producer: "sensor-0"}
+	if _, err := e.st.Settle(b, contract.ProducerSettlement{Format: contract.FormatProducerSettlement, Epoch: "pipelineprobe0001", SettledThrough: 3, IdempotencyKey: "released-raw-derived-progress", RestoreIncarnation: e.st.Incarnation()}); err != nil {
+		t.Fatal(err)
+	}
+	e.advance(130 * time.Second)
+	// A current raw-policy extension during the preparation must roll back
+	// the ordinary expiry, even though the base raw slot is already gone.
+	calls := 0
+	err := e.st.Update(func(tx *store.Tx) error {
+		_, err := tx.RetireEvidenceGroup(group, func(tx *store.Tx) error {
+			calls++
+			if calls == 2 {
+				latest := cfg
+				latest.RawSeconds = 1000
+				latest.DerivedSeconds = 1000
+				return tx.Put("evidence_group_config", "current", latest)
+			}
+			return nil
+		})
+		return err
+	})
+	if !errors.Is(err, catalog.ErrGroupChanged) {
+		t.Fatal("late raw extension did not roll back preparation", calls, err)
+	}
+	if err := e.st.View(func(tx *store.Tx) error { _, err := tx.RecordEnvelope(ids[0]); return err }); err != nil {
+		t.Fatal("failed preparation lost retained raw copy", err)
+	}
+	derived := false
+	for range 4 {
+		if err := e.st.Update(func(tx *store.Tx) error {
+			out, err := tx.RetireEvidenceGroup(group, func(*store.Tx) error { return nil })
+			derived = err == nil && out.Derived == 3
+			return err
+		}); err != nil {
+			t.Fatal("bounded preparation could not progress", err)
+		}
+		if derived {
+			break
+		}
+	}
+	if !derived {
+		t.Fatal("ordinary metadata copy permanently pinned native derived group")
+	}
+	if err := e.st.View(func(tx *store.Tx) error { _, err := tx.RecordEnvelope(ids[0]); return err }); !errors.Is(err, store.ErrExpired) {
+		t.Fatal("released raw retained past policy", err)
+	}
+	if err := e.st.View(func(tx *store.Tx) error {
+		needed, err := tx.GroupNeedsMetadata(ids[0])
+		if err == nil && !needed {
+			t.Fatal("metadata owner was lost")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

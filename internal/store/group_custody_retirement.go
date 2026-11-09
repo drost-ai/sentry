@@ -300,6 +300,8 @@ func (t *Tx) retireNativeCustodyGroup(g *EvidenceGroup, rawPeriod, derivedPeriod
 						}
 					}
 				}
+				recordWritesBefore := len(t.ov.writes[bucketRecords])
+				rawExpiredBefore := t.expiredRaw
 				for _, x := range exceptions {
 					if err := t.copyGroupException(g, x); err != nil {
 						return out, err
@@ -320,12 +322,12 @@ func (t *Tx) retireNativeCustodyGroup(g *EvidenceGroup, rawPeriod, derivedPeriod
 					return out, err
 				}
 				ownersRaw, _ := json.Marshal(owners)
+				preparedRecords := len(t.ov.writes[bucketRecords]) > recordWritesBefore || t.expiredRaw > rawExpiredBefore
 				if !bytes.Equal(ownersRaw, derivedOwners) {
+					if preparedRecords {
+						return out, catalog.ErrGroupChanged
+					}
 					out.Deferred = "protection_changed"
-					return out, nil
-				}
-				if t.protectedFloor() < final.JournalThrough {
-					out.Deferred = "consumer"
 					return out, nil
 				}
 				var latest GroupRetention
@@ -336,6 +338,13 @@ func (t *Tx) retireNativeCustodyGroup(g *EvidenceGroup, rawPeriod, derivedPeriod
 				}
 				if err := latest.Validate(); err != nil {
 					return out, err
+				}
+				if preparedRecords && t.s.clock().Before(final.SealedAt.Add(time.Duration(max(latest.RawSeconds, rawPeriod))*time.Second)) {
+					return out, catalog.ErrGroupChanged
+				}
+				if t.protectedFloor() < final.JournalThrough {
+					out.Deferred = "consumer"
+					return out, nil
 				}
 				if now.Before(final.SealedAt.Add(time.Duration(max(latest.DerivedSeconds, derivedPeriod)) * time.Second)) {
 					out.Deferred = "derived_period"
@@ -352,26 +361,33 @@ func (t *Tx) retireNativeCustodyGroup(g *EvidenceGroup, rawPeriod, derivedPeriod
 					}
 				}
 				g = final
-				// Active owners and native membership are different populations.
-				// Materialized members remain ordinary records after their last
-				// owner is released; their own expiry must receive the only credit.
-				head, err := t.GroupCustodySeal(g.ID)
-				if err != nil {
-					return out, err
+				if preparedRecords {
+					// A raw hold may have been released while a metadata owner
+					// remains. Commit its ordinary raw expiry before revalidating
+					// the sealed base in the next bounded retirement attempt.
+					out.Deferred = "protected_archive_copy"
+				} else {
+					// Active owners and native membership are different populations.
+					// Materialized members remain ordinary records after their last
+					// owner is released; their own expiry must receive the only credit.
+					head, err := t.GroupCustodySeal(g.ID)
+					if err != nil {
+						return out, err
+					}
+					coverage, err := t.custodyCoverage(head)
+					if err != nil {
+						return out, err
+					}
+					if err := t.RetireCatalogGroup(g.DerivedID()); err != nil {
+						return out, err
+					}
+					if err := t.clearGroupSettlementWaiters(g); err != nil {
+						return out, err
+					}
+					g.DerivedRetiredAt = &now
+					out.Derived = g.Count
+					t.expiredDerived += int(g.Count - coverage.Excluded)
 				}
-				coverage, err := t.custodyCoverage(head)
-				if err != nil {
-					return out, err
-				}
-				if err := t.RetireCatalogGroup(g.DerivedID()); err != nil {
-					return out, err
-				}
-				if err := t.clearGroupSettlementWaiters(g); err != nil {
-					return out, err
-				}
-				g.DerivedRetiredAt = &now
-				out.Derived = g.Count
-				t.expiredDerived += int(g.Count - coverage.Excluded)
 			}
 		}
 	}
