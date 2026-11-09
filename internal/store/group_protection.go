@@ -129,7 +129,7 @@ func (t *Tx) ReleaseGroupEvidence(id, kind, owner string) error {
 	if err != nil {
 		return err
 	}
-	if !found {
+	if !found || x.Group != string(group) || x.EvidenceID != id || len(x.Owners) == 0 {
 		return ErrIntegrity
 	}
 	delete(x.Owners, kind+"\x00"+owner)
@@ -168,12 +168,12 @@ func (t *Tx) ReleaseGroupEvidence(id, kind, owner string) error {
 }
 func (t *Tx) groupExceptionsFor(g *EvidenceGroup) ([]GroupException, error) {
 	var out []GroupException
-	err := t.ForEach(groupExceptions, g.ID+"\x00", "", func(_ string, raw []byte) error {
+	err := t.ForEach(groupExceptions, g.ID+"\x00", "", func(key string, raw []byte) error {
 		var x GroupException
 		if err := json.Unmarshal(raw, &x); err != nil {
 			return err
 		}
-		if x.Group != g.ID || len(x.Owners) == 0 {
+		if x.Group != g.ID || !contract.ValidEvidenceID(x.EvidenceID) || key != g.ID+"\x00"+x.EvidenceID || len(x.Owners) == 0 {
 			return ErrIntegrity
 		}
 		out = append(out, x)
@@ -211,7 +211,7 @@ func (t *Tx) GroupNeedsRaw(id string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if !found {
+	if !found || x.Group != string(group) || x.EvidenceID != id || len(x.Owners) == 0 {
 		return false, ErrIntegrity
 	}
 	for _, raw := range x.Owners {

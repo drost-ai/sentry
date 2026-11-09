@@ -1,0 +1,13 @@
+{
+  "scope": "runtime corruption fence regression, not a new cryptographic/SQL/whole-program/throughput proof",
+  "negative_source": "63eb1e23b20b2b81883aac24826bf5a193126a68",
+  "negative_protection_source_sha256": "547a170030ec3509f7a83635a84396b711c30ebc1e8b482a74c23baae5522f7a",
+  "negative_log": "--- FAIL: TestNativeRetirementRejectsCorruptDuplicateExceptionIdentity (0.47s)\n    sealed_retention_multi_metadata_test.go:357: corrupt duplicate B exception hid protected A during retirement: A read=the record expired under retention\nFAIL\nFAIL\tgithub.com/drost-ai/sentry/internal/archive\t0.840s\nFAIL\n",
+  "setup": "Actual sealed members A/B both independently raw-protected; only keyA JSON EvidenceID changed to B, keeping valid keyB and both protected indices. Normal B isolated-copy readiness and retirement expired A on old code.",
+  "repair": "Validate exception key==group+NUL+EvidenceID before enumeration accepts any row; require identical group/EID/nonempty-owner linkage for raw lookup and release before decisions or mutation.",
+  "verified": [
+    "bbolt targeted race archive6.861s andretention8.893s",
+    "PostgreSQL targeted race archive12.404s andretention11.702s"
+  ],
+  "limits": "Normal APIs were not observed creating corruption. This is not resistance to coordinated metadata rollback/hostile schema-owner rewriting. Current performanceB source7d0caa2 predates this sparse-only hardening; final source repeat remains required."
+}

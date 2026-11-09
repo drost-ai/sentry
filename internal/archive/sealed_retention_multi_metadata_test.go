@@ -305,3 +305,62 @@ func TestNativeMetadataPreparationHonorsRawOwnerRegisteredByCopyHook(t *testing.
 		}
 	}
 }
+
+func TestNativeRetirementRejectsCorruptDuplicateExceptionIdentity(t *testing.T) {
+	e, ids, group := metadataCitationFixture(t)
+	if err := e.st.Update(func(tx *store.Tx) error {
+		for i, id := range ids[:2] {
+			if err := tx.ProtectGroupEvidence(id, "hold", []string{"raw-owner-a", "raw-owner-b"}[i], true); err != nil {
+				return err
+			}
+		}
+		key := group + "\x00" + ids[0]
+		var x store.GroupException
+		if found, err := tx.Get("evidence_group_exceptions", key, &x); err != nil {
+			return err
+		} else if !found {
+			t.Fatal("no real A exception")
+		}
+		// Keep B's valid row and both indices. Counts and duplicate snapshots alone
+		// cannot distinguish the corrupt A->B row from two real protected members.
+		x.EvidenceID = ids[1]
+		return tx.Put("evidence_group_exceptions", key, x)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	lease := e.lease("metadata-preparation-boundaries")
+	retired := false
+	for range 8 {
+		err := e.st.Update(func(tx *store.Tx) error {
+			out, err := tx.RetireEvidenceGroup(group, func(*store.Tx) error { return nil })
+			retired = err == nil && out.Raw > 0
+			return err
+		})
+		if errors.Is(err, store.ErrIntegrity) {
+			if err := e.st.View(func(tx *store.Tx) error { _, err := tx.GroupNeedsRaw(ids[0]); return err }); !errors.Is(err, store.ErrIntegrity) {
+				t.Fatal("raw ownership lookup accepted corrupt identity", err)
+			}
+			if err := e.st.Update(func(tx *store.Tx) error { return tx.ReleaseGroupEvidence(ids[0], "hold", "raw-owner-a") }); !errors.Is(err, store.ErrIntegrity) {
+				t.Fatal("owner release accepted corrupt identity", err)
+			}
+			if err := e.st.View(func(tx *store.Tx) error { _, err := tx.RecordEnvelope(ids[0]); return err }); err != nil {
+				t.Fatal("refusal did not preserve protected A", err)
+			}
+			return
+		}
+		if err != nil {
+			t.Fatal("unexpected refusal", err)
+		}
+		if retired {
+			break
+		}
+		if err := e.ar.Step(ctx, lease); err != nil {
+			t.Fatal("real protected B copy", err)
+		}
+	}
+	if retired {
+		err := e.st.View(func(tx *store.Tx) error { _, err := tx.RecordEnvelope(ids[0]); return err })
+		t.Fatalf("corrupt duplicate B exception hid protected A during retirement: A read=%v", err)
+	}
+	t.Fatal("corrupt exception identity was not explicitly refused")
+}
