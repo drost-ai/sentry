@@ -79,6 +79,9 @@ func loadCatalogUpgrade(p *Profile) (*catalogUpgrade, error) {
 	default:
 		return nil, errors.New("unknown catalog upgrade phase")
 	}
+	if u.Mode == ModeCompose && u.Phase != "complete" && u.OldContainer != "" && (u.ContainerWitness == nil || u.ContainerWitness.Format != containerWitnessFormat || u.ContainerWitness.ID != u.OldContainer) {
+		return nil, errors.New("unfinished catalog upgrade has a legacy or invalid container witness; checkpoint and schema floor were preserved, no automatic stop/migration/start is authorized")
+	}
 	if u.ArtifactsReady && (u.FinalOwnedSHA == "" || u.Phase == "migration_started" || u.Phase == "migrated") {
 		return nil, errors.New("invalid catalog artifact readiness")
 	}

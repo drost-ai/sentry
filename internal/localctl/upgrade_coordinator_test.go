@@ -70,6 +70,9 @@ func TestUpgradePersistsIntentAndRecoversLostMigrationResponse(t *testing.T) {
 		}
 		return nil
 	}}
+	d.ContainerWitness = func(id string) (*ownedContainer, error) {
+		return &ownedContainer{Format: containerWitnessFormat, ID: id, Image: "image", Created: "created", Witness: "canonical"}, nil
+	}
 	if _, err := prepareCatalogUpgrade(p, "reviewed", d); !errors.Is(err, lost) {
 		t.Fatal("lost response not preserved", err)
 	}

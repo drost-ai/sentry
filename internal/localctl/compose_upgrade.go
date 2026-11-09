@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -30,7 +31,10 @@ var upgradeDocker = func(args ...string) ([]byte, error) {
 	return b, nil
 }
 
+const containerWitnessFormat = "drost.sentry.container-witness.v1"
+
 type ownedContainer struct {
+	Format  string `json:"format"`
 	ID      string `json:"id"`
 	Image   string `json:"image"`
 	Created string `json:"created"`
@@ -88,14 +92,34 @@ func (p *Profile) inspectOwnedPlatform(id string) (*ownedContainer, bool, error)
 			return nil, false, fmt.Errorf("platform container has a different %s binding", dst)
 		}
 	}
+	// Docker does not promise mount-array order. Keep exact mount facts while
+	// making repeated observations of one immutable object canonical.
+	sort.Slice(c.Mounts, func(i, j int) bool {
+		a, b := c.Mounts[i], c.Mounts[j]
+		if a.Destination != b.Destination {
+			return a.Destination < b.Destination
+		}
+		if a.Type != b.Type {
+			return a.Type < b.Type
+		}
+		if a.Source != b.Source {
+			return a.Source < b.Source
+		}
+		return !a.RW && b.RW
+	})
+	for i := 1; i < len(c.Mounts); i++ {
+		if c.Mounts[i-1].Destination == c.Mounts[i].Destination {
+			return nil, false, errors.New("platform observation repeats a mount destination")
+		}
+	}
 	// The witness excludes only mutable runtime state; replacement/reconfiguration
 	// cannot be confused with the exact object authorized by stop_intent.
 	raw, _ := json.Marshal(struct {
-		ID, Image, Created string
-		Config             any
-		Mounts             any
-	}{c.ID, c.Image, c.Created, c.Config, c.Mounts})
-	return &ownedContainer{c.ID, c.Image, c.Created, sha256Hex(raw)}, c.State.Running, nil
+		Format, ID, Image, Created string
+		Config                     any
+		Mounts                     any
+	}{containerWitnessFormat, c.ID, c.Image, c.Created, c.Config, c.Mounts})
+	return &ownedContainer{Format: containerWitnessFormat, ID: c.ID, Image: c.Image, Created: c.Created, Witness: sha256Hex(raw)}, c.State.Running, nil
 }
 func equalStrings(a, b []string) bool {
 	if len(a) != len(b) {

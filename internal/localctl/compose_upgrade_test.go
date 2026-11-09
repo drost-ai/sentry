@@ -220,3 +220,113 @@ func TestCustomerPostgresRequiresBootstrapCapableRelease(t *testing.T) {
 		t.Fatal("old release given unknown configuration")
 	}
 }
+
+func TestComposeOwnershipWitnessCanonicalizesMountOrder(t *testing.T) {
+	p := upgradeTestProfile(t)
+	original := upgradeDocker
+	defer func() { upgradeDocker = original }()
+	c := testOwnedContainer(p)
+	upgradeDocker = func(args ...string) ([]byte, error) {
+		if args[0] != "inspect" {
+			t.Fatal("unexpected mutation", args)
+		}
+		return json.Marshal([]upgradeContainerInspect{c})
+	}
+	first, _, err := p.inspectOwnedPlatform(c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	originalMounts := append(c.Mounts[:0:0], c.Mounts...)
+	if len(originalMounts) != 3 {
+		t.Fatal("fixture must have three mandatory mounts")
+	}
+	for _, order := range [][3]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}} {
+		c.Mounts = append(c.Mounts[:0:0], originalMounts[order[0]], originalMounts[order[1]], originalMounts[order[2]])
+		next, _, err := p.inspectOwnedPlatform(c.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if *first != *next {
+			t.Fatal("same exact mount set changed ownership witness")
+		}
+	}
+
+	// Unrelated additional writable mounts still alter the exact witness; an
+	// observation reorder must never authorize a real reconfiguration.
+	c.Mounts = append(c.Mounts, struct {
+		Type, Source, Destination string
+		RW                        bool
+	}{"bind", "/other/private", "/extra", true})
+	changed, _, err := p.inspectOwnedPlatform(c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Witness == changed.Witness {
+		t.Fatal("canonicalization hid real mount change")
+	}
+}
+
+func TestCanonicalContainerWitnessStillRefusesRealChangesBeforeStop(t *testing.T) {
+	p := upgradeTestProfile(t)
+	for _, dir := range []string{p.Layout().Config, p.Layout().postgresSecrets(), p.Layout().SecretsPlatform} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{composeFile(p), filepath.Join(p.Layout().Config, "platform.json"), filepath.Join(p.Layout().postgresSecrets(), "owner.dsn"), filepath.Join(p.Layout().SecretsPlatform, "pg-runtime.dsn")} {
+		data := []byte("test")
+		if path == composeFile(p) {
+			data = renderJSON(composeManifest{Services: map[string]composeService{"platform": {Image: "candidate"}}})
+		}
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := upgradeDocker
+	defer func() { upgradeDocker = old }()
+	c := testOwnedContainer(p)
+	r, err := p.release()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Image = r.Runtime.Image.ConfigDigest
+	stops := 0
+	upgradeDocker = func(args ...string) ([]byte, error) {
+		switch args[0] {
+		case "image":
+			return []byte(c.Image), nil
+		case "inspect":
+			return json.Marshal([]upgradeContainerInspect{c})
+		case "stop":
+			stops++
+			return nil, nil
+		}
+		return nil, errors.New("unexpected Docker operation")
+	}
+	d, err := p.composeUpgradeDriver("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	witness, _, err := p.inspectOwnedPlatform(c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Mounts = append(c.Mounts, struct {
+		Type, Source, Destination string
+		RW                        bool
+	}{"bind", "/new/source", "/extra", true})
+	if err := d.Stop(&catalogUpgrade{OldContainer: c.ID, ContainerWitness: witness}); err == nil {
+		t.Fatal("real mount addition authorized stop")
+	}
+	if stops != 0 {
+		t.Fatal("changed object was signaled", stops)
+	}
+	c.Mounts = c.Mounts[:len(c.Mounts)-1]
+	c.Image = "sha256:" + strings.Repeat("c", 64)
+	if err := d.Stop(&catalogUpgrade{OldContainer: c.ID, ContainerWitness: witness}); err == nil {
+		t.Fatal("real image change authorized stop")
+	}
+	if stops != 0 {
+		t.Fatal("changed image was signaled", stops)
+	}
+}

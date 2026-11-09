@@ -109,6 +109,9 @@ func prepareCatalogUpgrade(p *Profile, planDigest string, d upgradeDriver) (*cat
 				return nil, err
 			}
 		}
+		if p.Mode == ModeCompose && container != "" && (u.ContainerWitness == nil || u.ContainerWitness.Format != containerWitnessFormat || u.ContainerWitness.ID != container) {
+			return nil, errors.New("owned Compose stop requires a current canonical container witness")
+		}
 		if err := u.save(p); err != nil {
 			return nil, err
 		}
