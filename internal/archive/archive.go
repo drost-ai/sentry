@@ -448,6 +448,7 @@ func New(st *store.Store, cfg Config, writer, reader objstore.Store, kp keys.Pro
 		}
 	}
 	st.AddGroupRawPrepare(a.prepareGroupExceptions)
+	st.AddGroupExceptionMaterializer(materializeNativeCustody)
 	st.AddGroupExceptionCopied(countExtractedCustody)
 	return a, nil
 }
@@ -918,7 +919,9 @@ func (a *Archiver) build(ctx context.Context, lease work.Lease, seg *Segment) er
 		n, err := a.addPreparedRecord(w, ev, item.Bytes, item.Err)
 		if errors.Is(err, errSkip) {
 			if seg.MemberIndex == 2 {
-				return fail(fmt.Errorf("native archive member unavailable; retry requires exception protocol: %w", err))
+				f.Close()
+				os.Remove(path)
+				return a.failNativeBuild(lease, seg, ev, "no committed copy exists and local envelope failed verification")
 			}
 			skipped = append(skipped, SkippedRecord{EvidenceID: ev, Reason: err.Error()})
 			continue
@@ -926,7 +929,9 @@ func (a *Archiver) build(ctx context.Context, lease work.Lease, seg *Segment) er
 		var bad *corruptRecord
 		if errors.As(err, &bad) {
 			if seg.MemberIndex == 2 {
-				return fail(err)
+				f.Close()
+				os.Remove(path)
+				return a.failNativeBuild(lease, seg, ev, "no committed copy exists and local body failed verification")
 			}
 			// Rebuild without the record (recorded as skipped first).
 			f.Close()

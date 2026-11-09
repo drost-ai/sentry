@@ -428,17 +428,25 @@ func TestReviewNativeWorkerCorruptPayloadOrForeignManifestCannotCommit(t *testin
 					if c == nil {
 						t.Fatal("custody vanished", kind)
 					}
-					if kind == "payload-authentication" && (c.State != contract.ArchivePending || c.CommittedAt != nil) {
-						t.Fatal("unverified payload granted commitment", c)
+					if kind == "payload-authentication" && id == ids[0] {
+						if c.State != contract.ArchiveLost || c.CommittedAt != nil || c.History[len(c.History)-1].Transition != contract.CustodyLost {
+							t.Fatal("unverified payload was not explicitly quarantined", c)
+						}
 					}
 					if kind == "foreign-manifest" && c.SegmentID == conflictingSegment && c.State == contract.ArchiveCommitted {
 						t.Fatal("foreign manifest received custody credit", c)
+					}
+					if kind == "payload-authentication" && id == ids[0] {
+						if tx.GetRaw("custody", id) == nil {
+							t.Fatal("lost exception has no explicit custody")
+						}
+						continue
 					}
 					seg, err := archive.GetSegment(tx, c.SegmentID)
 					if err != nil {
 						return err
 					}
-					if seg == nil || len(seg.Skipped) != 0 || len(seg.Entries) != 3 {
+					if seg == nil || len(seg.Skipped) != 0 {
 						t.Fatal("member set silently changed", kind, seg)
 					}
 					if c.State == contract.ArchiveCommitted && seg.State != archive.StateCommitted {
@@ -447,8 +455,9 @@ func TestReviewNativeWorkerCorruptPayloadOrForeignManifestCannotCommit(t *testin
 					if err := archive.ValidateMemberIndex(tx, seg); err != nil {
 						return err
 					}
-					if tx.GetRaw("custody", id) != nil {
-						t.Fatal("failed native recovery leaked ordinary custody", kind)
+					ordinary := tx.GetRaw("custody", id) != nil
+					if ordinary != (kind == "payload-authentication" && id == ids[0]) {
+						t.Fatal("ordinary state not limited to quarantined exception", kind, id)
 					}
 				}
 				return tx.ForEach("journal", "", "", func(_ string, raw []byte) error {
@@ -458,7 +467,15 @@ func TestReviewNativeWorkerCorruptPayloadOrForeignManifestCannotCommit(t *testin
 					}
 					if event.Type == contract.EventSensorCustodyBatch {
 						if kind == "payload-authentication" {
-							t.Fatal("unverified data emitted native commit frames")
+							var frame contract.SensorCustodyBatchData
+							if err := json.Unmarshal(event.Data, &frame); err != nil {
+								return err
+							}
+							for _, change := range frame.Changes {
+								if change.EvidenceID == ids[0] && change.State == contract.ArchiveCommitted {
+									t.Fatal("corrupt member emitted committed frame")
+								}
+							}
 						}
 						var frame contract.SensorCustodyBatchData
 						if err := json.Unmarshal(event.Data, &frame); err != nil {

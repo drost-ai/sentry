@@ -251,3 +251,32 @@ func TestReviewNativeDerivedRetirementRechecksOwnerAfterFinalAuthorization(t *te
 		t.Fatal(err)
 	}
 }
+
+func TestReviewNativeRawRetiredHookCannotOverwriteNewMetadataOwnerCount(t *testing.T) {
+	s, group, ids := retirementReviewFixture(t)
+	s.AddGroupRawRetired(func(tx *Tx, _ *EvidenceGroup) error {
+		return tx.ProtectGroupEvidence(ids[0], "citation", "post-raw-metadata-owner", false)
+	})
+	if err := s.Update(func(tx *Tx) error {
+		_, err := tx.RetireEvidenceGroup(group, func(*Tx) error { return nil })
+		return err
+	}); err != nil {
+		return
+	}
+	if err := s.View(func(tx *Tx) error {
+		g, err := tx.EvidenceGroup(group)
+		if err != nil {
+			return err
+		}
+		xs, err := tx.groupExceptionsFor(g)
+		if err != nil {
+			t.Fatalf("raw-retired callback metadata-owner update was overwritten: count=%d error=%v", g.Exceptions, err)
+		}
+		if len(xs) != 1 || g.Exceptions != 1 {
+			t.Fatal("successful metadata owner disappeared", g.Exceptions, len(xs))
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

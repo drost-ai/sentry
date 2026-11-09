@@ -3,7 +3,9 @@ package store
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"math"
+	"os"
 
 	"github.com/drost-ai/sentry/internal/contract"
 )
@@ -12,7 +14,17 @@ import (
 // prior rather than inventing pending state. Legacy payload/projection/custody
 // and reference accounting must be installed before exclusion becomes visible.
 // The callback may add full archive-specific fields that Store does not own.
-func (t *Tx) MaterializeNativeCustody(id string, writeCustody func(*Tx, NativeCustody) error) (done bool, err error) {
+func (t *Tx) MaterializeNativeCustody(id string, writeCustody func(*Tx, NativeCustody) error) (bool, error) {
+	return t.materializeNativeCustody(id, false, writeCustody)
+}
+
+// QuarantineNativeCustody only detaches a positively missing/corrupt local raw
+// member with no remote commitment. Its callback must make the loss visible;
+// unknown IO/key failures cannot authorize this path.
+func (t *Tx) QuarantineNativeCustody(id string, writeCustody func(*Tx, NativeCustody) error) (bool, error) {
+	return t.materializeNativeCustody(id, true, writeCustody)
+}
+func (t *Tx) materializeNativeCustody(id string, quarantine bool, writeCustody func(*Tx, NativeCustody) error) (done bool, err error) {
 	if t.custodyMaterializationActive {
 		t.fail(ErrIntegrity)
 		return false, ErrIntegrity
@@ -83,16 +95,23 @@ func (t *Tx) MaterializeNativeCustody(id string, writeCustody func(*Tx, NativeCu
 	// Validate local raw bytes if they still exist. Preserve shared references
 	// rather than copying a new file or mutating an immutable base envelope.
 	var envelope []byte
+	rawFault := false
 	if row.ExpiredAt == nil && row.EvictedAt == nil {
 		if _, err := t.RecordEnvelope(id); err != nil {
-			return false, err
+			if !quarantine || prior.CommittedAt != nil || prior.VersionID != "" || (!errors.Is(err, ErrIntegrity) && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, ErrCopyMissing)) {
+				return false, err
+			}
+			rawFault = true
 		}
 		if row.Layout == layoutSplit {
 			envelope = t.GetRaw(bucketEnvelopes, id)
-			if envelope == nil {
+			if envelope == nil && !rawFault {
 				return false, ErrIntegrity
 			}
 		}
+	}
+	if quarantine && !rawFault {
+		return false, ErrIntegrity
 	}
 	projection := t.GetRaw(bucketSensorObs, id)
 	if projection == nil {
@@ -200,6 +219,18 @@ func (t *Tx) MaterializeNativeCustody(id string, writeCustody func(*Tx, NativeCu
 	sameCommitted := (actual.CommittedAt == nil && prior.CommittedAt == nil) || (actual.CommittedAt != nil && prior.CommittedAt != nil && actual.CommittedAt.Equal(*prior.CommittedAt))
 	expectedRaw, _ := json.Marshal(prior.History)
 	actualRaw, _ := json.Marshal(actual.History)
+	if quarantine {
+		if actual.State != contract.ArchiveLost || len(actual.History) != len(prior.History)+1 || actual.History[len(actual.History)-1].Transition != contract.CustodyLost {
+			return false, ErrIntegrity
+		}
+		prefix, _ := json.Marshal(actual.History[:len(prior.History)])
+		if !bytes.Equal(prefix, expectedRaw) {
+			return false, ErrIntegrity
+		}
+		prior.State = actual.State
+		prior.History = append([]contract.CustodyRevision(nil), actual.History...)
+		expectedRaw = actualRaw
+	}
 	if !found || !sameCommitted || actual.EvidenceID != id || actual.Target != prior.Target || actual.State != prior.State || actual.SegmentID != prior.SegmentID || actual.VersionID != prior.VersionID || actual.Class != prior.Class || !actual.QueuedAt.Equal(prior.QueuedAt) || actual.Bytes != prior.Bytes || string(actualRaw) != string(expectedRaw) {
 		return false, ErrIntegrity
 	}
@@ -291,6 +322,9 @@ func (t *Tx) MaterializeNativeCustody(id string, writeCustody func(*Tx, NativeCu
 	historyRaw, _ := json.Marshal(final.History)
 	finalCommitted := (final.CommittedAt == nil && prior.CommittedAt == nil) || (final.CommittedAt != nil && prior.CommittedAt != nil && final.CommittedAt.Equal(*prior.CommittedAt))
 	if final.EvidenceID != id || final.Target != prior.Target || final.Class != prior.Class || final.State != prior.State || final.SegmentID != prior.SegmentID || final.VersionID != prior.VersionID || !final.QueuedAt.Equal(prior.QueuedAt) || final.Bytes != prior.Bytes || !finalCommitted || !bytes.Equal(historyRaw, expectedRaw) {
+		return false, ErrIntegrity
+	}
+	if quarantine && row.Layout == layoutSplit && envelope == nil && t.GetRaw(bucketEnvelopes, id) != nil {
 		return false, ErrIntegrity
 	}
 	if sharedAuthority != nil && !bytes.Equal(t.GetRaw(bucketSharedFiles, row.SharedEnvelope.FileID), sharedAuthority) {

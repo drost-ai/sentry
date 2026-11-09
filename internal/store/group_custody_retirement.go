@@ -166,6 +166,14 @@ func (t *Tx) retireNativeCustodyGroup(g *EvidenceGroup, rawPeriod, derivedPeriod
 				return out, err
 			}
 		}
+		refreshed, err := t.EvidenceGroup(g.ID)
+		if err != nil {
+			return out, err
+		}
+		if refreshed == nil {
+			return out, ErrIntegrity
+		}
+		g = refreshed
 	}
 	if g.DerivedRetiredAt == nil && !now.Before(g.SealedAt.Add(time.Duration(cfg.DerivedSeconds)*time.Second)) {
 		if t.protectedFloor() < g.JournalThrough {
@@ -189,6 +197,21 @@ func (t *Tx) retireNativeCustodyGroup(g *EvidenceGroup, rawPeriod, derivedPeriod
 					return out, err
 				}
 				derivedOwners, _ := json.Marshal(exceptions)
+				// Sparse extraction writes coverage in the still-live derived
+				// slot. Commit this bounded preparation before retiring that
+				// slot; a same-transaction drop would discard its proof updates.
+				for _, x := range exceptions {
+					for _, prepare := range t.s.groupExceptionMaterialize {
+						done, err := prepare(t, x.EvidenceID)
+						if err != nil {
+							return out, err
+						}
+						if done {
+							out.Deferred = "protected_archive_copy"
+							return out, nil
+						}
+					}
+				}
 				for _, x := range exceptions {
 					if err := t.copyGroupException(g, x); err != nil {
 						return out, err

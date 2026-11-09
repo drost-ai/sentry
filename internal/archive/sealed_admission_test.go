@@ -372,3 +372,83 @@ func TestNativeIndividualEvictionDetachesAndReadsExactColdBytes(t *testing.T) {
 		t.Fatal("evicted native cold bytes changed")
 	}
 }
+
+func TestNativeCorruptMemberIsExplicitlyLostWhilePeersRearchive(t *testing.T) {
+	for _, missing := range []bool{false, true} {
+		t.Run(map[bool]string{false: "corrupt", true: "missing"}[missing], func(t *testing.T) {
+			nativeLostMemberJourney(t, missing)
+		})
+	}
+}
+
+func nativeLostMemberJourney(t *testing.T, missing bool) {
+	var traces []archive.SegmentTrace
+	e := mixedCostEnv(t, &traces)
+	nativeReviewEnable(t, e, e.ar.Config().Class)
+	ids := nativeReviewAdmit(t, e, "demo-web", 0, 1, 3)
+	bad := ids[0]
+	var originalCipher []byte
+	if err := e.st.Update(func(tx *store.Tx) error {
+		raw := bytes.Clone(tx.GetRaw("record_envelopes", bad))
+		originalCipher = bytes.Clone(raw)
+		if missing {
+			return tx.Delete("record_envelopes", bad)
+		}
+		raw[len(raw)-1] ^= 1
+		return tx.PutRaw("record_envelopes", bad, raw)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.advance(31 * time.Second)
+	lease := e.lease("native-corrupt-quarantine")
+	for range 4 {
+		if err := e.ar.Step(ctx, lease); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lost := e.custody(bad)
+	if lost == nil || lost.State != contract.ArchiveLost || len(lost.History) != 2 || lost.History[1].Transition != contract.CustodyLost {
+		t.Fatal("corruption was silently skipped or falsely committed", lost)
+	}
+	for _, id := range ids[1:] {
+		c := e.custody(id)
+		if c == nil || c.State != contract.ArchiveCommitted {
+			t.Fatal("corrupt member stranded healthy peer", id, c)
+		}
+	}
+	if err := e.st.Update(func(tx *store.Tx) error { return tx.PutLegacyRaw("record_envelopes", bad, originalCipher) }); err != nil {
+		t.Fatal(err)
+	}
+	e.advance(e.ar.Config().LostRecheck + time.Second)
+	reconcileLease, err := work.Acquire(e.st, archive.ReconcilerLease, "native-restored-local", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var item *work.Item
+	if err := e.st.View(func(tx *store.Tx) error {
+		var err error
+		item, err = work.Get(tx, archive.QueueCustody, bad)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if item == nil {
+		t.Fatal("lost record has no durable recheck")
+	}
+	if err := e.ar.Reconcile(ctx, reconcileLease, *item); err != nil {
+		t.Fatal("restored local recheck", err)
+	}
+	// Recovery starts a new pending interval; a sparse record follows the
+	// ordinary segment-age policy instead of a leftover eager rebuild job.
+	e.advance(e.ar.Config().SegmentMaxAge + time.Second)
+	for range 4 {
+		if err := e.ar.Step(ctx, lease); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recovered := e.custody(bad)
+	if recovered.State != contract.ArchiveCommitted || len(recovered.History) != 4 || recovered.History[2].Transition != contract.CustodyRecovered || recovered.History[3].Transition != contract.CustodyCommitted {
+		t.Fatal("restored corruption history lost", recovered)
+	}
+
+}

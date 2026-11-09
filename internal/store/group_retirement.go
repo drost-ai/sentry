@@ -26,6 +26,7 @@ func (t *Tx) copyGroupException(g *EvidenceGroup, x GroupException) error {
 	if !found {
 		return ErrIntegrity
 	}
+
 	if row.Group == "" {
 		keepRaw := false
 		for _, required := range x.Owners {
@@ -438,4 +439,8 @@ func (t *Tx) RetireGroupHistory(id string, authorize func(*Tx) error) (bool, err
 		}
 	}
 	return true, t.Delete(evidenceGroups, g.ID)
+}
+
+func (s *Store) AddGroupExceptionMaterializer(fn func(*Tx, string) (bool, error)) {
+	s.groupExceptionMaterialize = append(s.groupExceptionMaterialize, fn)
 }

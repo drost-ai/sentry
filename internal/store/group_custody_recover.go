@@ -43,7 +43,16 @@ func (t *Tx) RecoverNativePendingClaims(authorize func(*Tx) error) (segments []s
 		after = page[len(page)-1].ID
 	}
 	for _, info := range groups {
-		if !info.SealedCustody() || info.DerivedRetiredAt != nil || info.RawRetiredAt != nil {
+		if !info.SealedCustody() {
+			continue
+		}
+		if info.DerivedRetiredAt != nil || info.RawRetiredAt != nil {
+			// Work queues are rebuildable accelerators, not authority. A backup
+			// may retain an obsolete hint even though retirement is durable.
+			mutated = true
+			if err := t.clearNativeCustodyWork(&info); err != nil {
+				return nil, err
+			}
 			continue
 		}
 		var head GroupCustodySeal
