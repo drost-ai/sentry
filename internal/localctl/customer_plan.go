@@ -126,6 +126,10 @@ func (p *Profile) customerPlan() (*CustomerPlan, error) {
 	if p.Metadata != nil && !p.releaseReads(platformFeatureMetadata) {
 		return nil, errors.New("the selected release does not support metadata history settings")
 	}
+	if p.postgres() != nil && !p.releaseReads(platformFeatureCatalogBootstrap) {
+		return nil, errors.New("the selected release does not support owned catalog bootstrap and upgrade coordination")
+	}
+
 	if cp.TLS.ClientAuth == "require" && !p.releaseReads(platformFeatureProbeClient) {
 		return nil, fmt.Errorf("tls.client_auth require: release %s's platform cannot present a client certificate to its verification probes (its manifest does not list %s), so no control could be verified; use a later release", m.Version, platformFeatureProbeClient)
 	}

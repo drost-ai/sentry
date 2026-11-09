@@ -36,11 +36,13 @@ const (
 
 // ConfigFeatures are the optional configuration fields this platform
 // reads; release manifests list them (compatibility.platform_config_features).
+const ConfigFeatureCatalogBootstrap = "catalog_bootstrap_identity_v1"
+
 const ConfigFeatureSharedPayloads = "shared_payload_files"
 const ConfigFeatureGroupRetention = "group_retention_v1"
 const ConfigFeatureScopedNativeReads = "scoped_native_readers"
 
-var ConfigFeatures = []string{ConfigFeatureSealedCustodyV1, ConfigFeatureCustodyRuntimeV3, ConfigFeatureCustodyRuntimeV2, ConfigFeatureCustodyRuntime, ConfigFeatureScopedNativeReads, ConfigFeatureGroupRetention, ConfigFeatureSharedPayloads, ConfigFeatureFrontDoors, ConfigFeatureProbeClient, ConfigFeatureSensorCatalogLimit, ConfigFeatureMetadata, ConfigFeatureWriterLanes}
+var ConfigFeatures = []string{ConfigFeatureCatalogBootstrap, ConfigFeatureSealedCustodyV1, ConfigFeatureCustodyRuntimeV3, ConfigFeatureCustodyRuntimeV2, ConfigFeatureCustodyRuntime, ConfigFeatureScopedNativeReads, ConfigFeatureGroupRetention, ConfigFeatureSharedPayloads, ConfigFeatureFrontDoors, ConfigFeatureProbeClient, ConfigFeatureSensorCatalogLimit, ConfigFeatureMetadata, ConfigFeatureWriterLanes}
 
 // Config is the platform process configuration. Relative paths resolve
 // against the configuration file's directory.

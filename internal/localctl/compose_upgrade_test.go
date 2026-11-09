@@ -192,3 +192,31 @@ func TestComposeCatalogExecutionKeepsAdmittedImageAfterTagMoves(t *testing.T) {
 		t.Fatal("tag drift from reviewed release admitted")
 	}
 }
+
+func TestCustomerPostgresRequiresBootstrapCapableRelease(t *testing.T) {
+	if platformFeatureCatalogBootstrap != "catalog_bootstrap_identity_v1" {
+		t.Fatal("bootstrap feature drift")
+	}
+	original := testPlatformFeatures
+	var old []string
+	for _, feature := range original {
+		if feature != platformFeatureCatalogBootstrap {
+			old = append(old, feature)
+		}
+	}
+	testPlatformFeatures = old
+	t.Cleanup(func() { testPlatformFeatures = original })
+	path := writeCustomerProfile(t, func(m map[string]any) {
+		m["catalog"] = map[string]any{"backend": "postgresql", "postgresql": map[string]any{"schema": "sentry", "runtime_role": "runtime", "compose": true}}
+	})
+	p, err := LoadProfile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := BuildPlan(p); err == nil || !strings.Contains(err.Error(), "bootstrap") {
+		t.Fatal("unreadable bootstrap configuration admitted", err)
+	}
+	if _, exists := p.PlatformConfig()["catalog_bootstrap_file"]; exists {
+		t.Fatal("old release given unknown configuration")
+	}
+}

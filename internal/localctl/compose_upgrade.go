@@ -127,7 +127,15 @@ func (p *Profile) composeCatalogCommand(verb, imageID string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return upgradeDocker("compose", "--project-name", p.composeProject(), "-f", manifest, "--env-file", os.DevNull, "run", "--rm", "--no-deps", "-T", "--entrypoint", "/sentry/sentry-platform", "catalog-migrate", verb, "-config", "/state/config/platform.json", "-owner-dsn-file", "/run/sentry-postgres/owner.dsn", "-runtime-role", p.postgres().RuntimeRole)
+	service := "catalog-migrate"
+	if verb == "preflight-archive" {
+		service = "catalog-preflight"
+	}
+	args := []string{"compose", "--project-name", p.composeProject(), "-f", manifest, "--env-file", os.DevNull, "run", "--rm", "--no-deps", "-T", "--entrypoint", "/sentry/sentry-platform", service, verb, "-config", "/state/config/platform.json"}
+	if service == "catalog-migrate" {
+		args = append(args, "-owner-dsn-file", "/run/sentry-postgres/owner.dsn", "-runtime-role", p.postgres().RuntimeRole)
+	}
+	return upgradeDocker(args...)
 }
 func (p *Profile) composeUpgradeDriver(imageID string) (upgradeDriver, error) {
 	var m composeManifest
@@ -171,6 +179,13 @@ func (p *Profile) composeUpgradeDriver(imageID string) (upgradeDriver, error) {
 		return upgradeDriver{}, err
 	}
 	d := upgradeDriver{CandidateSHA: strings.TrimPrefix(imageID, "sha256:"), ConfigSHA: config, SecretRefsSHA: sha256Hex([]byte(owner + ":" + runtime))}
+	d.Preflight = func() error {
+		if p.Archive == nil {
+			return nil
+		}
+		_, err := p.composeCatalogCommand("preflight-archive", imageID)
+		return err
+	}
 	d.Inspect = func() (upgradeInspection, error) {
 		b, err := p.composeCatalogCommand("inspect-catalog", imageID)
 		var s upgradeInspection
@@ -322,8 +337,11 @@ func (p *Profile) pinComposePlatform(imageID string) (string, error) {
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return "", err
 	}
-	for _, name := range []string{"platform", "catalog-migrate"} {
+	for _, name := range []string{"platform", "catalog-migrate", "catalog-preflight"} {
 		svc, ok := m.Services[name]
+		if !ok && name == "catalog-preflight" {
+			continue
+		}
 		if !ok {
 			return "", errors.New("missing pinned runtime service")
 		}

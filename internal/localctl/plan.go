@@ -116,7 +116,9 @@ func (p *Profile) PlatformConfig() map[string]any {
 	}
 	if c := p.platformCatalogConfig(); c != nil {
 		cfg["catalog"] = c
-		cfg["catalog_bootstrap_file"] = "../secrets/platform/catalog-bootstrap.id"
+		if !p.customer() || p.releaseReads(platformFeatureCatalogBootstrap) {
+			cfg["catalog_bootstrap_file"] = "../secrets/platform/catalog-bootstrap.id"
+		}
 	}
 	if a := p.platformArchiveConfig(); a != nil {
 		cfg["archive"] = a

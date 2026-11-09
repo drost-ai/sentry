@@ -143,3 +143,26 @@ func TestProfileOperationRefusesSymlinkRootAlias(t *testing.T) {
 		t.Fatal("symlink alias acquired independent authority over owned root")
 	}
 }
+
+func TestUpgradeDependencyFailurePreventsStopAndMigration(t *testing.T) {
+	p := upgradeTestProfile(t)
+	failed := errors.New("archive key unavailable")
+	_, err := prepareCatalogUpgrade(p, "reviewed", upgradeDriver{
+		Inspect: func() (upgradeInspection, error) {
+			return upgradeInspection{Installation: p.Installation, Current: 10, Supported: 11, NeedsMigration: true, TargetSHA: "target", HistorySHA: "history"}, nil
+		},
+		Preflight: func() error { return failed },
+		Capture: func() (*pidRecord, string, bool, error) {
+			t.Fatal("dependency failure reached process capture")
+			return nil, "", false, nil
+		},
+		Stop:    func(*catalogUpgrade) error { t.Fatal("dependency failure stopped runtime"); return nil },
+		Migrate: func() error { t.Fatal("dependency failure reached migration"); return nil },
+	})
+	if !errors.Is(err, failed) {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(upgradePath(p)); !os.IsNotExist(err) {
+		t.Fatal("failed dependency check created upgrade intent", err)
+	}
+}

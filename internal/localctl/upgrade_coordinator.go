@@ -29,6 +29,7 @@ type upgradeDriver struct {
 	CandidateSHA     string
 	ConfigSHA        string
 	SecretRefsSHA    string
+	Preflight        func() error
 	Inspect          func() (upgradeInspection, error)
 	Capture          func() (*pidRecord, string, bool, error)
 	ContainerWitness func(string) (*ownedContainer, error)
@@ -49,6 +50,11 @@ func prepareCatalogUpgrade(p *Profile, planDigest string, d upgradeDriver) (*cat
 	}
 	if status.Supported < status.Current {
 		return nil, errors.New("candidate cannot read the current catalog schema")
+	}
+	if d.Preflight != nil {
+		if err := d.Preflight(); err != nil {
+			return nil, err
+		}
 	}
 	u, err := loadCatalogUpgrade(p)
 	if err != nil {

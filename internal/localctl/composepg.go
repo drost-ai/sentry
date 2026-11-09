@@ -123,7 +123,15 @@ func (p *Profile) composePostgresServices(base composeService, mount func(host, 
 		composePGSocket + ":/run/postgresql",
 	}
 	migrate.DependsOn = []string{"postgres"}
-	return map[string]composeService{"postgres": db, "catalog-migrate": migrate}, map[string]any{composePGData: struct{}{}, composePGSocket: struct{}{}}
+	preflight := base
+	preflight.Profiles = []string{"migrate"}
+	preflight.Command = []string{"/sentry/sentry-platform", "preflight-archive", "-config", "/state/config/platform.json"}
+	preflight.DependsOn = nil
+	preflight.Volumes = []string{mount(filepath.Join(l.Config, "platform.json"), "/state/config/platform.json", "ro"), mount(l.SecretsPlatform, "/state/secrets/platform", "ro")}
+	if p.Archive != nil && p.Archive.Adapter == "local" {
+		preflight.Volumes = append(preflight.Volumes, mount(filepath.Join(l.Root, "platform-archive"), "/state/platform-archive", ""))
+	}
+	return map[string]composeService{"postgres": db, "catalog-migrate": migrate, "catalog-preflight": preflight}, map[string]any{composePGData: struct{}{}, composePGSocket: struct{}{}}
 }
 
 // ensureRuntimeRole creates the runtime role if the database lacks it (a
