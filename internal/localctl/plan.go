@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/drost-ai/sentry/internal/credential"
+	"github.com/drost-ai/sentry/internal/durable"
 	"github.com/drost-ai/sentry/internal/groupconfig"
 	"github.com/drost-ai/sentry/internal/metadataconfig"
 	"github.com/drost-ai/sentry/internal/seal"
@@ -115,6 +116,7 @@ func (p *Profile) PlatformConfig() map[string]any {
 	}
 	if c := p.platformCatalogConfig(); c != nil {
 		cfg["catalog"] = c
+		cfg["catalog_bootstrap_file"] = "../secrets/platform/catalog-bootstrap.id"
 	}
 	if a := p.platformArchiveConfig(); a != nil {
 		cfg["archive"] = a
@@ -454,9 +456,11 @@ func writeFile(path string, data []byte, mode os.FileMode, overwrite bool) error
 		return err
 	}
 	if overwrite {
-		return os.Rename(tmp, path)
+		if err := os.Rename(tmp, path); err != nil {
+			return err
+		}
 	}
-	return nil
+	return durable.SyncDirs([]string{filepath.Dir(path)})
 }
 
 // ErrPlanDrift means the state changed since the plan was reviewed.
@@ -466,15 +470,37 @@ var ErrPlanDrift = errors.New("plan does not match the current profile, executab
 // no longer matches, never overwrites keys or tokens, and records everything
 // it creates in the ownership manifest.
 func Apply(p *Profile, reviewed *Plan, out io.Writer) (*Plan, error) {
+	unlock, err := lockProfileOperation(p)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	return applyProfile(p, reviewed, out)
+}
+func applyProfile(p *Profile, reviewed *Plan, out io.Writer) (*Plan, error) {
 	plan, err := BuildPlan(p)
 	if err != nil {
 		return nil, err
 	}
 	if reviewed != nil && reviewed.Digest != plan.Digest {
-		return nil, ErrPlanDrift
+		u, err := loadCatalogUpgrade(p)
+		if err != nil {
+			return nil, err
+		}
+		resume := p.Mode == ModeNative && u != nil && u.PlanDigest == reviewed.Digest && u.ProfileDigest == p.Digest() && reviewed.ProfileDigest == p.Digest() && bytes.Equal(renderJSON(reviewed.Binaries), renderJSON(plan.Binaries)) && bytes.Equal(renderJSON(reviewed.Artifacts), renderJSON(plan.Artifacts))
+		if !resume {
+			return nil, ErrPlanDrift
+		}
 	}
 	if err := errors.Join(p.catalogPreflight(), p.archivePreflight()); err != nil {
 		return nil, fmt.Errorf("%w (nothing was changed)", err)
+	}
+	candidate := ""
+	if p.Mode == ModeNative {
+		candidate, err = p.pinPlatform(plan.Binaries["sentry-platform"])
+		if err != nil {
+			return nil, err
+		}
 	}
 	if p.Mode == ModeNative {
 		checks := []struct {
@@ -495,7 +521,11 @@ func Apply(p *Profile, reviewed *Plan, out io.Writer) (*Plan, error) {
 			cfg := check.cfg
 			tmp.Write(renderJSON(cfg))
 			tmp.Close()
-			cmd := exec.Command(filepath.Join(p.Bins(), check.bin), "check-config", "-config", tmp.Name())
+			executable := filepath.Join(p.Bins(), check.bin)
+			if check.bin == "sentry-platform" {
+				executable = candidate
+			}
+			cmd := exec.Command(executable, "check-config", "-config", tmp.Name())
 			msg, err := cmd.CombinedOutput()
 			os.Remove(tmp.Name())
 			if err != nil {
@@ -619,10 +649,15 @@ func Apply(p *Profile, reviewed *Plan, out io.Writer) (*Plan, error) {
 			fmt.Fprintf(out, "  updated config %s\n", path)
 		}
 	}
-	if err := p.migrateCatalog(out); err != nil {
+	if err := p.prepareArchive(out, candidate); err != nil {
 		return nil, err
 	}
-	if err := p.prepareArchive(out); err != nil {
+	if err := p.migrateCatalog(out, candidate, func() string {
+		if reviewed != nil {
+			return reviewed.Digest
+		}
+		return plan.Digest
+	}()); err != nil {
 		return nil, err
 	}
 	if p.edge() != nil || p.customer() {
@@ -636,7 +671,15 @@ func Apply(p *Profile, reviewed *Plan, out io.Writer) (*Plan, error) {
 	if err := writeFile(filepath.Join(l.Root, "plan.json"), renderJSON(plan), 0o600, true); err != nil {
 		return nil, err
 	}
-	return plan, saveOwned(p, owned)
+	if err := saveOwned(p, owned); err != nil {
+		return nil, err
+	}
+	if p.Mode == ModeNative && p.postgres() != nil {
+		if err := p.finishNativeUpgrade(plan, out); err != nil {
+			return nil, err
+		}
+	}
+	return plan, nil
 }
 
 func port(addr string) string {

@@ -1,6 +1,7 @@
 package localctl
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -15,12 +17,13 @@ import (
 
 // pidRecord identifies a process drostctl started.
 type pidRecord struct {
-	Name      string    `json:"name"`
-	PID       int       `json:"pid"`
-	Binary    string    `json:"binary"`
-	BinarySHA string    `json:"binary_sha256"`
-	Args      []string  `json:"args"`
-	StartedAt time.Time `json:"started_at"`
+	Identity  *processIdentity `json:"process_identity,omitempty"`
+	Name      string           `json:"name"`
+	PID       int              `json:"pid"`
+	Binary    string           `json:"binary"`
+	BinarySHA string           `json:"binary_sha256"`
+	Args      []string         `json:"args"`
+	StartedAt time.Time        `json:"started_at"`
 }
 
 func pidPath(l Layout, name string) string { return filepath.Join(l.Run, name+".pid") }
@@ -62,10 +65,31 @@ type ProcessStatus struct {
 }
 
 func startProcess(p *Profile, pp PlannedProcess, out ioWriter) (bool, error) {
+	if pp.Name == "platform" {
+		if err := p.guardNativePlatformStart(pp.Binary); err != nil {
+			return false, err
+		}
+	}
 	l := p.Layout()
-	if rec, err := readPid(l, pp.Name); err == nil && rec.alive() {
-		fmt.Fprintf(out, "  %s already running (pid %d)\n", pp.Name, rec.PID)
-		return false, nil
+	if rec, err := readPid(l, pp.Name); err == nil {
+		if rec.Identity != nil {
+			actual, err := probeProcessIdentity(rec.PID)
+			if err == nil {
+				if !processIdentityMatches(rec.Identity, actual) {
+					return false, errUnverifiableProcess
+				}
+				fmt.Fprintf(out, "  %s already running (pid %d)\n", pp.Name, rec.PID)
+				return false, nil
+			}
+			if !errors.Is(err, os.ErrNotExist) {
+				return false, fmt.Errorf("%w: %v", errUnverifiableProcess, err)
+			}
+		} else if rec.alive() {
+			fmt.Fprintf(out, "  %s already running (pid %d)\n", pp.Name, rec.PID)
+			return false, nil
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, err
 	}
 	for _, addr := range pp.Listen {
 		if conn, err := net.DialTimeout("tcp", addr, 200*time.Millisecond); err == nil {
@@ -78,7 +102,15 @@ func startProcess(p *Profile, pp PlannedProcess, out ioWriter) (bool, error) {
 		return false, err
 	}
 	defer logFile.Close()
-	cmd := exec.Command(pp.Binary, pp.Args...)
+	execPath := pp.Binary
+	if pp.Name == "platform" {
+		execPath, err = p.startPlatformArtifact()
+		if err != nil {
+			return false, err
+		}
+	}
+	cmd := exec.Command(execPath, pp.Args...)
+	cmd.Args[0] = pp.Binary // stable logical argv; executable image is the pinned FD/inode
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	cmd.Dir = l.Root
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + l.Root, "NO_PROXY=*"}
@@ -88,7 +120,20 @@ func startProcess(p *Profile, pp PlannedProcess, out ioWriter) (bool, error) {
 	}
 	sha, _ := fileDigest(pp.Binary)
 	rec := pidRecord{Name: pp.Name, PID: cmd.Process.Pid, Binary: pp.Binary, BinarySHA: sha, Args: pp.Args, StartedAt: time.Now().UTC()}
+	identity, identityErr := probeProcessIdentity(cmd.Process.Pid)
+	if identityErr == nil {
+		rec.Identity = identity
+		rec.BinarySHA = identity.SHA256
+	} else if runtime.GOOS == "linux" {
+		// This direct child has not been Waited/reaped, so its PID cannot be
+		// reused. Refuse owned startup rather than save an unverifiable record.
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return false, fmt.Errorf("%w: capturing owned startup: %v", errUnverifiableProcess, identityErr)
+	}
 	if err := writeFile(pidPath(l, pp.Name), renderJSON(rec), 0o600, true); err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
 		return false, err
 	}
 	go cmd.Wait() // reap if drostctl outlives the child
@@ -107,6 +152,11 @@ func startProcess(p *Profile, pp PlannedProcess, out ioWriter) (bool, error) {
 		}
 	}
 	fmt.Fprintf(out, "  started %s (pid %d)\n", pp.Name, rec.PID)
+	if pp.Name == "platform" {
+		if err := p.finishNativeBootstrap(); err != nil {
+			return true, err
+		}
+	}
 	return true, nil
 }
 
@@ -123,6 +173,15 @@ func stopProcess(l Layout, name string, out ioWriter) error {
 	}
 	if err != nil {
 		return err
+	}
+	if rec.Identity != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		defer cancel()
+		if err := stopVerifiedProcess(ctx, rec); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "  stopped %s (verified instance %d)\n", name, rec.PID)
+		return os.Remove(pidPath(l, name))
 	}
 	if !rec.alive() {
 		os.Remove(pidPath(l, name))

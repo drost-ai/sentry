@@ -5,10 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"regexp"
-	"strings"
 )
 
 // CatalogProfile (E03) selects the platform's catalog backend. Absent, or
@@ -136,19 +133,17 @@ func (p *Profile) platformCatalogConfig() map[string]any {
 
 // migrateCatalog creates or upgrades the schema as its owner through the
 // platform binary (drostctl links no database driver).
-func (p *Profile) migrateCatalog(out io.Writer) error {
+func (p *Profile) migrateCatalog(out io.Writer, candidate, planDigest string) error {
 	pg := p.postgres()
 	if pg == nil || pg.Compose {
 		return nil // a compose-managed catalog is migrated at start
 	}
-	cmd := exec.Command(filepath.Join(p.Bins(), "sentry-platform"), "migrate-catalog", "-config", filepath.Join(p.Layout().Config, "platform.json"),
-		"-owner-dsn-file", p.Resolve(pg.OwnerDSNFile), "-runtime-role", pg.RuntimeRole)
-	msg, err := cmd.CombinedOutput()
+	d, err := p.nativeUpgradeDriver(out, candidate)
 	if err != nil {
-		return fmt.Errorf("catalog migration failed: %s", strings.TrimSpace(string(msg)))
+		return err
 	}
-	fmt.Fprintf(out, "  %s\n", strings.TrimSpace(string(msg)))
-	return nil
+	_, err = prepareCatalogUpgrade(p, planDigest, d)
+	return err
 }
 
 // CatalogPlan is the catalog part of a reviewed plan: the backend and its

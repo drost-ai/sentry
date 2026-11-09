@@ -164,9 +164,13 @@ func TestGeneratedComposeManifestIsTheSupportedSubset(t *testing.T) {
 		t.Fatalf("services %s", got)
 	}
 	state := p.Layout().Root
-	supported := map[string]bool{"image": true, "build": true, "user": true, "read_only": true, "cap_drop": true, "security_opt": true, "networks": true, "command": true, "volumes": true, "ports": true, "depends_on": true}
+	supported := map[string]bool{"image": true, "build": true, "user": true, "read_only": true, "cap_drop": true, "security_opt": true, "networks": true, "command": true, "volumes": true, "ports": true, "depends_on": true, "labels": true}
 	for name, raw := range services {
 		svc := raw.(map[string]any)
+		labels := svc["labels"].(map[string]any)
+		if labels["ai.drost.sentry.installation"] != p.Installation || labels["ai.drost.sentry.component"] != name {
+			t.Fatalf("%s: ownership labels missing", name)
+		}
 		for k := range svc {
 			if !supported[k] {
 				t.Errorf("%s: unsupported key %s", name, k)

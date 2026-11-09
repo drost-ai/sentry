@@ -276,12 +276,12 @@ func (p *Profile) localRings() []string {
 // of a native installation through the platform binary (drostctl links
 // neither the archive nor the key packages). A compose platform refuses
 // an incompatible archive when it opens it.
-func (p *Profile) prepareArchive(out io.Writer) error {
+func (p *Profile) prepareArchive(out io.Writer, candidate string) error {
 	if p.Archive == nil || p.Mode == ModeCompose {
 		return nil
 	}
 	cfg := filepath.Join(p.Layout().Config, "platform.json")
-	msg, err := exec.Command(filepath.Join(p.Bins(), "sentry-platform"), "preflight-archive", "-config", cfg).CombinedOutput()
+	msg, err := exec.Command(candidate, "preflight-archive", "-config", cfg).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("preflight failed: %s", strings.TrimSpace(string(msg)))
 	}

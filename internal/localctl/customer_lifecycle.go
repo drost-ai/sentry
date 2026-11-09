@@ -189,6 +189,14 @@ func requireCustomerPlan(p *Profile, reviewed *Plan, cp *Checkpoints) (*Plan, er
 // staging port. Running it again resumes: every step checks the actual
 // state, so an interrupted step is completed, not duplicated.
 func Prepare(p *Profile, reviewed *Plan, out io.Writer) error {
+	unlock, err := lockProfileOperation(p)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return prepareCustomer(p, reviewed, out)
+}
+func prepareCustomer(p *Profile, reviewed *Plan, out io.Writer) error {
 	cp, err := LoadCheckpoints(p)
 	if err != nil {
 		return err
@@ -261,7 +269,7 @@ func Prepare(p *Profile, reviewed *Plan, out io.Writer) error {
 		}},
 		{"dependencies", func() (string, error) { return p.ensureDependencies(out) }},
 		{"apply", func() (string, error) {
-			applied, err := Apply(p, plan, io.Discard)
+			applied, err := applyProfile(p, plan, io.Discard)
 			if err != nil {
 				return "", err
 			}
@@ -294,10 +302,14 @@ func Prepare(p *Profile, reviewed *Plan, out io.Writer) error {
 		}},
 		{"runtime-up", func() (string, error) {
 			began := time.Now()
-			if err := composePostgresStart(p, out); err != nil {
+			pinned, err := composePostgresPrepare(p, out)
+			if err != nil {
 				return "", err
 			}
-			if err := composeProjectRun(p.composeProject(), composeFile(p), out, "up", "-d", "platform"); err != nil {
+			if err := p.allowComposePlatformStart(pinned); err != nil {
+				return "", err
+			}
+			if err := composeProjectRun(p.composeProject(), pinned, out, "up", "-d", "--no-deps", "platform"); err != nil {
 				return "", err
 			}
 			// The platform reads its probe CA, its configuration and the
@@ -328,10 +340,13 @@ func Prepare(p *Profile, reviewed *Plan, out io.Writer) error {
 				cp.ProbeCA = ca
 			}
 			cp.PlatformInputs = inputs
-			if err := Reconcile(p, out); err != nil {
+			if err := reconcileProfile(p, out); err != nil {
 				return "", err
 			}
-			if err := composeProjectRun(p.composeProject(), composeFile(p), out, "up", "-d", "--remove-orphans", "gateway"); err != nil {
+			if err := p.finishComposeUpgrade(); err != nil {
+				return "", err
+			}
+			if err := composeProjectRun(p.composeProject(), composeFile(p), out, "up", "-d", "--no-deps", "--remove-orphans", "gateway"); err != nil {
 				return "", err
 			}
 			d, err := p.restartIfChanged(cp, p.composeProject(), composeFile(p), "gateway", began, out)
@@ -939,6 +954,14 @@ func (cp *Checkpoints) revertPending() bool {
 // RevertCutover is the operator's rollback of a cutover, and the repeat of
 // an incomplete one.
 func RevertCutover(p *Profile, out io.Writer) error {
+	unlock, err := lockProfileOperation(p)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return revertCutoverProfile(p, out)
+}
+func revertCutoverProfile(p *Profile, out io.Writer) error {
 	cp, err := LoadCheckpoints(p)
 	if err != nil {
 		return err
@@ -957,6 +980,14 @@ func RevertCutover(p *Profile, out io.Writer) error {
 // front door (clients then get no answer). Containers are removed; every
 // state directory, key, credential, evidence file and data volume stays.
 func StopCustomer(p *Profile, edge bool, out io.Writer) error {
+	unlock, err := lockProfileOperation(p)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return stopCustomerProfile(p, edge, out)
+}
+func stopCustomerProfile(p *Profile, edge bool, out io.Writer) error {
 	if err := composeProjectRun(p.composeProject(), composeFile(p), out, "down"); err != nil {
 		return err
 	}

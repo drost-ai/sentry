@@ -53,6 +53,23 @@ const UpgradeOutageBudget = 30 * time.Second
 
 // releaseChange compares the applied release with the profile's.
 func (p *Profile) releaseChange(cp *Checkpoints) (*ReleaseChange, error) {
+	u, err := loadCatalogUpgrade(p)
+	if err != nil {
+		return nil, err
+	}
+	if u != nil {
+		r, err := p.release()
+		if err != nil {
+			return nil, err
+		}
+		floor := u.SchemaFloor
+		if u.MigrationStarted {
+			floor = max(floor, u.CandidateSchema)
+		}
+		if r.Verified.Manifest.Compatibility.PostgresSchema < floor {
+			return nil, errors.New("release is below the irreversible catalog upgrade floor; resume the pinned candidate")
+		}
+	}
 	if cp == nil || cp.Release == nil {
 		return nil, nil
 	}
@@ -257,6 +274,14 @@ func (p *Profile) runCanary(out io.Writer) (string, error) {
 // front door). Evidence, keys, credentials, configuration, the state
 // directory and data volumes stay; purge is separate.
 func RemoveCustomer(p *Profile, restoreApp bool, out io.Writer) error {
+	unlock, err := lockProfileOperation(p)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return removeCustomerProfile(p, restoreApp, out)
+}
+func removeCustomerProfile(p *Profile, restoreApp bool, out io.Writer) error {
 	cp, err := LoadCheckpoints(p)
 	if err != nil {
 		return err
@@ -271,7 +296,7 @@ func RemoveCustomer(p *Profile, restoreApp bool, out io.Writer) error {
 		if !restoreApp {
 			return errors.New("clients reach the application through this installation's front door (or a cutover was interrupted): remove with -restore-application (reverts the application change first) or revert the cutover yourself")
 		}
-		if err := RevertCutover(p, out); err != nil {
+		if err := revertCutoverProfile(p, out); err != nil {
 			return err
 		}
 		// The revert recorded its own steps and cleared the cutover:
@@ -315,6 +340,14 @@ func (p *Profile) PurgeScope() []string {
 // equal the installation name; it is never part of stop, rollback or
 // removal.
 func PurgeCustomer(p *Profile, confirm string, out io.Writer) error {
+	unlock, err := lockProfileOperation(p)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return purgeCustomerProfile(p, confirm, out)
+}
+func purgeCustomerProfile(p *Profile, confirm string, out io.Writer) error {
 	if confirm != p.Installation {
 		return fmt.Errorf("purge deletes %s; pass -confirm %s to proceed", strings.Join(p.PurgeScope(), "; "), p.Installation)
 	}

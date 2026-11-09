@@ -99,6 +99,14 @@ func (p *Profile) ensurePrincipal(ctx context.Context, admin *apiclient.Client, 
 // API: producer/executor principals, target configuration, client
 // principals and their standing grants. It is idempotent.
 func Reconcile(p *Profile, out io.Writer) error {
+	unlock, err := lockProfileOperation(p)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return reconcileProfile(p, out)
+}
+func reconcileProfile(p *Profile, out io.Writer) error {
 	ctx := context.Background()
 	admin, err := p.adminClient()
 	if err != nil {
@@ -237,6 +245,14 @@ func checkGenerated(p *Profile) error {
 
 // Start brings up the foundation and reconciles platform-side state.
 func Start(p *Profile, out io.Writer) error {
+	unlock, err := lockProfileOperation(p)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return startProfile(p, out)
+}
+func startProfile(p *Profile, out io.Writer) error {
 	start := time.Now()
 	owned, err := LoadOwned(p)
 	if err != nil {
@@ -268,7 +284,7 @@ func Start(p *Profile, out io.Writer) error {
 	if _, err := startProcess(p, byName["platform"], out); err != nil {
 		return err
 	}
-	if err := Reconcile(p, out); err != nil {
+	if err := reconcileProfile(p, out); err != nil {
 		return err
 	}
 	for _, name := range []string{"fixture", "gateway"} {
@@ -287,6 +303,14 @@ func Start(p *Profile, out io.Writer) error {
 
 // Stop stops owned processes (gateway first) and keeps all state.
 func Stop(p *Profile, out io.Writer) error {
+	unlock, err := lockProfileOperation(p)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return stopProfile(p, out)
+}
+func stopProfile(p *Profile, out io.Writer) error {
 	if p.Mode == ModeCompose {
 		return composeRun(p, out, "down")
 	}
@@ -526,16 +550,30 @@ func composeStart(p *Profile, out io.Writer, start time.Time) error {
 	if err := p.subnetPreflight(); err != nil {
 		return err
 	}
-	if err := composePostgresStart(p, out); err != nil {
+	pinned, err := composePostgresPrepare(p, out)
+	if err != nil {
 		return err
 	}
-	if err := composeRun(p, out, "up", "-d", "--build", "platform", "fixture"); err != nil {
+	if err := p.allowComposePlatformStart(pinned); err != nil {
 		return err
 	}
-	if err := Reconcile(p, out); err != nil {
+	if p.composePostgres() {
+		if err := composeProjectRun(p.composeProject(), pinned, out, "up", "-d", "--no-deps", "platform"); err != nil {
+			return err
+		}
+		if err := composeRun(p, out, "up", "-d", "--no-deps", "--build", "fixture"); err != nil {
+			return err
+		}
+	} else if err := composeRun(p, out, "up", "-d", "--build", "platform", "fixture"); err != nil {
 		return err
 	}
-	if err := composeRun(p, out, "up", "-d", "gateway"); err != nil {
+	if err := reconcileProfile(p, out); err != nil {
+		return err
+	}
+	if err := p.finishComposeUpgrade(); err != nil {
+		return err
+	}
+	if err := composeRun(p, out, "up", "-d", "--no-deps", "gateway"); err != nil {
 		return err
 	}
 	hc := &http.Client{Timeout: time.Second, Transport: &http.Transport{Proxy: nil}}

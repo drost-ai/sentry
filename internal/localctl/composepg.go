@@ -119,6 +119,7 @@ func (p *Profile) composePostgresServices(base composeService, mount func(host, 
 	migrate.Volumes = []string{
 		mount(filepath.Join(l.Config, "platform.json"), "/state/config/platform.json", "ro"),
 		mount(filepath.Join(l.postgresSecrets(), "owner.dsn"), "/run/sentry-postgres/owner.dsn", "ro"),
+		mount(filepath.Join(l.SecretsPlatform, "pg-runtime.dsn"), "/state/secrets/platform/pg-runtime.dsn", "ro"),
 		composePGSocket + ":/run/postgresql",
 	}
 	migrate.DependsOn = []string{"postgres"}
@@ -143,12 +144,12 @@ fi`
 // composePostgresStart starts the database, waits until it accepts the
 // owner, ensures the runtime role and migrates the schema (idempotent)
 // before the platform starts.
-func composePostgresStart(p *Profile, out io.Writer) error {
+func composePostgresPrepare(p *Profile, out io.Writer) (string, error) {
 	if !p.composePostgres() {
-		return nil
+		return composeFile(p), nil
 	}
-	if err := composeRun(p, out, "up", "-d", "postgres"); err != nil {
-		return err
+	if err := composeRun(p, out, "up", "-d", "--no-recreate", "postgres"); err != nil {
+		return "", err
 	}
 	deadline := time.Now().Add(2 * time.Minute)
 	for {
@@ -159,19 +160,30 @@ func composePostgresStart(p *Profile, out io.Writer) error {
 			break
 		}
 		if time.Now().After(deadline) {
-			return errors.New("the compose PostgreSQL service did not become ready")
+			return "", errors.New("the compose PostgreSQL service did not become ready")
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
 	if err := composeRun(p, out, "exec", "-T", "postgres", "sh", "-c", ensureRuntimeRole, "ensure-runtime-role", p.postgres().RuntimeRole); err != nil {
-		return fmt.Errorf("ensuring the runtime role: %w", err)
+		return "", fmt.Errorf("ensuring the runtime role: %w", err)
 	}
 	// The migration runs from the project's own image: build it first
 	// (a customer installation runs the verified release image instead).
 	if !p.customer() {
 		if err := composeRun(p, out, "build", "platform"); err != nil {
-			return err
+			return "", err
+		}
+		owned, err := LoadOwned(p)
+		if err != nil {
+			return "", err
+		}
+		plan, err := BuildPlan(p)
+		if err != nil {
+			return "", err
+		}
+		if err := checkArtifacts(owned, plan); err != nil {
+			return "", err
 		}
 	}
-	return composeRun(p, out, "run", "--rm", "catalog-migrate")
+	return p.prepareComposeUpgrade(out)
 }

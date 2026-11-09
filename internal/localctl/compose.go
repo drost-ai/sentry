@@ -192,6 +192,10 @@ func renderComposeManifest(p *Profile) []byte {
 			}
 		}
 	}
+	for name, svc := range services {
+		svc.Labels = map[string]string{"ai.drost.sentry.installation": p.Installation, "ai.drost.sentry.component": name}
+		services[name] = svc
+	}
 	return renderJSON(composeManifest{
 		Name:     p.composeProject(),
 		Services: services,

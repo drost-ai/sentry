@@ -198,3 +198,41 @@ that representation before sealing; it does not prove a different normal
 admission path. No old unsupported grouped-shared discovery/backfill claim is
 made. Per-transaction sealing is limited to eight new pages plus metadata;
 eight prepared groups can retain substantially more pages off the writer.
+
+
+## Owned upgrade implementation checkpoint
+
+The installer stages reviewed native platform bytes in an owner-only,
+content-addressed artifact before execution. Inspection, dependency preflight,
+migration and serving use those bytes even if a concurrent build replaces the
+ordinary binary path. On Linux, a recorded process is identified by boot ID,
+process start time, user, executable inode and digest, and exact arguments;
+pidfds bind signals and exit checks to that instance. A legacy live PID record
+without this proof is refused for automatic migration and requires an explicit
+operator stop. Other development operating systems do not get an unsafe PID
+fallback for automatic migration.
+
+Native and Compose operations hold one installation lock and persist stop intent
+before stopping only the verified platform. The migration-start checkpoint
+forbids restarting old artifacts before a potentially irreversible command.
+The backend still holds its actual database lease and refuses surviving runtime
+sessions; observations alone never authorize migration. Keys, configuration and
+Owned must be ready before the new platform starts. Compose inspection,
+migration and platform startup use an admitted image ID and no dependency
+recreation. Its exact container witness binds installation labels, role,
+configuration, secrets and state mounts; stopping uses the recorded container
+ID. Same-schema grant repair leaves the serving platform running.
+
+For first initialization, the durable operation chooses a random catalog ID
+before startup. An owner-only identity file passes it to Store initialization,
+which checks or writes it atomically with catalog metadata. A retry after the
+candidate initialized and exited may bind only that exact ID in the same target,
+installation and history. Matching an installation name alone is insufficient.
+The schema floor remains authoritative even if a release checkpoint was not
+updated after migration.
+
+These are implementation safeguards, not sustained-capacity acceptance. Real
+native binaries on an isolated development Linux container passed initialization,
+occupied-listener failure after database initialization, repeated apply/start,
+bootstrap response-loss recovery and restart. The actual previous-schema and
+Compose upgrade/failure matrix and final whole-source checks remain open.
