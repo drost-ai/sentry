@@ -333,13 +333,16 @@ type indexedSweep struct {
 
 // The independent control role retains one marker and bounded cursor. Partial
 // passes keep their original due time so unfinished debt stays visible.
-func (a *Archiver) reconcileIndexed(_ context.Context, lease work.Lease, it work.Item) error {
+func (a *Archiver) reconcileIndexed(ctx context.Context, lease work.Lease, it work.Item) error {
 	if it.Key != sweepKey {
 		return store.ErrIntegrity
 	}
 	var scan indexedSweep
 	if len(it.Payload) > 0 && json.Unmarshal(it.Payload, &scan) != nil {
 		return store.ErrIntegrity
+	}
+	if err := a.maintainNativeCustody(ctx, lease, it); err != nil {
+		return err
 	}
 	return a.summaryUpdate(func(tx *store.Tx) error {
 		if err := lease.Check(tx); err != nil {
@@ -422,6 +425,20 @@ func (a *Archiver) reconcileIndexed(_ context.Context, lease work.Lease, it work
 		}
 		if more {
 			return work.Defer(tx, *cur, it.DueAt, indexedSweep{After: last})
+		}
+		if a.st.UsesSealedCustody() {
+			// Native queues may be repaired or become due while provider IO
+			// stalls. The independent control worker revisits them boundedly.
+			if deadline := now.Add(30 * time.Second); deadline.Before(next) {
+				next = deadline
+			}
+			var repair nativeRepairCursor
+			if _, err := tx.Get(bucketMeta, nativeRepairKey, &repair); err != nil {
+				return err
+			}
+			if repair.After != "" {
+				next = now // continue the bounded catalog page cycle promptly
+			}
 		}
 		return work.Defer(tx, *cur, next, nil)
 	})
