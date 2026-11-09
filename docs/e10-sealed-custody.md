@@ -171,7 +171,7 @@ running independently of the fixed cost package.
 A new finite timed two-group abstraction exhausted its declared 2,136 states
 and checked 6,438 transitions, with four decisive broken variants. The original
 single-group graphs remain explicitly capped/truncated. The
-[implementation mapping](../formal/sealed-custody/runtime-mapping.json) states
+`formal/sealed-custody/runtime-mapping.json` (source checkout only) states
 what is tested and what authentication/database assumptions remain; neither
 model proves source code, SQL, cryptography, liveness or capacity.
 
@@ -182,7 +182,7 @@ and 35.416% for the optimistic erasure experiment; median paired realization
 was 97.166%. All 18 arms passed. One triple's realization was 79.604%; it remains
 in the result. The real path used five archive segments rather than four, so
 semantic equivalence is not a claim of identical packing or frame ordering.
-The [sealed selected evidence](../formal/sealed-custody/cost-gates/linux-nominal-20261109a/assessment.json)
+The `formal/sealed-custody/cost-gates/linux-nominal-20261109a/assessment.json` (source checkout only)
 retains every arm. Earlier matched Mac series missed the cost gate and remain
 preserved; their medians are not pooled with this Linux series.
 
