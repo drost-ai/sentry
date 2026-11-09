@@ -14,6 +14,8 @@ import (
 // ownership, advances a generation, changes grants or executes migration SQL.
 // Session/lock observations are hints; Migrate still holds/checks its real fence.
 type Inspection struct {
+	Installation     string `json:"installation,omitempty"`
+	HistorySHA256    string `json:"history_sha256"`
 	Schema           string `json:"schema"`
 	Current          int    `json:"current_version"`
 	Supported        int    `json:"supported_version"`
@@ -79,6 +81,8 @@ func Inspect(ctx context.Context, o MigrateOptions) (Inspection, error) {
 		}
 		r.Current = len(applied)
 	}
+	emptyHistory := sha256.Sum256(nil)
+	r.HistorySHA256 = hex.EncodeToString(emptyHistory[:])
 	r.NeedsMigration = r.Current < SchemaVersion
 	ownerTable, err := exists("catalog_owner")
 	if err != nil {
@@ -100,6 +104,16 @@ func Inspect(ctx context.Context, o MigrateOptions) (Inspection, error) {
 			return r, safeError("inspect catalog identity", err)
 		}
 		r.CatalogID = string(id)
+		var installation, history []byte
+		for key, dst := range map[string]*[]byte{"installation": &installation, "restore_points": &history} {
+			err := tx.QueryRow(ctx, "SELECT value FROM "+q+".catalog_entries WHERE bucket='meta' AND key=convert_to($1,'UTF8')", key).Scan(dst)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return r, safeError("inspect installation/history", err)
+			}
+		}
+		r.Installation = string(installation)
+		hash := sha256.Sum256(history)
+		r.HistorySHA256 = hex.EncodeToString(hash[:])
 	}
 	key := uint64(lockKey(o.Schema))
 	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND granted AND classid=$1::oid AND objid=$2::oid AND objsubid=1 AND database=(SELECT oid FROM pg_database WHERE datname=current_database()))`, key>>32, key&0xffffffff).Scan(&r.OwnerLeaseActive); err != nil {

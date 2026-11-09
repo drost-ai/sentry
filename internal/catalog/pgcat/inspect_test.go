@@ -73,3 +73,36 @@ func TestInspectionReportsFreshSchemaWithoutCreatingIt(t *testing.T) {
 		t.Fatal("different schema targets share checkpoint binding")
 	}
 }
+
+func TestInspectionDistinguishesRestoreHistoryWithinSameCatalog(t *testing.T) {
+	_, db := setup(t)
+	b := open(t, db)
+	defer b.Close()
+	put := func(history string) {
+		t.Helper()
+		if err := b.Update(ctx, func(tx catalog.Tx) error {
+			for key, value := range map[string]string{"catalog_id": "ct_fixed_catalog", "installation": "same-installation", "restore_points": history} {
+				if err := tx.Put("meta", []byte(key), []byte(value)); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	o := MigrateOptions{OwnerDSN: db.OwnerDSN, Schema: "sentry_cat", RuntimeRole: "sentry_runtime", AllowInsecureLocal: true}
+	put("history-a")
+	a, err := Inspect(ctx, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put("history-b")
+	c, err := Inspect(ctx, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Installation != "same-installation" || a.CatalogID != c.CatalogID || a.TargetSHA256 != c.TargetSHA256 || a.HistorySHA256 == c.HistorySHA256 || len(c.HistorySHA256) != 64 {
+		t.Fatal("resumable checkpoint cannot distinguish restored history", a, c)
+	}
+}
