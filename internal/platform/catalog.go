@@ -11,6 +11,7 @@ import (
 
 	"github.com/drost-ai/sentry/internal/catalog"
 	"github.com/drost-ai/sentry/internal/catalog/pgcat"
+	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/detect"
 	"github.com/drost-ai/sentry/internal/store"
 )
@@ -118,7 +119,26 @@ func OpenStore(cfg *Config, logger *slog.Logger) (*store.Store, error) {
 	if cfg.Metadata != nil {
 		journal = cfg.Metadata.Journal
 	}
-	st, err := store.Open(store.Options{ExperimentalScopedNativeReads: cfg.ExperimentalScopedNativeReads || cfg.CustodyRuntime == SealedCustodyV1, Faults: cfg.StoreFaults, ExperimentalSharedPayloads: cfg.ExperimentalSharedPayloads, Dir: cfg.Path(cfg.StateDir), KeyFile: cfg.Path(cfg.KeyFile), Installation: cfg.Installation, JournalRetention: cfg.JournalRetention, JournalLimits: journal,
+	bootstrapID := ""
+	if cfg.CatalogBootstrapFile != "" {
+		file := cfg.Path(cfg.CatalogBootstrapFile)
+		info, err := os.Lstat(file)
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+			return nil, errors.New("bootstrap identity file must be an owner-only regular file")
+		}
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return nil, err
+		}
+		bootstrapID = strings.TrimSpace(string(data))
+		if !contract.ValidID("ct", bootstrapID) {
+			return nil, errors.New("invalid bootstrap catalog identity file")
+		}
+	}
+	st, err := store.Open(store.Options{BootstrapCatalogID: bootstrapID, ExperimentalScopedNativeReads: cfg.ExperimentalScopedNativeReads || cfg.CustodyRuntime == SealedCustodyV1, Faults: cfg.StoreFaults, ExperimentalSharedPayloads: cfg.ExperimentalSharedPayloads, Dir: cfg.Path(cfg.StateDir), KeyFile: cfg.Path(cfg.KeyFile), Installation: cfg.Installation, JournalRetention: cfg.JournalRetention, JournalLimits: journal,
 		ProtectedConsumers: protectedConsumers, CatalogFactory: func() (catalog.Backend, error) { return openCatalog(cfg, logger) }, Clock: cfg.Clock})
 	if err != nil {
 		return nil, err
@@ -168,5 +188,9 @@ func InspectCatalog(cfg *Config, ownerDSNFile, runtimeRole string) (pgcat.Inspec
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	return pgcat.Inspect(ctx, pgcat.MigrateOptions{OwnerDSN: dsn, Schema: cfg.Catalog.PostgreSQL.Schema, RuntimeRole: runtimeRole, AllowInsecureLocal: cfg.Catalog.PostgreSQL.AllowInsecureLocal})
+	runtimeDSN, err := ReadSecretFile(cfg.Path(cfg.Catalog.PostgreSQL.DSNFile))
+	if err != nil {
+		return pgcat.Inspection{}, fmt.Errorf("runtime dsn file: %w", err)
+	}
+	return pgcat.InspectBinding(ctx, pgcat.MigrateOptions{OwnerDSN: dsn, Schema: cfg.Catalog.PostgreSQL.Schema, RuntimeRole: runtimeRole, AllowInsecureLocal: cfg.Catalog.PostgreSQL.AllowInsecureLocal}, runtimeDSN)
 }

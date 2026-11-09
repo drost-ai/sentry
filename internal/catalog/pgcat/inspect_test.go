@@ -106,3 +106,52 @@ func TestInspectionDistinguishesRestoreHistoryWithinSameCatalog(t *testing.T) {
 		t.Fatal("resumable checkpoint cannot distinguish restored history", a, c)
 	}
 }
+
+func TestInspectionRequiresMatchingRuntimeTargetAndRole(t *testing.T) {
+	_, db := setup(t)
+	o := MigrateOptions{OwnerDSN: db.OwnerDSN, Schema: "sentry_cat", RuntimeRole: "sentry_runtime", AllowInsecureLocal: true}
+	if _, err := InspectBinding(ctx, o, db.RuntimeDSN); err != nil {
+		t.Fatal(err)
+	}
+	_, other := setup(t)
+	if _, err := InspectBinding(ctx, o, other.RuntimeDSN); err == nil {
+		t.Fatal("different runtime target accepted")
+	}
+	if _, err := InspectBinding(ctx, o, db.OwnerDSN); err == nil {
+		t.Fatal("owner credential accepted as runtime role")
+	}
+}
+
+func TestInspectionAllowsOwnerGrantRepairWithoutRuntimeDataPrivilege(t *testing.T) {
+	s, db := setup(t)
+	o := MigrateOptions{OwnerDSN: db.OwnerDSN, Schema: "sentry_cat", RuntimeRole: "sentry_runtime", AllowInsecureLocal: true}
+	s.Super(t, db.Name, "REVOKE SELECT ON sentry_cat.catalog_entries FROM sentry_runtime", "REVOKE USAGE ON SCHEMA sentry_cat FROM sentry_runtime")
+	r, err := InspectBinding(ctx, o, db.RuntimeDSN)
+	if err != nil || r.NeedsMigration || r.RuntimeMetadataReadable {
+		t.Fatal("grant repair blocked by missing runtime privileges", r, err)
+	}
+	if _, err := Migrate(ctx, o); err != nil {
+		t.Fatal(err)
+	}
+	after, err := InspectBinding(ctx, o, db.RuntimeDSN)
+	if err != nil || !after.RuntimeMetadataReadable || after.OwnerGeneration != r.OwnerGeneration || after.Current != r.Current {
+		t.Fatal("same-schema grant refresh changed ownership/schema", r, after, err)
+	}
+}
+func TestInspectionAllowsFreshOwnedSchemaWithoutRuntimeUsage(t *testing.T) {
+	s := pgtest.Shared(t)
+	db := s.NewDatabase(t)
+	s.Super(t, db.Name, "CREATE SCHEMA sentry_empty AUTHORIZATION sentry_owner")
+	o := MigrateOptions{OwnerDSN: db.OwnerDSN, Schema: "sentry_empty", RuntimeRole: "sentry_runtime", AllowInsecureLocal: true}
+	before, err := InspectBinding(ctx, o, db.RuntimeDSN)
+	if err != nil || before.Current != 0 {
+		t.Fatal(before, err)
+	}
+	if _, err := Migrate(ctx, o); err != nil {
+		t.Fatal(err)
+	}
+	after, err := InspectBinding(ctx, o, db.RuntimeDSN)
+	if err != nil || after.TargetSHA256 != before.TargetSHA256 || !after.RuntimeMetadataReadable {
+		t.Fatal(after, err)
+	}
+}

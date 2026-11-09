@@ -111,9 +111,11 @@ type Options struct {
 	DirectoryReservation *DirectoryReservation
 	KeyFile              string
 	Installation         string
-	Clock                func() time.Time
-	JournalRetention     uint64 // 0 keeps every event
-	JournalLimits        JournalLimits
+	// BootstrapCatalogID binds initial identity to durable installer intent.
+	BootstrapCatalogID string
+	Clock              func() time.Time
+	JournalRetention   uint64 // 0 keeps every event
+	JournalLimits      JournalLimits
 	// ProtectedConsumers name the checkpoints the journal floor never
 	// passes: pruning stops at the lowest of them (a consumer with no
 	// checkpoint yet holds everything). docs/metadata-lifecycle.md
@@ -210,19 +212,20 @@ type Store struct {
 	txMu   sync.Mutex
 	inTx   map[uint64]int
 
-	catalogID       string
-	openGen         uint64
-	ownerPending    bool
-	sharedIndexes   sharedIndexCache
-	sharedCollectMu sync.Mutex
-	sharedFileWork  []func(*Tx, string, bool) error
-	payloads        payloadScope
-	nativeReaders   nativeReaderScope
-	scopedNative    bool
-	scopedPhysical  bool
-	leases          blobLeases
-	groups          [catalog.LaneCount]grouper
-	writerLanes     int
+	catalogID          string
+	bootstrapCatalogID string
+	openGen            uint64
+	ownerPending       bool
+	sharedIndexes      sharedIndexCache
+	sharedCollectMu    sync.Mutex
+	sharedFileWork     []func(*Tx, string, bool) error
+	payloads           payloadScope
+	nativeReaders      nativeReaderScope
+	scopedNative       bool
+	scopedPhysical     bool
+	leases             blobLeases
+	groups             [catalog.LaneCount]grouper
+	writerLanes        int
 	// prefetchers read, at the start of a record batch's transaction, the
 	// rows their projections will read for those records (AddPrefetcher).
 	prefetchers []func(*Tx, []string)
@@ -238,6 +241,9 @@ var ErrLocked = catalog.ErrLocked
 
 // Open opens or initializes the store in opts.Dir.
 func Open(opts Options) (*Store, error) {
+	if opts.BootstrapCatalogID != "" && !contract.ValidID("ct", opts.BootstrapCatalogID) {
+		return nil, errors.New("invalid bootstrap catalog identity")
+	}
 	if err := opts.JournalLimits.Validate(); err != nil {
 		return nil, err
 	}
@@ -302,7 +308,8 @@ func Open(opts Options) (*Store, error) {
 		clock = func() time.Time { return time.Now().UTC() }
 	}
 	s := &Store{
-		db: db, dir: opts.Dir, key: key, mac: key.Subkey(seal.PurposeMAC), inst: opts.Installation, sharedPayloads: opts.ExperimentalSharedPayloads,
+		bootstrapCatalogID: opts.BootstrapCatalogID,
+		db:                 db, dir: opts.Dir, key: key, mac: key.Subkey(seal.PurposeMAC), inst: opts.Installation, sharedPayloads: opts.ExperimentalSharedPayloads,
 		clock: clock, retention: opts.JournalRetention, journal: opts.JournalLimits, protected: opts.ProtectedConsumers, faults: opts.Faults, notifyCh: make(chan struct{}),
 	}
 	s.writerLanes = 1
@@ -399,6 +406,11 @@ func (s *Store) initMeta() error {
 		return err
 	}
 	return s.update(func(tx *Tx) error {
+		if expected := s.bootstrapCatalogID; expected != "" {
+			if actual := tx.GetRaw(bucketMeta, "catalog_id"); actual != nil && string(actual) != expected {
+				return errors.New("catalog differs from durable bootstrap identity")
+			}
+		}
 		if v := tx.GetRaw(bucketMeta, "installation"); v != nil {
 			if string(v) != s.inst {
 				return fmt.Errorf("store belongs to installation %q, not %q", v, s.inst)
@@ -516,7 +528,11 @@ func (s *Store) initMeta() error {
 }
 
 func (s *Store) newCatalogID(tx *Tx) error {
-	if err := tx.PutRaw(bucketMeta, "catalog_id", []byte(contract.NewID("ct"))); err != nil {
+	id := s.bootstrapCatalogID
+	if id == "" {
+		id = contract.NewID("ct")
+	}
+	if err := tx.PutRaw(bucketMeta, "catalog_id", []byte(id)); err != nil {
 		return err
 	}
 	return tx.PutRaw(bucketMeta, "blob_owner_pending", []byte("1"))

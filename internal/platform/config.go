@@ -45,6 +45,7 @@ var ConfigFeatures = []string{ConfigFeatureSealedCustodyV1, ConfigFeatureCustody
 // Config is the platform process configuration. Relative paths resolve
 // against the configuration file's directory.
 type Config struct {
+	CatalogBootstrapFile          string                `json:"catalog_bootstrap_file,omitempty"`
 	CustodyRuntime                string                `json:"custody_runtime,omitempty"`
 	GroupRetention                *store.GroupRetention `json:"group_retention,omitempty"`
 	ExperimentalSharedPayloads    bool                  `json:"experimental_shared_payloads,omitempty"`
