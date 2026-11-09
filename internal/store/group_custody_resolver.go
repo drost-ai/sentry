@@ -171,3 +171,22 @@ func (t *Tx) ResolveNativeCustody(id string) (*NativeCustody, bool, error) {
 // NativeSensorAdmissionBatch skips only obsolete common-custody prefetches.
 // The global record identity/duplicate/source/epoch checks still run normally.
 func (t *Tx) NativeSensorAdmissionBatch() bool { return t.nativeSensorAdmissionBatch }
+
+// ForEachNativeCustody is a potentially large read/export operation, never
+// used by ordinary archive claim/publication/retirement writer transactions.
+// Exact paginated APIs may stop the callback with ErrStop.
+func (t *Tx) ForEachNativeCustody(fn func(string, *NativeCustody) error) error {
+	if fn == nil {
+		return ErrIntegrity
+	}
+	return t.ForEach(bucketRecords, "", "", func(id string, _ []byte) error {
+		c, handled, err := t.ResolveNativeCustody(id)
+		if err != nil {
+			return err
+		}
+		if !handled || c == nil || c.Ordinary {
+			return nil
+		}
+		return fn(id, c)
+	})
+}

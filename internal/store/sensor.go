@@ -800,7 +800,15 @@ func (t *Tx) validateSensorIndexes(add func(Problem) error) error {
 			return add(Problem{"sensor_observation", id, "undecodable sensor observation", "restore it from the source catalog"})
 		}
 		obs := stored.SensorObservation
-		if stored.ArchiveFromCustody {
+		if stored.ArchiveFromNative {
+			c, handled, err := t.ResolveNativeCustody(id)
+			if err != nil {
+				return err
+			}
+			if !handled || c == nil || c.Target != obs.Target {
+				return add(Problem{"sensor_custody", id, "native projection has missing or inconsistent custody", "restore a consistent native snapshot"})
+			}
+		} else if stored.ArchiveFromCustody {
 			if _, found, err := t.sensorArchiveState(id, obs.Target); err != nil || !found {
 				return add(Problem{"sensor_custody", id, "linked projection has missing or inconsistent custody", "restore both records from one consistent snapshot"})
 			}

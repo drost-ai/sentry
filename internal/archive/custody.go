@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -346,6 +347,49 @@ func (CustodyView) Exceptions(tx *store.Tx, target, state, after string, limit i
 		}
 		start = prefix + after
 	}
+	if tx.Store().UsesSealedCustody() {
+		if limit < 1 || limit > 1000 {
+			return nil, "", store.ErrBadPageToken
+		}
+		candidates := map[string]bool{}
+		add := func(id string) {
+			if id <= after {
+				return
+			}
+			candidates[id] = true
+			if len(candidates) > limit+1 {
+				largest := ""
+				for k := range candidates {
+					if k > largest {
+						largest = k
+					}
+				}
+				delete(candidates, largest)
+			}
+		}
+		if err := tx.ForEach(bucketExceptions, prefix, start, func(k string, _ []byte) error { add(k[len(prefix):]); return nil }); err != nil {
+			return nil, "", err
+		}
+		if err := tx.ForEachNativeCustody(func(id string, c *store.NativeCustody) error {
+			if c.Target == target && c.State == state {
+				add(id)
+			}
+			return nil
+		}); err != nil {
+			return nil, "", err
+		}
+		ids := make([]string, 0, len(candidates))
+		for id := range candidates {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		next := ""
+		if len(ids) > limit {
+			ids = ids[:limit]
+			next = ids[len(ids)-1]
+		}
+		return ids, next, nil
+	}
 	var ids []string
 	next := ""
 	err := tx.ForEach(bucketExceptions, prefix, start, func(k string, _ []byte) error {
@@ -442,6 +486,14 @@ func BackupFacts(tx *store.Tx) (pending, segments []string, err error) {
 		}
 		return nil
 	})
+	if err == nil && tx.Store().UsesSealedCustody() {
+		err = tx.ForEachNativeCustody(func(id string, c *store.NativeCustody) error {
+			if awaiting(c.State) {
+				pending = append(pending, id)
+			}
+			return nil
+		})
+	}
 	if err != nil {
 		return nil, nil, err
 	}
