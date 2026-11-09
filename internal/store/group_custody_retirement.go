@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"encoding/json"
 	"time"
 
@@ -51,6 +52,7 @@ func (t *Tx) retireNativeCustodyGroup(g *EvidenceGroup, rawPeriod, derivedPeriod
 		if err != nil {
 			return out, err
 		}
+		protectedSnapshot, _ := json.Marshal(exceptions)
 		for _, prepare := range t.s.groupRawPrepare {
 			ready, err := prepare(t, g, exceptions)
 			if err != nil {
@@ -61,6 +63,27 @@ func (t *Tx) retireNativeCustodyGroup(g *EvidenceGroup, rawPeriod, derivedPeriod
 				return out, nil
 			}
 		}
+		currentGroup, err := t.EvidenceGroup(g.ID)
+		if err != nil {
+			return out, err
+		}
+		if currentGroup == nil {
+			return out, ErrIntegrity
+		}
+		currentExceptions, err := t.groupExceptionsFor(currentGroup)
+		if err != nil {
+			return out, err
+		}
+		protectedNow, _ := json.Marshal(currentExceptions)
+		if !bytes.Equal(protectedNow, protectedSnapshot) {
+			out.Deferred = "protection_changed"
+			return out, nil
+		}
+		if t.protectedFloor() < currentGroup.JournalThrough {
+			out.Deferred = "consumer"
+			return out, nil
+		}
+		g = currentGroup
 		// Hooks may materialize protected records and alter their cell ownership.
 		// Re-read the complete authority before making raw bytes unavailable.
 		h, err = t.GroupCustodySeal(g.ID)
@@ -90,6 +113,40 @@ func (t *Tx) retireNativeCustodyGroup(g *EvidenceGroup, rawPeriod, derivedPeriod
 		if err := authorize(t); err != nil {
 			return out, err
 		}
+		finalGroup, err := t.EvidenceGroup(g.ID)
+		if err != nil {
+			return out, err
+		}
+		if finalGroup == nil {
+			return out, ErrIntegrity
+		}
+		finalExceptions, err := t.groupExceptionsFor(finalGroup)
+		if err != nil {
+			return out, err
+		}
+		finalRaw, _ := json.Marshal(finalExceptions)
+		if !bytes.Equal(finalRaw, protectedSnapshot) {
+			out.Deferred = "protection_changed"
+			return out, nil
+		}
+		if t.protectedFloor() < finalGroup.JournalThrough {
+			out.Deferred = "consumer"
+			return out, nil
+		}
+		var finalConfig GroupRetention
+		if found, err := t.Get(evidenceGroupConfig, "current", &finalConfig); err != nil {
+			return out, err
+		} else if !found {
+			return out, ErrIntegrity
+		}
+		if err := finalConfig.Validate(); err != nil {
+			return out, err
+		}
+		if now.Before(finalGroup.SealedAt.Add(time.Duration(max(finalConfig.RawSeconds, rawPeriod)) * time.Second)) {
+			out.Deferred = "raw_period"
+			return out, nil
+		}
+		g = finalGroup
 		if err := t.RetireCatalogGroup(g.RawID()); err != nil {
 			return out, err
 		}
