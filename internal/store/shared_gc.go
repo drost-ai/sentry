@@ -43,6 +43,7 @@ func (t *Tx) wakeSharedFile(id string, created bool) error {
 }
 
 type SharedFileCollection struct {
+	WaitingNative      bool
 	NoGarbage          bool
 	Revision           uint64
 	FileID             string
@@ -50,12 +51,14 @@ type SharedFileCollection struct {
 	RemovedCipherBytes int64
 }
 type sharedMoveMember struct {
-	key    string
-	id     string
-	old    sharedEnvelopeLocation
-	digest string
-	target string
-	cipher []byte
+	immutableNative bool
+	group           string
+	key             string
+	id              string
+	old             sharedEnvelopeLocation
+	digest          string
+	target          string
+	cipher          []byte
 }
 
 // CollectSharedFile copies live immutable members outside the writer, rechecks
@@ -119,6 +122,11 @@ func (s *Store) CollectSharedFile(ctx context.Context, id string, authorize func
 			}
 		}
 		if len(members) < before.File.Members {
+			for _, m := range members {
+				if m.immutableNative {
+					return nil
+				}
+			}
 			for i := range members {
 				m := &members[i]
 				value, e := tx.readSharedEnvelope(before.File, m.old, m.target, m.id, m.digest)
@@ -143,6 +151,33 @@ func (s *Store) CollectSharedFile(ctx context.Context, id string, authorize func
 	}
 	if !before.Deleting && len(members) == before.File.Members {
 		return true, SharedFileCollection{FileID: id, NoGarbage: true, Revision: before.Revision}, nil
+	}
+	// Native admission values are immutable under their custody certificate.
+	// Do not relocate surviving native bases. Once their finite raw horizons
+	// end, a later resource pass can reclaim the whole file without rewrites.
+	if !before.Deleting && len(members) < before.File.Members {
+		wait := false
+		for _, m := range members {
+			if m.immutableNative {
+				wait = true
+			}
+		}
+		if wait {
+			// Future durable group/file handoffs will wake this resource;
+			// do not poll an immutable live member on the shared writer.
+			indexed := true
+			if err := s.View(func(tx *Tx) error {
+				for _, m := range members {
+					if m.immutableNative && tx.GetRaw(groupSharedFiles, m.group+"\x00"+id) == nil {
+						indexed = false
+					}
+				}
+				return tx.err
+			}); err != nil {
+				return false, report, err
+			}
+			return false, SharedFileCollection{FileID: id, Revision: before.Revision, WaitingNative: indexed}, nil
+		}
 	}
 	var replacement *preparedSharedFile
 	if !before.Deleting && len(members) > 0 {

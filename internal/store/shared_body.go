@@ -84,10 +84,27 @@ func (t *Tx) sharedCurrentOwner(row sharedFileRow, entry segment.Entry, index in
 		if !found || rec.SharedEnvelope == nil || rec.SharedEnvelope.FileID != f.ID || rec.SharedEnvelope.Part != entry.Part {
 			return nil, nil
 		}
-		if rec.ExpiredAt != nil || rec.EvictedAt != nil || row.Adopted[index/64]&(uint64(1)<<uint(index%64)) == 0 || rec.SharedEnvelope.MAC != t.s.sharedLocationMAC(f, rec.EvidenceID, rec.DigestMAC, entry.Part) {
+		if row.Adopted[index/64]&(uint64(1)<<uint(index%64)) == 0 || rec.SharedEnvelope.MAC != t.s.sharedLocationMAC(f, rec.EvidenceID, rec.DigestMAC, entry.Part) {
 			return nil, ErrIntegrity
 		}
-		return &sharedMoveMember{id: rec.EvidenceID, old: *rec.SharedEnvelope, digest: rec.DigestMAC, target: rec.Target}, nil
+		var native bool
+		if rec.Group != "" {
+			g, err := t.EvidenceGroup(rec.Group)
+			if err != nil {
+				return nil, err
+			}
+			if g == nil {
+				return nil, ErrIntegrity
+			}
+			native = g.SealedCustody()
+			if g.RawRetiredAt != nil || g.RawEvictedAt != nil {
+				return nil, nil
+			}
+		}
+		if rec.ExpiredAt != nil || rec.EvictedAt != nil {
+			return nil, ErrIntegrity
+		}
+		return &sharedMoveMember{id: rec.EvidenceID, old: *rec.SharedEnvelope, digest: rec.DigestMAC, target: rec.Target, immutableNative: native, group: rec.Group}, nil
 	}
 	if f.Kind != "blob" || !strings.HasPrefix(entry.Part, "blob-") {
 		return nil, ErrIntegrity
@@ -122,6 +139,18 @@ func (t *Tx) rebindSharedOwner(m sharedMoveMember, p *preparedSharedFile, index 
 		}
 		if *rec.SharedEnvelope != m.old || rec.DigestMAC != m.digest || rec.Target != m.target || rec.ExpiredAt != nil || rec.EvictedAt != nil {
 			return false, errSharedFileChanged
+		}
+		if rec.Group != "" {
+			g, err := t.EvidenceGroup(rec.Group)
+			if err != nil {
+				return false, err
+			}
+			if g == nil {
+				return false, ErrIntegrity
+			}
+			if g.SealedCustody() {
+				return false, errSharedFileChanged
+			}
 		}
 		return true, t.putSharedRecord(rec, &preparedSharedSlot{p, index})
 	}

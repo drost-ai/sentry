@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"testing"
 	"time"
 )
@@ -49,5 +50,33 @@ func TestNativeGroupEvictionNeedsCommitAndRechecksLateOwners(t *testing.T) {
 		return err
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestNativeRetirementHandledPostEffectFailureStillAborts(t *testing.T) {
+	s, group, ids := retirementReviewFixture(t)
+	failure := errors.New("injected post-retirement resource failure")
+	s.AddGroupRawRetired(func(*Tx, *EvidenceGroup) error { return failure })
+	if err := s.Update(func(tx *Tx) error {
+		_, err := tx.RetireEvidenceGroup(group, func(*Tx) error { return nil })
+		if !errors.Is(err, failure) {
+			t.Fatal("did not reach post-effect failure", err)
+		}
+		return nil // a caller cannot accidentally commit the native slot effect
+	}); err == nil {
+		t.Fatal("handled failure committed half retirement")
+	}
+	if err := s.View(func(tx *Tx) error {
+		g, err := tx.EvidenceGroup(group)
+		if err != nil {
+			return err
+		}
+		if g.RawRetiredAt != nil {
+			t.Fatal("logical raw marker survived aborted effect")
+		}
+		_, err = tx.RecordEnvelope(ids[0])
+		return err
+	}); err != nil {
+		t.Fatal("rollback lost native bytes", err)
 	}
 }

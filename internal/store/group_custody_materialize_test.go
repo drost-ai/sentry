@@ -203,3 +203,54 @@ func TestNativeMaterializationCallbackCannotRemoveCopiedRawOrRecord(t *testing.T
 		})
 	}
 }
+
+func TestNativeQuarantineRejectsInventedLossHistory(t *testing.T) {
+	for _, kind := range []string{"state", "revision", "future-time", "segment", "reason"} {
+		t.Run(kind, func(t *testing.T) {
+			s, _, _, p := custodyPublicationFixture(t)
+			id := p.Members()[0].Member.EvidenceID
+			if err := s.Update(func(tx *Tx) error {
+				raw := append([]byte(nil), tx.GetRaw(bucketEnvelopes, id)...)
+				raw[len(raw)-1] ^= 1
+				return tx.PutRaw(bucketEnvelopes, id, raw)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Update(func(tx *Tx) error {
+				_, err := tx.QuarantineNativeCustody(id, func(tx *Tx, c NativeCustody) error {
+					last := contract.CustodyRevision{Revision: len(c.History) + 1, State: contract.ArchiveLost, Transition: contract.CustodyLost, At: s.Now(), SegmentID: c.SegmentID, Reason: "positively corrupt local bytes"}
+					switch kind {
+					case "state":
+						last.State = contract.ArchiveCommitted
+					case "revision":
+						last.Revision++
+					case "future-time":
+						last.At = last.At.Add(time.Hour)
+					case "segment":
+						last.SegmentID = "other"
+					case "reason":
+						last.Reason = ""
+					}
+					c.State = contract.ArchiveLost
+					c.History = append(c.History, last)
+					return tx.PutLegacy(sensorCustodyBucket, id, c)
+				})
+				if err == nil {
+					t.Fatal("invented loss revision accepted", kind)
+				}
+				return nil
+			}); err == nil {
+				t.Fatal("ignored bad loss history committed", kind)
+			}
+			if err := s.View(func(tx *Tx) error {
+				c, _, err := tx.ResolveNativeCustody(id)
+				if err == nil && (c.Ordinary || c.State != contract.ArchivePending) {
+					t.Fatal("failed loss transfer changed native authority", c)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

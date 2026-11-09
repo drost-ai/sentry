@@ -131,7 +131,23 @@ func (t *Tx) RetireEvidenceGroupForPolicy(id string, raw, derived int64, authori
 	}
 	return t.retireEvidenceGroup(id, raw, derived, authorize)
 }
-func (t *Tx) retireEvidenceGroup(id string, rawPeriod, derivedPeriod int64, authorize func(*Tx) error) (GroupRetirement, error) {
+func (t *Tx) retireEvidenceGroup(id string, rawPeriod, derivedPeriod int64, authorize func(*Tx) error) (out GroupRetirement, err error) {
+	finished := false
+	defer func() {
+		if !finished || err != nil {
+			if err != nil {
+				t.fail(err)
+			} else {
+				t.fail(ErrIntegrity)
+			}
+		}
+	}()
+	out, err = t.doRetireEvidenceGroup(id, rawPeriod, derivedPeriod, authorize)
+	finished = true
+	return
+}
+
+func (t *Tx) doRetireEvidenceGroup(id string, rawPeriod, derivedPeriod int64, authorize func(*Tx) error) (GroupRetirement, error) {
 	var out GroupRetirement
 	if authorize == nil {
 		return out, ErrIntegrity
@@ -143,8 +159,8 @@ func (t *Tx) retireEvidenceGroup(id string, rawPeriod, derivedPeriod int64, auth
 	if err != nil || g == nil {
 		return out, err
 	}
-	// Ordinary pending-row counters do not describe structural custody.
-	// Fail closed until SCG-09/10 install coverage/protection-aware retirement.
+	// Structural custody uses authenticated exact coverage rather than the
+	// legacy per-record pending-row counter.
 	if g.SealedCustody() {
 		return t.retireNativeCustodyGroup(g, rawPeriod, derivedPeriod, authorize)
 	}
@@ -202,6 +218,9 @@ func (t *Tx) retireEvidenceGroup(id string, rawPeriod, derivedPeriod int64, auth
 			return out, err
 		}
 		g.RawRetiredAt = &now
+		if err := t.wakeGroupPayloads(g.ID); err != nil {
+			return out, err
+		}
 		protectedRaw := uint64(0)
 		for _, x := range exceptions {
 			for _, raw := range x.Owners {

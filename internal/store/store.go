@@ -169,6 +169,7 @@ type Store struct {
 	archiveOrphanWork                                 []func(*Tx, string) error
 	groupExceptionCopied                              []func(*Tx, string) error
 	groupExceptionMaterialize                         []func(*Tx, string) (bool, error)
+	groupPayloadWork                                  []func(*Tx, string) error
 	groupRetention                                    *GroupRetention
 	hasGroups                                         bool
 	lifeMu                                            sync.Mutex

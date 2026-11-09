@@ -510,6 +510,12 @@ func (t *Tx) validateEnvelopes(add func(Problem) error) error {
 				return add(Problem{"record_envelope", k, "a sealed envelope exists for an embedded row", "restore the record from a backup; the layout migration refuses it until then"})
 			}
 		case layoutSharedEnvelope:
+			if e.EvidenceID != k || e.Identity.EvidenceID() != k {
+				return add(Problem{"record", k, "shared record identity mismatch", "restore matching immutable record facts"})
+			}
+			if e.ExpiredAt != nil || e.EvictedAt != nil {
+				break
+			}
 			if _, err := t.sharedRecordEnvelope(&e); err != nil {
 				return add(Problem{"record", k, err.Error(), "restore the shared envelope and its current metadata"})
 			}

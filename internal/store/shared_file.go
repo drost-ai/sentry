@@ -285,6 +285,9 @@ func (t *Tx) putSharedRecord(e recordEntry, slot *preparedSharedSlot) error {
 		return err
 	}
 	e.Layout, e.Envelope, e.SharedEnvelope = layoutSharedEnvelope, nil, location
+	if err := t.registerGroupSharedFile(e.Group, location.FileID); err != nil {
+		return err
+	}
 	return t.Put(bucketRecords, e.EvidenceID, e)
 }
 func (t *Tx) sharedRecordEnvelope(e *recordEntry) ([]byte, error) {

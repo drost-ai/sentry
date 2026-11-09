@@ -298,6 +298,9 @@ func New(st *store.Store, arch *Archive, log *slog.Logger) *Service {
 	st.AddArchiveOrphanWork(func(tx *store.Tx, id string) error {
 		return work.Enqueue(tx, Queue, work.LaneBulk, "s:"+id, st.Now(), nil)
 	})
+	st.AddGroupPayloadWork(func(tx *store.Tx, group string) error {
+		return work.Enqueue(tx, SharedQueue, work.LaneBulk, "g:"+group, st.Now(), nil)
+	})
 	st.AddSharedFileWork(func(tx *store.Tx, id string, created bool) error {
 		// A newly published file contains no retired members. Its first
 		// real retirement schedules collection atomically with that fact.
@@ -1015,6 +1018,30 @@ func (s *Service) Handle(ctx context.Context, lease work.Lease, it work.Item) er
 	switch {
 	case strings.HasPrefix(it.Key, "t:"):
 		more, err = s.pass(ctx, lease, strings.TrimPrefix(it.Key, "t:"))
+	case strings.HasPrefix(it.Key, "g:"):
+		return s.update(func(tx *store.Tx) error {
+			if err := lease.Check(tx); err != nil {
+				return err
+			}
+			current, err := work.Get(tx, it.Queue, it.Key)
+			if err != nil {
+				return err
+			}
+			if current == nil {
+				return work.ErrItemChanged
+			}
+			if err := work.CheckItem(current, it); err != nil {
+				return err
+			}
+			more, err := tx.WakeGroupSharedFiles(strings.TrimPrefix(it.Key, "g:"), 8)
+			if err != nil {
+				return err
+			}
+			if more {
+				return work.Defer(tx, it, s.st.Now().Add(100*time.Millisecond), nil)
+			}
+			return complete(tx, it)
+		})
 	case strings.HasPrefix(it.Key, "f:"):
 		done, report, err := s.st.CollectSharedFile(ctx, strings.TrimPrefix(it.Key, "f:"), func(tx *store.Tx) error {
 			if err := lease.Check(tx); err != nil {
@@ -1041,8 +1068,8 @@ func (s *Service) Handle(ctx context.Context, lease work.Lease, it work.Item) er
 			if err := lease.Check(tx); err != nil {
 				return err
 			}
-			if done {
-				if report.NoGarbage {
+			if done || report.WaitingNative {
+				if report.NoGarbage || report.WaitingNative {
 					revision, found, err := tx.SharedFileRevision(strings.TrimPrefix(it.Key, "f:"))
 					if err != nil {
 						return err

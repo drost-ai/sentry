@@ -15,7 +15,7 @@ import (
 func TestNativeAutomaticGroupEvictionKeepsColdEvidenceWithoutOrdinaryRows(t *testing.T) {
 	for _, shared := range []bool{false, true} {
 		for _, metadata := range []bool{false, true} {
-			t.Run(map[bool]string{false: "split", true: "shared"}[shared]+map[bool]string{false: "/no-owner", true: "/late-metadata"}[metadata], func(t *testing.T) { nativeAutomaticEvictionJourney(t, shared, metadata) })
+			t.Run(map[bool]string{false: "split", true: "shared-option/native-split"}[shared]+map[bool]string{false: "/no-owner", true: "/late-metadata"}[metadata], func(t *testing.T) { nativeAutomaticEvictionJourney(t, shared, metadata) })
 		}
 	}
 }
@@ -145,5 +145,55 @@ func nativeAutomaticEvictionJourney(t *testing.T, shared, metadata bool) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestNativeRetentionCancelsEvictionBeyondItsHistoryHorizon(t *testing.T) {
+	var traces []archive.SegmentTrace
+	e := mixedCostEnv(t, &traces)
+	e.cfg.EvictLocalAfter = time.Hour
+	e.reopen()
+	nativeReviewEnable(t, e, e.ar.Config().Class)
+	ids := nativeReviewAdmit(t, e, "demo-web", 0, 1, 3)
+	e.advance(31 * time.Second)
+	lease := e.lease("native-late-eviction")
+	for range 3 {
+		if err := e.ar.Step(ctx, lease); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var group string
+	if err := e.st.View(func(tx *store.Tx) error {
+		g, err := tx.EvidenceGroupFor(ids[0])
+		if err == nil {
+			group = g.ID
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	captured := e.item(archive.QueueEvict, "group/"+group)
+	if captured == nil {
+		t.Fatal("fixture has no later eviction job")
+	}
+	e.advance(70 * time.Second)
+	if err := e.st.Update(func(tx *store.Tx) error {
+		out, err := tx.RetireEvidenceGroup(group, func(*store.Tx) error { return nil })
+		if err == nil && out.Raw != 3 {
+			t.Fatal("fixture did not reach raw expiry", out)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if current := e.item(archive.QueueEvict, captured.Key); current != nil {
+		t.Fatal("retired group retained a later eviction job", current)
+	}
+	evictLease, err := work.Acquire(e.st, archive.EvictorLease, "late-captured-eviction", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.ar.Evict(ctx, evictLease, *captured); !errors.Is(err, work.ErrItemChanged) {
+		t.Fatal("cancelled captured job retained authority", err)
 	}
 }

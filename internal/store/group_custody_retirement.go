@@ -159,6 +159,9 @@ func (t *Tx) retireNativeCustodyGroup(g *EvidenceGroup, rawPeriod, derivedPeriod
 		if err := t.putEvidenceGroup(g); err != nil {
 			return out, err
 		}
+		if err := t.wakeGroupPayloads(g.ID); err != nil {
+			return out, err
+		}
 		out.Raw = g.Count
 		// Only still-native base members expire here. Detached exceptions retain
 		// their own ordinary retention policy and independent payload reference.

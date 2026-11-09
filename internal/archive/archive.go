@@ -447,6 +447,13 @@ func New(st *store.Store, cfg Config, writer, reader objstore.Store, kp keys.Pro
 			return nil, err
 		}
 	}
+	st.AddGroupRawRetired(func(tx *store.Tx, g *store.EvidenceGroup) error {
+		item, err := work.Get(tx, QueueEvict, nativeEvictionPrefix+g.ID)
+		if err != nil || item == nil {
+			return err
+		}
+		return work.Complete(tx, *item)
+	})
 	st.AddGroupRawPrepare(a.prepareGroupExceptions)
 	st.AddGroupExceptionMaterializer(materializeNativeCustody)
 	st.AddGroupExceptionCopied(countExtractedCustody)

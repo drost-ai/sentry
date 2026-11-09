@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"os"
+	"unicode/utf8"
 
 	"github.com/drost-ai/sentry/internal/contract"
 )
@@ -212,6 +213,7 @@ func (t *Tx) materializeNativeCustody(id string, quarantine bool, writeCustody f
 		copyPrior.CommittedAt = &at
 	}
 	copyPrior.History = append([]contract.CustodyRevision(nil), prior.History...)
+	lossNotBefore := t.s.clock()
 	if err := writeCustody(t, copyPrior); err != nil {
 		return false, err
 	}
@@ -228,6 +230,10 @@ func (t *Tx) materializeNativeCustody(id string, quarantine bool, writeCustody f
 	actualRaw, _ := json.Marshal(actual.History)
 	if quarantine {
 		if actual.State != contract.ArchiveLost || len(actual.History) != len(prior.History)+1 || actual.History[len(actual.History)-1].Transition != contract.CustodyLost {
+			return false, ErrIntegrity
+		}
+		loss := actual.History[len(actual.History)-1]
+		if loss.Revision != len(actual.History) || loss.State != contract.ArchiveLost || loss.SegmentID != prior.SegmentID || loss.At.Before(lossNotBefore) || loss.At.After(t.s.clock()) || loss.At.Before(prior.History[len(prior.History)-1].At) || loss.Reason == "" || len(loss.Reason) > 256 || !utf8.ValidString(loss.Reason) {
 			return false, ErrIntegrity
 		}
 		prefix, _ := json.Marshal(actual.History[:len(prior.History)])
