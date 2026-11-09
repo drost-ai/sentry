@@ -5,12 +5,13 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
 
 func TestAckPopulationRetainsBoundaryTailMissingAndFailedOffers(t *testing.T) {
-	b := &bench{seenID: map[string]int{"ok": 1, "failed": 1, "tail": 1}, httpEv: map[string]*httpEvidence{}, acks: &ackObserver{}}
+	b := &bench{sensor: []completion{{Key: "ok", Seq: 1, Observed: at(1)}, {Key: "failed", Seq: 2, Observed: at(2)}, {Key: "tail", Seq: 3, Observed: at(10.1)}}, seenID: map[string]int{"ok": 1, "failed": 1, "tail": 1}, httpEv: map[string]*httpEvidence{}, acks: &ackObserver{}}
 	offers := []offer{{Kind: kindSensor, Key: "ok", At: at(1), Ack: at(1.2)}, {Kind: kindSensor, Key: "failed", At: at(2), Ack: at(2.3), Failed: true}, {Kind: kindHTTP, Key: "missing", At: at(3)}, {Kind: kindSensor, Key: "tail", At: at(10.1), Ack: at(10.2)}}
 	path := filepath.Join(t.TempDir(), "acks.jsonl")
 	if err := b.writeAckPopulation(path, offers, window{Start: at(0), End: at(11), DrainSeq: 100}); err != nil {
@@ -41,5 +42,27 @@ func TestAckPopulationRetainsBoundaryTailMissingAndFailedOffers(t *testing.T) {
 	}
 	if err := b.writeAckPopulation(path, offers, window{Start: at(0), End: at(11)}); err == nil {
 		t.Fatal("population evidence overwritten")
+	}
+}
+
+func TestAckIdentityScopeContainsOnlyPublicIdentityMetadata(t *testing.T) {
+	b := &bench{gcfg: genConfig{Installation: "local-test", Target: "demo-web", Tokens: []string{"private-credential"}, Outboxes: []generatorOutboxConfig{{Epoch: "first", KeyFile: "private-key"}, {Epoch: "second", KeyFile: "private-key2"}}}}
+	path := filepath.Join(t.TempDir(), "identity.json")
+	if err := b.writeAckIdentityScope(path); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 4 || out["sources"] == nil || strings.Contains(string(raw), "private-") {
+		t.Fatal("identity export leaked configuration")
+	}
+	if err := b.writeAckIdentityScope(path); err == nil {
+		t.Fatal("identity witness overwritten")
 	}
 }

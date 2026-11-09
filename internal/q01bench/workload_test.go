@@ -1264,6 +1264,9 @@ func (b *bench) run(cs caseSpec) {
 	}
 	acc["durable_acknowledgment"] = b.acknowledgmentStats(offers, w)
 	if b.cfg.OperatorProfile == "reference-v1" {
+		if err := b.writeAckIdentityScope(filepath.Join(dir, "acknowledgment-identities.json")); err != nil {
+			t.Fatal(err)
+		}
 		if err := b.writeAckPopulation(filepath.Join(dir, "acknowledgment-population.jsonl"), offers, w); err != nil {
 			t.Fatal(err)
 		}

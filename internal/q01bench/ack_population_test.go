@@ -33,6 +33,12 @@ func (b *bench) writeAckPopulation(path string, offers []offer, w window) error 
 	for _, c := range b.escalated {
 		escalations[c.Key] = append(escalations[c.Key], c)
 	}
+	sensors := map[string]completion{}
+	for _, c := range b.sensor {
+		if !c.Observed.Before(w.Start) && c.Observed.Before(w.End) {
+			sensors[c.Key] = c
+		}
+	}
 	count := 0
 	for _, o := range offers {
 		if o.At.Before(w.Start) || !o.At.Before(w.End) {
@@ -62,7 +68,9 @@ func (b *bench) writeAckPopulation(path string, offers []offer, w window) error 
 				row.Error = "receipt_sequence_mismatch"
 			}
 		case kindSensor:
-			if b.seenID[o.Key] != 1 {
+			c, ok := sensors[o.Key]
+			row.Sequence, row.Observed = c.Seq, c.Observed
+			if !ok || c.Seq == 0 || c.Seq > w.DrainSeq || !c.Observed.Equal(o.At) || b.seenID[o.Key] != 1 {
 				row.Error = "missing_or_duplicate_sensor_record"
 			}
 		case kindEscalation:
@@ -83,6 +91,42 @@ func (b *bench) writeAckPopulation(path string, offers []offer, w window) error 
 			f.Close()
 			return err
 		}
+	}
+	return f.Close()
+}
+
+// Only public identity metadata is exported, never producer tokens, endpoints,
+// spool keys or the full generator configuration. This lets a separate assessor
+// reconstruct every evidence ID from the complete producer sequence ledger.
+func (b *bench) writeAckIdentityScope(path string) error {
+	type source struct {
+		Index    int    `json:"index"`
+		Producer string `json:"producer"`
+		Epoch    string `json:"epoch"`
+	}
+	scope := struct {
+		Format       string   `json:"format"`
+		Installation string   `json:"installation"`
+		Target       string   `json:"target"`
+		Sources      []source `json:"sources"`
+	}{Format: "drost.sentry.q01-offer-identities.v1", Installation: b.gcfg.Installation, Target: b.gcfg.Target}
+	if scope.Installation == "" || scope.Target == "" || len(b.gcfg.Outboxes) != producers {
+		return fmt.Errorf("incomplete acknowledgment identity scope")
+	}
+	for i := 0; i < producers; i++ {
+		epoch := b.gcfg.sourceEpoch(i)
+		if epoch == "" {
+			return fmt.Errorf("missing producer epoch")
+		}
+		scope.Sources = append(scope.Sources, source{i, producerName(i), epoch})
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	if err := json.NewEncoder(f).Encode(scope); err != nil {
+		f.Close()
+		return err
 	}
 	return f.Close()
 }
