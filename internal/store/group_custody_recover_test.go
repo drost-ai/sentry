@@ -84,3 +84,32 @@ func TestNativeRestoreClosesOpenMembershipBeforeNewOrdinalAdmission(t *testing.T
 		t.Fatal(err)
 	}
 }
+
+func TestNativeRecoveryRebuildsMissingReadyHintWithoutCancellingClaim(t *testing.T) {
+	s, id, _ := sealedMembershipFixture(t, 3)
+	if err := s.SealGroupCustody(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Update(func(tx *Tx) error {
+		if err := tx.Delete(nativeCustodyReadyQueue, id); err != nil {
+			return err
+		}
+		_, err := tx.BeginRestoreGeneration(RestorePoint{RestoreID: "rs_ready_hint_repair"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Update(func(tx *Tx) error {
+		cancelled, err := tx.RecoverNativePendingClaims(func(*Tx) error { return nil })
+		if len(cancelled) != 0 {
+			t.Fatal("invented cancelled work")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	groups, err := s.NativeCustodyQueueGroups(context.Background(), false, 64)
+	if err != nil || len(groups) != 1 || groups[0].ID != id {
+		t.Fatal("ready hint was trusted instead of rebuilt", groups, err)
+	}
+}

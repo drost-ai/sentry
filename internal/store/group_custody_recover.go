@@ -17,6 +17,16 @@ func (t *Tx) RecoverNativePendingClaims(authorize func(*Tx) error) (segments []s
 	if len(t.s.RestoreLineage()) == 0 && len(t.GetRaw(bucketMeta, metaRestorePoints)) == 0 {
 		return nil, ErrIntegrity
 	}
+	mutated, finished := false, false
+	defer func() {
+		if mutated && (!finished || err != nil) {
+			if err != nil {
+				t.fail(err)
+			} else {
+				t.fail(ErrIntegrity)
+			}
+		}
+	}()
 	history := t.ArchivePlacementHistory()
 	seen := map[string]bool{}
 	var groups []EvidenceGroup
@@ -87,6 +97,7 @@ func (t *Tx) RecoverNativePendingClaims(authorize func(*Tx) error) (segments []s
 				}
 				cell.Version++
 				cell.MAC = t.s.coverageCellMAC(cell)
+				mutated = true
 				if err := t.putCoverageValue(info.ID, coverageCellKey(info.ID, index), cell); err != nil {
 					t.fail(err)
 					return nil, err
@@ -107,11 +118,18 @@ func (t *Tx) RecoverNativePendingClaims(authorize func(*Tx) error) (segments []s
 				t.fail(err)
 				return nil, err
 			}
+		}
+		mutated = true
+		if state.NextCell < len(h.PageDigests) {
 			if err := t.PutRaw(nativeCustodyReadyQueue, info.ID, []byte("1")); err != nil {
-				t.fail(err)
+				return nil, err
+			}
+		} else {
+			if err := t.Delete(nativeCustodyReadyQueue, info.ID); err != nil {
 				return nil, err
 			}
 		}
 	}
+	finished = true
 	return segments, nil
 }
