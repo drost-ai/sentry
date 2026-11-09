@@ -55,19 +55,19 @@ var bucketWindow atomic.Pointer[BucketAudit]
 // retained. Ordinary writer diagnostics must also be enabled. The returned stop
 // function closes only this window, even if a later window has replaced it.
 func StartBucketAudit(names []string, duration time.Duration) (func(), error) {
-	return startBucketAuditBounded(names, duration, 10*time.Minute)
+	return startBucketAuditBounded(names, duration, 10*time.Minute, 128)
 }
 
 // StartQualificationBucketAudit retains the same fixed-cardinality, metadata-
 // only counters over a declared longer test phase. No keys or values are kept.
 // The ordinary debug API keeps its ten-minute bound.
 func StartQualificationBucketAudit(names []string, duration time.Duration) (func(), error) {
-	return startBucketAuditBounded(names, duration, 2*time.Hour)
+	return startBucketAuditBounded(names, duration, 2*time.Hour, 256)
 }
 
-func startBucketAuditBounded(names []string, duration, maxDuration time.Duration) (func(), error) {
-	if len(names) == 0 || len(names) > 128 || duration <= 0 || duration > maxDuration {
-		return nil, errors.New("bucket audit requires 1-128 unique namespaces and a duration within its declared bound")
+func startBucketAuditBounded(names []string, duration, maxDuration time.Duration, maxNamespaces int) (func(), error) {
+	if len(names) == 0 || len(names) > maxNamespaces || duration <= 0 || duration > maxDuration {
+		return nil, errors.New("bucket audit requires unique namespaces and a duration within its declared bounds")
 	}
 	allowed := make(map[string]bool, len(names))
 	for _, name := range names {

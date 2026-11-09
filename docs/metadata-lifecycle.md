@@ -1029,14 +1029,18 @@ only the final successful attempt's overlay, after the backend reports commit
 success and releases writer admission. Savepoint rollbacks, aborted retries and
 grouped child counters do not count again. Overwritten overlay keys count once.
 
-Each window permits at most 128 declared namespaces, uses bounded classes and
-expires within 10 minutes. No evidence key, value, target, request ID or SQL text
-is retained. Unknown namespaces contribute only an unlisted-mutation count; a
-nonzero count makes the benchmark's namespace audit fail. Q01 starts collection
-after warmup, stops it before drain, records the flag and coverage result, and
-emits the window boundaries in `writer.json`. A measurement longer than the cap
-has a shorter audit window; coverage means namespace coverage in that window.
-A captured old window cannot redirect a late observation into its successor.
+The ordinary debug API permits at most 128 declared namespaces and expires
+within 10 minutes. Qualification uses a separate bounded API: at most 256
+compiled namespaces and a declared duration of at most two hours. This includes
+the sealed-custody proof and scheduling namespaces without suppressing unknown
+work. Both APIs use bounded classes and retain no evidence key, value, target,
+request ID or SQL text. Unknown namespaces contribute only unlisted-read or
+unlisted-mutation counts; either makes qualification incomplete.
+
+Q01 starts qualification collection after warmup, stops it before drain, records
+the flag and coverage result, and emits the window boundaries in `writer.json`.
+Acceptance requires coverage of the entire measurement interval. A captured old
+window cannot redirect a late observation into its successor.
 
 Puts and deletes are final logical requests, including deletion of absent keys.
 Value-byte totals count put values; they do not estimate bytes reclaimed,

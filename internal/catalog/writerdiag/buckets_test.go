@@ -145,3 +145,23 @@ func TestBucketAuditCapturedWindowNeverMovesACommitToItsSuccessor(t *testing.T) 
 		t.Fatal(s)
 	}
 }
+
+func TestQualificationBucketAuditCoversLargerCompiledNamespaceSet(t *testing.T) {
+	names := make([]string, 256)
+	for i := range names {
+		names[i] = fmt.Sprintf("bucket_%d", i)
+	}
+	stop, err := StartQualificationBucketAudit(names, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	if stop, err := StartQualificationBucketAudit(append(names, "one_too_many"), time.Second); err == nil {
+		stop()
+		t.Fatal("unbounded qualification namespace set accepted")
+	}
+	if stop, err := StartBucketAudit(names, time.Second); err == nil {
+		stop()
+		t.Fatal("qualification expanded ordinary debug API")
+	}
+}

@@ -12,6 +12,7 @@ import (
 // namespaces absent from its post-drain snapshot. Any omission is counted and
 // makes the scope incomplete; unknown labels are not emitted.
 var auditNamespaces = []string{
+	"group_custody_members", "group_custody_seals", "group_custody_coverage", "native_custody_seal_queue", "native_custody_ready_queue", "native_custody_overdue_queue", "native_custody_import_pending",
 	"cursors", "group_key_filter",
 	// Explicit compiled namespaces read by authority, operator and lifecycle checks.
 	"action_active", "action_by_target", "action_events", "action_idempotency", "action_rate", "action_removals", "actions", "assessment_idempotency", "assessments", "body_preview_rate", "deletion_catalog_pairs", "detector_source_state", "detector_transaction_rules", "emergency_restoration_keys", "emergency_restorations", "executor_instances", "executor_retired_instances", "frontdoor_audit_heads", "gateway_membership", "impact_previews", "operator_restorations", "policies", "policy_revisions", "policy_set_history", "policy_sets", "preservation_job_keys", "preservation_job_segment", "preservation_jobs", "preserved_records", "preserved_segments", "release_watch", "sensor_enrolled_pods", "sensor_enrollments", "sensor_superseded_pods", "target_action_flags", "target_configs", "record_lifecycle_cohorts", "retention_lifecycle_cohort_index",
@@ -93,7 +94,7 @@ func TestBucketAuditConfigurationIsExplicitAndBounded(t *testing.T) {
 	if err != nil || !c.BucketAudit {
 		t.Fatal(c, err)
 	}
-	stop, err := writerdiag.StartBucketAudit(auditNamespaces, time.Second)
+	stop, err := writerdiag.StartQualificationBucketAudit(auditNamespaces, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,5 +154,17 @@ func TestAuditNamespaceCoverageRequiresReadsAsWellAsMutations(t *testing.T) {
 	s.UnlistedReads = 1
 	if err := auditCoverage(s); err == nil {
 		t.Fatal("unattributed reads claimed complete namespace scope")
+	}
+}
+
+func TestBucketAuditIncludesSealedCustodyProtocol(t *testing.T) {
+	names := map[string]bool{}
+	for _, name := range auditNamespaces {
+		names[name] = true
+	}
+	for _, name := range []string{"group_custody_members", "group_custody_seals", "group_custody_coverage", "native_custody_seal_queue", "native_custody_ready_queue", "native_custody_overdue_queue", "native_custody_import_pending"} {
+		if !names[name] {
+			t.Fatal("unmeasured sealed namespace", name)
+		}
 	}
 }

@@ -86,7 +86,14 @@ func (b *bench) matureDebtSnapshot() (matureDebt, error) {
 			}
 			// A protected group might need a replacement proof before retirement.
 			// Exclude the whole group from proved-ready seed rather than scan owners.
-			rawReady := rawDue && g.PendingCustody == 0 && consumer >= g.JournalThrough && g.Exceptions == 0
+			custodyReady := g.PendingCustody == 0
+			if rawDue && g.SealedCustody() {
+				custodyReady, err = tx.GroupCustodyReady(g.ID)
+				if err != nil {
+					return err
+				}
+			}
+			rawReady := rawDue && custodyReady && consumer >= g.JournalThrough && g.Exceptions == 0
 			if rawReady {
 				out.RawReady += ordinary
 			}
