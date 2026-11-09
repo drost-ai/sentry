@@ -2,6 +2,8 @@
 // private temporary directory, a postgres process listening on a private
 // Unix socket and a loopback port, password (SCRAM) authentication, and one
 // fresh database per test with separate schema-owner and runtime roles.
+// SENTRY_PGTEST_PRESERVE=1 retains those private databases/files for forensic
+// qualification; the watchdog still stops every server on test-process exit.
 //
 // The server belongs to the test process: a watchdog stops it and removes
 // its data directory when the test process exits, including when the test
@@ -47,6 +49,7 @@ type Server struct {
 	Version  string // server_version
 	Bin      string
 	password string
+	preserve bool // explicit forensic qualification: retain databases and files
 	cmd      *exec.Cmd
 	exited   chan struct{}
 }
@@ -105,7 +108,22 @@ func randomHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
+func preserveRequested() (bool, error) {
+	switch os.Getenv("SENTRY_PGTEST_PRESERVE") {
+	case "", "0":
+		return false, nil
+	case "1":
+		return true, nil
+	default:
+		return false, fmt.Errorf("SENTRY_PGTEST_PRESERVE must be0or1")
+	}
+}
+
 func start() (*Server, error) {
+	preserve, err := preserveRequested()
+	if err != nil {
+		return nil, err
+	}
 	predicateArgs, err := predicateSettings()
 	if err != nil {
 		return nil, err
@@ -122,7 +140,7 @@ func start() (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{Dir: filepath.Join(root, "data"), Socket: filepath.Join(root, "s"), Bin: bin, password: randomHex(16), exited: make(chan struct{})}
+	s := &Server{preserve: preserve, Dir: filepath.Join(root, "data"), Socket: filepath.Join(root, "s"), Bin: bin, password: randomHex(16), exited: make(chan struct{})}
 	os.Mkdir(s.Socket, 0o700)
 	pwfile := filepath.Join(root, "pw")
 	if err := os.WriteFile(pwfile, []byte(s.password+"\n"), 0o600); err != nil {
@@ -167,11 +185,15 @@ func start() (*Server, error) {
 	}
 	s.cmd = cmd
 	go func() { cmd.Wait(); logf.Close(); close(s.exited) }()
-	// The watchdog stops the server and removes its directory once this
-	// test process is gone, whatever ended it.
+	// The watchdog always stops the server. Explicit forensic qualification
+	// retains all private files/databases, including on failed or killed runs.
+	cleanup := fmt.Sprintf("rm -rf %q", root)
+	if preserve {
+		cleanup = ":"
+	}
 	watchdog := exec.Command("/bin/sh", "-c", fmt.Sprintf(
-		`while kill -0 %d 2>/dev/null; do sleep 0.5; done; kill -INT %d 2>/dev/null; i=0; while kill -0 %d 2>/dev/null && [ $i -lt 60 ]; do sleep 0.5; i=$((i+1)); done; kill -KILL %d 2>/dev/null; rm -rf %q`,
-		os.Getpid(), cmd.Process.Pid, cmd.Process.Pid, cmd.Process.Pid, root))
+		`while kill -0 %d 2>/dev/null; do sleep 0.5; done; kill -INT %d 2>/dev/null; i=0; while kill -0 %d 2>/dev/null && [ $i -lt 60 ]; do sleep 0.5; i=$((i+1)); done; kill -KILL %d 2>/dev/null; %s`,
+		os.Getpid(), cmd.Process.Pid, cmd.Process.Pid, cmd.Process.Pid, cleanup))
 	watchdog.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := watchdog.Start(); err != nil {
 		cmd.Process.Kill()
@@ -254,6 +276,9 @@ func (s *Server) NewDatabase(t testing.TB) *Database {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
+		if s.preserve {
+			return
+		}
 		c, err := pgx.Connect(context.Background(), s.SuperDSN("postgres"))
 		if err != nil {
 			return
