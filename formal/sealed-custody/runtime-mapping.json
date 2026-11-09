@@ -188,7 +188,7 @@
     },
     {
       "transition": "protected metadata preparation before raw retirement",
-      "boundary": "one sparse native-to-ordinary materialization per commit; metadata-only expiry preparation commits before sealed-base revalidation; final retirement rechecks all authority",
+      "boundary": "One verified sparse materialization plus metadata-only raw expiry in one preparation transaction; reload owner row after callbacks and compare again after authorization; final sealed-base retirement is a later revalidated transaction.",
       "source": [
         "internal/store/group_custody_retirement.go",
         "internal/store/group_retirement.go",
@@ -198,10 +198,12 @@
         "TestNativeRetirementCopiesTwoMetadataCitationsBeforeRawExpiry",
         "TestNativeCitationPreparationRestartDoesNotDoubleCountExpiry",
         "TestNativeCitationPreparationHonorsExtendedPeriodAndLateRawOwner",
-        "TestNativeMetadataExpiryRollsBackIfAuthorizeExtendsCurrentPeriod"
+        "TestNativeMetadataExpiryRollsBackIfAuthorizeExtendsCurrentPeriod",
+        "TestNativeMetadataPreparationHonorsRawOwnerRegisteredByCopyHook",
+        "TestExtractedNativeMetadataSurvivesBothCleanupWorkersAndOwnerRelease"
       ],
       "negative_control": "At0f62be7 the first test fails with catalog group membership changed; source fence is retained, not disabled. Full reference pilots discovered the missing pre-raw preparation boundary.",
-      "assumptions_and_limits": "Finite models abstract preparation as an explicit committed transition; they did not prove the original runtime implemented this boundary or prove liveness/capacity. These source-linked regressions cover the identified gap, with real backend tests and replay-safe expiry counts."
+      "assumptions_and_limits": "Finite models abstract preparation as an explicit committed transition; they did not prove the original runtime implemented this boundary or prove liveness/capacity. These source-linked regressions cover the identified gap, with real backend tests and replay-safe expiry counts. Metadata-only owner semantics were outside the original finite model. New runtime regressions cover current-owner callbacks and both ordinary cleanup workers, including the native-fallback integrity failure before derived collection. Restart is covered; it is not a new snapshot/restore proof."
     }
   ],
   "remaining_acceptance": [

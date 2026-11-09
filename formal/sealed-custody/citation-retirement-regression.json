@@ -28,5 +28,14 @@
       "actual native archive/extraction/raw+derived collection/reopen/retention.Handle/Metadata.Step/two owners/releaseone/releaseall: bbolt race2.414s,PostgreSQL race7.964s"
     ],
     "limits": "Restart coverage here; not snapshot/restore coverage. Not yet proven as exact runtime detector-error cause."
+  },
+  "pre_collection_integrity_control": {
+    "negative_source": "52afeb9 with public GroupNeedsMetadata helper API only, no cleanup fences",
+    "negative_log": "--- FAIL: TestExtractedNativeMetadataSurvivesBothCleanupWorkersAndOwnerRelease (0.59s)\n    group_metadata_cleanup_test.go:75: cleanup before native derived collection poisoned cited projection false stored evidence failed integrity verification\nFAIL\nFAIL\tgithub.com/drost-ai/sentry/internal/retention\t0.900s\nFAIL\n",
+    "positive": [
+      "bbolt race2.977s",
+      "PostgreSQL race4.489s"
+    ],
+    "mechanism": "Ordinary cleanup deletes detached custody before native derived collection; fallback native projection then fails integrity. New fences retain cited projection/custody. Not a retrospective raw-error trace of the old full pilot."
   }
 }

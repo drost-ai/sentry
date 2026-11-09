@@ -67,6 +67,13 @@ func TestExtractedNativeMetadataSurvivesBothCleanupWorkersAndOwnerRelease(t *tes
 	if !retired {
 		t.Fatal("raw group did not retire")
 	}
+	// Exercise ordinary cleanup while the native derived slot still exists.
+	// A deleted detached custody row must not be masked by falling back to the
+	// original native projection; that would poison detector batch reads.
+	e.run()
+	if _, found, err := e.st.SensorObservation(id); err != nil || !found {
+		t.Fatal("cleanup before native derived collection poisoned cited projection", found, err)
+	}
 	if _, err := e.st.Settle(b, contract.ProducerSettlement{Format: contract.FormatProducerSettlement, Epoch: epoch, SettledThrough: 2, RestoreIncarnation: e.st.Incarnation(), IdempotencyKey: "metadata-protection-settle"}); err != nil {
 		t.Fatal(err)
 	}
