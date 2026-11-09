@@ -476,6 +476,10 @@ func (b *bench) startLoad(dir string, cs caseSpec) {
 	c.DrainSeconds = int(b.cfg.Phases.Drain / time.Second)
 	c.Load = b.cfg.Load
 	c.Ledger = filepath.Join(dir, fmt.Sprintf("ledger-%d.jsonl", len(b.ledgers)+1))
+	if b.cfg.FaultProfile == "producer-stall-v1" {
+		c.DeliveryPauseFiles = []string{filepath.Join(dir, "producer-0.delivery-paused"), ""}
+	}
+
 	if cs.Burst > 0 {
 		c.Burst, c.Load = cs.Burst, load{HTTPBytes: 64 << 10, HTTPMode: modeExchange}
 	}
@@ -1108,10 +1112,21 @@ func (b *bench) run(cs caseSpec) {
 	if cs.Burst > 0 {
 		b.startLoad(dir, cs)
 	}
+	var stall *producerStallControl
+	if b.cfg.FaultProfile == "producer-stall-v1" {
+		stall = &producerStallControl{Path: filepath.Join(dir, "producer-0.delivery-paused")}
+		defer stall.cleanup()
+	}
 	end := s0.At.Add(b.cfg.Phases.Measure)
 	guard := ""
 	var nextGuard time.Time
 	for time.Now().Before(end) {
+		if stall != nil {
+			if err := stall.advance(time.Now(), s0.At, b.stats()); err != nil {
+				guard = "producer stall qualification: " + err.Error()
+				break
+			}
+		}
 		if b.cfg.BucketAudit && !time.Now().Before(nextBucketAudit) {
 			if len(bucketAuditSamples) > 62 {
 				guard = "bucket audit samples exceed bounded qualification count"
@@ -1157,6 +1172,12 @@ func (b *bench) run(cs caseSpec) {
 			continue
 		}
 		<-wait
+	}
+	if stall != nil {
+		res["producer_stall"] = stall
+		if !stall.Complete && guard == "" {
+			guard = "producer stall recovery was not proved before measurement end"
+		}
 	}
 	s1 := b.snapshot()
 	if sqlEnabled {

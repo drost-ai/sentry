@@ -30,13 +30,14 @@ const epoch = "q01benchepoch00000"
 // genConfig is what the generator process needs; the parent passes it in
 // the environment (SENTRY_Q01_GEN), never on a command line.
 type genConfig struct {
-	Outboxes     []generatorOutboxConfig `json:"outboxes,omitempty"`
-	PlatformURL  string                  `json:"platform_url"`
-	GatewayURL   string                  `json:"gateway_url"`
-	Installation string                  `json:"installation"`
-	Target       string                  `json:"target"`
-	Tokens       []string                `json:"tokens"`
-	Load         load                    `json:"load"`
+	DeliveryPauseFiles []string                `json:"delivery_pause_files,omitempty"`
+	Outboxes           []generatorOutboxConfig `json:"outboxes,omitempty"`
+	PlatformURL        string                  `json:"platform_url"`
+	GatewayURL         string                  `json:"gateway_url"`
+	Installation       string                  `json:"installation"`
+	Target             string                  `json:"target"`
+	Tokens             []string                `json:"tokens"`
+	Load               load                    `json:"load"`
 	// Ledger is the owner-only file the generator writes every offered
 	// item to; Burst, when positive, makes it send that many concurrent
 	// requests once instead of a steady load.
@@ -51,22 +52,26 @@ type genConfig struct {
 
 // genStats is the generator's running count, printed once a second.
 type genStats struct {
-	Terminal        []uint64 `json:"terminal_prefix"`
-	Settled         []uint64 `json:"settled_prefix"`
-	HistoryRetries  uint64   `json:"history_retries"`
-	HistoryBroken   bool     `json:"history_broken"`
-	Sent            uint64   `json:"sent"`
-	HTTP            uint64   `json:"http"`
-	HTTPErrors      uint64   `json:"http_errors"`
-	Failed          uint64   `json:"failed"`
-	Backlog         []int64  `json:"backlog_batches"`
-	Seq             []uint64 `json:"seq"`
-	BurstDone       bool     `json:"burst_done,omitempty"`
-	Final           bool     `json:"final,omitempty"`
-	Fatal           string   `json:"fatal,omitempty"`
-	OutboxBytes     []int64  `json:"outbox_bytes,omitempty"`
-	PendingRecords  []int64  `json:"pending_records,omitempty"`
-	DeliveryRetries uint64   `json:"delivery_retries"`
+	DeliveryResumeThrough []uint64   `json:"delivery_resume_through,omitempty"`
+	DeliveryResumedUnixNS []int64    `json:"delivery_resumed_unix_ns,omitempty"`
+	PauseObservedAt       *time.Time `json:"pause_observed_at,omitempty"`
+	DeliveryPaused        []bool     `json:"delivery_paused,omitempty"`
+	Terminal              []uint64   `json:"terminal_prefix"`
+	Settled               []uint64   `json:"settled_prefix"`
+	HistoryRetries        uint64     `json:"history_retries"`
+	HistoryBroken         bool       `json:"history_broken"`
+	Sent                  uint64     `json:"sent"`
+	HTTP                  uint64     `json:"http"`
+	HTTPErrors            uint64     `json:"http_errors"`
+	Failed                uint64     `json:"failed"`
+	Backlog               []int64    `json:"backlog_batches"`
+	Seq                   []uint64   `json:"seq"`
+	BurstDone             bool       `json:"burst_done,omitempty"`
+	Final                 bool       `json:"final,omitempty"`
+	Fatal                 string     `json:"fatal,omitempty"`
+	OutboxBytes           []int64    `json:"outbox_bytes,omitempty"`
+	PendingRecords        []int64    `json:"pending_records,omitempty"`
+	DeliveryRetries       uint64     `json:"delivery_retries"`
 }
 
 // Ledger lines. A sealed sensor batch ("seal") names its producer, first
@@ -129,34 +134,57 @@ func (l *ledger) close() error {
 // what is queued, at most contract.MaxSensorBatchRecords per batch, as an
 // agent does; HTTP requests go through the gateway at their own rate.
 type gen struct {
-	cfg             genConfig
-	led             *ledger
-	seq             [producers]atomic.Uint64
-	terminal        [producers]atomic.Uint64
-	settled         [producers]atomic.Uint64
-	historyRetries  atomic.Uint64
-	historyBroken   atomic.Bool
-	historyVerified [producers]atomic.Bool
-	sent            atomic.Uint64
-	httpSent        atomic.Uint64
-	httpErrs        atomic.Uint64
-	failed          atomic.Uint64
-	backlog         [producers]atomic.Int64
-	client          *http.Client
-	historyCtx      context.Context
-	requestCtx      context.Context
-	outboxes        [producers]*sensorspool.Spool
-	spoolBytes      [producers]atomic.Int64
-	pendingRecords  [producers]atomic.Int64
-	deliveryRetries atomic.Uint64
-	fatal           atomic.Pointer[string]
-	halt            chan struct{}
-	haltOnce        sync.Once
+	captureMu             [producers]sync.Mutex
+	deliveryResumeThrough [producers]atomic.Uint64
+	deliveryResumedUnixNS [producers]atomic.Int64
+	deliveryPaused        [producers]atomic.Bool
+	cfg                   genConfig
+	led                   *ledger
+	seq                   [producers]atomic.Uint64
+	terminal              [producers]atomic.Uint64
+	settled               [producers]atomic.Uint64
+	historyRetries        atomic.Uint64
+	historyBroken         atomic.Bool
+	historyVerified       [producers]atomic.Bool
+	sent                  atomic.Uint64
+	httpSent              atomic.Uint64
+	httpErrs              atomic.Uint64
+	failed                atomic.Uint64
+	backlog               [producers]atomic.Int64
+	client                *http.Client
+	historyCtx            context.Context
+	requestCtx            context.Context
+	outboxes              [producers]*sensorspool.Spool
+	spoolBytes            [producers]atomic.Int64
+	pendingRecords        [producers]atomic.Int64
+	deliveryRetries       atomic.Uint64
+	fatal                 atomic.Pointer[string]
+	halt                  chan struct{}
+	haltOnce              sync.Once
 }
 
 func (g *gen) stats() genStats {
-	return genStats{Terminal: []uint64{g.terminal[0].Load(), g.terminal[1].Load()}, Settled: []uint64{g.settled[0].Load(), g.settled[1].Load()}, HistoryRetries: g.historyRetries.Load(), HistoryBroken: g.historyBroken.Load(), Sent: g.sent.Load(), HTTP: g.httpSent.Load(), HTTPErrors: g.httpErrs.Load(), Failed: g.failed.Load(),
+	beforePause := [producers]bool{g.deliveryPaused[0].Load(), g.deliveryPaused[1].Load()}
+	beforeResume := [producers]int64{g.deliveryResumedUnixNS[0].Load(), g.deliveryResumedUnixNS[1].Load()}
+	s := genStats{Terminal: []uint64{g.terminal[0].Load(), g.terminal[1].Load()}, Settled: []uint64{g.settled[0].Load(), g.settled[1].Load()}, HistoryRetries: g.historyRetries.Load(), HistoryBroken: g.historyBroken.Load(), Sent: g.sent.Load(), HTTP: g.httpSent.Load(), HTTPErrors: g.httpErrs.Load(), Failed: g.failed.Load(),
 		Backlog: []int64{g.backlog[0].Load(), g.backlog[1].Load()}, Seq: []uint64{g.seq[0].Load(), g.seq[1].Load()}, Fatal: g.fatalMessage(), OutboxBytes: []int64{g.spoolBytes[0].Load(), g.spoolBytes[1].Load()}, PendingRecords: []int64{g.pendingRecords[0].Load(), g.pendingRecords[1].Load()}, DeliveryRetries: g.deliveryRetries.Load()}
+	if len(g.cfg.DeliveryPauseFiles) > 0 {
+		s.DeliveryPaused = []bool{beforePause[0] && g.deliveryPaused[0].Load(), beforePause[1] && g.deliveryPaused[1].Load()}
+		now := time.Now().UTC()
+		s.PauseObservedAt = &now
+		s.DeliveryResumeThrough = make([]uint64, producers)
+		s.DeliveryResumedUnixNS = make([]int64, producers)
+		for p := range producers {
+			through := g.deliveryResumeThrough[p].Load()
+			after := g.deliveryResumedUnixNS[p].Load()
+			if beforeResume[p] != 0 && beforeResume[p] == after {
+				s.DeliveryResumeThrough[p] = through
+				s.DeliveryResumedUnixNS[p] = after
+			}
+		}
+
+	}
+	return s
 }
 
 // TestQ01Generator is the generator process TestQ01Workload starts (with

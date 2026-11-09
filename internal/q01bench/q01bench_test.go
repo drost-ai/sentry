@@ -76,6 +76,7 @@ type phases struct {
 //	SENTRY_Q01_POST_READ   the bound in seconds on reading the journal
 //	                       back after the drain (default 300)
 type config struct {
+	FaultProfile       string        `json:"fault_profile,omitempty"`
 	CustodyRuntime     string        `json:"custody_runtime,omitempty"`
 	OperatorProfile    string        `json:"operator_profile,omitempty"`
 	CgroupDiagnostics  bool          `json:"cgroup_diagnostics"`
@@ -277,5 +278,11 @@ func loadConfig() (config, error) {
 		}
 	}
 	c.Phases.Profile = min(c.Phases.Profile, c.Phases.Measure)
+	c.FaultProfile = os.Getenv("SENTRY_Q01_FAULT_PROFILE")
+	if c.FaultProfile != "" {
+		if c.FaultProfile != "producer-stall-v1" || c.AgedProfile != "" || c.CustodyRuntime != "sealed-v1" || c.OperatorProfile != "reference-v1" || !c.GroupRetention || !c.Metadata || !c.StreamAccounting || !c.BucketAudit || c.ArchiveMode != "local" || c.Phases.Warmup < 600*time.Second || c.Phases.Measure < 180*time.Second || c.Load.SensorPerSecond != 765 || c.Load.HTTPPerSecond != 100 || c.Load.HTTPBytes != 4096 || c.Load.HTTPMode != modeExchange || envOr("SENTRY_Q01_CASES", "mixed") != "mixed" {
+			return c, fmt.Errorf("producer-stall-v1 requires the explicit fresh full-reference mixed profile")
+		}
+	}
 	return c, nil
 }

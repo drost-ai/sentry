@@ -21,6 +21,7 @@ type durableSensorSender struct {
 	send                   func(context.Context, []byte) (contract.ProducerBatchReceipt, error)
 	minBackoff, maxBackoff time.Duration
 	onAttempt              func(deliveryAttempt)
+	beforeAttempt          func(context.Context) error
 }
 
 type deliveryAttempt struct {
@@ -47,6 +48,11 @@ func (s *durableSensorSender) drain(ctx context.Context) error {
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if s.beforeAttempt != nil {
+			if err := s.beforeAttempt(ctx); err != nil {
+				return err
+			}
 		}
 		pending, err := s.spool.PendingWindow(s.target, contract.MaxSensorBatchRecords, contract.MaxBatchBytes/2)
 		if err != nil {
@@ -83,6 +89,11 @@ func (s *durableSensorSender) drain(ctx context.Context) error {
 		for attempt := 1; ; attempt++ {
 			if err := ctx.Err(); err != nil {
 				return err
+			}
+			if s.beforeAttempt != nil {
+				if err := s.beforeAttempt(ctx); err != nil {
+					return err
+				}
 			}
 			receipt, err := s.send(ctx, body)
 			retry := false

@@ -195,3 +195,30 @@ func TestDurableSensorSenderPayloadUsesActualSpoolEpoch(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDurableSenderFaultHookRunsInsideActualRetryLoop(t *testing.T) {
+	_, sp, recs := durableSenderFixture(t)
+	defer sp.Close()
+	paused := errors.New("explicit before-attempt pause boundary")
+	hooks, sends := 0, 0
+	s := &durableSensorSender{spool: sp, target: "target", minBackoff: time.Millisecond, maxBackoff: time.Millisecond, beforeAttempt: func(context.Context) error {
+		hooks++
+		if hooks == 3 {
+			return paused
+		}
+		return nil
+	}}
+	s.send = func(context.Context, []byte) (contract.ProducerBatchReceipt, error) {
+		sends++
+		if sends == 1 {
+			return contract.ProducerBatchReceipt{}, &apiclient.Error{Status: http.StatusServiceUnavailable, Body: contract.ErrorDetail{Code: contract.ErrUnavailable}}
+		}
+		return sensorReceipts(recs, false), nil
+	}
+	if err := s.drain(t.Context()); !errors.Is(err, paused) {
+		t.Fatal("pause was bypassed inside retry loop", err)
+	}
+	if sends != 1 || sp.Stats().Pending["target"] != 3 || sp.Stats().Delivered != 0 {
+		t.Fatal("pause forged terminal progress", sends, sp.Stats())
+	}
+}

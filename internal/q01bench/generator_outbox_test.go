@@ -191,7 +191,9 @@ func (g *gen) captureDurable(p int, start time.Time, stop <-chan struct{}) {
 			}
 			cursor := make([]byte, 8)
 			binary.BigEndian.PutUint64(cursor, g.seq[p].Load())
+			g.captureMu[p].Lock()
 			_, err = sp.Commit(pointers, map[string][]byte{generatorCursor: cursor})
+			g.captureMu[p].Unlock()
 			if err != nil {
 				// Overflow is a failed offered workload, never a fabricated gap or
 				// a silently lowered capture rate. Existing pending bytes survive.
@@ -211,7 +213,7 @@ func (g *gen) captureDurable(p int, start time.Time, stop <-chan struct{}) {
 func (g *gen) deliverDurable(ctx context.Context, p int, captured <-chan struct{}) {
 	sp := g.outboxes[p]
 	client := apiclient.New(g.cfg.PlatformURL, g.cfg.Tokens[p], nil)
-	sender := durableSensorSender{spool: sp, target: g.cfg.Target, send: func(ctx context.Context, body []byte) (contract.ProducerBatchReceipt, error) {
+	sender := durableSensorSender{spool: sp, target: g.cfg.Target, beforeAttempt: func(ctx context.Context) error { return g.awaitDeliveryResume(ctx, p, captured) }, send: func(ctx context.Context, body []byte) (contract.ProducerBatchReceipt, error) {
 		var r contract.ProducerBatchReceipt
 		err := client.Do(ctx, "POST", "/v1/sensor-producer/record-batches", json.RawMessage(body), &r)
 		return r, err
