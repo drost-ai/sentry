@@ -21,26 +21,43 @@ func (a *Archiver) sealNativeDue(ctx context.Context, lease work.Lease) error {
 	if err := a.sweepNativeOverdue(ctx, lease); err != nil {
 		return err
 	}
-	if err := a.summaryUpdate(func(tx *store.Tx) error {
-		if err := lease.Check(tx); err != nil {
-			return err
-		}
-		_, err := tx.SealEvidenceGroups(64)
-		return err
-	}); err != nil {
+	sealing, err := a.st.HasEvidenceGroupsToSeal(ctx)
+	if err != nil {
 		return err
 	}
+	if sealing {
+		if err := a.summaryUpdate(func(tx *store.Tx) error {
+			if err := lease.Check(tx); err != nil {
+				return err
+			}
+			_, err := tx.SealEvidenceGroups(64)
+			return err
+		}); err != nil {
+			return err
+		}
+	}
+
 	groups, err := a.st.NativeCustodyQueueGroups(ctx, true, 16)
 	if err != nil {
 		return err
 	}
 	var failures error
-	for _, g := range groups {
-		if err := a.st.SealGroupCustody(ctx, g.ID); err != nil {
+	for offset := 0; offset < len(groups); offset += 8 {
+		var ids []string
+		for _, g := range groups[offset:min(offset+8, len(groups))] {
+			ids = append(ids, g.ID)
+		}
+		if err := a.st.SealGroupsCustody(ctx, ids); err != nil {
 			if ctx.Err() != nil {
 				return err
 			}
-			failures = errors.Join(failures, err)
+			// A malformed/stale group does not prevent independent valid
+			// groups from finishing their authenticated certificate.
+			for _, id := range ids {
+				if err := a.st.SealGroupCustody(ctx, id); err != nil {
+					failures = errors.Join(failures, err)
+				}
+			}
 		}
 	}
 	for page := 0; page < 4; page++ {
@@ -315,33 +332,44 @@ func (a *Archiver) sweepNativeOverdue(ctx context.Context, lease work.Lease) err
 	if err != nil {
 		return err
 	}
+	var failures error
 	for _, item := range due {
-		var pages int
-		if err := a.st.View(func(tx *store.Tx) error {
-			h, err := tx.GroupCustodySeal(item.Group)
-			if err != nil {
+		if err := a.advanceNativeOverdue(ctx, lease, item); err != nil {
+			if ctx.Err() != nil || errors.Is(err, work.ErrLeaseLost) {
 				return err
 			}
-			pages = len(h.PageDigests)
-			return nil
-		}); err != nil {
-			return err
-		}
-		end := min(item.NextCell+4, pages)
-		for index := item.NextCell; index < end; index++ {
-			plan, err := a.st.PrepareCustodyOverdue(ctx, item.Group, index)
-			if err != nil {
-				return err
-			}
-			if plan != nil {
-				if err := a.summaryUpdate(func(tx *store.Tx) error { return tx.ApplyCustodyOverdue(plan, lease.Check) }); err != nil {
-					return err
-				}
-			}
-		}
-		if err := a.summaryUpdate(func(tx *store.Tx) error { return tx.AdvanceNativeOverdue(item, end, lease.Check) }); err != nil {
-			return err
+			failures = errors.Join(failures, err)
 		}
 	}
+	return failures
+}
+func (a *Archiver) advanceNativeOverdue(ctx context.Context, lease work.Lease, item store.NativeOverdueWork) error {
+	var pages int
+	if err := a.st.View(func(tx *store.Tx) error {
+		h, err := tx.GroupCustodySeal(item.Group)
+		if err != nil {
+			return err
+		}
+		pages = len(h.PageDigests)
+		return nil
+	}); err != nil {
+		return err
+	}
+	end := min(item.NextCell+4, pages)
+	for index := item.NextCell; index < end; index++ {
+		plan, err := a.st.PrepareCustodyOverdue(ctx, item.Group, index)
+		if err != nil {
+			return err
+		}
+		if plan != nil {
+			if err := a.summaryUpdate(func(tx *store.Tx) error { return tx.ApplyCustodyOverdue(plan, lease.Check) }); err != nil {
+				return err
+			}
+		}
+	}
+	if err := a.summaryUpdate(func(tx *store.Tx) error { return tx.AdvanceNativeOverdue(item, end, lease.Check) }); err != nil {
+		return err
+	}
+
 	return nil
 }

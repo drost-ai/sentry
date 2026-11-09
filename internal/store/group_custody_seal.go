@@ -214,43 +214,51 @@ func (t *Tx) sealGet(group, key string, out any) (bool, error) {
 	return t.Get(custodySealState, key, out)
 }
 func (t *Tx) stageCustodySeal(p *preparedGroupCustodySeal) (bool, error) {
+	done, _, err := t.stageCustodySealBudget(p, custodySealStagePages)
+	return done, err
+}
+func (t *Tx) stageCustodySealBudget(p *preparedGroupCustodySeal, budget int) (bool, int, error) {
+	if budget < 1 || budget > custodySealStagePages {
+		return false, 0, ErrIntegrity
+	}
 	if err := t.checkPreparedCustodySeal(p); err != nil {
-		return false, err
+		return false, 0, err
 	}
 	root := p.head.MAC
 	key := "progress/" + root
 	var progress custodySealProgress
 	found, err := t.sealGet(p.head.Group, key, &progress)
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
 	if found {
 		if progress.Root != root || progress.Pages < 0 || progress.Pages > len(p.pages) || subtle.ConstantTimeCompare([]byte(progress.MAC), []byte(t.s.progressMAC(progress))) != 1 {
-			return false, ErrIntegrity
+			return false, 0, ErrIntegrity
 		}
 	} else {
 		progress.Root = root
 	}
 	restore, err := t.RouteGroup(p.head.Group+"_d", custodyMemberPages, custodySealState)
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
 	defer restore()
-	end := min(progress.Pages+custodySealStagePages, len(p.pages))
+	start := progress.Pages
+	end := min(progress.Pages+budget, len(p.pages))
 	for i := progress.Pages; i < end; i++ {
 		if pageDigest(p.pages[i]) != p.head.PageDigests[i] {
-			return false, ErrIntegrity
+			return false, 0, ErrIntegrity
 		}
 		if err := t.PutRaw(custodyMemberPages, pageKey(root, i), p.pages[i]); err != nil {
-			return false, err
+			return false, 0, err
 		}
 	}
 	progress.Pages = end
 	progress.MAC = t.s.progressMAC(progress)
 	if err := t.Put(custodySealState, key, progress); err != nil {
-		return false, err
+		return false, 0, err
 	}
-	return end == len(p.pages), nil
+	return end == len(p.pages), end - start, nil
 }
 func (t *Tx) activateCustodySeal(p *preparedGroupCustodySeal) error {
 	if err := t.checkPreparedCustodySeal(p); err != nil {

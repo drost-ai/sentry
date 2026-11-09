@@ -842,9 +842,16 @@ func fault(f func() error) error {
 func (a *Archiver) advance(ctx context.Context, lease work.Lease, id string) error {
 	for {
 		var seg *Segment
+		var terminalWork *work.Item
 		if err := a.st.View(func(tx *store.Tx) error {
 			var err error
 			seg, err = GetSegment(tx, id)
+			if err != nil {
+				return err
+			}
+			if seg != nil && (seg.State == StateCommitted || seg.State == StateConflict) {
+				terminalWork, err = work.Get(tx, QueueSegments, id)
+			}
 			return err
 		}); err != nil {
 			return err
@@ -862,6 +869,12 @@ func (a *Archiver) advance(ctx context.Context, lease work.Lease, id string) err
 			err = a.commit(ctx, lease, seg)
 		case StateCommitted, StateConflict:
 			a.placements.forget(id)
+			// Publication/conflict already completes its work atomically. A
+			// terminal snapshot with no work has no consequence to authorize
+			// or commit; a later repair job remains discoverable normally.
+			if terminalWork == nil {
+				return nil
+			}
 			return a.summaryUpdate(func(tx *store.Tx) error {
 				if err := lease.Check(tx); err != nil {
 					return err

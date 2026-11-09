@@ -2,6 +2,7 @@ package archive
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/drost-ai/sentry/internal/store"
@@ -62,13 +63,25 @@ func (a *Archiver) maintainNativeCustody(ctx context.Context, lease work.Lease, 
 	if err != nil {
 		return err
 	}
-	for _, group := range groups {
-		if err := ctx.Err(); err != nil {
-			return err
+	var failures error
+	if len(groups) > 0 {
+		var ids []string
+		for _, group := range groups {
+			ids = append(ids, group.ID)
 		}
-		if err := a.st.SealGroupCustody(ctx, group.ID); err != nil {
-			return err
+		if err := a.st.SealGroupsCustody(ctx, ids); err != nil {
+			if ctx.Err() != nil {
+				return err
+			}
+			for _, id := range ids {
+				if err := a.st.SealGroupCustody(ctx, id); err != nil {
+					if ctx.Err() != nil || errors.Is(err, work.ErrLeaseLost) {
+						return err
+					}
+					failures = errors.Join(failures, err)
+				}
+			}
 		}
 	}
-	return a.sweepNativeOverdue(ctx, lease)
+	return errors.Join(failures, a.sweepNativeOverdue(ctx, lease))
 }
