@@ -393,11 +393,15 @@ func Migrate(ctx context.Context, o MigrateOptions) (MigrationReport, error) {
 			"GRANT USAGE ON SCHEMA " + q + " TO " + r,
 			"REVOKE CREATE ON SCHEMA " + q + " FROM " + r,
 			"REVOKE ALL ON ALL TABLES IN SCHEMA " + q + " FROM " + r,
+			"REVOKE INSERT(key_revision,value_revision),UPDATE(key_revision,value_revision) ON " + q + ".catalog_groups FROM " + r,
 			"GRANT SELECT, INSERT, UPDATE, DELETE ON " + q + ".catalog_entries, " + q + ".catalog_counters TO " + r,
 			"GRANT SELECT, UPDATE ON " + q + ".catalog_owner TO " + r,
 			"GRANT SELECT ON " + q + ".schema_migrations," + q + ".catalog_group_allocation TO " + r,
 			"GRANT EXECUTE ON FUNCTION " + q + ".counter_value(text) TO " + r,
-			"GRANT SELECT,INSERT,UPDATE,DELETE ON " + q + ".catalog_group_slots," + q + ".catalog_groups," + q + ".catalog_group_entries TO " + r,
+			"GRANT SELECT ON " + q + ".catalog_group_slots," + q + ".catalog_groups TO " + r,
+			"GRANT INSERT(group_id,slot,generation,retired),UPDATE(retired,buckets,key_filter_head) ON " + q + ".catalog_groups TO " + r,
+			"GRANT UPDATE(group_id,generation) ON " + q + ".catalog_group_slots TO " + r,
+			"GRANT SELECT,INSERT,UPDATE,DELETE ON " + q + ".catalog_group_entries TO " + r,
 			"GRANT EXECUTE ON FUNCTION " + q + ".group_slots_prepare(integer)," + q + ".group_slot_drop(text) TO " + r,
 		} {
 			if _, err := tx.Exec(ctx, s); err != nil {
@@ -491,6 +495,21 @@ func checkRuntimeRole(ctx context.Context, pool *pgxpool.Pool, schema string) er
 		return errors.New("postgresql catalog: the runtime role owns the catalog schema; use a separate schema-owner role for migrations")
 	case canCreate:
 		return errors.New("postgresql catalog: the runtime role can create objects in the catalog schema; revoke CREATE")
+	}
+	return nil
+}
+
+// Managed row triggers own these monotonic mutation fences. This denies direct
+// runtime-role rewinds, including inherited grants. It does not establish
+// resistance to schema-owner/admin or coordinated catalog rollback.
+func checkNativeRevisionPrivileges(ctx context.Context, pool *pgxpool.Pool, schema string) error {
+	var canRewrite bool
+	err := pool.QueryRow(ctx, `SELECT bool_or(has_column_privilege(current_user,$1,c,p)) FROM unnest(ARRAY['key_revision','value_revision']) c CROSS JOIN unnest(ARRAY['INSERT','UPDATE']) p`, schema+".catalog_groups").Scan(&canRewrite)
+	if err != nil {
+		return safeError("native revision privileges", err)
+	}
+	if canRewrite {
+		return errors.New("postgresql catalog: runtime role can insert or update native revision fences; rerun catalog migration and revoke inherited revision-column grants")
 	}
 	return nil
 }

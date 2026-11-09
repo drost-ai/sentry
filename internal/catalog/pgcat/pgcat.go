@@ -317,6 +317,9 @@ func Open(ctx context.Context, o Options) (*Backend, error) {
 	if err := checkSchemaVersion(ctx, b.pool, o.Schema); err != nil {
 		return fail(err)
 	}
+	if err := checkNativeRevisionPrivileges(ctx, b.pool, o.Schema); err != nil {
+		return fail(err)
+	}
 	b.connConfig = cfg.ConnConfig
 	b.lockConn, err = pgx.ConnectConfig(ctx, cfg.ConnConfig)
 	if err != nil {
