@@ -75,20 +75,22 @@ type genStats struct {
 // sequences the platform did not commit; an HTTP request ("h") names its
 // send and response times, status and the gateway's request ID.
 type ledgerLine struct {
-	Due   int64    `json:"due,omitempty"`
-	Base  int      `json:"base_n,omitempty"`
-	K     string   `json:"k"`
-	P     int      `json:"p,omitempty"`
-	Q     uint64   `json:"q,omitempty"`
-	N     int      `json:"n,omitempty"`
-	O     int64    `json:"o,omitempty"`
-	Probe uint64   `json:"probe,omitempty"`
-	T     int64    `json:"t,omitempty"`
-	R     int64    `json:"r,omitempty"`
-	S     int      `json:"s,omitempty"`
-	ID    string   `json:"id,omitempty"`
-	E     string   `json:"e,omitempty"`
-	Bad   []uint64 `json:"bad,omitempty"`
+	RequestBytes  int64    `json:"request_bytes,omitempty"`
+	ResponseBytes int64    `json:"response_bytes,omitempty"`
+	Due           int64    `json:"due,omitempty"`
+	Base          int      `json:"base_n,omitempty"`
+	K             string   `json:"k"`
+	P             int      `json:"p,omitempty"`
+	Q             uint64   `json:"q,omitempty"`
+	N             int      `json:"n,omitempty"`
+	O             int64    `json:"o,omitempty"`
+	Probe         uint64   `json:"probe,omitempty"`
+	T             int64    `json:"t,omitempty"`
+	R             int64    `json:"r,omitempty"`
+	S             int      `json:"s,omitempty"`
+	ID            string   `json:"id,omitempty"`
+	E             string   `json:"e,omitempty"`
+	Bad           []uint64 `json:"bad,omitempty"`
 }
 
 type ledger struct {
@@ -402,7 +404,7 @@ func (g *gen) requestScheduled(i, size int, due time.Time) {
 	default:
 		req, err = http.NewRequest("POST", g.cfg.GatewayURL+"/api/exchange?n="+strconv.Itoa(i), bytes.NewReader(body))
 	}
-	line := ledgerLine{K: "h", T: time.Now().UnixNano()}
+	line := ledgerLine{K: "h", T: time.Now().UnixNano(), RequestBytes: int64(size)}
 	if !due.IsZero() {
 		line.Due = due.UnixNano()
 	}
@@ -415,12 +417,16 @@ func (g *gen) requestScheduled(i, size int, due time.Time) {
 		resp, err = g.client.Do(req)
 		if err == nil {
 			line.S, line.ID = resp.StatusCode, resp.Header.Get("Sentry-Request-Id")
-			_, readErr := io.Copy(io.Discard, resp.Body)
+			readBytes, readErr := io.Copy(io.Discard, resp.Body)
+			line.ResponseBytes = readBytes
 			closeErr := resp.Body.Close()
 			if readErr != nil {
 				err = readErr
 			} else if closeErr != nil {
 				err = closeErr
+			}
+			if err == nil && (g.cfg.Load.HTTPMode == modeExchange || g.cfg.Load.HTTPMode == modeStream) && (resp.StatusCode != http.StatusOK || readBytes != int64(size)) {
+				err = fmt.Errorf("reference exchange answered status%d with%d bytes; expected200 and%d bytes", resp.StatusCode, readBytes, size)
 			}
 		}
 	}
