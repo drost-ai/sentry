@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/drost-ai/sentry/internal/catalog"
+	"github.com/drost-ai/sentry/internal/contract"
 	"testing"
 	"time"
 )
@@ -19,7 +20,7 @@ func sealedMembershipFixture(t *testing.T, count int) (*Store, string, []string)
 	cfg := testGroupRetention()
 	cfg.CustodyMode = SealedGroupCustodyV1
 	cfg.ArchiveClass = "standard"
-	cfg.MaxRecords = 1000
+	cfg.MaxRecords = max(1000, count+1)
 	if err := s.ConfigureEvidenceGroups(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -181,5 +182,111 @@ func TestCustodySealRejectsOrdinalHoleAndPageCorruption(t *testing.T) {
 	}
 	if err := s2.View(func(tx *Tx) error { _, err := tx.GroupCustodyMembers(id2, 1, 1); return err }); !errors.Is(err, ErrIntegrity) {
 		t.Fatal("altered page accepted", err)
+	}
+}
+
+func TestCustodySealNinePagesSurviveInterruptedBoundedStages(t *testing.T) {
+	e := newEnv(t)
+	s := e.open(t, nil)
+	defer s.Close()
+	now := time.Now().UTC()
+	s.clock = func() time.Time { return now }
+	cfg := testGroupRetention()
+	cfg.CustodyMode = SealedGroupCustodyV1
+	cfg.ArchiveClass = "standard"
+	cfg.MaxRecords = 5000
+	if err := s.ConfigureEvidenceGroups(cfg); err != nil {
+		t.Fatal(err)
+	}
+	first := commitSensor(t, s, 1)
+	for start := 2; start <= 2049; start += 64 {
+		var recs []*contract.SensorRecord
+		for n := start; n < min(start+64, 2050); n++ {
+			recs = append(recs, layoutSensorRecord(uint64(n)))
+		}
+		out, err := s.CommitSensorRecords(layoutSensor, recs, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range out {
+			if r.Err != nil {
+				t.Fatal(r.Err)
+			}
+		}
+	}
+	var id string
+	if err := s.View(func(tx *Tx) error {
+		g, err := tx.EvidenceGroupFor(first)
+		if err != nil {
+			return err
+		}
+		id = g.ID
+		if g.Count != 2049 {
+			t.Fatal("wrong fixture count", g.Count)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(2 * time.Second)
+	for range 2 {
+		if err := s.Update(func(tx *Tx) error { _, err := tx.SealEvidenceGroups(64); return err }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err := s.prepareGroupCustodySeal(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.pages) != 9 {
+		t.Fatal("wrong page boundary", len(p.pages))
+	}
+	cost, err := s.UpdateCost(func(tx *Tx) error {
+		done, err := tx.stageCustodySeal(p)
+		if done {
+			t.Fatal("first stage exceeded eight pages")
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cost.Writes != 9 {
+		t.Fatal("first stage did not write exactly8pages+progress", cost)
+	}
+	t.Logf("first_stage_held=%s first_stage_keys=%d", cost.Hold, cost.Writes)
+	if err := s.Update(func(tx *Tx) error { return tx.activateCustodySeal(p) }); !errors.Is(err, ErrIntegrity) {
+		t.Fatal("incomplete root activated", err)
+	}
+	abort := errors.New("interrupt second stage")
+	if err := s.Update(func(tx *Tx) error {
+		done, err := tx.stageCustodySeal(p)
+		if err != nil {
+			return err
+		}
+		if !done {
+			t.Fatal("last stage not ready")
+		}
+		return abort
+	}); !errors.Is(err, abort) {
+		t.Fatal(err)
+	}
+	if err := s.Update(func(tx *Tx) error { return tx.activateCustodySeal(p) }); !errors.Is(err, ErrIntegrity) {
+		t.Fatal("rolled-back final page activated", err)
+	}
+	if err := s.SealGroupCustody(context.Background(), id); err != nil {
+		t.Fatal("resumed seal", err)
+	}
+	if err := s.View(func(tx *Tx) error {
+		m, err := tx.GroupCustodyMembers(id, 2049, 2049)
+		if err != nil {
+			return err
+		}
+		if len(m) != 1 || m[0].Ordinal != 2049 {
+			t.Fatal("last page missing")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

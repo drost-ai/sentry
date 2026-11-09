@@ -144,28 +144,29 @@ func (c Config) withDefaults() Config {
 
 // Segment is the catalog row of one archive segment.
 type Segment struct {
-	MemberIndex       int                 `json:"member_index_version,omitempty"`
-	NativeMembers     uint64              `json:"native_members,omitempty"`
-	LegacyMembers     []string            `json:"legacy_members,omitempty"`
-	MemberMAC         string              `json:"member_classification_mac,omitempty"`
-	MetadataRetiredAt *time.Time          `json:"metadata_retired_at,omitempty"`
-	IsolatedCopy      *IsolatedCopySource `json:"isolated_copy_source,omitempty"`
-	Unbound           bool                `json:"unbound_copy,omitempty"`
-	ID                string              `json:"segment_id"`
-	Target            string              `json:"target"`
-	Class             string              `json:"class"`
-	State             string              `json:"state"`
-	Entries           []string            `json:"entries"` // evidence IDs
-	Skipped           []SkippedRecord     `json:"skipped,omitempty"`
-	ObjectKey         string              `json:"object_key"`
-	ManifestKey       string              `json:"manifest_key"`
-	CreatedAt         time.Time           `json:"created_at"`
-	SealedAt          *time.Time          `json:"sealed_at,omitempty"`
-	UploadedAt        *time.Time          `json:"uploaded_at,omitempty"`
-	CommittedAt       *time.Time          `json:"committed_at,omitempty"`
-	Size              int64               `json:"size,omitempty"`
-	SHA256            string              `json:"sha256,omitempty"`   // base64 of the whole ciphertext
-	Checksum          string              `json:"checksum,omitempty"` // what the store must report
+	NativeClaims      []store.CustodyClaimReference `json:"native_claims,omitempty"`
+	MemberIndex       int                           `json:"member_index_version,omitempty"`
+	NativeMembers     uint64                        `json:"native_members,omitempty"`
+	LegacyMembers     []string                      `json:"legacy_members,omitempty"`
+	MemberMAC         string                        `json:"member_classification_mac,omitempty"`
+	MetadataRetiredAt *time.Time                    `json:"metadata_retired_at,omitempty"`
+	IsolatedCopy      *IsolatedCopySource           `json:"isolated_copy_source,omitempty"`
+	Unbound           bool                          `json:"unbound_copy,omitempty"`
+	ID                string                        `json:"segment_id"`
+	Target            string                        `json:"target"`
+	Class             string                        `json:"class"`
+	State             string                        `json:"state"`
+	Entries           []string                      `json:"entries"` // evidence IDs
+	Skipped           []SkippedRecord               `json:"skipped,omitempty"`
+	ObjectKey         string                        `json:"object_key"`
+	ManifestKey       string                        `json:"manifest_key"`
+	CreatedAt         time.Time                     `json:"created_at"`
+	SealedAt          *time.Time                    `json:"sealed_at,omitempty"`
+	UploadedAt        *time.Time                    `json:"uploaded_at,omitempty"`
+	CommittedAt       *time.Time                    `json:"committed_at,omitempty"`
+	Size              int64                         `json:"size,omitempty"`
+	SHA256            string                        `json:"sha256,omitempty"`   // base64 of the whole ciphertext
+	Checksum          string                        `json:"checksum,omitempty"` // what the store must report
 	Key               *keys.WrappedKey
 	UploadID          string     `json:"upload_id,omitempty"`
 	VersionID         string     `json:"version_id,omitempty"`
@@ -322,19 +323,20 @@ func (c *Custody) Revision() int { return len(c.History) }
 // records it holds; record and body digests are keyed (HMAC under the
 // installation's catalog MAC subkey), never plaintext digests.
 type Manifest struct {
-	Format       string          `json:"format"`
-	SegmentID    string          `json:"segment_id"`
-	Installation string          `json:"installation"`
-	Target       string          `json:"target"`
-	Class        string          `json:"class"`
-	ObjectKey    string          `json:"object_key"`
-	VersionID    string          `json:"version_id"`
-	Size         int64           `json:"size"`
-	SHA256       string          `json:"sha256"`
-	Checksum     string          `json:"checksum"`
-	Key          keys.WrappedKey `json:"key"`
-	Records      []ManifestEntry `json:"records"`
-	SealedAt     time.Time       `json:"sealed_at"`
+	NativeClaims []store.CustodyClaimReference `json:"native_claims,omitempty"`
+	Format       string                        `json:"format"`
+	SegmentID    string                        `json:"segment_id"`
+	Installation string                        `json:"installation"`
+	Target       string                        `json:"target"`
+	Class        string                        `json:"class"`
+	ObjectKey    string                        `json:"object_key"`
+	VersionID    string                        `json:"version_id"`
+	Size         int64                         `json:"size"`
+	SHA256       string                        `json:"sha256"`
+	Checksum     string                        `json:"checksum"`
+	Key          keys.WrappedKey               `json:"key"`
+	Records      []ManifestEntry               `json:"records"`
+	SealedAt     time.Time                     `json:"sealed_at"`
 }
 
 // ManifestEntry is one record of a manifest.
@@ -395,6 +397,9 @@ func New(st *store.Store, cfg Config, writer, reader objstore.Store, kp keys.Pro
 	// Extend reads each committed record's custody row and queue items:
 	// read them for a whole batch at once (PostgreSQL).
 	st.AddPrefetcher(func(tx *store.Tx, ids []string) {
+		if tx.NativeSensorAdmissionBatch() {
+			return
+		}
 		tx.Prefetch(bucketCustody, ids)
 		if !cfg.IndexedWork {
 			work.Prefetch(tx, QueueCustody, ids)
@@ -475,6 +480,16 @@ func (a *Archiver) Extend(tx *store.Tx, rec *contract.ProducerRecord, evidenceID
 // ExtendSensor is Extend for sensor records (store.SensorHook): the
 // envelope is the record's only part.
 func (a *Archiver) ExtendSensor(tx *store.Tx, rec *contract.SensorRecord, evidenceID string, obs *contract.SensorObservation) error {
+	if group, err := tx.NativeCustodyAdmission(evidenceID, rec.Identity.Target); err != nil {
+		return err
+	} else if group != nil {
+		if group.Identity.ArchiveClass != a.cfg.Class || group.CustodyOverdueAfter() != a.cfg.OverdueAfter {
+			return fmt.Errorf("%w: archive policy differs from authenticated admission", store.ErrIntegrity)
+		}
+		obs.Durability.Archive = contract.ArchivePending
+		tx.OnCommit(a.Wake)
+		return nil
+	}
 	now := a.st.Now()
 	c := Custody{EvidenceID: evidenceID, Target: rec.Identity.Target, Class: a.cfg.Class, State: contract.ArchivePending, QueuedAt: now,
 		History: []contract.CustodyRevision{{Revision: 1, State: contract.ArchivePending, Transition: contract.CustodyQueued, At: now}}}
@@ -508,6 +523,15 @@ func (a *Archiver) Wake() {
 
 // GetCustody returns a record's custody row.
 func GetCustody(tx *store.Tx, evidenceID string) (*Custody, error) {
+	if tx.Store().UsesSealedCustody() {
+		native, handled, err := tx.ResolveNativeCustody(evidenceID)
+		if err != nil {
+			return nil, err
+		}
+		if handled && native != nil && !native.Ordinary {
+			return &Custody{EvidenceID: native.EvidenceID, Target: native.Target, Class: native.Class, State: native.State, SegmentID: native.SegmentID, VersionID: native.VersionID, QueuedAt: native.QueuedAt, CommittedAt: native.CommittedAt, Bytes: native.Bytes, History: native.History}, nil
+		}
+	}
 	var c Custody
 	found, err := tx.Get(bucketCustody, evidenceID, &c)
 	if err != nil || !found {
@@ -615,10 +639,17 @@ func (a *Archiver) Step(ctx context.Context, lease work.Lease) error {
 	if err := a.sealDue(ctx, lease); err != nil {
 		return err
 	}
-	if a.indexedActive.Load() {
-		return a.sealIndexedDue(ctx, lease)
+	var nativeErr error
+	if a.st.UsesSealedCustody() {
+		nativeErr = a.sealNativeDue(ctx, lease)
+		if errors.Is(nativeErr, work.ErrLeaseLost) || ctx.Err() != nil {
+			return nativeErr
+		}
 	}
-	return nil
+	if a.indexedActive.Load() {
+		return errors.Join(nativeErr, a.sealIndexedDue(ctx, lease))
+	}
+	return nativeErr
 }
 
 // sealDue groups due queued records by target and class and creates a
@@ -883,11 +914,17 @@ func (a *Archiver) build(ctx context.Context, lease work.Lease, seg *Segment) er
 		item := prepared[ev]
 		n, err := a.addPreparedRecord(w, ev, item.Bytes, item.Err)
 		if errors.Is(err, errSkip) {
+			if seg.MemberIndex == 2 {
+				return fail(fmt.Errorf("native archive member unavailable; retry requires exception protocol: %w", err))
+			}
 			skipped = append(skipped, SkippedRecord{EvidenceID: ev, Reason: err.Error()})
 			continue
 		}
 		var bad *corruptRecord
 		if errors.As(err, &bad) {
+			if seg.MemberIndex == 2 {
+				return fail(err)
+			}
 			// Rebuild without the record (recorded as skipped first).
 			f.Close()
 			os.Remove(path)
@@ -1306,6 +1343,12 @@ func (a *Archiver) commit(ctx context.Context, lease work.Lease, seg *Segment) e
 	if err := fault(a.faults().BeforeCommit); err != nil {
 		return err
 	}
+	if seg.MemberIndex == 2 {
+		if len(inIndex) != len(seg.Entries) {
+			return fmt.Errorf("%w: native object has unrelated records", store.ErrIntegrity)
+		}
+		return a.publishNativeSegment(ctx, lease, seg, mv.VersionID, manifest)
+	}
 	// 4. One transaction commits the segment and its records' custody.
 	sum := sha256.Sum256(manifest)
 	var trace *SegmentTrace
@@ -1565,6 +1608,10 @@ func AppendRevision(tx *store.Tx, c *Custody, state, transition, segmentID, reas
 func (a *Archiver) manifest(seg *Segment, opened *segment.Segment) ([]byte, error) {
 	m := Manifest{Format: ManifestFormat, SegmentID: seg.ID, Installation: a.st.Installation(), Target: seg.Target, Class: seg.Class, ObjectKey: seg.ObjectKey,
 		VersionID: seg.VersionID, Size: seg.Size, SHA256: seg.SHA256, Checksum: seg.Checksum, Key: *seg.Key, SealedAt: *seg.SealedAt}
+	if seg.MemberIndex == 2 {
+		m.Format = "drost.sentry.archive-manifest.v2"
+		m.NativeClaims = append([]store.CustodyClaimReference(nil), seg.NativeClaims...)
+	}
 	byRecord := map[string][]segment.Entry{}
 	for _, e := range opened.Entries() {
 		byRecord[e.EvidenceID] = append(byRecord[e.EvidenceID], e)

@@ -21,6 +21,8 @@ import (
 // transaction fails with that error even if the function returns nil, so a
 // failed read can never be mistaken for an absent key in committed state.
 type Tx struct {
+	nativeSensorAdmissionBatch       bool
+	custodyPublicationActive         bool
 	groupSummaries                   *groupSummaryBatch
 	groupIdentities                  map[groupIdentityPayload]string
 	decodedGroups                    map[string]decodedGroup

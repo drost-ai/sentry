@@ -62,8 +62,11 @@ type coverageAssignment struct {
 	Grant           custodyBits `json:"original_grant"`
 	Active          custodyBits `json:"active"`
 	ClaimMAC        string      `json:"claim_mac"`
+	History         string      `json:"claim_history"`
 	VersionID       string      `json:"version_id,omitempty"`
 	ManifestVersion string      `json:"manifest_version,omitempty"`
+	ObjectSHA256    string      `json:"object_sha256,omitempty"`
+	ManifestSHA256  string      `json:"manifest_sha256,omitempty"`
 	CommittedAt     *time.Time  `json:"committed_at,omitempty"`
 }
 type groupCoverageCell struct {
@@ -106,7 +109,13 @@ func (t *Tx) putCoverageValue(group, key string, value any) error {
 func (t *Tx) initializeCustodyCoverage(h GroupCustodySeal) error {
 	v := groupCoverageState{Root: h.MAC, Version: 1}
 	v.MAC = t.s.coverageStateMAC(v)
-	return t.putCoverageValue(h.Group, coverageStateKey(h.Group), v)
+	if err := t.putCoverageValue(h.Group, coverageStateKey(h.Group), v); err != nil {
+		return err
+	}
+	if v.NextCell == len(h.PageDigests) {
+		return t.Delete(nativeCustodyReadyQueue, h.Group)
+	}
+	return nil
 }
 func (t *Tx) custodyCoverage(h *GroupCustodySeal) (groupCoverageState, error) {
 	var v groupCoverageState
@@ -211,7 +220,7 @@ func (s *Store) PrepareCustodyClaim(ctx context.Context, group, segment string, 
 		return nil, ErrIntegrity
 	}
 	p := &PreparedCustodyClaim{segment: segment}
-	err := s.View(func(t *Tx) error {
+	err := s.custodyView(ctx, func(t *Tx) error {
 		h, err := t.GroupCustodySeal(group)
 		if err != nil {
 			return err
@@ -304,7 +313,7 @@ func (t *Tx) ApplyCustodyClaim(p *PreparedCustodyClaim, authorize func(*Tx) erro
 		return ErrIntegrity
 	}
 	cell.Unclaimed = cell.Unclaimed.without(p.selected)
-	cell.Assignments[p.segment] = coverageAssignment{Segment: p.segment, Grant: p.selected, Active: p.selected, ClaimMAC: p.mac}
+	cell.Assignments[p.segment] = coverageAssignment{Segment: p.segment, Grant: p.selected, Active: p.selected, ClaimMAC: p.mac, History: p.history}
 	cell.Version++
 	cell.MAC = t.s.coverageCellMAC(cell)
 	if !existed {

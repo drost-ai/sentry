@@ -4,12 +4,14 @@ package groupconfig
 import (
 	"errors"
 	"regexp"
+	"time"
 )
 
 // Config is an explicit new-admission contract. Source clocks remain
 // unchanged; these periods start when immutable admission membership is sealed.
 // Increasing policy periods applies to already sealed groups as well.
 type Config struct {
+	CustodyOverdueNanos int64  `json:"custody_overdue_ns,omitempty"`
 	CustodyMode         string `json:"custody_mode,omitempty"`
 	ArchiveClass        string `json:"archive_class,omitempty"`
 	ArchiveMaxRecords   int    `json:"archive_max_records,omitempty"`
@@ -27,7 +29,20 @@ type Config struct {
 
 var archiveClassName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
+func (c Config) CustodyOverdueAfter() time.Duration {
+	if c.CustodyMode == "" {
+		return 0
+	}
+	if c.CustodyOverdueNanos > 0 {
+		return time.Duration(c.CustodyOverdueNanos)
+	}
+	return 10 * time.Minute
+}
 func (c Config) Validate() error {
+	if c.CustodyOverdueNanos < 0 || c.CustodyOverdueNanos > int64(365*24*time.Hour) {
+		return errors.New("custody overdue bound must be finite and nonnegative")
+	}
+
 	if c.CustodyMode != "" && c.CustodyMode != "sealed-v1" {
 		return errors.New("unknown native custody mode")
 	}

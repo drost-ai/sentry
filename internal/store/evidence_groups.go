@@ -136,6 +136,9 @@ func (s *Store) ConfigureEvidenceGroups(c GroupRetention) error {
 		return err
 	}
 	s.groupRetention = &c
+	if c.CustodyMode != "" {
+		s.structuralCustody.Store(true)
+	}
 	return nil
 }
 func (s *Store) GroupRetention() *GroupRetention {
@@ -175,7 +178,7 @@ func (t *Tx) beginSensorGroup(rec *contract.SensorRecord, id string) (*EvidenceG
 		if g.Identity == nil {
 			modeChanged = c.CustodyMode != ""
 		} else {
-			modeChanged = g.Identity.CustodyMode != c.CustodyMode || g.Identity.ArchiveClass != c.ArchiveClass
+			modeChanged = g.Identity.CustodyMode != c.CustodyMode || g.Identity.ArchiveClass != c.ArchiveClass || g.CustodyOverdueAfter() != c.CustodyOverdueAfter()
 		}
 		if modeChanged || g.EnvelopeBytes >= 64<<20 || g.Count >= uint64(c.MaxRecords) || !now.Before(g.OpenedAt.Add(time.Duration(c.BucketSeconds)*time.Second)) || !sourceExists && len(g.Sources) >= c.MaxSources {
 			g.Closed = true
@@ -362,6 +365,11 @@ func (t *Tx) SealEvidenceGroups(limit int) (int, error) {
 			at = g.LastPublishedAt
 		}
 		g.SealedAt = &at
+		if g.SealedCustody() {
+			if err := t.PutRaw(nativeCustodySealQueue, g.ID, []byte("1")); err != nil {
+				return 0, err
+			}
+		}
 		if err := t.scheduleEvidenceGroup(g, at.Add(time.Duration(t.s.groupRetention.RawSeconds)*time.Second)); err != nil {
 			return 0, err
 		}
@@ -375,7 +383,7 @@ func (t *Tx) SealEvidenceGroups(limit int) (int, error) {
 // SealedCustodyRequired survives disabling new admission. Readers must never
 // reinterpret already-written structural groups as ordinary custody storage.
 func (s *Store) SealedCustodyRequired() (bool, error) {
-	required := false
+	required := s.structuralCustody.Load()
 	err := s.View(func(tx *Tx) error {
 		raw := tx.GetRaw(bucketMeta, "sealed_custody_required")
 		if raw == nil {
@@ -389,3 +397,6 @@ func (s *Store) SealedCustodyRequired() (bool, error) {
 	})
 	return required, err
 }
+
+// UsesSealedCustody selects required stored-format readers, not support status.
+func (s *Store) UsesSealedCustody() bool { return s.structuralCustody.Load() }

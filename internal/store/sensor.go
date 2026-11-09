@@ -285,6 +285,7 @@ func (s *Store) CommitSensorRecords(b ProducerBinding, recs []*contract.SensorRe
 	}
 	results := make([]CommitResult, len(recs))
 	err = s.UpdateGroupedLane(catalog.LaneIngest, func(tx *Tx) error {
+		tx.nativeSensorAdmissionBatch = s.groupRetention != nil && s.groupRetention.CustodyMode == SealedGroupCustodyV1
 		ids := make([]string, 0, len(recs))
 		for i := range recs {
 			if preps[i].err == nil {
@@ -418,6 +419,9 @@ func (t *Tx) commitSensorRecord(b ProducerBinding, rec *contract.SensorRecord, h
 	}
 	obs.Durability = contract.Durability{State: contract.DurabilityLocalDurable, Archive: contract.ArchiveLocalOnly, ProducerSealed: rec.Times.SealedAt, LocalDurable: &now}
 	obs.JournalSeq = event.Sequence
+	if group != nil && group.SealedCustody() {
+		obs.Durability.Archive = contract.ArchivePending
+	}
 	for _, h := range hooks {
 		if err := h(t, rec, p.evidenceID, &obs); err != nil {
 			return receipt, err
@@ -513,7 +517,16 @@ func (t *Tx) SensorObservation(evidenceID string) (contract.SensorObservation, b
 	if err != nil || !found {
 		return stored.SensorObservation, found, err
 	}
-	if stored.ArchiveFromCustody {
+	if stored.ArchiveFromNative {
+		c, handled, err := t.ResolveNativeCustody(evidenceID)
+		if err != nil {
+			return contract.SensorObservation{}, false, err
+		}
+		if !handled || c == nil || c.Target != stored.Target {
+			return contract.SensorObservation{}, false, ErrIntegrity
+		}
+		stored.Durability.Archive = c.State
+	} else if stored.ArchiveFromCustody {
 		state, found, err := t.sensorArchiveState(evidenceID, stored.Target)
 		if err != nil {
 			return contract.SensorObservation{}, false, err

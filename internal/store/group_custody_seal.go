@@ -98,8 +98,23 @@ func pageDigest(raw []byte) string          { sum := sha256.Sum256(raw); return 
 // Each header was authenticated at admission. Ordinal density is checked exactly,
 // independently of producer sequence bounds and opaque evidence-ID ordering.
 func (s *Store) prepareGroupCustodySeal(id string) (*preparedGroupCustodySeal, error) {
+	return s.prepareGroupCustodySealContext(context.Background(), id)
+}
+func (s *Store) custodyView(ctx context.Context, fn func(*Tx) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	done, err := s.operation()
+	if err != nil {
+		return err
+	}
+	defer done()
+	defer s.enterTx()()
+	return s.viewContext(ctx, fn)
+}
+func (s *Store) prepareGroupCustodySealContext(ctx context.Context, id string) (*preparedGroupCustodySeal, error) {
 	p := &preparedGroupCustodySeal{}
-	err := s.View(func(t *Tx) error {
+	err := s.custodyView(ctx, func(t *Tx) error {
 		g, err := t.EvidenceGroup(id)
 		if err != nil {
 			return err
@@ -122,6 +137,9 @@ func (s *Store) prepareGroupCustodySeal(id string) (*preparedGroupCustodySeal, e
 		members := make([]CustodyMember, g.Count)
 		seen := make([]bool, g.Count)
 		if err := native.ScanGroup(g.DerivedID(), bucketRecords, catalog.ScanOptions{}, func(k, v []byte) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			var row recordEntry
 			if json.Unmarshal(v, &row) != nil || row.Group != g.ID || row.EvidenceID != string(k) || row.Target != g.Target || row.Format != contract.FormatSensorRecord || row.ExpiredAt != nil || row.EvictedAt != nil {
 				return ErrIntegrity
@@ -268,7 +286,13 @@ func (t *Tx) activateCustodySeal(p *preparedGroupCustodySeal) error {
 	if err := t.Put(custodySealState, "head/"+p.head.Group, p.head); err != nil {
 		return err
 	}
-	return t.initializeCustodyCoverage(p.head)
+	if err := t.initializeCustodyCoverage(p.head); err != nil {
+		return err
+	}
+	if err := t.Delete(nativeCustodySealQueue, p.head.Group); err != nil {
+		return err
+	}
+	return t.PutRaw(nativeCustodyReadyQueue, p.head.Group, []byte("1"))
 }
 
 // SealGroupCustody stages bounded pages, then atomically publishes a small root.
@@ -281,7 +305,7 @@ func (s *Store) SealGroupCustody(ctx context.Context, id string) error {
 	// Idempotence checks the certificate and live value fence, not a new seal
 	// under current history. Page bytes remain verified when actually read.
 	active := false
-	err := s.View(func(t *Tx) error {
+	err := s.custodyView(ctx, func(t *Tx) error {
 		g, err := t.EvidenceGroup(id)
 		if err != nil {
 			return err
@@ -303,7 +327,7 @@ func (s *Store) SealGroupCustody(ctx context.Context, id string) error {
 	if err != nil || active {
 		return err
 	}
-	p, err := s.prepareGroupCustodySeal(id)
+	p, err := s.prepareGroupCustodySealContext(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -337,7 +361,7 @@ func (t *Tx) GroupCustodySeal(id string) (*GroupCustodySeal, error) {
 	if err != nil {
 		return nil, err
 	}
-	if g == nil || !g.SealedCustody() {
+	if g == nil || !g.SealedCustody() || !g.Closed || g.SealedAt == nil {
 		return nil, ErrIntegrity
 	}
 	var h GroupCustodySeal

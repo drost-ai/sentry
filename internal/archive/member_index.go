@@ -14,6 +14,14 @@ type memberClassification struct {
 }
 
 func memberMAC(st *store.Store, seg *Segment) string {
+	if seg.MemberIndex == 2 {
+		raw, _ := json.Marshal(struct {
+			Target, Class, ObjectKey, ManifestKey string
+			Members                               []string
+			Claims                                []store.CustodyClaimReference
+		}{seg.Target, seg.Class, seg.ObjectKey, seg.ManifestKey, seg.Entries, seg.NativeClaims})
+		return st.MAC([]byte("archive-sealed-membership/v2"), []byte(seg.ID), raw)
+	}
 	bytes, _ := json.Marshal(memberClassification{seg.NativeMembers, seg.LegacyMembers, seg.Entries})
 	return st.MAC([]byte("archive-member-classification/v1"), []byte(seg.ID), bytes)
 }
@@ -61,6 +69,14 @@ func (a *Archiver) refreshSegmentMembers(seg *Segment) error {
 	if seg.MemberIndex == 0 {
 		return nil
 	}
+	if seg.MemberIndex == 2 {
+		if len(seg.Skipped) != 0 || len(seg.LegacyMembers) != 0 {
+			return store.ErrIntegrity
+		}
+		seg.NativeMembers = uint64(len(seg.Entries))
+		seg.MemberMAC = memberMAC(a.st, seg)
+		return nil
+	}
 	if seg.MemberIndex != 1 {
 		return store.ErrIntegrity
 	}
@@ -84,7 +100,10 @@ func (a *Archiver) refreshSegmentMembers(seg *Segment) error {
 }
 
 func ValidateMemberIndex(tx *store.Tx, seg *Segment) error {
-	if seg.MemberIndex != 1 || seg.MetadataRetiredAt != nil || seg.NativeMembers+uint64(len(seg.LegacyMembers)) != uint64(len(seg.Entries)) {
+	if seg.MemberIndex == 2 && (len(seg.NativeClaims) == 0 || len(seg.Skipped) != 0 || len(seg.LegacyMembers) != 0) {
+		return store.ErrIntegrity
+	}
+	if (seg.MemberIndex != 1 && seg.MemberIndex != 2) || seg.MetadataRetiredAt != nil || seg.NativeMembers+uint64(len(seg.LegacyMembers)) != uint64(len(seg.Entries)) {
 		return store.ErrIntegrity
 	}
 	seen := map[string]bool{}

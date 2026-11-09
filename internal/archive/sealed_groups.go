@@ -1,0 +1,278 @@
+package archive
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"time"
+
+	"github.com/drost-ai/sentry/internal/catalog/writerdiag"
+	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/store"
+	"github.com/drost-ai/sentry/internal/work"
+)
+
+func (a *Archiver) sealNativeDue(ctx context.Context, lease work.Lease) error {
+	if err := a.summaryUpdate(func(tx *store.Tx) error {
+		if err := lease.Check(tx); err != nil {
+			return err
+		}
+		_, err := tx.SealEvidenceGroups(64)
+		return err
+	}); err != nil {
+		return err
+	}
+	groups, err := a.st.NativeCustodyQueueGroups(ctx, true, 16)
+	if err != nil {
+		return err
+	}
+	var failures error
+	for _, g := range groups {
+		if err := a.st.SealGroupCustody(ctx, g.ID); err != nil {
+			if ctx.Err() != nil {
+				return err
+			}
+			failures = errors.Join(failures, err)
+		}
+	}
+	for page := 0; page < 4; page++ {
+		groups, err := a.st.NativeCustodyQueueGroups(ctx, false, 64)
+		if err != nil {
+			return errors.Join(failures, err)
+		}
+		if len(groups) == 0 {
+			break
+		}
+		id := contract.NewID("sg")
+		seg := Segment{ID: id, Target: groups[0].Target, Class: groups[0].Identity.ArchiveClass, State: StateBuilding, ObjectKey: "seg/" + id + ".dsa", ManifestKey: "manifests/" + id + ".json", CreatedAt: a.st.Now(), MemberIndex: 2}
+		var claims []*store.PreparedCustodyClaim
+		var first time.Time
+		var size int64
+		for _, g := range groups {
+			if g.Target != seg.Target || g.Identity.ArchiveClass != seg.Class {
+				continue
+			}
+			remaining := min(a.cfg.SegmentMaxRecords, 256) - len(seg.Entries)
+			if remaining <= 0 {
+				break
+			}
+			claim, err := a.st.PrepareCustodyClaim(ctx, g.ID, id, min(64, remaining))
+			if err != nil {
+				return errors.Join(failures, err)
+			}
+			if claim == nil {
+				continue
+			}
+			members := claim.Members()
+			count := 0
+			for _, m := range members {
+				if len(seg.Entries)+count > 0 && size+m.EnvelopeBytes > a.cfg.SegmentMaxBytes {
+					break
+				}
+				size += m.EnvelopeBytes
+				count++
+				if first.IsZero() || m.QueuedAt.Before(first) {
+					first = m.QueuedAt
+				}
+			}
+			if count == 0 {
+				break
+			}
+			if count < len(members) {
+				claim, err = a.st.ClipCustodyClaim(claim, count)
+				if err != nil {
+					return err
+				}
+				members = claim.Members()
+			}
+			claims = append(claims, claim)
+			seg.NativeClaims = append(seg.NativeClaims, claim.Reference())
+			for _, m := range members {
+				seg.Entries = append(seg.Entries, m.EvidenceID)
+			}
+		}
+		if len(claims) == 0 {
+			break
+		}
+		if len(seg.Entries) < min(a.cfg.SegmentMaxRecords, 256) && size < a.cfg.SegmentMaxBytes && a.st.Now().Before(first.Add(a.cfg.SegmentMaxAge)) {
+			break
+		}
+		seg.NativeMembers = uint64(len(seg.Entries))
+		seg.Bytes = size
+		seg.MemberMAC = memberMAC(a.st, &seg)
+		err = a.measuredSummaryUpdate(writerdiag.PhaseArchiveClaimCommitted, writerdiag.PhaseArchiveClaimFailed, func(tx *store.Tx) error {
+			if err := lease.Check(tx); err != nil {
+				return err
+			}
+			for _, p := range claims {
+				if err := tx.ApplyCustodyClaim(p, lease.Check); err != nil {
+					return err
+				}
+			}
+			if err := tx.Put(bucketSegments, id, seg); err != nil {
+				return err
+			}
+			if err := tx.PutRaw(bucketActive, id, nil); err != nil {
+				return err
+			}
+			return work.Enqueue(tx, QueueSegments, work.LaneBulk, id, a.st.Now(), nil)
+		})
+		if err != nil {
+			return errors.Join(failures, err)
+		}
+		if err := a.advance(ctx, lease, id); err != nil {
+			return errors.Join(failures, err)
+		}
+	}
+	return failures
+}
+func nativeSegmentSnapshot(st *store.Store, seg *Segment) string {
+	raw, _ := json.Marshal(seg)
+	return st.MAC([]byte("native-segment-publication-snapshot/v1"), raw)
+}
+func (a *Archiver) publishNativeSegment(ctx context.Context, lease work.Lease, seg *Segment, manifestVersion string, manifest []byte) error {
+	raw, err := base64.StdEncoding.DecodeString(seg.SHA256)
+	if err != nil || len(raw) != 32 {
+		return store.ErrIntegrity
+	}
+	sum := sha256.Sum256(manifest)
+	proof := store.CustodyObjectProof{Segment: seg.ID, ObjectVersion: seg.VersionID, ObjectSHA256: hex.EncodeToString(raw), ManifestVersion: manifestVersion, ManifestSHA256: hex.EncodeToString(sum[:])}
+	prepared, err := a.st.PrepareCustodyPublication(ctx, proof, seg.NativeClaims)
+	if err != nil {
+		return err
+	}
+	members := prepared.Members()
+	if len(members) != len(seg.Entries) {
+		return store.ErrIntegrity
+	}
+	byID := map[string]store.CustodyPublicationMember{}
+	for _, m := range members {
+		if m.Member.Identity.Target != seg.Target {
+			return store.ErrIntegrity
+		}
+		byID[m.Member.EvidenceID] = m
+	}
+	for _, id := range seg.Entries {
+		if _, found := byID[id]; !found {
+			return store.ErrIntegrity
+		}
+	}
+	expected := nativeSegmentSnapshot(a.st, seg)
+	var trace *SegmentTrace
+	err = a.measuredSummaryUpdate(writerdiag.PhaseArchivePublishCommitted, writerdiag.PhaseArchivePublishFailed, func(tx *store.Tx) error {
+		trace = nil
+		authorize := func(tx *store.Tx, p store.CustodyObjectProof) error {
+			if err := lease.Check(tx); err != nil {
+				return err
+			}
+			cur, err := GetSegment(tx, seg.ID)
+			if err != nil {
+				return err
+			}
+			if cur == nil {
+				return store.ErrIntegrity
+			}
+			if err := ValidateMemberIndex(tx, cur); err != nil {
+				return err
+			}
+			if cur.State == StateCommitted {
+				if cur.VersionID == p.ObjectVersion && cur.ManifestVer == p.ManifestVersion && cur.ManifestSum == p.ManifestSHA256 {
+					return nil
+				}
+				return store.ErrIntegrity
+			}
+			if cur.State != StateUploaded || nativeSegmentSnapshot(a.st, cur) != expected {
+				return store.ErrIntegrity
+			}
+			return nil
+		}
+		return tx.PublishNativeCustody(prepared, authorize, func(tx *store.Tx, at time.Time, emit store.NativeCustodyFrameWriter) error {
+			// Native-only segments still preserve first-occurrence frame order within
+			// their exact authenticated entry sequence, including interleaved groups.
+			type frame struct {
+				group string
+				ids   []string
+			}
+			var frames []frame
+			active := map[string]int{}
+			which := map[string]int{}
+			for _, id := range seg.Entries {
+				m := byID[id]
+				i, found := active[m.Group]
+				if !found || len(frames[i].ids) == contract.MaxSensorCustodyChanges {
+					i = len(frames)
+					active[m.Group] = i
+					frames = append(frames, frame{group: m.Group})
+				}
+				frames[i].ids = append(frames[i].ids, id)
+				which[id] = i
+			}
+			counts := map[string]uint64{}
+			for _, id := range seg.Entries {
+				i := which[id]
+				f := frames[i]
+				if f.ids[0] == id {
+					if err := emit(f.group, f.ids); err != nil {
+						return err
+					}
+				}
+				counts[f.group]++
+			}
+			for group, count := range counts {
+				if err := tx.RegisterNativeArchiveReference(group, seg.ID, count); err != nil {
+					return err
+				}
+			}
+			cur, err := GetSegment(tx, seg.ID)
+			if err != nil {
+				return err
+			}
+			if cur == nil {
+				return store.ErrIntegrity
+			}
+			cur.State = StateCommitted
+			cur.CommittedAt = &at
+			cur.ManifestVer = manifestVersion
+			cur.ManifestSum = proof.ManifestSHA256
+			if err := tx.Put(bucketSegments, cur.ID, cur); err != nil {
+				return err
+			}
+			if err := tx.Delete(bucketActive, cur.ID); err != nil {
+				return err
+			}
+			if it, err := work.Get(tx, QueueSegments, cur.ID); err != nil {
+				return err
+			} else if it != nil {
+				if err := work.Complete(tx, *it); err != nil {
+					return err
+				}
+			}
+			trace = &SegmentTrace{SegmentID: cur.ID, Target: cur.Target, Class: cur.Class, Records: len(cur.Entries), PlaintextBytes: cur.Bytes, ObjectBytes: cur.Size, ManifestBytes: len(manifest), CreatedAt: cur.CreatedAt, CommittedAt: at, Parts: len(cur.Parts)}
+			for _, m := range members {
+				q := m.Member.QueuedAt
+				if trace.FirstQueuedAt.IsZero() || q.Before(trace.FirstQueuedAt) {
+					trace.FirstQueuedAt = q
+				}
+				if q.After(trace.LastQueuedAt) {
+					trace.LastQueuedAt = q
+				}
+			}
+			if cur.SealedAt != nil {
+				trace.SealedAt = *cur.SealedAt
+			}
+			if cur.UploadedAt != nil {
+				trace.UploadedAt = *cur.UploadedAt
+			}
+			tx.OnCommit(func() { os.Remove(a.stagingPath(cur.ID)) })
+			return nil
+		})
+	})
+	if err == nil && trace != nil && a.cfg.Trace != nil {
+		a.cfg.Trace(*trace)
+	}
+	return err
+}

@@ -17,6 +17,7 @@ const SealedGroupCustodyV1 = "sealed-v1"
 const groupIdentityBoundaryKey = "group_identity_boundary_v1"
 
 type GroupIdentity struct {
+	OverdueNanos int64  `json:"overdue_ns,omitempty"`
 	Version      int    `json:"version"`
 	Catalog      string `json:"catalog"`
 	Admission    string `json:"admission"`
@@ -33,6 +34,7 @@ type groupIdentityPayload struct {
 	Version                                           int
 	Catalog, Admission, Mode, Class, ID, Target, Kind string
 	OpenedAt                                          time.Time
+	OverdueNanos                                      int64 `json:"OverdueNanos,omitempty"`
 }
 
 func (t *Tx) identityBoundary() (groupIdentityBoundary, error) {
@@ -98,7 +100,7 @@ func groupSequence(id string) (uint64, bool) {
 }
 func identityPayload(g *EvidenceGroup) groupIdentityPayload {
 	i := g.Identity
-	return groupIdentityPayload{i.Version, i.Catalog, i.Admission, i.CustodyMode, i.ArchiveClass, g.ID, g.Target, g.Kind, g.OpenedAt.UTC()}
+	return groupIdentityPayload{i.Version, i.Catalog, i.Admission, i.CustodyMode, i.ArchiveClass, g.ID, g.Target, g.Kind, g.OpenedAt.UTC(), i.OverdueNanos}
 }
 func (t *Tx) identityMAC(g *EvidenceGroup) string {
 	raw, _ := json.Marshal(identityPayload(g))
@@ -118,7 +120,7 @@ func (t *Tx) newGroupIdentity(g *EvidenceGroup) error {
 		return err
 	}
 	c := t.s.groupRetention
-	g.Identity = &GroupIdentity{Version: 1, Catalog: b.Catalog, Admission: hex.EncodeToString(nonce), CustodyMode: c.CustodyMode, ArchiveClass: c.ArchiveClass}
+	g.Identity = &GroupIdentity{Version: 1, Catalog: b.Catalog, Admission: hex.EncodeToString(nonce), CustodyMode: c.CustodyMode, ArchiveClass: c.ArchiveClass, OverdueNanos: int64(c.CustodyOverdueAfter())}
 	g.Identity.MAC = t.identityMAC(g)
 	return nil
 }
@@ -137,6 +139,9 @@ func (t *Tx) validateGroupIdentity(g *EvidenceGroup) error {
 		return nil
 	}
 	i := g.Identity
+	if i.OverdueNanos < 0 || i.OverdueNanos > int64(365*24*time.Hour) {
+		return ErrIntegrity
+	}
 	if i.Version != 1 || i.Catalog != string(t.GetRaw(bucketMeta, "catalog_id")) || len(i.Admission) != 32 || len(i.MAC) != 64 {
 		return fmt.Errorf("%w: invalid group identity", ErrIntegrity)
 	}
@@ -168,4 +173,17 @@ func (t *Tx) validateGroupIdentity(g *EvidenceGroup) error {
 }
 func (g EvidenceGroup) SealedCustody() bool {
 	return g.Identity != nil && g.Identity.CustodyMode == SealedGroupCustodyV1
+}
+
+// Old prototype v1 groups without an explicit bound retain the original10min
+// policy. New groups authenticate the resolved bound; configuration changes
+// cannot reinterpret their queued/overdue history.
+func (g EvidenceGroup) CustodyOverdueAfter() time.Duration {
+	if !g.SealedCustody() {
+		return 0
+	}
+	if g.Identity.OverdueNanos > 0 {
+		return time.Duration(g.Identity.OverdueNanos)
+	}
+	return 10 * time.Minute
 }

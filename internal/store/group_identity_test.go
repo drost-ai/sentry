@@ -45,7 +45,7 @@ func TestGroupIdentityOrdinalsAndDowngradeRefusal(t *testing.T) {
 		t.Fatal(err)
 	}
 	rollback := errors.New("rollback corrupt fixture")
-	for _, kind := range []string{"mode-removed", "class-changed", "identity-aliased", "boundary-forged"} {
+	for _, kind := range []string{"mode-removed", "class-changed", "overdue-changed", "identity-aliased", "boundary-forged"} {
 		t.Run(kind, func(t *testing.T) {
 			err := s.Update(func(tx *Tx) error {
 				g, err := tx.EvidenceGroup(group)
@@ -63,7 +63,9 @@ func TestGroupIdentityOrdinalsAndDowngradeRefusal(t *testing.T) {
 					}
 					return rollback
 				}
-				if kind == "class-changed" {
+				if kind == "overdue-changed" {
+					g.Identity.OverdueNanos++
+				} else if kind == "class-changed" {
 					g.Identity.ArchiveClass = "bad"
 				} else {
 					g.Identity = nil
@@ -214,4 +216,44 @@ func TestGroupIdentityUpgradeKeepsLegacyMembershipUninterpreted(t *testing.T) {
 
 func TestAuthenticatedGroupCatalogRefusesActualSchema27Writer(t *testing.T) {
 	actualGroupFormatWriterRefused(t, 27, os.Getenv("SENTRY_SCHEMA27_WRITER_PROBE"))
+}
+
+func TestGroupOverduePolicyChangesCloseRatherThanReinterpretAdmission(t *testing.T) {
+	e := newEnv(t)
+	s := e.open(t, nil)
+	defer s.Close()
+	fixed := time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC)
+	s.clock = func() time.Time { return fixed }
+	cfg := testGroupRetention()
+	cfg.CustodyMode = SealedGroupCustodyV1
+	cfg.ArchiveClass = "standard"
+	if err := s.ConfigureEvidenceGroups(cfg); err != nil {
+		t.Fatal(err)
+	}
+	first := commitSensor(t, s, 1)
+	var old *EvidenceGroup
+	if err := s.View(func(tx *Tx) error { var err error; old, err = tx.EvidenceGroupFor(first); return err }); err != nil {
+		t.Fatal(err)
+	}
+	cfg.CustodyOverdueNanos = int64(5 * time.Minute)
+	if err := s.ConfigureEvidenceGroups(cfg); err != nil {
+		t.Fatal(err)
+	}
+	second := commitSensor(t, s, 2)
+	if err := s.View(func(tx *Tx) error {
+		current, err := tx.EvidenceGroupFor(second)
+		if err != nil {
+			return err
+		}
+		prior, err := tx.EvidenceGroup(old.ID)
+		if err != nil {
+			return err
+		}
+		if prior.ID == current.ID || !prior.Closed || prior.CustodyOverdueAfter() != 10*time.Minute || current.CustodyOverdueAfter() != 5*time.Minute {
+			t.Fatal("overdue policy reinterpreted old admissions", prior, current)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 }

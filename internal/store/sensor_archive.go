@@ -15,6 +15,7 @@ const sensorCustodyBucket = "custody"
 type storedSensorObservation struct {
 	contract.SensorObservation
 	ArchiveFromCustody bool `json:"archive_from_custody,omitempty"`
+	ArchiveFromNative  bool `json:"archive_from_native,omitempty"`
 }
 type sensorCustodyState struct {
 	EvidenceID string `json:"evidence_id"`
@@ -40,6 +41,16 @@ func (t *Tx) sensorArchiveState(id, target string) (string, bool, error) {
 }
 func (t *Tx) putSensorObservation(obs contract.SensorObservation) error {
 	stored := storedSensorObservation{SensorObservation: obs}
+	if g, err := t.NativeCustodyAdmission(obs.EvidenceID, obs.Target); err != nil {
+		return err
+	} else if g != nil {
+		if obs.Durability.Archive != contract.ArchivePending {
+			return ErrIntegrity
+		}
+		stored.ArchiveFromNative = true
+		stored.Durability.Archive = ""
+		return t.Put(bucketSensorObs, obs.EvidenceID, stored)
+	}
 	if obs.Durability.Archive != "" && obs.Durability.Archive != contract.ArchiveLocalOnly {
 		state, found, err := t.sensorArchiveState(obs.EvidenceID, obs.Target)
 		if err != nil {
@@ -64,6 +75,25 @@ func (t *Tx) reflectSensorArchiveState(id, state string) error {
 	found, err := t.Get(bucketSensorObs, id, &stored)
 	if err != nil || !found {
 		return err
+	}
+
+	if stored.ArchiveFromNative {
+		var row recordEntry
+		present, err := t.readRecordEntry(id, &row)
+		if err != nil {
+			return err
+		}
+		if !present || row.Group != "" {
+			return fmt.Errorf("%w: native base custody must use coverage or materialize first", ErrIntegrity)
+		}
+		current, handled, err := t.ResolveNativeCustody(id)
+		if err != nil {
+			return err
+		}
+		if !handled || current == nil || current.Target != stored.Target {
+			return ErrIntegrity
+		}
+		return nil
 	}
 	if stored.ArchiveFromCustody {
 		if stored.EvidenceID != id {

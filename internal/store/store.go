@@ -158,6 +158,7 @@ type RecoveryReport struct {
 
 // Store is the open catalog.
 type Store struct {
+	structuralCustody                                 atomic.Bool
 	groupSummaryEncodes                               atomic.Uint64
 	keyFilters                                        atomic.Pointer[keyFilterRuntime]
 	multiGroupPrefetch                                atomic.Bool
@@ -336,6 +337,14 @@ func Open(opts Options) (*Store, error) {
 			return ErrIntegrity
 		}
 		s.hasGroups = len(v) > 0
+		required, err := raw.Get(bucketMeta, []byte("sealed_custody_required"))
+		if err != nil {
+			return err
+		}
+		if required != nil && string(required) != "v1" {
+			return ErrIntegrity
+		}
+		s.structuralCustody.Store(required != nil)
 		cfg, err := raw.Get(evidenceGroupConfig, []byte("current"))
 		if err != nil {
 			return err
@@ -352,6 +361,9 @@ func Open(opts Options) (*Store, error) {
 				return ErrIntegrity
 			}
 			s.groupRetention = &c
+			if c.CustodyMode != "" {
+				s.structuralCustody.Store(true)
+			}
 		}
 		if s.hasGroups {
 			if _, ok := raw.(catalog.GroupTx); !ok {

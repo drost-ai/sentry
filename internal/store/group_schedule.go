@@ -80,6 +80,11 @@ func (t *Tx) SealEvidenceGroup(id string) error {
 			at = g.LastPublishedAt
 		}
 		g.SealedAt = &at
+		if g.SealedCustody() {
+			if err := t.PutRaw(nativeCustodySealQueue, g.ID, []byte("1")); err != nil {
+				return err
+			}
+		}
 		if err := t.Delete(evidenceGroupSealing, id); err != nil {
 			return err
 		}
