@@ -1,0 +1,4 @@
+=== RUN   TestNativeUpgradeMigratesActualSchema27EvidenceAndIdentity
+    native_predecessor_linux_test.go:103: real schema27/SQL10 binary seeded encrypted HTTP evidence; native Apply migrated SQL11, current Store28 retained identity/evidence/body and restarted
+--- PASS: TestNativeUpgradeMigratesActualSchema27EvidenceAndIdentity (2.13s)
+PASS

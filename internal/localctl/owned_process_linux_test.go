@@ -16,6 +16,11 @@ import (
 
 func init() {
 	if os.Getenv("SENTRY_TEST_OWNED_CHILD") == "1" {
+		if path := os.Getenv("SENTRY_TEST_OWNED_READY"); path != "" {
+			if err := os.WriteFile(path, []byte("ready"), 0600); err != nil {
+				os.Exit(2)
+			}
+		}
 		for {
 			time.Sleep(time.Second)
 		}
@@ -42,11 +47,24 @@ func TestOwnedPlatformUsesBirthAndRunningImageAfterPathReplacement(t *testing.T)
 	}
 	args := []string{"serve", "-config", filepath.Join(p.Layout().Config, "platform.json")}
 	cmd := exec.Command(binary, args...)
-	cmd.Env = append(os.Environ(), "SENTRY_TEST_OWNED_CHILD=1")
+	ready := filepath.Join(root, "child-ready")
+	cmd.Env = append(os.Environ(), "SENTRY_TEST_OWNED_CHILD=1", "SENTRY_TEST_OWNED_READY="+ready)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	// Start's exec-pipe completion is not an application readiness witness.
+	// Observe the child's own initialization before testing live identity.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(ready); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("owned test child did not become ready")
+		}
+		time.Sleep(time.Millisecond)
+	}
 	identity, err := probeProcessIdentity(cmd.Process.Pid)
 	if err != nil {
 		t.Fatal(err)

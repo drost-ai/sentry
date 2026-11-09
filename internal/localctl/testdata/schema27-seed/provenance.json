@@ -1,0 +1,16 @@
+{
+  "source_commit": "e5251d7",
+  "old_runtime_source_files_unchanged": 353,
+  "helper_sha256": "44e2e1c37ed563bcb7a7ed1d9d1dd716e999667ab3b89426eca5f08dc1fdf33f",
+  "linux_arm64_seeder_sha256": "92527bfa9b71b7bbf1d67324985577cdb8f7f94b0d3ae6370c7b45fd69d38857",
+  "scope": "actual old runtime/catalog implementation with test-only initialization entrypoint, not a shipped release artifact",
+  "build_instructions": [
+    "Use frozen source snapshot e5251d7, whose Store version is27 and SQL schema10.",
+    "Copy this testdata main.go.txt verbatim to cmd/upgrade-seed27/main.go within that old source tree. Do not copy new runtime packages into it.",
+    "GOOS=linux GOARCH=<test-host> CGO_ENABLED=0 GOFLAGS=-trimpath go build ./cmd/upgrade-seed27",
+    "Set SENTRY_UPGRADE_SEED27 to that executable and SENTRY_UPGRADE_BIN_DIR to current real platform/gateway/fixture artifacts. Run the explicit Linux integration test."
+  ],
+  "qualified_scope": "Linux/arm64 Docker Desktop development only, isolated network-none uid1000 container,2CPU2GiB. Not Linuxamd64 qualification, sustainedcapacity or supportedarm64release.",
+  "development_failure": "A combined run failed at the immediate process identity read; test-only child readiness is now synchronized. Wrong-birth refusal, live executable replacement and pidfd stop assertions remain unchanged. Both logs retained.",
+  "first_container_start": "4CPU container was refused by the local2CPU Docker engine before execution. Functional tests then used2CPU2GiB; separate VPS qualification stays4CPU8GiB."
+}

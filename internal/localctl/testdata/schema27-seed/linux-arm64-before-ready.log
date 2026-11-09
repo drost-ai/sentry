@@ -1,0 +1,10 @@
+=== RUN   TestNativeUpgradeMigratesActualSchema27EvidenceAndIdentity
+    native_predecessor_linux_test.go:103: real schema27/SQL10 binary seeded encrypted HTTP evidence; native Apply migrated SQL11, current Store28 retained identity/evidence/body and restarted
+--- PASS: TestNativeUpgradeMigratesActualSchema27EvidenceAndIdentity (2.06s)
+=== RUN   TestNativePostgresUpgradeRealBinaryBootstrapAndResume
+    native_upgrade_linux_test.go:156: actual native Apply, first bootstrap, repeated Start, interrupted binding recovery, same-schema Apply and restart passed
+--- PASS: TestNativePostgresUpgradeRealBinaryBootstrapAndResume (1.18s)
+=== RUN   TestOwnedPlatformUsesBirthAndRunningImageAfterPathReplacement
+    owned_process_linux_test.go:52: the process instance cannot be verified safely
+--- FAIL: TestOwnedPlatformUsesBirthAndRunningImageAfterPathReplacement (0.22s)
+FAIL
