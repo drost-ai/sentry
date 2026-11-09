@@ -10,5 +10,23 @@
     "bbolt targeted race5.100s",
     "source-only independent review no blocker; owner/policy/restart regressions added"
   ],
-  "timed_models_unchanged": true
+  "timed_models_unchanged": true,
+  "repair_refinement": "Verified sparse materialization plus metadata-only raw expiry now share one preparation commit; final sealed-base retirement remains a later validated transaction. This preserves the independent two-step expectation for one citation.",
+  "same_transaction_owner_control": {
+    "negative_log": "--- FAIL: TestNativeMetadataPreparationHonorsRawOwnerRegisteredByCopyHook (0.33s)\n    sealed_retention_multi_metadata_test.go:297: a successful raw owner committed alongside expired evidence the record expired under retention\nFAIL\nFAIL\tgithub.com/drost-ai/sentry/internal/archive\t0.656s\nFAIL\n",
+    "fix": "Reload exact owner row after materialization callbacks, copy using that row, compare protection again after authorization; changed protection aborts entire transaction.",
+    "verified": [
+      "bbolt targeted races3.853s",
+      "PostgreSQL targeted races8.210s",
+      "source-only independent rereview closes stale-owner blocker"
+    ]
+  },
+  "metadata_owner_cleanup": {
+    "gap": "Ordinary derived expiry and metadata cleanup did not consult native metadata-only incident owners after sparse extraction.",
+    "fix": "GroupNeedsMetadata keeps any remaining exact owner authoritative without extending raw retention.",
+    "verified": [
+      "actual native archive/extraction/raw+derived collection/reopen/retention.Handle/Metadata.Step/two owners/releaseone/releaseall: bbolt race2.414s,PostgreSQL race7.964s"
+    ],
+    "limits": "Restart coverage here; not snapshot/restore coverage. Not yet proven as exact runtime detector-error cause."
+  }
 }

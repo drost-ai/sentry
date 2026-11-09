@@ -56,8 +56,8 @@ func (t *Tx) retireNativeCustodyGroup(g *EvidenceGroup, rawPeriod, derivedPeriod
 		// Materialize at most one sparse exception in a separate commit. Its
 		// ordinary record/custody must exist before generic exception copying;
 		// a same-transaction record override cannot pass the sealed-base fence.
-		// The reservation already includes its full local bytes. Raw expiry is
-		// a later authorized preparation step, so policy extension remains safe.
+		// The reservation includes full local bytes. Metadata-only raw expiry
+		// is atomic with its verified copy and rechecks the current period.
 		for _, x := range exceptions {
 			for _, prepare := range t.s.groupExceptionMaterialize {
 				done, err := prepare(t, x.EvidenceID)
@@ -65,6 +65,46 @@ func (t *Tx) retireNativeCustodyGroup(g *EvidenceGroup, rawPeriod, derivedPeriod
 					return out, err
 				}
 				if done {
+					// Materialization invokes registered callbacks. Reload the
+					// owners they may have added before any destructive step.
+					var current GroupException
+					found, err := t.Get(groupExceptions, g.ID+"\x00"+x.EvidenceID, &current)
+					if err != nil {
+						return out, err
+					}
+					if !found || current.Group != g.ID || current.EvidenceID != x.EvidenceID || len(current.Owners) == 0 {
+						return out, catalog.ErrGroupChanged
+					}
+					protection, _ := json.Marshal(current)
+					if err := t.copyGroupException(g, current); err != nil {
+						return out, err
+					}
+					if err := authorize(t); err != nil {
+						return out, err
+					}
+					var final GroupException
+					found, err = t.Get(groupExceptions, g.ID+"\x00"+x.EvidenceID, &final)
+					if err != nil {
+						return out, err
+					}
+					finalProtection, _ := json.Marshal(final)
+					if !found || !bytes.Equal(finalProtection, protection) {
+						return out, catalog.ErrGroupChanged
+					}
+					var latest GroupRetention
+					found, err = t.Get(evidenceGroupConfig, "current", &latest)
+					if err != nil {
+						return out, err
+					}
+					if !found {
+						return out, ErrIntegrity
+					}
+					if err := latest.Validate(); err != nil {
+						return out, err
+					}
+					if t.s.clock().Before(g.SealedAt.Add(time.Duration(max(latest.RawSeconds, rawPeriod)) * time.Second)) {
+						return out, catalog.ErrGroupChanged
+					}
 					out.Deferred = "protected_archive_copy"
 					return out, nil
 				}

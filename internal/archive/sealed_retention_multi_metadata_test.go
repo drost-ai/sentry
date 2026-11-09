@@ -162,10 +162,10 @@ func TestNativeCitationPreparationHonorsExtendedPeriodAndLateRawOwner(t *testing
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.st.View(func(tx *store.Tx) error { _, err := tx.RecordEnvelope(ids[0]); return err }); err != nil {
-		t.Fatal("extension lost the materialized raw copy", err)
+	if err := e.st.View(func(tx *store.Tx) error { _, err := tx.RecordEnvelope(ids[1]); return err }); err != nil {
+		t.Fatal("extension lost the not-yet-prepared raw member", err)
 	}
-	if err := e.st.Update(func(tx *store.Tx) error { return tx.ProtectGroupEvidence(ids[0], "hold", "late-raw-owner", true) }); err != nil {
+	if err := e.st.Update(func(tx *store.Tx) error { return tx.ProtectGroupEvidence(ids[1], "hold", "late-raw-owner", true) }); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.st.ConfigureEvidenceGroups(original); err != nil {
@@ -185,7 +185,7 @@ func TestNativeCitationPreparationHonorsExtendedPeriodAndLateRawOwner(t *testing
 		if retired {
 			break
 		}
-		c := e.custody(ids[0])
+		c := e.custody(ids[1])
 		if c != nil && c.ReplacementSegment != "" {
 			isolatedBarrier = true
 			if err := e.st.View(func(tx *store.Tx) error {
@@ -200,7 +200,7 @@ func TestNativeCitationPreparationHonorsExtendedPeriodAndLateRawOwner(t *testing
 			if err := e.ar.Step(ctx, lease); err != nil {
 				t.Fatal(err)
 			}
-			if c := e.custody(ids[0]); c == nil || !c.Isolated || c.ReplacementSegment != "" {
+			if c := e.custody(ids[1]); c == nil || !c.Isolated || c.ReplacementSegment != "" {
 				t.Fatal("isolated replacement was not actually published", c)
 			}
 		}
@@ -212,31 +212,20 @@ func TestNativeCitationPreparationHonorsExtendedPeriodAndLateRawOwner(t *testing
 	if !retired {
 		t.Fatal("late owner prevented bounded base retirement")
 	}
-	if err := e.st.View(func(tx *store.Tx) error { _, err := tx.RecordEnvelope(ids[0]); return err }); err != nil {
+	if err := e.st.View(func(tx *store.Tx) error { _, err := tx.RecordEnvelope(ids[1]); return err }); err != nil {
 		t.Fatal("late independent raw owner lost its copy", err)
 	}
-	if err := e.st.Update(func(tx *store.Tx) error { return tx.ReleaseGroupEvidence(ids[0], "citation", "one") }); err != nil {
+	if err := e.st.Update(func(tx *store.Tx) error { return tx.ReleaseGroupEvidence(ids[1], "citation", "two") }); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.st.View(func(tx *store.Tx) error { _, err := tx.RecordEnvelope(ids[0]); return err }); err != nil {
+	if err := e.st.View(func(tx *store.Tx) error { _, err := tx.RecordEnvelope(ids[1]); return err }); err != nil {
 		t.Fatal("releasing one owner removed another owner's raw protection", err)
 	}
 }
 
 func TestNativeMetadataExpiryRollsBackIfAuthorizeExtendsCurrentPeriod(t *testing.T) {
 	e, ids, group := metadataCitationFixture(t)
-	// Each native-to-ordinary transition commits before any expiry operation.
-	for range 2 {
-		if err := e.st.Update(func(tx *store.Tx) error {
-			out, err := tx.RetireEvidenceGroup(group, func(*store.Tx) error { return nil })
-			if err == nil && (out.Raw != 0 || out.Deferred != "protected_archive_copy") {
-				t.Fatal(out)
-			}
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
+	// A period change during the atomic copy/expiry must roll back both.
 	calls := 0
 	err := e.st.Update(func(tx *store.Tx) error {
 		_, err := tx.RetireEvidenceGroup(group, func(tx *store.Tx) error {
@@ -270,5 +259,49 @@ func TestNativeMetadataExpiryRollsBackIfAuthorizeExtendsCurrentPeriod(t *testing
 		return nil
 	}); err != nil {
 		t.Fatal("rolled-back metadata expiry removed raw bytes", err)
+	}
+}
+
+func TestNativeMetadataPreparationHonorsRawOwnerRegisteredByCopyHook(t *testing.T) {
+	e, ids, group := metadataCitationFixture(t)
+	target := ""
+	e.st.AddGroupExceptionCopied(func(tx *store.Tx, id string) error {
+		if target == "" {
+			target = id
+		}
+		if id != target {
+			return nil
+		}
+		return tx.ProtectGroupEvidence(id, "hold", "same-transaction-owner", true)
+	})
+	if err := e.st.Update(func(tx *store.Tx) error {
+		_, err := tx.RetireEvidenceGroup(group, func(*store.Tx) error { return nil })
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if target == "" {
+		t.Fatal("materialization hook was not exercised")
+	}
+	if err := e.st.View(func(tx *store.Tx) error {
+		held, err := tx.GroupNeedsRaw(target)
+		if err != nil {
+			return err
+		}
+		if !held {
+			t.Fatal("copy hook's successful owner was not committed")
+		}
+		_, err = tx.RecordEnvelope(target)
+		return err
+	}); err != nil {
+		t.Fatal("a successful raw owner committed alongside expired evidence", err)
+	}
+	for _, id := range ids {
+		if id == target {
+			continue
+		}
+		if err := e.st.View(func(tx *store.Tx) error { _, err := tx.RecordEnvelope(id); return err }); err != nil {
+			t.Fatal("preparing one exception destroyed another member", err)
+		}
 	}
 }

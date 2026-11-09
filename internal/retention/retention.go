@@ -572,6 +572,13 @@ func (s *Service) blockerFor(tx *store.Tx, evidenceID, phase string) (string, er
 
 // blockerIn is blockerFor with a pass's protections (nil: each looked up).
 func (s *Service) blockerIn(tx *store.Tx, p *protections, evidenceID, phase string) (string, error) {
+	if phase == KindDerived {
+		if protected, err := tx.GroupNeedsMetadata(evidenceID); err != nil {
+			return "", err
+		} else if protected {
+			return "held", nil
+		}
+	}
 	if phase == KindRaw {
 		if raw, err := tx.GroupNeedsRaw(evidenceID); err != nil {
 			return "", err

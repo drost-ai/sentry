@@ -637,6 +637,9 @@ func (m *Metadata) compactOutcomes(tx *store.Tx, stats *MetadataStats, budget in
 }
 
 func metadataProtected(tx *store.Tx, p *protections, id string) (bool, error) {
+	if protected, err := tx.GroupNeedsMetadata(id); err != nil || protected {
+		return protected, err
+	}
 	if pending, err := tx.PendingConsumer(id); err != nil || pending {
 		return pending, err
 	}

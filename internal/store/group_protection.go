@@ -221,3 +221,25 @@ func (t *Tx) GroupNeedsRaw(id string) (bool, error) {
 	}
 	return false, nil
 }
+
+// GroupNeedsMetadata remains authoritative after a sparse exception becomes an
+// ordinary record. A metadata-only citation must protect derived data without
+// implicitly retaining its raw bytes; releasing one owner cannot release others.
+func (t *Tx) GroupNeedsMetadata(id string) (bool, error) {
+	if t.s.groupRetention == nil {
+		return false, nil
+	}
+	group := t.GetRaw(groupProtectedByID, id)
+	if group == nil {
+		return false, t.err
+	}
+	var x GroupException
+	found, err := t.Get(groupExceptions, string(group)+"\x00"+id, &x)
+	if err != nil {
+		return false, err
+	}
+	if !found || x.Group != string(group) || x.EvidenceID != id || len(x.Owners) == 0 {
+		return false, ErrIntegrity
+	}
+	return true, nil
+}
