@@ -7,7 +7,7 @@ import (
 )
 
 func TestCustodyRuntimeIsBoundToCustomerPlanAndRelease(t *testing.T) {
-	for _, runtime := range []string{"grouped-v1", "grouped-v2", "grouped-v3"} {
+	for _, runtime := range []string{"grouped-v1", "grouped-v2", "grouped-v3", "sealed-v1"} {
 		t.Run(runtime, func(t *testing.T) { checkCustodyRuntimePlan(t, runtime) })
 	}
 }
@@ -44,7 +44,7 @@ func checkCustodyRuntimePlan(t *testing.T, runtime string) {
 	// unrelated feature support, so rejection is specifically the new runtime.
 	var v1Only []string
 	for _, feature := range platform.ConfigFeatures {
-		if feature != platform.ConfigFeatureCustodyRuntimeV2 && feature != platform.ConfigFeatureCustodyRuntimeV3 {
+		if feature != platform.ConfigFeatureCustodyRuntimeV2 && feature != platform.ConfigFeatureCustodyRuntimeV3 && feature != platform.ConfigFeatureSealedCustodyV1 {
 			v1Only = append(v1Only, feature)
 		}
 	}

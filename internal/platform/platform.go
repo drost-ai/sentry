@@ -340,7 +340,7 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 		p.Ingest.EnableInlineCommitExperiment()
 		p.Archive.Archiver.EnablePlacementHintsExperiment()
 		p.Archive.Archiver.EnableGroupSummariesExperiment()
-		if cfg.CustodyRuntime == GroupedCustodyV2 || cfg.CustodyRuntime == GroupedCustodyV3 {
+		if cfg.CustodyRuntime == GroupedCustodyV2 || cfg.CustodyRuntime == GroupedCustodyV3 || cfg.CustodyRuntime == SealedCustodyV1 {
 			p.Archive.Archiver.EnableNativeFramePublicationExperiment()
 		}
 		if cfg.CustodyRuntime == GroupedCustodyV3 {

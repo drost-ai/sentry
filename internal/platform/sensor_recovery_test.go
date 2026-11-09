@@ -9,6 +9,7 @@ import (
 	"github.com/drost-ai/sentry/internal/apiclient"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/platform"
+	"github.com/drost-ai/sentry/internal/retention"
 	"github.com/drost-ai/sentry/internal/store"
 	"github.com/drost-ai/sentry/internal/testenv"
 )
@@ -26,10 +27,23 @@ func TestSensorEvidenceThroughBackupAndRestore(t *testing.T) {
 func TestGroupedSensorEvidenceThroughBackupAndRestore(t *testing.T) {
 	sensorEvidenceThroughBackupAndRestore(t, true)
 }
-func sensorEvidenceThroughBackupAndRestore(t *testing.T, grouped bool) {
+func TestSealedSensorEvidenceThroughBackupAndRestore(t *testing.T) {
+	sensorEvidenceThroughBackupAndRestore(t, true, true)
+}
+func sensorEvidenceThroughBackupAndRestore(t *testing.T, grouped bool, sealed ...bool) {
 	opts := testenv.Options{Archive: "none", NoGateway: true}
 	if grouped {
 		opts.GroupRetention = &store.GroupRetention{BucketSeconds: 1, RawSeconds: 60, DerivedSeconds: 60, JournalSeconds: 10, HistorySeconds: 10, Slots: 256, MaxRecords: 1000, MaxSources: 8, MaxProtectedRecords: 128, MaxProtectedBytes: 16 << 20}
+	}
+	structural := len(sealed) > 0 && sealed[0]
+	if structural {
+		opts.Catalog = "postgresql"
+		opts.Archive = "local"
+		opts.CustodyRuntime = platform.SealedCustodyV1
+		opts.GroupRetention.CustodyMode = store.SealedGroupCustodyV1
+		opts.GroupRetention.ArchiveClass = "routine"
+		opts.Metadata = &retention.MetadataConfig{Journal: store.JournalLimits{RetainSeconds: 600, HardCapBytes: 1 << 30, ControlReserveBytes: 8 << 20}}
+		opts.ArchiveTune = func(a *platform.ArchiveConfig) { a.ExperimentalIndexedWork = true; a.SegmentMaxAgeSeconds = 1 }
 	}
 	env := testenv.Start(t, opts)
 	ctx := context.Background()
@@ -69,8 +83,21 @@ func sensorEvidenceThroughBackupAndRestore(t *testing.T, grouped bool) {
 	commit := func(recs ...contract.SensorRecord) []string {
 		t.Helper()
 		var out contract.ProducerBatchReceipt
-		if err := sensor.Do(ctx, "POST", "/v1/sensor-producer/record-batches", contract.SensorBatch{Format: contract.FormatSensorBatch, Records: recs}, &out); err != nil {
-			t.Fatal(err)
+		send := func() bool {
+			out = contract.ProducerBatchReceipt{}
+			err := sensor.Do(ctx, "POST", "/v1/sensor-producer/record-batches", contract.SensorBatch{Format: contract.FormatSensorBatch, Records: recs}, &out)
+			if e, ok := err.(*apiclient.Error); structural && ok && e.Body.Code == contract.ErrUnavailable && e.Body.Details["reason"] == "journal_accounting_pending" {
+				return false // unchanged identities remain in the producer outbox
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			return true
+		}
+		if structural {
+			env.WaitFor("restore journal admission ready", 15*time.Second, send)
+		} else {
+			send()
 		}
 		var ids []string
 		for _, r := range out.Results {
@@ -82,6 +109,20 @@ func sensorEvidenceThroughBackupAndRestore(t *testing.T, grouped bool) {
 		return ids
 	}
 	before := commit(exec(1), exec(2), exec(3))
+	if structural {
+		env.WaitFor("real sealed custody before public backup", 15*time.Second, func() bool {
+			for _, id := range before {
+				var c contract.CustodyStatus
+				if err := env.Client("reader").Do(ctx, "GET", "/v1/evidence/"+id+"/custody", nil, &c); err != nil {
+					t.Fatal(err)
+				}
+				if c.Archive.State != contract.ArchiveCommitted {
+					return false
+				}
+			}
+			return true
+		})
+	}
 	var m contract.BackupManifest
 	if err := admin.Do(ctx, "POST", "/v1/admin/backups", contract.BackupRequest{Reason: "sensor recovery"}, &m); err != nil {
 		t.Fatal(err)

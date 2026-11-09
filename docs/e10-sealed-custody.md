@@ -1,7 +1,8 @@
 # ADR: sealed-group native custody
 
-Status: implementation in progress; admission is rejected by the platform until
-the complete runtime is available. No capacity or whole-program proof claimed.
+Status: implementation and qualification in progress. The explicit `sealed-v1`
+runtime is available for engineering qualification. No capacity, support-tuple
+or whole-program proof is claimed.
 Owner: Codex. Epic E10 #1337, tickets SCG-01 to SCG-14.
 
 ## Problem and evidence
@@ -38,8 +39,14 @@ Identity and group-summary caches return detached metadata.
 close the current open group before creating another; no backfill interprets
 old groups as structural. Disabling new admission does not change stored mode.
 Archive-disabled/local-only groups and required old-format rows keep their
-meaning. A real runtime validates the archive/class/closure composition before
-accepting this mode; the initial foundation rejects public activation.
+meaning. The platform requires `custody_runtime: "sealed-v1"`, explicit grouped
+retention, metadata/journal budgets, indexed archive settings and a single-writer
+PostgreSQL catalog. New sealed admission also requires the configured class and
+overdue bound to match the archive. The installer binds this selection to
+`sealed_group_custody_runtime_v1` in the selected release. Omitting the runtime
+refuses a catalog that has ever required sealed readers, even after new sealed
+admission is disabled. The runtime enables scoped native collection and the
+existing complete-frame publication path; query-only v3 remains separate.
 
 New structural records receive a one-based immutable ordinal in their existing
 record row. Point lookup therefore gives group and ordinal without a separate

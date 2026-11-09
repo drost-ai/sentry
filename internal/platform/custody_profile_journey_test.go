@@ -15,7 +15,7 @@ import (
 )
 
 func TestProductionCustodyRuntimeArchivesAndRestartsWithoutSetupSwitches(t *testing.T) {
-	for _, runtime := range []string{platform.GroupedCustodyV1, platform.GroupedCustodyV2, platform.GroupedCustodyV3} {
+	for _, runtime := range []string{platform.GroupedCustodyV1, platform.GroupedCustodyV2, platform.GroupedCustodyV3, platform.SealedCustodyV1} {
 		t.Run(runtime, func(t *testing.T) { productionCustodyJourney(t, runtime) })
 	}
 }
@@ -34,7 +34,7 @@ func productionCustodyJourney(t *testing.T, runtime string) {
 		if stats, ok := e.Store().WriterLaneStats(); !ok || stats.Mode != 1 {
 			t.Fatal("profile changed writer count", stats, ok)
 		}
-		if e.Platform.Archive.Archiver.NativeFramePublicationInfo()["enabled"] != (runtime == platform.GroupedCustodyV2 || runtime == platform.GroupedCustodyV3) {
+		if e.Platform.Archive.Archiver.NativeFramePublicationInfo()["enabled"] != (runtime == platform.GroupedCustodyV2 || runtime == platform.GroupedCustodyV3 || runtime == platform.SealedCustodyV1) {
 			t.Fatal("frame selection does not follow runtime config")
 		}
 		if e.Store().MultiGroupPrefetchEnabled() != (runtime == platform.GroupedCustodyV3) {
