@@ -265,7 +265,10 @@ func (t *Tx) activateCustodySeal(p *preparedGroupCustodySeal) error {
 		return err
 	}
 	defer restore()
-	return t.Put(custodySealState, "head/"+p.head.Group, p.head)
+	if err := t.Put(custodySealState, "head/"+p.head.Group, p.head); err != nil {
+		return err
+	}
+	return t.initializeCustodyCoverage(p.head)
 }
 
 // SealGroupCustody stages bounded pages, then atomically publishes a small root.
