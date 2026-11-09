@@ -352,6 +352,17 @@ func (t *Tx) retireNativeCustodyGroup(g *EvidenceGroup, rawPeriod, derivedPeriod
 					}
 				}
 				g = final
+				// Active owners and native membership are different populations.
+				// Materialized members remain ordinary records after their last
+				// owner is released; their own expiry must receive the only credit.
+				head, err := t.GroupCustodySeal(g.ID)
+				if err != nil {
+					return out, err
+				}
+				coverage, err := t.custodyCoverage(head)
+				if err != nil {
+					return out, err
+				}
 				if err := t.RetireCatalogGroup(g.DerivedID()); err != nil {
 					return out, err
 				}
@@ -360,7 +371,7 @@ func (t *Tx) retireNativeCustodyGroup(g *EvidenceGroup, rawPeriod, derivedPeriod
 				}
 				g.DerivedRetiredAt = &now
 				out.Derived = g.Count
-				t.expiredDerived += int(g.Count - g.Exceptions)
+				t.expiredDerived += int(g.Count - coverage.Excluded)
 			}
 		}
 	}
