@@ -1,0 +1,135 @@
+{
+  "correct": {
+    "checked_transitions": 5574,
+    "fully_explored": true,
+    "holds": true,
+    "states": 656,
+    "truncated": false
+  },
+  "negative_controls": {
+    "count-excluded-member-again": {
+      "checked_transitions": 263,
+      "failure": "ordinary and base expiry double-counted one member",
+      "holds": false,
+      "state": {
+        "copy_derived": true,
+        "copy_raw": false,
+        "detached": true,
+        "due": true,
+        "history": 0,
+        "native_derived": true,
+        "native_raw": false,
+        "owners": 1,
+        "prepared": null,
+        "raw_expiries": 2,
+        "raw_owners": 0
+      },
+      "states": 91,
+      "trace": [
+        "prepare-snapshot",
+        "commit-copy-and-optional-raw-expiry",
+        "retire-native-raw"
+      ]
+    },
+    "ignore-metadata-owner-in-cleanup": {
+      "checked_transitions": 264,
+      "failure": "successful metadata owner lost projection/custody",
+      "holds": false,
+      "state": {
+        "copy_derived": false,
+        "copy_raw": false,
+        "detached": true,
+        "due": true,
+        "history": 0,
+        "native_derived": true,
+        "native_raw": true,
+        "owners": 1,
+        "prepared": null,
+        "raw_expiries": 1,
+        "raw_owners": 0
+      },
+      "states": 92,
+      "trace": [
+        "prepare-snapshot",
+        "commit-copy-and-optional-raw-expiry",
+        "ordinary-derived-and-metadata-cleanup"
+      ]
+    },
+    "missing-current-period": {
+      "checked_transitions": 277,
+      "failure": "preparation expired bytes after current period extended",
+      "holds": false,
+      "state": {
+        "copy_derived": false,
+        "copy_raw": false,
+        "detached": false,
+        "due": false,
+        "history": 0,
+        "native_derived": true,
+        "native_raw": true,
+        "owners": 1,
+        "prepared": [
+          0,
+          1,
+          0
+        ],
+        "raw_expiries": 0,
+        "raw_owners": 0
+      },
+      "states": 93,
+      "trace": [
+        "prepare-snapshot",
+        "extend-current-period",
+        "commit-copy-and-optional-raw-expiry"
+      ]
+    },
+    "omit-metadata-expiry-credit": {
+      "checked_transitions": 53,
+      "failure": "expiry count does not equal one-member logical expiry",
+      "holds": false,
+      "state": {
+        "copy_derived": true,
+        "copy_raw": false,
+        "detached": true,
+        "due": true,
+        "history": 0,
+        "native_derived": true,
+        "native_raw": true,
+        "owners": 1,
+        "prepared": null,
+        "raw_expiries": 0,
+        "raw_owners": 0
+      },
+      "states": 28,
+      "trace": [
+        "prepare-snapshot",
+        "commit-copy-and-optional-raw-expiry"
+      ]
+    },
+    "stale-preparation-owners": {
+      "checked_transitions": 221,
+      "failure": "successful raw owner lost readable bytes",
+      "holds": false,
+      "state": {
+        "copy_derived": true,
+        "copy_raw": false,
+        "detached": true,
+        "due": true,
+        "history": 0,
+        "native_derived": true,
+        "native_raw": true,
+        "owners": 1,
+        "prepared": null,
+        "raw_expiries": 1,
+        "raw_owners": 1
+      },
+      "states": 78,
+      "trace": [
+        "prepare-snapshot",
+        "acquire-0-raw",
+        "commit-copy-and-optional-raw-expiry"
+      ]
+    }
+  },
+  "scope": "Finite one-member/two-owner cleanup protocol; not a whole-program, database, cryptographic, liveness or capacity proof. Atomic SQL transactions and authenticated complete copies assumed. Callback owner mutations are modeled only between preparation snapshot and commit, not a separate post-copy authorization phase. Late metadata-only extraction after native raw retirement is absent; derived time eligibility is abstracted. These require independent runtime tests. Exact expiry count means one member logically raw-expired, not physical reclamation."
+}

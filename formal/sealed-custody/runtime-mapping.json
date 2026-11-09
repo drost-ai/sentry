@@ -204,6 +204,23 @@
       ],
       "negative_control": "At0f62be7 the first test fails with catalog group membership changed; source fence is retained, not disabled. Full reference pilots discovered the missing pre-raw preparation boundary.",
       "assumptions_and_limits": "Finite models abstract preparation as an explicit committed transition; they did not prove the original runtime implemented this boundary or prove liveness/capacity. These source-linked regressions cover the identified gap, with real backend tests and replay-safe expiry counts. Metadata-only owner semantics were outside the original finite model. New runtime regressions cover current-owner callbacks and both ordinary cleanup workers, including the native-fallback integrity failure before derived collection. Restart is covered; it is not a new snapshot/restore proof."
+    },
+    {
+      "transition": "one-member sparse exception cleanup reference",
+      "boundary": "Two owner identities; current-owner preparation snapshot, complete independent copy, raw and derived cleanup, native retirement exclusion and exact one-member expiry accounting.",
+      "source": [
+        "formal/sealed-custody/exception_cleanup.py",
+        "internal/store/group_custody_retirement.go",
+        "internal/store/group_protection.go",
+        "internal/retention/retention.go",
+        "internal/retention/metadata.go"
+      ],
+      "executable_tests": [
+        "TestNativeMetadataPreparationHonorsRawOwnerRegisteredByCopyHook",
+        "TestNativeMetadataExpiryRollsBackIfAuthorizeExtendsCurrentPeriod",
+        "TestExtractedNativeMetadataSurvivesBothCleanupWorkersAndOwnerRelease"
+      ],
+      "assumptions_and_limits": "Finite656states/5574transitions, five decisive negative controls, assuming atomic SQL transactions and authenticated complete detached copies. Owner mutations occur between preparation snapshot and commit; post-copy authorization is covered by runtime regressions, not this model. Late metadata-only extraction after native raw retirement is absent; derived timing abstracted. Not a whole-program/SQL/cryptographic/liveness/capacity proof."
     }
   ],
   "remaining_acceptance": [
