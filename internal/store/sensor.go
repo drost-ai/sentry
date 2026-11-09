@@ -442,6 +442,11 @@ func (t *Tx) commitSensorRecord(b ProducerBinding, rec *contract.SensorRecord, h
 	}
 	if group != nil {
 		entry.Group = group.ID
+		if group.SealedCustody() {
+			entry.GroupOrdinal = group.Count + 1
+			entry.ArchiveEnvelopeBytes = p.archiveBytes
+			entry.GroupMemberMAC = t.memberAdmissionMAC(group, &entry)
+		}
 		entry.GroupIndexKeys = sensorIndexKeys(rec, tk, p.evidenceID)
 	}
 	if p.shared != nil {

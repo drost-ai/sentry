@@ -71,7 +71,7 @@ func TestMembershipTriggersCoverDirectLeafWritesAndFreshSnapshots(t *testing.T) 
 		if err != nil {
 			return err
 		}
-		if groups[0].KeyRevision != current.KeyRevision || string(groups[0].KeyFilterHead) != "two" {
+		if groups[0].KeyRevision != current.KeyRevision || groups[0].ValueRevision <= current.ValueRevision || string(groups[0].KeyFilterHead) != "two" {
 			return fmt.Errorf("value-only leaf update invalidated membership: %+v", groups[0])
 		}
 		if _, err := tx.tx.Exec(tx.ctx, "UPDATE "+leaf+" SET key=$1 WHERE slot=$2 AND bucket='records' AND key=$3", []byte("c"), original.Slot, []byte("b")); err != nil {
@@ -155,7 +155,7 @@ func removeMembershipFixture(t *testing.T, owner *pgx.Conn) {
 	for _, sql := range []string{
 		"DROP FUNCTION sentry_cat.group_key_triggers(text)",
 		"DROP FUNCTION sentry_cat.group_keys_inserted(),sentry_cat.group_keys_updated(),sentry_cat.group_keys_deleted()",
-		"ALTER TABLE sentry_cat.catalog_groups DROP COLUMN key_revision,DROP COLUMN key_filter_head",
+		"ALTER TABLE sentry_cat.catalog_groups DROP COLUMN key_revision,DROP COLUMN key_filter_head,DROP COLUMN value_revision",
 		"DELETE FROM sentry_cat.schema_migrations WHERE version>=6",
 	} {
 		if _, err := owner.Exec(ctx, sql); err != nil {

@@ -61,15 +61,16 @@ func (t *ptx) CreateGroup(id string) error {
 }
 func (t *ptx) GroupState(id string) (catalog.GroupState, bool, error) {
 	var s catalog.GroupState
-	var gen, revision int64
+	var gen, revision, values int64
 	t.groupWork.Reads++
-	err := t.tx.QueryRow(t.ctx, "SELECT group_id,slot,generation,retired,buckets,key_revision,key_filter_head FROM "+t.b.quoted+".catalog_groups WHERE group_id=$1", id).Scan(&s.ID, &s.Slot, &gen, &s.Retired, &s.Buckets, &revision, &s.KeyFilterHead)
+	err := t.tx.QueryRow(t.ctx, "SELECT group_id,slot,generation,retired,buckets,key_revision,key_filter_head,value_revision FROM "+t.b.quoted+".catalog_groups WHERE group_id=$1", id).Scan(&s.ID, &s.Slot, &gen, &s.Retired, &s.Buckets, &revision, &s.KeyFilterHead, &values)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return s, false, nil
 	}
 	s.NamespaceComplete = true
 	s.Generation = uint64(gen)
 	s.KeyRevision = uint64(revision)
+	s.ValueRevision = uint64(values)
 	return s, err == nil, t.groupError("group state", err)
 }
 
@@ -78,21 +79,22 @@ func (t *ptx) GroupState(id string) (catalog.GroupState, bool, error) {
 func (t *ptx) Groups(retired bool) ([]catalog.GroupState, error) {
 	if !t.groupSnapshotLoaded {
 		t.groupWork.Reads++
-		rows, err := t.tx.Query(t.ctx, "SELECT group_id,slot,generation,retired,buckets,key_revision,key_filter_head FROM "+t.b.quoted+".catalog_groups ORDER BY group_id")
+		rows, err := t.tx.Query(t.ctx, "SELECT group_id,slot,generation,retired,buckets,key_revision,key_filter_head,value_revision FROM "+t.b.quoted+".catalog_groups ORDER BY group_id")
 		if err != nil {
 			return nil, t.failed("group list", err)
 		}
 		var all []catalog.GroupState
 		for rows.Next() {
 			var s catalog.GroupState
-			var gen, revision int64
-			if err := rows.Scan(&s.ID, &s.Slot, &gen, &s.Retired, &s.Buckets, &revision, &s.KeyFilterHead); err != nil {
+			var gen, revision, values int64
+			if err := rows.Scan(&s.ID, &s.Slot, &gen, &s.Retired, &s.Buckets, &revision, &s.KeyFilterHead, &values); err != nil {
 				rows.Close()
 				return nil, t.failed("group list", err)
 			}
 			s.NamespaceComplete = true
 			s.Generation = uint64(gen)
 			s.KeyRevision = uint64(revision)
+			s.ValueRevision = uint64(values)
 			all = append(all, s)
 		}
 		rows.Close()

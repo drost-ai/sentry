@@ -376,50 +376,53 @@ func (t *tx) GetGroupedMany(bucket string, keys [][]byte) (map[string]catalog.Gr
 	return out, nil
 }
 func (t *tx) PutGroup(id, bucket string, key, value []byte) error {
-	changed, err := t.putGroupData(id, bucket, key, value)
+	changed, values, err := t.putGroupData(id, bucket, key, value)
 	if err != nil {
 		return err
 	}
-	if changed {
-		return t.invalidateRecordMembership(id)
+	if changed || values {
+		return t.invalidateRecordState(id, changed, values)
 	}
 	return nil
 }
-func (t *tx) putGroupData(id, bucket string, key, value []byte) (bool, error) {
+func (t *tx) putGroupData(id, bucket string, key, value []byte) (bool, bool, error) {
 	if !t.Writable() {
-		return false, catalog.ErrReadOnly
+		return false, false, catalog.ErrReadOnly
 	}
 	b, err := t.groupBucket(id, bucket, true)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	changed := (bucket == "records" || bucket == "custody" || bucket == "custody_pending" || bucket == "journal") && b.Get(key) == nil
 	t.groupWork.Writes++
-	return changed, b.Put(key, value)
+	return changed, bucket == "records" && (b.Get(key) == nil || !bytes.Equal(b.Get(key), value)), b.Put(key, value)
 }
 func (t *tx) DeleteGroupKey(id, bucket string, key []byte) error {
-	changed, err := t.deleteGroupData(id, bucket, key)
+	changed, values, err := t.deleteGroupData(id, bucket, key)
 	if err != nil {
 		return err
 	}
-	if changed {
-		return t.invalidateRecordMembership(id)
+	if changed || values {
+		return t.invalidateRecordState(id, changed, values)
 	}
 	return nil
 }
-func (t *tx) deleteGroupData(id, bucket string, key []byte) (bool, error) {
+func (t *tx) deleteGroupData(id, bucket string, key []byte) (bool, bool, error) {
 	if !t.Writable() {
-		return false, catalog.ErrReadOnly
+		return false, false, catalog.ErrReadOnly
 	}
 	b, err := t.groupBucket(id, bucket, false)
 	if err != nil || b == nil {
-		return false, err
+		return false, false, err
 	}
 	changed := (bucket == "records" || bucket == "custody" || bucket == "journal") && b.Get(key) != nil
 	t.groupWork.Writes++
-	return changed, b.Delete(key)
+	return changed, bucket == "records" && b.Get(key) != nil, b.Delete(key)
 }
 func (t *tx) invalidateRecordMembership(id string) error {
+	return t.invalidateRecordState(id, true, false)
+}
+func (t *tx) invalidateRecordState(id string, keys, values bool) error {
 	g, found, err := t.GroupState(id)
 	if err != nil {
 		return err
@@ -427,11 +430,16 @@ func (t *tx) invalidateRecordMembership(id string) error {
 	if !found {
 		return catalog.ErrGroupMissing
 	}
-	if g.KeyRevision == math.MaxUint64 {
+	if keys && g.KeyRevision == math.MaxUint64 || values && g.ValueRevision == math.MaxUint64 {
 		return errors.New("record membership revision exhausted")
 	}
-	g.KeyRevision++
-	g.KeyFilterHead = nil
+	if keys {
+		g.KeyRevision++
+		g.KeyFilterHead = nil
+	}
+	if values {
+		g.ValueRevision++
+	}
 	raw, err := json.Marshal(g)
 	if err != nil {
 		return err
@@ -444,23 +452,25 @@ func (t *tx) WriteGroupBatch(id string, b catalog.Batch) error {
 	if len(b.PutBuckets) != len(b.PutKeys) || len(b.PutKeys) != len(b.PutValues) || len(b.DeleteBuckets) != len(b.DeleteKeys) || len(b.CounterBuckets) > 0 {
 		return errors.New("invalid group batch")
 	}
-	changed := false
+	changed, values := false, false
 	for i, k := range b.PutKeys {
-		yes, err := t.putGroupData(id, b.PutBuckets[i], k, b.PutValues[i])
+		yes, valueChanged, err := t.putGroupData(id, b.PutBuckets[i], k, b.PutValues[i])
 		if err != nil {
 			return err
 		}
 		changed = changed || yes
+		values = values || valueChanged
 	}
 	for i, k := range b.DeleteKeys {
-		yes, err := t.deleteGroupData(id, b.DeleteBuckets[i], k)
+		yes, valueChanged, err := t.deleteGroupData(id, b.DeleteBuckets[i], k)
 		if err != nil {
 			return err
 		}
 		changed = changed || yes
+		values = values || valueChanged
 	}
-	if changed {
-		return t.invalidateRecordMembership(id)
+	if changed || values {
+		return t.invalidateRecordState(id, changed, values)
 	}
 	return nil
 }

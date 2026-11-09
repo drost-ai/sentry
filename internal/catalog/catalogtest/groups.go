@@ -17,6 +17,83 @@ import (
 func RunGroups(t *testing.T, factory func(*testing.T) catalog.Backend) {
 	ctx := context.Background()
 
+	t.Run("record_value_revision_fences_mutation_and_rolls_back", func(t *testing.T) {
+		b := factory(t)
+		defer b.Close()
+		var prior catalog.GroupState
+		update := func(fn func(catalog.GroupTx) error) error {
+			return b.Update(ctx, func(tx catalog.Tx) error { return fn(tx.(catalog.GroupTx)) })
+		}
+		if err := update(func(g catalog.GroupTx) error {
+			if err := g.PrepareGroupSlots(2); err != nil {
+				return err
+			}
+			if err := g.CreateGroup("values"); err != nil {
+				return err
+			}
+			if err := g.PutGroup("values", "records", []byte("id"), []byte("before")); err != nil {
+				return err
+			}
+			first, _, err := g.GroupState("values")
+			if err != nil {
+				return err
+			}
+			if err := g.PutGroup("values", "records", []byte("empty"), nil); err != nil {
+				return err
+			}
+			empty, _, err := g.GroupState("values")
+			if err != nil {
+				return err
+			}
+			if empty.ValueRevision <= first.ValueRevision {
+				t.Fatal("empty insertion bypassed value fence")
+			}
+			var err2 error
+			prior, _, err2 = g.GroupState("values")
+			return err2
+		}); err != nil {
+			t.Fatal(err)
+		}
+		abort := errors.New("rollback changed value")
+		if err := update(func(g catalog.GroupTx) error {
+			if err := g.PutGroup("values", "records", []byte("id"), []byte("after")); err != nil {
+				return err
+			}
+			now, _, err := g.GroupState("values")
+			if err != nil {
+				return err
+			}
+			if now.ValueRevision <= prior.ValueRevision || now.KeyRevision != prior.KeyRevision {
+				t.Fatalf("value mutation fence: before%+v after%+v", prior, now)
+			}
+			return abort
+		}); !errors.Is(err, abort) {
+			t.Fatal(err)
+		}
+		if err := update(func(g catalog.GroupTx) error {
+			now, _, err := g.GroupState("values")
+			if err != nil {
+				return err
+			}
+			if now.ValueRevision != prior.ValueRevision {
+				t.Fatal("rollback advanced value revision")
+			}
+			if err := g.WriteGroupBatch("values", catalog.Batch{PutBuckets: []string{"records"}, PutKeys: [][]byte{[]byte("id")}, PutValues: [][]byte{[]byte("after")}}); err != nil {
+				return err
+			}
+			now, _, err = g.GroupState("values")
+			if err != nil {
+				return err
+			}
+			if now.ValueRevision <= prior.ValueRevision || now.KeyRevision != prior.KeyRevision {
+				t.Fatal("batch bypassed value fence")
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+
 	t.Run("allocation_count_is_native_and_transactional", func(t *testing.T) {
 		b := factory(t)
 		defer b.Close()

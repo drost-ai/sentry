@@ -28,6 +28,7 @@ type GroupSource struct {
 	Count    uint64                    `json:"count"`
 }
 type EvidenceGroup struct {
+	Identity         *GroupIdentity         `json:"identity_contract,omitempty"`
 	DueKey           string                 `json:"due_key"`
 	EnvelopeBytes    int64                  `json:"sealed_envelope_bytes"`
 	Closed           bool                   `json:"closed"`
@@ -55,6 +56,9 @@ func (g EvidenceGroup) RawID() string     { return g.ID + "_r" }
 func (g EvidenceGroup) DerivedID() string { return g.ID + "_d" }
 func (t *Tx) EvidenceGroup(id string) (*EvidenceGroup, error) {
 	if g, handled, err := t.bufferedEvidenceGroup(id); handled || err != nil {
+		if err == nil {
+			err = t.validateGroupIdentity(g)
+		}
 		return g, err
 	}
 	raw := t.GetRaw(evidenceGroups, id)
@@ -68,9 +72,15 @@ func (t *Tx) EvidenceGroup(id string) (*EvidenceGroup, error) {
 	if g.ID != id || !catalog.ValidGroup(id) || g.Target == "" || g.Revision == 0 {
 		return nil, ErrIntegrity
 	}
+	if err := t.validateGroupIdentity(&g); err != nil {
+		return nil, err
+	}
 	return &g, nil
 }
 func (t *Tx) putEvidenceGroup(g *EvidenceGroup) error {
+	if err := t.validateGroupIdentity(g); err != nil {
+		return err
+	}
 	if g.Revision == math.MaxUint64 {
 		return ErrIntegrity
 	}
@@ -116,6 +126,11 @@ func (s *Store) ConfigureEvidenceGroups(c GroupRetention) error {
 				return err
 			}
 		}
+		if c.CustodyMode != "" {
+			if err := tx.PutRaw(bucketMeta, "sealed_custody_required", []byte("v1")); err != nil {
+				return err
+			}
+		}
 		return tx.Put(evidenceGroupConfig, "current", c)
 	}); err != nil {
 		return err
@@ -156,7 +171,13 @@ func (t *Tx) beginSensorGroup(rec *contract.SensorRecord, id string) (*EvidenceG
 		if g.Closed || g.SealedAt != nil {
 			return nil, nil, ErrIntegrity
 		}
-		if g.EnvelopeBytes >= 64<<20 || g.Count >= uint64(c.MaxRecords) || !now.Before(g.OpenedAt.Add(time.Duration(c.BucketSeconds)*time.Second)) || !sourceExists && len(g.Sources) >= c.MaxSources {
+		modeChanged := false
+		if g.Identity == nil {
+			modeChanged = c.CustodyMode != ""
+		} else {
+			modeChanged = g.Identity.CustodyMode != c.CustodyMode || g.Identity.ArchiveClass != c.ArchiveClass
+		}
+		if modeChanged || g.EnvelopeBytes >= 64<<20 || g.Count >= uint64(c.MaxRecords) || !now.Before(g.OpenedAt.Add(time.Duration(c.BucketSeconds)*time.Second)) || !sourceExists && len(g.Sources) >= c.MaxSources {
 			g.Closed = true
 			if err := t.PutRaw(evidenceGroupSealing, g.ID, nil); err != nil {
 				return nil, nil, err
@@ -176,6 +197,9 @@ func (t *Tx) beginSensorGroup(rec *contract.SensorRecord, id string) (*EvidenceG
 			return nil, nil, err
 		}
 		g = &EvidenceGroup{ID: fmt.Sprintf("eg_%016x", seq), Target: rec.Identity.Target, Kind: rec.Kind, OpenedAt: now, Revision: 1, Sources: map[string]GroupSource{}}
+		if err := t.newGroupIdentity(g); err != nil {
+			return nil, nil, err
+		}
 		if err := t.CreateCatalogGroup(g.RawID()); err != nil {
 			return nil, nil, err
 		}
@@ -346,4 +370,22 @@ func (t *Tx) SealEvidenceGroups(limit int) (int, error) {
 		}
 	}
 	return len(groups) + len(sealing), nil
+}
+
+// SealedCustodyRequired survives disabling new admission. Readers must never
+// reinterpret already-written structural groups as ordinary custody storage.
+func (s *Store) SealedCustodyRequired() (bool, error) {
+	required := false
+	err := s.View(func(tx *Tx) error {
+		raw := tx.GetRaw(bucketMeta, "sealed_custody_required")
+		if raw == nil {
+			return tx.err
+		}
+		if string(raw) != "v1" {
+			return ErrIntegrity
+		}
+		required = true
+		return nil
+	})
+	return required, err
 }

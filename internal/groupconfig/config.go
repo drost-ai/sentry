@@ -1,26 +1,39 @@
 // Package groupconfig defines grouped evidence retention settings without linking catalog code.
 package groupconfig
 
-import "errors"
+import (
+	"errors"
+	"regexp"
+)
 
 // Config is an explicit new-admission contract. Source clocks remain
 // unchanged; these periods start when immutable admission membership is sealed.
 // Increasing policy periods applies to already sealed groups as well.
 type Config struct {
-	ArchiveMaxRecords   int   `json:"archive_max_records,omitempty"`
-	JournalSeconds      int64 `json:"journal_seconds"`
-	HistorySeconds      int64 `json:"history_seconds"`
-	BucketSeconds       int64 `json:"bucket_seconds"`
-	RawSeconds          int64 `json:"raw_seconds"`
-	DerivedSeconds      int64 `json:"derived_seconds"`
-	Slots               int   `json:"slots"`
-	MaxRecords          int   `json:"max_records"`
-	MaxSources          int   `json:"max_sources"`
-	MaxProtectedRecords int   `json:"max_protected_records"`
-	MaxProtectedBytes   int64 `json:"max_protected_bytes"`
+	CustodyMode         string `json:"custody_mode,omitempty"`
+	ArchiveClass        string `json:"archive_class,omitempty"`
+	ArchiveMaxRecords   int    `json:"archive_max_records,omitempty"`
+	JournalSeconds      int64  `json:"journal_seconds"`
+	HistorySeconds      int64  `json:"history_seconds"`
+	BucketSeconds       int64  `json:"bucket_seconds"`
+	RawSeconds          int64  `json:"raw_seconds"`
+	DerivedSeconds      int64  `json:"derived_seconds"`
+	Slots               int    `json:"slots"`
+	MaxRecords          int    `json:"max_records"`
+	MaxSources          int    `json:"max_sources"`
+	MaxProtectedRecords int    `json:"max_protected_records"`
+	MaxProtectedBytes   int64  `json:"max_protected_bytes"`
 }
 
+var archiveClassName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+
 func (c Config) Validate() error {
+	if c.CustodyMode != "" && c.CustodyMode != "sealed-v1" {
+		return errors.New("unknown native custody mode")
+	}
+	if c.CustodyMode == "" && c.ArchiveClass != "" || c.CustodyMode != "" && !archiveClassName.MatchString(c.ArchiveClass) {
+		return errors.New("sealed native custody requires an immutable archive class")
+	}
 	if c.MaxProtectedRecords > 100000 {
 		return errors.New("group protection record budget exceeds 100000")
 	}

@@ -19,12 +19,14 @@ func ValidGroup(id string) bool { return groupName.MatchString(id) }
 type GroupState struct {
 	NamespaceComplete bool
 	KeyRevision       uint64
-	KeyFilterHead     []byte
-	Buckets           []string
-	ID                string
-	Generation        uint64
-	Slot              int
-	Retired           bool
+	// ValueRevision changes on every record-value mutation, including direct SQL.
+	ValueRevision uint64
+	KeyFilterHead []byte
+	Buckets       []string
+	ID            string
+	Generation    uint64
+	Slot          int
+	Retired       bool
 }
 type GroupValue struct {
 	Group string

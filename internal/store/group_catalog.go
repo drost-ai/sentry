@@ -16,6 +16,7 @@ import (
 
 var groupedDomains = map[string]bool{
 	"records": true, "record_envelopes": true, "sensor_observations": true, "sensor_by_time": true, "sensor_index": true,
+	custodyMemberPages: true, custodySealState: true,
 	"custody": true, "custody_pending": true, "custody_exceptions": true, "journal": true, "journal_by_recorded_time": true,
 }
 

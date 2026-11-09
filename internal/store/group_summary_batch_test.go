@@ -49,46 +49,58 @@ func applySummaryChanges(tx *Tx, ids []string) error {
 func TestGroupSummaryBatchMatchesImmediateStoredBytes(t *testing.T) {
 	for _, n := range []int{16, 64, 256} {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
-			var oracle map[string][][]byte
-			for _, batched := range []bool{false, true} {
-				s, ids := summaryBatchFixture(t, n)
-				before := s.JournalHead()
-				encodes := s.GroupSummaryEncodes()
-				held := s.WriterTime()
-				started := time.Now()
-				if err := s.Update(func(tx *Tx) error {
-					fn := func() error { return applySummaryChanges(tx, ids) }
-					if batched {
-						return tx.WithGroupSummaryBatch(fn)
-					}
-					return fn()
-				}); err != nil {
-					t.Fatal(err)
-				}
-				t.Logf("records=%d batched=%v wall=%s writer=%s group_encodes=%d", n, batched, time.Since(started), s.WriterTime()-held, s.GroupSummaryEncodes()-encodes)
+			// Both paths use exactly the same authenticated admission identities. The
+			// immediate path is observed then rolled back, not compared with random
+			// identities from an unrelated catalog. The byte equality is unchanged.
+			s, ids := summaryBatchFixture(t, n)
+			before := s.JournalHead()
+			rollback := errors.New("rollback immediate reference")
+			capture := func(tx *Tx) (map[string][][]byte, error) {
 				got := map[string][][]byte{}
-				if err := s.View(func(tx *Tx) error {
-					for _, bucket := range []string{evidenceGroups, groupArchiveSegments, bucketJournal} {
-						after := ""
-						if bucket == bucketJournal {
-							after = seqKey(before)
-						}
-						if err := tx.ForEach(bucket, "", after, func(key string, raw []byte) error {
-							got[bucket] = append(got[bucket], append([]byte(key+"="), raw...))
-							return nil
-						}); err != nil {
-							return err
-						}
+				for _, bucket := range []string{evidenceGroups, groupArchiveSegments, bucketJournal} {
+					after := ""
+					if bucket == bucketJournal {
+						after = seqKey(before)
 					}
-					return nil
-				}); err != nil {
-					t.Fatal(err)
+					if err := tx.ForEach(bucket, "", after, func(key string, raw []byte) error {
+						got[bucket] = append(got[bucket], append([]byte(key+"="), raw...))
+						return nil
+					}); err != nil {
+						return nil, err
+					}
 				}
-				if !batched {
-					oracle = got
-				} else if !reflect.DeepEqual(got, oracle) {
+				return got, nil
+			}
+			var oracle map[string][][]byte
+			if err := s.Update(func(tx *Tx) error {
+				if err := applySummaryChanges(tx, ids); err != nil {
+					return err
+				}
+				var err error
+				oracle, err = capture(tx)
+				if err != nil {
+					return err
+				}
+				return rollback
+			}); !errors.Is(err, rollback) {
+				t.Fatal(err)
+			}
+			if err := s.Update(func(tx *Tx) error {
+				return tx.WithGroupSummaryBatch(func() error { return applySummaryChanges(tx, ids) })
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.View(func(tx *Tx) error {
+				got, err := capture(tx)
+				if err != nil {
+					return err
+				}
+				if !reflect.DeepEqual(got, oracle) {
 					t.Fatal("deferred summaries changed group/reference/journal bytes")
 				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}

@@ -94,7 +94,7 @@ const (
 // Schema23 fences writers that do not maintain native allocation accounting.
 // Schema24 fences writers that do not track native record-key membership.
 // Schema26 fences pending range writers; Schema25 fences custody-key membership mutations.
-const SchemaVersion = 27
+const SchemaVersion = 28
 
 // Options configure Open.
 type Options struct {
@@ -399,7 +399,8 @@ func (s *Store) initMeta() error {
 		} else if err := tx.PutRaw(bucketMeta, "key_id", []byte(s.key.ID())); err != nil {
 			return err
 		}
-		switch v := tx.GetRaw(bucketMeta, "schema_version"); {
+		oldSchema := tx.GetRaw(bucketMeta, "schema_version")
+		switch v := oldSchema; {
 		case v == nil:
 			// New catalog.
 			if !blobsEmpty {
@@ -470,9 +471,14 @@ func (s *Store) initMeta() error {
 			s.recovery.UpgradedFrom = 25
 		case string(v) == "24":
 			s.recovery.UpgradedFrom = 24
+		case string(v) == "27":
+			s.recovery.UpgradedFrom = 27
 		case string(v) == fmt.Sprint(SchemaVersion):
 		default:
 			return fmt.Errorf("unsupported catalog schema version %s", v)
+		}
+		if err := tx.initGroupIdentityBoundary(string(oldSchema) == fmt.Sprint(SchemaVersion)); err != nil {
+			return err
 		}
 		if err := tx.PutRaw(bucketMeta, "schema_version", []byte(fmt.Sprint(SchemaVersion))); err != nil {
 			return err

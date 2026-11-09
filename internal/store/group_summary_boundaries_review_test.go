@@ -64,6 +64,9 @@ func TestReviewSummaryBoundSpillCapacityAndAccounting(t *testing.T) {
 			}
 			for i := 0; i < 70; i++ {
 				g := &EvidenceGroup{ID: fmt.Sprintf("eg_%016x", i+256), Target: layoutSensor.Target, Kind: "review", Revision: 1, OpenedAt: s.Now(), Sources: map[string]GroupSource{}}
+				if err := tx.newGroupIdentity(g); err != nil {
+					return err
+				}
 				if err := tx.CreateCatalogGroup(g.RawID()); err != nil {
 					return err
 				}

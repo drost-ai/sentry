@@ -19,6 +19,9 @@ func (c *Config) groupedCustodyRuntime() bool {
 }
 
 func (c *Config) validateCustodyRuntime() error {
+	if c.GroupRetention != nil && c.GroupRetention.CustodyMode != "" {
+		return errors.New("sealed-group custody runtime is not enabled by this build")
+	}
 	if c.CustodyRuntime == "" {
 		return nil
 	}

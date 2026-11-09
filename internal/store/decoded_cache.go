@@ -29,6 +29,10 @@ func cloneTime(t *time.Time) *time.Time {
 	return &v
 }
 func cloneEvidenceGroup(g EvidenceGroup) EvidenceGroup {
+	if g.Identity != nil {
+		identity := *g.Identity
+		g.Identity = &identity
+	}
 	g.Sources = maps.Clone(g.Sources)
 	g.Segments = maps.Clone(g.Segments)
 	g.SealedAt = cloneTime(g.SealedAt)

@@ -11,6 +11,7 @@ import (
 // replay, policy or custody authority; those are checked in every commit attempt.
 type preparedSensorRecord struct {
 	prepared
+	archiveBytes int64
 }
 
 // prepareSensorRecords performs bounded encryption before writer admission.
@@ -40,6 +41,7 @@ func (s *Store) prepareSensorRecords(b ProducerBinding, recs []*contract.SensorR
 					return
 				}
 			}
+			p.archiveBytes = int64(len(canonical))
 			p.envelope, err = seal.SealBytes(s.key, envelopeContext(p.evidenceID), canonical)
 			if err != nil {
 				fatal[i] = err

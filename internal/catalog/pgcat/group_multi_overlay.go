@@ -54,19 +54,19 @@ func (t *ptx) getGroupsMany(bucket string, requests map[string][][]byte, nativeO
 	}
 	sort.Strings(ids)
 	t.groupWork.Reads++
-	rows, err := t.tx.Query(t.ctx, "SELECT group_id,slot,generation,retired,buckets,key_revision,key_filter_head FROM "+t.b.quoted+".catalog_groups WHERE group_id=ANY($1::text[])", ids)
+	rows, err := t.tx.Query(t.ctx, "SELECT group_id,slot,generation,retired,buckets,key_revision,key_filter_head,value_revision FROM "+t.b.quoted+".catalog_groups WHERE group_id=ANY($1::text[])", ids)
 	if err != nil {
 		return out, t.failed("group batch state", err)
 	}
 	states := map[string]catalog.GroupState{}
 	for rows.Next() {
 		var s catalog.GroupState
-		var generation, revision int64
-		if err := rows.Scan(&s.ID, &s.Slot, &generation, &s.Retired, &s.Buckets, &revision, &s.KeyFilterHead); err != nil {
+		var generation, revision, values int64
+		if err := rows.Scan(&s.ID, &s.Slot, &generation, &s.Retired, &s.Buckets, &revision, &s.KeyFilterHead, &values); err != nil {
 			rows.Close()
 			return out, t.failed("group batch state", err)
 		}
-		s.Generation, s.KeyRevision, s.NamespaceComplete = uint64(generation), uint64(revision), true
+		s.Generation, s.KeyRevision, s.ValueRevision, s.NamespaceComplete = uint64(generation), uint64(revision), uint64(values), true
 		states[s.ID] = s
 	}
 	err = rows.Err()

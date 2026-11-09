@@ -22,6 +22,7 @@ import (
 // failed read can never be mistaken for an absent key in committed state.
 type Tx struct {
 	groupSummaries                   *groupSummaryBatch
+	groupIdentities                  map[groupIdentityPayload]string
 	decodedGroups                    map[string]decodedGroup
 	decodedRecords                   map[string]decodedRecord
 	decodedBytes                     int

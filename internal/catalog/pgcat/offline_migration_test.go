@@ -55,6 +55,16 @@ func removeReaderProtocolMarker(t *testing.T, ownerDSN string) {
 		t.Fatal(err)
 	}
 	defer owner.Close(ctx)
+	// Recreate the pre-v9 value surface too; deleting markers alone leaves
+	// the v11 column in place and is not an older-schema fixture.
+	for _, stmt := range []string{migrations[7].stmts[0], migrations[7].stmts[1], migrations[6].stmts[2]} {
+		if _, err := owner.Exec(ctx, strings.ReplaceAll(stmt, "{{schema}}", "sentry_cat")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := owner.Exec(ctx, "ALTER TABLE sentry_cat.catalog_groups DROP COLUMN value_revision"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := owner.Exec(ctx, "DELETE FROM sentry_cat.schema_migrations WHERE version>=9"); err != nil {
 		t.Fatal(err)
 	}

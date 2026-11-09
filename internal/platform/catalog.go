@@ -123,6 +123,14 @@ func OpenStore(cfg *Config, logger *slog.Logger) (*store.Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	required, checkErr := st.SealedCustodyRequired()
+	if checkErr != nil || required {
+		st.Close()
+		if checkErr != nil {
+			return nil, checkErr
+		}
+		return nil, errors.New("sealed-group custody runtime is not enabled by this build")
+	}
 	if cfg.GroupRetention != nil {
 		if err := st.ConfigureEvidenceGroups(*cfg.GroupRetention); err != nil {
 			st.Close()

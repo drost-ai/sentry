@@ -171,6 +171,24 @@ var migrations = []migration{
  UPDATE {{schema}}.catalog_groups g SET key_revision=key_revision+CASE WHEN c.revise THEN 1 ELSE 0 END,key_filter_head=CASE WHEN c.revise THEN NULL ELSE key_filter_head END,buckets=ARRAY(SELECT DISTINCT unnest(g.buckets||coalesce((SELECT array_agg(DISTINCT bucket) FROM new_rows n WHERE n.slot=g.slot),'{}'::text[])) ORDER BY 1)
  FROM changed c WHERE g.slot=c.slot; RETURN NULL; END $body$`,
 	}},
+	{11, "authenticated sealed-group custody protocol", []string{
+		`ALTER TABLE {{schema}}.catalog_groups ADD COLUMN value_revision bigint NOT NULL DEFAULT 0 CHECK(value_revision>=0)`,
+		`CREATE OR REPLACE FUNCTION {{schema}}.group_keys_inserted() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $body$ BEGIN
+ WITH changed AS (SELECT slot,array_agg(DISTINCT bucket) AS namespaces,bool_or(bucket IN ('records','custody','custody_pending','journal')) AS revise,bool_or(bucket='records') AS values_changed FROM new_rows GROUP BY slot)
+ UPDATE {{schema}}.catalog_groups g SET key_revision=key_revision+CASE WHEN c.revise THEN 1 ELSE 0 END,value_revision=value_revision+CASE WHEN c.values_changed THEN 1 ELSE 0 END,key_filter_head=CASE WHEN c.revise THEN NULL ELSE key_filter_head END,buckets=ARRAY(SELECT DISTINCT unnest(g.buckets||c.namespaces) ORDER BY 1)
+ FROM changed c WHERE g.slot=c.slot AND(c.revise OR NOT g.buckets @> c.namespaces); RETURN NULL; END $body$`,
+		`CREATE OR REPLACE FUNCTION {{schema}}.group_keys_deleted() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $body$ BEGIN
+ WITH changed AS (SELECT slot,bool_or(bucket IN('records','custody','journal')) AS revise,bool_or(bucket='records') AS values_changed FROM old_rows GROUP BY slot)
+ UPDATE {{schema}}.catalog_groups g SET key_revision=key_revision+CASE WHEN c.revise THEN 1 ELSE 0 END,value_revision=value_revision+CASE WHEN c.values_changed THEN 1 ELSE 0 END,key_filter_head=CASE WHEN c.revise THEN NULL ELSE key_filter_head END
+ FROM changed c WHERE g.slot=c.slot AND(c.revise OR c.values_changed); RETURN NULL; END $body$`,
+		`CREATE OR REPLACE FUNCTION {{schema}}.group_keys_updated() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $body$ BEGIN
+ WITH difference AS ((SELECT slot,bucket,key FROM new_rows EXCEPT SELECT slot,bucket,key FROM old_rows) UNION ALL (SELECT slot,bucket,key FROM old_rows EXCEPT SELECT slot,bucket,key FROM new_rows)),
+ key_changes AS (SELECT slot,bool_or(bucket IN('records','custody','custody_pending','journal')) AS revise FROM difference GROUP BY slot),
+ record_changes AS (SELECT DISTINCT slot FROM ((SELECT slot,bucket,key,value FROM new_rows WHERE bucket='records' EXCEPT SELECT slot,bucket,key,value FROM old_rows WHERE bucket='records') UNION ALL (SELECT slot,bucket,key,value FROM old_rows WHERE bucket='records' EXCEPT SELECT slot,bucket,key,value FROM new_rows WHERE bucket='records')) d),
+ changed AS (SELECT slot FROM key_changes UNION SELECT slot FROM record_changes)
+ UPDATE {{schema}}.catalog_groups g SET key_revision=key_revision+CASE WHEN coalesce(k.revise,false) THEN 1 ELSE 0 END,value_revision=value_revision+CASE WHEN r.slot IS NOT NULL THEN 1 ELSE 0 END,key_filter_head=CASE WHEN coalesce(k.revise,false) THEN NULL ELSE key_filter_head END,buckets=ARRAY(SELECT DISTINCT unnest(g.buckets||coalesce((SELECT array_agg(DISTINCT bucket) FROM new_rows n WHERE n.slot=g.slot),'{}'::text[])) ORDER BY 1)
+ FROM changed c LEFT JOIN key_changes k USING(slot) LEFT JOIN record_changes r USING(slot) WHERE g.slot=c.slot; RETURN NULL; END $body$`,
+	}},
 }
 
 // SchemaVersion is the newest catalog schema this binary knows.
