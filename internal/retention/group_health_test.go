@@ -1,7 +1,6 @@
 package retention_test
 
 import (
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -21,10 +20,15 @@ func TestGroupHealthReportsCustodyDebtAndPausedPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.apply(e.spec(time.Minute, time.Minute))
+	groups := admittedFixtureGroups(t, e, 65)
 	sealed := e.now().Add(-2 * time.Minute)
 	if err := e.st.Update(func(tx *store.Tx) error {
-		for i := 1; i <= 65; i++ {
-			g := store.EvidenceGroup{ID: fmt.Sprintf("eg_%016x", i), Revision: 1, Target: e.binding.Target, Kind: "log_fragment", Closed: true, SealedAt: &sealed, Count: 10, PendingCustody: 10}
+		for _, original := range groups {
+			g := original
+			g.Closed = true
+			g.SealedAt = &sealed
+			g.Count = 10
+			g.PendingCustody = 10
 			if err := tx.Put("evidence_groups", g.ID, g); err != nil {
 				return err
 			}
@@ -53,7 +57,7 @@ func TestGroupHealthReportsCustodyDebtAndPausedPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := e.ret.GroupHealth()
-	if h == nil || h.Status != "degraded" || !strings.Contains(h.Detail, "sampled 64 earliest groups") || !strings.Contains(h.Detail, "custody 64") || !strings.Contains(h.Detail, "native slots 130/256") {
+	if h == nil || h.Status != "degraded" || !strings.Contains(h.Detail, "sampled 64 earliest groups") || !strings.Contains(h.Detail, "custody 64") || !strings.Contains(h.Detail, "native slots 195/256") {
 		t.Fatalf("custody debt hidden or unbounded: %+v", h)
 	}
 	spec := e.spec(time.Minute, time.Minute)

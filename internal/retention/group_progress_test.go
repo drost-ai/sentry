@@ -17,12 +17,18 @@ import (
 // fences; the only injected failure is at the existing physical-effect boundary.
 func retiredProgressGroups(t *testing.T, e *env) []string {
 	t.Helper()
-	ids := []string{"eg_0000000000010001", "eg_0000000000010002"}
+	groups := admittedFixtureGroups(t, e, 2)
+	ids := []string{groups[0].ID, groups[1].ID}
 	if err := e.st.Update(func(tx *store.Tx) error {
 		at := e.now()
-		for _, id := range ids {
-			g := store.EvidenceGroup{ID: id, Revision: 1, Target: e.binding.Target, Kind: contract.SensorProcessExec, Count: 1, Closed: true, SealedAt: &at, RawRetiredAt: &at, DerivedRetiredAt: &at}
-			if err := tx.Put("evidence_groups", id, g); err != nil {
+		for _, original := range groups {
+			g := original
+			id := g.ID
+			g.Closed = true
+			g.SealedAt = &at
+			g.RawRetiredAt = &at
+			g.DerivedRetiredAt = &at
+			if err := tx.Put("evidence_groups", g.ID, g); err != nil {
 				return err
 			}
 			for _, native := range []string{g.RawID(), g.DerivedID()} {
