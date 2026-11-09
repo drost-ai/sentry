@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/drost-ai/sentry/internal/catalog"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/features"
 	"github.com/drost-ai/sentry/internal/sensors"
@@ -186,7 +187,7 @@ func (d *Detector) Run(ctx context.Context) {
 		changed := d.store.Changed()
 		n, err := d.ProcessAvailable()
 		if err != nil {
-			d.log.Error("detector batch failed", "error_class", fmt.Sprintf("%T", err))
+			d.log.Error("detector batch failed", "error_class", fmt.Sprintf("%T", err), "reason", failureReason(err), "stage", failureStage(err))
 		}
 		if n > 0 && err == nil {
 			continue
@@ -197,6 +198,33 @@ func (d *Detector) Run(ctx context.Context) {
 		case <-changed:
 		case <-time.After(2 * time.Second):
 		}
+	}
+}
+
+// Classify only known sentinels; error text can contain evidence values and
+// must never enter logs. This gives runtime failures actionable safe metadata.
+func failureReason(err error) string {
+	switch {
+	case errors.Is(err, store.ErrIntegrity):
+		return "integrity"
+	case errors.Is(err, catalog.ErrDuplicateGroupedKey):
+		return "duplicate_grouped_key"
+	case errors.Is(err, catalog.ErrGroupChanged):
+		return "group_changed"
+	case errors.Is(err, work.ErrLeaseLost):
+		return "lease_lost"
+	case errors.Is(err, store.ErrExpired):
+		return "expired"
+	case errors.Is(err, store.ErrEvicted):
+		return "evicted"
+	case errors.Is(err, store.ErrCursorExpired):
+		return "cursor_expired"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "deadline"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	default:
+		return "unclassified"
 	}
 }
 
@@ -213,13 +241,36 @@ func (d *Detector) Lag() uint64 {
 
 // ProcessAvailable processes one batch; it returns the number of journal
 // events consumed (including ones that needed no work).
-func (d *Detector) ProcessAvailable() (int, error) {
+type batchFailure struct {
+	stage string
+	err   error
+}
+
+func (e *batchFailure) Error() string { return "detector " + e.stage + " failed" }
+func (e *batchFailure) Unwrap() error { return e.err }
+func failureStage(err error) string {
+	var failure *batchFailure
+	if errors.As(err, &failure) {
+		return failure.stage
+	}
+	return "unknown"
+}
+
+func (d *Detector) ProcessAvailable() (n int, err error) {
+	stage := "lease"
+	defer func() {
+		if err != nil {
+			err = &batchFailure{stage: stage, err: err}
+		}
+	}()
+
 	if err := d.holdLease(); err != nil {
 		return 0, err
 	}
 	lease := *d.lease
 	var checkpoint uint64
 	d.store.View(func(tx *store.Tx) error { checkpoint = tx.Checkpoint(checkpointName); return nil })
+	stage = "journal"
 	events, last, _, floor, err := d.store.ReadEvents(checkpoint, eventBatchSize, 4096, func(e *contract.Event) bool {
 		switch e.Type {
 		case contract.EventObservationRecorded, contract.EventCustodyChanged, contract.EventSensorCustody, contract.EventSensorCustodyBatch:
@@ -281,6 +332,7 @@ func (d *Detector) ProcessAvailable() (int, error) {
 	// together: one transaction per event, each with its round trips, left
 	// the detector behind sensor ingest on PostgreSQL (KS-19, Q-01).
 	var inputs []step
+	stage = "load"
 	err = d.store.View(func(tx *store.Tx) error {
 		inputs = inputs[:0]
 		var sensorIDs, recordIDs []string
@@ -349,6 +401,7 @@ func (d *Detector) ProcessAvailable() (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	stage = "cold_load"
 	for i, st := range inputs {
 		if st.outside == "" {
 			continue
@@ -367,6 +420,7 @@ func (d *Detector) ProcessAvailable() (int, error) {
 	}
 	// Rules use only these decoded immutable inputs. Regex/body work does not
 	// occupy the shared writer; every mutable consequence still runs below.
+	stage = "rules"
 	for i := range inputs {
 		if inputs[i].in == nil {
 			continue
@@ -381,6 +435,7 @@ func (d *Detector) ProcessAvailable() (int, error) {
 	var escalations []contract.EscalationEventData
 	var committedThrough uint64
 	// Grouped with concurrent ingest commits: one catalog sync for both.
+	stage = "commit"
 	err = d.store.UpdateGrouped(func(tx *store.Tx) error {
 		escalations = escalations[:0] // a retried transaction starts over
 		committedThrough = last
