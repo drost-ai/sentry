@@ -64,7 +64,7 @@ func (a *Archiver) sealNativeDue(ctx context.Context, lease work.Lease) error {
 			if remaining <= 0 {
 				break
 			}
-			claim, err := a.st.PrepareCustodyClaim(ctx, g.ID, id, min(64, remaining))
+			claim, err := a.st.PrepareCustodyClaim(ctx, g.ID, id, min(256, remaining))
 			if err != nil {
 				return errors.Join(failures, err)
 			}

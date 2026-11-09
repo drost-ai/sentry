@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +23,16 @@ func TestRealSealedCustodyLifecycleCost(t *testing.T) {
 		t.Skip("explicit actual custody lifecycle cost gate")
 	}
 	on := os.Getenv("SENTRY_E10_SEALED") == "1"
+	debt := 0
+	if raw := os.Getenv("SENTRY_E10_REAL_EXTRA_NATIVE"); raw != "" {
+		var err error
+		debt, err = strconv.Atoi(raw)
+		if err != nil || debt < 0 || debt > 30000 || debt%2 != 0 {
+			t.Fatal("invalid proportional all-input cohort")
+		}
+	}
+	nativeCount := 896 + debt
+	httpCount := (nativeCount + 6) / 7
 	var traces []archive.SegmentTrace
 	e := mixedCostEnv(t, &traces)
 	e.ar.EnableNativeFramePublicationExperiment()
@@ -34,8 +45,8 @@ func TestRealSealedCustodyLifecycleCost(t *testing.T) {
 	defer writerdiag.Enable(false)
 	before := e.st.WriterTime()
 	began := time.Now()
-	ids := mixedCostAdmit(t, e, bindings, 1, 448)
-	httpIDs := realCustodyCostHTTPInline(t, e, 128)
+	ids := mixedCostAdmit(t, e, bindings, 1, nativeCount/2)
+	httpIDs := realCustodyCostHTTPInline(t, e, httpCount)
 	ids = append(ids, httpIDs...)
 	e.advance(31 * time.Second)
 	// Both arms pay the same committed closure/anchor calls. The new arm also
@@ -46,9 +57,16 @@ func TestRealSealedCustodyLifecycleCost(t *testing.T) {
 		}
 	}
 	lease := e.lease("real-custody-cost")
-	for range 32 {
+	for range (len(ids)+1023)/1024 + 20 {
 		if err := e.ar.Step(ctx, lease); err != nil {
 			t.Fatal(err)
+		}
+		archived := 0
+		for _, tr := range traces {
+			archived += tr.Records
+		}
+		if archived >= len(ids) {
+			break
 		}
 	}
 	wall := time.Since(began)
@@ -104,7 +122,7 @@ func TestRealSealedCustodyLifecycleCost(t *testing.T) {
 	}
 	if err := e.st.View(func(tx *store.Tx) error {
 		return tx.ForEach("custody", "", "", func(id string, _ []byte) error {
-			for _, native := range ids[:896] {
+			for _, native := range ids[:nativeCount] {
 				if id == native {
 					nativeRows++
 				}
@@ -117,10 +135,10 @@ func TestRealSealedCustodyLifecycleCost(t *testing.T) {
 	if on && nativeRows != 0 {
 		t.Fatal("real native mode recreated per-record custody", nativeRows)
 	}
-	if !on && nativeRows != 896 {
+	if !on && nativeRows != nativeCount {
 		t.Fatal("baseline bookkeeping changed", nativeRows)
 	}
-	result := map[string]any{"scope": "real admission+sealing+claim+object/manifest+strictframes; retention/detection/protection/recovery not a capacity gate", "sealed": on, "members": len(ids), "native": 896, "http": 128, "backend_held_ns": held, "store_successful_ns": int64(successful), "wall_ns": int64(wall), "native_custody_rows": nativeRows, "segments": traces, "writer": stats}
+	result := map[string]any{"scope": "real admission+sealing+claim+object/manifest+strictframes; retention/detection/protection/recovery not a capacity gate", "sealed": on, "members": len(ids), "native": nativeCount, "http": httpCount, "extra_native_all_input": debt, "backend_held_ns": held, "store_successful_ns": int64(successful), "wall_ns": int64(wall), "native_custody_rows": nativeRows, "segments": traces, "writer": stats}
 	raw, err := json.Marshal(result)
 	if err != nil {
 		t.Fatal(err)
