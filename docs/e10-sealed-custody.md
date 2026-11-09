@@ -116,6 +116,10 @@ proof is an integrity failure. Missing state alone never enables the new mode.
 
 Raw retirement requires no unresolved native coverage plus the existing policy
 and protection checks. Source and consumer floors still gate derived retirement.
+Sparse protected records are prepared in bounded commits before raw retirement.
+Metadata-only copies expire their raw bytes in a separate authorized preparation;
+the final group transition rechecks the sealed base and current protection. This
+keeps the record-override fence intact and counts each record's expiry once.
 Coverage and indexes drop with their group; physical file deletion remains a
 recoverable, ownership-fenced protocol. Membership/history proofs survive every
 live derived member, claim, exception and backup dependent. Existing segment

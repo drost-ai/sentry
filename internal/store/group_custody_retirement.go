@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/drost-ai/sentry/internal/catalog"
 	"github.com/drost-ai/sentry/internal/contract"
 )
 
@@ -52,6 +53,23 @@ func (t *Tx) retireNativeCustodyGroup(g *EvidenceGroup, rawPeriod, derivedPeriod
 		if err != nil {
 			return out, err
 		}
+		// Materialize at most one sparse exception in a separate commit. Its
+		// ordinary record/custody must exist before generic exception copying;
+		// a same-transaction record override cannot pass the sealed-base fence.
+		// The reservation already includes its full local bytes. Raw expiry is
+		// a later authorized preparation step, so policy extension remains safe.
+		for _, x := range exceptions {
+			for _, prepare := range t.s.groupExceptionMaterialize {
+				done, err := prepare(t, x.EvidenceID)
+				if err != nil {
+					return out, err
+				}
+				if done {
+					out.Deferred = "protected_archive_copy"
+					return out, nil
+				}
+			}
+		}
 		protectedSnapshot, _ := json.Marshal(exceptions)
 		for _, prepare := range t.s.groupRawPrepare {
 			ready, err := prepare(t, g, exceptions)
@@ -98,8 +116,33 @@ func (t *Tx) retireNativeCustodyGroup(g *EvidenceGroup, rawPeriod, derivedPeriod
 			return out, ErrIntegrity
 		}
 		for _, x := range exceptions {
+			before := len(t.ov.writes[bucketRecords])
 			if err := t.copyGroupException(g, x); err != nil {
 				return out, err
+			}
+			if len(t.ov.writes[bucketRecords]) > before {
+				// Metadata-only ordinary copies expire their raw bytes in a
+				// bounded preparation commit. Never weaken GroupCustodySeal's
+				// prohibition on unvalidated in-transaction record overrides.
+				if err := authorize(t); err != nil {
+					return out, err
+				}
+				var latest GroupRetention
+				found, err := t.Get(evidenceGroupConfig, "current", &latest)
+				if err != nil {
+					return out, err
+				}
+				if !found {
+					return out, ErrIntegrity
+				}
+				if err := latest.Validate(); err != nil {
+					return out, err
+				}
+				if t.s.clock().Before(g.SealedAt.Add(time.Duration(max(latest.RawSeconds, rawPeriod)) * time.Second)) {
+					return out, catalog.ErrGroupChanged
+				}
+				out.Deferred = "protected_archive_copy"
+				return out, nil
 			}
 		}
 		current, err := t.EvidenceGroup(g.ID)

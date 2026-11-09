@@ -185,6 +185,23 @@
         "TestSealedSensorEvidenceThroughBackupAndRestore"
       ],
       "assumptions_and_limits": "Only stopped owned imports may rebind physical placement. Original admission/proof identity survives; current-history preparations and pending work are fenced. Complete mixed-mode binary/platform recovery qualification remains open."
+    },
+    {
+      "transition": "protected metadata preparation before raw retirement",
+      "boundary": "one sparse native-to-ordinary materialization per commit; metadata-only expiry preparation commits before sealed-base revalidation; final retirement rechecks all authority",
+      "source": [
+        "internal/store/group_custody_retirement.go",
+        "internal/store/group_retirement.go",
+        "internal/archive/group_exception.go"
+      ],
+      "executable_tests": [
+        "TestNativeRetirementCopiesTwoMetadataCitationsBeforeRawExpiry",
+        "TestNativeCitationPreparationRestartDoesNotDoubleCountExpiry",
+        "TestNativeCitationPreparationHonorsExtendedPeriodAndLateRawOwner",
+        "TestNativeMetadataExpiryRollsBackIfAuthorizeExtendsCurrentPeriod"
+      ],
+      "negative_control": "At0f62be7 the first test fails with catalog group membership changed; source fence is retained, not disabled. Full reference pilots discovered the missing pre-raw preparation boundary.",
+      "assumptions_and_limits": "Finite models abstract preparation as an explicit committed transition; they did not prove the original runtime implemented this boundary or prove liveness/capacity. These source-linked regressions cover the identified gap, with real backend tests and replay-safe expiry counts."
     }
   ],
   "remaining_acceptance": [

@@ -1,0 +1,14 @@
+{
+  "scope": "implementation regression and source mapping; not a new formal whole-program or throughput proof",
+  "negative_source": "0f62be7",
+  "negative_source_retirement_sha256": "2c342a0e2ebd6d26596924ee7f100ae889b27511808e51cadef4759499bff779",
+  "negative_log": "=== RUN   TestNativeRetirementCopiesTwoMetadataCitationsBeforeRawExpiry\n    sealed_retention_multi_metadata_test.go:53: two protected metadata members prevented raw retirement: catalog group membership changed\n--- FAIL: TestNativeRetirementCopiesTwoMetadataCitationsBeforeRawExpiry (0.37s)\nFAIL\nFAIL\tgithub.com/drost-ai/sentry/internal/archive\t0.775s\nFAIL\n",
+  "observed_failure": "archive complete, retirement blocked at first process_exec group with two metadata-only incident citations;256slots filled thenrealproduceroutboxbacklog reachedquota",
+  "repair": "bounded committed materialization then metadata-only raw-expiry preparation; unchanged sealed membership/coverage/current-policy/owner/consumer checks",
+  "verified": [
+    "PostgreSQL targeted race8.784s",
+    "bbolt targeted race5.100s",
+    "source-only independent review no blocker; owner/policy/restart regressions added"
+  ],
+  "timed_models_unchanged": true
+}
