@@ -207,6 +207,14 @@ func (s *Store) EvictLocal(evidenceID string, allow func(tx *Tx) error) error {
 		if err := allow(tx); err != nil {
 			return err
 		}
+		// Authorization may atomically materialize a structural exception.
+		found, err = tx.readRecordEntry(evidenceID, &entry)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return os.ErrNotExist
+		}
 		if entry.EvictedAt != nil {
 			return nil
 		}

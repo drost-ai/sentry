@@ -270,6 +270,9 @@ func (a *Archiver) Evict(_ context.Context, lease work.Lease, it work.Item) erro
 		if c == nil || c.State != contract.ArchiveCommitted || c.VersionID == "" {
 			return errNotEvictable
 		}
+		if _, err := materializeNativeCustody(tx, it.Key); err != nil {
+			return err
+		}
 		return work.Complete(tx, it)
 	})
 	if errors.Is(err, errNotEvictable) || errors.Is(err, os.ErrNotExist) {

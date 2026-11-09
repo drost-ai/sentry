@@ -5,6 +5,7 @@ import (
 	"github.com/drost-ai/sentry/internal/archive"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/store"
+	"github.com/drost-ai/sentry/internal/work"
 	"testing"
 	"time"
 )
@@ -306,5 +307,68 @@ func TestNativeProofCompactionWaitsForDerivedAndDetachedDependents(t *testing.T)
 		if c := e.custody(id); c.State != contract.ArchiveCommitted {
 			t.Fatal("proof refusal changed custody")
 		}
+	}
+}
+
+func TestNativeIndividualEvictionDetachesAndReadsExactColdBytes(t *testing.T) {
+	var traces []archive.SegmentTrace
+	e := mixedCostEnv(t, &traces)
+	nativeReviewEnable(t, e, e.ar.Config().Class)
+	ids := nativeReviewAdmit(t, e, "demo-web", 0, 1, 3)
+	e.advance(31 * time.Second)
+	lease := e.lease("native-eviction-source")
+	for range 3 {
+		if err := e.ar.Step(ctx, lease); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id := ids[0]
+	var original []byte
+	if err := e.st.View(func(tx *store.Tx) error { var err error; original, err = tx.RecordEnvelope(id); return err }); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.Update(func(tx *store.Tx) error { return work.Enqueue(tx, archive.QueueEvict, work.LaneBulk, id, e.now(), nil) }); err != nil {
+		t.Fatal(err)
+	}
+	evictLease, err := work.Acquire(e.st, archive.EvictorLease, "native-evictor", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var item *work.Item
+	if err := e.st.View(func(tx *store.Tx) error { var err error; item, err = work.Get(tx, archive.QueueEvict, id); return err }); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.ar.Evict(ctx, evictLease, *item); err != nil {
+		t.Fatal("native individual eviction", err)
+	}
+	if err := e.st.View(func(tx *store.Tx) error {
+		present, at, err := tx.LocalCopy(id)
+		if err != nil {
+			return err
+		}
+		if present || at == nil {
+			t.Fatal("eviction did not remove local bytes")
+		}
+		for _, peer := range ids[1:] {
+			present, _, err := tx.LocalCopy(peer)
+			if err != nil {
+				return err
+			}
+			if !present {
+				t.Fatal("individual eviction changed peer")
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cold := archive.NewCold(e.st, e.reader, e.kp)
+	defer cold.Purge()
+	got, err := cold.Envelope(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, original) {
+		t.Fatal("evicted native cold bytes changed")
 	}
 }

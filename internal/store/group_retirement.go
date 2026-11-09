@@ -27,6 +27,20 @@ func (t *Tx) copyGroupException(g *EvidenceGroup, x GroupException) error {
 		return ErrIntegrity
 	}
 	if row.Group == "" {
+		keepRaw := false
+		for _, required := range x.Owners {
+			keepRaw = keepRaw || required
+		}
+		if g.SealedCustody() && !keepRaw && row.ExpiredAt == nil {
+			// A metadata-only exception never extends the group's raw window.
+			// Native sensor records have no external HTTP blob files.
+			if len(row.Blobs) != 0 {
+				return ErrIntegrity
+			}
+			if _, err := t.ExpireRaw(x.EvidenceID, "group raw period ended; metadata-only exception"); err != nil {
+				return err
+			}
+		}
 		return nil
 	} // an earlier phase already extracted it
 	if row.Group != g.ID {

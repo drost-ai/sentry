@@ -23,8 +23,12 @@ func (a *Archiver) prepareGroupExceptions(tx *store.Tx, g *store.EvidenceGroup, 
 	ready := true
 	for _, x := range xs {
 		if g.SealedCustody() {
-			if _, err := materializeNativeCustody(tx, x.EvidenceID); err != nil {
+			detached, err := materializeNativeCustody(tx, x.EvidenceID)
+			if err != nil {
 				return false, err
+			}
+			if detached {
+				ready = false
 			}
 		}
 		raw := false
