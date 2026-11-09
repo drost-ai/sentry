@@ -116,3 +116,33 @@ func (a *Archiver) conflictNativeSegment(tx *store.Tx, lease work.Lease, cur *Se
 	}
 	return nil
 }
+
+// FenceRestoredNativeSegments terminalizes only grants explicitly cancelled by
+// stopped restore recovery. Uploaded orphan versions are never adopted.
+func FenceRestoredNativeSegments(tx *store.Tx, ids []string) error {
+	for _, id := range ids {
+		seg, err := GetSegment(tx, id)
+		if err != nil {
+			return err
+		}
+		if seg == nil || seg.State == StateCommitted {
+			return store.ErrIntegrity
+		}
+		seg.State = StateConflict
+		seg.Conflict = "pending native claim cancelled by explicit restore recovery"
+		if err := tx.Put(bucketSegments, id, seg); err != nil {
+			return err
+		}
+		if err := tx.Delete(bucketActive, id); err != nil {
+			return err
+		}
+		if item, err := work.Get(tx, QueueSegments, id); err != nil {
+			return err
+		} else if item != nil {
+			if err := work.Complete(tx, *item); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}

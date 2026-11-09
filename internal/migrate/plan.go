@@ -203,6 +203,9 @@ func Apply(ctx context.Context, plan Plan, catalogFile, blobDir string, dst Dest
 	if st, err = dst.Open(); err != nil {
 		return abort(fmt.Errorf("opening the destination: %w", err))
 	}
+	if err := st.RebindImportedNativeCustody(ctx); err != nil {
+		return abort(fmt.Errorf("validating native import binding: %w", err))
+	}
 	problems, n, err := validate(st)
 	rep.Records = n
 	if err != nil {
@@ -258,6 +261,9 @@ func RestoreCopy(ctx context.Context, dir string, dst Destination) (BackupManife
 		return m, nil, rep, err
 	}
 	st, err := dst.Open()
+	if err == nil {
+		err = st.RebindImportedNativeCustody(ctx)
+	}
 	return m, st, rep, err
 }
 
@@ -284,5 +290,10 @@ func ReadPlan(path string) (Plan, error) {
 // destination blob directory is to be claimed when the store opens: the
 // copy is the same catalog, and the directory was created by this copy.
 func claimNewBlobDir(ctx context.Context, b catalog.Backend) error {
-	return b.Update(ctx, func(tx catalog.Tx) error { return tx.Put("meta", []byte("blob_owner_pending"), []byte("1")) })
+	return b.Update(ctx, func(tx catalog.Tx) error {
+		if err := tx.Put("meta", []byte("blob_owner_pending"), []byte("1")); err != nil {
+			return err
+		}
+		return tx.Put("meta", []byte("native_custody_import_pending"), []byte("v1"))
+	})
 }

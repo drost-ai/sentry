@@ -358,6 +358,15 @@ func Restore(ctx context.Context, backupDir, cfgPath string) (migrate.Report, er
 		if err != nil {
 			return err
 		}
+		if st.UsesSealedCustody() {
+			cancelled, err := tx.RecoverNativePendingClaims(func(*store.Tx) error { return nil })
+			if err != nil {
+				return err
+			}
+			if err := archive.FenceRestoredNativeSegments(tx, cancelled); err != nil {
+				return err
+			}
+		}
 		fence, err := action.New(st, nil).FenceRestore(tx, rep.RestoreID)
 		if err != nil {
 			return err

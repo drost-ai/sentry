@@ -286,6 +286,9 @@ func (t *Tx) activateCustodySeal(p *preparedGroupCustodySeal) error {
 	if err := t.Put(custodySealState, "head/"+p.head.Group, p.head); err != nil {
 		return err
 	}
+	if err := t.installCustodyBinding(&p.head, p.head.Native); err != nil {
+		return err
+	}
 	if err := t.initializeCustodyCoverage(p.head); err != nil {
 		return err
 	}
@@ -390,7 +393,11 @@ func (t *Tx) GroupCustodySeal(id string) (*GroupCustodySeal, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !found || now.Retired || now.ID != h.Native.ID || now.Slot != h.Native.Slot || now.Generation != h.Native.Generation || now.ValueRevision != h.Native.ValueRevision {
+	binding, err := t.currentCustodyBinding(&h)
+	if err != nil {
+		return nil, err
+	}
+	if !found || now.Retired || now.ID != binding.ID || now.Slot != binding.Slot || now.Generation != binding.Generation || now.ValueRevision != binding.ValueRevision {
 		return nil, fmt.Errorf("%w: sealed admission values changed", ErrIntegrity)
 	}
 	return &h, nil

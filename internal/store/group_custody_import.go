@@ -1,0 +1,117 @@
+package store
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"github.com/drost-ai/sentry/internal/contract"
+)
+
+const nativeImportPending = "native_custody_import_pending"
+
+// RebindImportedNativeCustody is only for a stopped copy into an empty owned
+// destination marked by migrate. It does not reinterpret/adopt an orphan.
+// Every complete root/page and current immutable member header is checked
+// before signing the new physical binding; original roots/refs remain intact.
+func (s *Store) RebindImportedNativeCustody(ctx context.Context) error {
+	var ids []string
+	if err := s.custodyView(ctx, func(tx *Tx) error {
+		if !s.UsesSealedCustody() {
+			return nil
+		}
+		if string(tx.GetRaw(bucketMeta, nativeImportPending)) != "v1" {
+			return ErrIntegrity
+		}
+		return tx.ForEach(evidenceGroups, "", "", func(id string, _ []byte) error {
+			g, err := tx.EvidenceGroup(id)
+			if err != nil {
+				return err
+			}
+			if g != nil && g.SealedCustody() && g.DerivedRetiredAt == nil {
+				ids = append(ids, id)
+			}
+			return nil
+		})
+	}); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := s.Update(func(tx *Tx) error {
+			if string(tx.GetRaw(bucketMeta, nativeImportPending)) != "v1" {
+				return ErrIntegrity
+			}
+			g, err := tx.EvidenceGroup(id)
+			if err != nil {
+				return err
+			}
+			if g == nil {
+				return ErrIntegrity
+			}
+			var h GroupCustodySeal
+			found, err := tx.sealGet(id, "head/"+id, &h)
+			if err != nil {
+				return err
+			}
+			if !found {
+				return nil
+			}
+			if h.Version != 1 || h.Group != id || h.AdmissionMAC != g.Identity.MAC || h.Count != g.Count || len(h.PageDigests) != int((h.Count+255)/256) || len(h.MAC) != 64 || subtle.ConstantTimeCompare([]byte(h.MAC), []byte(s.sealMAC(h))) != 1 {
+				return ErrIntegrity
+			}
+			native, err := tx.nativeGroups()
+			if err != nil {
+				return err
+			}
+			state, exists, err := native.GroupState(g.DerivedID())
+			if err != nil {
+				return err
+			}
+			if !exists || state.Retired {
+				return ErrIntegrity
+			}
+			for page, digest := range h.PageDigests {
+				raw, err := native.GetGroup(g.DerivedID(), custodyMemberPages, []byte(pageKey(h.MAC, page)))
+				if err != nil {
+					return err
+				}
+				if pageDigest(raw) != digest {
+					return ErrIntegrity
+				}
+				var members []CustodyMember
+				if json.Unmarshal(raw, &members) != nil || len(members) != int(min(uint64(256), h.Count-uint64(page*256))) {
+					return ErrIntegrity
+				}
+				for index, m := range members {
+					if m.Ordinal != uint64(page*256+index+1) {
+						return ErrIntegrity
+					}
+					raw, err := native.GetGroup(g.DerivedID(), bucketRecords, []byte(m.EvidenceID))
+					if err != nil {
+						return err
+					}
+					var row recordEntry
+					if raw == nil || json.Unmarshal(raw, &row) != nil || row.Group != g.ID || row.Target != g.Target || row.Format != contract.FormatSensorRecord {
+						return ErrIntegrity
+					}
+					actual := memberFromRecord(&row)
+					if err := s.validateCustodyMember(g, actual); err != nil {
+						return err
+					}
+					actual.AdmissionMAC = ""
+					want, _ := json.Marshal(m)
+					got, _ := json.Marshal(actual)
+					if string(want) != string(got) {
+						return ErrIntegrity
+					}
+				}
+			}
+			return tx.installCustodyBinding(&h, custodyNativeBinding{ID: state.ID, Slot: state.Slot, Generation: state.Generation, ValueRevision: state.ValueRevision})
+		}); err != nil {
+			return err
+		}
+	}
+	return s.Update(func(tx *Tx) error { return tx.Delete(bucketMeta, nativeImportPending) })
+}

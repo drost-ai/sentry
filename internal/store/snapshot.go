@@ -371,6 +371,40 @@ func (t *Tx) BeginRestoreGeneration(p RestorePoint) (int, error) {
 			return 0, fmt.Errorf("restore %s is already recorded", p.RestoreID)
 		}
 	}
+	if t.s.UsesSealedCustody() {
+		var open []string
+		if err := t.ForEach(evidenceGroupOpen, "", "", func(_ string, raw []byte) error {
+			g, err := t.EvidenceGroup(string(raw))
+			if err != nil {
+				return err
+			}
+			if g != nil && g.SealedCustody() {
+				open = append(open, g.ID)
+			}
+			return nil
+		}); err != nil {
+			return 0, err
+		}
+		for _, id := range open {
+			g, err := t.EvidenceGroup(id)
+			if err != nil {
+				return 0, err
+			}
+			if g == nil {
+				return 0, ErrIntegrity
+			}
+			g.Closed = true
+			if err := t.Delete(evidenceGroupOpen, g.Target+"\x00"+g.Kind); err != nil {
+				return 0, err
+			}
+			if err := t.PutRaw(evidenceGroupSealing, g.ID, nil); err != nil {
+				return 0, err
+			}
+			if err := t.scheduleEvidenceGroup(g, t.s.clock()); err != nil {
+				return 0, err
+			}
+		}
+	}
 	p.Generation, p.RestoredAt = len(points)+1, t.s.clock()
 	points = append(points, p)
 	data, err := json.Marshal(points)
