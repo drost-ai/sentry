@@ -374,6 +374,34 @@ func (op *operatorRun) capture(ctx context.Context, r *protectedEvidence, base s
 	return nil
 }
 
+// Waiting for a permit never moves a due slot or extends its deadline. Only
+// the ordered scheduler waits, so this adds no unbounded goroutine/request queue.
+func acquireOperatorPermit(ctx context.Context, permits chan struct{}, deadline time.Time) error {
+	waitCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	if err := waitCtx.Err(); err != nil {
+		return err
+	}
+	if !time.Now().Before(deadline) {
+		return context.DeadlineExceeded
+	}
+	select {
+	case permits <- struct{}{}:
+		// Select may choose a ready permit when cancellation is also ready.
+		if err := waitCtx.Err(); err != nil {
+			<-permits
+			return err
+		}
+		if !time.Now().Before(deadline) {
+			<-permits
+			return context.DeadlineExceeded
+		}
+		return nil
+	case <-waitCtx.Done():
+		return waitCtx.Err()
+	}
+}
+
 func (op *operatorRun) start(start time.Time, duration time.Duration, base string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	op.cancel = cancel
@@ -401,8 +429,7 @@ func (op *operatorRun) start(start time.Time, duration time.Duration, base strin
 				continue
 			}
 
-			select {
-			case permits <- struct{}{}:
+			if err := acquireOperatorPermit(ctx, permits, due.Add(2*time.Second)); err == nil {
 				wg.Add(1)
 				go func(e operatorEntry) {
 					defer wg.Done()
@@ -410,16 +437,23 @@ func (op *operatorRun) start(start time.Time, duration time.Duration, base strin
 					e.Started = time.Now()
 					ctx, cancel := context.WithDeadline(ctx, e.Due.Add(2*time.Second))
 					defer cancel()
-					err := op.read(ctx, e.Ordinal, base)
+					var err error
+					// A goroutine can be descheduled after admission. Queue and
+					// scheduling time spend the original due-slot budget too.
+					if ctx.Err() != nil || !time.Now().Before(e.Due.Add(2*time.Second)) {
+						err = context.DeadlineExceeded
+					} else {
+						err = op.read(ctx, e.Ordinal, base)
+					}
 					e.Finished = time.Now()
 					if err != nil {
 						e.Error = err.Error()
 					}
 					op.record(e)
 				}(entry)
-			default:
+			} else {
 				entry.Finished = time.Now()
-				entry.Error = "operator concurrency limit reached"
+				entry.Error = err.Error()
 				op.record(entry)
 			}
 		}

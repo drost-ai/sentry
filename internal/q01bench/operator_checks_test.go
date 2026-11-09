@@ -269,3 +269,48 @@ func TestOperatorOutcomesMustMatchExactSelections(t *testing.T) {
 		t.Fatal("duplicate selected identities accepted")
 	}
 }
+
+func TestOperatorPermitWaitKeepsOriginalDeadlineAndFourInFlight(t *testing.T) {
+	permits := make(chan struct{}, 4)
+	for range 4 {
+		permits <- struct{}{}
+	}
+	deadline := time.Now().Add(150 * time.Millisecond)
+	result := make(chan error, 1)
+	go func() { result <- acquireOperatorPermit(context.Background(), permits, deadline) }()
+	select {
+	case err := <-result:
+		t.Fatal("fifth request admitted before permit", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+	<-permits
+	if err := <-result; err != nil {
+		t.Fatal("bounded queued slot was dropped", err)
+	}
+	if len(permits) != 4 {
+		t.Fatal("in-flight ceiling changed", len(permits))
+	}
+	// With the four permits occupied, the ORIGINAL slot deadline must expire.
+	if err := acquireOperatorPermit(context.Background(), permits, deadline); err != context.DeadlineExceeded {
+		t.Fatal("queue rebased or ignored deadline", err)
+	}
+	if len(permits) != 4 {
+		t.Fatal("expired slot leaked permit")
+	}
+}
+func TestOperatorExpiredOrCancelledSlotCannotTakeReadyPermit(t *testing.T) {
+	permits := make(chan struct{}, 4)
+	for range 100 {
+		if err := acquireOperatorPermit(context.Background(), permits, time.Now().Add(-time.Millisecond)); err != context.DeadlineExceeded {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if err := acquireOperatorPermit(ctx, permits, time.Now().Add(time.Second)); err != context.Canceled {
+			t.Fatal(err)
+		}
+		if len(permits) != 0 {
+			t.Fatal("invalid slot acquired a ready permit")
+		}
+	}
+}
