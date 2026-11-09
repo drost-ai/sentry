@@ -54,7 +54,8 @@ func InitArchiveKeys(cfg *Config) ([]string, error) {
 // Preflight checks a stopped installation's dependencies before start:
 // the catalog is reachable and at a schema this build serves (or empty and
 // migrated), the archive bucket is compatible, and the key providers
-// answer. It writes nothing.
+// answer. This stopped-catalog check acquires runtime catalog ownership;
+// use PreflightArchive and InspectCatalog for online upgrade prerequisites.
 func Preflight(cfg *Config) PreflightReport {
 	rep := PreflightReport{Problems: []string{}}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -72,6 +73,29 @@ func Preflight(cfg *Config) PreflightReport {
 		}
 		db.Close()
 	}
+	preflightArchive(ctx, cfg, &rep)
+	return rep
+}
+
+// Err summarizes the report's problems.
+func (r PreflightReport) Err() error {
+	if len(r.Problems) == 0 {
+		return nil
+	}
+	return errors.New("preflight failed: " + strings.Join(r.Problems, "; "))
+}
+
+// PreflightArchive checks archive/key dependencies without opening the catalog.
+// It can run while the old platform owns its database. Local archive setup may
+// initialize its own directory; this function never takes catalog ownership.
+func PreflightArchive(cfg *Config) PreflightReport {
+	rep := PreflightReport{Catalog: "not opened: archive/key preflight only", Problems: []string{}}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	preflightArchive(ctx, cfg, &rep)
+	return rep
+}
+func preflightArchive(ctx context.Context, cfg *Config, rep *PreflightReport) {
 	if cfg.Archive != nil {
 		if rt, err := archiveStores(ctx, cfg); err != nil {
 			rep.Problems = append(rep.Problems, "archive: "+err.Error())
@@ -90,13 +114,4 @@ func Preflight(cfg *Config) PreflightReport {
 			rep.Keys = append(rep.Keys, name+": "+prov.Kind()+" "+prov.KeyRef())
 		}
 	}
-	return rep
-}
-
-// Err summarizes the report's problems.
-func (r PreflightReport) Err() error {
-	if len(r.Problems) == 0 {
-		return nil
-	}
-	return errors.New("preflight failed: " + strings.Join(r.Problems, "; "))
 }

@@ -32,6 +32,7 @@ func main() {
 		{Name: "migrate-apply", Summary: "apply a migration plan (the source is never modified)", Run: migrateApply},
 		{Name: "restore", Summary: "restore a backup into new, empty state and fence it", Run: restore},
 		{Name: "init-archive-keys", Summary: "create the local archive and preservation key rings the configuration names (existing rings are kept)", Run: initArchiveKeys},
+		{Name: "preflight-archive", Summary: "check archive/key dependencies without opening the catalog", Run: preflightArchiveOnly},
 		{Name: "preflight", Summary: "check the catalog, archive bucket and key providers of a stopped installation (writes nothing)", Run: preflight},
 		{Name: "archive-copy-inspect", Summary: "inspect a protected copy's exact retry preconditions (platform must be stopped)", Run: archiveCopyInspect},
 		{Name: "archive-copy-retry", Summary: "authorize one bounded protected-copy retry budget from a reviewed request (platform must be stopped)", Run: archiveCopyRetry},
@@ -322,4 +323,20 @@ func inspectCatalog(args []string, stdout, _ io.Writer) error {
 		return err
 	}
 	return writeJSON(stdout, r)
+}
+
+func preflightArchiveOnly(args []string, stdout, _ io.Writer) error {
+	flags, path, _ := configFlag("preflight-archive", args)
+	if err := flags.Parse(args); err != nil {
+		return fmt.Errorf("%w: %v", cli.ErrUsage, err)
+	}
+	cfg, err := platform.LoadConfig(*path)
+	if err != nil {
+		return err
+	}
+	r := platform.PreflightArchive(cfg)
+	if err := writeJSON(stdout, r); err != nil {
+		return err
+	}
+	return r.Err()
 }
