@@ -157,3 +157,44 @@ SCG-06 #1342 claims; SCG-07 #1343 publication; SCG-08 #1344 resolver;
 SCG-09 #1345 exceptions; SCG-10 #1346 retirement/proof GC;
 SCG-11 #1347 restore/migration; SCG-12 #1348 runtime;
 SCG-13 #1349 complete-work gates; SCG-14 #1350 sustained acceptance.
+
+
+## Qualification checkpoint at 4ced7ab
+
+This is engineering evidence, not E10 acceptance. A clean b8704a8 snapshot
+passed all six affected PostgreSQL race suites. Later current-head tests cover
+public sensor backup/restore, exact multi-group rollback, bounded page batching,
+owner protection, explicit missing/corrupt recovery, independent overdue work,
+local eviction and physical reference boundaries. Full current-head checks are
+running independently of the fixed cost package.
+
+A new finite timed two-group abstraction exhausted its declared 2,136 states
+and checked 6,438 transitions, with four decisive broken variants. The original
+single-group graphs remain explicitly capped/truncated. The
+[implementation mapping](../formal/sealed-custody/runtime-mapping.json) states
+what is tested and what authentication/database assumptions remain; neither
+model proves source code, SQL, cryptography, liveness or capacity.
+
+Six controlled Linux nominal triples use one test-only binary and the same
+1,024 identities, 5,838,908 plaintext bytes and per-record public custody
+transitions. Median backend-held reduction was 34.586% for the real protocol
+and 35.416% for the optimistic erasure experiment; median paired realization
+was 97.166%. All 18 arms passed. One triple's realization was 79.604%; it remains
+in the result. The real path used five archive segments rather than four, so
+semantic equivalence is not a claim of identical packing or frame ordering.
+The [sealed selected evidence](../formal/sealed-custody/cost-gates/linux-nominal-20261109a/assessment.json)
+retains every arm. Earlier matched Mac series missed the cost gate and remain
+preserved; their medians are not pooled with this Linux series.
+
+The comparison used four CPUs and 8 GiB including PostgreSQL. It excludes
+retention, detection, public operator pressure and recovery from its cost
+window. Larger all-input cohorts, fixed-arrival backlog, small-target/young
+cases, bbolt cost and full fresh/aged sustained acceptance remain open. Writer
+savings here are not a retirement-reserve or throughput claim.
+
+Native sensor admission currently keeps split envelopes even when the shared
+payload option is set. The native/shared cleanup test explicitly constructs
+that representation before sealing; it does not prove a different normal
+admission path. No old unsupported grouped-shared discovery/backfill claim is
+made. Per-transaction sealing is limited to eight new pages plus metadata;
+eight prepared groups can retain substantially more pages off the writer.
