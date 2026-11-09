@@ -147,8 +147,10 @@ func (t *Tx) retireNativeCustodyGroup(g *EvidenceGroup, rawPeriod, derivedPeriod
 			return out, nil
 		}
 		g = finalGroup
-		if err := t.RetireCatalogGroup(g.RawID()); err != nil {
-			return out, err
+		if g.RawEvictedAt == nil {
+			if err := t.RetireCatalogGroup(g.RawID()); err != nil {
+				return out, err
+			}
 		}
 		if err := t.clearNativeCustodyWork(g); err != nil {
 			return out, err

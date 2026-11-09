@@ -321,7 +321,7 @@ func (s *Store) CollectEvidenceGroup(ctx context.Context, id string, raw bool, a
 		if g == nil {
 			return ErrIntegrity
 		}
-		if raw && g.RawRetiredAt == nil || !raw && g.DerivedRetiredAt == nil {
+		if raw && g.RawRetiredAt == nil && g.RawEvictedAt == nil || !raw && g.DerivedRetiredAt == nil {
 			return catalog.ErrGroupRetired
 		}
 		members, target, kind = g.Count, g.Target, g.Kind
@@ -381,6 +381,9 @@ func (t *Tx) groupRawExpiry(key string, row *recordEntry) error {
 	if g.RawRetiredAt != nil {
 		row.ExpiredAt = g.RawRetiredAt
 		row.ExpiryReason = "group raw period ended"
+	}
+	if g.RawRetiredAt == nil && g.RawEvictedAt != nil {
+		row.EvictedAt = g.RawEvictedAt
 	}
 	return nil
 }

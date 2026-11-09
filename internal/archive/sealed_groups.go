@@ -240,6 +240,9 @@ func (a *Archiver) publishNativeSegment(ctx context.Context, lease work.Lease, s
 				if err := tx.RegisterNativeArchiveReference(group, seg.ID, count); err != nil {
 					return err
 				}
+				if err := a.enqueueNativeEviction(tx, group, at); err != nil {
+					return err
+				}
 			}
 			cur, err := GetSegment(tx, seg.ID)
 			if err != nil {

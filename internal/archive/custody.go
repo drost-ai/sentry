@@ -258,7 +258,10 @@ var errNotEvictable = errors.New("record is not evictable")
 // Evict handles one eviction item (a work.Handler): it removes a
 // committed record's local bytes; the record keeps its catalog row and
 // its reads go to the archive.
-func (a *Archiver) Evict(_ context.Context, lease work.Lease, it work.Item) error {
+func (a *Archiver) Evict(ctx context.Context, lease work.Lease, it work.Item) error {
+	if isNativeEviction(it) {
+		return a.evictNativeGroup(ctx, lease, it)
+	}
 	err := a.st.EvictLocal(it.Key, func(tx *store.Tx) error {
 		if err := lease.Check(tx); err != nil {
 			return err

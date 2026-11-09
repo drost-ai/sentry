@@ -43,6 +43,7 @@ type EvidenceGroup struct {
 	OpenedAt         time.Time              `json:"opened_at"`
 	LastPublishedAt  time.Time              `json:"last_published_at"`
 	SealedAt         *time.Time             `json:"sealed_at,omitempty"`
+	RawEvictedAt     *time.Time             `json:"raw_evicted_at,omitempty"`
 	RawRetiredAt     *time.Time             `json:"raw_retired_at,omitempty"`
 	DerivedRetiredAt *time.Time             `json:"derived_retired_at,omitempty"`
 	Count            uint64                 `json:"count"`

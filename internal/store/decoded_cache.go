@@ -36,6 +36,7 @@ func cloneEvidenceGroup(g EvidenceGroup) EvidenceGroup {
 	g.Sources = maps.Clone(g.Sources)
 	g.Segments = maps.Clone(g.Segments)
 	g.SealedAt = cloneTime(g.SealedAt)
+	g.RawEvictedAt = cloneTime(g.RawEvictedAt)
 	g.RawRetiredAt = cloneTime(g.RawRetiredAt)
 	g.DerivedRetiredAt = cloneTime(g.DerivedRetiredAt)
 	return g

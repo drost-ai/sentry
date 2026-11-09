@@ -214,7 +214,7 @@ func canonicalGroupSummaryDTO(g *EvidenceGroup) bool {
 			return false
 		}
 	}
-	for _, at := range []*time.Time{g.SealedAt, g.RawRetiredAt, g.DerivedRetiredAt} {
+	for _, at := range []*time.Time{g.SealedAt, g.RawEvictedAt, g.RawRetiredAt, g.DerivedRetiredAt} {
 		if at != nil {
 			_, offset := at.Zone()
 			if offset%60 != 0 {

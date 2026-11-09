@@ -113,6 +113,13 @@ func (t *Tx) materializeNativeCustody(id string, quarantine bool, writeCustody f
 	if quarantine && !rawFault {
 		return false, ErrIntegrity
 	}
+	if row.ExpiredAt != nil || row.EvictedAt != nil {
+		// Virtual group expiry/eviction may outlive its shared physical file.
+		// A metadata transfer carries no dead local reference; its retained
+		// remote custody remains the source for a permitted cold read.
+		row.SharedEnvelope = nil
+		row.Envelope = nil
+	}
 	projection := t.GetRaw(bucketSensorObs, id)
 	if projection == nil {
 		return false, ErrIntegrity

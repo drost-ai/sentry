@@ -29,6 +29,9 @@ func (a *Archiver) maintainNativeCustody(ctx context.Context, lease work.Lease, 
 		if err != nil {
 			return err
 		}
+		if current == nil {
+			return work.ErrItemChanged
+		}
 		if err := work.CheckItem(current, item); err != nil {
 			return err
 		}
