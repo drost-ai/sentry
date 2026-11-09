@@ -1,0 +1,500 @@
+{
+  "scope": "bounded executable structural/eager refinement; no SQL/crypto/liveness/capacity proof",
+  "explorations": [
+    {
+      "label": "open group",
+      "members_max": 2,
+      "initial_admissions": 2,
+      "depth": 6,
+      "state_cap": 1800,
+      "states": 1800,
+      "accepted_transitions_checked": 19521,
+      "rejected_attempts": 63279,
+      "state_cap_truncated": true,
+      "retained_states_by_depth": {
+        "0": 1,
+        "1": 9,
+        "2": 48,
+        "3": 204,
+        "4": 819,
+        "5": 719
+      },
+      "operation_coverage": {
+        "seal": 352,
+        "toggle": 1800,
+        "restore": 1290,
+        "materialize": 2755,
+        "hold": 5537,
+        "claim": 1692,
+        "requeue": 697,
+        "release": 1393,
+        "assign_exception": 523,
+        "skip": 1643,
+        "supersede": 679,
+        "prepare": 963,
+        "raw_retire": 42,
+        "publish": 152,
+        "derived_retire": 3
+      }
+    },
+    {
+      "label": "open group",
+      "members_max": 3,
+      "initial_admissions": 2,
+      "depth": 6,
+      "state_cap": 1200,
+      "states": 1200,
+      "accepted_transitions_checked": 15789,
+      "rejected_attempts": 56389,
+      "state_cap_truncated": true,
+      "retained_states_by_depth": {
+        "0": 1,
+        "1": 10,
+        "2": 60,
+        "3": 293,
+        "4": 836
+      },
+      "operation_coverage": {
+        "admit": 106,
+        "seal": 472,
+        "toggle": 1200,
+        "restore": 968,
+        "materialize": 2505,
+        "hold": 5047,
+        "claim": 1894,
+        "requeue": 477,
+        "release": 926,
+        "assign_exception": 280,
+        "skip": 1000,
+        "supersede": 392,
+        "prepare": 470,
+        "raw_retire": 13,
+        "publish": 38,
+        "derived_retire": 1
+      }
+    },
+    {
+      "label": "committed-proof lifecycle",
+      "members_max": 2,
+      "initial_admissions": 2,
+      "depth": 5,
+      "state_cap": 900,
+      "states": 900,
+      "accepted_transitions_checked": 9406,
+      "rejected_attempts": 31994,
+      "state_cap_truncated": true,
+      "retained_states_by_depth": {
+        "0": 1,
+        "1": 9,
+        "2": 49,
+        "3": 201,
+        "4": 640
+      },
+      "operation_coverage": {
+        "toggle": 900,
+        "restore": 690,
+        "materialize": 743,
+        "hold": 1732,
+        "publish": 1800,
+        "raw_retire": 508,
+        "requeue": 634,
+        "expire_exception": 302,
+        "proof_gc": 868,
+        "release": 752,
+        "derived_retire": 312,
+        "erase_exception": 165
+      }
+    }
+  ],
+  "negative_controls": [
+    {
+      "name": "current history is not a monotonic ID",
+      "prefix": [
+        [
+          "seal"
+        ],
+        [
+          "claim",
+          0,
+          1
+        ],
+        [
+          "prepare",
+          0
+        ],
+        [
+          "restore"
+        ]
+      ],
+      "operation": [
+        "publish",
+        0
+      ],
+      "bug": "omit_history_fence",
+      "witness": "('effective row refinement', 0, (2, 0, ('q0', 'c0@h1'), True, 0), (1, 0, ('q0',), True, 0))"
+    },
+    {
+      "name": "committed proof survives supported restore",
+      "prefix": [
+        [
+          "seal"
+        ],
+        [
+          "claim",
+          0,
+          1
+        ],
+        [
+          "prepare",
+          0
+        ],
+        [
+          "publish",
+          0
+        ]
+      ],
+      "operation": [
+        "restore"
+      ],
+      "bug": "rebind_committed_to_current_history",
+      "witness": "('effective row refinement', 0, 'integrity-error', (2, 0, ('q0', 'c0@h0'), True, 0))"
+    },
+    {
+      "name": "owned coverage cannot be stolen",
+      "prefix": [
+        [
+          "seal"
+        ],
+        [
+          "claim",
+          0,
+          1
+        ],
+        [
+          "prepare",
+          0
+        ],
+        [
+          "supersede",
+          0,
+          1
+        ]
+      ],
+      "operation": [
+        "publish",
+        0
+      ],
+      "bug": "omit_ownership_fence",
+      "witness": "coverage overlap"
+    },
+    {
+      "name": "sparse requeue invalidates prepared owner",
+      "prefix": [
+        [
+          "seal"
+        ],
+        [
+          "claim",
+          0,
+          1
+        ],
+        [
+          "materialize",
+          0
+        ],
+        [
+          "prepare",
+          0
+        ],
+        [
+          "requeue",
+          0
+        ],
+        [
+          "assign_exception",
+          0,
+          1
+        ]
+      ],
+      "operation": [
+        "publish",
+        0
+      ],
+      "bug": "omit_exception_fence",
+      "witness": "('effective row refinement', 0, (2, 0, ('q0', 'requeue', 'c0@h0'), True, 0), (1, 1, ('q0', 'requeue'), True, 0))"
+    },
+    {
+      "name": "materialization uses effective prior",
+      "prefix": [
+        [
+          "seal"
+        ],
+        [
+          "claim",
+          0,
+          1
+        ],
+        [
+          "prepare",
+          0
+        ],
+        [
+          "publish",
+          0
+        ],
+        [
+          "claim",
+          1,
+          2
+        ]
+      ],
+      "operation": [
+        "materialize",
+        0
+      ],
+      "bug": "raw_prior",
+      "witness": "pending counter mismatch"
+    },
+    {
+      "name": "one owner release preserves another",
+      "prefix": [
+        [
+          "hold",
+          0,
+          0
+        ],
+        [
+          "hold",
+          0,
+          1
+        ]
+      ],
+      "operation": [
+        "release",
+        0,
+        0
+      ],
+      "bug": "release_all_owners",
+      "witness": "('effective row refinement', 0, (1, -1, ('q0',), True, 0), (1, -1, ('q0',), True, 2))"
+    },
+    {
+      "name": "proof GC waits for derived dependents",
+      "prefix": [
+        [
+          "seal"
+        ],
+        [
+          "claim",
+          0,
+          1
+        ],
+        [
+          "prepare",
+          0
+        ],
+        [
+          "publish",
+          0
+        ]
+      ],
+      "operation": [
+        "proof_gc",
+        0
+      ],
+      "bug": "early_proof_gc",
+      "witness": "('effective row refinement', 0, 'integrity-error', (2, 0, ('q0', 'c0@h0'), True, 0))"
+    },
+    {
+      "name": "skip means retry, not commitment",
+      "prefix": [
+        [
+          "seal"
+        ],
+        [
+          "claim",
+          0,
+          1
+        ]
+      ],
+      "operation": [
+        "skip",
+        0,
+        1
+      ],
+      "bug": "skip_as_commit",
+      "witness": "('effective row refinement', 0, 'integrity-error', (1, -1, ('q0',), True, 0))"
+    },
+    {
+      "name": "profile off cannot change persisted mode",
+      "prefix": [
+        [
+          "seal"
+        ],
+        [
+          "claim",
+          0,
+          1
+        ],
+        [
+          "prepare",
+          0
+        ],
+        [
+          "publish",
+          0
+        ]
+      ],
+      "operation": [
+        "toggle"
+      ],
+      "bug": "read_process_flag",
+      "witness": "('effective row refinement', 0, 'integrity-error', (2, 0, ('q0', 'c0@h0'), True, 0))"
+    },
+    {
+      "name": "sealed admission is immutable",
+      "prefix": [
+        [
+          "seal"
+        ]
+      ],
+      "operation": [
+        "admit"
+      ],
+      "bug": "late_admission",
+      "witness": "late member changed authenticated seal"
+    },
+    {
+      "name": "ordinal holes need exact coverage",
+      "prefix": [
+        [
+          "admit"
+        ],
+        [
+          "seal"
+        ],
+        [
+          "materialize",
+          1
+        ]
+      ],
+      "operation": [
+        "claim",
+        0,
+        5
+      ],
+      "bug": "minmax_claim",
+      "witness": "coverage overlap"
+    },
+    {
+      "name": "excluded pending keeps independent raw reference",
+      "prefix": [],
+      "operation": [
+        "materialize",
+        0
+      ],
+      "bug": "omit_raw_transfer",
+      "witness": "('effective row refinement', 0, (1, -1, ('q0',), False, 0), (1, -1, ('q0',), True, 0))"
+    },
+    {
+      "name": "reply-loss retry does not double credit",
+      "prefix": [
+        [
+          "seal"
+        ],
+        [
+          "claim",
+          0,
+          1
+        ],
+        [
+          "prepare",
+          0
+        ],
+        [
+          "publish",
+          0
+        ]
+      ],
+      "operation": [
+        "publish",
+        0
+      ],
+      "bug": "republish_terminal",
+      "witness": "pending counter mismatch"
+    },
+    {
+      "name": "authenticated admission incarnation is not a numeric ID",
+      "kind": "paired-world authenticated-token splice",
+      "bug": "omit_root_binding",
+      "witness": "('effective row refinement', 0, (2, 0, ('q0', 'c0@h0'), True, 0), (1, 0, ('q0',), True, 0))"
+    }
+  ],
+  "positive_trace": [
+    [
+      "seal"
+    ],
+    [
+      "claim",
+      0,
+      1
+    ],
+    [
+      "prepare",
+      0
+    ],
+    [
+      "publish",
+      0
+    ],
+    [
+      "hold",
+      0,
+      0
+    ],
+    [
+      "hold",
+      0,
+      1
+    ],
+    [
+      "restore"
+    ],
+    [
+      "materialize",
+      0
+    ],
+    [
+      "release",
+      0,
+      0
+    ],
+    [
+      "claim",
+      1,
+      2
+    ],
+    [
+      "prepare",
+      1
+    ],
+    [
+      "publish",
+      1
+    ],
+    [
+      "raw_retire"
+    ],
+    [
+      "derived_retire"
+    ],
+    [
+      "proof_gc",
+      0
+    ],
+    [
+      "proof_gc",
+      1
+    ]
+  ],
+  "positive_final_ordinary_owner_mask": 2
+}

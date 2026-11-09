@@ -1,0 +1,118 @@
+{
+  "artifacts_sha256": {
+    "README.md": "328b9812dc52530607ae16106c84d774daa8151c492aeb96009c27ac56df629e",
+    "model.py": "9299bb2a408226bc2545e99faf40c91ca32991074a0a8ba5beebc78eb3854bd7",
+    "results.json": "4ffa594866ff7e696c0e3d7642ca9fd52307fd66f7e923a31316d286f9b38864",
+    "model-run.json": "e275fe5869597055a9a58d2b4e00520e916bfc6dd26d9ffbea31f6de7046d8a6"
+  },
+  "explorations": [
+    {
+      "label": "open group",
+      "members_max": 2,
+      "initial_admissions": 2,
+      "depth": 6,
+      "state_cap": 1800,
+      "states": 1800,
+      "accepted_transitions_checked": 19521,
+      "rejected_attempts": 63279,
+      "state_cap_truncated": true,
+      "retained_states_by_depth": {
+        "0": 1,
+        "1": 9,
+        "2": 48,
+        "3": 204,
+        "4": 819,
+        "5": 719
+      },
+      "operation_coverage": {
+        "seal": 352,
+        "toggle": 1800,
+        "restore": 1290,
+        "materialize": 2755,
+        "hold": 5537,
+        "claim": 1692,
+        "requeue": 697,
+        "release": 1393,
+        "assign_exception": 523,
+        "skip": 1643,
+        "supersede": 679,
+        "prepare": 963,
+        "raw_retire": 42,
+        "publish": 152,
+        "derived_retire": 3
+      }
+    },
+    {
+      "label": "open group",
+      "members_max": 3,
+      "initial_admissions": 2,
+      "depth": 6,
+      "state_cap": 1200,
+      "states": 1200,
+      "accepted_transitions_checked": 15789,
+      "rejected_attempts": 56389,
+      "state_cap_truncated": true,
+      "retained_states_by_depth": {
+        "0": 1,
+        "1": 10,
+        "2": 60,
+        "3": 293,
+        "4": 836
+      },
+      "operation_coverage": {
+        "admit": 106,
+        "seal": 472,
+        "toggle": 1200,
+        "restore": 968,
+        "materialize": 2505,
+        "hold": 5047,
+        "claim": 1894,
+        "requeue": 477,
+        "release": 926,
+        "assign_exception": 280,
+        "skip": 1000,
+        "supersede": 392,
+        "prepare": 470,
+        "raw_retire": 13,
+        "publish": 38,
+        "derived_retire": 1
+      }
+    },
+    {
+      "label": "committed-proof lifecycle",
+      "members_max": 2,
+      "initial_admissions": 2,
+      "depth": 5,
+      "state_cap": 900,
+      "states": 900,
+      "accepted_transitions_checked": 9406,
+      "rejected_attempts": 31994,
+      "state_cap_truncated": true,
+      "retained_states_by_depth": {
+        "0": 1,
+        "1": 9,
+        "2": 49,
+        "3": 201,
+        "4": 640
+      },
+      "operation_coverage": {
+        "toggle": 900,
+        "restore": 690,
+        "materialize": 743,
+        "hold": 1732,
+        "publish": 1800,
+        "raw_retire": 508,
+        "requeue": 634,
+        "expire_exception": 302,
+        "proof_gc": 868,
+        "release": 752,
+        "derived_retire": 312,
+        "erase_exception": 165
+      }
+    }
+  ],
+  "accepted_transitions_total": 44716,
+  "retained_states_sum_not_globally_unique": 3900,
+  "decisive_negative_controls": 14,
+  "scope": "bounded/truncated reference exploration only; perfect authentication/atomicity assumptions; no SQL/crypto/liveness/capacity proof; no runtime or host changes"
+}

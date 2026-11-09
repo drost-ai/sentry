@@ -1,0 +1,152 @@
+# ADR: sealed-group native custody
+
+Status: implementation in progress; admission is rejected by the platform until
+the complete runtime is available. No capacity or whole-program proof claimed.
+Owner: Codex. Epic E10 #1337, tickets SCG-01 to SCG-14.
+
+## Problem and evidence
+
+Ordinary native custody currently creates custody and pending keys at admission,
+rewrites them during claim, then rewrites/deletes them at publication. The
+shared writer also pays current-state checks and merged pending scans. Query
+experiments did not demonstrate sustained capacity. Their failed results stay
+in the E09 qualification evidence.
+
+An isolated, unshippable erasure oracle removes this work while retaining input
+capture, paid sealed-key discovery, merge/packing, real archive objects and
+manifest proof, and complete custody frames. Six zero-debt PostgreSQL pairs
+showed a 30.25% median backend-held reduction. Larger single-pair pilots showed
+19.2% and 24.7%. Omitted protection, member validation, API resolution, recovery
+and migration costs make these optimistic sensitivities, not product results.
+
+## Representation
+
+Store schema 28 and PostgreSQL schema 11 fence incompatible prior writers.
+A signed catalog boundary records the group sequence through which unsigned
+legacy descriptors are allowed. Every subsequently created group has a signed
+immutable identity, including legacy-mode new groups. This prevents deleting a
+new group's mode marker from silently converting it into legacy semantics.
+
+The identity binds version, original catalog, a random admission nonce, mode,
+archive class, logical ID, target, kind and UTC opening observation. The signed catalog origin must match the containing catalog; a supported restore
+keeps that catalog identity while changing preparation history. A signature
+from another catalog sharing the key cannot change a group's stored mode. Mutable
+counters and current physical placement are not part of that immutable identity.
+Identity and group-summary caches return detached metadata.
+
+`sealed-v1` selects structural custody for new groups. Mode and class changes
+close the current open group before creating another; no backfill interprets
+old groups as structural. Disabling new admission does not change stored mode.
+Archive-disabled/local-only groups and required old-format rows keep their
+meaning. A real runtime validates the archive/class/closure composition before
+accepting this mode; the initial foundation rejects public activation.
+
+New structural records receive a one-based immutable ordinal in their existing
+record row. Point lookup therefore gives group and ordinal without a separate
+per-record locator. The record's transaction observation is the versioned
+admission/queued clock; it is not actual durable-commit completion. Receipt
+latency continues to use consumed acknowledgements. Opening/sealing clocks do
+not replace individual admission observations.
+
+## Membership and claims
+
+Before closure, admission owns the next ordinal and commits record identity,
+digest and ordinal together. A committed sealing barrier prevents late joins.
+The seal authenticates complete canonical membership pages: exact ordinals,
+IDs, immutable scope/digest/size facts and admission observations. Counts,
+producer min/max bounds, Bloom summaries and opaque-ID ordering are not exact
+membership proofs. Value-only mutation must also be detectable, not just key
+changes. Supported base writes after seal are forbidden; any allowed sparse
+change invalidates the relevant publication version. Storage-level revision
+tracking or an equivalent authenticated mutation fence covers bypass paths.
+
+Claims reserve disjoint ordinal slices linked to this sealed root. Group cursor,
+claim owner/generation, exact coverage, segment and durable work commit in one
+serializable transaction. Independent small cursor/counter keys avoid rewriting
+a large descriptor per member. Pack across groups only within immutable
+class/target, at most 256 records and within the real byte bound. A blocked group
+must not prevent unrelated ready work.
+
+Sealed-only discovery introduces eligibility delay. Every test and status report
+includes that delay and all open/young debt. Profiles whose bucket/closure delay
+cannot satisfy their declared archive bound must be rejected. No benchmark may
+move the clock, reset queue age or withhold the old path's publication opportunity
+to hide this difference.
+
+## Publication and sparse ownership
+
+The durable base partition is exact and disjoint: unclaimed, exclusively claimed,
+committed or explicitly materialized/excluded. Scalar counts summarize that
+partition and cannot prove it. Committed plus excluded count equals membership
+only when authenticated coverage proves no overlap and no hole.
+
+The builder reads and verifies every payload and exact archive object/manifest
+version. Publication rechecks current writer lease/history and claim, sealed
+proof and exception/disposition versions. All facts skipped by member-level
+reads must be immutable or covered by those bounded invalidation checks.
+
+Coverage, group counters, complete 16-change custody frames, maximum journal
+dependencies, segment and work completion commit atomically. Frames retain exact
+IDs, revisions, transitions, event order and versioned timestamp semantics.
+Failed or ambiguous outcomes get no completion credit; retry is idempotent.
+Header publication is last, or uses an explicit old-state view, so same-transaction
+legacy hooks cannot observe a premature synthetic commitment.
+
+Explicit per-record exceptions always win. Materialization copies the effective
+prior history, not an invented pending default. Holds, citations and preservation
+retain independent owner sets and raw versus metadata-only requirements.
+Protection, requeue, raw exclusion, skipped members and supersession modify the
+same bounded conflict version. Old claim A cannot steal or requeue B's members.
+Reference transfer and legacy counts precede exclusion in the same transaction.
+Unknown IO/key failure never proves loss.
+
+## Resolution, reclamation and restore
+
+One authoritative resolver serves custody APIs, projections, action/grant checks,
+retention, eviction, reconciliation, validation and export. Stored mode selects
+it. An explicit malformed override, missing required old row or missing structural
+proof is an integrity failure. Missing state alone never enables the new mode.
+
+Raw retirement requires no unresolved native coverage plus the existing policy
+and protection checks. Source and consumer floors still gate derived retirement.
+Coverage and indexes drop with their group; physical file deletion remains a
+recoverable, ownership-fenced protocol. Membership/history proofs survive every
+live derived member, claim, exception and backup dependent. Existing segment
+compaction must not erase those proofs prematurely.
+
+Durable admission identity differs from current preparation history. Restored
+committed proofs may retain their authenticated origin; pre-restore preparations
+cannot publish in the new fork. Numeric IDs alone are insufficient. Restore
+rebinds physical slots/generations atomically, validates exact coverage and mixed
+modes, and preserves payload references and source/consumer floors. Offline
+migration stops only the owned platform when needed and refuses surviving old
+runtime sessions. Old binaries never restart after an irreversible schema change.
+
+## Verification and acceptance
+
+SCG-03 maps executable reference/refinement models and decisive broken controls
+to actual Go/SQL boundaries. Bounded/truncated exploration is labelled as such.
+Actual tests cover membership holes and wrong equal-count sets, stale claims,
+same-transaction and cross-transaction exceptions, two-owner releases, partial
+object failures, lost commit replies, future/late timestamps, restore ID reuse,
+proof-GC lifetime and actual predecessor executables on both backends.
+
+SCG-13 measures complete lifecycle cost and all shifted work. The real protocol
+must recover at least 80% of matched oracle savings, avoid ordinary native
+per-record custody/pending rows, keep archive cost within 10% across debt levels,
+and avoid a material bbolt regression. These are local gates only.
+
+SCG-14 retains one writer, 4 CPU/8 GiB including PostgreSQL, 100 complete 4 KiB
+HTTP exchanges/s and 765 nominal sensor records/s, archive/detection/metadata,
+public operators and protection. Full fresh/aged sustained, 20% raw/derived
+retirement reserve, bounded debts/growth and recovery gates remain unchanged.
+Retirement reserve, linear throughput headroom and writer idle are distinct.
+
+## Tickets
+
+SCG-01 #1330 contract; SCG-02 #1338 oracle; SCG-03 #1339 model;
+SCG-04 #1340 mode/schema; SCG-05 #1341 membership;
+SCG-06 #1342 claims; SCG-07 #1343 publication; SCG-08 #1344 resolver;
+SCG-09 #1345 exceptions; SCG-10 #1346 retirement/proof GC;
+SCG-11 #1347 restore/migration; SCG-12 #1348 runtime;
+SCG-13 #1349 complete-work gates; SCG-14 #1350 sustained acceptance.
