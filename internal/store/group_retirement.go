@@ -128,6 +128,12 @@ func (t *Tx) retireEvidenceGroup(id string, rawPeriod, derivedPeriod int64, auth
 	if err != nil || g == nil {
 		return out, err
 	}
+	// Ordinary pending-row counters do not describe structural custody.
+	// Fail closed until SCG-09/10 install coverage/protection-aware retirement.
+	if g.SealedCustody() {
+		out.Deferred = "sealed_custody_lifecycle_unavailable"
+		return out, nil
+	}
 	if g.SealedAt == nil {
 		out.Deferred = "membership_open"
 		return out, nil

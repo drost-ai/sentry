@@ -119,6 +119,9 @@ func (t *Tx) ExpireRaw(evidenceID, reason string) ([]string, error) {
 	if entry.ExpiredAt != nil {
 		return nil, nil
 	}
+	if err := t.requireIndividualCustodyLifecycle(&entry); err != nil {
+		return nil, err
+	}
 	now := t.s.clock()
 	// The envelope goes by key: expiry never reads it (layout.go).
 	if err := t.dropEnvelope(&entry); err != nil {
@@ -222,6 +225,9 @@ func (t *Tx) ExpireDerived(evidenceID, reason string) error {
 	}
 	if entry.DerivedExpiredAt != nil {
 		return nil
+	}
+	if err := t.requireIndividualCustodyLifecycle(&entry); err != nil {
+		return err
 	}
 	if entry.Format == contract.FormatSensorRecord {
 		if err := t.expireSensorDerived(entry); err != nil {

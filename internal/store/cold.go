@@ -210,6 +210,9 @@ func (s *Store) EvictLocal(evidenceID string, allow func(tx *Tx) error) error {
 		if entry.EvictedAt != nil {
 			return nil
 		}
+		if err := tx.requireIndividualCustodyLifecycle(&entry); err != nil {
+			return err
+		}
 		for _, b := range entry.Blobs {
 			if s.leases.busy(b.BlobID) {
 				return ErrBusy
