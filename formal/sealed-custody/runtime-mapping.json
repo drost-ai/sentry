@@ -1,0 +1,195 @@
+{
+  "scope": "implementation mapping and bounded model evidence; not a whole-program, cryptographic, SQL/compiler, liveness or capacity proof",
+  "source_base": "e5d63b5 plus bounded seal batching and verification fixtures",
+  "models": {
+    "original": "model.py: 3900 retained states summed across capped/truncated graphs;44716 transitions;14 decisive broken controls",
+    "timed_two_group": "timed_groups.py: finite abstraction fully explored2136states/6438transitions;4decisive controls; two groups, finite clocks/policy/history/worker changes"
+  },
+  "mappings": [
+    {
+      "transition": "admit/close",
+      "boundary": "beginSensorGroup; finishSensorGroup; SealEvidenceGroup",
+      "source": [
+        "internal/store/evidence_groups.go",
+        "internal/store/group_identity.go",
+        "internal/store/group_schedule.go"
+      ],
+      "executable_tests": [
+        "TestNativeRestoreClosesOpenMembershipBeforeNewOrdinalAdmission",
+        "TestReviewPreparedSealCannotActivateAcrossCurrentHistoryChange"
+      ],
+      "assumptions_and_limits": "Committed admission closure is a precondition; queued clocks are transaction observations, not consumed acknowledgements."
+    },
+    {
+      "transition": "seal exact membership",
+      "boundary": "prepareGroupCustodySealContext; stageCustodySealBudget; activateCustodySeal",
+      "source": [
+        "internal/store/group_custody_seal.go",
+        "internal/store/group_custody_seal_batch.go"
+      ],
+      "executable_tests": [
+        "TestCustodySealRejectsOrdinalHoleAndPageCorruption",
+        "TestCustodySealNinePagesSurviveInterruptedBoundedStages",
+        "TestCustodySealBatchBoundsTotalPagesAndPublishesEveryRoot"
+      ],
+      "assumptions_and_limits": "Perfect authenticated roots in models map to canonical complete pages/member MACs plus physical value-revision CAS. Cryptography and PostgreSQL triggers are tested, not formally proved."
+    },
+    {
+      "transition": "U -> claim",
+      "boundary": "PrepareCustodyClaim; ApplyCustodyClaim",
+      "source": [
+        "internal/store/group_custody_claim.go"
+      ],
+      "executable_tests": [
+        "TestCustodyClaimsReserveExactBitsAndRetryWithoutDoubleCredit",
+        "TestCustodyClaimChecksCurrentAuthorityAndHistory"
+      ],
+      "assumptions_and_limits": "Exact ordinal masks/cells partition membership; opaque ID or producer min-max ranges never establish inclusion."
+    },
+    {
+      "transition": "claim -> committed",
+      "boundary": "PublishNativeCustody; applyCustodyPublication",
+      "source": [
+        "internal/store/group_custody_publication.go",
+        "internal/store/group_custody_frames.go"
+      ],
+      "executable_tests": [
+        "TestCustodyPublicationOldViewRollbackAtomicCreditAndReplyRetry",
+        "TestNativeMultiGroupPublicationRollsBackEveryFrameAndCreditOnLateConflict"
+      ],
+      "assumptions_and_limits": "Storage state, exact frames, segment/work and counters share one transaction. Model atomicity is an assumption mapped to both backend transaction/fault tests, not a source proof."
+    },
+    {
+      "transition": "verified external object",
+      "boundary": "build; upload; commit; publishNativeSegment",
+      "source": [
+        "internal/archive/archive.go",
+        "internal/archive/sealed_groups.go"
+      ],
+      "executable_tests": [
+        "TestReviewNativeWorkerLeaseLossAfterVerifiedManifestCannotPublish",
+        "TestReviewNativeWorkerCorruptPayloadOrForeignManifestCannotCommit"
+      ],
+      "assumptions_and_limits": "Models assume authentic exact-version payload/manifest proof. Real archive tests build/encrypt/upload/read back versions and reject foreign/corrupt data; real AWS remains unqualified."
+    },
+    {
+      "transition": "exception materialization",
+      "boundary": "MaterializeNativeCustody; QuarantineNativeCustody",
+      "source": [
+        "internal/store/group_custody_materialize.go",
+        "internal/archive/sealed_exceptions.go"
+      ],
+      "executable_tests": [
+        "TestNativeMaterializationCopiesEffectivePriorAndInvalidatesPreparedPublication",
+        "TestNativeMaterializationFailureCannotCommitHalfTransfer",
+        "TestNativeQuarantineRejectsInventedLossHistory",
+        "TestNativeCorruptMemberIsExplicitlyLostWhilePeersRearchive"
+      ],
+      "assumptions_and_limits": "An ordinary copy, effective prior, reference accounting and exact exclusion publish together. Positive missing/corrupt raw faults alone authorize explicit loss; unknown/key errors fail closed."
+    },
+    {
+      "transition": "overdue and policy clocks",
+      "boundary": "PrepareCustodyOverdue; ApplyCustodyOverdue; ResolveNativeCustody",
+      "source": [
+        "internal/store/group_custody_overdue.go",
+        "internal/store/group_custody_resolver.go"
+      ],
+      "executable_tests": [
+        "TestNativeOverduePersistsExactHistoryAndFencesPreparedCommit",
+        "TestNativeOverdueRecoveryPublishesRevisionThreeWithoutOrdinaryRows",
+        "TestNativeControlWorkerReportsOverdueWithoutProviderProgress"
+      ],
+      "assumptions_and_limits": "Timed two-group model freezes per-group bounds and checks per-record journal history. Later policy changes cannot reinterpret old history. It uses finite logical clocks, not wall-clock/liveness proof."
+    },
+    {
+      "transition": "protection owners",
+      "boundary": "ProtectGroupEvidence; ReleaseGroupEvidence",
+      "source": [
+        "internal/store/group_protection.go"
+      ],
+      "executable_tests": [
+        "TestNativeRawRetirementDetachesIndependentProtectionOwners",
+        "TestReviewNativeRetirementMetadataOwnerDoesNotRetainRaw",
+        "TestReviewMetadataOwnerAddedAfterRawRetirementKeepsNativeCustodyProvenance"
+      ],
+      "assumptions_and_limits": "Original model has two raw owners; metadata-only and between-phase owners are runtime obligations covered by Go tests, not silently attributed to that model."
+    },
+    {
+      "transition": "raw/derived retirement",
+      "boundary": "retireNativeCustodyGroup; CollectEvidenceGroup",
+      "source": [
+        "internal/store/group_custody_retirement.go",
+        "internal/store/group_retirement.go",
+        "internal/store/native_collection.go"
+      ],
+      "executable_tests": [
+        "TestNativeRawAndDerivedRetirementKeepCoverageUntilItsFloor",
+        "TestNativeRetirementHandledPostEffectFailureStillAborts",
+        "TestReviewNativeRetirementRechecksConsumerAfterPrepareDependency"
+      ],
+      "assumptions_and_limits": "Current policy, owner, consumer and producer replay floors remain conflict points. Sparse preparation can commit before a later retirement transaction; never drop a slot containing unflushed proof changes."
+    },
+    {
+      "transition": "local-only eviction",
+      "boundary": "EvictNativeGroupRaw; evictNativeGroup",
+      "source": [
+        "internal/store/group_custody_eviction.go",
+        "internal/archive/sealed_eviction.go"
+      ],
+      "executable_tests": [
+        "TestNativeAutomaticGroupEvictionKeepsColdEvidenceWithoutOrdinaryRows",
+        "TestNativeRetentionCancelsEvictionBeyondItsHistoryHorizon"
+      ],
+      "assumptions_and_limits": "Eviction is distinct from expiry. Native split admission is current normal path; shared-option tests are explicitly labelled, not claimed as native shared admission."
+    },
+    {
+      "transition": "physical resource lifetime",
+      "boundary": "sharedCurrentOwner; CollectSharedFile; WakeGroupSharedFiles",
+      "source": [
+        "internal/store/shared_body.go",
+        "internal/store/shared_gc.go",
+        "internal/store/group_shared_files.go"
+      ],
+      "executable_tests": [
+        "TestNativeSharedFilePhysicalCollectionPreservesLiveSeals",
+        "TestSharedFileNoGarbageCompletionCannotConsumeCoalescedExpiry"
+      ],
+      "assumptions_and_limits": "Shared-native fixture explicitly constructs that representation before sealing. Live native bases cannot be relocated; whole-file cleanup waits on durable resource edges. No blanket pre-index fixture backfill or throughput claim."
+    },
+    {
+      "transition": "proof GC",
+      "boundary": "CompactDeletedSegment; DropDeletedSegmentMetadata",
+      "source": [
+        "internal/archive/resource_history.go",
+        "internal/store/group_archive.go"
+      ],
+      "executable_tests": [
+        "TestReviewNativeSegmentProofSurvivesRawUntilDerivedDependencyEnds",
+        "TestNativeProofCompactionWaitsForDerivedAndDetachedDependents"
+      ],
+      "assumptions_and_limits": "Proof/header lifetime includes derived base readers and sparse/legacy references. Physical cost and reclaimed bytes remain independently measured acceptance conditions."
+    },
+    {
+      "transition": "restore/import",
+      "boundary": "RebindImportedNativeCustody; BeginRestoreGeneration; RecoverNativePendingClaims; FenceRestoredNativeSegments",
+      "source": [
+        "internal/store/group_custody_import.go",
+        "internal/store/group_custody_recover.go",
+        "internal/archive/sealed_exceptions.go",
+        "internal/platform/recovery.go"
+      ],
+      "executable_tests": [
+        "TestIndependentNativeImportRejectsInvalidSource",
+        "TestIndependentNativeRestoreRecoveryPoisonAfterPartialCellMutation",
+        "TestIndependentRestoreRequeuesMaterializedPendingException",
+        "TestSealedSensorEvidenceThroughBackupAndRestore"
+      ],
+      "assumptions_and_limits": "Only stopped owned imports may rebind physical placement. Original admission/proof identity survives; current-history preparations and pending work are fenced. Complete mixed-mode binary/platform recovery qualification remains open."
+    }
+  ],
+  "remaining_acceptance": [
+    "mixed-mode actual binary recovery and owned installer quiescence",
+    "matched whole-lifecycle cost, debt/corners and bbolt gates",
+    "fresh/aged sustained capacity and physical retirement reserve"
+  ]
+}

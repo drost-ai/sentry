@@ -1,0 +1,110 @@
+{
+  "scope": "finite timed two-group reference check; perfect authentication and atomic database transactions assumed; no source/SQL/liveness/capacity proof",
+  "exploration": {
+    "retained_states": 2136,
+    "checked_transitions": 6438,
+    "depth_limit": 25,
+    "deepest_retained": 12,
+    "cap": 100000,
+    "truncated": false
+  },
+  "decisive_negatives": [
+    {
+      "name": "later policy cannot reinterpret queued deadline",
+      "prefix": [
+        [
+          "policy"
+        ]
+      ],
+      "operation": [
+        "overdue",
+        0
+      ],
+      "broken_variant": "live_bound",
+      "assertion": "frozen deadline"
+    },
+    {
+      "name": "late second-group overdue invalidates all staged frames",
+      "prefix": [
+        [
+          "claim",
+          0
+        ],
+        [
+          "claim",
+          1
+        ],
+        [
+          "prepare"
+        ],
+        [
+          "tick"
+        ],
+        [
+          "tick"
+        ],
+        [
+          "overdue",
+          0
+        ],
+        [
+          "prepare"
+        ],
+        [
+          "overdue",
+          1
+        ]
+      ],
+      "operation": [
+        "publish"
+      ],
+      "broken_variant": "omit_second_version",
+      "assertion": "atomic exact events"
+    },
+    {
+      "name": "failure after first group has no partial visibility",
+      "prefix": [
+        [
+          "claim",
+          0
+        ],
+        [
+          "claim",
+          1
+        ],
+        [
+          "prepare"
+        ]
+      ],
+      "operation": [
+        "publish_fail"
+      ],
+      "broken_variant": "partial_commit",
+      "assertion": "history refinement"
+    },
+    {
+      "name": "terminal retry emits no frames",
+      "prefix": [
+        [
+          "claim",
+          0
+        ],
+        [
+          "claim",
+          1
+        ],
+        [
+          "prepare"
+        ],
+        [
+          "publish"
+        ]
+      ],
+      "operation": [
+        "publish"
+      ],
+      "broken_variant": "repeat_frames",
+      "assertion": "history refinement"
+    }
+  ]
+}

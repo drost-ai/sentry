@@ -3,10 +3,13 @@ package archive_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -120,12 +123,14 @@ func TestRealSealedCustodyLifecycleCost(t *testing.T) {
 			}
 		}
 	}
+	nativeSet := map[string]bool{}
+	for _, id := range ids[:nativeCount] {
+		nativeSet[id] = true
+	}
 	if err := e.st.View(func(tx *store.Tx) error {
 		return tx.ForEach("custody", "", "", func(id string, _ []byte) error {
-			for _, native := range ids[:nativeCount] {
-				if id == native {
-					nativeRows++
-				}
+			if nativeSet[id] {
+				nativeRows++
 			}
 			return nil
 		})
@@ -138,7 +143,29 @@ func TestRealSealedCustodyLifecycleCost(t *testing.T) {
 	if !on && nativeRows != nativeCount {
 		t.Fatal("baseline bookkeeping changed", nativeRows)
 	}
-	result := map[string]any{"scope": "real admission+sealing+claim+object/manifest+strictframes; retention/detection/protection/recovery not a capacity gate", "sealed": on, "members": len(ids), "native": nativeCount, "http": httpCount, "extra_native_all_input": debt, "backend_held_ns": held, "store_successful_ns": int64(successful), "wall_ns": int64(wall), "native_custody_rows": nativeRows, "segments": traces, "writer": stats}
+	semantic, frames := realCostCustodySemantics(t, e, ids)
+	inputIDs := append([]string(nil), ids...)
+	sort.Strings(inputIDs)
+	inputDigest := sha256.Sum256([]byte(fmt.Sprint(inputIDs)))
+	plain := int64(0)
+	seen := map[string]bool{}
+	for _, trace := range traces {
+		seg := e.segment(trace.SegmentID)
+		if seg == nil || seg.State != archive.StateCommitted {
+			t.Fatal("trace names no committed segment")
+		}
+		plain += seg.Bytes
+		for _, id := range seg.Entries {
+			if seen[id] {
+				t.Fatal("duplicate committed membership", id)
+			}
+			seen[id] = true
+		}
+	}
+	if len(seen) != len(ids) {
+		t.Fatal("committed segment ledger differs from offered input")
+	}
+	result := map[string]any{"scope": "real admission+sealing+claim+object/manifest+strictframes; retention/detection/protection/recovery not a capacity gate", "input_identity_digest": hex.EncodeToString(inputDigest[:]), "custody_semantics_digest": semantic, "custody_frames": frames, "plaintext_bytes": plain, "sealed": on, "members": len(ids), "native": nativeCount, "http": httpCount, "extra_native_all_input": debt, "backend_held_ns": held, "store_successful_ns": int64(successful), "wall_ns": int64(wall), "native_custody_rows": nativeRows, "segments": traces, "writer": stats}
 	raw, err := json.Marshal(result)
 	if err != nil {
 		t.Fatal(err)
@@ -203,4 +230,72 @@ func realCustodyCostHTTPInline(t *testing.T, e *env, n int) []string {
 	}
 	flush()
 	return ids
+}
+
+// Compare per-record public transitions independently of segment packing and
+// frame order. Exact frame order remains separately measured by the oracle;
+// this digest must not be presented as proof of byte-identical frame streams.
+func realCostCustodySemantics(t *testing.T, e *env, ids []string) (string, int) {
+	t.Helper()
+	expected := map[string]bool{}
+	for _, id := range ids {
+		expected[id] = true
+	}
+	seen := map[string]bool{}
+	var changes []string
+	var after uint64
+	frames := 0
+	for {
+		page, next, head, _, err := e.st.ReadEvents(after, 10000, 10000, func(event *contract.Event) bool {
+			return event.Type == contract.EventSensorCustodyBatch || event.Type == contract.EventSensorCustody || event.Type == contract.EventCustodyChanged
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, event := range page {
+			var batch []contract.CustodyEventData
+			if event.Type == contract.EventSensorCustodyBatch {
+				var b contract.SensorCustodyBatchData
+				if json.Unmarshal(event.Data, &b) != nil {
+					t.Fatal("bad native frame")
+				}
+				batch = b.Changes
+			} else {
+				var c contract.CustodyEventData
+				if json.Unmarshal(event.Data, &c) != nil {
+					t.Fatal("bad custody event")
+				}
+				batch = []contract.CustodyEventData{c}
+			}
+			frames++
+			for _, c := range batch {
+				if !expected[c.EvidenceID] || seen[c.EvidenceID] || c.Revision != 2 || c.State != contract.ArchiveCommitted || c.Transition != contract.CustodyCommitted {
+					t.Fatal("missing/extra/inconsistent actual custody change", c)
+				}
+				seen[c.EvidenceID] = true
+				c.SegmentID = ""
+				raw, err := json.Marshal(struct {
+					Target string
+					Change contract.CustodyEventData
+				}{event.Target, c})
+				if err != nil {
+					t.Fatal(err)
+				}
+				changes = append(changes, string(raw))
+			}
+		}
+		if next >= head {
+			break
+		}
+		if next <= after {
+			t.Fatal("custody journal scan stalled")
+		}
+		after = next
+	}
+	if len(seen) != len(expected) {
+		t.Fatal("custody journal did not cover every offered record", len(seen), len(expected))
+	}
+	sort.Strings(changes)
+	sum := sha256.Sum256([]byte(strings.Join(changes, "\n")))
+	return hex.EncodeToString(sum[:]), frames
 }
