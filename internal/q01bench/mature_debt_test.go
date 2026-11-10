@@ -97,7 +97,7 @@ func (b *bench) matureDebtSnapshot() (matureDebt, error) {
 			// A protected group might need a replacement proof before retirement.
 			// Exclude the whole group from proved-ready seed rather than scan owners.
 			custodyReady := g.PendingCustody == 0
-			if rawDue && g.SealedCustody() {
+			if (rawDue || derivedDue) && g.SealedCustody() {
 				custodyReady, err = tx.GroupCustodyReady(g.ID)
 				if err != nil {
 					return err
@@ -107,7 +107,9 @@ func (b *bench) matureDebtSnapshot() (matureDebt, error) {
 			if rawReady {
 				out.RawReady += ordinary
 			}
-			if !derivedDue || g.Exceptions > 0 || consumer < g.JournalThrough || g.RawRetiredAt == nil && !rawReady {
+			// Raw retirement does not prove the native derived partition ready:
+			// excluded members may still pin an unfinished claim's proof.
+			if !derivedDue || g.SealedCustody() && !custodyReady || g.Exceptions > 0 || consumer < g.JournalThrough || g.RawRetiredAt == nil && !rawReady {
 				continue
 			}
 			if len(g.Sources) == 0 {
