@@ -1,9 +1,27 @@
 package q01bench
 
 import (
+	"errors"
 	"testing"
 	"time"
 )
+
+func TestFiniteRecoveryCannotPassWithLateSuccessfulWitness(t *testing.T) {
+	deadline := time.Now()
+	now := deadline.Add(-time.Second)
+	calls := 0
+	witness := func() error { calls++; now = deadline.Add(time.Nanosecond); return nil }
+	if err := finiteRecoveryWitness(deadline, witness, func() time.Time { return now }); err == nil || calls != 1 {
+		t.Fatal("late witness accepted", err, calls)
+	}
+	sentinel := errors.New("witness failed")
+	if err := finiteRecoveryWitness(deadline, func() error { return sentinel }, func() time.Time { return deadline }); !errors.Is(err, sentinel) {
+		t.Fatal("witness failure hidden", err)
+	}
+	if err := finiteRecoveryWitness(deadline, func() error { return nil }, func() time.Time { return deadline }); err != nil {
+		t.Fatal("inclusive deadline changed", err)
+	}
+}
 
 func TestFiniteOverloadRequiresEverySourceCommittedAndSettled(t *testing.T) {
 	valid := func() genStats {

@@ -24,6 +24,18 @@ func finiteFinal(s genStats) error {
 	return nil
 }
 
+// Check after the witness has completed; an I/O operation that starts on time
+// but returns late must never turn a timed-out recovery into a success.
+func finiteRecoveryWitness(deadline time.Time, witness func() error, clock func() time.Time) error {
+	if err := witness(); err != nil {
+		return err
+	}
+	if clock().After(deadline) {
+		return fmt.Errorf("recovery witness was late")
+	}
+	return nil
+}
+
 // Explicit drained handoff, not a continuous load step. The generator bounds
 // the high due cohort itself; delayed parent polling cannot extend its offers.
 // Delivery/settlement recovery is separate from archive debt and steady SLOs.
@@ -82,13 +94,7 @@ func (b *bench) runFiniteOverload(dir string, cs caseSpec, observe func() error,
 		if len(gapDelta(gaps, b.env.Gateway.Spool.Stats().GapTotals)) != 0 {
 			return fmt.Errorf("%s declared capture gaps", stage)
 		}
-		if err := mark(stage + "_settled"); err != nil {
-			return err
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("%s recovery witness was late", stage)
-		}
-		return nil
+		return finiteRecoveryWitness(deadline, func() error { return mark(stage + "_settled") }, time.Now)
 	}
 	if err := mark("handoff_begin"); err != nil {
 		return err
