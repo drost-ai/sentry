@@ -1215,6 +1215,14 @@ func (b *bench) run(cs caseSpec) {
 	res["postgresql_writer"] = writerSamples
 	res["maintenance_timeline"] = maintenance
 	res["maintenance_timeline_note"] = "closely bracketed measured-window observations; no post-drain point until successful drain; diagnostic only until complete accounting"
+	// A process killed during heavy post-accounting cannot run abort(). Keep
+	// the measured diagnostics now, explicitly without final accounting or a
+	// qualification verdict. This file never substitutes for summary.json.
+	write(t, filepath.Join(dir, "measured-phase-diagnostic.json"), map[string]any{
+		"status":      "UNQUALIFIED_PENDING_FULL_ACCOUNTING",
+		"scope":       "measured diagnostics only; no acceptance without final summary and raw-ledger assessment",
+		"measurement": res,
+	})
 	if guard != "" {
 		close(spoolSampling)
 		res["gateway_spool"] = <-spoolSampled
@@ -1252,15 +1260,15 @@ func (b *bench) run(cs caseSpec) {
 
 	// Post: everything heavy, outside the interval.
 	ph["post"] = time.Now()
-	offers, lastResponse, err := b.readLedgers()
+	w := window{Start: s0.At, End: s1.At, StartSeq: s0.JournalSeq, EndSeq: s1.JournalSeq, DrainSeq: drainSeq}
+	offers, lastResponse, err := b.readLedgersForWindow(&w)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := b.readJournalTo(drainSeq, ph["post"].Add(b.cfg.Phases.Post)); err != nil {
 		abort("reading the journal: " + err.Error())
 	}
-	comps := b.completions(offers)
-	w := window{Start: s0.At, End: s1.At, StartSeq: s0.JournalSeq, EndSeq: s1.JournalSeq, DrainSeq: drainSeq}
+	comps := b.completionsForWindow(offers, &w)
 	if b.cfg.DeliveryTrace {
 		trace, err := snapshotDeliveryTrace(filepath.Join(b.env.Dir, "gateway-state", "delivery-trace.jsonl"), filepath.Join(dir, "delivery-trace.jsonl"), w)
 		if err != nil {
@@ -1520,6 +1528,16 @@ func (b *bench) run(cs caseSpec) {
 // the escalation each probe should raise, each HTTP request. It returns
 // the last HTTP response time too.
 func (b *bench) readLedgers() ([]offer, time.Time, error) {
+	return b.readLedgersForWindow(nil)
+}
+
+// Read the entire original ledger, but expand sensor batches only when their
+// capture time belongs to this actual window. Old sensor offers cannot enter
+// its offered population; committed arrivals are counted independently by
+// journal sequence. Keep ALL HTTP offers so late pre-window requests retain
+// the original Final/Abandoned/Open completion selection and arrival count.
+// Raw ledgers, source settlement and full-history duplicate tracking stay intact.
+func (b *bench) readLedgersForWindow(w *window) ([]offer, time.Time, error) {
 	type rec struct {
 		at     time.Time
 		probe  bool
@@ -1528,6 +1546,7 @@ func (b *bench) readLedgers() ([]offer, time.Time, error) {
 		ack    time.Time
 	}
 	recs := map[[2]uint64]*rec{}
+	capturedThrough := map[int]uint64{}
 	var offers []offer
 	var lastResp time.Time
 	for _, path := range b.ledgers {
@@ -1545,6 +1564,18 @@ func (b *bench) readLedgers() ([]offer, time.Time, error) {
 			}
 			switch l.K {
 			case "seal":
+				// Valid generator allocations increase independently per source.
+				// Check every batch, including discarded warmup batches: otherwise
+				// a repeated identity outside the window could silently change the
+				// old reader's last-seal-wins interpretation of a selected offer.
+				if l.P < 0 || l.P >= producers || l.N <= 0 || l.Q == 0 || uint64(l.N-1) > math.MaxUint64-l.Q || l.Q <= capturedThrough[l.P] {
+					f.Close()
+					return nil, lastResp, fmt.Errorf("%s: invalid or repeated sensor allocation source%d sequence%d count%d", path, l.P, l.Q, l.N)
+				}
+				capturedThrough[l.P] = l.Q + uint64(l.N-1)
+				if w != nil && (time.Unix(0, l.O).Before(w.Start) || !time.Unix(0, l.O).Before(w.End)) {
+					continue
+				}
 				for i := 0; i < l.N; i++ {
 					q := l.Q + uint64(i)
 					recs[[2]uint64{uint64(l.P), q}] = &rec{at: time.Unix(0, l.O), probe: q == l.Probe, failed: l.E != ""}
@@ -1745,7 +1776,34 @@ func (b *bench) noteRequest(d contract.ObservationEventData, c completion) {
 // else its open one). Nothing is looked up in the catalog, where
 // retention may have expired the request's transaction since.
 func (b *bench) completions(offers []offer) []completion {
-	out := append(append([]completion(nil), b.sensor...), b.escalated...)
+	return b.completionsForWindow(offers, nil)
+}
+
+// Keep every arrival by journal watermark, including captures before T0, and
+// every older completion of an in-window offered identity (reuse/duplicates).
+// This avoids rebuilding a second index of all warmup completions during post.
+func (b *bench) completionsForWindow(offers []offer, w *window) []completion {
+	type identity struct{ kind, key string }
+	needed := map[identity]bool{}
+	if w != nil {
+		for _, o := range offers {
+			if !o.At.Before(w.Start) && o.At.Before(w.End) {
+				needed[identity{o.Kind, o.Key}] = true
+			}
+		}
+	}
+	out := make([]completion, 0, len(offers))
+	add := func(c completion) {
+		if w == nil || c.Seq > w.StartSeq && c.Seq <= w.DrainSeq || needed[identity{c.Kind, c.Key}] {
+			out = append(out, c)
+		}
+	}
+	for _, c := range b.sensor {
+		add(c)
+	}
+	for _, c := range b.escalated {
+		add(c)
+	}
 	for _, o := range offers {
 		if o.Kind != kindHTTP || o.Key == "" {
 			continue
@@ -1762,7 +1820,7 @@ func (b *bench) completions(offers []offer) []completion {
 				b.httpByReq[o.Key] = c
 			}
 		}
-		out = append(out, c)
+		add(c)
 	}
 	return out
 }
