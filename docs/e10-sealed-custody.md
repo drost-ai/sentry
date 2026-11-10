@@ -138,6 +138,38 @@ modes, and preserves payload references and source/consumer floors. Offline
 migration stops only the owned platform when needed and refuses surviving old
 runtime sessions. Old binaries never restart after an irreversible schema change.
 
+## Stored-mode compatibility and conflict matrix
+
+These are implementation contracts. Capacity and the final epic verdict remain
+separate gates in the qualification record.
+
+| Situation | Authoritative state and required behavior |
+| --- | --- |
+| Imported legacy group before the signed boundary | Keep required per-record custody; a missing required row is an integrity error |
+| New legacy group after the boundary | Require its signed identity; removing its mode marker cannot make it old legacy |
+| New sealed admission | Persist mode/class/admission identity and exact ordinal with the existing record; no ordinary native custody/pending rows |
+| Open or not-yet-certified sealed group | Pending age remains the original admission observation; closure/seal is not an archive proof |
+| Claim reservation | Check current lease/history, immutable root and exact disjoint cell ownership; commit segment/work with the reservation |
+| Object uploaded but publication not committed | Never resolve it as committed; reconcile the exact object/manifest under current ownership |
+| Published native coverage | Resolve commitment only with authenticated coverage and matching exact member/object proof |
+| Explicit ordinary override | It wins; malformed state is an error, never a pending default |
+| Materialized protected member | Transfer effective history/references before excluding its bit; independent owners remain independent |
+| Last owner released after extraction | Ordinary cleanup owns that member's expiry; native derived credit still excludes it |
+| Raw hold becomes metadata-only | Commit authorized ordinary raw-expiry preparation before the next sealed-base check and derived retirement |
+| New admission disabled | Existing stored modes remain readable and retain their own semantics |
+| Current history changes after restore | Reject old uncommitted preparations; retained committed proofs keep their authenticated admission origin |
+| Raw or derived retirement | Recheck current policy, protection, consumer/source floors and exact current coverage; counts alone grant no authority |
+| Proof collection | Keep every live native/ordinary/claim/backup dependency; physical collection remains recoverable and ownership-fenced |
+| Old executable against upgraded format | Refuse before serving or acquiring a new catalog ownership generation |
+
+The actual writer lease/history, native slot/generation and coverage/exception
+versions are the conflict points. Read-side discovery, including namespace
+filtering and queue-page batching, supplies candidates only. It cannot replace
+those transactional publication or retirement checks. The bounded models and
+Go/PostgreSQL tests are mapped in the source checkout's
+`formal/sealed-custody/runtime-mapping.json`; their stated assumptions and limits
+are part of the contract, not a whole-program proof claim.
+
 ## Verification and acceptance
 
 SCG-03 maps executable reference/refinement models and decisive broken controls
