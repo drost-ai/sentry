@@ -993,6 +993,7 @@ func (b *bench) run(cs caseSpec) {
 			return nil
 		})
 		res["mature_seed_timeline"] = seedTimeline
+		ph["seed_end"] = time.Now()
 		if guard != "" {
 			abort("mature seed: " + guard)
 		}
