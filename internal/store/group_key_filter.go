@@ -232,6 +232,17 @@ func keyFilterContains(bitmap []byte, positions [4]uint64) bool {
 	return true
 }
 
+func groupKeyFilterBytes(count uint64) int {
+	size := 256
+	// Four hashes and at least64bits/member before the existing size cap.
+	// This halves the aged working set without raising the64MiB cache budget.
+	// Positive matches still require exact backend lookup; no authority changes.
+	for size < keyFilterMaxBytes && uint64(size) < min(count, 1000000)*8 {
+		size *= 2
+	}
+	return size
+}
+
 type PreparedGroupKeyFilter struct {
 	logical string
 	state   catalog.GroupState
@@ -266,13 +277,10 @@ func (s *Store) PrepareGroupKeyFilter(ctx context.Context, logical string) (*Pre
 		if err != nil || !found || state.Retired {
 			return err
 		}
+		size := groupKeyFilterBytes(g.Count)
 		var old groupKeyHead
-		if json.Unmarshal(state.KeyFilterHead, &old) == nil && old.valid(tx, state) {
+		if json.Unmarshal(state.KeyFilterHead, &old) == nil && old.valid(tx, state) && old.Bytes == size {
 			return nil
-		}
-		size := 256
-		for size < keyFilterMaxBytes && uint64(size) < min(g.Count, 1000000)*16 {
-			size *= 2
 		}
 		p := &PreparedGroupKeyFilter{logical: logical, state: state, bitmap: make([]byte, size)}
 		p.head = groupKeyHead{Format: 3, Catalog: s.catalogID, History: tx.ArchivePlacementHistory(), Group: state.ID, Slot: state.Slot, Generation: state.Generation, Revision: state.KeyRevision, Bytes: size}
