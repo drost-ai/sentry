@@ -334,15 +334,14 @@ func scanArchive(name string, data []byte, depth int) ([]finding, int, error) {
 	if depth > 3 {
 		return nil, 0, errors.New("archives nested too deeply")
 	}
-	var r io.Reader = bytes.NewReader(data)
 	if len(data) > 2 && data[0] == 0x1f && data[1] == 0x8b {
-		zr, err := gzip.NewReader(r)
+		expanded, err := expandGzip(data)
 		if err != nil {
 			return nil, 0, err
 		}
-		r = zr
+		data = expanded
 	}
-	tr := tar.NewReader(r)
+	tr := tar.NewReader(bytes.NewReader(data))
 	var out []finding
 	n := 0
 	for {
@@ -364,7 +363,17 @@ func scanArchive(name string, data []byte, depth int) ([]finding, int, error) {
 		}
 		n++
 		out = append(out, contentFindings("release", member, body)...)
-		if isTar(body) {
+		// Profiles and compressed logs are gzip streams too. Inspect their
+		// expanded content, but only hand actual archives to the tar reader.
+		// A corrupt gzip stream or a named archive still fails the scan.
+		if len(body) > 2 && body[0] == 0x1f && body[1] == 0x8b {
+			body, err = expandGzip(body)
+			if err != nil {
+				return nil, 0, fmt.Errorf("%s: %w", member, err)
+			}
+			out = append(out, contentFindings("release", member+"!gzip", body)...)
+		}
+		if isTar(body) || strings.HasSuffix(h.Name, ".tar") || strings.HasSuffix(h.Name, ".tar.gz") || strings.HasSuffix(h.Name, ".tgz") {
 			f, m, err := scanArchive(member, body, depth+1)
 			if err != nil {
 				return nil, 0, err
@@ -373,6 +382,19 @@ func scanArchive(name string, data []byte, depth int) ([]finding, int, error) {
 			n += m
 		}
 	}
+}
+
+func expandGzip(data []byte) ([]byte, error) {
+	zr, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	body, err := io.ReadAll(zr) // read through EOF to verify the gzip checksum
+	closeErr := zr.Close()
+	if err != nil {
+		return nil, err
+	}
+	return body, closeErr
 }
 
 // isExecutable reports an ELF, Mach-O or PE file: build outputs are never
@@ -393,11 +415,8 @@ func isExecutable(b []byte) bool {
 	return false
 }
 
-// isTar reports whether b starts like a (possibly gzip-compressed) tar
-// stream, as image layers do.
+// isTar reports whether b starts like an uncompressed tar stream.
+// gzip members must be expanded first: gzip does not imply tar.
 func isTar(b []byte) bool {
-	if len(b) > 2 && b[0] == 0x1f && b[1] == 0x8b {
-		return true
-	}
 	return len(b) > 262 && string(b[257:262]) == "ustar"
 }

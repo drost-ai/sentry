@@ -30,6 +30,63 @@ func tarOf(t *testing.T, files map[string][]byte, compress bool) []byte {
 	return buf.Bytes()
 }
 
+func gzipOf(t *testing.T, body []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	w := gzip.NewWriter(&buf)
+	if _, err := w.Write(body); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// A release can contain gzip profiles and logs alongside gzip OCI layers.
+// Accepting those files must not hide secrets in their expanded contents.
+func TestCompressedNonArchiveMembersAreScanned(t *testing.T) {
+	token := "sst_adm_" + strings.Repeat("A", 43)
+	archive := tarOf(t, map[string][]byte{
+		"docs/cpu.pprof":  gzipOf(t, []byte{0x0a, 0x03, 0x08, 0x01}),
+		"docs/run.txt.gz": gzipOf(t, []byte("authorization="+token)),
+	}, true)
+	found, n, err := scanArchive("cli.tar.gz", archive, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Fatalf("scanned %d members, want 2", n)
+	}
+	for _, f := range found {
+		if f.Kind == "Sentry bearer token" && strings.Contains(f.Path, "run.txt.gz!gzip") {
+			return
+		}
+	}
+	t.Fatalf("compressed secret not found: %+v", found)
+}
+
+func TestCompressedMemberCorruptionAndMalformedArchiveFailClosed(t *testing.T) {
+	corrupt := gzipOf(t, []byte("log content"))
+	corrupt[len(corrupt)-8] ^= 1 // gzip checksum, after a valid compressed payload
+	for name, body := range map[string][]byte{
+		"log.txt.gz":   corrupt,
+		"layer.tar.gz": gzipOf(t, []byte("this is not a tar archive")),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, _, err := scanArchive("runtime.oci.tar", tarOf(t, map[string][]byte{name: body}, false), 0)
+			if err == nil {
+				t.Fatal("corrupt compressed member or named archive was accepted")
+			}
+		})
+	}
+	outer := tarOf(t, map[string][]byte{"docs/ok.txt": []byte("ok")}, true)
+	outer[len(outer)-8] ^= 1
+	if _, _, err := scanArchive("cli.tar.gz", outer, 0); err == nil {
+		t.Fatal("outer archive with a corrupt gzip checksum was accepted")
+	}
+}
+
 // Positive controls: each excluded kind is found, also inside an image
 // layer nested in an image archive.
 func TestExcludedContentIsFound(t *testing.T) {
