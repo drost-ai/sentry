@@ -285,7 +285,9 @@ func (s *Store) CommitSensorRecords(b ProducerBinding, recs []*contract.SensorRe
 	}
 	results := make([]CommitResult, len(recs))
 	err = s.UpdateGroupedLane(catalog.LaneIngest, func(tx *Tx) error {
+		previousNativeBatch := tx.nativeSensorAdmissionBatch
 		tx.nativeSensorAdmissionBatch = s.groupRetention != nil && s.groupRetention.CustodyMode == SealedGroupCustodyV1
+		defer func() { tx.nativeSensorAdmissionBatch = previousNativeBatch }()
 		ids := make([]string, 0, len(recs))
 		for i := range recs {
 			if preps[i].err == nil {
