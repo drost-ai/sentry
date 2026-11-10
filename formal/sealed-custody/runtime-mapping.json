@@ -3,7 +3,9 @@
   "source_base": "e5d63b5 plus bounded seal batching and verification fixtures",
   "models": {
     "original": "model.py: 3900 retained states summed across capped/truncated graphs;44716 transitions;14 decisive broken controls",
-    "timed_two_group": "timed_groups.py: finite abstraction fully explored2136states/6438transitions;4decisive controls; two groups, finite clocks/policy/history/worker changes"
+    "timed_two_group": "timed_groups.py: finite abstraction fully explored2136states/6438transitions;4decisive controls; two groups, finite clocks/policy/history/worker changes",
+    "exception_cleanup": "exception_cleanup.py: finite one-member/two-owner graph fully explored656states/5574transitions;5decisive broken controls; atomic transactions and authenticcompletecopies assumed",
+    "derived_accounting": "exception_derived_accounting.py: separate extension fully explored656states/5574transitions;2decisive counting controls; derivedtime abstracted, noSQL/source/livenessproof"
   },
   "mappings": [
     {
@@ -221,6 +223,23 @@
         "TestExtractedNativeMetadataSurvivesBothCleanupWorkersAndOwnerRelease"
       ],
       "assumptions_and_limits": "Finite656states/5574transitions, five decisive negative controls, assuming atomic SQL transactions and authenticated complete detached copies. Owner mutations occur between preparation snapshot and commit; post-copy authorization is covered by runtime regressions, not this model. Late metadata-only extraction after native raw retirement is absent; derived timing abstracted. Not a whole-program/SQL/cryptographic/liveness/capacity proof."
+    },
+    {
+      "transition": "exact native and ordinary derived expiry after materialization",
+      "boundary": "Native credit uses authenticated Count-Excluded, independent of active owner count; bounded verified metadata preparation commits before revalidated native-derived retirement; ordinary detached copies receive their own exactly-once credit.",
+      "source": [
+        "formal/sealed-custody/exception_derived_accounting.py",
+        "internal/store/group_retirement.go",
+        "internal/store/group_custody_retirement.go",
+        "internal/retention/metadata.go"
+      ],
+      "executable_tests": [
+        "TestNativeDerivedExpiryDoesNotRecountReleasedMaterializedMembers",
+        "TestNativeDerivedPreparationAfterRawOwnerReleaseKeepsMetadataAndProgresses",
+        "TestNativeMetadataExpiryRollsBackIfAuthorizeExtendsCurrentPeriod"
+      ],
+      "negative_control": "1915b4b corrects active-owner credit: real three-member case must credit native1+ordinary2 thenrepeat0.7735396 corrects same-transaction preparation rollback; late policy extension still refuses native retirement.",
+      "assumptions_and_limits": "Finite derived-accounting model abstracts actual deadlines and assumes atomic transactions/authentic detached copies. Runtime tests exercise real collection, owner release, settlement, bounded preparation and callback rollback on bbolt/PostgreSQL. This is traceability and bounded safety evidence, not fullSQL/crypto/backup/liveness/capacity proof."
     }
   ],
   "remaining_acceptance": [
