@@ -128,7 +128,9 @@ func TestLocalDeleteRetriesManifestRemovalAndDirectorySync(t *testing.T) {
 			if err := d.DeleteVersion(context.Background(), v.Key, v.VersionID); err != nil {
 				t.Fatal(err)
 			}
-			if phase == "sync" && syncs != 3 {
+			// The absent retry must finish the old version-directory barrier
+			// and the new parent barrier after removing that empty directory.
+			if phase == "sync" && syncs != 4 {
 				t.Fatal("already-absent retry skipped the durability barrier", syncs)
 			}
 			if _, err := os.Stat(base + ".meta"); !errors.Is(err, os.ErrNotExist) {

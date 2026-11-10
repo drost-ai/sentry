@@ -641,6 +641,26 @@ func (l *Local) syncDeletedDirectory(path string) error {
 	}
 	return durable.SyncDirs([]string{path})
 }
+
+// Called under the object-store lock after the exact version's files are gone.
+// Never recurse: another version or an incomplete file keeps its directory.
+func (l *Local) finishDeletedKeyDirectory(dir string) error {
+	if err := l.syncDeletedDirectory(dir); err != nil {
+		return err
+	}
+	if dir == filepath.Join(l.root, "objects") {
+		// Empty-key compatibility must never turn version cleanup into
+		// removal of the structural object namespace itself.
+		return nil
+	}
+	if err := l.removeDeletedPath(dir); errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, syscall.EEXIST) {
+		return nil
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return l.syncDeletedDirectory(filepath.Dir(dir))
+}
+
 func (l *Local) DeleteVersion(_ context.Context, key, versionID string) error {
 	if err := l.allow("delete", RoleDeleter); err != nil {
 		return err
@@ -658,7 +678,9 @@ func (l *Local) DeleteVersion(_ context.Context, key, versionID string) error {
 		// report the inconsistency instead of claiming successful erasure.
 		entries, err := os.ReadDir(dir)
 		if errors.Is(err, os.ErrNotExist) {
-			return nil
+			// An earlier attempt may have unlinked the last key directory but
+			// failed its parent barrier. An absent retry still owes that sync.
+			return l.syncDeletedDirectory(filepath.Dir(dir))
 		}
 		if err != nil {
 			return err
@@ -676,7 +698,7 @@ func (l *Local) DeleteVersion(_ context.Context, key, versionID string) error {
 		}
 		// The last attempt may have removed both files but failed its final
 		// directory sync. A retry must not acknowledge before that barrier.
-		return l.syncDeletedDirectory(dir)
+		return l.finishDeletedKeyDirectory(dir)
 	}
 	if err != nil {
 		return err
@@ -698,7 +720,7 @@ func (l *Local) DeleteVersion(_ context.Context, key, versionID string) error {
 	if err := l.removeDeletedPath(base + ".meta"); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return l.syncDeletedDirectory(dir)
+	return l.finishDeletedKeyDirectory(dir)
 }
 
 // Lock sets a retention lock on a version (tests of locked deletion).
