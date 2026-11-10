@@ -251,7 +251,10 @@ func (p *Profile) composeUpgradeDriver(imageID string) (upgradeDriver, error) {
 	return d, nil
 }
 func (p *Profile) prepareComposeUpgrade(out io.Writer) (string, error) {
-	d, err := p.composeUpgradeDriver("")
+	return p.prepareComposeUpgradeImage("", out)
+}
+func (p *Profile) prepareComposeUpgradeImage(imageID string, out io.Writer) (string, error) {
+	d, err := p.composeUpgradeDriver(imageID)
 	if err != nil {
 		return "", err
 	}
@@ -346,14 +349,14 @@ func (p *Profile) finishComposeUpgrade() error {
 	return u.save(p)
 }
 
-// Only content IDs appear in the execution manifest. A tag moved by another
-// build cannot select different code after admission. Other services are not
-// started through this manifest; platform/migration commands always use no-deps.
+// Only admitted content IDs appear in the runtime execution manifest. Services
+// sharing the platform image are pinned together; unrelated images are untouched.
+// Catalog commands always use no-deps and cannot start the other services.
 func (p *Profile) pinComposePlatform(imageID string) (string, error) {
 	if !strings.HasPrefix(imageID, "sha256:") || len(imageID) != 71 || !artifactDigestRE.MatchString(strings.TrimPrefix(imageID, "sha256:")) {
 		return "", errors.New("invalid pinned runtime image")
 	}
-	raw, err := os.ReadFile(composeFile(p))
+	raw, err := p.reviewedComposeManifest()
 	if err != nil {
 		return "", err
 	}
@@ -361,7 +364,14 @@ func (p *Profile) pinComposePlatform(imageID string) (string, error) {
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return "", err
 	}
-	for _, name := range []string{"platform", "catalog-migrate", "catalog-preflight"} {
+	shared := m.Services["platform"].Image
+	names := []string{"platform", "catalog-migrate", "catalog-preflight"}
+	for _, name := range []string{"fixture", "gateway"} {
+		if svc, ok := m.Services[name]; ok && svc.Image == shared {
+			names = append(names, name)
+		}
+	}
+	for _, name := range names {
 		svc, ok := m.Services[name]
 		if !ok && name == "catalog-preflight" {
 			continue

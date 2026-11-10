@@ -195,21 +195,20 @@ func composePostgresPrepare(p *Profile, out io.Writer) (string, error) {
 	}
 	// The migration runs from the project's own image: build it first
 	// (a customer installation runs the verified release image instead).
+	imageID := ""
 	if !p.customer() {
-		if err := composeRun(p, out, "build", "platform"); err != nil {
-			return "", err
-		}
-		owned, err := LoadOwned(p)
+		var err error
+		imageID, err = p.composeBuiltRuntime(out)
 		if err != nil {
-			return "", err
-		}
-		plan, err := BuildPlan(p)
-		if err != nil {
-			return "", err
-		}
-		if err := checkArtifacts(owned, plan); err != nil {
 			return "", err
 		}
 	}
-	return p.prepareComposeUpgrade(out)
+	pinned, err := p.prepareComposeUpgradeImage(imageID, out)
+	if err != nil {
+		return "", err
+	}
+	if !p.customer() {
+		return p.pinComposeRuntimeInputs(pinned)
+	}
+	return pinned, nil
 }

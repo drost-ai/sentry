@@ -561,19 +561,13 @@ func composeStart(p *Profile, out io.Writer, start time.Time) error {
 		if err := composeProjectRun(p.composeProject(), pinned, out, "up", "-d", "--no-deps", "platform"); err != nil {
 			return err
 		}
-		if err := composeRun(p, out, "up", "-d", "--no-deps", "--build", "fixture"); err != nil {
+		if err := composeProjectRun(p.composeProject(), pinned, out, "up", "-d", "--no-deps", "--no-build", "fixture"); err != nil {
 			return err
 		}
 	} else if err := composeRun(p, out, "up", "-d", "--build", "platform", "fixture"); err != nil {
 		return err
 	}
-	if err := reconcileProfile(p, out); err != nil {
-		return err
-	}
-	if err := p.finishComposeUpgrade(); err != nil {
-		return err
-	}
-	if err := composeRun(p, out, "up", "-d", "--no-deps", "gateway"); err != nil {
+	if err := p.reconcileAndStartComposeGateway(pinned, out, reconcileProfile); err != nil {
 		return err
 	}
 	hc := &http.Client{Timeout: time.Second, Transport: &http.Transport{Proxy: nil}}
@@ -598,6 +592,33 @@ func composeStart(p *Profile, out io.Writer, start time.Time) error {
 	}
 	fmt.Fprintf(out, "compose foundation running (%s elapsed)\n", time.Since(start).Round(time.Millisecond))
 	return nil
+}
+
+var runComposeGateway = func(p *Profile, manifest string, out io.Writer) error {
+	if p.composePostgres() {
+		return composeProjectRun(p.composeProject(), manifest, out, "up", "-d", "--no-deps", "--no-build", "gateway")
+	}
+	return composeRun(p, out, "up", "-d", "--no-deps", "gateway")
+}
+
+func (p *Profile) reconcileAndStartComposeGateway(pinned string, out io.Writer, reconcile func(*Profile, io.Writer) error) error {
+	if err := reconcile(p, out); err != nil {
+		return err
+	}
+	if err := p.finishComposeUpgrade(); err != nil {
+		return err
+	}
+	if p.composePostgres() && !p.customer() {
+		// Reconciliation may create or replace producer/executor credentials.
+		// Bind the gateway to those final files, preserving the platform's
+		// already-admitted image and input label.
+		var err error
+		pinned, err = p.pinComposeServiceInputs(pinned, "gateway")
+		if err != nil {
+			return err
+		}
+	}
+	return runComposeGateway(p, pinned, out)
 }
 
 // Compose returns whether the profile is compose mode (for the CLI).

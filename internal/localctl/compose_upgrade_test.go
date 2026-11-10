@@ -117,6 +117,7 @@ func TestComposeUpgradeStopUsesOnlyDurablyWitnessedID(t *testing.T) {
 
 func TestComposeCatalogExecutionKeepsAdmittedImageAfterTagMoves(t *testing.T) {
 	p := upgradeTestProfile(t)
+	p.Catalog.PostgreSQL.Compose = true
 	for _, dir := range []string{p.Layout().Config, p.Layout().postgresSecrets(), p.Layout().SecretsPlatform} {
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			t.Fatal(err)
@@ -132,8 +133,13 @@ func TestComposeCatalogExecutionKeepsAdmittedImageAfterTagMoves(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := r.Runtime.Image.ConfigDigest
-	m := composeManifest{Services: map[string]composeService{"platform": {Image: "moving-tag", Build: &composeBuild{Context: "not-admitted"}}, "catalog-migrate": {Image: "moving-tag"}}}
-	if err := os.WriteFile(composeFile(p), renderJSON(m), 0600); err != nil {
+	// Exercise the reviewed generated manifest. Unreviewed build directives
+	// are now refused before pinning, rather than normalized into execution.
+	generated, err := renderCustomerRuntime(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(composeFile(p), generated, 0600); err != nil {
 		t.Fatal(err)
 	}
 	original := upgradeDocker
@@ -190,6 +196,26 @@ func TestComposeCatalogExecutionKeepsAdmittedImageAfterTagMoves(t *testing.T) {
 	}
 	if _, err := p.composeUpgradeDriver(""); err == nil {
 		t.Fatal("tag drift from reviewed release admitted")
+	}
+	raw, err := os.ReadFile(composeFile(p))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var changed composeManifest
+	if err := json.Unmarshal(raw, &changed); err != nil {
+		t.Fatal(err)
+	}
+	svc := changed.Services["platform"]
+	svc.Command = []string{"/unreviewed-customer-program"}
+	changed.Services["platform"] = svc
+	if err := os.WriteFile(composeFile(p), renderJSON(changed), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Inspect(); !errors.Is(err, ErrArtifactDrift) {
+		t.Fatal("customer manifest drift executed after image admission", err)
+	}
+	if executed != 2 {
+		t.Fatal("unreviewed customer manifest reached Docker execution", executed)
 	}
 }
 
