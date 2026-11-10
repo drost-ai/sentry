@@ -5,6 +5,7 @@ package localctl
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -19,9 +20,18 @@ import (
 )
 
 func TestNativeUpgradeMigratesActualSchema27EvidenceAndIdentity(t *testing.T) {
-	bins, seed := os.Getenv("SENTRY_UPGRADE_BIN_DIR"), os.Getenv("SENTRY_UPGRADE_SEED27")
+	nativeUpgradeActualPredecessor(t, 27, 10)
+}
+
+func TestNativeUpgradeMigratesActualSchema28EvidenceAndIdentity(t *testing.T) {
+	nativeUpgradeActualPredecessor(t, 28, 11)
+}
+
+func nativeUpgradeActualPredecessor(t *testing.T, oldStore, oldSQL int) {
+	t.Helper()
+	bins, seed := os.Getenv("SENTRY_UPGRADE_BIN_DIR"), os.Getenv(fmt.Sprintf("SENTRY_UPGRADE_SEED%d", oldStore))
 	if bins == "" || seed == "" {
-		t.Skip("explicit current Linux artifacts and actual schema27 seeder required")
+		t.Skip("explicit current Linux artifacts and actual predecessor seeder required")
 	}
 	p, db := nativePredecessorProfile(t, bins)
 	t.Cleanup(func() {
@@ -45,7 +55,7 @@ func TestNativeUpgradeMigratesActualSchema27EvidenceAndIdentity(t *testing.T) {
 	if err := json.Unmarshal(raw, &before); err != nil {
 		t.Fatal(err)
 	}
-	if before.StoreVersion != 27 || before.CatalogVersion != 10 || before.CatalogID == "" || !contract.ValidEvidenceID(before.EvidenceID) {
+	if before.StoreVersion != oldStore || before.CatalogVersion != oldSQL || before.CatalogID == "" || !contract.ValidEvidenceID(before.EvidenceID) {
 		t.Fatal("fixture was not produced by actual predecessor", before)
 	}
 	plan, err := BuildPlan(p)
@@ -90,7 +100,7 @@ func TestNativeUpgradeMigratesActualSchema27EvidenceAndIdentity(t *testing.T) {
 	}
 	data, readErr := io.ReadAll(body)
 	closeErr := body.Close()
-	if readErr != nil || closeErr != nil || string(data) != "native-upgrade-schema27-evidence" {
+	if readErr != nil || closeErr != nil || string(data) != fmt.Sprintf("native-upgrade-schema%d-evidence", oldStore) {
 		st.Close()
 		t.Fatal("predecessor body changed", readErr, closeErr)
 	}
@@ -100,7 +110,7 @@ func TestNativeUpgradeMigratesActualSchema27EvidenceAndIdentity(t *testing.T) {
 	if err := Start(p, io.Discard); err != nil {
 		t.Fatal("restart after actual migration verification", err)
 	}
-	t.Logf("real schema27/SQL10 binary seeded encrypted HTTP evidence; native Apply migrated SQL%d, current Store%d retained identity/evidence/body and restarted", pgcat.SchemaVersion, store.SchemaVersion)
+	t.Logf("real schema%d/SQL%d binary seeded encrypted HTTP evidence; native Apply migrated SQL%d, current Store%d retained identity/evidence/body and restarted", oldStore, oldSQL, pgcat.SchemaVersion, store.SchemaVersion)
 }
 
 func nativePredecessorProfile(t *testing.T, bins string) (*Profile, *pgtest.Database) {
