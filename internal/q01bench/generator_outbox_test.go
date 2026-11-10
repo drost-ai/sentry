@@ -162,6 +162,9 @@ func (g *gen) captureDurable(p int, start time.Time, stop <-chan struct{}) {
 	last := start
 	for n := 0; ; n++ {
 		due := start.Add(time.Duration(n+1) * batchInterval)
+		if !withinOfferSpan(g.cfg, start, due) {
+			return
+		}
 		now, ready, err := awaitOffer(stop, due)
 		if err != nil {
 			g.fail(err)

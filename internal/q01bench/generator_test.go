@@ -30,6 +30,7 @@ const epoch = "q01benchepoch00000"
 // genConfig is what the generator process needs; the parent passes it in
 // the environment (SENTRY_Q01_GEN), never on a command line.
 type genConfig struct {
+	OfferSpanNS        int64                   `json:"offer_span_ns,omitempty"`
 	DeliveryPauseFiles []string                `json:"delivery_pause_files,omitempty"`
 	Outboxes           []generatorOutboxConfig `json:"outboxes,omitempty"`
 	PlatformURL        string                  `json:"platform_url"`
@@ -52,6 +53,7 @@ type genConfig struct {
 
 // genStats is the generator's running count, printed once a second.
 type genStats struct {
+	ScheduleStartedUnixNS int64      `json:"schedule_started_unix_ns,omitempty"`
 	DeliveryResumeThrough []uint64   `json:"delivery_resume_through,omitempty"`
 	DeliveryResumedUnixNS []int64    `json:"delivery_resumed_unix_ns,omitempty"`
 	PauseObservedAt       *time.Time `json:"pause_observed_at,omitempty"`
@@ -80,6 +82,7 @@ type genStats struct {
 // sequences the platform did not commit; an HTTP request ("h") names its
 // send and response times, status and the gateway's request ID.
 type ledgerLine struct {
+	OfferSpanNS   int64    `json:"offer_span_ns,omitempty"`
 	RequestBytes  int64    `json:"request_bytes,omitempty"`
 	ResponseBytes int64    `json:"response_bytes,omitempty"`
 	Due           int64    `json:"due,omitempty"`
@@ -134,6 +137,7 @@ func (l *ledger) close() error {
 // what is queued, at most contract.MaxSensorBatchRecords per batch, as an
 // agent does; HTTP requests go through the gateway at their own rate.
 type gen struct {
+	scheduleStartedUnixNS atomic.Int64
 	captureMu             [producers]sync.Mutex
 	deliveryResumeThrough [producers]atomic.Uint64
 	deliveryResumedUnixNS [producers]atomic.Int64
@@ -168,6 +172,9 @@ func (g *gen) stats() genStats {
 	beforeResume := [producers]int64{g.deliveryResumedUnixNS[0].Load(), g.deliveryResumedUnixNS[1].Load()}
 	s := genStats{Terminal: []uint64{g.terminal[0].Load(), g.terminal[1].Load()}, Settled: []uint64{g.settled[0].Load(), g.settled[1].Load()}, HistoryRetries: g.historyRetries.Load(), HistoryBroken: g.historyBroken.Load(), Sent: g.sent.Load(), HTTP: g.httpSent.Load(), HTTPErrors: g.httpErrs.Load(), Failed: g.failed.Load(),
 		Backlog: []int64{g.backlog[0].Load(), g.backlog[1].Load()}, Seq: []uint64{g.seq[0].Load(), g.seq[1].Load()}, Fatal: g.fatalMessage(), OutboxBytes: []int64{g.spoolBytes[0].Load(), g.spoolBytes[1].Load()}, PendingRecords: []int64{g.pendingRecords[0].Load(), g.pendingRecords[1].Load()}, DeliveryRetries: g.deliveryRetries.Load()}
+	if g.cfg.OfferSpanNS > 0 {
+		s.ScheduleStartedUnixNS = g.scheduleStartedUnixNS.Load()
+	}
 	if len(g.cfg.DeliveryPauseFiles) > 0 {
 		s.DeliveryPaused = []bool{beforePause[0] && g.deliveryPaused[0].Load(), beforePause[1] && g.deliveryPaused[1].Load()}
 		now := time.Now().UTC()
@@ -290,7 +297,10 @@ func TestQ01Generator(t *testing.T) {
 func (g *gen) run(stop <-chan struct{}) <-chan struct{} {
 	var wg sync.WaitGroup
 	scheduleStart := time.Now()
-	g.led.add(ledgerLine{K: "schedule", O: scheduleStart.UnixNano(), N: g.cfg.Load.SensorPerSecond, S: g.cfg.Load.HTTPPerSecond})
+	if g.cfg.OfferSpanNS > 0 {
+		g.scheduleStartedUnixNS.Store(scheduleStart.UnixNano())
+	}
+	g.led.add(ledgerLine{K: "schedule", O: scheduleStart.UnixNano(), N: g.cfg.Load.SensorPerSecond, S: g.cfg.Load.HTTPPerSecond, OfferSpanNS: g.cfg.OfferSpanNS})
 	g.halt = make(chan struct{})
 	if g.fatalMessage() != "" {
 		g.haltOnce.Do(func() { close(g.halt) })
@@ -369,6 +379,9 @@ func (g *gen) run(stop <-chan struct{}) <-chan struct{} {
 			defer inflight.Wait()
 			for i := 0; ; i++ {
 				due := scheduleStart.Add(time.Duration(i+1) * time.Second / time.Duration(rate))
+				if !withinOfferSpan(g.cfg, scheduleStart, due) {
+					return
+				}
 				_, ready, err := awaitOffer(stop, due)
 				if err != nil {
 					g.fail(err)

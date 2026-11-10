@@ -468,6 +468,10 @@ func (b *bench) transitionRetention(enabled bool) error {
 // TestQ01Generator) writing its ledger in dir; its configuration, tokens
 // included, goes in its environment.
 func (b *bench) startLoad(dir string, cs caseSpec) {
+	b.startLoadWithLoad(dir, cs, nil)
+}
+
+func (b *bench) startLoadWithLoad(dir string, cs caseSpec, override *load) {
 	b.loadMu.Lock()
 	defer b.loadMu.Unlock()
 	if b.proc != nil {
@@ -476,6 +480,13 @@ func (b *bench) startLoad(dir string, cs caseSpec) {
 	c := b.gcfg
 	c.DrainSeconds = int(b.cfg.Phases.Drain / time.Second)
 	c.Load = b.cfg.Load
+	if override != nil {
+		if b.cfg.FaultProfile != "finite-overload-v1" || cs.Burst != 0 {
+			b.t.Fatal("load override requires finite-overload-v1")
+		}
+		c.Load = *override
+		c.OfferSpanNS = int64(30 * time.Second)
+	}
 	c.Ledger = filepath.Join(dir, fmt.Sprintf("ledger-%d.jsonl", len(b.ledgers)+1))
 	if b.cfg.FaultProfile == "producer-stall-v1" {
 		c.DeliveryPauseFiles = []string{filepath.Join(dir, "producer-0.delivery-paused"), ""}
@@ -1120,7 +1131,42 @@ func (b *bench) run(cs caseSpec) {
 	end := s0.At.Add(b.cfg.Phases.Measure)
 	guard := ""
 	var nextGuard time.Time
-	for time.Now().Before(end) {
+	if b.cfg.FaultProfile == "finite-overload-v1" {
+		result := map[string]any{}
+		res["finite_overload"] = result
+		observe := func() error {
+			now := time.Now()
+			if !now.Before(end) {
+				return fmt.Errorf("finite overload exceeded fault window")
+			}
+			if !now.Before(nextGuard) {
+				if reason := b.guard(); reason != "" {
+					return fmt.Errorf("%s", reason)
+				}
+				nextGuard = now.Add(5 * time.Second)
+			}
+			if err := b.streamAccounting(); err != nil {
+				return err
+			}
+			if b.cfg.BucketAudit && !now.Before(nextBucketAudit) {
+				bucketAuditSamples = append(bucketAuditSamples, map[string]any{"at": now, "cumulative": writerdiag.TakeBucketAudit()})
+				nextBucketAudit = now.Add(time.Minute)
+			}
+			if b.cfg.Timeline > 0 && !now.Before(nextMaintenance) {
+				point, err := b.maintenancePoint()
+				if err != nil {
+					return err
+				}
+				maintenance = append(maintenance, point)
+				nextMaintenance = point.At.Add(b.cfg.Timeline)
+			}
+			return nil
+		}
+		if err := b.runFiniteOverload(dir, cs, observe, result); err != nil {
+			guard = "finite overload: " + err.Error()
+		}
+	}
+	for guard == "" && time.Now().Before(end) {
 		if stall != nil {
 			if err := stall.advance(time.Now(), s0.At, b.stats()); err != nil {
 				guard = "producer stall qualification: " + err.Error()
@@ -1335,6 +1381,19 @@ func (b *bench) run(cs caseSpec) {
 	}
 	httpOut, ledger := classifyHTTP(offers, b.httpEv, w, held, expired, gapDelta(gaps0, gaps1), unmatchedLimit)
 	acc["http_outcomes"] = httpOut
+	if b.cfg.FaultProfile == "finite-overload-v1" {
+		for kind, tl := range tallies {
+			if tl.Missing != 0 || tl.Failed != 0 || tl.FailedButRecorded != 0 || tl.Duplicates != 0 || tl.Reused != 0 {
+				t.Errorf("finite overload incomplete %s accounting: %+v", kind, tl)
+			}
+		}
+		if !acc["durable_acknowledgment"].(map[string]any)["complete"].(bool) || dups != 0 {
+			t.Error("finite overload incomplete consumed-receipt accounting")
+		}
+		if httpOut.Answered != httpOut.Offered || httpOut.FinalOnTime+httpOut.FinalInDrain != httpOut.Offered || httpOut.FinalNotComplete != 0 || httpOut.PendingAtDeadline != 0 || httpOut.Missing != 0 || httpOut.Unexplained != 0 || httpOut.ForwardedGapRequests != 0 || httpOut.RejectedGapRequests != 0 || httpOut.UnknownGapRequests != 0 {
+			t.Error("finite overload incomplete HTTP dispositions")
+		}
+	}
 	if len(ledger) > 0 {
 		write(t, filepath.Join(dir, "unmatched.json"), map[string]any{"window": w, "outcomes": httpOut, "limit_per_class": unmatchedLimit, "requests": ledger})
 	}
@@ -1513,7 +1572,7 @@ func (b *bench) run(cs caseSpec) {
 			}
 		}
 	}
-	if cs.Load && b.cfg.OperatorProfile == "reference-v1" {
+	if cs.Load && b.cfg.OperatorProfile == "reference-v1" && b.cfg.FaultProfile != "finite-overload-v1" {
 		planned := w
 		planned.End = w.Start.Add(b.cfg.Phases.Measure)
 		schedule, err := assessOfferedSchedule(b.ledgers, b.cfg.Load, planned)
