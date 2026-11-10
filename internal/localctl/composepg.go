@@ -149,6 +149,24 @@ EOSQL
   echo "created role $1"
 fi`
 
+// The pinned image first runs a temporary socket-only server while PID 1
+// remains its entrypoint shell. pg_isready alone admits that server just
+// before it shuts down. Wait for the entrypoint's final exec into postgres.
+// With Docker init enabled, its first child is that same main process;
+// adopted temporary-server children must not make it ready early.
+const composePostgresReady = `set -eu
+case "$(cat /proc/1/comm)" in
+  postgres) ;;
+  docker-init|tini)
+    set -- $(cat /proc/1/task/1/children)
+    test "$#" -gt 0
+    case "$1" in ''|*[!0-9]*) exit 1;; esac
+    test "$(cat /proc/"$1"/comm)" = postgres
+    ;;
+  *) exit 1;;
+esac
+exec pg_isready -h /var/run/postgresql -U sentry_owner -d sentry`
+
 // composePostgresStart starts the database, waits until it accepts the
 // owner, ensures the runtime role and migrates the schema (idempotent)
 // before the platform starts.
@@ -162,7 +180,7 @@ func composePostgresPrepare(p *Profile, out io.Writer) (string, error) {
 	deadline := time.Now().Add(2 * time.Minute)
 	for {
 		cmd := exec.Command("docker", "compose", "--project-name", p.composeProject(), "-f", composeFile(p), "--env-file", os.DevNull,
-			"exec", "-T", "postgres", "pg_isready", "-h", "/var/run/postgresql", "-U", composePGOwner, "-d", composePGDatabase)
+			"exec", "-T", "postgres", "sh", "-c", composePostgresReady)
 		cmd.Env = composeEnviron(os.Environ())
 		if cmd.Run() == nil {
 			break
