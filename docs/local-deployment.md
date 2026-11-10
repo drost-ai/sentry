@@ -144,6 +144,24 @@ through secret references:
   passwords and no published port. See
   [custody operations](custody-operations.md#profiles).
 
+## Engineering Compose PostgreSQL startup
+
+`local start` waits for PostgreSQL's final server, after its temporary bootstrap
+server has stopped, and keeps the catalog on its private Unix socket.
+
+A reviewed source build is captured through a unique local image reference.
+The installation retains an authenticated build receipt under
+`STATE_DIR/upgrade-artifacts/`, bound to its Dockerfile, allowlisted context and
+immutable image ID. Unchanged source reuses that image; configuration or
+credential changes independently restart the affected service. Gateway
+credentials are reconciled before its execution-input label is finalized.
+
+A missing or conflicting retained image reference refuses startup rather than
+selecting another tag. Restore the retained artifact before retrying. An older
+engineering installation without build provenance must be stopped through
+`drostctl local stop` before its first retained build. The catalog's existing
+schema floor, candidate, history and ownership checks remain in force.
+
 ## Credentials and roles
 
 `apply` generates the admin token out of band; the platform only receives its
