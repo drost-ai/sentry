@@ -46,7 +46,7 @@ func (t *Tx) RecoverNativePendingClaims(authorize func(*Tx) error) (segments []s
 		if !info.SealedCustody() {
 			continue
 		}
-		if info.DerivedRetiredAt != nil || info.RawRetiredAt != nil {
+		if info.DerivedRetiredAt != nil {
 			// Work queues are rebuildable accelerators, not authority. A backup
 			// may retain an obsolete hint even though retirement is durable.
 			mutated = true
@@ -88,6 +88,10 @@ func (t *Tx) RecoverNativePendingClaims(authorize func(*Tx) error) (segments []s
 				if a.CommittedAt != nil || a.Cancelled || a.History == history {
 					continue
 				}
+				if *state.UnfinishedAssignments == 0 {
+					return nil, ErrIntegrity
+				}
+				state.setUnfinishedAssignments(*state.UnfinishedAssignments - 1)
 				for i := range cell.Unclaimed {
 					cell.Unclaimed[i] |= a.Active[i]
 				}
@@ -127,8 +131,17 @@ func (t *Tx) RecoverNativePendingClaims(authorize func(*Tx) error) (segments []s
 				t.fail(err)
 				return nil, err
 			}
+			if err := t.ScheduleEvidenceGroup(info.ID, t.s.clock()); err != nil {
+				return nil, err
+			}
 		}
 		mutated = true
+		if info.RawRetiredAt != nil {
+			if err := t.clearNativeCustodyWork(&info); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		if state.NextCell < len(h.PageDigests) {
 			if err := t.PutRaw(nativeCustodyReadyQueue, info.ID, []byte("1")); err != nil {
 				return nil, err

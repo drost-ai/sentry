@@ -49,6 +49,7 @@ func CompactDeletedSegment(tx *store.Tx, id string, at time.Time) error {
 	seg.LegacyMembers = nil
 	seg.NativeMembers = 0
 	seg.MemberMAC = ""
+	seg.NativeOrphan = nil
 	return tx.Put(bucketSegments, id, seg)
 }
 

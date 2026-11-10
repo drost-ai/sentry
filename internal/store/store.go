@@ -94,7 +94,9 @@ const (
 // Schema23 fences writers that do not maintain native allocation accounting.
 // Schema24 fences writers that do not track native record-key membership.
 // Schema26 fences pending range writers; Schema25 fences custody-key membership mutations.
-const SchemaVersion = 28
+// Schema29 retains authenticated unfinished native assignments even when every
+// member has materialized, preventing old writers from collecting their proof.
+const SchemaVersion = 29
 
 // Options configure Open.
 type Options struct {
@@ -499,11 +501,13 @@ func (s *Store) initMeta() error {
 			s.recovery.UpgradedFrom = 24
 		case string(v) == "27":
 			s.recovery.UpgradedFrom = 27
+		case string(v) == "28":
+			s.recovery.UpgradedFrom = 28
 		case string(v) == fmt.Sprint(SchemaVersion):
 		default:
 			return fmt.Errorf("unsupported catalog schema version %s", v)
 		}
-		if err := tx.initGroupIdentityBoundary(string(oldSchema) == fmt.Sprint(SchemaVersion)); err != nil {
+		if err := tx.initGroupIdentityBoundary(string(oldSchema) == "28" || string(oldSchema) == fmt.Sprint(SchemaVersion)); err != nil {
 			return err
 		}
 		if err := tx.PutRaw(bucketMeta, "schema_version", []byte(fmt.Sprint(SchemaVersion))); err != nil {

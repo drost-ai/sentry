@@ -49,14 +49,16 @@ func (b custodyBits) without(other custodyBits) (out custodyBits) {
 }
 
 type groupCoverageState struct {
-	Allocated    [7]uint64 `json:"allocated_cells"`
-	Root         string    `json:"root"`
-	Version      uint64    `json:"version"`
-	CellsCreated int       `json:"cells_created"`
-	NextCell     int       `json:"next_cell"`
-	Committed    uint64    `json:"committed"`
-	Excluded     uint64    `json:"excluded"`
-	MAC          string    `json:"mac"`
+	UnfinishedAssignments *uint64 `json:"unfinished_assignments,omitempty"`
+	legacyAssignments     bool
+	Allocated             [7]uint64 `json:"allocated_cells"`
+	Root                  string    `json:"root"`
+	Version               uint64    `json:"version"`
+	CellsCreated          int       `json:"cells_created"`
+	NextCell              int       `json:"next_cell"`
+	Committed             uint64    `json:"committed"`
+	Excluded              uint64    `json:"excluded"`
+	MAC                   string    `json:"mac"`
 }
 type coverageAssignment struct {
 	Cancelled       bool        `json:"cancelled,omitempty"`
@@ -111,6 +113,7 @@ func (t *Tx) putCoverageValue(group, key string, value any) error {
 }
 func (t *Tx) initializeCustodyCoverage(h GroupCustodySeal) error {
 	v := groupCoverageState{Root: h.MAC, Version: 1}
+	v.setUnfinishedAssignments(0)
 	v.MAC = t.s.coverageStateMAC(v)
 	if err := t.putCoverageValue(h.Group, coverageStateKey(h.Group), v); err != nil {
 		return err
@@ -135,7 +138,54 @@ func (t *Tx) custodyCoverage(h *GroupCustodySeal) (groupCoverageState, error) {
 			return v, ErrIntegrity
 		}
 	}
+	if v.UnfinishedAssignments == nil {
+		// Old signed states genuinely omitted this field. Missing current
+		// state is never permission: reconstruct from authenticated cells.
+		n, err := t.countUnfinishedAssignments(h, v)
+		if err != nil {
+			return v, err
+		}
+		v.setUnfinishedAssignments(n)
+		v.legacyAssignments = true
+		// Keep the original stored MAC as the snapshot/CAS identity. Only a
+		// later actual state mutation signs and persists the new field.
+	}
 	return v, nil
+}
+
+// Offline validation and authentic legacy conversion use exact assignments;
+// normal current-format retirement reads only the authenticated aggregate.
+func (t *Tx) countUnfinishedAssignments(h *GroupCustodySeal, v groupCoverageState) (uint64, error) {
+	if len(h.PageDigests) > len(v.Allocated)*64 {
+		return 0, ErrIntegrity
+	}
+	var n uint64
+	for index := 0; index < len(h.PageDigests); index++ {
+		if v.Allocated[index/64]&(1<<uint(index%64)) == 0 {
+			continue
+		}
+		cell, found, err := t.custodyCoverageCell(h, v, index)
+		if err != nil {
+			return 0, err
+		}
+		if !found {
+			return 0, ErrIntegrity
+		}
+		for _, assignment := range cell.Assignments {
+			if !assignment.Cancelled && assignment.CommittedAt == nil {
+				if n == math.MaxUint64 {
+					return 0, ErrIntegrity
+				}
+				n++
+			}
+		}
+	}
+	return n, nil
+}
+
+func (v *groupCoverageState) setUnfinishedAssignments(n uint64) {
+	// Never mutate a pointer shared with a prepared/captured state copy.
+	v.UnfinishedAssignments = &n
 }
 func (t *Tx) custodyCoverageCell(h *GroupCustodySeal, v groupCoverageState, index int) (groupCoverageCell, bool, error) {
 	var cell groupCoverageCell
@@ -255,6 +305,13 @@ func (s *Store) PrepareCustodyClaim(ctx context.Context, group, segment string, 
 		if err != nil {
 			return err
 		}
+		g, err := t.EvidenceGroup(group)
+		if err != nil {
+			return err
+		}
+		if g == nil || g.RawRetiredAt != nil || g.DerivedRetiredAt != nil {
+			return catalog.ErrGroupChanged
+		}
 		v, err := t.custodyCoverage(h)
 		if err != nil {
 			return err
@@ -319,6 +376,13 @@ func (t *Tx) ApplyCustodyClaim(p *PreparedCustodyClaim, authorize func(*Tx) erro
 	if err != nil {
 		return err
 	}
+	g, err := t.EvidenceGroup(p.head.Group)
+	if err != nil {
+		return err
+	}
+	if g == nil || g.RawRetiredAt != nil || g.DerivedRetiredAt != nil {
+		return catalog.ErrGroupChanged
+	}
 	if h.MAC != p.head.MAC {
 		return catalog.ErrGroupChanged
 	}
@@ -339,11 +403,12 @@ func (t *Tx) ApplyCustodyClaim(p *PreparedCustodyClaim, authorize func(*Tx) erro
 	if v.CellsCreated != p.before.CellsCreated || v.NextCell != p.before.NextCell || existed != p.existed || cell.MAC != p.cell.MAC || p.selected.count() == 0 || p.selected.without(cell.Unclaimed).count() != 0 {
 		return catalog.ErrGroupChanged
 	}
-	if v.Version == math.MaxUint64 || cell.Version == math.MaxUint64 {
+	if v.Version == math.MaxUint64 || cell.Version == math.MaxUint64 || *v.UnfinishedAssignments == math.MaxUint64 {
 		return ErrIntegrity
 	}
 	cell.Unclaimed = cell.Unclaimed.without(p.selected)
 	cell.Assignments[p.segment] = coverageAssignment{Segment: p.segment, Grant: p.selected, Active: p.selected, ClaimMAC: p.mac, History: p.history}
+	v.setUnfinishedAssignments(*v.UnfinishedAssignments + 1)
 	cell.Version++
 	cell.MAC = t.s.coverageCellMAC(cell)
 	if !existed {

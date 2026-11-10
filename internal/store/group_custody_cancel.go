@@ -47,7 +47,7 @@ func (t *Tx) CancelCustodyClaim(ref CustodyClaimReference, authorize func(*Tx) e
 	if a.Cancelled {
 		return nil
 	}
-	if state.Version == math.MaxUint64 || cell.Version == math.MaxUint64 {
+	if state.Version == math.MaxUint64 || cell.Version == math.MaxUint64 || *state.UnfinishedAssignments == 0 {
 		return ErrIntegrity
 	}
 	for i := range cell.Unclaimed {
@@ -55,6 +55,7 @@ func (t *Tx) CancelCustodyClaim(ref CustodyClaimReference, authorize func(*Tx) e
 	}
 	a.Active = custodyBits{}
 	a.Cancelled = true
+	state.setUnfinishedAssignments(*state.UnfinishedAssignments - 1)
 	cell.Assignments[ref.Segment] = a
 	cell.Version++
 	cell.MAC = t.s.coverageCellMAC(cell)
@@ -77,5 +78,5 @@ func (t *Tx) CancelCustodyClaim(ref CustodyClaimReference, authorize func(*Tx) e
 			return err
 		}
 	}
-	return nil
+	return t.ScheduleEvidenceGroup(ref.Group, t.s.clock())
 }

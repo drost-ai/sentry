@@ -135,6 +135,17 @@ func (s *Store) RebindImportedNativeCustody(ctx context.Context) error {
 			if actualCount != len(expected) || uint64(actualCount) != h.Count {
 				return ErrIntegrity
 			}
+			coverage, err := tx.custodyCoverage(&h)
+			if err != nil {
+				return err
+			}
+			unfinished, err := tx.countUnfinishedAssignments(&h, coverage)
+			if err != nil {
+				return err
+			}
+			if unfinished != *coverage.UnfinishedAssignments {
+				return ErrIntegrity
+			}
 			return tx.installCustodyBinding(&h, custodyNativeBinding{ID: state.ID, Slot: state.Slot, Generation: state.Generation, ValueRevision: state.ValueRevision})
 		}); err != nil {
 			return err

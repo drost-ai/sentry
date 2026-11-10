@@ -156,6 +156,9 @@ func (s *Store) PrepareCustodyPublication(ctx context.Context, proof CustodyObje
 			if group == nil {
 				return ErrIntegrity
 			}
+			if assignment.CommittedAt == nil && (group.RawRetiredAt != nil || group.DerivedRetiredAt != nil) {
+				return catalog.ErrGroupChanged
+			}
 			for i, m := range members {
 				if assignment.Active.has(i) {
 					overdueAt, overdueSegment, notified := cell.overdueAt(i)
@@ -181,7 +184,13 @@ func (s *Store) PrepareCustodyPublication(ctx context.Context, proof CustodyObje
 				}
 			}
 		}
-		if len(p.members) == 0 || len(p.members) > 256 {
+		if len(p.members) == 0 {
+			// Every authenticated original grant member can legitimately have
+			// materialized. The old grant needs exact cancellation, not a
+			// fabricated empty commitment or an endless integrity retry.
+			return catalog.ErrGroupChanged
+		}
+		if len(p.members) > 256 {
 			return ErrIntegrity
 		}
 		p.mac = s.publicationMAC(p)
@@ -309,7 +318,7 @@ func (t *Tx) applyCustodyPublication(p *PreparedCustodyPublication, authorize fu
 			return err
 		}
 		count := c.assignment.Active.count()
-		if state.Version == math.MaxUint64 || c.cell.Version == math.MaxUint64 || count > c.head.Count-state.Committed-state.Excluded {
+		if state.Version == math.MaxUint64 || c.cell.Version == math.MaxUint64 || count > c.head.Count-state.Committed-state.Excluded || *state.UnfinishedAssignments == 0 {
 			return ErrIntegrity
 		}
 		assignment := c.assignment
@@ -322,6 +331,7 @@ func (t *Tx) applyCustodyPublication(p *PreparedCustodyPublication, authorize fu
 		c.cell.Version++
 		c.cell.MAC = t.s.coverageCellMAC(c.cell)
 		state.Committed += count
+		state.setUnfinishedAssignments(*state.UnfinishedAssignments - 1)
 		state.Version++
 		state.MAC = t.s.coverageStateMAC(state)
 		if err := t.putCoverageValue(c.head.Group, coverageCellKey(c.head.Group, c.cell.Index), c.cell); err != nil {

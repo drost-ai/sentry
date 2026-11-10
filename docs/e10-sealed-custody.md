@@ -24,7 +24,11 @@ and migration costs make these optimistic sensitivities, not product results.
 
 ## Representation
 
-Store schema 28 and PostgreSQL schema 11 fence incompatible prior writers.
+Store schema29 and PostgreSQL schema12 fence incompatible prior writers.
+SQL12 is an explicit protocol fence with no table-layout change. A real SQL11
+predecessor otherwise acquired ownership before discovering Store29; the SQL
+fence makes it refuse before ownership changes. Existing SQL migration9 uses
+the same protocol-version mechanism.
 A signed catalog boundary records the group sequence through which unsigned
 legacy descriptors are allowed. Every subsequently created group has a signed
 immutable identity, including legacy-mode new groups. This prevents deleting a
@@ -75,6 +79,17 @@ serializable transaction. Independent small cursor/counter keys avoid rewriting
 a large descriptor per member. Pack across groups only within immutable
 class/target, at most 256 records and within the real byte bound. A blocked group
 must not prevent unrelated ready work.
+
+Authenticated coverage also counts unfinished assignments, including a grant
+whose active member set became empty through sparse materialization. Only its
+first successful publication or cancellation decrements that count. Derived
+proof cannot retire while a grant remains unfinished. Authentic old states
+without the counter reconstruct it from every authenticated allocated cell;
+absence or a missing cell never supplies zero. Conversion and other pending
+proof writes commit before a later transaction retires their derived slot.
+Raw-retired groups still permit exact cancellation and stopped restore recovery,
+without reopening native admission queues. Old proof already discarded by an
+older writer cannot be synthesized by this conversion.
 
 Sealed-only discovery introduces eligibility delay. Every test and status report
 includes that delay and all open/young debt. Profiles whose bucket/closure delay
@@ -144,6 +159,17 @@ catalog identity remains known. It reads and repairs at most64 entries per
 batch, keeping unknown files and symlinks. Total startup work still depends on
 directory size. Local cleanup failure remains durable work and cannot silently
 erase its retry obligation; custody is already committed and is not republished.
+
+A verified native upload whose grants are cancelled can receive an authenticated
+unpublished disposition in that same cancellation transaction. It binds the
+catalog/origin history, exact membership and exact object/manifest versions and
+digests. The collector checks it and all current references before dispatching
+deletion of those versions. A generic conflict, restored unfinished upload,
+unknown manifest or forged unbound flag grants no deletion permission. Integrity
+and portable-restore checks validate this disposition too. The local adapter
+removes an empty key directory only after its last exact version, with a parent
+durability barrier; other versions, unfinished contents and structural directories
+remain protected.
 
 Durable admission identity differs from current preparation history. Restored
 committed proofs may retain their authenticated origin; pre-restore preparations

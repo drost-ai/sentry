@@ -472,6 +472,27 @@ func ValidateIndexes(tx *store.Tx, limit int) ([]store.Problem, error) {
 		return nil
 	})
 	if err == store.ErrStop {
+		return out, nil
+	}
+	if err != nil {
+		return out, err
+	}
+	// Unpublished deletion authority is format data too. Backup/restore and
+	// integrity checks must not silently carry a corrupted signed disposition
+	// merely because no live record refers to this cancelled segment.
+	err = tx.ForEach(bucketSegments, "", "", func(id string, raw []byte) error {
+		var seg Segment
+		if err := json.Unmarshal(raw, &seg); err != nil {
+			return add(store.Problem{Check: "archive_segment", Subject: id, Detail: "undecodable segment metadata", Repair: "restore the segment row"})
+		}
+		if seg.NativeOrphan != nil {
+			if seg.ID != id || ValidateNativeOrphan(tx, &seg) != nil {
+				return add(store.Problem{Check: "archive_unpublished_disposition", Subject: id, Detail: "invalid authenticated unpublished native disposition", Repair: "restore its authenticated terminal segment metadata"})
+			}
+		}
+		return nil
+	})
+	if err == store.ErrStop {
 		err = nil
 	}
 	return out, err

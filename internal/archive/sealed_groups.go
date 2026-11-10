@@ -219,13 +219,13 @@ func (a *Archiver) publishNativeSegment(ctx context.Context, lease work.Lease, s
 	prepared, err := a.st.PrepareCustodyPublication(ctx, proof, seg.NativeClaims)
 	if err != nil {
 		if errors.Is(err, catalog.ErrGroupChanged) {
-			return a.conflict(lease, seg, "native claim ownership changed before publication")
+			return a.conflictVerifiedNative(lease, seg, manifestVersion, proof.ManifestSHA256, "native claim ownership changed before publication")
 		}
 		return err
 	}
 	members := prepared.Members()
 	if len(members) != len(seg.Entries) {
-		return a.conflict(lease, seg, "native member became a detached exception before publication")
+		return a.conflictVerifiedNative(lease, seg, manifestVersion, proof.ManifestSHA256, "native member became a detached exception before publication")
 	}
 	byID := map[string]store.CustodyPublicationMember{}
 	for _, m := range members {

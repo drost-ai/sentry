@@ -144,6 +144,7 @@ func (c Config) withDefaults() Config {
 
 // Segment is the catalog row of one archive segment.
 type Segment struct {
+	NativeOrphan      *NativeOrphanDisposition      `json:"unpublished_native_disposition,omitempty"`
 	NativeClaims      []store.CustodyClaimReference `json:"native_claims,omitempty"`
 	MemberIndex       int                           `json:"member_index_version,omitempty"`
 	NativeMembers     uint64                        `json:"native_members,omitempty"`

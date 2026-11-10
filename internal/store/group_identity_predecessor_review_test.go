@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,7 +16,16 @@ import (
 )
 
 func TestReviewActualSchema27RefusalPreservesBeforeOwnerState(t *testing.T) {
-	probe := os.Getenv("SENTRY_SCHEMA27_WRITER_PROBE")
+	reviewActualPredecessorRefusal(t, 27)
+}
+
+func TestReviewActualSchema28RefusalPreservesBeforeOwnerState(t *testing.T) {
+	reviewActualPredecessorRefusal(t, 28)
+}
+
+func reviewActualPredecessorRefusal(t *testing.T, version int) {
+	t.Helper()
+	probe := os.Getenv(fmt.Sprintf("SENTRY_SCHEMA%d_WRITER_PROBE", version))
 	if probe == "" {
 		t.Skip("actual predecessor helper required")
 	}
@@ -67,11 +77,11 @@ func TestReviewActualSchema27RefusalPreservesBeforeOwnerState(t *testing.T) {
 	before := sha256.Sum256(snapshot())
 	out, err := exec.CommandContext(t.Context(), probe, file).CombinedOutput()
 	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 42 || !strings.Contains(string(out), "schema=27:") || (!strings.Contains(string(out), "newer") && !strings.Contains(string(out), "unsupported catalog schema version 28")) {
+	if !errors.As(err, &exit) || exit.ExitCode() != 42 || !strings.Contains(string(out), fmt.Sprintf("schema=%d:", version)) || (!strings.Contains(string(out), "newer") && !strings.Contains(string(out), fmt.Sprintf("unsupported catalog schema version %d", SchemaVersion))) {
 		t.Fatal("predecessor failed for unrelated reason", string(out), err)
 	}
 	after := sha256.Sum256(snapshot())
 	if before != after {
-		t.Fatal("old schema27 refusal changed owner generation or catalog data before returning")
+		t.Fatal("old writer refusal changed owner generation or catalog data before returning", version)
 	}
 }

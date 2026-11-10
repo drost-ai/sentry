@@ -189,6 +189,13 @@ var migrations = []migration{
  UPDATE {{schema}}.catalog_groups g SET key_revision=key_revision+CASE WHEN coalesce(k.revise,false) THEN 1 ELSE 0 END,value_revision=value_revision+CASE WHEN r.slot IS NOT NULL THEN 1 ELSE 0 END,key_filter_head=CASE WHEN coalesce(k.revise,false) THEN NULL ELSE key_filter_head END,buckets=ARRAY(SELECT DISTINCT unnest(g.buckets||coalesce((SELECT array_agg(DISTINCT bucket) FROM new_rows n WHERE n.slot=g.slot),'{}'::text[])) ORDER BY 1)
  FROM changed c LEFT JOIN key_changes k USING(slot) LEFT JOIN record_changes r USING(slot) WHERE g.slot=c.slot; RETURN NULL; END $body$`,
 	}},
+	{12, "unfinished native assignment proof-lifetime protocol", []string{
+		// Protocol fence, like migration9: Store29 retains unfinished native
+		// proof after every member detaches. SQL11 readers must refuse before
+		// acquiring/changing catalog ownership, not discover Store29 afterward.
+		// No table layout changes are needed; the durable version is the fence.
+		`SELECT 1`,
+	}},
 }
 
 // SchemaVersion is the newest catalog schema this binary knows.

@@ -56,7 +56,7 @@ func TestNativeUpgradeMigratesActualSchema27EvidenceAndIdentity(t *testing.T) {
 		t.Fatal("real previous-schema Apply", err)
 	}
 	checkpoint, err := loadCatalogUpgrade(p)
-	if err != nil || checkpoint == nil || checkpoint.CatalogID != before.CatalogID || checkpoint.SchemaFloor != 11 || !checkpoint.OldStartForbidden {
+	if err != nil || checkpoint == nil || checkpoint.CatalogID != before.CatalogID || checkpoint.SchemaFloor != pgcat.SchemaVersion || !checkpoint.OldStartForbidden {
 		t.Fatal("migration lost identity or irreversible floor", checkpoint, err)
 	}
 	if err := Start(p, io.Discard); err != nil {
@@ -100,7 +100,7 @@ func TestNativeUpgradeMigratesActualSchema27EvidenceAndIdentity(t *testing.T) {
 	if err := Start(p, io.Discard); err != nil {
 		t.Fatal("restart after actual migration verification", err)
 	}
-	t.Log("real schema27/SQL10 binary seeded encrypted HTTP evidence; native Apply migrated SQL11, current Store28 retained identity/evidence/body and restarted")
+	t.Logf("real schema27/SQL10 binary seeded encrypted HTTP evidence; native Apply migrated SQL%d, current Store%d retained identity/evidence/body and restarted", pgcat.SchemaVersion, store.SchemaVersion)
 }
 
 func nativePredecessorProfile(t *testing.T, bins string) (*Profile, *pgtest.Database) {

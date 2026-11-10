@@ -2135,7 +2135,34 @@ func (s *Service) segment(ctx context.Context, lease work.Lease, segID string) (
 			eligible, waiting = false, true
 			return nil
 		}
-		if seg.IsolatedCopy != nil && seg.Unbound {
+		if seg.NativeOrphan != nil {
+			if err := archive.ValidateNativeOrphan(tx, seg); err != nil {
+				return err
+			}
+			count, _, _, err := tx.GroupSegmentEligibility(segID)
+			if err != nil {
+				return err
+			}
+			legacy, err := archive.LegacyReferences(tx, segID)
+			if err != nil {
+				return err
+			}
+			if count != 0 || legacy != 0 {
+				return store.ErrIntegrity
+			}
+			// Exceptional work is at most one segment, not the ordinary path.
+			// Any current custody still naming this object defeats deletion.
+			archive.PrefetchCustody(tx, seg.Entries)
+			for _, id := range seg.Entries {
+				c, err := archive.GetCustody(tx, id)
+				if err != nil {
+					return err
+				}
+				if c != nil && c.SegmentID == seg.ID {
+					return store.ErrIntegrity
+				}
+			}
+		} else if seg.IsolatedCopy != nil && seg.Unbound {
 			// This exact version was never published. It can never become a
 			// custody source after this terminal state; a held original is safe.
 			c, e := archive.GetCustody(tx, seg.IsolatedCopy.EvidenceID)

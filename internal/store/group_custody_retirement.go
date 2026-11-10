@@ -264,7 +264,33 @@ func (t *Tx) retireNativeCustodyGroup(g *EvidenceGroup, rawPeriod, derivedPeriod
 		g = refreshed
 	}
 	if g.DerivedRetiredAt == nil && !now.Before(g.SealedAt.Add(time.Duration(cfg.DerivedSeconds)*time.Second)) {
-		if t.protectedFloor() < g.JournalThrough {
+		head, err := t.GroupCustodySeal(g.ID)
+		if err != nil {
+			return out, err
+		}
+		coverage, err := t.custodyCoverage(head)
+		if err != nil {
+			return out, err
+		}
+		if coverage.legacyAssignments {
+			if coverage.Version == ^uint64(0) {
+				return out, ErrIntegrity
+			}
+			coverage.Version++
+			coverage.MAC = t.s.coverageStateMAC(coverage)
+			if err := t.putCoverageValue(g.ID, coverageStateKey(g.ID), coverage); err != nil {
+				return out, err
+			}
+		}
+		if coverage.legacyAssignments {
+			// Persist the new authenticated counter before any later _d drop.
+			// Keep reaching the common event tail if raw retired in this call.
+			out.Deferred = "coverage_state_upgrade"
+		} else if t.pendingNativeProofWrites(g.DerivedID()) {
+			out.Deferred = "coverage_preparation"
+		} else if *coverage.UnfinishedAssignments > 0 {
+			out.Deferred = "unfinished_claim"
+		} else if t.protectedFloor() < g.JournalThrough {
 			out.Deferred = "consumer"
 		} else {
 			for _, source := range g.Sources {
@@ -378,15 +404,22 @@ func (t *Tx) retireNativeCustodyGroup(g *EvidenceGroup, rawPeriod, derivedPeriod
 					if err != nil {
 						return out, err
 					}
-					if err := t.RetireCatalogGroup(g.DerivedID()); err != nil {
-						return out, err
+					if *coverage.UnfinishedAssignments != 0 {
+						return out, catalog.ErrGroupChanged
 					}
-					if err := t.clearGroupSettlementWaiters(g); err != nil {
-						return out, err
+					if t.pendingNativeProofWrites(g.DerivedID()) {
+						out.Deferred = "coverage_preparation"
+					} else {
+						if err := t.RetireCatalogGroup(g.DerivedID()); err != nil {
+							return out, err
+						}
+						if err := t.clearGroupSettlementWaiters(g); err != nil {
+							return out, err
+						}
+						g.DerivedRetiredAt = &now
+						out.Derived = g.Count
+						t.expiredDerived += int(g.Count - coverage.Excluded)
 					}
-					g.DerivedRetiredAt = &now
-					out.Derived = g.Count
-					t.expiredDerived += int(g.Count - coverage.Excluded)
 				}
 			}
 		}
@@ -403,4 +436,19 @@ func (t *Tx) retireNativeCustodyGroup(g *EvidenceGroup, rawPeriod, derivedPeriod
 		}
 	}
 	return out, nil
+}
+
+// Coverage conversion, cancellation or an authorization callback can prepare
+// proof writes in this transaction. They must commit before the physical unit
+// is retired; writing the overlay afterward would correctly fail its fence.
+// Ordinary retirement has no such entries and never reads member records.
+func (t *Tx) pendingNativeProofWrites(group string) bool {
+	for _, bucket := range []string{custodyCoverageState, custodySealState, custodyMemberPages} {
+		for _, entry := range t.ov.writes[bucket] {
+			if entry.group == group {
+				return true
+			}
+		}
+	}
+	return false
 }

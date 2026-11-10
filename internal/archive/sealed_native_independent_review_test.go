@@ -17,6 +17,11 @@ import (
 
 func nativeReviewEnable(t *testing.T, e *env, class string) {
 	t.Helper()
+	// This direct archiver fixture has no retention service. Preserve the
+	// same durable orphan handoff that the platform's retention service owns.
+	e.st.AddArchiveOrphanWork(func(tx *store.Tx, id string) error {
+		return work.Enqueue(tx, "native-orphan-test", work.LaneBulk, id, e.now(), nil)
+	})
 	cfg := *e.st.GroupRetention()
 	cfg.CustodyMode = store.SealedGroupCustodyV1
 	cfg.ArchiveClass = class
