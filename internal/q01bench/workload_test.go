@@ -1079,15 +1079,7 @@ func (b *bench) run(cs caseSpec) {
 		operator.start(s0.At, b.cfg.Phases.Measure, b.env.PlatformURL())
 		defer func() { b.activeOperator = nil }()
 	}
-	if cs.MatureSeed {
-		// T0 and operator scheduling precede this public plan/apply/readback;
-		// transition and replanning costs belong to the measured window.
-		ph["seed_resume"] = time.Now()
-		if err := b.transitionRetention(true); err != nil {
-			abort("mature seed policy resume: " + err.Error())
-		}
-		res["mature_policy_resumed_at"] = time.Now()
-	}
+
 	accountingCalls0, accountingTime0 := b.accountingCalls, b.accountingTime
 	var maintenance []maintenancePoint
 	var bucketAuditSamples []map[string]any
@@ -1105,6 +1097,9 @@ func (b *bench) run(cs caseSpec) {
 	// The spool is sampled through the drain too.
 	spoolSampling := make(chan struct{})
 	spoolSampled := make(chan map[string]any, 1)
+	var stopSpoolOnce sync.Once
+	stopSpoolSampling := func() { stopSpoolOnce.Do(func() { close(spoolSampling) }) }
+	defer stopSpoolSampling()
 	go func() {
 		if !b.diag {
 			spoolSampled <- nil
@@ -1117,9 +1112,34 @@ func (b *bench) run(cs caseSpec) {
 	go func() {
 		defer close(profDone)
 		if b.profile {
-			b.cpuProfile(filepath.Join(dir, "cpu.pprof"), (b.cfg.Phases.Measure-b.cfg.Phases.Profile)/2, b.cfg.Phases.Profile, profStop)
+			b.cpuProfile(filepath.Join(dir, "cpu.pprof"), 0, b.cfg.Phases.Profile, profStop)
 		}
 	}()
+	// Start diagnostic sampling before the measured policy transition. On an
+	// early abort, preserve the CPU stream and stop collectors as well.
+	diagnosticsStopped := false
+	defer func() {
+		if !diagnosticsStopped {
+			close(sampling)
+			close(profStop)
+			observed := <-sampled
+			if raw, err := json.MarshalIndent(observed, "", "  "); err == nil {
+				if err := os.WriteFile(filepath.Join(dir, "early-writer-samples.json"), raw, 0600); err != nil {
+					b.t.Logf("early writer diagnostics could not be saved: %v", err)
+				}
+			}
+			<-profDone
+		}
+	}()
+	if cs.MatureSeed {
+		// T0 and operator scheduling precede this public plan/apply/readback;
+		// transition and replanning costs belong to the measured window.
+		ph["seed_resume"] = time.Now()
+		if err := b.transitionRetention(true); err != nil {
+			abort("mature seed policy resume: " + err.Error())
+		}
+		res["mature_policy_resumed_at"] = time.Now()
+	}
 	if cs.Burst > 0 {
 		b.startLoad(dir, cs)
 	}
@@ -1254,6 +1274,7 @@ func (b *bench) run(cs caseSpec) {
 	res["measured_writer_diagnostics"] = snap
 	close(sampling)
 	close(profStop)
+	diagnosticsStopped = true
 	writerSamples := <-sampled
 	<-profDone
 	// These are diagnostic observations, including a failed measured window.
@@ -1281,7 +1302,7 @@ func (b *bench) run(cs caseSpec) {
 		"measurement": res,
 	})
 	if guard != "" {
-		close(spoolSampling)
+		stopSpoolSampling()
 		res["gateway_spool"] = <-spoolSampled
 		abort(guard)
 	}
@@ -1293,12 +1314,12 @@ func (b *bench) run(cs caseSpec) {
 	observe := func() error { return b.streamAccountingUntil(drainEnd) }
 	drainErr, observeErr := stopWithObservation(func() error { return b.stopLoad(b.cfg.Phases.Drain) }, observe, b.accountingInterval())
 	if observeErr != nil {
-		close(spoolSampling)
+		stopSpoolSampling()
 		<-spoolSampled
 		abort("observing generator shutdown: " + observeErr.Error())
 	}
 	if err := observeDrain(drainEnd, 3*time.Second, 250*time.Millisecond, observe, b.env.Store().JournalHead); err != nil {
-		close(spoolSampling)
+		stopSpoolSampling()
 		<-spoolSampled
 		abort("observing drain: " + err.Error())
 	}
@@ -1309,7 +1330,7 @@ func (b *bench) run(cs caseSpec) {
 	gaps1 := b.env.Gateway.Spool.Stats().GapTotals
 	held, pendErr := b.spoolHeld()
 	drainSeq := b.env.Store().JournalHead()
-	close(spoolSampling)
+	stopSpoolSampling()
 	spoolSamples := <-spoolSampled
 	if pendErr != nil {
 		abort("reading the gateway spool: " + pendErr.Error())

@@ -185,6 +185,21 @@ func TestCertifiedFilterRebuildsOldGeometryWithoutChangingAuthority(t *testing.T
 	if err := s.PublishGroupKeyFilter(p, func(*Tx) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
+	// Compatible older larger heads must remain fully readable before repair.
+	if err := s.View(func(tx *Tx) error {
+		for _, id := range ids {
+			values, err := tx.getGroupedValues(bucketRecords, [][]byte{[]byte(id)})
+			if err != nil {
+				return err
+			}
+			if len(values) != 1 {
+				t.Fatal("old valid geometry hid existing evidence before rebuild", id)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	q, err := s.PrepareGroupKeyFilter(context.Background(), group)
 	if err != nil || q == nil {
 		t.Fatal("valid old geometry was never scheduled for bounded rebuild", err)
@@ -194,6 +209,9 @@ func TestCertifiedFilterRebuildsOldGeometryWithoutChangingAuthority(t *testing.T
 	}
 	if err := s.PublishGroupKeyFilter(q, func(*Tx) error { return nil }); err != nil {
 		t.Fatal(err)
+	}
+	if again, err := s.PrepareGroupKeyFilter(context.Background(), group); err != nil || again != nil {
+		t.Fatal("current geometry continually scheduled another rebuild", err)
 	}
 	if err := s.View(func(tx *Tx) error {
 		for _, id := range ids {
