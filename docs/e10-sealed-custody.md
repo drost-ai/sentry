@@ -114,7 +114,7 @@ dependencies and the terminal segment commit atomically. The existing segment
 work and active marker then represent durable local-staging cleanup, rather
 than further custody publication. They remain until a current owner removes
 and syncs the exact scratch files and commits completion. Cleanup batches at
-most16 terminal items: one transaction validates every captured work item and
+most 16 terminal items: one transaction validates every captured work item and
 terminal segment, exact unlinks run outside the writer, and one directory
 barrier precedes a second transaction that revalidates every input and completes
 the batch atomically. A partial unlink or barrier failure completes no item;
