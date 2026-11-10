@@ -1302,7 +1302,9 @@ func (b *bench) run(cs caseSpec) {
 		}
 	}
 	acc["durable_acknowledgment"] = b.acknowledgmentStats(offers, w)
-	if b.cfg.OperatorProfile == "reference-v1" {
+	// Keep every consumed-receipt outcome for standalone burst/overload cases
+	// too. This export is post-window and does not invent operator traffic.
+	{
 		if err := b.writeAckIdentityScope(filepath.Join(dir, "acknowledgment-identities.json")); err != nil {
 			t.Fatal(err)
 		}
@@ -1310,6 +1312,8 @@ func (b *bench) run(cs caseSpec) {
 			t.Fatal(err)
 		}
 		res["acknowledgment_population"] = "acknowledgment-population.jsonl"
+	}
+	if b.cfg.OperatorProfile == "reference-v1" {
 		res["planned_operator_window_end"] = w.Start.Add(b.cfg.Phases.Measure)
 		res["measurement_end_overrun_ns"] = w.End.Sub(w.Start.Add(b.cfg.Phases.Measure))
 	}

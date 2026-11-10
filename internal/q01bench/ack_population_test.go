@@ -8,15 +8,17 @@ import (
 )
 
 type ackPopulationRow struct {
-	Kind     string    `json:"kind"`
-	Key      string    `json:"key"`
-	Offered  time.Time `json:"offered_at"`
-	Observed time.Time `json:"clock_observed_at"`
-	At       time.Time `json:"completion_observed_at"`
-	Sequence uint64    `json:"journal_sequence"`
-	Failed   bool      `json:"offer_failed"`
-	Matched  bool      `json:"matched"`
-	Error    string    `json:"error,omitempty"`
+	FirstUsableAt       time.Time `json:"first_usable_completion_observed_at,omitempty"`
+	FirstUsableSequence uint64    `json:"first_usable_journal_sequence,omitempty"`
+	Kind                string    `json:"kind"`
+	Key                 string    `json:"key"`
+	Offered             time.Time `json:"offered_at"`
+	Observed            time.Time `json:"clock_observed_at"`
+	At                  time.Time `json:"completion_observed_at"`
+	Sequence            uint64    `json:"journal_sequence"`
+	Failed              bool      `json:"offer_failed"`
+	Matched             bool      `json:"matched"`
+	Error               string    `json:"error,omitempty"`
 }
 
 // Preserve the full measurement population, including missing/invalid/late
@@ -53,6 +55,17 @@ func (b *bench) writeAckPopulation(path string, offers []offer, w window) error 
 		switch o.Kind {
 		case kindHTTP:
 			ev := b.httpEv[o.Key]
+			if ev != nil {
+				for _, stage := range []*completion{ev.Open, ev.Final} {
+					if stage == nil || stage.Seq > w.DrainSeq {
+						continue
+					}
+					ack, ok := b.acks.lookup(stage.Key)
+					if ok && ack.Sequence == stage.Seq && !ack.At.IsZero() && (row.FirstUsableAt.IsZero() || ack.At.Before(row.FirstUsableAt)) {
+						row.FirstUsableAt, row.FirstUsableSequence = ack.At, ack.Sequence
+					}
+				}
+			}
 			if ev == nil || ev.Final == nil || ev.Final.Seq > w.DrainSeq {
 				row.Error = "missing_final_record"
 				break

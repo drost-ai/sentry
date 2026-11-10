@@ -66,3 +66,31 @@ func TestAckIdentityScopeContainsOnlyPublicIdentityMetadata(t *testing.T) {
 		t.Fatal("identity witness overwritten")
 	}
 }
+
+func TestAckPopulationFirstUsableUsesConsumedMatchingStageReceipt(t *testing.T) {
+	for _, badOpen := range []bool{false, true} {
+		b := &bench{httpEv: map[string]*httpEvidence{"request": {Open: &completion{Key: "open", Seq: 1, Observed: at(1), Done: at(1.01)}, Final: &completion{Key: "final", Seq: 2, Observed: at(1), Done: at(1.02)}}}, acks: &ackObserver{records: map[string]observedAck{"open": {At: at(1.3), Sequence: 1}, "final": {At: at(1.5), Sequence: 2}}}}
+		if badOpen {
+			b.acks.records["open"] = observedAck{At: at(1.1), Sequence: 999}
+		}
+		p := filepath.Join(t.TempDir(), "acks.jsonl")
+		if err := b.writeAckPopulation(p, []offer{{Kind: kindHTTP, Key: "request", At: at(1)}}, window{Start: at(0), End: at(2), DrainSeq: 2}); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var row ackPopulationRow
+		if err := json.Unmarshal(raw, &row); err != nil {
+			t.Fatal(err)
+		}
+		want, seq := at(1.3), uint64(1)
+		if badOpen {
+			want, seq = at(1.5), 2
+		}
+		if !row.FirstUsableAt.Equal(want) || row.FirstUsableSequence != seq || !row.At.Equal(at(1.5)) {
+			t.Fatal("first usable used a pre-commit stamp or mismatched receipt", row)
+		}
+	}
+}
