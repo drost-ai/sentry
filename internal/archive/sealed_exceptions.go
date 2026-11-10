@@ -71,18 +71,8 @@ func (a *Archiver) conflictNativeSegment(tx *store.Tx, lease work.Lease, cur *Se
 	}
 
 	cur.State, cur.Conflict = StateConflict, why
-	if err := tx.Delete(bucketActive, cur.ID); err != nil {
-		return err
-	}
 	if err := tx.Put(bucketSegments, cur.ID, cur); err != nil {
 		return err
-	}
-	if it, err := work.Get(tx, QueueSegments, cur.ID); err != nil {
-		return err
-	} else if it != nil {
-		if err := work.Complete(tx, *it); err != nil {
-			return err
-		}
 	}
 	return nil
 }
@@ -152,15 +142,11 @@ func FenceRestoredNativeSegments(tx *store.Tx, ids []string) error {
 		if err := tx.Put(bucketSegments, id, seg); err != nil {
 			return err
 		}
-		if err := tx.Delete(bucketActive, id); err != nil {
+		if err := tx.PutRaw(bucketActive, id, nil); err != nil {
 			return err
 		}
-		if item, err := work.Get(tx, QueueSegments, id); err != nil {
+		if err := work.Enqueue(tx, QueueSegments, work.LaneBulk, id, tx.Store().Now(), nil); err != nil {
 			return err
-		} else if item != nil {
-			if err := work.Complete(tx, *item); err != nil {
-				return err
-			}
 		}
 	}
 	return nil

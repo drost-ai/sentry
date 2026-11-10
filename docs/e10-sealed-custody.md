@@ -95,7 +95,10 @@ proof and exception/disposition versions. All facts skipped by member-level
 reads must be immutable or covered by those bounded invalidation checks.
 
 Coverage, group counters, complete 16-change custody frames, maximum journal
-dependencies, segment and work completion commit atomically. Frames retain exact
+dependencies and the terminal segment commit atomically. The existing segment
+work and active marker then represent durable local-staging cleanup, rather
+than further custody publication. They remain until a current owner removes
+and syncs the exact scratch file and commits completion. Frames retain exact
 IDs, revisions, transitions, event order and versioned timestamp semantics.
 Failed or ambiguous outcomes get no completion credit; retry is idempotent.
 Header publication is last, or uses an explicit old-state view, so same-transaction
@@ -135,6 +138,12 @@ exact archive segment/group reference remains. Local slot collection and the
 history horizon alone cannot discard the retirement facts needed by the
 remote collector. Resource-history cleanup may release those references while
 the descriptor is present; afterward group-history cleanup can remove it.
+
+Restart recovery also repairs older canonical terminal staging files whose
+catalog identity remains known. It reads and repairs at most64 entries per
+batch, keeping unknown files and symlinks. Total startup work still depends on
+directory size. Local cleanup failure remains durable work and cannot silently
+erase its retry obligation; custody is already committed and is not republished.
 
 Durable admission identity differs from current preparation history. Restored
 committed proofs may retain their authenticated origin; pre-restore preparations

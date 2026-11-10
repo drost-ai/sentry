@@ -44,7 +44,7 @@ import (
 // Catalog buckets and queues.
 const (
 	bucketSegments = "archive_segments" // segment ID -> Segment
-	bucketActive   = "archive_active"   // segment ID -> nil, until committed
+	bucketActive   = "archive_active"   // segment ID -> nil, through terminal staging cleanup
 	bucketCustody  = "custody"          // evidence ID -> Custody
 	// bucketExceptions indexes records in overdue or confirmed_lost
 	// state: target \x00 state \x00 evidence ID -> nil.
@@ -869,19 +869,60 @@ func (a *Archiver) advance(ctx context.Context, lease work.Lease, id string) err
 			err = a.commit(ctx, lease, seg)
 		case StateCommitted, StateConflict:
 			a.placements.forget(id)
-			// Publication/conflict already completes its work atomically. A
-			// terminal snapshot with no work has no consequence to authorize
-			// or commit; a later repair job remains discoverable normally.
+			// Custody publication is terminal, but its existing active/work
+			// markers remain the durable local-cleanup obligation. A no-work
+			// observation still has no consequence to authorize or commit.
 			if terminalWork == nil {
 				return nil
+			}
+			if err := a.summaryUpdate(func(tx *store.Tx) error {
+				if err := lease.Check(tx); err != nil {
+					return err
+				}
+				cur, err := GetSegment(tx, id)
+				if err != nil {
+					return err
+				}
+				if cur == nil || cur.State != StateCommitted && cur.State != StateConflict {
+					return store.ErrIntegrity
+				}
+				item, err := work.Get(tx, QueueSegments, id)
+				if err != nil {
+					return err
+				}
+				if item == nil {
+					return work.ErrItemChanged
+				}
+				return work.CheckItem(item, *terminalWork)
+			}); err != nil {
+				return err
+			}
+			if err := a.removeTerminalStaging(id); err != nil {
+				return err
 			}
 			return a.summaryUpdate(func(tx *store.Tx) error {
 				if err := lease.Check(tx); err != nil {
 					return err
 				}
-				if it, err := work.Get(tx, QueueSegments, id); err != nil || it == nil {
+				cur, err := GetSegment(tx, id)
+				if err != nil {
+					return err
+				}
+				if cur == nil || cur.State != StateCommitted && cur.State != StateConflict {
+					return store.ErrIntegrity
+				}
+				if it, err := work.Get(tx, QueueSegments, id); err != nil {
 					return err
 				} else {
+					if it == nil {
+						return work.ErrItemChanged
+					}
+					if err := work.CheckItem(it, *terminalWork); err != nil {
+						return err
+					}
+					if err := tx.Delete(bucketActive, id); err != nil {
+						return err
+					}
 					return work.Complete(tx, *it)
 				}
 			})
@@ -1244,9 +1285,6 @@ func (a *Archiver) conflict(lease work.Lease, seg *Segment, why string) error {
 			return a.conflictNativeSegment(tx, lease, cur, why)
 		}
 		cur.State, cur.Conflict = StateConflict, why
-		if err := tx.Delete(bucketActive, cur.ID); err != nil {
-			return err
-		}
 		if cur.IsolatedCopy != nil {
 			c, err := GetCustody(tx, cur.IsolatedCopy.EvidenceID)
 			if err != nil {
@@ -1404,9 +1442,6 @@ func (a *Archiver) commit(ctx context.Context, lease work.Lease, seg *Segment) e
 		if err := tx.Put(bucketSegments, cur.ID, cur); err != nil {
 			return err
 		}
-		if err := tx.Delete(bucketActive, cur.ID); err != nil {
-			return err
-		}
 		// Bound read-cache memory while keeping the whole segment's publication
 		// atomic. Resetting cached snapshot values preserves writes, counters,
 		// rollback state and locks; every chunk remains in this transaction.
@@ -1534,14 +1569,6 @@ func (a *Archiver) commit(ctx context.Context, lease work.Lease, seg *Segment) e
 				return err
 			}
 		}
-		if it, err := work.Get(tx, QueueSegments, cur.ID); err != nil {
-			return err
-		} else if it != nil {
-			if err := work.Complete(tx, *it); err != nil {
-				return err
-			}
-		}
-		tx.OnCommit(func() { os.Remove(a.stagingPath(cur.ID)) })
 		a.nativeFramesPublished(tx, frames)
 		return nil
 	})
@@ -1699,7 +1726,11 @@ func (a *Archiver) Recover() (int, error) {
 			return work.Enqueue(tx, QueueSegments, work.LaneBulk, k, a.st.Now(), nil)
 		})
 	})
-	return n, err
+	if err != nil {
+		return n, err
+	}
+	recovered, err := a.recoverTerminalStaging()
+	return n + recovered, err
 }
 
 // CleanupUploads aborts incomplete multipart uploads under the archive's

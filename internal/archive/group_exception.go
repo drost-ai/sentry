@@ -2,7 +2,6 @@ package archive
 
 import (
 	"fmt"
-	"os"
 
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/store"
@@ -123,22 +122,11 @@ func (a *Archiver) publishIsolatedCopy(tx *store.Tx, cur, sealed *Segment, manif
 	if err := tx.Put(bucketSegments, cur.ID, cur); err != nil {
 		return err
 	}
-	if err := tx.Delete(bucketActive, cur.ID); err != nil {
-		return err
-	}
-	if item, err := work.Get(tx, QueueSegments, cur.ID); err != nil {
-		return err
-	} else if item != nil {
-		if err := work.Complete(tx, *item); err != nil {
-			return err
-		}
-	}
 	if cur.Unbound {
 		if err := tx.Audit(contract.AuditEntry{Principal: "platform", Operation: "archive.exception_copy", Subject: cur.ID, Outcome: "failed", Code: "source_superseded", Reason: fmt.Sprintf("copy not published for %s: protection or source changed", src.EvidenceID)}); err != nil {
 			return err
 		}
 	}
-	tx.OnCommit(func() { os.Remove(a.stagingPath(cur.ID)) })
 	return nil
 }
 

@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"os"
 	"time"
 
 	"github.com/drost-ai/sentry/internal/catalog"
@@ -327,16 +326,6 @@ func (a *Archiver) publishNativeSegment(ctx context.Context, lease work.Lease, s
 			if err := tx.Put(bucketSegments, cur.ID, cur); err != nil {
 				return err
 			}
-			if err := tx.Delete(bucketActive, cur.ID); err != nil {
-				return err
-			}
-			if it, err := work.Get(tx, QueueSegments, cur.ID); err != nil {
-				return err
-			} else if it != nil {
-				if err := work.Complete(tx, *it); err != nil {
-					return err
-				}
-			}
 			trace = &SegmentTrace{SegmentID: cur.ID, Target: cur.Target, Class: cur.Class, Records: len(cur.Entries), PlaintextBytes: cur.Bytes, ObjectBytes: cur.Size, ManifestBytes: len(manifest), CreatedAt: cur.CreatedAt, CommittedAt: at, Parts: len(cur.Parts)}
 			for _, m := range members {
 				q := m.Member.QueuedAt
@@ -353,7 +342,6 @@ func (a *Archiver) publishNativeSegment(ctx context.Context, lease work.Lease, s
 			if cur.UploadedAt != nil {
 				trace.UploadedAt = *cur.UploadedAt
 			}
-			tx.OnCommit(func() { os.Remove(a.stagingPath(cur.ID)) })
 			return nil
 		})
 	})
