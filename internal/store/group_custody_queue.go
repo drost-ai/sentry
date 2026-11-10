@@ -25,12 +25,33 @@ func (s *Store) NativeCustodyQueueGroupsAfter(ctx context.Context, sealing bool,
 	}
 	var groups []EvidenceGroup
 	err := s.custodyView(ctx, func(tx *Tx) error {
-		return tx.ForEach(bucket, "", after, func(id string, value []byte) error {
+		var ids []string
+		err := tx.ForEach(bucket, "", after, func(id string, value []byte) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			if string(value) != "1" {
 				return ErrIntegrity
+			}
+			ids = append(ids, id)
+			if len(ids) == limit {
+				return ErrStop
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// Every descriptor is still validated in queue order in this exact
+		// read transaction. Fetch the bounded metadata page in one backend
+		// request rather than one round trip for each unrelated ready group.
+		tx.Prefetch(evidenceGroups, ids)
+		for _, id := range ids {
+			if err := ctx.Err(); err != nil {
+				return err
 			}
 			g, err := tx.EvidenceGroup(id)
 			if err != nil {
@@ -40,11 +61,8 @@ func (s *Store) NativeCustodyQueueGroupsAfter(ctx context.Context, sealing bool,
 				return ErrIntegrity
 			}
 			groups = append(groups, *g)
-			if len(groups) == limit {
-				return ErrStop
-			}
-			return nil
-		})
+		}
+		return nil
 	})
 	return groups, err
 }
