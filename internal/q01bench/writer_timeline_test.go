@@ -31,7 +31,7 @@ func (t *writerTimeline) add(at time.Time, class, state string, matches int, fai
 	}
 	n := int(at.Sub(t.start) / t.width)
 	limit := t.maxIntervals
-	if limit <= 0 || limit > 7321 {
+	if limit <= 0 || limit > 7321 && limit != 7921 {
 		limit = 3601
 	}
 	if at.Before(t.start) || n < 0 || n >= limit {

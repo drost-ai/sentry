@@ -116,8 +116,8 @@ func TestQ01Workload(t *testing.T) {
 			// at T0, so expiry can demonstrate headroom above continuing input.
 			b.run(caseSpec{Name: "reserve", Load: true, Expiring: true, SeedBacklog: true, Warmup: max(cfg.Phases.Warmup, 2*retentionPeriod)})
 		case "mature-reserve":
-			if len(cases) != 1 || !cfg.GroupRetention || cfg.AgedProfile != "" || (cfg.CustodyRuntime != platform.GroupedCustodyV1 && cfg.CustodyRuntime != platform.GroupedCustodyV2 && cfg.CustodyRuntime != platform.GroupedCustodyV3 && cfg.CustodyRuntime != platform.SealedCustodyV1) || cfg.OperatorProfile != "reference-v1" || !cfg.Metadata || !cfg.StreamAccounting || !cfg.BucketAudit || cfg.ArchiveMode != "local" || cfg.Phases.Warmup < 600*time.Second || cfg.Phases.Measure < 180*time.Second || cfg.RetentionSeconds != 60 || cfg.GroupBucketSeconds != 10 || cfg.GroupSlots != 256 || cfg.Load.SensorPerSecond != 765 || cfg.Load.HTTPPerSecond != 100 || cfg.Load.HTTPBytes != 4096 || cfg.Load.HTTPMode != modeExchange {
-				t.Fatal("mature-reserve is a separate fresh grouped reference fixture; aged protection needs an early cohort")
+			if len(cases) != 1 || !cfg.GroupRetention || !matureProfileMatches(cfg) || (cfg.CustodyRuntime != platform.GroupedCustodyV1 && cfg.CustodyRuntime != platform.GroupedCustodyV2 && cfg.CustodyRuntime != platform.GroupedCustodyV3 && cfg.CustodyRuntime != platform.SealedCustodyV1) || cfg.OperatorProfile != "reference-v1" || !cfg.Metadata || !cfg.StreamAccounting || !cfg.BucketAudit || cfg.ArchiveMode != "local" || cfg.Phases.Warmup < 600*time.Second || cfg.Phases.Measure < 180*time.Second || cfg.Load.SensorPerSecond != 765 || cfg.Load.HTTPPerSecond != 100 || cfg.Load.HTTPBytes != 4096 || cfg.Load.HTTPMode != modeExchange {
+				t.Fatal("mature-reserve requires the explicit fresh or one-hour-reserve profile; aged protection is prepared before real warmup")
 			}
 			b.applyRetention()
 			b.run(caseSpec{Name: "mature-reserve", Load: true, Expiring: true, MatureSeed: true, Warmup: max(cfg.Phases.Warmup, 600*time.Second)})
@@ -911,10 +911,7 @@ func (b *bench) run(cs caseSpec) {
 			warmResult <- nil
 			return
 		}
-		warmBound := 7201
-		if b.cfg.AgedProfile != "" && b.cfg.OperatorProfile != "" {
-			warmBound += 120
-		}
+		warmBound := warmWriterSampleLimit(b.cfg)
 		warmResult <- b.sampleWriterWindow(warmStop, warmBound)
 	}()
 	stopWarm := sync.OnceValue(func() map[string]any { close(warmStop); return <-warmResult })
@@ -969,8 +966,9 @@ func (b *bench) run(cs caseSpec) {
 		if err != nil {
 			abort("mature seed census: " + err.Error())
 		}
-		needed := 2*6*((matureSeedSeconds+b.cfg.GroupBucketSeconds-1)/b.cfg.GroupBucketSeconds+1) + 9
-		res["mature_seed_precondition"] = map[string]any{"census": before, "required_free_slots": needed, "declared_kind_bound": 6, "duration_seconds": matureSeedSeconds, "scope": "fixture estimate; admission and all host guards stay authoritative"}
+		seedSeconds := matureSeedDurationSeconds(b.cfg)
+		needed := 2*6*((seedSeconds+b.cfg.GroupBucketSeconds-1)/b.cfg.GroupBucketSeconds+1) + 9
+		res["mature_seed_precondition"] = map[string]any{"census": before, "required_free_slots": needed, "declared_kind_bound": 6, "duration_seconds": seedSeconds, "scope": "fixture estimate; admission and all host guards stay authoritative"}
 		if int64(before.Capacity-before.Allocated) < needed {
 			abort("insufficient physical slots for declared mature seed")
 		}
@@ -981,7 +979,7 @@ func (b *bench) run(cs caseSpec) {
 		ph["seed"] = time.Now()
 		var seedTimeline []maintenancePoint
 		var nextSeed time.Time
-		guard := b.sleepGuardedObserved(time.Duration(matureSeedSeconds)*time.Second, func() error {
+		guard := b.sleepGuardedObserved(time.Duration(seedSeconds)*time.Second, func() error {
 			if b.cfg.Timeline <= 0 || time.Now().Before(nextSeed) {
 				return nil
 			}

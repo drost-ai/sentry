@@ -10,6 +10,16 @@ import (
 
 const matureSeedSeconds int64 = 60
 
+func matureSeedDurationSeconds(c config) int64 {
+	if c.AgedProfile == "one-hour-reserve-v1" {
+		return 600
+	}
+	return matureSeedSeconds
+}
+func matureProfileMatches(c config) bool {
+	return c.AgedProfile == "" && c.RetentionSeconds == 60 && c.GroupBucketSeconds == 10 && c.GroupSlots == 256 || c.AgedProfile == "one-hour-reserve-v1" && c.RetentionSeconds == 3600 && c.GroupBucketSeconds == 300 && c.GroupSlots == 512
+}
+
 // This is a conservative metadata-only seed assessment under the unchanged
 // periods that will be resumed. The currently disabled policy grants no expiry
 // permission. Unknown/blocked readiness remains debt, never reserve work.
@@ -150,4 +160,15 @@ func assessMatureReserve(initial matureDebt, incoming, sensorIncoming uint64, do
 	}
 	result["logical_and_native_reserve_pass"] = true
 	return result, nil
+}
+
+func warmWriterSampleLimit(c config) int {
+	limit := 7201
+	if c.AgedProfile != "" && c.OperatorProfile != "" {
+		limit += 120
+		if c.AgedProfile == "one-hour-reserve-v1" {
+			limit += int(matureSeedDurationSeconds(c))
+		}
+	}
+	return limit
 }

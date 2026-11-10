@@ -94,7 +94,11 @@ func operatorGrantLifetime(cfg config) time.Duration {
 	if cfg.AgedProfile == "" {
 		return 0
 	}
-	return cfg.Phases.Warmup + cfg.Phases.Measure + cfg.Phases.Drain + cfg.Phases.Post + 300*time.Second
+	seed := time.Duration(0)
+	if cfg.AgedProfile == "one-hour-reserve-v1" {
+		seed = time.Duration(matureSeedDurationSeconds(cfg)) * time.Second
+	}
+	return cfg.Phases.Warmup + seed + cfg.Phases.Measure + cfg.Phases.Drain + cfg.Phases.Post + 300*time.Second
 }
 
 func (b *bench) prepareOperators(dir, phase string) (result *operatorRun, setupErr error) {

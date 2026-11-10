@@ -122,13 +122,13 @@ func loadConfig() (config, error) {
 	maxDataset, maxWarmup := 16, 600
 	switch os.Getenv("SENTRY_Q01_AGED_PROFILE") {
 	case "":
-	case "one-hour-v1":
-		c.AgedProfile = "one-hour-v1"
+	case "one-hour-v1", "one-hour-reserve-v1":
+		c.AgedProfile = os.Getenv("SENTRY_Q01_AGED_PROFILE")
 		c.RetentionSeconds, c.GroupBucketSeconds, c.GroupSlots = 3600, 300, 512
 		c.DatasetGiB = 48
 		maxDataset, maxWarmup = 64, 7200
 	default:
-		return c, fmt.Errorf("SENTRY_Q01_AGED_PROFILE must be empty or one-hour-v1")
+		return c, fmt.Errorf("SENTRY_Q01_AGED_PROFILE must be empty, one-hour-v1 or one-hour-reserve-v1")
 	}
 	switch os.Getenv("SENTRY_Q01_DELIVERY_TRACE") {
 	case "", "0":
@@ -272,9 +272,16 @@ func loadConfig() (config, error) {
 	if c.GroupRetention && (!c.Metadata || c.ArchiveMode != "none" && !c.IndexedArchiveWork) {
 		return c, fmt.Errorf("grouped fixture requires metadata and indexed archive work when archival is enabled")
 	}
+	if c.AgedProfile == "one-hour-reserve-v1" && c.DatasetGiB != 48 {
+		return c, fmt.Errorf("one-hour-reserve-v1 requires the explicit48GiB reference dataset cap")
+	}
 	if c.AgedProfile != "" {
-		if c.DatasetGiB <= 8 || !c.GroupRetention || !c.Metadata || !c.StreamAccounting || c.ArchiveMode == "none" || !c.IndexedArchiveWork || os.Getenv("SENTRY_Q01_CASES") != "mixed" || c.Phases.Warmup < 3960*time.Second || c.Phases.Measure < 1800*time.Second || c.Load.SensorPerSecond != 765 || c.Load.HTTPPerSecond != 100 || c.Load.HTTPBytes != 4096 || c.Load.HTTPMode != modeExchange {
-			return c, fmt.Errorf("aged profile requires dataset cap >8GiB, full reference load, grouped/archive/metadata/streaming accounting, mixed case, >=3960s real warmup and >=1800s measurement")
+		expectedCase := "mixed"
+		if c.AgedProfile == "one-hour-reserve-v1" {
+			expectedCase = "mature-reserve"
+		}
+		if c.DatasetGiB <= 8 || !c.GroupRetention || !c.Metadata || !c.StreamAccounting || c.ArchiveMode == "none" || !c.IndexedArchiveWork || os.Getenv("SENTRY_Q01_CASES") != expectedCase || c.Phases.Warmup < 3960*time.Second || c.Phases.Measure < 1800*time.Second || c.Load.SensorPerSecond != 765 || c.Load.HTTPPerSecond != 100 || c.Load.HTTPBytes != 4096 || c.Load.HTTPMode != modeExchange {
+			return c, fmt.Errorf("aged profile requires dataset cap >8GiB, full reference load, grouped/archive/metadata/streaming accounting, its exact named case, >=3960s real warmup and >=1800s measurement")
 		}
 	}
 	c.Phases.Profile = min(c.Phases.Profile, c.Phases.Measure)
