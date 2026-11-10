@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -63,6 +64,8 @@ func TestSealedCustodyConstantReadyFrontierWithGrowingTail(t *testing.T) {
 	defer writerdiag.Enable(false)
 	writerdiag.Reset()
 	setupCPU0, setupCPUAvailable := readyTailCPU()
+	var setupMemory0 runtime.MemStats
+	runtime.ReadMemStats(&setupMemory0)
 	setupStart := time.Now()
 	setupWriter := e.st.WriterTime()
 	setupReads, setupWrites, setupCommits := e.st.BackendReads(), e.st.BackendWrites(), e.st.Commits()
@@ -157,16 +160,23 @@ func TestSealedCustodyConstantReadyFrontierWithGrowingTail(t *testing.T) {
 		}
 	}
 	setupCPU1, setupCPUAvailable1 := readyTailCPU()
+	var setupMemory1 runtime.MemStats
+	runtime.ReadMemStats(&setupMemory1)
+	if setupMemory1.TotalAlloc < setupMemory0.TotalAlloc {
+		t.Fatal("allocation counter decreased")
+	}
 	setupCPUOK := setupCPUAvailable && setupCPUAvailable1 && setupCPU1 >= setupCPU0
 	var setupCPU uint64
 	if setupCPUOK {
 		setupCPU = setupCPU1 - setupCPU0
 	}
-	setup := map[string]any{"scope": "after fixture/key/catalog creation; all source registration, frontier/tail/HTTP admission, closure, exact seal and ready census", "wall_ns": time.Since(setupStart).Nanoseconds(), "store_successful_ns": int64(e.st.WriterTime() - setupWriter), "backend_reads": e.st.BackendReads() - setupReads, "backend_writes": e.st.BackendWrites() - setupWrites, "commits": e.st.Commits() - setupCommits, "ready_native_members": pending, "groups": groups, "member_pages": pages, "backend_held_all_classes_ns": setupHeld, "writer": setupSnapshot, "cgroup_cpu_available": setupCPUOK, "cgroup_cpu_ns": setupCPU}
+	setup := map[string]any{"scope": "after fixture/key/catalog creation; all source registration, frontier/tail/HTTP admission, closure, exact seal and ready census", "wall_ns": time.Since(setupStart).Nanoseconds(), "store_successful_ns": int64(e.st.WriterTime() - setupWriter), "backend_reads": e.st.BackendReads() - setupReads, "backend_writes": e.st.BackendWrites() - setupWrites, "commits": e.st.Commits() - setupCommits, "ready_native_members": pending, "groups": groups, "member_pages": pages, "backend_held_all_classes_ns": setupHeld, "writer": setupSnapshot, "cgroup_cpu_available": setupCPUOK, "cgroup_cpu_ns": setupCPU, "go_allocated_bytes": setupMemory1.TotalAlloc - setupMemory0.TotalAlloc, "allocation_scope": "process Go allocations bracket setup including diagnostic snapshots"}
 	writerdiag.Enable(true)
 	writerdiag.Reset()
 	before := e.st.WriterTime()
 	reads, writes, commits := e.st.BackendReads(), e.st.BackendWrites(), e.st.Commits()
+	var hotMemory0 runtime.MemStats
+	runtime.ReadMemStats(&hotMemory0)
 	cpu0, cpuOK := readyTailCPU()
 	started := time.Now()
 	if err := e.ar.Step(ctx, lease); err != nil {
@@ -174,6 +184,11 @@ func TestSealedCustodyConstantReadyFrontierWithGrowingTail(t *testing.T) {
 	}
 	wall := time.Since(started)
 	cpu1, cpuOK2 := readyTailCPU()
+	var hotMemory1 runtime.MemStats
+	runtime.ReadMemStats(&hotMemory1)
+	if hotMemory1.TotalAlloc < hotMemory0.TotalAlloc {
+		t.Fatal("allocation counter decreased")
+	}
 	successful := e.st.WriterTime() - before
 	snapshot := writerdiag.Take()
 	writerdiag.Enable(false)
@@ -240,6 +255,28 @@ func TestSealedCustodyConstantReadyFrontierWithGrowingTail(t *testing.T) {
 		hotCPU = cpu1 - cpu0
 	}
 	hot := map[string]any{"wall_ns": wall.Nanoseconds(), "backend_held_all_classes_ns": held, "store_successful_ns": int64(successful), "backend_reads": hotReads, "backend_writes": hotWrites, "commits": hotCommits, "cgroup_cpu_available": hotCPUOK, "cgroup_cpu_ns": hotCPU, "native": nativeCount, "http": httpCount, "plaintext_object_bytes": objectBytes, "identity_digest": hex.EncodeToString(sum[:]), "packing_digest": hex.EncodeToString(packingSum[:]), "custody_semantics_digest": semantics, "custody_frames": frames, "traces": frozenTraces, "writer": snapshot}
+	hot["go_allocated_bytes"] = hotMemory1.TotalAlloc - hotMemory0.TotalAlloc
+	hot["allocation_scope"] = "process Go allocations bracket normal Step including tiny CPU-reader observations; not only writer allocations"
+	var pendingQueries, pendingRows, pendingBytes uint64
+	for _, c := range snapshot.Counters {
+		if c.Class != writerdiag.ClassArchive {
+			continue
+		}
+		switch c.Counter {
+		case "pending_namespace_registry_queries":
+			pendingQueries += c.Value
+		case "pending_namespace_registry_rows":
+			pendingRows += c.Value
+		case "pending_namespace_registry_text_bytes":
+			pendingBytes += c.Value
+		}
+	}
+	hot["pending_namespace_registry_queries"] = pendingQueries
+	hot["pending_namespace_registry_rows"] = pendingRows
+	hot["pending_namespace_registry_text_bytes"] = pendingBytes
+	if os.Getenv("SENTRY_TEST_CATALOG") == "postgresql" && pendingQueries == 0 {
+		t.Fatal("actual pending membership discovery did not use scoped SQL")
+	}
 	all := append(append(append([]string(nil), frontier...), tail...), http...)
 	for range (len(all)+1023)/1024 + 8 {
 		n := 0
