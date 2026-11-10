@@ -180,7 +180,7 @@ func (a *Archiver) sealNativeDue(ctx context.Context, lease work.Lease) error {
 			return errors.Join(failures, err)
 		}
 		progressed = true
-		if err := a.advance(ctx, lease, id); err != nil {
+		if err := a.advanceSegment(ctx, lease, id, false); err != nil {
 			return errors.Join(failures, err)
 		}
 	}

@@ -363,6 +363,9 @@ type Faults struct {
 	AfterSeal, AfterUpload, AfterManifest, BeforeCommit func() error
 	// AfterIndexedScan is a test-only transaction boundary hook.
 	AfterIndexedScan func() error
+	// BeforeStagingDirectorySync is a test-only cleanup boundary, outside the
+	// writer after all unlink attempts and before their common durable barrier.
+	BeforeStagingDirectorySync func() error
 }
 
 // Archiver runs archival for one installation.
@@ -611,57 +614,36 @@ func (a *Archiver) Run(ctx context.Context) {
 
 // Step advances every due active segment and seals due records into new
 // segments. Tests call it directly.
-func (a *Archiver) Step(ctx context.Context, lease work.Lease) error {
-	for {
-		var items []work.Item
-		if err := a.st.View(func(tx *store.Tx) error {
-			var err error
-			items, err = work.Due(tx, QueueSegments, a.st.Now(), 16)
-			return err
-		}); err != nil {
-			return err
-		}
-		if len(items) == 0 {
-			break
-		}
-		progressed := false
-		for _, it := range items {
-			err := a.advance(ctx, lease, it.Key)
-			if errors.Is(err, work.ErrLeaseLost) || ctx.Err() != nil {
-				return err
-			}
-			if err != nil {
-				a.log.Warn("archive segment step failed; retrying", "segment", it.Key, "error", err.Error())
-				if rerr := a.summaryUpdate(func(tx *store.Tx) error {
-					if err := lease.Check(tx); err != nil {
-						return err
-					}
-					return work.Retry(tx, it, a.st.Now().Add(work.Backoff(it.Attempts)), err.Error())
-				}); rerr != nil {
-					return rerr
-				}
-				continue
-			}
-			progressed = true
-		}
-		if !progressed {
-			break
-		}
+func (a *Archiver) Step(ctx context.Context, lease work.Lease) (result error) {
+	cleanupErr, err := a.drainSegmentWork(ctx, lease)
+	if err != nil {
+		return errors.Join(cleanupErr, err)
 	}
+	result = cleanupErr
+	// Sealing creates and publishes new native AND indexed/legacy segments.
+	// Their terminal cleanup must remain inside this Step's paid operation,
+	// including when a later independent sealing candidate reports an error.
+	defer func() {
+		if ctx.Err() != nil || errors.Is(result, work.ErrLeaseLost) {
+			return
+		}
+		cleanupErr, err := a.drainSegmentWork(ctx, lease)
+		result = errors.Join(result, cleanupErr, err)
+	}()
 	if err := a.sealDue(ctx, lease); err != nil {
-		return err
+		return errors.Join(result, err)
 	}
 	var nativeErr error
 	if a.st.UsesSealedCustody() {
 		nativeErr = a.sealNativeDue(ctx, lease)
 		if errors.Is(nativeErr, work.ErrLeaseLost) || ctx.Err() != nil {
-			return nativeErr
+			return errors.Join(result, nativeErr, ctx.Err())
 		}
 	}
 	if a.indexedActive.Load() {
-		return errors.Join(nativeErr, a.sealIndexedDue(ctx, lease))
+		return errors.Join(result, nativeErr, a.sealIndexedDue(ctx, lease))
 	}
-	return nativeErr
+	return errors.Join(result, nativeErr)
 }
 
 // sealDue groups due queued records by target and class and creates a
@@ -712,7 +694,7 @@ func (a *Archiver) sealDue(ctx context.Context, lease work.Lease) error {
 			if err != nil {
 				return err
 			}
-			if err := a.advance(ctx, lease, id); err != nil {
+			if err := a.advanceSegment(ctx, lease, id, false); err != nil {
 				if errors.Is(err, work.ErrLeaseLost) || ctx.Err() != nil {
 					return err
 				}
@@ -841,6 +823,12 @@ func fault(f func() error) error {
 // advance moves one segment through its states until committed or an
 // error stops it (the caller retries later from the recorded state).
 func (a *Archiver) advance(ctx context.Context, lease work.Lease, id string) error {
+	return a.advanceSegment(ctx, lease, id, true)
+}
+
+// Step callers defer scratch cleanup so all terminal segments can share one
+// bounded barrier. Direct callers retain the single-segment owned operation.
+func (a *Archiver) advanceSegment(ctx context.Context, lease work.Lease, id string, cleanup bool) error {
 	for {
 		var seg *Segment
 		var terminalWork *work.Item
@@ -850,7 +838,7 @@ func (a *Archiver) advance(ctx context.Context, lease work.Lease, id string) err
 			if err != nil {
 				return err
 			}
-			if seg != nil && (seg.State == StateCommitted || seg.State == StateConflict) {
+			if cleanup && seg != nil && (seg.State == StateCommitted || seg.State == StateConflict) {
 				terminalWork, err = work.Get(tx, QueueSegments, id)
 			}
 			return err
@@ -873,60 +861,10 @@ func (a *Archiver) advance(ctx context.Context, lease work.Lease, id string) err
 			// Custody publication is terminal, but its existing active/work
 			// markers remain the durable local-cleanup obligation. A no-work
 			// observation still has no consequence to authorize or commit.
-			if terminalWork == nil {
+			if !cleanup || terminalWork == nil {
 				return nil
 			}
-			if err := a.summaryUpdate(func(tx *store.Tx) error {
-				if err := lease.Check(tx); err != nil {
-					return err
-				}
-				cur, err := GetSegment(tx, id)
-				if err != nil {
-					return err
-				}
-				if cur == nil || cur.State != StateCommitted && cur.State != StateConflict {
-					return store.ErrIntegrity
-				}
-				item, err := work.Get(tx, QueueSegments, id)
-				if err != nil {
-					return err
-				}
-				if item == nil {
-					return work.ErrItemChanged
-				}
-				return work.CheckItem(item, *terminalWork)
-			}); err != nil {
-				return err
-			}
-			if err := a.removeTerminalStaging(id); err != nil {
-				return err
-			}
-			return a.summaryUpdate(func(tx *store.Tx) error {
-				if err := lease.Check(tx); err != nil {
-					return err
-				}
-				cur, err := GetSegment(tx, id)
-				if err != nil {
-					return err
-				}
-				if cur == nil || cur.State != StateCommitted && cur.State != StateConflict {
-					return store.ErrIntegrity
-				}
-				if it, err := work.Get(tx, QueueSegments, id); err != nil {
-					return err
-				} else {
-					if it == nil {
-						return work.ErrItemChanged
-					}
-					if err := work.CheckItem(it, *terminalWork); err != nil {
-						return err
-					}
-					if err := tx.Delete(bucketActive, id); err != nil {
-						return err
-					}
-					return work.Complete(tx, *it)
-				}
-			})
+			return a.cleanupTerminalStaging(ctx, lease, []work.Item{*terminalWork})
 		default:
 			return fmt.Errorf("archive segment %s in unknown state %q", id, seg.State)
 		}

@@ -113,7 +113,13 @@ Coverage, group counters, complete 16-change custody frames, maximum journal
 dependencies and the terminal segment commit atomically. The existing segment
 work and active marker then represent durable local-staging cleanup, rather
 than further custody publication. They remain until a current owner removes
-and syncs the exact scratch file and commits completion. Frames retain exact
+and syncs the exact scratch files and commits completion. Cleanup batches at
+most16 terminal items: one transaction validates every captured work item and
+terminal segment, exact unlinks run outside the writer, and one directory
+barrier precedes a second transaction that revalidates every input and completes
+the batch atomically. A partial unlink or barrier failure completes no item;
+retrying an already absent file still pays the barrier. New native and indexed
+segments share this cleanup before the same archive Step returns. Frames retain exact
 IDs, revisions, transitions, event order and versioned timestamp semantics.
 Failed or ambiguous outcomes get no completion credit; retry is idempotent.
 Header publication is last, or uses an explicit old-state view, so same-transaction

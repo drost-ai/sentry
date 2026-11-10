@@ -312,7 +312,7 @@ func (a *Archiver) sealIndexedDue(ctx context.Context, lease work.Lease) error {
 			return err
 		}
 		for _, id := range segments {
-			if err := a.advance(ctx, lease, id); err != nil {
+			if err := a.advanceSegment(ctx, lease, id, false); err != nil {
 				if errors.Is(err, work.ErrLeaseLost) || ctx.Err() != nil {
 					return err
 				}
