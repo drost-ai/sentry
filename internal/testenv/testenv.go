@@ -86,6 +86,10 @@ func (b *SyncBuffer) String() string {
 
 // Options customize the environment.
 type Options struct {
+	// PreserveState retains this private fixture directory after Close/test exit.
+	// Diagnostic callers own explicit cleanup; servers still stop normally.
+	PreserveState bool
+
 	CustodyRuntime string
 	// InlineCommit enables the default-off small-body composition before serving.
 	InlineCommit      bool
@@ -221,7 +225,17 @@ func Start(t testing.TB, opts Options) *Env {
 	if opts.FailurePolicy == "" {
 		opts.FailurePolicy = contract.CaptureAvailabilityPreferred
 	}
-	dir := t.TempDir()
+	var dir string
+	if opts.PreserveState {
+		var err error
+		dir, err = os.MkdirTemp("", "sentry-testenv-retained-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("retained private fixture state: %s", dir)
+	} else {
+		dir = t.TempDir()
+	}
 	e := &Env{T: t, Dir: dir, Opts: opts, Tokens: map[string]string{}, Principals: map[string]contract.Principal{}, Contract: newContractChecker()}
 	secrets := filepath.Join(dir, "secrets")
 	for _, d := range []string{secrets, filepath.Join(dir, "platform-state"), filepath.Join(dir, "gateway-state")} {

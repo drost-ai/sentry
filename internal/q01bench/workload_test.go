@@ -238,7 +238,7 @@ func newBench(t *testing.T, out string, cfg config) *bench {
 	writerdiag.Enable(diag)
 	t.Cleanup(func() { writerdiag.Enable(false) })
 	acks := &ackObserver{}
-	opts := testenv.Options{SharedPayloads: cfg.SharedPayloads, Archive: cfg.ArchiveMode, PlatformTransport: ackTransport{base: &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 8, IdleConnTimeout: 90 * time.Second, ResponseHeaderTimeout: 60 * time.Second}, observer: acks}}
+	opts := testenv.Options{PreserveState: os.Getenv("SENTRY_PGTEST_PRESERVE") == "1", SharedPayloads: cfg.SharedPayloads, Archive: cfg.ArchiveMode, PlatformTransport: ackTransport{base: &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 8, IdleConnTimeout: 90 * time.Second, ResponseHeaderTimeout: 60 * time.Second}, observer: acks}}
 	if cfg.DeliveryTrace {
 		opts.Diagnostics = &gateway.Diagnostics{DeliveryTrace: true}
 	}
