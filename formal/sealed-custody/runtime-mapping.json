@@ -5,7 +5,8 @@
     "original": "model.py: 3900 retained states summed across capped/truncated graphs;44716 transitions;14 decisive broken controls",
     "timed_two_group": "timed_groups.py: finite abstraction fully explored2136states/6438transitions;4decisive controls; two groups, finite clocks/policy/history/worker changes",
     "exception_cleanup": "exception_cleanup.py: finite one-member/two-owner graph fully explored656states/5574transitions;5decisive broken controls; atomic transactions and authenticcompletecopies assumed",
-    "derived_accounting": "exception_derived_accounting.py: separate extension fully explored656states/5574transitions;2decisive counting controls; derivedtime abstracted, noSQL/source/livenessproof"
+    "derived_accounting": "exception_derived_accounting.py: separate extension fully explored656states/5574transitions;2decisive counting controls; derivedtime abstracted, noSQL/source/livenessproof",
+    "unfinished_assignments": "unfinished_assignments.py: fully exhausted finite3-member/2-grant abstraction1573states/5017edges;5decisive broken controls; authentication/atomicity/dirty overlay assumptions explicit, noSQL/crypto/restore/liveness/capacityproof"
   },
   "mappings": [
     {
@@ -240,6 +241,47 @@
       ],
       "negative_control": "1915b4b corrects active-owner credit: real three-member case must credit native1+ordinary2 thenrepeat0.7735396 corrects same-transaction preparation rollback; late policy extension still refuses native retirement.",
       "assumptions_and_limits": "Finite derived-accounting model abstracts actual deadlines and assumes atomic transactions/authentic detached copies. Runtime tests exercise real collection, owner release, settlement, bounded preparation and callback rollback on bbolt/PostgreSQL. This is traceability and bounded safety evidence, not fullSQL/crypto/backup/liveness/capacity proof."
+    },
+    {
+      "transition": "unfinished assignment proof lifetime and bounded preparation",
+      "boundary": "ApplyCustodyClaim;ApplyCustodyPublication;CancelCustodyClaim;RecoverNativePendingClaims;retireNativeCustodyGroup",
+      "source": [
+        "internal/store/group_custody_claim.go",
+        "internal/store/group_custody_cancel.go",
+        "internal/store/group_custody_publication.go",
+        "internal/store/group_custody_recover.go",
+        "internal/store/group_custody_retirement.go"
+      ],
+      "executable_tests": [
+        "TestAllSparseNativeMembersKeepClaimProofUntilCancellation",
+        "TestUnfinishedNativeAssignmentsCountTerminalTransitionsExactlyOnce",
+        "TestLegacyUnfinishedAssignmentsRequireEveryAuthenticatedCell",
+        "TestRemovingCurrentUnfinishedCounterDoesNotBecomeLegacyZero",
+        "TestRawRetiredUnfinishedAssignmentsRecoverWithoutRevivingQueues",
+        "TestLegacyZeroUnfinishedConversionCommitsBeforeDerivedRetirement",
+        "TestAuthorizerCancelsLastUnfinishedClaimBeforeDerivedPreparation"
+      ],
+      "assumptions_and_limits": "The model independently checks exact unfinished status/count and dirty-slot guard in a finite abstraction. Real SQL overlay flush, aliasing, authenticated legacy decoding, restore and exact-once journal-tail behavior are backend regression evidence, not proved by the model. Raw-event-tail correctness is only an action label/assumption in this model."
+    },
+    {
+      "transition": "terminal local cleanup and verified unpublished resource disposal",
+      "boundary": "advance terminal cleanup;recoverTerminalStaging;conflictVerifiedNative;ValidateNativeOrphan;retention.segment;Local.DeleteVersion",
+      "source": [
+        "internal/archive/staging_cleanup.go",
+        "internal/archive/native_orphan.go",
+        "internal/retention/retention.go",
+        "internal/archive/objstore/local.go"
+      ],
+      "executable_tests": [
+        "TestNativeTerminalStagingCleanupRemainsRecoverable",
+        "TestCancelledVerifiedNativeSegmentReclaimsOnlyUnpublishedVersions",
+        "TestNativeForeignManifestConflictGrantsNoRemoteDeletion",
+        "TestSealedGroupHistoryWaitsForDelayedRemoteCollection",
+        "TestLocalFinalVersionDeleteReclaimsKeyDirectory",
+        "TestLocalRemovedKeyDirectoryRetriesParentDurability",
+        "TestLocalEmptyKeyDeletePreservesStructuralObjectsDirectory"
+      ],
+      "assumptions_and_limits": "Exact external versions, MAC validation, physical durability and current owner/item checks are implemented/tested. These filesystem/object-store protocols are not established by the finite assignment model."
     }
   ],
   "remaining_acceptance": [

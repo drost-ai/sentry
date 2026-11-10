@@ -115,3 +115,29 @@ repeat credit zero. The model still assumes atomic transactions/authentic copies
 and abstracts derived-time eligibility; the callback rollback and bounded
 preparation boundary in `7735396` are runtime test/review obligations. This is
 finite safety evidence, with no whole-program or liveness proof.
+
+
+## Unfinished assignments and proof preparation (Store29)
+
+`python3 unfinished_assignments.py` fully explores a separate three-member,
+two-grant finite abstraction:1,573 states and5,017 edges. All-sparse pending,
+raw-retired pending and completed derived retirement are reached. Five broken
+variants produce counterexamples: decrementing on materialization, using active
+bits alone for GC, decrementing on terminal replay, treating legacy nil as zero,
+and dropping a slot with pending proof writes.
+
+The invariant is `unfinished = count(assignments that are pending)`, including
+assignments with zero active members. New claims increment both sides; first
+publication/cancellation decrements both; sparse transfer and replay leave both
+unchanged. Authentic legacy conversion reconstructs the exact value. Atomic
+rollback preserves the preceding state. A zero guard therefore excludes pending
+assignments before derived proof collection, under the stated ownership,
+authentication and atomicity assumptions.
+
+The model's dirty flag abstracts unflushed proof preparation. It does not prove
+Go alias behavior, backend overlay flush, SQL isolation, cryptography, restore,
+filesystem barriers, worker fairness, liveness, deadlines or capacity. The raw
+retirement event tail is an action label/assumption here; its exact-once behavior
+is covered by backend regressions, not by a modeled event invariant. The runtime
+mapping names those separate tests. An independent source/model review found no
+remaining blocker in this bounded scope; it did not execute these checks.

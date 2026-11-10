@@ -1,0 +1,80 @@
+{
+  "scope": "Finite assignment/proof-lifetime abstraction, not a source or SQL proof.\n\nThree exact members, two immutable grants, authentic legacy images and atomic\nstate changes. Dirty proof writes abstract the runtime overlay before its\npreparation commit. Authentication, exact copies, DB atomicity and ownership\nare assumptions. No scheduling fairness, deadlines or capacity are proved.\n",
+  "correct": {
+    "status": "EXHAUSTED",
+    "variant": "",
+    "states": 1573,
+    "edges": 5017,
+    "all_sparse_pending_reached": true,
+    "raw_retired_pending_reached": true,
+    "derived_retirement_reached": true
+  },
+  "broken": [
+    {
+      "status": "COUNTEREXAMPLE",
+      "variant": "materialize_decrements",
+      "reason": "counter differs from exact unfinished assignments",
+      "trace": [
+        "claim 0/1",
+        "exact sparse transfer 0"
+      ],
+      "states": 133,
+      "edges": 205
+    },
+    {
+      "status": "COUNTEREXAMPLE",
+      "variant": "active_only_gc",
+      "reason": "derived proof discarded while an assignment remains unfinished",
+      "trace": [
+        "claim 0/1",
+        "claim 1/3",
+        "exact sparse transfer 0",
+        "publish 1",
+        "commit bounded proof preparation",
+        "raw retirement with common event tail",
+        "derived retirement"
+      ],
+      "states": 1486,
+      "edges": 4704
+    },
+    {
+      "status": "COUNTEREXAMPLE",
+      "variant": "retry_decrements",
+      "reason": "counter differs from exact unfinished assignments",
+      "trace": [
+        "claim 0/1",
+        "cancel 0",
+        "bad cancel replay 0"
+      ],
+      "states": 373,
+      "edges": 898
+    },
+    {
+      "status": "COUNTEREXAMPLE",
+      "variant": "legacy_nil_zero",
+      "reason": "counter differs from exact unfinished assignments",
+      "trace": [
+        "claim 0/1",
+        "commit bounded proof preparation",
+        "load equivalent authentic old-format image",
+        "convert authentic legacy image"
+      ],
+      "states": 582,
+      "edges": 1616
+    },
+    {
+      "status": "COUNTEREXAMPLE",
+      "variant": "dirty_slot_drop",
+      "reason": "pending proof overlay targets retired physical storage",
+      "trace": [
+        "claim 0/7",
+        "publish 0",
+        "raw retirement with common event tail",
+        "derived retirement"
+      ],
+      "states": 878,
+      "edges": 2660
+    }
+  ],
+  "limits": "Finite abstraction only. Dirty changes are assumed atomic and authenticated; source aliasing, actual SQL isolation/overlay flush, restore fencing, cryptography, worker progress and throughput require separate evidence."
+}
