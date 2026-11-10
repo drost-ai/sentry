@@ -18,7 +18,7 @@ import (
 
 const nativeReadyCursor = "native_ready_discovery_cursor"
 
-func (a *Archiver) sealNativeDue(ctx context.Context, lease work.Lease) error {
+func (a *Archiver) sealNativeDue(ctx context.Context, lease work.Lease, terminal *terminalStagingCollector) error {
 	var failures error
 	if err := a.sweepNativeOverdue(ctx, lease); err != nil {
 		if ctx.Err() != nil || errors.Is(err, work.ErrLeaseLost) {
@@ -180,7 +180,10 @@ func (a *Archiver) sealNativeDue(ctx context.Context, lease work.Lease) error {
 			return errors.Join(failures, err)
 		}
 		progressed = true
-		if err := a.advanceSegment(ctx, lease, id, false); err != nil {
+		if err := terminal.flushFull(); err != nil {
+			return errors.Join(failures, err)
+		}
+		if err := a.advanceSegment(ctx, lease, id, false, terminal); err != nil {
 			return errors.Join(failures, err)
 		}
 	}

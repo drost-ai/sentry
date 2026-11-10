@@ -17,6 +17,70 @@ import (
 
 const terminalStagingBatch = 16
 
+// This collector exists only for one Step. It captures work together with a
+// successful terminal observation, never discovers or advances pending work.
+// A full batch is flushed before another sealing advance can append to it.
+type terminalStagingCollector struct {
+	a     *Archiver
+	ctx   context.Context
+	lease work.Lease
+	items []work.Item
+}
+
+func (c *terminalStagingCollector) add(item work.Item) error {
+	if len(c.items) >= terminalStagingBatch {
+		return store.ErrIntegrity
+	}
+	item.Payload = bytes.Clone(item.Payload)
+	c.items = append(c.items, item)
+	return nil
+}
+
+func (c *terminalStagingCollector) flushFull() error {
+	if len(c.items) < terminalStagingBatch {
+		return nil
+	}
+	return c.flush()
+}
+
+func (c *terminalStagingCollector) flush() (result error) {
+	items := c.items
+	c.items = nil // Errors retain durable work, not a second attempt in defer.
+	for len(items) != 0 {
+		err := c.a.cleanupTerminalStaging(c.ctx, c.lease, items)
+		if err == nil {
+			return result
+		}
+		result = errors.Join(result, err)
+		if errors.Is(err, work.ErrLeaseLost) || c.ctx.Err() != nil {
+			return errors.Join(result, c.ctx.Err())
+		}
+		retry := items
+		var failure *terminalStagingFailure
+		if errors.As(err, &failure) {
+			retry = failure.retry
+		}
+		failed := map[string]bool{}
+		for _, item := range retry {
+			if rerr := c.a.retrySegmentWork(c.lease, item, err); rerr != nil {
+				return errors.Join(result, rerr)
+			}
+			failed[item.Key] = true
+		}
+		var healthy []work.Item
+		for _, item := range items {
+			if !failed[item.Key] {
+				healthy = append(healthy, item)
+			}
+		}
+		if len(healthy) >= len(items) {
+			return errors.Join(result, store.ErrIntegrity)
+		}
+		items = healthy
+	}
+	return result
+}
+
 // Retry only positively identified failing items after a partial unlink failure.
 // Every captured item remains durable until a complete batch succeeds. Healthy
 // items can form the next batch while the failing item observes its backoff.
@@ -187,7 +251,7 @@ func (a *Archiver) drainSegmentWork(ctx context.Context, lease work.Lease) (clea
 		}
 		progressed := false
 		for _, item := range pending {
-			err := a.advanceSegment(ctx, lease, item.Key, false)
+			err := a.advanceSegment(ctx, lease, item.Key, false, nil)
 			if errors.Is(err, work.ErrLeaseLost) || ctx.Err() != nil {
 				return cleanupErrors, errors.Join(err, ctx.Err())
 			}

@@ -145,7 +145,7 @@ func deferIndexed(cursor *indexedCursor, key string) {
 // transaction. Producer admission reads/resets this cursor in its transaction:
 // an insertion into a scanned range cannot be skipped across a successful
 // SERIALIZABLE cursor commit. Wakeups and process-local callbacks are only hints.
-func (a *Archiver) sealIndexedDue(ctx context.Context, lease work.Lease) error {
+func (a *Archiver) sealIndexedDue(ctx context.Context, lease work.Lease, terminal *terminalStagingCollector) error {
 	for page := 0; page < 4; page++ {
 		var segments []string
 		more := false
@@ -312,7 +312,10 @@ func (a *Archiver) sealIndexedDue(ctx context.Context, lease work.Lease) error {
 			return err
 		}
 		for _, id := range segments {
-			if err := a.advanceSegment(ctx, lease, id, false); err != nil {
+			if err := terminal.flushFull(); err != nil {
+				return err
+			}
+			if err := a.advanceSegment(ctx, lease, id, false, terminal); err != nil {
 				if errors.Is(err, work.ErrLeaseLost) || ctx.Err() != nil {
 					return err
 				}

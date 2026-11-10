@@ -122,6 +122,9 @@ retrying an already absent file still pays the barrier. New native and indexed
 segments share this cleanup before the same archive Step returns. Frames retain exact
 IDs, revisions, transitions, event order and versioned timestamp semantics.
 Failed or ambiguous outcomes get no completion credit; retry is idempotent.
+The Step-local collector captures only successfully observed terminal work; it
+never advances a newly failed segment during final cleanup. Cancellation before
+cleanup returns an error and leaves the durable obligations for a later owner.
 Header publication is last, or uses an explicit old-state view, so same-transaction
 legacy hooks cannot observe a premature synthetic commitment.
 

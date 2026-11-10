@@ -213,6 +213,75 @@ func TestTerminalStagingStepDrainsMoreThanOneBoundedPage(t *testing.T) {
 	e.checkWork(t, false)
 }
 
+func TestStepTerminalCollectorIgnoresPendingPrefixAndKeepsBoundedBatches(t *testing.T) {
+	e := newStagingBatchEnv(t, 2*terminalStagingBatch+3)
+	var pending []work.Item
+	if err := e.a.st.Update(func(tx *store.Tx) error {
+		for range terminalStagingBatch + 4 {
+			id := contract.NewID("sg")
+			// This intentionally has no upload dependencies. Advancing it is
+			// forbidden here: only a later ordinary due-work pass owns that.
+			if err := tx.Put(bucketSegments, id, Segment{ID: id, State: StateSealed}); err != nil {
+				return err
+			}
+			if err := tx.PutRaw(bucketActive, id, nil); err != nil {
+				return err
+			}
+			if err := work.Enqueue(tx, QueueSegments, work.LaneBulk, id, e.a.st.Now().Add(-time.Second), nil); err != nil {
+				return err
+			}
+			item, err := work.Get(tx, QueueSegments, id)
+			if err != nil {
+				return err
+			}
+			pending = append(pending, *item)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	syncs := 0
+	e.a.Faults = &Faults{BeforeStagingDirectorySync: func() error { syncs++; return nil }}
+	collector := terminalStagingCollector{a: e.a, ctx: context.Background(), lease: e.lease}
+	before := e.a.st.Commits()
+	for _, item := range e.items {
+		if err := collector.flushFull(); err != nil {
+			t.Fatal(err)
+		}
+		if err := collector.add(item); err != nil {
+			t.Fatal(err)
+		}
+		if len(collector.items) > terminalStagingBatch {
+			t.Fatal("Step collector retained an unbounded list")
+		}
+	}
+	if err := collector.flush(); err != nil {
+		t.Fatal(err)
+	}
+	if syncs != 3 || e.a.st.Commits()-before != 6 || len(collector.items) != 0 {
+		t.Fatal("known terminal work was hidden by pending prefix", syncs, e.a.st.Commits()-before)
+	}
+	e.checkWork(t, false)
+	if err := e.a.st.View(func(tx *store.Tx) error {
+		for _, captured := range pending {
+			seg, err := GetSegment(tx, captured.Key)
+			if err != nil {
+				return err
+			}
+			item, err := work.Get(tx, QueueSegments, captured.Key)
+			if err != nil {
+				return err
+			}
+			if seg == nil || seg.State != StateSealed || item == nil || work.CheckItem(item, captured) != nil {
+				t.Fatal("terminal-only collector advanced or retried pending work", seg, item)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestTerminalStagingBatchRejectsMissingAuthorityBeforeFileEffects(t *testing.T) {
 	for _, kind := range []string{"lease", "missing-item", "changed-item", "too-many", "duplicate"} {
 		t.Run(kind, func(t *testing.T) {

@@ -620,35 +620,39 @@ func (a *Archiver) Step(ctx context.Context, lease work.Lease) (result error) {
 		return errors.Join(cleanupErr, err)
 	}
 	result = cleanupErr
+	terminal := &terminalStagingCollector{a: a, ctx: ctx, lease: lease}
 	// Sealing creates and publishes new native AND indexed/legacy segments.
 	// Their terminal cleanup must remain inside this Step's paid operation,
 	// including when a later independent sealing candidate reports an error.
 	defer func() {
-		if ctx.Err() != nil || errors.Is(result, work.ErrLeaseLost) {
+		if err := ctx.Err(); err != nil {
+			result = errors.Join(result, err)
 			return
 		}
-		cleanupErr, err := a.drainSegmentWork(ctx, lease)
-		result = errors.Join(result, cleanupErr, err)
+		if errors.Is(result, work.ErrLeaseLost) {
+			return
+		}
+		result = errors.Join(result, terminal.flush())
 	}()
-	if err := a.sealDue(ctx, lease); err != nil {
+	if err := a.sealDue(ctx, lease, terminal); err != nil {
 		return errors.Join(result, err)
 	}
 	var nativeErr error
 	if a.st.UsesSealedCustody() {
-		nativeErr = a.sealNativeDue(ctx, lease)
+		nativeErr = a.sealNativeDue(ctx, lease, terminal)
 		if errors.Is(nativeErr, work.ErrLeaseLost) || ctx.Err() != nil {
 			return errors.Join(result, nativeErr, ctx.Err())
 		}
 	}
 	if a.indexedActive.Load() {
-		return errors.Join(result, nativeErr, a.sealIndexedDue(ctx, lease))
+		return errors.Join(result, nativeErr, a.sealIndexedDue(ctx, lease, terminal))
 	}
 	return errors.Join(result, nativeErr)
 }
 
 // sealDue groups due queued records by target and class and creates a
 // segment for each group that is full or old enough.
-func (a *Archiver) sealDue(ctx context.Context, lease work.Lease) error {
+func (a *Archiver) sealDue(ctx context.Context, lease work.Lease, terminal *terminalStagingCollector) error {
 	for {
 		var groups map[string][]work.Item
 		now := a.st.Now()
@@ -694,7 +698,10 @@ func (a *Archiver) sealDue(ctx context.Context, lease work.Lease) error {
 			if err != nil {
 				return err
 			}
-			if err := a.advanceSegment(ctx, lease, id, false); err != nil {
+			if err := terminal.flushFull(); err != nil {
+				return err
+			}
+			if err := a.advanceSegment(ctx, lease, id, false, terminal); err != nil {
 				if errors.Is(err, work.ErrLeaseLost) || ctx.Err() != nil {
 					return err
 				}
@@ -823,12 +830,12 @@ func fault(f func() error) error {
 // advance moves one segment through its states until committed or an
 // error stops it (the caller retries later from the recorded state).
 func (a *Archiver) advance(ctx context.Context, lease work.Lease, id string) error {
-	return a.advanceSegment(ctx, lease, id, true)
+	return a.advanceSegment(ctx, lease, id, true, nil)
 }
 
 // Step callers defer scratch cleanup so all terminal segments can share one
 // bounded barrier. Direct callers retain the single-segment owned operation.
-func (a *Archiver) advanceSegment(ctx context.Context, lease work.Lease, id string, cleanup bool) error {
+func (a *Archiver) advanceSegment(ctx context.Context, lease work.Lease, id string, cleanup bool, terminal *terminalStagingCollector) error {
 	for {
 		var seg *Segment
 		var terminalWork *work.Item
@@ -838,7 +845,7 @@ func (a *Archiver) advanceSegment(ctx context.Context, lease work.Lease, id stri
 			if err != nil {
 				return err
 			}
-			if cleanup && seg != nil && (seg.State == StateCommitted || seg.State == StateConflict) {
+			if (cleanup || terminal != nil) && seg != nil && (seg.State == StateCommitted || seg.State == StateConflict) {
 				terminalWork, err = work.Get(tx, QueueSegments, id)
 			}
 			return err
@@ -861,7 +868,13 @@ func (a *Archiver) advanceSegment(ctx context.Context, lease work.Lease, id stri
 			// Custody publication is terminal, but its existing active/work
 			// markers remain the durable local-cleanup obligation. A no-work
 			// observation still has no consequence to authorize or commit.
-			if !cleanup || terminalWork == nil {
+			if terminalWork == nil {
+				return nil
+			}
+			if terminal != nil {
+				return terminal.add(*terminalWork)
+			}
+			if !cleanup {
 				return nil
 			}
 			return a.cleanupTerminalStaging(ctx, lease, []work.Item{*terminalWork})
