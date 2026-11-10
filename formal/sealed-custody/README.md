@@ -102,3 +102,16 @@ Limits still requiring runtime/expanded-model work: old/new backup mixtures, ful
 `python3 exception_cleanup.py` exhausts a separate finite relation for one sealed member and two independent protection owners: 656 states and 5,574 checked transitions, without a cap. It checks that every successful raw owner retains readable bytes, every remaining owner retains projection/custody, and the one-member logical raw-expiry count is exact. Five deliberately broken variants expose stale preparation owners, ignoring metadata owners during ordinary cleanup, double-counting an excluded member, ignoring an extended current raw period, and omitting a metadata-only expiry credit.
 
 Atomic SQL transactions and authentic complete detached copies are assumptions. Owner mutations occur between the preparation snapshot and its atomic commit; a distinct post-copy authorization callback is **not** modeled. Late metadata-only extraction after native raw retirement is absent, and derived timing eligibility is abstracted. Runtime callback, policy, restart and cleanup regressions in `runtime-mapping.json` cover specific implementation cases; this finite model does not prove their Go/SQL implementation, general backup/restore, liveness, physical collection, throughput or the whole program. The original truncated explorations and the separate timed model keep their original scopes and counts.
+
+The separate `exception_derived_accounting.py` extension checks exactly-once
+logical derived-expiry credit in that same finite one-member/two-owner state
+space. Native expiry credits the member only while it remains in the native
+base; a materialized member gets its one credit from ordinary cleanup, regardless
+of its current owner count. The active-owner-count variant reproduces the
+accounting failure corrected in `1915b4b`, and omitting ordinary credit also
+fails. Runtime three-member tests additionally cover physical raw collection,
+owner release, real settlement, native credit one plus ordinary credit two, and
+repeat credit zero. The model still assumes atomic transactions/authentic copies
+and abstracts derived-time eligibility; the callback rollback and bounded
+preparation boundary in `7735396` are runtime test/review obligations. This is
+finite safety evidence, with no whole-program or liveness proof.

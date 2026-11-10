@@ -1,0 +1,65 @@
+{
+  "correct": {
+    "checked_transitions": 5574,
+    "fully_explored": true,
+    "holds": true,
+    "states": 656,
+    "truncated": false
+  },
+  "negative_controls": {
+    "count-active-owners-instead-of-exclusion": {
+      "checked_transitions": 1830,
+      "failure": "derived credit differs from actual one-member logical expiry",
+      "holds": false,
+      "state": {
+        "copy_derived": true,
+        "copy_raw": false,
+        "derived_expiries": 1,
+        "detached": true,
+        "due": true,
+        "history": 0,
+        "native_derived": false,
+        "native_raw": false,
+        "owners": 0,
+        "prepared": null,
+        "raw_expiries": 1,
+        "raw_owners": 0
+      },
+      "states": 380,
+      "trace": [
+        "prepare-snapshot",
+        "release-0",
+        "commit-copy-and-optional-raw-expiry",
+        "retire-native-raw",
+        "retire-native-derived"
+      ]
+    },
+    "omit-ordinary-derived-credit": {
+      "checked_transitions": 743,
+      "failure": "derived credit differs from actual one-member logical expiry",
+      "holds": false,
+      "state": {
+        "copy_derived": false,
+        "copy_raw": false,
+        "derived_expiries": 0,
+        "detached": true,
+        "due": true,
+        "history": 0,
+        "native_derived": true,
+        "native_raw": true,
+        "owners": 0,
+        "prepared": null,
+        "raw_expiries": 1,
+        "raw_owners": 0
+      },
+      "states": 207,
+      "trace": [
+        "prepare-snapshot",
+        "release-0",
+        "commit-copy-and-optional-raw-expiry",
+        "ordinary-derived-and-metadata-cleanup"
+      ]
+    }
+  },
+  "scope": "Extend the historical finite cleanup model with exact derived-expiry credit.\n\nThis models one member and two owners, assuming atomic transactions and complete\nauthenticated copies. It proves neither SQL implementation nor progress/time.\nThe original raw model/results remain unchanged.\n"
+}
