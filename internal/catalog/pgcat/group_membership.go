@@ -86,6 +86,9 @@ func (t *ptx) MembershipGroupsForBucket(bucket string) ([]catalog.GroupState, er
 func (t *ptx) namespaceMembershipGroups(bucket string) ([]catalog.GroupState, error) {
 	t.groupWork.Reads++
 	writerdiag.Count(writerdiag.ClassOf(t.ctx), "namespace_registry_queries", 1)
+	if bucket == "records" || bucket == "custody" || bucket == "journal" {
+		writerdiag.Count(writerdiag.ClassOf(t.ctx), bucket+"_namespace_registry_queries", 1)
+	}
 	if bucket == "custody_pending" {
 		writerdiag.Count(writerdiag.ClassOf(t.ctx), "pending_namespace_registry_queries", 1)
 	}
@@ -117,6 +120,10 @@ func (t *ptx) namespaceMembershipGroups(bucket string) ([]catalog.GroupState, er
 	}
 	writerdiag.Count(writerdiag.ClassOf(t.ctx), "namespace_registry_rows", uint64(len(groups)))
 	writerdiag.Count(writerdiag.ClassOf(t.ctx), "namespace_registry_text_bytes", uint64(textBytes))
+	if bucket == "records" || bucket == "custody" || bucket == "journal" {
+		writerdiag.Count(writerdiag.ClassOf(t.ctx), bucket+"_namespace_registry_rows", uint64(len(groups)))
+		writerdiag.Count(writerdiag.ClassOf(t.ctx), bucket+"_namespace_registry_text_bytes", uint64(textBytes))
+	}
 	if bucket == "custody_pending" {
 		writerdiag.Count(writerdiag.ClassOf(t.ctx), "pending_namespace_registry_rows", uint64(len(groups)))
 		writerdiag.Count(writerdiag.ClassOf(t.ctx), "pending_namespace_registry_text_bytes", uint64(textBytes))

@@ -372,6 +372,16 @@ func (s *Store) PublishGroupKeyFilter(p *PreparedGroupKeyFilter, authorize func(
 	return err
 }
 
+// Narrow only with the backend's fresh namespace capability. Unknown namespace
+// membership remains a candidate, and older backends keep the exhaustive path.
+// This never caches a partial result as the complete group registry.
+func (t *Tx) membershipGroupsForBucket(member catalog.GroupMembershipTx, bucket string) ([]catalog.GroupState, error) {
+	if scoped, ok := t.btx.(catalog.GroupNamespaceMembershipTx); ok {
+		return scoped.MembershipGroupsForBucket(bucket)
+	}
+	return member.MembershipGroups()
+}
+
 func (t *Tx) getGroupedValues(bucket string, keys [][]byte) (map[string]catalog.GroupValue, error) {
 	native, err := t.nativeGroups()
 	if err != nil {
@@ -382,7 +392,7 @@ func (t *Tx) getGroupedValues(bucket string, keys [][]byte) (map[string]catalog.
 	membership, supported := t.btx.(catalog.GroupMembershipTx)
 	if runtime != nil && !runtime.disableJournalRanges && bucket == bucketJournal && supported {
 		read()
-		groups, err := membership.MembershipGroups()
+		groups, err := t.membershipGroupsForBucket(membership, bucket)
 		if err != nil {
 			return nil, err
 		}
@@ -423,7 +433,7 @@ func (t *Tx) getGroupedValues(bucket string, keys [][]byte) (map[string]catalog.
 		return native.GetGroupedMany(bucket, keys)
 	}
 	read()
-	groups, err := membership.MembershipGroups()
+	groups, err := t.membershipGroupsForBucket(membership, bucket)
 	if err != nil {
 		return nil, err
 	}
