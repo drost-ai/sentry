@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"runtime/metrics"
 	"runtime/pprof"
 	"sort"
@@ -1215,6 +1216,16 @@ func (b *bench) run(cs caseSpec) {
 	res["postgresql_writer"] = writerSamples
 	res["maintenance_timeline"] = maintenance
 	res["maintenance_timeline_note"] = "closely bracketed measured-window observations; no post-drain point until successful drain; diagnostic only until complete accounting"
+	// Post-accounting shares the container with PostgreSQL. Keep its GC
+	// working-set target within half the existing 8 GiB hard envelope rather
+	// than letting transient analysis copies double an already large heap.
+	// The measured interval is over: no paid input/SLO observation changes.
+	previousMemoryLimit := debug.SetMemoryLimit(-1)
+	postMemoryLimit := min(previousMemoryLimit, int64(4<<30))
+	debug.SetMemoryLimit(postMemoryLimit)
+	defer debug.SetMemoryLimit(previousMemoryLimit)
+	res["post_accounting_gc_memory_limit_bytes"] = postMemoryLimit
+	res["post_accounting_gc_memory_limit_scope"] = "after measured T1 only; original hard container and PostgreSQL limits unchanged; no observations discarded"
 	// A process killed during heavy post-accounting cannot run abort(). Keep
 	// the measured diagnostics now, explicitly without final accounting or a
 	// qualification verdict. This file never substitutes for summary.json.
