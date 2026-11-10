@@ -62,7 +62,7 @@ func TestDeliveryTraceSnapshotExclusiveAndPrivate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res["snapshot_bytes"] != int64(10) || res["trailing_incomplete_line"] != true {
+	if res["snapshot_bytes"] != int64(10) || res["trailing_incomplete_line"] != true || res["source_trailing_incomplete_line"] != true {
 		t.Fatalf("snapshot %+v", res)
 	}
 	st, err := os.Stat(dest)

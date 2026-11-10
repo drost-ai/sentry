@@ -105,6 +105,9 @@ func snapshotDeliveryTraceBounded(source, dest string, w window, sourceBound, ex
 	defer snapshot.Close()
 	res, err := summarizeDeliveryTrace(snapshot, w)
 	if res != nil {
+		if !filtered {
+			trailing, _ = res["trailing_incomplete_line"].(bool)
+		}
 		res["snapshot_bytes"] = copied
 		res["source_prefix_bytes"] = st.Size()
 		res["source_prefix_sha256"] = fmt.Sprintf("%x", digest.Sum(nil))
