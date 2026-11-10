@@ -8,6 +8,7 @@ import (
 )
 
 type ackPopulationRow struct {
+	FinalCompleteness   string    `json:"final_completeness,omitempty"`
 	FirstUsableAt       time.Time `json:"first_usable_completion_observed_at,omitempty"`
 	FirstUsableSequence uint64    `json:"first_usable_journal_sequence,omitempty"`
 	Kind                string    `json:"kind"`
@@ -19,6 +20,16 @@ type ackPopulationRow struct {
 	Failed              bool      `json:"offer_failed"`
 	Matched             bool      `json:"matched"`
 	Error               string    `json:"error,omitempty"`
+}
+
+func (b *bench) writeWarmHTTPAckPopulation(path string, offers []offer, end time.Time, drain uint64) error {
+	var httpOffers []offer
+	for _, offered := range offers {
+		if offered.Kind == kindHTTP && offered.At.Before(end) {
+			httpOffers = append(httpOffers, offered)
+		}
+	}
+	return b.writeAckPopulation(path, httpOffers, window{End: end, DrainSeq: drain})
 }
 
 // Preserve the full measurement population, including missing/invalid/late
@@ -71,6 +82,7 @@ func (b *bench) writeAckPopulation(path string, offers []offer, w window) error 
 				break
 			}
 			row.Observed, row.Sequence = ev.Final.Observed, ev.Final.Seq
+			row.FinalCompleteness = ev.Final.Completeness
 			ack, ok := b.acks.lookup(ev.Final.Key)
 			if !ok {
 				row.Error = "missing_consumed_receipt"

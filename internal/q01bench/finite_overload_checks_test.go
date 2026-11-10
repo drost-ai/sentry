@@ -42,7 +42,7 @@ func TestFiniteOverloadRequiresEverySourceCommittedAndSettled(t *testing.T) {
 func TestFiniteOfferCohortEndsAtGeneratorDueBoundary(t *testing.T) {
 	start := time.Now()
 	c := genConfig{OfferSpanNS: int64(30 * time.Second)}
-	for _, step := range []time.Duration{5 * time.Millisecond, 250 * time.Millisecond} {
+	for _, step := range []time.Duration{2500 * time.Microsecond, 250 * time.Millisecond} {
 		count := 0
 		for due := start.Add(step); withinOfferSpan(c, start, due); due = due.Add(step) {
 			count++

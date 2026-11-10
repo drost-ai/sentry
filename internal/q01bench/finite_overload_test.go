@@ -40,7 +40,7 @@ func finiteRecoveryWitness(deadline time.Time, witness func() error, clock func(
 // the high due cohort itself; delayed parent polling cannot extend its offers.
 // Delivery/settlement recovery is separate from archive debt and steady SLOs.
 func (b *bench) runFiniteOverload(dir string, cs caseSpec, observe func() error, out map[string]any) error {
-	high := load{SensorPerSecond: 1530, HTTPPerSecond: 200, HTTPBytes: 4096, HTTPMode: modeExchange}
+	high := load{SensorPerSecond: 3060, HTTPPerSecond: 400, HTTPBytes: 4096, HTTPMode: modeExchange}
 	out["scope"] = "drained handoff; finite above-reference input and quiet delivery recovery; not continuous-step or steady SLO acceptance"
 	out["high_load"], out["high_due_span_ns"] = high, int64(30*time.Second)
 	out["recovery_complete"], out["overload_proven"] = false, false
@@ -102,9 +102,12 @@ func (b *bench) runFiniteOverload(dir string, cs caseSpec, observe func() error,
 	if err := stop("handoff", time.Now().Add(60*time.Second)); err != nil {
 		return err
 	}
+	warmEvents := out["events"].([]map[string]any)
+	out["warm_settled_at"] = warmEvents[len(warmEvents)-1]["at"]
 	out["warm_final"] = freezeStallStats(b.stats())
 	out["high_initial_prefix"] = append([]uint64(nil), b.gcfg.Start...)
 	requested := time.Now()
+	out["high_start_requested_at"] = requested.UTC()
 	b.startLoadWithLoad(dir, cs, &high)
 	out["high_ledger"] = b.ledgers[len(b.ledgers)-1]
 	startDeadline := requested.Add(5 * time.Second)
@@ -120,6 +123,7 @@ func (b *bench) runFiniteOverload(dir string, cs caseSpec, observe func() error,
 		}
 	}
 	start := time.Unix(0, b.stats().ScheduleStartedUnixNS).UTC()
+	out["high_start_acknowledged_at"] = time.Now().UTC()
 	if start.Before(requested) || start.After(time.Now()) {
 		return fmt.Errorf("invalid high generator origin")
 	}
@@ -128,10 +132,21 @@ func (b *bench) runFiniteOverload(dir string, cs caseSpec, observe func() error,
 	if err := mark("high_started"); err != nil {
 		return err
 	}
+	checkpoint := 1
 	for time.Now().Before(end) {
+		if checkpoint <= 2 && !time.Now().Before(start.Add(time.Duration(checkpoint)*10*time.Second)) {
+			due := start.Add(time.Duration(checkpoint) * 10 * time.Second)
+			if err := finiteRecoveryWitness(due.Add(2*time.Second), func() error { return mark(fmt.Sprintf("high_%ds", checkpoint*10)) }, time.Now); err != nil {
+				return err
+			}
+			checkpoint++
+		}
 		if err := poll(end.Add(60 * time.Second)); err != nil {
 			return err
 		}
+	}
+	if checkpoint != 3 {
+		return fmt.Errorf("missing high-phase backlog checkpoint")
 	}
 	if err := mark("high_due_cohort_ended"); err != nil {
 		return err

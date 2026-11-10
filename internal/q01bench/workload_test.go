@@ -1357,6 +1357,16 @@ func (b *bench) run(cs caseSpec) {
 		if err := b.writeAckPopulation(filepath.Join(dir, "acknowledgment-population.jsonl"), offers, w); err != nil {
 			t.Fatal(err)
 		}
+		if b.cfg.FaultProfile == "finite-overload-v1" {
+			control := res["finite_overload"].(map[string]any)
+			// Window accounting already retains EVERY HTTP offer, including warmup.
+			// Export their actual consumed final receipts separately so an empty
+			// reported gateway queue cannot stand in for the handoff durability proof.
+			if err := b.writeWarmHTTPAckPopulation(filepath.Join(dir, "warm-http-acknowledgments.jsonl"), offers, control["warm_settled_at"].(time.Time), w.DrainSeq); err != nil {
+				t.Fatal(err)
+			}
+			control["warm_http_ack_population"] = "warm-http-acknowledgments.jsonl"
+		}
 		res["acknowledgment_population"] = "acknowledgment-population.jsonl"
 	}
 	if b.cfg.OperatorProfile == "reference-v1" {
