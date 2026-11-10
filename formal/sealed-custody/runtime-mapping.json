@@ -1,6 +1,6 @@
 {
   "scope": "implementation mapping and bounded model evidence; not a whole-program, cryptographic, SQL/compiler, liveness or capacity proof",
-  "source_base": "e5d63b5 plus bounded seal batching and verification fixtures",
+  "source_base": "Initial mapping e5d63b5 with later source-linked corrections; current production0907f4d, including terminal-only Step collector42e7216 and metadata final-barrier change0907f4d; qualification-only seed census38c07b6. Each model retains its separately stated abstraction and result scope.",
   "models": {
     "original": "model.py: 3900 retained states summed across capped/truncated graphs;44716 transitions;14 decisive broken controls",
     "timed_two_group": "timed_groups.py: finite abstraction fully explored2136states/6438transitions;4decisive controls; two groups, finite clocks/policy/history/worker changes",
@@ -244,7 +244,7 @@
     },
     {
       "transition": "unfinished assignment proof lifetime and bounded preparation",
-      "boundary": "ApplyCustodyClaim;ApplyCustodyPublication;CancelCustodyClaim;RecoverNativePendingClaims;retireNativeCustodyGroup",
+      "boundary": "ApplyCustodyClaim;PublishNativeCustody/applyCustodyPublication;CancelCustodyClaim;RecoverNativePendingClaims;retireNativeCustodyGroup (ApplyCustodyPublication is a test-only primitive adapter)",
       "source": [
         "internal/store/group_custody_claim.go",
         "internal/store/group_custody_cancel.go",
@@ -282,6 +282,74 @@
         "TestLocalEmptyKeyDeletePreservesStructuralObjectsDirectory"
       ],
       "assumptions_and_limits": "Exact external versions, MAC validation, physical durability and current owner/item checks are implemented/tested. These filesystem/object-store protocols are not established by the finite assignment model."
+    },
+    {
+      "transition": "bounded terminal-only Step cleanup and cancellation",
+      "boundary": "Archiver.Step;advanceSegment;terminalStagingCollector;cleanupTerminalStaging",
+      "source": [
+        "internal/archive/archive.go",
+        "internal/archive/staging_cleanup.go",
+        "internal/archive/indexed.go",
+        "internal/archive/sealed_groups.go"
+      ],
+      "executable_tests": [
+        "TestTerminalStagingBatchUsesTwoOwnedTransactionsAndOneBarrier",
+        "TestTerminalStagingBatchSyncFailureRetriesAlreadyAbsentFiles",
+        "TestTerminalStagingBatchRejectsMissingAuthorityBeforeFileEffects",
+        "TestTerminalStagingBatchRechecksAllInputsAndRollsBackCompletion",
+        "TestTerminalStagingPartialFailureRetainsBatchAndRecoversAfterRestart",
+        "TestStepTerminalCollectorIgnoresPendingPrefixAndKeepsBoundedBatches",
+        "TestStepPaysForNewNativeAndIndexedTerminalCleanupTogether",
+        "TestStepCancellationAfterLastPublicationRetainsTerminalCleanup",
+        "TestReviewNativeQueuesAndSegmentWorkSurviveOrdinaryRestart",
+        "TestReviewNativeWorkerCorruptPayloadOrForeignManifestCannotCommit"
+      ],
+      "assumptions_and_limits": "Source/backend/filesystem fault-regression evidence, absent from all finite models. Publication remains durable while existing work/active markers own cleanup. A failed batch attempt completes no item; a later healthy sub-batch may complete. Successful Step includes new native+indexed cleanup; cancellation or lease loss returns error and preserves obligations. OS fsync and serializable writer contracts assumed. No power-loss simulation, whole-program proof or scheduling-fairness guarantee."
+    },
+    {
+      "transition": "immutable version final metadata directory barrier",
+      "boundary": "Local.writeVersion;writeVersionMetadata;writeSyncedFile;confirmDurable;noteDurable",
+      "source": [
+        "internal/archive/objstore/local.go",
+        "internal/archive/objstore/local_durability.go"
+      ],
+      "executable_tests": [
+        "TestVersionMetadataSharesOnlyItsFinalDirectoryBarrier",
+        "TestNewObjectDirectoryIsDurableBeforePublication",
+        "TestRecoveryCannotExposeUnconfirmedVersion",
+        "TestChangedMetadataCannotReuseDurabilityConfirmation",
+        "TestFailedUnpublishedMetadataIsRolledBack"
+      ],
+      "assumptions_and_limits": "Source and instrumented filesystem regression evidence only; no existing finite model contains file data, renames, directory barriers or cache confirmation. Initial key/objects parent barrier and both file flushes remain; only the redundant metadata child-directory barrier shares the final key/tmp barrier before writer success/cache. Other writeSynced callers retain their barriers. Assumes the OS fsync contract; no physical power-loss or capacity claim."
+    },
+    {
+      "transition": "conservative native ready stock and confirmed whole-operation retirement evidence",
+      "boundary": "matureDebtSnapshot;GroupCustodyReady;physicalGroupDrop;Retention expiry observer;retirementSpans capture/assessment",
+      "source": [
+        "internal/q01bench/mature_debt_test.go",
+        "internal/store/group_custody_readiness.go",
+        "internal/q01bench/mature_reserve_test.go",
+        "internal/q01bench/retirement_spans_test.go",
+        "internal/q01bench/workload_test.go",
+        "internal/store/group_catalog.go",
+        "internal/store/group_retirement.go",
+        "internal/retention/retention.go"
+      ],
+      "executable_tests": [
+        "TestMatureCensusRawRetiredNativeUnfinishedIsNotDerivedReady",
+        "TestMatureCensusRawRetiredNativeCommittedRemainsDerivedReady",
+        "TestMatureCensusRawRetiredNativeProofFailsClosed",
+        "TestMatureReserveRequiresBothPhasesAndPhysicalProgress",
+        "TestRetirementSpansNeverCreditBoundaryOrLaterCollection",
+        "TestRetirementSpansRejectDuplicateAndNoopObservations",
+        "TestRetirementSpanArtifactAndAssessmentShareOneSnapshot",
+        "TestEvidencePhysicalObserverRequiresActualDropAndReleasedGates",
+        "TestEvidencePhysicalObserverGivesNoCreditToAbortedOrUnknownCommit",
+        "TestExpiryObserverCountsOnlyConfirmedTransactions",
+        "TestExpiryObserverUnknownReplyGetsNoCreditPostgreSQL",
+        "TestReviewPhysicalObserverRunsAfterOperationFinish"
+      ],
+      "assumptions_and_limits": "Qualification/source/regression evidence only. No finite model proves seed eligibility, consumed receipt clocks, actual physical drops, whole-operation time containment, observer snapshots or the four reserve thresholds. The finite derived-accounting counter is logical credit, not physical reclamation or measured reserve. Source38 changes two Go test files only; production0907 and its accepted five cost gates remain separately bound. Whole-span host artifacts and strict assessors remain required for reserve acceptance."
     }
   ],
   "remaining_acceptance": [

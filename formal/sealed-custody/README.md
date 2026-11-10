@@ -130,7 +130,8 @@ The invariant is `unfinished = count(assignments that are pending)`, including
 assignments with zero active members. New claims increment both sides; first
 publication/cancellation decrements both; sparse transfer and replay leave both
 unchanged. Authentic legacy conversion reconstructs the exact value. Atomic
-rollback preserves the preceding state. A zero guard therefore excludes pending
+rollback preservation is assumed: this relation has no backend rollback, restore
+or failed-commit implementation. A zero guard therefore excludes pending
 assignments before derived proof collection, under the stated ownership,
 authentication and atomicity assumptions.
 
@@ -141,3 +142,24 @@ retirement event tail is an action label/assumption here; its exact-once behavio
 is covered by backend regressions, not by a modeled event invariant. The runtime
 mapping names those separate tests. An independent source/model review found no
 remaining blocker in this bounded scope; it did not execute these checks.
+
+
+## Post-model runtime and qualification properties
+
+The Step-local terminal collector (`42e7216`), immutable-version final metadata
+barrier (`0907f4d`), and derived-ready seed census (`38c07b6`, test-only) are
+source/review/regression evidence, not added finite-model transitions. None of
+the models represents staging files, durable work/active rows, file data flushes,
+renames, directory barriers, read-side durability caches, successful Step return,
+actual physical collection spans or reserve seed eligibility. The new mapping
+rows name the corresponding implementation and tests.
+
+All-sparse/unfinished safety in the finite assignment relation concerns whether
+the native derived proof may retire. Actual old-history cancellation, portable
+restore, delayed remote collection, and exact-version object deletion remain
+separate source/backend/integration obligations. Logical expiry accounting is
+not physical reclamation or actual consumed receipt/retirement timing. The OS
+fsync and serializable-writer contracts are assumptions; neither physical
+power-loss survival nor unbounded worker progress is established by these
+models. Current qualification status and accepted cost gates remain in the
+source-bound qualification record, independent of model closure.

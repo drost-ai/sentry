@@ -117,9 +117,10 @@ and syncs the exact scratch files and commits completion. Cleanup batches at
 most 16 terminal items: one transaction validates every captured work item and
 terminal segment, exact unlinks run outside the writer, and one directory
 barrier precedes a second transaction that revalidates every input and completes
-the batch atomically. A partial unlink or barrier failure completes no item;
+the batch atomically. A partial unlink or barrier failure completes no item
+from that failed attempt; a later healthy sub-batch may complete;
 retrying an already absent file still pays the barrier. New native and indexed
-segments share this cleanup before the same archive Step returns. Frames retain exact
+segments share this cleanup before a successful archive Step returns. Frames retain exact
 IDs, revisions, transitions, event order and versioned timestamp semantics.
 Failed or ambiguous outcomes get no completion credit; retry is idempotent.
 The Step-local collector captures only successfully observed terminal work; it
@@ -218,7 +219,10 @@ filtering and queue-page batching, supplies candidates only. It cannot replace
 those transactional publication or retirement checks. The bounded models and
 Go/PostgreSQL tests are mapped in the source checkout's
 `formal/sealed-custody/runtime-mapping.json`; their stated assumptions and limits
-are part of the contract, not a whole-program proof claim.
+are part of the contract, not a whole-program proof claim. The Step collector,
+local metadata final barrier, confirmed whole-operation observers and corrected
+seed census are source/regression properties; none is represented by the finite
+assignment or expiry-accounting models.
 
 ## Verification and acceptance
 
