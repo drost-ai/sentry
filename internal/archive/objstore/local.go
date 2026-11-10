@@ -290,7 +290,7 @@ func (l *Local) writeVersion(key string, src io.Reader, checksum string, deleteM
 		return m, err
 	}
 	meta, _ := json.Marshal(m)
-	if err := l.writeSynced(metaPath, meta); err != nil {
+	if err := l.writeVersionMetadata(metaPath, meta); err != nil {
 		return m, err
 	}
 	if err := l.barriers.syncDirs([]string{dir, filepath.Join(l.root, "tmp")}); err != nil {

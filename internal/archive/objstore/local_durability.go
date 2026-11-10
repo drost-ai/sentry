@@ -84,6 +84,19 @@ func (b localBarriers) syncOwner(path string) error {
 	return closeErr
 }
 func (l *Local) writeSynced(path string, data []byte) (returnErr error) {
+	return l.writeSyncedFile(path, data, true)
+}
+
+// writeVersionMetadata leaves only the rename's directory barrier to
+// writeVersion, which synchronizes the key directory and temporary namespace
+// together before acknowledging or caching the version. File contents still
+// become durable before metadata is made visible. The initial parent-directory
+// barrier and all recovery readers' complete barriers remain required.
+func (l *Local) writeVersionMetadata(path string, data []byte) error {
+	return l.writeSyncedFile(path, data, false)
+}
+
+func (l *Local) writeSyncedFile(path string, data []byte, syncDirectory bool) (returnErr error) {
 	f, err := os.OpenFile(path+".tmp", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
@@ -113,6 +126,9 @@ func (l *Local) writeSynced(path string, data []byte) (returnErr error) {
 		return err
 	}
 	renamed = true
+	if !syncDirectory {
+		return nil
+	}
 	return l.barriers.syncDirs([]string{filepath.Dir(path)})
 }
 
