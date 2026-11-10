@@ -57,7 +57,71 @@ func (t *ptx) MembershipGroups() ([]catalog.GroupState, error) {
 	// Refresh even after direct SQL mutation in this transaction. A cached
 	// certificate may never override a trigger's invalidation.
 	t.groupSnapshotLoaded = false
-	return t.Groups(false)
+	groups, err := t.Groups(false)
+	if err == nil && writerdiag.Enabled() {
+		var size uint64
+		for _, g := range groups {
+			size += uint64(len(g.ID) + len(g.KeyFilterHead))
+			for _, b := range g.Buckets {
+				size += uint64(len(b))
+			}
+		}
+		writerdiag.Count(writerdiag.ClassOf(t.ctx), "full_membership_registry_queries", 1)
+		writerdiag.Count(writerdiag.ClassOf(t.ctx), "full_membership_registry_rows", uint64(len(groups)))
+		writerdiag.Count(writerdiag.ClassOf(t.ctx), "full_membership_registry_text_bytes", size)
+	}
+	return groups, err
+}
+
+// MembershipGroupsForBucket refreshes authoritative current transactional
+// namespace metadata, including direct native DML/savepoint changes. SQL applies
+// the same conservative namespace predicate the Store previously applied after
+// transferring every live group's key-filter head. A malformed NULL array
+// element remains a decoding error, never an exclusion. No partial result is cached.
+func (t *ptx) MembershipGroupsForBucket(bucket string) ([]catalog.GroupState, error) {
+	t.groupSnapshotLoaded = false
+	return t.namespaceMembershipGroups(bucket)
+}
+
+func (t *ptx) namespaceMembershipGroups(bucket string) ([]catalog.GroupState, error) {
+	t.groupWork.Reads++
+	writerdiag.Count(writerdiag.ClassOf(t.ctx), "namespace_registry_queries", 1)
+	if bucket == "custody_pending" {
+		writerdiag.Count(writerdiag.ClassOf(t.ctx), "pending_namespace_registry_queries", 1)
+	}
+	rows, err := t.tx.Query(t.ctx, "SELECT group_id,slot,generation,retired,buckets,key_revision,key_filter_head,value_revision FROM "+t.b.quoted+".catalog_groups WHERE NOT retired AND ($1=ANY(buckets) OR array_position(buckets,NULL::text) IS NOT NULL) ORDER BY group_id", bucket)
+	if err != nil {
+		return nil, t.failed("group namespace membership", err)
+	}
+	defer rows.Close()
+	var groups []catalog.GroupState
+	var textBytes int64
+	for rows.Next() {
+		var g catalog.GroupState
+		var generation, revision, values int64
+		if err := rows.Scan(&g.ID, &g.Slot, &generation, &g.Retired, &g.Buckets, &revision, &g.KeyFilterHead, &values); err != nil {
+			return nil, t.failed("group namespace membership", err)
+		}
+		g.NamespaceComplete = true
+		g.Generation = uint64(generation)
+		g.KeyRevision = uint64(revision)
+		g.ValueRevision = uint64(values)
+		textBytes += int64(len(g.ID) + len(g.KeyFilterHead))
+		for _, name := range g.Buckets {
+			textBytes += int64(len(name))
+		}
+		groups = append(groups, g)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, t.failed("group namespace membership", err)
+	}
+	writerdiag.Count(writerdiag.ClassOf(t.ctx), "namespace_registry_rows", uint64(len(groups)))
+	writerdiag.Count(writerdiag.ClassOf(t.ctx), "namespace_registry_text_bytes", uint64(textBytes))
+	if bucket == "custody_pending" {
+		writerdiag.Count(writerdiag.ClassOf(t.ctx), "pending_namespace_registry_rows", uint64(len(groups)))
+		writerdiag.Count(writerdiag.ClassOf(t.ctx), "pending_namespace_registry_text_bytes", uint64(textBytes))
+	}
+	return groups, nil
 }
 
 func (t *ptx) ScanGroupRecordKeys(id string, fn func([]byte) error) error {

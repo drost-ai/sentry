@@ -118,7 +118,16 @@ func (t *ptx) liveGroupSlots(bucket string) ([]int32, error) {
 	return t.liveGroupSlotsSubset(bucket, nil)
 }
 func (t *ptx) liveGroupSlotsSubset(bucket string, wanted map[string]bool) ([]int32, error) {
-	groups, err := t.Groups(false)
+	if wanted != nil && len(wanted) == 0 {
+		return nil, nil
+	}
+	var groups []catalog.GroupState
+	var err error
+	if t.groupSnapshotLoaded {
+		groups, err = t.Groups(false)
+	} else {
+		groups, err = t.namespaceMembershipGroups(bucket)
+	}
 	if err != nil {
 		return nil, err
 	}

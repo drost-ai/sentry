@@ -25,7 +25,13 @@ func (t *Tx) pendingScanPlan(bucket string) ([]pendingScanCandidate, bool, error
 	t.s.backendReads.Add(1)
 	t.breads++
 	started := time.Now()
-	groups, err := member.MembershipGroups()
+	var groups []catalog.GroupState
+	var err error
+	if scoped, ok := t.btx.(catalog.GroupNamespaceMembershipTx); ok {
+		groups, err = scoped.MembershipGroupsForBucket(bucket)
+	} else {
+		groups, err = member.MembershipGroups()
+	}
 	counters := t.pendingScanCounters()
 	if counters != nil {
 		counters.plans.Add(1)

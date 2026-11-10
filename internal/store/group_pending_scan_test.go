@@ -18,6 +18,18 @@ type pendingScanObservedTx struct {
 	selected [][]string
 }
 
+// Advertise the optional capability only when the real backend has it.
+type pendingScanObservedNamespaceTx struct {
+	*pendingScanObservedTx
+	scoped         catalog.GroupNamespaceMembershipTx
+	namespaceCalls int
+}
+
+func (t *pendingScanObservedNamespaceTx) MembershipGroupsForBucket(bucket string) ([]catalog.GroupState, error) {
+	t.namespaceCalls++
+	return t.scoped.MembershipGroupsForBucket(bucket)
+}
+
 func (t *pendingScanObservedTx) ScanGrouped(bucket string, o catalog.ScanOptions, fn func(string, []byte, []byte) error) error {
 	return errors.New("certified pending scan used exhaustive native discovery")
 }
@@ -55,14 +67,23 @@ func TestCertifiedPendingScanPreservesBoundsLegacyAndFallback(t *testing.T) {
 		var selected [][]string
 		err := s.View(func(tx *Tx) error {
 			var wrapped *pendingScanObservedTx
+			var scoped *pendingScanObservedNamespaceTx
 			if observe {
 				raw := tx.btx
 				wrapped = &pendingScanObservedTx{Tx: raw, GroupTx: raw.(catalog.GroupTx), GroupMembershipTx: raw.(catalog.GroupMembershipTx), GroupWorkReporter: raw.(catalog.GroupWorkReporter), GroupSubsetScanner: raw.(catalog.GroupSubsetScanner)}
-				tx.btx = wrapped
+				if capability, ok := raw.(catalog.GroupNamespaceMembershipTx); ok {
+					scoped = &pendingScanObservedNamespaceTx{pendingScanObservedTx: wrapped, scoped: capability}
+					tx.btx = scoped
+				} else {
+					tx.btx = wrapped
+				}
 			}
 			err := tx.scanCommitted("custody_pending", o, func(k, v []byte) error { rows = append(rows, string(k)+"="+string(v)); return nil })
 			if wrapped != nil {
 				selected = wrapped.selected
+			}
+			if scoped != nil && scoped.namespaceCalls == 0 {
+				return errors.New("observed scan did not exercise actual namespace membership capability")
 			}
 			return err
 		})

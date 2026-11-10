@@ -128,6 +128,14 @@ type GroupMembershipTx interface {
 	GetGroupedSubset(bucket string, keys [][]byte, groups []string) (map[string]GroupValue, error)
 }
 
+// GroupNamespaceMembershipTx optionally narrows discovery in the current
+// transaction. It must include every live group whose namespace is possible,
+// including unknown/incomplete namespace metadata. This is not an absence
+// certificate and must never install a partial list as a full registry cache.
+type GroupNamespaceMembershipTx interface {
+	MembershipGroupsForBucket(bucket string) ([]GroupState, error)
+}
+
 // GroupSubsetScanner reads only current native bindings named by the caller.
 // It supplies no absence proof; callers must conservatively select candidates.
 type GroupSubsetScanner interface {
