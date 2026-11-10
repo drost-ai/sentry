@@ -130,6 +130,12 @@ recoverable, ownership-fenced protocol. Membership/history proofs survive every
 live derived member, claim, exception and backup dependent. Existing segment
 compaction must not erase those proofs prematurely.
 
+A sealed group's descriptor also survives delayed remote deletion while any
+exact archive segment/group reference remains. Local slot collection and the
+history horizon alone cannot discard the retirement facts needed by the
+remote collector. Resource-history cleanup may release those references while
+the descriptor is present; afterward group-history cleanup can remove it.
+
 Durable admission identity differs from current preparation history. Restored
 committed proofs may retain their authenticated origin; pre-restore preparations
 cannot publish in the new fork. Numeric IDs alone are insufficient. Restore

@@ -452,6 +452,26 @@ func (t *Tx) RetireGroupHistory(id string, authorize func(*Tx) error) (bool, err
 	if floor < g.LastEvent || t.s.clock().Before(g.DerivedRetiredAt.Add(time.Duration(c.HistorySeconds)*time.Second)) {
 		return false, nil
 	}
+	if g.SealedCustody() {
+		// Native resource references derive their retirement authority from
+		// this descriptor. A delayed remote collector may still need it after
+		// both local slots and the ordinary history horizon have ended. Keep
+		// it until resource-history cleanup has discharged every such edge;
+		// absence of the descriptor must never become deletion permission.
+		for segment, count := range g.Segments {
+			var ref GroupSegmentReference
+			found, err := t.Get(groupArchiveSegments, segment+"\x00"+g.ID, &ref)
+			if err != nil {
+				return false, err
+			}
+			if found {
+				if ref.Group != g.ID || ref.Segment != segment || ref.Count != count || ref.Count == 0 {
+					return false, ErrIntegrity
+				}
+				return false, nil
+			}
+		}
+	}
 	if err := t.clearGroupSettlementWaiters(g); err != nil {
 		return false, err
 	}
