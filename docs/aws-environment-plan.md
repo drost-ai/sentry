@@ -212,8 +212,14 @@ Unless the run is cleaning up, it refuses the request when:
 - the run window has ended;
 - the run has sent 20,000 requests.
 
-A refused request fails its case. Cleanup always runs and is always
-allowed. A rehearsal at a USD 0.0002 ceiling refused 32 requests, ended at
+A refused request fails its case. Cleanup is always allowed. By default,
+cleanup runs even on failure. For private failure diagnosis, the optional
+`SENTRY_AWS_QUALIFICATION_STATE_ROOT` must name exactly `WORK/private-state`;
+with this option an unsuccessful run retains its owned cloud versions and
+local catalogs/keys, recording `failure-retained.json`. Successful runs still
+clean up. The owner must account for retained storage and perform scoped
+cleanup after evidence capture. This option does not relax any assertion or
+permission check. A rehearsal at a USD 0.0002 ceiling refused 32 requests, ended at
 an estimated USD 0.00014 and left the prefix empty. At typical list prices
 a full run is well under one US cent of requests, plus storage deleted
 within minutes. AWS billing is authoritative; the meter's storage figure

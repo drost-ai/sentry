@@ -137,7 +137,13 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "owned-resource listing:", err)
 		code = 1
 	}
-	if err := cleanup(); err != nil {
+	if code != 0 && os.Getenv("SENTRY_AWS_QUALIFICATION_STATE_ROOT") != "" {
+		// Live qualification failures need their exact versions and local
+		// keys/catalog for diagnosis. Keep only this owned run's data;
+		// account/budget ownership and later explicit cleanup remain required.
+		record("failure-retained", map[string]any{"prefix": prefix(""), "state_root": os.Getenv("SENTRY_AWS_QUALIFICATION_STATE_ROOT"), "automatic_object_cleanup": false})
+		fmt.Fprintln(os.Stderr, "FAILURE_STATE_RETAINED: owned run prefix and private local state kept")
+	} else if err := cleanup(); err != nil {
 		fmt.Fprintln(os.Stderr, "CLEANUP FAILED:", err)
 		code = 1
 	} else {
@@ -413,9 +419,32 @@ func (p *pipeline) now() time.Time {
 
 func (p *pipeline) advance(d time.Duration) { p.mu.Lock(); p.offset += d; p.mu.Unlock() }
 
+func qualificationStateDir(t *testing.T) string {
+	t.Helper()
+	root := os.Getenv("SENTRY_AWS_QUALIFICATION_STATE_ROOT")
+	if root == "" {
+		return t.TempDir()
+	}
+	if !filepath.IsAbs(root) || filepath.Clean(root) != filepath.Join(filepath.Dir(report), "private-state") {
+		t.Fatal("qualification state root must be the run's exact private-state directory")
+	}
+	if info, err := os.Lstat(root); err == nil && (!info.IsDir() || info.Mode().Perm()&0o077 != 0) {
+		t.Fatal("qualification state root must be a private directory without symlinks")
+	}
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.MkdirTemp(root, strings.ReplaceAll(t.Name(), "/", "-")+"-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("retained private qualification state: %s", dir)
+	return dir
+}
+
 func newPipeline(t *testing.T, sub string, cfg archive.Config) *pipeline {
 	t.Helper()
-	root := t.TempDir()
+	root := qualificationStateDir(t)
 	p := &pipeline{t: t, sub: sub, dir: filepath.Join(root, "state"), epoch: "qualepoch00000000000aaaa", bodies: map[string][]byte{}, receipts: map[string]contract.RecordReceipt{},
 		binding: store.ProducerBinding{Principal: "pr_aaaaaaaaaaaaaaaaaaaaaaaaaa", Target: "qual-web", Producer: "gw-1"}}
 	os.Mkdir(p.dir, 0o700)
