@@ -27,7 +27,8 @@ go run ./scripts/formalinventory
 ```
 
 Each output directory must be new. The runner copies models/configurations,
-checks the copies without source edits, disables proof fingerprints, and
+checks the copies without source edits, ignores existing proof fingerprints
+and uses a fresh cache for each proof module, and
 retains logs and hashes. It runs each proof module separately: an imported
 theorem statement does not establish that its proof was checked. It rejects
 missing required checks, tool drift, timeout/interrupt, a wrong negative
@@ -36,13 +37,22 @@ only the runner's process group. No automatic cleanup or cache upgrade is
 performed. For TLC-only bootstrap use `fetch.py --tlc-only`.
 
 `tools.lock.json` pins TLC v1.7.4 and the native TLAPS1.6.0-pre artifact
-(version`efe4f2d`, immutable upstream asset`713498269`). TLAPS is explicitly a development pre-release. Its whole
+(version`ff40755`, exact upstream asset`733381380`). TLAPS is explicitly a development pre-release. Its whole
 extraction is compared with the hashed upstream archive before proof runs.
 The selected backends are bundled Z3 4.8.9 and LS4. Isabelle certificate
 replay is **not** claimed. These tools/backends are part of the trusted
 verification base, not proved by this repository. TLC uses fingerprinted
 state exploration; its reported state counts and collision estimates are
 preserved in the logs. Parameterized safety proofs are a separate result.
+
+The previous rolling-release asset was removed upstream. The replacement
+was accepted only after all 139 finite checks/controls, 14 proof modules
+(932 obligations), and positive/false-theorem controls for SMT, PTL and
+Zenon passed. The old pin and exact adoption evidence are retained in
+`tool-requalification-20261111/`; fetching never substitutes unpinned bytes.
+The runner puts Java temporary modules inside its output directory. Local
+TLC needs its RMI listener, and TLAPS uses `ps` to supervise backends; a
+sandbox refusal is an execution failure, not a checked model or theorem.
 
 TLC is MIT. TLAPS main code is BSD-2-Clause; its translate component is
 LGPL2.1+LE. Tool dependencies remain in the development tool bundle and are

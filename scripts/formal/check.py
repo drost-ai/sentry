@@ -131,6 +131,8 @@ def main():
                 ap.error("pinned TLAPS component missing or changed: " + name)
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
+    java_tmp = out / "java-tmp"
+    java_tmp.mkdir(mode=0o700)
     snapshot = out / "model"
     snapshot.mkdir()
     for pattern in ("*.tla", "*.cfg"):
@@ -244,7 +246,7 @@ def main():
                    "--prefer-stdlib", "--cache-dir", str(out / (name + "-cache")), module + ".tla"]
         else:
             require_checks((snapshot / (name + ".cfg")).read_text(), module, kind, invariant)
-            cmd = ["java", "-Xmx1g", "-XX:+UseParallelGC", "-cp", str(jar), "tlc2.TLC",
+            cmd = ["java", "-Djava.io.tmpdir=" + str(java_tmp), "-Djava.rmi.server.hostname=127.0.0.1", "-Xmx1g", "-XX:+UseParallelGC", "-cp", str(jar), "tlc2.TLC",
                    "-workers", "2", "-seed", "1", "-config", name + ".cfg",
                    "-metadir", str(out / (name + "-states")), module + ".tla"]
         began = time.monotonic()

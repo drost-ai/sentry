@@ -1,0 +1,9 @@
+(* created new "/private/tmp/sentry-proof-tool-controls-20261111/NegativePTL-cache/NegativePTL.tlaps/NegativePTL.thy" *)
+(* fingerprints written in "/private/tmp/sentry-proof-tool-controls-20261111/NegativePTL-cache/NegativePTL.tlaps/fingerprints" *)
+File "./NegativePTL.tla", line 4, characters 1-2:
+[ERROR]: Could not prove or check:
+           ASSUME PTL 
+           PROVE  <>FALSE
+File "./NegativePTL.tla", line 1, character 1 to line 5, character 4:
+[ERROR]: 1/2 obligations failed.
+There were backend errors processing module `"NegativePTL"`.

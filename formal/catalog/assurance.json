@@ -12,7 +12,7 @@
     "O-JOURNAL": "abstract positions/floors proved; three-lane journal stress and grouped receipt tests pass, including aborted transactions",
     "O-EXTERNAL": "local body adoption and process-directory ownership fixed in 6459ccb; default full PostgreSQL/race checks and old-writer refusal pass; remote scope separate",
     "O-EXT-RESTORE": "conditional model/proof checked with unquiesced/missing-version counterexamples; production remote restore must enforce quiescence or isolate verified copies; open under SC-17/provider qualification",
-    "O-ROUTING": "168 syntactic transaction sites; shared collector CAS and completion classified as retention maintenance. Classification is not Go routing/refinement proof.",
+    "O-ROUTING": "Current193 syntactic selector references classified at2026-11-11, including exact offline native import, seal staging/activation, native identity filter and journal range publication boundaries. Renamed inner physicalGroupDrop remains retention, not exclusive startup. New unknown references still fail. Earlier188/168 counts are historical; candidate-lane classification is not actual routing, whole-program alias analysis or Go refinement.",
     "O-FAIRNESS": "finite abstract detection progress checked under explicit fairness; runtime and retention progress pending",
     "O-AUTH": "current action/preservation/source semantics exercised by existing suites; mutable authority and request-admission lifetime are not formally modeled",
     "O-LOCAL-DIRECTORIES": "Implemented explicit owner-file/ancestor/new key/upload/rename barriers and recovery confirmation, with ten negative controls, frozen full normal and affected PostgreSQL race suites passing. Bounded cache stores only confirmed immutable versions. Hardware/filesystem power-loss qualification remains open; no general OS refinement claim.",
@@ -330,5 +330,21 @@
   "evidence": "runs/cohort-phases/results.json",
   "experimental_concurrency_implemented": true,
   "implementation_correspondence": "implementation.md",
-  "current_replay_evidence": "../../docs/qualification/concurrency-runs/formal-tool-replay-20261106.json"
+  "current_replay_evidence": "../../docs/qualification/concurrency-runs/formal-tool-replay-20261106.json",
+  "current_reproduction": {
+    "date": "2026-11-11",
+    "runtime_source": "0907f4da1ab246617f8b449dc22982f232aab3ad",
+    "controller_source": "274d21200dad83948483d207706423688adfffb7",
+    "formal_suite_cases": 153,
+    "proof_modules": 14,
+    "proof_obligations": 932,
+    "all_cases_passed": true,
+    "tool_asset": 733381380,
+    "tool_sha256": "76c2b7871fce30f26543e432d0e2cff506450fc90f70d18f7a032cf05a614a16",
+    "tool_version": "ff40755",
+    "backend_positive_false_theorem_controls": 6,
+    "inventory_references": 193,
+    "evidence": "formal/tool-requalification-20261111/",
+    "limits": "Same abstract models/theorems and original exploration/resource/deadline limits. Historical pins/results and sandbox-only failures preserved. This does not change the global false Go-refinement, concurrency, provider, storage-capacity or whole-program proof flags."
+  }
 }

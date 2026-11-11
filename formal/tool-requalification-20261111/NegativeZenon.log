@@ -1,0 +1,10 @@
+Zenon error: exhausted search space without finding a proof
+(* created new "/private/tmp/sentry-proof-tool-controls-20261111/NegativeZenon-cache/NegativeZenon.tlaps/NegativeZenon.thy" *)
+(* fingerprints written in "/private/tmp/sentry-proof-tool-controls-20261111/NegativeZenon-cache/NegativeZenon.tlaps/fingerprints" *)
+File "./NegativeZenon.tla", line 4, characters 1-2:
+[ERROR]: Could not prove or check:
+           ASSUME Zenon 
+           PROVE  FALSE
+File "./NegativeZenon.tla", line 1, character 1 to line 5, character 4:
+[ERROR]: 1/2 obligations failed.
+There were backend errors processing module `"NegativeZenon"`.

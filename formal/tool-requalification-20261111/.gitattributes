@@ -1,0 +1,3 @@
+# Verbatim prover output is hash-bound evidence; do not normalize its bytes
+# or treat the prover's trailing spaces as source-code formatting errors.
+*.log -text -whitespace

@@ -1,0 +1,22 @@
+[
+  {
+    "file": "bin/tlapm",
+    "old_sha256": "1cac86b4cf45fbf1b4bc13e5085a8bd8675dfabebe4bef6db9aa7bda37c4f43b",
+    "new_sha256": "db6842fba33c911ad9ca9d4ccc295170dc9362812e800fc1bf8f5c5677ad5eb5"
+  },
+  {
+    "file": "lib/tlapm/backends/bin/zenon",
+    "old_sha256": "9a46da30946abde68a926ec9252e83d0d4462fe830f956548df6d91a7e4d14ab",
+    "new_sha256": "38130776a58c848fd8054eb911b361e6614b73deb6b3673b4b9a25d001346db8"
+  },
+  {
+    "file": "lib/tlapm/backends/bin/ls4",
+    "old_sha256": "13a2267e0231f493ff8e6ea8f5bb425187b9295ee26482447c532528922a1841",
+    "new_sha256": "39f91bc152c41d148697b66d5176fd7ddda9f99c9840210e66dd7e870ba58b90"
+  },
+  {
+    "file": "lib/tlapm/backends/bin/ptl_to_trp",
+    "old_sha256": "f1a23d75d495be47dc4f4dde9b662fbc07a16941a57fded2f03b91428eda4c0e",
+    "new_sha256": "73f422b86e12215dc3dc47c686fc7f42a08b3b4bf66e49edbe8bf32a8b6b1ac4"
+  }
+]

@@ -17,20 +17,20 @@
       "component": "tlaps",
       "tag": "1.6.0-pre",
       "prerelease": true,
-      "asset_id": 713498269,
-      "url": "https://api.github.com/repos/tlaplus/tlapm/releases/assets/713498269",
-      "sha256": "a24cc9895fc5829c85762b64a5bf904df4e318c95b9d186b5ea18ee8b19fa7df",
-      "upstream_digest": "sha256:a24cc9895fc5829c85762b64a5bf904df4e318c95b9d186b5ea18ee8b19fa7df",
+      "asset_id": 733381380,
+      "url": "https://api.github.com/repos/tlaplus/tlapm/releases/assets/733381380",
+      "sha256": "76c2b7871fce30f26543e432d0e2cff506450fc90f70d18f7a032cf05a614a16",
+      "upstream_digest": "sha256:76c2b7871fce30f26543e432d0e2cff506450fc90f70d18f7a032cf05a614a16",
       "license": "BSD-2-Clause main code; translate/ LGPL-2.1-or-later with linking exception (development tool only)",
-      "version_output": "efe4f2d",
+      "version_output": "ff40755",
       "platform": "darwin/arm64",
       "verified_files": {
-        "bin/tlapm": "1cac86b4cf45fbf1b4bc13e5085a8bd8675dfabebe4bef6db9aa7bda37c4f43b",
+        "bin/tlapm": "db6842fba33c911ad9ca9d4ccc295170dc9362812e800fc1bf8f5c5677ad5eb5",
         "lib/tlapm/stdlib/TLAPS.tla": "9afe54984062748a0568966434cc0945d682f8cd89fdbc38f73b5579751b0c55",
         "lib/tlapm/backends/bin/z3": "0207d927019e8d90c28acd18c4596796baef36a87583e6e853c81487a9cd0c27",
-        "lib/tlapm/backends/bin/zenon": "9a46da30946abde68a926ec9252e83d0d4462fe830f956548df6d91a7e4d14ab",
-        "lib/tlapm/backends/bin/ls4": "13a2267e0231f493ff8e6ea8f5bb425187b9295ee26482447c532528922a1841",
-        "lib/tlapm/backends/bin/ptl_to_trp": "f1a23d75d495be47dc4f4dde9b662fbc07a16941a57fded2f03b91428eda4c0e",
+        "lib/tlapm/backends/bin/zenon": "38130776a58c848fd8054eb911b361e6614b73deb6b3673b4b9a25d001346db8",
+        "lib/tlapm/backends/bin/ls4": "39f91bc152c41d148697b66d5176fd7ddda9f99c9840210e66dd7e870ba58b90",
+        "lib/tlapm/backends/bin/ptl_to_trp": "73f422b86e12215dc3dc47c686fc7f42a08b3b4bf66e49edbe8bf32a8b6b1ac4",
         "lib/tlapm/stdlib/Bags.tla": "b655ca5e4866f2c81caa43b18a02d0eaa3517784ebc0025259ae4901fd40b814",
         "lib/tlapm/stdlib/BagsTheorems.tla": "af67c8abfb23b0f3ee0d0fa6d0427948f268a14de1b9bb408e7acda23a1d1db4",
         "lib/tlapm/stdlib/BagsTheorems_proofs.tla": "749dcdc49aa7ac1717235c3d82b1f6cc1b389381a63033b40001db21174fba86",
@@ -52,7 +52,7 @@
       "request_headers": {
         "Accept": "application/octet-stream"
       },
-      "published_at": "2026-11-05T13:23:41Z"
+      "published_at": "2026-11-10T23:36:26Z"
     }
   ]
 }

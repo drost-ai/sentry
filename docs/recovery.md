@@ -107,7 +107,13 @@ A database backup alone is not a raw-evidence backup.
 
 `sentry-platform restore -config new.json -backup DIR` restores into new,
 empty state: a new state directory, a bbolt file or an empty migrated
-PostgreSQL schema. It refuses:
+PostgreSQL schema. The destination must also support the selected runtime:
+`grouped-v1`, `grouped-v2`, `grouped-v3`, and `sealed-v1` require PostgreSQL.
+Run `sentry-platform check-config -config new.json` before restoring. Portable
+catalog snapshots do not enable an unsupported runtime/backend combination.
+
+It refuses:
+
 - a backup that does not match its manifest;
 - a different installation or platform key;
 - existing state (which it never touches).

@@ -163,3 +163,19 @@ fsync and serializable-writer contracts are assumptions; neither physical
 power-loss survival nor unbounded worker progress is established by these
 models. Current qualification status and accepted cost gates remain in the
 source-bound qualification record, independent of model closure.
+## Current depth-bound reproduction (2026-11-11)
+
+The original three explorations below remain retained and labeled as
+state-cap truncated. A separate reproduction now covers every reachable
+prefix within their same depth bounds (6, 6 and 5), without state-cap
+truncation: 16,665, 39,541 and 2,623 states, respectively, with 163,637
+accepted transitions checked in total. This is depth-bounded evidence,
+not exhaustion of unbounded reachability or a Go/SQL/cryptographic,
+liveness or capacity proof. See
+`qualification/expanded-depth-20261111/expanded-results.json` for the exact
+unchanged model hash and per-exploration bounds.
+
+The initial manifest's README hash names its original documentation
+revision. That exact text and its Git source are retained in
+`qualification/expanded-depth-20261111/`; the original manifest and results
+were preserved when later scope annotations were added here.

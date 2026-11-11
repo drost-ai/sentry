@@ -1,0 +1,9 @@
+(* created new "/private/tmp/sentry-proof-tool-controls-20261111/NegativeSMT-cache/NegativeSMT.tlaps/NegativeSMT.thy" *)
+(* fingerprints written in "/private/tmp/sentry-proof-tool-controls-20261111/NegativeSMT-cache/NegativeSMT.tlaps/fingerprints" *)
+File "./NegativeSMT.tla", line 4, characters 1-2:
+[ERROR]: Could not prove or check:
+           ASSUME SMT 
+           PROVE  0 = 1
+File "./NegativeSMT.tla", line 1, character 1 to line 5, character 4:
+[ERROR]: 1/2 obligations failed.
+There were backend errors processing module `"NegativeSMT"`.

@@ -1,0 +1,22 @@
+{
+  "status": "ACCEPTED_CURRENT_FULL153_PASS",
+  "at": "2026-11-11T20:51:11.766663+00:00",
+  "old_asset": 713498269,
+  "old_fetch": "HTTP404; preserved oldpin/results; no bytes accepted",
+  "new_asset": 733381380,
+  "new_sha256": "76c2b7871fce30f26543e432d0e2cff506450fc90f70d18f7a032cf05a614a16",
+  "new_version": "ff40755",
+  "model_cases": 139,
+  "proof_modules": 14,
+  "proof_obligations": 932,
+  "backend_positive_negative_controls": 6,
+  "tool_changes": "tlapm/Zenon/LS4/ptl_to_trp hashes changed; Z3 and all selected stdlibhashes identical. Whole extracted archive verified before proof.",
+  "runner_environment_failures": "A:139cases noexploration because sandboxblocked /var/tmp moduleextract. B:139cases noexploration because sandboxblockedlocalRMI. Candidateproof B:pssupervisiondenied,noobligationchecked. Allfailedlogs retainedprivately; successfulC usesprivateJavatmp/loopbackadvertisement andnormalps/RMIprocessaccess.",
+  "limitations": "Abstract protocol proofs and finite models under existing assumptions; no Go/SQL/OS/crypto refinement, Isabelle replay, runtimecapacity or provideracceptance.",
+  "final_full_suite": {
+    "cases": 153,
+    "proof_modules": 14,
+    "proved_obligations": 932,
+    "results_sha256": "cd820746ca9087297e0c722a4411704238bbb7a06e98bbd3358afe8ff27ed4d5"
+  }
+}

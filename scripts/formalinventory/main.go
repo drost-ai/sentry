@@ -29,13 +29,21 @@ type site struct {
 
 func classify(path, method, function string) (string, string) {
 	switch {
+	case method == "Update" && path == "internal/store/group_custody_import.go" && function == "*Store.RebindImportedNativeCustody":
+		return "exclusive_native_custody_import", "exclusive_startup_or_offline"
+	case method == "Update" && (path == "internal/store/group_custody_seal.go" && function == "*Store.SealGroupCustody" || path == "internal/store/group_custody_seal_batch.go" && function == "*Store.SealGroupsCustody"):
+		return "native_custody_seal_publication", "retention"
+	case method == "Update" && path == "internal/store/group_key_filter.go" && function == "*Store.PublishGroupKeyFilter":
+		return "native_identity_filter_publication", "retention"
+	case method == "Update" && path == "internal/store/journal_range.go" && function == "*Store.PublishJournalRange":
+		return "journal_range_index_publication", "retention"
 	case path == "internal/archive/copy_recovery.go" && function == "RetryProtectedCopy":
 		return "exclusive_protected_copy_budget_recovery", "exclusive_startup_or_offline"
 	case path == "internal/features/lifecycle.go" && function == "InitializeHandleActions":
 		return "exclusive_lifecycle", "exclusive_startup_or_offline"
 	case path == "internal/features/lifecycle.go":
 		return "sensitive_literal_owner_lifecycle", "retention"
-	case path == "internal/store/group_catalog.go" && strings.HasSuffix(function, ".PhysicalGroupDrop"):
+	case path == "internal/store/group_catalog.go" && (function == "*Store.PhysicalGroupDrop" || function == "*Store.physicalGroupDrop"):
 		return "native_group_physical_dispatch", "retention"
 	case path == "internal/store/payload_scope.go" && strings.HasSuffix(function, ".CollectArchiveEffect"):
 		return "external_archive_effect_authorization", "retention"
@@ -140,11 +148,16 @@ func main() {
 		panic(err)
 	}
 	raw = append(raw, '\n')
+	unclassified := 0
 	for _, s := range sites {
 		if s.Domain == "UNCLASSIFIED" {
-			fmt.Fprintf(os.Stderr, "unclassified update: %s:%d\n", s.File, s.Line)
-			os.Exit(1)
+			fmt.Fprintf(os.Stderr, "unclassified update: %s:%d %s %s.%s\n", s.File, s.Line, s.Function, s.Receiver, s.Method)
+			unclassified++
 		}
+	}
+	if unclassified > 0 {
+		fmt.Fprintf(os.Stderr, "%d unclassified update reference(s); inventory was not written\n", unclassified)
+		os.Exit(1)
 	}
 	if *write {
 		if err := os.MkdirAll(filepath.Dir(*out), 0o755); err != nil {
