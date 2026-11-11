@@ -159,7 +159,7 @@ func (s *S3) Head(ctx context.Context, key, versionID string) (Version, error) {
 	}
 	out, err := s.client.HeadObject(ctx, in)
 	if err != nil {
-		return Version{}, classify("HeadObject", err)
+		return Version{}, s.readError(ctx, "HeadObject", key, versionID, err)
 	}
 	return Version{Key: key, VersionID: str(out.VersionId), Size: aws.ToInt64(out.ContentLength), Checksum: str(out.ChecksumSHA256), ETag: str(out.ETag)}, nil
 }
@@ -174,9 +174,58 @@ func (s *S3) GetRange(ctx context.Context, key, versionID string, off, n int64) 
 	}
 	out, err := s.client.GetObject(ctx, in)
 	if err != nil {
-		return nil, classify("GetObject", err)
+		return nil, s.readError(ctx, "GetObject", key, versionID, err)
 	}
 	return out.Body, nil
+}
+
+// S3 can hide absence behind 403 when a reader lacks ListBucket. Do not
+// treat denial itself as absence: the separately authorized, prefix-scoped
+// version listing must confirm it. Existing but unreadable versions, failed
+// listings and invalid credentials keep the original denial. Pagination is
+// streamed, so historical versions do not accumulate in memory here.
+func (s *S3) readError(ctx context.Context, op, key, versionID string, err error) error {
+	denied := classify(op, err)
+	if !errors.Is(denied, ErrDenied) {
+		return denied
+	}
+	full := s.full(key)
+	p := s3.NewListObjectVersionsPaginator(s.client, &s3.ListObjectVersionsInput{
+		Bucket: aws.String(s.bucket), Prefix: aws.String(full),
+	})
+	sawKey, currentDeleted := false, false
+	for p.HasMorePages() {
+		page, listErr := p.NextPage(ctx)
+		if listErr != nil {
+			return fmt.Errorf("%w (version absence check: %w)", denied, classify("ListObjectVersions", listErr))
+		}
+		if page.IsTruncated == nil || aws.ToBool(page.IsTruncated) && (str(page.NextKeyMarker) == "" || str(page.NextVersionIdMarker) == "") {
+			return fmt.Errorf("%w (version absence check: incomplete pagination metadata)", denied)
+		}
+		for _, v := range page.Versions {
+			if str(v.Key) != full {
+				continue
+			}
+			sawKey = true
+			if versionID != "" && str(v.VersionId) == versionID || versionID == "" && aws.ToBool(v.IsLatest) {
+				return denied
+			}
+		}
+		for _, v := range page.DeleteMarkers {
+			if str(v.Key) != full {
+				continue
+			}
+			sawKey = true
+			if versionID != "" && str(v.VersionId) == versionID {
+				return denied
+			}
+			currentDeleted = currentDeleted || aws.ToBool(v.IsLatest)
+		}
+	}
+	if versionID != "" || !sawKey || currentDeleted {
+		return ErrNotFound
+	}
+	return denied
 }
 
 func (s *S3) ListVersions(ctx context.Context, prefix string) ([]Version, error) {

@@ -84,7 +84,7 @@ type ObjectStoreCredential struct {
 	AccessKey string   `json:"access_key"`
 	SecretKey string   `json:"secret_key"`
 	Allow     []string `json:"allow"`  // e.g. s3:PutObject, kms:Decrypt
-	Prefix    string   `json:"prefix"` // object keys and list prefixes must start with it
+	Prefix    string   `json:"prefix"` // object keys and version/object list prefixes; multipart listing is bucket-level
 	KMSKeys   []string `json:"kms_keys,omitempty"`
 	// RequireContext must be present in every KMS encryption context.
 	RequireContext map[string]string `json:"require_context,omitempty"`
@@ -351,10 +351,12 @@ func (o *ObjectStore) serveS3(w http.ResponseWriter, r *http.Request, cred Objec
 	if key == "" {
 		scoped = q.Get("prefix")
 	}
-	// Bucket configuration reads are bucket-level (not prefix-scoped), as
-	// with IAM bucket resources; object and list operations are.
+	// Bucket configuration reads and multipart-upload listing are bucket-level.
+	// AWS does not support s3:prefix on ListBucketMultipartUploads; granting
+	// that action discloses upload metadata for the bucket. Object operations
+	// and the other list actions still enforce the credential's prefix.
 	bucketConfig := op == "GetBucketVersioning" || op == "GetBucketLifecycleConfiguration" || op == "GetObjectLockConfiguration" || op == "GetBucketEncryption"
-	if !bucketConfig && !strings.HasPrefix(scoped, cred.Prefix) {
+	if !bucketConfig && op != "ListMultipartUploads" && !strings.HasPrefix(scoped, cred.Prefix) {
 		fail(403, "AccessDenied", "outside the credential's prefix")
 		return
 	}
@@ -365,6 +367,23 @@ func (o *ObjectStore) serveS3(w http.ResponseWriter, r *http.Request, cred Objec
 		}
 		if !matched {
 			fail(403, "AccessDenied", "credential may not "+action+" on this key")
+			return
+		}
+	}
+	// Like AWS, a credential without ListBucket cannot distinguish a missing
+	// object/version from denied access through HEAD or GET alone. The S3
+	// adapter may disambiguate using a separately authorized version listing.
+	if (op == "HeadObject" || op == "GetObject") && !allowed(cred, "s3:ListBucket") {
+		present := false
+		if id := q.Get("versionId"); id != "" {
+			for _, v := range b.versions[key] {
+				present = present || v.id == id
+			}
+		} else if v := latest(b.versions[key]); v != nil {
+			present = !v.deleteMark
+		}
+		if !present {
+			fail(403, "AccessDenied", "missing object is not disclosed without ListBucket")
 			return
 		}
 	}

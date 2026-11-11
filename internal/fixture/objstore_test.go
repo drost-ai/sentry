@@ -100,3 +100,43 @@ func TestResourcePatterns(t *testing.T) {
 		}
 	}
 }
+
+func TestAWSMissingObjectDisclosureAndMultipartListingScope(t *testing.T) {
+	o, err := NewObjectStore(ObjectStoreConfig{Format: ObjectStoreFormat, Region: "us-test-1",
+		Buckets: []ObjectStoreBucket{{Name: "b", Versioning: "Enabled"}},
+		Credentials: []ObjectStoreCredential{
+			{AccessKey: "reader", SecretKey: "secret", Prefix: "p/", Allow: []string{"s3:GetObject", "s3:ListBucketVersions", "s3:ListBucketMultipartUploads"}},
+			{AccessKey: "lister", SecretKey: "secret", Prefix: "p/", Allow: []string{"s3:GetObject", "s3:ListBucket"}},
+			{AccessKey: "other", SecretKey: "secret", Prefix: "q/", Allow: []string{"s3:PutObject"}},
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	do := func(method, path, access string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, "http://fixture"+path, nil)
+		signV4(r, nil, access, "secret", "us-test-1", "s3", time.Now())
+		w := httptest.NewRecorder()
+		o.ServeHTTP(w, r)
+		return w
+	}
+	if r := do("HEAD", "/b/p/missing", "reader"); r.Code != 403 {
+		t.Fatalf("missing HEAD without ListBucket: %d", r.Code)
+	}
+	if r := do("HEAD", "/b/p/missing", "lister"); r.Code != 404 {
+		t.Fatalf("missing HEAD with ListBucket: %d", r.Code)
+	}
+	if r := do("GET", "/b?versions&prefix=p/", "reader"); r.Code != 200 {
+		t.Fatalf("authorized absence witness: %d", r.Code)
+	}
+	if r := do("POST", "/b/q/segment?uploads", "other"); r.Code != 200 {
+		t.Fatalf("other prefix synthetic upload: %d", r.Code)
+	}
+	if r := do("GET", "/b?uploads&prefix=q/", "reader"); r.Code != 200 || !strings.Contains(r.Body.String(), "q/segment") {
+		t.Fatalf("multipart listing must expose its bucket-level scope: %d %s", r.Code, r.Body.String())
+	}
+	for _, path := range []string{"/b?versions&prefix=q/", "/b/q/segment"} {
+		if r := do("GET", path, "reader"); r.Code != 403 {
+			t.Fatalf("outside-prefix object/version access %s: %d", path, r.Code)
+		}
+	}
+}

@@ -22,7 +22,7 @@ happened, so E03-A43 and E03-A44 remain unqualified until one does.
 | --- | --- | --- |
 | AWS account ID | **to authorize** | A sandbox account or isolated test account; not a production account |
 | Region | **to authorize** (e.g. `us-west-2`) | One region; multi-region is out of scope |
-| Archive bucket | **to authorize** (e.g. `drost-sentry-e03-qual-<account>`) | General purpose, versioning **enabled**, default SSE-S3 or SSE-KMS, Block Public Access on, no lifecycle rules on the prefix, Object Lock **off** |
+| Archive bucket | **to authorize** (e.g. `drost-sentry-e03-qual-<account>`) | General purpose, versioning **enabled**, default SSE-S3 for these policies (SSE-KMS needs separately scoped bucket-key permissions and qualification), Block Public Access on, no lifecycle rules on the prefix, Object Lock **off** |
 | Resource prefix | **to authorize** (e.g. `sentry-e03-qual/`) | The runner writes only under `<prefix><run-id>/`; `<run-id>` is generated per run |
 | Installation | `sentry-e03-qual` (fixed) | The KMS encryption-context value the policies require |
 | KMS key | **to authorize** (key ARN) | Symmetric `SYMMETRIC_DEFAULT`, customer managed, created by the owner; Sentry never schedules deletion or changes its policy or state |
@@ -46,10 +46,15 @@ statements use `<prefix>*/seg/*` and similar patterns. In an S3 resource
 ARN, `*` also matches `/`. A production policy replaces `<prefix>*/` with
 the archive prefix.
 
-Where S3 cannot scope an action to a prefix by resource, the `s3:prefix`
-condition key is used. These are the narrow exceptions:
-- `ListBucketVersions` and `ListBucketMultipartUploads` are bucket-level
-  actions.
+Bucket-level actions use `s3:prefix` only where AWS supports that condition.
+These are the explicit exceptions:
+- `ListBucketVersions` and `ListBucket` support a prefix condition.
+- `ListBucketMultipartUploads` does **not** support `s3:prefix`. The writer's
+  grant below is restricted to the named bucket but can list multipart-upload
+  metadata throughout that bucket. The adapter still supplies its configured
+  prefix on every request. Use a dedicated installation bucket when other
+  installations' upload names must remain private; do not claim IAM prefix
+  isolation for this metadata operation.
 - `GetBucketVersioning`, `GetLifecycleConfiguration`,
   `GetBucketObjectLockConfiguration` and `GetEncryptionConfiguration` are
   bucket-configuration reads that cannot be prefix-scoped. They are
@@ -69,9 +74,12 @@ condition key is used. These are the narrow exceptions:
      "Action": ["s3:GetObject", "s3:GetObjectVersion"],
      "Resource": ["arn:aws:s3:::<bucket>/<prefix>*"]},
     {"Sid": "ListOwnPrefix", "Effect": "Allow",
-     "Action": ["s3:ListBucketVersions", "s3:ListBucketMultipartUploads", "s3:ListBucket"],
+     "Action": ["s3:ListBucketVersions", "s3:ListBucket"],
      "Resource": "arn:aws:s3:::<bucket>",
      "Condition": {"StringLike": {"s3:prefix": ["<prefix>*"]}}},
+    {"Sid": "ListMultipartBucketMetadata", "Effect": "Allow",
+     "Action": ["s3:ListBucketMultipartUploads"],
+     "Resource": "arn:aws:s3:::<bucket>"},
     {"Sid": "PreflightReadOnly", "Effect": "Allow",
      "Action": ["s3:GetBucketVersioning", "s3:GetLifecycleConfiguration", "s3:GetBucketObjectLockConfiguration", "s3:GetEncryptionConfiguration"],
      "Resource": "arn:aws:s3:::<bucket>"},
@@ -108,7 +116,14 @@ object paths, even inside the prefix.
 ```
 
 The reader can list versions under the prefix. It cannot write, delete or
-generate data keys.
+generate data keys. S3 may return 403 for a missing object when `ListBucket`
+is absent. On that response, the adapter uses a separately authorized version
+listing with the exact requested key as its prefix. Only confirmed absence
+becomes `not_found`; existing unreadable versions and failed listings keep the
+denial. This avoids granting the reader unrestricted bucket listing.
+
+AWS references: [HeadObject permissions](https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html)
+and [S3 actions and supported condition keys](https://docs.aws.amazon.com/service-authorization/latest/reference/list_s3.html).
 
 ### 2.3 Retention deleter (platform retention worker, separate credentials)
 
@@ -158,7 +173,7 @@ observer's listing names them.
 | Case (test) | What it proves | Acceptance |
 | --- | --- | --- |
 | `TestObjectStoreContractOnS3` | The shared object-store contract on S3: conditional create, exact versions, checksums, ranged reads, multipart create, list, complete and abort, and role separation | E03-A43 |
-| `TestBucketPreflight` | The bucket's versioning, lifecycle, Object Lock and encryption read through preflight; the authorized bucket is compatible | E03-A43 |
+| `TestBucketPreflight` | The bucket's versioning, lifecycle and Object Lock read through preflight; the authorized bucket is compatible | E03-A43 |
 | `TestKMSKeysAndDenial` | Context-bound data keys. The reader can only decrypt; a data key does not unwrap under another binding; the denial-test key is `key_unavailable`; the authorized key keeps working | E03-A43, E03-A44 |
 | `TestRoleSeparation` | Writer: cannot delete, cannot write outside `seg/` or `manifests/`. Reader: cannot write. Deleter and observer: cannot read. Observer: cannot delete. The observer's listing shows that only the written object exists | E03-A44 |
 | `TestArchivePipelineOnS3` | The platform's archiver on a real store: 300 synthetic 48 KiB records sealed into 2 segments (single and multipart uploads) under the KMS key, committed with exact versions after read-back, then evicted locally. All are read back through the reader role and verified. Reports local-durable to remote-committed timing | E03-A43 |
@@ -298,8 +313,8 @@ scripts/qualify-aws-provider.sh --rehearse WORK [--ceiling USD]  # local fixture
   `bucket/prefix/run-id/`, and then cleans up.
 - **Rehearsal** runs the same tests against the test-only S3/KMS fixture
   in process. The fixture's four credentials enforce the policies of
-  section 2, including the writer's object paths and the KMS context
-  condition. It calls no AWS API, and its reports have the same shape.
+  section 2, including the writer's object paths, bucket-level multipart metadata exception,
+  missing-object disclosure behavior and KMS context condition. It calls no AWS API, and its reports have the same shape.
   Without price flags it uses sample prices. `--ceiling` lowers the
   ceiling to show a bounded run.
 

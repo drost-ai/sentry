@@ -37,8 +37,9 @@ func (c *Counts) Snapshot() CountsSnapshot {
 		BytesWritten: c.BytesWritten.Load(), BytesRead: c.BytesRead.Load()}
 }
 
-// Counted wraps a store and counts every call it forwards (attempted
-// calls, failed ones included: a provider bills requests, not successes).
+// Counted counts forwarded Store calls, including failures. Adapter-internal
+// retries and S3 absence-witness listings are not separate Store calls; use
+// the transport meter for actual provider request accounting.
 type Counted struct {
 	Store
 	C *Counts
