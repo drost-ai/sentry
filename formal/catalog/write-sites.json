@@ -761,7 +761,7 @@
     {
       "file": "internal/detect/engine.go",
       "function": "*Detector.ReleaseDueProtection",
-      "line": 208,
+      "line": 212,
       "receiver": "d.store",
       "method": "Update",
       "domain": "detection_and_checkpoints",
@@ -770,7 +770,7 @@
     {
       "file": "internal/detect/engine.go",
       "function": "*Detector.ProcessAvailable",
-      "line": 437,
+      "line": 460,
       "receiver": "d.store",
       "method": "Update",
       "domain": "detection_and_checkpoints",
@@ -779,7 +779,7 @@
     {
       "file": "internal/detect/engine.go",
       "function": "*Detector.ProcessAvailable",
-      "line": 585,
+      "line": 608,
       "receiver": "d.store",
       "method": "UpdateGrouped",
       "domain": "detection_and_checkpoints",
