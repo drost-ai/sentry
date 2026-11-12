@@ -202,8 +202,13 @@ func startRehearsal() (func(), error) {
 		{AccessKey: "AKIAQUALOBSERVER", SecretKey: "observer-secret", Prefix: p, Allow: []string{"s3:ListBucketVersions"}},
 	}
 	os.WriteFile(filepath.Join(dir, "admin"), []byte("rehearsal-admin-token-0000000"), 0o600)
+	bucket := fixture.ObjectStoreBucket{Name: auth.Bucket, Versioning: "Enabled"}
+	if os.Getenv("SENTRY_AWS_QUALIFICATION_OWNER_CASE") == "object-lock" {
+		bucket.ObjectLock = true
+		bucket.DefaultRetention = &fixture.ObjectStoreDefaultRetention{Mode: "GOVERNANCE", Days: 1}
+	}
 	fx, err := fixture.NewObjectStore(fixture.ObjectStoreConfig{Format: fixture.ObjectStoreFormat, Region: auth.Region,
-		Buckets: []fixture.ObjectStoreBucket{{Name: auth.Bucket, Versioning: "Enabled"}}, Credentials: creds,
+		Buckets: []fixture.ObjectStoreBucket{bucket}, Credentials: creds,
 		KMSKeys: []fixture.ObjectStoreKMSKey{{ARN: key, Enabled: true}, {ARN: denied, Enabled: true}}, AdminTokenFile: filepath.Join(dir, "admin")})
 	if err != nil {
 		return nil, err
