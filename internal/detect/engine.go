@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/drost-ai/sentry/internal/catalog"
@@ -46,6 +47,10 @@ const (
 	// their scan bounded separately from payload preparation and mutations.
 	eventBatchSize = 512
 )
+
+// UncertaintyEvidenceUnprotected is stated by an incident citing evidence
+// whose protection claim the full protected-evidence budget refused.
+const UncertaintyEvidenceUnprotected = "some_cited_evidence_not_protected_protection_budget_was_full"
 
 // Uncertainties stated on every incident.
 var baseUncertainties = []string{
@@ -117,6 +122,11 @@ type incidentState struct {
 	SensorUnc   []string `json:"sensor_uncertainties,omitempty"`
 	Scoped      bool     `json:"coverage_scoped,omitempty"`
 	Unavailable []string `json:"unavailable_planes,omitempty"`
+	// Unprotected lists cited evidence whose protection claim was refused
+	// because the protected-evidence budget was full when it was cited.
+	// It follows ordinary retention; the incident states so and never
+	// describes it as protected. A subset of Evidence.
+	Unprotected []string `json:"unprotected_evidence,omitempty"`
 }
 
 type failure struct {
@@ -145,6 +155,22 @@ type Detector struct {
 
 	// Test barrier around immutable evaluation, never an authority callback.
 	beforeEvaluate func(string) error
+
+	// Committed citations whose protection claim the budget refused, since
+	// this process started, and when the last one committed (unix nanos).
+	protectionRefused   atomic.Uint64
+	protectionRefusedAt atomic.Int64
+}
+
+// ProtectionRefusals reports how many cited evidence records this process
+// committed without protection because the protected-evidence budget was
+// full, and when the last one committed (zero: none).
+func (d *Detector) ProtectionRefusals() (uint64, time.Time) {
+	n, at := d.protectionRefused.Load(), d.protectionRefusedAt.Load()
+	if at == 0 {
+		return n, time.Time{}
+	}
+	return n, time.Unix(0, at)
 }
 
 // LeaseName is the detector's lease.
@@ -219,6 +245,8 @@ func failureReason(err error) string {
 		return "evicted"
 	case errors.Is(err, store.ErrCursorExpired):
 		return "cursor_expired"
+	case store.IsProtectionCapacity(err):
+		return store.ReasonProtectionCapacity
 	case errors.Is(err, context.DeadlineExceeded):
 		return "deadline"
 	case errors.Is(err, context.Canceled):
@@ -823,7 +851,17 @@ func (d *Detector) apply(tx *store.Tx, in *Input, prepared preparedRules) (*cont
 		inc.EvidenceCount++
 		if len(inc.Evidence) < maxIncidentEvents {
 			inc.Evidence = append(inc.Evidence, in.EvidenceID)
-			if err := tx.ProtectGroupEvidence(in.EvidenceID, "incident", inc.IncidentID, false); err != nil {
+			if err := tx.ProtectGroupEvidence(in.EvidenceID, "incident", inc.IncidentID, false); store.IsProtectionCapacity(err) {
+				// A full budget must not stop detection (the refusal changed
+				// nothing). The incident is recorded and escalated on time and
+				// states that this citation is not protected.
+				inc.Unprotected = append(inc.Unprotected, in.EvidenceID)
+				at := d.now()
+				tx.OnCommit(func() {
+					d.protectionRefused.Add(1)
+					d.protectionRefusedAt.Store(at.UnixNano())
+				})
+			} else if err != nil {
 				return nil, err
 			}
 			if err := tx.PutRaw(bucketByEvidence, in.EvidenceID, []byte(inc.IncidentID)); err != nil {
@@ -1062,6 +1100,10 @@ func (d *Detector) revision(inc *incidentState) contract.IncidentRevision {
 		signals = append(signals, contract.Signal{RuleID: s.RuleID, RuleVersion: s.RuleVersion, Class: s.Class, Severity: s.Severity, Facts: s.Facts, Evidence: s.Evidence, Count: s.Count, FirstSeen: s.FirstSeen, LastSeen: s.LastSeen})
 	}
 	uncertainties := []string{sourceUncertainty(inc.SourceKey)}
+	if len(inc.Unprotected) > 0 {
+		// Stated first so the bound below can never drop it.
+		uncertainties = append(uncertainties, UncertaintyEvidenceUnprotected)
+	}
 	unavailable := UnavailablePlanes
 	if inc.Scoped {
 		// The target has sensor sources: coverage is stated per plane from

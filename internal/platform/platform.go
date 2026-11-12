@@ -440,6 +440,24 @@ func (p *Platform) health(targets []string, all bool) []contract.ComponentHealth
 	if lag > 1000 {
 		det.Status = "degraded"
 	}
+	// A full protected-evidence budget does not stop detection: incidents
+	// are recorded and state that the citation is unprotected. Report it
+	// until an operator frees or raises the budget.
+	var prot store.GroupProtectionStatus
+	var grouped bool
+	p.Store.View(func(tx *store.Tx) error { prot, grouped, _ = tx.GroupProtectionUsage(); return nil })
+	if grouped {
+		refused, at := p.Detector.ProtectionRefusals()
+		det.Detail += fmt.Sprintf("; protected evidence %d of %d records, %d of %d reserved bytes", prot.Records, prot.MaxRecords, prot.ReservedBytes, prot.MaxBytes)
+		if refused > 0 {
+			det.Status = "degraded"
+			det.Detail += fmt.Sprintf("; %s: %d cited records left unprotected since start, last %s", store.ReasonProtectionCapacity, refused, at.UTC().Format(time.RFC3339))
+		} else if prot.Records >= prot.MaxRecords || prot.MaxBytes-prot.ReservedBytes < 128<<10 {
+			det.Status = "degraded"
+			det.Detail += "; " + store.ReasonProtectionCapacity + ": budget is full, new incident citations will be unprotected"
+		}
+		det.Detail = truncate(det.Detail, 256)
+	}
 	out = append(out, det)
 	if js, err := p.Store.JournalState(); err == nil {
 		out = append(out, journalHealth(js, now))

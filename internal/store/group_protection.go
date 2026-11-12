@@ -19,6 +19,38 @@ type GroupException struct {
 	Owners        map[string]bool `json:"owners"` // true requires raw, false derived only
 	ReservedBytes int64           `json:"reserved_bytes"`
 }
+
+// ReasonProtectionCapacity classifies a refused new protection claim. The
+// refusal changes nothing: existing claims and the budget stay as they were.
+const ReasonProtectionCapacity = "protected_evidence_capacity"
+
+// IsProtectionCapacity reports whether err is that refusal.
+func IsProtectionCapacity(err error) bool {
+	var api *contract.APIError
+	return errors.As(err, &api) && api.Code == contract.ErrUnavailable && api.Details["reason"] == ReasonProtectionCapacity
+}
+
+// GroupProtectionStatus is the protected-evidence budget and its use.
+type GroupProtectionStatus struct {
+	Records       int   `json:"records"`
+	MaxRecords    int   `json:"max_records"`
+	ReservedBytes int64 `json:"reserved_bytes"`
+	MaxBytes      int64 `json:"max_bytes"`
+}
+
+// GroupProtectionUsage reads the budget; ok is false without group retention.
+func (t *Tx) GroupProtectionUsage() (GroupProtectionStatus, bool, error) {
+	c := t.s.groupRetention
+	if c == nil {
+		return GroupProtectionStatus{}, false, nil
+	}
+	var used groupProtectionUsage
+	if _, err := t.Get(groupProtectedUsage, "current", &used); err != nil {
+		return GroupProtectionStatus{}, false, err
+	}
+	return GroupProtectionStatus{Records: used.Records, MaxRecords: c.MaxProtectedRecords, ReservedBytes: used.Bytes, MaxBytes: c.MaxProtectedBytes}, true, nil
+}
+
 type groupProtectionUsage struct {
 	Records int   `json:"records"`
 	Bytes   int64 `json:"reserved_bytes"`
@@ -91,7 +123,7 @@ func (t *Tx) ProtectGroupEvidence(id, kind, owner string, raw bool) error {
 		}
 		c := t.s.groupRetention
 		if used.Records >= c.MaxProtectedRecords || size > c.MaxProtectedBytes-used.Bytes {
-			return contract.Errorf(contract.ErrUnavailable, "protected-evidence budget is exhausted; existing protection remains intact").WithDetail("reason", "protected_evidence_capacity")
+			return contract.Errorf(contract.ErrUnavailable, "protected-evidence budget is exhausted; existing protection remains intact").WithDetail("reason", ReasonProtectionCapacity)
 		}
 		used.Records++
 		used.Bytes += size
