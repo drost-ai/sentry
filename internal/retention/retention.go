@@ -75,6 +75,10 @@ const (
 	planValidity    = time.Hour
 	passBatch       = 256 // most records a retention transaction takes
 	minBatch        = 16
+	// Planning can expire a record and its derived indices in the same
+	// transaction. Bound that per-record work independently of cheap
+	// dispatch/bookkeeping updates on an aged catalog.
+	selectionBatchLimit = passBatch
 	// WriterBudget is the writer time a retention transaction aims to
 	// stay under: past it the batch halves, well under it the batch grows
 	// back (KS-19 Q-01: capture, actions and detection share the catalog's
@@ -169,9 +173,10 @@ type Service struct {
 	// Budget overrides WriterBudget (tests).
 	Budget time.Duration
 
-	mu    sync.Mutex
-	stats Stats
-	batch int // records per transaction (0: passBatch)
+	mu             sync.Mutex
+	stats          Stats
+	batch          int    // records per dispatch transaction (0: passBatch)
+	selectionBatch [2]int // raw/derived planning feedback; zero means selectionBatchLimit
 }
 
 // batchSize is the number of records the next retention transaction
@@ -183,6 +188,23 @@ func (s *Service) batchSize() int {
 		return passBatch
 	}
 	return s.batch
+}
+
+func selectionMode(phase string) int {
+	if phase == KindDerived {
+		return 1
+	}
+	return 0
+}
+
+func (s *Service) selectionBatchSize(phase string) int {
+	mode := selectionMode(phase)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.selectionBatch[mode] == 0 {
+		return selectionBatchLimit
+	}
+	return s.selectionBatch[mode]
 }
 
 // Stats count a service's retention work since it started (KS-19 Q-01):
@@ -198,8 +220,10 @@ type Stats struct {
 	Writes         uint64        `json:"writes"`
 	WriterTime     time.Duration `json:"writer_time"`
 	MaxHold        time.Duration `json:"max_hold"`
-	// Batch is the number of records the next transaction takes.
-	Batch int `json:"batch"`
+	// Batch is the dispatch work bound; planning has independent feedback.
+	Batch                 int `json:"batch"`
+	SelectionBatch        int `json:"selection_batch"`
+	DerivedSelectionBatch int `json:"derived_selection_batch"`
 }
 
 // Stats returns the service's counters.
@@ -211,6 +235,14 @@ func (s *Service) Stats() Stats {
 	if st.Batch == 0 {
 		st.Batch = passBatch
 	}
+	st.SelectionBatch = s.selectionBatch[0]
+	if st.SelectionBatch == 0 {
+		st.SelectionBatch = selectionBatchLimit
+	}
+	st.DerivedSelectionBatch = s.selectionBatch[1]
+	if st.DerivedSelectionBatch == 0 {
+		st.DerivedSelectionBatch = selectionBatchLimit
+	}
 	return st
 }
 
@@ -220,6 +252,14 @@ func (s *Service) SetExpiryObserver(fn func(ExpiryCommit)) { s.expiryObserver = 
 
 // update counts only confirmed successful retirement transactions.
 func (s *Service) update(fn func(*store.Tx) error) (result error) {
+	return s.updateMode(fn, -1)
+}
+
+func (s *Service) updateSelection(phase string, fn func(*store.Tx) error) error {
+	return s.updateMode(fn, selectionMode(phase))
+}
+
+func (s *Service) updateMode(fn func(*store.Tx) error, selection int) (result error) {
 	observer := s.expiryObserver
 	confirmed := false
 	var began time.Time
@@ -261,15 +301,7 @@ func (s *Service) update(fn func(*store.Tx) error) (result error) {
 	st.Writes += uint64(cost.Writes)
 	st.WriterTime += cost.Hold
 	st.MaxHold = max(st.MaxHold, cost.Hold)
-	if s.batch == 0 {
-		s.batch = passBatch
-	}
-	switch {
-	case cost.Hold > budget:
-		s.batch = max(minBatch, s.batch/2)
-	case cost.Hold < budget/2:
-		s.batch = min(passBatch, s.batch+passBatch/8)
-	}
+	s.adjustBatchLocked(cost.Hold, budget, selection, raw+derived+intents > 0)
 	s.mu.Unlock()
 	// Yield the writer for a moment after a long transaction, so the
 	// writes waiting behind bulk retention go first.
@@ -277,6 +309,24 @@ func (s *Service) update(fn func(*store.Tx) error) (result error) {
 		time.Sleep(min(cost.Hold/4, 5*time.Millisecond))
 	}
 	return nil
+}
+
+// The caller holds mu. Work in one cost class must not erase another
+// class's backoff: a cheap intent update says nothing about expiry I/O.
+func (s *Service) adjustBatchLocked(held, budget time.Duration, selection int, productive bool) {
+	batch, limit := &s.batch, passBatch
+	if selection >= 0 {
+		batch, limit = &s.selectionBatch[selection], selectionBatchLimit
+	}
+	if *batch == 0 {
+		*batch = limit
+	}
+	switch {
+	case held > budget:
+		*batch = max(minBatch, *batch/2)
+	case held < budget/2 && (selection < 0 || productive):
+		*batch = min(limit, *batch+limit/8)
+	}
 }
 
 // New creates the service; arch is nil without an archive.
@@ -1386,8 +1436,8 @@ func prefetchIntents(tx *store.Tx, kind string, subjects []string) {
 // deferring records that something protects, in one transaction with the
 // cursor.
 func (s *Service) planPhase(lease work.Lease, pol *contract.RetentionPolicy, phase, index string, cut time.Time) (bool, error) {
-	full, batch := false, s.batchSize()
-	err := s.update(func(tx *store.Tx) error {
+	full, batch := false, s.selectionBatchSize(phase)
+	err := s.updateSelection(phase, func(tx *store.Tx) error {
 		full = false
 		if err := lease.Check(tx); err != nil {
 			return err
@@ -1609,8 +1659,8 @@ func (s *Service) expireNow(tx *store.Tx, p *protections, pol *contract.Retentio
 
 // revisitDeferred plans deferred records whose protection ended.
 func (s *Service) revisitDeferred(lease work.Lease, pol *contract.RetentionPolicy, phase string, cut time.Time) error {
-	batch := s.batchSize()
-	return s.update(func(tx *store.Tx) error {
+	batch := s.selectionBatchSize(phase)
+	return s.updateSelection(phase, func(tx *store.Tx) error {
 		if err := lease.Check(tx); err != nil {
 			return err
 		}

@@ -1482,7 +1482,7 @@ func (b *bench) run(cs caseSpec) {
 	res["catalog_outcome_encoding"] = b.env.Platform.Retention.CatalogOutcomeEncoding()
 	res["retention_counters"] = map[string]any{"raw_expired": s1.Retention.RawExpired - s0.Retention.RawExpired, "derived_expired": s1.Retention.DerivedExpired - s0.Retention.DerivedExpired,
 		"intent_rows": s1.Retention.IntentRows - s0.Retention.IntentRows, "transactions": s1.Retention.Transactions - s0.Retention.Transactions,
-		"writer_time_s": (s1.Retention.WriterTime - s0.Retention.WriterTime).Seconds(), "max_hold_ms": s1.Retention.MaxHold.Milliseconds(), "batch_end": s1.Retention.Batch}
+		"writer_time_s": (s1.Retention.WriterTime - s0.Retention.WriterTime).Seconds(), "max_hold_ms": s1.Retention.MaxHold.Milliseconds(), "batch_end": s1.Retention.Batch, "selection_batch_end": s1.Retention.SelectionBatch}
 	res["go"] = map[string]any{"alloc_bytes_per_s": float64(s1.Mem.TotalAlloc-s0.Mem.TotalAlloc) / elapsed, "mallocs_per_s": float64(s1.Mem.Mallocs-s0.Mem.Mallocs) / elapsed,
 		"gc_cycles": s1.Mem.NumGC - s0.Mem.NumGC, "gc_pause_ms": float64(s1.Mem.PauseTotalNs-s0.Mem.PauseTotalNs) / 1e6,
 		"heap_inuse_bytes": s1.Mem.HeapInuse, "gomaxprocs": runtime.GOMAXPROCS(0), "num_cpu": runtime.NumCPU(), "runtime": diffHists(s0.Hists, s1.Hists)}

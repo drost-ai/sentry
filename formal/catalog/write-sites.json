@@ -761,7 +761,7 @@
     {
       "file": "internal/detect/engine.go",
       "function": "*Detector.ProcessAvailable",
-      "line": 291,
+      "line": 319,
       "receiver": "d.store",
       "method": "Update",
       "domain": "detection_and_checkpoints",
@@ -770,7 +770,7 @@
     {
       "file": "internal/detect/engine.go",
       "function": "*Detector.ProcessAvailable",
-      "line": 439,
+      "line": 467,
       "receiver": "d.store",
       "method": "UpdateGrouped",
       "domain": "detection_and_checkpoints",
@@ -1211,7 +1211,25 @@
     {
       "file": "internal/retention/retention.go",
       "function": "*Service.update",
-      "line": 239,
+      "line": 255,
+      "receiver": "s",
+      "method": "updateMode",
+      "domain": "maintenance_and_external_custody",
+      "candidate_lane": "retention"
+    },
+    {
+      "file": "internal/retention/retention.go",
+      "function": "*Service.updateSelection",
+      "line": 259,
+      "receiver": "s",
+      "method": "updateMode",
+      "domain": "maintenance_and_external_custody",
+      "candidate_lane": "retention"
+    },
+    {
+      "file": "internal/retention/retention.go",
+      "function": "*Service.updateMode",
+      "line": 279,
       "receiver": "s.st",
       "method": "UpdateCostLane",
       "domain": "maintenance_and_external_custody",
@@ -1220,7 +1238,7 @@
     {
       "file": "internal/retention/retention.go",
       "function": "*Service.Plan",
-      "line": 452,
+      "line": 502,
       "receiver": "s.st",
       "method": "Update",
       "domain": "maintenance_and_external_custody",
@@ -1229,7 +1247,7 @@
     {
       "file": "internal/retention/retention.go",
       "function": "*Service.Apply",
-      "line": 620,
+      "line": 670,
       "receiver": "s.st",
       "method": "Update",
       "domain": "maintenance_and_external_custody",
@@ -1238,7 +1256,7 @@
     {
       "file": "internal/retention/retention.go",
       "function": "*Service.PlaceHold",
-      "line": 876,
+      "line": 926,
       "receiver": "s.st",
       "method": "Update",
       "domain": "maintenance_and_external_custody",
@@ -1247,7 +1265,7 @@
     {
       "file": "internal/retention/retention.go",
       "function": "*Service.ReleaseHold",
-      "line": 962,
+      "line": 1012,
       "receiver": "s.st",
       "method": "Update",
       "domain": "maintenance_and_external_custody",
@@ -1256,7 +1274,7 @@
     {
       "file": "internal/retention/retention.go",
       "function": "*Service.Handle",
-      "line": 1029,
+      "line": 1079,
       "receiver": "s",
       "method": "update",
       "domain": "maintenance_and_external_custody",
@@ -1265,7 +1283,7 @@
     {
       "file": "internal/retention/retention.go",
       "function": "*Service.Handle",
-      "line": 1074,
+      "line": 1124,
       "receiver": "s",
       "method": "update",
       "domain": "maintenance_and_external_custody",
@@ -1274,7 +1292,7 @@
     {
       "file": "internal/retention/retention.go",
       "function": "*Service.Handle",
-      "line": 1096,
+      "line": 1146,
       "receiver": "s",
       "method": "update",
       "domain": "maintenance_and_external_custody",
@@ -1283,7 +1301,7 @@
     {
       "file": "internal/retention/retention.go",
       "function": "*Service.Handle",
-      "line": 1111,
+      "line": 1161,
       "receiver": "s",
       "method": "update",
       "domain": "maintenance_and_external_custody",
@@ -1292,16 +1310,25 @@
     {
       "file": "internal/retention/retention.go",
       "function": "*Service.planPhase",
-      "line": 1390,
+      "line": 1440,
       "receiver": "s",
-      "method": "update",
+      "method": "updateSelection",
       "domain": "maintenance_and_external_custody",
       "candidate_lane": "retention"
     },
     {
       "file": "internal/retention/retention.go",
       "function": "*Service.revisitDeferred",
-      "line": 1613,
+      "line": 1663,
+      "receiver": "s",
+      "method": "updateSelection",
+      "domain": "maintenance_and_external_custody",
+      "candidate_lane": "retention"
+    },
+    {
+      "file": "internal/retention/retention.go",
+      "function": "*Service.dispatchRaw",
+      "line": 1820,
       "receiver": "s",
       "method": "update",
       "domain": "maintenance_and_external_custody",
@@ -1310,16 +1337,7 @@
     {
       "file": "internal/retention/retention.go",
       "function": "*Service.dispatchRaw",
-      "line": 1770,
-      "receiver": "s",
-      "method": "update",
-      "domain": "maintenance_and_external_custody",
-      "candidate_lane": "retention"
-    },
-    {
-      "file": "internal/retention/retention.go",
-      "function": "*Service.dispatchRaw",
-      "line": 1821,
+      "line": 1871,
       "receiver": "s",
       "method": "update",
       "domain": "maintenance_and_external_custody",
@@ -1328,7 +1346,7 @@
     {
       "file": "internal/retention/retention.go",
       "function": "*Service.dispatchDerived",
-      "line": 1994,
+      "line": 2044,
       "receiver": "s",
       "method": "update",
       "domain": "maintenance_and_external_custody",
@@ -1337,7 +1355,7 @@
     {
       "file": "internal/retention/retention.go",
       "function": "*Service.segment",
-      "line": 2114,
+      "line": 2164,
       "receiver": "s",
       "method": "update",
       "domain": "maintenance_and_external_custody",
@@ -1346,7 +1364,7 @@
     {
       "file": "internal/retention/retention.go",
       "function": "*Service.segment",
-      "line": 2279,
+      "line": 2329,
       "receiver": "s",
       "method": "update",
       "domain": "maintenance_and_external_custody",
@@ -1463,7 +1481,7 @@
     {
       "file": "internal/store/group_catalog.go",
       "function": "*Store.physicalGroupDrop",
-      "line": 487,
+      "line": 516,
       "receiver": "s.db",
       "method": "Update",
       "domain": "native_group_physical_dispatch",
