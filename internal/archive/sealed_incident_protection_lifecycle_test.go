@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -36,7 +37,11 @@ func newProtectionFixture(t *testing.T, records int) *protectionFixture {
 }
 
 // admit commits n sensor records that each open their own incident.
-func (f *protectionFixture) admit(n int) []string {
+func (f *protectionFixture) admit(n int) []string { return f.admitFor(n, 0) }
+
+// admitFor commits n records; a non-zero workload makes them share one
+// source, so they are citations of one incident.
+func (f *protectionFixture) admitFor(n, workload int) []string {
 	f.t.Helper()
 	var records []*contract.SensorRecord
 	var ids []string
@@ -44,9 +49,13 @@ func (f *protectionFixture) admit(n int) []string {
 		f.seq++
 		r := mixedCostSensor(f.b.Target, 0, f.seq, f.e.now())
 		r.Kind = contract.SensorProcessExec
-		r.LogFrag = nil
+		r.LogFrag, r.Exit, r.Socket, r.File, r.Heartbeat = nil, nil, nil, nil, nil
+		r.Workload = &contract.WorkloadRef{Attribution: contract.AttributionMetadata, Namespace: "e05-app-a", PodName: "probe", ContainerID: "containerd://" + strings.Repeat("9", 64), ContainerName: "load"}
 		r.Exec = &contract.ProcessExec{Process: contract.ProcessRef{ExecID: fmt.Sprint("probe-", f.seq), PID: 1, Binary: "/tmp/q01-probe"}, Parent: &contract.ProcessRef{ExecID: "parent", PID: 2, Binary: "/bin/sh"}, Argv: []byte("/tmp/q01-probe"), ArgvForm: contract.ArgvJoinedLossy, Acquisition: contract.AcquireKernelEvent}
 		r.Workload.PodUID = fmt.Sprintf("%08d-4708-415c-bb8f-fd7322eb5a14", f.seq+100)
+		if workload != 0 {
+			r.Workload.PodUID = fmt.Sprintf("%08d-4708-415c-bb8f-fd7322eb5a14", workload)
+		}
 		if err := r.Validate(); err != nil {
 			f.t.Fatal(err)
 		}
@@ -230,5 +239,85 @@ func TestIncidentProtectionWithoutHorizonIsKept(t *testing.T) {
 	f.e.advance(48 * time.Hour)
 	if n := f.release(d); n != 0 || f.usage() != 2 {
 		t.Fatal("claims ended without a horizon", n, f.usage())
+	}
+}
+
+// A claim ends one horizon after its own citation. A later citation of the
+// same incident must not extend it, or the horizon would not bound claim age
+// and rate x horizon would not size the budget.
+func TestIncidentProtectionHorizonIsPerClaim(t *testing.T) {
+	f := newProtectionFixture(t, 8)
+	d := f.detector(time.Hour)
+	first := f.admitFor(1, 7)
+	f.drain(d)
+	f.e.advance(2 * time.Minute) // within the incident's idle window
+	second := f.admitFor(1, 7)
+	f.drain(d)
+	var incident string
+	if err := f.e.st.View(func(tx *store.Tx) error {
+		incidents, err := detect.List(tx, f.b.Target, 8)
+		if err != nil {
+			return err
+		}
+		if len(incidents) != 1 {
+			t.Fatal("fixture must cite both records from one incident", len(incidents))
+		}
+		incident = incidents[0].IncidentID
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.usage(); got != 2 {
+		t.Fatal("both citations protected", got)
+	}
+	f.e.advance(59 * time.Minute) // 61 minutes after the first, 59 after the second
+	if n := f.release(d); n != 1 || f.usage() != 1 {
+		t.Fatal("only the first claim reached its horizon", n, f.usage())
+	}
+	if err := f.e.st.View(func(tx *store.Tx) error {
+		cur, found, err := detect.Current(tx, d, incident)
+		if err != nil || !found || !slices.Equal(cur.Evidence, []string{first[0], second[0]}) {
+			t.Fatal("citations must be kept", found, err, cur.Evidence)
+		}
+		if !slices.Contains(cur.Uncertainties, detect.UncertaintyProtectionEnded) {
+			t.Fatal("the incident's current state must say so at the release commit")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.e.advance(2 * time.Minute)
+	if n := f.release(d); n != 1 || f.usage() != 0 {
+		t.Fatal("the second claim ends at its own horizon", n, f.usage())
+	}
+}
+
+// One release transaction ends a bounded number of claims and the next call
+// resumes, so a large due set cannot hold the writer in one transaction.
+func TestIncidentProtectionSweepIsBoundedAndResumes(t *testing.T) {
+	f := newProtectionFixture(t, 80)
+	d := f.detector(time.Hour)
+	f.admit(70)
+	f.drain(d)
+	if got := f.usage(); got != 70 {
+		t.Fatal("fixture claims", got)
+	}
+	f.e.advance(61 * time.Minute)
+	var steps []int
+	for range 8 {
+		n, err := d.ReleaseDueProtection()
+		if errors.Is(err, work.ErrLeaseLost) {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n == 0 {
+			break
+		}
+		steps = append(steps, n)
+	}
+	if !slices.Equal(steps, []int{64, 6}) || f.usage() != 0 {
+		t.Fatal("bounded resumable sweep", steps, f.usage())
 	}
 }

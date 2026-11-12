@@ -457,6 +457,9 @@ func (p *Platform) health(targets []string, all bool) []contract.ComponentHealth
 			det.Status = "degraded"
 			det.Detail += "; " + store.ReasonProtectionCapacity + ": budget is full, new incident citations will be unprotected"
 		}
+		if p.Config.IncidentProtection() == 0 {
+			det.Detail += "; incident claims never expire (incident_protection_seconds is not set)"
+		}
 		det.Detail = truncate(det.Detail, 256)
 	}
 	out = append(out, det)

@@ -39,10 +39,12 @@ preserved copy, another incident) stays protected, and its budget is returned
 only when its last owner releases it. That accounting already exists in
 `Tx.ReleaseGroupEvidence`.
 
-1. **Horizon.** A configurable period after the incident's most recent newly
-   protected citation (`incident_protection_seconds`; default 30 days). An
-   incident cites at most 64 records, so one incident holds at most 64
-   claims for at most one horizon after its last citation.
+1. **Horizon (implemented).** Each claim ends one configured period after
+   its own citation (`incident_protection_seconds`). The horizon is a maximum
+   claim age, not an inactivity timeout: a later citation of the same incident
+   never extends an earlier claim, so `rate x horizon` sizes the budget. An
+   incident cites at most 64 records and a source idle for 30 minutes opens a
+   new incident.
 2. **Operator close.** An explicit public operation with a reason, audited,
    idempotent. It releases the claims immediately and ends the incident: later
    activity from the same source opens a new incident.
@@ -61,20 +63,37 @@ What does not change:
 - Expired evidence is never resurrected. An incident that continues after a
   horizon release protects only its new citations.
 
-Mechanics:
+Mechanics (implemented for the horizon):
 
-- A due index keyed by due time and incident ID, written in the transaction
-  that protects a citation and rewritten when a later citation extends it.
-- A bounded sweep under the detector's lease releases due incidents in small
-  transactions. Its work is proportional to incidents released.
-- A released record that has already been copied out of its group is handed
-  back to ordinary retention in the same transaction, as hold and preservation
-  release do today.
-- Incidents written before this change get due entries from a one-time,
-  bounded backfill keyed on their last observation. Until it completes they
-  keep their protection.
-- All state is in the catalog: restart and restore resume from the due index.
-  Release is idempotent.
+- Each citation records when its claim began. A due index holds one entry
+  per incident, keyed by its earliest live claim's end.
+- A sweep under the detector's lease ends at most 64 claims in one
+  transaction and records progress per incident, so the next call resumes.
+  Its work is proportional to claims released.
+- The release transaction updates the incident's current state and appends an
+  incident event (`protection: released`). A reader of the current incident
+  sees `protection_of_earlier_cited_evidence_ended_ordinary_retention_applies`
+  from that commit on, with no later detector activity needed. Published
+  revisions keep the guarantee they stated when published.
+- A released record that was already copied out of its group is handed back
+  to ordinary retention in the same transaction, as hold and preservation
+  release do.
+- All state is in the catalog: restart resumes from the due index. Release
+  is idempotent.
+
+Configuration and upgrade:
+
+- Expiry happens only when `incident_protection_seconds` is set. Omitted or
+  zero keeps every claim until it is released otherwise, exactly as before
+  the setting existed, and detector health says claims never expire. 30 days
+  is the recommended value for new configurations. Upgrading a binary never
+  introduces expiry by itself.
+- A citation that predates the setting starts its horizon when the incident
+  is next indexed (its next citation, or the backfill below). Nothing is
+  released merely because the setting was introduced, and no claim is treated
+  as already overdue.
+- Open: a bounded, resumable, idempotent backfill that indexes incidents with
+  no later citation. Until it exists those claims are kept.
 
 ## Capacity envelope
 

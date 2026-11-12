@@ -135,13 +135,15 @@ type incidentState struct {
 	// It follows ordinary retention; the incident states so and never
 	// describes it as protected. A subset of Evidence.
 	Unprotected []string `json:"unprotected_evidence,omitempty"`
-	// ProtectionDue is this incident's current key in the due index (empty:
-	// none). ProtectionReleased counts the leading Evidence entries whose
-	// claims have ended; later entries are still protected. An incident that
-	// continues after a release protects only its new citations.
-	ProtectionDue        string     `json:"protection_due,omitempty"`
-	ProtectionReleased   int        `json:"protection_released,omitempty"`
-	ProtectionReleasedAt *time.Time `json:"protection_released_at,omitempty"`
+	// Each citation's claim ends one horizon after its own time in
+	// ProtectedAt (aligned with Evidence), never later because the incident
+	// continued. ProtectionReleased counts the leading Evidence entries whose
+	// claims have ended; ProtectionDue is the incident's key in the due
+	// index for its earliest live claim (empty: none).
+	ProtectedAt          []time.Time `json:"protected_at,omitempty"`
+	ProtectionDue        string      `json:"protection_due,omitempty"`
+	ProtectionReleased   int         `json:"protection_released,omitempty"`
+	ProtectionReleasedAt *time.Time  `json:"protection_released_at,omitempty"`
 }
 
 type failure struct {
@@ -186,16 +188,18 @@ type Detector struct {
 // docs/incident-protection-lifecycle.md.
 func (d *Detector) SetProtectionHorizon(h time.Duration) { d.protectionHorizon = h }
 
-// protectionSweepBatch bounds the incidents one release transaction ends.
-const protectionSweepBatch = 32
+// protectionSweepClaims bounds the claims one release transaction ends, so a
+// sweep of incidents with many citations cannot hold the writer for long.
+const protectionSweepClaims = 64
 
-// ReleaseDueProtection ends the claims of incidents whose horizon has passed,
-// at most protectionSweepBatch in one transaction under the detector's lease,
-// and returns how many incidents it released. Only the incident's own claim
-// on each cited record ends: another owner keeps the record protected, and
-// the budget returns with the last owner. Revisions already published are
-// not rewritten; the incident's next revision states that protection of its
-// earlier citations has ended.
+// ReleaseDueProtection ends incident claims whose own horizon has passed, at
+// most protectionSweepClaims in one transaction under the detector's lease,
+// and returns how many claims it ended. Only the incident's own claim on a
+// cited record ends: another owner keeps the record protected, and the budget
+// returns with the last owner. Progress is recorded per incident, so a later
+// call resumes where this one stopped. Published revisions are not rewritten;
+// the same transaction updates the incident's current state and appends an
+// incident event saying that protection of earlier citations has ended.
 func (d *Detector) ReleaseDueProtection() (int, error) {
 	if d.protectionHorizon <= 0 {
 		return 0, nil
@@ -214,7 +218,7 @@ func (d *Detector) ReleaseDueProtection() (int, error) {
 		limit := store.TimeKey(now) + "\x01"
 		var due []string
 		if err := tx.ForEach(bucketProtectionDue, "", "", func(k string, _ []byte) error {
-			if k > limit || len(due) == protectionSweepBatch {
+			if k > limit || len(due) == protectionSweepClaims {
 				return store.ErrStop
 			}
 			due = append(due, k)
@@ -223,12 +227,15 @@ func (d *Detector) ReleaseDueProtection() (int, error) {
 			return err
 		}
 		for _, key := range due {
-			if err := tx.Delete(bucketProtectionDue, key); err != nil {
-				return err
+			if released >= protectionSweepClaims {
+				break
 			}
 			i := strings.IndexByte(key, 0)
 			if i < 0 {
 				return store.ErrIntegrity
+			}
+			if err := tx.Delete(bucketProtectionDue, key); err != nil {
+				return err
 			}
 			var inc incidentState
 			found, err := tx.Get(bucketHead, key[i+1:], &inc)
@@ -236,26 +243,42 @@ func (d *Detector) ReleaseDueProtection() (int, error) {
 				return err
 			}
 			if !found || inc.ProtectionDue != key {
-				continue // a later citation moved the incident's due time
+				continue // superseded entry
 			}
-			for _, ev := range inc.Evidence[min(inc.ProtectionReleased, len(inc.Evidence)):] {
-				if contains(inc.Unprotected, ev) {
-					continue
+			before := inc.ProtectionReleased
+			for inc.ProtectionReleased < len(inc.Evidence) && released < protectionSweepClaims {
+				n := inc.ProtectionReleased
+				if n >= len(inc.ProtectedAt) || now.Before(inc.ProtectedAt[n].Add(d.protectionHorizon)) {
+					break
 				}
-				if err := tx.ReleaseProtectedEvidence(ev, "incident", inc.IncidentID); err != nil {
+				if ev := inc.Evidence[n]; !contains(inc.Unprotected, ev) {
+					if err := tx.ReleaseProtectedEvidence(ev, "incident", inc.IncidentID); err != nil {
+						return err
+					}
+					released++
+				}
+				inc.ProtectionReleased++
+			}
+			inc.ProtectionDue = ""
+			if n := inc.ProtectionReleased; n < len(inc.Evidence) && n < len(inc.ProtectedAt) {
+				inc.ProtectionDue = store.TimeKey(inc.ProtectedAt[n].Add(d.protectionHorizon)) + "\x00" + inc.IncidentID
+				if err := tx.PutRaw(bucketProtectionDue, inc.ProtectionDue, nil); err != nil {
 					return err
 				}
 			}
-			inc.ProtectionDue, inc.ProtectionReleased, inc.ProtectionReleasedAt = "", len(inc.Evidence), &now
-			inc.Envelope++
+			if inc.ProtectionReleased > before {
+				inc.ProtectionReleasedAt = &now
+				inc.Envelope++
+			}
 			if err := tx.Put(bucketHead, inc.IncidentID, inc); err != nil {
 				return err
 			}
-			data, _ := json.Marshal(map[string]any{"incident_id": inc.IncidentID, "revision": inc.Revision, "envelope_revision": inc.Envelope, "material": false, "severity": inc.Severity, "protection": "released"})
-			if _, err := tx.AppendEvent(contract.Event{Type: contract.EventIncidentRevised, Target: inc.Target, Subject: contract.Subject{Kind: "incident", ID: inc.IncidentID, Revision: inc.Revision}, Data: data}); err != nil {
-				return err
+			if inc.ProtectionReleased > before {
+				data, _ := json.Marshal(map[string]any{"incident_id": inc.IncidentID, "revision": inc.Revision, "envelope_revision": inc.Envelope, "material": false, "severity": inc.Severity, "protection": "released", "protection_released": inc.ProtectionReleased})
+				if _, err := tx.AppendEvent(contract.Event{Type: contract.EventIncidentRevised, Target: inc.Target, Subject: contract.Subject{Kind: "incident", ID: inc.IncidentID, Revision: inc.Revision}, Data: data}); err != nil {
+					return err
+				}
 			}
-			released++
 		}
 		return nil
 	})
@@ -323,7 +346,7 @@ func (d *Detector) Run(ctx context.Context) {
 				if err != nil {
 					d.log.Error("incident protection release failed", "error_class", fmt.Sprintf("%T", err), "reason", failureReason(err))
 				}
-				if n < protectionSweepBatch || ctx.Err() != nil {
+				if n < protectionSweepClaims || ctx.Err() != nil {
 					break
 				}
 			}
@@ -981,16 +1004,20 @@ func (d *Detector) apply(tx *store.Tx, in *Input, prepared preparedRules) (*cont
 				})
 			} else if err != nil {
 				return nil, err
-			} else if d.protectionHorizon > 0 && tx.Store().GroupRetention() != nil {
-				// The horizon runs from the most recent protected citation.
-				if inc.ProtectionDue != "" {
-					if err := tx.Delete(bucketProtectionDue, inc.ProtectionDue); err != nil {
+			}
+			if d.protectionHorizon > 0 && tx.Store().GroupRetention() != nil {
+				// Each claim runs its own horizon from now. Citations that
+				// predate the horizon setting start theirs here too: nothing is
+				// released merely because the setting was introduced.
+				at := d.now()
+				for len(inc.ProtectedAt) < len(inc.Evidence) {
+					inc.ProtectedAt = append(inc.ProtectedAt, at)
+				}
+				if inc.ProtectionDue == "" && inc.ProtectionReleased < len(inc.Evidence) {
+					inc.ProtectionDue = store.TimeKey(inc.ProtectedAt[inc.ProtectionReleased].Add(d.protectionHorizon)) + "\x00" + inc.IncidentID
+					if err := tx.PutRaw(bucketProtectionDue, inc.ProtectionDue, nil); err != nil {
 						return nil, err
 					}
-				}
-				inc.ProtectionDue = store.TimeKey(d.now().Add(d.protectionHorizon)) + "\x00" + inc.IncidentID
-				if err := tx.PutRaw(bucketProtectionDue, inc.ProtectionDue, nil); err != nil {
-					return nil, err
 				}
 			}
 			if err := tx.PutRaw(bucketByEvidence, in.EvidenceID, []byte(inc.IncidentID)); err != nil {

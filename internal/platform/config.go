@@ -79,10 +79,12 @@ type Config struct {
 	AdminAllowNonLoopback  bool                      `json:"admin_allow_non_loopback,omitempty"`
 	JournalRetention       uint64                    `json:"journal_retention_events,omitempty"`
 	Metadata               *retention.MetadataConfig `json:"metadata,omitempty"`
-	// IncidentProtectionSeconds is how long after its most recent protected
-	// citation an incident keeps its claims on cited evidence under group
-	// retention (docs/incident-protection-lifecycle.md). Zero selects the
-	// default of 30 days. It must fit the configured protection budget:
+	// IncidentProtectionSeconds is how long each incident claim on cited
+	// evidence lasts under group retention, from that citation
+	// (docs/incident-protection-lifecycle.md). Expiry happens only when this
+	// is set: without it claims are kept until released otherwise, as before
+	// the setting existed, and the detector's health says so. 30 days is the
+	// recommended value. It must fit the configured protection budget:
 	// protected records >= new protected records per second x this horizon.
 	IncidentProtectionSeconds int64 `json:"incident_protection_seconds,omitempty"`
 	// SensorCatalogLimitBytes is the bbolt catalog's development limit for
@@ -142,16 +144,13 @@ func LoadConfig(path string) (*Config, error) {
 	return &cfg, cfg.Validate()
 }
 
-// DefaultIncidentProtection is the protection horizon without a configured one.
-const DefaultIncidentProtection = 30 * 24 * time.Hour
+// RecommendedIncidentProtection is the horizon new configurations should set.
+const RecommendedIncidentProtection = 30 * 24 * time.Hour
 
-// IncidentProtection is the configured horizon (zero without group retention).
+// IncidentProtection is the configured horizon (zero: claims do not expire).
 func (c *Config) IncidentProtection() time.Duration {
 	if c.GroupRetention == nil {
 		return 0
-	}
-	if c.IncidentProtectionSeconds == 0 {
-		return DefaultIncidentProtection
 	}
 	return time.Duration(c.IncidentProtectionSeconds) * time.Second
 }
