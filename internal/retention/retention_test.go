@@ -107,7 +107,7 @@ func (e *env) startS3(root string) {
 	os.Mkdir(dir, 0o700)
 	os.WriteFile(filepath.Join(dir, "admin"), []byte("adm-token-0000000000000000"), 0o600)
 	creds := []fixture.ObjectStoreCredential{
-		{AccessKey: "AKIAWRITER", SecretKey: "w-secret", Prefix: inst + "/", Allow: []string{"s3:PutObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts", "s3:GetObject", "s3:GetObjectVersion", "s3:ListBucketVersions", "s3:ListBucketMultipartUploads", "s3:GetBucketVersioning", "s3:GetLifecycleConfiguration", "s3:GetBucketObjectLockConfiguration"}},
+		{AccessKey: "AKIAWRITER", SecretKey: "w-secret", Prefix: inst + "/", Allow: []string{"s3:PutObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts", "s3:GetObject", "s3:GetObjectVersion", "s3:ListBucketVersions", "s3:ListBucketMultipartUploads", "s3:GetBucketVersioning", "s3:GetLifecycleConfiguration", "s3:GetBucketObjectLockConfiguration", "s3:GetEncryptionConfiguration"}},
 		{AccessKey: "AKIAREADER", SecretKey: "r-secret", Prefix: inst + "/", Allow: []string{"s3:GetObject", "s3:GetObjectVersion", "s3:ListBucketVersions"}},
 		{AccessKey: "AKIADELETE", SecretKey: "d-secret", Prefix: inst + "/", Allow: []string{"s3:DeleteObjectVersion", "s3:ListBucketVersions"}},
 		{AccessKey: "AKIAOTHER", SecretKey: "o-secret", Prefix: "other-installation/", Allow: []string{"s3:PutObject", "s3:GetObject", "s3:GetObjectVersion", "s3:ListBucketVersions"}},

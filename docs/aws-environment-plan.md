@@ -173,7 +173,7 @@ observer's listing names them.
 | Case (test) | What it proves | Acceptance |
 | --- | --- | --- |
 | `TestObjectStoreContractOnS3` | The shared object-store contract on S3: conditional create, exact versions, checksums, ranged reads, multipart create, list, complete and abort, and role separation | E03-A43 |
-| `TestBucketPreflight` | The bucket's versioning, lifecycle and Object Lock read through preflight; the authorized bucket is compatible | E03-A43 |
+| `TestBucketPreflight` | The bucket's versioning, lifecycle, Object Lock defaults/event holds and encryption metadata read through preflight; the authorized bucket is compatible | E03-A43 |
 | `TestKMSKeysAndDenial` | Context-bound data keys. The reader can only decrypt; a data key does not unwrap under another binding; the denial-test key is `key_unavailable`; the authorized key keeps working | E03-A43, E03-A44 |
 | `TestRoleSeparation` | Writer: cannot delete, cannot write outside `seg/` or `manifests/`. Reader: cannot write. Deleter and observer: cannot read. Observer: cannot delete. The observer's listing shows that only the written object exists | E03-A44 |
 | `TestArchivePipelineOnS3` | The platform's archiver on a real store: 300 synthetic 48 KiB records sealed into 2 segments (single and multipart uploads) under the KMS key, committed with exact versions after read-back, then evicted locally. All are read back through the reader role and verified. Reports local-durable to remote-committed timing | E03-A43 |
@@ -319,3 +319,14 @@ scripts/qualify-aws-provider.sh --rehearse WORK [--ceiling USD]  # local fixture
   ceiling to show a bounded run.
 
 Having AWS credentials on the machine authorizes nothing.
+
+
+Preflight reads configuration only. Its structured `archive_bucket` report
+includes default lock mode/days/years/event holds and server-side encryption
+algorithm, KMS key reference, bucket-key setting and blocked encryption types.
+Denied reads or malformed configuration refuse dependency preflight before
+serving starts. Local archive encryption remains a separate application-key
+contract and has no S3 bucket-encryption setting.
+
+API references: [GetObjectLockConfiguration](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObjectLockConfiguration.html)
+and [GetBucketEncryption](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketEncryption.html).

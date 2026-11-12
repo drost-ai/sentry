@@ -257,7 +257,7 @@ func (s *S3) DeleteVersion(ctx context.Context, key, versionID string) error {
 	return nil
 }
 
-// Preflight reads the bucket's versioning, lifecycle and Object Lock
+// Preflight reads versioning, lifecycle, Object Lock defaults and encryption
 // configuration (read-only; it changes nothing).
 func (s *S3) Preflight(ctx context.Context) (BucketReport, error) {
 	var rep BucketReport
@@ -298,10 +298,41 @@ func (s *S3) Preflight(ctx context.Context) (BucketReport, error) {
 	ol, err := s.client.GetObjectLockConfiguration(ctx, &s3.GetObjectLockConfigurationInput{Bucket: aws.String(s.bucket)})
 	switch {
 	case err == nil:
+		if ol.ObjectLockConfiguration == nil || ol.ObjectLockConfiguration.ObjectLockEnabled != types.ObjectLockEnabledEnabled {
+			return rep, errors.New("s3 GetObjectLockConfiguration: missing or invalid Object Lock configuration")
+		}
 		rep.ObjectLock = ol.ObjectLockConfiguration != nil && ol.ObjectLockConfiguration.ObjectLockEnabled == types.ObjectLockEnabledEnabled
+		if c := ol.ObjectLockConfiguration; c != nil && c.Rule != nil && c.Rule.DefaultRetention != nil {
+			d := c.Rule.DefaultRetention
+			rep.DefaultRetention = &DefaultRetention{Mode: string(d.Mode), Days: int(aws.ToInt32(d.Days)), Years: int(aws.ToInt32(d.Years))}
+			if d.DefaultEventHold != nil {
+				rep.DefaultRetention.EventHold = &EventHoldDuration{Days: int(aws.ToInt32(d.DefaultEventHold.Days)), Years: int(aws.ToInt32(d.DefaultEventHold.Years))}
+			}
+		}
 	case errors.As(err, &apiErr) && apiErr.ErrorCode() == "ObjectLockConfigurationNotFoundError":
 	default:
 		return rep, classify("GetObjectLockConfiguration", err)
 	}
+	enc, err := s.client.GetBucketEncryption(ctx, &s3.GetBucketEncryptionInput{Bucket: aws.String(s.bucket)})
+	if err != nil {
+		return rep, classify("GetBucketEncryption", err)
+	}
+	if enc.ServerSideEncryptionConfiguration == nil || len(enc.ServerSideEncryptionConfiguration.Rules) == 0 {
+		return rep, errors.New("s3 GetBucketEncryption: missing encryption configuration")
+	}
+	for _, rule := range enc.ServerSideEncryptionConfiguration.Rules {
+		d := rule.ApplyServerSideEncryptionByDefault
+		if d == nil || d.SSEAlgorithm == "" {
+			return rep, errors.New("s3 GetBucketEncryption: missing default encryption algorithm")
+		}
+		r := BucketEncryption{Algorithm: string(d.SSEAlgorithm), KMSKeyID: str(d.KMSMasterKeyID), BucketKey: aws.ToBool(rule.BucketKeyEnabled)}
+		if rule.BlockedEncryptionTypes != nil {
+			for _, blocked := range rule.BlockedEncryptionTypes.EncryptionType {
+				r.BlockedTypes = append(r.BlockedTypes, string(blocked))
+			}
+		}
+		rep.Encryption = append(rep.Encryption, r)
+	}
+	rep.EncryptionKnown = true
 	return rep, nil
 }

@@ -62,12 +62,30 @@ type ObjectStoreConfig struct {
 
 // ObjectStoreBucket is one bucket's configuration.
 type ObjectStoreBucket struct {
-	Name       string              `json:"name"`
-	Versioning string              `json:"versioning"` // Enabled | Suspended | "" (never enabled)
-	ObjectLock bool                `json:"object_lock,omitempty"`
-	Lifecycle  []ObjectStoreRule   `json:"lifecycle,omitempty"`
-	Encryption string              `json:"encryption,omitempty"`
-	Extra      map[string]struct{} `json:"-"`
+	Name                   string                       `json:"name"`
+	Versioning             string                       `json:"versioning"` // Enabled | Suspended | "" (never enabled)
+	ObjectLock             bool                         `json:"object_lock,omitempty"`
+	Lifecycle              []ObjectStoreRule            `json:"lifecycle,omitempty"`
+	Encryption             string                       `json:"encryption,omitempty"`
+	EncryptionKeyID        string                       `json:"encryption_key_id,omitempty"`
+	BucketKeyEnabled       bool                         `json:"bucket_key_enabled,omitempty"`
+	BlockedEncryptionTypes []string                     `json:"blocked_encryption_types,omitempty"`
+	DefaultRetention       *ObjectStoreDefaultRetention `json:"default_retention,omitempty"`
+	Extra                  map[string]struct{}          `json:"-"`
+}
+
+// ObjectStoreDefaultRetention is fixture configuration, encoded independently
+// into the documented S3 wire response rather than using adapter types.
+type ObjectStoreDefaultRetention struct {
+	Mode      string                `json:"mode,omitempty" xml:"Mode,omitempty"`
+	Days      int                   `json:"days,omitempty" xml:"Days,omitempty"`
+	Years     int                   `json:"years,omitempty" xml:"Years,omitempty"`
+	EventHold *ObjectStoreEventHold `json:"event_hold,omitempty" xml:"DefaultEventHold,omitempty"`
+}
+
+type ObjectStoreEventHold struct {
+	Days  int `json:"days,omitempty" xml:"Days,omitempty"`
+	Years int `json:"years,omitempty" xml:"Years,omitempty"`
 }
 
 // ObjectStoreRule is a lifecycle rule (reported, not executed).
@@ -543,19 +561,36 @@ func (o *ObjectStore) s3Do(op string, b *fxBucket, key string, q url.Values, r *
 		if !b.cfg.ObjectLock {
 			return fail(404, "ObjectLockConfigurationNotFoundError", "object lock is not enabled")
 		}
+		type lockRule struct {
+			Default *ObjectStoreDefaultRetention `xml:"DefaultRetention,omitempty"`
+		}
+		var rule *lockRule
+		if b.cfg.DefaultRetention != nil {
+			rule = &lockRule{Default: b.cfg.DefaultRetention}
+		}
 		writeXML(w, struct {
-			XMLName           xml.Name `xml:"ObjectLockConfiguration"`
-			ObjectLockEnabled string   `xml:"ObjectLockEnabled"`
-		}{ObjectLockEnabled: "Enabled"})
+			XMLName           xml.Name  `xml:"ObjectLockConfiguration"`
+			ObjectLockEnabled string    `xml:"ObjectLockEnabled"`
+			Rule              *lockRule `xml:"Rule,omitempty"`
+		}{ObjectLockEnabled: "Enabled", Rule: rule})
 	case "GetBucketEncryption":
+		type encryptionDefault struct {
+			Algorithm string `xml:"SSEAlgorithm"`
+			KMSKeyID  string `xml:"KMSMasterKeyID,omitempty"`
+		}
+		type encryptionRule struct {
+			Default   encryptionDefault `xml:"ApplyServerSideEncryptionByDefault"`
+			BucketKey bool              `xml:"BucketKeyEnabled"`
+			Blocked   []string          `xml:"BlockedEncryptionTypes>EncryptionType,omitempty"`
+		}
+		algorithm := b.cfg.Encryption
+		if algorithm == "" {
+			algorithm = "AES256"
+		}
 		writeXML(w, struct {
-			XMLName xml.Name `xml:"ServerSideEncryptionConfiguration"`
-			Rule    struct {
-				Default struct {
-					SSEAlgorithm string `xml:"SSEAlgorithm"`
-				} `xml:"ApplyServerSideEncryptionByDefault"`
-			} `xml:"Rule"`
-		}{})
+			XMLName xml.Name       `xml:"ServerSideEncryptionConfiguration"`
+			Rule    encryptionRule `xml:"Rule"`
+		}{Rule: encryptionRule{Default: encryptionDefault{Algorithm: algorithm, KMSKeyID: b.cfg.EncryptionKeyID}, BucketKey: b.cfg.BucketKeyEnabled, Blocked: b.cfg.BlockedEncryptionTypes}})
 	case "PutObject":
 		if q.Get("x-id") == "CopyObject" || r.Header.Get("X-Amz-Copy-Source") != "" {
 			return fail(501, "NotImplemented", "copy is not supported")

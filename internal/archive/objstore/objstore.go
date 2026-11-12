@@ -62,10 +62,37 @@ type Upload struct {
 
 // BucketReport is what preflight learned about the bucket's configuration.
 type BucketReport struct {
-	Versioning     string          `json:"versioning"` // Enabled | Suspended | Disabled
-	Lifecycle      []LifecycleRule `json:"lifecycle,omitempty"`
-	ObjectLock     bool            `json:"object_lock"`
-	LifecycleKnown bool            `json:"lifecycle_known"`
+	Versioning       string            `json:"versioning"` // Enabled | Suspended | Disabled
+	Lifecycle        []LifecycleRule   `json:"lifecycle,omitempty"`
+	ObjectLock       bool              `json:"object_lock"`
+	DefaultRetention *DefaultRetention `json:"default_retention,omitempty"`
+	LifecycleKnown   bool              `json:"lifecycle_known"`
+	EncryptionKnown  bool              `json:"encryption_known"`
+	// Empty for the local adapter, which has no bucket-level encryption.
+	Encryption []BucketEncryption `json:"encryption,omitempty"`
+}
+
+// DefaultRetention describes the provider's default Object Lock settings.
+// Reporting these settings does not grant permission to bypass them.
+type DefaultRetention struct {
+	Mode      string             `json:"mode,omitempty"`
+	Days      int                `json:"days,omitempty"`
+	Years     int                `json:"years,omitempty"`
+	EventHold *EventHoldDuration `json:"event_hold,omitempty"`
+}
+
+type EventHoldDuration struct {
+	Days  int `json:"days,omitempty"`
+	Years int `json:"years,omitempty"`
+}
+
+// BucketEncryption is server-side encryption metadata, separate from Sentry's
+// application encryption and envelope-key provider.
+type BucketEncryption struct {
+	Algorithm    string   `json:"algorithm"`
+	KMSKeyID     string   `json:"kms_key_id,omitempty"`
+	BucketKey    bool     `json:"bucket_key_enabled"`
+	BlockedTypes []string `json:"blocked_types,omitempty"`
 }
 
 // LifecycleRule is a bucket lifecycle rule relevant to a prefix.

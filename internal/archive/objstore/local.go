@@ -738,7 +738,7 @@ func (l *Local) Lock(key, versionID string, until time.Time) error {
 }
 
 func (l *Local) Preflight(context.Context) (BucketReport, error) {
-	return BucketReport{Versioning: "Enabled", LifecycleKnown: true}, nil
+	return BucketReport{Versioning: "Enabled", LifecycleKnown: true, EncryptionKnown: true}, nil
 }
 
 var _ = strconv.Itoa

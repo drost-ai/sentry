@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/drost-ai/sentry/internal/archive/objstore"
 	"github.com/drost-ai/sentry/internal/keys"
 	"github.com/drost-ai/sentry/internal/migrate"
 )
@@ -17,10 +18,11 @@ import (
 
 // PreflightReport is what preflight checked (never secrets).
 type PreflightReport struct {
-	Catalog  string   `json:"catalog"`
-	Archive  string   `json:"archive,omitempty"`
-	Keys     []string `json:"keys,omitempty"`
-	Problems []string `json:"problems"`
+	Catalog       string                 `json:"catalog"`
+	Archive       string                 `json:"archive,omitempty"`
+	ArchiveBucket *objstore.BucketReport `json:"archive_bucket,omitempty"`
+	Keys          []string               `json:"keys,omitempty"`
+	Problems      []string               `json:"problems"`
 }
 
 // InitArchiveKeys creates the local key rings the configuration names (an
@@ -101,6 +103,7 @@ func preflightArchive(ctx context.Context, cfg *Config, rep *PreflightReport) {
 			rep.Problems = append(rep.Problems, "archive: "+err.Error())
 		} else {
 			rep.Archive = fmt.Sprintf("%s adapter: bucket versioning %s, object lock %v, %d lifecycle rules", rt.Kind, rt.Preflight.Versioning, rt.Preflight.ObjectLock, len(rt.Preflight.Lifecycle))
+			rep.ArchiveBucket = &rt.Preflight
 		}
 		for name, k := range map[string]*ArchiveKeysConfig{"archive keys": &cfg.Archive.Keys, "preservation keys": cfg.Archive.PreservationKeys} {
 			if k == nil {

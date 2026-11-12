@@ -672,7 +672,7 @@ func (e *Env) setupArchive(secrets string) {
 	case "s3":
 		os.WriteFile(filepath.Join(secrets, "fixture-admin.token"), []byte("fixture-admin-token-0000000000"), 0o600)
 		allow := []string{"s3:PutObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts", "s3:GetObject", "s3:GetObjectVersion", "s3:ListBucketVersions",
-			"s3:ListBucketMultipartUploads", "s3:GetBucketVersioning", "s3:GetLifecycleConfiguration", "s3:GetBucketObjectLockConfiguration"}
+			"s3:ListBucketMultipartUploads", "s3:GetBucketVersioning", "s3:GetLifecycleConfiguration", "s3:GetBucketObjectLockConfiguration", "s3:GetEncryptionConfiguration"}
 		creds := []fixture.ObjectStoreCredential{
 			{AccessKey: "AKIAWRITER", SecretKey: "writer-secret", Prefix: Installation + "/", Allow: allow},
 			{AccessKey: "AKIAREADER", SecretKey: "reader-secret", Prefix: Installation + "/", Allow: []string{"s3:GetObject", "s3:GetObjectVersion", "s3:ListBucketVersions"}},

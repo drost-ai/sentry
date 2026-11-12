@@ -696,10 +696,16 @@ never advertised as such.
 | --- | --- | --- |
 | Installer / schema owner | drostctl, migration | PostgreSQL DDL on the installation schema; creates runtime roles |
 | Runtime catalog | sentry-platform | DML on catalog tables only |
-| Archive writer | sentry-platform archive worker | `s3:PutObject` and multipart actions under `<prefix>/seg/*` and `<prefix>/manifests/*`; `s3:GetObject`, `s3:GetObjectVersion`, `s3:ListBucketVersions` (prefix condition), `s3:GetBucketVersioning`, `s3:GetLifecycleConfiguration`, `s3:GetBucketObjectLockConfiguration`; `kms:GenerateDataKey` and `kms:Decrypt` on the configured key with an encryption-context condition on installation |
-| Archive reader | sentry-platform read path | `s3:GetObject`, `s3:GetObjectVersion` under the prefix; `kms:Decrypt` with the installation context condition |
+| Archive writer | sentry-platform archive worker | `s3:PutObject` and multipart actions under `<prefix>/seg/*` and `<prefix>/manifests/*`; `s3:GetObject`, `s3:GetObjectVersion`, `s3:ListBucketVersions` (prefix condition), `s3:GetBucketVersioning`, `s3:GetLifecycleConfiguration`, `s3:GetBucketObjectLockConfiguration`, `s3:GetEncryptionConfiguration`; `kms:GenerateDataKey` and `kms:Decrypt` on the configured key with an encryption-context condition on installation |
+| Archive reader | sentry-platform read path | `s3:GetObject`, `s3:GetObjectVersion` under the prefix; `s3:ListBucketVersions` with a prefix condition to authenticate absence after an ambiguous S3 denial; `kms:Decrypt` with the installation context condition |
 | Retention deleter | sentry-platform retention worker (separate credentials) | `s3:DeleteObjectVersion` under the prefix only, plus `s3:ListBucketVersions` (prefix condition) |
 | Key administrator | Customer | Key creation, policy and rotation. Sentry never holds these |
+
+Multipart-upload listing needs the explicit named-bucket `s3:ListBucketMultipartUploads`
+permission; AWS does not support a prefix condition on it. The adapter still
+supplies its installation prefix, but strict upload-metadata isolation requires
+a dedicated bucket. This exception does not grant object read, write, delete or
+Object Lock bypass outside the scoped object permissions.
 
 The exact IAM policy documents and the SC-17 environment manifest are in
 [aws-environment-plan](aws-environment-plan.md).
