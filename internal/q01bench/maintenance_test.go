@@ -81,6 +81,7 @@ func (b *bench) maintenancePoint() (point maintenancePoint, err error) {
 		var resources cgroupResources
 		resources, err = readCgroupResources("/sys/fs/cgroup")
 		if err == nil {
+			resources.AccountingEvents = b.recordLog.len()
 			point.Resources = &resources
 		}
 	}

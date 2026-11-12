@@ -359,14 +359,14 @@ func percentiles(v []float64) map[string]float64 {
 // durable record observed at or before t - period. records are the
 // journal's record events (sensor and observation), each one catalog
 // record whatever its kind.
-func eligibleBy(records []completion, period time.Duration, t time.Time) int {
+func eligibleBy(records func(func(completion)), period time.Duration, t time.Time) int {
 	cut := t.Add(-period)
 	n := 0
-	for _, r := range records {
+	records(func(r completion) {
 		if !r.Observed.After(cut) {
 			n++
 		}
-	}
+	})
 	return n
 }
 
@@ -400,7 +400,7 @@ type retentionSnap struct {
 	Frontier                   time.Time
 }
 
-func retentionAccount(records []completion, period time.Duration, w window, a, b retentionSnap) retentionTally {
+func retentionAccount(records func(func(completion)), period time.Duration, w window, a, b retentionSnap) retentionTally {
 	r := retentionTally{Period: period.Seconds(), RawExpired: b.RawExpired - a.RawExpired, DerivedExpired: b.DerivedExpired - a.DerivedExpired, ExcludedAtEnd: b.Excluded}
 	r.EligibleAtStart = eligibleBy(records, period, w.Start)
 	r.EligibleAtEnd = eligibleBy(records, period, w.End)

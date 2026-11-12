@@ -200,7 +200,7 @@ func (b *bench) acknowledgmentStats(offers []offer, w window) map[string]any {
 					continue
 				}
 				observed, at = cs[0].Observed, cs[0].VisibleAt
-			} else if b.seenID[o.Key] != 1 {
+			} else if b.seenCount(o.Key) != 1 {
 				t.Missing++
 				continue
 			}

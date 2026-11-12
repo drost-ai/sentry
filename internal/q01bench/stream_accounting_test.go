@@ -77,11 +77,11 @@ func TestStreamingAccountingSurvivesJournalPruningAndRefusesRestore(t *testing.T
 	if len(b.httpEv) != 3 {
 		t.Fatalf("request accounting %d", len(b.httpEv))
 	}
-	for id, n := range b.seenID {
+	b.seen.each(func(id string, n int) {
 		if n != 1 {
 			t.Fatalf("duplicate %s: %d", id, n)
 		}
-	}
+	})
 	late := mk()
 	if err := late.streamAccounting(); !errors.Is(err, store.ErrCursorExpired) {
 		t.Fatalf("late observer silently skipped history: %v", err)

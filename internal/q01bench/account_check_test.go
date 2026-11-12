@@ -96,7 +96,7 @@ func TestTotalRateCountsHTTP(t *testing.T) {
 	add(kindHTTP, 10100, -59.9)
 	a := retentionSnap{}
 	b := retentionSnap{RawExpired: 77600}
-	r := retentionAccount(records, 60*time.Second, w, a, b)
+	r := retentionAccount(eachOf(records), 60*time.Second, w, a, b)
 	if r.BecameEligible != 87300 {
 		t.Fatalf("became eligible %d, want 87300 (sensor and HTTP)", r.BecameEligible)
 	}
@@ -119,7 +119,7 @@ func TestRetentionBacklogAndFrontier(t *testing.T) {
 	}
 	a := retentionSnap{RawExpired: 30, Excluded: 2, Frontier: at(30)}
 	b := retentionSnap{RawExpired: 120, Excluded: 5, Frontier: at(120)}
-	r := retentionAccount(records, 60*time.Second, w, a, b)
+	r := retentionAccount(eachOf(records), 60*time.Second, w, a, b)
 	if r.EligibleAtStart != 41 || r.EligibleAtEnd != 141 || r.BecameEligible != 100 {
 		t.Fatalf("eligible %d -> %d", r.EligibleAtStart, r.EligibleAtEnd)
 	}

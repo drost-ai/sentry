@@ -187,6 +187,8 @@ type bench struct {
 	scanned               uint64
 	records               []completion
 	sensor                []completion
+	recordLog             completionLog
+	seen                  seenCounts
 	escalated             []completion
 	obsByID               map[string]completion
 	seenID                map[string]int
@@ -883,6 +885,9 @@ func (b *bench) run(cs caseSpec) {
 	var operator *operatorRun
 	var reserveStart matureDebt
 	var finishPremeasurement func() map[string]any
+	// partialStart is set once the measured window has begun, so a guard
+	// stop can still export the accounting observed up to the stop.
+	var partialStart *window
 	abort := func(guard string) {
 		if finishPremeasurement != nil {
 			res["warmup_writer_samples"] = finishPremeasurement()
@@ -896,6 +901,29 @@ func (b *bench) run(cs caseSpec) {
 		}
 		b.stopLoad(b.cfg.Phases.Drain)
 		res["producer_history"] = b.stats()
+		if partialStart != nil {
+			// A failed case keeps its failure. This is what the observers saw
+			// from the start of measurement to the stop: no acceptance credit,
+			// and offers still in flight at the stop appear as missing.
+			partial := map[string]any{"status": "PARTIAL_FAILED_CASE_NO_ACCEPTANCE_CREDIT", "guard": guard, "window_start": partialStart.Start}
+			w := *partialStart
+			w.End = time.Now()
+			if err := b.streamAccounting(); err != nil {
+				partial["journal_read_error"] = err.Error()
+			}
+			w.EndSeq, w.DrainSeq = b.scanned, b.scanned
+			partial["window_end"], partial["journal_start"], partial["journal_scanned_through"] = w.End, w.StartSeq, b.scanned
+			if offers, _, err := b.readLedgersForWindow(&w); err != nil {
+				partial["ledger_error"] = err.Error()
+			} else {
+				partial["durable_acknowledgment"] = b.acknowledgmentStats(offers, w)
+			}
+			if d := b.env.Platform.Detector; d != nil {
+				refused, last := d.ProtectionRefusals()
+				partial["protection_capacity_refusals_since_start"], partial["protection_capacity_last_refusal"] = refused, last
+			}
+			res["partial_accounting"] = partial
+		}
 		write(t, filepath.Join(dir, "native-custody-at-abort.json"), b.nativeAbortSnapshot())
 		res["guard"], res["phase_starts"] = guard, ph
 		if a := b.env.Platform.Archive; a != nil {
@@ -1071,6 +1099,7 @@ func (b *bench) run(cs caseSpec) {
 		sql0 = b.sqlSnapshot()
 	}
 	ph["measure"] = s0.At
+	partialStart = &window{Start: s0.At, StartSeq: s0.JournalSeq}
 	if a := b.env.Platform.Archive; a != nil {
 		res["archive_native_frames_measure_start"] = a.Archiver.NativeFramePublicationInfo()
 	}
@@ -1421,6 +1450,11 @@ func (b *bench) run(cs caseSpec) {
 			dups += n - 1
 		}
 	}
+	b.seen.each(func(_ string, n int) {
+		if n > 1 {
+			dups += n - 1
+		}
+	})
 	acc["duplicate_record_events_in_journal"] = dups
 	var expired map[string]bool
 	if b.retained {
@@ -1449,7 +1483,7 @@ func (b *bench) run(cs caseSpec) {
 	acc["journal_request_fields"] = map[string]any{"note": "since the bench started: record events carrying request_id (and stage and completeness)", "events": b.reqFields,
 		"bytes": b.reqFieldBytes, "bytes_per_event": float64(b.reqFieldBytes) / float64(max(1, b.reqFields))}
 	if b.retained {
-		acc["retention"] = retentionAccount(b.records, time.Duration(b.cfg.RetentionSeconds)*time.Second, w, s0.Ret, s1.Ret)
+		acc["retention"] = retentionAccount(b.eachRecord, time.Duration(b.cfg.RetentionSeconds)*time.Second, w, s0.Ret, s1.Ret)
 	}
 	if cs.Burst > 0 {
 		burst := burstTimes(comps, s0.At, lastResponse)
@@ -1498,6 +1532,10 @@ func (b *bench) run(cs caseSpec) {
 	}
 	res["store"] = storeResult
 	res["catalog_outcome_encoding"] = b.env.Platform.Retention.CatalogOutcomeEncoding()
+	if d := b.env.Platform.Detector; d != nil {
+		refused, last := d.ProtectionRefusals()
+		res["protection_capacity_refusals"] = map[string]any{"since_start": refused, "last": last, "scope": "incident citations recorded without protection because the protected-evidence budget was full; a healthy qualification requires zero"}
+	}
 	res["retention_counters"] = map[string]any{"raw_expired": s1.Retention.RawExpired - s0.Retention.RawExpired, "derived_expired": s1.Retention.DerivedExpired - s0.Retention.DerivedExpired,
 		"intent_rows": s1.Retention.IntentRows - s0.Retention.IntentRows, "transactions": s1.Retention.Transactions - s0.Retention.Transactions,
 		"writer_time_s": (s1.Retention.WriterTime - s0.Retention.WriterTime).Seconds(), "max_hold_ms": s1.Retention.MaxHold.Milliseconds(), "batch_end": s1.Retention.Batch, "selection_batch_end": s1.Retention.SelectionBatch}
@@ -1836,15 +1874,15 @@ func (b *bench) readJournalTo(limit uint64, deadline time.Time) (err error) {
 				var d contract.SensorEventData
 				if json.Unmarshal(ev.Data, &d) == nil {
 					c := completion{Kind: kindSensor, Key: d.EvidenceID, Seq: ev.Sequence, Observed: d.ObservedAt, Done: d.LocalDurableAt, VisibleAt: visibleAt}
-					b.sensor, b.records = append(b.sensor, c), append(b.records, c)
-					b.seenID[d.EvidenceID]++
+					b.recordLog.add(c)
+					b.seen.note(d.EvidenceID)
 				}
 			case contract.EventObservationRecorded:
 				var d contract.ObservationEventData
 				if json.Unmarshal(ev.Data, &d) == nil {
 					c := completion{Kind: kindHTTP, Key: d.EvidenceID, Seq: ev.Sequence, Observed: d.ObservedAt, Done: d.LocalDurableAt, VisibleAt: visibleAt}
-					b.records = append(b.records, c)
-					b.seenID[d.EvidenceID]++
+					b.recordLog.add(c)
+					b.seen.note(d.EvidenceID)
 					if _, ok := b.obsByID[d.EvidenceID]; !ok {
 						b.obsByID[d.EvidenceID] = c
 					}
@@ -1921,9 +1959,7 @@ func (b *bench) completionsForWindow(offers []offer, w *window) []completion {
 			out = append(out, c)
 		}
 	}
-	for _, c := range b.sensor {
-		add(c)
-	}
+	b.eachSensor(add)
 	for _, c := range b.escalated {
 		add(c)
 	}

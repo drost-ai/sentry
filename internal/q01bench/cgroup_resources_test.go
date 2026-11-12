@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime/metrics"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +27,65 @@ type cgroupResources struct {
 	MemoryBytes      uint64    `json:"memory_current_bytes"`
 	MemoryLimit      int64     `json:"memory_limit_bytes"`
 	OOMKills         uint64    `json:"oom_kills"`
+	// Where the container's memory is: anonymous (process heaps and
+	// PostgreSQL's shared buffers) against file cache, cumulative memory
+	// pressure, and this process's own live Go heap. The benchmark shares the
+	// product's container, so its heap is taken from the limit under test.
+	// Absent files leave these zero; they are diagnostics, not gates.
+	MemoryAnon       uint64 `json:"memory_anon_bytes,omitempty"`
+	MemoryFile       uint64 `json:"memory_file_bytes,omitempty"`
+	MemoryShmem      uint64 `json:"memory_shmem_bytes,omitempty"`
+	PressureSomeUS   uint64 `json:"memory_pressure_some_us,omitempty"`
+	PressureFullUS   uint64 `json:"memory_pressure_full_us,omitempty"`
+	GoHeapObjects    uint64 `json:"go_heap_objects_bytes,omitempty"`
+	GoRuntimeTotal   uint64 `json:"go_runtime_total_bytes,omitempty"`
+	AccountingEvents int    `json:"accounting_completions_retained,omitempty"`
+}
+
+// memoryBreakdown fills the optional memory fields.
+func (s *cgroupResources) memoryBreakdown(root string) {
+	if raw, err := os.ReadFile(filepath.Join(root, "memory.stat")); err == nil && len(raw) <= 1<<16 {
+		for _, line := range strings.Split(string(raw), "\n") {
+			name, value, ok := strings.Cut(line, " ")
+			n, err := strconv.ParseUint(strings.TrimSpace(value), 10, 64)
+			if !ok || err != nil {
+				continue
+			}
+			switch name {
+			case "anon":
+				s.MemoryAnon = n
+			case "file":
+				s.MemoryFile = n
+			case "shmem":
+				s.MemoryShmem = n
+			}
+		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(root, "memory.pressure")); err == nil && len(raw) <= 4096 {
+		for _, line := range strings.Split(string(raw), "\n") {
+			i := strings.Index(line, "total=")
+			if i < 0 {
+				continue
+			}
+			n, err := strconv.ParseUint(strings.TrimSpace(line[i+len("total="):]), 10, 64)
+			if err != nil {
+				continue
+			}
+			if strings.HasPrefix(line, "some") {
+				s.PressureSomeUS = n
+			} else if strings.HasPrefix(line, "full") {
+				s.PressureFullUS = n
+			}
+		}
+	}
+	samples := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}, {Name: "/memory/classes/total:bytes"}}
+	metrics.Read(samples)
+	if samples[0].Value.Kind() == metrics.KindUint64 {
+		s.GoHeapObjects = samples[0].Value.Uint64()
+	}
+	if samples[1].Value.Kind() == metrics.KindUint64 {
+		s.GoRuntimeTotal = samples[1].Value.Uint64()
+	}
 }
 
 func cgroupFile(root, name string) ([]byte, error) {
@@ -127,6 +187,7 @@ func readCgroupResources(root string) (cgroupResources, error) {
 	if err != nil {
 		return s, err
 	}
+	s.memoryBreakdown(root)
 	s.OOMKills, s.EndedAt = values["oom_kill"], time.Now().UTC()
 	return s, nil
 }

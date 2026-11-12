@@ -47,11 +47,11 @@ func (b *bench) writeAckPopulation(path string, offers []offer, w window) error 
 		escalations[c.Key] = append(escalations[c.Key], c)
 	}
 	sensors := map[string]completion{}
-	for _, c := range b.sensor {
+	b.eachSensor(func(c completion) {
 		if !c.Observed.Before(w.Start) && c.Observed.Before(w.End) {
 			sensors[c.Key] = c
 		}
-	}
+	})
 	count := 0
 	for _, o := range offers {
 		if o.At.Before(w.Start) || !o.At.Before(w.End) {
@@ -95,7 +95,7 @@ func (b *bench) writeAckPopulation(path string, offers []offer, w window) error 
 		case kindSensor:
 			c, ok := sensors[o.Key]
 			row.Sequence, row.Observed = c.Seq, c.Observed
-			if !ok || c.Seq == 0 || c.Seq > w.DrainSeq || !c.Observed.Equal(o.At) || b.seenID[o.Key] != 1 {
+			if !ok || c.Seq == 0 || c.Seq > w.DrainSeq || !c.Observed.Equal(o.At) || b.seenCount(o.Key) != 1 {
 				row.Error = "missing_or_duplicate_sensor_record"
 			}
 		case kindEscalation:

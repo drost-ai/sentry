@@ -21,7 +21,7 @@ func TestPendingConsumersArchiveAndBlockedIntentsRemainInBacklog(t *testing.T) {
 	for n := 0; n < 100; n++ {
 		records = append(records, completion{Observed: now.Add(-2 * time.Hour)})
 	}
-	got := retentionAccount(records, time.Minute, window{Start: now, End: now.Add(time.Minute)}, retentionSnap{}, s.Ret)
+	got := retentionAccount(eachOf(records), time.Minute, window{Start: now, End: now.Add(time.Minute)}, retentionSnap{}, s.Ret)
 	if got.BacklogAtEnd != 35 || got.RawExpired != 60 || got.DerivedExpired != 55 {
 		t.Fatalf("wrong remaining raw work: %+v", got)
 	}
