@@ -1135,8 +1135,26 @@ func (b *bench) run(cs caseSpec) {
 		// T0 and operator scheduling precede this public plan/apply/readback;
 		// transition and replanning costs belong to the measured window.
 		ph["seed_resume"] = time.Now()
-		if err := b.transitionRetention(true); err != nil {
-			abort("mature seed policy resume: " + err.Error())
+		// Keep observing the committed journal while the public transition
+		// runs. The plan inspects the seeded stock and took 8.7 s in
+		// e10-aged-diagnostic-385f8c8-a; with the observer waiting behind it,
+		// escalations committed within 0.9 s were first seen 6.8 s after
+		// their offer. Limits and the window are unchanged; only the
+		// observation is no longer delayed by this goroutine's own call.
+		resumed := make(chan error, 1)
+		go func() { resumed <- b.transitionRetention(true) }()
+		for waiting := true; waiting; {
+			select {
+			case err := <-resumed:
+				if err != nil {
+					abort("mature seed policy resume: " + err.Error())
+				}
+				waiting = false
+			case <-time.After(b.accountingInterval()):
+				if err := b.streamAccounting(); err != nil {
+					abort("journal accounting during policy resume: " + err.Error())
+				}
+			}
 		}
 		res["mature_policy_resumed_at"] = time.Now()
 	}
