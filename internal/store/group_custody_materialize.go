@@ -126,10 +126,10 @@ func (t *Tx) materializeNativeCustody(id string, quarantine bool, writeCustody f
 		return false, ErrIntegrity
 	}
 	timeKey := row.Target + "\x00" + TimeKey(row.ObservedAt) + "\x00" + id
-	timeValue := t.GetRaw(bucketSensorTime, timeKey)
+	timeValue := t.placedRaw(id, bucketSensorTime, timeKey)
 	indexes := map[string][]byte{}
 	for _, key := range row.GroupIndexKeys {
-		v := t.GetRaw(bucketSensorIndex, key)
+		v := t.placedRaw(id, bucketSensorIndex, key)
 		if v == nil {
 			return false, ErrIntegrity
 		}

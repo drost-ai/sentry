@@ -104,6 +104,35 @@ func (t *Tx) rememberGroup(bucket, key, id string) {
 	}
 }
 
+// placedRaw reads a row that admission routed to the same native group as
+// its record (the time and dimension index keys carry no evidence-ID key, so
+// the record lookup alone cannot place them). The placement comes only from
+// this transaction's actual native lookup of that record, never from a caller
+// hint, and the scoped read still gives ordinary rows precedence. A scoped
+// miss repeats the unscoped read, so the result never differs from GetRaw;
+// without it each key was searched across every live group.
+func (t *Tx) placedRaw(recordID, bucket, key string) []byte {
+	hinted := false
+	if _, known := t.groupLocations[bucket][key]; !known {
+		_, written := t.ov.writes[bucket][key]
+		_, cached := t.reads[bucket][key]
+		if loc := t.groupLocations[bucketRecords][recordID]; !written && !cached && strings.HasPrefix(loc, "eg_") && strings.HasSuffix(loc, "_d") {
+			t.rememberGroup(bucket, key, loc)
+			hinted = true
+		}
+	}
+	v := t.GetRaw(bucket, key)
+	if v == nil && hinted && t.err == nil {
+		delete(t.groupLocations[bucket], key)
+		if _, cached := t.reads[bucket][key]; cached {
+			delete(t.reads[bucket], key)
+			t.nreads--
+		}
+		v = t.GetRaw(bucket, key)
+	}
+	return v
+}
+
 // A positive legacy record lookup establishes the placement of its related
 // rows. Existing records are not promoted piecemeal into native groups; exact
 // extracted exceptions copy these rows in the same transaction. Only a real

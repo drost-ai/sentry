@@ -99,11 +99,11 @@ func (t *Tx) copyGroupException(g *EvidenceGroup, x GroupException) error {
 		}
 	}
 	timeKey := row.Target + "\x00" + TimeKey(row.ObservedAt) + "\x00" + x.EvidenceID
-	if err := put(bucketSensorTime, timeKey, t.GetRaw(bucketSensorTime, timeKey)); err != nil {
+	if err := put(bucketSensorTime, timeKey, t.placedRaw(x.EvidenceID, bucketSensorTime, timeKey)); err != nil {
 		return err
 	}
 	for _, key := range row.GroupIndexKeys {
-		if err := put(bucketSensorIndex, key, t.GetRaw(bucketSensorIndex, key)); err != nil {
+		if err := put(bucketSensorIndex, key, t.placedRaw(x.EvidenceID, bucketSensorIndex, key)); err != nil {
 			return err
 		}
 	}
