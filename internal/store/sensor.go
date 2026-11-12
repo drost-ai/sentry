@@ -515,6 +515,18 @@ func sensorIndexKeys(rec *contract.SensorRecord, tk, evidenceID string) []string
 // SensorObservation returns a stored sensor projection.
 func (t *Tx) SensorObservation(evidenceID string) (contract.SensorObservation, bool, error) {
 	var stored storedSensorObservation
+	// A projection lives with its record. Reading the record first places it
+	// (key-filtered); without that each projection read by ID alone searched
+	// every live group, about 37 ms of writer time per detector citation in
+	// aged run e10-aged-diagnostic-385f8c8-a.
+	if t.s.hasGroups {
+		if _, placed := t.groupLocations[bucketSensorObs][evidenceID]; !placed {
+			var row recordEntry
+			if _, err := t.readRecordEntry(evidenceID, &row); err != nil {
+				return stored.SensorObservation, false, err
+			}
+		}
+	}
 	found, err := t.Get(bucketSensorObs, evidenceID, &stored)
 	if err != nil || !found {
 		return stored.SensorObservation, found, err
