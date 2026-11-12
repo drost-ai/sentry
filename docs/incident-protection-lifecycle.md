@@ -88,12 +88,14 @@ Configuration and upgrade:
   the setting existed, and detector health says claims never expire. 30 days
   is the recommended value for new configurations. Upgrading a binary never
   introduces expiry by itself.
-- A citation that predates the setting starts its horizon when the incident
-  is next indexed (its next citation, or the backfill below). Nothing is
-  released merely because the setting was introduced, and no claim is treated
-  as already overdue.
-- Open: a bounded, resumable, idempotent backfill that indexes incidents with
-  no later citation. Until it exists those claims are kept.
+- The first time expiry takes effect, the catalog records one durable
+  activation instant. Every claim that predates it runs its horizon from that
+  instant: a transition grace period, not a bound on the claim's age since
+  its citation. Restarts, scheduling delay and repeated indexing cannot move
+  it, and nothing is released at activation.
+- A backfill indexes existing incidents in bounded transactions from a
+  durable cursor; it is resumable and idempotent. Until an incident is
+  indexed its claims are kept.
 
 ## Capacity envelope
 

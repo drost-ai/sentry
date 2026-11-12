@@ -321,3 +321,120 @@ func TestIncidentProtectionSweepIsBoundedAndResumes(t *testing.T) {
 		t.Fatal("bounded resumable sweep", steps, f.usage())
 	}
 }
+
+// Claims written before expiry was configured get a transition grace period
+// measured from one durable activation instant. Restarts and repeated
+// indexing must not move it, and nothing is released at activation.
+func TestIncidentProtectionLegacyClaimsGetOneDurableGracePeriod(t *testing.T) {
+	f := newProtectionFixture(t, 200)
+	legacy := f.detector(0) // the behaviour before the setting existed
+	f.admit(130)
+	f.drain(legacy)
+	f.e.advance(72 * time.Hour) // long past any horizon measured from citation
+	backfill := func(d *detect.Detector) int {
+		t.Helper()
+		steps := 0
+		for range 16 {
+			done, err := d.BackfillProtection()
+			if errors.Is(err, work.ErrLeaseLost) {
+				continue
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			steps++
+			if done {
+				return steps
+			}
+		}
+		t.Fatal("backfill did not finish")
+		return 0
+	}
+	d := f.detector(time.Hour)
+	if steps := backfill(d); steps < 3 {
+		t.Fatal("130 incidents must take several bounded steps", steps)
+	}
+	if n := f.release(d); n != 0 || f.usage() != 130 {
+		t.Fatal("activation itself released legacy claims", n, f.usage())
+	}
+	f.e.advance(59 * time.Minute)
+	restarted := f.detector(time.Hour)
+	if steps := backfill(restarted); steps != 1 {
+		t.Fatal("a completed backfill must be a no-op", steps)
+	}
+	if n := f.release(restarted); n != 0 || f.usage() != 130 {
+		t.Fatal("legacy claims ended inside their grace period", n, f.usage())
+	}
+	f.e.advance(2 * time.Minute)
+	if n := f.release(restarted); n != 130 || f.usage() != 0 {
+		t.Fatal("legacy claims must end one horizon after activation, unmoved by the restart", n, f.usage())
+	}
+}
+
+// An incident that stays active fills its 64 citations, its claims expire,
+// and it then receives more evidence. Citations, protection and what the
+// incident says about them must stay truthful, and the release must be
+// visible in the journal at its own commit.
+func TestIncidentProtectionFullActiveIncidentStaysTruthful(t *testing.T) {
+	f := newProtectionFixture(t, 80)
+	d := f.detector(time.Hour)
+	f.admitFor(70, 9)
+	f.drain(d)
+	var incident string
+	check := func(stage string, citations, count int, ended bool) {
+		t.Helper()
+		if err := f.e.st.View(func(tx *store.Tx) error {
+			incidents, err := detect.List(tx, f.b.Target, 8)
+			if err != nil || len(incidents) != 1 {
+				t.Fatal(stage, "one continuing incident", len(incidents), err)
+			}
+			incident = incidents[0].IncidentID
+			cur, found, err := detect.Current(tx, d, incident)
+			if err != nil || !found || len(cur.Evidence) != citations || cur.EvidenceCount != count {
+				t.Fatal(stage, "citations", found, err, len(cur.Evidence), cur.EvidenceCount)
+			}
+			if slices.Contains(cur.Uncertainties, detect.UncertaintyProtectionEnded) != ended {
+				t.Fatal(stage, "statement about ended protection must match the facts")
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check("filled", 64, 70, false)
+	if got := f.usage(); got != 64 {
+		t.Fatal("one claim per citation, none for uncited evidence", got)
+	}
+	for range 2 { // activity every 20 minutes keeps the incident open
+		f.e.advance(20 * time.Minute)
+		f.admitFor(1, 9)
+		f.drain(d)
+	}
+	check("still active", 64, 72, false)
+	f.e.advance(21 * time.Minute)
+	head := f.e.st.JournalHead()
+	if n := f.release(d); n != 64 || f.usage() != 0 {
+		t.Fatal("every claim ends at its own horizon despite continued activity", n, f.usage())
+	}
+	check("released", 64, 72, true)
+	events, _, _, _, err := f.e.st.ReadEvents(head, 256, 1<<20, func(e *contract.Event) bool { return e.Type == contract.EventIncidentRevised })
+	if err != nil {
+		t.Fatal(err)
+	}
+	visible := false
+	for _, ev := range events {
+		if ev.Subject.ID == incident && strings.Contains(string(ev.Data), `"protection":"released"`) {
+			visible = true
+		}
+	}
+	if !visible {
+		t.Fatal("the release commit must publish a journal event for the incident")
+	}
+	f.e.advance(time.Minute)
+	f.admitFor(1, 9)
+	f.drain(d)
+	check("evidence after release", 64, 73, true)
+	if got := f.usage(); got != 0 {
+		t.Fatal("uncited later evidence must not be protected, and nothing is resurrected", got)
+	}
+}

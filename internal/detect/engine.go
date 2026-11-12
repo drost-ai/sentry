@@ -37,15 +37,19 @@ const (
 	// bucketProtectionDue: time key of the instant an incident's claims on
 	// its cited evidence end \x00 incident ID -> empty.
 	bucketProtectionDue = "incident_protection_due"
-	bucketSourceState   = "detector_source_state"
-	bucketTxRules       = "detector_transaction_rules"
-	incidentIdle        = 30 * time.Minute
-	scanWindow          = 60 * time.Second
-	scanThreshold       = 10
-	maxIncidentEvents   = 64
-	maxSignalEvidence   = 32
-	maxRecentFailures   = 64
-	batchSize           = 64
+	// bucketProtectionState: "activation" -> when claim expiry first took
+	// effect in this catalog; "backfill" -> the legacy indexing cursor, or
+	// "complete".
+	bucketProtectionState = "incident_protection_state"
+	bucketSourceState     = "detector_source_state"
+	bucketTxRules         = "detector_transaction_rules"
+	incidentIdle          = 30 * time.Minute
+	scanWindow            = 60 * time.Second
+	scanThreshold         = 10
+	maxIncidentEvents     = 64
+	maxSignalEvidence     = 32
+	maxRecentFailures     = 64
+	batchSize             = 64
 	// Custody-only notifications usually have no incident to revise. Keep
 	// their scan bounded separately from payload preparation and mutations.
 	eventBatchSize = 512
@@ -182,11 +186,118 @@ type Detector struct {
 	// an incident keeps its claims (zero: until released otherwise).
 	protectionHorizon time.Duration
 	lastRelease       time.Time
+	backfilled        bool
 }
 
 // SetProtectionHorizon must be called before Run. See
 // docs/incident-protection-lifecycle.md.
 func (d *Detector) SetProtectionHorizon(h time.Duration) { d.protectionHorizon = h }
+
+// protectionActivation returns the durable instant claim expiry first took
+// effect in this catalog, recording it on first use. Claims that predate it
+// run their horizon from it: a transition grace period, not a bound on their
+// age since citation. Being durable, it cannot move with restarts, scheduling
+// or repeated indexing.
+func (d *Detector) protectionActivation(tx *store.Tx) (time.Time, error) {
+	if raw := tx.GetRaw(bucketProtectionState, "activation"); raw != nil {
+		at, err := time.Parse(time.RFC3339Nano, string(raw))
+		if err != nil {
+			return time.Time{}, store.ErrIntegrity
+		}
+		return at, nil
+	}
+	at := d.now().UTC()
+	return at, tx.PutRaw(bucketProtectionState, "activation", []byte(at.Format(time.RFC3339Nano)))
+}
+
+// indexProtection gives every live claim of inc a start time and the incident
+// its due entry. Claims without a recorded start predate expiry.
+func (d *Detector) indexProtection(tx *store.Tx, inc *incidentState, legacyThrough int) error {
+	if len(inc.ProtectedAt) < legacyThrough {
+		activation, err := d.protectionActivation(tx)
+		if err != nil {
+			return err
+		}
+		for len(inc.ProtectedAt) < legacyThrough {
+			inc.ProtectedAt = append(inc.ProtectedAt, activation)
+		}
+	}
+	at := d.now()
+	for len(inc.ProtectedAt) < len(inc.Evidence) {
+		inc.ProtectedAt = append(inc.ProtectedAt, at)
+	}
+	if inc.ProtectionDue == "" && inc.ProtectionReleased < len(inc.Evidence) {
+		inc.ProtectionDue = store.TimeKey(inc.ProtectedAt[inc.ProtectionReleased].Add(d.protectionHorizon)) + "\x00" + inc.IncidentID
+		return tx.PutRaw(bucketProtectionDue, inc.ProtectionDue, nil)
+	}
+	return nil
+}
+
+// protectionBackfillBatch bounds the incidents one backfill transaction reads.
+const protectionBackfillBatch = 64
+
+// BackfillProtection indexes incidents written before claim expiry was set,
+// at most protectionBackfillBatch per transaction under the detector's lease.
+// It is resumable from a durable cursor and idempotent; it reports whether
+// every incident has been indexed. Until an incident is indexed its claims
+// are simply kept.
+func (d *Detector) BackfillProtection() (bool, error) {
+	if d.protectionHorizon <= 0 || d.store.GroupRetention() == nil {
+		return true, nil
+	}
+	if err := d.holdLease(); err != nil {
+		return false, err
+	}
+	lease := *d.lease
+	done := false
+	err := d.store.Update(func(tx *store.Tx) error {
+		done = false
+		if err := lease.Check(tx); err != nil {
+			return err
+		}
+		cursor := string(tx.GetRaw(bucketProtectionState, "backfill"))
+		if cursor == "complete" {
+			done = true
+			return nil
+		}
+		if _, err := d.protectionActivation(tx); err != nil {
+			return err
+		}
+		var ids []string
+		if err := tx.ForEach(bucketHead, "", cursor, func(k string, _ []byte) error {
+			if len(ids) == protectionBackfillBatch {
+				return store.ErrStop
+			}
+			ids = append(ids, k)
+			return nil
+		}); err != nil {
+			return err
+		}
+		for _, id := range ids {
+			var inc incidentState
+			if found, err := tx.Get(bucketHead, id, &inc); err != nil {
+				return err
+			} else if !found || inc.ProtectionDue != "" || inc.ProtectionReleased >= len(inc.Evidence) || len(inc.ProtectedAt) >= len(inc.Evidence) {
+				continue
+			}
+			if err := d.indexProtection(tx, &inc, len(inc.Evidence)); err != nil {
+				return err
+			}
+			if err := tx.Put(bucketHead, id, inc); err != nil {
+				return err
+			}
+		}
+		if len(ids) < protectionBackfillBatch {
+			done = true
+			return tx.PutRaw(bucketProtectionState, "backfill", []byte("complete"))
+		}
+		return tx.PutRaw(bucketProtectionState, "backfill", []byte(ids[len(ids)-1]))
+	})
+	if errors.Is(err, work.ErrLeaseLost) {
+		d.lease = nil
+	}
+	return done && err == nil, err
+}
 
 // protectionSweepClaims bounds the claims one release transaction ends, so a
 // sweep of incidents with many citations cannot hold the writer for long.
@@ -341,6 +452,14 @@ func (d *Detector) Run(ctx context.Context) {
 	for ctx.Err() == nil {
 		if d.protectionHorizon > 0 && time.Since(d.lastRelease) >= 30*time.Second {
 			d.lastRelease = time.Now()
+			for !d.backfilled && ctx.Err() == nil {
+				done, err := d.BackfillProtection()
+				if err != nil {
+					d.log.Error("incident protection backfill failed", "error_class", fmt.Sprintf("%T", err), "reason", failureReason(err))
+					break
+				}
+				d.backfilled = done
+			}
 			for {
 				n, err := d.ReleaseDueProtection()
 				if err != nil {
@@ -1006,18 +1125,10 @@ func (d *Detector) apply(tx *store.Tx, in *Input, prepared preparedRules) (*cont
 				return nil, err
 			}
 			if d.protectionHorizon > 0 && tx.Store().GroupRetention() != nil {
-				// Each claim runs its own horizon from now. Citations that
-				// predate the horizon setting start theirs here too: nothing is
-				// released merely because the setting was introduced.
-				at := d.now()
-				for len(inc.ProtectedAt) < len(inc.Evidence) {
-					inc.ProtectedAt = append(inc.ProtectedAt, at)
-				}
-				if inc.ProtectionDue == "" && inc.ProtectionReleased < len(inc.Evidence) {
-					inc.ProtectionDue = store.TimeKey(inc.ProtectedAt[inc.ProtectionReleased].Add(d.protectionHorizon)) + "\x00" + inc.IncidentID
-					if err := tx.PutRaw(bucketProtectionDue, inc.ProtectionDue, nil); err != nil {
-						return nil, err
-					}
+				// This citation's claim runs its own horizon from now; any
+				// earlier citation without a start predates expiry.
+				if err := d.indexProtection(tx, inc, len(inc.Evidence)-1); err != nil {
+					return nil, err
 				}
 			}
 			if err := tx.PutRaw(bucketByEvidence, in.EvidenceID, []byte(inc.IncidentID)); err != nil {
