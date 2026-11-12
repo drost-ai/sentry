@@ -302,9 +302,31 @@ func TestIncidentProtectionSweepIsBoundedAndResumes(t *testing.T) {
 	if got := f.usage(); got != 70 {
 		t.Fatal("fixture claims", got)
 	}
+	// Three further owners on every cited record: the release must leave them.
+	if err := f.e.st.Update(func(tx *store.Tx) error {
+		incidents, err := detect.List(tx, f.b.Target, 128)
+		if err != nil {
+			return err
+		}
+		for _, in := range incidents {
+			cur, _, err := detect.Current(tx, d, in.IncidentID)
+			if err != nil {
+				return err
+			}
+			for _, owner := range []string{"a", "b", "c"} {
+				if err := tx.ProtectGroupEvidence(cur.Evidence[0], "action", owner, false); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	f.e.advance(61 * time.Minute)
 	var steps []int
 	for range 8 {
+		began := time.Now()
 		n, err := d.ReleaseDueProtection()
 		if errors.Is(err, work.ErrLeaseLost) {
 			continue
@@ -315,10 +337,13 @@ func TestIncidentProtectionSweepIsBoundedAndResumes(t *testing.T) {
 		if n == 0 {
 			break
 		}
+		// Reported, not asserted: wall time of one bounded step on this
+		// machine, including the lease renewal and commit.
+		t.Logf("release step ended %d claims in %s on %s", n, time.Since(began).Round(time.Microsecond), f.e.st.Catalog().Kind)
 		steps = append(steps, n)
 	}
-	if !slices.Equal(steps, []int{64, 6}) || f.usage() != 0 {
-		t.Fatal("bounded resumable sweep", steps, f.usage())
+	if !slices.Equal(steps, []int{64, 6}) || f.usage() != 70 {
+		t.Fatal("bounded resumable sweep that leaves the other owners' protection", steps, f.usage())
 	}
 }
 
