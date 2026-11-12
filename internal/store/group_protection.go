@@ -198,6 +198,30 @@ func (t *Tx) ReleaseGroupEvidence(id, kind, owner string) error {
 	}
 	return t.Delete(groupExceptions, key)
 }
+
+// AddProtectionReleased registers what must follow, in the same transaction,
+// when an owner's claim on a record ends through ReleaseProtectedEvidence:
+// retention uses it to hand a record already copied out of its group back to
+// ordinary planning.
+func (s *Store) AddProtectionReleased(fn func(*Tx, string) error) {
+	s.protectionReleased = append(s.protectionReleased, fn)
+}
+
+// ReleaseProtectedEvidence ends one owner's claim and runs the registered
+// follow-up. Other owners' claims and their share of the budget are untouched;
+// the reservation returns only with the last owner. Releasing an absent claim
+// changes nothing.
+func (t *Tx) ReleaseProtectedEvidence(id, kind, owner string) error {
+	if err := t.ReleaseGroupEvidence(id, kind, owner); err != nil {
+		return err
+	}
+	for _, fn := range t.s.protectionReleased {
+		if err := fn(t, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 func (t *Tx) groupExceptionsFor(g *EvidenceGroup) ([]GroupException, error) {
 	var out []GroupException
 	err := t.ForEach(groupExceptions, g.ID+"\x00", "", func(key string, raw []byte) error {

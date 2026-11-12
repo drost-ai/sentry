@@ -79,6 +79,12 @@ type Config struct {
 	AdminAllowNonLoopback  bool                      `json:"admin_allow_non_loopback,omitempty"`
 	JournalRetention       uint64                    `json:"journal_retention_events,omitempty"`
 	Metadata               *retention.MetadataConfig `json:"metadata,omitempty"`
+	// IncidentProtectionSeconds is how long after its most recent protected
+	// citation an incident keeps its claims on cited evidence under group
+	// retention (docs/incident-protection-lifecycle.md). Zero selects the
+	// default of 30 days. It must fit the configured protection budget:
+	// protected records >= new protected records per second x this horizon.
+	IncidentProtectionSeconds int64 `json:"incident_protection_seconds,omitempty"`
 	// SensorCatalogLimitBytes is the bbolt catalog's development limit for
 	// sensor evidence: beyond this much live data the platform refuses
 	// sensor batches (the agents keep them and state the outage). Default:
@@ -136,10 +142,30 @@ func LoadConfig(path string) (*Config, error) {
 	return &cfg, cfg.Validate()
 }
 
+// DefaultIncidentProtection is the protection horizon without a configured one.
+const DefaultIncidentProtection = 30 * 24 * time.Hour
+
+// IncidentProtection is the configured horizon (zero without group retention).
+func (c *Config) IncidentProtection() time.Duration {
+	if c.GroupRetention == nil {
+		return 0
+	}
+	if c.IncidentProtectionSeconds == 0 {
+		return DefaultIncidentProtection
+	}
+	return time.Duration(c.IncidentProtectionSeconds) * time.Second
+}
+
 // Validate checks the configuration.
 func (c *Config) Validate() error {
 	if err := c.validateCustodyRuntime(); err != nil {
 		return err
+	}
+	if c.IncidentProtectionSeconds != 0 && (c.IncidentProtectionSeconds < 60 || c.IncidentProtectionSeconds > 3650*86400) {
+		return errors.New("incident_protection_seconds must be between 60 seconds and 3650 days")
+	}
+	if c.IncidentProtectionSeconds != 0 && c.GroupRetention == nil {
+		return errors.New("incident_protection_seconds applies only with group_retention")
 	}
 	if c.GroupRetention != nil {
 		if err := c.GroupRetention.Validate(); err != nil {

@@ -172,6 +172,7 @@ type Store struct {
 	groupRawPrepare                                   []func(*Tx, *EvidenceGroup, []GroupException) (bool, error)
 	archiveOrphanWork                                 []func(*Tx, string) error
 	groupExceptionCopied                              []func(*Tx, string) error
+	protectionReleased                                []func(*Tx, string) error
 	groupExceptionMaterialize                         []func(*Tx, string) (bool, error)
 	groupPayloadWork                                  []func(*Tx, string) error
 	groupRetention                                    *GroupRetention

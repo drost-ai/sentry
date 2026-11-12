@@ -33,16 +33,19 @@ const (
 	bucketByTarget  = "incident_by_target"
 	// bucketByEvidence maps an incident's bounded evidence references to
 	// the incident, so custody changes find the incidents they affect.
-	bucketByEvidence  = "incident_by_evidence"
-	bucketSourceState = "detector_source_state"
-	bucketTxRules     = "detector_transaction_rules"
-	incidentIdle      = 30 * time.Minute
-	scanWindow        = 60 * time.Second
-	scanThreshold     = 10
-	maxIncidentEvents = 64
-	maxSignalEvidence = 32
-	maxRecentFailures = 64
-	batchSize         = 64
+	bucketByEvidence = "incident_by_evidence"
+	// bucketProtectionDue: time key of the instant an incident's claims on
+	// its cited evidence end \x00 incident ID -> empty.
+	bucketProtectionDue = "incident_protection_due"
+	bucketSourceState   = "detector_source_state"
+	bucketTxRules       = "detector_transaction_rules"
+	incidentIdle        = 30 * time.Minute
+	scanWindow          = 60 * time.Second
+	scanThreshold       = 10
+	maxIncidentEvents   = 64
+	maxSignalEvidence   = 32
+	maxRecentFailures   = 64
+	batchSize           = 64
 	// Custody-only notifications usually have no incident to revise. Keep
 	// their scan bounded separately from payload preparation and mutations.
 	eventBatchSize = 512
@@ -51,6 +54,11 @@ const (
 // UncertaintyEvidenceUnprotected is stated by an incident citing evidence
 // whose protection claim the full protected-evidence budget refused.
 const UncertaintyEvidenceUnprotected = "some_cited_evidence_not_protected_protection_budget_was_full"
+
+// UncertaintyProtectionEnded is stated once the incident's claims on some of
+// its citations have ended (horizon or close): those records follow ordinary
+// retention and may no longer exist.
+const UncertaintyProtectionEnded = "protection_of_earlier_cited_evidence_ended_ordinary_retention_applies"
 
 // Uncertainties stated on every incident.
 var baseUncertainties = []string{
@@ -127,6 +135,13 @@ type incidentState struct {
 	// It follows ordinary retention; the incident states so and never
 	// describes it as protected. A subset of Evidence.
 	Unprotected []string `json:"unprotected_evidence,omitempty"`
+	// ProtectionDue is this incident's current key in the due index (empty:
+	// none). ProtectionReleased counts the leading Evidence entries whose
+	// claims have ended; later entries are still protected. An incident that
+	// continues after a release protects only its new citations.
+	ProtectionDue        string     `json:"protection_due,omitempty"`
+	ProtectionReleased   int        `json:"protection_released,omitempty"`
+	ProtectionReleasedAt *time.Time `json:"protection_released_at,omitempty"`
 }
 
 type failure struct {
@@ -160,6 +175,97 @@ type Detector struct {
 	// this process started, and when the last one committed (unix nanos).
 	protectionRefused   atomic.Uint64
 	protectionRefusedAt atomic.Int64
+
+	// protectionHorizon is how long after its most recent protected citation
+	// an incident keeps its claims (zero: until released otherwise).
+	protectionHorizon time.Duration
+	lastRelease       time.Time
+}
+
+// SetProtectionHorizon must be called before Run. See
+// docs/incident-protection-lifecycle.md.
+func (d *Detector) SetProtectionHorizon(h time.Duration) { d.protectionHorizon = h }
+
+// protectionSweepBatch bounds the incidents one release transaction ends.
+const protectionSweepBatch = 32
+
+// ReleaseDueProtection ends the claims of incidents whose horizon has passed,
+// at most protectionSweepBatch in one transaction under the detector's lease,
+// and returns how many incidents it released. Only the incident's own claim
+// on each cited record ends: another owner keeps the record protected, and
+// the budget returns with the last owner. Revisions already published are
+// not rewritten; the incident's next revision states that protection of its
+// earlier citations has ended.
+func (d *Detector) ReleaseDueProtection() (int, error) {
+	if d.protectionHorizon <= 0 {
+		return 0, nil
+	}
+	if err := d.holdLease(); err != nil {
+		return 0, err
+	}
+	lease := *d.lease
+	released := 0
+	err := d.store.Update(func(tx *store.Tx) error {
+		released = 0
+		if err := lease.Check(tx); err != nil {
+			return err
+		}
+		now := d.now()
+		limit := store.TimeKey(now) + "\x01"
+		var due []string
+		if err := tx.ForEach(bucketProtectionDue, "", "", func(k string, _ []byte) error {
+			if k > limit || len(due) == protectionSweepBatch {
+				return store.ErrStop
+			}
+			due = append(due, k)
+			return nil
+		}); err != nil {
+			return err
+		}
+		for _, key := range due {
+			if err := tx.Delete(bucketProtectionDue, key); err != nil {
+				return err
+			}
+			i := strings.IndexByte(key, 0)
+			if i < 0 {
+				return store.ErrIntegrity
+			}
+			var inc incidentState
+			found, err := tx.Get(bucketHead, key[i+1:], &inc)
+			if err != nil {
+				return err
+			}
+			if !found || inc.ProtectionDue != key {
+				continue // a later citation moved the incident's due time
+			}
+			for _, ev := range inc.Evidence[min(inc.ProtectionReleased, len(inc.Evidence)):] {
+				if contains(inc.Unprotected, ev) {
+					continue
+				}
+				if err := tx.ReleaseProtectedEvidence(ev, "incident", inc.IncidentID); err != nil {
+					return err
+				}
+			}
+			inc.ProtectionDue, inc.ProtectionReleased, inc.ProtectionReleasedAt = "", len(inc.Evidence), &now
+			inc.Envelope++
+			if err := tx.Put(bucketHead, inc.IncidentID, inc); err != nil {
+				return err
+			}
+			data, _ := json.Marshal(map[string]any{"incident_id": inc.IncidentID, "revision": inc.Revision, "envelope_revision": inc.Envelope, "material": false, "severity": inc.Severity, "protection": "released"})
+			if _, err := tx.AppendEvent(contract.Event{Type: contract.EventIncidentRevised, Target: inc.Target, Subject: contract.Subject{Kind: "incident", ID: inc.IncidentID, Revision: inc.Revision}, Data: data}); err != nil {
+				return err
+			}
+			released++
+		}
+		return nil
+	})
+	if errors.Is(err, work.ErrLeaseLost) {
+		d.lease = nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return released, nil
 }
 
 // ProtectionRefusals reports how many cited evidence records this process
@@ -210,6 +316,18 @@ func (d *Detector) holdLease() error {
 // Run processes observations until ctx ends.
 func (d *Detector) Run(ctx context.Context) {
 	for ctx.Err() == nil {
+		if d.protectionHorizon > 0 && time.Since(d.lastRelease) >= 30*time.Second {
+			d.lastRelease = time.Now()
+			for {
+				n, err := d.ReleaseDueProtection()
+				if err != nil {
+					d.log.Error("incident protection release failed", "error_class", fmt.Sprintf("%T", err), "reason", failureReason(err))
+				}
+				if n < protectionSweepBatch || ctx.Err() != nil {
+					break
+				}
+			}
+		}
 		changed := d.store.Changed()
 		n, err := d.ProcessAvailable()
 		if err != nil {
@@ -863,6 +981,17 @@ func (d *Detector) apply(tx *store.Tx, in *Input, prepared preparedRules) (*cont
 				})
 			} else if err != nil {
 				return nil, err
+			} else if d.protectionHorizon > 0 && tx.Store().GroupRetention() != nil {
+				// The horizon runs from the most recent protected citation.
+				if inc.ProtectionDue != "" {
+					if err := tx.Delete(bucketProtectionDue, inc.ProtectionDue); err != nil {
+						return nil, err
+					}
+				}
+				inc.ProtectionDue = store.TimeKey(d.now().Add(d.protectionHorizon)) + "\x00" + inc.IncidentID
+				if err := tx.PutRaw(bucketProtectionDue, inc.ProtectionDue, nil); err != nil {
+					return nil, err
+				}
 			}
 			if err := tx.PutRaw(bucketByEvidence, in.EvidenceID, []byte(inc.IncidentID)); err != nil {
 				return nil, err
@@ -1103,6 +1232,9 @@ func (d *Detector) revision(inc *incidentState) contract.IncidentRevision {
 	if len(inc.Unprotected) > 0 {
 		// Stated first so the bound below can never drop it.
 		uncertainties = append(uncertainties, UncertaintyEvidenceUnprotected)
+	}
+	if inc.ProtectionReleased > 0 {
+		uncertainties = append(uncertainties, UncertaintyProtectionEnded)
 	}
 	unavailable := UnavailablePlanes
 	if inc.Scoped {

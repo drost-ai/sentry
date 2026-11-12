@@ -197,6 +197,7 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 	p.Sensors.Register(p.API)
 	p.API.RegisterSensor()
 	p.Detector = detect.New(st, logger)
+	p.Detector.SetProtectionHorizon(cfg.IncidentProtection())
 	p.AddBackground(p.Detector.Run)
 	p.API.RegisterEvidence(p.Detector)
 	p.Actions = action.New(st, logger)

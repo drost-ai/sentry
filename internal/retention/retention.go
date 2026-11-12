@@ -345,6 +345,7 @@ func New(st *store.Store, arch *Archive, log *slog.Logger) *Service {
 	}
 	svc := &Service{st: st, arch: arch, log: log, Interval: defaultInterval, catalogPairs: catalogPairWriteMode == "paired", catalogCohorts: lifecycleCohortWriteMode == "cohorts"}
 	st.AddGroupExceptionCopied(revisitOrdinaryEvidence)
+	st.AddProtectionReleased(revisitOrdinaryEvidence)
 	st.AddArchiveOrphanWork(func(tx *store.Tx, id string) error {
 		return work.Enqueue(tx, Queue, work.LaneBulk, "s:"+id, st.Now(), nil)
 	})
