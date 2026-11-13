@@ -453,6 +453,7 @@ func (t *Tx) RetireCatalogGroup(id string) error {
 		return err
 	}
 	t.DiscardReadCache()
+	t.httpScanIDs, t.httpScanIDsKnown = nil, false
 	return nil
 }
 
@@ -631,6 +632,36 @@ func (t *Tx) flushGroups() error {
 	return nil
 }
 
+// httpGroupScanIDs lists the committed derived slots of the HTTP groups
+// whose derived data is live, from the group descriptors (bounded by the
+// configured slots plus summaries in their history horizon). A group this
+// transaction is creating has no committed slot yet; its rows are in the
+// transaction's own writes, which the caller merges separately.
+func (t *Tx) httpGroupScanIDs() ([]string, error) {
+	if t.httpScanIDsKnown {
+		return t.httpScanIDs, nil
+	}
+	var ids []string
+	after := ""
+	for {
+		page, err := t.EvidenceGroups(after, 256)
+		if err != nil {
+			return nil, err
+		}
+		for _, g := range page {
+			if g.Kind == GroupKindHTTP && g.DerivedRetiredAt == nil && !g.DerivedCollected && !t.groupCreates[g.DerivedID()] {
+				ids = append(ids, g.DerivedID())
+			}
+		}
+		if len(page) < 256 {
+			break
+		}
+		after = page[len(page)-1].ID
+	}
+	t.httpScanIDs, t.httpScanIDsKnown = ids, true
+	return ids, nil
+}
+
 // scanCommitted merges bounded pages from legacy and native group storage.
 // Legacy exception copies take precedence for an identical key. The safe page
 // frontier prevents one source's next page from being skipped by the other.
@@ -703,6 +734,16 @@ func (t *Tx) scanCommitted(bucket string, o catalog.ScanOptions, fn func([]byte,
 				if nativeErr == nil && len(native) == 0 {
 					counters.empty.Add(1)
 				}
+			}
+		} else if httpGroupedDomains[bucket] {
+			// Only HTTP groups can hold these rows. Scanning every live
+			// group would visit the sensor groups for nothing.
+			ids, err := t.httpGroupScanIDs()
+			if err != nil {
+				return err
+			}
+			if len(ids) > 0 {
+				nativeErr = t.btx.(catalog.GroupSubsetScanner).ScanGroupedSubset(bucket, o, ids, scan)
 			}
 		} else {
 			nativeErr = g.ScanGrouped(bucket, o, scan)

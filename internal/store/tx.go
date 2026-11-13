@@ -34,15 +34,18 @@ type Tx struct {
 	groupAllocated                   *int
 	custodyBatches                   map[string]uint64
 	groupAdmissionID, groupAdmission string
-	groupRoutes                      map[string]string
-	groupLocations                   map[string]map[string]string
-	groupCreates                     map[string]bool
-	btx                              catalog.Tx
-	s                                *Store
-	ov                               overlay
-	appended                         bool
-	onCommit                         []func()
-	err                              error
+	// httpScanIDs caches httpGroupScanIDs for this transaction.
+	httpScanIDs      []string
+	httpScanIDsKnown bool
+	groupRoutes      map[string]string
+	groupLocations   map[string]map[string]string
+	groupCreates     map[string]bool
+	btx              catalog.Tx
+	s                *Store
+	ov               overlay
+	appended         bool
+	onCommit         []func()
+	err              error
 	// reads caches the backend's value of each key read in this
 	// transaction (nil: absent). The backend does not change under a
 	// transaction and every write goes to the overlay first, so a key read
