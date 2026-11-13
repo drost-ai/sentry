@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -148,6 +149,13 @@ type incidentState struct {
 	ProtectionDue        string      `json:"protection_due,omitempty"`
 	ProtectionReleased   int         `json:"protection_released,omitempty"`
 	ProtectionReleasedAt *time.Time  `json:"protection_released_at,omitempty"`
+	// A closed incident never gains evidence and is never reopened. The
+	// revisions are those the closing request named (its precondition), kept
+	// so a repeat of the committed close is recognised.
+	ClosedAt       *time.Time `json:"closed_at,omitempty"`
+	ClosedBy       string     `json:"closed_by,omitempty"`
+	ClosedRevision int        `json:"closed_revision,omitempty"`
+	ClosedEnvelope int        `json:"closed_envelope_revision,omitempty"`
 }
 
 type failure struct {
@@ -192,6 +200,83 @@ type Detector struct {
 // SetProtectionHorizon must be called before Run. See
 // docs/incident-protection-lifecycle.md.
 func (d *Detector) SetProtectionHorizon(h time.Duration) { d.protectionHorizon = h }
+
+// ErrIncidentChanged refuses a close whose named revisions are not the
+// incident's current ones: the caller has not seen what arrived since.
+type ErrIncidentChanged struct{ Revision, Envelope int }
+
+func (e *ErrIncidentChanged) Error() string {
+	return fmt.Sprintf("incident is at revision %d, envelope revision %d", e.Revision, e.Envelope)
+}
+
+// Close ends an incident in tx (docs/incident-protection-lifecycle.md). The
+// caller has already authorised the principal for the incident's target in
+// this transaction and records the audit entry. revision and envelope are
+// the ones the caller read: a different current pair is refused, so nobody
+// closes an incident without having seen evidence that arrived meanwhile.
+//
+// Closing ends only this incident's claims on its cited evidence, removes
+// the source association if it still names this incident, and appends an
+// incident event. Published revisions are not rewritten. It neither
+// suppresses detection nor touches any action, hold, assessment or
+// preservation job. The single writer orders it against detection: a citation
+// committed before it belongs to the closed incident, and a finding committed
+// after it opens a new one. A repeat of the committed close reports
+// closed=false and changes nothing.
+func (d *Detector) Close(tx *store.Tx, incidentID, principal string, revision, envelope int) (closed bool, target string, err error) {
+	var inc incidentState
+	found, err := tx.Get(bucketHead, incidentID, &inc)
+	if err != nil {
+		return false, "", err
+	}
+	if !found {
+		return false, "", os.ErrNotExist
+	}
+	if inc.ClosedAt != nil {
+		if revision == inc.ClosedRevision && envelope == inc.ClosedEnvelope {
+			return false, inc.Target, nil
+		}
+		return false, inc.Target, &ErrIncidentChanged{Revision: inc.Revision, Envelope: inc.Envelope}
+	}
+	if revision != inc.Revision || envelope != inc.Envelope {
+		return false, inc.Target, &ErrIncidentChanged{Revision: inc.Revision, Envelope: inc.Envelope}
+	}
+	now := d.now()
+	for _, ev := range inc.Evidence[min(inc.ProtectionReleased, len(inc.Evidence)):] {
+		if contains(inc.Unprotected, ev) {
+			continue
+		}
+		if err := tx.ReleaseProtectedEvidence(ev, "incident", inc.IncidentID); err != nil {
+			return false, inc.Target, err
+		}
+	}
+	if inc.ProtectionDue != "" {
+		if err := tx.Delete(bucketProtectionDue, inc.ProtectionDue); err != nil {
+			return false, inc.Target, err
+		}
+	}
+	if inc.ProtectionReleased < len(inc.Evidence) {
+		inc.ProtectionReleasedAt = &now
+	}
+	inc.ProtectionDue, inc.ProtectionReleased = "", len(inc.Evidence)
+	// A stale close must not detach a newer incident of the same source.
+	sourceKey := inc.Target + "\x00" + inc.SourceKey
+	if string(tx.GetRaw(bucketBySource, sourceKey)) == inc.IncidentID {
+		if err := tx.Delete(bucketBySource, sourceKey); err != nil {
+			return false, inc.Target, err
+		}
+	}
+	inc.ClosedAt, inc.ClosedBy, inc.ClosedRevision, inc.ClosedEnvelope = &now, principal, revision, envelope
+	inc.Envelope++
+	if err := tx.Put(bucketHead, inc.IncidentID, inc); err != nil {
+		return false, inc.Target, err
+	}
+	data, _ := json.Marshal(map[string]any{"incident_id": inc.IncidentID, "revision": inc.Revision, "envelope_revision": inc.Envelope, "material": false, "severity": inc.Severity, "lifecycle": "closed", "protection": "released"})
+	if _, err := tx.AppendEvent(contract.Event{Type: contract.EventIncidentRevised, Target: inc.Target, Subject: contract.Subject{Kind: "incident", ID: inc.IncidentID, Revision: inc.Revision}, Data: data}); err != nil {
+		return false, inc.Target, err
+	}
+	return true, inc.Target, nil
+}
 
 // protectionActivation returns the durable instant claim expiry first took
 // effect in this catalog, recording it on first use. Claims that predate it
@@ -1060,7 +1145,9 @@ func (d *Detector) apply(tx *store.Tx, in *Input, prepared preparedRules) (*cont
 		if _, err := tx.Get(bucketHead, string(id), &existing); err != nil {
 			return nil, err
 		}
-		if in.ObservedAt.Sub(existing.LastObserved) <= incidentIdle {
+		// A closed incident never gains evidence, even if an association to
+		// it were ever left behind.
+		if existing.ClosedAt == nil && in.ObservedAt.Sub(existing.LastObserved) <= incidentIdle {
 			inc = &existing
 		}
 	}

@@ -463,3 +463,68 @@ func TestIncidentProtectionFullActiveIncidentStaysTruthful(t *testing.T) {
 		t.Fatal("uncited later evidence must not be protected, and nothing is resurrected", got)
 	}
 }
+
+// Closing an incident ends only that incident's claims, at once and without
+// a horizon: another owner of the same record keeps it protected, and the
+// due index no longer names the closed incident.
+func TestIncidentCloseReleasesOnlyItsOwnClaims(t *testing.T) {
+	f := newProtectionFixture(t, 8)
+	d := f.detector(time.Hour)
+	ids := f.admit(2)
+	f.drain(d)
+	if err := f.e.st.Update(func(tx *store.Tx) error { return tx.ProtectGroupEvidence(ids[0], "hold", "hd_close", true) }); err != nil {
+		t.Fatal(err)
+	}
+	closed := 0
+	if err := f.e.st.Update(func(tx *store.Tx) error {
+		closed = 0
+		incidents, err := detect.List(tx, f.b.Target, 8)
+		if err != nil {
+			return err
+		}
+		for _, s := range incidents {
+			cur, _, err := detect.Current(tx, d, s.IncidentID)
+			if err != nil {
+				return err
+			}
+			done, target, err := d.Close(tx, s.IncidentID, "pr_test", cur.Revision, cur.EnvelopeRevision)
+			if err != nil || target != f.b.Target {
+				return fmt.Errorf("close %s: %v %v", s.IncidentID, target, err)
+			}
+			if done {
+				closed++
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if closed != 2 || f.usage() != 1 {
+		t.Fatal("close must release its own claims and keep the held record", closed, f.usage())
+	}
+	f.e.advance(2 * time.Hour)
+	if n := f.release(d); n != 0 {
+		t.Fatal("the horizon sweep found claims of closed incidents", n)
+	}
+	if err := f.e.st.Update(func(tx *store.Tx) error { return tx.ReleaseProtectedEvidence(ids[0], "hold", "hd_close") }); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.usage(); got != 0 {
+		t.Fatal("the hold's release must return the last reservation", got)
+	}
+	if err := f.e.st.View(func(tx *store.Tx) error {
+		incidents, err := detect.List(tx, f.b.Target, 8)
+		if err != nil {
+			return err
+		}
+		for _, s := range incidents {
+			cur, found, err := detect.Current(tx, d, s.IncidentID)
+			if err != nil || !found || len(cur.Evidence) != 1 || !slices.Contains(cur.Uncertainties, detect.UncertaintyProtectionEnded) {
+				t.Fatal("a closed incident keeps its citation and says protection ended", found, err)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
