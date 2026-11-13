@@ -23,6 +23,16 @@ func TestResourceProfileKeepsDefaultAndRejectsDrift(t *testing.T) {
 	if args, err := resourceSettings(); err != nil || !reflect.DeepEqual(args, want) {
 		t.Fatalf("profile %+v %v", args, err)
 	}
+	t.Setenv("SENTRY_PGTEST_RESOURCE_PROFILE", "capacity-4c8g-v2")
+	wantV2 := []string{"-c", "shared_buffers=2GB", "-c", "max_wal_size=16GB", "-c", "checkpoint_timeout=15min", "-c", "wal_compression=lz4"}
+	if args, err := resourceSettings(); err != nil || !reflect.DeepEqual(args, wantV2) {
+		t.Fatalf("second profile %+v %v", args, err)
+	}
+	// Adding a profile must leave the first one's settings exactly as they were.
+	t.Setenv("SENTRY_PGTEST_RESOURCE_PROFILE", "capacity-4c8g-v1")
+	if args, err := resourceSettings(); err != nil || !reflect.DeepEqual(args, want) {
+		t.Fatalf("first profile changed %+v %v", args, err)
+	}
 	resourceProfile = "default"
 	if _, err := resourceSettings(); err == nil {
 		t.Fatal("linked artifact silently changed profile")
