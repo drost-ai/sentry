@@ -1196,6 +1196,7 @@ func (b *bench) run(cs caseSpec) {
 		defer stall.cleanup()
 	}
 	end := s0.At.Add(b.cfg.Phases.Measure)
+	midHeapTaken := false
 	guard := ""
 	var nextGuard time.Time
 	if b.cfg.FaultProfile == "finite-overload-v1" {
@@ -1267,6 +1268,26 @@ func (b *bench) run(cs caseSpec) {
 			}
 			maintenance = append(maintenance, point)
 			nextMaintenance = point.At.Add(b.cfg.Timeline)
+		}
+		if b.profile && !midHeapTaken && !time.Now().Before(s0.At.Add(b.cfg.Phases.Measure/2)) {
+			// One heap profile at the middle of the measured window, to
+			// attribute live memory while it matters. It reports the heap as
+			// of the last completed collection and does not force one. Its
+			// cost stays inside the measurements; nothing around it is
+			// excluded.
+			midHeapTaken = true
+			began := time.Now()
+			info := map[string]any{"at": began, "forces_gc": false}
+			if f, err := os.OpenFile(filepath.Join(dir, "heap-mid.pprof"), os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600); err != nil {
+				info["error"] = err.Error()
+			} else {
+				if err := pprof.Lookup("heap").WriteTo(f, 0); err != nil {
+					info["error"] = err.Error()
+				}
+				f.Close()
+			}
+			info["duration_ns"] = time.Since(began).Nanoseconds()
+			res["mid_window_heap_profile"] = info
 		}
 		interval := b.accountingInterval()
 		if b.cfg.Timeline > 0 {
