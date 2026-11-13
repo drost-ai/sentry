@@ -25,7 +25,44 @@ var groupedDomains = map[string]bool{
 // domains only in a catalog marked as one that may hold HTTP groups, so a
 // catalog that never enabled the prototype keeps its read paths and their
 // cost exactly.
-var httpGroupedDomains = map[string]bool{bucketObservations: true, bucketObsTime: true}
+var httpGroupedDomains = map[string]bool{bucketObservations: true, bucketObsTime: true, bucketRequestFeatures: true, bucketTransactions: true}
+
+// bucketRequestFeatures is the features package's projection, keyed by
+// evidence ID (internal/features).
+const bucketRequestFeatures = "request_features"
+
+// httpRecordKeyed are the HTTP namespaces keyed by evidence ID. Such a row
+// sits wherever its record sits, so its placement is resolved by the exact,
+// filtered lookup of that record and never by searching every group.
+var httpRecordKeyed = map[string]bool{bucketObservations: true, bucketRequestFeatures: true}
+
+// placeByRecord resolves the placement of record-keyed HTTP rows from the
+// transaction's own lookup of their records.
+func (t *Tx) placeByRecord(bucket string, keys ...string) {
+	if !httpRecordKeyed[bucket] || !t.s.groupedDomain(bucket) {
+		return
+	}
+	var unknown []string
+	for _, k := range keys {
+		if _, known := t.groupLocations[bucket][k]; !known {
+			unknown = append(unknown, k)
+		}
+	}
+	if len(unknown) == 0 {
+		return
+	}
+	if len(unknown) > 1 {
+		t.Prefetch(bucketRecords, unknown)
+	}
+	for _, k := range unknown {
+		t.groupLocation(bucketRecords, k)
+		if _, known := t.groupLocations[bucket][k]; !known {
+			// No record, or one the related placement does not cover: the
+			// row can only be ordinary.
+			t.rememberGroup(bucket, k, "")
+		}
+	}
+}
 
 const metaHTTPGroups = "http_evidence_groups"
 
@@ -106,7 +143,7 @@ func (t *Tx) rememberGroup(bucket, key, id string) {
 	// No persisted ID directory, decoded envelope or caller-supplied hint is
 	// trusted. Legacy exception rows still take precedence at every read.
 	if bucket == bucketRecords && strings.HasPrefix(id, "eg_") && strings.HasSuffix(id, "_d") {
-		for _, related := range []string{bucketSensorObs, bucketObservations, "custody", bucketEnvelopes} {
+		for _, related := range []string{bucketSensorObs, bucketObservations, bucketRequestFeatures, "custody", bucketEnvelopes} {
 			if !t.s.groupedDomain(related) {
 				continue
 			}
@@ -165,7 +202,7 @@ func (t *Tx) rememberLegacyRecord(key string, raw []byte) {
 	if json.Unmarshal(raw, &row) != nil || row.EvidenceID != key || row.Identity.EvidenceID() != key || row.Group != "" {
 		return
 	}
-	for _, bucket := range []string{bucketSensorObs, bucketObservations, "custody", bucketEnvelopes} {
+	for _, bucket := range []string{bucketSensorObs, bucketObservations, bucketRequestFeatures, "custody", bucketEnvelopes} {
 		if t.s.groupedDomain(bucket) {
 			t.rememberGroup(bucket, key, "")
 		}
@@ -227,6 +264,10 @@ func (t *Tx) groupFallback(bucket, key string, v []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	t.placeByRecord(bucket, key)
+	if t.err != nil {
+		return nil, t.err
+	}
 	if id, known := t.groupLocations[bucket][key]; known {
 		if id == "" {
 			return nil, nil
@@ -274,6 +315,16 @@ func (t *Tx) groupPrefetch(bucket string, want [][]byte, got map[string][]byte) 
 	g, err := t.nativeGroups()
 	if err != nil {
 		return err
+	}
+	if httpRecordKeyed[bucket] {
+		keys := make([]string, len(missing))
+		for i, k := range missing {
+			keys[i] = string(k)
+		}
+		t.placeByRecord(bucket, keys...)
+		if t.err != nil {
+			return t.err
+		}
 	}
 	// Once the record's physical location is known, related projections and
 	// custody/envelope values need only that group. Unknown identities still

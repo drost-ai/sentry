@@ -398,6 +398,20 @@ func (t *Tx) getGroupedValues(bucket string, keys [][]byte) (map[string]catalog.
 	read := func() { t.s.backendReads.Add(1); t.breads++ }
 	runtime := t.s.keyFilters.Load()
 	membership, supported := t.btx.(catalog.GroupMembershipTx)
+	if httpGroupedDomains[bucket] && supported {
+		// A row of an HTTP namespace that is not keyed by evidence ID (a
+		// transaction by request ID) can only be in an HTTP group: one exact
+		// lookup over those groups, never over the sensor groups.
+		ids, err := t.httpGroupScanIDs()
+		if err != nil {
+			return nil, err
+		}
+		if len(ids) == 0 {
+			return map[string]catalog.GroupValue{}, nil
+		}
+		read()
+		return membership.GetGroupedSubset(bucket, keys, ids)
+	}
 	if runtime != nil && !runtime.disableJournalRanges && bucket == bucketJournal && supported {
 		read()
 		groups, err := t.membershipGroupsForBucket(membership, bucket)

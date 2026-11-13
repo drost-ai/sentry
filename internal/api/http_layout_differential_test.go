@@ -421,6 +421,7 @@ func layoutScenario(t *testing.T, opts testenv.Options, requests ...string) *lay
 
 	// Each exchange by identity: projection, custody, raw record and bodies.
 	var accessAudit []string
+	var requestIDs []string
 	for i, id := range ids {
 		name := fmt.Sprintf("exchange %d ", i)
 		record(name+"observation", reader.do("GET", "/v1/observations/"+id, nil))
@@ -432,6 +433,11 @@ func layoutScenario(t *testing.T, opts testenv.Options, requests ...string) *lay
 		var raw contract.RawEvidence
 		r.into(t, &raw)
 		accessAudit = append(accessAudit, raw.AccessAudit)
+		requestID := ""
+		if raw.Record.HTTP != nil {
+			requestID = raw.Record.HTTP.RequestID
+		}
+		requestIDs = append(requestIDs, requestID)
 		if raw.Record.HTTP == nil || raw.Record.HTTP.Decision.PolicySetRevision != policyRevision {
 			t.Fatalf("%s: the record does not name the applied policy set revision %d: %s", name, policyRevision, r.Body)
 		}
@@ -531,13 +537,18 @@ func layoutScenario(t *testing.T, opts testenv.Options, requests ...string) *lay
 					t.Fatalf("exchange %d is not in an HTTP group of its target: %+v", i, g)
 				}
 				// Every row the prototype claims to have moved is really there.
-				for _, bucket := range []string{"records", "observations", "custody"} {
+				for _, bucket := range []string{"records", "observations", "request_features", "custody"} {
 					where, err := tx.RowNativeGroup(bucket, id)
 					if err != nil {
 						return err
 					}
 					if where != g.DerivedID() {
 						t.Fatalf("exchange %d: its %s row is in %q, not in its group %s", i, bucket, where, g.DerivedID())
+					}
+				}
+				if requestIDs[i] != "" {
+					if where, err := tx.RowNativeGroup("transactions", "demo-web\x00"+requestIDs[i]); err != nil || where != g.DerivedID() {
+						t.Fatalf("exchange %d: its transaction row is in %q, not in its group %s (%v)", i, where, g.DerivedID(), err)
 					}
 				}
 				if where, err := tx.RowNativeGroup("record_envelopes", id); err != nil || where != g.RawID() {

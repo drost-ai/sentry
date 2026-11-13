@@ -570,7 +570,19 @@ func (t *Tx) commitRecord(b ProducerBinding, rec *contract.ProducerRecord, proje
 			return err
 		}
 		var group *EvidenceGroup
-		if tx.groupedHTTPRecord(rec, len(shared) > 0 && shared[0] != nil) {
+		grouped := tx.groupedHTTPRecord(rec, len(shared) > 0 && shared[0] != nil)
+		if grouped && rec.HTTP != nil && rec.HTTP.RequestID != "" {
+			// A request ID that already has a transaction row (an open
+			// stage published earlier) keeps that transaction, and with it
+			// this record, on the ordinary path: one transaction never
+			// spans the two layouts.
+			existing, err := tx.Transaction(rec.Identity.Target, rec.HTTP.RequestID)
+			if err != nil {
+				return err
+			}
+			grouped = existing == nil
+		}
+		if grouped {
 			g, restore, err := tx.beginHTTPGroup(rec, evidenceID)
 			if err != nil {
 				return err

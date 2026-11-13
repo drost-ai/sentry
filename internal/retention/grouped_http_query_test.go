@@ -150,3 +150,63 @@ func TestObservationQueriesAcrossOrdinaryAndGroupedExchanges(t *testing.T) {
 	mode(false)
 	check("reopened with admission off")
 }
+
+// One transaction never spans the two layouts: a record whose request ID
+// already has a transaction row (an open stage published earlier, which is
+// always ordinary) stays ordinary, together with its transaction row.
+func TestRequestWithAnExistingTransactionStaysOrdinary(t *testing.T) {
+	e := newEnv(t)
+	e.groupedHTTP = true
+	e.journal = store.JournalLimits{RetainSeconds: 3600}
+	e.reopen()
+	cfg := store.GroupRetention{BucketSeconds: 10, RawSeconds: 600, DerivedSeconds: 600, JournalSeconds: 3600, HistorySeconds: 3600, Slots: 128, MaxRecords: 1000, MaxSources: 8, MaxProtectedRecords: 32, MaxProtectedBytes: 16 << 20}
+	if err := e.st.ConfigureEvidenceGroups(cfg); err != nil {
+		t.Fatal(err)
+	}
+	const staged, single = "rq_aaaaaaaaaaaaaaaaaaaaaaaaaa", "rq_bbbbbbbbbbbbbbbbbbbbbbbbbb"
+	where := func(id, requestID string) (grouped bool, txGroup string) {
+		t.Helper()
+		if err := e.st.View(func(tx *store.Tx) error {
+			g, err := tx.EvidenceGroupFor(id)
+			if err != nil {
+				return err
+			}
+			grouped = g != nil
+			txGroup, err = tx.RowNativeGroup("transactions", e.binding.Target+"\x00"+requestID)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return grouped, txGroup
+	}
+	commit := func(requestID, stage string) string {
+		t.Helper()
+		e.seq++
+		rec := record(e.binding, e.epoch, e.seq, e.now(), "/api/items/1", nil)
+		rec.Blobs = nil
+		rec.HTTP.RequestID, rec.HTTP.StreamSeq, rec.HTTP.Stage = requestID, 1, stage
+		rec.HTTP.Request.Body = rec.HTTP.Response.Body
+		receipt, err := e.st.CommitRecord(e.binding, rec, e.ing.Project)
+		if err != nil {
+			t.Fatalf("commit %s stage %q: %v", requestID, stage, err)
+		}
+		return receipt.EvidenceID
+	}
+	// A single-record exchange with a request ID is grouped, row included.
+	if grouped, txGroup := where(commit(single, ""), single); !grouped || txGroup == "" {
+		t.Fatalf("fixture: a single-record exchange must be grouped with its transaction row: %v %q", grouped, txGroup)
+	}
+	// An open stage is ordinary; a later stage-less record for the same
+	// request closes that transaction and must stay ordinary as well.
+	if grouped, txGroup := where(commit(staged, "open"), staged); grouped || txGroup != "" {
+		t.Fatalf("an open-stage record was grouped: %v %q", grouped, txGroup)
+	}
+	closing := commit(staged, "")
+	if grouped, txGroup := where(closing, staged); grouped || txGroup != "" {
+		t.Fatalf("a record closing an ordinary transaction went to a group: record grouped %v, transaction row in %q", grouped, txGroup)
+	}
+	entry, err := e.st.Transaction(e.binding.Target, staged)
+	if err != nil || entry == nil || entry.FinalEvidenceID != closing {
+		t.Fatalf("the ordinary transaction was not closed by its record: %+v %v", entry, err)
+	}
+}
