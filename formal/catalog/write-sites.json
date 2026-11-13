@@ -806,7 +806,7 @@
     {
       "file": "internal/features/lifecycle.go",
       "function": "InitializeHandleActions",
-      "line": 177,
+      "line": 187,
       "receiver": "st",
       "method": "Update",
       "domain": "exclusive_lifecycle",
@@ -815,7 +815,7 @@
     {
       "file": "internal/features/lifecycle.go",
       "function": "RunHandleLifecycle",
-      "line": 273,
+      "line": 291,
       "receiver": "st",
       "method": "UpdateLane",
       "domain": "sensitive_literal_owner_lifecycle",
@@ -1499,7 +1499,7 @@
     {
       "file": "internal/store/group_catalog.go",
       "function": "*Store.EnableGroupedCatalog",
-      "line": 104,
+      "line": 156,
       "receiver": "s",
       "method": "Update",
       "domain": "exclusive_group_configuration",
@@ -1508,7 +1508,7 @@
     {
       "file": "internal/store/group_catalog.go",
       "function": "*Store.physicalGroupDrop",
-      "line": 649,
+      "line": 701,
       "receiver": "s.db",
       "method": "Update",
       "domain": "native_group_physical_dispatch",
