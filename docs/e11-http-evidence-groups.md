@@ -116,6 +116,20 @@ Proposal:
   of an existing action is unaffected because the action adopted its handles
   when it was created.
 
+Lifecycle requirements (tests required before enablement):
+
+- Adoption and action creation commit or roll back together: an action never
+  exists without its adopted handles, and a refused action adopts nothing.
+  Test adoption racing the group's retirement, then verification after the
+  group is collected and after a restart.
+- A protected HTTP record copied out of a retiring group keeps its feature
+  row, its handle rows and its `feature/` ownership, under the ordinary
+  counted dictionary, so preserved evidence never shows a handle that can no
+  longer create an action. Test: protect a record, collect its group, create
+  an action from the preserved features.
+- Exact-key lookup across groups is measured at the supported maximum group
+  population; it needs a measured bound, not only a bounded design.
+
 To settle on the prototype: the window between an operator reading a handle
 from evidence and creating an action from it is bounded by the evidence's
 derived period, as today; migration of the `state.Indexed`/`state.Actions`
