@@ -1499,7 +1499,7 @@
     {
       "file": "internal/store/group_catalog.go",
       "function": "*Store.EnableGroupedCatalog",
-      "line": 41,
+      "line": 78,
       "receiver": "s",
       "method": "Update",
       "domain": "exclusive_group_configuration",
@@ -1508,7 +1508,7 @@
     {
       "file": "internal/store/group_catalog.go",
       "function": "*Store.physicalGroupDrop",
-      "line": 547,
+      "line": 598,
       "receiver": "s.db",
       "method": "Update",
       "domain": "native_group_physical_dispatch",
