@@ -23,6 +23,8 @@ Generated from `internal/contract`; do not edit by hand. Semantics are described
 | GET | `/v1/incidents` | reader, defender | 200 | Current incident pointers for a target |
 | GET | `/v1/incidents/{incident_id}` | reader, defender | 200 | Current revision of an incident |
 | GET | `/v1/incidents/{incident_id}/revisions/{revision}` | reader, defender | 200 | Exact immutable incident revision |
+| POST | `/v1/incidents/{incident_id}/close` | custodian, defender | 200 | Close an incident: end its claims on cited evidence and its source association; later activity opens a new incident |
+| GET | `/v1/incidents/{incident_id}/lifecycle` | reader, defender, custodian | 200 | Whether an incident is closed and what protects its cited evidence now |
 | POST | `/v1/assessments` | defender | 201 | Submit an attributed assessment citing platform evidence |
 | GET | `/v1/assessments/{assessment_id}` | reader, defender | 200 | One recorded assessment |
 | GET | `/v1/grants` | reader, defender | 200 | The caller's own grants |

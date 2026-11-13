@@ -2331,6 +2331,30 @@
         ],
         "type": "object"
       },
+      "CloseIncidentRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "envelope_revision": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "reason": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "envelope_revision",
+          "reason",
+          "revision"
+        ],
+        "type": "object"
+      },
       "CompiledBody": {
         "additionalProperties": false,
         "properties": {
@@ -5070,6 +5094,67 @@
           "target_budget",
           "type",
           "valid_until"
+        ],
+        "type": "object"
+      },
+      "IncidentLifecycle": {
+        "additionalProperties": false,
+        "properties": {
+          "closed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "envelope_revision": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "format": {
+            "enum": [
+              "drost.sentry.incident-lifecycle.v1"
+            ],
+            "type": "string"
+          },
+          "incident_id": {
+            "pattern": "^in_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "protection": {
+            "enum": [
+              "active",
+              "partly_released",
+              "released",
+              "unprotected"
+            ],
+            "type": "string"
+          },
+          "protection_released_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "state": {
+            "enum": [
+              "open",
+              "closed"
+            ],
+            "type": "string"
+          },
+          "target": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "envelope_revision",
+          "format",
+          "incident_id",
+          "protection",
+          "revision",
+          "state",
+          "target"
         ],
         "type": "object"
       },
@@ -18423,6 +18508,272 @@
         "x-sentry-roles": [
           "reader",
           "defender"
+        ]
+      }
+    },
+    "/v1/incidents/{incident_id}/close": {
+      "post": {
+        "operationId": "closeIncident",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "incident_id",
+            "required": true,
+            "schema": {
+              "pattern": "^in_[a-z2-7]{26}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloseIncidentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IncidentLifecycle"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request",
+              "schema_violation"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "capability_not_granted",
+              "forbidden_role",
+              "no_grant",
+              "target_out_of_scope"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict",
+            "x-error-codes": [
+              "stale_revision"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Close an incident: end its claims on cited evidence and its source association; later activity opens a new incident",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "custodian",
+          "defender"
+        ]
+      }
+    },
+    "/v1/incidents/{incident_id}/lifecycle": {
+      "get": {
+        "operationId": "getIncidentLifecycle",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "incident_id",
+            "required": true,
+            "schema": {
+              "pattern": "^in_[a-z2-7]{26}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IncidentLifecycle"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Whether an incident is closed and what protects its cited evidence now",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "reader",
+          "defender",
+          "custodian"
         ]
       }
     },

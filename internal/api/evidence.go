@@ -42,6 +42,8 @@ func (s *Server) RegisterEvidence(det *detect.Detector) {
 	s.Handle("listIncidents", s.listIncidents)
 	s.Handle("getIncident", s.getIncident)
 	s.Handle("getIncidentRevision", s.getIncidentRevision)
+	s.Handle("closeIncident", s.closeIncident)
+	s.Handle("getIncidentLifecycle", s.getIncidentLifecycle)
 	s.Handle("submitAssessment", s.submitAssessment)
 	s.Handle("getAssessment", s.getAssessment)
 }
@@ -472,6 +474,69 @@ func (s *Server) getIncident(c *Call) (any, error) {
 		}
 		var err error
 		out, _, err = detect.Current(tx, s.detector, c.Param("incident_id"))
+		return err
+	})
+	return out, err
+}
+
+// closeIncident ends an incident (docs/incident-protection-lifecycle.md).
+// Every request, a retry included, is authorised against the caller's
+// current grants in its own transaction. An incident out of scope is not
+// found; in scope without incident.close it is refused.
+func (s *Server) closeIncident(c *Call) (any, error) {
+	var req contract.CloseIncidentRequest
+	if err := c.DecodeJSON(&req); err != nil {
+		return nil, err
+	}
+	id := c.Param("incident_id")
+	var out contract.IncidentLifecycle
+	err := s.opts.Store.Update(func(tx *store.Tx) error {
+		scope, err := auth.LoadScope(tx, c.Principal, s.opts.Store.Now())
+		if err != nil {
+			return err
+		}
+		if err := s.incidentInScope(tx, scope, id); err != nil {
+			return err
+		}
+		_, target, _, err := detect.CurrentRevision(tx, id)
+		if err != nil {
+			return err
+		}
+		if _, err := scope.RequireCapability(target, contract.CapIncidentClose); err != nil {
+			return err
+		}
+		closed, _, err := s.detector.Close(tx, id, c.Principal.PrincipalID, req.Revision, req.EnvelopeRevision)
+		var changed *detect.ErrIncidentChanged
+		if errors.As(err, &changed) {
+			return contract.Errorf(contract.ErrStaleRevision, "the incident is not at the named revisions; read it again before closing").
+				WithDetail("revision", strconv.Itoa(changed.Revision)).WithDetail("envelope_revision", strconv.Itoa(changed.Envelope))
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			return notFound()
+		}
+		if err != nil {
+			return err
+		}
+		if closed {
+			// A repeat of the committed close writes no second entry.
+			if err := tx.Audit(contract.AuditEntry{Principal: c.Principal.PrincipalID, Operation: "incident.close", Target: target, Subject: id, Outcome: "allowed", Reason: req.Reason}); err != nil {
+				return err
+			}
+		}
+		out, _, err = detect.Lifecycle(tx, id)
+		return err
+	})
+	return out, err
+}
+
+func (s *Server) getIncidentLifecycle(c *Call) (any, error) {
+	var out contract.IncidentLifecycle
+	err := s.view(c, func(tx *store.Tx, scope auth.Scope) error {
+		if err := s.incidentInScope(tx, scope, c.Param("incident_id")); err != nil {
+			return err
+		}
+		var err error
+		out, _, err = detect.Lifecycle(tx, c.Param("incident_id"))
 		return err
 	})
 	return out, err

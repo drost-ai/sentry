@@ -1557,6 +1557,46 @@ func Current(tx *store.Tx, d *Detector, incidentID string) (contract.IncidentRev
 	return d.revision(&inc), true, nil
 }
 
+// Lifecycle returns the incident's current lifecycle.
+func Lifecycle(tx *store.Tx, incidentID string) (contract.IncidentLifecycle, bool, error) {
+	var inc incidentState
+	found, err := tx.Get(bucketHead, incidentID, &inc)
+	if err != nil || !found {
+		return contract.IncidentLifecycle{}, false, err
+	}
+	return lifecycleOf(&inc), true, nil
+}
+
+// lifecycleOf is the incident's current lifecycle.
+func lifecycleOf(inc *incidentState) contract.IncidentLifecycle {
+	released := min(inc.ProtectionReleased, len(inc.Evidence))
+	live, never := 0, 0
+	for i, ev := range inc.Evidence {
+		switch {
+		case contains(inc.Unprotected, ev):
+			never++
+		case i >= released:
+			live++
+		}
+	}
+	l := contract.IncidentLifecycle{Format: contract.FormatIncidentLifecycle, IncidentID: inc.IncidentID, Target: inc.Target, Revision: inc.Revision, EnvelopeRevision: inc.Envelope,
+		State: "open", ClosedAt: inc.ClosedAt, ProtectionReleasedAt: inc.ProtectionReleasedAt}
+	if inc.ClosedAt != nil {
+		l.State = "closed"
+	}
+	switch {
+	case live == len(inc.Evidence):
+		l.Protection = "active"
+	case live > 0:
+		l.Protection = "partly_released"
+	case never == len(inc.Evidence) && never > 0:
+		l.Protection = "unprotected"
+	default:
+		l.Protection = "released"
+	}
+	return l
+}
+
 // Revision returns an exact stored material revision.
 func Revision(tx *store.Tx, incidentID string, revision int) (contract.IncidentRevision, bool, error) {
 	var rev contract.IncidentRevision

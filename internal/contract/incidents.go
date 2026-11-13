@@ -86,6 +86,40 @@ type IncidentRevision struct {
 	Digest           string         `json:"digest" schema:"pattern=^[0-9a-f]{64}$"`
 }
 
+// CapIncidentClose closes incidents of a target. It is its own capability:
+// placing or releasing holds does not imply it.
+const CapIncidentClose = "incident.close"
+
+// FormatIncidentLifecycle is the incident lifecycle format.
+const FormatIncidentLifecycle = "drost.sentry.incident-lifecycle.v1"
+
+// IncidentLifecycle is whether an incident is closed and what protects the
+// evidence it cites now. It is a document of its own: incident revisions and
+// summaries keep their published shape, so a client that validates them
+// strictly reads old and new incidents alike.
+type IncidentLifecycle struct {
+	Format           string     `json:"format" schema:"enum=drost.sentry.incident-lifecycle.v1"`
+	IncidentID       string     `json:"incident_id" schema:"pattern=^in_[a-z2-7]{26}$"`
+	Target           string     `json:"target" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	Revision         int        `json:"revision" schema:"min=1"`
+	EnvelopeRevision int        `json:"envelope_revision" schema:"min=1"`
+	State            string     `json:"state" schema:"enum=open|closed"`
+	ClosedAt         *time.Time `json:"closed_at,omitempty"`
+	// Protection: active (every citation protected), partly_released (some
+	// claims ended or were never taken, some remain), released (no claim
+	// remains), unprotected (none was ever taken: the budget was full).
+	Protection           string     `json:"protection" schema:"enum=active|partly_released|released|unprotected"`
+	ProtectionReleasedAt *time.Time `json:"protection_released_at,omitempty"`
+}
+
+// CloseIncidentRequest closes an incident. Revision and EnvelopeRevision are
+// the ones the caller read; a close that names others is refused.
+type CloseIncidentRequest struct {
+	Reason           string `json:"reason" schema:"minLength=1;maxLength=256"`
+	Revision         int    `json:"revision" schema:"min=1"`
+	EnvelopeRevision int    `json:"envelope_revision" schema:"min=1"`
+}
+
 // IncidentSummary is the current pointer to an incident.
 type IncidentSummary struct {
 	IncidentID       string    `json:"incident_id" schema:"pattern=^in_[a-z2-7]{26}$"`

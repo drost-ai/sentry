@@ -40,7 +40,7 @@ const (
 )
 
 // GrantCapabilities lists valid capabilities.
-var GrantCapabilities = []string{CapRawRead, CapAssessmentSubmit, CapActionPreview, CapRequestDeny, CapPolicyExemption, CapReleaseOthers, CapSourcePredicate, CapBodyPredicate, CapRetentionAdminister, CapEvidenceHold}
+var GrantCapabilities = []string{CapRawRead, CapAssessmentSubmit, CapActionPreview, CapRequestDeny, CapPolicyExemption, CapReleaseOthers, CapSourcePredicate, CapBodyPredicate, CapRetentionAdminister, CapEvidenceHold, CapIncidentClose}
 
 // readerCapabilities may be granted to reader principals; defender
 // principals may hold any capability.
@@ -50,7 +50,7 @@ var readerCapabilities = map[string]bool{CapRawRead: true}
 // (E03); retention administration is a custodian's alone, so it stays
 // separate from raw reads and agent actions. Defenders may also hold
 // evidence.
-var custodianCapabilities = map[string]bool{CapRetentionAdminister: true, CapEvidenceHold: true}
+var custodianCapabilities = map[string]bool{CapRetentionAdminister: true, CapEvidenceHold: true, CapIncidentClose: true}
 
 // Principal is an authenticated identity. Tokens are never stored or
 // returned after creation; only a non-secret hint is kept.

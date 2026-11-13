@@ -97,7 +97,7 @@ Configuration and upgrade:
   durable cursor; it is resumable and idempotent. Until an incident is
   indexed its claims are kept.
 
-## Operator close: proposed contract (for review, not implemented)
+## Operator close
 
 ```
 POST /v1/incidents/{incident_id}/close
@@ -106,8 +106,7 @@ capability: incident.close        (new; target-scoped)
 request:  { "reason": string, required, 1..256 characters,
             "revision": integer, required,
             "envelope_revision": integer, required }
-response: 200, the incident's current revision as getIncident returns it,
-          with its lifecycle state
+response: 200, the incident's lifecycle document
 errors:   schema_violation, not_found, forbidden (capability or target scope),
           conflict (the incident's current revisions differ from the request's)
 ```
@@ -155,19 +154,23 @@ errors:   schema_violation, not_found, forbidden (capability or target scope),
 - **Reason.** Stored and audited under the same rules as a hold release
   reason: bounded length, never logged outside the audit record, returned
   only to principals who may read the audit entry.
-- **Read model.** `getIncident` and `listIncidents` gain an optional
-  `lifecycle` object: `state` (`open`, `closed`), `closed_at`,
-  `protection` (`active`, `partly_released`, `released`, `unprotected`) and
-  `protection_released_at`. Absent fields mean an open incident with active
-  protection, so existing clients read old and new incidents the same way.
-  `getIncidentRevision` is unchanged: a revision states what was true when it
-  was published.
-- **Compatibility.** Additive: one route, one capability, one audit
-  operation, one optional response object. Catalog format: two optional
-  fields on the incident head. No store schema change is needed for reads by
-  older binaries of incidents that were never closed; a binary that predates
-  close must not serve a catalog containing closed incidents, so enabling the
-  route is fenced by a store schema step.
+- **Read model.** A lifecycle document of its own,
+  `GET /v1/incidents/{incident_id}/lifecycle`
+  (`drost.sentry.incident-lifecycle.v1`): `state` (`open`, `closed`),
+  `closed_at`, `protection` (`active`, `partly_released`, `released`,
+  `unprotected`), `protection_released_at`, and the revisions it describes.
+  The close route returns it. Incident revisions and lists keep their
+  published schemas byte for byte: those schemas forbid unknown properties,
+  so adding a field to them would have broken a client that validates
+  strictly. `getIncidentRevision` is unchanged: a revision states what was
+  true when it was published.
+- **Compatibility.** Additive routes, one capability, one audit operation.
+  Store schema 30 fences older binaries: a schema-29 binary would rewrite an
+  incident head without its close and claim-release state, so it must not
+  reopen a catalog written by this one.
+
+Implemented: `Detector.Close` (commit `c5afac5`) and the public route,
+capability, audit entry, lifecycle document and schema step that follow it.
 
 ## Capacity envelope
 

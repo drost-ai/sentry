@@ -96,7 +96,9 @@ const (
 // Schema26 fences pending range writers; Schema25 fences custody-key membership mutations.
 // Schema29 retains authenticated unfinished native assignments even when every
 // member has materialized, preventing old writers from collecting their proof.
-const SchemaVersion = 29
+// Schema30 fences writers that would rewrite an incident head without its
+// close and claim-release state (docs/incident-protection-lifecycle.md).
+const SchemaVersion = 30
 
 // Options configure Open.
 type Options struct {
@@ -504,11 +506,16 @@ func (s *Store) initMeta() error {
 			s.recovery.UpgradedFrom = 27
 		case string(v) == "28":
 			s.recovery.UpgradedFrom = 28
+		case string(v) == "29":
+			// Schema 30 admits closed incidents and released incident
+			// claims. A schema-29 binary would rewrite an incident head
+			// without those fields, so it must not reopen this catalog.
+			s.recovery.UpgradedFrom = 29
 		case string(v) == fmt.Sprint(SchemaVersion):
 		default:
 			return fmt.Errorf("unsupported catalog schema version %s", v)
 		}
-		if err := tx.initGroupIdentityBoundary(string(oldSchema) == "28" || string(oldSchema) == fmt.Sprint(SchemaVersion)); err != nil {
+		if err := tx.initGroupIdentityBoundary(string(oldSchema) == "28" || string(oldSchema) == "29" || string(oldSchema) == fmt.Sprint(SchemaVersion)); err != nil {
 			return err
 		}
 		if err := tx.PutRaw(bucketMeta, "schema_version", []byte(fmt.Sprint(SchemaVersion))); err != nil {
