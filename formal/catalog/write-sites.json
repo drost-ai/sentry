@@ -1508,7 +1508,7 @@
     {
       "file": "internal/store/group_catalog.go",
       "function": "*Store.physicalGroupDrop",
-      "line": 546,
+      "line": 547,
       "receiver": "s.db",
       "method": "Update",
       "domain": "native_group_physical_dispatch",
