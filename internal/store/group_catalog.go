@@ -20,6 +20,21 @@ var groupedDomains = map[string]bool{
 	"custody": true, "custody_pending": true, "custody_exceptions": true, "journal": true, "journal_by_recorded_time": true,
 }
 
+// httpGroupedDomains are the ordinary HTTP namespaces that an HTTP evidence
+// group may hold (docs/e11-http-evidence-groups.md). They are grouped
+// domains only in a catalog marked as one that may hold HTTP groups, so a
+// catalog that never enabled the prototype keeps its read paths and their
+// cost exactly.
+var httpGroupedDomains = map[string]bool{bucketObservations: true, bucketObsTime: true}
+
+const metaHTTPGroups = "http_evidence_groups"
+
+// groupedDomain reports whether rows of bucket may be in a native group of
+// this catalog.
+func (s *Store) groupedDomain(bucket string) bool {
+	return groupedDomains[bucket] || s.httpGroups && httpGroupedDomains[bucket]
+}
+
 // EnableGroupedCatalog provisions bounded native storage before serving
 // traffic. Existing persisted groups remain readable without new admission.
 func (s *Store) EnableGroupedCatalog(slots int) error {
@@ -61,7 +76,7 @@ func (t *Tx) RouteGroup(id string, buckets ...string) (func(), error) {
 		t.groupRoutes[b] = g
 	}
 	for _, b := range buckets {
-		if !groupedDomains[b] {
+		if !t.s.groupedDomain(b) {
 			t.groupRoutes = old
 			return nil, errors.New("namespace is not grouped")
 		}
@@ -91,7 +106,10 @@ func (t *Tx) rememberGroup(bucket, key, id string) {
 	// No persisted ID directory, decoded envelope or caller-supplied hint is
 	// trusted. Legacy exception rows still take precedence at every read.
 	if bucket == bucketRecords && strings.HasPrefix(id, "eg_") && strings.HasSuffix(id, "_d") {
-		for _, related := range []string{bucketSensorObs, "custody", bucketEnvelopes} {
+		for _, related := range []string{bucketSensorObs, bucketObservations, "custody", bucketEnvelopes} {
+			if !t.s.groupedDomain(related) {
+				continue
+			}
 			if t.groupLocations[related] == nil {
 				t.groupLocations[related] = map[string]string{}
 			}
@@ -147,8 +165,10 @@ func (t *Tx) rememberLegacyRecord(key string, raw []byte) {
 	if json.Unmarshal(raw, &row) != nil || row.EvidenceID != key || row.Identity.EvidenceID() != key || row.Group != "" {
 		return
 	}
-	for _, bucket := range []string{bucketSensorObs, "custody", bucketEnvelopes} {
-		t.rememberGroup(bucket, key, "")
+	for _, bucket := range []string{bucketSensorObs, bucketObservations, "custody", bucketEnvelopes} {
+		if t.s.groupedDomain(bucket) {
+			t.rememberGroup(bucket, key, "")
+		}
 	}
 }
 func (t *Tx) groupLocation(bucket, key string) string {
@@ -158,7 +178,7 @@ func (t *Tx) groupLocation(bucket, key string) string {
 	if id, ok := t.groupLocations[bucket][key]; ok {
 		return id
 	}
-	if t.s.hasGroups && groupedDomains[bucket] {
+	if t.s.hasGroups && t.s.groupedDomain(bucket) {
 		t.GetRaw(bucket, key)
 	}
 	return t.groupLocations[bucket][key]
@@ -169,6 +189,16 @@ func (t *Tx) groupLocation(bucket, key string) string {
 func (t *Tx) RecordUsesNativeGroup(id string) (bool, error) {
 	location := t.groupLocation(bucketRecords, id)
 	return strings.HasPrefix(location, "eg_") && strings.HasSuffix(location, "_d"), t.err
+}
+
+// RowNativeGroup reports the native group that actually holds the row
+// (bucket, key) in this transaction's snapshot, or "" when the row is
+// ordinary or absent. It resolves placement by reading, never by inference.
+func (t *Tx) RowNativeGroup(bucket, key string) (string, error) {
+	if !t.s.hasGroups || !t.s.groupedDomain(bucket) {
+		return "", t.err
+	}
+	return t.groupLocation(bucket, key), t.err
 }
 
 // KnownLegacyArchiveMembers accepts only the archive's authenticated legacy
@@ -187,7 +217,7 @@ func (t *Tx) KnownLegacyArchiveMembers(ids []string) error {
 	return nil
 }
 func (t *Tx) groupFallback(bucket, key string, v []byte) ([]byte, error) {
-	if v != nil || !t.s.hasGroups || !groupedDomains[bucket] {
+	if v != nil || !t.s.hasGroups || !t.s.groupedDomain(bucket) {
 		if v != nil && t.s.hasGroups && bucket == bucketRecords {
 			t.rememberLegacyRecord(key, v)
 		}
@@ -222,7 +252,7 @@ func (t *Tx) groupFallback(bucket, key string, v []byte) ([]byte, error) {
 	return nil, nil
 }
 func (t *Tx) groupPrefetch(bucket string, want [][]byte, got map[string][]byte) error {
-	if !t.s.hasGroups || !groupedDomains[bucket] {
+	if !t.s.hasGroups || !t.s.groupedDomain(bucket) {
 		return nil
 	}
 	if bucket == bucketRecords {
@@ -346,7 +376,7 @@ func (t *Tx) groupPrefetch(bucket string, want [][]byte, got map[string][]byte) 
 // operation retain the existing global duplicate-detecting path.
 func (t *Tx) prefetchGroupOverlay(bucket string, want [][]byte) (map[string][]byte, [][]byte, error) {
 	reader, ok := t.btx.(catalog.GroupOverlayReader)
-	if !ok || !t.s.hasGroups || !groupedDomains[bucket] {
+	if !ok || !t.s.hasGroups || !t.s.groupedDomain(bucket) {
 		return nil, want, nil
 	}
 	byGroup := map[string][][]byte{}
@@ -605,7 +635,7 @@ func (t *Tx) flushGroups() error {
 // Legacy exception copies take precedence for an identical key. The safe page
 // frontier prevents one source's next page from being skipped by the other.
 func (t *Tx) scanCommitted(bucket string, o catalog.ScanOptions, fn func([]byte, []byte) error) error {
-	if t.legacyOnly || !t.s.hasGroups || !groupedDomains[bucket] {
+	if t.legacyOnly || !t.s.hasGroups || !t.s.groupedDomain(bucket) {
 		return t.btx.Scan(bucket, o, fn)
 	}
 	// Align the merge frontier with the native/legacy scan pages. Stopping a
@@ -746,7 +776,7 @@ func (t *Tx) PutLegacy(bucket, key string, v any) error {
 // their location by a second opaque-key lookup is unnecessary and expensive;
 // no record-level location row is created. Legacy authority stays legacy.
 func (t *Tx) relatedGroup(originBucket, originKey, bucket string) (string, error) {
-	if !groupedDomains[originBucket] || !groupedDomains[bucket] {
+	if !t.s.groupedDomain(originBucket) || !t.s.groupedDomain(bucket) {
 		return "", ErrIntegrity
 	}
 	group := t.groupRoutes[originBucket]

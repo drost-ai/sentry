@@ -214,7 +214,11 @@ type Store struct {
 	dir            string
 	sharedPayloads bool
 	// groupedHTTP is fixed at Open (Options.ExperimentalGroupedHTTP).
-	groupedHTTP    bool
+	groupedHTTP bool
+	// httpGroups: this catalog is durably marked as one that may hold HTTP
+	// evidence groups (set at the first open with admission on, never
+	// cleared). Fixed for the life of the Store.
+	httpGroups     bool
 	key            *seal.Key
 	mac            []byte
 	inst           string
@@ -368,6 +372,14 @@ func Open(opts Options) (*Store, error) {
 			return ErrIntegrity
 		}
 		s.hasGroups = len(v) > 0
+		marked, err := raw.Get(bucketMeta, []byte(metaHTTPGroups))
+		if err != nil {
+			return err
+		}
+		if len(marked) > 0 && string(marked) != "v1" {
+			return ErrIntegrity
+		}
+		s.httpGroups = len(marked) > 0
 		required, err := raw.Get(bucketMeta, []byte("sealed_custody_required"))
 		if err != nil {
 			return err
@@ -542,6 +554,15 @@ func (s *Store) initMeta() error {
 		}
 		if err := tx.PutRaw(bucketMeta, "schema_version", []byte(fmt.Sprint(SchemaVersion))); err != nil {
 			return err
+		}
+		// Admission of HTTP groups marks the catalog before any is written:
+		// from then on its HTTP namespaces are read as possibly grouped,
+		// whether or not a later open still admits.
+		if s.groupedHTTP && !s.httpGroups {
+			if err := tx.PutRaw(bucketMeta, metaHTTPGroups, []byte("v1")); err != nil {
+				return err
+			}
+			s.httpGroups = true
 		}
 		// Every open of the catalog is a new process generation: work
 		// leases held by an earlier generation belong to a process that can

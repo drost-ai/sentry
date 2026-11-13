@@ -530,6 +530,19 @@ func layoutScenario(t *testing.T, opts testenv.Options, requests ...string) *lay
 				if g == nil || g.Kind != store.GroupKindHTTP || g.Target != "demo-web" {
 					t.Fatalf("exchange %d is not in an HTTP group of its target: %+v", i, g)
 				}
+				// Every row the prototype claims to have moved is really there.
+				for _, bucket := range []string{"records", "observations", "custody"} {
+					where, err := tx.RowNativeGroup(bucket, id)
+					if err != nil {
+						return err
+					}
+					if where != g.DerivedID() {
+						t.Fatalf("exchange %d: its %s row is in %q, not in its group %s", i, bucket, where, g.DerivedID())
+					}
+				}
+				if where, err := tx.RowNativeGroup("record_envelopes", id); err != nil || where != g.RawID() {
+					t.Fatalf("exchange %d: its envelope is in %q, not in %s (%v)", i, where, g.RawID(), err)
+				}
 			}
 		}
 		return nil

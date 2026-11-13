@@ -170,7 +170,7 @@ const GroupKindHTTP = "http"
 // (open, segments, final), upgrades and shared payload files keep the
 // ordinary per-record layout.
 func (t *Tx) groupedHTTPRecord(rec *contract.ProducerRecord, shared bool) bool {
-	if !t.s.groupedHTTP || t.s.groupRetention == nil || !t.s.hasGroups || shared {
+	if !t.s.groupedHTTP || !t.s.httpGroups || t.s.groupRetention == nil || !t.s.hasGroups || shared {
 		return false
 	}
 	// Sealed-group custody of HTTP members (ordinals, member authentication,
@@ -209,7 +209,7 @@ func groupHolds(g *EvidenceGroup, row *recordEntry) bool {
 // places the record, its envelope and its custody rows; the projections and
 // bodies follow (docs/e11-http-evidence-groups.md).
 func (t *Tx) beginHTTPGroup(rec *contract.ProducerRecord, id string) (*EvidenceGroup, func(), error) {
-	return t.beginEvidenceGroup(rec.Identity, GroupKindHTTP, id, []string{bucketRecords, "custody", "custody_pending", "custody_exceptions"})
+	return t.beginEvidenceGroup(rec.Identity, GroupKindHTTP, id, []string{bucketRecords, bucketObservations, bucketObsTime, "custody", "custody_pending", "custody_exceptions"})
 }
 
 func (t *Tx) beginEvidenceGroup(identity contract.EvidenceIdentity, kind, id string, derived []string) (*EvidenceGroup, func(), error) {

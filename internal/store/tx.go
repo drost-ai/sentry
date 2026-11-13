@@ -194,7 +194,7 @@ func (t *Tx) GetForShare(bucket, key string, out any) (bool, error) {
 	t.s.backendReads.Add(1)
 	t.breads++
 	raw, err := t.btx.GetForShare(bucket, []byte(key))
-	if err == nil && raw == nil && t.s.hasGroups && groupedDomains[bucket] {
+	if err == nil && raw == nil && t.s.hasGroups && t.s.groupedDomain(bucket) {
 		if g, ok := t.btx.(catalog.GroupShareReader); ok {
 			var value catalog.GroupValue
 			var found bool
@@ -246,7 +246,7 @@ func (t *Tx) GetRaw(bucket, key string) []byte {
 	var v []byte
 	var err error
 	reader, merged := t.btx.(catalog.GroupOverlayReader)
-	if id := t.groupLocations[bucket][key]; merged && t.s.hasGroups && groupedDomains[bucket] && id != "" {
+	if id := t.groupLocations[bucket][key]; merged && t.s.hasGroups && t.s.groupedDomain(bucket) && id != "" {
 		t.s.backendReads.Add(1)
 		t.breads++
 		var rows map[string]catalog.GroupValue
