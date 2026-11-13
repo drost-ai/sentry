@@ -283,6 +283,41 @@ func layoutOptions(groupedHTTP bool) testenv.Options {
 		ArchiveTune:    func(a *platform.ArchiveConfig) { a.ExperimentalIndexedWork = true; a.SegmentMaxAgeSeconds = 3600 }}
 }
 
+// checkPendingSeconds validates the one custody field the comparison leaves
+// out. It must be the whole seconds the record had been queued when the
+// status was computed, which lies between the request's start and end; it is
+// omitted exactly when zero; and a record that is not waiting has none.
+func checkPendingSeconds(t *testing.T, name string, raw []byte, before, after time.Time) {
+	t.Helper()
+	var doc struct {
+		Archive map[string]json.RawMessage `json:"archive"`
+	}
+	var status contract.CustodyStatus
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	if err := json.Unmarshal(raw, &status); err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	a := status.Archive
+	_, present := doc.Archive["pending_seconds"]
+	if present != (a.PendingSeconds != 0) {
+		t.Fatalf("%s: pending_seconds present %v with value %d", name, present, a.PendingSeconds)
+	}
+	waiting := a.State == contract.ArchivePending || a.State == contract.ArchiveOverdue
+	if !waiting || a.QueuedAt == nil {
+		if a.PendingSeconds != 0 {
+			t.Fatalf("%s: a record in state %s reports pending_seconds %d", name, a.State, a.PendingSeconds)
+		}
+		return
+	}
+	lo, hi := max(0, int64(before.Sub(*a.QueuedAt)/time.Second)), max(0, int64(after.Sub(*a.QueuedAt)/time.Second))
+	if a.PendingSeconds < lo || a.PendingSeconds > hi {
+		t.Fatalf("%s: pending_seconds %d is not the queue age: queued at %s, read between %s and %s (%d to %d s)", name, a.PendingSeconds,
+			a.QueuedAt.Format(time.RFC3339Nano), before.Format(time.RFC3339Nano), after.Format(time.RFC3339Nano), lo, hi)
+	}
+}
+
 // captureLayoutFailure keeps the evidence of a failed run: what this side
 // had observed (normalised if the run got that far, raw otherwise), the
 // catalog and configuration, and both service logs. A failure that does not
@@ -389,7 +424,9 @@ func layoutScenario(t *testing.T, opts testenv.Options, requests ...string) *lay
 	for i, id := range ids {
 		name := fmt.Sprintf("exchange %d ", i)
 		record(name+"observation", reader.do("GET", "/v1/observations/"+id, nil))
-		record(name+"custody", reader.do("GET", "/v1/evidence/"+id+"/custody", nil))
+		before := time.Now()
+		custody := record(name+"custody", reader.do("GET", "/v1/evidence/"+id+"/custody", nil))
+		checkPendingSeconds(t, name+"custody", custody.Body, before, time.Now())
 		record(name+"raw read refused without the capability", defender.do("POST", "/v1/evidence/"+id+"/access", contract.RawAccessRequest{Reason: "differential"}))
 		r := record(name+"raw access", reader.do("POST", "/v1/evidence/"+id+"/access", contract.RawAccessRequest{Reason: "differential"}))
 		var raw contract.RawEvidence
@@ -405,6 +442,26 @@ func layoutScenario(t *testing.T, opts testenv.Options, requests ...string) *lay
 			record(name+"transaction", reader.do("GET", "/v1/transactions/"+raw.Record.HTTP.RequestID+"?target=demo-web", nil))
 		}
 	}
+	// pending_seconds is left out of the comparison because it counts elapsed
+	// time, so it is validated here instead, including a read that must show
+	// it: the first exchange has been queued for over a second by now, or is
+	// waited for.
+	var queued contract.CustodyStatus
+	reader.do("GET", "/v1/evidence/"+ids[0]+"/custody", nil).into(t, &queued)
+	if queued.Archive.QueuedAt == nil || (queued.Archive.State != contract.ArchivePending && queued.Archive.State != contract.ArchiveOverdue) {
+		t.Fatalf("fixture: the first exchange must be waiting for archival: %+v", queued.Archive)
+	}
+	if wait := 1100*time.Millisecond - time.Since(*queued.Archive.QueuedAt); wait > 0 {
+		time.Sleep(wait)
+	}
+	before := time.Now()
+	late := reader.do("GET", "/v1/evidence/"+ids[0]+"/custody", nil)
+	checkPendingSeconds(t, "late custody read", late.Body, before, time.Now())
+	late.into(t, &queued)
+	if queued.Archive.PendingSeconds < 1 {
+		t.Fatalf("a record queued over a second ago reports pending_seconds %d", queued.Archive.PendingSeconds)
+	}
+
 	// Every raw read wrote the audit entry it returned. The entry's number
 	// is not compared between installations; what it records is.
 	var audit contract.AuditPage

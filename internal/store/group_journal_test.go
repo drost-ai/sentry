@@ -267,3 +267,40 @@ func TestGroupedJournalStateReportsWhenItsOldestGroupIsDue(t *testing.T) {
 		t.Fatalf("after retirement the state follows the next group: floor %d due %v now %v", js.Floor, js.GroupedAgeDueAt, now)
 	}
 }
+
+// Schema 31 is the on-disk fence for HTTP evidence groups: a schema-30
+// catalog is upgraded on open, and this binary refuses a schema it does not
+// know, which is how a schema-30 binary refuses a catalog written by this one.
+func TestSchema31FencesBinariesWithoutHTTPGroups(t *testing.T) {
+	if SchemaVersion != 31 {
+		t.Fatalf("this test describes schema 31, the binary is at %d", SchemaVersion)
+	}
+	e := newEnv(t)
+	s := e.open(t, nil)
+	if err := s.Update(func(tx *Tx) error { return tx.PutRaw(bucketMeta, "schema_version", []byte("30")) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = e.open(t, nil)
+	if s.Recovery().UpgradedFrom != 30 {
+		t.Fatal("a schema-30 catalog was not upgraded", s.Recovery().UpgradedFrom)
+	}
+	if err := s.Update(func(tx *Tx) error {
+		if got := string(tx.GetRaw(bucketMeta, "schema_version")); got != "31" {
+			t.Fatal("schema after upgrade", got)
+		}
+		// What an older binary sees when it meets a newer catalog.
+		return tx.PutRaw(bucketMeta, "schema_version", []byte("32"))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := e.tryOpen(Options{Dir: e.dir, KeyFile: e.keyFile, Installation: testInstallation}); err == nil {
+		again.Close()
+		t.Fatal("a catalog with a newer schema was opened")
+	}
+}

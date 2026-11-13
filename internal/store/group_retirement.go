@@ -165,7 +165,7 @@ func (t *Tx) doRetireEvidenceGroup(id string, rawPeriod, derivedPeriod int64, au
 	// fence is on the stored group's kind, not on the admission switch: a
 	// catalog reopened with admission off still holds these groups. Remove it
 	// only together with the implemented HTTP retirement and exception copy.
-	if g.Kind == GroupKindHTTP {
+	if g.Kind == GroupKindHTTP && !(t.s.faults != nil && t.s.faults.BypassHTTPRetirementFence != nil && t.s.faults.BypassHTTPRetirementFence(g.ID)) {
 		out.Deferred = DeferredHTTPLayoutIncomplete
 		return out, nil
 	}

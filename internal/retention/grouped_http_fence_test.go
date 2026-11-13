@@ -168,3 +168,87 @@ func TestIncompleteGroupedHTTPLayoutIsNeverRetired(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The fence is what prevents the retirement, not some other unmet condition.
+// The group is sealed, its custody is complete, no consumer holds it and it
+// is far past its raw period. With the fence, nothing retires. With the fence
+// bypassed (a qualification hook), the same call on the same state performs
+// a real raw retirement. That is exactly the loss the fence prevents: the
+// members' envelopes are gone while their ordinary projections and bodies
+// would be left behind without a lifecycle.
+func TestHTTPRetirementFenceIsWhatPreventsRetirement(t *testing.T) {
+	e := newEnv(t)
+	bypass := false
+	e.groupedHTTP = true
+	e.storeFaults = &store.Faults{BypassHTTPRetirementFence: func(string) bool { return bypass }}
+	e.journal = store.JournalLimits{RetainSeconds: 600}
+	e.reopen()
+	cfg := store.GroupRetention{BucketSeconds: 10, RawSeconds: 60, DerivedSeconds: 120, JournalSeconds: 600, HistorySeconds: 600, Slots: 64, MaxRecords: 1000, MaxSources: 8, MaxProtectedRecords: 32, MaxProtectedBytes: 16 << 20}
+	if err := e.st.ConfigureEvidenceGroups(cfg); err != nil {
+		t.Fatal(err)
+	}
+	e.apply(e.spec(time.Minute, 2*time.Minute))
+	var ids []string
+	for i := range 3 {
+		ids = append(ids, e.commitInline(fmt.Sprintf("/api/items/%d", i), []byte(fmt.Sprintf("body %d", i))))
+	}
+	var group string
+	if err := e.st.View(func(tx *store.Tx) error {
+		g, err := tx.EvidenceGroupFor(ids[0])
+		if err != nil || g == nil || g.Kind != store.GroupKindHTTP {
+			t.Fatalf("fixture: not an HTTP group: %+v %v", g, err)
+		}
+		group = g.ID
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := work.Acquire(e.st, "group-retention", "group-fence-proof", 365*24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		e.archiveAll()
+		e.advance(10 * time.Minute)
+		for range 4 {
+			if _, err := e.ret.GroupStep(ctx, lease, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	retire := func() (out store.GroupRetirement, g *store.EvidenceGroup) {
+		t.Helper()
+		if err := e.st.Update(func(tx *store.Tx) error {
+			var err error
+			if out, err = tx.RetireEvidenceGroup(group, func(*store.Tx) error { return nil }); err != nil {
+				return err
+			}
+			g, err = tx.EvidenceGroup(group)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return out, g
+	}
+	out, g := retire()
+	if g == nil || !g.Closed || g.SealedAt == nil || g.PendingCustody != 0 || !e.now().After(g.SealedAt.Add(time.Duration(cfg.RawSeconds)*time.Second)) {
+		t.Fatalf("fixture: every other retirement condition must be met: %+v", g)
+	}
+	if out.Deferred != store.DeferredHTTPLayoutIncomplete || out.Raw != 0 || g.RawRetiredAt != nil {
+		t.Fatalf("the fence did not hold a group that is otherwise due: %+v", out)
+	}
+	for _, id := range ids {
+		if _, _, err := e.st.RawRecord(id); err != nil {
+			t.Fatalf("raw record of %s behind the fence: %v", id, err)
+		}
+	}
+	bypass = true
+	out, g = retire()
+	if out.Deferred != "" && out.Raw == 0 {
+		t.Fatalf("without the fence another condition still deferred the group (%q): the fixture does not prove the fence is what prevents retirement", out.Deferred)
+	}
+	if out.Raw != uint64(len(ids)) || g == nil || g.RawRetiredAt == nil {
+		t.Fatalf("without the fence the due group must actually retire its raw data: %+v retired at %v", out, g.RawRetiredAt)
+	}
+	t.Logf("with the fence bypassed the same call retired the raw data of %d members; their ordinary observations and bodies were left without a lifecycle", out.Raw)
+}

@@ -98,7 +98,12 @@ const (
 // member has materialized, preventing old writers from collecting their proof.
 // Schema30 fences writers that would rewrite an incident head without its
 // close and claim-release state (docs/incident-protection-lifecycle.md).
-const SchemaVersion = 30
+// Schema31 fences binaries that do not know HTTP evidence groups
+// (docs/e11-http-evidence-groups.md): they would treat a grouped HTTP member
+// as a sensor record or retire its group without its ordinary rows. The step
+// is unconditional; the admission switch being off protects nothing already
+// written, and an older binary cannot be made to check a marker.
+const SchemaVersion = 31
 
 // Options configure Open.
 type Options struct {
@@ -153,6 +158,10 @@ type Faults struct {
 	BeforeSensorSeal           func() error // before immutable sensor encryption, outside the writer
 	BeforeRecordCommit         func() error
 	AfterRecordCommit          func()
+	// BypassHTTPRetirementFence lets a qualification test show what the
+	// fence on HTTP groups prevents. It exists only to prove the fence is
+	// what holds an otherwise due group; nothing else may set it.
+	BypassHTTPRetirementFence func(group string) bool
 }
 
 // RecoveryReport describes what Open repaired.
@@ -519,11 +528,16 @@ func (s *Store) initMeta() error {
 			// claims. A schema-29 binary would rewrite an incident head
 			// without those fields, so it must not reopen this catalog.
 			s.recovery.UpgradedFrom = 29
+		case string(v) == "30":
+			// Schema 31 admits HTTP evidence groups. A schema-30 binary has
+			// no retirement fence for them and assumes every grouped record
+			// is a sensor record, so it must not reopen this catalog.
+			s.recovery.UpgradedFrom = 30
 		case string(v) == fmt.Sprint(SchemaVersion):
 		default:
 			return fmt.Errorf("unsupported catalog schema version %s", v)
 		}
-		if err := tx.initGroupIdentityBoundary(string(oldSchema) == "28" || string(oldSchema) == "29" || string(oldSchema) == fmt.Sprint(SchemaVersion)); err != nil {
+		if err := tx.initGroupIdentityBoundary(string(oldSchema) == "28" || string(oldSchema) == "29" || string(oldSchema) == "30" || string(oldSchema) == fmt.Sprint(SchemaVersion)); err != nil {
 			return err
 		}
 		if err := tx.PutRaw(bucketMeta, "schema_version", []byte(fmt.Sprint(SchemaVersion))); err != nil {

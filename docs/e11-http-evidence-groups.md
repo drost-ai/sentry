@@ -289,11 +289,24 @@ Safeguards that must hold until the lifecycle is complete:
   assert that HTTP exchanges really took the grouped path under sealed
   custody; a run that measured the ordinary fallback proves nothing.
 
+- **On-disk fence.** Store schema 31. A schema-30 binary has no retirement
+  fence for HTTP groups and assumes every grouped record is a sensor record,
+  so it refuses a catalog written by this binary. The step is unconditional:
+  the admission switch being off protects nothing already written, and an
+  older binary cannot be made to check a marker. Catalogs written by the
+  prototype before this step (commit `21b395d` only) are disposable.
+- **The fence is what holds.** `TestHTTPRetirementFenceIsWhatPreventsRetirement`
+  takes a sealed HTTP group with complete custody and no consumer holding it
+  past its raw period: with the fence nothing retires; with the fence
+  bypassed by a qualification hook the same call retires the raw data of
+  every member. The fence comes off only after HTTP retirement, exception
+  copies and preservation of feature handles pass their lifecycle tests.
+
 Implementation checklist, not yet done:
 
-- On-disk compatibility fence: a store schema step so a binary that does not
-  know HTTP groups cannot open a catalog that holds them, and a defined
-  answer for restore, backup and offline migration of such a catalog.
+- Restore, backup and offline migration of a catalog that holds HTTP groups:
+  a defined answer for each, with tests. (The schema step below stops older
+  binaries; it does not by itself make these paths correct.)
 - Projections, bodies, transaction rows and handles into the group; readers;
   group retirement and collection; sealed custody of HTTP members; protected
   exception copies; handle adoption.
