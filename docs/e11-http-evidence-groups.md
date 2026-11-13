@@ -128,6 +128,36 @@ restore fencing of group identities; no sampling, deferral or weaker sync.
    development profile need explicit decisions.
 4. Slot use rises by two per target per bucket.
 
+## Cost oracle, part one (measured)
+
+Same machine, same method, PostgreSQL, writer time from the store's own
+counter so stages do not overlap. A development Mac with full-flush commits:
+the absolute times are not the reference host's, the ratios and key counts
+are what matters. `TestOrdinaryHTTPLifecycleCostOracle` (one retained
+4096-byte body an exchange, so it understates the reference exchange) against
+`TestNativeArchiveResourceLifecycleCostGate`.
+
+| Stage | Ordinary HTTP, 1,024 exchanges | Grouped sensor, 1,000 members |
+| --- | --- | --- |
+| Archive custody | 0.153 ms and 9.0 keys an exchange | 0.226 ms and 7.1 keys a member |
+| Retirement | 0.536 ms and 18.9 keys **an exchange** | 6.3 ms and 18 keys **for the group** |
+| Physical collection | part of retirement (row deletes) | 13.2 ms for the group (two drops) |
+| Deletion metadata afterwards | 0.58 ms an exchange at this size, with a large fixed part | about 102 ms and 27 keys for the group |
+| Everything after archive, total | about 1.1 ms an exchange | about 227 ms for the group, whatever its size |
+
+At the reference rate one five-minute group would hold about 30,000
+exchanges. Retiring them one by one is about 16 s of writer time per group on
+this machine before metadata; retiring the group is a fraction of a second.
+This confirms the retirement half of the proposal: the work removed is
+proportional to records and is replaced by a fixed cost per group.
+
+Not yet measured, and required before a go decision: admission cost with HTTP
+rows routed into a group (the ordinary fixture commits one exchange per
+transaction, which is not comparable with batched sensor admission), read
+cost by ID and by time over many live groups, handle resolution, exception
+copy of HTTP rows, and the differential behaviour suite. These need a
+prototype of the routing.
+
 ## Gates
 
 - A differential suite: every public read and event for the same input must
