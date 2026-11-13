@@ -347,6 +347,72 @@ func TestIncidentProtectionSweepIsBoundedAndResumes(t *testing.T) {
 	}
 }
 
+// A process that stops between two release steps loses nothing and repeats
+// nothing: the next process resumes from the catalog alone.
+func TestIncidentProtectionSweepSurvivesRestart(t *testing.T) {
+	f := newProtectionFixture(t, 80)
+	d := f.detector(time.Hour)
+	f.admit(70)
+	f.drain(d)
+	f.e.advance(61 * time.Minute)
+	first := 0
+	for range 8 {
+		n, err := d.ReleaseDueProtection()
+		if errors.Is(err, work.ErrLeaseLost) {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		first = n
+		break
+	}
+	if first != 64 || f.usage() != 6 {
+		t.Fatal("first bounded step", first, f.usage())
+	}
+	f.e.reopen()
+	d = f.detector(time.Hour)
+	if got := f.release(d); got != 6 || f.usage() != 0 {
+		t.Fatal("the restarted sweep must end exactly the remaining claims", got, f.usage())
+	}
+	if got := f.release(d); got != 0 {
+		t.Fatal("a finished sweep released again", got)
+	}
+	// Every incident states the release once, and the budget is reusable.
+	if err := f.e.st.View(func(tx *store.Tx) error {
+		incidents, err := detect.List(tx, f.b.Target, 128)
+		if err != nil {
+			return err
+		}
+		if len(incidents) != 70 {
+			t.Fatal("incidents after restart", len(incidents))
+		}
+		for _, in := range incidents {
+			cur, _, err := detect.Current(tx, d, in.IncidentID)
+			if err != nil {
+				return err
+			}
+			n := 0
+			for _, u := range cur.Uncertainties {
+				if u == detect.UncertaintyProtectionEnded {
+					n++
+				}
+			}
+			if n != 1 {
+				t.Fatal("release statement count", in.IncidentID, n)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.admit(70)
+	f.drain(d)
+	if refused, _ := d.ProtectionRefusals(); f.usage() != 70 || refused != 0 {
+		t.Fatal("the released budget must be reusable after restart", f.usage(), refused)
+	}
+}
+
 // Claims written before expiry was configured get a transition grace period
 // measured from one durable activation instant. Restarts and repeated
 // indexing must not move it, and nothing is released at activation.

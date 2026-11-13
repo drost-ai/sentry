@@ -212,7 +212,12 @@ an admitted guarantee is not revoked.
 - Release of one owner leaves every other owner's protection and the budget
   share intact; the last release returns it exactly once.
 - Close racing a new citation; duplicate close; close after horizon release.
-- Restart and restore in the middle of a sweep.
+- Restart in the middle of a sweep (covered:
+  `TestIncidentProtectionSweepSurvivesRestart`). Restore in the middle of a
+  sweep is still open.
 - A continued incident after release protects new citations only.
 - Deliberate exhaustion (the implemented behaviour above) as its own test.
-- Readers of an incident whose citations have expired.
+- Readers of an incident whose citations have expired (covered at the store
+  decision the public route uses: a retired citation has a tombstone with
+  its derived expiry, so the route answers `evidence_expired`; an end-to-end
+  public read is still open).

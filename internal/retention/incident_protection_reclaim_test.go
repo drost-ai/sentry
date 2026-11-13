@@ -206,6 +206,16 @@ func TestReleasedIncidentCitationsAreActuallyRetired(t *testing.T) {
 			if c != nil {
 				t.Fatal("a released citation kept its custody row", id)
 			}
+			// What a reader who follows the citation is told: the public
+			// observation route answers evidence_expired exactly when this
+			// tombstone says the derived data expired, never "not found".
+			tomb, err := tx.RecordTombstone(id)
+			if err != nil {
+				return err
+			}
+			if tomb == nil || tomb.DerivedExpiredAt == nil || tomb.Target != b.Target {
+				t.Fatalf("a retired citation must read as expired, not unknown: %+v", tomb)
+			}
 			held, err := tx.GroupNeedsMetadata(id)
 			if err == nil && held {
 				t.Fatal("a released citation is still pinned by a protection reference", id)
