@@ -52,6 +52,7 @@ type Config struct {
 	GroupRetention                *store.GroupRetention `json:"group_retention,omitempty"`
 	ExperimentalSharedPayloads    bool                  `json:"experimental_shared_payloads,omitempty"`
 	ExperimentalScopedNativeReads bool                  `json:"experimental_scoped_native_reads,omitempty"`
+	ExperimentalGroupedHTTP       bool                  `json:"experimental_grouped_http,omitempty"`
 	Format                        string                `json:"format"`
 	Installation                  string                `json:"installation"`
 	StateDir                      string                `json:"state_dir"`

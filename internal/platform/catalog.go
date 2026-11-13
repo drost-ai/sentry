@@ -138,7 +138,7 @@ func OpenStore(cfg *Config, logger *slog.Logger) (*store.Store, error) {
 			return nil, errors.New("invalid bootstrap catalog identity file")
 		}
 	}
-	st, err := store.Open(store.Options{BootstrapCatalogID: bootstrapID, ExperimentalScopedNativeReads: cfg.ExperimentalScopedNativeReads || cfg.CustodyRuntime == SealedCustodyV1, Faults: cfg.StoreFaults, ExperimentalSharedPayloads: cfg.ExperimentalSharedPayloads, Dir: cfg.Path(cfg.StateDir), KeyFile: cfg.Path(cfg.KeyFile), Installation: cfg.Installation, JournalRetention: cfg.JournalRetention, JournalLimits: journal,
+	st, err := store.Open(store.Options{BootstrapCatalogID: bootstrapID, ExperimentalGroupedHTTP: cfg.ExperimentalGroupedHTTP, ExperimentalScopedNativeReads: cfg.ExperimentalScopedNativeReads || cfg.CustodyRuntime == SealedCustodyV1, Faults: cfg.StoreFaults, ExperimentalSharedPayloads: cfg.ExperimentalSharedPayloads, Dir: cfg.Path(cfg.StateDir), KeyFile: cfg.Path(cfg.KeyFile), Installation: cfg.Installation, JournalRetention: cfg.JournalRetention, JournalLimits: journal,
 		ProtectedConsumers: protectedConsumers, CatalogFactory: func() (catalog.Backend, error) { return openCatalog(cfg, logger) }, Clock: cfg.Clock})
 	if err != nil {
 		return nil, err

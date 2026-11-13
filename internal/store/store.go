@@ -133,6 +133,11 @@ type Options struct {
 	// It must be selected at Open; changing admission on a live Store is forbidden.
 	// Physical collection retains its conservative gate until separately enabled.
 	ExperimentalScopedNativeReads bool
+	// ExperimentalGroupedHTTP admits qualifying HTTP exchanges into native
+	// evidence groups (docs/e11-http-evidence-groups.md). Default off; a
+	// prototype under measurement, not a supported layout. It takes effect
+	// only while group retention is configured.
+	ExperimentalGroupedHTTP bool
 }
 
 // Faults are test-only hooks at durability boundaries. A hook returning an
@@ -199,6 +204,8 @@ type Store struct {
 	db             catalog.Backend
 	dir            string
 	sharedPayloads bool
+	// groupedHTTP is fixed at Open (Options.ExperimentalGroupedHTTP).
+	groupedHTTP    bool
 	key            *seal.Key
 	mac            []byte
 	inst           string
@@ -321,6 +328,7 @@ func Open(opts Options) (*Store, error) {
 	if db.Describe().WriterLanes == 3 {
 		s.writerLanes = 3
 	}
+	s.groupedHTTP = opts.ExperimentalGroupedHTTP
 	if opts.ExperimentalScopedNativeReads {
 		installer, ok := db.(catalog.GroupReadScopeInstaller)
 		if !ok || s.writerLanes != 1 {

@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -8,12 +9,16 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/platform"
+	"github.com/drost-ai/sentry/internal/store"
 	"github.com/drost-ai/sentry/internal/testenv"
 )
 
@@ -60,6 +65,10 @@ const (
 	ruleTime                  // an instant of this run
 	ruleHTTPDate              // an instant of this run, in a captured header
 	ruleMeasured              // a measurement or address of this run
+	// ruleElapsed: whole seconds elapsed at the moment of the read, omitted
+	// while zero. Both its value and its presence depend only on how long
+	// the run took to reach the read, so the field is left out.
+	ruleElapsed
 )
 
 var layoutFieldRules = func() map[string]layoutRule {
@@ -78,10 +87,11 @@ var layoutFieldRules = func() map[string]layoutRule {
 			"access_audit_id"},
 		ruleTime: {"observed_at", "started_at", "first_byte_at", "completed_at", "sealed_at", "producer_sealed_at", "local_durable_at", "finalized_at",
 			"recorded_at", "reported_at", "escalated_at", "source_observed_at", "updated_at", "revised_at", "first_seen", "last_seen",
-			"first_observed_at", "last_observed_at"},
+			"first_observed_at", "last_observed_at", "queued_at", "history.at"},
 		ruleHTTPDate: {"Date"},
 		// Loopback addresses and ports chosen by the operating system, and
 		// elapsed times.
+		ruleElapsed:  {"pending_seconds"},
 		ruleMeasured: {"port", "peer_port", "address", "local_address", "peer_address", "remote_address", "host", "duration_ms", "observed_to_escalation_ms", "durable_to_escalation_ms"},
 	} {
 		for _, f := range fields {
@@ -142,6 +152,12 @@ func (n *layoutNormalizer) render(parent, key string, v any) any {
 		sort.Strings(keys)
 		out := make([][2]any, 0, len(keys))
 		for _, k := range keys {
+			if ruleFor(key, k) == ruleElapsed {
+				if _, number := x[k].(float64); !number {
+					n.t.Fatalf("field %s is declared elapsed seconds and holds %v", k, x[k])
+				}
+				continue
+			}
 			out = append(out, [2]any{k, n.render(key, k, x[k])})
 		}
 		return out
@@ -256,6 +272,62 @@ func bodyEntry(t *testing.T, name string, r reply, declaredSize int64) layoutEnt
 	return layoutEntry{name: name, exact: fmt.Sprintf("status %d\nsha256 of returned bytes %s\nlength %d\ncontent type %s", r.Status, hex.EncodeToString(sum[:]), len(r.Body), r.Header.Get("Content-Type"))}
 }
 
+// layoutOptions is the runtime both sides share: group retention and an
+// archive configured as in the reference profile, inline body commits, and
+// buckets long enough that nothing seals, archives or expires during the
+// scenario (those transitions get their own scenarios). groupedHTTP selects
+// the layout under test for the second side.
+func layoutOptions(groupedHTTP bool) testenv.Options {
+	return testenv.Options{InlineCommit: true, GroupedHTTP: groupedHTTP, Archive: "local",
+		GroupRetention: &store.GroupRetention{BucketSeconds: 600, RawSeconds: 3600, DerivedSeconds: 3600, JournalSeconds: 3600, HistorySeconds: 3600, Slots: 64, MaxRecords: 1000, MaxSources: 8, MaxProtectedRecords: 32, MaxProtectedBytes: 16 << 20},
+		ArchiveTune:    func(a *platform.ArchiveConfig) { a.ExperimentalIndexedWork = true; a.SegmentMaxAgeSeconds = 3600 }}
+}
+
+// captureLayoutFailure keeps the evidence of a failed run: what this side
+// had observed (normalised if the run got that far, raw otherwise), the
+// catalog and configuration, and both service logs. A failure that does not
+// reproduce must still be explainable from what it left behind. The
+// directory is SENTRY_E11_DIFFERENTIAL_FAILURES when set, else a retained
+// temporary directory named in the test log.
+func captureLayoutFailure(t *testing.T, env *testenv.Env, opts testenv.Options, tr *layoutTranscript) {
+	started := time.Now()
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		dir := os.Getenv("SENTRY_E11_DIFFERENTIAL_FAILURES")
+		if dir == "" {
+			dir = os.TempDir()
+		}
+		dir, err := os.MkdirTemp(dir, "sentry-e11-differential-failure-")
+		if err != nil {
+			t.Logf("failure evidence not kept: %v", err)
+			return
+		}
+		side := fmt.Sprintf("side-grouped-%v-%d", opts.GroupedHTTP, started.UnixNano())
+		var b strings.Builder
+		if tr.entries != nil {
+			for _, name := range tr.names {
+				b.WriteString("=== " + name + "\n" + tr.entries[name] + "\n")
+			}
+		} else {
+			for _, e := range tr.raw {
+				raw, _ := json.MarshalIndent(e.decoded, "", " ")
+				b.WriteString("=== (not normalised) " + e.name + "\n" + string(raw) + e.exact + "\n")
+			}
+		}
+		meta, _ := json.MarshalIndent(map[string]any{"test": t.Name(), "started": started.UTC(), "failed": time.Now().UTC(), "catalog": env.CatalogBackend(),
+			"grouped_http": opts.GroupedHTTP, "inline_commit": opts.InlineCommit, "archive": opts.Archive, "group_retention": opts.GroupRetention,
+			"go": runtime.Version(), "os": runtime.GOOS + "/" + runtime.GOARCH, "entries_observed": len(tr.raw)}, "", " ")
+		for name, data := range map[string]string{"transcript.txt": b.String(), "meta.json": string(meta), "platform.log": env.PlatformLogs.String(), "gateway.log": env.GatewayLogs.String()} {
+			if err := os.WriteFile(filepath.Join(dir, side+"-"+name), []byte(data), 0o600); err != nil {
+				t.Logf("failure evidence %s not kept: %v", name, err)
+			}
+		}
+		t.Logf("failure evidence kept in %s (%s)", dir, side)
+	})
+}
+
 // A request "POST=<body> <path>" posts exactly that body.
 var layoutRequests = []string{"/api/search?q=one", "/api/items/2", `POST={"k":"payload-A"} /upload`, "/api/search?q=one", "/api/diag?host=1.1.1.1;id", "/"}
 
@@ -264,6 +336,7 @@ func layoutScenario(t *testing.T, opts testenv.Options, requests ...string) *lay
 	t.Helper()
 	env, reader, defender := setup(t, opts)
 	tr := &layoutTranscript{}
+	captureLayoutFailure(t, env, opts, tr)
 	record := func(name string, r reply) reply {
 		tr.add(apiEntry(t, name, r))
 		return r
@@ -312,6 +385,7 @@ func layoutScenario(t *testing.T, opts testenv.Options, requests ...string) *lay
 	record("custody list", reader.do("GET", "/v1/custody?target=demo-web&state=overdue", nil))
 
 	// Each exchange by identity: projection, custody, raw record and bodies.
+	var accessAudit []string
 	for i, id := range ids {
 		name := fmt.Sprintf("exchange %d ", i)
 		record(name+"observation", reader.do("GET", "/v1/observations/"+id, nil))
@@ -320,6 +394,7 @@ func layoutScenario(t *testing.T, opts testenv.Options, requests ...string) *lay
 		r := record(name+"raw access", reader.do("POST", "/v1/evidence/"+id+"/access", contract.RawAccessRequest{Reason: "differential"}))
 		var raw contract.RawEvidence
 		r.into(t, &raw)
+		accessAudit = append(accessAudit, raw.AccessAudit)
 		if raw.Record.HTTP == nil || raw.Record.HTTP.Decision.PolicySetRevision != policyRevision {
 			t.Fatalf("%s: the record does not name the applied policy set revision %d: %s", name, policyRevision, r.Body)
 		}
@@ -330,6 +405,37 @@ func layoutScenario(t *testing.T, opts testenv.Options, requests ...string) *lay
 			record(name+"transaction", reader.do("GET", "/v1/transactions/"+raw.Record.HTTP.RequestID+"?target=demo-web", nil))
 		}
 	}
+	// Every raw read wrote the audit entry it returned. The entry's number
+	// is not compared between installations; what it records is.
+	var audit contract.AuditPage
+	if err := env.AdminClient().Do(context.Background(), "GET", "/v1/admin/audit?limit=500", nil, &audit); err != nil {
+		t.Fatal(err)
+	}
+	bySequence := map[string]contract.AuditEntry{}
+	names := map[string]string{}
+	for name, p := range env.Principals {
+		names[p.PrincipalID] = name
+	}
+	var rawReads []any
+	for _, e := range audit.Entries {
+		bySequence[fmt.Sprintf("audit_%d", e.Sequence)] = e
+		if e.Operation == "evidence.raw_read" {
+			rawReads = append(rawReads, map[string]any{"principal_name": names[e.Principal], "target": e.Target, "evidence_id": e.Subject,
+				"outcome": e.Outcome, "code": e.Code, "reason": e.Reason, "source": e.Source})
+		}
+	}
+	for i, id := range ids {
+		entry, found := bySequence[accessAudit[i]]
+		want := contract.AuditEntry{Sequence: entry.Sequence, RecordedAt: entry.RecordedAt, Principal: env.Principals["reader"].PrincipalID,
+			Operation: "evidence.raw_read", Target: "demo-web", Subject: id, Outcome: "allowed", Reason: "differential", Source: "local"}
+		if !found || entry != want {
+			t.Fatalf("exchange %d: raw access returned %s, whose committed audit entry is %+v (found %v), want %+v", i, accessAudit[i], entry, found, want)
+		}
+	}
+	// The audit trail of raw reads as a whole: who, what, outcome and reason,
+	// in order, including the refused reads.
+	tr.add(layoutEntry{name: "audit trail of raw reads", decoded: map[string]any{"entries": rawReads}})
+
 	// Identities that do not exist, and a sensor route asked about HTTP evidence.
 	record("unknown observation", reader.do("GET", "/v1/observations/ev1_"+strings.Repeat("0", 32), nil))
 	record("sensor route for an http exchange", reader.do("GET", "/v1/sensor/observations/"+ids[0], nil))
@@ -349,6 +455,30 @@ func layoutScenario(t *testing.T, opts testenv.Options, requests ...string) *lay
 	record("incident", reader.do("GET", "/v1/incidents/"+esc.IncidentID, nil))
 	record("incident lifecycle", reader.do("GET", "/v1/incidents/"+esc.IncidentID+"/lifecycle", nil))
 	record("incident revision 1", reader.do("GET", "/v1/incidents/"+esc.IncidentID+"/revisions/1", nil))
+	// The comparison means nothing unless each side really uses its layout.
+	if err := env.Store().View(func(tx *store.Tx) error {
+		for i, id := range ids {
+			native, err := tx.RecordUsesNativeGroup(id)
+			if err != nil {
+				return err
+			}
+			if native != opts.GroupedHTTP {
+				t.Fatalf("exchange %d: stored in a native group = %v, layout under test grouped = %v", i, native, opts.GroupedHTTP)
+			}
+			if native {
+				g, err := tx.EvidenceGroupFor(id)
+				if err != nil {
+					return err
+				}
+				if g == nil || g.Kind != store.GroupKindHTTP || g.Target != "demo-web" {
+					t.Fatalf("exchange %d is not in an HTTP group of its target: %+v", i, g)
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if got, _ := env.Gateway.Executor.Installed(); got != policyRevision {
 		t.Fatalf("the applied policy set changed during the scenario: %d then %d", policyRevision, got)
 	}
@@ -396,8 +526,11 @@ func writeLayoutTranscript(t *testing.T, path string, tr *layoutTranscript) {
 }
 
 func TestHTTPLayoutDifferentialScenario(t *testing.T) {
-	first := layoutScenario(t, testenv.Options{InlineCommit: true})
-	second := layoutScenario(t, testenv.Options{InlineCommit: true})
+	first := layoutScenario(t, layoutOptions(false))
+	// SENTRY_E11_GROUPED_HTTP=1 puts the prototype layout on the second side.
+	// Until the prototype is complete the default compares ordinary with
+	// ordinary, which keeps the oracle itself under test.
+	second := layoutScenario(t, layoutOptions(os.Getenv("SENTRY_E11_GROUPED_HTTP") == "1"))
 	if out := os.Getenv("SENTRY_E11_DIFFERENTIAL_OUT"); out != "" {
 		writeLayoutTranscript(t, out, first)
 		writeLayoutTranscript(t, out+".second", second)
@@ -412,10 +545,10 @@ func TestHTTPLayoutDifferentialScenario(t *testing.T) {
 // repeats in one run and not in the other changes only which handles are
 // equal to each other.
 func TestHTTPLayoutDifferentialDetectsAChangedEquality(t *testing.T) {
-	first := layoutScenario(t, testenv.Options{InlineCommit: true})
+	first := layoutScenario(t, layoutOptions(false))
 	changed := append([]string(nil), layoutRequests...)
 	changed[3] = "/api/search?q=two"
-	second := layoutScenario(t, testenv.Options{InlineCommit: true}, changed...)
+	second := layoutScenario(t, layoutOptions(false), changed...)
 	same := 0
 	for _, name := range first.names {
 		if first.entries[name] == second.entries[name] {
@@ -431,13 +564,13 @@ func TestHTTPLayoutDifferentialDetectsAChangedEquality(t *testing.T) {
 // byte, at the same length and still valid JSON, must be reported as a
 // difference in that body and nowhere be normalised away.
 func TestHTTPLayoutDifferentialDetectsAOneByteBodyChange(t *testing.T) {
-	first := layoutScenario(t, testenv.Options{InlineCommit: true})
+	first := layoutScenario(t, layoutOptions(false))
 	changed := append([]string(nil), layoutRequests...)
 	changed[2] = `POST={"k":"payload-B"} /upload`
 	if len(changed[2]) != len(layoutRequests[2]) {
 		t.Fatal("the changed body must have the same length")
 	}
-	second := layoutScenario(t, testenv.Options{InlineCommit: true}, changed...)
+	second := layoutScenario(t, layoutOptions(false), changed...)
 	const body = "exchange 2 body request_body"
 	if first.entries[body] == "" || first.entries[body] == second.entries[body] {
 		t.Fatalf("a one-byte change of the request body was not detected:\n%s\n%s", first.entries[body], second.entries[body])

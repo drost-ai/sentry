@@ -153,11 +153,71 @@ func sourceBoundsKey(i contract.EvidenceIdentity) string {
 	return i.Target + "\x00" + i.Producer + "\x00" + i.Epoch
 }
 func (t *Tx) beginSensorGroup(rec *contract.SensorRecord, id string) (*EvidenceGroup, func(), error) {
+	return t.beginEvidenceGroup(rec.Identity, rec.Kind, id, []string{bucketRecords, bucketSensorObs, bucketSensorTime, bucketSensorIndex, "custody", "custody_pending", "custody_exceptions"})
+}
+
+// DeferredHTTPLayoutIncomplete is the reason group retirement gives for
+// leaving an HTTP group untouched while the prototype layout is incomplete.
+const DeferredHTTPLayoutIncomplete = "http_layout_incomplete"
+
+// GroupKindHTTP is the group kind of ordinary HTTP exchanges admitted under
+// Options.ExperimentalGroupedHTTP. No sensor record kind has this name.
+const GroupKindHTTP = "http"
+
+// groupedHTTPRecord reports whether rec takes the grouped path: the
+// experiment is on, group retention is configured, and the record is a
+// complete single-record exchange or a capture gap. Staged transactions
+// (open, segments, final), upgrades and shared payload files keep the
+// ordinary per-record layout.
+func (t *Tx) groupedHTTPRecord(rec *contract.ProducerRecord, shared bool) bool {
+	if !t.s.groupedHTTP || t.s.groupRetention == nil || !t.s.hasGroups || shared {
+		return false
+	}
+	// Sealed-group custody of HTTP members (ordinals, member authentication,
+	// archive framing) is not implemented yet. Until it is, a catalog under
+	// sealed custody keeps HTTP on the ordinary path rather than admitting
+	// members its custody could not cover.
+	if t.s.groupRetention.CustodyMode != "" {
+		return false
+	}
+	switch rec.Kind {
+	case contract.KindCaptureGap:
+		return true
+	case contract.KindHTTPTransaction:
+		h := rec.HTTP
+		// A live-published transaction carries a stage; a single-record
+		// exchange carries none.
+		return h != nil && h.Stage == "" && len(h.Segments) == 0 && h.Upgrade == nil
+	}
+	return false
+}
+
+// groupHolds reports whether row is a legitimate member of g: same target,
+// and a sensor record of the group's kind, or for an HTTP group a producer
+// record of a kind the grouped path admits.
+func groupHolds(g *EvidenceGroup, row *recordEntry) bool {
+	if row.Target != g.Target {
+		return false
+	}
+	if g.Kind == GroupKindHTTP {
+		return row.Format == "" && (row.Kind == contract.KindHTTPTransaction || row.Kind == contract.KindCaptureGap)
+	}
+	return row.Format == contract.FormatSensorRecord && row.Kind == g.Kind
+}
+
+// beginHTTPGroup routes the rows of one grouped exchange. This increment
+// places the record, its envelope and its custody rows; the projections and
+// bodies follow (docs/e11-http-evidence-groups.md).
+func (t *Tx) beginHTTPGroup(rec *contract.ProducerRecord, id string) (*EvidenceGroup, func(), error) {
+	return t.beginEvidenceGroup(rec.Identity, GroupKindHTTP, id, []string{bucketRecords, "custody", "custody_pending", "custody_exceptions"})
+}
+
+func (t *Tx) beginEvidenceGroup(identity contract.EvidenceIdentity, kind, id string, derived []string) (*EvidenceGroup, func(), error) {
 	c := t.s.groupRetention
 	if c == nil {
 		return nil, func() {}, nil
 	}
-	key := rec.Identity.Target + "\x00" + rec.Kind
+	key := identity.Target + "\x00" + kind
 	var g *EvidenceGroup
 	if current := t.GetRaw(evidenceGroupOpen, key); len(current) > 0 {
 		var err error
@@ -171,7 +231,7 @@ func (t *Tx) beginSensorGroup(rec *contract.SensorRecord, id string) (*EvidenceG
 	}
 	now := t.s.clock()
 	if g != nil {
-		_, sourceExists := g.Sources[sourceBoundsKey(rec.Identity)]
+		_, sourceExists := g.Sources[sourceBoundsKey(identity)]
 		if g.Closed || g.SealedAt != nil {
 			return nil, nil, ErrIntegrity
 		}
@@ -200,7 +260,7 @@ func (t *Tx) beginSensorGroup(rec *contract.SensorRecord, id string) (*EvidenceG
 		if err != nil {
 			return nil, nil, err
 		}
-		g = &EvidenceGroup{ID: fmt.Sprintf("eg_%016x", seq), Target: rec.Identity.Target, Kind: rec.Kind, OpenedAt: now, Revision: 1, Sources: map[string]GroupSource{}}
+		g = &EvidenceGroup{ID: fmt.Sprintf("eg_%016x", seq), Target: identity.Target, Kind: kind, OpenedAt: now, Revision: 1, Sources: map[string]GroupSource{}}
 		if err := t.newGroupIdentity(g); err != nil {
 			return nil, nil, err
 		}
@@ -217,7 +277,7 @@ func (t *Tx) beginSensorGroup(rec *contract.SensorRecord, id string) (*EvidenceG
 			return nil, nil, err
 		}
 	}
-	restore, err := t.RouteGroup(g.DerivedID(), bucketRecords, bucketSensorObs, bucketSensorTime, bucketSensorIndex, "custody", "custody_pending", "custody_exceptions")
+	restore, err := t.RouteGroup(g.DerivedID(), derived...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -231,6 +291,9 @@ func (t *Tx) beginSensorGroup(rec *contract.SensorRecord, id string) (*EvidenceG
 	return g, func() { t.groupAdmissionID, t.groupAdmission = oldID, oldGroup; restoreRaw(); restore() }, nil
 }
 func (t *Tx) finishSensorGroup(g *EvidenceGroup, rec *contract.SensorRecord, seq uint64, envelopeBytes int) error {
+	return t.finishEvidenceGroup(g, rec.Identity, seq, envelopeBytes)
+}
+func (t *Tx) finishEvidenceGroup(g *EvidenceGroup, recIdentity contract.EvidenceIdentity, seq uint64, envelopeBytes int) error {
 	if g == nil {
 		return nil
 	}
@@ -249,15 +312,15 @@ func (t *Tx) finishSensorGroup(g *EvidenceGroup, rec *contract.SensorRecord, seq
 	if now.After(current.LastPublishedAt) {
 		current.LastPublishedAt = now
 	}
-	key := sourceBoundsKey(rec.Identity)
+	key := sourceBoundsKey(recIdentity)
 	src, ok := current.Sources[key]
 	if !ok {
-		identity := rec.Identity
+		identity := recIdentity
 		identity.Sequence = 0
-		src = GroupSource{Identity: identity, First: rec.Identity.Sequence}
+		src = GroupSource{Identity: identity, First: recIdentity.Sequence}
 	}
-	src.First = min(src.First, rec.Identity.Sequence)
-	src.Last = max(src.Last, rec.Identity.Sequence)
+	src.First = min(src.First, recIdentity.Sequence)
+	src.Last = max(src.Last, recIdentity.Sequence)
 	src.Count++
 	current.Sources[key] = src
 	return t.putEvidenceGroup(current)

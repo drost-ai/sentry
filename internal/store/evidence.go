@@ -569,6 +569,15 @@ func (t *Tx) commitRecord(b ProducerBinding, rec *contract.ProducerRecord, proje
 		if err := tx.checkJournalAdmission(0); err != nil {
 			return err
 		}
+		var group *EvidenceGroup
+		if tx.groupedHTTPRecord(rec, len(shared) > 0 && shared[0] != nil) {
+			g, restore, err := tx.beginHTTPGroup(rec, evidenceID)
+			if err != nil {
+				return err
+			}
+			defer restore()
+			group = g
+		}
 		referenced := map[string]bool{}
 		var blobs []committedBlob
 		for _, ref := range rec.Blobs {
@@ -657,6 +666,9 @@ func (t *Tx) commitRecord(b ProducerBinding, rec *contract.ProducerRecord, proje
 			ObservedAt: rec.ObservedAt, CompletedAt: rec.CompletedAt, SealedAt: rec.SealedAt, LocalDurableAt: now,
 			DigestMAC: digestMAC, Blobs: blobs, JournalSeq: event.Sequence,
 		}
+		if group != nil {
+			entry.Group = group.ID
+		}
 		if len(shared) > 0 && shared[0] != nil {
 			if err := tx.putSharedRecord(entry, shared[0]); err != nil {
 				return err
@@ -692,6 +704,9 @@ func (t *Tx) commitRecord(b ProducerBinding, rec *contract.ProducerRecord, proje
 		epoch.CommittedCount++
 		epoch.LastCommitAt = &now
 		if err := tx.Put(bucketEpochs, epochKey(b, rec.Identity.Epoch), epoch); err != nil {
+			return err
+		}
+		if err := tx.finishEvidenceGroup(group, rec.Identity, event.Sequence, len(envelope)); err != nil {
 			return err
 		}
 		if s.faults != nil && s.faults.BeforeRecordCommit != nil {

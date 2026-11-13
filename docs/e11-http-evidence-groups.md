@@ -264,6 +264,56 @@ gate permits further qualification. It does not establish release readiness:
 the protection envelope and the custody-history byte bound remain separate
 release blockers.
 
+## Prototype state and safeguards
+
+Default off (`experimental_grouped_http`). Implemented so far: a qualifying
+exchange (single-record transaction or capture gap; not a staged
+transaction, an upgrade or a shared payload file) has its record, envelope
+and custody rows in an HTTP group of its target. Its projections, bodies,
+transaction row and handles are still ordinary rows.
+
+Safeguards that must hold until the lifecycle is complete:
+
+- **Retirement fence.** Group retirement leaves every HTTP group untouched
+  (`http_layout_incomplete`). The fence is keyed on the stored group's kind,
+  so it holds after a reopen with admission off, and the per-record planner
+  already skips grouped records. `TestIncompleteGroupedHTTPLayoutIsNeverRetired`
+  drives a sealed, overdue HTTP group through every maintenance path with
+  admission on and after reopening with it off, while ordinary records keep
+  expiring. The fence is removed only together with implemented HTTP
+  retirement and exception copy.
+- **Sealed custody.** A catalog under sealed-group custody keeps HTTP on the
+  ordinary path, because member ordinals, member authentication and archive
+  framing for HTTP members do not exist yet. The reference runtime uses
+  sealed custody. Once that is implemented, every reference comparison must
+  assert that HTTP exchanges really took the grouped path under sealed
+  custody; a run that measured the ordinary fallback proves nothing.
+
+Implementation checklist, not yet done:
+
+- On-disk compatibility fence: a store schema step so a binary that does not
+  know HTTP groups cannot open a catalog that holds them, and a defined
+  answer for restore, backup and offline migration of such a catalog.
+- Projections, bodies, transaction rows and handles into the group; readers;
+  group retirement and collection; sealed custody of HTTP members; protected
+  exception copies; handle adoption.
+- The differential scenarios for expiry, holds, preservation, restart and
+  actions that outlive their group.
+
+Open qualification record:
+
+- One run of the differential tests on PostgreSQL with the grouped layout
+  failed and its output was not kept; 20 following runs passed. Two later
+  failures under full-suite load (one ordinary against ordinary on bbolt, one
+  ordinary against grouped on bbolt) were captured and explained: the custody
+  status field `pending_seconds` is omitted while zero and appears once a
+  read happens a second or more after queueing, so a slow run showed it on
+  one side only. It is a measurement of the run and is now left out of the
+  comparison by an explicit rule. That is a plausible cause of the first
+  failure too, but the first failure left no evidence, so it stays recorded
+  as unexplained. Failed runs keep both sides' transcripts, configuration
+  and service logs (`SENTRY_E11_DIFFERENTIAL_FAILURES`).
+
 ## Gates
 
 - A differential suite: every public read and event for the same input must

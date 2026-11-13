@@ -159,6 +159,16 @@ func (t *Tx) doRetireEvidenceGroup(id string, rawPeriod, derivedPeriod int64, au
 	if err != nil || g == nil {
 		return out, err
 	}
+	// An HTTP group's lifecycle is incomplete (docs/e11-http-evidence-groups.md):
+	// its projections, bodies and protected-exception copies are not carried by
+	// group retirement yet, so retiring it would strand or lose them. The
+	// fence is on the stored group's kind, not on the admission switch: a
+	// catalog reopened with admission off still holds these groups. Remove it
+	// only together with the implemented HTTP retirement and exception copy.
+	if g.Kind == GroupKindHTTP {
+		out.Deferred = DeferredHTTPLayoutIncomplete
+		return out, nil
+	}
 	// Structural custody uses authenticated exact coverage rather than the
 	// legacy per-record pending-row counter.
 	if g.SealedCustody() {
@@ -384,7 +394,7 @@ func (t *Tx) groupRawExpiry(key string, row *recordEntry) error {
 	if row.Group == "" {
 		return nil
 	}
-	if row.EvidenceID != key || row.Identity.EvidenceID() != key || row.Format != contract.FormatSensorRecord || t.groupLocation(bucketRecords, key) != row.Group+"_d" {
+	if row.EvidenceID != key || row.Identity.EvidenceID() != key || t.groupLocation(bucketRecords, key) != row.Group+"_d" {
 		return fmt.Errorf("%w: grouped record identity/placement mismatch", ErrIntegrity)
 	}
 	g, err := t.EvidenceGroup(row.Group)
@@ -394,7 +404,7 @@ func (t *Tx) groupRawExpiry(key string, row *recordEntry) error {
 	if g == nil {
 		return fmt.Errorf("%w: missing evidence group", ErrIntegrity)
 	}
-	if row.Target != g.Target || row.Kind != g.Kind {
+	if !groupHolds(g, row) {
 		return fmt.Errorf("%w: grouped record scope mismatch", ErrIntegrity)
 	}
 	if g.RawRetiredAt != nil {
