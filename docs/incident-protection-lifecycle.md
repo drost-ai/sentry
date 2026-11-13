@@ -103,16 +103,20 @@ Configuration and upgrade:
 POST /v1/incidents/{incident_id}/close
 roles: custodian, defender        (the hold-administration role family)
 capability: incident.close        (new; target-scoped)
-request:  { "reason": string, required, 1..256 characters }
+request:  { "reason": string, required, 1..256 characters,
+            "revision": integer, required,
+            "envelope_revision": integer, required }
 response: 200, the incident's current revision as getIncident returns it,
           with its lifecycle state
-errors:   schema_violation, not_found, forbidden (capability or target scope)
+errors:   schema_violation, not_found, forbidden (capability or target scope),
+          conflict (the incident's current revisions differ from the request's)
 ```
 
-- **Authority.** `incident.close` is its own capability. Holding
-  `evidence.hold` does not imply it. A custodian has it for the targets they
-  administer. A defender, including an agent, may close only under a standing
-  grant that names `incident.close` for that target. Authority is checked in
+- **Authority.** `incident.close` is its own capability, granted per target
+  to custodian and defender principals through explicit grants. Holding
+  `evidence.hold` does not imply it. An agent may close only under a standing
+  grant that names `incident.close` for that target. Administrator behaviour
+  is unchanged. Authority is checked in
   the closing transaction, like every other current-authority check.
 - **Effect, in one transaction.** Marks the incident closed with time,
   principal and reason; ends only this incident's claims on its cited
@@ -126,8 +130,24 @@ errors:   schema_violation, not_found, forbidden (capability or target scope)
   released with it. A finding committed after the close finds no source
   association and opens a new incident. A closed incident never gains
   evidence and is never reopened.
-- **Idempotency.** Closing a closed incident returns its current state and
-  changes nothing: no second audit entry, no second event.
+- **Precondition.** The request names the material and envelope revisions the
+  caller read. If either differs from the incident's current ones, the close
+  is refused with `conflict` and the current revisions, so nobody closes an
+  incident without having seen evidence that arrived meanwhile.
+- **Idempotency.** A repeat of a close that already committed (same incident,
+  from a principal still authorised) returns the original outcome and changes
+  nothing: no second audit entry, no second event. The precondition is judged
+  against the revisions at which the incident was closed, so a retry of the
+  committed request succeeds while a close with other revisions is refused.
+- **Re-authorisation.** Every request, retries included, is authorised against
+  the principal's current grant and target scope in its own transaction.
+- **Source association.** Removed only if it still names this incident. A
+  close of an incident whose source has since started another must not
+  detach the newer one.
+- **Prepared detector work.** A detector evaluation prepared before the close
+  and committed after it follows the same ordering: it finds no source
+  association for the closed incident, never adds to it, and opens a new
+  incident.
 - **What close does not do.** It does not suppress detection for the source,
   and it does not end, weaken or revalidate any action, hold, assessment or
   preservation job. Controls that cite the incident's evidence keep their own
