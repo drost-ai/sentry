@@ -158,6 +158,54 @@ cost by ID and by time over many live groups, handle resolution, exception
 copy of HTTP rows, and the differential behaviour suite. These need a
 prototype of the routing.
 
+## Cost oracle, part two (measured)
+
+**Admission write path** (`TestHTTPShapedAdmissionWritePathOracle`, PostgreSQL,
+development Mac, empty catalog). The same HTTP-shaped row set (fourteen
+derived rows, an envelope, two 4096-byte bodies; random values) written to
+the ordinary relation and to a native group, two runs each:
+
+| Exchanges a commit | Ordinary, writer µs an exchange | Grouped | Difference |
+| --- | --- | --- | --- |
+| 2 | 2,601 / 2,641 | 2,821 / 2,896 | +220 to +255 |
+| 16 | 480 / 474 | 524 / 542 | +44 to +68 |
+| 64 | 223 / 221 | 306 / 273 | +52 to +83 |
+
+Grouped admission is not cheaper: it adds two statements a commit. The
+reference runs commit about 1.6 exchanges a group commit, together with
+sensor records that already pay for their group statements. Taking the worst
+row for all 180,000 exchanges of a 30-minute window gives about 45 s of added
+writer time. An empty catalog also flatters the ordinary relation, which in
+the aged runs is tens of gigabytes; this was not measured.
+
+**The reference host, aged, 1,800 s windows** (runs
+`e10-aged-replication-4135e80-a` and `e10-aged-pgconfig-4135e80v2-a`, writer
+held 1,774 and 1,773 s):
+
+| Writer time held | Run D | Run E (tuned PostgreSQL) |
+| --- | --- | --- |
+| Retention selection (per-record, HTTP) | 263 s | 292 s |
+| Deletion metadata lifecycle | 162 s | 148 s |
+| Intent dispatch (HTTP and grouped together) | 242 s | 238 s |
+| Archive custody | 134 s | 135 s |
+| Group commits (all admission) | 904 s | 892 s |
+
+PostgreSQL tuning (2 GB shared buffers, 16 GB WAL, lz4 full-page images)
+removed a fifth of the WAL and two thirds of index reads and left writer time
+unchanged. Sealed-custody debt still grew (+50 members/s against +81).
+
+**Net.** Selection and deletion metadata alone are 425 to 440 s, 24% of the
+writer, before any share of intent dispatch. Group retirement replaces them
+with a fixed cost per group (about a quarter of a second, six groups a
+window). Against at most about 45 s of added admission cost the net is at
+least 380 s, 21% of the writer, above the 15% gate.
+
+Still unmeasured, and able to reduce that figure: reads by time and by ID
+over many live HTTP groups, uniqueness checks at admission, exception copies
+when many exchanges of one group are held, and handle resolution. They are
+bounded by design (key filters, scoped reads) but only the prototype can
+measure them. The gate is re-evaluated on the prototype before enablement.
+
 ## Gates
 
 - A differential suite: every public read and event for the same input must
