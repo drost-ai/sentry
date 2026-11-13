@@ -2,12 +2,17 @@ package retention_test
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/drost-ai/sentry/internal/catalog"
 	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/migrate"
 	"github.com/drost-ai/sentry/internal/store"
 	"github.com/drost-ai/sentry/internal/work"
 )
@@ -322,5 +327,55 @@ func TestRecordWithAnEarlierStagedBodyStaysOrdinary(t *testing.T) {
 		if err != nil || string(got) != want {
 			t.Fatalf("body of %s: %q %v", id, got, err)
 		}
+	}
+}
+
+// Backup does not understand HTTP groups (it reads HTTP rows and blob
+// digests from their ordinary locations only), so on a catalog marked as one
+// that may hold them it must refuse, not write an incomplete copy that looks
+// complete. The refusal follows the durable marker: it holds with admission
+// off, and it leaves nothing behind. An unmarked catalog is unaffected.
+func TestBackupIsRefusedOnACatalogThatMayHoldHTTPGroups(t *testing.T) {
+	e := newEnv(t)
+	e.journal = store.JournalLimits{RetainSeconds: 600}
+	e.reopen()
+	cfg := store.GroupRetention{BucketSeconds: 10, RawSeconds: 60, DerivedSeconds: 60, JournalSeconds: 600, HistorySeconds: 600, Slots: 64, MaxRecords: 1000, MaxSources: 8, MaxProtectedRecords: 32, MaxProtectedBytes: 16 << 20}
+	if err := e.st.ConfigureEvidenceGroups(cfg); err != nil {
+		t.Fatal(err)
+	}
+	e.commitComposed("/api/items/before", []byte("ordinary body"))
+	backup := func(name string) error {
+		dir := filepath.Join(t.TempDir(), name)
+		_, err := migrate.Backup(ctx, migrate.SnapshotSource{Store: e.st}, dir)
+		if err != nil {
+			if entries, statErr := os.ReadDir(dir); statErr == nil && len(entries) > 0 {
+				t.Fatalf("a refused backup left %d entries behind", len(entries))
+			}
+		}
+		return err
+	}
+	if err := backup("unmarked"); err != nil {
+		t.Fatal("backup of a catalog that never enabled the prototype:", err)
+	}
+	e.groupedHTTP = true
+	e.reopen()
+	// Marked at open, before any HTTP group exists.
+	if err := backup("marked-empty"); !errors.Is(err, store.ErrHTTPGroupsUnsupported) {
+		t.Fatal("backup of a marked catalog without groups:", err)
+	}
+	e.commitComposed("/api/items/grouped", []byte("grouped body"))
+	if err := backup("marked"); !errors.Is(err, store.ErrHTTPGroupsUnsupported) {
+		t.Fatal("backup of a catalog holding an HTTP group:", err)
+	}
+	e.groupedHTTP = false
+	e.reopen()
+	if err := backup("admission-off"); !errors.Is(err, store.ErrHTTPGroupsUnsupported) {
+		t.Fatal("backup after reopening with admission off:", err)
+	}
+	if err := e.st.Snapshot(ctx, func(*store.Tx, catalog.Tx, []string) error {
+		t.Fatal("a snapshot of a marked catalog reached its reader")
+		return nil
+	}); !errors.Is(err, store.ErrHTTPGroupsUnsupported) {
+		t.Fatal("snapshot after reopening with admission off:", err)
 	}
 }

@@ -324,17 +324,25 @@ Safeguards that must hold until the lifecycle is complete:
   every member. The fence comes off only after HTTP retirement, exception
   copies and preservation of feature handles pass their lifecycle tests.
 
+- **Recovery paths refuse.** Snapshot and backup, restore inspection and
+  offline migration (plan and apply) do not understand HTTP groups: they
+  read HTTP rows and blob digests from their ordinary locations only. On a
+  catalog durably marked as one that may hold HTTP groups they are refused
+  with an explicit error, whether or not admission is still on, so none can
+  report success for an incomplete copy. A marked catalog therefore has no
+  backup, restore or migration path at all. That is acceptable only for
+  disposable prototype catalogs: recovery support must be implemented and
+  qualified before any production enablement.
+
 Implementation checklist, not yet done:
 
-- Restore, backup and offline migration of a catalog that holds HTTP groups:
-  a defined answer for each, with tests. (The schema step below stops older
-  binaries; it does not by itself make these paths correct.)
 - Handles into the group and handle adoption; group retirement and
   collection (raw: envelopes and bodies; derived: everything else, with its
   settlement coverage); sealed custody of HTTP members; protected exception
   copies.
-- Backup and snapshot read blob digests from the meta namespace only; with
-  the restore and migration decisions above.
+- Recovery support for catalogs holding HTTP groups (snapshot, backup,
+  restore, offline migration), replacing today's refusal: design, then
+  qualification, before production enablement.
 - The differential scenarios for expiry, holds, preservation, restart and
   actions that outlive their group.
 

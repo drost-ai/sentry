@@ -37,6 +37,9 @@ func (s *Store) Snapshot(ctx context.Context, fn func(tx *Tx, raw catalog.Tx, bu
 		return opErr
 	}
 	defer finish()
+	if s.httpGroups {
+		return ErrHTTPGroupsUnsupported
+	}
 	if s.scopedNative {
 		release, err := s.nativeReaders.snapshot(ctx)
 		if err != nil {
