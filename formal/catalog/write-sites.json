@@ -1445,7 +1445,7 @@
     {
       "file": "internal/store/evidence.go",
       "function": "*Store.RegisterEpoch",
-      "line": 126,
+      "line": 129,
       "receiver": "s",
       "method": "UpdateLane",
       "domain": "ingest_identity_and_replay",
@@ -1454,7 +1454,7 @@
     {
       "file": "internal/store/evidence.go",
       "function": "*Store.StageBlob",
-      "line": 269,
+      "line": 272,
       "receiver": "s",
       "method": "UpdateGroupedLane",
       "domain": "ingest_identity_and_replay",
@@ -1463,7 +1463,7 @@
     {
       "file": "internal/store/evidence.go",
       "function": "*Store.commitRecords",
-      "line": 435,
+      "line": 438,
       "receiver": "s",
       "method": "UpdateGroupedLane",
       "domain": "ingest_identity_and_replay",
@@ -1499,7 +1499,7 @@
     {
       "file": "internal/store/group_catalog.go",
       "function": "*Store.EnableGroupedCatalog",
-      "line": 78,
+      "line": 88,
       "receiver": "s",
       "method": "Update",
       "domain": "exclusive_group_configuration",
@@ -1508,7 +1508,7 @@
     {
       "file": "internal/store/group_catalog.go",
       "function": "*Store.physicalGroupDrop",
-      "line": 598,
+      "line": 633,
       "receiver": "s.db",
       "method": "Update",
       "domain": "native_group_physical_dispatch",
