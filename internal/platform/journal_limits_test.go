@@ -38,3 +38,29 @@ func TestJournalHealthDoesNotInventConsumerLag(t *testing.T) {
 		t.Fatalf("real consumer lag hidden: %+v", h)
 	}
 }
+
+// A grouped journal's oldest event normally outlives the age limit by up to
+// one group span. Health follows the group's own due time instead.
+func TestJournalHealthJudgesGroupedHistoryByItsGroup(t *testing.T) {
+	now := time.Now()
+	old := now.Add(-150 * time.Second) // 90 s past a 60 s limit
+	due := now.Add(20 * time.Second)
+	js := store.JournalState{Head: 100, Floor: 10, AccountingEnabled: true, AccountingComplete: true, RetainSeconds: 60, OldestRetainedAt: &old, GroupedAgeDueAt: &due, GroupedAgeLimitSeconds: 60}
+	if h := journalHealth(js, now); h.Status != "ok" || !strings.Contains(h.Detail, "retires by whole group 60s after the group seals") {
+		t.Fatalf("normal group overrun reported as a breach: %+v", h)
+	}
+	due = now.Add(-journalGroupOverdueAfter + time.Second)
+	if h := journalHealth(js, now); h.Status != "ok" {
+		t.Fatalf("a group due moments ago flapped the status: %+v", h)
+	}
+	due = now.Add(-journalGroupOverdueAfter - time.Second)
+	if h := journalHealth(js, now); h.Status != "degraded" || !strings.Contains(h.Detail, "history exceeds limits") {
+		t.Fatalf("an overdue group must be reported: %+v", h)
+	}
+	// The byte limit is judged as before.
+	due = now.Add(time.Hour)
+	js.RetainBytes, js.ValueBytes = 1000, 1001
+	if h := journalHealth(js, now); h.Status != "degraded" {
+		t.Fatalf("byte overrun hidden: %+v", h)
+	}
+}

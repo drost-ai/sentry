@@ -250,6 +250,48 @@ func (t *Tx) maintainGroupedJournal(limit int) error {
 	}
 	return t.err
 }
+
+// groupedJournalAgeDue reports when the journal group holding the oldest
+// retained event becomes due for retirement by age, using exactly the rule
+// maintainGroupedJournal applies. It is nil when the oldest retained event is
+// not in a journal group (ungrouped catalog, or history from before grouping).
+func (t *Tx) groupedJournalAgeDue(floor uint64) (*time.Time, int64, error) {
+	cfg := t.s.groupRetention
+	if cfg == nil {
+		return nil, 0, nil
+	}
+	boundary := t.GetRaw(bucketMeta, journalGroupBoundary)
+	if len(boundary) != 8 || floor < binary.BigEndian.Uint64(boundary) {
+		return nil, 0, t.err
+	}
+	var oldest *JournalGroup
+	if err := t.ForEach(journalGroups, "", "", func(id string, raw []byte) error {
+		var g JournalGroup
+		if err := json.Unmarshal(raw, &g); err != nil {
+			return err
+		}
+		if g.ID != id {
+			return ErrIntegrity
+		}
+		if g.Retired {
+			return nil
+		}
+		oldest = &g
+		return ErrStop
+	}); err != nil {
+		return nil, 0, err
+	}
+	if oldest == nil || oldest.First != floor+1 {
+		return nil, 0, nil
+	}
+	limit := max(cfg.JournalSeconds, t.s.journal.RetainSeconds)
+	from := oldest.OpenedAt.Add(time.Duration(cfg.BucketSeconds) * time.Second)
+	if oldest.SealedAt != nil {
+		from = *oldest.SealedAt
+	}
+	due := from.Add(time.Duration(limit) * time.Second)
+	return &due, limit, nil
+}
 func (t *Tx) JournalGroupsForCollection(limit int) ([]string, error) {
 	if limit < 1 || limit > 256 {
 		return nil, ErrIntegrity

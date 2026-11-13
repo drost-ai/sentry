@@ -367,6 +367,12 @@ func readDigest(path string) (string, error) {
 // consumer skipped journal events; the gap stays listed after that.
 const gapDegradedFor = 24 * time.Hour
 
+// journalGroupOverdueAfter is how long a journal group may stay past its
+// retirement due time before health calls the history over its age limit.
+// Retirement runs every 100 ms; this only keeps a group that is being retired
+// in the next few passes from flapping the status.
+const journalGroupOverdueAfter = 30 * time.Second
+
 // journalHealth reports the journal's extent, the pruning held back past
 // its count horizon and each protected consumer's position and last gap.
 func journalHealth(js store.JournalState, now time.Time) contract.ComponentHealth {
@@ -382,7 +388,16 @@ func journalHealth(js store.JournalState, now time.Time) contract.ComponentHealt
 			h.Status = "degraded"
 			detail += "; accounting migration in progress"
 		}
-		if js.AccountingComplete && ((js.RetainBytes > 0 && js.ValueBytes > uint64(js.RetainBytes)) || (js.RetainSeconds > 0 && js.OldestRetainedAt != nil && js.OldestRetainedAt.Before(now.Add(-time.Duration(js.RetainSeconds)*time.Second)))) {
+		overAge := js.RetainSeconds > 0 && js.OldestRetainedAt != nil && js.OldestRetainedAt.Before(now.Add(-time.Duration(js.RetainSeconds)*time.Second))
+		if js.GroupedAgeDueAt != nil {
+			// Grouped history is retired a whole journal group at a time, so
+			// its oldest event normally outlives the age limit by up to the
+			// group's span. It exceeds the limit only when the group itself
+			// stays past its due time.
+			overAge = now.After(js.GroupedAgeDueAt.Add(journalGroupOverdueAfter))
+			detail += fmt.Sprintf("; grouped history retires by whole group %ds after the group seals", js.GroupedAgeLimitSeconds)
+		}
+		if js.AccountingComplete && ((js.RetainBytes > 0 && js.ValueBytes > uint64(js.RetainBytes)) || overAge) {
 			h.Status = "degraded"
 			detail += "; history exceeds limits; inspect maintenance capacity and consumer lag"
 		}

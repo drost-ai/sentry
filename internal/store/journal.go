@@ -141,9 +141,16 @@ type JournalState struct {
 	AdmissionPaused                                                                    bool
 	ProtectedOverage                                                                   uint64
 	OldestRetainedAt                                                                   *time.Time
-	LagDegradedAfter, GapAlertFor                                                      time.Duration
-	Head, Floor, Retention, HeldBack                                                   uint64
-	Consumers                                                                          []ConsumerState
+	// GroupedAgeDueAt is set when the oldest retained events are in a journal
+	// group: such events are retired with their whole group, one age limit
+	// after the group was sealed (or, if it has not sealed yet, after its
+	// bucket ends). The oldest event of a healthy grouped journal is therefore
+	// older than the age limit by up to the group's span.
+	GroupedAgeDueAt                  *time.Time
+	GroupedAgeLimitSeconds           int64
+	LagDegradedAfter, GapAlertFor    time.Duration
+	Head, Floor, Retention, HeldBack uint64
+	Consumers                        []ConsumerState
 }
 
 // ConsumerState is one protected consumer's checkpoint and last gap.
@@ -212,6 +219,11 @@ func (s *Store) JournalState() (JournalState, error) {
 				return err
 			}
 			js.OldestRetainedAt = &at
+		}
+		if due, limit, err := tx.groupedJournalAgeDue(js.Floor); err != nil {
+			return err
+		} else if due != nil && js.Head > js.Floor {
+			js.GroupedAgeDueAt, js.GroupedAgeLimitSeconds = due, limit
 		}
 		for _, name := range s.protected {
 			gap, err := tx.LastConsumerGap(name)
