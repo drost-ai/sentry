@@ -950,7 +950,7 @@
     {
       "file": "internal/migrate/migrate.go",
       "function": "copyCatalog",
-      "line": 177,
+      "line": 185,
       "receiver": "dst",
       "method": "Update",
       "domain": "exclusive_lifecycle",
@@ -1499,7 +1499,7 @@
     {
       "file": "internal/store/group_catalog.go",
       "function": "*Store.EnableGroupedCatalog",
-      "line": 88,
+      "line": 104,
       "receiver": "s",
       "method": "Update",
       "domain": "exclusive_group_configuration",
@@ -1508,7 +1508,7 @@
     {
       "file": "internal/store/group_catalog.go",
       "function": "*Store.physicalGroupDrop",
-      "line": 633,
+      "line": 649,
       "receiver": "s.db",
       "method": "Update",
       "domain": "native_group_physical_dispatch",
