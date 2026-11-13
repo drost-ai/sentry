@@ -36,6 +36,7 @@ type Tx struct {
 	groupAdmissionID, groupAdmission string
 	// httpScanIDs caches httpGroupScanIDs for this transaction.
 	httpScanIDs      []string
+	httpScanRawIDs   []string
 	httpScanIDsKnown bool
 	groupRoutes      map[string]string
 	groupLocations   map[string]map[string]string

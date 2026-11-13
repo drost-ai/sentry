@@ -519,6 +519,7 @@ func layoutScenario(t *testing.T, opts testenv.Options, requests ...string) *lay
 	record("incident lifecycle", reader.do("GET", "/v1/incidents/"+esc.IncidentID+"/lifecycle", nil))
 	record("incident revision 1", reader.do("GET", "/v1/incidents/"+esc.IncidentID+"/revisions/1", nil))
 	// The comparison means nothing unless each side really uses its layout.
+	bodyParts := 0
 	if err := env.Store().View(func(tx *store.Tx) error {
 		for i, id := range ids {
 			native, err := tx.RecordUsesNativeGroup(id)
@@ -551,6 +552,16 @@ func layoutScenario(t *testing.T, opts testenv.Options, requests ...string) *lay
 						t.Fatalf("exchange %d: its transaction row is in %q, not in its group %s (%v)", i, where, g.DerivedID(), err)
 					}
 				}
+				blobs, err := tx.BlobRowGroups(id)
+				if err != nil {
+					return err
+				}
+				for part, where := range blobs {
+					if where != [3]string{g.DerivedID(), g.RawID(), g.DerivedID()} {
+						t.Fatalf("exchange %d: blob rows of %s (metadata, bytes, digest) are in %q, want the group's derived, raw and derived slots", i, part, where)
+					}
+				}
+				bodyParts += len(blobs)
 				if where, err := tx.RowNativeGroup("record_envelopes", id); err != nil || where != g.RawID() {
 					t.Fatalf("exchange %d: its envelope is in %q, not in %s (%v)", i, where, g.RawID(), err)
 				}
@@ -559,6 +570,9 @@ func layoutScenario(t *testing.T, opts testenv.Options, requests ...string) *lay
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+	if opts.GroupedHTTP && bodyParts < 7 {
+		t.Fatalf("fixture: only %d body parts were checked in their groups", bodyParts)
 	}
 	if got, _ := env.Gateway.Executor.Installed(); got != policyRevision {
 		t.Fatalf("the applied policy set changed during the scenario: %d then %d", policyRevision, got)

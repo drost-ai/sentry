@@ -209,10 +209,10 @@ func groupHolds(g *EvidenceGroup, row *recordEntry) bool {
 // places the record, its envelope and its custody rows; the projections and
 // bodies follow (docs/e11-http-evidence-groups.md).
 func (t *Tx) beginHTTPGroup(rec *contract.ProducerRecord, id string) (*EvidenceGroup, func(), error) {
-	return t.beginEvidenceGroup(rec.Identity, GroupKindHTTP, id, []string{bucketRecords, bucketObservations, bucketObsTime, bucketRequestFeatures, bucketTransactions, "custody", "custody_pending", "custody_exceptions"})
+	return t.beginEvidenceGroup(rec.Identity, GroupKindHTTP, id, []string{bucketRecords, bucketObservations, bucketObsTime, bucketRequestFeatures, bucketTransactions, bucketBlobs, bucketBlobDigests, "custody", "custody_pending", "custody_exceptions"}, bucketBodies)
 }
 
-func (t *Tx) beginEvidenceGroup(identity contract.EvidenceIdentity, kind, id string, derived []string) (*EvidenceGroup, func(), error) {
+func (t *Tx) beginEvidenceGroup(identity contract.EvidenceIdentity, kind, id string, derived []string, raw ...string) (*EvidenceGroup, func(), error) {
 	c := t.s.groupRetention
 	if c == nil {
 		return nil, func() {}, nil
@@ -281,7 +281,7 @@ func (t *Tx) beginEvidenceGroup(identity contract.EvidenceIdentity, kind, id str
 	if err != nil {
 		return nil, nil, err
 	}
-	restoreRaw, err := t.RouteGroup(g.RawID(), bucketEnvelopes)
+	restoreRaw, err := t.RouteGroup(g.RawID(), append([]string{bucketEnvelopes}, raw...)...)
 	if err != nil {
 		restore()
 		return nil, nil, err

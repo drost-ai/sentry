@@ -407,6 +407,18 @@ func (t *Tx) groupRawExpiry(key string, row *recordEntry) error {
 	if !groupHolds(g, row) {
 		return fmt.Errorf("%w: grouped record scope mismatch", ErrIntegrity)
 	}
+	if row.GroupBlobs {
+		// The record says its blob rows were admitted with it. They are
+		// keyed by blob ID, so this is what places them.
+		if g.Kind != GroupKindHTTP {
+			return fmt.Errorf("%w: blob rows claimed in a group that cannot hold them", ErrIntegrity)
+		}
+		for _, cb := range row.Blobs {
+			t.rememberGroup(bucketBlobs, cb.BlobID, g.DerivedID())
+			t.rememberGroup(bucketBlobDigests, cb.BlobID, g.DerivedID())
+			t.rememberGroup(bucketBodies, cb.BlobID, g.RawID())
+		}
+	}
 	if g.RawRetiredAt != nil {
 		row.ExpiredAt = g.RawRetiredAt
 		row.ExpiryReason = "group raw period ended"

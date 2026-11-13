@@ -95,7 +95,10 @@ Proposal:
 - A grouped exchange writes its handle rows (the same sealed bytes, bound to
   the handle and not to a location) and its `feature/` owner row into its own
   group. No reference count is kept for them: they go when the group goes. A
-  handle seen in several groups is stored once in each.
+  handle seen in several groups is stored once in each. The catalog treats
+  one key present in two groups as an integrity error, and that invariant
+  stays: a group-local handle row is keyed by the handle and its group, and
+  found by the handle prefix over the HTTP groups.
 - The ordinary dictionary remains, unchanged, for ordinary records and for
   every durable owner. `SetHandleOwner` for a non-feature owner (an action)
   finds each handle in the ordinary dictionary or, failing that, in a live
@@ -267,10 +270,29 @@ release blockers.
 ## Prototype state and safeguards
 
 Default off (`experimental_grouped_http`). Implemented so far: a qualifying
-exchange (single-record transaction or capture gap; not a staged
-transaction, an upgrade or a shared payload file) has its record, envelope
-and custody rows in an HTTP group of its target. Its projections, bodies,
-transaction row and handles are still ordinary rows.
+exchange has, in an HTTP group of its target, its record, envelope, custody
+rows, observation and time index, request features, transaction row, blob
+metadata, catalog-stored body bytes (raw slot) and blob digests. Its match
+handles and their ownership rows are still ordinary, counted rows.
+
+An exchange qualifies when all of these hold; otherwise the whole record
+keeps the ordinary layout:
+
+- a single-record transaction or a capture gap (no stage, segments or
+  upgrade), not a shared payload file;
+- its request ID has no transaction row yet (an open stage published
+  earlier keeps that transaction ordinary);
+- every body was staged as catalog bytes in the record's own commit
+  transaction (the inline composition). A body staged earlier, or held as a
+  file, already has ordinary rows;
+- the catalog is not under sealed-group custody (see below).
+
+Reads never search every group: rows keyed by evidence ID are placed by the
+exact lookup of their record; blob rows by the record that names them (the
+record says its blob rows were admitted with it); a transaction by one
+lookup over the HTTP groups; scans visit HTTP groups only. The HTTP
+namespaces are grouped only in a catalog durably marked as one that may
+hold HTTP groups (set at the first open with admission on, never cleared).
 
 Safeguards that must hold until the lifecycle is complete:
 
@@ -307,14 +329,24 @@ Implementation checklist, not yet done:
 - Restore, backup and offline migration of a catalog that holds HTTP groups:
   a defined answer for each, with tests. (The schema step below stops older
   binaries; it does not by itself make these paths correct.)
-- Projections, bodies, transaction rows and handles into the group; readers;
-  group retirement and collection; sealed custody of HTTP members; protected
-  exception copies; handle adoption.
+- Handles into the group and handle adoption; group retirement and
+  collection (raw: envelopes and bodies; derived: everything else, with its
+  settlement coverage); sealed custody of HTTP members; protected exception
+  copies.
+- Backup and snapshot read blob digests from the meta namespace only; with
+  the restore and migration decisions above.
 - The differential scenarios for expiry, holds, preservation, restart and
   actions that outlive their group.
 
 Open qualification record:
 
+- `TestPublicReadPathEndToEnd`, an existing test of the ordinary layout with
+  no group retention configured, failed once in a suite run on the default
+  catalog. Its message was not kept. It did not recur in 12 isolated runs or
+  three complete package runs. Unexplained; not attributed to the prototype
+  and not excluded
+  (`qualification/e11-runs/prototype-features-transactions-20261113`).
+  Suite runs keep complete output from here on.
 - One run of the differential tests on PostgreSQL with the grouped layout
   failed and its output was not kept; 20 following runs passed. Two later
   failures under full-suite load (one ordinary against ordinary on bbolt, one

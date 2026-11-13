@@ -34,7 +34,7 @@ func TestObservationQueriesAcrossOrdinaryAndGroupedExchanges(t *testing.T) {
 		t.Helper()
 		for range n {
 			at := e.now()
-			id := e.commitInline(fmt.Sprintf("/api/items/%d", len(all)), []byte(fmt.Sprintf("body %d", len(all))))
+			id := e.commitComposed(fmt.Sprintf("/api/items/%d", len(all)), []byte(fmt.Sprintf("body %d", len(all))))
 			all = append(all, admitted{id: id, at: at, grouped: e.groupedHTTP})
 			e.advance(step)
 		}

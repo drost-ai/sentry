@@ -25,7 +25,17 @@ var groupedDomains = map[string]bool{
 // domains only in a catalog marked as one that may hold HTTP groups, so a
 // catalog that never enabled the prototype keeps its read paths and their
 // cost exactly.
-var httpGroupedDomains = map[string]bool{bucketObservations: true, bucketObsTime: true, bucketRequestFeatures: true, bucketTransactions: true}
+var httpGroupedDomains = map[string]bool{bucketObservations: true, bucketObsTime: true, bucketRequestFeatures: true, bucketTransactions: true,
+	bucketBlobs: true, bucketBodies: true, bucketBlobDigests: true}
+
+// bucketBlobDigests holds, for a grouped exchange, what the ordinary layout
+// keeps in the catalog's meta namespace under "blobsha/<blob id>": the keyed
+// digest of a committed blob. The meta namespace cannot be grouped.
+const bucketBlobDigests = "blob_digests"
+
+// httpRawSide are the HTTP namespaces kept in a group's raw slot, retired
+// with the raw period: the body bytes.
+var httpRawSide = map[string]bool{bucketBodies: true}
 
 // bucketRequestFeatures is the features package's projection, keyed by
 // evidence ID (internal/features).
@@ -236,6 +246,31 @@ func (t *Tx) RowNativeGroup(bucket, key string) (string, error) {
 		return "", t.err
 	}
 	return t.groupLocation(bucket, key), t.err
+}
+
+// BlobRowGroups reports, for each body part of a record, the native group
+// that actually holds its metadata row, its catalog bytes and its digest
+// ("" for an ordinary or absent row), in that order.
+func (t *Tx) BlobRowGroups(evidenceID string) (map[string][3]string, error) {
+	var row recordEntry
+	found, err := t.readRecordEntry(evidenceID, &row)
+	if err != nil || !found {
+		return nil, err
+	}
+	out := map[string][3]string{}
+	for _, cb := range row.Blobs {
+		var where [3]string
+		for i, bucket := range []string{bucketBlobs, bucketBodies, bucketBlobDigests} {
+			if t.GetRaw(bucket, cb.BlobID) != nil {
+				where[i], err = t.RowNativeGroup(bucket, cb.BlobID)
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+		out[cb.Part] = where
+	}
+	return out, t.err
 }
 
 // KnownLegacyArchiveMembers accepts only the archive's authenticated legacy
@@ -504,7 +539,7 @@ func (t *Tx) RetireCatalogGroup(id string) error {
 		return err
 	}
 	t.DiscardReadCache()
-	t.httpScanIDs, t.httpScanIDsKnown = nil, false
+	t.httpScanIDs, t.httpScanRawIDs, t.httpScanIDsKnown = nil, nil, false
 	return nil
 }
 
@@ -688,20 +723,34 @@ func (t *Tx) flushGroups() error {
 // configured slots plus summaries in their history horizon). A group this
 // transaction is creating has no committed slot yet; its rows are in the
 // transaction's own writes, which the caller merges separately.
-func (t *Tx) httpGroupScanIDs() ([]string, error) {
-	if t.httpScanIDsKnown {
-		return t.httpScanIDs, nil
+func (t *Tx) httpGroupScanIDs(bucket string) ([]string, error) {
+	if !t.httpScanIDsKnown {
+		if err := t.loadHTTPGroupScanIDs(); err != nil {
+			return nil, err
+		}
 	}
-	var ids []string
+	if httpRawSide[bucket] {
+		return t.httpScanRawIDs, nil
+	}
+	return t.httpScanIDs, nil
+}
+func (t *Tx) loadHTTPGroupScanIDs() error {
+	var ids, raw []string
 	after := ""
 	for {
 		page, err := t.EvidenceGroups(after, 256)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		for _, g := range page {
-			if g.Kind == GroupKindHTTP && g.DerivedRetiredAt == nil && !g.DerivedCollected && !t.groupCreates[g.DerivedID()] {
+			if g.Kind != GroupKindHTTP {
+				continue
+			}
+			if g.DerivedRetiredAt == nil && !g.DerivedCollected && !t.groupCreates[g.DerivedID()] {
 				ids = append(ids, g.DerivedID())
+			}
+			if g.RawRetiredAt == nil && !g.RawCollected && !t.groupCreates[g.RawID()] {
+				raw = append(raw, g.RawID())
 			}
 		}
 		if len(page) < 256 {
@@ -709,8 +758,57 @@ func (t *Tx) httpGroupScanIDs() ([]string, error) {
 		}
 		after = page[len(page)-1].ID
 	}
-	t.httpScanIDs, t.httpScanIDsKnown = ids, true
-	return ids, nil
+	t.httpScanIDs, t.httpScanRawIDs, t.httpScanIDsKnown = ids, raw, true
+	return nil
+}
+
+// blobsStagedHere reports whether every blob of a record was staged by this
+// transaction as catalog bytes (no committed row exists for it yet).
+func (t *Tx) blobsStagedHere(blobs []committedBlob) bool {
+	for _, cb := range blobs {
+		meta, body := t.ov.writes[bucketBlobs][cb.BlobID], t.ov.writes[bucketBodies][cb.BlobID]
+		if meta == nil || meta.deleted || meta.group != "" || body == nil || body.deleted || body.group != "" {
+			return false
+		}
+	}
+	return true
+}
+
+// moveStagedBlobsToGroup re-homes blob rows this transaction staged, before
+// anything is flushed: metadata to the group's derived slot, bytes to its raw
+// slot. The writes go through the overlay, so a savepoint rollback restores
+// the ordinary placement together with everything else.
+func (t *Tx) moveStagedBlobsToGroup(g *EvidenceGroup, blobs []committedBlob) error {
+	for _, cb := range blobs {
+		meta, body := t.ov.writes[bucketBlobs][cb.BlobID], t.ov.writes[bucketBodies][cb.BlobID]
+		if meta == nil || body == nil {
+			return ErrIntegrity
+		}
+		if err := t.write(bucketBlobs, cb.BlobID, &entry{value: meta.value, group: g.DerivedID()}); err != nil {
+			return err
+		}
+		if err := t.write(bucketBodies, cb.BlobID, &entry{value: body.value, group: g.RawID()}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// putBlobDigest records a committed blob's keyed digest: in the group for a
+// grouped exchange (the admission routes are in force), else in meta.
+func (t *Tx) putBlobDigest(grouped bool, blobID string, mac []byte) error {
+	if grouped {
+		return t.PutRaw(bucketBlobDigests, blobID, mac)
+	}
+	return t.PutRaw(bucketMeta, "blobsha/"+blobID, mac)
+}
+
+// blobDigest reads a committed blob's keyed digest from either layout.
+func (t *Tx) blobDigest(blobID string) []byte {
+	if v := t.GetRaw(bucketMeta, "blobsha/"+blobID); v != nil || !t.s.hasGroups || !t.s.groupedDomain(bucketBlobDigests) {
+		return v
+	}
+	return t.GetRaw(bucketBlobDigests, blobID)
 }
 
 // scanCommitted merges bounded pages from legacy and native group storage.
@@ -789,7 +887,7 @@ func (t *Tx) scanCommitted(bucket string, o catalog.ScanOptions, fn func([]byte,
 		} else if httpGroupedDomains[bucket] {
 			// Only HTTP groups can hold these rows. Scanning every live
 			// group would visit the sensor groups for nothing.
-			ids, err := t.httpGroupScanIDs()
+			ids, err := t.httpGroupScanIDs(bucket)
 			if err != nil {
 				return err
 			}

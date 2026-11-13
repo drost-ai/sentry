@@ -66,13 +66,16 @@ type committedBlob struct {
 // plaintext request content and no plaintext body digests: the envelope
 // (which contains both) is sealed.
 type recordEntry struct {
-	GroupOrdinal         uint64   `json:"group_ordinal,omitempty"`
-	GroupMemberMAC       string   `json:"group_member_mac,omitempty"`
-	ArchiveEnvelopeBytes int64    `json:"archive_envelope_bytes,omitempty"`
-	EvidenceID           string   `json:"evidence_id"`
-	OriginGroup          string   `json:"origin_group,omitempty"`
-	Group                string   `json:"group,omitempty"`
-	GroupIndexKeys       []string `json:"group_index_keys,omitempty"`
+	GroupOrdinal         uint64 `json:"group_ordinal,omitempty"`
+	GroupMemberMAC       string `json:"group_member_mac,omitempty"`
+	ArchiveEnvelopeBytes int64  `json:"archive_envelope_bytes,omitempty"`
+	EvidenceID           string `json:"evidence_id"`
+	OriginGroup          string `json:"origin_group,omitempty"`
+	Group                string `json:"group,omitempty"`
+	// GroupBlobs: the record's blob rows (metadata, catalog bytes, digest)
+	// were admitted to its HTTP group with it.
+	GroupBlobs     bool     `json:"group_blobs,omitempty"`
+	GroupIndexKeys []string `json:"group_index_keys,omitempty"`
 	// Format is the record's format when it is not a producer record
 	// (E05: sensor records); empty for every E01-E04 record.
 	Format         string                    `json:"format,omitempty"`
@@ -334,7 +337,7 @@ func (tx *Tx) existingBlob(b ProducerBinding, epoch, evidenceID, part, sha, shaM
 		return contract.BlobReceipt{}, false, err
 	} else if found {
 		for _, cb := range rec.Blobs {
-			if cb.Part == part && string(tx.GetRaw(bucketMeta, "blobsha/"+cb.BlobID)) == shaMAC {
+			if cb.Part == part && string(tx.blobDigest(cb.BlobID)) == shaMAC {
 				return contract.BlobReceipt{BlobID: cb.BlobID, Part: part, SHA256: sha, Size: cb.Size, Existing: true}, true, nil
 			}
 		}
@@ -569,8 +572,30 @@ func (t *Tx) commitRecord(b ProducerBinding, rec *contract.ProducerRecord, proje
 		if err := tx.checkJournalAdmission(0); err != nil {
 			return err
 		}
+		referenced := map[string]bool{}
+		var blobs []committedBlob
+		for _, ref := range rec.Blobs {
+			referenced[ref.Part] = true
+			var staged stagedBlob
+			found, err := tx.Get(bucketStaged, stagedKey(evidenceID, ref.Part), &staged)
+			if err != nil {
+				return err
+			}
+			if !found || staged.ShaMAC != s.MAC([]byte("blob-sha"), []byte(ref.SHA256)) || staged.Size != ref.Size {
+				return contract.Errorf(contract.ErrConflict, "blob %s is not staged with the referenced digest and size", ref.Part).WithDetail("reason", "blob_not_staged")
+			}
+			blobs = append(blobs, committedBlob{Part: ref.Part, BlobID: staged.BlobID, Size: staged.Size})
+		}
+		for _, part := range []string{contract.PartRequestBody, contract.PartResponseBody, contract.PartUpgradeClient, contract.PartUpgradeServer} {
+			if !referenced[part] && tx.GetRaw(bucketStaged, stagedKey(evidenceID, part)) != nil {
+				return contract.Errorf(contract.ErrConflict, "staged blob %s is not referenced by the record", part).WithDetail("reason", "unreferenced_staged_blob")
+			}
+		}
 		var group *EvidenceGroup
-		grouped := tx.groupedHTTPRecord(rec, len(shared) > 0 && shared[0] != nil)
+		// Bodies go with the exchange only when they were staged in this
+		// same transaction as catalog bytes. A body staged earlier, or held
+		// as a file, keeps the whole record on the ordinary path.
+		grouped := tx.groupedHTTPRecord(rec, len(shared) > 0 && shared[0] != nil) && tx.blobsStagedHere(blobs)
 		if grouped && rec.HTTP != nil && rec.HTTP.RequestID != "" {
 			// A request ID that already has a transaction row (an open
 			// stage published earlier) keeps that transaction, and with it
@@ -589,24 +614,8 @@ func (t *Tx) commitRecord(b ProducerBinding, rec *contract.ProducerRecord, proje
 			}
 			defer restore()
 			group = g
-		}
-		referenced := map[string]bool{}
-		var blobs []committedBlob
-		for _, ref := range rec.Blobs {
-			referenced[ref.Part] = true
-			var staged stagedBlob
-			found, err := tx.Get(bucketStaged, stagedKey(evidenceID, ref.Part), &staged)
-			if err != nil {
+			if err := tx.moveStagedBlobsToGroup(g, blobs); err != nil {
 				return err
-			}
-			if !found || staged.ShaMAC != s.MAC([]byte("blob-sha"), []byte(ref.SHA256)) || staged.Size != ref.Size {
-				return contract.Errorf(contract.ErrConflict, "blob %s is not staged with the referenced digest and size", ref.Part).WithDetail("reason", "blob_not_staged")
-			}
-			blobs = append(blobs, committedBlob{Part: ref.Part, BlobID: staged.BlobID, Size: staged.Size})
-		}
-		for _, part := range []string{contract.PartRequestBody, contract.PartResponseBody, contract.PartUpgradeClient, contract.PartUpgradeServer} {
-			if !referenced[part] && tx.GetRaw(bucketStaged, stagedKey(evidenceID, part)) != nil {
-				return contract.Errorf(contract.ErrConflict, "staged blob %s is not referenced by the record", part).WithDetail("reason", "unreferenced_staged_blob")
 			}
 		}
 		var envelope []byte
@@ -680,6 +689,7 @@ func (t *Tx) commitRecord(b ProducerBinding, rec *contract.ProducerRecord, proje
 		}
 		if group != nil {
 			entry.Group = group.ID
+			entry.GroupBlobs = len(blobs) > 0
 		}
 		if len(shared) > 0 && shared[0] != nil {
 			if err := tx.putSharedRecord(entry, shared[0]); err != nil {
@@ -703,7 +713,7 @@ func (t *Tx) commitRecord(b ProducerBinding, rec *contract.ProducerRecord, proje
 			}
 			for _, ref := range rec.Blobs {
 				if ref.Part == cb.Part {
-					if err := tx.PutRaw(bucketMeta, "blobsha/"+cb.BlobID, []byte(s.MAC([]byte("blob-sha"), []byte(ref.SHA256)))); err != nil {
+					if err := tx.putBlobDigest(group != nil, cb.BlobID, []byte(s.MAC([]byte("blob-sha"), []byte(ref.SHA256)))); err != nil {
 						return err
 					}
 				}
