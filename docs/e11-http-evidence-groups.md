@@ -73,20 +73,55 @@ precedence at every read.
 
 ### Match handles
 
-Today a handle row is shared across records and reference-counted, so every
-retired record decrements counts. In the reference load nearly every exchange
-registers new handles (about two an exchange), so the dictionary is per-record
-work in both directions.
+A handle names a sealed literal (a path, a header or query value, a body
+fragment). Three kinds of caller use it, and only the first is per-record:
 
-Proposal: a grouped exchange stores its handle rows in its own group. Equality
-matching is unaffected, because it compares handle strings. `Resolve` (reveal
-the value behind a handle, an operator action) first reads the ordinary
-dictionary and then searches live groups for the target. A handle repeated in
-several groups is stored once per group. This removes reference counting for
-grouped records entirely; ordinary records keep the counted dictionary.
+- **Admission** registers the handles of each exchange and records them as
+  owned by `feature/<evidence id>`. Today the handle row is shared and
+  reference-counted, so every admitted and every retired record updates
+  counts. In the reference load nearly every exchange registers new handles.
+- **Equality matching** compares handle strings and never reads the row.
+- **`features.Resolve(target, handle)`** opens the literal. It is internal,
+  not an operator action: action compilation (`internal/action/compile.go`)
+  resolves the handles of a request predicate into the compiled match, and
+  verification (`internal/verify/verify.go`) resolves them again later to
+  build its probes. Neither caller has an evidence ID: a predicate carries
+  handles only, and that public contract does not change. An action records
+  its predicate's handles under the owner `action/<action id>`, which keeps
+  the shared row alive after the originating record is retired.
 
-Open question for review: whether `Resolve` should require the evidence ID,
-which would make the read exact instead of a bounded search.
+Proposal:
+
+- A grouped exchange writes its handle rows (the same sealed bytes, bound to
+  the handle and not to a location) and its `feature/` owner row into its own
+  group. No reference count is kept for them: they go when the group goes. A
+  handle seen in several groups is stored once in each.
+- The ordinary dictionary remains, unchanged, for ordinary records and for
+  every durable owner. `SetHandleOwner` for a non-feature owner (an action)
+  finds each handle in the ordinary dictionary or, failing that, in a live
+  group, and in the second case copies the sealed row into the ordinary
+  dictionary before counting the reference, in the action's own transaction.
+  From then on the action depends on nothing in the group. If the handle is
+  in neither place the action is refused exactly as today
+  (`handle is not known for this target`).
+- `Resolve(target, handle)` keeps its signature and meaning: ordinary
+  dictionary first, then live groups of that target. The group lookup is by
+  exact key through the group key filters, the mechanism that already bounds
+  the uniqueness check on `records`; its cost over many live groups is one of
+  the prototype's measurements. Where a caller does hold evidence context
+  (a read of that record's features), the lookup is scoped to that record's
+  group through the transaction's own placement of the record.
+- After a group retires, a handle that no durable owner adopted is unknown,
+  which is today's outcome once the last reference is released. Verification
+  of an existing action is unaffected because the action adopted its handles
+  when it was created.
+
+To settle on the prototype: the window between an operator reading a handle
+from evidence and creating an action from it is bounded by the evidence's
+derived period, as today; migration of the `state.Indexed`/`state.Actions`
+handle lifecycle phases with mixed layouts; and the differential suite must
+cover an action created from a grouped exchange and verified after that
+group is retired and collected.
 
 ## Lifecycle
 
@@ -191,20 +226,29 @@ held 1,774 and 1,773 s):
 | Group commits (all admission) | 904 s | 892 s |
 
 PostgreSQL tuning (2 GB shared buffers, 16 GB WAL, lz4 full-page images)
-removed a fifth of the WAL and two thirds of index reads and left writer time
-unchanged. Sealed-custody debt still grew (+50 members/s against +81).
+removed a fifth of the WAL and two thirds of index reads. It did improve
+throughput: sealed-custody debt grew by 50 members/s instead of 81, at the
+same writer utilisation. The deficit remains, so the tuning sequence stops
+there. The tuned profile is the provisional reference for both sides of the
+E11 comparison; it is not the supported default until it is qualified, and
+the original profile and its results are kept.
 
-**Net.** Selection and deletion metadata alone are 425 to 440 s, 24% of the
-writer, before any share of intent dispatch. Group retirement replaces them
-with a fixed cost per group (about a quarter of a second, six groups a
-window). Against at most about 45 s of added admission cost the net is at
-least 380 s, 21% of the writer, above the 15% gate.
+**Projection, not a result.** Selection and deletion metadata alone are 425
+to 440 s, 24% of the writer, before any share of intent dispatch. If group
+retirement replaces them at the fixed cost the sensor path shows (about a
+quarter of a second a group, six groups a window) and admission costs the
+45 s above, the net would be about 380 s, 21% of the writer. That combines
+reference-host measurements with local synthetic ones and with the sensor
+lifecycle, not the HTTP one. It justifies building the prototype. Only the
+implemented HTTP path can establish the saving and pass the 15% gate.
 
-Still unmeasured, and able to reduce that figure: reads by time and by ID
-over many live HTTP groups, uniqueness checks at admission, exception copies
-when many exchanges of one group are held, and handle resolution. They are
-bounded by design (key filters, scoped reads) but only the prototype can
-measure them. The gate is re-evaluated on the prototype before enablement.
+The gate comparison on the prototype must include: admission with its
+uniqueness check, reads by time and by ID over many live HTTP groups, handle
+resolution and adoption, sealed custody of HTTP members, and protected
+exception copies when many exchanges of one group are held. Passing the cost
+gate permits further qualification. It does not establish release readiness:
+the protection envelope and the custody-history byte bound remain separate
+release blockers.
 
 ## Gates
 
