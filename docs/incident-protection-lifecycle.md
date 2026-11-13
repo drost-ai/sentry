@@ -97,6 +97,58 @@ Configuration and upgrade:
   durable cursor; it is resumable and idempotent. Until an incident is
   indexed its claims are kept.
 
+## Operator close: proposed contract (for review, not implemented)
+
+```
+POST /v1/incidents/{incident_id}/close
+roles: custodian, defender        (the hold-administration role family)
+capability: incident.close        (new; target-scoped)
+request:  { "reason": string, required, 1..256 characters }
+response: 200, the incident's current revision as getIncident returns it,
+          with its lifecycle state
+errors:   schema_violation, not_found, forbidden (capability or target scope)
+```
+
+- **Authority.** `incident.close` is its own capability. Holding
+  `evidence.hold` does not imply it. A custodian has it for the targets they
+  administer. A defender, including an agent, may close only under a standing
+  grant that names `incident.close` for that target. Authority is checked in
+  the closing transaction, like every other current-authority check.
+- **Effect, in one transaction.** Marks the incident closed with time,
+  principal and reason; ends only this incident's claims on its cited
+  evidence (other owners and their budget share are untouched); removes the
+  incident's source association so the next finding for that source opens a
+  new incident; appends an incident event; writes an audit entry
+  (`incident.close`). Published revisions are not rewritten.
+- **Ordering against detection.** The detector and the close both write the
+  incident head and the source association, so the single writer orders them.
+  A citation committed before the close is part of the closed incident and is
+  released with it. A finding committed after the close finds no source
+  association and opens a new incident. A closed incident never gains
+  evidence and is never reopened.
+- **Idempotency.** Closing a closed incident returns its current state and
+  changes nothing: no second audit entry, no second event.
+- **What close does not do.** It does not suppress detection for the source,
+  and it does not end, weaken or revalidate any action, hold, assessment or
+  preservation job. Controls that cite the incident's evidence keep their own
+  claims.
+- **Reason.** Stored and audited under the same rules as a hold release
+  reason: bounded length, never logged outside the audit record, returned
+  only to principals who may read the audit entry.
+- **Read model.** `getIncident` and `listIncidents` gain an optional
+  `lifecycle` object: `state` (`open`, `closed`), `closed_at`,
+  `protection` (`active`, `partly_released`, `released`, `unprotected`) and
+  `protection_released_at`. Absent fields mean an open incident with active
+  protection, so existing clients read old and new incidents the same way.
+  `getIncidentRevision` is unchanged: a revision states what was true when it
+  was published.
+- **Compatibility.** Additive: one route, one capability, one audit
+  operation, one optional response object. Catalog format: two optional
+  fields on the incident head. No store schema change is needed for reads by
+  older binaries of incidents that were never closed; a binary that predates
+  close must not serve a catalog containing closed incidents, so enabling the
+  route is fenced by a store schema step.
+
 ## Capacity envelope
 
 The supported envelope is stated as **concurrently protected records**, with
