@@ -26,7 +26,59 @@ var groupedDomains = map[string]bool{
 // catalog that never enabled the prototype keeps its read paths and their
 // cost exactly.
 var httpGroupedDomains = map[string]bool{bucketObservations: true, bucketObsTime: true, bucketRequestFeatures: true, bucketTransactions: true,
-	bucketBlobs: true, bucketBodies: true, bucketBlobDigests: true}
+	bucketBlobs: true, bucketBodies: true, bucketBlobDigests: true, bucketGroupHandles: true}
+
+// bucketGroupHandles holds the match handles a grouped exchange registered,
+// in that exchange's group, keyed by handle and group. The catalog treats
+// one key present in two groups as an integrity error, so the same handle
+// seen in several groups has a distinct key in each. These rows carry no
+// reference count: they go with their group. The ordinary dictionary
+// (internal/features, "match_handles") is unchanged and is where a durable
+// owner adopts a handle.
+const bucketGroupHandles = "match_handles_grouped"
+
+func groupHandleKey(handle, group string) string { return handle + "\x00" + group }
+
+// AdmittingHTTPGroup reports whether the record being admitted right now is
+// going into an HTTP evidence group.
+func (t *Tx) AdmittingHTTPGroup() bool {
+	return t.groupAdmission != "" && t.groupAdmissionKind == GroupKindHTTP
+}
+
+// GroupHandleWritten reports whether this transaction already wrote handle
+// for the group being admitted to.
+func (t *Tx) GroupHandleWritten(handle string) bool {
+	if !t.AdmittingHTTPGroup() {
+		return false
+	}
+	e := t.ov.writes[bucketGroupHandles][groupHandleKey(handle, t.groupAdmission+"_d")]
+	return e != nil && !e.deleted
+}
+
+// PutGroupHandle stores a handle's sealed entry in the group being admitted
+// to. It is a blind write: an earlier exchange of the same group may have
+// stored the same handle, and replacing it is equivalent.
+func (t *Tx) PutGroupHandle(handle string, value []byte) error {
+	if !t.AdmittingHTTPGroup() || t.groupRoutes[bucketGroupHandles] != t.groupAdmission+"_d" {
+		return ErrIntegrity
+	}
+	return t.PutRaw(bucketGroupHandles, groupHandleKey(handle, t.groupAdmission+"_d"), value)
+}
+
+// GroupHandle returns a handle's entry from a live HTTP group, if any holds
+// it: the first match of an exact prefix scan over the HTTP groups only.
+// Every group's copy describes the same sealed literal.
+func (t *Tx) GroupHandle(handle string) ([]byte, error) {
+	if !t.s.hasGroups || !t.s.groupedDomain(bucketGroupHandles) || handle == "" || strings.ContainsRune(handle, 0) {
+		return nil, t.err
+	}
+	var found []byte
+	err := t.ForEach(bucketGroupHandles, handle+"\x00", "", func(_ string, raw []byte) error {
+		found = bytes.Clone(raw)
+		return ErrStop
+	})
+	return found, err
+}
 
 // bucketBlobDigests holds, for a grouped exchange, what the ordinary layout
 // keeps in the catalog's meta namespace under "blobsha/<blob id>": the keyed

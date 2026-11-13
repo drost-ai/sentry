@@ -272,8 +272,14 @@ release blockers.
 Default off (`experimental_grouped_http`). Implemented so far: a qualifying
 exchange has, in an HTTP group of its target, its record, envelope, custody
 rows, observation and time index, request features, transaction row, blob
-metadata, catalog-stored body bytes (raw slot) and blob digests. Its match
-handles and their ownership rows are still ordinary, counted rows.
+metadata, catalog-stored body bytes (raw slot), blob digests and match
+handles. It has no counted handle ownership row: its handles are uncounted
+rows of its group, and a durable owner (an action) adopts the sealed entry
+into the ordinary dictionary in its own transaction
+(`TestControlFromAGroupedExchangeAdoptsItsHandles`: compile, verify,
+enforce, restart, in both layouts). Nothing of a grouped exchange is an
+ordinary row any more; retirement, exception copy and sealed custody are
+what remain.
 
 An exchange qualifies when all of these hold; otherwise the whole record
 keeps the ordinary layout:
@@ -336,10 +342,16 @@ Safeguards that must hold until the lifecycle is complete:
 
 Implementation checklist, not yet done:
 
-- Handles into the group and handle adoption; group retirement and
-  collection (raw: envelopes and bodies; derived: everything else, with its
-  settlement coverage); sealed custody of HTTP members; protected exception
-  copies.
+- Group retirement and collection (raw: envelopes and bodies; derived:
+  everything else, with its settlement coverage); sealed custody of HTTP
+  members; protected exception copies that keep features, handles and
+  counted ownership.
+- Handle lifecycle tests that need retirement: adoption racing the group's
+  retirement; verification after the group is retired and collected and
+  after a restart; protect a record, collect its group, create an action
+  from the preserved features.
+- Measured cost of the handle prefix lookup and of the per-transaction group
+  descriptor read at the supported maximum group population.
 - Recovery support for catalogs holding HTTP groups (snapshot, backup,
   restore, offline migration), replacing today's refusal: design, then
   qualification, before production enablement.

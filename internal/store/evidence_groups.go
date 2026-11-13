@@ -209,7 +209,7 @@ func groupHolds(g *EvidenceGroup, row *recordEntry) bool {
 // places the record, its envelope and its custody rows; the projections and
 // bodies follow (docs/e11-http-evidence-groups.md).
 func (t *Tx) beginHTTPGroup(rec *contract.ProducerRecord, id string) (*EvidenceGroup, func(), error) {
-	return t.beginEvidenceGroup(rec.Identity, GroupKindHTTP, id, []string{bucketRecords, bucketObservations, bucketObsTime, bucketRequestFeatures, bucketTransactions, bucketBlobs, bucketBlobDigests, "custody", "custody_pending", "custody_exceptions"}, bucketBodies)
+	return t.beginEvidenceGroup(rec.Identity, GroupKindHTTP, id, []string{bucketRecords, bucketObservations, bucketObsTime, bucketRequestFeatures, bucketTransactions, bucketBlobs, bucketBlobDigests, bucketGroupHandles, "custody", "custody_pending", "custody_exceptions"}, bucketBodies)
 }
 
 func (t *Tx) beginEvidenceGroup(identity contract.EvidenceIdentity, kind, id string, derived []string, raw ...string) (*EvidenceGroup, func(), error) {
@@ -286,9 +286,13 @@ func (t *Tx) beginEvidenceGroup(identity contract.EvidenceIdentity, kind, id str
 		restore()
 		return nil, nil, err
 	}
-	oldID, oldGroup := t.groupAdmissionID, t.groupAdmission
-	t.groupAdmissionID, t.groupAdmission = id, g.ID
-	return g, func() { t.groupAdmissionID, t.groupAdmission = oldID, oldGroup; restoreRaw(); restore() }, nil
+	oldID, oldGroup, oldKind := t.groupAdmissionID, t.groupAdmission, t.groupAdmissionKind
+	t.groupAdmissionID, t.groupAdmission, t.groupAdmissionKind = id, g.ID, kind
+	return g, func() {
+		t.groupAdmissionID, t.groupAdmission, t.groupAdmissionKind = oldID, oldGroup, oldKind
+		restoreRaw()
+		restore()
+	}, nil
 }
 func (t *Tx) finishSensorGroup(g *EvidenceGroup, rec *contract.SensorRecord, seq uint64, envelopeBytes int) error {
 	return t.finishEvidenceGroup(g, rec.Identity, seq, envelopeBytes)

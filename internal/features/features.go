@@ -13,6 +13,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base32"
+	"encoding/json"
 	"mime"
 	"net/url"
 	"regexp"
@@ -95,6 +96,23 @@ func Handle(key *seal.Key, target, kind, name, value string) string {
 // register stores the sealed value for a handle if absent.
 func register(tx *store.Tx, target, kind, name, value string) (string, error) {
 	h := Handle(tx.Store().Key(), target, kind, name, value)
+	if tx.AdmittingHTTPGroup() {
+		// A grouped exchange keeps its handles in its own group, uncounted:
+		// they go with the group. No read of the shared dictionary and no
+		// reference count is needed at admission.
+		if tx.GroupHandleWritten(h) {
+			return h, nil
+		}
+		sealed, err := tx.SealValue("handle/"+h, []byte(value))
+		if err != nil {
+			return "", err
+		}
+		raw, err := json.Marshal(handleEntry{Target: target, Kind: kind, Name: name, Sealed: sealed})
+		if err != nil {
+			return "", err
+		}
+		return h, tx.PutGroupHandle(h, raw)
+	}
 	if tx.GetRaw(bucketHandles, h) != nil {
 		return h, nil
 	}
@@ -105,13 +123,39 @@ func register(tx *store.Tx, target, kind, name, value string) (string, error) {
 	return h, tx.Put(bucketHandles, h, handleEntry{Target: target, Kind: kind, Name: name, Sealed: sealed})
 }
 
+// groupHandle reads a handle's entry from a live HTTP evidence group.
+func groupHandle(tx *store.Tx, target, handle string) (handleEntry, bool, error) {
+	var e handleEntry
+	raw, err := tx.GroupHandle(handle)
+	if err != nil || raw == nil {
+		return e, false, err
+	}
+	if err := json.Unmarshal(raw, &e); err != nil {
+		return e, false, err
+	}
+	// The handle is keyed by the target, so another target cannot own it;
+	// a mismatch is still reported as not found, as for the dictionary.
+	e.References = 0
+	return e, e.Target == target, nil
+}
+
 // Resolve returns the value behind a handle for target. A handle from another
 // target, or an unknown handle, is reported as not found.
 func Resolve(tx *store.Tx, target, handle string) (Resolved, bool, error) {
 	var e handleEntry
 	found, err := tx.Get(bucketHandles, handle, &e)
-	if err != nil || !found || e.Target != target {
+	if err != nil {
 		return Resolved{}, false, err
+	}
+	if !found {
+		// Not adopted by any durable owner: it may still be in the group of
+		// the exchange that carried it.
+		if e, found, err = groupHandle(tx, target, handle); err != nil {
+			return Resolved{}, false, err
+		}
+	}
+	if !found || e.Target != target {
+		return Resolved{}, false, nil
 	}
 	v, err := tx.OpenValue("handle/"+handle, e.Sealed, 1<<20)
 	if err != nil {
@@ -301,6 +345,11 @@ func derivePrepared(tx *store.Tx, rec *contract.ProducerRecord, evidenceID strin
 				}
 			}
 		}
+	}
+	if tx.AdmittingHTTPGroup() {
+		// No ownership row and no counts: the exchange's handles are in its
+		// group and leave with it. Its feature row lists them.
+		return f, nil
 	}
 	if err := SetHandleOwner(tx, "feature/"+evidenceID, f.Target, featureHandles(f)); err != nil {
 		return f, err

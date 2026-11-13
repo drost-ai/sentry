@@ -422,9 +422,16 @@ func layoutScenario(t *testing.T, opts testenv.Options, requests ...string) *lay
 	// Each exchange by identity: projection, custody, raw record and bodies.
 	var accessAudit []string
 	var requestIDs []string
+	var pathHandles []string
 	for i, id := range ids {
 		name := fmt.Sprintf("exchange %d ", i)
 		record(name+"observation", reader.do("GET", "/v1/observations/"+id, nil))
+		var projected contract.Observation
+		reader.do("GET", "/v1/observations/"+id, nil).into(t, &projected)
+		if projected.HTTP == nil || projected.HTTP.PathHandle == "" {
+			t.Fatalf("%s: no path handle in the projection", name)
+		}
+		pathHandles = append(pathHandles, projected.HTTP.PathHandle)
 		before := time.Now()
 		custody := record(name+"custody", reader.do("GET", "/v1/evidence/"+id+"/custody", nil))
 		checkPendingSeconds(t, name+"custody", custody.Body, before, time.Now())
@@ -551,6 +558,14 @@ func layoutScenario(t *testing.T, opts testenv.Options, requests ...string) *lay
 					if where, err := tx.RowNativeGroup("transactions", "demo-web\x00"+requestIDs[i]); err != nil || where != g.DerivedID() {
 						t.Fatalf("exchange %d: its transaction row is in %q, not in its group %s (%v)", i, where, g.DerivedID(), err)
 					}
+				}
+				// Its handles are uncounted rows of its group, not dictionary
+				// entries (no action adopted any in this scenario).
+				if raw, err := tx.GroupHandle(pathHandles[i]); err != nil || raw == nil || tx.GetRaw("match_handles", pathHandles[i]) != nil {
+					t.Fatalf("exchange %d: path handle in a group %v, in the dictionary %v (%v)", i, raw != nil, tx.GetRaw("match_handles", pathHandles[i]) != nil, err)
+				}
+				if tx.GetRaw("match_handle_owners", "feature/"+id) != nil {
+					t.Fatalf("exchange %d has a counted handle ownership row", i)
 				}
 				blobs, err := tx.BlobRowGroups(id)
 				if err != nil {

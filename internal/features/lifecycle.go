@@ -97,6 +97,16 @@ func SetHandleOwner(tx *store.Tx, owner, target string, handles []string) error 
 		if err != nil {
 			return err
 		}
+		if !found {
+			// Adoption: the handle exists only in the group of the exchange
+			// that carried it. The owner takes a copy of the same sealed
+			// entry into the dictionary in this transaction, so the owner and
+			// its handle commit or roll back together and the owner no longer
+			// depends on the group.
+			if entry, found, err = groupHandle(tx, target, h); err != nil {
+				return err
+			}
+		}
 		if !found || entry.Target != target || entry.References == math.MaxUint64 {
 			return store.ErrIntegrity
 		}
@@ -223,8 +233,16 @@ func MaintainHandles(tx *store.Tx, limit int) (bool, error) {
 			if f.EvidenceID != id {
 				return store.ErrIntegrity
 			}
-			if err := SetHandleOwner(tx, "feature/"+id, f.Target, featureHandles(f)); err != nil {
+			// A grouped exchange's handles are uncounted rows of its group;
+			// indexing them as dictionary references would be wrong.
+			grouped, err := tx.RowNativeGroup(bucketFeatures, id)
+			if err != nil {
 				return err
+			}
+			if grouped == "" {
+				if err := SetHandleOwner(tx, "feature/"+id, f.Target, featureHandles(f)); err != nil {
+					return err
+				}
 			}
 		} else {
 			var h handleEntry

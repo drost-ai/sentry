@@ -34,6 +34,7 @@ type Tx struct {
 	groupAllocated                   *int
 	custodyBatches                   map[string]uint64
 	groupAdmissionID, groupAdmission string
+	groupAdmissionKind               string
 	// httpScanIDs caches httpGroupScanIDs for this transaction.
 	httpScanIDs      []string
 	httpScanRawIDs   []string
