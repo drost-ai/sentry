@@ -591,6 +591,91 @@ count three.
   measured saving a deployment sees, and has to be measured (G-10 sizing);
   it is not established here.
 
+## Cost gate on the implemented path: first aged pair (2026-11-14)
+
+Two diagnostic runs on the dedicated host, no acceptance credit. Same source
+commit `4ef4c67` (tree `324ea6b`), same PostgreSQL profile
+(`capacity-4c8g-v2`), same aged reference workload (`mature-reserve`,
+`one-hour-reserve-v1`: 765 sensor records/s and 100 HTTP exchanges/s of
+4096+4096 bytes, 48 GiB dataset cap, 4 CPU / 8 GiB including PostgreSQL,
+1,800 s measured). The only difference is the linker switch that admits
+HTTP exchanges to evidence groups. Runs
+`e11-aged-cost-ordinary-4ef4c67-a` (window 09:36:50 to 10:06:50 UTC by its
+report) and `e11-aged-cost-grouped-4ef4c67-a` (07:47:02 to 08:17:02 UTC),
+under `/var/lib/sentry-eval/qualification/` on the host. One run a side.
+
+| | Ordinary | Grouped |
+| --- | --- | --- |
+| Harness result | pass | **fail** (reserve) |
+| Records committed in the window | 865.5/s, none missing | 865.5/s, none missing |
+| Receipt p95, HTTP / sensor | 125 / 91 ms | 126 / 93 ms |
+| Escalations on time, p99 | 585 of 585, 253 ms | 587 of 587, 240 ms |
+| Operator operations | 14,400 of 14,400 | 14,400 of 14,400 |
+| Eligible exchanges grouped | none (by design) | 637,161 of 637,161, no fallback |
+| **Writer held, total** | **1,723.0 s** (95.7%) | **1,695.8 s** (94.2%), 1.6% less |
+| Writer held: ingest group commits | 874 s | 1,237 s |
+| of which HTTP commit callbacks | 285 s | 566 s |
+| Writer held: retention selection | 307 s | 2 s |
+| Writer held: retention, other | 242 s | 277 s |
+| Writer held: metadata | 149 s | 83 s |
+| Writer held: archive | 133 s | 67 s (doing far less work, see below) |
+| Sealed custody pending, start to end of window | 35,399 to 29,597 | 2,266,455 to 3,231,075 |
+| Logical retirement, raw / derived (required 1,869,537) | 2,034,091 / 2,033,332 | 1,834,968 / 1,810,843 |
+| Sensor members collected (required 1,653,537) | 1,832,666 | 1,600,918 |
+| HTTP members collected, raw / derived (required 216,000) | not applicable | 234,112 / 210,706 |
+| Protection refusals (a healthy run requires none) | 210 | 251 |
+| Journal age overrun, maximum | 95 s | 107 s |
+
+**The gate fails on this candidate.** Grouping removed 1.6% of whole-writer
+time, against the 15% required, and it made the run worse where the
+ordinary layout is healthy: archive custody fell about an hour behind and
+retirement stalled for six and a half minutes near the end of the window
+waiting for it, which is what missed the reserve.
+
+Where the saving went, from the same runs:
+
+- Retention selection and deletion metadata did fall as designed (about 370 s
+  less).
+- Admitting an exchange to a group cost about 280 s more than committing it
+  ordinarily. With about 190 live groups, every transaction that touched an
+  HTTP namespace listed and decoded every group descriptor to learn which
+  slots to look in, and asked the registry again for each namespace.
+- The archiver read and decrypted the whole record again for each of its
+  bodies and searched the live groups for it twice per body. HTTP members
+  went through at well under the 100 a second arriving, and sensor members
+  queue behind them in the same loop.
+
+None of these is inherent in the layout. Corrected in `fce2d6e` (slots from
+the catalog registry, one registry snapshot per write transaction, placed
+single-transaction body reads for claimed members; searches of the live
+groups while archiving 40 exchanges among 24 other groups went from 112 to
+13). **The corrected candidate has not been measured.** Until a pair of
+runs on it exists, the gate stands as failed, the layout stays off by
+default, and no saving is claimed. A rerun needs disk space on the host
+that only removing earlier runs' retained database directories can
+provide.
+
+Also learned from the pair:
+
+- The ordinary layout on the current source passed every harness check in
+  this case, with custody stable and retirement at 130% of input. The
+  earlier ordinary runs on older source (C, D, E) showed custody debt
+  growing. One run is not a qualification, and the 210 protection refusals
+  remain; but the claim that the ordinary layout cannot keep up in the aged
+  case does not hold for this source and needs re-examination before more
+  is built on it.
+- Protection refusals appear in every aged run because the reference
+  configuration sets no incident protection horizon, so claims never expire
+  and the budget fills after about 95 minutes. The benchmark can now set a
+  horizon (`SENTRY_Q01_INCIDENT_PROTECTION_SECONDS`) and records the budget
+  in use; a profile with a declared horizon and budget still has to be
+  chosen and run (docs/incident-protection-lifecycle.md, "Capacity
+  envelope").
+- In the grouped run groups closed on their 64 MiB size bound, not on the
+  300 s bucket: about 23,400 members a group, a sensor log group every 43 s.
+  The number of live groups (about 190) is therefore several times what the
+  bucket length suggests, which is what made per-group costs matter.
+
 ### Open: one unexplained differential failure (2026-11-14)
 
 In the first of two full regression runs for the recovery change,
