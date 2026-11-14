@@ -667,6 +667,15 @@ default, and no saving is claimed. A rerun needs disk space on the host
 that only removing earlier runs' retained database directories can
 provide.
 
+Second pair (in progress when this was written): both layouts at `d3bdf91`,
+with the declared protection profile above on both sides, judged by the
+predeclared rule in each run's `diagnostic-plan.json`: at least 15% less
+writer time and at least as much completed work. To make room, the owner
+had the retained databases of the earlier runs B to E removed from the host
+(2026-11-14; recorded in `records/space-recovery-20261114.jsonl` there);
+their reports, logs and manifests remain, but those database states can no
+longer be replayed.
+
 Also learned from the pair:
 
 - The ordinary layout on the current source passed every harness check in

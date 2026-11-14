@@ -194,6 +194,21 @@ protected records  >=  (new unique protected records per second, all owners)
   are tested in controlled time; copy and retirement cost at the declared
   working set needs its own scale test.
 
+### Declared reference profile (owner decision, 2026-11-14)
+
+The reference qualification declares `incident_protection_seconds = 3600`
+with the existing budget of 2,048 protected records and 128 MiB. At about
+0.33 new citations a second that is about 1,200 concurrently protected
+records, inside the budget, and claims are released within a two-hour run,
+so release is exercised under load. The benchmark sets it with
+`SENTRY_Q01_INCIDENT_PROTECTION_SECONDS=3600` and records the budget in use
+at the start and end of the measured window. A run under this profile
+qualifies this profile only: a longer horizon or a larger working set needs
+its own declared limits and its own scale test. Every aged run before this
+decision set no horizon, which is why each ended with 210 to 251 refusals.
+First runs under the profile: the second E11 cost pair
+(`e11-aged-cost-*-d3bdf91-a`); result not yet known.
+
 ### Open: the byte bound
 
 A protected record reserves its current row sizes plus 64 KiB when it is
