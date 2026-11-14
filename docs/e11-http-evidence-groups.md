@@ -697,18 +697,22 @@ Also learned from the pair:
   The number of live groups (about 190) is therefore several times what the
   bucket length suggests, which is what made per-group costs matter.
 
-### Open: one unexplained differential failure (2026-11-14)
+### Explained: the intermittent differential failure (2026-11-14)
 
-In the first of two full regression runs for the recovery change,
-`TestHTTPLayoutDifferentialExpiry` (ordinary against grouped) failed once.
-The two transcripts differed in a single value: the retention policy
-status read at the end showed one deletion intent still `dispatched` on the
-grouped side (ordinary: 0 dispatched, 6 done; grouped: 1 dispatched, 6
-done). The evidence kept at the time did not include the intents, so which
-subject it was for is not known. It did not recur in eight immediate
-repeats, in the second full run, or in any earlier run of the suite. It is
-not explained and stays open. The failure capture now records the deletion
-intents, so a recurrence can be explained. Evidence:
+`TestHTTPLayoutDifferentialExpiry` failed once in a full regression run and
+then twice in forty repeats made to catch it, each time with one value
+different: the retention policy status showed `dispatched: 1` on the grouped
+side. With the deletion intents captured, the cause is plain. The intent in
+flight was the deletion of an archive segment. In the grouped layout a held
+exchange is kept as its own protected archive copy, so once the other
+members of its group have expired the group's segment has nothing left to
+keep and is deleted. In the ordinary layout the held exchange is still in
+the shared segment, which therefore stays. The status was read while that
+deletion was in flight. This is a consequence of the documented difference
+in how protected copies are archived, not a defect; settled, both layouts
+report the same counts. The comparison now waits until no deletion intent
+is planned or in flight before reading the status, and fails if that never
+happens. The first failure's evidence remains in
 `docs/qualification/e11-runs/recovery-http-groups-20261114/attempt-1-one-differential-failure/`.
 
 ## Gates

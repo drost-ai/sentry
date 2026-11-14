@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"encoding/json"
 	"context"
 	"fmt"
 	"os"
@@ -189,6 +190,20 @@ func layoutExpiryScenario(t *testing.T, grouped bool) *layoutTranscript {
 		t.Fatalf("the held exchange's projection after the derived period: %d %s", r.Status, r.Body)
 	}
 	_ = gone
+	// The status counts deletion intents by state, and "dispatched" is work
+	// in flight. The grouped layout has one piece of such work the ordinary
+	// layout does not have here: once every member of a group has expired,
+	// the group's archive segment is deleted (the held exchange lives in its
+	// own protected copy), while the ordinary layout's segment still holds
+	// the held exchange and stays. Reading the status while that deletion
+	// was in flight showed "dispatched: 1" on one side (seen in about one
+	// run in twenty). Settled work is what is compared, so wait for none in
+	// flight; work that never settles fails here.
+	env.WaitFor("no deletion intent planned or in flight", 30*time.Second, func() bool {
+		var pol contract.RetentionPolicy
+		r := custodian.do("GET", "/v1/retention/policies/demo-web", nil)
+		return r.Status == 200 && json.Unmarshal(r.Body, &pol) == nil && pol.Status.Planned == 0 && pol.Status.Dispatched == 0
+	})
 	record("retention policy status", custodian.do("GET", "/v1/retention/policies/demo-web", nil))
 	for _, types := range []string{"observation.recorded", "custody.changed"} {
 		_, r := readEvents(reader, "", "&types="+types)
