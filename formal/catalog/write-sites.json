@@ -1607,7 +1607,7 @@
     {
       "file": "internal/store/sensor.go",
       "function": "*Store.CommitSensorRecords",
-      "line": 287,
+      "line": 291,
       "receiver": "s",
       "method": "UpdateGroupedLane",
       "domain": "ingest_identity_and_replay",
