@@ -718,7 +718,12 @@ second engineering target needs it. The ordinary layout goes forward to
 qualification. Its run on this source and protection profile
 (`e11-aged-cost-ordinary-d3bdf91-a`) was started after the grouped result
 was known; it is the first ordinary run under the declared profile, not a
-control the gate decision depends on.
+control the gate decision depends on. It passed: writer time 1,721.5 s (so
+the corrected grouped run used 3.3% less, by the same counter), retirement
+2,045,458 against 1,869,534 required with no debt left, custody pending
+29,010 to 22,103, and no protection refusals (1,207 then 1,176 records
+protected against 2,048). Details, checksums and an independent-assessor
+what-if are in `docs/qualification/e11-runs/aged-cost-pair-2-20261114/`.
 
 Also learned from the pair:
 

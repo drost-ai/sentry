@@ -206,8 +206,10 @@ at the start and end of the measured window. A run under this profile
 qualifies this profile only: a longer horizon or a larger working set needs
 its own declared limits and its own scale test. Every aged run before this
 decision set no horizon, which is why each ended with 210 to 251 refusals.
-First runs under the profile: the second E11 cost pair
-(`e11-aged-cost-*-d3bdf91-a`); result not yet known.
+First run under the profile with a complete result: the ordinary run
+`e11-aged-cost-ordinary-d3bdf91-a` (diagnostic, 2026-11-14): no refusals;
+1,207 protected records at the start of the measured window and 1,176 at
+the end, so claims were being released as fast as they were made. One run.
 
 ### Open: the byte bound
 
