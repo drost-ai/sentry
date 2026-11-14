@@ -76,27 +76,31 @@ type phases struct {
 //	SENTRY_Q01_POST_READ   the bound in seconds on reading the journal
 //	                       back after the drain (default 300)
 type config struct {
-	FaultProfile       string        `json:"fault_profile,omitempty"`
-	CustodyRuntime     string        `json:"custody_runtime,omitempty"`
-	OperatorProfile    string        `json:"operator_profile,omitempty"`
-	CgroupDiagnostics  bool          `json:"cgroup_diagnostics"`
-	AgedProfile        string        `json:"aged_profile,omitempty"`
-	RetentionSeconds   int64         `json:"retention_seconds"`
-	GroupBucketSeconds int64         `json:"group_bucket_seconds"`
-	GroupSlots         int           `json:"group_slots"`
-	DeliveryTrace      bool          `json:"delivery_trace"`
-	GroupRetention     bool          `json:"group_retention"`
-	SharedPayloads     bool          `json:"shared_payloads"`
-	IndexedArchiveWork bool          `json:"indexed_archive_work"`
-	BucketAudit        bool          `json:"bucket_write_audit"`
-	ArchiveMode        string        `json:"archive_mode"`
-	DatasetGiB         int           `json:"dataset_cap_gib"`
-	Metadata           bool          `json:"metadata_lifecycle"`
-	StreamAccounting   bool          `json:"stream_accounting"`
-	AccountingPollMS   int           `json:"accounting_poll_ms"`
-	Timeline           time.Duration `json:"maintenance_sample_interval_ns,omitempty"`
-	Load               load
-	Phases             phases
+	FaultProfile      string `json:"fault_profile,omitempty"`
+	CustodyRuntime    string `json:"custody_runtime,omitempty"`
+	OperatorProfile   string `json:"operator_profile,omitempty"`
+	CgroupDiagnostics bool   `json:"cgroup_diagnostics"`
+	AgedProfile       string `json:"aged_profile,omitempty"`
+	// IncidentProtectionSeconds is the platform's incident protection
+	// horizon for this run (SENTRY_Q01_INCIDENT_PROTECTION_SECONDS). Zero
+	// leaves incident claims unexpiring, as every earlier run had them.
+	IncidentProtectionSeconds int           `json:"incident_protection_seconds,omitempty"`
+	RetentionSeconds          int64         `json:"retention_seconds"`
+	GroupBucketSeconds        int64         `json:"group_bucket_seconds"`
+	GroupSlots                int           `json:"group_slots"`
+	DeliveryTrace             bool          `json:"delivery_trace"`
+	GroupRetention            bool          `json:"group_retention"`
+	SharedPayloads            bool          `json:"shared_payloads"`
+	IndexedArchiveWork        bool          `json:"indexed_archive_work"`
+	BucketAudit               bool          `json:"bucket_write_audit"`
+	ArchiveMode               string        `json:"archive_mode"`
+	DatasetGiB                int           `json:"dataset_cap_gib"`
+	Metadata                  bool          `json:"metadata_lifecycle"`
+	StreamAccounting          bool          `json:"stream_accounting"`
+	AccountingPollMS          int           `json:"accounting_poll_ms"`
+	Timeline                  time.Duration `json:"maintenance_sample_interval_ns,omitempty"`
+	Load                      load
+	Phases                    phases
 }
 
 func loadConfig() (config, error) {
@@ -189,6 +193,7 @@ func loadConfig() (config, error) {
 		{"SENTRY_Q01_SENSOR_RPS", &c.Load.SensorPerSecond, 0, 20000},
 		{"SENTRY_Q01_HTTP_RPS", &c.Load.HTTPPerSecond, 0, 5000},
 		{"SENTRY_Q01_HTTP_BYTES", &c.Load.HTTPBytes, 0, 1 << 20},
+		{"SENTRY_Q01_INCIDENT_PROTECTION_SECONDS", &c.IncidentProtectionSeconds, 60, 3650 * 86400},
 	}
 	for _, x := range ints {
 		if v := os.Getenv(x.name); v != "" {

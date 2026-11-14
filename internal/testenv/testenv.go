@@ -98,16 +98,19 @@ type Options struct {
 	SharedPayloads    bool
 	ScopedNativeReads bool
 	// GroupedHTTP enables the default-off E11 prototype layout.
-	GroupedHTTP       bool
-	FailurePolicy     string
-	GatewayLimits     gateway.Limits
-	FailWrites        *atomic.Bool
-	PlatformTransport http.RoundTripper
-	UpstreamOverride  string // use this upstream instead of the fixture
-	TLS               *gateway.TLSConfig
-	NoGateway         bool
-	JournalRetention  uint64
-	Metadata          *retention.MetadataConfig
+	GroupedHTTP bool
+	// IncidentProtectionSeconds is platform.Config.IncidentProtectionSeconds
+	// (zero: incident claims never expire, as before the setting existed).
+	IncidentProtectionSeconds int64
+	FailurePolicy             string
+	GatewayLimits             gateway.Limits
+	FailWrites                *atomic.Bool
+	PlatformTransport         http.RoundTripper
+	UpstreamOverride          string // use this upstream instead of the fixture
+	TLS                       *gateway.TLSConfig
+	NoGateway                 bool
+	JournalRetention          uint64
+	Metadata                  *retention.MetadataConfig
 	// SetupPlatform runs after the platform is assembled and before it serves.
 	SetupPlatform func(p *platform.Platform)
 	// SetupGateway runs after the gateway is assembled and before it serves.
@@ -256,7 +259,7 @@ func Start(t testing.TB, opts Options) *Env {
 	e.PlatformCfg = &platform.Config{CustodyRuntime: opts.CustodyRuntime, ExperimentalGroupedHTTP: opts.GroupedHTTP, ExperimentalScopedNativeReads: opts.ScopedNativeReads, GroupRetention: opts.GroupRetention, ExperimentalSharedPayloads: opts.SharedPayloads || os.Getenv("SENTRY_TEST_SHARED_PAYLOADS") == "1",
 		Format: platform.ConfigFormat, Installation: Installation, StateDir: "platform-state", KeyFile: "secrets/platform.key",
 		Listen: "127.0.0.1:0", AdminTokenDigestFile: "secrets/admin.token.sha256", ProbeKeyFile: "secrets/probe.key",
-		JournalRetention: opts.JournalRetention, Metadata: opts.Metadata, ProbeCAFile: opts.ProbeCAFile, Clock: opts.PlatformClock, StoreFaults: opts.StoreFaults,
+		JournalRetention: opts.JournalRetention, Metadata: opts.Metadata, ProbeCAFile: opts.ProbeCAFile, Clock: opts.PlatformClock, StoreFaults: opts.StoreFaults, IncidentProtectionSeconds: opts.IncidentProtectionSeconds,
 	}
 	if opts.EmergencyKey {
 		if _, err := seal.GenerateKeyFile(filepath.Join(secrets, "emergency.key"), "emergency.key"); err != nil {

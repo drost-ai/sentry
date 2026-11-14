@@ -31,6 +31,8 @@ var auditNamespaces = []string{
 	"journal_value_bytes", "metadata_receipt_generation", "store_opens", "settlement_keys", "settled_absent",
 	// HTTP evidence groups (docs/e11-http-evidence-groups.md).
 	"blob_digests", "match_handles_grouped", "http_tombstones", "evidence_group_provenance",
+	// Incident protection horizon (docs/incident-protection-lifecycle.md).
+	"incident_protection_due", "incident_protection_state",
 }
 
 func (b *bench) startBucketAudit() func() {

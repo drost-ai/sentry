@@ -287,6 +287,12 @@ func newBench(t *testing.T, out string, cfg config) *bench {
 	if benchmarkGroupedHTTP != "" && benchmarkGroupedHTTP != "0" && benchmarkGroupedHTTP != "1" {
 		t.Fatal("grouped HTTP benchmark setting must be 0 or 1")
 	}
+	if cfg.IncidentProtectionSeconds != 0 {
+		if !cfg.GroupRetention {
+			t.Fatal("SENTRY_Q01_INCIDENT_PROTECTION_SECONDS applies only with group retention")
+		}
+		opts.IncidentProtectionSeconds = int64(cfg.IncidentProtectionSeconds)
+	}
 	if benchmarkGroupedHTTP == "1" {
 		if cfg.CustodyRuntime != platform.SealedCustodyV1 {
 			t.Fatal("grouped HTTP exists only under the sealed custody runtime")
@@ -1078,6 +1084,7 @@ func (b *bench) run(cs caseSpec) {
 		}
 		need := uint64(math.Ceil(.2 * float64(b.cfg.Load.SensorPerSecond+b.cfg.Load.HTTPPerSecond) * b.cfg.Phases.Measure.Seconds()))
 		res["mature_initial_debt"] = reserveStart
+		res["protection_budget_at_measurement_start"] = b.protectionBudget()
 		res["mature_initial_ready_required"] = need
 		if reserveStart.RawReady < need || reserveStart.DerivedReady < need {
 			abort("insufficient separately proved raw and derived seed debt")
@@ -1591,6 +1598,8 @@ func (b *bench) run(cs caseSpec) {
 	}
 	if d := b.env.Platform.Detector; d != nil {
 		refused, last := d.ProtectionRefusals()
+		res["protection_budget_at_end"] = b.protectionBudget()
+		res["incident_protection_seconds"] = b.cfg.IncidentProtectionSeconds
 		res["protection_capacity_refusals"] = map[string]any{"since_start": refused, "last": last, "scope": "incident citations recorded without protection because the protected-evidence budget was full; a healthy qualification requires zero"}
 	}
 	res["retention_counters"] = map[string]any{"raw_expired": s1.Retention.RawExpired - s0.Retention.RawExpired, "derived_expired": s1.Retention.DerivedExpired - s0.Retention.DerivedExpired,
@@ -2651,6 +2660,22 @@ func diffHists(a, b map[string]*metrics.Float64Histogram) map[string]any {
 			}
 		}
 		out[name] = map[string]any{"count": total, "p50_ms": q(0.5), "p99_ms": q(0.99), "max_bucket_ms": maxMS, "sum_floor_s": floor}
+	}
+	return out
+}
+
+// protectionBudget reads the protected-evidence budget in use right now.
+func (b *bench) protectionBudget() map[string]any {
+	var st store.GroupProtectionStatus
+	var ok bool
+	err := b.env.Store().View(func(tx *store.Tx) error {
+		var err error
+		st, ok, err = tx.GroupProtectionUsage()
+		return err
+	})
+	out := map[string]any{"at": time.Now().UTC(), "configured": ok, "records": st.Records, "max_records": st.MaxRecords, "reserved_bytes": st.ReservedBytes, "max_bytes": st.MaxBytes}
+	if err != nil {
+		out["error"] = err.Error()
 	}
 	return out
 }
