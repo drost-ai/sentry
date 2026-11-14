@@ -26,7 +26,20 @@ var groupedDomains = map[string]bool{
 // catalog that never enabled the prototype keeps its read paths and their
 // cost exactly.
 var httpGroupedDomains = map[string]bool{bucketObservations: true, bucketObsTime: true, bucketRequestFeatures: true, bucketTransactions: true,
-	bucketBlobs: true, bucketBodies: true, bucketBlobDigests: true, bucketGroupHandles: true}
+	bucketBlobs: true, bucketBodies: true, bucketBlobDigests: true, bucketGroupHandles: true, bucketHTTPTombstones: true}
+
+// bucketHTTPTombstones holds one row per member of an HTTP group, keyed by
+// evidence ID, in the group's tombstone slot. An ordinary expired record
+// keeps a tombstone in its record row and answers "evidence expired" for
+// the tombstone lookup horizon. A group-retired exchange has no record row
+// left, so this row is what lets it give the same answer, until the group's
+// history horizon ends and the slot is dropped whole.
+const bucketHTTPTombstones = "http_tombstones"
+
+type httpTombstoneRow struct {
+	Kind       string    `json:"k"`
+	ObservedAt time.Time `json:"o"`
+}
 
 // bucketGroupHandles holds the match handles a grouped exchange registered,
 // in that exchange's group, keyed by handle and group. The catalog treats
@@ -607,7 +620,7 @@ func (t *Tx) RetireCatalogGroup(id string) error {
 		return err
 	}
 	t.DiscardReadCache()
-	t.httpScanIDs, t.httpScanRawIDs, t.httpScanIDsKnown = nil, nil, false
+	t.httpScanIDs, t.httpScanRawIDs, t.httpScanTombstoneIDs, t.httpScanIDsKnown = nil, nil, nil, false
 	return nil
 }
 
@@ -800,10 +813,13 @@ func (t *Tx) httpGroupScanIDs(bucket string) ([]string, error) {
 	if httpRawSide[bucket] {
 		return t.httpScanRawIDs, nil
 	}
+	if bucket == bucketHTTPTombstones {
+		return t.httpScanTombstoneIDs, nil
+	}
 	return t.httpScanIDs, nil
 }
 func (t *Tx) loadHTTPGroupScanIDs() error {
-	var ids, raw []string
+	var ids, raw, tombstones []string
 	after := ""
 	for {
 		page, err := t.EvidenceGroups(after, 256)
@@ -820,14 +836,61 @@ func (t *Tx) loadHTTPGroupScanIDs() error {
 			if g.RawRetiredAt == nil && !g.RawCollected && !t.groupCreates[g.RawID()] {
 				raw = append(raw, g.RawID())
 			}
+			if g.TombstonesRetiredAt == nil && !g.TombstonesCollected && !t.groupCreates[g.TombstoneID()] {
+				tombstones = append(tombstones, g.TombstoneID())
+			}
 		}
 		if len(page) < 256 {
 			break
 		}
 		after = page[len(page)-1].ID
 	}
-	t.httpScanIDs, t.httpScanRawIDs, t.httpScanIDsKnown = ids, raw, true
+	t.httpScanIDs, t.httpScanRawIDs, t.httpScanTombstoneIDs, t.httpScanIDsKnown = ids, raw, tombstones, true
 	return nil
+}
+
+// putHTTPTombstone writes the tombstone row of the exchange being admitted.
+func (t *Tx) putHTTPTombstone(evidenceID, kind string, observedAt time.Time) error {
+	raw, err := json.Marshal(httpTombstoneRow{Kind: kind, ObservedAt: observedAt})
+	if err != nil {
+		return err
+	}
+	return t.PutRaw(bucketHTTPTombstones, evidenceID, raw)
+}
+
+// httpGroupTombstone answers for an exchange whose record row went with its
+// group: if the exchange was a member of an HTTP group whose derived data is
+// retired and whose history horizon has not ended, it returns the tombstone
+// ordinary expiry would have left. One exact lookup over the tombstone slots.
+func (t *Tx) httpGroupTombstone(evidenceID string) (*Tombstone, error) {
+	if !t.s.hasGroups || !t.s.groupedDomain(bucketHTTPTombstones) {
+		return nil, t.err
+	}
+	raw := t.GetRaw(bucketHTTPTombstones, evidenceID)
+	if raw == nil {
+		return nil, t.err
+	}
+	slot := t.groupLocations[bucketHTTPTombstones][evidenceID]
+	if !strings.HasPrefix(slot, "eg_") || !strings.HasSuffix(slot, "_t") {
+		return nil, ErrIntegrity
+	}
+	g, err := t.EvidenceGroup(strings.TrimSuffix(slot, "_t"))
+	if err != nil {
+		return nil, err
+	}
+	if g == nil || g.Kind != GroupKindHTTP {
+		return nil, ErrIntegrity
+	}
+	if g.DerivedRetiredAt == nil {
+		// The group still has its record rows: a missing record there was
+		// never a matter for this tombstone.
+		return nil, nil
+	}
+	var row httpTombstoneRow
+	if err := json.Unmarshal(raw, &row); err != nil {
+		return nil, err
+	}
+	return &Tombstone{EvidenceID: evidenceID, Target: g.Target, Kind: row.Kind, ObservedAt: row.ObservedAt, RawExpiredAt: g.RawRetiredAt, DerivedExpiredAt: g.DerivedRetiredAt, Reason: HTTPRawExpiryReason}, nil
 }
 
 // blobsStagedHere reports whether every blob of a record was staged by this

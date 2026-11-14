@@ -45,8 +45,32 @@ func (s *Store) memberMAC(g *EvidenceGroup, m CustodyMember) string {
 func (t *Tx) memberAdmissionMAC(g *EvidenceGroup, e *recordEntry) string {
 	return t.s.memberMAC(g, memberFromRecord(e))
 }
+
+// SealedCustodyMember returns a record's authenticated admission header when
+// the record is a member of a sealed-custody group, verified against that
+// group, and nil otherwise.
+func (t *Tx) SealedCustodyMember(evidenceID string) (*CustodyMember, error) {
+	var row recordEntry
+	found, err := t.readRecordEntry(evidenceID, &row)
+	if err != nil || !found || row.Group == "" {
+		return nil, err
+	}
+	g, err := t.EvidenceGroup(row.Group)
+	if err != nil || g == nil || !g.SealedCustody() {
+		return nil, err
+	}
+	m := memberFromRecord(&row)
+	if subtle.ConstantTimeCompare([]byte(t.s.memberMAC(g, m)), []byte(m.AdmissionMAC)) != 1 {
+		return nil, fmt.Errorf("%w: custody member admission does not authenticate", ErrIntegrity)
+	}
+	if err := t.s.validateCustodyMember(g, m); err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
 func (s *Store) validateCustodyMember(g *EvidenceGroup, m CustodyMember) error {
-	if !g.SealedCustody() || m.Ordinal == 0 || m.Ordinal > g.Count || m.Identity.EvidenceID() != m.EvidenceID || m.Identity.Installation != s.inst || m.Identity.Target != g.Target || m.Kind != g.Kind || m.QueuedAt.IsZero() || m.EnvelopeBytes <= 0 || !shaRE.MatchString(m.DigestMAC) || len(m.AdmissionMAC) != 64 || subtle.ConstantTimeCompare([]byte(m.AdmissionMAC), []byte(s.memberMAC(g, m))) != 1 {
+	if !g.SealedCustody() || m.Ordinal == 0 || m.Ordinal > g.Count || m.Identity.EvidenceID() != m.EvidenceID || m.Identity.Installation != s.inst || m.Identity.Target != g.Target || !groupAdmitsKind(g, m.Kind) || m.QueuedAt.IsZero() || m.EnvelopeBytes <= 0 || !shaRE.MatchString(m.DigestMAC) || len(m.AdmissionMAC) != 64 || subtle.ConstantTimeCompare([]byte(m.AdmissionMAC), []byte(s.memberMAC(g, m))) != 1 {
 		return fmt.Errorf("%w: invalid custody admission member", ErrIntegrity)
 	}
 	return nil
@@ -141,7 +165,7 @@ func (s *Store) prepareGroupCustodySealContext(ctx context.Context, id string) (
 				return err
 			}
 			var row recordEntry
-			if json.Unmarshal(v, &row) != nil || row.Group != g.ID || row.EvidenceID != string(k) || row.Target != g.Target || row.Format != contract.FormatSensorRecord || row.ExpiredAt != nil || row.EvictedAt != nil {
+			if json.Unmarshal(v, &row) != nil || row.Group != g.ID || row.EvidenceID != string(k) || !groupHolds(g, &row) || row.ExpiredAt != nil || row.EvictedAt != nil {
 				return ErrIntegrity
 			}
 			m := memberFromRecord(&row)

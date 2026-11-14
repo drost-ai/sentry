@@ -69,6 +69,32 @@ func (t *Tx) PublishNativeCustody(p *PreparedCustodyPublication, authorize func(
 					return ErrIntegrity
 				}
 			}
+			if g.Kind == GroupKindHTTP {
+				// HTTP custody changes are a default event type that existing
+				// clients receive: each member gets its own custody.changed,
+				// exactly as an ordinary record does. A publication covers
+				// at most one segment's members, so this is bounded.
+				through := g.JournalThrough
+				for _, change := range changes {
+					data, err := json.Marshal(change)
+					if err != nil {
+						return err
+					}
+					event, err := tx.AppendEvent(contract.Event{Type: contract.EventCustodyChanged, Target: target, Subject: contract.Subject{Kind: "observation", ID: change.EvidenceID}, Data: data})
+					if err != nil {
+						return err
+					}
+					through = max(through, event.Sequence)
+				}
+				for _, id := range ids {
+					emitted[id] = true
+				}
+				if through > g.JournalThrough {
+					g.JournalThrough = through
+					return tx.putEvidenceGroup(g)
+				}
+				return nil
+			}
 			key := group + "\x00" + target + "\x00" + changes[0].Transition + "\x00" + p.proof.Segment + "\x00" + contract.ArchiveCommitted
 			data, err := json.Marshal(contract.SensorCustodyBatchData{Format: contract.FormatSensorCustodyBatch, GroupID: group, BatchKey: key, Changes: changes})
 			if err != nil {

@@ -121,12 +121,27 @@ func (t *Tx) materializeNativeCustody(id string, quarantine bool, writeCustody f
 		row.SharedEnvelope = nil
 		row.Envelope = nil
 	}
-	projection := t.GetRaw(bucketSensorObs, id)
+	// A sensor member's projection and time index, or an HTTP member's.
+	httpMember := g.Kind == GroupKindHTTP
+	projectionBucket, timeBucket := bucketSensorObs, bucketSensorTime
+	if httpMember {
+		projectionBucket, timeBucket = bucketObservations, bucketObsTime
+	}
+	projection := t.GetRaw(projectionBucket, id)
 	if projection == nil {
 		return false, ErrIntegrity
 	}
 	timeKey := row.Target + "\x00" + TimeKey(row.ObservedAt) + "\x00" + id
-	timeValue := t.placedRaw(id, bucketSensorTime, timeKey)
+	var timeValue []byte
+	if httpMember {
+		// The HTTP time index entry carries no value; it must exist.
+		if t.GetRaw(bucketObsTime, timeKey) == nil {
+			return false, ErrIntegrity
+		}
+		timeValue = []byte{}
+	} else {
+		timeValue = t.placedRaw(id, bucketSensorTime, timeKey)
+	}
 	indexes := map[string][]byte{}
 	for _, key := range row.GroupIndexKeys {
 		v := t.placedRaw(id, bucketSensorIndex, key)
@@ -137,12 +152,35 @@ func (t *Tx) materializeNativeCustody(id string, quarantine bool, writeCustody f
 	}
 	entered = true
 	t.custodyMaterializationActive = true
+	// An HTTP member's remaining rows are read from the group before the
+	// record's placement changes, and written as ordinary rows below.
+	var httpRows [][3]string
+	if httpMember {
+		blobsInGroup := row.GroupBlobs
+		row.GroupBlobs = false
+		keepRaw := row.ExpiredAt == nil && row.EvictedAt == nil && !rawFault
+		source := row
+		source.Group = g.ID
+		if err := t.copyHTTPException(g, &source, blobsInGroup, keepRaw, func(bucket, key string, v []byte) error {
+			if v != nil && bucket != bucketObservations && bucket != bucketObsTime {
+				httpRows = append(httpRows, [3]string{bucket, key, string(v)})
+			}
+			return nil
+		}); err != nil {
+			return false, err
+		}
+	}
 	row.OriginGroup = row.Group
 	row.Group = ""
 	if err := t.PutLegacy(bucketRecords, id, row); err != nil {
 		return false, err
 	}
 	t.rememberLegacyRecord(id, t.GetRaw(bucketRecords, id))
+	for _, r := range httpRows {
+		if err := t.PutLegacyRaw(r[0], r[1], []byte(r[2])); err != nil {
+			return false, err
+		}
+	}
 	if envelope != nil {
 		if err := t.PutLegacyRaw(bucketEnvelopes, id, envelope); err != nil {
 			return false, err
@@ -153,11 +191,11 @@ func (t *Tx) materializeNativeCustody(id string, quarantine bool, writeCustody f
 			return false, err
 		}
 	}
-	if err := t.PutLegacyRaw(bucketSensorObs, id, projection); err != nil {
+	if err := t.PutLegacyRaw(projectionBucket, id, projection); err != nil {
 		return false, err
 	}
 	if timeValue != nil {
-		if err := t.PutLegacyRaw(bucketSensorTime, timeKey, timeValue); err != nil {
+		if err := t.PutLegacyRaw(timeBucket, timeKey, timeValue); err != nil {
 			return false, err
 		}
 	}
@@ -178,7 +216,7 @@ func (t *Tx) materializeNativeCustody(id string, quarantine bool, writeCustody f
 		copied[bucket][key] = bytes.Clone(e.value)
 		return nil
 	}
-	for _, bucket := range []string{bucketRecords, bucketSensorObs} {
+	for _, bucket := range []string{bucketRecords, projectionBucket} {
 		if err := capture(bucket, id); err != nil {
 			return false, err
 		}
@@ -189,7 +227,7 @@ func (t *Tx) materializeNativeCustody(id string, quarantine bool, writeCustody f
 		}
 	}
 	if timeValue != nil {
-		if err := capture(bucketSensorTime, timeKey); err != nil {
+		if err := capture(timeBucket, timeKey); err != nil {
 			return false, err
 		}
 	}

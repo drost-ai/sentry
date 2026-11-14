@@ -156,6 +156,11 @@ func (s *Service) groupCandidate(ctx context.Context, lease work.Lease, id strin
 			return err
 		}
 	}
+	if current.TombstonesRetiredAt != nil && !current.TombstonesCollected {
+		if err := s.st.CollectHTTPGroupTombstones(ctx, id, lease.Check); err != nil {
+			return err
+		}
+	}
 	return s.st.Update(func(tx *store.Tx) error {
 		done, err := tx.RetireGroupHistory(id, lease.Check)
 		if err != nil || done {

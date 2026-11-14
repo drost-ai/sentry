@@ -5,7 +5,6 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"github.com/drost-ai/sentry/internal/catalog"
-	"github.com/drost-ai/sentry/internal/contract"
 )
 
 const nativeImportPending = "native_custody_import_pending"
@@ -107,7 +106,7 @@ func (s *Store) RebindImportedNativeCustody(ctx context.Context) error {
 						return err
 					}
 					var row recordEntry
-					if raw == nil || json.Unmarshal(raw, &row) != nil || row.Group != g.ID || row.Target != g.Target || row.Format != contract.FormatSensorRecord || row.ExpiredAt != nil || row.EvictedAt != nil || row.DerivedExpiredAt != nil {
+					if raw == nil || json.Unmarshal(raw, &row) != nil || row.Group != g.ID || !groupHolds(g, &row) || row.ExpiredAt != nil || row.EvictedAt != nil || row.DerivedExpiredAt != nil {
 						return ErrIntegrity
 					}
 					actual := memberFromRecord(&row)

@@ -18,6 +18,7 @@ import (
 
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/platform"
+	"github.com/drost-ai/sentry/internal/retention"
 	"github.com/drost-ai/sentry/internal/store"
 	"github.com/drost-ai/sentry/internal/testenv"
 )
@@ -282,6 +283,15 @@ func bodyEntry(t *testing.T, name string, r reply, declaredSize int64) layoutEnt
 // scenario (those transitions get their own scenarios). groupedHTTP selects
 // the layout under test for the second side.
 func layoutOptions(groupedHTTP bool) testenv.Options {
+	if os.Getenv("SENTRY_E11_SEALED") == "1" {
+		// The release runtime: sealed-group custody on PostgreSQL. Both
+		// sides run it; only the HTTP layout differs.
+		return testenv.Options{InlineCommit: true, GroupedHTTP: groupedHTTP, Archive: "local", Catalog: "postgresql", CustodyRuntime: platform.SealedCustodyV1,
+			GroupRetention: &store.GroupRetention{CustodyMode: store.SealedGroupCustodyV1, ArchiveClass: "routine", CustodyOverdueNanos: int64(10 * time.Minute),
+				BucketSeconds: 600, RawSeconds: 3600, DerivedSeconds: 3600, JournalSeconds: 3600, HistorySeconds: 3600, Slots: 64, MaxRecords: 1000, MaxSources: 8, MaxProtectedRecords: 32, MaxProtectedBytes: 16 << 20, ArchiveMaxRecords: 256},
+			Metadata:    &retention.MetadataConfig{Journal: store.JournalLimits{RetainSeconds: 3600, HardCapBytes: 1 << 30, ControlReserveBytes: 8 << 20}},
+			ArchiveTune: func(a *platform.ArchiveConfig) { a.ExperimentalIndexedWork = true; a.SegmentMaxAgeSeconds = 3600 }}
+	}
 	return testenv.Options{InlineCommit: true, GroupedHTTP: groupedHTTP, Archive: "local",
 		GroupRetention: &store.GroupRetention{BucketSeconds: 600, RawSeconds: 3600, DerivedSeconds: 3600, JournalSeconds: 3600, HistorySeconds: 3600, Slots: 64, MaxRecords: 1000, MaxSources: 8, MaxProtectedRecords: 32, MaxProtectedBytes: 16 << 20},
 		ArchiveTune:    func(a *platform.ArchiveConfig) { a.ExperimentalIndexedWork = true; a.SegmentMaxAgeSeconds = 3600 }}
@@ -563,8 +573,27 @@ func layoutScenario(t *testing.T, opts testenv.Options, requests ...string) *lay
 				if g == nil || g.Kind != store.GroupKindHTTP || g.Target != "demo-web" {
 					t.Fatalf("exchange %d is not in an HTTP group of its target: %+v", i, g)
 				}
+				// Under the sealed runtime the exchange must be an
+				// authenticated member of a sealed-custody group, with no
+				// custody row of its own; a pass that measured a fallback
+				// would prove nothing.
+				sealed := os.Getenv("SENTRY_E11_SEALED") == "1"
+				if g.SealedCustody() != sealed {
+					t.Fatalf("exchange %d: its group uses sealed custody = %v, runtime sealed = %v", i, g.SealedCustody(), sealed)
+				}
+				buckets := []string{"records", "observations", "request_features", "custody"}
+				if sealed {
+					buckets = buckets[:3]
+					if tx.GetRaw("custody", id) != nil {
+						t.Fatalf("exchange %d has a per-record custody row under sealed custody", i)
+					}
+					member, err := tx.SealedCustodyMember(id)
+					if err != nil || member == nil || member.Ordinal == 0 || member.EnvelopeBytes <= 0 || member.AdmissionMAC == "" {
+						t.Fatalf("exchange %d is not an authenticated sealed-custody member: %+v %v", i, member, err)
+					}
+				}
 				// Every row the prototype claims to have moved is really there.
-				for _, bucket := range []string{"records", "observations", "request_features", "custody"} {
+				for _, bucket := range buckets {
 					where, err := tx.RowNativeGroup(bucket, id)
 					if err != nil {
 						return err

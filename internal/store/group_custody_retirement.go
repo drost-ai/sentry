@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/drost-ai/sentry/internal/catalog"
@@ -263,7 +264,30 @@ func (t *Tx) retireNativeCustodyGroup(g *EvidenceGroup, rawPeriod, derivedPeriod
 		}
 		g = refreshed
 	}
-	if g.DerivedRetiredAt == nil && !now.Before(g.SealedAt.Add(time.Duration(cfg.DerivedSeconds)*time.Second)) {
+	// Ordinary HTTP expiry tells clients about each record: a custody
+	// revision and a custody.changed event. Members of a retired HTTP group
+	// get the same, appended in bounded steps after the raw data is gone
+	// (the event never precedes the fact). Derived retirement waits for the
+	// last of them, since they are read from the group's membership pages.
+	// The members excluded as protected exceptions when the derived slot was
+	// retired; the membership proof is gone with that slot afterwards.
+	var httpDerivedExcluded uint64
+	httpEventsPending := false
+	if g.Kind == GroupKindHTTP && g.RawRetiredAt != nil && g.RawExpiryEvents < g.Count {
+		if err := t.appendHTTPRawExpiryEvents(g); err != nil {
+			return out, err
+		}
+		httpEventsPending = g.RawExpiryEvents < g.Count
+		if httpEventsPending {
+			if err := t.scheduleEvidenceGroup(g, now); err != nil {
+				return out, err
+			}
+			if out.Raw == 0 {
+				out.Deferred = "raw_expiry_events"
+			}
+		}
+	}
+	if !httpEventsPending && g.DerivedRetiredAt == nil && !now.Before(g.SealedAt.Add(time.Duration(cfg.DerivedSeconds)*time.Second)) {
 		head, err := t.GroupCustodySeal(g.ID)
 		if err != nil {
 			return out, err
@@ -419,10 +443,50 @@ func (t *Tx) retireNativeCustodyGroup(g *EvidenceGroup, rawPeriod, derivedPeriod
 						g.DerivedRetiredAt = &now
 						out.Derived = g.Count
 						t.expiredDerived += int(g.Count - coverage.Excluded)
+						httpDerivedExcluded = coverage.Excluded
 					}
 				}
 			}
 		}
+	}
+	if g.Kind == GroupKindHTTP {
+		// Ordinary HTTP expiry appends no retirement event, so an HTTP
+		// group's retirement appends none either. LastEvent stays zero: it
+		// only keeps a retired group's summary until the journal floor has
+		// passed the event that names the group, and here no event does.
+		if out.Raw > 0 || out.Derived > 0 {
+			if err := t.putEvidenceGroup(g); err != nil {
+				return out, err
+			}
+			// What ordinary retention would have counted as completed
+			// deletions, one per member and phase: members still in the
+			// group. Detached exceptions are counted by their own expiry.
+			excluded := httpDerivedExcluded
+			if out.Derived == 0 {
+				h, err := t.GroupCustodySeal(g.ID)
+				if err != nil {
+					return out, err
+				}
+				state, err := t.custodyCoverage(h)
+				if err != nil {
+					return out, err
+				}
+				excluded = state.Excluded
+			}
+			var raw, derived uint64
+			if out.Raw > 0 {
+				raw = g.Count - excluded
+			}
+			if out.Derived > 0 {
+				derived = g.Count - excluded
+			}
+			for _, hook := range t.s.httpGroupRetired {
+				if err := hook(t, g.Target, raw, derived); err != nil {
+					return out, err
+				}
+			}
+		}
+		return out, nil
 	}
 	if out.Raw > 0 || out.Derived > 0 {
 		data, _ := json.Marshal(map[string]any{"group_id": g.ID, "member_count": g.Count, "raw_retired": out.Raw > 0, "derived_retired": out.Derived > 0})
@@ -436,6 +500,84 @@ func (t *Tx) retireNativeCustodyGroup(g *EvidenceGroup, rawPeriod, derivedPeriod
 		}
 	}
 	return out, nil
+}
+
+// httpRawExpiryBatch bounds the custody.changed events one retirement step
+// appends for a retired HTTP group.
+const httpRawExpiryBatch = 512
+
+// HTTPRawExpiryReason is the reason ordinary retention gives a record's
+// expired custody revision; grouped members state the same.
+const HTTPRawExpiryReason = "routine raw period ended"
+
+// appendHTTPRawExpiryEvents appends the next bounded run of custody.changed
+// events for the members of a raw-retired HTTP group, in ordinal order, and
+// records how far it got in the group descriptor, so the work resumes after
+// any interruption and no member is announced twice. Members that were
+// copied out as protected exceptions are ordinary records and announce their
+// own expiry later.
+func (t *Tx) appendHTTPRawExpiryEvents(g *EvidenceGroup) error {
+	if g.Kind != GroupKindHTTP || g.RawRetiredAt == nil || g.DerivedRetiredAt != nil || g.RawExpiryEvents >= g.Count {
+		return ErrIntegrity
+	}
+	h, err := t.GroupCustodySeal(g.ID)
+	if err != nil {
+		return err
+	}
+	state, err := t.custodyCoverage(h)
+	if err != nil {
+		return err
+	}
+	first := g.RawExpiryEvents + 1
+	last := min(g.Count, g.RawExpiryEvents+httpRawExpiryBatch)
+	members, err := t.GroupCustodyMembers(g.ID, first, last)
+	if err != nil {
+		return err
+	}
+	if uint64(len(members)) != last-first+1 {
+		return ErrIntegrity
+	}
+	through := g.JournalThrough
+	for _, m := range members {
+		index := int((m.Ordinal - 1) / custodySealPageSize)
+		offset := int((m.Ordinal - 1) % custodySealPageSize)
+		cell, exists, err := t.custodyCoverageCell(h, state, index)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			return ErrIntegrity
+		}
+		if cell.Excluded.has(offset) {
+			continue
+		}
+		revision, segment := 0, ""
+		for _, a := range cell.Assignments {
+			if a.Active.has(offset) && a.CommittedAt != nil {
+				segment = a.Segment
+				revision = 3
+				if _, _, overdue := cell.overdueAt(offset); overdue {
+					revision = 4
+				}
+			}
+		}
+		if revision == 0 {
+			return fmt.Errorf("%w: a retired HTTP member has no committed custody", ErrIntegrity)
+		}
+		data, err := json.Marshal(contract.CustodyEventData{EvidenceID: m.EvidenceID, CustodyRevision: contract.CustodyRevision{Revision: revision, State: contract.ArchiveCommitted,
+			Transition: contract.CustodyExpired, At: *g.RawRetiredAt, SegmentID: segment, Reason: HTTPRawExpiryReason}})
+		if err != nil {
+			return err
+		}
+		event, err := t.AppendEvent(contract.Event{Type: contract.EventCustodyChanged, Target: g.Target, Subject: contract.Subject{Kind: "observation", ID: m.EvidenceID}, Data: data})
+		if err != nil {
+			return err
+		}
+		through = max(through, event.Sequence)
+	}
+	g.RawExpiryEvents = last
+	g.JournalThrough = through
+	return t.putEvidenceGroup(g)
 }
 
 // Coverage conversion, cancellation or an authorization callback can prepare

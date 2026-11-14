@@ -471,6 +471,19 @@ func (a *Archiver) Config() Config { return a.cfg }
 // transaction it marks the record pending, appends its first custody
 // revision and queues it for archival.
 func (a *Archiver) Extend(tx *store.Tx, rec *contract.ProducerRecord, evidenceID string, _ contract.TargetConfig, obs *contract.Observation) error {
+	// An exchange admitted to a sealed-custody group is covered by the
+	// group's authenticated membership, like a sensor record: no custody
+	// row of its own and no per-record queue item.
+	if group, err := tx.NativeCustodyAdmission(evidenceID, rec.Identity.Target); err != nil {
+		return err
+	} else if group != nil {
+		if group.Identity.ArchiveClass != a.cfg.Class || group.CustodyOverdueAfter() != a.cfg.OverdueAfter {
+			return fmt.Errorf("%w: archive policy differs from authenticated admission", store.ErrIntegrity)
+		}
+		obs.Durability.Archive = contract.ArchivePending
+		tx.OnCommit(a.Wake)
+		return nil
+	}
 	var size int64
 	for _, b := range rec.Blobs {
 		size += b.Size

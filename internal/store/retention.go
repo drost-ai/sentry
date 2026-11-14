@@ -75,7 +75,10 @@ func (e *recordEntry) tombstone() *Tombstone {
 // expired (or does not exist).
 func (t *Tx) RecordTombstone(evidenceID string) (*Tombstone, error) {
 	f, err := t.RecordFacts(evidenceID)
-	return f.Tombstone, err
+	if err != nil || f.Found {
+		return f.Tombstone, err
+	}
+	return t.httpGroupTombstone(evidenceID)
 }
 
 // PrefetchExpiry reads what expiring records reads, one backend round trip

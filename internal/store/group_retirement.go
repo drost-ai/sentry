@@ -34,12 +34,18 @@ func (t *Tx) copyGroupException(g *EvidenceGroup, x GroupException) error {
 		}
 		if g.SealedCustody() && !keepRaw && row.ExpiredAt == nil {
 			// A metadata-only exception never extends the group's raw window.
-			// Native sensor records have no external HTTP blob files.
-			if len(row.Blobs) != 0 {
+			// Native sensor records have no blobs; a grouped HTTP exchange
+			// has catalog-stored bodies only, which expire in this
+			// transaction and leave no file behind.
+			if len(row.Blobs) != 0 && g.Kind != GroupKindHTTP {
 				return ErrIntegrity
 			}
-			if _, err := t.ExpireRaw(x.EvidenceID, "group raw period ended; metadata-only exception"); err != nil {
+			files, err := t.ExpireRaw(x.EvidenceID, "group raw period ended; metadata-only exception")
+			if err != nil {
 				return err
+			}
+			if len(files) != 0 {
+				return fmt.Errorf("%w: a grouped exchange had a file-backed body", ErrIntegrity)
 			}
 		}
 		return nil
@@ -226,6 +232,13 @@ func (t *Tx) httpExceptionBytes(row *recordEntry) int64 {
 		size += extra(t, id)
 	}
 	return size
+}
+
+// AddHTTPGroupRetired registers a callback run in the transaction that
+// retires the raw or derived data of an HTTP evidence group, with the
+// number of members whose raw and derived data went with it.
+func (s *Store) AddHTTPGroupRetired(fn func(tx *Tx, target string, raw, derived uint64) error) {
+	s.httpGroupRetired = append(s.httpGroupRetired, fn)
 }
 
 // AddGroupExceptionBytes registers what a package's exception-copied hook
@@ -613,6 +626,23 @@ func (t *Tx) RetireGroupHistory(id string, authorize func(*Tx) error) (bool, err
 			}
 		}
 	}
+	if g.Kind == GroupKindHTTP && !g.TombstonesCollected {
+		// The history horizon has ended: the tombstone slot goes now, and
+		// the summary only after that slot is physically collected. From
+		// here an expired member answers "not found", as an ordinary record
+		// does once its tombstone lookup horizon has ended.
+		if g.TombstonesRetiredAt == nil {
+			if err := t.RetireCatalogGroup(g.TombstoneID()); err != nil {
+				return false, err
+			}
+			at := t.s.clock()
+			g.TombstonesRetiredAt = &at
+			if err := t.putEvidenceGroup(g); err != nil {
+				return false, err
+			}
+		}
+		return false, nil
+	}
 	if err := t.clearGroupSettlementWaiters(g); err != nil {
 		return false, err
 	}
@@ -622,6 +652,31 @@ func (t *Tx) RetireGroupHistory(id string, authorize func(*Tx) error) (bool, err
 		}
 	}
 	return true, t.Delete(evidenceGroups, g.ID)
+}
+
+// CollectHTTPGroupTombstones physically drops an HTTP group's retired
+// tombstone slot, under the same gates as CollectEvidenceGroup.
+func (s *Store) CollectHTTPGroupTombstones(ctx context.Context, id string, authorize func(*Tx) error) error {
+	return s.physicalGroupDrop(ctx, id+"_t", func(tx *Tx) error {
+		if authorize == nil {
+			return ErrIntegrity
+		}
+		if err := authorize(tx); err != nil {
+			return err
+		}
+		g, err := tx.EvidenceGroup(id)
+		if err != nil {
+			return err
+		}
+		if g == nil || g.Kind != GroupKindHTTP {
+			return ErrIntegrity
+		}
+		if g.TombstonesRetiredAt == nil || g.DerivedRetiredAt == nil {
+			return catalog.ErrGroupRetired
+		}
+		g.TombstonesCollected = true
+		return tx.putEvidenceGroup(g)
+	}, nil)
 }
 
 func (s *Store) AddGroupExceptionMaterializer(fn func(*Tx, string) (bool, error)) {

@@ -189,6 +189,7 @@ type Store struct {
 	archiveOrphanWork                                 []func(*Tx, string) error
 	groupExceptionCopied                              []func(*Tx, string) error
 	groupExceptionBytes                               []func(*Tx, string) int64
+	httpGroupRetired                                  []func(*Tx, string, uint64, uint64) error
 	protectionReleased                                []func(*Tx, string) error
 	groupExceptionMaterialize                         []func(*Tx, string) (bool, error)
 	groupPayloadWork                                  []func(*Tx, string) error

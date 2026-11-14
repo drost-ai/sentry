@@ -78,7 +78,7 @@ func (t *Tx) freeGroupSlots() (int, error) {
 			continue
 		}
 		bucket, key := journalGroups, id
-		if strings.HasPrefix(id, "eg_") && (strings.HasSuffix(id, "_r") || strings.HasSuffix(id, "_d")) {
+		if strings.HasPrefix(id, "eg_") && (strings.HasSuffix(id, "_r") || strings.HasSuffix(id, "_d") || strings.HasSuffix(id, "_t")) {
 			bucket = evidenceGroups
 			key = id[:len(id)-2]
 		}

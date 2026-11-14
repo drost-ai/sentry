@@ -84,7 +84,7 @@ func (t *Tx) ResolveNativeCustody(id string) (*NativeCustody, bool, error) {
 	if !g.SealedCustody() {
 		return nil, false, nil
 	}
-	if row.Target != g.Target || row.Format != contract.FormatSensorRecord {
+	if !groupHolds(g, &row) {
 		return nil, true, ErrIntegrity
 	}
 	member := memberFromRecord(&row)
@@ -161,6 +161,12 @@ func (t *Tx) ResolveNativeCustody(id string) (*NativeCustody, bool, error) {
 					transition = contract.CustodyRecovered
 				}
 				c.History = append(c.History, contract.CustodyRevision{Revision: len(c.History) + 1, State: contract.ArchiveCommitted, Transition: transition, At: at, SegmentID: a.Segment})
+				if g.Kind == GroupKindHTTP && g.RawRetiredAt != nil {
+					// The revision ordinary retention appends when a
+					// record's raw period ends, read from the group's own
+					// retirement instead of a per-record row.
+					c.History = append(c.History, contract.CustodyRevision{Revision: len(c.History) + 1, State: contract.ArchiveCommitted, Transition: contract.CustodyExpired, At: *g.RawRetiredAt, SegmentID: a.Segment, Reason: HTTPRawExpiryReason})
+				}
 			}
 			return c, true, nil
 		}

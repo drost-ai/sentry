@@ -28,23 +28,30 @@ type GroupSource struct {
 	Count    uint64                    `json:"count"`
 }
 type EvidenceGroup struct {
-	Identity         *GroupIdentity         `json:"identity_contract,omitempty"`
-	DueKey           string                 `json:"due_key"`
-	EnvelopeBytes    int64                  `json:"sealed_envelope_bytes"`
-	Closed           bool                   `json:"closed"`
-	Segments         map[string]uint64      `json:"archive_segments,omitempty"`
-	RawCollected     bool                   `json:"raw_collected"`
-	DerivedCollected bool                   `json:"derived_collected"`
-	LastEvent        uint64                 `json:"last_event"`
-	ID               string                 `json:"id"`
-	Target           string                 `json:"target"`
-	Kind             string                 `json:"kind"`
-	Revision         uint64                 `json:"revision"`
-	OpenedAt         time.Time              `json:"opened_at"`
-	LastPublishedAt  time.Time              `json:"last_published_at"`
-	SealedAt         *time.Time             `json:"sealed_at,omitempty"`
-	RawEvictedAt     *time.Time             `json:"raw_evicted_at,omitempty"`
-	RawRetiredAt     *time.Time             `json:"raw_retired_at,omitempty"`
+	Identity         *GroupIdentity    `json:"identity_contract,omitempty"`
+	DueKey           string            `json:"due_key"`
+	EnvelopeBytes    int64             `json:"sealed_envelope_bytes"`
+	Closed           bool              `json:"closed"`
+	Segments         map[string]uint64 `json:"archive_segments,omitempty"`
+	RawCollected     bool              `json:"raw_collected"`
+	DerivedCollected bool              `json:"derived_collected"`
+	LastEvent        uint64            `json:"last_event"`
+	ID               string            `json:"id"`
+	Target           string            `json:"target"`
+	Kind             string            `json:"kind"`
+	Revision         uint64            `json:"revision"`
+	OpenedAt         time.Time         `json:"opened_at"`
+	LastPublishedAt  time.Time         `json:"last_published_at"`
+	SealedAt         *time.Time        `json:"sealed_at,omitempty"`
+	RawEvictedAt     *time.Time        `json:"raw_evicted_at,omitempty"`
+	RawRetiredAt     *time.Time        `json:"raw_retired_at,omitempty"`
+	// TombstonesRetiredAt and TombstonesCollected are the lifecycle of an
+	// HTTP group's tombstone slot, after its history horizon.
+	TombstonesRetiredAt *time.Time `json:"tombstones_retired_at,omitempty"`
+	TombstonesCollected bool       `json:"tombstones_collected,omitempty"`
+	// RawExpiryEvents is, for an HTTP group, the last member ordinal whose
+	// expiry was announced to clients after the raw data was retired.
+	RawExpiryEvents  uint64                 `json:"raw_expiry_events,omitempty"`
 	DerivedRetiredAt *time.Time             `json:"derived_retired_at,omitempty"`
 	Count            uint64                 `json:"count"`
 	JournalThrough   uint64                 `json:"journal_through"`
@@ -55,6 +62,11 @@ type EvidenceGroup struct {
 
 func (g EvidenceGroup) RawID() string     { return g.ID + "_r" }
 func (g EvidenceGroup) DerivedID() string { return g.ID + "_d" }
+
+// TombstoneID is an HTTP group's third native slot. It holds one small row
+// per member and outlives the group's derived data until the group's history
+// horizon, so an expired exchange keeps answering "expired".
+func (g EvidenceGroup) TombstoneID() string { return g.ID + "_t" }
 func (t *Tx) EvidenceGroup(id string) (*EvidenceGroup, error) {
 	if g, handled, err := t.bufferedEvidenceGroup(id); handled || err != nil {
 		if err == nil {
@@ -173,13 +185,6 @@ func (t *Tx) groupedHTTPRecord(rec *contract.ProducerRecord, shared bool) bool {
 	if !t.s.groupedHTTP || !t.s.httpGroups || t.s.groupRetention == nil || !t.s.hasGroups || shared {
 		return false
 	}
-	// Sealed-group custody of HTTP members (ordinals, member authentication,
-	// archive framing) is not implemented yet. Until it is, a catalog under
-	// sealed custody keeps HTTP on the ordinary path rather than admitting
-	// members its custody could not cover.
-	if t.s.groupRetention.CustodyMode != "" {
-		return false
-	}
 	switch rec.Kind {
 	case contract.KindCaptureGap:
 		return true
@@ -190,6 +195,16 @@ func (t *Tx) groupedHTTPRecord(rec *contract.ProducerRecord, shared bool) bool {
 		return h != nil && h.Stage == "" && len(h.Segments) == 0 && h.Upgrade == nil
 	}
 	return false
+}
+
+// groupAdmitsKind reports whether a record of this kind can be a member of g:
+// a sensor group holds one sensor kind, an HTTP group the producer record
+// kinds the grouped path admits.
+func groupAdmitsKind(g *EvidenceGroup, kind string) bool {
+	if g.Kind == GroupKindHTTP {
+		return kind == contract.KindHTTPTransaction || kind == contract.KindCaptureGap
+	}
+	return kind == g.Kind
 }
 
 // groupHolds reports whether row is a legitimate member of g: same target,
@@ -253,7 +268,11 @@ func (t *Tx) beginEvidenceGroup(identity contract.EvidenceIdentity, kind, id str
 		}
 	}
 	if g == nil {
-		if err := t.requireGroupSlots(2, groupControlReserve); err != nil {
+		slots := 2
+		if kind == GroupKindHTTP {
+			slots = 3
+		}
+		if err := t.requireGroupSlots(slots, groupControlReserve); err != nil {
 			return nil, nil, err
 		}
 		seq, err := t.NextSequence(evidenceGroups)
@@ -269,6 +288,11 @@ func (t *Tx) beginEvidenceGroup(identity contract.EvidenceIdentity, kind, id str
 		}
 		if err := t.CreateCatalogGroup(g.DerivedID()); err != nil {
 			return nil, nil, err
+		}
+		if kind == GroupKindHTTP {
+			if err := t.CreateCatalogGroup(g.TombstoneID()); err != nil {
+				return nil, nil, err
+			}
 		}
 		if err := t.PutRaw(evidenceGroupOpen, key, []byte(g.ID)); err != nil {
 			return nil, nil, err
@@ -286,10 +310,20 @@ func (t *Tx) beginEvidenceGroup(identity contract.EvidenceIdentity, kind, id str
 		restore()
 		return nil, nil, err
 	}
+	restoreTombstone := func() {}
+	if kind == GroupKindHTTP {
+		restoreTombstone, err = t.RouteGroup(g.TombstoneID(), bucketHTTPTombstones)
+		if err != nil {
+			restoreRaw()
+			restore()
+			return nil, nil, err
+		}
+	}
 	oldID, oldGroup, oldKind := t.groupAdmissionID, t.groupAdmission, t.groupAdmissionKind
 	t.groupAdmissionID, t.groupAdmission, t.groupAdmissionKind = id, g.ID, kind
 	return g, func() {
 		t.groupAdmissionID, t.groupAdmission, t.groupAdmissionKind = oldID, oldGroup, oldKind
+		restoreTombstone()
 		restoreRaw()
 		restore()
 	}, nil

@@ -210,6 +210,26 @@ func (t *Tx) appendNativeCustodyChanges(group string, changes []contract.Custody
 	if g == nil || !g.SealedCustody() || g.DerivedRetiredAt != nil {
 		return ErrIntegrity
 	}
+	if g.Kind == GroupKindHTTP {
+		// As at publication: one custody.changed per HTTP member.
+		through := g.JournalThrough
+		for _, change := range changes {
+			data, err := json.Marshal(change)
+			if err != nil {
+				return err
+			}
+			event, err := t.AppendEvent(contract.Event{Type: contract.EventCustodyChanged, Target: g.Target, Subject: contract.Subject{Kind: "observation", ID: change.EvidenceID}, Data: data})
+			if err != nil {
+				return err
+			}
+			through = max(through, event.Sequence)
+		}
+		if through > g.JournalThrough {
+			g.JournalThrough = through
+			return t.putEvidenceGroup(g)
+		}
+		return nil
+	}
 	key := group + "\x00" + g.Target + "\x00" + changes[0].Transition + "\x00" + changes[0].SegmentID + "\x00" + changes[0].State
 	raw, err := json.Marshal(contract.SensorCustodyBatchData{Format: contract.FormatSensorCustodyBatch, GroupID: group, BatchKey: key, Changes: changes})
 	if err != nil {

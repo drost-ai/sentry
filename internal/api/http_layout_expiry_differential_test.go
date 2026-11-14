@@ -11,6 +11,7 @@ import (
 
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/platform"
+	"github.com/drost-ai/sentry/internal/retention"
 	"github.com/drost-ai/sentry/internal/store"
 	"github.com/drost-ai/sentry/internal/testenv"
 )
@@ -21,12 +22,23 @@ import (
 // observe is compared at each stage. The held exchange must stay readable
 // throughout; the others must answer exactly as ordinary expired evidence.
 func layoutExpiryOptions(groupedHTTP bool, offset *atomic.Int64) testenv.Options {
+	if os.Getenv("SENTRY_E11_SEALED") == "1" {
+		// The release runtime: sealed-group custody on PostgreSQL, with the
+		// metadata lifecycle that runtime requires.
+		return testenv.Options{InlineCommit: true, GroupedHTTP: groupedHTTP, Archive: "local", Catalog: "postgresql", CustodyRuntime: platform.SealedCustodyV1,
+			StoreFaults:   &store.Faults{BypassHTTPRetirementFence: func(string) bool { return true }},
+			PlatformClock: func() time.Time { return time.Now().Add(time.Duration(offset.Load())) },
+			GroupRetention: &store.GroupRetention{CustodyMode: store.SealedGroupCustodyV1, ArchiveClass: "routine", CustodyOverdueNanos: int64(10 * time.Minute),
+				BucketSeconds: 300, RawSeconds: 3600, DerivedSeconds: 10800, JournalSeconds: 86400, HistorySeconds: 86400, Slots: 256, MaxRecords: 1000, MaxSources: 8, MaxProtectedRecords: 32, MaxProtectedBytes: 16 << 20, ArchiveMaxRecords: 256},
+			Metadata:    &retention.MetadataConfig{Journal: store.JournalLimits{RetainSeconds: 86400, HardCapBytes: 1 << 30, ControlReserveBytes: 8 << 20}},
+			ArchiveTune: func(a *platform.ArchiveConfig) { a.ExperimentalIndexedWork = true; a.SegmentMaxAgeSeconds = 1 }}
+	}
 	return testenv.Options{InlineCommit: true, GroupedHTTP: groupedHTTP, Archive: "local",
 		// While HTTP retirement is being implemented the fence is bypassed
 		// here only, so this scenario can drive that implementation.
 		StoreFaults:    &store.Faults{BypassHTTPRetirementFence: func(string) bool { return true }},
 		PlatformClock:  func() time.Time { return time.Now().Add(time.Duration(offset.Load())) },
-		GroupRetention: &store.GroupRetention{BucketSeconds: 600, RawSeconds: 3600, DerivedSeconds: 10800, JournalSeconds: 86400, HistorySeconds: 86400, Slots: 256, MaxRecords: 1000, MaxSources: 8, MaxProtectedRecords: 32, MaxProtectedBytes: 16 << 20},
+		GroupRetention: &store.GroupRetention{BucketSeconds: 300, RawSeconds: 3600, DerivedSeconds: 10800, JournalSeconds: 86400, HistorySeconds: 86400, Slots: 256, MaxRecords: 1000, MaxSources: 8, MaxProtectedRecords: 32, MaxProtectedBytes: 16 << 20},
 		ArchiveTune:    func(a *platform.ArchiveConfig) { a.ExperimentalIndexedWork = true; a.SegmentMaxAgeSeconds = 1 }}
 }
 
@@ -80,6 +92,30 @@ func layoutExpiryScenario(t *testing.T, grouped bool) *layoutTranscript {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// A group's periods run from its sealing, a record's from its
+	// observation: grouped evidence is kept at least as long as ordinary
+	// evidence and up to one bucket (plus sealing) longer, never shorter.
+	// Under sealed custody a grouped exchange is also archived only once its
+	// group has closed, where an ordinary one is archived within the
+	// segment age. The scenario lets the bucket end first, so both layouts
+	// are archived, and past the same period, at each stage.
+	// Six minutes: past the five-minute bucket, inside the ten-minute bound
+	// after which pending custody is reported overdue.
+	offset.Store(int64(6 * time.Minute))
+	if grouped {
+		env.WaitFor("the HTTP group to seal", 30*time.Second, func() bool {
+			sealed := false
+			if err := env.Store().View(func(tx *store.Tx) error {
+				g, err := tx.EvidenceGroupFor(ids[0])
+				sealed = g != nil && g.SealedAt != nil
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			return sealed
+		})
+	}
+
 	// Every exchange has its archived copy before anything expires, so the
 	// custody events are complete and in a fixed order.
 	env.WaitFor("archive commitment of every exchange", 30*time.Second, func() bool {
@@ -132,26 +168,6 @@ func layoutExpiryScenario(t *testing.T, grouped bool) *layoutTranscript {
 	}
 	observe("fresh")
 
-	// A group's periods run from its sealing, a record's from its
-	// observation: grouped evidence is kept at least as long as ordinary
-	// evidence and up to one bucket (plus sealing) longer, never shorter.
-	// The scenario lets the bucket end first so both layouts are past the
-	// same period at each stage.
-	offset.Store(int64(11 * time.Minute))
-	if grouped {
-		env.WaitFor("the HTTP group to seal", 30*time.Second, func() bool {
-			sealed := false
-			if err := env.Store().View(func(tx *store.Tx) error {
-				g, err := tx.EvidenceGroupFor(ids[0])
-				sealed = g != nil && g.SealedAt != nil
-				return err
-			}); err != nil {
-				t.Fatal(err)
-			}
-			return sealed
-		})
-	}
-
 	offset.Store(int64(2 * time.Hour))
 	env.WaitFor("raw expiry of the unheld exchanges", 60*time.Second, func() bool {
 		for _, id := range ids[1:] {
@@ -186,8 +202,92 @@ func layoutExpiryScenario(t *testing.T, grouped bool) *layoutTranscript {
 	// ordinary HTTP expiry does not produce may appear.
 	_, all := readEvents(reader, "", "&limit=500")
 	record("events, default types", all)
+	// The one intended difference in what a client sees. Under sealed
+	// custody a protected exchange is copied out of its group before the
+	// group's raw data goes, and that copy is re-archived on its own: its
+	// custody gains a revision ("isolated protected archive copy") with a
+	// new segment, announced by one more custody.changed event. An ordinary
+	// held record is not touched. The difference is asserted here, exactly,
+	// and then taken out of both transcripts so everything else is compared.
+	isolated := scrubProtectedCopy(tr, held)
+	wantRevisions, wantEvents := 0, 0
+	if grouped && os.Getenv("SENTRY_E11_SEALED") == "1" {
+		// One revision in each of the two later custody reads of the held
+		// exchange; one event in each of the two event reads that carry it.
+		wantRevisions, wantEvents = 2, 2
+	}
+	if isolated.revisions != wantRevisions || isolated.events != wantEvents {
+		t.Fatalf("protected-copy difference: %d custody revisions and %d events, want %d and %d", isolated.revisions, isolated.events, wantRevisions, wantEvents)
+	}
 	tr.finish(t)
 	return tr
+}
+
+const isolatedCopyReason = "isolated protected archive copy"
+
+type protectedCopyDifference struct{ revisions, events int }
+
+// scrubProtectedCopy removes the protected-copy revision and event from a
+// transcript and counts them. Because the extra event shifts every later
+// journal position, positions (sequence, event id, head, cursor) are dropped
+// from the event reads of this scenario on both sides; the order of events
+// is still compared. The held exchange's archive location after its copy is
+// dropped from its custody documents for the same reason.
+func scrubProtectedCopy(tr *layoutTranscript, held string) protectedCopyDifference {
+	var d protectedCopyDifference
+	for i := range tr.raw {
+		entry, ok := tr.raw[i].decoded.(map[string]any)
+		if !ok {
+			continue
+		}
+		body, ok := entry["body"].(map[string]any)
+		if !ok {
+			continue
+		}
+		if events, ok := body["events"].([]any); ok {
+			kept := events[:0:0]
+			for _, e := range events {
+				ev, _ := e.(map[string]any)
+				data, _ := ev["data"].(map[string]any)
+				if data != nil && data["reason"] == isolatedCopyReason && data["evidence_id"] == held {
+					d.events++
+					continue
+				}
+				delete(ev, "sequence")
+				delete(ev, "event_id")
+				kept = append(kept, e)
+			}
+			body["events"] = kept
+			delete(body, "head_sequence")
+			delete(body, "next_cursor")
+			continue
+		}
+		if body["evidence_id"] != held {
+			continue
+		}
+		history, ok := body["history"].([]any)
+		if !ok {
+			continue
+		}
+		kept := history[:0:0]
+		for _, h := range history {
+			rev, _ := h.(map[string]any)
+			if rev != nil && rev["reason"] == isolatedCopyReason {
+				d.revisions++
+				continue
+			}
+			kept = append(kept, h)
+		}
+		body["history"] = kept
+		if archive, ok := body["archive"].(map[string]any); ok {
+			// Where the held exchange's archived copy is: its own segment
+			// after the copy, the shared one otherwise.
+			delete(archive, "segment_id")
+			delete(archive, "object_version_id")
+			delete(archive, "committed_at")
+		}
+	}
+	return d
 }
 
 // postLayoutRequest sends one scenario request ("POST=<body> <path>" posts

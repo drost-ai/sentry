@@ -688,8 +688,22 @@ func (t *Tx) commitRecord(b ProducerBinding, rec *contract.ProducerRecord, proje
 			DigestMAC: digestMAC, Blobs: blobs, JournalSeq: event.Sequence,
 		}
 		if group != nil {
+			if err := tx.putHTTPTombstone(evidenceID, rec.Kind, rec.ObservedAt); err != nil {
+				return err
+			}
 			entry.Group = group.ID
 			entry.GroupBlobs = len(blobs) > 0
+			if group.SealedCustody() {
+				// The authenticated admission header of a sealed-custody
+				// member, as for a sensor record. Its archive size is the
+				// envelope and every body it carries.
+				entry.GroupOrdinal = group.Count + 1
+				entry.ArchiveEnvelopeBytes = int64(len(canonical))
+				for _, cb := range blobs {
+					entry.ArchiveEnvelopeBytes += cb.Size
+				}
+				entry.GroupMemberMAC = tx.memberAdmissionMAC(group, &entry)
+			}
 		}
 		if len(shared) > 0 && shared[0] != nil {
 			if err := tx.putSharedRecord(entry, shared[0]); err != nil {
@@ -769,7 +783,20 @@ type RecordMeta struct {
 func (t *Tx) Observation(evidenceID string) (contract.Observation, bool, error) {
 	var obs contract.Observation
 	found, err := t.Get(bucketObservations, evidenceID, &obs)
-	return obs, found, err
+	if err != nil || !found || !t.s.httpGroups || !t.s.structuralCustody.Load() {
+		return obs, found, err
+	}
+	// A member of a sealed-custody group has no custody row that rewrites
+	// its projection: its archive state is what the group's authenticated
+	// coverage says now, as for a sensor record.
+	c, handled, err := t.ResolveNativeCustody(evidenceID)
+	if err != nil {
+		return obs, false, err
+	}
+	if handled && c != nil && !c.Ordinary {
+		obs.Durability.Archive = c.State
+	}
+	return obs, true, nil
 }
 
 // Observation returns the stored projection of a committed record.

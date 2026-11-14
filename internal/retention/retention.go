@@ -345,6 +345,19 @@ func New(st *store.Store, arch *Archive, log *slog.Logger) *Service {
 	}
 	svc := &Service{st: st, arch: arch, log: log, Interval: defaultInterval, catalogPairs: catalogPairWriteMode == "paired", catalogCohorts: lifecycleCohortWriteMode == "cohorts"}
 	st.AddGroupExceptionCopied(revisitOrdinaryEvidence)
+	// A retired HTTP group has no per-record deletion intents. Its members
+	// are still completed deletions of the target's policy, so the status a
+	// client reads counts them as it counts ordinary ones.
+	st.AddHTTPGroupRetired(func(tx *store.Tx, target string, raw, derived uint64) error {
+		if raw+derived == 0 {
+			return nil
+		}
+		var done int
+		if _, err := tx.Get(bucketCounts, target+"\x00"+contract.IntentDone, &done); err != nil {
+			return err
+		}
+		return tx.Put(bucketCounts, target+"\x00"+contract.IntentDone, done+int(raw+derived))
+	})
 	st.AddProtectionReleased(revisitOrdinaryEvidence)
 	st.AddArchiveOrphanWork(func(tx *store.Tx, id string) error {
 		return work.Enqueue(tx, Queue, work.LaneBulk, "s:"+id, st.Now(), nil)
@@ -2027,7 +2040,7 @@ func (s *Service) custodyExpired(tx *store.Tx, evidenceID string) error {
 	if err != nil || c == nil {
 		return err
 	}
-	if err := archive.AppendRevision(tx, c, c.State, contract.CustodyExpired, c.SegmentID, "routine raw period ended"); err != nil {
+	if err := archive.AppendRevision(tx, c, c.State, contract.CustodyExpired, c.SegmentID, store.HTTPRawExpiryReason); err != nil {
 		return err
 	}
 	if c.SegmentID == "" || c.VersionID == "" {
