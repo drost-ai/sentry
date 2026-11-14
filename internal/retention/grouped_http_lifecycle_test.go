@@ -17,14 +17,13 @@ import (
 
 // httpLifecycle drives sealed HTTP evidence groups through their whole life
 // in controlled time: admission, sealed archive publication, raw and derived
-// retirement (the fence is bypassed here, as in the differential suite),
+// retirement,
 // physical collection, and the end of the history horizon.
 type httpLifecycle struct {
 	t      *testing.T
 	e      *env
 	cfg    store.GroupRetention
 	bodies map[string][]byte
-	bypass bool
 	// holdArchive stops the archiver, so custody stays incomplete.
 	holdArchive bool
 }
@@ -35,9 +34,8 @@ var errArchiveHeld = errors.New("archive publication held by the test")
 
 func newHTTPLifecycle(t *testing.T) *httpLifecycle {
 	e := newEnv(t)
-	f := &httpLifecycle{t: t, e: e, bodies: map[string][]byte{}, bypass: true}
+	f := &httpLifecycle{t: t, e: e, bodies: map[string][]byte{}}
 	e.groupedHTTP = true
-	e.storeFaults = &store.Faults{BypassHTTPRetirementFence: func(string) bool { return f.bypass }}
 	e.journal = store.JournalLimits{RetainSeconds: 3600}
 	e.reopen()
 	f.cfg = store.GroupRetention{CustodyMode: store.SealedGroupCustodyV1, ArchiveClass: e.ar.Config().Class, CustodyOverdueNanos: int64(e.ar.Config().OverdueAfter), ArchiveMaxRecords: 256,

@@ -85,9 +85,6 @@ func controlsOutliveEvidence(t *testing.T, grouped bool) actionLifecycleOutcome 
 	var offset atomic.Int64
 	e := enforcementEnv(t, testenv.Options{InlineCommit: true, GroupedHTTP: grouped, Archive: "local", Catalog: "postgresql", CustodyRuntime: platform.SealedCustodyV1,
 		PlatformClock: func() time.Time { return time.Now().Add(time.Duration(offset.Load())) },
-		// HTTP groups are still fenced from retirement; this scenario is one
-		// of the proofs required before the fence is removed.
-		StoreFaults: &store.Faults{BypassHTTPRetirementFence: func(string) bool { return true }},
 		GroupRetention: &store.GroupRetention{CustodyMode: store.SealedGroupCustodyV1, ArchiveClass: "routine", CustodyOverdueNanos: int64(10 * time.Minute),
 			BucketSeconds: 10, RawSeconds: 60, DerivedSeconds: 120, JournalSeconds: 3600, HistorySeconds: 3600, Slots: 256, MaxRecords: 1000, MaxSources: 8, MaxProtectedRecords: 32, MaxProtectedBytes: 16 << 20, ArchiveMaxRecords: 256},
 		Metadata:    &retention.MetadataConfig{Journal: store.JournalLimits{RetainSeconds: 3600, HardCapBytes: 1 << 30, ControlReserveBytes: 8 << 20}},

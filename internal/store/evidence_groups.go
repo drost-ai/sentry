@@ -169,7 +169,7 @@ func (t *Tx) beginSensorGroup(rec *contract.SensorRecord, id string) (*EvidenceG
 }
 
 // DeferredHTTPLayoutIncomplete is the reason group retirement gives for
-// leaving an HTTP group untouched while the prototype layout is incomplete.
+// leaving untouched an HTTP group that is not under sealed custody.
 const DeferredHTTPLayoutIncomplete = "http_layout_incomplete"
 
 // GroupKindHTTP is the group kind of ordinary HTTP exchanges admitted under

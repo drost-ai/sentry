@@ -26,7 +26,6 @@ func layoutExpiryOptions(groupedHTTP bool, offset *atomic.Int64) testenv.Options
 		// The release runtime: sealed-group custody on PostgreSQL, with the
 		// metadata lifecycle that runtime requires.
 		return testenv.Options{InlineCommit: true, GroupedHTTP: groupedHTTP, Archive: "local", Catalog: "postgresql", CustodyRuntime: platform.SealedCustodyV1,
-			StoreFaults:   &store.Faults{BypassHTTPRetirementFence: func(string) bool { return true }},
 			PlatformClock: func() time.Time { return time.Now().Add(time.Duration(offset.Load())) },
 			GroupRetention: &store.GroupRetention{CustodyMode: store.SealedGroupCustodyV1, ArchiveClass: "routine", CustodyOverdueNanos: int64(10 * time.Minute),
 				BucketSeconds: 300, RawSeconds: 3600, DerivedSeconds: 10800, JournalSeconds: 86400, HistorySeconds: 86400, Slots: 256, MaxRecords: 1000, MaxSources: 8, MaxProtectedRecords: 32, MaxProtectedBytes: 16 << 20, ArchiveMaxRecords: 256},
@@ -34,9 +33,6 @@ func layoutExpiryOptions(groupedHTTP bool, offset *atomic.Int64) testenv.Options
 			ArchiveTune: func(a *platform.ArchiveConfig) { a.ExperimentalIndexedWork = true; a.SegmentMaxAgeSeconds = 1 }}
 	}
 	return testenv.Options{InlineCommit: true, GroupedHTTP: groupedHTTP, Archive: "local",
-		// While HTTP retirement is being implemented the fence is bypassed
-		// here only, so this scenario can drive that implementation.
-		StoreFaults:    &store.Faults{BypassHTTPRetirementFence: func(string) bool { return true }},
 		PlatformClock:  func() time.Time { return time.Now().Add(time.Duration(offset.Load())) },
 		GroupRetention: &store.GroupRetention{BucketSeconds: 300, RawSeconds: 3600, DerivedSeconds: 10800, JournalSeconds: 86400, HistorySeconds: 86400, Slots: 256, MaxRecords: 1000, MaxSources: 8, MaxProtectedRecords: 32, MaxProtectedBytes: 16 << 20},
 		ArchiveTune:    func(a *platform.ArchiveConfig) { a.ExperimentalIndexedWork = true; a.SegmentMaxAgeSeconds = 1 }}

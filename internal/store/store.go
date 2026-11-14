@@ -158,10 +158,6 @@ type Faults struct {
 	BeforeSensorSeal           func() error // before immutable sensor encryption, outside the writer
 	BeforeRecordCommit         func() error
 	AfterRecordCommit          func()
-	// BypassHTTPRetirementFence lets a qualification test show what the
-	// fence on HTTP groups prevents. It exists only to prove the fence is
-	// what holds an otherwise due group; nothing else may set it.
-	BypassHTTPRetirementFence func(group string) bool
 }
 
 // RecoveryReport describes what Open repaired.

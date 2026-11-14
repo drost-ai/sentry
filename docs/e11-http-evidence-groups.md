@@ -291,9 +291,7 @@ keeps the ordinary layout:
 - every body was staged as catalog bytes in the record's own commit
   transaction (the inline composition). A body staged earlier, or held as a
   file, already has ordinary rows;
-- the catalog is not under sealed-group custody. This is the prototype's
-  interim state and will be reversed: see "Retirement: findings and
-  decisions".
+- the catalog is under sealed-group custody.
 
 Reads never search every group: rows keyed by evidence ID are placed by the
 exact lookup of their record; blob rows by the record that names them (the
@@ -304,34 +302,18 @@ hold HTTP groups (set at the first open with admission on, never cleared).
 
 Safeguards that must hold until the lifecycle is complete:
 
-- **Retirement fence.** Group retirement leaves every HTTP group untouched
-  (`http_layout_incomplete`). The fence is keyed on the stored group's kind,
-  so it holds after a reopen with admission off, and the per-record planner
-  already skips grouped records. `TestIncompleteGroupedHTTPLayoutIsNeverRetired`
-  drives a sealed, overdue HTTP group through every maintenance path with
-  admission on and after reopening with it off, while ordinary records keep
-  expiring. The fence is removed only together with implemented HTTP
-  retirement and exception copy.
-- **Sealed custody.** A catalog under sealed-group custody keeps HTTP on the
-  ordinary path, because member ordinals, member authentication and archive
-  framing for HTTP members do not exist yet. The reference runtime uses
-  sealed custody. Once that is implemented, every reference comparison must
-  assert that HTTP exchanges really took the grouped path under sealed
-  custody; a run that measured the ordinary fallback proves nothing.
-
-- **On-disk fence.** Store schema 31. A schema-30 binary has no retirement
-  fence for HTTP groups and assumes every grouped record is a sensor record,
-  so it refuses a catalog written by this binary. The step is unconditional:
-  the admission switch being off protects nothing already written, and an
-  older binary cannot be made to check a marker. Catalogs written by the
-  prototype before this step (commit `21b395d` only) are disposable.
-- **The fence is what holds.** `TestHTTPRetirementFenceIsWhatPreventsRetirement`
-  takes a sealed HTTP group with complete custody and no consumer holding it
-  past its raw period: with the fence nothing retires; with the fence
-  bypassed by a qualification hook the same call retires the raw data of
-  every member. The fence comes off only after HTTP retirement, exception
-  copies and preservation of feature handles pass their lifecycle tests.
-
+- **Retirement.** HTTP groups are retired under sealed-group custody only,
+  and that path is no longer fenced: it passed the lifecycle proofs listed
+  under "Lifecycle proofs and what they found". An HTTP group without sealed
+  custody, which only a catalog from an early prototype build can hold, is
+  never retired (`http_layout_incomplete`), with admission on or off
+  (`TestHTTPGroupWithoutSealedCustodyIsNeverRetired`). The qualification
+  hook that bypassed the earlier fence is gone.
+- **Sealed custody only.** Grouped HTTP is admitted only in a catalog under
+  sealed-group custody; any other catalog keeps HTTP on the ordinary path.
+  Every comparison against the ordinary layout asserts that the grouped
+  side's exchanges are authenticated sealed-custody members, so a pass can
+  never have measured a fallback.
 - **Recovery paths refuse.** Snapshot and backup, restore inspection and
   offline migration (plan and apply) do not understand HTTP groups: they
   read HTTP rows and blob digests from their ordinary locations only. On a

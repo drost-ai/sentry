@@ -291,13 +291,13 @@ func (t *Tx) doRetireEvidenceGroup(id string, rawPeriod, derivedPeriod int64, au
 	if err != nil || g == nil {
 		return out, err
 	}
-	// An HTTP group's lifecycle is incomplete (docs/e11-http-evidence-groups.md):
-	// its projections, bodies and protected-exception copies are not carried by
-	// group retirement yet, so retiring it would strand or lose them. The
-	// fence is on the stored group's kind, not on the admission switch: a
-	// catalog reopened with admission off still holds these groups. Remove it
-	// only together with the implemented HTTP retirement and exception copy.
-	if g.Kind == GroupKindHTTP && !(t.s.faults != nil && t.s.faults.BypassHTTPRetirementFence != nil && t.s.faults.BypassHTTPRetirementFence(g.ID)) {
+	// HTTP groups are retired under sealed-group custody only: member
+	// authentication, per-member custody events, protected copies and
+	// tombstones exist on that path and nowhere else. An HTTP group without
+	// sealed custody can exist only in a catalog written by an early build
+	// of the prototype; it is never retired, whatever the admission switch
+	// says, because retiring it would lose its members' ordinary rows.
+	if g.Kind == GroupKindHTTP && !g.SealedCustody() {
 		out.Deferred = DeferredHTTPLayoutIncomplete
 		return out, nil
 	}
