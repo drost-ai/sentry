@@ -37,9 +37,6 @@ func (s *Store) Snapshot(ctx context.Context, fn func(tx *Tx, raw catalog.Tx, bu
 		return opErr
 	}
 	defer finish()
-	if s.httpGroups {
-		return ErrHTTPGroupsUnsupported
-	}
 	if s.scopedNative {
 		release, err := s.nativeReaders.snapshot(ctx)
 		if err != nil {
@@ -485,7 +482,7 @@ func (c PayloadCheck) Err() error {
 // digest. Evicted and expired payloads are not required.
 func (s *Store) VerifyPayloads(ctx context.Context, snap catalog.Backend, blobDir string) (PayloadCheck, error) {
 	var c PayloadCheck
-	checker := &Store{hasGroups: s.hasGroups, dir: filepath.Dir(blobDir), key: s.key, mac: s.mac, inst: s.inst, catalogID: s.catalogID, clock: s.clock}
+	checker := &Store{hasGroups: s.hasGroups, httpGroups: s.httpGroups, dir: filepath.Dir(blobDir), key: s.key, mac: s.mac, inst: s.inst, catalogID: s.catalogID, clock: s.clock}
 	defer checker.sharedIndexes.close()
 	note := func(list *[]string, n *int, id string, m blobMeta) {
 		if *n++; len(*list) < 64 {
@@ -493,7 +490,12 @@ func (s *Store) VerifyPayloads(ctx context.Context, snap catalog.Backend, blobDi
 		}
 	}
 	err := snap.View(ctx, func(tx catalog.Tx) error {
-		return tx.Scan(bucketBlobs, catalog.ScanOptions{}, func(k, raw []byte) error {
+		// Through the store's own reader, so that the blob rows, bodies and
+		// digests of exchanges held in HTTP evidence groups are verified
+		// like any others. A scan of the ordinary relation alone would pass
+		// over them and report a backup verified that was not.
+		view := newTx(checker, tx)
+		return view.ForEach(bucketBlobs, "", "", func(id string, raw []byte) error {
 			var m blobMeta
 			if err := json.Unmarshal(raw, &m); err != nil {
 				return err
@@ -502,10 +504,9 @@ func (s *Store) VerifyPayloads(ctx context.Context, snap catalog.Backend, blobDi
 				return nil
 			}
 			c.Required++
-			id := string(k)
-			digest, err := tx.Get(bucketMeta, []byte("blobsha/"+id))
-			if err != nil {
-				return err
+			digest := view.blobDigest(id)
+			if view.err != nil {
+				return view.err
 			}
 			var src io.Reader
 			if m.Shared != nil {
@@ -516,9 +517,9 @@ func (s *Store) VerifyPayloads(ctx context.Context, snap catalog.Backend, blobDi
 				}
 				src = bytes.NewReader(sealed)
 			} else if m.Catalog {
-				sealed, err := tx.Get(bucketBodies, k)
-				if err != nil {
-					return err
+				sealed := view.GetRaw(bucketBodies, id)
+				if view.err != nil {
+					return view.err
 				}
 				if sealed == nil {
 					note(&c.Missing, &c.MissingCount, id, m)

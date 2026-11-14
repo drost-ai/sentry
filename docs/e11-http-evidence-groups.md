@@ -314,15 +314,25 @@ Safeguards that must hold until the lifecycle is complete:
   Every comparison against the ordinary layout asserts that the grouped
   side's exchanges are authenticated sealed-custody members, so a pass can
   never have measured a fallback.
-- **Recovery paths refuse.** Snapshot and backup, restore inspection and
-  offline migration (plan and apply) do not understand HTTP groups: they
-  read HTTP rows and blob digests from their ordinary locations only. On a
-  catalog durably marked as one that may hold HTTP groups they are refused
-  with an explicit error, whether or not admission is still on, so none can
-  report success for an incomplete copy. A marked catalog therefore has no
-  backup, restore or migration path at all. That is acceptable only for
-  disposable prototype catalogs: recovery support must be implemented and
-  qualified before any production enablement.
+- **Backup and restore carry HTTP groups; offline migration refuses.** An
+  online backup of a catalog holding HTTP groups is a complete copy, and its
+  verification opens every body held in a group and compares it with its
+  keyed digest (`TestBackupVerifiesBodiesHeldInHTTPGroups`: a damaged body,
+  and a wrong digest, are reported; with the group-aware reading switched
+  off the same test shows the body silently passed over, which is what the
+  earlier refusal guarded against). Restore brings the groups back
+  (`TestHTTPEvidenceThroughBackupAndRestore`, both layouts, sealed runtime,
+  PostgreSQL): every observation, feature row, raw record and body from
+  before the recovery point reads exactly as before the backup; what came
+  after is gone; validation is clean; new exchanges are admitted in the
+  same layout; a handle of a restored exchange still opens; the restored
+  evidence expires and its group is collected; a held exchange stays whole
+  through all of it. Offline migration to another catalog backend has not
+  been taken through HTTP groups and is still refused on a marked catalog,
+  with admission on or off (`TestMigrationRefusesACatalogThatMayHoldHTTPGroups`).
+  Not yet exercised for HTTP groups: a restore from a backup taken while a
+  group is partly retired, repeated restores, and a corrupt backup; the
+  generic tests of those paths exist for the ordinary layout.
 
 Implementation checklist, not yet done:
 
@@ -337,9 +347,9 @@ Implementation checklist, not yet done:
 - (Done, see "Under load".) Measured cost of the handle prefix lookup and of
   the per-transaction group descriptor read at the supported maximum group
   population.
-- Recovery support for catalogs holding HTTP groups (snapshot, backup,
-  restore, offline migration), replacing today's refusal: design, then
-  qualification, before production enablement.
+- (Backup and restore done, see above.) Offline migration of a catalog
+  holding HTTP groups; restore from a backup taken in the middle of a
+  group's retirement; repeated restores.
 - The differential scenarios for expiry, holds, preservation, restart and
   actions that outlive their group.
 
@@ -561,6 +571,39 @@ slot lives to the history horizon. An undersized catalog still refuses
 admission atomically rather than overwriting anything, so this is a sizing
 aid that is too lenient, not a safety defect; G-10 customer sizing must
 count three.
+
+## Found on the way (affect the ordinary layout too)
+
+- **Journal recount after a restore.** Under the sealed runtime the journal
+  is kept in groups, and only events before the group boundary have rows in
+  the journal time index. The recount that follows a restore indexed every
+  event. Validation then reported "journal time index differs from its
+  counted events" for good, and the extra rows were never removed. The
+  recount now indexes only events of the individual journal. Found by the
+  restore test in the ordinary layout; fixed in the same change.
+- **Preview with raw-expired baseline samples** (`45a53a3`): failed with an
+  undocumented `evidence_expired`; now counted as indeterminate.
+- **Eligibility in real gateway traffic.** In the restore test's traffic
+  only 8 to 11 of 14 otherwise identical exchanges were admitted to groups;
+  the rest stayed ordinary because their body was staged in an earlier
+  transaction than their record. The benchmark's exchange mode groups every
+  one. The share of real traffic that is eligible decides how much of any
+  measured saving a deployment sees, and has to be measured (G-10 sizing);
+  it is not established here.
+
+### Open: one unexplained differential failure (2026-11-14)
+
+In the first of two full regression runs for the recovery change,
+`TestHTTPLayoutDifferentialExpiry` (ordinary against grouped) failed once.
+The two transcripts differed in a single value: the retention policy
+status read at the end showed one deletion intent still `dispatched` on the
+grouped side (ordinary: 0 dispatched, 6 done; grouped: 1 dispatched, 6
+done). The evidence kept at the time did not include the intents, so which
+subject it was for is not known. It did not recur in eight immediate
+repeats, in the second full run, or in any earlier run of the suite. It is
+not explained and stays open. The failure capture now records the deletion
+intents, so a recurrence can be explained. Evidence:
+`docs/qualification/e11-runs/recovery-http-groups-20261114/attempt-1-one-differential-failure/`.
 
 ## Gates
 

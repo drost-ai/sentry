@@ -23,7 +23,6 @@ import (
 	"github.com/drost-ai/sentry/internal/catalog"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/durable"
-	"github.com/drost-ai/sentry/internal/store"
 )
 
 // Inventory describes a catalog and its blob directory exactly enough to
@@ -38,11 +37,6 @@ func Inspect(ctx context.Context, b catalog.Backend, blobDir string) (Inventory,
 	err := b.View(ctx, func(tx catalog.Tx) error {
 		// Planning or applying a migration, and restoring a backup, all
 		// inspect their source first: none of them understands HTTP groups.
-		if marked, err := store.HTTPGroupsMarked(tx); err != nil {
-			return err
-		} else if marked {
-			return store.ErrHTTPGroupsUnsupported
-		}
 		buckets, err := catalog.ListBuckets(tx)
 		if err != nil {
 			return err

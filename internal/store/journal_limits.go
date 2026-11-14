@@ -232,8 +232,15 @@ func (t *Tx) maintainIndividualJournal(limit int) error {
 			if json.Unmarshal(raw, &e) != nil || e.Sequence != seq || e.RecordedAt.IsZero() {
 				return errors.New("invalid journal event during accounting")
 			}
-			if err := t.PutRaw(journalTimeIndex, journalTimeKey(e.RecordedAt, seq), []byte(k)); err != nil {
-				return err
+			// Only an event of the individual journal has a time index row.
+			// An event past the group boundary lives in a journal group and
+			// is retired with it; indexing it here (as a recount after a
+			// restore used to) leaves rows that validation rejects and that
+			// nothing ever removes.
+			if boundary := t.GetRaw(bucketMeta, journalGroupBoundary); len(boundary) != 8 || seq <= binary.BigEndian.Uint64(boundary) {
+				if err := t.PutRaw(journalTimeIndex, journalTimeKey(e.RecordedAt, seq), []byte(k)); err != nil {
+					return err
+				}
 			}
 			if err := t.journalByteDelta(int64(len(raw))); err != nil {
 				return err

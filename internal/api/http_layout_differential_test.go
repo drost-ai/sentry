@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -387,9 +388,18 @@ func captureLayoutFailure(t *testing.T, env *testenv.Env, opts testenv.Options, 
 			}
 			return err
 		})
+		// The deletion intents behind the retention status counts: which
+		// subject each is for and what state it is in (identifiers only).
+		var intents []json.RawMessage
+		_ = env.Store().View(func(tx *store.Tx) error {
+			return tx.ForEach("deletion_intents", "", "", func(_ string, raw []byte) error {
+				intents = append(intents, json.RawMessage(bytes.Clone(raw)))
+				return nil
+			})
+		})
 		var js store.JournalState
 		js, _ = env.Store().JournalState()
-		groupsJSON, _ := json.MarshalIndent(map[string]any{"store_time": env.Store().Now(), "journal_head": js.Head, "journal_floor": js.Floor, "consumers": js.Consumers, "groups": groups}, "", " ")
+		groupsJSON, _ := json.MarshalIndent(map[string]any{"store_time": env.Store().Now(), "journal_head": js.Head, "journal_floor": js.Floor, "consumers": js.Consumers, "groups": groups, "deletion_intents": intents}, "", " ")
 		for name, data := range map[string]string{"transcript.txt": b.String(), "meta.json": string(meta), "groups.json": string(groupsJSON), "platform.log": env.PlatformLogs.String(), "gateway.log": env.GatewayLogs.String()} {
 			if err := os.WriteFile(filepath.Join(dir, side+"-"+name), []byte(data), 0o600); err != nil {
 				t.Logf("failure evidence %s not kept: %v", name, err)

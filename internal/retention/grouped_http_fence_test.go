@@ -2,13 +2,12 @@ package retention_test
 
 import (
 	"bytes"
-	"errors"
 	"io"
-	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/drost-ai/sentry/internal/catalog"
+	"github.com/drost-ai/sentry/internal/catalog/boltcat"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/migrate"
 	"github.com/drost-ai/sentry/internal/store"
@@ -86,52 +85,125 @@ func TestRecordWithAnEarlierStagedBodyStaysOrdinary(t *testing.T) {
 	}
 }
 
-// Backup does not understand HTTP groups (it reads HTTP rows and blob
-// digests from their ordinary locations only), so on a catalog marked as one
-// that may hold them it must refuse, not write an incomplete copy that looks
-// complete. The refusal follows the durable marker: it holds with admission
-// off, and it leaves nothing behind. An unmarked catalog is unaffected.
-func TestBackupIsRefusedOnACatalogThatMayHoldHTTPGroups(t *testing.T) {
+// A backup of a catalog holding HTTP groups is a complete copy, and its
+// verification covers the bodies held in those groups: each is counted,
+// opened and compared with its keyed digest, and a damaged or missing one
+// fails the check. (The verification used to scan only the ordinary blob
+// rows, which is why backup was refused on such catalogs until it was
+// taught to read through the store's group-aware reader.)
+func TestBackupVerifiesBodiesHeldInHTTPGroups(t *testing.T) {
 	e := newEnv(t)
+	e.groupedHTTP = true
 	e.journal = store.JournalLimits{RetainSeconds: 600}
 	e.reopen()
 	cfg := store.GroupRetention{CustodyMode: store.SealedGroupCustodyV1, ArchiveClass: e.ar.Config().Class, CustodyOverdueNanos: int64(e.ar.Config().OverdueAfter), ArchiveMaxRecords: 256, BucketSeconds: 10, RawSeconds: 60, DerivedSeconds: 60, JournalSeconds: 600, HistorySeconds: 600, Slots: 64, MaxRecords: 1000, MaxSources: 8, MaxProtectedRecords: 32, MaxProtectedBytes: 16 << 20}
 	if err := e.st.ConfigureEvidenceGroups(cfg); err != nil {
 		t.Fatal(err)
 	}
-	e.commitComposed("/api/items/before", []byte("ordinary body"))
-	backup := func(name string) error {
-		dir := filepath.Join(t.TempDir(), name)
-		_, err := migrate.Backup(ctx, migrate.SnapshotSource{Store: e.st}, dir)
-		if err != nil {
-			if entries, statErr := os.ReadDir(dir); statErr == nil && len(entries) > 0 {
-				t.Fatalf("a refused backup left %d entries behind", len(entries))
-			}
-		}
-		return err
+	grouped := e.commitComposed("/api/items/grouped", []byte("a body held in an HTTP group"))
+	e.commitInline("/api/items/staged", []byte("a catalog body staged in an earlier transaction"))
+	e.commit("/api/items/file", bytes.Repeat([]byte("file body "), store.CatalogBodyMax/8))
+	if g := e.httpGroupOf(grouped); g == "" {
+		t.Fatal("fixture: the composed exchange is not in an HTTP group")
 	}
-	if err := backup("unmarked"); err != nil {
-		t.Fatal("backup of a catalog that never enabled the prototype:", err)
-	}
-	e.groupedHTTP = true
-	e.reopen()
-	// Marked at open, before any HTTP group exists.
-	if err := backup("marked-empty"); !errors.Is(err, store.ErrHTTPGroupsUnsupported) {
-		t.Fatal("backup of a marked catalog without groups:", err)
-	}
-	e.commitComposed("/api/items/grouped", []byte("grouped body"))
-	if err := backup("marked"); !errors.Is(err, store.ErrHTTPGroupsUnsupported) {
+	dir := filepath.Join(t.TempDir(), "backup")
+	if _, err := migrate.Backup(ctx, migrate.SnapshotSource{Store: e.st}, dir); err != nil {
 		t.Fatal("backup of a catalog holding an HTTP group:", err)
 	}
-	e.groupedHTTP = false
-	e.reopen()
-	if err := backup("admission-off"); !errors.Is(err, store.ErrHTTPGroupsUnsupported) {
-		t.Fatal("backup after reopening with admission off:", err)
+	snapshot, blobs := filepath.Join(dir, "catalog.snapshot.db"), filepath.Join(dir, "blobs")
+	verify := func() store.PayloadCheck {
+		t.Helper()
+		snap, err := boltcat.OpenReadOnly(snapshot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer snap.Close()
+		check, err := e.st.VerifyPayloads(ctx, snap, blobs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return check
 	}
-	if err := e.st.Snapshot(ctx, func(*store.Tx, catalog.Tx, []string) error {
-		t.Fatal("a snapshot of a marked catalog reached its reader")
-		return nil
-	}); !errors.Is(err, store.ErrHTTPGroupsUnsupported) {
-		t.Fatal("snapshot after reopening with admission off:", err)
+	whole := verify()
+	if whole.Required < 3 || whole.Catalog != 2 || whole.Files != 1 || whole.MissingCount != 0 || whole.CorruptCount != 0 {
+		t.Fatalf("verification of the whole backup: %+v", whole)
 	}
+	// The grouped body's rows in the snapshot, by namespace.
+	edit := func(namespace string, change func(tx catalog.Tx, bucket string, key, value []byte) error) {
+		t.Helper()
+		snap, err := boltcat.Open(snapshot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer snap.Close()
+		touched := 0
+		if err := snap.Update(ctx, func(tx catalog.Tx) error {
+			buckets, err := catalog.ListBuckets(tx)
+			if err != nil {
+				return err
+			}
+			for _, bucket := range buckets {
+				if _, name, alias := catalog.ParseGroupBucket(bucket); !alias || name != namespace {
+					continue
+				}
+				var keys, values [][]byte
+				if err := tx.Scan(bucket, catalog.ScanOptions{}, func(k, v []byte) error {
+					keys, values = append(keys, bytes.Clone(k)), append(values, bytes.Clone(v))
+					return nil
+				}); err != nil {
+					return err
+				}
+				for i := range keys {
+					touched++
+					if err := change(tx, bucket, keys[i], values[i]); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if touched != 1 {
+			t.Fatalf("fixture: %d rows of %s in group storage, want the one grouped body", touched, namespace)
+		}
+	}
+	var original []byte
+	edit("blob_bodies", func(tx catalog.Tx, bucket string, k, v []byte) error {
+		original = v
+		damaged := bytes.Clone(v)
+		damaged[len(damaged)/2] ^= 1
+		return tx.Put(bucket, k, damaged)
+	})
+	if got := verify(); got.CorruptCount != 1 || got.MissingCount != 0 {
+		t.Fatalf("a damaged body in an HTTP group was not reported: %+v", got)
+	}
+	edit("blob_bodies", func(tx catalog.Tx, bucket string, k, _ []byte) error { return tx.Put(bucket, k, original) })
+	if got := verify(); got.CorruptCount != 0 || got.MissingCount != 0 {
+		t.Fatalf("fixture: the repaired backup does not verify: %+v", got)
+	}
+	edit("blob_digests", func(tx catalog.Tx, bucket string, k, v []byte) error {
+		damaged := bytes.Clone(v)
+		damaged[0] ^= 1
+		return tx.Put(bucket, k, damaged)
+	})
+	if got := verify(); got.CorruptCount != 1 {
+		t.Fatalf("a body in an HTTP group with a wrong digest was not reported: %+v", got)
+	}
+}
+
+// httpGroupOf returns the HTTP evidence group holding id, or "".
+func (e *env) httpGroupOf(id string) string {
+	e.t.Helper()
+	out := ""
+	if err := e.st.View(func(tx *store.Tx) error {
+		g, err := tx.EvidenceGroupFor(id)
+		if g != nil && g.Kind == store.GroupKindHTTP {
+			out = g.ID
+		}
+		return err
+	}); err != nil {
+		e.t.Fatal(err)
+	}
+	return out
 }

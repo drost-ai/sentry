@@ -141,13 +141,15 @@ func (t *Tx) placeByRecord(bucket string, keys ...string) {
 
 const metaHTTPGroups = "http_evidence_groups"
 
-// ErrHTTPGroupsUnsupported refuses an operation that does not understand
-// HTTP evidence groups on a catalog marked as one that may hold them:
-// snapshot and backup, restore, and offline migration. Those paths read
-// HTTP rows and blob digests from their ordinary locations only, so on such
-// a catalog they would report success for an incomplete copy. The refusal
-// follows the durable marker, not the admission switch.
-var ErrHTTPGroupsUnsupported = errors.New("this catalog may hold HTTP evidence groups (experimental_grouped_http was enabled on it); snapshot, backup, restore and offline migration do not support them yet and are refused")
+// ErrHTTPGroupsUnsupported refuses offline migration of a catalog marked
+// as one that may hold HTTP evidence groups. Online backup and restore carry
+// such a catalog completely and verify the bodies held in its groups
+// (TestHTTPEvidenceThroughBackupAndRestore,
+// TestBackupVerifiesBodiesHeldInHTTPGroups). Offline migration to another
+// catalog backend has not been taken through HTTP groups and stays refused
+// until it has. The refusal follows the durable marker, not the admission
+// switch.
+var ErrHTTPGroupsUnsupported = errors.New("this catalog may hold HTTP evidence groups (experimental_grouped_http was enabled on it); offline migration does not support them yet and is refused")
 
 // HTTPGroupsMarked reports whether a catalog is durably marked as one that
 // may hold HTTP evidence groups. It reads the marker directly, so tools that

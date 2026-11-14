@@ -82,6 +82,21 @@ func InspectBolt(ctx context.Context, catalogFile, blobDir string) (Inventory, e
 		return Inventory{}, err
 	}
 	defer b.Close()
+	// Planning and applying an offline migration both inspect their
+	// stopped source here. Migration has not been taken through HTTP
+	// evidence groups, so a source marked as one that may hold them is
+	// refused (backup and restore are not: they inspect a snapshot).
+	var marked bool
+	if err := b.View(ctx, func(tx catalog.Tx) error {
+		var err error
+		marked, err = store.HTTPGroupsMarked(tx)
+		return err
+	}); err != nil {
+		return Inventory{}, err
+	}
+	if marked {
+		return Inventory{}, store.ErrHTTPGroupsUnsupported
+	}
 	inv, err := Inspect(ctx, b, blobDir)
 	if err != nil {
 		return inv, err
