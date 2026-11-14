@@ -175,7 +175,7 @@ func (s *Store) PublishJournalRange(p *PreparedJournalRange, authorize func(*Tx)
 			return err
 		}
 		if logical == nil || logical.Retired || !logical.Closed || logical.SealedAt == nil || logical.First != p.logical.First || logical.Last != p.logical.Last || logical.Count != p.logical.Count || p.head.History != tx.ArchivePlacementHistory() || p.head.Catalog != s.catalogID {
-			return catalog.ErrGroupChanged
+			return groupChanged()
 		}
 		member, ok := tx.btx.(catalog.GroupMembershipTx)
 		if !ok {

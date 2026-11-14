@@ -9,7 +9,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/drost-ai/sentry/internal/catalog"
 	"github.com/drost-ai/sentry/internal/contract"
 )
 
@@ -120,7 +119,7 @@ func (s *Store) PrepareCustodyPublication(ctx context.Context, proof CustodyObje
 				return err
 			}
 			if ref.Root != h.MAC || len(ref.ClaimMAC) != 64 || ref.History == "" {
-				return catalog.ErrGroupChanged
+				return groupChanged()
 			}
 			state, err := t.custodyCoverage(h)
 			if err != nil {
@@ -131,17 +130,17 @@ func (s *Store) PrepareCustodyPublication(ctx context.Context, proof CustodyObje
 				return err
 			}
 			if !found {
-				return catalog.ErrGroupChanged
+				return groupChanged()
 			}
 			assignment, found := cell.Assignments[ref.Segment]
 			if !found || assignment.Cancelled || ref.ClaimMAC != assignment.ClaimMAC || ref.History != assignment.History {
-				return catalog.ErrGroupChanged
+				return groupChanged()
 			}
 			if assignment.CommittedAt == nil && assignment.History != p.history {
-				return catalog.ErrGroupChanged
+				return groupChanged()
 			}
 			if assignment.CommittedAt != nil && (assignment.VersionID != proof.ObjectVersion || assignment.ManifestVersion != proof.ManifestVersion || assignment.ObjectSHA256 != proof.ObjectSHA256 || assignment.ManifestSHA256 != proof.ManifestSHA256) {
-				return catalog.ErrGroupChanged
+				return groupChanged()
 			}
 			p.cells = append(p.cells, preparedCustodyCellPublication{h.MAC, cell.MAC, assignment.ClaimMAC, ref, assignment.Active, assignment.CommittedAt})
 			first := uint64(cell.Index*custodySealPageSize + 1)
@@ -157,7 +156,7 @@ func (s *Store) PrepareCustodyPublication(ctx context.Context, proof CustodyObje
 				return ErrIntegrity
 			}
 			if assignment.CommittedAt == nil && (group.RawRetiredAt != nil || group.DerivedRetiredAt != nil) {
-				return catalog.ErrGroupChanged
+				return groupChanged()
 			}
 			for i, m := range members {
 				if assignment.Active.has(i) {
@@ -188,7 +187,7 @@ func (s *Store) PrepareCustodyPublication(ctx context.Context, proof CustodyObje
 			// Every authenticated original grant member can legitimately have
 			// materialized. The old grant needs exact cancellation, not a
 			// fabricated empty commitment or an endless integrity retry.
-			return catalog.ErrGroupChanged
+			return groupChanged()
 		}
 		if len(p.members) > 256 {
 			return ErrIntegrity
@@ -213,7 +212,7 @@ func (t *Tx) checkCustodyPublication(p *PreparedCustodyPublication) ([]checkedCu
 		return nil, false, ErrIntegrity
 	}
 	if p.history != t.ArchivePlacementHistory() {
-		return nil, false, catalog.ErrGroupChanged
+		return nil, false, groupChanged()
 	}
 	var out []checkedCustodyPublication
 	complete := 0
@@ -223,7 +222,7 @@ func (t *Tx) checkCustodyPublication(p *PreparedCustodyPublication) ([]checkedCu
 			return nil, false, err
 		}
 		if h.MAC != c.Root {
-			return nil, false, catalog.ErrGroupChanged
+			return nil, false, groupChanged()
 		}
 		state, err := t.custodyCoverage(h)
 		if err != nil {
@@ -234,19 +233,19 @@ func (t *Tx) checkCustodyPublication(p *PreparedCustodyPublication) ([]checkedCu
 			return nil, false, err
 		}
 		if !found {
-			return nil, false, catalog.ErrGroupChanged
+			return nil, false, groupChanged()
 		}
 		assignment, found := cell.Assignments[p.proof.Segment]
 		if !found || assignment.Cancelled || assignment.ClaimMAC != c.ClaimMAC || assignment.Active != c.Active {
-			return nil, false, catalog.ErrGroupChanged
+			return nil, false, groupChanged()
 		}
 		if assignment.CommittedAt != nil {
 			if assignment.VersionID != p.proof.ObjectVersion || assignment.ManifestVersion != p.proof.ManifestVersion || assignment.ObjectSHA256 != p.proof.ObjectSHA256 || assignment.ManifestSHA256 != p.proof.ManifestSHA256 {
-				return nil, false, catalog.ErrGroupChanged
+				return nil, false, groupChanged()
 			}
 			complete++
 		} else if cell.MAC != c.CellMAC {
-			return nil, false, catalog.ErrGroupChanged
+			return nil, false, groupChanged()
 		}
 		out = append(out, checkedCustodyPublication{h, cell, assignment})
 	}
@@ -308,7 +307,7 @@ func (t *Tx) applyCustodyPublication(p *PreparedCustodyPublication, authorize fu
 		return err
 	}
 	if complete {
-		return catalog.ErrGroupChanged
+		return groupChanged()
 	}
 	// The callback may update unrelated cells and counters. Read current group
 	// aggregates rather than using a pre-preparation total or replacing it.

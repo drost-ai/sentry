@@ -32,18 +32,26 @@ func (f *httpLifecycle) bypassArchive(hold bool) { f.holdArchive = hold }
 
 var errArchiveHeld = errors.New("archive publication held by the test")
 
-func newHTTPLifecycle(t *testing.T) *httpLifecycle {
+func newHTTPLifecycle(t *testing.T) *httpLifecycle { return newHTTPLifecycleWith(t, 60, 120) }
+
+// newHTTPLifecycleWith uses the given raw and derived periods in seconds.
+func newHTTPLifecycleWith(t *testing.T, rawSeconds, derivedSeconds int64) *httpLifecycle {
+	return newHTTPLifecycleSlots(t, rawSeconds, derivedSeconds, 128)
+}
+
+// newHTTPLifecycleSlots also chooses the number of native slots.
+func newHTTPLifecycleSlots(t *testing.T, rawSeconds, derivedSeconds int64, slots int) *httpLifecycle {
 	e := newEnv(t)
 	f := &httpLifecycle{t: t, e: e, bodies: map[string][]byte{}}
 	e.groupedHTTP = true
 	e.journal = store.JournalLimits{RetainSeconds: 3600}
 	e.reopen()
 	f.cfg = store.GroupRetention{CustodyMode: store.SealedGroupCustodyV1, ArchiveClass: e.ar.Config().Class, CustodyOverdueNanos: int64(e.ar.Config().OverdueAfter), ArchiveMaxRecords: 256,
-		BucketSeconds: 10, RawSeconds: 60, DerivedSeconds: 120, JournalSeconds: 3600, HistorySeconds: 300, Slots: 128, MaxRecords: 1000, MaxSources: 8, MaxProtectedRecords: 8, MaxProtectedBytes: 16 << 20}
+		BucketSeconds: 10, RawSeconds: rawSeconds, DerivedSeconds: derivedSeconds, JournalSeconds: 3600, HistorySeconds: 300, Slots: slots, MaxRecords: 1000, MaxSources: 8, MaxProtectedRecords: 8, MaxProtectedBytes: 16 << 20}
 	if err := e.st.ConfigureEvidenceGroups(f.cfg); err != nil {
 		t.Fatal(err)
 	}
-	e.apply(e.spec(time.Minute, 2*time.Minute))
+	e.apply(e.spec(time.Duration(rawSeconds)*time.Second, time.Duration(derivedSeconds)*time.Second))
 	return f
 }
 
@@ -575,5 +583,49 @@ func TestCitedGroupedHTTPEvidenceKeepsProvenanceOnly(t *testing.T) {
 	}
 	if got := f.usage(); got.Records != 1 {
 		t.Fatalf("the budget changed through citations: %+v", got)
+	}
+}
+
+// The shape the reference workload has: far more members than one
+// announcement step covers, and equal raw and derived periods, so both
+// become due together. Every member is announced exactly once across the
+// resumable steps, and the group then retires and is collected.
+func TestSealedHTTPGroupWithManyMembersAndEqualPeriods(t *testing.T) {
+	f := newHTTPLifecycleWith(t, 60, 60)
+	const members = 900
+	ids := f.admit(members)
+	g := f.group(ids[0])
+	if g == nil || g.Count != members {
+		t.Fatalf("fixture: one group of %d members: %+v", members, g)
+	}
+	f.e.advance(11 * time.Second)
+	f.until("the group to seal", func() bool { d := f.descriptor(g.ID); return d != nil && d.SealedAt != nil })
+	f.e.advance(61 * time.Second)
+	f.settle()
+	f.until("retirement and collection", func() bool {
+		d := f.descriptor(g.ID)
+		return d != nil && d.DerivedRetiredAt != nil && d.RawCollected && d.DerivedCollected
+	})
+	if d := f.descriptor(g.ID); d.RawExpiryEvents != members {
+		t.Fatalf("announced through ordinal %d of %d", d.RawExpiryEvents, members)
+	}
+	announced := map[string]int{}
+	for _, ev := range f.events(contract.EventCustodyChanged) {
+		if bytes.Contains(ev.Data, []byte(`"transition":"expired"`)) {
+			announced[ev.Subject.ID]++
+		}
+	}
+	if len(announced) != members {
+		t.Fatalf("%d members announced, want %d", len(announced), members)
+	}
+	for id, n := range announced {
+		if n != 1 {
+			t.Fatalf("%s announced %d times", id, n)
+		}
+	}
+	for _, id := range []string{ids[0], ids[600], ids[members-1]} {
+		if observation, raw, tomb := f.state(id); observation || raw || tomb == nil || tomb.DerivedExpiredAt == nil {
+			t.Fatalf("%s after retirement: observation %v raw %v tombstone %+v", id, observation, raw, tomb)
+		}
 	}
 }

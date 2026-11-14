@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+
+	"github.com/drost-ai/sentry/internal/catalog"
 )
 
 func TestReviewSealRetryDoesNotAcceptCorruptExistingRoot(t *testing.T) {
@@ -70,6 +72,46 @@ func TestReviewSealGetterRejectsOwnUnflushedRecordMutation(t *testing.T) {
 		}
 		if _, err := tx.GroupCustodySeal(id); err == nil {
 			t.Error("certificate getter accepted own unflushed changed base record")
+		}
+		return abort
+	})
+	if !errors.Is(err, abort) {
+		t.Fatal(err)
+	}
+}
+
+// A grouped write transaction is shared by concurrent callers, so a reader of
+// a sealed group's certificate routinely runs over record writes that belong
+// to someone else: an ingest commit writing an ordinary record, or admitting
+// one to a different group. Neither changes this group's values, and
+// refusing them made the detector fail (and pause) whenever a custody change
+// of a cited grouped exchange was processed beside ingest.
+func TestSealGetterAcceptsUnflushedRecordWritesOutsideTheGroup(t *testing.T) {
+	s, id, ids := sealedMembershipFixture(t, 3)
+	if err := s.SealGroupCustody(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	abort := errors.New("rollback")
+	err := s.Update(func(tx *Tx) error {
+		if err := tx.PutLegacy(bucketRecords, "ev_unrelated_ordinary_record", recordEntry{Kind: "unrelated"}); err != nil {
+			return err
+		}
+		if _, err := tx.GroupCustodySeal(id); err != nil {
+			t.Errorf("certificate refused beside an unrelated ordinary record write: %v", err)
+		}
+		if _, err := tx.GroupCustodyMembers(id, 1, 3); err != nil {
+			t.Errorf("membership refused beside an unrelated ordinary record write: %v", err)
+		}
+		// A write to one of the group's own records still refuses.
+		var row recordEntry
+		if _, err := tx.readRecordEntry(ids[1], &row); err != nil {
+			return err
+		}
+		if err := tx.Put(bucketRecords, ids[1], row); err != nil {
+			return err
+		}
+		if _, err := tx.GroupCustodySeal(id); !errors.Is(err, catalog.ErrGroupChanged) {
+			t.Errorf("certificate read over an unflushed write to the group's own record: %v", err)
 		}
 		return abort
 	})

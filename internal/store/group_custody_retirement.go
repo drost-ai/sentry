@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/drost-ai/sentry/internal/catalog"
 	"github.com/drost-ai/sentry/internal/contract"
 )
 
@@ -74,7 +73,7 @@ func (t *Tx) retireNativeCustodyGroup(g *EvidenceGroup, rawPeriod, derivedPeriod
 						return out, err
 					}
 					if !found || current.Group != g.ID || current.EvidenceID != x.EvidenceID || len(current.Owners) == 0 {
-						return out, catalog.ErrGroupChanged
+						return out, groupChanged()
 					}
 					protection, _ := json.Marshal(current)
 					if err := t.copyGroupException(g, current); err != nil {
@@ -90,7 +89,7 @@ func (t *Tx) retireNativeCustodyGroup(g *EvidenceGroup, rawPeriod, derivedPeriod
 					}
 					finalProtection, _ := json.Marshal(final)
 					if !found || !bytes.Equal(finalProtection, protection) {
-						return out, catalog.ErrGroupChanged
+						return out, groupChanged()
 					}
 					var latest GroupRetention
 					found, err = t.Get(evidenceGroupConfig, "current", &latest)
@@ -104,7 +103,7 @@ func (t *Tx) retireNativeCustodyGroup(g *EvidenceGroup, rawPeriod, derivedPeriod
 						return out, err
 					}
 					if t.s.clock().Before(g.SealedAt.Add(time.Duration(max(latest.RawSeconds, rawPeriod)) * time.Second)) {
-						return out, catalog.ErrGroupChanged
+						return out, groupChanged()
 					}
 					out.Deferred = "protected_archive_copy"
 					return out, nil
@@ -180,7 +179,7 @@ func (t *Tx) retireNativeCustodyGroup(g *EvidenceGroup, rawPeriod, derivedPeriod
 					return out, err
 				}
 				if t.s.clock().Before(g.SealedAt.Add(time.Duration(max(latest.RawSeconds, rawPeriod)) * time.Second)) {
-					return out, catalog.ErrGroupChanged
+					return out, groupChanged()
 				}
 				out.Deferred = "protected_archive_copy"
 				return out, nil
@@ -375,7 +374,7 @@ func (t *Tx) retireNativeCustodyGroup(g *EvidenceGroup, rawPeriod, derivedPeriod
 				preparedRecords := len(t.ov.writes[bucketRecords]) > recordWritesBefore || t.expiredRaw > rawExpiredBefore
 				if !bytes.Equal(ownersRaw, derivedOwners) {
 					if preparedRecords {
-						return out, catalog.ErrGroupChanged
+						return out, groupChanged()
 					}
 					out.Deferred = "protection_changed"
 					return out, nil
@@ -390,7 +389,7 @@ func (t *Tx) retireNativeCustodyGroup(g *EvidenceGroup, rawPeriod, derivedPeriod
 					return out, err
 				}
 				if preparedRecords && t.s.clock().Before(final.SealedAt.Add(time.Duration(max(latest.RawSeconds, rawPeriod))*time.Second)) {
-					return out, catalog.ErrGroupChanged
+					return out, groupChanged()
 				}
 				if t.protectedFloor() < final.JournalThrough {
 					out.Deferred = "consumer"
@@ -429,7 +428,7 @@ func (t *Tx) retireNativeCustodyGroup(g *EvidenceGroup, rawPeriod, derivedPeriod
 						return out, err
 					}
 					if *coverage.UnfinishedAssignments != 0 {
-						return out, catalog.ErrGroupChanged
+						return out, groupChanged()
 					}
 					if t.pendingNativeProofWrites(g.DerivedID()) {
 						out.Deferred = "coverage_preparation"
@@ -535,9 +534,14 @@ func (t *Tx) appendHTTPRawExpiryEvents(g *EvidenceGroup) error {
 	}
 	first := g.RawExpiryEvents + 1
 	last := min(g.Count, g.RawExpiryEvents+httpRawExpiryBatch)
-	members, err := t.GroupCustodyMembers(g.ID, first, last)
-	if err != nil {
-		return err
+	// The membership reader returns at most one page's worth per call.
+	var members []CustodyMember
+	for from := first; from <= last; from += custodySealPageSize {
+		page, err := t.GroupCustodyMembers(g.ID, from, min(last, from+custodySealPageSize-1))
+		if err != nil {
+			return err
+		}
+		members = append(members, page...)
 	}
 	if uint64(len(members)) != last-first+1 {
 		return ErrIntegrity

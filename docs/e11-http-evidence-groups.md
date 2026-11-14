@@ -334,8 +334,9 @@ Implementation checklist, not yet done:
   retirement; verification after the group is retired and collected and
   after a restart; protect a record, collect its group, create an action
   from the preserved features.
-- Measured cost of the handle prefix lookup and of the per-transaction group
-  descriptor read at the supported maximum group population.
+- (Done, see "Under load".) Measured cost of the handle prefix lookup and of
+  the per-transaction group descriptor read at the supported maximum group
+  population.
 - Recovery support for catalogs holding HTTP groups (snapshot, backup,
   restore, offline migration), replacing today's refusal: design, then
   qualification, before production enablement.
@@ -456,11 +457,89 @@ Defects these proofs found and fixed:
   provenance row and no longer fails. This affected the ordinary layout in
   the release runtime; the end-to-end test above covers it in both layouts.
 
-Still to prove: lookup cost of handles, transactions and tombstones at the
-supported maximum group population; a true concurrent race of adoption and
-retirement (the test runs them back to back through the single writer,
-which serialises them); and the archive's own deletion of a retired group's
-segments, which the gate-by-gate test applies directly.
+Still to prove: a true concurrent race of adoption and retirement (the test
+runs them back to back through the single writer, which serialises them);
+and the archive's own deletion of a retired group's segments, which the
+gate-by-gate test applies directly.
+
+## Under load: findings and the lookup bound (2026-11-13)
+
+The workload benchmark can now run the grouped layout (linker switch
+`q01bench.benchmarkGroupedHTTP=1`, sealed runtime only). Its summary states
+whether the layout was requested and used, and how many exchanges were
+admitted to groups or fell back; a run that requests the layout and does not
+use it for every eligible exchange fails. Short local runs on a laptop (not
+measurements) found four defects that no functional test had reached:
+
+- A new body's rows were looked up in every group before being written.
+  Staging now writes them as ordinary rows directly; the admitting
+  transaction moves them to the group.
+- A group with more than 256 members could not announce its raw expiry: the
+  step asked for more membership than one authenticated page holds, and
+  retention deferred with an integrity error. It now reads page by page
+  (`TestSealedHTTPGroupWithManyMembersAndEqualPeriods`).
+- The namespace audit did not list the four new namespaces.
+- The detector intermittently failed a batch with "group changed" and paused
+  two seconds, which would threaten the two-second escalation bound. Reading
+  a sealed group's certificate was refused whenever the transaction held any
+  unflushed record write; a grouped write transaction is shared with
+  concurrent ingest commits, so the detector was refused whenever it
+  processed a custody change of a cited grouped exchange beside ingest. The
+  refusal now applies only to an unflushed write into the same group, which
+  is what the value fence it protects is about
+  (`TestSealGetterAcceptsUnflushedRecordWritesOutsideTheGroup`; the existing
+  review test for a write to the group's own record still passes). A
+  group-changed conflict raised in the store now carries its source location
+  and the detector logs it, which is how this was found. After the fix, four
+  consecutive local runs logged no detector failure (two of them were
+  disturbed by another test competing for the disk; neither logged it).
+
+### Exact lookup cost against the number of live groups
+
+`TestHTTPGroupLookupCostAtPopulation` (run on request) fills a catalog with
+live HTTP groups until admission reports it full and times each exact lookup,
+200 times, each in its own read transaction. PostgreSQL on a laptop, 50
+members per group; mean per lookup:
+
+| Live HTTP groups | 1 | 8 | 24 | 48 | 62 (256 slots full) | 96 | 192 | 254 (1024 slots full) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Transaction by request ID, absent | 0.18 ms | 0.25 | 0.41 | 0.60 | 0.66 | 1.05 | 1.57 | 1.92 |
+| Handle, absent | 0.14 ms | 0.21 | 0.28 | 0.40 | 0.47 | 0.76 | 1.24 | 1.39 |
+| Group descriptor listing | 0.13 ms | 0.17 | 0.22 | 0.32 | 0.45 | 0.61 | 0.98 | 1.18 |
+| Exchange by evidence ID, present | 0.46 ms | 0.64 | 1.4 | 2.4 | 3.0 | 6.0 | 8.6 | 39 |
+| Exchange by evidence ID, absent | 0.20 ms | 0.37 | 1.0 | 2.0 | 2.8 | 5.6 | 21 | 38 |
+| Tombstone, absent | 0.29 ms | 0.54 | 1.1 | 2.6 | 3.6 | 7.1 | 27 | 44 |
+| One admission in its own transaction | 5.5 ms | 6.6 | 5.6 | 8.3 | n/a (full) | 11.7 | 31.7 | n/a (full) |
+
+Reading it:
+
+- Lookups keyed by something other than the evidence ID (a transaction, a
+  handle) probe only the HTTP groups and cost about 7 microseconds per live
+  group. They are not a concern at any supported size.
+- Lookups by evidence ID first place the record, which probes every group
+  that holds records (a sensor record has the same key space). That costs
+  about 45 microseconds per live group up to about 100 groups and then grows
+  faster than the population. This path is not new, sensor records use it
+  today, but HTTP groups add both groups and lookups to it.
+- 256 slots, the reference configuration, hold at most 62 live HTTP groups
+  (three slots each, eight reserved, and journal history takes slots). There
+  the worst lookup is 3.6 ms and a single admission 8 ms.
+
+Decision: the grouped layout is supported up to 256 slots
+(`store.MaxGroupedHTTPSlots`); a larger configuration is refused when the
+layout is enabled (`TestGroupedHTTPRefusesMoreSlotsThanMeasured`). Raising
+the limit needs the evidence-ID placement made independent of the number of
+groups first; that is recorded as open work, not assumed. The reference
+workload runs far below the limit (about ten live derived slots and about
+twenty-five tombstone slots at a 10 s bucket, 60 s periods and a 180 s
+history horizon).
+
+Also noted: the configuration check that the retention window fits the
+slots counts two slots a group. An HTTP group takes three and its tombstone
+slot lives to the history horizon. An undersized catalog still refuses
+admission atomically rather than overwriting anything, so this is a sizing
+aid that is too lenient, not a safety defect; G-10 customer sizing must
+count three.
 
 ## Gates
 

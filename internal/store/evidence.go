@@ -304,7 +304,10 @@ func (t *Tx) stageRow(evidenceID, part, sha, shaMAC, blobID string, size int64, 
 	if err := t.Put(bucketStaged, stagedKey(evidenceID, part), stagedBlob{BlobID: blobID, ShaMAC: shaMAC, Size: size, StagedAt: now}); err != nil {
 		return nil, err
 	}
-	return nil, t.Put(bucketBlobs, blobID, blobMeta{EvidenceID: evidenceID, Part: part, Size: size, State: "staged", StagedAt: now, Catalog: catalog})
+	// A staged blob has a fresh random ID and is an ordinary row: written as
+	// one, without asking every group whether it already holds that ID. A
+	// grouped exchange re-homes the rows its own transaction staged.
+	return nil, t.PutLegacy(bucketBlobs, blobID, blobMeta{EvidenceID: evidenceID, Part: part, Size: size, State: "staged", StagedAt: now, Catalog: catalog})
 }
 
 func (s *Store) existingBlob(b ProducerBinding, epoch, evidenceID, part, sha, shaMAC string) (contract.BlobReceipt, bool, error) {
@@ -750,6 +753,16 @@ func (t *Tx) commitRecord(b ProducerBinding, rec *contract.ProducerRecord, proje
 				return err
 			}
 		}
+		eligible, taken := groupedHTTPEligibleShape(rec), group != nil
+		tx.OnCommit(func() {
+			s.producerRecords.Add(1)
+			if eligible {
+				s.groupedEligibleRecords.Add(1)
+			}
+			if taken {
+				s.groupedHTTPRecords.Add(1)
+			}
+		})
 		receipt = contract.RecordReceipt{EvidenceID: evidenceID, JournalSeq: event.Sequence, LocalDurableAt: now, Archive: archive, Domain: s.DurabilityDomain()}
 		return nil
 	}()

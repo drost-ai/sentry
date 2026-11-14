@@ -644,6 +644,14 @@ func layoutScenario(t *testing.T, opts testenv.Options, requests ...string) *lay
 	if opts.GroupedHTTP && bodyParts < 7 {
 		t.Fatalf("fixture: only %d body parts were checked in their groups", bodyParts)
 	}
+	// Background workers must not have failed on either layout: a failed
+	// detector batch is retried after a pause, which a client sees as a late
+	// escalation.
+	for _, line := range strings.Split(env.PlatformLogs.String(), "\n") {
+		if strings.Contains(line, `"level":"ERROR"`) && !strings.Contains(line, "lease_lost") {
+			t.Fatalf("the platform logged an error during the scenario: %s", line)
+		}
+	}
 	if got, _ := env.Gateway.Executor.Installed(); got != policyRevision {
 		t.Fatalf("the applied policy set changed during the scenario: %d then %d", policyRevision, got)
 	}

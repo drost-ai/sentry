@@ -9,7 +9,6 @@ import (
 	"math/bits"
 	"time"
 
-	"github.com/drost-ai/sentry/internal/catalog"
 	"github.com/drost-ai/sentry/internal/contract"
 )
 
@@ -310,7 +309,7 @@ func (s *Store) PrepareCustodyClaim(ctx context.Context, group, segment string, 
 			return err
 		}
 		if g == nil || g.RawRetiredAt != nil || g.DerivedRetiredAt != nil {
-			return catalog.ErrGroupChanged
+			return groupChanged()
 		}
 		v, err := t.custodyCoverage(h)
 		if err != nil {
@@ -370,7 +369,7 @@ func (t *Tx) ApplyCustodyClaim(p *PreparedCustodyClaim, authorize func(*Tx) erro
 		return ErrIntegrity
 	}
 	if p.history != t.ArchivePlacementHistory() {
-		return catalog.ErrGroupChanged
+		return groupChanged()
 	}
 	h, err := t.GroupCustodySeal(p.head.Group)
 	if err != nil {
@@ -381,10 +380,10 @@ func (t *Tx) ApplyCustodyClaim(p *PreparedCustodyClaim, authorize func(*Tx) erro
 		return err
 	}
 	if g == nil || g.RawRetiredAt != nil || g.DerivedRetiredAt != nil {
-		return catalog.ErrGroupChanged
+		return groupChanged()
 	}
 	if h.MAC != p.head.MAC {
-		return catalog.ErrGroupChanged
+		return groupChanged()
 	}
 	v, err := t.custodyCoverage(h)
 	if err != nil {
@@ -398,10 +397,10 @@ func (t *Tx) ApplyCustodyClaim(p *PreparedCustodyClaim, authorize func(*Tx) erro
 		if !a.Cancelled && a.ClaimMAC == p.mac && a.Grant == p.selected {
 			return nil
 		}
-		return catalog.ErrGroupChanged
+		return groupChanged()
 	}
 	if v.CellsCreated != p.before.CellsCreated || v.NextCell != p.before.NextCell || existed != p.existed || cell.MAC != p.cell.MAC || p.selected.count() == 0 || p.selected.without(cell.Unclaimed).count() != 0 {
-		return catalog.ErrGroupChanged
+		return groupChanged()
 	}
 	if v.Version == math.MaxUint64 || cell.Version == math.MaxUint64 || *v.UnfinishedAssignments == math.MaxUint64 {
 		return ErrIntegrity

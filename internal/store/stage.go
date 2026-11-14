@@ -341,7 +341,7 @@ func (s *Store) StageBlobs(b ProducerBinding, blobs []InlineBlob) ([]StageResult
 					return err
 				}
 			} else if r == nil && w.sealed != nil {
-				if err := tx.PutRaw(bucketBodies, w.blobID, w.sealed); err != nil {
+				if err := tx.PutLegacyRaw(bucketBodies, w.blobID, w.sealed); err != nil {
 					return err
 				}
 			}

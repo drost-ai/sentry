@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/drost-ai/sentry/internal/catalog"
 	"github.com/drost-ai/sentry/internal/contract"
 )
 
@@ -117,14 +116,14 @@ func (t *Tx) ApplyCustodyOverdue(p *PreparedCustodyOverdue, authorize func(*Tx) 
 		return ErrIntegrity
 	}
 	if p.history != t.ArchivePlacementHistory() {
-		return catalog.ErrGroupChanged
+		return groupChanged()
 	}
 	h, err := t.GroupCustodySeal(p.head.Group)
 	if err != nil {
 		return err
 	}
 	if h.MAC != p.head.MAC {
-		return catalog.ErrGroupChanged
+		return groupChanged()
 	}
 	state, err := t.custodyCoverage(h)
 	if err != nil {
@@ -135,7 +134,7 @@ func (t *Tx) ApplyCustodyOverdue(p *PreparedCustodyOverdue, authorize func(*Tx) 
 		return err
 	}
 	if found != p.existed || cell.MAC != p.cell.MAC || state.Version == math.MaxUint64 || cell.Version == math.MaxUint64 {
-		return catalog.ErrGroupChanged
+		return groupChanged()
 	}
 	entered, finished := false, false
 	defer func() {
@@ -156,7 +155,7 @@ func (t *Tx) ApplyCustodyOverdue(p *PreparedCustodyOverdue, authorize func(*Tx) 
 		for _, a := range cell.Assignments {
 			if a.Active.has(offset) {
 				if a.CommittedAt != nil {
-					return catalog.ErrGroupChanged
+					return groupChanged()
 				}
 				seg = a.Segment
 			}
@@ -314,7 +313,7 @@ func (t *Tx) AdvanceNativeOverdue(w NativeOverdueWork, next int, authorize func(
 		return nil
 	}
 	if current != w {
-		return catalog.ErrGroupChanged
+		return groupChanged()
 	}
 	h, err := t.GroupCustodySeal(w.Group)
 	if err != nil {

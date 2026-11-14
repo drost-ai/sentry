@@ -558,7 +558,7 @@ func (d *Detector) Run(ctx context.Context) {
 		changed := d.store.Changed()
 		n, err := d.ProcessAvailable()
 		if err != nil {
-			d.log.Error("detector batch failed", "error_class", fmt.Sprintf("%T", err), "reason", failureReason(err), "stage", failureStage(err))
+			d.log.Error("detector batch failed", "error_class", fmt.Sprintf("%T", err), "reason", failureReason(err), "stage", failureStage(err), "site", store.GroupChangedSite(err))
 		}
 		if n > 0 && err == nil {
 			continue

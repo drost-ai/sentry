@@ -213,6 +213,10 @@ type Store struct {
 	sharedPayloads bool
 	// groupedHTTP is fixed at Open (Options.ExperimentalGroupedHTTP).
 	groupedHTTP bool
+	// Admission counters of producer records since Open: all of them, those
+	// whose kind and shape the grouped path admits, and those it took.
+	// eligible minus grouped is what fell back to the ordinary layout.
+	producerRecords, groupedEligibleRecords, groupedHTTPRecords atomic.Uint64
 	// httpGroups: this catalog is durably marked as one that may hold HTTP
 	// evidence groups (set at the first open with admission on, never
 	// cleared). Fixed for the life of the Store.

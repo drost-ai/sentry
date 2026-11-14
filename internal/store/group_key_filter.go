@@ -349,7 +349,7 @@ func (s *Store) PublishGroupKeyFilter(p *PreparedGroupKeyFilter, authorize func(
 			return err
 		}
 		if g == nil || !g.Closed || g.SealedAt == nil || g.DerivedRetiredAt != nil || g.DerivedID() != p.state.ID || p.head.Catalog != s.catalogID || p.head.History != tx.ArchivePlacementHistory() {
-			return catalog.ErrGroupChanged
+			return groupChanged()
 		}
 		membership, ok := tx.btx.(catalog.GroupMembershipTx)
 		if !ok {

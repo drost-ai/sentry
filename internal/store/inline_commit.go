@@ -127,7 +127,7 @@ func (p *preparedInlineBatch) stage(tx *Tx) (map[int]error, error) {
 				var existing *contract.BlobReceipt
 				existing, err = tx.stageRow(b.id, b.input.Part, b.input.SHA256, b.mac, b.blobID, b.size, true)
 				if err == nil && existing == nil {
-					err = tx.PutRaw(bucketBodies, b.blobID, b.sealed)
+					err = tx.PutLegacyRaw(bucketBodies, b.blobID, b.sealed)
 				}
 			}
 		}

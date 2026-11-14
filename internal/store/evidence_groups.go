@@ -118,11 +118,22 @@ func (t *Tx) putEvidenceGroup(g *EvidenceGroup) error {
 	return nil
 }
 
+// MaxGroupedHTTPSlots is the largest slot count the grouped HTTP layout is
+// supported with. An exact lookup of evidence that may be in any group costs
+// time in proportion to the live groups, and that cost was measured only up
+// to the population these slots can hold (62 live HTTP groups; see
+// docs/e11-http-evidence-groups.md). Beyond it the measured cost grows faster
+// than the population, so a larger catalog is refused rather than assumed.
+const MaxGroupedHTTPSlots = 256
+
 // ConfigureEvidenceGroups is called before serving. The admission feature is
 // persisted: omitting the setting on restart does not silently change it.
 func (s *Store) ConfigureEvidenceGroups(c GroupRetention) error {
 	if err := c.Validate(); err != nil {
 		return err
+	}
+	if s.groupedHTTP && c.Slots > MaxGroupedHTTPSlots {
+		return fmt.Errorf("grouped HTTP evidence supports at most %d group slots", MaxGroupedHTTPSlots)
 	}
 	if err := s.EnableGroupedCatalog(c.Slots); err != nil {
 		return err
@@ -176,6 +187,41 @@ const DeferredHTTPLayoutIncomplete = "http_layout_incomplete"
 // Options.ExperimentalGroupedHTTP. No sensor record kind has this name.
 const GroupKindHTTP = "http"
 
+// GroupedHTTPAdmission is how producer records have been admitted since the
+// store was opened.
+type GroupedHTTPAdmission struct {
+	// Enabled: admission to HTTP groups is on and the catalog is under
+	// sealed custody, so eligible records can take the grouped path.
+	Enabled bool `json:"enabled"`
+	// ProducerRecords is every committed producer record.
+	ProducerRecords uint64 `json:"producer_records"`
+	// Eligible is those of a kind and shape the grouped path admits
+	// (single-record exchanges and capture gaps).
+	Eligible uint64 `json:"eligible_records"`
+	// Grouped is those admitted to an HTTP group. Eligible minus Grouped
+	// stayed ordinary (a body staged earlier or held as a file, a request
+	// with an existing transaction, a shared payload file).
+	Grouped uint64 `json:"grouped_records"`
+}
+
+func (s *Store) GroupedHTTPAdmission() GroupedHTTPAdmission {
+	return GroupedHTTPAdmission{Enabled: s.groupedHTTP && s.httpGroups && s.groupRetention != nil && s.groupRetention.CustodyMode == SealedGroupCustodyV1,
+		ProducerRecords: s.producerRecords.Load(), Eligible: s.groupedEligibleRecords.Load(), Grouped: s.groupedHTTPRecords.Load()}
+}
+
+// groupedHTTPEligibleShape is the part of the admission rule that depends on
+// the record alone.
+func groupedHTTPEligibleShape(rec *contract.ProducerRecord) bool {
+	switch rec.Kind {
+	case contract.KindCaptureGap:
+		return true
+	case contract.KindHTTPTransaction:
+		h := rec.HTTP
+		return h != nil && h.Stage == "" && len(h.Segments) == 0 && h.Upgrade == nil
+	}
+	return false
+}
+
 // groupedHTTPRecord reports whether rec takes the grouped path: the
 // experiment is on, group retention is configured, and the record is a
 // complete single-record exchange or a capture gap. Staged transactions
@@ -191,16 +237,9 @@ func (t *Tx) groupedHTTPRecord(rec *contract.ProducerRecord, shared bool) bool {
 	if t.s.groupRetention.CustodyMode != SealedGroupCustodyV1 {
 		return false
 	}
-	switch rec.Kind {
-	case contract.KindCaptureGap:
-		return true
-	case contract.KindHTTPTransaction:
-		h := rec.HTTP
-		// A live-published transaction carries a stage; a single-record
-		// exchange carries none.
-		return h != nil && h.Stage == "" && len(h.Segments) == 0 && h.Upgrade == nil
-	}
-	return false
+	// A live-published transaction carries a stage; a single-record
+	// exchange carries none.
+	return groupedHTTPEligibleShape(rec)
 }
 
 // groupAdmitsKind reports whether a record of this kind can be a member of g:

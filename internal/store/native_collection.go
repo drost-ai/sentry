@@ -52,12 +52,12 @@ func checkNativeCollectionInput(tx *Tx, id string, input *nativeCollectionInput)
 	}
 	if input == nil {
 		if found {
-			return catalog.ErrGroupChanged
+			return groupChanged()
 		}
 		return nil
 	}
 	if !found || !state.Retired || state.ID != input.state.ID || state.Slot != input.state.Slot || state.Generation != input.state.Generation || tx.ArchivePlacementHistory() != input.history {
-		return catalog.ErrGroupChanged
+		return groupChanged()
 	}
 	return tx.err
 }

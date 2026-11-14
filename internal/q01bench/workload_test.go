@@ -216,6 +216,11 @@ var benchmarkJournalRangeRouting string
 var benchmarkArchiveGroupSummaries string
 var benchmarkScopedNativeReads string
 
+// benchmarkGroupedHTTP is set by -ldflags -X to run the reference workload
+// with HTTP exchanges in evidence groups (the default-off E11 layout). It is
+// valid only under the sealed custody runtime, where that layout exists.
+var benchmarkGroupedHTTP string
+
 func archivePublicationBound(value string, grouped bool) (int, error) {
 	if value == "" {
 		return 0, nil
@@ -279,6 +284,15 @@ func newBench(t *testing.T, out string, cfg config) *bench {
 	}
 	opts.CustodyRuntime = cfg.CustodyRuntime
 	opts.ScopedNativeReads = benchmarkScopedNativeReads == "1"
+	if benchmarkGroupedHTTP != "" && benchmarkGroupedHTTP != "0" && benchmarkGroupedHTTP != "1" {
+		t.Fatal("grouped HTTP benchmark setting must be 0 or 1")
+	}
+	if benchmarkGroupedHTTP == "1" {
+		if cfg.CustodyRuntime != platform.SealedCustodyV1 {
+			t.Fatal("grouped HTTP exists only under the sealed custody runtime")
+		}
+		opts.GroupedHTTP = true
+	}
 	var rawStages *rawStageRecorder
 	if cfg.OperatorProfile != "" {
 		f, err := os.OpenFile(filepath.Join(out, "raw-read-stages.jsonl"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
@@ -773,6 +787,10 @@ func (b *bench) groupLifecycle() map[string]uint64 {
 			}
 			out["groups"]++
 			out["members"] += g.Count
+			if g.Kind == store.GroupKindHTTP {
+				out["http_groups"]++
+				out["http_members"] += g.Count
+			}
 			pending := g.PendingCustody
 			if g.SealedCustody() {
 				var err error
@@ -875,6 +893,8 @@ func (b *bench) run(cs caseSpec) {
 	res["inline_commit_experiment"] = b.cfg.CustodyRuntime != "" || benchmarkInlineCommit == "1"
 	res["inline_commit_linker_requested"] = benchmarkInlineCommit == "1"
 	res["scoped_native_reads_experiment"] = benchmarkScopedNativeReads == "1"
+	res["grouped_http_requested"] = benchmarkGroupedHTTP == "1"
+	groupedAtStart := b.env.Store().GroupedHTTPAdmission()
 	res["group_key_routing_enabled"] = b.env.Store().GroupKeyRoutingEnabled()
 	res["journal_range_routing_enabled"] = b.env.Store().JournalRangeRoutingEnabled()
 	res["archive_group_summaries_enabled"] = b.env.Platform.Archive != nil && b.env.Platform.Archive.Archiver.GroupSummariesEnabled()
@@ -1553,6 +1573,22 @@ func (b *bench) run(cs caseSpec) {
 	}
 	res["store"] = storeResult
 	res["catalog_outcome_encoding"] = b.env.Platform.Retention.CatalogOutcomeEncoding()
+	// How HTTP records were stored in this case. A run that asked for the
+	// grouped layout must show that eligible exchanges really took it: a
+	// fallback to the ordinary layout would measure the wrong thing.
+	groupedNow := b.env.Store().GroupedHTTPAdmission()
+	groupedHTTP := map[string]any{"requested": benchmarkGroupedHTTP == "1", "enabled": groupedNow.Enabled,
+		"producer_records": groupedNow.ProducerRecords - groupedAtStart.ProducerRecords, "eligible_records": groupedNow.Eligible - groupedAtStart.Eligible,
+		"grouped_records": groupedNow.Grouped - groupedAtStart.Grouped, "since_store_open": groupedNow,
+		"scope": "producer records committed during this case, setup to summary; eligible minus grouped stayed on the ordinary layout"}
+	groupedHTTP["fallback_records"] = (groupedNow.Eligible - groupedAtStart.Eligible) - (groupedNow.Grouped - groupedAtStart.Grouped)
+	res["grouped_http"] = groupedHTTP
+	if benchmarkGroupedHTTP == "1" && (!groupedNow.Enabled || groupedNow.Grouped == groupedAtStart.Grouped || groupedHTTP["fallback_records"].(uint64) != 0) {
+		t.Errorf("the grouped HTTP layout was requested and not fully used: %+v", groupedHTTP)
+	}
+	if benchmarkGroupedHTTP != "1" && groupedNow.Grouped != 0 {
+		t.Errorf("HTTP records were grouped without the layout being requested: %+v", groupedHTTP)
+	}
 	if d := b.env.Platform.Detector; d != nil {
 		refused, last := d.ProtectionRefusals()
 		res["protection_capacity_refusals"] = map[string]any{"since_start": refused, "last": last, "scope": "incident citations recorded without protection because the protected-evidence budget was full; a healthy qualification requires zero"}

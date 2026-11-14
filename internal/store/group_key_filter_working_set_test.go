@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"testing"
@@ -234,7 +235,7 @@ func TestCertifiedFilterRebuildsOldGeometryWithoutChangingAuthority(t *testing.T
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PublishGroupKeyFilter(q, func(*Tx) error { return nil }); err != catalog.ErrGroupChanged {
+	if err := s.PublishGroupKeyFilter(q, func(*Tx) error { return nil }); !errors.Is(err, catalog.ErrGroupChanged) {
 		t.Fatal("old scope certificate survived restore", err)
 	}
 }

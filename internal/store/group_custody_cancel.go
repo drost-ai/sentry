@@ -2,8 +2,6 @@ package store
 
 import (
 	"math"
-
-	"github.com/drost-ai/sentry/internal/catalog"
 )
 
 // CancelCustodyClaim returns only native bits this exact uncommitted claim
@@ -17,14 +15,14 @@ func (t *Tx) CancelCustodyClaim(ref CustodyClaimReference, authorize func(*Tx) e
 		return err
 	}
 	if ref.History != t.ArchivePlacementHistory() {
-		return catalog.ErrGroupChanged
+		return groupChanged()
 	}
 	h, err := t.GroupCustodySeal(ref.Group)
 	if err != nil {
 		return err
 	}
 	if h.MAC != ref.Root {
-		return catalog.ErrGroupChanged
+		return groupChanged()
 	}
 	state, err := t.custodyCoverage(h)
 	if err != nil {
@@ -35,14 +33,14 @@ func (t *Tx) CancelCustodyClaim(ref CustodyClaimReference, authorize func(*Tx) e
 		return err
 	}
 	if !found {
-		return catalog.ErrGroupChanged
+		return groupChanged()
 	}
 	a, found := cell.Assignments[ref.Segment]
 	if !found || a.ClaimMAC != ref.ClaimMAC || a.History != ref.History {
-		return catalog.ErrGroupChanged
+		return groupChanged()
 	}
 	if a.CommittedAt != nil {
-		return catalog.ErrGroupChanged
+		return groupChanged()
 	}
 	if a.Cancelled {
 		return nil

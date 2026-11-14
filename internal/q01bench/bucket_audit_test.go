@@ -29,6 +29,8 @@ var auditNamespaces = []string{
 	"observations", "obs_by_time", "request_features", "transactions", "staged_blobs", "blobs", "blob_bodies", "deletion_active", "metadata_tombstone_due", "metadata_evidence_references",
 	"held", "holds", "hold_keys", "preservation_claims", "preserved_marks",
 	"journal_value_bytes", "metadata_receipt_generation", "store_opens", "settlement_keys", "settled_absent",
+	// HTTP evidence groups (docs/e11-http-evidence-groups.md).
+	"blob_digests", "match_handles_grouped", "http_tombstones", "evidence_group_provenance",
 }
 
 func (b *bench) startBucketAudit() func() {

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/drost-ai/sentry/internal/catalog"
@@ -212,12 +213,12 @@ func (t *Tx) checkPreparedCustodySeal(p *preparedGroupCustodySeal) error {
 		return err
 	}
 	if g == nil || !g.SealedCustody() || !g.Closed || g.SealedAt == nil || g.RawRetiredAt != nil || g.DerivedRetiredAt != nil || g.Count != p.head.Count || g.Identity.MAC != p.head.AdmissionMAC || t.ArchivePlacementHistory() != p.head.History {
-		return catalog.ErrGroupChanged
+		return groupChanged()
 	}
 	// Overlay writes have not advanced the backend fence yet. Never certify a
 	// preimage while this callback has an unflushed base-record mutation.
 	if len(t.ov.writes[bucketRecords]) != 0 {
-		return catalog.ErrGroupChanged
+		return groupChanged()
 	}
 	native, err := t.nativeGroups()
 	if err != nil {
@@ -229,7 +230,7 @@ func (t *Tx) checkPreparedCustodySeal(p *preparedGroupCustodySeal) error {
 	}
 	want := p.head.Native
 	if !found || state.Retired || state.ID != want.ID || state.Slot != want.Slot || state.Generation != want.Generation || state.ValueRevision != want.ValueRevision {
-		return catalog.ErrGroupChanged
+		return groupChanged()
 	}
 	return nil
 }
@@ -306,7 +307,7 @@ func (t *Tx) activateCustodySeal(p *preparedGroupCustodySeal) error {
 			return err
 		}
 		if existing.MAC != p.head.MAC {
-			return catalog.ErrGroupChanged
+			return groupChanged()
 		}
 		return nil
 	}
@@ -399,8 +400,17 @@ func (s *Store) SealGroupCustody(ctx context.Context, id string) error {
 // integrity error, never an invented pending status. Imported physical bindings
 // must be explicitly revalidated/rebound by restore before this can succeed.
 func (t *Tx) GroupCustodySeal(id string) (*GroupCustodySeal, error) {
-	if len(t.ov.writes[bucketRecords]) != 0 {
-		return nil, catalog.ErrGroupChanged
+	// The certificate is checked against the backend's value fence, which an
+	// unflushed write to this group has not advanced yet: never read it over
+	// such a write. A record written elsewhere (another group, or the
+	// ordinary relation) cannot change this group's values. That distinction
+	// matters because a grouped write transaction is shared: a reader of a
+	// closed group's custody state runs beside ingest commits that are
+	// writing records of their own.
+	for _, e := range t.ov.writes[bucketRecords] {
+		if strings.HasPrefix(e.group, id+"_") {
+			return nil, groupChanged()
+		}
 	}
 	g, err := t.EvidenceGroup(id)
 	if err != nil {
