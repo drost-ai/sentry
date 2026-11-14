@@ -1713,6 +1713,20 @@ func (b *bench) run(cs caseSpec) {
 					res["mature_reserve_error"] = err.Error()
 					t.Errorf("mature reserve: %v", err)
 				}
+				if benchmarkGroupedHTTP == "1" {
+					// Grouped exchanges are collected by dropping their
+					// group, so the same twenty percent reserve is asked of
+					// that population on its own. The ordinary layout has
+					// no such population and must show none.
+					httpAssessment, err := assessHTTPGroupReserve(incoming-min(incoming, sensorIncoming), done)
+					res["mature_reserve_http_groups"] = httpAssessment
+					if err != nil {
+						res["mature_reserve_http_groups_error"] = err.Error()
+						t.Errorf("mature reserve, HTTP groups: %v", err)
+					}
+				} else if done.NativeHTTPRaw != 0 || done.NativeHTTPDerived != 0 {
+					t.Errorf("an ordinary run collected HTTP evidence groups: %+v", done)
+				}
 			}
 		}
 	}

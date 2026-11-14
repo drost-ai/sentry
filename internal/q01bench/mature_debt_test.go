@@ -164,6 +164,24 @@ func assessMatureReserve(initial matureDebt, incoming, sensorIncoming uint64, do
 	return result, nil
 }
 
+// assessHTTPGroupReserve asks of the members of collected HTTP evidence
+// groups what assessMatureReserve asks of sensor members: whole drops inside
+// the measured interval covering the HTTP input plus twenty percent, for the
+// raw and the derived side separately.
+func assessHTTPGroupReserve(httpIncoming uint64, done retirementWindow) (map[string]any, error) {
+	if httpIncoming == 0 || httpIncoming > ^uint64(0)/6 {
+		return nil, fmt.Errorf("invalid HTTP reserve input population")
+	}
+	required := httpIncoming + (httpIncoming+4)/5
+	result := map[string]any{"incoming_http_denominator": httpIncoming, "required_native_http_each_phase": required, "native_http_raw_members_dropped": done.NativeHTTPRaw, "native_http_derived_members_dropped": done.NativeHTTPDerived, "native_http_reserve_pass": false,
+		"scope": "confirmed whole group drops inside [T0, plannedT1); harness assessment only, the independent assessor does not read this population yet"}
+	if done.NativeHTTPRaw < required || done.NativeHTTPDerived < required {
+		return result, fmt.Errorf("native raw or derived HTTP group collection did not reach twenty percent reserve")
+	}
+	result["native_http_reserve_pass"] = true
+	return result, nil
+}
+
 func warmWriterSampleLimit(c config) int {
 	limit := 7201
 	if c.AgedProfile != "" && c.OperatorProfile != "" {

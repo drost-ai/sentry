@@ -13,8 +13,12 @@ import (
 // Whole-operation observations are metadata only. Endpoint censuses remain
 // diagnostics and cannot improve these measured-window completion counts.
 type retirementSpans struct {
-	mu           sync.Mutex
-	physical     []store.EvidenceGroupPhysical
+	mu       sync.Mutex
+	physical []store.EvidenceGroupPhysical
+	// http holds the drops of HTTP evidence groups (the grouped layout,
+	// docs/e11-http-evidence-groups.md): a population of its own, never
+	// added to the sensor members.
+	http         []store.EvidenceGroupPhysical
 	logical      []retention.ExpiryCommit
 	seenPhysical map[string]bool
 	seenLogical  map[uint64]bool
@@ -26,6 +30,9 @@ type retirementWindow struct {
 	NativeRaw      uint64 `json:"native_sensor_raw_members_dropped"`
 	NativeDerived  uint64 `json:"native_sensor_derived_members_dropped"`
 	CrossBoundary  uint64 `json:"excluded_cross_boundary_operations"`
+	// Members of HTTP evidence groups dropped; zero in the ordinary layout.
+	NativeHTTPRaw     uint64 `json:"native_http_raw_members_dropped"`
+	NativeHTTPDerived uint64 `json:"native_http_derived_members_dropped"`
 }
 
 func (r *retirementSpans) physicalCommit(e store.EvidenceGroupPhysical) {
@@ -34,7 +41,8 @@ func (r *retirementSpans) physicalCommit(e store.EvidenceGroupPhysical) {
 	if r.failure != nil {
 		return
 	}
-	if len(r.physical) >= 10000 || e.Target != testenv.Target || !contract.IsSensorKind(e.Kind) || e.Group == "" || e.Members == 0 || e.Members > 100000 || e.Drops != 1 || e.StartedAt.IsZero() || e.CompletedAt.Before(e.StartedAt) {
+	isHTTP := e.Kind == store.GroupKindHTTP
+	if len(r.physical)+len(r.http) >= 10000 || e.Target != testenv.Target || !contract.IsSensorKind(e.Kind) && !isHTTP || e.Group == "" || e.Members == 0 || e.Members > 100000 || e.Drops != 1 || e.StartedAt.IsZero() || e.CompletedAt.Before(e.StartedAt) {
 		r.failure = fmt.Errorf("invalid or excessive native physical observation")
 		return
 	}
@@ -47,6 +55,10 @@ func (r *retirementSpans) physicalCommit(e store.EvidenceGroupPhysical) {
 		return
 	}
 	r.seenPhysical[key] = true
+	if isHTTP {
+		r.http = append(r.http, e)
+		return
+	}
 	r.physical = append(r.physical, e)
 }
 func (r *retirementSpans) logicalCommit(e retention.ExpiryCommit) {
@@ -100,6 +112,17 @@ func (r *retirementSpans) window(start, plannedEnd, actualEnd time.Time) (retire
 			out.CrossBoundary++
 		}
 	}
+	for _, e := range r.http {
+		if inside(e.StartedAt, e.CompletedAt) {
+			if e.Raw {
+				out.NativeHTTPRaw += e.Members
+			} else {
+				out.NativeHTTPDerived += e.Members
+			}
+		} else if e.CompletedAt.After(start) && e.StartedAt.Before(plannedEnd) {
+			out.CrossBoundary++
+		}
+	}
 	return out, nil
 }
 
@@ -125,7 +148,16 @@ func (r *retirementSpans) audit(start, end, actualEnd time.Time) map[string]any 
 	for _, e := range r.logical {
 		logical = append(logical, logicalSpanAudit{e, e.StartedAt.Sub(start).Nanoseconds(), e.CompletedAt.Sub(start).Nanoseconds()})
 	}
+	httpDrops := make([]physicalSpanAudit, 0, len(r.http))
+	for _, e := range r.http {
+		httpDrops = append(httpDrops, physicalSpanAudit{e, e.StartedAt.Sub(start).Nanoseconds(), e.CompletedAt.Sub(start).Nanoseconds()})
+	}
 	out := map[string]any{"format": "drost.sentry.retirement-spans.v1", "window_start": start, "planned_duration_ns": end.Sub(start).Nanoseconds(), "actual_duration_ns": actualEnd.Sub(start).Nanoseconds(), "physical_limit": 10000, "logical_limit": 100000, "native_sensor_member_drops": physical, "logical_record_expiry": logical, "rule": "count only start_offset_ns>=0 and end_offset_ns<planned_duration_ns; native and logical populations stay separate"}
+	if len(httpDrops) != 0 {
+		// Present only in the grouped HTTP layout, so an ordinary run's
+		// ledger is unchanged. The physical limit covers both lists.
+		out["native_http_member_drops"] = httpDrops
+	}
 	if r.failure != nil {
 		out["error"] = r.failure.Error()
 	}
@@ -137,7 +169,7 @@ func (r *retirementSpans) audit(start, end, actualEnd time.Time) map[string]any 
 // counted without appearing in the exact ledger used for the assessment.
 func (r *retirementSpans) capture(start, end, actualEnd time.Time) (map[string]any, retirementWindow, error) {
 	r.mu.Lock()
-	frozen := &retirementSpans{physical: append([]store.EvidenceGroupPhysical(nil), r.physical...), logical: append([]retention.ExpiryCommit(nil), r.logical...), failure: r.failure}
+	frozen := &retirementSpans{physical: append([]store.EvidenceGroupPhysical(nil), r.physical...), http: append([]store.EvidenceGroupPhysical(nil), r.http...), logical: append([]retention.ExpiryCommit(nil), r.logical...), failure: r.failure}
 	r.mu.Unlock()
 	audit := frozen.audit(start, end, actualEnd)
 	selected, err := frozen.window(start, end, actualEnd)

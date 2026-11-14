@@ -25,8 +25,7 @@ import (
 // grows the population until admission reports the catalog full and measures
 // there as well: that is the largest population these slots can hold.
 // SENTRY_E11_LOOKUP_SLOTS chooses the slots (default 256, as the workload
-// benchmark configures, and the most the store now accepts with grouped
-// HTTP: store.MaxGroupedHTTPSlots, set from this measurement) and SENTRY_E11_LOOKUP_MEMBERS the members per group.
+// benchmark configures) and SENTRY_E11_LOOKUP_MEMBERS the members per group.
 func TestHTTPGroupLookupCostAtPopulation(t *testing.T) {
 	if os.Getenv("SENTRY_E11_LOOKUP_COST") != "1" {
 		t.Skip("set SENTRY_E11_LOOKUP_COST=1 to measure")
@@ -86,7 +85,11 @@ func TestHTTPGroupLookupCostAtPopulation(t *testing.T) {
 			last = ids[len(ids)-1]
 			g := f.group(last)
 			if g == nil || g.Kind != store.GroupKindHTTP {
-				t.Fatalf("group %d: the exchange was not admitted to an HTTP group", groups+1)
+				// store.MaxLiveHTTPGroups, which was set from this
+				// measurement: the store opens no further HTTP group.
+				t.Logf("the store keeps further exchanges ordinary at %d live HTTP groups", groups)
+				full = true
+				return
 			}
 			groups++
 			f.e.advance(time.Duration(f.cfg.BucketSeconds) * time.Second)

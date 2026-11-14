@@ -612,12 +612,17 @@ func (t *Tx) commitRecord(b ProducerBinding, rec *contract.ProducerRecord, proje
 		}
 		if grouped {
 			g, restore, err := tx.beginHTTPGroup(rec, evidenceID)
-			if err != nil {
+			if errors.Is(err, errHTTPGroupsFull) {
+				grouped = false
+				tx.OnCommit(func() { s.groupedHTTPFullRecords.Add(1) })
+			} else if err != nil {
 				return err
 			}
 			defer restore()
 			group = g
-			if err := tx.moveStagedBlobsToGroup(g, blobs); err != nil {
+		}
+		if grouped {
+			if err := tx.moveStagedBlobsToGroup(group, blobs); err != nil {
 				return err
 			}
 		}

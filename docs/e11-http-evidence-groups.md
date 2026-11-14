@@ -525,14 +525,20 @@ Reading it:
   (three slots each, eight reserved, and journal history takes slots). There
   the worst lookup is 3.6 ms and a single admission 8 ms.
 
-Decision: the grouped layout is supported up to 256 slots
-(`store.MaxGroupedHTTPSlots`); a larger configuration is refused when the
-layout is enabled (`TestGroupedHTTPRefusesMoreSlotsThanMeasured`). Raising
-the limit needs the evidence-ID placement made independent of the number of
-groups first; that is recorded as open work, not assumed. The reference
-workload runs far below the limit (about ten live derived slots and about
-twenty-five tombstone slots at a 10 s bucket, 60 s periods and a 180 s
-history horizon).
+Decision: at most 64 HTTP groups hold catalog rows at one time
+(`store.MaxLiveHTTPGroups`; a group counts until its tombstones are retired
+at the history horizon). At the bound no new HTTP group is opened. An
+exchange that would need one is stored in the ordinary layout, which is
+always correct, and counted (`population_full_records` in the admission
+counters); the benchmark fails a grouped run in which that happens
+(`TestHTTPGroupPopulationBoundKeepsFurtherExchangesOrdinary`). The bound is
+on live groups, not slots, because the aged reference profile legitimately
+configures 512 slots while holding far fewer groups. Raising the bound
+needs the evidence-ID placement made independent of the number of groups
+first; that is recorded as open work, not assumed. The reference workloads
+run far below it: about ten live groups at a 10 s bucket with 60 s periods
+and a 180 s history horizon, and about fourteen at a 300 s bucket with
+one-hour periods.
 
 Also noted: the configuration check that the retention window fits the
 slots counts two slots a group. An HTTP group takes three and its tombstone

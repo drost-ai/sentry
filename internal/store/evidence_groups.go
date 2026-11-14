@@ -118,22 +118,24 @@ func (t *Tx) putEvidenceGroup(g *EvidenceGroup) error {
 	return nil
 }
 
-// MaxGroupedHTTPSlots is the largest slot count the grouped HTTP layout is
-// supported with. An exact lookup of evidence that may be in any group costs
-// time in proportion to the live groups, and that cost was measured only up
-// to the population these slots can hold (62 live HTTP groups; see
-// docs/e11-http-evidence-groups.md). Beyond it the measured cost grows faster
-// than the population, so a larger catalog is refused rather than assumed.
-const MaxGroupedHTTPSlots = 256
+// MaxLiveHTTPGroups bounds the HTTP evidence groups that hold catalog rows
+// at one time (a group counts until its tombstones are retired at the
+// history horizon). An exact lookup of evidence that may be in any group
+// costs time in proportion to the live groups; that cost was measured to
+// grow linearly up to about a hundred live HTTP groups and faster beyond
+// (docs/e11-http-evidence-groups.md). At the bound no new HTTP group is
+// opened: an exchange that would need one is stored in the ordinary layout,
+// which is always correct, and counted (GroupedHTTPAdmission.PopulationFull).
+const MaxLiveHTTPGroups = 64
+
+// errHTTPGroupsFull tells the admitting commit to keep the exchange ordinary.
+var errHTTPGroupsFull = errors.New("live HTTP group population is at its bound")
 
 // ConfigureEvidenceGroups is called before serving. The admission feature is
 // persisted: omitting the setting on restart does not silently change it.
 func (s *Store) ConfigureEvidenceGroups(c GroupRetention) error {
 	if err := c.Validate(); err != nil {
 		return err
-	}
-	if s.groupedHTTP && c.Slots > MaxGroupedHTTPSlots {
-		return fmt.Errorf("grouped HTTP evidence supports at most %d group slots", MaxGroupedHTTPSlots)
 	}
 	if err := s.EnableGroupedCatalog(c.Slots); err != nil {
 		return err
@@ -202,11 +204,14 @@ type GroupedHTTPAdmission struct {
 	// stayed ordinary (a body staged earlier or held as a file, a request
 	// with an existing transaction, a shared payload file).
 	Grouped uint64 `json:"grouped_records"`
+	// PopulationFull is the eligible records kept ordinary because the
+	// live HTTP group population was at MaxLiveHTTPGroups.
+	PopulationFull uint64 `json:"population_full_records"`
 }
 
 func (s *Store) GroupedHTTPAdmission() GroupedHTTPAdmission {
 	return GroupedHTTPAdmission{Enabled: s.groupedHTTP && s.httpGroups && s.groupRetention != nil && s.groupRetention.CustodyMode == SealedGroupCustodyV1,
-		ProducerRecords: s.producerRecords.Load(), Eligible: s.groupedEligibleRecords.Load(), Grouped: s.groupedHTTPRecords.Load()}
+		ProducerRecords: s.producerRecords.Load(), Eligible: s.groupedEligibleRecords.Load(), Grouped: s.groupedHTTPRecords.Load(), PopulationFull: s.groupedHTTPFullRecords.Load()}
 }
 
 // groupedHTTPEligibleShape is the part of the admission rule that depends on
@@ -290,6 +295,7 @@ func (t *Tx) beginEvidenceGroup(identity contract.EvidenceIdentity, kind, id str
 		}
 	}
 	now := t.s.clock()
+	closedOpen := false
 	if g != nil {
 		_, sourceExists := g.Sources[sourceBoundsKey(identity)]
 		if g.Closed || g.SealedAt != nil {
@@ -310,12 +316,27 @@ func (t *Tx) beginEvidenceGroup(identity contract.EvidenceIdentity, kind, id str
 				return nil, nil, err
 			}
 			g = nil
+			closedOpen = true
 		}
 	}
 	if g == nil {
 		slots := 2
 		if kind == GroupKindHTTP {
 			slots = 3
+			live, err := t.httpGroupScanIDs(bucketHTTPTombstones)
+			if err != nil {
+				return nil, nil, err
+			}
+			if len(live) >= MaxLiveHTTPGroups {
+				// The group that was open has just been closed; nothing
+				// replaces it, so nothing may still name it as open.
+				if closedOpen {
+					if err := t.Delete(evidenceGroupOpen, key); err != nil {
+						return nil, nil, err
+					}
+				}
+				return nil, func() {}, errHTTPGroupsFull
+			}
 		}
 		if err := t.requireGroupSlots(slots, groupControlReserve); err != nil {
 			return nil, nil, err

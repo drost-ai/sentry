@@ -3,8 +3,10 @@ package q01bench
 import (
 	"context"
 	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/store"
 	"github.com/drost-ai/sentry/internal/testenv"
 	"testing"
+	"time"
 )
 
 // The seed must change the real policy twice. Fixture bookkeeping or the old
@@ -55,5 +57,44 @@ func TestMatureReserveRequiresBothPhasesAndPhysicalProgress(t *testing.T) {
 	initial.DerivedReady = 19
 	if _, err := assessMatureReserve(initial, 100, 80, good); err == nil {
 		t.Fatal("unproved derived initial stock accepted")
+	}
+}
+
+func TestHTTPGroupReserveNeedsTwentyPercentOnBothSides(t *testing.T) {
+	if _, err := assessHTTPGroupReserve(100, retirementWindow{NativeHTTPRaw: 120, NativeHTTPDerived: 120}); err != nil {
+		t.Fatal(err)
+	}
+	for _, done := range []retirementWindow{{NativeHTTPRaw: 119, NativeHTTPDerived: 120}, {NativeHTTPRaw: 120, NativeHTTPDerived: 119}, {NativeRaw: 500, NativeDerived: 500, LogicalRaw: 500, LogicalDerived: 500}} {
+		if _, err := assessHTTPGroupReserve(100, done); err == nil {
+			t.Fatalf("accepted %+v", done)
+		}
+	}
+	if _, err := assessHTTPGroupReserve(0, retirementWindow{}); err == nil {
+		t.Fatal("accepted an empty population")
+	}
+}
+
+func TestHTTPGroupDropsAreCountedApartFromSensorDrops(t *testing.T) {
+	start := time.Now()
+	end := start.Add(time.Minute)
+	r := &retirementSpans{}
+	for _, raw := range []bool{true, false} {
+		r.physicalCommit(store.EvidenceGroupPhysical{Group: "eg_sensor", Target: testenv.Target, Kind: contract.SensorLogFragment, Raw: raw, Members: 96, Drops: 1, StartedAt: start.Add(time.Second), CompletedAt: start.Add(2 * time.Second)})
+		r.physicalCommit(store.EvidenceGroupPhysical{Group: "eg_http", Target: testenv.Target, Kind: store.GroupKindHTTP, Raw: raw, Members: 40, Drops: 1, StartedAt: start.Add(time.Second), CompletedAt: start.Add(2 * time.Second)})
+	}
+	r.physicalCommit(store.EvidenceGroupPhysical{Group: "eg_http_late", Target: testenv.Target, Kind: store.GroupKindHTTP, Raw: true, Members: 7, Drops: 1, StartedAt: end.Add(-time.Second), CompletedAt: end})
+	ledger, done, err := r.capture(start, end, end.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done.NativeRaw != 96 || done.NativeDerived != 96 || done.NativeHTTPRaw != 40 || done.NativeHTTPDerived != 40 || done.CrossBoundary != 1 {
+		t.Fatalf("%+v", done)
+	}
+	if len(ledger["native_sensor_member_drops"].([]physicalSpanAudit)) != 2 || len(ledger["native_http_member_drops"].([]physicalSpanAudit)) != 3 {
+		t.Fatal("the ledger does not keep the two populations apart")
+	}
+	r.physicalCommit(store.EvidenceGroupPhysical{Group: "eg_other", Target: testenv.Target, Kind: "unknown", Raw: true, Members: 1, Drops: 1, StartedAt: start, CompletedAt: end})
+	if r.err() == nil {
+		t.Fatal("accepted a drop of an unknown kind")
 	}
 }
