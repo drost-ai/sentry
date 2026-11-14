@@ -1,0 +1,111 @@
+{
+  "scope": "Finite reference model of one sealed HTTP evidence group, not a source proof.\n\nThree exchanges in one closed, sealed, fully archived group. Announcements\nare paged two at a time. Exchanges 0 and 1 share one match handle; exchange 2\nhas none. Two hold owners, one citation and one action exist. Every step is\none atomic single-writer transaction, so a crash or restart between any two\nsteps is just \"no step\": the model has no torn states by assumption.\n\nExplored: holds and releases by two owners, a citation (provenance only), the\nraw gate with copy-out of held exchanges, paged raw expiry announcements, the\nderived gate, the end of the history horizon, handle adoption by an action at\nany point, and the ordinary expiry of a released copy.\n\nAssumed, not shown: sealed membership and coverage are authentic and exact\n(model.py), archive custody is complete before the raw gate, the database\ntransaction is atomic, clocks only move forward. No fairness, deadline,\ncapacity or cost property is claimed. The runtime mapping below names the\ncode each step abstracts; the mapping is a reading aid, not a refinement\nproof.\n",
+  "members": 3,
+  "announcement_page": 2,
+  "runtime_mapping": {
+    "hold / release": "store.ProtectGroupEvidence(raw=true), store.ReleaseProtectedEvidence",
+    "cite": "store.ProtectGroupEvidence(raw=false) for incident, action, assessment owners (provenance only)",
+    "raw gate": "group raw retirement with copyHTTPException for held exchanges",
+    "announce page": "appendHTTPRawExpiryEvents (cursor EvidenceGroup.RawExpiryEvents)",
+    "derived gate": "group derived retirement with writeHTTPProvenance; tombstones stay in their own slot",
+    "history horizon": "RetireGroupHistory and CollectHTTPGroupTombstones",
+    "adopt": "features.SetHandleOwner inside the action transaction",
+    "copy expiry": "ordinary retention of the detached record"
+  },
+  "correct": {
+    "status": "EXHAUSTED",
+    "variant": "",
+    "states": 911136,
+    "edges": 7469200,
+    "copy_survives_collection": true,
+    "adopted_after_all_gone": true,
+    "refused_after_expiry": true,
+    "two_owners": true,
+    "paged_announcement": true,
+    "released_copy_gone": true,
+    "cited_provenance": true,
+    "adopt_between_gates": true
+  },
+  "broken": [
+    {
+      "status": "COUNTEREXAMPLE",
+      "variant": "announce_copied",
+      "reason": "a live copy carries a raw expiry announcement",
+      "trace": [
+        "raw period ends",
+        "hold 0 by 1",
+        "raw gate",
+        "announce page"
+      ],
+      "states": 1547,
+      "edges": 4531
+    },
+    {
+      "status": "COUNTEREXAMPLE",
+      "variant": "derived_before_announcements",
+      "reason": "derived data retired before every raw expiry was announced",
+      "trace": [
+        "raw period ends",
+        "derived period ends",
+        "raw gate",
+        "derived gate"
+      ],
+      "states": 1320,
+      "edges": 3889
+    },
+    {
+      "status": "COUNTEREXAMPLE",
+      "variant": "refund_each_release",
+      "reason": "protection budget differs from the records that have an owner",
+      "trace": [
+        "hold 0 by 1",
+        "hold 0 by 2",
+        "release 0 by 1"
+      ],
+      "states": 679,
+      "edges": 1643
+    },
+    {
+      "status": "COUNTEREXAMPLE",
+      "variant": "no_provenance",
+      "reason": "cited evidence expired without its provenance row",
+      "trace": [
+        "raw period ends",
+        "derived period ends",
+        "cite 0",
+        "raw gate",
+        "announce page",
+        "announce page",
+        "derived gate"
+      ],
+      "states": 18089,
+      "edges": 78025
+    },
+    {
+      "status": "COUNTEREXAMPLE",
+      "variant": "tombstones_with_derived",
+      "reason": "an exchange became unknown before the history horizon",
+      "trace": [
+        "raw period ends",
+        "derived period ends",
+        "raw gate",
+        "announce page",
+        "announce page",
+        "derived gate"
+      ],
+      "states": 8793,
+      "edges": 34730
+    },
+    {
+      "status": "COUNTEREXAMPLE",
+      "variant": "adopt_without_copy",
+      "reason": "an accepted adoption left the action without its handle",
+      "trace": [
+        "adopt handle"
+      ],
+      "states": 11,
+      "edges": 11
+    }
+  ],
+  "all_witnesses_reached_and_all_controls_failed": true
+}

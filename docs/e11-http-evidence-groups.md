@@ -556,5 +556,11 @@ count three.
   retire and collect, ordinary versus grouped. Reject the design if the
   grouped path does not remove at least 15% of whole-writer time on the
   reference mix, or if a time-range read regresses beyond its budget.
-- The finite models for sealed custody extended to HTTP members.
+- The finite models for sealed custody extended to HTTP members. Done as a
+  reference model of one group (`formal/sealed-custody/http_members.py`,
+  exhaustive, six negative controls; its README section states what it does
+  and does not cover). The existing sealed-custody reference models were
+  rerun on this source and reproduce their recorded results. The TLC and
+  TLAPS suites were not rerun for this change: no modelled protocol changed,
+  and that is stated here rather than implied.
 - Then the unchanged fresh and aged reference qualification.

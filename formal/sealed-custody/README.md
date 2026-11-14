@@ -179,3 +179,51 @@ The initial manifest's README hash names its original documentation
 revision. That exact text and its Git source are retained in
 `qualification/expanded-depth-20261111/`; the original manifest and results
 were preserved when later scope annotations were added here.
+
+
+## HTTP members of a sealed group (E11, experimental, default off)
+
+`python3 http_members.py` fully explores one closed, sealed, fully archived
+HTTP evidence group of three exchanges: 911,136 states and 7,469,200 edges.
+Two of the exchanges share one match handle. Two hold owners, one citation
+and one action act at any point. Raw expiry is announced two exchanges at a
+time. The design it abstracts is `docs/e11-http-evidence-groups.md`.
+
+Checked in every reachable state:
+
+- an exchange never answers as more available than it did before, and never
+  becomes unknown before the history horizon;
+- a held exchange stays fully readable, through the raw gate (as a copy),
+  collection and the history horizon;
+- every exchange announces its raw expiry at most once, exactly once by the
+  time the announcement cursor completes or its copy expires, and a live
+  copy has announced nothing;
+- derived data is never retired before every raw expiry was announced, and
+  the stages happen in order;
+- the protection budget always equals the number of records that have an
+  owner (overlapping owners, repeated releases, re-holding);
+- cited evidence that expired has its provenance row, and no provenance row
+  exists without a citation of expired evidence;
+- a handle an action adopted resolves for ever after, and an adoption either
+  takes effect completely or is refused.
+
+Reached, so the checks are not vacuous: a copy that outlives collection and
+the history horizon; an adopted handle with every exchange gone; a refused
+adoption after expiry; two simultaneous owners; a partly announced group; a
+released copy that expired to nothing; a provenance row; an adoption
+between the raw and derived gates.
+
+Six broken variants each produce a counterexample for the intended reason:
+announcing a copied exchange, retiring derived data before the
+announcements, refunding on every release, omitting provenance, dropping
+tombstones with the derived data, and accepting an adoption without copying
+the handle.
+
+What this is not: every step is one atomic transaction by assumption, so it
+says nothing about torn writes, SQL, concurrency inside the catalog or the
+shared grouped transaction (the defect fixed in `fab4b42` was of that kind
+and is outside this model). Sealed membership and coverage are taken as
+exact (that is `model.py`'s subject). There is no clock, fairness, deadline,
+capacity or cost property. The step-to-code table in the script is a reading
+aid, not a refinement proof; the behaviour of the code is established by the
+lifecycle tests listed in the design document.

@@ -6,6 +6,7 @@
     "timed_two_group": "timed_groups.py: finite abstraction fully explored2136states/6438transitions;4decisive controls; two groups, finite clocks/policy/history/worker changes",
     "exception_cleanup": "exception_cleanup.py: finite one-member/two-owner graph fully explored656states/5574transitions;5decisive broken controls; atomic transactions and authenticcompletecopies assumed",
     "derived_accounting": "exception_derived_accounting.py: separate extension fully explored656states/5574transitions;2decisive counting controls; derivedtime abstracted, noSQL/source/livenessproof",
+    "http_members": "http_members.py: one sealed HTTP evidence group (E11, experimental layout, default off), fully exhausted finite 3-exchange/2-hold-owner/1-citation/1-action abstraction 911136 states/7469200 edges; 6 decisive broken controls; eight named situations reached; sealed membership, complete archive custody before the raw gate and atomic single-writer steps are assumptions; no SQL, source, cryptographic, liveness, capacity or cost proof; steps named against the code as a reading aid only",
     "unfinished_assignments": "unfinished_assignments.py: fully exhausted finite3-member/2-grant abstraction1573states/5017edges;5decisive broken controls; authentication/atomicity/dirty overlay assumptions explicit, noSQL/crypto/restore/liveness/capacityproof"
   },
   "mappings": [
