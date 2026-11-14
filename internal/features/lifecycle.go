@@ -300,3 +300,43 @@ func RunHandleLifecycle(ctx context.Context, st *store.Store, report func(error)
 		timer.Reset(delay)
 	}
 }
+
+// RegisterGroupHooks connects the features package to the evidence-group
+// lifecycle of HTTP exchanges (docs/e11-http-evidence-groups.md). A grouped
+// exchange keeps its handles as uncounted rows of its group. When a
+// protected exchange is copied out of a retiring group it becomes an
+// ordinary record, so its handles must become counted dictionary entries
+// owned by its feature row, as for any ordinary record: preserved features
+// then never show a handle that can no longer create an action. The copy
+// happens in the retirement transaction, while the group is still readable.
+func RegisterGroupHooks(st *store.Store) {
+	st.AddGroupExceptionCopied(func(tx *store.Tx, evidenceID string) error {
+		f, found, err := Get(tx, evidenceID)
+		if err != nil || !found {
+			return err
+		}
+		return SetHandleOwner(tx, "feature/"+evidenceID, f.Target, featureHandles(f))
+	})
+	st.AddGroupExceptionBytes(func(tx *store.Tx, evidenceID string) int64 {
+		f, found, err := Get(tx, evidenceID)
+		if err != nil || !found {
+			return 0
+		}
+		handles := featureHandles(f)
+		// The ownership row, and for each handle a dictionary entry of the
+		// size of its group row (or of the entry it already has).
+		size := int64(len("feature/") + len(evidenceID) + len(f.Target) + 64)
+		for _, h := range handles {
+			if h == "" {
+				continue
+			}
+			size += int64(2*len(h) + 8)
+			if raw := tx.GetRaw(bucketHandles, h); raw != nil {
+				size += int64(len(raw)) + 24
+			} else if raw, err := tx.GroupHandle(h); err == nil {
+				size += int64(len(raw)) + 24
+			}
+		}
+		return size
+	})
+}

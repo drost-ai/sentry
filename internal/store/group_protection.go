@@ -117,6 +117,9 @@ func (t *Tx) ProtectGroupEvidence(id, kind, owner string, raw bool) error {
 		for _, k := range row.GroupIndexKeys {
 			size += int64(len(k))
 		}
+		if g != nil && g.Kind == GroupKindHTTP && row.Group != "" {
+			size += t.httpExceptionBytes(&row)
+		}
 		var used groupProtectionUsage
 		if _, err := t.Get(groupProtectedUsage, "current", &used); err != nil {
 			return err

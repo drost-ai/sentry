@@ -1,0 +1,220 @@
+package api_test
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/platform"
+	"github.com/drost-ai/sentry/internal/store"
+	"github.com/drost-ai/sentry/internal/testenv"
+)
+
+// The expiry scenario of the E11 differential suite: the same exchanges,
+// one of them held, are taken through the end of the raw period and then of
+// the derived period under a retention policy, and everything a client can
+// observe is compared at each stage. The held exchange must stay readable
+// throughout; the others must answer exactly as ordinary expired evidence.
+func layoutExpiryOptions(groupedHTTP bool, offset *atomic.Int64) testenv.Options {
+	return testenv.Options{InlineCommit: true, GroupedHTTP: groupedHTTP, Archive: "local",
+		// While HTTP retirement is being implemented the fence is bypassed
+		// here only, so this scenario can drive that implementation.
+		StoreFaults:    &store.Faults{BypassHTTPRetirementFence: func(string) bool { return true }},
+		PlatformClock:  func() time.Time { return time.Now().Add(time.Duration(offset.Load())) },
+		GroupRetention: &store.GroupRetention{BucketSeconds: 600, RawSeconds: 3600, DerivedSeconds: 10800, JournalSeconds: 86400, HistorySeconds: 86400, Slots: 256, MaxRecords: 1000, MaxSources: 8, MaxProtectedRecords: 32, MaxProtectedBytes: 16 << 20},
+		ArchiveTune:    func(a *platform.ArchiveConfig) { a.ExperimentalIndexedWork = true; a.SegmentMaxAgeSeconds = 1 }}
+}
+
+func layoutExpiryScenario(t *testing.T, grouped bool) *layoutTranscript {
+	t.Helper()
+	var offset atomic.Int64
+	opts := layoutExpiryOptions(grouped, &offset)
+	env, reader, defender := setup(t, opts)
+	tr := &layoutTranscript{}
+	captureLayoutFailure(t, env, opts, tr)
+	record := func(name string, r reply) reply {
+		tr.add(apiEntry(t, name, r))
+		return r
+	}
+	var issued contract.IssuedCredential
+	if err := env.AdminClient().Do(context.Background(), "POST", "/v1/admin/principals", contract.CreatePrincipalRequest{Name: "custodian", Role: contract.RoleCustodian}, &issued); err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range []contract.GrantSpec{
+		{Principal: issued.Principal.PrincipalID, Targets: []string{"demo-web"}, Capabilities: []string{contract.CapRetentionAdminister, contract.CapEvidenceHold}, Constraints: constraints()},
+		{Principal: env.Principals["defender"].PrincipalID, Targets: []string{"demo-web"}, Capabilities: []string{contract.CapEvidenceHold}, Constraints: constraints()},
+	} {
+		if err := env.AdminClient().Do(context.Background(), "POST", "/v1/admin/grants", g, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	custodian := caller{t, env.PlatformURL(), issued.Token}
+	var policyRevision uint64
+	env.WaitFor("the gateway to apply the published policy set", 15*time.Second, func() bool {
+		policyRevision, _ = env.Gateway.Executor.Installed()
+		return policyRevision >= 1
+	})
+	requests := []string{`POST={"k":"held-body"} /upload`, `POST={"k":"gone-body"} /upload`, "/api/search?q=one", "/api/items/2"}
+	var ids []string
+	for i, p := range requests {
+		postLayoutRequest(t, env, p)
+		ids = env.WaitTransactions(i+1, 15*time.Second)
+	}
+	held, gone := ids[0], ids[1]
+	if err := env.Store().View(func(tx *store.Tx) error {
+		for i, id := range ids {
+			native, err := tx.RecordUsesNativeGroup(id)
+			if err != nil {
+				return err
+			}
+			if native != grouped {
+				t.Fatalf("exchange %d: stored in a native group = %v, layout under test grouped = %v", i, native, grouped)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Every exchange has its archived copy before anything expires, so the
+	// custody events are complete and in a fixed order.
+	env.WaitFor("archive commitment of every exchange", 30*time.Second, func() bool {
+		for _, id := range ids {
+			if custodyOf(t, reader, id).Archive.State != contract.ArchiveCommitted {
+				return false
+			}
+		}
+		return true
+	})
+	var scope contract.RetentionScope
+	custodian.do("GET", "/v1/retention/scope?target=demo-web", nil).into(t, &scope)
+	var plan contract.RetentionPlan
+	custodian.do("POST", "/v1/retention/plans", contract.RetentionPlanRequest{Policy: contract.RetentionPolicySpec{Format: contract.FormatRetentionPolicy, Target: "demo-web", Enabled: true, RawSeconds: 3600, DerivedSeconds: 10800, Scope: scope}}).into(t, &plan)
+	if plan.State != "applicable" {
+		t.Fatalf("retention plan %+v", plan)
+	}
+	if r := custodian.do("PUT", "/v1/retention/policies/demo-web", contract.ApplyRetentionRequest{PlanID: plan.PlanID, Reason: "differential"}); r.Status != 200 {
+		t.Fatalf("apply retention: %d %s", r.Status, r.Body)
+	}
+	record("hold", defender.do("POST", "/v1/holds", contract.HoldRequest{Target: "demo-web", EvidenceIDs: []string{held}, Reason: "differential hold", IdempotencyKey: "differential-hold-1"}))
+
+	observe := func(stage string) {
+		t.Helper()
+		record(stage+": observations", reader.do("POST", "/v1/observations/query", contract.ObservationQuery{Target: "demo-web", Limit: 50}))
+		record(stage+": features", reader.do("POST", "/v1/request-features/query", contract.FeatureQuery{Target: "demo-web", EvidenceIDs: ids}))
+		for i, id := range ids {
+			name := fmt.Sprintf("%s: exchange %d ", stage, i)
+			record(name+"observation", reader.do("GET", "/v1/observations/"+id, nil))
+			before := time.Now()
+			custody := record(name+"custody", reader.do("GET", "/v1/evidence/"+id+"/custody", nil))
+			if custody.Status == 200 {
+				checkPendingSeconds(t, name+"custody", custody.Body, before, time.Now())
+			}
+			access := record(name+"raw access", reader.do("POST", "/v1/evidence/"+id+"/access", contract.RawAccessRequest{Reason: "differential " + stage}))
+			if access.Status == 200 {
+				var raw contract.RawEvidence
+				access.into(t, &raw)
+				for _, b := range raw.BodyURLs {
+					tr.add(bodyEntry(t, name+"body "+b.Part, reader.do("GET", b.Path, nil), b.Size))
+				}
+				if raw.Record.HTTP != nil && raw.Record.HTTP.RequestID != "" {
+					record(name+"transaction", reader.do("GET", "/v1/transactions/"+raw.Record.HTTP.RequestID+"?target=demo-web", nil))
+				}
+			} else {
+				// An expired record's bodies answer with an error, not bytes.
+				record(name+"request body of an unreadable record", reader.do("GET", "/v1/evidence/"+id+"/body/request_body", nil))
+			}
+		}
+	}
+	observe("fresh")
+
+	// A group's periods run from its sealing, a record's from its
+	// observation: grouped evidence is kept at least as long as ordinary
+	// evidence and up to one bucket (plus sealing) longer, never shorter.
+	// The scenario lets the bucket end first so both layouts are past the
+	// same period at each stage.
+	offset.Store(int64(11 * time.Minute))
+	if grouped {
+		env.WaitFor("the HTTP group to seal", 30*time.Second, func() bool {
+			sealed := false
+			if err := env.Store().View(func(tx *store.Tx) error {
+				g, err := tx.EvidenceGroupFor(ids[0])
+				sealed = g != nil && g.SealedAt != nil
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			return sealed
+		})
+	}
+
+	offset.Store(int64(2 * time.Hour))
+	env.WaitFor("raw expiry of the unheld exchanges", 60*time.Second, func() bool {
+		for _, id := range ids[1:] {
+			if reader.do("POST", "/v1/evidence/"+id+"/access", contract.RawAccessRequest{Reason: "wait"}).code() != contract.ErrEvidenceExpired {
+				return false
+			}
+		}
+		return true
+	})
+	observe("after the raw period")
+
+	offset.Store(int64(4 * time.Hour))
+	env.WaitFor("derived expiry of the unheld exchanges", 60*time.Second, func() bool {
+		for _, id := range ids[1:] {
+			if reader.do("GET", "/v1/observations/"+id, nil).code() != contract.ErrEvidenceExpired {
+				return false
+			}
+		}
+		return true
+	})
+	observe("after the derived period")
+	if r := reader.do("GET", "/v1/observations/"+held, nil); r.Status != 200 {
+		t.Fatalf("the held exchange's projection after the derived period: %d %s", r.Status, r.Body)
+	}
+	_ = gone
+	record("retention policy status", custodian.do("GET", "/v1/retention/policies/demo-web", nil))
+	for _, types := range []string{"observation.recorded", "custody.changed"} {
+		_, r := readEvents(reader, "", "&types="+types)
+		record("events "+types, r)
+	}
+	// Whatever a client reads without naming types: no event type that
+	// ordinary HTTP expiry does not produce may appear.
+	_, all := readEvents(reader, "", "&limit=500")
+	record("events, default types", all)
+	tr.finish(t)
+	return tr
+}
+
+// postLayoutRequest sends one scenario request ("POST=<body> <path>" posts
+// exactly that body).
+func postLayoutRequest(t *testing.T, env *testenv.Env, p string) {
+	t.Helper()
+	if len(p) > 5 && p[:5] == "POST=" {
+		for i := 5; i < len(p); i++ {
+			if p[i] == ' ' {
+				resp, err := httpClient.Post(env.GatewayURL()+p[i+1:], "application/json", strings.NewReader(p[5:i]))
+				if err != nil {
+					t.Fatal(err)
+				}
+				resp.Body.Close()
+				return
+			}
+		}
+	}
+	traffic(t, env, p)
+}
+
+func TestHTTPLayoutDifferentialExpiry(t *testing.T) {
+	first := layoutExpiryScenario(t, false)
+	second := layoutExpiryScenario(t, os.Getenv("SENTRY_E11_GROUPED_HTTP") == "1")
+	if out := os.Getenv("SENTRY_E11_DIFFERENTIAL_OUT"); out != "" {
+		writeLayoutTranscript(t, out, first)
+		writeLayoutTranscript(t, out+".second", second)
+	}
+	compareLayoutTranscripts(t, first, second)
+}

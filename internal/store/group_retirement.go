@@ -63,6 +63,9 @@ func (t *Tx) copyGroupException(g *EvidenceGroup, x GroupException) error {
 	}
 	row.OriginGroup = row.Group
 	row.Group = ""
+	// As an ordinary record its blob rows are ordinary rows again.
+	blobsInGroup := row.GroupBlobs
+	row.GroupBlobs = false
 	if !keepRaw {
 		at := t.s.clock()
 		row.ExpiredAt = &at
@@ -107,12 +110,128 @@ func (t *Tx) copyGroupException(g *EvidenceGroup, x GroupException) error {
 			return err
 		}
 	}
+	if g.Kind == GroupKindHTTP {
+		if err := t.copyHTTPException(g, &row, blobsInGroup, keepRaw, put); err != nil {
+			return err
+		}
+	}
 	for _, hook := range t.s.groupExceptionCopied {
 		if err := hook(t, x.EvidenceID); err != nil {
 			return err
 		}
 	}
 	return t.err
+}
+
+// copyHTTPException copies the HTTP rows of a protected exchange out of its
+// group into the ordinary layout, where the per-record lifecycle takes over:
+// the projection and its time index, the request features, the transaction
+// row, and for each body its metadata and keyed digest. Body bytes are copied
+// only for an owner that requires raw data; otherwise the copy is in the
+// state ordinary raw expiry leaves (metadata marked expired, no bytes). Match
+// handles and their counted ownership are restored by the features package
+// through the exception-copied hook, while the group is still readable.
+func (t *Tx) copyHTTPException(g *EvidenceGroup, row *recordEntry, blobsInGroup, keepRaw bool, put func(bucket, key string, v []byte) error) error {
+	id := row.EvidenceID
+	obsRaw := t.GetRaw(bucketObservations, id)
+	if obsRaw == nil {
+		return fmt.Errorf("%w: protected HTTP exchange has no projection in its group", ErrIntegrity)
+	}
+	if err := put(bucketObservations, id, obsRaw); err != nil {
+		return err
+	}
+	// The time index entry carries no value; it must exist as an ordinary key.
+	timeKey := row.Target + "\x00" + TimeKey(row.ObservedAt) + "\x00" + id
+	if err := put(bucketObsTime, timeKey, []byte{}); err != nil {
+		return err
+	}
+	if err := put(bucketRequestFeatures, id, t.GetRaw(bucketRequestFeatures, id)); err != nil {
+		return err
+	}
+	var obs struct {
+		HTTP *struct {
+			RequestID string `json:"request_id"`
+		} `json:"http"`
+	}
+	if err := json.Unmarshal(obsRaw, &obs); err != nil {
+		return err
+	}
+	if obs.HTTP != nil && obs.HTTP.RequestID != "" {
+		key := txKey(row.Target, obs.HTTP.RequestID)
+		if err := put(bucketTransactions, key, t.GetRaw(bucketTransactions, key)); err != nil {
+			return err
+		}
+	}
+	if !blobsInGroup {
+		return t.err
+	}
+	for _, cb := range row.Blobs {
+		var meta blobMeta
+		found, err := t.Get(bucketBlobs, cb.BlobID, &meta)
+		if err != nil {
+			return err
+		}
+		if !found || !meta.Catalog {
+			return fmt.Errorf("%w: protected HTTP exchange has no blob row in its group", ErrIntegrity)
+		}
+		var body []byte
+		if keepRaw {
+			if body = t.GetRaw(bucketBodies, cb.BlobID); body == nil {
+				return fmt.Errorf("%w: protected HTTP body is missing from its group", ErrIntegrity)
+			}
+		} else {
+			meta.State = "expired"
+		}
+		metaRaw, err := json.Marshal(meta)
+		if err != nil {
+			return err
+		}
+		if err := put(bucketBlobs, cb.BlobID, metaRaw); err != nil {
+			return err
+		}
+		if err := put(bucketMeta, "blobsha/"+cb.BlobID, t.GetRaw(bucketBlobDigests, cb.BlobID)); err != nil {
+			return err
+		}
+		if keepRaw {
+			if err := put(bucketBodies, cb.BlobID, body); err != nil {
+				return err
+			}
+		}
+	}
+	return t.err
+}
+
+// httpExceptionBytes is what copying a protected HTTP exchange out of its
+// group can write, raw data included (an owner may later require raw without
+// a new reservation), beyond the rows every grouped record has.
+func (t *Tx) httpExceptionBytes(row *recordEntry) int64 {
+	id := row.EvidenceID
+	obsRaw := t.GetRaw(bucketObservations, id)
+	size := int64(2*len(id)+len(obsRaw)+len(t.GetRaw(bucketRequestFeatures, id))) + int64(len(row.Target)+len(id)+40)
+	var obs struct {
+		HTTP *struct {
+			RequestID string `json:"request_id"`
+		} `json:"http"`
+	}
+	if json.Unmarshal(obsRaw, &obs) == nil && obs.HTTP != nil && obs.HTTP.RequestID != "" {
+		key := txKey(row.Target, obs.HTTP.RequestID)
+		size += int64(len(key) + len(t.GetRaw(bucketTransactions, key)))
+	}
+	if row.GroupBlobs {
+		for _, cb := range row.Blobs {
+			size += int64(3*len(cb.BlobID)+len("blobsha/")) + int64(len(t.GetRaw(bucketBlobs, cb.BlobID))+len(t.GetRaw(bucketBlobDigests, cb.BlobID))+len(t.GetRaw(bucketBodies, cb.BlobID))) + 64
+		}
+	}
+	for _, extra := range t.s.groupExceptionBytes {
+		size += extra(t, id)
+	}
+	return size
+}
+
+// AddGroupExceptionBytes registers what a package's exception-copied hook
+// may write for a record, so a protection reservation covers it.
+func (s *Store) AddGroupExceptionBytes(fn func(*Tx, string) int64) {
+	s.groupExceptionBytes = append(s.groupExceptionBytes, fn)
 }
 
 // RetireEvidenceGroup performs no ordinary member read or delete. Exceptions

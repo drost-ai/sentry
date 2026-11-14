@@ -84,10 +84,14 @@ var layoutFieldRules = func() map[string]layoutRule {
 			// operations (gateway acknowledgements), so the number of the entry
 			// a raw read wrote is not fixed. That each read wrote its own entry
 			// is still compared.
-			"access_audit_id"},
+			"access_audit_id",
+			// Holds, principals, retention plans, the catalog, and archive
+			// segments and object versions.
+			"hold_id", "principal", "applied_by", "plan_id", "catalog_id", "segment_id", "object_version_id"},
 		ruleTime: {"observed_at", "started_at", "first_byte_at", "completed_at", "sealed_at", "producer_sealed_at", "local_durable_at", "finalized_at",
 			"recorded_at", "reported_at", "escalated_at", "source_observed_at", "updated_at", "revised_at", "first_seen", "last_seen",
-			"first_observed_at", "last_observed_at", "queued_at", "history.at"},
+			"first_observed_at", "last_observed_at", "queued_at", "history.at",
+			"at", "created_at", "committed_at", "expired_at", "applied_at", "released_at", "local_evicted_at", "raw_expired_at", "derived_expired_at"},
 		ruleHTTPDate: {"Date"},
 		// Loopback addresses and ports chosen by the operating system, and
 		// elapsed times.
@@ -354,7 +358,22 @@ func captureLayoutFailure(t *testing.T, env *testenv.Env, opts testenv.Options, 
 		meta, _ := json.MarshalIndent(map[string]any{"test": t.Name(), "started": started.UTC(), "failed": time.Now().UTC(), "catalog": env.CatalogBackend(),
 			"grouped_http": opts.GroupedHTTP, "inline_commit": opts.InlineCommit, "archive": opts.Archive, "group_retention": opts.GroupRetention,
 			"go": runtime.Version(), "os": runtime.GOOS + "/" + runtime.GOARCH, "entries_observed": len(tr.raw)}, "", " ")
-		for name, data := range map[string]string{"transcript.txt": b.String(), "meta.json": string(meta), "platform.log": env.PlatformLogs.String(), "gateway.log": env.GatewayLogs.String()} {
+		// The evidence groups as the catalog describes them, and what
+		// retiring each would answer right now, without changing anything.
+		var groups []map[string]any
+		_ = env.Store().View(func(tx *store.Tx) error {
+			page, err := tx.EvidenceGroups("", 256)
+			for _, g := range page {
+				groups = append(groups, map[string]any{"id": g.ID, "kind": g.Kind, "count": g.Count, "closed": g.Closed, "sealed_at": g.SealedAt, "pending_custody": g.PendingCustody,
+					"exceptions": g.Exceptions, "journal_through": g.JournalThrough, "raw_retired_at": g.RawRetiredAt, "derived_retired_at": g.DerivedRetiredAt,
+					"raw_collected": g.RawCollected, "derived_collected": g.DerivedCollected, "sealed_custody": g.SealedCustody()})
+			}
+			return err
+		})
+		var js store.JournalState
+		js, _ = env.Store().JournalState()
+		groupsJSON, _ := json.MarshalIndent(map[string]any{"store_time": env.Store().Now(), "journal_head": js.Head, "journal_floor": js.Floor, "consumers": js.Consumers, "groups": groups}, "", " ")
+		for name, data := range map[string]string{"transcript.txt": b.String(), "meta.json": string(meta), "groups.json": string(groupsJSON), "platform.log": env.PlatformLogs.String(), "gateway.log": env.GatewayLogs.String()} {
 			if err := os.WriteFile(filepath.Join(dir, side+"-"+name), []byte(data), 0o600); err != nil {
 				t.Logf("failure evidence %s not kept: %v", name, err)
 			}
