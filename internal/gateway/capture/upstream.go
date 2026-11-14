@@ -93,6 +93,36 @@ type attemptTrace struct {
 	base     contract.AttemptRecord
 	attempts []contract.AttemptRecord
 	next     int
+	// wrote is closed the first time the client reports the outcome of
+	// writing a request (successfully or not).
+	wrote     chan struct{}
+	wroteOnce sync.Once
+}
+
+// writeSettle bounds how long finishing a transaction's record waits for the
+// client to report the outcome of a request write it had not reported when
+// the response arrived. The report follows the write by microseconds; the
+// record is finished after the client has its response, so the wait is not
+// on the request's path.
+const writeSettle = 50 * time.Millisecond
+
+// pendingWrite is an attempt that was answered before the client reported
+// whether its request had been written.
+type pendingWrite struct {
+	trace   *attemptTrace
+	attempt int
+}
+
+// written reports what the client has said about writing attempt's request.
+func (a *attemptTrace) written(attempt int) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for i := range a.attempts {
+		if a.attempts[i].Attempt == attempt {
+			return a.attempts[i].RequestWritten
+		}
+	}
+	return false
 }
 
 func (a *attemptTrace) current() *contract.AttemptRecord {
@@ -161,6 +191,9 @@ func (a *attemptTrace) trace() *httptrace.ClientTrace {
 			defer a.mu.Unlock()
 			cur := a.current()
 			cur.RequestWritten = info.Err == nil || cur.RequestWritten
+			if a.wrote != nil {
+				a.wroteOnce.Do(func() { close(a.wrote) })
+			}
 		},
 	}
 }
@@ -188,7 +221,7 @@ func (t UpstreamTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		if st != nil {
 			attemptNo = st.nextAttempt()
 		}
-		at := &attemptTrace{next: attemptNo, base: contract.AttemptRecord{Address: r.URL.Host}}
+		at := &attemptTrace{next: attemptNo, base: contract.AttemptRecord{Address: r.URL.Host}, wrote: make(chan struct{})}
 		out := r
 		if c.ep != nil {
 			out = r.Clone(r.Context())
@@ -230,6 +263,15 @@ func (t UpstreamTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 			}
 			if st != nil {
 				st.addAttempts(records)
+				if !last.RequestWritten {
+					// The application answered before the client reported
+					// the write (the report trails the write, and a server
+					// may answer first). What the record says is settled
+					// when the record is finished, not guessed now.
+					st.mu.Lock()
+					st.pendingWrites = append(st.pendingWrites, pendingWrite{trace: at, attempt: last.Attempt})
+					st.mu.Unlock()
+				}
 			}
 			return resp, nil
 		}
@@ -392,4 +434,37 @@ func (v *ReceiptVerifier) Verify(target, requestID string, attempt int, h http.H
 		r.Assertions = map[string]string{"pod_uid": fields["pod_uid"]}
 	}
 	return r
+}
+
+// settleWrites waits, within writeSettle, for the client to report the write
+// of each attempt that was answered first, and records a completed write. A
+// request the client never finished writing (the application answered while
+// the body was still being sent) stays recorded as not written.
+func (st *txState) settleWrites() {
+	st.mu.Lock()
+	pending := st.pendingWrites
+	st.pendingWrites = nil
+	st.mu.Unlock()
+	if len(pending) == 0 {
+		return
+	}
+	deadline := time.Now().Add(writeSettle)
+	for _, p := range pending {
+		wait := time.NewTimer(max(0, time.Until(deadline)))
+		select {
+		case <-p.trace.wrote:
+		case <-wait.C:
+		}
+		wait.Stop()
+		if !p.trace.written(p.attempt) {
+			continue
+		}
+		st.mu.Lock()
+		for i := range st.attemptLog {
+			if st.attemptLog[i].Attempt == p.attempt {
+				st.attemptLog[i].RequestWritten = true
+			}
+		}
+		st.mu.Unlock()
+	}
 }

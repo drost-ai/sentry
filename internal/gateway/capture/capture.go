@@ -239,6 +239,9 @@ type txState struct {
 	// observed attempt (at most 16).
 	attempts   int
 	attemptLog []contract.AttemptRecord
+	// pendingWrites are answered attempts whose request write the client
+	// had not yet reported (settleWrites).
+	pendingWrites []pendingWrite
 }
 
 // ModifyResponse is the reverse proxy's response hook: unless passAltSvc,
@@ -861,6 +864,7 @@ func (m *Middleware) buildRecord(r *http.Request, pr peer, headers http.Header, 
 	if respBody.Received == 0 {
 		respBody.Termination = contract.TermNoBody
 	}
+	st.settleWrites()
 	st.mu.Lock()
 	origin, sentryReason, upstream := st.origin, st.reason, contract.UpstreamAttempt{Attempted: st.attempted, Address: st.address, Error: st.upErr}
 	upstream.Attempts = append([]contract.AttemptRecord(nil), st.attemptLog...)
