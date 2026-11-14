@@ -628,9 +628,15 @@ Checksums of their outputs and binaries are in
 | Protection refusals (a healthy run requires none) | 210 | 251 |
 | Journal age overrun, maximum | 95 s | 107 s |
 
-**The gate fails on this candidate.** Grouping removed 1.6% of whole-writer
-time, against the 15% required, and it made the run worse where the
-ordinary layout is healthy: archive custody fell about an hour behind and
+**The gate fails on this candidate.** The grouped run held the writer 1.6%
+less, against the 15% required, and that 1.6% is not an efficiency gain: the
+grouped run completed less work for it. It retired about 10% fewer records
+(1,834,968 against 2,034,091), and its custody backlog grew by 964,620
+members in the window while the ordinary run's did not grow, so it committed
+archive custody for roughly 0.6 million members against the ordinary run's
+1.56 million. Per unit of completed work the grouped candidate was the more
+expensive of the two. It also made the run worse where the ordinary layout
+is healthy: archive custody fell about an hour behind and
 retirement stalled for six and a half minutes near the end of the window
 waiting for it, which is what missed the reserve.
 
@@ -651,7 +657,11 @@ None of these is inherent in the layout. Corrected in `fce2d6e` (slots from
 the catalog registry, one registry snapshot per write transaction, placed
 single-transaction body reads for claimed members; searches of the live
 groups while archiving 40 exchanges among 24 other groups went from 112 to
-13). **The corrected candidate has not been measured.** Until a pair of
+13). **The corrected candidate has not been measured.** Its comparison must
+count completed work beside writer time: records committed, members whose
+archive custody was committed, and records retired, each within the window,
+with the pending stocks at both ends. A lower writer time with less work
+done is a failure of the gate, as here. Until a pair of
 runs on it exists, the gate stands as failed, the layout stays off by
 default, and no saving is claimed. A rerun needs disk space on the host
 that only removing earlier runs' retained database directories can
