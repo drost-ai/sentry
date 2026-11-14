@@ -15,25 +15,33 @@ import (
 
 // This owns a fresh isolated server, not Shared. The process group comes from
 // start's Setpgid and never contains another fixture or a customer server.
-func TestCapacityProfileReplaysAcknowledgedWALAfterProcessCrash(t *testing.T) {
-	if os.Getenv("SENTRY_PGTEST_RESOURCE_PROFILE") != "capacity-4c8g-v1" {
-		t.Skip("explicit resource profile")
+// Every declared profile: v2 also compresses full-page images, so the
+// replay of compressed WAL is exercised there.
+func TestCapacityProfilesReplayAcknowledgedWALAfterProcessCrash(t *testing.T) {
+	for _, p := range capacityProfiles {
+		t.Run(p.name, func(t *testing.T) { replayAfterCrash(t, p.name) })
 	}
+}
+
+func replayAfterCrash(t *testing.T, profile string) {
+	if !Available() {
+		if os.Getenv("SENTRY_POSTGRES_REQUIRED") == "1" {
+			t.Fatal("PostgreSQL required")
+		}
+		t.Skip("PostgreSQL unavailable")
+	}
+	saved := resourceProfile
+	resourceProfile = ""
+	t.Cleanup(func() { resourceProfile = saved })
+	t.Setenv("SENTRY_PGTEST_RESOURCE_PROFILE", profile)
+	t.Setenv("SENTRY_PGTEST_SQL_STATEMENTS", "")
 	s, err := start()
 	if err != nil {
 		t.Fatal(err)
 	}
 	live := s.cmd
 	done := s.exited
-	t.Cleanup(func() {
-		_ = syscall.Kill(-live.Process.Pid, syscall.SIGINT)
-		select {
-		case <-done:
-		case <-time.After(10 * time.Second):
-			_ = syscall.Kill(-live.Process.Pid, syscall.SIGKILL)
-			<-done
-		}
-	})
+	t.Cleanup(func() { stopOwned(live, done, s.Dir) })
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	conn, err := pgx.Connect(ctx, s.SuperDSN("postgres"))
@@ -103,5 +111,5 @@ func TestCapacityProfileReplaysAcknowledgedWALAfterProcessCrash(t *testing.T) {
 	if err := recovered.QueryRow(ctx, "SELECT count(*) FROM resource_recovery WHERE v=$1", value).Scan(&count); err != nil || count != 64 {
 		t.Fatalf("acknowledged WAL lost after process crash: count=%d err=%v", count, err)
 	}
-	t.Logf("local process-crash replay verified %d rows after %s; not a power-loss or loaded-production recovery-time qualification", count, time.Since(started))
+	t.Logf("%s: local process-crash replay verified %d rows after %s; not a power-loss or loaded-production recovery-time qualification", profile, count, time.Since(started))
 }
