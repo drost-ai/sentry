@@ -1472,7 +1472,7 @@
     {
       "file": "internal/store/evidence_groups.go",
       "function": "*Store.ConfigureEvidenceGroups",
-      "line": 141,
+      "line": 143,
       "receiver": "s",
       "method": "Update",
       "domain": "exclusive_group_configuration",
