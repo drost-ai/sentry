@@ -950,7 +950,7 @@
     {
       "file": "internal/migrate/migrate.go",
       "function": "copyCatalog",
-      "line": 185,
+      "line": 179,
       "receiver": "dst",
       "method": "Update",
       "domain": "exclusive_lifecycle",
@@ -959,7 +959,7 @@
     {
       "file": "internal/migrate/plan.go",
       "function": "Wipe",
-      "line": 111,
+      "line": 126,
       "receiver": "b",
       "method": "Update",
       "domain": "exclusive_lifecycle",
@@ -968,7 +968,7 @@
     {
       "file": "internal/migrate/plan.go",
       "function": "claimNewBlobDir",
-      "line": 293,
+      "line": 308,
       "receiver": "b",
       "method": "Update",
       "domain": "exclusive_lifecycle",
@@ -1499,7 +1499,7 @@
     {
       "file": "internal/store/group_catalog.go",
       "function": "*Store.EnableGroupedCatalog",
-      "line": 169,
+      "line": 171,
       "receiver": "s",
       "method": "Update",
       "domain": "exclusive_group_configuration",
@@ -1508,7 +1508,7 @@
     {
       "file": "internal/store/group_catalog.go",
       "function": "*Store.physicalGroupDrop",
-      "line": 714,
+      "line": 716,
       "receiver": "s.db",
       "method": "Update",
       "domain": "native_group_physical_dispatch",
