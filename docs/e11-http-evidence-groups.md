@@ -440,6 +440,46 @@ Done so far for retirement: the exception copy carries every HTTP row and
 restores counted handle ownership (commit `0ad388e`), still behind the
 fence.
 
+## Lifecycle proofs and what they found (2026-11-13)
+
+Tests, all under sealed custody, on both catalogs unless noted:
+
+| Test | What it establishes |
+| --- | --- |
+| `TestSealedHTTPGroupLifecycleGateByGate` | Each retirement gate holds in turn (open membership, raw period, incomplete archive custody, derived period, unsettled producer); members answer as ordinary expired evidence at each stage; one expiry announcement per member; no sensor retirement event and no last-event sequence; summary and tombstones go at the history horizon |
+| `TestProtectedHTTPExchangeOwnersAndReclamation` | A protected exchange survives collection as an ordinary record; overlapping owners; repeated and bogus releases; one refund per record; actual reclamation by ordinary retention; an empty budget at the end |
+| `TestCitedGroupedHTTPEvidenceKeepsProvenanceOnly` | Evidence cited by an action, assessment or incident expires normally and keeps only its provenance row; a hold keeps the evidence |
+| `TestControlsOutliveTheirGroupedEvidence` (PostgreSQL, end to end, both layouts with identical outcomes) | A control created before retirement is still verified and enforced after its evidence group is collected and the platform and gateway restart; a handle nobody adopted is refused once its exchange expired; a new control created from a held exchange's preserved features verifies and is enforced; a control created during retirement is complete; a transaction that adopts a handle and fails leaves nothing |
+| `TestHTTPLayoutDifferentialExpiry` | Client-visible equivalence through raw and derived expiry with a held exchange |
+
+Defects these proofs found and fixed:
+
+- **Released protected copies leaked.** Reading a copied-out exchange's
+  projection consulted the group's custody for a record that was no longer a
+  member, so its derived expiry failed once its own custody row was
+  deleted. The overlay now applies only to projections read from a group.
+- **Citations kept evidence.** An action, assessment or incident reference
+  created a protected copy of a grouped exchange (and charged the protection
+  budget), where ordinary HTTP evidence cited that way expires normally and
+  keeps only its terminal record row. Grouped exchanges now behave the same:
+  no exception, no budget, and a provenance row written with the group's
+  derived retirement.
+- **The per-record planner scanned grouped rows.** Its time-index scan
+  visited grouped HTTP exchanges; it now visits ordinary rows only.
+- **Existing defect, not specific to this work.** With group retention
+  configured, recording an action's or assessment's references failed with
+  "expired" once a cited record had expired. Every later change of that
+  owner failed, including the gateway's fetch of its policy set, which
+  answered an undocumented `evidence_expired`. The reference now pins the
+  provenance row and no longer fails. This affected the ordinary layout in
+  the release runtime; the end-to-end test above covers it in both layouts.
+
+Still to prove: lookup cost of handles, transactions and tombstones at the
+supported maximum group population; a true concurrent race of adoption and
+retirement (the test runs them back to back through the single writer,
+which serialises them); and the archive's own deletion of a retired group's
+segments, which the gate-by-gate test applies directly.
+
 ## Gates
 
 - A differential suite: every public read and event for the same input must

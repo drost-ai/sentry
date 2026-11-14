@@ -59,7 +59,12 @@ func (t *Tx) ProtectEvidence(kind, owner, target string, ids []string) error {
 		if !rec.Found || rec.Target != target {
 			continue
 		}
-		if err := t.ProtectGroupEvidence(id, kind, owner, false); err != nil {
+		// A record that has already expired has nothing left to protect in a
+		// group; the reference still pins its provenance row below. Failing
+		// here would fail every later change of an action or assessment
+		// whose cited evidence has expired, including the gateway's fetch of
+		// its policy set.
+		if err := t.ProtectGroupEvidence(id, kind, owner, false); err != nil && !errors.Is(err, ErrExpired) {
 			return err
 		}
 		if t.GetRaw(bucketMetadataReferences, id) != nil {

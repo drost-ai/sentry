@@ -5,6 +5,7 @@ import (
 	"errors"
 	"github.com/drost-ai/sentry/internal/contract"
 	"strings"
+	"time"
 )
 
 const groupExceptions = "evidence_group_exceptions"
@@ -95,6 +96,15 @@ func (t *Tx) ProtectGroupEvidence(id, kind, owner string, raw bool) error {
 		if g.DerivedRetiredAt != nil || raw && g.RawRetiredAt != nil {
 			return ErrExpired
 		}
+	}
+	if row.Group != "" && g.Kind == GroupKindHTTP && !raw && httpProvenanceOnly(kind) {
+		// An ordinary HTTP record cited by an incident, an action or an
+		// assessment is not protected from retention: it expires as usual
+		// and only its provenance (the terminal record row) is kept while
+		// the reference lasts. A grouped exchange gets the same: no
+		// exception, no budget, and a provenance row written when its
+		// group's derived data is retired.
+		return t.PutRaw(groupProvenance, group+"\x00"+id, nil)
 	}
 	key := group + "\x00" + id
 	var x GroupException
@@ -301,4 +311,54 @@ func (t *Tx) GroupNeedsMetadata(id string) (bool, error) {
 		return false, ErrIntegrity
 	}
 	return true, nil
+}
+
+// groupProvenance lists members of HTTP evidence groups that an incident, an
+// action or an assessment refers to: group \x00 evidence ID -> nil.
+const groupProvenance = "evidence_group_provenance"
+
+// httpProvenanceOnly reports the owner kinds that, for ordinary HTTP
+// evidence, keep provenance only and never the evidence itself.
+func httpProvenanceOnly(kind string) bool {
+	return kind == "incident" || kind == "action" || kind == "assessment"
+}
+
+// writeHTTPProvenance leaves, for every referenced member still in a
+// retiring HTTP group, the terminal record row ordinary derived expiry
+// leaves: identity, target, kind and the two expiry instants, nothing else.
+// The metadata lifecycle then keeps or removes it exactly as it does for an
+// ordinary expired record that something still refers to. It runs in the
+// transaction that retires the group's derived data, and clears the list.
+func (t *Tx) writeHTTPProvenance(g *EvidenceGroup, derivedAt time.Time) error {
+	if g.Kind != GroupKindHTTP || g.RawRetiredAt == nil {
+		return ErrIntegrity
+	}
+	var ids []string
+	if err := t.ForEach(groupProvenance, g.ID+"\x00", "", func(key string, _ []byte) error {
+		ids = append(ids, key[len(g.ID)+1:])
+		return nil
+	}); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		var row recordEntry
+		found, err := t.readRecordEntry(id, &row)
+		if err != nil {
+			return err
+		}
+		if err := t.Delete(groupProvenance, g.ID+"\x00"+id); err != nil {
+			return err
+		}
+		if !found || row.Group != g.ID {
+			// Copied out as a protected exception meanwhile: it is an
+			// ordinary record with its own lifecycle.
+			continue
+		}
+		tomb := recordEntry{EvidenceID: row.EvidenceID, Format: row.Format, Identity: row.Identity, JournalSeq: row.JournalSeq, Target: row.Target, Kind: row.Kind, ObservedAt: row.ObservedAt,
+			ExpiredAt: g.RawRetiredAt, DerivedExpiredAt: &derivedAt, ExpiryReason: HTTPRawExpiryReason}
+		if err := t.PutLegacy(bucketRecords, id, tomb); err != nil {
+			return err
+		}
+	}
+	return nil
 }

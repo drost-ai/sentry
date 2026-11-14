@@ -434,6 +434,11 @@ func (t *Tx) retireNativeCustodyGroup(g *EvidenceGroup, rawPeriod, derivedPeriod
 					if t.pendingNativeProofWrites(g.DerivedID()) {
 						out.Deferred = "coverage_preparation"
 					} else {
+						if g.Kind == GroupKindHTTP {
+							if err := t.writeHTTPProvenance(g, now); err != nil {
+								return out, err
+							}
+						}
 						if err := t.RetireCatalogGroup(g.DerivedID()); err != nil {
 							return out, err
 						}

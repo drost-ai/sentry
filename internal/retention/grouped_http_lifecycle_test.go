@@ -500,3 +500,82 @@ func TestProtectedHTTPExchangeOwnersAndReclamation(t *testing.T) {
 		t.Fatalf("the budget after reclamation: %+v", got)
 	}
 }
+
+// An incident, an action or an assessment that cites ordinary HTTP evidence
+// does not keep that evidence: it expires as usual and only its provenance
+// (the terminal record row) stays while the reference lasts. A grouped
+// exchange gets exactly that: no protected copy, no charge to the protection
+// budget, and a provenance row written when its group's derived data goes.
+// A hold, by contrast, keeps the evidence itself.
+func TestCitedGroupedHTTPEvidenceKeepsProvenanceOnly(t *testing.T) {
+	f := newHTTPLifecycle(t)
+	ids := f.admit(4)
+	cited, citedTwice, held, plain := ids[0], ids[1], ids[2], ids[3]
+	g := f.group(ids[0])
+	if err := f.e.st.Update(func(tx *store.Tx) error {
+		if err := tx.ProtectEvidence("action", "ac_provenance", f.e.binding.Target, []string{cited, citedTwice}); err != nil {
+			return err
+		}
+		if err := tx.ProtectEvidence("assessment", "as_provenance", f.e.binding.Target, []string{citedTwice}); err != nil {
+			return err
+		}
+		return tx.ProtectGroupEvidence(citedTwice, "incident", "in_provenance", false)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.usage(); got.Records != 0 || got.ReservedBytes != 0 {
+		t.Fatalf("citations charged the protection budget: %+v", got)
+	}
+	f.protect(held, "h", true)
+	if got := f.usage(); got.Records != 1 {
+		t.Fatalf("a hold must be charged: %+v", got)
+	}
+	f.e.advance(11 * time.Second)
+	f.until("the group to seal", func() bool { d := f.descriptor(g.ID); return d != nil && d.SealedAt != nil })
+	f.e.advance(61 * time.Second)
+	f.until("raw retirement", func() bool { d := f.descriptor(g.ID); return d != nil && d.RawRetiredAt != nil })
+	f.e.advance(2 * time.Minute)
+	f.settle()
+	f.until("derived retirement and collection", func() bool {
+		d := f.descriptor(g.ID)
+		return d != nil && d.DerivedRetiredAt != nil && d.RawCollected && d.DerivedCollected
+	})
+	for _, id := range []string{cited, citedTwice, plain} {
+		if observation, raw, tomb := f.state(id); observation || raw || tomb == nil || tomb.DerivedExpiredAt == nil {
+			t.Fatalf("%s must be expired like ordinary cited evidence: observation %v raw %v tombstone %+v", id, observation, raw, tomb)
+		}
+	}
+	if observation, raw, tomb := f.state(held); !observation || !raw || tomb != nil {
+		t.Fatalf("the held exchange: observation %v raw %v tombstone %+v", observation, raw, tomb)
+	}
+	if err := f.e.st.View(func(tx *store.Tx) error {
+		for id, want := range map[string]bool{cited: true, citedTwice: true, plain: false} {
+			rec, err := tx.MetadataRecord(id)
+			if err != nil {
+				return err
+			}
+			if rec.Found != want {
+				t.Fatalf("%s: an ordinary provenance row exists = %v, want %v", id, rec.Found, want)
+			}
+			if want && (rec.RawExpiredAt == nil || rec.DerivedExpiredAt == nil || rec.Target != f.e.binding.Target || rec.Kind != contract.KindHTTPTransaction) {
+				t.Fatalf("%s: provenance row %+v", id, rec)
+			}
+			if referenced, err := tx.MetadataReferenced(id); err != nil || referenced != want {
+				t.Fatalf("%s: metadata referenced %v (%v), want %v", id, referenced, err, want)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A later change of an owner whose cited evidence has expired still
+	// works: the reference is to provenance, not to live evidence.
+	if err := f.e.st.Update(func(tx *store.Tx) error {
+		return tx.ProtectEvidence("action", "ac_provenance", f.e.binding.Target, []string{cited, citedTwice, plain})
+	}); err != nil {
+		t.Fatalf("re-recording an owner's references after its evidence expired: %v", err)
+	}
+	if got := f.usage(); got.Records != 1 {
+		t.Fatalf("the budget changed through citations: %+v", got)
+	}
+}
