@@ -85,11 +85,13 @@ func computeImpact(tx *store.Tx, cfg contract.TargetConfig, in impactInput, now 
 			return store.ErrStop
 		}
 		rec, _, err := tx.RawRecord(obs.EvidenceID)
-		if errors.Is(err, store.ErrEvicted) {
+		if errors.Is(err, store.ErrEvicted) || errors.Is(err, store.ErrExpired) {
 			// The record's bytes were evicted to the archive, which a
-			// transaction cannot read: its outcome is unknown, so it
-			// counts as matched and indeterminate (a wider impact
-			// estimate, never a narrower one).
+			// transaction cannot read, or its raw period ended while its
+			// derived data is still inside the baseline window: its
+			// outcome is unknown, so it counts as matched and
+			// indeterminate (a wider impact estimate, never a narrower
+			// one). A preview never fails because a sample aged.
 			prev.Baseline.Considered++
 			prev.Baseline.Indeterminate++
 			prev.Baseline.Matched++
