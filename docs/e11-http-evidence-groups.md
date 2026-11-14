@@ -291,7 +291,9 @@ keeps the ordinary layout:
 - every body was staged as catalog bytes in the record's own commit
   transaction (the inline composition). A body staged earlier, or held as a
   file, already has ordinary rows;
-- the catalog is not under sealed-group custody (see below).
+- the catalog is not under sealed-group custody. This is the prototype's
+  interim state and will be reversed: see "Retirement: findings and
+  decisions".
 
 Reads never search every group: rows keyed by evidence ID are placed by the
 exact lookup of their record; blob rows by the record that names them (the
@@ -378,6 +380,65 @@ Open qualification record:
   failure too, but the first failure left no evidence, so it stays recorded
   as unexplained. Failed runs keep both sides' transcripts, configuration
   and service logs (`SENTRY_E11_DIFFERENTIAL_FAILURES`).
+
+## Retirement: findings and decisions (2026-11-13)
+
+The expiry scenario of the differential suite
+(`TestHTTPLayoutDifferentialExpiry`: one held and three unheld exchanges
+through the raw and the derived period) passes ordinary against ordinary.
+Run against the grouped layout with the retirement fence bypassed in the
+test, the existing group retirement path differs from ordinary HTTP expiry
+in these observable ways:
+
+1. **Custody at raw expiry.** Ordinary expiry appends a custody revision
+   (`expired`, "routine raw period ended") to each record and a
+   `custody.changed` event, a default event type. Group retirement writes
+   neither.
+2. **After the derived period.** An ordinary expired exchange answers
+   `evidence_expired` (410) for as long as its tombstone is kept (the
+   metadata lifecycle's tombstone lookup horizon; indefinitely when that is
+   not configured). A group-retired exchange answers `not_found` (404),
+   because its record row went with the group.
+3. **Protected copies without sealed custody.** The unsealed group path
+   re-archives a held record into a segment of its own before retiring the
+   group's segments, which adds a custody revision and a `custody.changed`
+   event and changes the record's segment and object version. An ordinary
+   held record is untouched.
+4. **Policy status.** The retention policy's count of completed deletions
+   stays at zero for group-retired exchanges.
+
+One difference is intended and stays: a group's periods run from its
+sealing, a record's from its observation. Grouped evidence is kept at least
+as long as ordinary evidence and up to one bucket (plus sealing) longer,
+never shorter.
+
+Decisions:
+
+- **Sealed custody only.** The release runtime uses sealed-group custody.
+  Grouped HTTP will be supported under sealed custody and nowhere else; a
+  catalog without it keeps HTTP on the ordinary path. (The prototype so far
+  did the opposite while sealed membership was missing.) This removes item 3
+  as a supported configuration instead of reproducing a legacy path.
+- **No public retirement event.** Ordinary HTTP expiry emits none, so HTTP
+  group retirement appends no `sensor.group.retired.v1`. The group's
+  last-event sequence only delays removal of the retired group's summary
+  until the journal floor has passed that event, so a reader of the event
+  can still resolve the group; nothing else reads it and nothing consumes
+  the event internally. Without an event the summary is removed on its
+  history horizon alone.
+- **Per-record custody events are kept.** `custody.changed` at archive
+  publication and at raw expiry is part of what a client sees. HTTP members
+  get them as bounded, resumable journal appends, with the custody history
+  a client reads showing the same revisions. This is per-record work that
+  remains, and the cost gate counts it.
+- **Expired stays expired.** A group-retired exchange must answer
+  `evidence_expired` for the tombstone lookup horizon. That needs a small
+  per-member tombstone that outlives the group's derived data; its storage
+  and its lookup on the not-found path are costs the gate counts.
+
+Done so far for retirement: the exception copy carries every HTTP row and
+restores counted handle ownership (commit `0ad388e`), still behind the
+fence.
 
 ## Gates
 
