@@ -3,10 +3,12 @@ package gateway_test
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/features"
 	"github.com/drost-ai/sentry/internal/platform"
+	"github.com/drost-ai/sentry/internal/retention"
 	"github.com/drost-ai/sentry/internal/store"
 	"github.com/drost-ai/sentry/internal/testenv"
 )
@@ -24,9 +26,13 @@ import (
 func TestControlFromAGroupedExchangeAdoptsItsHandles(t *testing.T) {
 	for _, grouped := range []bool{false, true} {
 		t.Run(fmt.Sprintf("grouped=%v", grouped), func(t *testing.T) {
-			e := enforcementEnv(t, testenv.Options{InlineCommit: true, GroupedHTTP: grouped, Archive: "local",
-				GroupRetention: &store.GroupRetention{BucketSeconds: 600, RawSeconds: 3600, DerivedSeconds: 3600, JournalSeconds: 3600, HistorySeconds: 3600, Slots: 64, MaxRecords: 1000, MaxSources: 8, MaxProtectedRecords: 32, MaxProtectedBytes: 16 << 20},
-				ArchiveTune:    func(a *platform.ArchiveConfig) { a.ExperimentalIndexedWork = true; a.SegmentMaxAgeSeconds = 3600 }})
+			// The release runtime: sealed-group custody on PostgreSQL, the
+			// only place grouped HTTP exists.
+			e := enforcementEnv(t, testenv.Options{InlineCommit: true, GroupedHTTP: grouped, Archive: "local", Catalog: "postgresql", CustodyRuntime: platform.SealedCustodyV1,
+				GroupRetention: &store.GroupRetention{CustodyMode: store.SealedGroupCustodyV1, ArchiveClass: "routine", CustodyOverdueNanos: int64(10 * time.Minute),
+					BucketSeconds: 600, RawSeconds: 3600, DerivedSeconds: 3600, JournalSeconds: 3600, HistorySeconds: 3600, Slots: 64, MaxRecords: 1000, MaxSources: 8, MaxProtectedRecords: 32, MaxProtectedBytes: 16 << 20, ArchiveMaxRecords: 256},
+				Metadata:    &retention.MetadataConfig{Journal: store.JournalLimits{RetainSeconds: 3600, HardCapBytes: 1 << 30, ControlReserveBytes: 8 << 20}},
+				ArchiveTune: func(a *platform.ArchiveConfig) { a.ExperimentalIndexedWork = true; a.SegmentMaxAgeSeconds = 3600 }})
 			const adoptedPath, otherPath = "/grouped-private-path-adopted", "/grouped-private-path-not-adopted"
 			send(t, e.env, "GET", adoptedPath, "adopt-1", "X-Review-Flag", "1")
 			send(t, e.env, "GET", otherPath, "other-1")

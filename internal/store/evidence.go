@@ -788,7 +788,12 @@ func (t *Tx) Observation(evidenceID string) (contract.Observation, bool, error) 
 	}
 	// A member of a sealed-custody group has no custody row that rewrites
 	// its projection: its archive state is what the group's authenticated
-	// coverage says now, as for a sensor record.
+	// coverage says now, as for a sensor record. A projection read from the
+	// ordinary relation (an ordinary record, or an exchange copied out of
+	// its group) carries its own state, maintained with its custody row.
+	if where := t.groupLocation(bucketObservations, evidenceID); !strings.HasPrefix(where, "eg_") {
+		return obs, true, t.err
+	}
 	c, handled, err := t.ResolveNativeCustody(evidenceID)
 	if err != nil {
 		return obs, false, err

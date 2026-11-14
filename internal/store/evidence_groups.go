@@ -185,6 +185,12 @@ func (t *Tx) groupedHTTPRecord(rec *contract.ProducerRecord, shared bool) bool {
 	if !t.s.groupedHTTP || !t.s.httpGroups || t.s.groupRetention == nil || !t.s.hasGroups || shared {
 		return false
 	}
+	// Grouped HTTP exists under sealed-group custody only. Without it the
+	// group path re-archives protected records visibly and has no member
+	// authentication; such a catalog keeps HTTP on the ordinary path.
+	if t.s.groupRetention.CustodyMode != SealedGroupCustodyV1 {
+		return false
+	}
 	switch rec.Kind {
 	case contract.KindCaptureGap:
 		return true

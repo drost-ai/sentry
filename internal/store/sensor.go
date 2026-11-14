@@ -70,8 +70,12 @@ func (t *Tx) RecordIndex(index, target, after string, until time.Time, fn func(k
 	}
 	prefix := target + "\x00"
 	limit := prefix + TimeKey(until) + "\x01"
+	// The per-record planner handles ordinary rows only. Grouped members,
+	// sensor records and (in a catalog that may hold HTTP groups) HTTP
+	// exchanges alike, are retired with their groups and never visited
+	// here; a copied-out exception is an ordinary row and is.
 	iterate := t.ForEach
-	if t.s.groupRetention != nil && index == IndexSensor {
+	if t.s.groupRetention != nil && (index == IndexSensor || t.s.httpGroups) {
 		iterate = t.ForEachLegacy
 	}
 	return iterate(index, prefix, after, func(k string, _ []byte) error {

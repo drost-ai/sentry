@@ -22,7 +22,7 @@ import (
 // observe is compared at each stage. The held exchange must stay readable
 // throughout; the others must answer exactly as ordinary expired evidence.
 func layoutExpiryOptions(groupedHTTP bool, offset *atomic.Int64) testenv.Options {
-	if os.Getenv("SENTRY_E11_SEALED") == "1" {
+	if layoutSealedRuntime() {
 		// The release runtime: sealed-group custody on PostgreSQL, with the
 		// metadata lifecycle that runtime requires.
 		return testenv.Options{InlineCommit: true, GroupedHTTP: groupedHTTP, Archive: "local", Catalog: "postgresql", CustodyRuntime: platform.SealedCustodyV1,
@@ -211,7 +211,7 @@ func layoutExpiryScenario(t *testing.T, grouped bool) *layoutTranscript {
 	// and then taken out of both transcripts so everything else is compared.
 	isolated := scrubProtectedCopy(tr, held)
 	wantRevisions, wantEvents := 0, 0
-	if grouped && os.Getenv("SENTRY_E11_SEALED") == "1" {
+	if grouped && layoutSealedRuntime() {
 		// One revision in each of the two later custody reads of the held
 		// exchange; one event in each of the two event reads that carry it.
 		wantRevisions, wantEvents = 2, 2

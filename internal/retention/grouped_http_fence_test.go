@@ -26,7 +26,7 @@ func TestIncompleteGroupedHTTPLayoutIsNeverRetired(t *testing.T) {
 	e.groupedHTTP = true
 	e.journal = store.JournalLimits{RetainSeconds: 600}
 	e.reopen()
-	cfg := store.GroupRetention{BucketSeconds: 10, RawSeconds: 60, DerivedSeconds: 60, JournalSeconds: 600, HistorySeconds: 600, Slots: 64, MaxRecords: 1000, MaxSources: 8, MaxProtectedRecords: 32, MaxProtectedBytes: 16 << 20}
+	cfg := store.GroupRetention{CustodyMode: store.SealedGroupCustodyV1, ArchiveClass: e.ar.Config().Class, CustodyOverdueNanos: int64(e.ar.Config().OverdueAfter), ArchiveMaxRecords: 256, BucketSeconds: 10, RawSeconds: 60, DerivedSeconds: 60, JournalSeconds: 600, HistorySeconds: 600, Slots: 64, MaxRecords: 1000, MaxSources: 8, MaxProtectedRecords: 32, MaxProtectedBytes: 16 << 20}
 	if err := e.st.ConfigureEvidenceGroups(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +188,7 @@ func TestHTTPRetirementFenceIsWhatPreventsRetirement(t *testing.T) {
 	e.storeFaults = &store.Faults{BypassHTTPRetirementFence: func(string) bool { return bypass }}
 	e.journal = store.JournalLimits{RetainSeconds: 600}
 	e.reopen()
-	cfg := store.GroupRetention{BucketSeconds: 10, RawSeconds: 60, DerivedSeconds: 120, JournalSeconds: 600, HistorySeconds: 600, Slots: 64, MaxRecords: 1000, MaxSources: 8, MaxProtectedRecords: 32, MaxProtectedBytes: 16 << 20}
+	cfg := store.GroupRetention{CustodyMode: store.SealedGroupCustodyV1, ArchiveClass: e.ar.Config().Class, CustodyOverdueNanos: int64(e.ar.Config().OverdueAfter), ArchiveMaxRecords: 256, BucketSeconds: 10, RawSeconds: 60, DerivedSeconds: 120, JournalSeconds: 600, HistorySeconds: 600, Slots: 64, MaxRecords: 1000, MaxSources: 8, MaxProtectedRecords: 32, MaxProtectedBytes: 16 << 20}
 	if err := e.st.ConfigureEvidenceGroups(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +281,7 @@ func TestRecordWithAnEarlierStagedBodyStaysOrdinary(t *testing.T) {
 	e.groupedHTTP = true
 	e.journal = store.JournalLimits{RetainSeconds: 600}
 	e.reopen()
-	cfg := store.GroupRetention{BucketSeconds: 10, RawSeconds: 60, DerivedSeconds: 60, JournalSeconds: 600, HistorySeconds: 600, Slots: 64, MaxRecords: 1000, MaxSources: 8, MaxProtectedRecords: 32, MaxProtectedBytes: 16 << 20}
+	cfg := store.GroupRetention{CustodyMode: store.SealedGroupCustodyV1, ArchiveClass: e.ar.Config().Class, CustodyOverdueNanos: int64(e.ar.Config().OverdueAfter), ArchiveMaxRecords: 256, BucketSeconds: 10, RawSeconds: 60, DerivedSeconds: 60, JournalSeconds: 600, HistorySeconds: 600, Slots: 64, MaxRecords: 1000, MaxSources: 8, MaxProtectedRecords: 32, MaxProtectedBytes: 16 << 20}
 	if err := e.st.ConfigureEvidenceGroups(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -339,7 +339,7 @@ func TestBackupIsRefusedOnACatalogThatMayHoldHTTPGroups(t *testing.T) {
 	e := newEnv(t)
 	e.journal = store.JournalLimits{RetainSeconds: 600}
 	e.reopen()
-	cfg := store.GroupRetention{BucketSeconds: 10, RawSeconds: 60, DerivedSeconds: 60, JournalSeconds: 600, HistorySeconds: 600, Slots: 64, MaxRecords: 1000, MaxSources: 8, MaxProtectedRecords: 32, MaxProtectedBytes: 16 << 20}
+	cfg := store.GroupRetention{CustodyMode: store.SealedGroupCustodyV1, ArchiveClass: e.ar.Config().Class, CustodyOverdueNanos: int64(e.ar.Config().OverdueAfter), ArchiveMaxRecords: 256, BucketSeconds: 10, RawSeconds: 60, DerivedSeconds: 60, JournalSeconds: 600, HistorySeconds: 600, Slots: 64, MaxRecords: 1000, MaxSources: 8, MaxProtectedRecords: 32, MaxProtectedBytes: 16 << 20}
 	if err := e.st.ConfigureEvidenceGroups(cfg); err != nil {
 		t.Fatal(err)
 	}

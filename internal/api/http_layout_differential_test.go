@@ -282,8 +282,15 @@ func bodyEntry(t *testing.T, name string, r reply, declaredSize int64) layoutEnt
 // buckets long enough that nothing seals, archives or expires during the
 // scenario (those transitions get their own scenarios). groupedHTTP selects
 // the layout under test for the second side.
+// layoutSealedRuntime reports whether the differential suite runs under the
+// release runtime (sealed-group custody on PostgreSQL). Grouped HTTP exists
+// only there, so asking for the grouped layout selects it.
+func layoutSealedRuntime() bool {
+	return os.Getenv("SENTRY_E11_SEALED") == "1" || os.Getenv("SENTRY_E11_GROUPED_HTTP") == "1"
+}
+
 func layoutOptions(groupedHTTP bool) testenv.Options {
-	if os.Getenv("SENTRY_E11_SEALED") == "1" {
+	if layoutSealedRuntime() {
 		// The release runtime: sealed-group custody on PostgreSQL. Both
 		// sides run it; only the HTTP layout differs.
 		return testenv.Options{InlineCommit: true, GroupedHTTP: groupedHTTP, Archive: "local", Catalog: "postgresql", CustodyRuntime: platform.SealedCustodyV1,
@@ -577,7 +584,7 @@ func layoutScenario(t *testing.T, opts testenv.Options, requests ...string) *lay
 				// authenticated member of a sealed-custody group, with no
 				// custody row of its own; a pass that measured a fallback
 				// would prove nothing.
-				sealed := os.Getenv("SENTRY_E11_SEALED") == "1"
+				sealed := layoutSealedRuntime()
 				if g.SealedCustody() != sealed {
 					t.Fatalf("exchange %d: its group uses sealed custody = %v, runtime sealed = %v", i, g.SealedCustody(), sealed)
 				}

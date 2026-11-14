@@ -20,7 +20,7 @@ func TestObservationQueriesAcrossOrdinaryAndGroupedExchanges(t *testing.T) {
 	e := newEnv(t)
 	e.journal = store.JournalLimits{RetainSeconds: 3600}
 	e.reopen()
-	cfg := store.GroupRetention{BucketSeconds: 10, RawSeconds: 600, DerivedSeconds: 600, JournalSeconds: 3600, HistorySeconds: 3600, Slots: 128, MaxRecords: 1000, MaxSources: 8, MaxProtectedRecords: 32, MaxProtectedBytes: 16 << 20}
+	cfg := store.GroupRetention{CustodyMode: store.SealedGroupCustodyV1, ArchiveClass: e.ar.Config().Class, CustodyOverdueNanos: int64(e.ar.Config().OverdueAfter), ArchiveMaxRecords: 256, BucketSeconds: 10, RawSeconds: 600, DerivedSeconds: 600, JournalSeconds: 3600, HistorySeconds: 3600, Slots: 128, MaxRecords: 1000, MaxSources: 8, MaxProtectedRecords: 32, MaxProtectedBytes: 16 << 20}
 	if err := e.st.ConfigureEvidenceGroups(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestRequestWithAnExistingTransactionStaysOrdinary(t *testing.T) {
 	e.groupedHTTP = true
 	e.journal = store.JournalLimits{RetainSeconds: 3600}
 	e.reopen()
-	cfg := store.GroupRetention{BucketSeconds: 10, RawSeconds: 600, DerivedSeconds: 600, JournalSeconds: 3600, HistorySeconds: 3600, Slots: 128, MaxRecords: 1000, MaxSources: 8, MaxProtectedRecords: 32, MaxProtectedBytes: 16 << 20}
+	cfg := store.GroupRetention{CustodyMode: store.SealedGroupCustodyV1, ArchiveClass: e.ar.Config().Class, CustodyOverdueNanos: int64(e.ar.Config().OverdueAfter), ArchiveMaxRecords: 256, BucketSeconds: 10, RawSeconds: 600, DerivedSeconds: 600, JournalSeconds: 3600, HistorySeconds: 3600, Slots: 128, MaxRecords: 1000, MaxSources: 8, MaxProtectedRecords: 32, MaxProtectedBytes: 16 << 20}
 	if err := e.st.ConfigureEvidenceGroups(cfg); err != nil {
 		t.Fatal(err)
 	}
