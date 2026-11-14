@@ -2,9 +2,11 @@ package gateway_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -108,8 +110,18 @@ func controlsOutliveEvidence(t *testing.T, grouped bool) actionLifecycleOutcome 
 	send(t, e.env, "GET", heldPath, "ol-held")
 	send(t, e.env, "GET", unadoptedPath, "ol-unadopted")
 	send(t, e.env, "GET", racedPath, "ol-raced")
+	// A swarm of further exchanges, each with its own path. Controls are
+	// created from them concurrently, spread across the moment their group
+	// is retired, to race adoption against retirement many times over.
+	const swarm = 6
+	members := []string{"ol-adopted", "ol-held", "ol-unadopted", "ol-raced"}
+	for i := range swarm {
+		m := fmt.Sprintf("ol-swarm-%d", i)
+		send(t, e.env, "GET", "/outlive-swarm-"+fmt.Sprint(i), m)
+		members = append(members, m)
+	}
 	ids := map[string]string{}
-	for _, m := range []string{"ol-adopted", "ol-held", "ol-unadopted", "ol-raced"} {
+	for _, m := range members {
 		ids[m], _ = finalTransaction(t, e.env, m)
 	}
 	handleOf := func(id string) string {
@@ -249,6 +261,47 @@ func controlsOutliveEvidence(t *testing.T, grouped bool) actionLifecycleOutcome 
 		}
 		raced <- a
 	}()
+	// The swarm has a grant of its own, so that the only thing that can
+	// refuse one of its controls is the state of its evidence.
+	var swarmGrant contract.Grant
+	if err := e.env.AdminClient().Do(ctx, "POST", "/v1/admin/grants", contract.GrantSpec{Principal: e.env.Principals["defender"].PrincipalID, Targets: []string{"demo-web"},
+		Capabilities: []string{contract.CapActionPreview, contract.CapRequestDeny}, Modes: []string{contract.ModeEnforce},
+		Constraints: contract.GrantConstraints{MaxDurationSeconds: 3600, MaxConcurrentActions: 32, MaxActionsPerHour: 50, MaxImpactFraction: 0.5,
+			OnInsufficientBaseline: "deny", MinEvidenceDurability: contract.DurabilityLocalDurable, MaxEvidenceAgeSeconds: 3600, MaxPredicateConditions: 4}}, &swarmGrant); err != nil {
+		t.Fatal(err)
+	}
+	swarmActions := make([]contract.Action, swarm)
+	swarmRefusals := make([]string, swarm)
+	var swarmDone sync.WaitGroup
+	for i := range swarm {
+		swarmDone.Add(1)
+		go func() {
+			defer swarmDone.Done()
+			m := fmt.Sprintf("ol-swarm-%d", i)
+			// Spread over the seconds in which the group is retired.
+			time.Sleep(time.Duration(i) * 1200 * time.Millisecond)
+			var preview contract.ImpactPreview
+			var refusal contract.ErrorBody
+			if code := e.callAs(t, "defender", "POST", "/v1/actions/preview", contract.PreviewRequest{Type: contract.ActionRequestDeny, Target: "demo-web", Deny: deny(m)}, &preview); code != 200 {
+				e.callAs(t, "defender", "POST", "/v1/actions/preview", contract.PreviewRequest{Type: contract.ActionRequestDeny, Target: "demo-web", Deny: deny(m)}, &refusal)
+				swarmRefusals[i] = "preview: " + string(refusal.Error.Code)
+				return
+			}
+			req := contract.ActionRequest{Format: contract.FormatActionRequest, Type: contract.ActionRequestDeny, Target: "demo-web", Mode: contract.ModeEnforce, DurationSeconds: 3000,
+				GrantID: swarmGrant.GrantID, GrantRevision: swarmGrant.Revision, PreviewID: preview.PreviewID, Citations: contract.Citations{EvidenceIDs: []string{ids["ol-held"]}},
+				Reason: "outlive: swarm raced with retirement", IdempotencyKey: fmt.Sprintf("outlive-swarm-key-%04d", i), Deny: deny(m), AgentName: "enforce-test", AgentVersion: "1"}
+			var raw json.RawMessage
+			if code := e.callAs(t, "defender", "POST", "/v1/actions", req, &raw); code == 201 {
+				var a contract.Action
+				if json.Unmarshal(raw, &a) == nil {
+					swarmActions[i] = a
+				}
+			} else {
+				json.Unmarshal(raw, &refusal)
+				swarmRefusals[i] = "create: " + string(refusal.Error.Code)
+			}
+		}()
+	}
 	offset.Store(int64(6 * time.Minute))
 	e.env.WaitFor("derived expiry of the unprotected exchanges", 90*time.Second, func() bool { return expired("ol-unadopted") && expired("ol-adopted") })
 	if grouped {
@@ -308,6 +361,7 @@ func controlsOutliveEvidence(t *testing.T, grouped bool) actionLifecycleOutcome 
 		})
 	}
 	racedAction := <-raced
+	swarmDone.Wait()
 
 	// After the evidence is gone, and after a restart.
 	e.env.StopGateway()
@@ -364,5 +418,32 @@ func controlsOutliveEvidence(t *testing.T, grouped bool) actionLifecycleOutcome 
 	if status(unadoptedPath) == 403 {
 		t.Fatal("a path no control names is denied")
 	}
+	// Every control of the swarm is whole or was never made, after its
+	// evidence group was collected and everything restarted: a control that
+	// exists owns its handle in the dictionary and has a state; a control
+	// that was refused left no dictionary entry behind. How many fell on
+	// each side depends on timing and is reported, not required.
+	created := 0
+	for i, a := range swarmActions {
+		m := fmt.Sprintf("ol-swarm-%d", i)
+		if a.ActionID == "" {
+			if inDictionary(m) {
+				t.Fatalf("swarm control %d was refused and its handle is in the dictionary", i)
+			}
+			continue
+		}
+		created++
+		got := e.action(t, a.ActionID)
+		if got.State == "" || !inDictionary(m) {
+			t.Fatalf("swarm control %d exists (state %q) without its handle in the dictionary", i, got.State)
+		}
+		if contract.IsActiveState(got.State) {
+			e.waitState(t, a.ActionID, contract.StateVerified)
+			if code := status("/outlive-swarm-" + fmt.Sprint(i)); code != 403 {
+				t.Fatalf("swarm control %d is %s and not enforced: %d", i, got.State, code)
+			}
+		}
+	}
+	t.Logf("swarm raced with retirement: %d of %d controls created; refusals %q; all whole", created, swarm, swarmRefusals)
 	return out
 }
