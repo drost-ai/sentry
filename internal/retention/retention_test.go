@@ -64,14 +64,17 @@ type env struct {
 	epoch       string
 	shared      bool
 	groupedHTTP bool
-	paired      bool
-	protected   []string
-	journal     store.JournalLimits
-	wrapCatalog func(catalog.Backend) catalog.Backend
-	storeFaults *store.Faults
-	admin       contract.Principal
-	custody     contract.Principal
-	scope       contract.RetentionScope
+	// scopedNative opens the store with scoped native reads, as the sealed
+	// runtime does.
+	scopedNative bool
+	paired       bool
+	protected    []string
+	journal      store.JournalLimits
+	wrapCatalog  func(catalog.Backend) catalog.Backend
+	storeFaults  *store.Faults
+	admin        contract.Principal
+	custody      contract.Principal
+	scope        contract.RetentionScope
 }
 
 func newEnv(t *testing.T) *env {
@@ -150,7 +153,7 @@ func (e *env) open() {
 	if e.wrapCatalog != nil && db != nil {
 		db = e.wrapCatalog(db)
 	}
-	st, err := store.Open(store.Options{Dir: e.dir, KeyFile: e.keyFile, Installation: inst, Catalog: db, Clock: e.now, Faults: e.storeFaults, ProtectedConsumers: e.protected, JournalLimits: e.journal, ExperimentalSharedPayloads: e.shared, ExperimentalGroupedHTTP: e.groupedHTTP})
+	st, err := store.Open(store.Options{Dir: e.dir, KeyFile: e.keyFile, Installation: inst, Catalog: db, Clock: e.now, Faults: e.storeFaults, ProtectedConsumers: e.protected, JournalLimits: e.journal, ExperimentalSharedPayloads: e.shared, ExperimentalGroupedHTTP: e.groupedHTTP, ExperimentalScopedNativeReads: e.scopedNative})
 	if err != nil {
 		e.t.Fatal(err)
 	}

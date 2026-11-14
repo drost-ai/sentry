@@ -12,6 +12,14 @@ import (
 // global snapshot pin. Integration requires both-backend lock/transaction tests.
 var errNativeSnapshotExpired = errors.New("native group snapshot expired")
 
+// IsReadSnapshotExpired reports that a read transaction was refused a group
+// slot because the slot was retired after the transaction's snapshot began
+// and before the transaction first read from it. Nothing was read wrongly:
+// the refusal is what prevents a reader from taking a collected slot for an
+// empty one. A reader whose work can simply be done again does it again in a
+// new transaction, whose snapshot no longer includes the slot.
+func IsReadSnapshotExpired(err error) bool { return errors.Is(err, errNativeSnapshotExpired) }
+
 type nativeResource struct {
 	id         string
 	slot       int

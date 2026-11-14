@@ -1,8 +1,8 @@
 package api_test
 
 import (
-	"encoding/json"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -190,21 +190,62 @@ func layoutExpiryScenario(t *testing.T, grouped bool) *layoutTranscript {
 		t.Fatalf("the held exchange's projection after the derived period: %d %s", r.Status, r.Body)
 	}
 	_ = gone
-	// The status counts deletion intents by state, and "dispatched" is work
-	// in flight. The grouped layout has one piece of such work the ordinary
-	// layout does not have here: once every member of a group has expired,
-	// the group's archive segment is deleted (the held exchange lives in its
-	// own protected copy), while the ordinary layout's segment still holds
-	// the held exchange and stays. Reading the status while that deletion
-	// was in flight showed "dispatched: 1" on one side (seen in about one
-	// run in twenty). Settled work is what is compared, so wait for none in
-	// flight; work that never settles fails here.
+	// The status counts deletion intents by state. The two layouts differ
+	// here in one documented way: a held exchange of a group is kept as its
+	// own protected archive copy, so once the group's other members have
+	// expired the group's archive segment has nothing left to keep and is
+	// deleted, by a deletion intent of kind "segment". In the ordinary
+	// layout the held exchange is still in the shared segment, which stays,
+	// so there is no such intent. Depending on when the status is read, that
+	// one intent is absent, in flight ("dispatched") or finished ("done"),
+	// which made this comparison fail in about one run in twenty. Record
+	// expiry is what the layouts must agree on: wait until no intent is in
+	// flight, check the segment intents on their own, and compare the status
+	// without them.
 	env.WaitFor("no deletion intent planned or in flight", 30*time.Second, func() bool {
 		var pol contract.RetentionPolicy
 		r := custodian.do("GET", "/v1/retention/policies/demo-web", nil)
 		return r.Status == 200 && json.Unmarshal(r.Body, &pol) == nil && pol.Status.Planned == 0 && pol.Status.Dispatched == 0
 	})
-	record("retention policy status", custodian.do("GET", "/v1/retention/policies/demo-web", nil))
+	statusReply := custodian.do("GET", "/v1/retention/policies/demo-web", nil)
+	segmentsDone, segmentsOther := 0, 0
+	if err := env.Store().View(func(tx *store.Tx) error {
+		return tx.ForEach("deletion_intents", "", "", func(_ string, raw []byte) error {
+			var in struct{ Kind, State string }
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return err
+			}
+			if in.Kind == "segment" {
+				if in.State == contract.IntentDone {
+					segmentsDone++
+				} else {
+					segmentsOther++
+				}
+			}
+			return nil
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if segmentsOther != 0 || segmentsDone > 1 || !grouped && segmentsDone != 0 {
+		t.Fatalf("archive segment deletions: %d done, %d in another state (grouped layout %v)", segmentsDone, segmentsOther, grouped)
+	}
+	var statusDoc map[string]any
+	if err := json.Unmarshal(statusReply.Body, &statusDoc); err != nil {
+		t.Fatal(err)
+	}
+	counts, _ := statusDoc["status"].(map[string]any)
+	done, ok := counts["done"].(float64)
+	if !ok || int(done) < segmentsDone {
+		t.Fatalf("retention status %s with %d finished segment deletions", statusReply.Body, segmentsDone)
+	}
+	counts["done"] = done - float64(segmentsDone)
+	adjusted, err := json.Marshal(statusDoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	statusReply.Body = adjusted
+	record("retention policy status", statusReply)
 	for _, types := range []string{"observation.recorded", "custody.changed"} {
 		_, r := readEvents(reader, "", "&types="+types)
 		record("events "+types, r)
