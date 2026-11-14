@@ -395,6 +395,10 @@ func (t *Tx) getGroupedValues(bucket string, keys [][]byte) (map[string]catalog.
 	if err != nil {
 		return nil, err
 	}
+	// Every call searches the live groups that can hold bucket for keys
+	// whose placement is not known: the cost that grows with the number of
+	// groups. Counted so that tests can bound it.
+	t.s.groupSearches.Add(1)
 	read := func() { t.s.backendReads.Add(1); t.breads++ }
 	runtime := t.s.keyFilters.Load()
 	membership, supported := t.btx.(catalog.GroupMembershipTx)

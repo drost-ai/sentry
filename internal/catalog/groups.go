@@ -128,6 +128,14 @@ type GroupMembershipTx interface {
 	GetGroupedSubset(bucket string, keys [][]byte, groups []string) (map[string]GroupValue, error)
 }
 
+// GroupBucketLister optionally answers, from the transaction's registry
+// snapshot, which live groups hold rows of one namespace. It is a discovery
+// aid for reads (which slots to look in), never a fence: a caller that needs
+// current revisions uses the membership interfaces.
+type GroupBucketLister interface {
+	LiveGroupsWithBucket(bucket string) ([]string, error)
+}
+
 // GroupNamespaceMembershipTx optionally narrows discovery in the current
 // transaction. It must include every live group whose namespace is possible,
 // including unknown/incomplete namespace metadata. This is not an absence

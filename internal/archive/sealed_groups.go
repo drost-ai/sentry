@@ -86,6 +86,8 @@ func (a *Archiver) sealNativeDue(ctx context.Context, lease work.Lease, terminal
 		id := contract.NewID("sg")
 		seg := Segment{ID: id, State: StateBuilding, ObjectKey: "seg/" + id + ".dsa", ManifestKey: "manifests/" + id + ".json", CreatedAt: a.st.Now(), MemberIndex: 2}
 		var claims []*store.PreparedCustodyClaim
+		// Where each claimed member lives: its claim names its group.
+		placed := store.ArchivePlacements{Groups: map[string]string{}}
 		var first time.Time
 		var size int64
 		for _, g := range groups {
@@ -142,7 +144,9 @@ func (a *Archiver) sealNativeDue(ctx context.Context, lease work.Lease, terminal
 			seg.NativeClaims = append(seg.NativeClaims, claim.Reference())
 			for _, m := range members {
 				seg.Entries = append(seg.Entries, m.EvidenceID)
+				placed.Groups[m.EvidenceID] = claim.Group() + "_d"
 			}
+			placed.History = claim.Reference().History
 		}
 		if len(claims) == 0 {
 			after = groups[len(groups)-1].ID
@@ -180,6 +184,7 @@ func (a *Archiver) sealNativeDue(ctx context.Context, lease work.Lease, terminal
 			return errors.Join(failures, err)
 		}
 		progressed = true
+		a.placements.rememberExact(id, placed)
 		if err := terminal.flushFull(); err != nil {
 			return errors.Join(failures, err)
 		}

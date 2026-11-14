@@ -1108,18 +1108,59 @@ func (s *Store) preservedBody(evidenceID, part string, rec *contract.ProducerRec
 }
 
 func (s *Store) openBody(evidenceID, part string, rec *contract.ProducerRecord) (*BodyReader, error) {
+	return s.openBodyPlaced(evidenceID, part, rec, ArchivePlacements{})
+}
+
+// OpenRecordBody opens one body part of a record the caller has already read
+// and authenticated (rec), for the archiver. It does not read the record's
+// envelope again, and it reads the record row, with the caller's placement
+// hints, and a catalog-held body in one transaction. Hints are locality
+// only: a wrong or stale hint falls back to the global lookup.
+func (s *Store) OpenRecordBody(evidenceID, part string, rec *contract.ProducerRecord, hints ArchivePlacements) (*BodyReader, error) {
+	if rec == nil {
+		return nil, ErrIntegrity
+	}
+	return s.openBodyPlaced(evidenceID, part, rec, hints)
+}
+
+func (s *Store) openBodyPlaced(evidenceID, part string, rec *contract.ProducerRecord, hints ArchivePlacements) (*BodyReader, error) {
 	var entry recordEntry
-	if err := s.View(func(tx *Tx) error { _, err := tx.readRecordEntry(evidenceID, &entry); return err }); err != nil {
+	var blobID string
+	var held []byte
+	heldRead := false
+	if err := s.View(func(tx *Tx) error {
+		tx.PrefetchArchivePlacements([]string{evidenceID}, hints)
+		if _, err := tx.readRecordEntry(evidenceID, &entry); err != nil {
+			return err
+		}
+		if entry.EvictedAt != nil {
+			return nil
+		}
+		for _, b := range entry.Blobs {
+			if b.Part == part {
+				blobID = b.BlobID
+			}
+		}
+		if blobID == "" {
+			return nil
+		}
+		// A body held in the catalog is read here, beside its record row,
+		// instead of in a transaction of its own that would have to find
+		// the record again.
+		raw, err := tx.bodyCipher(blobID)
+		if err != nil {
+			return err
+		}
+		if raw != nil {
+			held = append([]byte(nil), raw...)
+		}
+		heldRead = true
+		return nil
+	}); err != nil {
 		return nil, err
 	}
 	if entry.EvictedAt != nil {
 		return s.coldBody(evidenceID, part, rec)
-	}
-	var blobID string
-	for _, b := range entry.Blobs {
-		if b.Part == part {
-			blobID = b.BlobID
-		}
 	}
 	var expected *contract.BlobRef
 	for i := range rec.Blobs {
@@ -1131,10 +1172,15 @@ func (s *Store) openBody(evidenceID, part string, rec *contract.ProducerRecord) 
 		return nil, os.ErrNotExist
 	}
 	release := s.leases.reading(blobID)
-	if sealed, err := s.catalogBody(blobID); err != nil {
-		release()
-		return nil, err
-	} else if sealed != nil {
+	sealed := held
+	if !heldRead {
+		var err error
+		if sealed, err = s.catalogBody(blobID); err != nil {
+			release()
+			return nil, err
+		}
+	}
+	if sealed != nil {
 		r, err := seal.Open(bytes.NewReader(sealed), s.key, blobContext(evidenceID, part))
 		if err != nil {
 			release()

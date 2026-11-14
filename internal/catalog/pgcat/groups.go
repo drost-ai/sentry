@@ -74,6 +74,26 @@ func (t *ptx) GroupState(id string) (catalog.GroupState, bool, error) {
 	return s, err == nil, t.groupError("group state", err)
 }
 
+// LiveGroupsWithBucket lists the live groups whose namespace index names
+// bucket, from the transaction's registry snapshot (loaded once and reused
+// until a native mutation invalidates it). Loading it here also serves the
+// exact lookups that follow in the same transaction, which otherwise query
+// the registry once per namespace.
+func (t *ptx) LiveGroupsWithBucket(bucket string) ([]string, error) {
+	if !t.groupSnapshotLoaded {
+		if _, err := t.Groups(true); err != nil {
+			return nil, err
+		}
+	}
+	var ids []string
+	for _, g := range t.groupSnapshot {
+		if !g.Retired && slices.Contains(g.Buckets, bucket) {
+			ids = append(ids, g.ID)
+		}
+	}
+	return ids, nil
+}
+
 // Groups is a transaction-local registry snapshot. Native mutations invalidate
 // it, so it cannot hide a group created or retired by the same transaction.
 func (t *ptx) Groups(retired bool) ([]catalog.GroupState, error) {
@@ -123,7 +143,11 @@ func (t *ptx) liveGroupSlotsSubset(bucket string, wanted map[string]bool) ([]int
 	}
 	var groups []catalog.GroupState
 	var err error
-	if t.groupSnapshotLoaded {
+	if t.groupSnapshotLoaded || t.writable {
+		// A write transaction looks in several namespaces before it
+		// writes (a record, its custody row, its transaction). One
+		// registry snapshot serves them all; it is discarded by the
+		// transaction's own native mutations.
 		groups, err = t.Groups(false)
 	} else {
 		groups, err = t.namespaceMembershipGroups(bucket)

@@ -942,7 +942,7 @@ func (a *Archiver) build(ctx context.Context, lease work.Lease, seg *Segment) er
 			}
 		}
 		item := prepared[ev]
-		n, err := a.addPreparedRecord(w, ev, item.Bytes, item.Err)
+		n, err := a.addPreparedRecord(w, ev, item.Bytes, item.Err, a.placements.get(seg.ID))
 		if errors.Is(err, errSkip) {
 			if seg.MemberIndex == 2 {
 				f.Close()
@@ -1052,9 +1052,9 @@ func (a *Archiver) addRecord(w *segment.Writer, evidenceID string) (int64, error
 		env, err = tx.RecordEnvelope(evidenceID)
 		return err
 	})
-	return a.addPreparedRecord(w, evidenceID, env, err)
+	return a.addPreparedRecord(w, evidenceID, env, err, store.ArchivePlacements{})
 }
-func (a *Archiver) addPreparedRecord(w *segment.Writer, evidenceID string, env []byte, err error) (int64, error) {
+func (a *Archiver) addPreparedRecord(w *segment.Writer, evidenceID string, env []byte, err error, hints store.ArchivePlacements) (int64, error) {
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) || errors.Is(err, store.ErrIntegrity) {
 			return 0, fmt.Errorf("%w: envelope: %v", errSkip, err)
@@ -1072,7 +1072,9 @@ func (a *Archiver) addPreparedRecord(w *segment.Writer, evidenceID string, env [
 		return 0, err
 	}
 	for _, b := range rec.Blobs {
-		r, err := a.st.OpenBody(evidenceID, b.Part)
+		// The record was just read and authenticated: its bodies are
+		// opened from it, beside its row, without reading it again.
+		r, err := a.st.OpenRecordBody(evidenceID, b.Part, &rec, hints)
 		if err != nil {
 			return 0, fmt.Errorf("%w: %s: %v", errSkip, b.Part, err)
 		}

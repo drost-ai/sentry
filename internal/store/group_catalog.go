@@ -623,6 +623,7 @@ func (t *Tx) RetireCatalogGroup(id string) error {
 	}
 	t.DiscardReadCache()
 	t.httpScanIDs, t.httpScanRawIDs, t.httpScanTombstoneIDs, t.httpScanIDsKnown = nil, nil, nil, false
+	t.httpScanByBucket = nil
 	return nil
 }
 
@@ -807,6 +808,33 @@ func (t *Tx) flushGroups() error {
 // transaction is creating has no committed slot yet; its rows are in the
 // transaction's own writes, which the caller merges separately.
 func (t *Tx) httpGroupScanIDs(bucket string) ([]string, error) {
+	// A catalog that can say which live groups hold a namespace answers
+	// from its registry: only HTTP groups hold an HTTP namespace, and a
+	// slot is retired in the registry in the same transaction that records
+	// its retirement in the group's descriptor. This avoids reading and
+	// decoding every group descriptor in every transaction that touches
+	// HTTP rows, which at a few hundred live groups cost more writer time
+	// than grouping saved.
+	if lister, ok := t.btx.(catalog.GroupBucketLister); ok {
+		if ids, known := t.httpScanByBucket[bucket]; known {
+			return ids, nil
+		}
+		all, err := lister.LiveGroupsWithBucket(bucket)
+		if err != nil {
+			return nil, err
+		}
+		ids := make([]string, 0, len(all))
+		for _, id := range all {
+			if !t.groupCreates[id] {
+				ids = append(ids, id)
+			}
+		}
+		if t.httpScanByBucket == nil {
+			t.httpScanByBucket = map[string][]string{}
+		}
+		t.httpScanByBucket[bucket] = ids
+		return ids, nil
+	}
 	if !t.httpScanIDsKnown {
 		if err := t.loadHTTPGroupScanIDs(); err != nil {
 			return nil, err

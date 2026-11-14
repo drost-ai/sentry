@@ -217,6 +217,8 @@ type Store struct {
 	// whose kind and shape the grouped path admits, and those it took.
 	// eligible minus grouped is what fell back to the ordinary layout.
 	producerRecords, groupedEligibleRecords, groupedHTTPRecords, groupedHTTPFullRecords atomic.Uint64
+	// groupSearches counts lookups that had to search the live groups.
+	groupSearches atomic.Uint64
 	// httpGroups: this catalog is durably marked as one that may hold HTTP
 	// evidence groups (set at the first open with admission on, never
 	// cleared). Fixed for the life of the Store.
@@ -1010,6 +1012,10 @@ func (s *Store) Views() uint64 { return s.views.Load() }
 // backend since the store was opened: each point read, batched read and
 // scan counts once (a PostgreSQL scan may page).
 func (s *Store) BackendReads() uint64 { return s.backendReads.Load() }
+
+// GroupSearches is how many lookups searched the live groups for keys whose
+// placement was not known, since the store was opened.
+func (s *Store) GroupSearches() uint64 { return s.groupSearches.Load() }
 
 // BackendWrites returns the number of keys and counters committed write
 // transactions changed since the store was opened.

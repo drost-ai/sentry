@@ -46,7 +46,19 @@ func (c *archivePlacementCache) forget(id string) {
 }
 
 func (c *archivePlacementCache) remember(id string, hints store.ArchivePlacements) {
-	if !c.enabled.Load() || len(hints.Groups) == 0 || len(hints.Groups) > 8192 {
+	if !c.enabled.Load() {
+		return
+	}
+	c.rememberExact(id, hints)
+}
+
+// rememberExact keeps the placements of a segment's claimed native members.
+// These are not learned from reads: a custody claim names the group each
+// member belongs to. They are kept whether or not the learned-hints
+// experiment is on, and are still locality only: after a restart, or if a
+// hint no longer holds, the reader falls back to the global lookup.
+func (c *archivePlacementCache) rememberExact(id string, hints store.ArchivePlacements) {
+	if len(hints.Groups) == 0 || len(hints.Groups) > 8192 {
 		return
 	}
 	c.mu.Lock()
@@ -68,9 +80,6 @@ func (c *archivePlacementCache) remember(id string, hints store.ArchivePlacement
 }
 
 func (c *archivePlacementCache) get(id string) store.ArchivePlacements {
-	if !c.enabled.Load() {
-		return store.ArchivePlacements{}
-	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if entry, ok := c.entries[id]; ok {
