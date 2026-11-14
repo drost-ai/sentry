@@ -613,7 +613,7 @@ func (a *Archiver) Run(ctx context.Context) {
 			if err := a.Step(ctx, *lease); errors.Is(err, work.ErrLeaseLost) {
 				lease = nil
 			} else if err != nil && ctx.Err() == nil {
-				a.log.Warn("archive step", "error", err.Error())
+				a.log.Warn("archive step", "error", err.Error(), "group_changed_sites", store.GroupChangedSites(err))
 			}
 		}
 		select {

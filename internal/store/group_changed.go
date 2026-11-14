@@ -4,6 +4,7 @@ import (
 	"errors"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 
 	"github.com/drost-ai/sentry/internal/catalog"
@@ -36,4 +37,44 @@ func GroupChangedSite(err error) string {
 		return e.site
 	}
 	return ""
+}
+
+// GroupChangedSites returns every distinct place in the store that raised a
+// group-changed conflict inside err, which may join many errors (one per
+// group a worker tried), as "file.go:line xN", most frequent first.
+func GroupChangedSites(err error) []string {
+	counts := map[string]int{}
+	var walk func(error)
+	walk = func(e error) {
+		if e == nil {
+			return
+		}
+		if g, ok := e.(*groupChangedError); ok {
+			counts[g.site]++
+			return
+		}
+		switch u := e.(type) {
+		case interface{ Unwrap() []error }:
+			for _, inner := range u.Unwrap() {
+				walk(inner)
+			}
+		case interface{ Unwrap() error }:
+			walk(u.Unwrap())
+		}
+	}
+	walk(err)
+	sites := make([]string, 0, len(counts))
+	for site := range counts {
+		sites = append(sites, site)
+	}
+	sort.Slice(sites, func(i, j int) bool {
+		if counts[sites[i]] != counts[sites[j]] {
+			return counts[sites[i]] > counts[sites[j]]
+		}
+		return sites[i] < sites[j]
+	})
+	for i, site := range sites {
+		sites[i] = site + " x" + strconv.Itoa(counts[site])
+	}
+	return sites
 }
