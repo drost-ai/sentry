@@ -1220,7 +1220,7 @@
     {
       "file": "internal/retention/groups.go",
       "function": "*Service.groupCandidate",
-      "line": 159,
+      "line": 164,
       "receiver": "s.st",
       "method": "Update",
       "domain": "maintenance_and_external_custody",
@@ -1265,7 +1265,7 @@
     {
       "file": "internal/retention/retention.go",
       "function": "*Service.Plan",
-      "line": 503,
+      "line": 516,
       "receiver": "s.st",
       "method": "Update",
       "domain": "maintenance_and_external_custody",
@@ -1274,7 +1274,7 @@
     {
       "file": "internal/retention/retention.go",
       "function": "*Service.Apply",
-      "line": 671,
+      "line": 684,
       "receiver": "s.st",
       "method": "Update",
       "domain": "maintenance_and_external_custody",
@@ -1283,7 +1283,7 @@
     {
       "file": "internal/retention/retention.go",
       "function": "*Service.PlaceHold",
-      "line": 927,
+      "line": 940,
       "receiver": "s.st",
       "method": "Update",
       "domain": "maintenance_and_external_custody",
@@ -1292,7 +1292,7 @@
     {
       "file": "internal/retention/retention.go",
       "function": "*Service.ReleaseHold",
-      "line": 1013,
+      "line": 1026,
       "receiver": "s.st",
       "method": "Update",
       "domain": "maintenance_and_external_custody",
@@ -1301,7 +1301,7 @@
     {
       "file": "internal/retention/retention.go",
       "function": "*Service.Handle",
-      "line": 1080,
+      "line": 1093,
       "receiver": "s",
       "method": "update",
       "domain": "maintenance_and_external_custody",
@@ -1310,7 +1310,7 @@
     {
       "file": "internal/retention/retention.go",
       "function": "*Service.Handle",
-      "line": 1125,
+      "line": 1138,
       "receiver": "s",
       "method": "update",
       "domain": "maintenance_and_external_custody",
@@ -1319,7 +1319,7 @@
     {
       "file": "internal/retention/retention.go",
       "function": "*Service.Handle",
-      "line": 1147,
+      "line": 1160,
       "receiver": "s",
       "method": "update",
       "domain": "maintenance_and_external_custody",
@@ -1328,7 +1328,7 @@
     {
       "file": "internal/retention/retention.go",
       "function": "*Service.Handle",
-      "line": 1162,
+      "line": 1175,
       "receiver": "s",
       "method": "update",
       "domain": "maintenance_and_external_custody",
@@ -1337,7 +1337,7 @@
     {
       "file": "internal/retention/retention.go",
       "function": "*Service.planPhase",
-      "line": 1441,
+      "line": 1454,
       "receiver": "s",
       "method": "updateSelection",
       "domain": "maintenance_and_external_custody",
@@ -1346,7 +1346,7 @@
     {
       "file": "internal/retention/retention.go",
       "function": "*Service.revisitDeferred",
-      "line": 1664,
+      "line": 1677,
       "receiver": "s",
       "method": "updateSelection",
       "domain": "maintenance_and_external_custody",
@@ -1355,7 +1355,7 @@
     {
       "file": "internal/retention/retention.go",
       "function": "*Service.dispatchRaw",
-      "line": 1821,
+      "line": 1834,
       "receiver": "s",
       "method": "update",
       "domain": "maintenance_and_external_custody",
@@ -1364,7 +1364,7 @@
     {
       "file": "internal/retention/retention.go",
       "function": "*Service.dispatchRaw",
-      "line": 1872,
+      "line": 1885,
       "receiver": "s",
       "method": "update",
       "domain": "maintenance_and_external_custody",
@@ -1373,7 +1373,7 @@
     {
       "file": "internal/retention/retention.go",
       "function": "*Service.dispatchDerived",
-      "line": 2045,
+      "line": 2058,
       "receiver": "s",
       "method": "update",
       "domain": "maintenance_and_external_custody",
@@ -1382,7 +1382,7 @@
     {
       "file": "internal/retention/retention.go",
       "function": "*Service.segment",
-      "line": 2165,
+      "line": 2178,
       "receiver": "s",
       "method": "update",
       "domain": "maintenance_and_external_custody",
@@ -1391,7 +1391,7 @@
     {
       "file": "internal/retention/retention.go",
       "function": "*Service.segment",
-      "line": 2330,
+      "line": 2343,
       "receiver": "s",
       "method": "update",
       "domain": "maintenance_and_external_custody",
@@ -1472,7 +1472,7 @@
     {
       "file": "internal/store/evidence_groups.go",
       "function": "*Store.ConfigureEvidenceGroups",
-      "line": 118,
+      "line": 130,
       "receiver": "s",
       "method": "Update",
       "domain": "exclusive_group_configuration",
@@ -1499,7 +1499,7 @@
     {
       "file": "internal/store/group_catalog.go",
       "function": "*Store.EnableGroupedCatalog",
-      "line": 156,
+      "line": 169,
       "receiver": "s",
       "method": "Update",
       "domain": "exclusive_group_configuration",
@@ -1508,7 +1508,7 @@
     {
       "file": "internal/store/group_catalog.go",
       "function": "*Store.physicalGroupDrop",
-      "line": 701,
+      "line": 714,
       "receiver": "s.db",
       "method": "Update",
       "domain": "native_group_physical_dispatch",
@@ -1517,7 +1517,7 @@
     {
       "file": "internal/store/group_custody_import.go",
       "function": "*Store.RebindImportedNativeCustody",
-      "line": 43,
+      "line": 42,
       "receiver": "s",
       "method": "Update",
       "domain": "exclusive_native_custody_import",
@@ -1526,7 +1526,7 @@
     {
       "file": "internal/store/group_custody_import.go",
       "function": "*Store.RebindImportedNativeCustody",
-      "line": 154,
+      "line": 153,
       "receiver": "s",
       "method": "Update",
       "domain": "exclusive_native_custody_import",
@@ -1535,7 +1535,7 @@
     {
       "file": "internal/store/group_custody_seal.go",
       "function": "*Store.SealGroupCustody",
-      "line": 360,
+      "line": 384,
       "receiver": "s",
       "method": "Update",
       "domain": "native_custody_seal_publication",
@@ -1544,7 +1544,7 @@
     {
       "file": "internal/store/group_custody_seal.go",
       "function": "*Store.SealGroupCustody",
-      "line": 371,
+      "line": 395,
       "receiver": "s",
       "method": "Update",
       "domain": "native_custody_seal_publication",
@@ -1643,7 +1643,7 @@
     {
       "file": "internal/store/store.go",
       "function": "*Store.initMeta",
-      "line": 443,
+      "line": 444,
       "receiver": "s",
       "method": "update",
       "domain": "transaction_dispatch",
@@ -1652,7 +1652,7 @@
     {
       "file": "internal/store/store.go",
       "function": "*Store.claimBlobDir",
-      "line": 766,
+      "line": 767,
       "receiver": "s",
       "method": "update",
       "domain": "transaction_dispatch",
@@ -1661,7 +1661,7 @@
     {
       "file": "internal/store/store.go",
       "function": "*Store.Update",
-      "line": 849,
+      "line": 850,
       "receiver": "s",
       "method": "UpdateLane",
       "domain": "transaction_dispatch",
@@ -1670,7 +1670,7 @@
     {
       "file": "internal/store/store.go",
       "function": "*Store.UpdateLane",
-      "line": 867,
+      "line": 868,
       "receiver": "s",
       "method": "updateLane",
       "domain": "transaction_dispatch",
@@ -1679,7 +1679,7 @@
     {
       "file": "internal/store/store.go",
       "function": "*Store.UpdateCost",
-      "line": 884,
+      "line": 885,
       "receiver": "s",
       "method": "UpdateCostLane",
       "domain": "transaction_dispatch",
@@ -1688,7 +1688,7 @@
     {
       "file": "internal/store/store.go",
       "function": "*Store.UpdateCostLane",
-      "line": 900,
+      "line": 901,
       "receiver": "s",
       "method": "updateLane",
       "domain": "transaction_dispatch",
@@ -1697,7 +1697,7 @@
     {
       "file": "internal/store/store.go",
       "function": "*Store.update",
-      "line": 904,
+      "line": 905,
       "receiver": "s",
       "method": "updateCost",
       "domain": "transaction_dispatch",
@@ -1706,7 +1706,7 @@
     {
       "file": "internal/store/store.go",
       "function": "*Store.updateCost",
-      "line": 913,
+      "line": 914,
       "receiver": "s",
       "method": "updateAs",
       "domain": "transaction_dispatch",
@@ -1715,7 +1715,7 @@
     {
       "file": "internal/store/store.go",
       "function": "*Store.updateClass",
-      "line": 919,
+      "line": 920,
       "receiver": "s",
       "method": "updateAs",
       "domain": "transaction_dispatch",
@@ -1724,7 +1724,7 @@
     {
       "file": "internal/store/store.go",
       "function": "*Store.updateAs",
-      "line": 927,
+      "line": 928,
       "receiver": "s",
       "method": "updateLane",
       "domain": "transaction_dispatch",
@@ -1733,7 +1733,7 @@
     {
       "file": "internal/store/store.go",
       "function": "*Store.updateLane",
-      "line": 966,
+      "line": 967,
       "receiver": "s.db",
       "method": "Update",
       "domain": "transaction_dispatch",
@@ -1742,7 +1742,7 @@
     {
       "file": "internal/store/store.go",
       "function": "*Store.updateLane",
-      "line": 968,
+      "line": 969,
       "receiver": "s.db",
       "method": "Update",
       "domain": "transaction_dispatch",
