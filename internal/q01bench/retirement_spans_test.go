@@ -30,9 +30,11 @@ type retirementWindow struct {
 	NativeRaw      uint64 `json:"native_sensor_raw_members_dropped"`
 	NativeDerived  uint64 `json:"native_sensor_derived_members_dropped"`
 	CrossBoundary  uint64 `json:"excluded_cross_boundary_operations"`
-	// Members of HTTP evidence groups dropped; zero in the ordinary layout.
-	NativeHTTPRaw     uint64 `json:"native_http_raw_members_dropped"`
-	NativeHTTPDerived uint64 `json:"native_http_derived_members_dropped"`
+	// Members of HTTP evidence groups dropped. Absent from the summary when
+	// zero, as in the ordinary layout: the independent assessor compares
+	// this document with the counts it recomputes, field for field.
+	NativeHTTPRaw     uint64 `json:"native_http_raw_members_dropped,omitempty"`
+	NativeHTTPDerived uint64 `json:"native_http_derived_members_dropped,omitempty"`
 }
 
 func (r *retirementSpans) physicalCommit(e store.EvidenceGroupPhysical) {

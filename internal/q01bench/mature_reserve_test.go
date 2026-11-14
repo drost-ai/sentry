@@ -2,9 +2,11 @@ package q01bench
 
 import (
 	"context"
+	"encoding/json"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/store"
 	"github.com/drost-ai/sentry/internal/testenv"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -96,5 +98,23 @@ func TestHTTPGroupDropsAreCountedApartFromSensorDrops(t *testing.T) {
 	r.physicalCommit(store.EvidenceGroupPhysical{Group: "eg_other", Target: testenv.Target, Kind: "unknown", Raw: true, Members: 1, Drops: 1, StartedAt: start, CompletedAt: end})
 	if r.err() == nil {
 		t.Fatal("accepted a drop of an unknown kind")
+	}
+}
+
+// An ordinary run's summary of completed retirement work must have exactly
+// the fields the independent assessor recomputes (tests/e05): it compares
+// the two documents for equality.
+func TestOrdinaryRetirementWindowHasOnlyTheAssessedFields(t *testing.T) {
+	raw, err := json.Marshal(retirementWindow{LogicalRaw: 1, LogicalDerived: 2, NativeRaw: 3, NativeDerived: 4, CrossBoundary: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]uint64
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]uint64{"logical_raw_completed": 1, "logical_derived_completed": 2, "native_sensor_raw_members_dropped": 3, "native_sensor_derived_members_dropped": 4, "excluded_cross_boundary_operations": 5}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("summary fields %v, the assessor recomputes %v", got, want)
 	}
 }
