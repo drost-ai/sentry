@@ -667,14 +667,58 @@ default, and no saving is claimed. A rerun needs disk space on the host
 that only removing earlier runs' retained database directories can
 provide.
 
-Second pair (in progress when this was written): both layouts at `d3bdf91`,
-with the declared protection profile above on both sides, judged by the
-predeclared rule in each run's `diagnostic-plan.json`: at least 15% less
-writer time and at least as much completed work. To make room, the owner
-had the retained databases of the earlier runs B to E removed from the host
-(2026-11-14; recorded in `records/space-recovery-20261114.jsonl` there);
-their reports, logs and manifests remain, but those database states can no
-longer be replayed.
+### Second pair, on the corrected candidate (2026-11-14)
+
+Source `d3bdf91`, both sides with the declared protection profile (one-hour
+horizon, 2,048 records / 128 MiB), predeclared rule: at least 15% less
+writer time and at least as much completed work. To make room the owner had
+the retained databases of the earlier runs B to E removed from the host
+(recorded in `records/space-recovery-20261114.jsonl` there); their reports,
+logs and manifests remain, but those database states cannot be replayed.
+
+Grouped run `e11-aged-cost-grouped-d3bdf91-a`: the measured window completed
+with every record committed, but the run **failed and has no summary**. The
+harness's post-window scan of expired requests was refused a slot retired
+under its snapshot (see "Open: a read that meets a slot retired under its
+snapshot"). What follows is from its `measured-phase-diagnostic.json`, which
+the harness marks `UNQUALIFIED_PENDING_FULL_ACCOUNTING`: receipts,
+escalations and operator results were never assessed for this run.
+
+| Measured window, grouped, corrected candidate | |
+| --- | --- |
+| Writer time (store counter, as in the first pair) | 1,665.3 s |
+| Writer held, summed by class | 1,724.5 s |
+| ingest group commits / of which HTTP commit callbacks | 1,223 s / 483 s |
+| retention selection / retention other / metadata / archive | 0.4 / 203 / 89 / 133 s |
+| Sealed custody pending, start to end | 56,568 to 81,658 |
+| Records retired, raw and derived (required about 1.87 million) | 2,066,724 each |
+| Retirement debt at the end, raw / derived due | 0 / 0 |
+| Protected records at the start of the window (budget 2,048) | 1,240 |
+
+The corrections did what they were for: the archive kept up, retirement
+exceeded its reserve and left no debt. **The cost gate still fails, and no
+control run is needed to say so.** Fifteen percent below the ordinary
+layout's 1,723 s is 1,465 s; this run used 1,665 s, and it could not pass
+against any ordinary result, because an ordinary run cannot hold the writer
+for more than the 1,800 s of the window and 85% of that is 1,530 s.
+
+What still costs: admitting exchanges to groups takes about 350 s more
+writer time than committing them ordinarily (the search for an existing
+transaction row across the HTTP groups 134 s, the record search 125 s
+against 82 s, about 110 s more flushing because an exchange's rows go to
+three slots, and half again as many commit transactions). That is about
+what retention selection and metadata save.
+
+**Outcome, by the rule agreed before the run:** the grouped HTTP layout
+stays disabled and is not part of this release. It is functionally complete
+enough to keep (admission, reads, sealed custody, retirement, protected
+copies, backup and restore, with the bound on live groups), and the
+remaining admission cost is the place to look if the 500 HTTP exchanges a
+second engineering target needs it. The ordinary layout goes forward to
+qualification. Its run on this source and protection profile
+(`e11-aged-cost-ordinary-d3bdf91-a`) was started after the grouped result
+was known; it is the first ordinary run under the declared profile, not a
+control the gate decision depends on.
 
 Also learned from the pair:
 
@@ -697,23 +741,51 @@ Also learned from the pair:
   The number of live groups (about 190) is therefore several times what the
   bucket length suggests, which is what made per-group costs matter.
 
-### Explained: the intermittent differential failure (2026-11-14)
+### Explained: the intermittent differential failures (2026-11-14)
 
-`TestHTTPLayoutDifferentialExpiry` failed once in a full regression run and
-then twice in forty repeats made to catch it, each time with one value
-different: the retention policy status showed `dispatched: 1` on the grouped
-side. With the deletion intents captured, the cause is plain. The intent in
-flight was the deletion of an archive segment. In the grouped layout a held
-exchange is kept as its own protected archive copy, so once the other
-members of its group have expired the group's segment has nothing left to
-keep and is deleted. In the ordinary layout the held exchange is still in
-the shared segment, which therefore stays. The status was read while that
-deletion was in flight. This is a consequence of the documented difference
-in how protected copies are archived, not a defect; settled, both layouts
-report the same counts. The comparison now waits until no deletion intent
-is planned or in flight before reading the status, and fails if that never
-happens. The first failure's evidence remains in
+`TestHTTPLayoutDifferentialExpiry` failed once in a full regression run.
+Repeating it with more state captured found two separate causes, neither a
+defect of the grouped layout.
+
+1. **Archive segment deletion seen at different moments.** The retention
+   status counts deletion intents by state. In the grouped layout a held
+   exchange is kept as its own protected archive copy, so once the other
+   members of its group have expired the group's segment has nothing left
+   to keep and is deleted by an intent of kind `segment`. In the ordinary
+   layout the held exchange is still in the shared segment, which stays.
+   Depending on when the status was read, that one intent was absent, in
+   flight (`dispatched: 1`) or finished (`done` one higher). This follows
+   from the documented difference in how protected copies are archived. The
+   comparison now waits until nothing is in flight, checks segment
+   deletions on their own (none in the ordinary layout, at most one here),
+   and compares record expiry without them.
+2. **A gateway defect, in both layouts.** Two ordinary runs disagreed on
+   `request_written` of an upstream attempt: one record said the request
+   had not been written although it was written and answered 200. The
+   gateway took the attempt record when the response arrived, and Go's HTTP
+   client reports the outcome of the write slightly after the write. Fixed
+   in `cf26e7b`: the attempt is settled when the record is finished.
+
+After both changes all five differential tests passed 40 of 40 in each
+pairing. The first failure's evidence remains in
 `docs/qualification/e11-runs/recovery-http-groups-20261114/attempt-1-one-differential-failure/`.
+
+### Open: a read that meets a slot retired under its snapshot
+
+Under the sealed runtime a read transaction is refused a group slot that
+was retired after its snapshot began and before it first read from it
+("native group snapshot expired"). The refusal is deliberate: it stops a
+reader taking a collected slot for an empty one. A public read that meets
+it answers an internal error today. For a single-record read the window is
+milliseconds; a transaction that reads many records and first touches a
+slot late is exposed for longer, and the grouped layout adds such slots
+(the tombstone slot is read only for exchanges whose record is gone). The
+benchmark's post-window scan hit it once (the corrected grouped aged run
+ended there before writing its summary) and now repeats a refused chunk.
+The product has no equivalent yet: a retry inside the API layer, or a
+documented retryable answer, has to be designed with the audit side
+effects of the read routes in mind. Not specific to grouped HTTP; open for
+the release.
 
 ## Gates
 
