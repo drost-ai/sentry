@@ -457,10 +457,25 @@ Defects these proofs found and fixed:
   provenance row and no longer fails. This affected the ordinary layout in
   the release runtime; the end-to-end test above covers it in both layouts.
 
-Still to prove: a true concurrent race of adoption and retirement (the test
-runs them back to back through the single writer, which serialises them);
-and the archive's own deletion of a retired group's segments, which the
-gate-by-gate test applies directly.
+Adoption racing retirement: `TestControlsOutliveTheirGroupedEvidence` now
+also creates six controls from six further exchanges concurrently, spread
+over the seconds in which their group is retired, under a grant of their
+own. After collection and a restart every one is whole: a control that
+exists owns its handle in the dictionary, verifies and is enforced; one
+that was refused left no dictionary entry. In the grouped layout the
+repeated runs gave two created and four refused (three because the handle
+was gone, one because the impact estimate widened as its baseline expired);
+`formal/sealed-custody/http_members.py` covers every ordering of the atomic
+steps. One difference between the layouts was observed and is accepted: in
+the ordinary layout all six were created, because a dictionary entry
+outlives its expired exchange until the periodic handle sweep, so a handle
+stays usable for a short time after its evidence expired. The grouped
+layout refuses as soon as the group's derived data is retired. Both end the
+same way (a handle nobody adopted is refused); the grouped layout is the
+stricter of the two during that interval.
+
+Still to prove: the archive's own deletion of a retired group's segments,
+which the gate-by-gate test applies directly.
 
 ## Under load: findings and the lookup bound (2026-11-13)
 
