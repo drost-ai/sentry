@@ -69,21 +69,48 @@ func replayAfterCrash(t *testing.T, profile string) {
 		conn.Close(ctx)
 		t.Fatal(err)
 	}
-	// No checkpoint is requested after the acknowledged commit.
+	// Every server process: PostgreSQL starts each child in its own session,
+	// so the postmaster's process group holds the postmaster alone.
+	var pids []int
+	rows, err := conn.Query(ctx, "SELECT pid FROM pg_stat_activity")
+	if err != nil {
+		conn.Close(ctx)
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var pid int
+		if err := rows.Scan(&pid); err != nil {
+			rows.Close()
+			conn.Close(ctx)
+			t.Fatal(err)
+		}
+		pids = append(pids, pid)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil || len(pids) == 0 {
+		conn.Close(ctx)
+		t.Fatal("cannot list the server's processes", err)
+	}
+	// The whole server crashes at once (as when the container is killed). No
+	// checkpoint is requested after the acknowledged commit.
 	if err := syscall.Kill(-live.Process.Pid, syscall.SIGKILL); err != nil {
 		conn.Close(ctx)
 		t.Fatal(err)
 	}
+	for _, pid := range pids {
+		syscall.Kill(pid, syscall.SIGKILL) // may already be gone
+	}
 	<-done
 	conn.Close(ctx)
-	// The postmaster has exited, but its backends may still be alive for a
-	// moment, attached to the old shared memory; a new postmaster refuses to
-	// start beside them. Wait until the whole process group is gone.
-	for syscall.Kill(-live.Process.Pid, 0) == nil {
-		select {
-		case <-ctx.Done():
-			t.Fatal("the killed server's processes did not exit")
-		case <-time.After(10 * time.Millisecond):
+	// A new postmaster refuses to start while any old process is still
+	// attached to the old shared memory: wait until every one has exited.
+	for _, pid := range pids {
+		for syscall.Kill(pid, 0) == nil {
+			select {
+			case <-ctx.Done():
+				t.Fatalf("server process %d did not exit", pid)
+			case <-time.After(10 * time.Millisecond):
+			}
 		}
 	}
 	log, err := os.OpenFile(filepath.Join(filepath.Dir(s.Dir), "recovery-test.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
