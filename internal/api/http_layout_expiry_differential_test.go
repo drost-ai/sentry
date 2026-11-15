@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -353,6 +354,10 @@ func postLayoutRequest(t *testing.T, env *testenv.Env, p string) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				// Read to the end so the connection always returns to the
+				// pool: the next request then reuses it in both runs, and
+				// the recorded connections compare equal.
+				io.Copy(io.Discard, resp.Body)
 				resp.Body.Close()
 				return
 			}
