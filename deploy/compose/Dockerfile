@@ -2,7 +2,7 @@
 # digest and is not shipped; the runtime stage is `scratch` and contains only
 # the three statically linked Sentry binaries (Go standard library + bbolt +
 # x/sys, see docs/dependencies.md) — no OS packages.
-FROM golang:1.27.3-bookworm@sha256:972b4110ba0f47539a975c31e52c64765e1ff19f2d74469ae4a595c6676e80a5 AS build
+FROM golang:1.27.4-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea AS build
 ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOFLAGS=-trimpath
 WORKDIR /src
 COPY go.mod go.sum ./

@@ -58,7 +58,7 @@ Compose layout:
   no interpolation, and Compose runs with `--env-file /dev/null`, so neither
   the shell nor a `.env` file can change them. Custom Compose files are not
   supported in E01.
-- One image, `drost-sentry-dev:local`: a pinned `golang:1.27.3-bookworm`
+- One image, `drost-sentry-dev:local`: a pinned `golang:1.27.4-bookworm`
   build stage (not shipped) and a `scratch` runtime containing only the three
   static Sentry binaries (single 23 MB layer, no OS packages).
 - Services run as the invoking host user, with read-only root filesystems,

@@ -13,7 +13,7 @@ binaries" below. Regenerate the linked list with `make deps`.
 
 | Component | Version | License | Use | Notes |
 | --- | --- | --- | --- | --- |
-| Go toolchain and standard library | go1.27.3 | BSD-3-Clause (Go project LICENSE) | Compiler, runtime, standard library linked into every binary | Pinned via `toolchain go1.27.3` in `go.mod` |
+| Go toolchain and standard library | go1.27.4 | BSD-3-Clause (Go project LICENSE) | Compiler, runtime, standard library linked into every binary | Pinned via `toolchain go1.27.4` in `go.mod` |
 | Python | 3.14.7 (developer host) | PSF-2.0 | Runs the independent contract client and qualification harness; standard library only | Not shipped inside any Go binary |
 
 ## Developer tools (not linked, not in go.mod)
@@ -197,7 +197,7 @@ code, the Go standard library, bbolt and x/sys).
 
 | Image | Pin | Role | Shipped in runtime image | Review |
 | --- | --- | --- | --- | --- |
-| `golang:1.27.3-bookworm` | `sha256:972b4110ba0f47539a975c31e52c64765e1ff19f2d74469ae4a595c6676e80a5` | Build stage only (compiles the binaries) | No | Build tool; its Debian packages are not copied into the runtime stage |
+| `golang:1.27.4-bookworm` | `sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea` | Build stage only (compiles the binaries) | No | Build tool; its Debian packages are not copied into the runtime stage |
 | `scratch` | — | Runtime base | Yes (empty) | Contains no packages; the runtime image holds only the three static Sentry binaries |
 
 The runtime image therefore contains only this repository's code plus the Go

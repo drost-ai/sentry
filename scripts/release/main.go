@@ -42,7 +42,7 @@ import (
 	"github.com/drost-ai/sentry/internal/store"
 )
 
-const toolchain = "go1.27.3"
+const toolchain = "go1.27.4"
 
 // Binaries by artifact.
 var (

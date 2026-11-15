@@ -1,5 +1,5 @@
 # Drost Sentry developer entrypoints. All targets use the toolchain pinned in
-# go.mod (go1.27.3); GOTOOLCHAIN=auto downloads it from the Go proxy if needed.
+# go.mod (go1.27.4); GOTOOLCHAIN=auto downloads it from the Go proxy if needed.
 
 GO        ?= go
 PYTHON    ?= python3
@@ -11,7 +11,7 @@ VERSION   ?= 0.0.0-dev
 LDFLAGS   := -s -w -X github.com/drost-ai/sentry/internal/version.Version=$(VERSION)
 BINARIES  := sentry-platform sentry-gateway sentry-fixture drostctl
 
-export GOTOOLCHAIN ?= go1.27.3
+export GOTOOLCHAIN ?= go1.27.4
 export GOFLAGS     ?= -trimpath
 
 .PHONY: all build test race vet fmt fmt-check check deps tidy-check vuln clean exclusions release-eval release-gates

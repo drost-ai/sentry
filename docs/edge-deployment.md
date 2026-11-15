@@ -66,7 +66,7 @@ A v2 profile (`drost.sentry.local-profile.v2`) is a v1 profile plus an
   `bin/`).
 - Compose mode only: Docker with Compose v2 (qualified with Docker 20.10.14
   and Compose v2.5.0 on linux/arm64). The image build uses the pinned
-  `golang:1.27.3-bookworm` base image.
+  `golang:1.27.4-bookworm` base image.
 - Free loopback ports for the profile's listeners. Edit the `listen` fields
   if another installation uses them.
 

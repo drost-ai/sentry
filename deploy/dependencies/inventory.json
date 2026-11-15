@@ -4,7 +4,7 @@
   "policy": "Apache-2.0, MIT, permissive BSD and PostgreSQL-style licenses are acceptable after checking the exact artifact; copyleft, source-available and unknown terms are not approved by default (docs/dependencies.md). A dependency is reviewed per exact version.",
   "toolchain": {
     "name": "go",
-    "version": "go1.27.3",
+    "version": "go1.27.4",
     "license": "BSD-3-Clause",
     "notice": "GOROOT/LICENSE",
     "linked": "standard library in every binary"

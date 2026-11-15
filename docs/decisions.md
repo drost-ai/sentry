@@ -15,6 +15,11 @@ deleted. Times are Pacific Time (PT).
   support. Go 1.27.3 was already present in the local module cache and runs on
   darwin/arm64; `GOTOOLCHAIN=auto` fetches it from the Go proxy elsewhere.
 - Limit: only 1.27.3 is exercised. 1.26.x is not claimed.
+- Superseded 2026-11-15: `toolchain go1.27.4` (and `GOTOOLCHAIN=go1.27.4`,
+  build image `golang:1.27.4-bookworm`). `govulncheck` at the
+  capacity-4c8g-r1 candidate found GO-2026-6859 (an HTTP/1 server crash, a
+  `MaxBytesReader` header race in `net/http`) reachable from the gateway and
+  platform servers in go1.27.3; go1.27.4 fixes it.
 
 ## IMP-002 — One module, separate binaries per authority
 

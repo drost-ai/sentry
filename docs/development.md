@@ -2,9 +2,9 @@
 
 ## Prerequisites
 
-- Go: the module pins `toolchain go1.27.3`. Any Go 1.21+ `go` command with
+- Go: the module pins `toolchain go1.27.4`. Any Go 1.21+ `go` command with
   `GOTOOLCHAIN=auto` (the default) downloads and uses it; the Makefile exports
-  `GOTOOLCHAIN=go1.27.3`.
+  `GOTOOLCHAIN=go1.27.4`.
 - Python 3.12+ (standard library only) for the independent contract client and
   qualification harness.
 - Docker with Compose v2 is optional and only needed for the Compose

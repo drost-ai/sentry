@@ -500,7 +500,7 @@ records, action requests and policies) are decoded and validated by tests.
 | Item | Value |
 | --- | --- |
 | Source revision | `claude/e02-edge-platform` from main `6463e83`; each report names its head |
-| Toolchain | Go 1.27.3 (pinned), Python 3 standard library client |
+| Toolchain | Go 1.27.4 (pinned), Python 3 standard library client |
 | Host | macOS 26 (Darwin 25.6.0) arm64 development host, loopback listeners |
 | Linux fixture | Docker 20.10.14 / Compose v2.5.0 Linux VM on the same host; user-defined bridge network with separately addressed client containers |
 | Low load | 2 sources × 1 request/s for 60 s |
