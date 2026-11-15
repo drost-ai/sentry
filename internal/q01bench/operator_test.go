@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"time"
 
@@ -44,6 +46,36 @@ type protectedEvidence struct {
 	Part       string
 	BodyDigest string
 	BodySize   int64
+	// JournalSeq is the record's commit order, from the query that selected
+	// it. Within each kind the held records precede the preserved ones.
+	JournalSeq uint64 `json:"JournalSeq,omitempty"`
+}
+
+// protectionOrder is the timed protection lifecycle a reference run exports
+// so its order can be checked from the evidence alone: every time is when
+// this client received the platform's answer. The preserved records of a
+// kind were committed after its held records, so their routine expiry, as
+// the platform reports it, bounds when the held records' own retention ran
+// out.
+type protectionOrder struct {
+	// PreservedRoutineExpiry is each preserved record's routine expiry
+	// (custody availability expired_at), read before the first release.
+	PreservedRoutineExpiry map[string]time.Time `json:"preserved_routine_expired_at"`
+	PreservedCheckedAt     map[string]time.Time `json:"preserved_checked_at"`
+	// HeldReads are the successful exact reads of every held record before
+	// the first release; SecondOwnerReads those of the second hold's two
+	// records after it.
+	HeldReads              map[string]time.Time `json:"held_reads"`
+	FirstReleaseRequested  time.Time            `json:"first_release_requested_at"`
+	FirstReleased          time.Time            `json:"first_released_at"`
+	SecondOwnerReads       map[string]time.Time `json:"second_owner_reads"`
+	SecondReleaseRequested time.Time            `json:"second_release_requested_at"`
+	SecondReleased         time.Time            `json:"second_released_at"`
+	// ExpiredObserved is the first explicit expired or not-found answer for
+	// each held record after its release.
+	ExpiredObserved map[string]time.Time `json:"expired_observed_at"`
+	// PreservedReads are the reads of every preserved copy after both releases.
+	PreservedReads map[string]time.Time `json:"preserved_reads_after_release"`
 }
 type operatorExpiryState struct {
 	Attempts        int                `json:"attempts"`
@@ -79,6 +111,8 @@ type operatorRun struct {
 	releasedExpired         int
 	releasedBodiesExpired   int
 	preservedRoutineExpired int
+	// order is recorded for reference runs only.
+	order *protectionOrder
 }
 
 func recordDigest(v any) string {
@@ -183,6 +217,10 @@ func (b *bench) prepareOperators(dir, phase string) (result *operatorRun, setupE
 		return nil, err
 	}
 	op = &operatorRun{cohortPhase: phase, grantUntil: grantUntil, client: apiclient.New(b.env.PlatformURL(), issued.Token, nil), token: issued.Token, custodian: b.custodian, bodyClient: &http.Client{Transport: &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 4, ResponseHeaderTimeout: 2 * time.Second}}, done: make(chan struct{})}
+	if b.cfg.ReferenceProfile != "" {
+		op.order = &protectionOrder{PreservedRoutineExpiry: map[string]time.Time{}, PreservedCheckedAt: map[string]time.Time{}, HeldReads: map[string]time.Time{},
+			SecondOwnerReads: map[string]time.Time{}, ExpiredObserved: map[string]time.Time{}, PreservedReads: map[string]time.Time{}}
+	}
 	selectionAge := 5 * time.Second
 	if phase == operatorBeforeAgedWarmup {
 		selectionAge = time.Minute
@@ -197,7 +235,7 @@ func (b *bench) prepareOperators(dir, phase string) (result *operatorRun, setupE
 		if len(selected) == 32 {
 			break
 		}
-		selected = append(selected, protectedEvidence{ID: s.EvidenceID, Sensor: true})
+		selected = append(selected, protectedEvidence{ID: s.EvidenceID, Sensor: true, JournalSeq: s.JournalSeq})
 	}
 	if len(selected) != 32 {
 		return nil, fmt.Errorf("operator profile needs32 recent sensor records, got%d", len(selected))
@@ -214,7 +252,7 @@ func (b *bench) prepareOperators(dir, phase string) (result *operatorRun, setupE
 				break
 			}
 			if o.HTTP != nil && (o.Stage == "" || o.Stage == contract.StageFinal) && o.Completeness.Status == contract.CompletenessComplete && o.HTTP.Request.Retained > 0 {
-				selected = append(selected, protectedEvidence{ID: o.EvidenceID})
+				selected = append(selected, protectedEvidence{ID: o.EvidenceID, JournalSeq: o.JournalSeq})
 			}
 		}
 		if httpPage.Next == "" {
@@ -224,6 +262,12 @@ func (b *bench) prepareOperators(dir, phase string) (result *operatorRun, setupE
 	}
 	if len(selected) != 64 {
 		return nil, fmt.Errorf("operator profile needs32 recent final HTTP records, got%d", len(selected)-32)
+	}
+	// Within each kind, the first sixteen in commit order are held and the
+	// rest preserved, so a preserved record's routine expiry bounds the held
+	// records' own retention.
+	for _, kind := range [][]protectedEvidence{selected[:32], selected[32:]} {
+		sort.SliceStable(kind, func(i, j int) bool { return kind[i].JournalSeq < kind[j].JournalSeq })
 	}
 	var allIDs []string
 	for _, r := range selected {
@@ -568,6 +612,16 @@ func (op *operatorRun) read(ctx context.Context, i int, base string) error {
 		return op.readBody(ctx, &httpEvidence, base)
 	}
 }
+
+// noteOrder records part of the protection order, for reference runs.
+func (op *operatorRun) noteOrder(fn func(*protectionOrder)) {
+	op.mu.Lock()
+	defer op.mu.Unlock()
+	if op.order != nil {
+		fn(op.order)
+	}
+}
+
 func (op *operatorRun) result() map[string]any {
 	op.mu.Lock()
 	defer op.mu.Unlock()
@@ -576,6 +630,9 @@ func (op *operatorRun) result() map[string]any {
 		wantBodies += len(r.Bodies)
 	}
 	result := map[string]any{"profile": "reference-v1", "cohort_phase": op.cohortPhase, "cohort_prepared_at": op.preparedAt, "grant_valid_until": op.grantUntil, "rate_per_second": operatorRate, "max_in_flight": operatorConcurrency, "completed_entries": len(op.entries), "held": op.held, "preserved": op.preserved, "hold_id": op.hold.HoldID, "second_hold_id": op.second.HoldID, "preservation_job": op.job.JobID, "expected_entries": op.expected, "raw_expiry_crossed": op.expiryCrossed, "holds_released": op.released, "released_raw_expired": op.releasedExpired, "released_bodies_expired": op.releasedBodiesExpired, "preserved_routine_expired": op.preservedRoutineExpired, "expiry_checks": op.expiryChecks, "complete": op.failure == nil && op.expected > 0 && len(op.entries) == op.expected && op.expiryCrossed && op.released && op.releasedExpired == len(op.held) && op.releasedBodiesExpired == wantBodies && op.preservedRoutineExpired == len(op.preserved)}
+	if op.order != nil {
+		result["protection_order"] = op.order
+	}
 	if op.failure != nil {
 		result["error"] = op.failure.Error()
 	}
@@ -634,11 +691,20 @@ func (op *operatorRun) verifyAndRelease(base string) error {
 	if !op.expiryCrossed {
 		return errors.New("operator protection check did not cross the raw retention boundary")
 	}
-	if err := op.captureSet(ctx, base, op.held, op.preserved); err != nil {
+	reads := map[string]time.Time{}
+	if err := op.captureSetInto(ctx, base, reads, op.held, op.preserved); err != nil {
 		return err
 	}
 	if err := op.verifyPreservedOnly(ctx); err != nil {
 		return err
+	}
+	if op.order != nil {
+		op.mu.Lock()
+		for _, r := range op.held {
+			op.order.HeldReads[r.ID] = reads[r.ID]
+		}
+		op.order.FirstReleaseRequested = time.Now()
+		op.mu.Unlock()
 	}
 	var released contract.Hold
 	if err := op.custodian.Do(ctx, "POST", "/v1/holds/"+op.hold.HoldID+"/release", contract.ReleaseHoldRequest{Reason: "qualification release after expiry verification"}, &released); err != nil {
@@ -647,6 +713,7 @@ func (op *operatorRun) verifyAndRelease(base string) error {
 	if released.State != "released" {
 		return errors.New("hold release not committed")
 	}
+	op.noteOrder(func(o *protectionOrder) { o.FirstReleased = time.Now() })
 	// Prove retention has progressed before testing the remaining owner.
 	// Otherwise an immediate read could succeed only because deletion has not
 	// run yet, even if releasing the first hold incorrectly dropped both owners.
@@ -682,15 +749,20 @@ func (op *operatorRun) verifyAndRelease(base string) error {
 		if err := op.capture(ctx, &r, base); err != nil {
 			return fmt.Errorf("independent hold lost protection: %w", err)
 		}
+		op.noteOrder(func(o *protectionOrder) { o.SecondOwnerReads[r.ID] = time.Now() })
 	}
+	op.noteOrder(func(o *protectionOrder) { o.SecondReleaseRequested = time.Now() })
 	if err := op.custodian.Do(ctx, "POST", "/v1/holds/"+op.second.HoldID+"/release", contract.ReleaseHoldRequest{Reason: "finish independent owner check"}, nil); err != nil {
 		return err
 	}
+	op.noteOrder(func(o *protectionOrder) { o.SecondReleased = time.Now() })
 	op.released = true
 	// Preserved copies stay readable after routine owners are released.
-	if err := op.captureSet(ctx, base, op.preserved); err != nil {
+	after := map[string]time.Time{}
+	if err := op.captureSetInto(ctx, base, after, op.preserved); err != nil {
 		return err
 	}
+	op.noteOrder(func(o *protectionOrder) { maps.Copy(o.PreservedReads, after) })
 	// This is post-measurement lifecycle verification, not additional measured
 	// operator traffic. The worker keeps running; every public call still has
 	// its own two-second bound and at most four records are checked at once.
@@ -716,6 +788,12 @@ func (op *operatorRun) rawCall(ctx context.Context, method, path string, in, out
 // Each selected record is processed exactly once; its distinct raw-envelope
 // and body requests each keep their own two-second budget.
 func (op *operatorRun) captureSet(ctx context.Context, base string, sets ...[]protectedEvidence) error {
+	return op.captureSetInto(ctx, base, nil, sets...)
+}
+
+// captureSetInto is captureSet that also records, in into, when each exact
+// read completed.
+func (op *operatorRun) captureSetInto(ctx context.Context, base string, into map[string]time.Time, sets ...[]protectedEvidence) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var jobs []*protectedEvidence
@@ -746,6 +824,12 @@ func (op *operatorRun) captureSet(ctx context.Context, base string, sets ...[]pr
 					mu.Unlock()
 					cancel()
 					return
+				}
+				if into != nil {
+					at := time.Now()
+					mu.Lock()
+					into[record.ID] = at
+					mu.Unlock()
 				}
 			}
 		}()
@@ -843,6 +927,10 @@ func (op *operatorRun) verifyPreservedOnly(ctx context.Context) error {
 		if custody.EvidenceID != r.ID || a.ExpiredAt == nil || a.LocalCopy || a.State != contract.AvailabilityAvailable || len(a.Sources) != 1 || a.Sources[0] != contract.SourcePreserved {
 			return fmt.Errorf("preservation not yet the sole surviving source for %s: %+v", r.ID, a)
 		}
+		checked := time.Now()
+		op.noteOrder(func(o *protectionOrder) {
+			o.PreservedRoutineExpiry[r.ID], o.PreservedCheckedAt[r.ID] = *a.ExpiredAt, checked
+		})
 		op.preservedRoutineExpired++
 	}
 	return nil
@@ -906,6 +994,11 @@ func (op *operatorRun) noteExpiry(id string, err error) {
 	}
 	state.Expired = state.LastErrorCode == contract.ErrEvidenceExpired || state.LastErrorCode == contract.ErrNotFound
 	op.expiryChecks[id] = state
+	if state.Expired && op.order != nil {
+		if _, seen := op.order.ExpiredObserved[id]; !seen {
+			op.order.ExpiredObserved[id] = time.Now()
+		}
+	}
 }
 
 // An authorization deadline cannot be treated as evidence expiry. In this

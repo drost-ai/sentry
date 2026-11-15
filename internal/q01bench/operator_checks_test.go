@@ -237,6 +237,51 @@ func TestOperatorPreservationRequiresActualRoutineExpiry(t *testing.T) {
 		})
 	}
 }
+
+// A reference run records the platform's routine expiry of each preserved
+// record and the first explicit expiry answer of each released record.
+func TestOperatorRecordsTheProtectionOrder(t *testing.T) {
+	routine := time.Date(2026, 11, 15, 3, 35, 0, 0, time.UTC)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/custody") {
+			json.NewEncoder(w).Encode(contract.CustodyStatus{EvidenceID: "kept", Availability: contract.CustodyAvailability{State: contract.AvailabilityAvailable, Sources: []string{contract.SourcePreserved}, ExpiredAt: &routine}})
+			return
+		}
+		w.WriteHeader(contract.StatusFor(contract.ErrEvidenceExpired))
+		json.NewEncoder(w).Encode(contract.ErrorBody{Error: contract.ErrorDetail{Code: contract.ErrEvidenceExpired}})
+	}))
+	defer srv.Close()
+	op := &operatorRun{client: apiclient.New(srv.URL, "test", nil), preserved: []protectedEvidence{{ID: "kept"}},
+		order: &protectionOrder{PreservedRoutineExpiry: map[string]time.Time{}, PreservedCheckedAt: map[string]time.Time{}, ExpiredObserved: map[string]time.Time{}}}
+	before := time.Now()
+	if err := op.verifyPreservedOnly(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := op.order.PreservedRoutineExpiry["kept"]; !got.Equal(routine) || op.order.PreservedCheckedAt["kept"].Before(before) {
+		t.Fatalf("routine expiry %v checked %v", got, op.order.PreservedCheckedAt["kept"])
+	}
+	if _, err := op.waitRecordExpiry(context.Background(), srv.URL, protectedEvidence{ID: "gone"}); err != nil {
+		t.Fatal(err)
+	}
+	first := op.order.ExpiredObserved["gone"]
+	if first.Before(before) {
+		t.Fatal("first expiry observation not recorded")
+	}
+	if _, err := op.waitRecordExpiry(context.Background(), srv.URL, protectedEvidence{ID: "gone"}); err != nil {
+		t.Fatal(err)
+	}
+	if !op.order.ExpiredObserved["gone"].Equal(first) {
+		t.Fatal("a later answer replaced the first expiry observation")
+	}
+	if op.result()["protection_order"] == nil {
+		t.Fatal("protection order not exported")
+	}
+	plain := &operatorRun{client: apiclient.New(srv.URL, "test", nil), preserved: []protectedEvidence{{ID: "kept"}}}
+	if err := plain.verifyPreservedOnly(context.Background()); err != nil || plain.result()["protection_order"] != nil {
+		t.Fatal("a run outside the reference configuration exported a protection order", err)
+	}
+}
+
 func TestOperatorReferenceRejectsConsistentlyOmittedResponse(t *testing.T) {
 	body := strings.Repeat("q", 4096)
 	sum := sha256.Sum256([]byte(body))

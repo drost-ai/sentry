@@ -81,6 +81,28 @@ func TestAgedOperatorCohortPublicPreparationAndAgeGrant(t *testing.T) {
 			}
 		}
 	}
+	// Within each kind every held record was committed before every
+	// preserved one: the order the protection assessment relies on.
+	for _, kind := range []bool{true, false} {
+		var lastHeld, firstPreserved uint64
+		firstPreserved = ^uint64(0)
+		for _, r := range op.held {
+			if r.Sensor == kind {
+				if r.JournalSeq == 0 {
+					t.Fatal("held record without its journal sequence", r.ID)
+				}
+				lastHeld = max(lastHeld, r.JournalSeq)
+			}
+		}
+		for _, r := range op.preserved {
+			if r.Sensor == kind {
+				firstPreserved = min(firstPreserved, r.JournalSeq)
+			}
+		}
+		if lastHeld == 0 || lastHeld >= firstPreserved {
+			t.Fatalf("sensor=%t: held records up to %d, preserved from %d", kind, lastHeld, firstPreserved)
+		}
+	}
 	var grants contract.GrantList
 	if err := op.client.Do(context.Background(), "GET", "/v1/grants", nil, &grants); err != nil {
 		t.Fatal(err)
