@@ -383,8 +383,9 @@ func run() error {
 // publicDocPaths are the tracked trees shipped with the CLI: the public
 // documentation, API description, schemas and example applications, and
 // the Kubernetes sensor install kit (Tetragon values and the collector
-// inventory, EKS IAM documents, the conformance and journey clients).
-var publicDocPaths = []string{"docs", "api", "schemas", "examples/customer-apps", "deploy/sensor", "deploy/dependencies/collector-tetragon-v1.7.1.json", "clients/python"}
+// inventory, EKS IAM documents, the conformance and journey clients), and
+// the reference configuration's deployment settings (deploy/reference).
+var publicDocPaths = []string{"docs", "api", "schemas", "examples/customer-apps", "deploy/sensor", "deploy/reference", "deploy/dependencies/collector-tetragon-v1.7.1.json", "clients/python"}
 
 // publicDocs reads the tracked files under publicDocPaths (never an
 // untracked file), in git's order.

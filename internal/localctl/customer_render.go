@@ -35,6 +35,7 @@ const (
 	platformFeatureMetadata         = "metadata_lifecycle"
 	platformFeatureGroupRetention   = "group_retention_v1"
 	platformFeatureProbeClient      = "probe_client_certificate"
+	platformFeatureIncidentProtect  = "incident_protection_horizon"
 )
 
 // releaseReads reports whether the installation's release lists an

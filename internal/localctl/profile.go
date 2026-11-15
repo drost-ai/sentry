@@ -54,6 +54,17 @@ type Profile struct {
 	Clients        []ClientProfile        `json:"clients"`
 	// Edge (v2 profiles) declares the E02 edge profile.
 	Edge *EdgeProfile `json:"edge,omitempty"`
+	// IncidentProtectionSeconds is the platform's incident protection
+	// horizon (platform.Config.IncidentProtectionSeconds): how long each
+	// incident claim on cited evidence lasts. Empty keeps claims until they
+	// are released otherwise. The reference profile qualifies 3600 with a
+	// protection budget of 2,048 records and 128 MiB.
+	IncidentProtectionSeconds int64 `json:"incident_protection_seconds,omitempty"`
+	// ReferenceProfile declares that this installation runs a supported
+	// reference configuration (internal/refprofile, deploy/reference/): the
+	// profile still states every setting, and drostctl refuses one that
+	// differs from the configuration the name was qualified with.
+	ReferenceProfile string `json:"reference_profile,omitempty"`
 	// Catalog (E03) selects the catalog backend (default bbolt).
 	Catalog *CatalogProfile `json:"catalog,omitempty"`
 	// Archive (E03) enables archival and preservation.
@@ -192,6 +203,17 @@ func (p *Profile) Validate() error {
 	if p.GroupRetention != nil {
 		errs = append(errs, p.GroupRetention.Validate())
 	}
+	// The platform's own rule (platform.Config.Validate), checked here so a
+	// profile it would refuse fails before anything is created.
+	if s := p.IncidentProtectionSeconds; s != 0 {
+		if s < 60 || s > 3650*86400 {
+			errs = append(errs, errors.New("incident_protection_seconds must be between 60 seconds and 3650 days"))
+		}
+		if p.GroupRetention == nil {
+			errs = append(errs, errors.New("incident_protection_seconds applies only with group_retention"))
+		}
+	}
+	errs = append(errs, p.validateReferenceProfile())
 	if p.Metadata != nil {
 		errs = append(errs, p.Metadata.Validate())
 		j := p.Metadata.Journal

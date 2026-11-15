@@ -3,6 +3,8 @@ package pgtest
 import (
 	"fmt"
 	"os"
+
+	"github.com/drost-ai/sentry/internal/pgprofile"
 )
 
 // resourceProfile optionally binds a diagnostic artifact to one declared
@@ -18,34 +20,24 @@ func ResourceProfile() (string, error) {
 		}
 		profile = resourceProfile
 	}
-	switch profile {
-	case "", "default":
-		return "default", nil
-	case "capacity-4c8g-v1", "capacity-4c8g-v2":
-		return profile, nil
-	default:
+	if profile == "" {
+		return pgprofile.Default, nil
+	}
+	if !pgprofile.Known(profile) {
 		return "", fmt.Errorf("unknown diagnostic resource profile %q", profile)
 	}
+	return profile, nil
 }
 func resourceSettings() ([]string, error) {
 	profile, err := ResourceProfile()
 	if err != nil {
 		return nil, err
 	}
-	var args []string
-	// One GiB is allocated to PostgreSQL within the combined8GiB container.
-	// max_wal_size is a soft threshold, not a disk cap; external guards still
-	// enforce the declared run budget. Larger WAL requires recovery qualification.
-	switch profile {
-	case "capacity-4c8g-v1":
-		args = []string{"-c", "shared_buffers=1GB", "-c", "max_wal_size=8GB"}
-	case "capacity-4c8g-v2":
-		// A diagnostic bundle inside the same 8 GiB container: a quarter of
-		// it as shared buffers (taken from the operating system's file cache,
-		// not added to it), checkpoints spaced further apart, and compressed
-		// full-page images. fsync, synchronous_commit and full_page_writes
-		// stay on. It tests the bundle; it does not show which setting helps.
-		args = []string{"-c", "shared_buffers=2GB", "-c", "max_wal_size=16GB", "-c", "checkpoint_timeout=15min", "-c", "wal_compression=lz4"}
+	// The definitions are shared with the Compose deployment
+	// (internal/pgprofile): what is qualified is what is deployed.
+	args, err := pgprofile.Args(profile)
+	if err != nil {
+		return nil, err
 	}
 	switch os.Getenv("SENTRY_PGTEST_SQL_STATEMENTS") {
 	case "", "0":

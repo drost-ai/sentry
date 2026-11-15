@@ -6,6 +6,8 @@ import (
 	"io"
 	"os"
 	"regexp"
+
+	"github.com/drost-ai/sentry/internal/pgprofile"
 )
 
 // CatalogProfile (E03) selects the platform's catalog backend. Absent, or
@@ -36,6 +38,11 @@ type PostgreSQLProfile struct {
 	// strings (no DSN files are referenced), and the platform reaches it
 	// over the project's private socket volume.
 	Compose bool `json:"compose,omitempty"`
+	// ResourceProfile sizes a compose-managed PostgreSQL with one of the
+	// declared profiles Sentry is qualified on (internal/pgprofile), for
+	// example capacity-4c8g-v2. Empty keeps the server's own settings. An
+	// external database is sized by its operator.
+	ResourceProfile string `json:"resource_profile,omitempty"`
 }
 
 var pgName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
@@ -81,6 +88,11 @@ func (p *Profile) validateCatalog() []error {
 		if pg.RuntimeRole == composePGOwner {
 			errs = append(errs, errors.New("the runtime role must differ from the schema owner"))
 		}
+		if !pgprofile.Known(pg.ResourceProfile) {
+			errs = append(errs, fmt.Errorf("catalog.postgresql.resource_profile must be one of %v", pgprofile.Names))
+		}
+	case pg.ResourceProfile != "":
+		errs = append(errs, errors.New("catalog.postgresql.resource_profile applies only to a compose-managed catalog; size an external database on its server"))
 	case p.Mode == ModeCompose:
 		errs = append(errs, errors.New("a compose profile uses a compose-managed catalog (catalog.postgresql.compose: true); an external database is configured in native profiles"))
 	case pg.RuntimeDSNFile == "" || pg.OwnerDSNFile == "" || pg.RuntimeDSNFile == pg.OwnerDSNFile:

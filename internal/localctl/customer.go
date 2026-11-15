@@ -53,6 +53,10 @@ type CustomerProfile struct {
 	BodyInspection *contract.BodyInspectionPolicy `json:"body_inspection,omitempty"`
 	Target         CustomerTarget                 `json:"target"`
 	Clients        []ClientProfile                `json:"clients"`
+	// IncidentProtectionSeconds is Profile.IncidentProtectionSeconds.
+	IncidentProtectionSeconds int64 `json:"incident_protection_seconds,omitempty"`
+	// ReferenceProfile is Profile.ReferenceProfile.
+	ReferenceProfile string `json:"reference_profile,omitempty"`
 	// Dependencies says how third-party components the installation runs
 	// (the PostgreSQL image of a Compose-managed catalog) are acquired.
 	Dependencies *CustomerDependencies `json:"dependencies,omitempty"`
@@ -179,7 +183,7 @@ func loadCustomerProfile(data []byte, abs string) (*Profile, error) {
 	}
 	p := &Profile{Format: CustomerProfileFormat, Installation: cp.Installation, Mode: ModeCompose, StateDir: cp.StateDir,
 		Platform: cp.Platform, Gateway: GatewayProfile{Producer: cp.Gateway.Producer, CaptureFailurePolicy: cp.Gateway.CaptureFailurePolicy, Limits: cp.Gateway.Limits},
-		CustodyRuntime: cp.CustodyRuntime, Clients: cp.Clients, Catalog: cp.Catalog, Archive: cp.Archive, Metadata: cp.Metadata, GroupRetention: cp.GroupRetention, path: abs, Customer: &cp}
+		CustodyRuntime: cp.CustodyRuntime, Clients: cp.Clients, Catalog: cp.Catalog, Archive: cp.Archive, Metadata: cp.Metadata, GroupRetention: cp.GroupRetention, IncidentProtectionSeconds: cp.IncidentProtectionSeconds, ReferenceProfile: cp.ReferenceProfile, path: abs, Customer: &cp}
 	sum := sha256.Sum256(data)
 	p.customerDigest = hex.EncodeToString(sum[:])
 	if a, err := adapters.Lookup(cp.Adapter); err == nil && a.Kind == adapters.KindApplication {

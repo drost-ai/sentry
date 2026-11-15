@@ -1,0 +1,46 @@
+{
+  "reference_profile": "capacity-4c8g-r1",
+  "custody_runtime": "sealed-v1",
+  "group_retention": {
+    "custody_mode": "sealed-v1",
+    "archive_class": "routine",
+    "journal_seconds": 600,
+    "history_seconds": 180,
+    "bucket_seconds": 300,
+    "raw_seconds": 3600,
+    "derived_seconds": 3600,
+    "slots": 512,
+    "max_records": 100000,
+    "max_sources": 32,
+    "max_protected_records": 2048,
+    "max_protected_bytes": 134217728
+  },
+  "metadata": {
+    "journal": {
+      "retain_seconds": 600,
+      "hard_cap_bytes": 1073741824,
+      "control_reserve_bytes": 8388608,
+      "consumer_lag_degraded_seconds": 2,
+      "gap_alert_seconds": 86400
+    },
+    "outcomes": {
+      "lookup_seconds": 60,
+      "receipt_retain_seconds": 180
+    },
+    "tombstones": {
+      "lookup_seconds": 60
+    }
+  },
+  "incident_protection_seconds": 3600,
+  "catalog": {
+    "backend": "postgresql",
+    "postgresql": {
+      "compose": true,
+      "resource_profile": "capacity-4c8g-v2"
+    }
+  },
+  "archive": {
+    "segment_max_age_s": 1,
+    "overdue_after_s": 600
+  }
+}

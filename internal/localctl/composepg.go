@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/drost-ai/sentry/internal/pgprofile"
 )
 
 // Compose-managed PostgreSQL (E03 SC-13). In a Compose profile the catalog
@@ -95,6 +97,8 @@ func (p *Profile) preparePostgres(created func(kind, path string)) error {
 // services and the named volumes they use.
 func (p *Profile) composePostgresServices(base composeService, mount func(host, container, mode string) string) (map[string]composeService, map[string]any) {
 	l, pg := p.Layout(), p.postgres()
+	// Validated with the profile; an unknown name never reaches here.
+	resourceArgs, _ := pgprofile.Args(pg.ResourceProfile)
 	db := composeService{
 		Image:       composePostgresImage,
 		SecurityOpt: []string{"no-new-privileges:true"},
@@ -104,7 +108,7 @@ func (p *Profile) composePostgresServices(base composeService, mount func(host, 
 			// Every connection, also over the socket, needs a password.
 			"POSTGRES_INITDB_ARGS": "--auth-local=scram-sha-256 --auth-host=scram-sha-256",
 		},
-		Command: []string{"postgres", "-c", "listen_addresses="},
+		Command: append([]string{"postgres", "-c", "listen_addresses="}, resourceArgs...),
 		Volumes: []string{
 			composePGData + ":/var/lib/postgresql/data",
 			composePGSocket + ":/var/run/postgresql",

@@ -114,6 +114,9 @@ func (p *Profile) PlatformConfig() map[string]any {
 	if p.Metadata != nil {
 		cfg["metadata"] = p.Metadata
 	}
+	if p.IncidentProtectionSeconds != 0 {
+		cfg["incident_protection_seconds"] = p.IncidentProtectionSeconds
+	}
 	if c := p.platformCatalogConfig(); c != nil {
 		cfg["catalog"] = c
 		if !p.customer() || p.releaseReads(platformFeatureCatalogBootstrap) {
@@ -216,6 +219,11 @@ type Plan struct {
 	Catalog *CatalogPlan `json:"catalog"`
 	// Archive (E03) is the archive and key provider references.
 	Archive *ArchivePlan `json:"archive,omitempty"`
+	// IncidentProtectionSeconds is the reviewed incident protection horizon.
+	IncidentProtectionSeconds int64 `json:"incident_protection_seconds,omitempty"`
+	// ReferenceProfile is the supported reference configuration the
+	// profile declares and matches.
+	ReferenceProfile string `json:"reference_profile,omitempty"`
 	// Customer (E04) is the customer installation's reviewable posture.
 	Customer    *CustomerPlan     `json:"customer,omitempty"`
 	StateDir    string            `json:"state_dir"`
@@ -280,7 +288,7 @@ func BuildPlan(p *Profile) (*Plan, error) {
 		return nil, err
 	}
 	plan := &Plan{CustodyRuntime: p.CustodyRuntime, Format: PlanFormat, Installation: p.Installation, Mode: p.Mode, Profile: p.Path(), ProfileDigest: p.Digest(),
-		Binaries: map[string]string{}, StateDir: p.Layout().Root, Catalog: p.catalogPlan(), Archive: p.archivePlan(), Metadata: p.Metadata, GroupRetention: p.GroupRetention}
+		Binaries: map[string]string{}, StateDir: p.Layout().Root, Catalog: p.catalogPlan(), Archive: p.archivePlan(), Metadata: p.Metadata, GroupRetention: p.GroupRetention, IncidentProtectionSeconds: p.IncidentProtectionSeconds, ReferenceProfile: p.ReferenceProfile}
 	if p.GroupRetention != nil {
 		plan.GroupRetentionClock = "sealed_after_durable_publication"
 	}

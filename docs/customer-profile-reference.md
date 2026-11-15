@@ -95,6 +95,7 @@ Omit for bbolt. For PostgreSQL:
 | `postgresql.schema`, `postgresql.runtime_role` | Sentry's schema and runtime role |
 | `postgresql.runtime_dsn_file`, `postgresql.owner_dsn_file` | Adopted PostgreSQL only: owner-only files with the runtime and owner connection strings (`sslmode=verify-full` unless local) |
 | `postgresql.allow_insecure_local` | Adopted PostgreSQL only: allow an unverified Unix socket or loopback connection |
+| `postgresql.resource_profile` | Compose-managed PostgreSQL only: run the server with one of the declared resource profiles Sentry is qualified on (`capacity-4c8g-v1`, `capacity-4c8g-v2`; `internal/pgprofile`). Omitted, the image's own settings apply. Durability settings are never changed by a profile. An adopted database is sized by its operator; the field is refused there |
 
 ## `dependencies`
 
@@ -199,3 +200,26 @@ These values illustrate the format; they are not a qualified production sizing p
 The plan reports `group_retention_clock: sealed_after_durable_publication`. Windows start after immutable membership has durably published and sealing has been finalized; source occurrence and observation timestamps remain available separately. Late first arrivals join a current group; retries cannot refresh their original retention. Raw bytes, derived/ID lookup data, journal replay and group-summary history have separate windows. Exact holds and citations may retain their own protected copies. After an opaque ID leaves retained history, Sentry cannot claim that it once existed or when it expired.
 
 Deletion still requires a custodian to review and apply a target retention policy through the scope/plan/policy API described in [custody operations](custody-operations.md). Disabled policies stop new retirement; already-dispatched physical work can finish. Existing installations are never silently assigned a destructive policy. Back up catalog, keys and archive versions before changing the contract; older writers cannot open the newer catalog schema. The [E08 contract](epics/e08-group-retirement.md) and [implementation ledger](epics/e08-implementation-ledger.md) state the remaining qualification limits.
+
+## Incident protection horizon
+
+`incident_protection_seconds` (top level, optional, 60 s to 3650 days,
+requires `group_retention`) is how long each incident claim on cited
+evidence lasts (`docs/incident-protection-lifecycle.md`). Omitted, claims are
+kept until released otherwise. It must fit the protection budget in
+`group_retention`: protected records at least new protected records per
+second times the horizon. The release must advertise
+`incident_protection_horizon` or planning refuses it. The value is bound
+into the reviewed plan.
+
+## Reference configuration
+
+`reference_profile` (top level, optional) declares that the installation runs
+a supported reference configuration. The only one is `capacity-4c8g-r1`
+([supported configuration](supported-configuration.md)). Its settings are in
+[`deploy/reference/capacity-4c8g-r1.json`](../deploy/reference/capacity-4c8g-r1.json):
+copy them into the profile. The profile still states every value; with the
+declaration, validation refuses any value that differs from the reference
+(a value written at the platform default counts as that default), and the
+plan reports `reference_profile`. Without the declaration the same fields are
+the installation's own choice and nothing is compared.

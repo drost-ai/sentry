@@ -76,6 +76,11 @@ type phases struct {
 //	SENTRY_Q01_POST_READ   the bound in seconds on reading the journal
 //	                       back after the drain (default 300)
 type config struct {
+	// ReferenceProfile (SENTRY_Q01_REFERENCE_PROFILE) runs the supported
+	// reference configuration (internal/refprofile) in whatever mode the run
+	// is (fresh, aged, fault): its settings, from the same source a
+	// deployment of it uses, and nothing that differs from them.
+	ReferenceProfile  string `json:"reference_profile,omitempty"`
 	FaultProfile      string `json:"fault_profile,omitempty"`
 	CustodyRuntime    string `json:"custody_runtime,omitempty"`
 	OperatorProfile   string `json:"operator_profile,omitempty"`
@@ -183,6 +188,15 @@ func loadConfig() (config, error) {
 	if c.IndexedArchiveWork && c.ArchiveMode == "none" {
 		return c, fmt.Errorf("indexed archive work requires an archive")
 	}
+	if os.Getenv("SENTRY_Q01_REFERENCE_PROFILE") != "" {
+		// A reference run keeps an hour of evidence in every mode: its
+		// dataset guard has the aged bounds (applyReferenceProfile checks
+		// the rest of the configuration).
+		maxDataset = 64
+		if c.AgedProfile == "" {
+			c.DatasetGiB = 48
+		}
+	}
 	ints := []struct {
 		name     string
 		dst      *int
@@ -288,6 +302,9 @@ func loadConfig() (config, error) {
 		if c.DatasetGiB <= 8 || !c.GroupRetention || !c.Metadata || !c.StreamAccounting || c.ArchiveMode == "none" || !c.IndexedArchiveWork || os.Getenv("SENTRY_Q01_CASES") != expectedCase || c.Phases.Warmup < 3960*time.Second || c.Phases.Measure < 1800*time.Second || c.Load.SensorPerSecond != 765 || c.Load.HTTPPerSecond != 100 || c.Load.HTTPBytes != 4096 || c.Load.HTTPMode != modeExchange {
 			return c, fmt.Errorf("aged profile requires dataset cap >8GiB, full reference load, grouped/archive/metadata/streaming accounting, its exact named case, >=3960s real warmup and >=1800s measurement")
 		}
+	}
+	if err := c.applyReferenceProfile(os.Getenv("SENTRY_Q01_REFERENCE_PROFILE")); err != nil {
+		return c, err
 	}
 	c.Phases.Profile = min(c.Phases.Profile, c.Phases.Measure)
 	c.FaultProfile = os.Getenv("SENTRY_Q01_FAULT_PROFILE")

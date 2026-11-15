@@ -34,6 +34,7 @@ import (
 	"github.com/drost-ai/sentry/internal/gateway"
 	"github.com/drost-ai/sentry/internal/pgtest"
 	"github.com/drost-ai/sentry/internal/platform"
+	"github.com/drost-ai/sentry/internal/refprofile"
 	"github.com/drost-ai/sentry/internal/retention"
 	"github.com/drost-ai/sentry/internal/store"
 	"github.com/drost-ai/sentry/internal/testenv"
@@ -348,18 +349,21 @@ func newBench(t *testing.T, out string, cfg config) *bench {
 		t.Fatal(err)
 	}
 	if cfg.GroupRetention {
-		opts.GroupRetention = &store.GroupRetention{ArchiveMaxRecords: archiveBound, BucketSeconds: cfg.GroupBucketSeconds, RawSeconds: cfg.RetentionSeconds, DerivedSeconds: cfg.RetentionSeconds, JournalSeconds: 600, HistorySeconds: 180, Slots: cfg.GroupSlots, MaxRecords: 100000, MaxSources: 32, MaxProtectedRecords: 2048, MaxProtectedBytes: 128 << 20}
-		if cfg.CustodyRuntime == platform.SealedCustodyV1 {
-			opts.GroupRetention.CustodyMode = store.SealedGroupCustodyV1
-			opts.GroupRetention.ArchiveClass = "routine"
-		}
+		opts.GroupRetention = runGroupRetention(cfg, archiveBound)
 	}
 	if cfg.Metadata {
-		metadata := retention.MetadataConfig{Journal: store.JournalLimits{RetainSeconds: 600, HardCapBytes: 1 << 30, ControlReserveBytes: 8 << 20, ConsumerLagDegradedSeconds: 2, GapAlertSeconds: 86400}}
-		metadata.Outcomes.LookupSeconds = 60
-		metadata.Outcomes.ReceiptRetainSeconds = 180
-		metadata.Tombstones.LookupSeconds = 60
+		metadata := retention.MetadataConfig(refprofile.Metadata())
 		opts.Metadata = &metadata
+	}
+	if cfg.ReferenceProfile != "" {
+		if err := referenceSwitchesUnset(); err != nil {
+			t.Fatal(err)
+		}
+		ref, tune := refprofile.Reference(), opts.ArchiveTune
+		opts.ArchiveTune = func(a *platform.ArchiveConfig) {
+			tune(a)
+			a.SegmentMaxAgeSeconds, a.OverdueAfterSeconds, a.EvictLocalAfterSeconds = ref.Archive.SegmentMaxAgeSeconds, ref.Archive.OverdueAfterSeconds, ref.Archive.EvictLocalAfterSeconds
+		}
 	}
 	if benchmarkWriterLanes != "" {
 		n, err := strconv.Atoi(benchmarkWriterLanes)
@@ -1595,6 +1599,9 @@ func (b *bench) run(cs caseSpec) {
 	}
 	if benchmarkGroupedHTTP != "1" && groupedNow.Grouped != 0 {
 		t.Errorf("HTTP records were grouped without the layout being requested: %+v", groupedHTTP)
+	}
+	if b.cfg.ReferenceProfile != "" {
+		res["reference_profile"] = map[string]any{"name": b.cfg.ReferenceProfile, "settings": refprofile.Reference(), "postgresql_profile": os.Getenv("SENTRY_PGTEST_RESOURCE_PROFILE")}
 	}
 	if d := b.env.Platform.Detector; d != nil {
 		refused, last := d.ProtectionRefusals()

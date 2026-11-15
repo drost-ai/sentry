@@ -123,6 +123,9 @@ func (p *Profile) customerPlan() (*CustomerPlan, error) {
 	if p.GroupRetention != nil && !p.releaseReads(platformFeatureGroupRetention) {
 		return nil, errors.New("the selected release does not support group retention settings")
 	}
+	if p.IncidentProtectionSeconds != 0 && !p.releaseReads(platformFeatureIncidentProtect) {
+		return nil, errors.New("the selected release does not support the incident protection horizon setting")
+	}
 	if p.Metadata != nil && !p.releaseReads(platformFeatureMetadata) {
 		return nil, errors.New("the selected release does not support metadata history settings")
 	}

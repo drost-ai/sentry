@@ -102,7 +102,7 @@ func TestDocumentationLinksResolve(t *testing.T) {
 // publicDocPaths) and LICENSING.md. Their links must resolve inside the
 // bundle, except references to source trees, which only a repository
 // clone has and which an installation never needs.
-var bundledDocPaths = []string{"docs", "api", "schemas", "examples/customer-apps", "deploy/sensor", "deploy/dependencies/collector-tetragon-v1.7.1.json", "clients/python"}
+var bundledDocPaths = []string{"docs", "api", "schemas", "examples/customer-apps", "deploy/sensor", "deploy/reference", "deploy/dependencies/collector-tetragon-v1.7.1.json", "clients/python"}
 
 func TestBundledDocumentationIsSelfContained(t *testing.T) {
 	root := repoRoot(t)
