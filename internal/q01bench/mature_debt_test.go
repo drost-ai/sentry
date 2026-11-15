@@ -184,7 +184,7 @@ func assessHTTPGroupReserve(httpIncoming uint64, done retirementWindow) (map[str
 
 func warmWriterSampleLimit(c config) int {
 	limit := 7201
-	if c.AgedProfile != "" && c.OperatorProfile != "" {
+	if earlyOperatorCohort(c) && c.OperatorProfile != "" {
 		limit += 120
 		if c.AgedProfile == "one-hour-reserve-v1" {
 			limit += int(matureSeedDurationSeconds(c))
