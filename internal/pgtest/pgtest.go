@@ -366,7 +366,7 @@ func (s *Server) Crash(t testing.TB) (killed, accepting time.Time) {
 	// A new postmaster refuses to start while an old process is still
 	// attached to the old shared memory.
 	for _, pid := range pids {
-		for syscall.Kill(pid, 0) == nil {
+		for !processGone(pid) {
 			select {
 			case <-ctx.Done():
 				t.Fatalf("server process %d did not exit", pid)
@@ -378,6 +378,31 @@ func (s *Server) Crash(t testing.TB) (killed, accepting time.Time) {
 	// which a large checkpoint interval makes long.
 	s.startAgain(t, 10*time.Minute)
 	return killed, time.Now()
+}
+
+// processGone reports whether a killed server process no longer holds
+// anything. A zombie has released its memory, the shared segment included,
+// but still answers kill(pid, 0): when the postmaster dies its children are
+// reparented to PID 1, which in a container may be this very process (a Go
+// test binary does not reap them). An orphan of ours is reaped here; a
+// zombie that is someone else's counts as gone.
+func processGone(pid int) bool {
+	if syscall.Kill(pid, 0) != nil {
+		return true
+	}
+	var status syscall.WaitStatus
+	if reaped, err := syscall.Wait4(pid, &status, syscall.WNOHANG, nil); err == nil && reaped == pid {
+		return true
+	}
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return false // no /proc (macOS): its own init reaps orphans
+	}
+	// The state follows the parenthesised command name: "pid (comm) S ...".
+	if i := bytes.LastIndexByte(stat, ')'); i >= 0 && i+2 < len(stat) {
+		return stat[i+2] == 'Z'
+	}
+	return false
 }
 
 // startAgain starts the stopped server on its directory and port and waits,

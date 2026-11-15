@@ -105,7 +105,7 @@ func replayAfterCrash(t *testing.T, profile string) {
 	// A new postmaster refuses to start while any old process is still
 	// attached to the old shared memory: wait until every one has exited.
 	for _, pid := range pids {
-		for syscall.Kill(pid, 0) == nil {
+		for !processGone(pid) {
 			select {
 			case <-ctx.Done():
 				t.Fatalf("server process %d did not exit", pid)
