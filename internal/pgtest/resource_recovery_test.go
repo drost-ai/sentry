@@ -76,6 +76,16 @@ func replayAfterCrash(t *testing.T, profile string) {
 	}
 	<-done
 	conn.Close(ctx)
+	// The postmaster has exited, but its backends may still be alive for a
+	// moment, attached to the old shared memory; a new postmaster refuses to
+	// start beside them. Wait until the whole process group is gone.
+	for syscall.Kill(-live.Process.Pid, 0) == nil {
+		select {
+		case <-ctx.Done():
+			t.Fatal("the killed server's processes did not exit")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 	log, err := os.OpenFile(filepath.Join(filepath.Dir(s.Dir), "recovery-test.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
 		t.Fatal(err)
@@ -102,7 +112,11 @@ func replayAfterCrash(t *testing.T, profile string) {
 		case <-ctx.Done():
 			t.Fatal("recovery timed out", err)
 		case <-done:
-			t.Fatal("recovery server exited", err)
+			tail, _ := os.ReadFile(filepath.Join(filepath.Dir(s.Dir), "recovery-test.log"))
+			if len(tail) > 4000 {
+				tail = tail[len(tail)-4000:]
+			}
+			t.Fatalf("recovery server exited: %v\n%s", err, tail)
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
