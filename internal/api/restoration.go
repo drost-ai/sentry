@@ -123,6 +123,9 @@ func (s *Server) registerRestorations() {
 	s.Handle("listRestorations", func(c *Call) (any, error) {
 		out := contract.EmergencyRestorationList{Restorations: []contract.EmergencyRestoration{}}
 		err := s.opts.Store.View(func(tx *store.Tx) error {
+			// A read is run again on a fresh snapshot if a group slot it had
+			// not read yet was retired under it (Store.View): start over.
+			out.Restorations = out.Restorations[:0]
 			return tx.ForEachReverse(bucketRestorations, c.Param("target")+"\x00", func(_ string, raw []byte) error {
 				var r contract.EmergencyRestoration
 				if err := json.Unmarshal(raw, &r); err != nil {

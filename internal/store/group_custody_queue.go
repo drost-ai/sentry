@@ -25,6 +25,9 @@ func (s *Store) NativeCustodyQueueGroupsAfter(ctx context.Context, sealing bool,
 	}
 	var groups []EvidenceGroup
 	err := s.custodyView(ctx, func(tx *Tx) error {
+		// A read is run again on a fresh snapshot if a group slot it had
+		// not read yet was retired under it (Store.View): start over.
+		groups = groups[:0]
 		var ids []string
 		err := tx.ForEach(bucket, "", after, func(id string, value []byte) error {
 			if err := ctx.Err(); err != nil {

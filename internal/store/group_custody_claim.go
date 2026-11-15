@@ -300,6 +300,9 @@ func (s *Store) PrepareCustodyClaim(ctx context.Context, group, segment string, 
 	}
 	p := &PreparedCustodyClaim{segment: segment}
 	err := s.custodyView(ctx, func(t *Tx) error {
+		// A read is run again on a fresh snapshot if a group slot it had
+		// not read yet was retired under it (Store.View): start over.
+		*p = PreparedCustodyClaim{segment: segment}
 		h, err := t.GroupCustodySeal(group)
 		if err != nil {
 			return err

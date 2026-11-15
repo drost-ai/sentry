@@ -2125,12 +2125,7 @@ func (b *bench) expiredRequests(offers []offer, w window) (map[string]bool, erro
 	for len(ids) > 0 {
 		chunk := ids[:min(1000, len(ids))]
 		ids = ids[len(chunk):]
-		// A slot retired after this transaction's snapshot began and before
-		// the transaction first reads from it refuses the read (it is never
-		// taken for an empty slot). The chunk only sets map entries, so it
-		// is simply read again in a new transaction. With grouped HTTP the
-		// tombstone slots are first read part-way through a chunk.
-		err := b.viewAgain(func(tx *store.Tx) error {
+		err := b.env.Store().View(func(tx *store.Tx) error {
 			for _, id := range chunk {
 				tomb, err := tx.RecordTombstone(id)
 				if err != nil {
@@ -2683,17 +2678,4 @@ func (b *bench) protectionBudget() map[string]any {
 		out["error"] = err.Error()
 	}
 	return out
-}
-
-// viewAgain runs a read whose effects are idempotent, again in a new
-// transaction if a group slot it had not yet read was retired under its
-// snapshot (store.IsReadSnapshotExpired), a bounded number of times.
-func (b *bench) viewAgain(fn func(*store.Tx) error) error {
-	var err error
-	for attempt := 0; attempt < 8; attempt++ {
-		if err = b.env.Store().View(fn); !store.IsReadSnapshotExpired(err) {
-			return err
-		}
-	}
-	return err
 }

@@ -88,8 +88,11 @@ func TestStoreNativeLateSnapshotRefusalIsStickyNotAbsence(t *testing.T) {
 	s := scopedStore(t)
 	entered, proceed := make(chan catalog.GroupState, 1), make(chan struct{})
 	done := make(chan error, 1)
+	attempts := 0
+	var refusal error
 	go func() {
 		done <- s.View(func(tx *Tx) error {
+			attempts++
 			g, err := tx.nativeGroups()
 			if err != nil {
 				return err
@@ -98,11 +101,20 @@ func TestStoreNativeLateSnapshotRefusalIsStickyNotAbsence(t *testing.T) {
 			if err != nil {
 				return err
 			}
+			if attempts > 1 {
+				// Started over on a fresh snapshot: it sees the slot retired
+				// and, rightly, nothing in it.
+				if !state.Retired && state.ID != "" || tx.GetRaw("sensor_index", "key") != nil {
+					t.Error("the fresh snapshot still read the retired slot")
+				}
+				return nil
+			}
 			entered <- state // snapshot is established, contents not pinned yet
 			<-proceed
 			if value := tx.GetRaw("sensor_index", "key"); value != nil {
 				t.Error("refused late read returned native data")
 			}
+			refusal = tx.err
 			return nil // the error must win over a caller interpreting nil as absent
 		})
 	}()
@@ -117,8 +129,10 @@ func TestStoreNativeLateSnapshotRefusalIsStickyNotAbsence(t *testing.T) {
 	close(proceed)
 	got := <-done
 	finish(false) // no physical attempt was made by this test
-	if !errors.Is(got, errNativeSnapshotExpired) {
-		t.Fatal("late snapshot was reported as absence", got)
+	// The refusal is sticky (fn returning nil did not hide it), and View
+	// answered from a fresh snapshot instead of from the refused one.
+	if !errors.Is(refusal, errNativeSnapshotExpired) || got != nil || attempts != 2 {
+		t.Fatal("late snapshot: refusal", refusal, "result", got, "attempts", attempts)
 	}
 	if err := s.PhysicalGroupDrop(t.Context(), state.ID, func(*Tx) error { return nil }); err != nil {
 		t.Fatal(err)
@@ -170,5 +184,75 @@ func TestStoreNativeBackupKeepsGlobalCollectionPin(t *testing.T) {
 	s.nativeReaders.mu.Unlock()
 	if n != 0 {
 		t.Fatal("completed backup retained global native pin", n)
+	}
+}
+
+// A read refused a slot that a collector closed after the read's snapshot
+// began is started over on a fresh snapshot, and its result comes from that
+// one complete run.
+func TestReadIsStartedOverWhenASlotIsClosedUnderItsSnapshot(t *testing.T) {
+	s := scopedStore(t)
+	var state catalog.GroupState
+	if err := s.db.View(context.Background(), func(raw catalog.Tx) error {
+		var err error
+		state, _, err = raw.(catalog.GroupTx).GroupState("reader_scope")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resource := nativeResource{state.ID, state.Slot, state.Generation}
+	attempts := 0
+	var values []string
+	before := s.ReadRestarts()
+	err := s.View(func(tx *Tx) error {
+		values = values[:0]
+		attempts++
+		if attempts == 1 {
+			// This snapshot has begun and has not touched the slot. A
+			// collector closes it now; it finds no reader pinning it.
+			finish, err := s.nativeReaders.collect(context.Background(), resource)
+			if err != nil {
+				return err
+			}
+			// No physical effect happened: the slot reopens once this
+			// attempt is over.
+			defer finish(false)
+		}
+		values = append(values, string(tx.GetRaw("sensor_index", "key")))
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 2 || len(values) != 1 || values[0] != "actual snapshot bytes" || s.ReadRestarts()-before != 1 {
+		t.Fatalf("attempts %d, values %q, restarts %d", attempts, values, s.ReadRestarts()-before)
+	}
+}
+
+// A read refused every time returns the refusal after a bounded number of
+// attempts, recognisable by IsReadSnapshotExpired.
+func TestReadRefusedEveryTimeReturnsTheRefusal(t *testing.T) {
+	s := scopedStore(t)
+	var state catalog.GroupState
+	if err := s.db.View(context.Background(), func(raw catalog.Tx) error {
+		var err error
+		state, _, err = raw.(catalog.GroupTx).GroupState("reader_scope")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	finish, err := s.nativeReaders.collect(context.Background(), nativeResource{state.ID, state.Slot, state.Generation})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer finish(false)
+	attempts := 0
+	err = s.View(func(tx *Tx) error {
+		attempts++
+		tx.GetRaw("sensor_index", "key")
+		return nil
+	})
+	if !IsReadSnapshotExpired(err) || attempts != maxReadAttempts {
+		t.Fatalf("after %d attempts: %v", attempts, err)
 	}
 }

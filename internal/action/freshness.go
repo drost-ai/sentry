@@ -216,6 +216,9 @@ func (s *Service) watchRelease(tx *store.Tx, rec *actionRecord) error {
 // verification work whose queue entry was lost.
 func (s *Service) Due() (verify, release []string, err error) {
 	err = s.store.View(func(tx *store.Tx) error {
+		// A read is run again on a fresh snapshot if a group slot it had
+		// not read yet was retired under it (Store.View): start over.
+		verify, release = verify[:0], release[:0]
 		now := s.now()
 		if err := tx.ForEach(bucketActive, "", "", func(k string, _ []byte) error {
 			rec, err := getAction(tx, k[strings.IndexByte(k, 0)+1:])

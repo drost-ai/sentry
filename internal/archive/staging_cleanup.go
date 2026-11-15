@@ -222,6 +222,9 @@ func (a *Archiver) drainSegmentWork(ctx context.Context, lease work.Lease) (clea
 		}
 		var items, terminal, pending []work.Item
 		if err := a.st.View(func(tx *store.Tx) error {
+			// A read is run again on a fresh snapshot if a group slot it had
+			// not read yet was retired under it (Store.View): start over.
+			terminal, pending = terminal[:0], pending[:0]
 			var err error
 			items, err = work.Due(tx, QueueSegments, a.st.Now(), terminalStagingBatch)
 			if err != nil {

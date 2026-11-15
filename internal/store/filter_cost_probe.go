@@ -50,6 +50,9 @@ func (s *Store) InstallConservativeFilterPressureForTest(ctx context.Context, gr
 		}
 		var actual uint64
 		if err := s.View(func(tx *Tx) error {
+			// A read is run again on a fresh snapshot if a group slot it had
+			// not read yet was retired under it (Store.View): start over.
+			actual = 0
 			m, ok := tx.btx.(catalog.GroupMembershipTx)
 			if !ok {
 				return ErrIntegrity

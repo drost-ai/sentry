@@ -660,6 +660,9 @@ func (s *Store) QuerySensorObservations(q SensorScan) (out []contract.SensorObse
 	}
 	out = []contract.SensorObservation{}
 	err = s.View(func(tx *Tx) error {
+		// A read is run again on a fresh snapshot if a group slot it had
+		// not read yet was retired under it (Store.View): start over.
+		out, next, scanned = out[:0], "", 0
 		visit := func(k string, v []byte) error {
 			if q.Since != nil && k < prefix+TimeKey(*q.Since) {
 				return nil

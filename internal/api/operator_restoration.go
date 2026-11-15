@@ -136,7 +136,11 @@ func (s *Server) registerOperatorRestorations() {
 			return nil, contract.Errorf(contract.ErrInvalidRequest, "log_id must be 64 lowercase hex digits")
 		}
 		var out contract.FrontDoorReconciliation
+		requestedLogID := logID
 		err = s.opts.Store.View(func(tx *store.Tx) error {
+			// A read is run again on a fresh snapshot if a group slot it had
+			// not read yet was retired under it (Store.View): start over.
+			logID, out = requestedLogID, contract.FrontDoorReconciliation{}
 			if logID == "" {
 				// The most recently imported log of this key.
 				var latest time.Time
@@ -169,6 +173,9 @@ func (s *Server) registerOperatorRestorations() {
 	s.Handle("listOperatorRestorations", func(c *Call) (any, error) {
 		out := contract.OperatorRestorationList{Restorations: []contract.OperatorRestoration{}}
 		err := s.opts.Store.View(func(tx *store.Tx) error {
+			// A read is run again on a fresh snapshot if a group slot it had
+			// not read yet was retired under it (Store.View): start over.
+			out.Restorations = out.Restorations[:0]
 			all, err := listOperatorRestorations(tx, c.Param("target"))
 			if len(all) > 100 {
 				all = all[:100]

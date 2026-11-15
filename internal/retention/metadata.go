@@ -324,6 +324,9 @@ func (m *Metadata) Step() (MetadataStats, error) {
 }
 func (m *Metadata) Stats() (out MetadataStats, err error) {
 	err = m.st.View(func(tx *store.Tx) error {
+		// A read is run again on a fresh snapshot if a group slot it had
+		// not read yet was retired under it (Store.View): start over.
+		out = MetadataStats{}
 		if _, err := tx.Get(metadataState, "stats", &out); err != nil {
 			return err
 		}

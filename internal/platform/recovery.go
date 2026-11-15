@@ -74,6 +74,9 @@ func keyIDOf(cfg *Config) (string, error) {
 func validator(st *store.Store) ([]string, int, error) {
 	var problems []string
 	err := st.View(func(tx *store.Tx) error {
+		// A read is run again on a fresh snapshot if a group slot it had
+		// not read yet was retired under it (Store.View): start over.
+		problems = problems[:0]
 		for _, f := range []func(*store.Tx, int) ([]store.Problem, error){
 			func(tx *store.Tx, n int) ([]store.Problem, error) { return tx.ValidateIndexes(n) },
 			action.ValidateIndexes, archive.ValidateIndexes, retention.ValidateMetadata,

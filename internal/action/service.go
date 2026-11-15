@@ -1144,6 +1144,9 @@ func inScope(tx *store.Tx, p contract.Principal, target string, now time.Time) b
 func (s *Service) Events(p contract.Principal, id string) ([]contract.ActionEvent, error) {
 	out := []contract.ActionEvent{}
 	err := s.store.View(func(tx *store.Tx) error {
+		// A read is run again on a fresh snapshot if a group slot it had
+		// not read yet was retired under it (Store.View): start over.
+		out = out[:0]
 		rec, err := getAction(tx, id)
 		if err != nil {
 			return err
@@ -1167,6 +1170,9 @@ func (s *Service) Events(p contract.Principal, id string) ([]contract.ActionEven
 func (s *Service) List(p contract.Principal, target, state string, limit int) ([]contract.Action, error) {
 	out := []contract.Action{}
 	err := s.store.View(func(tx *store.Tx) error {
+		// A read is run again on a fresh snapshot if a group slot it had
+		// not read yet was retired under it (Store.View): start over.
+		out = out[:0]
 		if !inScope(tx, p, target, s.now()) {
 			return contract.Errorf(contract.ErrTargetOutOfScope, "target is outside the caller's grants")
 		}

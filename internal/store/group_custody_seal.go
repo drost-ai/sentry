@@ -140,6 +140,9 @@ func (s *Store) custodyView(ctx context.Context, fn func(*Tx) error) error {
 func (s *Store) prepareGroupCustodySealContext(ctx context.Context, id string) (*preparedGroupCustodySeal, error) {
 	p := &preparedGroupCustodySeal{}
 	err := s.custodyView(ctx, func(t *Tx) error {
+		// A read is run again on a fresh snapshot if a group slot it had
+		// not read yet was retired under it (Store.View): start over.
+		*p = preparedGroupCustodySeal{}
 		g, err := t.EvidenceGroup(id)
 		if err != nil {
 			return err

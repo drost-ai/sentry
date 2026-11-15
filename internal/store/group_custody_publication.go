@@ -103,6 +103,9 @@ func (s *Store) PrepareCustodyPublication(ctx context.Context, proof CustodyObje
 	}
 	p := &PreparedCustodyPublication{proof: proof}
 	err := s.custodyView(ctx, func(t *Tx) error {
+		// A read is run again on a fresh snapshot if a group slot it had
+		// not read yet was retired under it (Store.View): start over.
+		*p = PreparedCustodyPublication{proof: proof}
 		p.history = t.ArchivePlacementHistory()
 		seenCells := map[CustodyClaimReference]bool{}
 		seenMembers := map[string]bool{}

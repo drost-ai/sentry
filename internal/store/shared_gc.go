@@ -84,6 +84,9 @@ func (s *Store) CollectSharedFile(ctx context.Context, id string, authorize func
 	var inspected []segment.Entry
 	var missing bool
 	err = s.View(func(tx *Tx) error {
+		// A read is run again on a fresh snapshot if a group slot it had
+		// not read yet was retired under it (Store.View): start over.
+		before, members, inspected, missing = sharedFileRow{}, members[:0], nil, false
 		found, e := tx.Get(bucketSharedFiles, id, &before)
 		if e != nil {
 			return e

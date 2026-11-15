@@ -282,6 +282,9 @@ func (s *Server) queryFeatures(c *Call) (any, error) {
 	}
 	page := contract.FeaturePage{Features: []contract.RequestFeatures{}}
 	err := s.view(c, func(tx *store.Tx, scope auth.Scope) error {
+		// A read is run again on a fresh snapshot if a group slot it had
+		// not read yet was retired under it (Store.View): start over.
+		page.Features = page.Features[:0]
 		if err := scope.RequireTarget(q.Target); err != nil {
 			return err
 		}

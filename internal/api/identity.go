@@ -244,6 +244,9 @@ func (s *Server) registerAdmin() {
 		}
 		page := contract.AuditPage{Entries: []contract.AuditEntry{}, Next: after}
 		err := s.opts.Store.View(func(tx *store.Tx) error {
+			// A read is run again on a fresh snapshot if a group slot it had
+			// not read yet was retired under it (Store.View): start over.
+			page.Entries, page.Next = page.Entries[:0], after
 			return tx.ForEach("audit", "", store.SeqKey(after), func(_ string, raw []byte) error {
 				var e contract.AuditEntry
 				if err := jsonUnmarshal(raw, &e); err != nil {

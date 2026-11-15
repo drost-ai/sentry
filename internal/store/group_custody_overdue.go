@@ -51,6 +51,9 @@ func (s *Store) overdueMAC(p *PreparedCustodyOverdue) string {
 func (s *Store) PrepareCustodyOverdue(ctx context.Context, group string, index int) (*PreparedCustodyOverdue, error) {
 	p := &PreparedCustodyOverdue{}
 	err := s.custodyView(ctx, func(t *Tx) error {
+		// A read is run again on a fresh snapshot if a group slot it had
+		// not read yet was retired under it (Store.View): start over.
+		*p = PreparedCustodyOverdue{}
 		h, err := t.GroupCustodySeal(group)
 		if err != nil {
 			return err
@@ -279,6 +282,9 @@ func (s *Store) DueNativeOverdue(ctx context.Context, limit int) ([]NativeOverdu
 	}
 	var out []NativeOverdueWork
 	err := s.custodyView(ctx, func(tx *Tx) error {
+		// A read is run again on a fresh snapshot if a group slot it had
+		// not read yet was retired under it (Store.View): start over.
+		out = out[:0]
 		return tx.ForEach(nativeCustodyOverdueQueue, "", "", func(_ string, raw []byte) error {
 			var w NativeOverdueWork
 			if json.Unmarshal(raw, &w) != nil || w.Group == "" || w.NextCell < 0 || w.Due.IsZero() {

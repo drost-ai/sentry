@@ -217,8 +217,11 @@ func TestPostgresNativeCollectionFencesRealUnknownCommitAndRetries(t *testing.T)
 			s.db = wrapped // before the old reader starts; owned backend factory remains installed
 			entered, proceed := make(chan catalog.GroupState, 1), make(chan struct{})
 			done := make(chan error, 1)
+			attempts := 0
+			var refusal error
 			go func() {
 				done <- s.View(func(tx *Tx) error {
+					attempts++
 					g, err := tx.nativeGroups()
 					if err != nil {
 						return err
@@ -227,11 +230,20 @@ func TestPostgresNativeCollectionFencesRealUnknownCommitAndRetries(t *testing.T)
 					if err != nil {
 						return err
 					}
+					if attempts > 1 {
+						// Started over on a fresh snapshot, which sees the
+						// group retired: nothing may be read from it.
+						if tx.GetRaw("sensor_index", "a") != nil {
+							t.Error("the fresh snapshot read the fenced slot")
+						}
+						return nil
+					}
 					entered <- state
 					<-proceed
 					if tx.GetRaw("sensor_index", "a") != nil {
 						t.Error("ambiguous physical effect returned native data")
 					}
+					refusal = tx.err
 					return nil
 				})
 			}()
@@ -260,8 +272,10 @@ func TestPostgresNativeCollectionFencesRealUnknownCommitAndRetries(t *testing.T)
 				t.Error("wrong independent physical outcome", remaining, rollback)
 			}
 			close(proceed)
-			if err := <-done; !errors.Is(err, errNativeSnapshotExpired) {
-				t.Error("old snapshot escaped unknown-outcome fence", err)
+			// The old snapshot is refused (sticky, whatever fn returns), and
+			// View answers from a fresh snapshot instead.
+			if err := <-done; err != nil || !errors.Is(refusal, errNativeSnapshotExpired) || attempts != 2 {
+				t.Error("old snapshot escaped unknown-outcome fence", refusal, err, attempts)
 			}
 			if err := s.PhysicalGroupDrop(t.Context(), "drop_a", func(tx *Tx) error { return tx.PutRaw("meta", "physical-progress", []byte("recovered")) }); err != nil {
 				t.Fatal("cleanup retry failed", err)

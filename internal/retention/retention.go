@@ -733,6 +733,9 @@ func (s *Service) Apply(p contract.Principal, target string, req contract.ApplyR
 func (s *Service) Policy(p contract.Principal, target string) (contract.RetentionPolicy, error) {
 	var out contract.RetentionPolicy
 	err := s.st.View(func(tx *store.Tx) error {
+		// A read is run again on a fresh snapshot if a group slot it had
+		// not read yet was retired under it (Store.View): start over.
+		out = contract.RetentionPolicy{}
 		if err := s.require(tx, p, target, contract.CapRetentionAdminister); err != nil {
 			return err
 		}
@@ -1742,6 +1745,9 @@ func (s *Service) dispatchPlanned(ctx context.Context, lease work.Lease, target,
 	var pending []Intent
 	batch := s.batchSize()
 	if err := s.st.View(func(tx *store.Tx) error {
+		// A read is run again on a fresh snapshot if a group slot it had
+		// not read yet was retired under it (Store.View): start over.
+		pending = pending[:0]
 		var ids []string
 		if err := tx.ForEach(bucketActive, target+"\x00"+phase+"\x00", "", func(k string, _ []byte) error {
 			ids = append(ids, k[strings.LastIndexByte(k, 0)+1:])

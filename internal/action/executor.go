@@ -360,6 +360,9 @@ func lastTransitionAt(tx *store.Tx, rec *actionRecord, state string) time.Time {
 func (s *Service) Executors() []ExecutorStatus {
 	var out []ExecutorStatus
 	s.store.View(func(tx *store.Tx) error {
+		// A read is run again on a fresh snapshot if a group slot it had
+		// not read yet was retired under it (Store.View): start over.
+		out = out[:0]
 		return tx.ForEach(bucketExecutors, "", "", func(_ string, raw []byte) error {
 			var st ExecutorStatus
 			if jsonUnmarshal(raw, &st) == nil {

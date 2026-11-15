@@ -107,6 +107,9 @@ func (s *Server) listCustody(c *Call) (any, error) {
 	}
 	page := contract.CustodyPage{Records: []contract.CustodyStatus{}}
 	err := s.view(c, func(tx *store.Tx, scope auth.Scope) error {
+		// A read is run again on a fresh snapshot if a group slot it had
+		// not read yet was retired under it (Store.View): start over.
+		page.Records = page.Records[:0]
 		if err := scope.RequireTarget(target); err != nil {
 			return err
 		}

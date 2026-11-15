@@ -57,7 +57,11 @@ func (m *Metadata) History(p contract.Principal, q contract.MetadataHistoryQuery
 	out = contract.MetadataHistory{Format: contract.FormatMetadataHistory, Target: q.Target, Producer: q.Producer, Epoch: q.Epoch, Sequence: q.Sequence, RestoreIncarnation: m.st.Incarnation(), Receipts: []contract.DeletionReceipt{}}
 	id := contract.EvidenceIdentity{Installation: m.st.Installation(), Target: q.Target, Producer: q.Producer, Epoch: q.Epoch, Sequence: q.Sequence}
 	cur := historyCursor{Principal: p.PrincipalID, Incarnation: m.st.Incarnation(), Target: q.Target, Producer: q.Producer, Epoch: q.Epoch, Sequence: q.Sequence}
+	startCursor, startOut := cur, out
 	err = m.st.View(func(tx *store.Tx) error {
+		// A read is run again on a fresh snapshot if a group slot it had
+		// not read yet was retired under it (Store.View): start over.
+		cur, out = startCursor, startOut
 		scope, err := auth.LoadScope(tx, p, m.st.Now())
 		if err != nil {
 			return err

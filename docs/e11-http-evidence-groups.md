@@ -772,25 +772,51 @@ defect of the grouped layout.
    in `cf26e7b`: the attempt is settled when the record is finished.
 
 After both changes all five differential tests passed 40 of 40 in each
-pairing. The first failure's evidence remains in
+pairing.
+
+A third, separate failure: `TestProbeHeaderIsReservedAndFailedProbesNeverReachTheApplication`
+failed once in a full run ("probe-body-expired-true: body received 0
+forwarded 0") and passed 20, 30 and then 160 times in a row under parallel
+load. The test required a refused probe's whole body to have been received.
+Sentry answers a refused request at once and then drains its body within
+bounds, and a client that already has the answer may stop sending (Go's
+HTTP/2 client resets the stream), so the body is received whole or cut
+short depending on timing. The probable cause is that timing; it was not
+reproduced, so that is a judgement, not a finding. The test now checks the
+guarantee instead of the timing: nothing of the body is forwarded, and the
+record says truthfully whether it was received whole (complete, bounded
+drain) or cut short (incomplete, with its termination). If it recurs, the
+failure message names the termination. The first failure's evidence remains in
 `docs/qualification/e11-runs/recovery-http-groups-20261114/attempt-1-one-differential-failure/`.
 
-### Open: a read that meets a slot retired under its snapshot
+### Resolved: a read that meets a slot retired under its snapshot
 
 Under the sealed runtime a read transaction is refused a group slot that
 was retired after its snapshot began and before it first read from it
 ("native group snapshot expired"). The refusal is deliberate: it stops a
-reader taking a collected slot for an empty one. A public read that meets
-it answers an internal error today. For a single-record read the window is
-milliseconds; a transaction that reads many records and first touches a
-slot late is exposed for longer, and the grouped layout adds such slots
-(the tombstone slot is read only for exchanges whose record is gone). The
-benchmark's post-window scan hit it once (the corrected grouped aged run
-ended there before writing its summary) and now repeats a refused chunk.
-The product has no equivalent yet: a retry inside the API layer, or a
-documented retryable answer, has to be designed with the audit side
-effects of the read routes in mind. Not specific to grouped HTTP; open for
-the release.
+reader taking a collected slot for an empty one. A public read that met it
+answered an internal error, and the corrected grouped aged run's harness
+ended on it. Not specific to grouped HTTP.
+
+`Store.View` now starts such a read over on a fresh snapshot, which sees the
+slot retired (at most `maxReadAttempts`, 8, times; then the refusal is
+returned, recognisable with `store.IsReadSnapshotExpired`). A backup
+snapshot, whose callback copies outside its transaction, is never started
+over; it holds the global pin that keeps every slot in place. Starting over
+requires what `Store.Update` already required because PostgreSQL retries
+writes: a callback must not carry anything over from an earlier run. Every
+store transaction callback in the repository was reviewed for this and
+about forty were changed to start from a clean state, including two that
+would have gone wrong rather than merely duplicated output (a sealed
+custody batch that refused a group it had already seen, and blob staging
+that kept a per-blob error from the refused run).
+`TestTransactionCallbacksStartOverCleanly` (internal/architecture) now
+fails the build for accumulation into an outer variable without a reset in
+a store transaction callback; it reads syntax only and is a guard, not a
+proof. Tests: `TestReadIsStartedOverWhenASlotIsClosedUnderItsSnapshot` and
+`TestReadRefusedEveryTimeReturnsTheRefusal` (both catalogs). Audit is
+unaffected: a raw access writes its audit entry in its own write
+transaction before the read, and the read itself has no effects to repeat.
 
 ## Gates
 

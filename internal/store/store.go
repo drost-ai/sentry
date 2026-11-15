@@ -219,6 +219,8 @@ type Store struct {
 	producerRecords, groupedEligibleRecords, groupedHTTPRecords, groupedHTTPFullRecords atomic.Uint64
 	// groupSearches counts lookups that had to search the live groups.
 	groupSearches atomic.Uint64
+	// readRestarts counts reads started over (View).
+	readRestarts atomic.Uint64
 	// httpGroups: this catalog is durably marked as one that may hold HTTP
 	// evidence groups (set at the first open with admission on, never
 	// cleared). Fixed for the life of the Store.
@@ -618,6 +620,10 @@ func (s *Store) recover() error {
 	}
 	known := map[string]bool{}
 	err = s.View(func(tx *Tx) error {
+		// A read is run again on a fresh snapshot if a group slot it had
+		// not read yet was retired under it (Store.View): start over.
+		clear(known)
+		s.recovery.PendingStaged, s.recovery.Records = 0, 0
 		// A file whose row says its local copy was evicted or expired is a
 		// removal postponed past its transaction (CollectOrphans).
 		if err := tx.ForEach(bucketBlobs, "", "", func(k string, raw []byte) error {
@@ -1026,7 +1032,14 @@ func (s *Store) BackendWrites() uint64 { return s.backendWrites.Load() }
 func (s *Store) WriterTime() time.Duration { return time.Duration(s.writerNanos.Load()) }
 
 // View runs fn in a read-only transaction. The nesting rule of Update
-// applies.
+// applies, and so does its rule for fn: fn may run more than once, each time
+// on a fresh Tx, so it must have no effects outside its transaction and must
+// assign (not accumulate into) any result variables it shares with its
+// caller. A read is run again when a native group slot it had not read yet
+// was retired after its snapshot began (IsReadSnapshotExpired): the snapshot
+// still lists the slot, but its rows may already be gone, so the read is
+// refused rather than answered from it. The next snapshot sees the slot
+// retired. After maxReadAttempts refusals in a row the refusal is returned.
 func (s *Store) View(fn func(*Tx) error) error {
 	done, err := s.operation()
 	if err != nil {
@@ -1039,14 +1052,49 @@ func (s *Store) View(fn func(*Tx) error) error {
 
 func (s *Store) view(fn func(*Tx) error) error { return s.viewContext(context.Background(), fn) }
 
+// maxReadAttempts bounds how many times one read is started over after its
+// snapshot was refused a slot retired under it. Each refusal needs a slot
+// retirement to fall inside the read; several in a row mean something else
+// is wrong, and the refusal is reported.
+const maxReadAttempts = 8
+
 func (s *Store) viewContext(ctx context.Context, fn func(*Tx) error) error {
 	release, err := s.payloads.shared(ctx, false)
 	if err != nil {
 		return err
 	}
 	defer release()
-	return s.viewSnapshot(ctx, fn)
+	for attempt := 1; ; attempt++ {
+		err := s.viewSnapshot(ctx, fn)
+		if !IsReadSnapshotExpired(err) || attempt == maxReadAttempts || ctx.Err() != nil {
+			return err
+		}
+		s.readRestarts.Add(1)
+	}
 }
+
+// viewOnce is View without starting over: for a reader whose fn has effects
+// outside its transaction (a backup copying into its destination). Such a
+// reader must hold the global native snapshot pin, which keeps every slot
+// from being collected while it runs.
+func (s *Store) viewOnce(fn func(*Tx) error) error {
+	done, err := s.operation()
+	if err != nil {
+		return err
+	}
+	defer done()
+	defer s.enterTx()()
+	release, err := s.payloads.shared(context.Background(), false)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return s.viewSnapshot(context.Background(), fn)
+}
+
+// ReadRestarts is how many reads were started over on a fresh snapshot
+// because a slot they had not read yet was retired under them.
+func (s *Store) ReadRestarts() uint64 { return s.readRestarts.Load() }
 
 // viewSnapshot requires the caller to hold the payload reader scope. Keeping
 // its acquisition separate lets an archive reader retain that scope after its

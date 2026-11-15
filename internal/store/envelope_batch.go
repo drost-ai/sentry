@@ -19,6 +19,9 @@ func (s *Store) RecordEnvelopeBatchPlaced(ids []string, hints ArchivePlacements)
 	}
 	out := map[string]EnvelopeResult{}
 	err := s.View(func(tx *Tx) error {
+		// A read is run again on a fresh snapshot if a group slot it had
+		// not read yet was retired under it (Store.View): start over.
+		clear(out)
 		tx.PrefetchArchivePlacements(ids, hints)
 		tx.Prefetch(bucketRecords, ids)
 		tx.Prefetch(bucketEnvelopes, ids)

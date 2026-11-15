@@ -51,7 +51,9 @@ func (s *Store) Snapshot(ctx context.Context, fn func(tx *Tx, raw catalog.Tx, bu
 	defer leaveSnapshot()
 	release := s.leases.snapshot()
 	defer release()
-	return s.View(func(tx *Tx) error {
+	// fn copies into a destination outside the transaction, so it is never
+	// started over; the global pin above keeps every slot in place.
+	return s.viewOnce(func(tx *Tx) error {
 		buckets, err := catalog.ListBuckets(tx.btx)
 		if err != nil {
 			return err
@@ -303,6 +305,9 @@ func ViewBackend(b catalog.Backend, fn func(*Tx) error) error {
 func (s *Store) EachLocalRecord(fn func(evidenceID string) error) error {
 	var ids []string
 	if err := s.View(func(tx *Tx) error {
+		// A read is run again on a fresh snapshot if a group slot it had
+		// not read yet was retired under it (Store.View): start over.
+		ids = ids[:0]
 		return tx.ForEach(bucketRecords, "", "", func(k string, raw []byte) error {
 			var e recordEntry
 			if err := tx.decodeRecordEntry(k, raw, &e); err != nil {

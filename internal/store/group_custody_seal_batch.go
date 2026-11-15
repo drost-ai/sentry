@@ -13,6 +13,10 @@ func (s *Store) SealGroupsCustody(ctx context.Context, ids []string) error {
 	seen := map[string]bool{}
 	var pending []string
 	if err := s.custodyView(ctx, func(tx *Tx) error {
+		// A read is run again on a fresh snapshot if a group slot it had
+		// not read yet was retired under it (Store.View): start over.
+		clear(seen)
+		pending = pending[:0]
 		for _, id := range ids {
 			if seen[id] {
 				return ErrIntegrity

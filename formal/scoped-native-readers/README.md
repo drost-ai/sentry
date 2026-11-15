@@ -15,6 +15,14 @@ or the backup barrier yields distinct counterexamples. Reachable progress
 examples include unrelated readers entering during collection and unrelated
 pins not prolonging it. Reachability is not a fairness or deadline proof.
 
+Consumers (2026-11-14): `Store.View` starts a read that was refused a slot
+retired under its snapshot over on a fresh snapshot, at most eight times,
+instead of returning the refusal; a backup snapshot is never started over
+and holds the global pin. The protocol and this model are unchanged: the
+refusal is still what keeps a reader from taking a collected slot for an
+empty one. See `docs/e11-http-evidence-groups.md`, "Resolved: a read that
+meets a slot retired under its snapshot".
+
 The Go primitive pins exact resource bindings. A collector closes its resource
 before waiting without the writer; existing holders can finish, and a late first
 pin expires explicitly. Completed generation fences remain after collection.

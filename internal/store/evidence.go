@@ -162,6 +162,9 @@ func (s *Store) RegisterEpoch(b ProducerBinding, epoch string) (contract.Produce
 func (s *Store) ProducerState(b ProducerBinding) (contract.ProducerState, error) {
 	state := contract.ProducerState{SettlementFormats: []string{contract.FormatProducerSettlement, contract.FormatProducerSettlementV2}, Producer: b.Producer, Target: b.Target, Epochs: []contract.ProducerEpoch{}, RestoreIncarnation: s.Incarnation()}
 	err := s.View(func(tx *Tx) error {
+		// A read is run again on a fresh snapshot if a group slot it had
+		// not read yet was retired under it (Store.View): start over.
+		state.Epochs = state.Epochs[:0]
 		return tx.ForEach(bucketEpochs, b.key()+"\x00", "", func(_ string, raw []byte) error {
 			var e epochEntry
 			if err := json.Unmarshal(raw, &e); err != nil {
@@ -1056,6 +1059,9 @@ func (b *BodyReader) Close() error {
 func (s *Store) catalogBody(blobID string) ([]byte, error) {
 	var sealed []byte
 	err := s.View(func(tx *Tx) error {
+		// A read is run again on a fresh snapshot if a group slot it had
+		// not read yet was retired under it (Store.View): start over.
+		sealed = nil
 		raw, err := tx.bodyCipher(blobID)
 		if err != nil {
 			return err
@@ -1129,6 +1135,9 @@ func (s *Store) openBodyPlaced(evidenceID, part string, rec *contract.ProducerRe
 	var held []byte
 	heldRead := false
 	if err := s.View(func(tx *Tx) error {
+		// A read is run again on a fresh snapshot if a group slot it had
+		// not read yet was retired under it (Store.View): start over.
+		entry, blobID, held, heldRead = recordEntry{}, "", nil, false
 		tx.PrefetchArchivePlacements([]string{evidenceID}, hints)
 		if _, err := tx.readRecordEntry(evidenceID, &entry); err != nil {
 			return err
@@ -1302,6 +1311,9 @@ func (s *Store) QueryObservations(q ObservationScan) (out []contract.Observation
 	}
 	out = []contract.Observation{}
 	err = s.View(func(tx *Tx) error {
+		// A read is run again on a fresh snapshot if a group slot it had
+		// not read yet was retired under it (Store.View): start over.
+		out, next, scanned = out[:0], "", 0
 		visit := func(k string, _ []byte) error {
 			if q.Since != nil && k < prefix+TimeKey(*q.Since) {
 				return nil
@@ -1426,6 +1438,9 @@ func (s *Store) BodyPrefix(evidenceID, part string, max int) (out []byte, err er
 func (s *Store) AllProducerEpochs() ([]contract.ProducerEpoch, error) {
 	var out []contract.ProducerEpoch
 	err := s.View(func(tx *Tx) error {
+		// A read is run again on a fresh snapshot if a group slot it had
+		// not read yet was retired under it (Store.View): start over.
+		out = out[:0]
 		return tx.ForEach(bucketEpochs, "", "", func(_ string, raw []byte) error {
 			var e epochEntry
 			if err := json.Unmarshal(raw, &e); err != nil {

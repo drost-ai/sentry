@@ -368,6 +368,9 @@ func Principal(tx *store.Tx, id string) (contract.Principal, bool, error) {
 func (a *Service) ListPrincipals() ([]contract.Principal, error) {
 	out := []contract.Principal{}
 	err := a.s.View(func(tx *store.Tx) error {
+		// A read is run again on a fresh snapshot if a group slot it had
+		// not read yet was retired under it (Store.View): start over.
+		out = out[:0]
 		return tx.ForEach(bucketPrincipals, "", "", func(_ string, raw []byte) error {
 			var rec principalRecord
 			if err := json.Unmarshal(raw, &rec); err != nil {
@@ -544,6 +547,9 @@ func GrantsFor(tx *store.Tx, principal string) ([]contract.Grant, error) {
 func (a *Service) AllGrants() ([]contract.Grant, error) {
 	out := []contract.Grant{}
 	err := a.s.View(func(tx *store.Tx) error {
+		// A read is run again on a fresh snapshot if a group slot it had
+		// not read yet was retired under it (Store.View): start over.
+		out = out[:0]
 		return tx.ForEach(bucketGrants, "", "", func(_ string, raw []byte) error {
 			var g contract.Grant
 			if err := json.Unmarshal(raw, &g); err != nil {

@@ -13,6 +13,9 @@ func (s *Store) HasEvidenceGroupsToSeal(ctx context.Context) (found bool, err er
 		return false, nil
 	}
 	err = s.custodyView(ctx, func(tx *Tx) error {
+		// A read is run again on a fresh snapshot if a group slot it had
+		// not read yet was retired under it (Store.View): start over.
+		found = false
 		if err := tx.ForEach(evidenceGroupSealing, "", "", func(string, []byte) error { found = true; return ErrStop }); err != nil {
 			return err
 		}

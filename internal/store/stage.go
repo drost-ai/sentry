@@ -131,7 +131,16 @@ func (s *Store) StageBlobs(b ProducerBinding, blobs []InlineBlob) ([]StageResult
 		}
 		staged, recs = append(staged, stagedKey(checks[i].evidenceID, in.Part)), append(recs, checks[i].evidenceID)
 	}
+	initialErrs := make([]error, len(checks))
+	for i := range checks {
+		initialErrs[i] = checks[i].err
+	}
 	if err := s.View(func(tx *Tx) error {
+		// A read is run again on a fresh snapshot if a group slot it had
+		// not read yet was retired under it (Store.View): start over.
+		for i := range checks {
+			checks[i].receipt, checks[i].done, checks[i].err = contract.BlobReceipt{}, false, initialErrs[i]
+		}
 		tx.Prefetch(bucketEpochs, epochs)
 		tx.Prefetch(bucketStaged, staged)
 		tx.Prefetch(bucketRecords, recs)

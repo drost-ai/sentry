@@ -22,6 +22,9 @@ func (s *Service) GroupHealth() *contract.ComponentHealth {
 	oldest := time.Duration(0)
 	physicalOverdue := false
 	err := s.st.View(func(tx *store.Tx) error {
+		// A read is run again on a fresh snapshot if a group slot it had
+		// not read yet was retired under it (Store.View): start over.
+		sampled, overdue, custody, consumer, paused, physical, oldest, physicalOverdue = 0, 0, 0, 0, 0, 0, 0, false
 		var err error
 		allocated, retired, capacity, err = tx.GroupStorageUsage()
 		if err != nil {

@@ -311,6 +311,9 @@ func (t *Tx) verifySettlement(b ProducerBinding, req contract.ProducerSettlement
 func (s *Store) SettledAbsent(b ProducerBinding, epoch string) ([]contract.AbsentInterval, error) {
 	var out []contract.AbsentInterval
 	err := s.View(func(tx *Tx) error {
+		// A read is run again on a fresh snapshot if a group slot it had
+		// not read yet was retired under it (Store.View): start over.
+		out = out[:0]
 		return tx.ForEach(bucketSettledAbsent, epochKey(b, epoch)+"\x00", "", func(_ string, raw []byte) error {
 			var r absentRecord
 			if err := json.Unmarshal(raw, &r); err != nil {
