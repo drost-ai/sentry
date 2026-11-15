@@ -19,6 +19,9 @@ type GroupException struct {
 	Group         string          `json:"group"`
 	Owners        map[string]bool `json:"owners"` // true requires raw, false derived only
 	ReservedBytes int64           `json:"reserved_bytes"`
+	// GrownBytes is how much of ReservedBytes was added after admission
+	// because the protected copy outgrew its first reservation.
+	GrownBytes int64 `json:"grown_bytes,omitempty"`
 }
 
 // ReasonProtectionCapacity classifies a refused new protection claim. The
@@ -37,6 +40,10 @@ type GroupProtectionStatus struct {
 	MaxRecords    int   `json:"max_records"`
 	ReservedBytes int64 `json:"reserved_bytes"`
 	MaxBytes      int64 `json:"max_bytes"`
+	// GrownBytes is reserved beyond what protection admitted, because
+	// protected copies outgrew their reservations; ReservedBytes includes it
+	// and may then exceed MaxBytes.
+	GrownBytes int64 `json:"grown_bytes,omitempty"`
 }
 
 // GroupProtectionUsage reads the budget; ok is false without group retention.
@@ -49,12 +56,112 @@ func (t *Tx) GroupProtectionUsage() (GroupProtectionStatus, bool, error) {
 	if _, err := t.Get(groupProtectedUsage, "current", &used); err != nil {
 		return GroupProtectionStatus{}, false, err
 	}
-	return GroupProtectionStatus{Records: used.Records, MaxRecords: c.MaxProtectedRecords, ReservedBytes: used.Bytes, MaxBytes: c.MaxProtectedBytes}, true, nil
+	return GroupProtectionStatus{Records: used.Records, MaxRecords: c.MaxProtectedRecords, ReservedBytes: used.Bytes, MaxBytes: c.MaxProtectedBytes, GrownBytes: used.GrownBytes}, true, nil
 }
 
 type groupProtectionUsage struct {
 	Records int   `json:"records"`
 	Bytes   int64 `json:"reserved_bytes"`
+	// GrownBytes is the part of Bytes taken after admission because a
+	// protected copy outgrew its reservation (growProtection). It is
+	// returned with the reservations it belongs to.
+	GrownBytes int64 `json:"grown_bytes,omitempty"`
+}
+
+// protectionHeadroom is reserved beyond a protected record's rows when it is
+// first protected, so ordinary custody growth does not charge the budget on
+// every revision.
+const protectionHeadroom = 64 << 10
+
+// protectedFootprint is what a protected record keeps in the catalog: its
+// record, envelope, projection and custody rows and its index keys (for a
+// grouped exchange, also its HTTP rows).
+func (t *Tx) protectedFootprint(id string, row *recordEntry, g *EvidenceGroup) int64 {
+	size := int64(len(t.GetRaw(bucketRecords, id)) + len(t.GetRaw(bucketEnvelopes, id)) + len(t.GetRaw(bucketSensorObs, id)) + len(t.GetRaw("custody", id)))
+	for _, k := range row.GroupIndexKeys {
+		size += int64(len(k))
+	}
+	if g != nil && g.Kind == GroupKindHTTP && row.Group != "" {
+		size += t.httpExceptionBytes(row)
+	}
+	return size
+}
+
+// ChargeProtectedGrowth keeps the protection budget truthful when a
+// protected record's rows grow after it was protected: its custody history
+// gains a revision on every archive requeue, overdue, loss or recovery, none
+// of which can be refused. A record whose rows outgrow its reservation has
+// the difference charged to the budget at once, even past the budget's
+// limit (the guarantee was admitted and is not revoked; new protection is
+// refused while the budget is over). The archive calls it after writing a
+// custody row. Only a record that was in an evidence group can hold group
+// protection; any other costs one cached record read.
+func (t *Tx) ChargeProtectedGrowth(id string) error {
+	if t.s.groupRetention == nil {
+		return nil
+	}
+	var row recordEntry
+	found, err := t.readRecordEntry(id, &row)
+	if err != nil || !found {
+		return err
+	}
+	group := row.Group
+	if group == "" {
+		group = row.OriginGroup
+	}
+	if group == "" {
+		return nil
+	}
+	// The group's descriptor (cached for the transaction) counts its
+	// protected records: a group with none needs no lookup per record, so a
+	// batch of custody writes costs one descriptor read, not one per record.
+	g, err := t.EvidenceGroup(group)
+	if err != nil {
+		return err
+	}
+	if g != nil && g.Exceptions == 0 {
+		return nil
+	}
+	if t.GetRaw(groupProtectedByID, id) == nil {
+		return t.err
+	}
+	var x GroupException
+	found, err = t.Get(groupExceptions, group+"\x00"+id, &x)
+	if err != nil || !found {
+		return err
+	}
+	return t.growProtection(x, t.protectedFootprint(id, &row, g))
+}
+
+// growProtection raises x's reservation to size if the copy outgrew it,
+// charging the difference to the budget even beyond its limit (new
+// protection is refused while the budget is over it).
+func (t *Tx) growProtection(x GroupException, size int64) error {
+	if size <= x.ReservedBytes {
+		return nil
+	}
+	key := x.Group + "\x00" + x.EvidenceID
+	var current GroupException
+	found, err := t.Get(groupExceptions, key, &current)
+	if err != nil {
+		return err
+	}
+	if !found || current.EvidenceID != x.EvidenceID || current.ReservedBytes != x.ReservedBytes {
+		return ErrIntegrity
+	}
+	var used groupProtectionUsage
+	if _, err := t.Get(groupProtectedUsage, "current", &used); err != nil {
+		return err
+	}
+	delta := size - current.ReservedBytes
+	used.Bytes += delta
+	used.GrownBytes += delta
+	current.ReservedBytes = size
+	current.GrownBytes += delta
+	if err := t.Put(groupProtectedUsage, "current", used); err != nil {
+		return err
+	}
+	return t.Put(groupExceptions, key, current)
 }
 
 // ProtectGroupEvidence races with retirement on the current descriptor. A
@@ -121,15 +228,10 @@ func (t *Tx) ProtectGroupEvidence(id, kind, owner string, raw bool) error {
 			return nil
 		}
 	} else {
-		// Reserve stable payload/index bytes plus bounded metadata headroom. Copy
-		// publication also checks its actual bytes against this reservation.
-		size := int64(len(t.GetRaw(bucketRecords, id)) + len(t.GetRaw(bucketEnvelopes, id)) + len(t.GetRaw(bucketSensorObs, id)) + len(t.GetRaw("custody", id)) + (64 << 10))
-		for _, k := range row.GroupIndexKeys {
-			size += int64(len(k))
-		}
-		if g != nil && g.Kind == GroupKindHTTP && row.Group != "" {
-			size += t.httpExceptionBytes(&row)
-		}
+		// Reserve the evidence's current rows plus metadata headroom. If its
+		// rows later outgrow the reservation (custody history keeps growing),
+		// the difference is charged when it happens (ChargeProtectedGrowth).
+		size := t.protectedFootprint(id, &row, g) + protectionHeadroom
 		var used groupProtectionUsage
 		if _, err := t.Get(groupProtectedUsage, "current", &used); err != nil {
 			return err
@@ -203,6 +305,10 @@ func (t *Tx) ReleaseGroupEvidence(id, kind, owner string) error {
 	}
 	used.Records--
 	used.Bytes -= x.ReservedBytes
+	if used.GrownBytes < x.GrownBytes {
+		return ErrIntegrity
+	}
+	used.GrownBytes -= x.GrownBytes
 	if err := t.Put(groupProtectedUsage, "current", used); err != nil {
 		return err
 	}

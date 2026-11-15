@@ -211,17 +211,38 @@ First run under the profile with a complete result: the ordinary run
 1,207 protected records at the start of the measured window and 1,176 at
 the end, so claims were being released as fast as they were made. One run.
 
-### Open: the byte bound
+### The byte bound (closed 2026-11-14)
 
-A protected record reserves its current row sizes plus 64 KiB when it is
-admitted, and its copy out of a retiring group is refused if it exceeds the
-reservation. The custody row can gain a revision on every requeue, overdue or
-recovery transition and has no proven maximum length. Until it has one,
-`records x reservation` is not a proven worst-case storage bound, and a copy
-that outgrows its reservation would hold its group. Candidate resolutions: a
-bounded hot custody row with the complete authenticated history kept beside
-it, or reserving incrementally as history grows. History is not truncated and
-an admitted guarantee is not revoked.
+A protected record reserves its current rows plus 64 KiB of headroom when it
+is first protected. Its custody history can keep growing afterwards: every
+archive requeue, overdue, loss or recovery adds a revision, none of them can
+be refused, and history is never truncated. Before this change that growth
+was not counted: under the sealed runtime a materialized protected record's
+custody row grew outside the budget, and in a runtime that keeps custody
+rows in groups a copy that outgrew its reservation was refused and held its
+whole group back for good.
+
+Now the growth is charged as it happens. After the archive writes a custody
+row it calls `Tx.ChargeProtectedGrowth`: if the record holds group
+protection and its rows (record, envelope, projection, custody, index keys)
+exceed its reservation, the reservation and the budget's reserved bytes are
+raised by the difference, recorded separately as `grown_bytes`. The copy out
+of a retiring group does the same instead of refusing. The guarantee that
+was admitted is never revoked, so the budget's reserved bytes may exceed its
+limit by the grown bytes; while they do, new protection is refused, and the
+status reports both numbers. Release returns every byte, grown ones
+included.
+
+What this establishes: every byte protection pins is counted, from
+admission to release, and no group is held back by a protected record's
+history. What it does not: a fixed worst case independent of how often the
+archive fails. The reserved bytes are bounded by the configured limit plus
+the custody growth of already-protected records, and that growth needs an
+archive fault or delay per revision (about 200 to 400 bytes each), beyond
+the first 64 KiB per record. A fixed bound would need either a cap on
+automatic re-archiving of one record or truncated history; neither is
+adopted. Test: `TestProtectedRecordWhoseHistoryOutgrowsItsReservationStaysCounted`
+(internal/archive, both catalogs; it fails without the charge).
 
 ## Tests required before enablement
 

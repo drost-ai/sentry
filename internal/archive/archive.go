@@ -282,7 +282,12 @@ func putCustody(tx *store.Tx, c *Custody) error {
 			return err
 		}
 	}
-	return tx.Put(bucketCustody, c.EvidenceID, c)
+	if err := tx.Put(bucketCustody, c.EvidenceID, c); err != nil {
+		return err
+	}
+	// A protected record's custody history can outgrow what its protection
+	// reserved; the budget is charged for the difference as it happens.
+	return tx.ChargeProtectedGrowth(c.EvidenceID)
 }
 
 // IndexPending builds the pending index once for custody rows written
@@ -1656,6 +1661,9 @@ func (a *Archiver) manifest(seg *Segment, opened *segment.Segment) ([]byte, erro
 		byRecord[e.EvidenceID] = append(byRecord[e.EvidenceID], e)
 	}
 	err := a.st.View(func(tx *store.Tx) error {
+		// A read is run again on a fresh snapshot if a group slot it had
+		// not read yet was retired under it (Store.View): start over.
+		m.Records = m.Records[:0]
 		// Use only the same validated positive placements as build/publication.
 		// Eviction, restart or a changed history keeps exhaustive fallback.
 		tx.PrefetchArchivePlacements(seg.Entries, a.placements.get(seg.ID))

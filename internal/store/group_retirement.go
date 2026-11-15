@@ -82,9 +82,6 @@ func (t *Tx) copyGroupException(g *EvidenceGroup, x GroupException) error {
 	bytes := len(envelope)
 	put := func(bucket, key string, v []byte) error {
 		bytes += len(key) + len(v)
-		if int64(bytes) > x.ReservedBytes {
-			return errors.New("protected evidence exceeded reserved bytes; group remains retained")
-		}
 		if v == nil {
 			return nil
 		}
@@ -125,6 +122,15 @@ func (t *Tx) copyGroupException(g *EvidenceGroup, x GroupException) error {
 		if err := hook(t, x.EvidenceID); err != nil {
 			return err
 		}
+	}
+	// The copy is never refused for size. Its reservation was taken when the
+	// evidence was first protected, and its custody history can have grown
+	// since. A copy larger than its reservation takes the difference from
+	// the budget now, even past its limit: the guarantee was admitted and is
+	// not revoked, the group is not held back, and every byte stays counted
+	// until the last owner releases it (ChargeProtectedGrowth).
+	if err := t.growProtection(x, int64(bytes)); err != nil {
+		return err
 	}
 	return t.err
 }
