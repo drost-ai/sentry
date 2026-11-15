@@ -489,7 +489,10 @@ func applyProfile(p *Profile, reviewed *Plan, out io.Writer) (*Plan, error) {
 		if err != nil {
 			return nil, err
 		}
-		resume := p.Mode == ModeNative && u != nil && u.PlanDigest == reviewed.Digest && u.ProfileDigest == p.Digest() && reviewed.ProfileDigest == p.Digest() && bytes.Equal(renderJSON(reviewed.Binaries), renderJSON(plan.Binaries)) && bytes.Equal(renderJSON(reviewed.Artifacts), renderJSON(plan.Artifacts))
+		// Only an unfinished catalog upgrade can be resumed under its own
+		// reviewed plan. Once it completed, that plan is as stale as any
+		// other and is refused as drift.
+		resume := p.Mode == ModeNative && u != nil && u.Phase != "complete" && u.PlanDigest == reviewed.Digest && u.ProfileDigest == p.Digest() && reviewed.ProfileDigest == p.Digest() && bytes.Equal(renderJSON(reviewed.Binaries), renderJSON(plan.Binaries)) && bytes.Equal(renderJSON(reviewed.Artifacts), renderJSON(plan.Artifacts))
 		if !resume {
 			return nil, ErrPlanDrift
 		}
