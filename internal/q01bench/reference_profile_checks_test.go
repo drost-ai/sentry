@@ -11,7 +11,7 @@ import (
 
 func referenceTestEnvironment(t *testing.T) {
 	t.Helper()
-	for _, key := range []string{"SENTRY_Q01_AGED_PROFILE", "SENTRY_Q01_FAULT_PROFILE", "SENTRY_Q01_CGROUP_DIAG", "SENTRY_Q01_DATASET_GIB", "SENTRY_Q01_ACCOUNT_POLL_MS", "SENTRY_Q01_SHARED_PAYLOADS", "SENTRY_Q01_TIMELINE_SECONDS", "SENTRY_Q01_HTTP_MODE", "SENTRY_Q01_HTTP_BYTES", "SENTRY_Q01_HTTP_RPS", "SENTRY_Q01_SENSOR_RPS", "SENTRY_Q01_WARMUP", "SENTRY_Q01_SECONDS"} {
+	for _, key := range []string{"SENTRY_Q01_CASES", "SENTRY_Q01_AGED_PROFILE", "SENTRY_Q01_FAULT_PROFILE", "SENTRY_Q01_CGROUP_DIAG", "SENTRY_Q01_DATASET_GIB", "SENTRY_Q01_ACCOUNT_POLL_MS", "SENTRY_Q01_SHARED_PAYLOADS", "SENTRY_Q01_TIMELINE_SECONDS", "SENTRY_Q01_HTTP_MODE", "SENTRY_Q01_HTTP_BYTES", "SENTRY_Q01_HTTP_RPS", "SENTRY_Q01_SENSOR_RPS", "SENTRY_Q01_WARMUP", "SENTRY_Q01_SECONDS"} {
 		t.Setenv(key, "")
 	}
 	for key, value := range map[string]string{"SENTRY_Q01_REFERENCE_PROFILE": refprofile.Name, "SENTRY_Q01_CUSTODY_RUNTIME": "sealed-v1", "SENTRY_Q01_GROUP_RETENTION": "1", "SENTRY_Q01_METADATA": "1",
@@ -66,6 +66,27 @@ func TestAgedReserveProfileRanTheReferenceRetention(t *testing.T) {
 	}
 	if got := *runGroupRetention(cfg, 0); got != refprofile.GroupRetention() {
 		t.Fatalf("aged retention %+v", got)
+	}
+}
+
+// The standalone burst runs the reference configuration with the burst as
+// its only load; a partial background load is still refused.
+func TestReferenceBurstRunsWithoutBackgroundLoad(t *testing.T) {
+	referenceTestEnvironment(t)
+	t.Setenv("SENTRY_Q01_CASES", "burst")
+	t.Setenv("SENTRY_Q01_SENSOR_RPS", "0")
+	t.Setenv("SENTRY_Q01_HTTP_RPS", "0")
+	if _, err := loadConfig(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SENTRY_Q01_SENSOR_RPS", "")
+	if _, err := loadConfig(); err == nil {
+		t.Fatal("burst beside a partial background load accepted")
+	}
+	t.Setenv("SENTRY_Q01_CASES", "mixed")
+	t.Setenv("SENTRY_Q01_SENSOR_RPS", "0")
+	if _, err := loadConfig(); err == nil {
+		t.Fatal("a mixed run without the reference load accepted")
 	}
 }
 

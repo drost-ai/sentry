@@ -52,7 +52,10 @@ func (c *config) applyReferenceProfile(name string) error {
 	need(!c.SharedPayloads, "SENTRY_Q01_SHARED_PAYLOADS unset")
 	need(int64(c.IncidentProtectionSeconds) == ref.IncidentProtectionSeconds, fmt.Sprintf("SENTRY_Q01_INCIDENT_PROTECTION_SECONDS=%d", ref.IncidentProtectionSeconds))
 	need(os.Getenv("SENTRY_PGTEST_RESOURCE_PROFILE") == ref.PostgreSQLProfile, "SENTRY_PGTEST_RESOURCE_PROFILE="+ref.PostgreSQLProfile)
-	need(c.Load == load{SensorPerSecond: refprofile.SensorRecordsPerSecond, HTTPPerSecond: refprofile.HTTPExchangesPerSecond, HTTPBytes: refprofile.HTTPBodyBytes, HTTPMode: modeExchange}, "the reference load")
+	reference := load{SensorPerSecond: refprofile.SensorRecordsPerSecond, HTTPPerSecond: refprofile.HTTPExchangesPerSecond, HTTPBytes: refprofile.HTTPBodyBytes, HTTPMode: modeExchange}
+	// The standalone burst is its own load: no background load beside it.
+	burst := os.Getenv("SENTRY_Q01_CASES") == "burst" && c.Load == load{HTTPBytes: refprofile.HTTPBodyBytes, HTTPMode: modeExchange}
+	need(c.Load == reference || burst, "the reference load (or, for the standalone burst case, none beside it)")
 	if len(errs) > 0 {
 		return fmt.Errorf("reference profile %s requires: %w", name, errors.Join(errs...))
 	}
