@@ -144,8 +144,21 @@ func TestProbeHeaderIsReservedAndFailedProbesNeverReachTheApplication(t *testing
 			if pc.reason != "" && (h.Response.SentryReason != pc.reason || h.Response.Origin != contract.OriginSentry || h.Probe != nil) {
 				t.Fatalf("%s: reason %q origin %q probe %+v", marker, h.Response.SentryReason, h.Response.Origin, h.Probe)
 			}
-			if pc.body != nil && (h.Request.Body.Received != int64(len(pc.body)) || h.Request.Body.Forwarded != 0) {
-				t.Fatalf("%s: body received %d forwarded %d", marker, h.Request.Body.Received, h.Request.Body.Forwarded)
+			if pc.body != nil {
+				// Sentry answers a refused request at once and then drains
+				// its body within bounds. A client that has the answer may
+				// stop sending (Go's HTTP/2 client resets the stream), so the
+				// body arrives whole or cut short, depending on timing. Either
+				// way none of it is forwarded, and the record says which.
+				b := h.Request.Body
+				whole := b.Received == int64(len(pc.body)) && b.Complete && b.Termination == contract.TermEarlyBlockDrain
+				cut := b.Received < int64(len(pc.body)) && !b.Complete && b.Termination != contract.TermEOF && b.Termination != contract.TermEarlyBlockDrain
+				if cut {
+					t.Logf("%s: refused body cut short: received %d of %d, termination %q", marker, b.Received, len(pc.body), b.Termination)
+				}
+				if b.Forwarded != 0 || !whole && !cut {
+					t.Fatalf("%s: body received %d forwarded %d complete %v termination %q", marker, b.Received, b.Forwarded, b.Complete, b.Termination)
+				}
 			}
 		}
 	}
