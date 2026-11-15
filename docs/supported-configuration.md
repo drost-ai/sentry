@@ -30,6 +30,9 @@ group retention).
 
 ## The configuration
 
+**Build.** Go toolchain go1.27.4 (the candidate's runs from `b56c050` on are
+built with it; earlier runs used go1.27.3, affected by GO-2026-6859).
+
 **Tier.** One host with 4 vCPU and 8 GiB of memory runs the platform, the
 gateway and PostgreSQL 17. Disk sizing is not yet stated (G-10). A larger
 tier (8 vCPU / 16 GiB) is authorised but is not this configuration; it would
