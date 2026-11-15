@@ -17,6 +17,10 @@ anything was actually run on, and at what level. `drostctl discover` and
 - **Customer-qualified** needs independently operated installations
   accepted by the lead review. The exact Linux/amd64 tuple below now has
   it; see the [final acceptance record](qualification/e04-runs/cp17-final/README.md).
+- **Capacity** is not part of this matrix. The one configuration with a
+  stated load envelope is [`capacity-4c8g-r1`](supported-configuration.md),
+  whose qualification is in progress (release gate G-11); no host tuple
+  here implies a capacity claim.
 
 <!-- BEGIN GENERATED: internal/preview/support.json -->
 
