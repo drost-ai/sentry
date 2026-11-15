@@ -1,0 +1,127 @@
+# Observation-only sizing (release gate G-10): design
+
+Status, 2026-11-15: **design; not implemented.** This note turns the owner's
+requirement (release gate G-10, recorded 2026-11-13) into a buildable design
+and its acceptance tests. Nothing here is product behaviour yet.
+
+## Purpose
+
+Before an installation captures evidence and grants agents authority,
+Sentry observes the customer's real workload without retaining it, and
+states which supported configuration (today only `capacity-4c8g-r1`,
+[supported configuration](supported-configuration.md)) can carry it, or
+that none can. Production activation requires that statement. Sizing
+supplements and never replaces the product's own fresh, aged, fault and
+recovery qualification.
+
+## The sizing state
+
+An installation starts in `observing`. Its gateway forwards traffic exactly
+as in production (same listeners, TLS, routes, capture-failure posture
+`availability_preferred`), but captures nothing: no request or response
+body, header, URL, query, cookie, token, client address or per-request
+record is written anywhere. Sensors run with their outboxes disabled and
+report only counts. The platform accepts only aggregate reports and keeps
+no evidence catalog content.
+
+The state is explicit in the profile (`activation: observing`), the reviewed
+plan and every health answer, and is never presented as evidence
+protection. Leaving it is an operator command (`drostctl activate`) that
+reads a sizing report, re-plans with the chosen configuration and refuses
+unless the conditions below hold.
+
+## What is measured
+
+All quantities are aggregates over fixed dimensions with bounded
+cardinality: target, the profile's route identifiers (never paths), method
+class, protocol (HTTP/1.1, HTTP/2, upgraded), and sensor source and kind.
+
+| Quantity | Form |
+| --- | --- |
+| HTTP exchanges per second | per-second counts kept as a rolling day of one-minute maxima and sums; daily peak second, peak minute, p99 second |
+| Request and response body bytes | log-2 histograms (64 buckets) per dimension; totals |
+| Concurrency | open exchanges and connections, per-second maxima |
+| Streaming and large bodies | counts of exchanges over the capture bound and of streamed bodies |
+| Sensor events and log bytes | per-second counts and byte sums per source and kind, as above |
+| Population | targets, nodes, producers, sensor sources seen per day |
+| Coverage | per-minute presence of every expected source; observer restarts, gaps, dropped samples |
+| Observer cost | the gateway's and sensors' own CPU, memory and added latency (p50/p99 of forward time with and without the observer) |
+
+The observer keeps these in bounded memory and persists one aggregate
+record per minute per dimension tuple; the dimension tuples are capped
+(for example 32 targets x 64 routes x 3 protocols) and an overflow is
+counted, never expanded.
+
+## Nothing else is persisted: the no-content rule and its tests
+
+Every Sentry-controlled place that can hold bytes is covered: gateway spool,
+sensor outboxes, platform catalog and journal, archive, logs at every level,
+crash diagnostics (panics, goroutine dumps), support bundles, metrics
+endpoints and the sizing report itself.
+
+Acceptance test (canary sweep): drive traffic whose bodies, headers, URL
+paths, query values, cookies, bearer tokens and client identifiers each
+carry distinct random canaries, and sensor events carrying canaries in
+their payloads; force a crash of each component mid-run and take a support
+bundle; then scan every byte under every state, log and bundle directory
+(and the archive) for every canary, in raw, base64, URL- and
+JSON-escaped forms. One hit fails. The test also proves the scan finds a
+canary planted on purpose in each location (no blind spots).
+
+## The report
+
+A versioned report (`drost.sentry.sizing-report.v1`) states:
+
+- the observation period, its complete representative days and its gaps;
+- the measured envelope: sustained and peak HTTP exchange rate, body size
+  distribution, sensor record rate, concurrency, population;
+- the observer's own cost;
+- the verdict per supported configuration: **fits** (every measured peak
+  inside the qualified envelope with the stated headroom), **does not fit**
+  (which quantity exceeds it, by how much), or **unsupported workload**
+  (a property no configuration was qualified for, such as bodies above the
+  capture bound at a rate never measured);
+- the calibration used, with its version and the qualification runs it
+  came from;
+- the provisioning it implies: CPU, memory, PostgreSQL profile, disk for
+  the catalog, WAL and archive over the chosen retention, archive
+  throughput.
+
+Calibration comes from the qualification runs of each supported
+configuration (per-kind writer time per record, disk growth per record and
+per hour of retention, archive bytes per record), never from extrapolating
+beyond the qualified envelope. More CPU is never offered as the answer to a
+single-writer ceiling. A workload above every qualified envelope is
+reported as unsupported.
+
+## Activation
+
+`drostctl activate` refuses unless:
+
+1. at least seven complete representative days were observed (elapsed time
+   alone never counts: a day with an outage, a missing expected source or a
+   declared atypical event is not complete; planned growth and known
+   seasonal peaks are declared and applied to the envelope);
+2. the report's verdict for the chosen configuration is *fits*;
+3. the chosen configuration is provisioned and `drostctl verify` confirms
+   it (CPU, memory, PostgreSQL resource profile, disk);
+4. the operator confirms the transition into full capture and agent
+   authority, which the plan and the journal record.
+
+After activation the same aggregates keep running and report drift: a
+sustained excursion beyond the fitted envelope is a health finding.
+
+## Slices
+
+1. Gateway observe mode: forward without capture; aggregates in bounded
+   memory; per-minute aggregate reports; the observer-cost measurement.
+2. Sensor count-only mode.
+3. Platform aggregate store and report generation, with the calibration
+   tables from the `capacity-4c8g-r1` qualification.
+4. The canary sweep, run in CI on every component.
+5. `drostctl` states, `activate` and its refusals; plan and health.
+6. Qualification: low impact (forward-latency budget), no content
+   persisted, restart and resume of aggregates, an incomplete week and a
+   low-traffic week, bursty and large-body workloads, an insufficient host,
+   a configuration or retention change mid-observation, an unsupported
+   load, and drift after activation.
