@@ -21,9 +21,23 @@ func TestAgedOperatorRefusesPreparationAfterWarmup(t *testing.T) {
 // A fresh reference run warms up for one retention period before its
 // window, so its grant must outlast that, not only the configured warmup.
 func TestReferenceOperatorGrantCoversTheRetentionWarmup(t *testing.T) {
-	cfg := config{ReferenceProfile: "capacity-4c8g-r1", RetentionSeconds: 3600, Phases: phases{Warmup: 600 * time.Second, Measure: 1800 * time.Second, Drain: 60 * time.Second, Post: 300 * time.Second}}
-	if got, want := operatorGrantLifetime(cfg), (3600+1800+60+300+300)*time.Second; got != want {
+	cfg := config{ReferenceProfile: "capacity-4c8g-r1", OperatorProfile: "reference-v1", RetentionSeconds: 3600, GroupBucketSeconds: 300, Phases: phases{Warmup: 600 * time.Second, Measure: 1800 * time.Second, Drain: 60 * time.Second, Post: 300 * time.Second}}
+	if got, want := operatorGrantLifetime(cfg), (3960+1800+60+300+300)*time.Second; got != want {
 		t.Fatalf("grant lifetime %s, want %s", got, want)
+	}
+	// A fault window is three minutes: the cohort must still have crossed
+	// its retention and one bucket by the window's end (by its start, in
+	// fact), and the grant must outlast the warmup actually run.
+	fault := cfg
+	fault.FaultProfile, fault.Phases.Measure = "producer-stall-v1", 180*time.Second
+	if w := mixedWarmup(fault); w < (3600+300)*time.Second {
+		t.Fatalf("fault warmup %s leaves the cohort short of its retention and bucket", w)
+	}
+	if got, want := operatorGrantLifetime(fault), (3960+180+60+300+300)*time.Second; got != want {
+		t.Fatalf("fault grant lifetime %s, want %s", got, want)
+	}
+	if w := mixedWarmup(config{RetentionSeconds: 60, GroupBucketSeconds: 10, Phases: phases{Warmup: 30 * time.Second}}); w != time.Minute {
+		t.Fatalf("fixture warmup changed: %s", w)
 	}
 	if operatorGrantLifetime(config{RetentionSeconds: 60}) != 0 {
 		t.Fatal("fresh 60 s fixture got an early-cohort grant")

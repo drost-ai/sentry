@@ -125,7 +125,7 @@ func TestQ01Workload(t *testing.T) {
 			b.run(caseSpec{Name: "mature-reserve", Load: true, Expiring: true, MatureSeed: true, Warmup: max(cfg.Phases.Warmup, 600*time.Second)})
 		case "mixed":
 			b.applyRetention()
-			b.run(caseSpec{Name: "mixed", Load: true, Expiring: true, Warmup: max(cfg.Phases.Warmup, retentionPeriod)})
+			b.run(caseSpec{Name: "mixed", Load: true, Expiring: true, Warmup: mixedWarmup(cfg)})
 		case "burst":
 			b.stopLoad(cfg.Phases.Drain)
 			b.run(caseSpec{Name: "burst", Burst: 100})

@@ -140,9 +140,26 @@ func operatorGrantLifetime(cfg config) time.Duration {
 	if cfg.AgedProfile == "one-hour-reserve-v1" {
 		seed = time.Duration(matureSeedDurationSeconds(cfg)) * time.Second
 	}
-	// The mixed case warms up for at least one retention period.
 	warmup := max(cfg.Phases.Warmup, time.Duration(cfg.RetentionSeconds)*time.Second)
+	if cfg.AgedProfile == "" {
+		warmup = mixedWarmup(cfg)
+	}
 	return warmup + seed + cfg.Phases.Measure + cfg.Phases.Drain + cfg.Phases.Post + 300*time.Second
+}
+
+// mixedWarmup is how long the mixed case warms up: at least one retention
+// period, so retirement is in steady state in the window. When the
+// protection cohort is prepared before the warmup, at least one retention
+// period, one bucket and a minute, as the aged profile requires: its
+// records have then crossed their own retention before the window starts,
+// so the protection check holds even in a short (fault) window.
+func mixedWarmup(cfg config) time.Duration {
+	retention := time.Duration(cfg.RetentionSeconds) * time.Second
+	warmup := max(cfg.Phases.Warmup, retention)
+	if earlyOperatorCohort(cfg) && cfg.OperatorProfile != "" {
+		warmup = max(warmup, retention+time.Duration(cfg.GroupBucketSeconds)*time.Second+time.Minute)
+	}
+	return warmup
 }
 
 func (b *bench) prepareOperators(dir, phase string) (result *operatorRun, setupErr error) {
