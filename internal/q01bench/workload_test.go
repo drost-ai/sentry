@@ -989,7 +989,7 @@ func (b *bench) run(cs caseSpec) {
 	defer stopWarm()
 	var warmMaintenance []maintenancePoint
 	var nextWarm time.Time
-	if b.cfg.AgedProfile != "" && b.cfg.OperatorProfile != "" {
+	if earlyOperatorCohort(b.cfg) && b.cfg.OperatorProfile != "" {
 		if !cs.Load || cs.Burst > 0 {
 			abort("early aged operator cohort requires steady full input")
 		}

@@ -10,9 +10,27 @@ import (
 )
 
 func TestAgedOperatorRefusesPreparationAfterWarmup(t *testing.T) {
-	b := &bench{cfg: config{AgedProfile: "one-hour-v1"}}
-	if _, err := b.prepareOperators(t.TempDir(), operatorAfterWarmup); err == nil {
-		t.Fatal("late cohort accepted for one-hour retention")
+	for _, cfg := range []config{{AgedProfile: "one-hour-v1"}, {ReferenceProfile: "capacity-4c8g-r1", RetentionSeconds: 3600}} {
+		b := &bench{cfg: cfg}
+		if _, err := b.prepareOperators(t.TempDir(), operatorAfterWarmup); err == nil {
+			t.Fatalf("late cohort accepted for one-hour retention: %+v", cfg)
+		}
+	}
+}
+
+// A fresh reference run warms up for one retention period before its
+// window, so its grant must outlast that, not only the configured warmup.
+func TestReferenceOperatorGrantCoversTheRetentionWarmup(t *testing.T) {
+	cfg := config{ReferenceProfile: "capacity-4c8g-r1", RetentionSeconds: 3600, Phases: phases{Warmup: 600 * time.Second, Measure: 1800 * time.Second, Drain: 60 * time.Second, Post: 300 * time.Second}}
+	if got, want := operatorGrantLifetime(cfg), (3600+1800+60+300+300)*time.Second; got != want {
+		t.Fatalf("grant lifetime %s, want %s", got, want)
+	}
+	if operatorGrantLifetime(config{RetentionSeconds: 60}) != 0 {
+		t.Fatal("fresh 60 s fixture got an early-cohort grant")
+	}
+	aged := config{AgedProfile: "one-hour-v1", RetentionSeconds: 3600, Phases: phases{Warmup: 3960 * time.Second, Measure: 1800 * time.Second, Drain: 60 * time.Second, Post: 300 * time.Second}}
+	if got, want := operatorGrantLifetime(aged), (3960+1800+60+300+300)*time.Second; got != want {
+		t.Fatalf("aged grant lifetime changed: %s, want %s", got, want)
 	}
 }
 

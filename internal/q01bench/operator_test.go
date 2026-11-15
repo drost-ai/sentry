@@ -90,19 +90,29 @@ func recordDigest(v any) string {
 const operatorAfterWarmup = "after_warmup"
 const operatorBeforeAgedWarmup = "before_aged_warmup"
 
+// earlyOperatorCohort reports whether the protection cohort is prepared
+// before the warmup: whenever raw retention is an hour (an aged profile, or
+// the reference configuration in any mode), so that the held evidence
+// crosses its retention boundary inside the measured window.
+func earlyOperatorCohort(cfg config) bool {
+	return cfg.AgedProfile != "" || cfg.ReferenceProfile != ""
+}
+
 func operatorGrantLifetime(cfg config) time.Duration {
-	if cfg.AgedProfile == "" {
+	if !earlyOperatorCohort(cfg) {
 		return 0
 	}
 	seed := time.Duration(0)
 	if cfg.AgedProfile == "one-hour-reserve-v1" {
 		seed = time.Duration(matureSeedDurationSeconds(cfg)) * time.Second
 	}
-	return cfg.Phases.Warmup + seed + cfg.Phases.Measure + cfg.Phases.Drain + cfg.Phases.Post + 300*time.Second
+	// The mixed case warms up for at least one retention period.
+	warmup := max(cfg.Phases.Warmup, time.Duration(cfg.RetentionSeconds)*time.Second)
+	return warmup + seed + cfg.Phases.Measure + cfg.Phases.Drain + cfg.Phases.Post + 300*time.Second
 }
 
 func (b *bench) prepareOperators(dir, phase string) (result *operatorRun, setupErr error) {
-	if b.cfg.AgedProfile != "" && phase != operatorBeforeAgedWarmup || b.cfg.AgedProfile == "" && phase != operatorAfterWarmup {
+	if early := earlyOperatorCohort(b.cfg); early && phase != operatorBeforeAgedWarmup || !early && phase != operatorAfterWarmup {
 		return nil, errors.New("operator cohort preparation phase does not match the declared retention profile")
 	}
 	var op *operatorRun
