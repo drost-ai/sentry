@@ -309,11 +309,22 @@ func loadConfig() (config, error) {
 	c.Phases.Profile = min(c.Phases.Profile, c.Phases.Measure)
 	c.FaultProfile = os.Getenv("SENTRY_Q01_FAULT_PROFILE")
 	if c.FaultProfile != "" {
-		if c.FaultProfile != "producer-stall-v1" && c.FaultProfile != "finite-overload-v1" || c.AgedProfile != "" || c.CustodyRuntime != "sealed-v1" || c.OperatorProfile != "reference-v1" || !c.GroupRetention || !c.Metadata || !c.StreamAccounting || !c.BucketAudit || c.ArchiveMode != "local" || c.Phases.Warmup < 600*time.Second || c.Phases.Measure < 180*time.Second || c.Load.SensorPerSecond != 765 || c.Load.HTTPPerSecond != 100 || c.Load.HTTPBytes != 4096 || c.Load.HTTPMode != modeExchange || envOr("SENTRY_Q01_CASES", "mixed") != "mixed" {
+		// The catalog crash runs without the operator workload: calls made
+		// while the catalog is down fail by design (catalogCrashProfile).
+		operator := "reference-v1"
+		if c.FaultProfile == catalogCrashProfile {
+			operator = ""
+		}
+		if c.FaultProfile != "producer-stall-v1" && c.FaultProfile != "finite-overload-v1" && c.FaultProfile != catalogCrashProfile || c.AgedProfile != "" || c.CustodyRuntime != "sealed-v1" || c.OperatorProfile != operator || !c.GroupRetention || !c.Metadata || !c.StreamAccounting || !c.BucketAudit || c.ArchiveMode != "local" || c.Phases.Warmup < 600*time.Second || c.Phases.Measure < 180*time.Second || c.Load.SensorPerSecond != 765 || c.Load.HTTPPerSecond != 100 || c.Load.HTTPBytes != 4096 || c.Load.HTTPMode != modeExchange || envOr("SENTRY_Q01_CASES", "mixed") != "mixed" {
 			return c, fmt.Errorf("fault profile requires the explicit fresh full-reference mixed profile")
 		}
 		if c.FaultProfile == "finite-overload-v1" && (c.Phases.Warmup != 600*time.Second || c.Phases.Measure != 180*time.Second || c.Phases.Drain != 60*time.Second || c.AccountingPollMS != 250) {
 			return c, fmt.Errorf("finite-overload-v1 requires600warm/180fault/60drain/250msaccounting")
+		}
+		// Thirty minutes: the catch-up after the outage is observed whole and
+		// the last ten minutes judged as steady operation.
+		if c.FaultProfile == catalogCrashProfile && (c.Phases.Measure != 1800*time.Second || c.Phases.Drain != 60*time.Second || c.AccountingPollMS != 250) {
+			return c, fmt.Errorf("catalog-crash-v1 requires a 1800 s window, a 60 s drain and 250 ms accounting")
 		}
 	}
 	return c, nil

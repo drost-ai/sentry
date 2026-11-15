@@ -202,6 +202,9 @@ type bench struct {
 	accountingHistory     string
 	accountingBound       bool
 	accountingDrainCutoff bool
+
+	// crash is the catalog-crash-v1 fault of the measured window, if any.
+	crash *catalogCrash
 }
 
 // benchmarkWriterLanes is optionally set by -ldflags -X when producing the
@@ -635,6 +638,12 @@ func (b *bench) guard() string {
 		return "producer history contradicted acknowledged evidence"
 	}
 	size, err := b.dbSize()
+	if err != nil && b.crash.tolerates(time.Now()) {
+		// The catalog is down by design: the dataset bound is checked again
+		// once it is back; the host's free space is still checked below.
+		b.crash.noteError(err)
+		return b.freeSpaceGuard()
+	}
 	if err != nil {
 		return "cannot read the database size: " + err.Error()
 	}
@@ -659,6 +668,11 @@ func (b *bench) guard() string {
 	if size > limit {
 		return fmt.Sprintf("dataset %d bytes past %d", size, limit)
 	}
+	return b.freeSpaceGuard()
+}
+
+// freeSpaceGuard checks the free space of every filesystem the run writes.
+func (b *bench) freeSpaceGuard() string {
 	seen := map[uint64]bool{}
 	for _, dir := range []string{b.out, b.env.PGServer.Dir, os.TempDir()} {
 		var st syscall.Stat_t
@@ -1221,6 +1235,9 @@ func (b *bench) run(cs caseSpec) {
 	if cs.Burst > 0 {
 		b.startLoad(dir, cs)
 	}
+	if b.cfg.FaultProfile == catalogCrashProfile {
+		b.crash = newCatalogCrash(s0.At)
+	}
 	var stall *producerStallControl
 	if b.cfg.FaultProfile == "producer-stall-v1" {
 		stall = &producerStallControl{Path: filepath.Join(dir, "producer-0.delivery-paused")}
@@ -1266,6 +1283,11 @@ func (b *bench) run(cs caseSpec) {
 		}
 	}
 	for guard == "" && time.Now().Before(end) {
+		if b.crash.due(time.Now()) {
+			scanned := b.scanned
+			killed, accepting := b.env.PGServer.Crash(b.t)
+			b.crash.killed(killed, accepting, scanned)
+		}
 		if stall != nil {
 			if err := stall.advance(time.Now(), s0.At, b.stats()); err != nil {
 				guard = "producer stall qualification: " + err.Error()
@@ -1288,11 +1310,21 @@ func (b *bench) run(cs caseSpec) {
 			nextGuard = time.Now().Add(5 * time.Second)
 		}
 		if err := b.streamAccounting(); err != nil {
-			guard = "streaming accounting: " + err.Error()
-			break
+			if !b.crash.tolerates(time.Now()) {
+				guard = "streaming accounting: " + err.Error()
+				break
+			}
+			b.crash.noteError(err)
+		} else {
+			b.crash.observed(time.Now(), b.scanned)
 		}
 		if b.cfg.Timeline > 0 && !time.Now().Before(nextMaintenance) {
 			point, err := b.maintenancePoint()
+			if err != nil && b.crash.tolerates(time.Now()) {
+				b.crash.noteError(err)
+				nextMaintenance = time.Now().Add(b.cfg.Timeline)
+				continue
+			}
 			if err != nil {
 				guard = "maintenance observation: " + err.Error()
 				break
@@ -1342,6 +1374,12 @@ func (b *bench) run(cs caseSpec) {
 		res["producer_stall"] = stall
 		if !stall.Complete && guard == "" {
 			guard = "producer stall recovery was not proved before measurement end"
+		}
+	}
+	if b.crash != nil {
+		res["catalog_crash"] = b.crash
+		if err := b.crash.verdict(); err != nil && guard == "" {
+			guard = "catalog crash recovery: " + err.Error()
 		}
 	}
 	s1 := b.snapshot()

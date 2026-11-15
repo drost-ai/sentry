@@ -317,6 +317,73 @@ func (s *Server) Restart(t testing.TB) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("postgres did not stop")
 	}
+	s.startAgain(t, 30*time.Second)
+}
+
+// Crash kills every process of the server at once, as when its host or
+// container dies, and starts it again on the same directory and port; the
+// new server replays the WAL. PostgreSQL starts each child process in its
+// own session, so they are found in pg_stat_activity: the postmaster's
+// process group holds the postmaster alone. It returns when the old
+// processes have all exited and the new server accepts connections.
+func (s *Server) Crash(t testing.TB) (killed, accepting time.Time) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, s.SuperDSN("postgres"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pids []int
+	rows, err := conn.Query(ctx, "SELECT pid FROM pg_stat_activity")
+	if err == nil {
+		for rows.Next() {
+			var pid int
+			if err = rows.Scan(&pid); err != nil {
+				break
+			}
+			pids = append(pids, pid)
+		}
+		rows.Close()
+		if err == nil {
+			err = rows.Err()
+		}
+	}
+	conn.Close(context.Background())
+	if err != nil || len(pids) == 0 {
+		t.Fatal("cannot list the server's processes", err)
+	}
+	killed = time.Now()
+	syscall.Kill(-s.cmd.Process.Pid, syscall.SIGKILL)
+	for _, pid := range pids {
+		syscall.Kill(pid, syscall.SIGKILL) // may already be gone
+	}
+	select {
+	case <-s.exited:
+	case <-ctx.Done():
+		t.Fatal("the killed postmaster did not exit")
+	}
+	// A new postmaster refuses to start while an old process is still
+	// attached to the old shared memory.
+	for _, pid := range pids {
+		for syscall.Kill(pid, 0) == nil {
+			select {
+			case <-ctx.Done():
+				t.Fatalf("server process %d did not exit", pid)
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}
+	// Crash recovery replays the WAL written since the last checkpoint,
+	// which a large checkpoint interval makes long.
+	s.startAgain(t, 10*time.Minute)
+	return killed, time.Now()
+}
+
+// startAgain starts the stopped server on its directory and port and waits,
+// at most within, until it accepts connections.
+func (s *Server) startAgain(t testing.TB, within time.Duration) {
+	t.Helper()
 	args := s.cmd.Args[1:]
 	logf, err := os.OpenFile(s.LogPath(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
@@ -336,7 +403,7 @@ func (s *Server) Restart(t testing.TB) {
 	watchdog.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	watchdog.Start()
 	go watchdog.Wait()
-	deadline := time.Now().Add(30 * time.Second)
+	deadline := time.Now().Add(within)
 	for {
 		conn, err := pgx.Connect(context.Background(), s.SuperDSN("postgres"))
 		if err == nil {
