@@ -54,7 +54,7 @@ are documented with the runs.
 
 | Part | Where | Budget |
 | --- | --- | --- |
-| Front door, gateway, platform, PostgreSQL | Containers of the customer installation, under one systemd slice with `CPUQuota=400%` and `MemoryMax=8G` (Docker `cgroup-parent`) | The qualified 4 CPU / 8 GiB |
+| Front door, gateway, platform, PostgreSQL | Containers of the customer installation, under one systemd slice with `CPUQuota=400%`, `MemoryMax=8G` and `MemorySwapMax=0`, through each service's Compose `cgroup_parent` | The qualified 4 CPU / 8 GiB |
 | Upstream application (fixture) | Container outside the slice | Outside, as a customer's own application is |
 | Load generator (`TestQ01Generator` from the qualification binary) | Container outside the slice, pinned to other CPUs | Outside, as real producers are |
 | Observer and assessor | Host process outside the slice; reads only through the platform's public API and its own ledgers | Outside |
@@ -101,8 +101,17 @@ ledgers and their assessor rules.
   Compose project. It is not part of the release.
 - **Observer.** It follows `GET /v1/events` and writes the acknowledgment
   population and commit times in the harness's formats.
-- **Faults.** It runs `docker kill -s KILL` on the named container at the
-  scheduled time, and records Docker's restart count and times.
+- **Faults.** It sends `kill -9` from the host to the named container's
+  main process at the scheduled time. `docker kill` is treated as a manual
+  stop and does not restart the container; see
+  `qualification/m4-deployed/canary-20261116/`. The driver never stops,
+  starts or restarts a container through Docker during a run. It records
+  Docker's events (only `die` and `start` for the killed container), the
+  restart count, and every process's cgroup after each restart.
+- **Budget.** The installation's services get a per-service
+  `cgroup_parent`, set by the customer profile and shown in the reviewed
+  plan. Docker's global default is not changed. The slice gives no swap;
+  see the canary.
 
 ## Slices
 
