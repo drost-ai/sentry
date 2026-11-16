@@ -1,10 +1,14 @@
 # Supported configuration
 
-Status, 2026-11-14: **declared, not yet qualified.** `capacity-4c8g-r1` is
-the one configuration this release is being qualified on. The official
-qualification package (fresh and aged repeats, protection ordering, burst,
-overload, fault and recovery, independent acceptance) has not run on it yet.
-Until it has, nothing here is a capacity claim. The diagnostic runs that led
+Status, 2026-11-16: **qualification runs complete; independent acceptance
+pending.** `capacity-4c8g-r1` is the one configuration this release is
+qualified on. Product candidate `1f831ec` has a passing run of every part of
+the official qualification package: fresh and aged with their repeats,
+protection ordering, the standalone burst, producer stall, finite overload
+and a catalog crash. The package for the reviewer is
+`qualification/capacity-4c8g-r1/ACCEPTANCE.md`. Until a reviewer other than
+the implementer accepts it (release gate G-11), nothing here is a capacity
+claim. The diagnostic runs that led
 to it are in `docs/e11-http-evidence-groups.md`.
 
 ## What is fixed, and where
