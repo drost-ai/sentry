@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/drost-ai/sentry/internal/apiclient"
@@ -113,6 +114,27 @@ type operatorRun struct {
 	preservedRoutineExpired int
 	// order is recorded for reference runs only.
 	order *protectionOrder
+	// quietFrom, when set (unix ns), is when offered input stopped: the end of
+	// a finite overload's high load, after which delivery recovers quietly.
+	quietFrom atomic.Int64
+}
+
+// inputQuietFrom records that offered input ends at t. From then on the
+// active HTTP query reads the last 30 s of offered traffic instead of the
+// last 30 s of the clock, so a quiet recovery is not mistaken for a failed
+// read, and the query still has to return the latest real traffic.
+func (op *operatorRun) inputQuietFrom(t time.Time) {
+	if op != nil {
+		op.quietFrom.Store(t.UnixNano())
+	}
+}
+
+// activeQuerySince is the start of the active HTTP query's 30 s window.
+func (op *operatorRun) activeQuerySince(now time.Time) time.Time {
+	if q := op.quietFrom.Load(); q != 0 && now.After(time.Unix(0, q)) {
+		now = time.Unix(0, q)
+	}
+	return now.Add(-30 * time.Second)
 }
 
 func recordDigest(v any) string {
@@ -561,7 +583,7 @@ func (op *operatorRun) read(ctx context.Context, i int, base string) error {
 	sensor, httpEvidence := op.held[(i/8)%16], op.held[16+(i/8)%16]
 	switch i % 8 {
 	case 0:
-		since := time.Now().Add(-30 * time.Second)
+		since := op.activeQuerySince(time.Now())
 		var out contract.ObservationPage
 		if err := op.client.Do(ctx, "POST", "/v1/observations/query", contract.ObservationQuery{Target: testenv.Target, Since: &since, Limit: 50}, &out); err != nil {
 			return err
@@ -646,12 +668,15 @@ func (op *operatorRun) result() map[string]any {
 	for _, r := range op.held {
 		wantBodies += len(r.Bodies)
 	}
-	result := map[string]any{"profile": "reference-v1", "cohort_phase": op.cohortPhase, "cohort_prepared_at": op.preparedAt, "grant_valid_until": op.grantUntil, "rate_per_second": operatorRate, "max_in_flight": operatorConcurrency, "completed_entries": len(op.entries), "held": op.held, "preserved": op.preserved, "hold_id": op.hold.HoldID, "second_hold_id": op.second.HoldID, "preservation_job": op.job.JobID, "expected_entries": op.expected, "raw_expiry_crossed": op.expiryCrossed, "holds_released": op.released, "released_raw_expired": op.releasedExpired, "released_bodies_expired": op.releasedBodiesExpired, "preserved_routine_expired": op.preservedRoutineExpired, "expiry_checks": op.expiryChecks, "complete": op.failure == nil && op.expected > 0 && len(op.entries) == op.expected && op.expiryCrossed && op.released && op.releasedExpired == len(op.held) && op.releasedBodiesExpired == wantBodies && op.preservedRoutineExpired == len(op.preserved)}
+	result := map[string]any{"profile": "reference-v1", "cohort_phase": op.cohortPhase, "cohort_prepared_at": op.preparedAt, "grant_valid_until": op.grantUntil, "rate_per_second": operatorRate, "max_in_flight": operatorConcurrency, "completed_entries": len(op.entries), "held": op.held, "preserved": op.preserved, "hold_id": op.hold.HoldID, "second_hold_id": op.second.HoldID, "preservation_job": op.job.JobID, "expected_entries": op.expected, "raw_expiry_crossed": op.expiryCrossed, "holds_released": op.released, "released_raw_expired": op.releasedExpired, "released_bodies_expired": op.releasedBodiesExpired, "preserved_routine_expired": op.preservedRoutineExpired, "expiry_checks": op.expiryChecks, "active_query_window": "the 30 s before now, or before the end of offered input once it stopped", "complete": op.failure == nil && op.expected > 0 && len(op.entries) == op.expected && op.expiryCrossed && op.released && op.releasedExpired == len(op.held) && op.releasedBodiesExpired == wantBodies && op.preservedRoutineExpired == len(op.preserved)}
 	if op.order != nil {
 		result["protection_order"] = op.order
 	}
 	if op.failure != nil {
 		result["error"] = op.failure.Error()
+	}
+	if q := op.quietFrom.Load(); q != 0 {
+		result["input_quiet_from"] = time.Unix(0, q).UTC()
 	}
 	return result
 }

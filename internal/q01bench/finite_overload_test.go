@@ -129,6 +129,9 @@ func (b *bench) runFiniteOverload(dir string, cs caseSpec, observe func() error,
 	}
 	end := start.Add(30 * time.Second)
 	out["high_schedule_start"], out["high_schedule_end"] = start, end
+	// Offered input ends with the high schedule; operator queries for recent
+	// traffic read up to it during the quiet recovery.
+	b.activeOperator.inputQuietFrom(end)
 	if err := mark("high_started"); err != nil {
 		return err
 	}

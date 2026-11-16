@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/drost-ai/sentry/internal/apiclient"
+	"github.com/drost-ai/sentry/internal/testenv"
 )
 
 func TestOperatorScheduleAccountsForEveryDueSlotAndCancellation(t *testing.T) {
@@ -358,4 +359,51 @@ func TestOperatorExpiredOrCancelledSlotCannotTakeReadyPermit(t *testing.T) {
 			t.Fatal("invalid slot acquired a ready permit")
 		}
 	}
+}
+
+// Once offered input has stopped (a finite overload's quiet recovery), the
+// active HTTP query reads the last 30 s of offered traffic, and it must
+// still return observations; before that it reads the last 30 s.
+func TestActiveQueryReadsTheLatestOfferedTraffic(t *testing.T) {
+	var got []time.Time
+	empty := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var q contract.ObservationQuery
+		if err := json.NewDecoder(r.Body).Decode(&q); err != nil || q.Since == nil {
+			t.Errorf("query %v %+v", err, q)
+		}
+		got = append(got, *q.Since)
+		w.Header().Set("Content-Type", "application/json")
+		if empty {
+			io.WriteString(w, `{"observations":[]}`)
+			return
+		}
+		fmt.Fprintf(w, `{"observations":[{"evidence_id":"ev1","target":%q}]}`, testenv.Target)
+	}))
+	defer srv.Close()
+	op := &operatorRun{client: apiclient.New(srv.URL, "test", nil), held: make([]protectedEvidence, 32)}
+	before := time.Now()
+	if err := op.read(context.Background(), 0, srv.URL); err != nil {
+		t.Fatal(err)
+	}
+	if d := before.Add(-30 * time.Second).Sub(got[0]); d > time.Second || d < -time.Second {
+		t.Fatalf("active query since %s, want the last 30 s", got[0])
+	}
+	quiet := time.Now().Add(-40 * time.Second).UTC()
+	op.inputQuietFrom(quiet)
+	if err := op.read(context.Background(), 0, srv.URL); err != nil {
+		t.Fatal(err)
+	}
+	if !got[1].Equal(quiet.Add(-30 * time.Second)) {
+		t.Fatalf("active query since %s after input stopped at %s", got[1], quiet)
+	}
+	if op.result()["input_quiet_from"] != quiet {
+		t.Fatalf("quiet start not exported: %v", op.result()["input_quiet_from"])
+	}
+	empty = true
+	if err := op.read(context.Background(), 0, srv.URL); err == nil {
+		t.Fatal("an empty answer for offered traffic passed")
+	}
+	var none *operatorRun
+	none.inputQuietFrom(quiet) // a run without operators ignores it
 }
