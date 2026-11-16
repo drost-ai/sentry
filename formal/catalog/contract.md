@@ -167,6 +167,13 @@ the reviewed catalog adapter; helpers and callbacks inherit the enclosing
 transaction. Changes to the inventory require review. Candidate lane
 labels do not change runtime routing.
 
+The `interactive` lane (`1f831ec`) is an admission class, not a writer: small
+writes a request is waiting on (raw-read authorization and access audit,
+incident close, assessment submission, audit-failure records) run on the
+control writer and are granted ahead of queued work, at most four in a row
+while others wait. Their sites call `UpdateLane` and keep the `control`
+candidate lane.
+
 Ingest hooks can update archive/retention state inside the ingest
 transaction. Work leases, API audit, preservation and control transitions
 also share rows with the proposed lanes. Splitting only the three main

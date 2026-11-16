@@ -158,45 +158,45 @@
     {
       "file": "internal/api/custody.go",
       "function": "*Server.auditFailure",
-      "line": 194,
+      "line": 195,
       "receiver": "s.opts.Store",
-      "method": "Update",
+      "method": "UpdateLane",
       "domain": "authority_audit_and_coordination",
       "candidate_lane": "control"
     },
     {
       "file": "internal/api/evidence.go",
       "function": "*Server.rawGrant",
-      "line": 166,
+      "line": 167,
       "receiver": "s.opts.Store",
-      "method": "Update",
+      "method": "UpdateLane",
       "domain": "authority_audit_and_coordination",
       "candidate_lane": "control"
     },
     {
       "file": "internal/api/evidence.go",
       "function": "*Server.rawGrant",
-      "line": 191,
+      "line": 192,
       "receiver": "s.opts.Store",
-      "method": "Update",
+      "method": "UpdateLane",
       "domain": "authority_audit_and_coordination",
       "candidate_lane": "control"
     },
     {
       "file": "internal/api/evidence.go",
       "function": "*Server.closeIncident",
-      "line": 496,
+      "line": 497,
       "receiver": "s.opts.Store",
-      "method": "Update",
+      "method": "UpdateLane",
       "domain": "authority_audit_and_coordination",
       "candidate_lane": "control"
     },
     {
       "file": "internal/api/evidence.go",
       "function": "*Server.submitAssessment",
-      "line": 577,
+      "line": 578,
       "receiver": "s.opts.Store",
-      "method": "Update",
+      "method": "UpdateLane",
       "domain": "authority_audit_and_coordination",
       "candidate_lane": "control"
     },
@@ -266,25 +266,25 @@
     {
       "file": "internal/api/sensor.go",
       "function": "*Server.accessSensor",
-      "line": 150,
+      "line": 151,
       "receiver": "s.opts.Store",
-      "method": "Update",
+      "method": "UpdateLane",
       "domain": "authority_audit_and_coordination",
       "candidate_lane": "control"
     },
     {
       "file": "internal/api/sensor.go",
       "function": "*Server.accessSensor",
-      "line": 175,
+      "line": 176,
       "receiver": "s.opts.Store",
-      "method": "Update",
+      "method": "UpdateLane",
       "domain": "authority_audit_and_coordination",
       "candidate_lane": "control"
     },
     {
       "file": "internal/api/sensor.go",
       "function": "*Server.registerSensorSource",
-      "line": 226,
+      "line": 227,
       "receiver": "s.opts.Store",
       "method": "Update",
       "domain": "authority_audit_and_coordination",
@@ -293,7 +293,7 @@
     {
       "file": "internal/api/sensor.go",
       "function": "*Server.retireSensorSource",
-      "line": 277,
+      "line": 278,
       "receiver": "s.opts.Store",
       "method": "Update",
       "domain": "authority_audit_and_coordination",
@@ -329,9 +329,9 @@
     {
       "file": "internal/api/server.go",
       "function": "*Server.audit",
-      "line": 250,
+      "line": 251,
       "receiver": "s.opts.Store",
-      "method": "Update",
+      "method": "UpdateLane",
       "domain": "authority_audit_and_coordination",
       "candidate_lane": "control"
     },
@@ -761,7 +761,7 @@
     {
       "file": "internal/catalog/pgcat/pgcat.go",
       "function": "*Backend.Truncate",
-      "line": 747,
+      "line": 757,
       "receiver": "b",
       "method": "Update",
       "domain": "catalog_adapter",
