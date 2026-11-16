@@ -1532,7 +1532,7 @@ func (b *bench) run(cs caseSpec) {
 		}
 		res["acknowledgment_population"] = "acknowledgment-population.jsonl"
 	}
-	if b.cfg.OperatorProfile == "reference-v1" {
+	if writesScheduleProof(b.cfg) {
 		res["planned_operator_window_end"] = w.Start.Add(b.cfg.Phases.Measure)
 		res["measurement_end_overrun_ns"] = w.End.Sub(w.Start.Add(b.cfg.Phases.Measure))
 	}
@@ -1789,10 +1789,14 @@ func (b *bench) run(cs caseSpec) {
 			}
 		}
 	}
-	if cs.Load && b.cfg.OperatorProfile == "reference-v1" && b.cfg.FaultProfile != "finite-overload-v1" {
+	if cs.Load && writesScheduleProof(b.cfg) && b.cfg.FaultProfile != "finite-overload-v1" {
 		planned := w
 		planned.End = w.Start.Add(b.cfg.Phases.Measure)
-		schedule, err := assessOfferedSchedule(b.ledgers, b.cfg.Load, planned)
+		var late func(due, actual int64) bool
+		if b.crash != nil {
+			late = b.crash.lateOffer
+		}
+		schedule, err := assessOfferedSchedule(b.ledgers, b.cfg.Load, planned, late)
 		res["offered_schedule"] = schedule
 		if err != nil {
 			res["offered_schedule_error"] = err.Error()

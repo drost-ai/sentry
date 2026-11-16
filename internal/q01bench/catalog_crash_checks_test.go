@@ -130,3 +130,62 @@ func TestOnlyTheCatalogCrashRelaxesOfferPacing(t *testing.T) {
 		t.Fatalf("offer pacing left at %s by an earlier test", offerLagAllowance)
 	}
 }
+
+// The harness's schedule proof in a crash run uses the assessor's rule:
+// lateness only for offers due during the outage, each made within 30 s of
+// the first new commit; one second everywhere else.
+func TestCatalogCrashScheduleProofAllowsLatenessOnlyDuringTheOutage(t *testing.T) {
+	killed := time.Date(2026, 11, 16, 12, 39, 0, 0, time.UTC)
+	advanced := killed.Add(76 * time.Second)
+	c := &catalogCrash{KilledAt: &killed, JournalAdvancedAt: &advanced}
+	ns := func(t time.Time) int64 { return t.UnixNano() }
+	due := killed.Add(10 * time.Second)
+	if c.lateOffer(ns(due), ns(advanced.Add(30*time.Second))) || !c.lateOffer(ns(due), ns(advanced.Add(30*time.Second+1))) {
+		t.Fatal("outage offers: made by the first new commit + 30 s")
+	}
+	before, after := killed.Add(-time.Second), advanced.Add(time.Second)
+	for _, d := range []time.Time{before, after} {
+		if c.lateOffer(ns(d), ns(d.Add(time.Second))) || !c.lateOffer(ns(d), ns(d.Add(time.Second+1))) {
+			t.Fatalf("offer due at %s outside the outage: one second", d)
+		}
+	}
+	var none *catalogCrash
+	if none.lateOffer(ns(due), ns(due.Add(time.Second))) || !none.lateOffer(ns(due), ns(due.Add(2*time.Second))) {
+		t.Fatal("a run without the crash: one second")
+	}
+	// The proof itself applies the rule.
+	w := window{Start: t0.Add(time.Second), End: t0.Add(4 * time.Second)}
+	l := load{SensorPerSecond: 765, HTTPPerSecond: 100}
+	rows := perfectSchedule()
+	for i := range rows {
+		if rows[i].K == "h" && rows[i].Due > ns(t0.Add(2*time.Second)) {
+			rows[i].T = rows[i].Due + int64(3*time.Second)
+			late := time.Unix(0, rows[i].Due)
+			k, a := late.Add(-time.Second), late.Add(time.Second)
+			if _, err := checkOfferedSchedule(rows, l, w, (&catalogCrash{KilledAt: &k, JournalAdvancedAt: &a}).lateOffer); err != nil {
+				t.Fatalf("an offer due in the outage, made within the catch-up: %v", err)
+			}
+			k, a = late.Add(time.Second), late.Add(2*time.Second)
+			if _, err := checkOfferedSchedule(rows, l, w, (&catalogCrash{KilledAt: &k, JournalAdvancedAt: &a}).lateOffer); err == nil {
+				t.Fatal("an offer due before the outage was allowed to be late")
+			}
+			break
+		}
+	}
+}
+
+func TestReferenceCrashRunsWriteTheScheduleProof(t *testing.T) {
+	for _, c := range []struct {
+		cfg  config
+		want bool
+	}{
+		{config{OperatorProfile: "reference-v1"}, true},
+		{config{FaultProfile: catalogCrashProfile, ReferenceProfile: "capacity-4c8g-r1"}, true},
+		{config{FaultProfile: catalogCrashProfile}, false}, // the light PostgreSQL smoke run
+		{config{}, false},
+	} {
+		if got := writesScheduleProof(c.cfg); got != c.want {
+			t.Fatalf("%+v: %v", c.cfg, got)
+		}
+	}
+}

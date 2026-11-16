@@ -32,7 +32,7 @@ func TestOfferedScheduleRejectsUnderfeedQuotasDuplicatesAndLateDispatch(t *testi
 	w := window{Start: t0.Add(time.Second), End: t0.Add(4 * time.Second)}
 	l := load{SensorPerSecond: 765, HTTPPerSecond: 100}
 	rows := perfectSchedule()
-	out, err := checkOfferedSchedule(rows, l, w)
+	out, err := checkOfferedSchedule(rows, l, w, nil)
 	if err != nil || !out.Complete || out.ExpectedBase != 2295 || out.ExpectedHTTP != 300 {
 		t.Fatal(out, err)
 	}
@@ -50,7 +50,7 @@ func TestOfferedScheduleRejectsUnderfeedQuotasDuplicatesAndLateDispatch(t *testi
 			return rows
 		},
 	} {
-		if out, err := checkOfferedSchedule(alter(perfectSchedule()), l, w); err == nil || out.Complete {
+		if out, err := checkOfferedSchedule(alter(perfectSchedule()), l, w, nil); err == nil || out.Complete {
 			t.Fatal("invalid workload was accepted", out, err)
 		}
 	}

@@ -90,6 +90,33 @@ func (c *catalogCrash) verdict() error {
 	return nil
 }
 
+// catalogCrashCatchUp is how soon after the first new commit an offer due
+// during the outage must have been made (tests/e05 CRASH_CATCHUP_NS).
+const catalogCrashCatchUp = 30 * time.Second
+
+// lateOffer is the schedule proof's rule in a catalog crash run, the same
+// as the assessor's: an offer due from the kill until the first new commit
+// may be made late, but no later than catalogCrashCatchUp after that commit;
+// every other offer within maxOfferScheduleLag. The generator's own pacing
+// guard is looser (crashOfferLag); this rule is what the run must prove.
+func (c *catalogCrash) lateOffer(due, actual int64) bool {
+	if c != nil && c.KilledAt != nil && c.JournalAdvancedAt != nil {
+		killed, advanced := c.KilledAt.UnixNano(), c.JournalAdvancedAt.UnixNano()
+		if due >= killed && due <= advanced {
+			return actual > max(due+int64(maxOfferScheduleLag), advanced+int64(catalogCrashCatchUp))
+		}
+	}
+	return actual-due > int64(maxOfferScheduleLag)
+}
+
+// writesScheduleProof reports whether a run exports its planned measurement
+// boundary, exact overrun and the harness's own offered-schedule proof:
+// every run with the reference operator workload, and a reference catalog
+// crash run, which has none.
+func writesScheduleProof(cfg config) bool {
+	return cfg.OperatorProfile == "reference-v1" || cfg.FaultProfile == catalogCrashProfile && cfg.ReferenceProfile != ""
+}
+
 // crashOfferLag is the offer lag the catalog crash allows: while
 // PostgreSQL replays its WAL it takes the host's disk and much of its CPU,
 // and the generator shares that host here (a deployment's producers do

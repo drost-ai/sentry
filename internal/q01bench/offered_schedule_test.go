@@ -27,7 +27,9 @@ type offeredScheduleResult struct {
 // AND actual offers. Exact due slots, quotas and elapsed dispatch are retained;
 // matching a reduced population alone cannot establish offered-load fidelity.
 // A restart/multi-ledger profile needs a separate explicit schedule adapter.
-func assessOfferedSchedule(paths []string, l load, w window) (offeredScheduleResult, error) {
+// late, when given, decides whether an offer made at actual for a slot due
+// at due missed its budget; nil allows offerLagAllowance.
+func assessOfferedSchedule(paths []string, l load, w window, late func(due, actual int64) bool) (offeredScheduleResult, error) {
 	out := offeredScheduleResult{Start: w.Start, End: w.End}
 	if len(paths) != 1 {
 		return out, fmt.Errorf("reference offered schedule needs exactly one continuous generator ledger")
@@ -50,9 +52,12 @@ func assessOfferedSchedule(paths []string, l load, w window) (offeredScheduleRes
 	if err := sc.Err(); err != nil {
 		return out, err
 	}
-	return checkOfferedSchedule(rows, l, w)
+	return checkOfferedSchedule(rows, l, w, late)
 }
-func checkOfferedSchedule(rows []ledgerLine, l load, w window) (out offeredScheduleResult, err error) {
+func checkOfferedSchedule(rows []ledgerLine, l load, w window, late func(due, actual int64) bool) (out offeredScheduleResult, err error) {
+	if late == nil {
+		late = func(due, actual int64) bool { return actual-due > int64(offerLagAllowance) }
+	}
 	out.Start, out.End = w.Start, w.End
 	fail := func(s string) (offeredScheduleResult, error) { return out, fmt.Errorf("offered-load proof: %s", s) }
 	var anchor int64
@@ -106,7 +111,7 @@ func checkOfferedSchedule(rows []ledgerLine, l load, w window) (out offeredSched
 			}
 			sensors[key] = r
 			lag := r.O - r.Due
-			if lag < 0 || lag > int64(offerLagAllowance) {
+			if lag < 0 || late(r.Due, r.O) {
 				return fail("sensor actual offer missed its scheduled budget")
 			}
 			out.MaxLagNS = max(out.MaxLagNS, lag)
@@ -140,7 +145,7 @@ func checkOfferedSchedule(rows []ledgerLine, l load, w window) (out offeredSched
 			}
 			http[r.Due] = r
 			lag := r.T - r.Due
-			if lag < 0 || lag > int64(offerLagAllowance) {
+			if lag < 0 || late(r.Due, r.T) {
 				return fail("HTTP actual dispatch missed its scheduled budget")
 			}
 			out.MaxLagNS = max(out.MaxLagNS, lag)
