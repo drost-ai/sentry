@@ -92,6 +92,7 @@ func TestEligibilityRefusesOutOfContractHosts(t *testing.T) {
 		"cgroup v1":  {strings.Replace(linuxInfo, `"CgroupVersion":"2"`, `"CgroupVersion":"1"`, 1), "platform.cgroup"},
 		"riscv":      {strings.Replace(linuxInfo, "x86_64", "riscv64", 1), "platform.arch"},
 		"small":      {strings.Replace(linuxInfo, `"MemTotal":17179869184`, `"MemTotal":1073741824`, 1), "capacity.memory"},
+		"vfs":        {strings.Replace(linuxInfo, `"Driver":"overlay2"`, `"Driver":"vfs"`, 1), "platform.storage_driver"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -116,6 +117,27 @@ func TestEligibilityRefusesOutOfContractHosts(t *testing.T) {
 	rep, _ := Discover(context.Background(), Options{Runner: fakeRunner(t, &calls, strings.Replace(linuxInfo, "Ubuntu 22.04.3 LTS", "Docker Desktop", 1))})
 	if rep.Eligibility.Status != StatusDevelopmentOnly || rep.Host.HostClass != "docker_desktop_vm" {
 		t.Fatalf("Docker Desktop: %+v", rep.Eligibility)
+	}
+}
+
+// Docker Engine 29 uses the containerd image store by default, which
+// reports its overlayfs snapshotter as the storage driver: a host with it
+// is eligible like one with the classic overlay2 driver (contract
+// 2026-11-16.1; first found on the deployed-topology host).
+func TestEligibilityAcceptsTheContainerdImageStore(t *testing.T) {
+	info := strings.Replace(strings.Replace(linuxInfo, `"Driver":"overlay2"`, `"Driver":"overlayfs"`, 1), "27.3.1", "29.1.3", 1)
+	var calls []string
+	rep, err := Discover(context.Background(), Options{Runner: fakeRunner(t, &calls, info)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Eligibility.Status == StatusIneligible {
+		t.Fatalf("containerd image store refused: %+v", rep.Eligibility)
+	}
+	for _, d := range rep.Diagnostics {
+		if d.Code == "platform.storage_driver" {
+			t.Fatalf("storage driver diagnosed: %+v", d)
+		}
 	}
 }
 

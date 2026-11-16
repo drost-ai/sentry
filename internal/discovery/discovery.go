@@ -434,7 +434,7 @@ func (r *Report) evaluate() {
 		okDriver = okDriver || d == h.StorageDriver
 	}
 	if !okDriver {
-		ineligible("platform.storage_driver", "storage driver "+h.StorageDriver+" is not supported", "Use the overlay2 storage driver")
+		ineligible("platform.storage_driver", "storage driver "+h.StorageDriver+" is not supported", "Use the overlay2 storage driver or Docker's containerd image store (reported as overlayfs)")
 	}
 	if kv := kernelVersion(h.Kernel); h.HostClass != "docker_desktop_vm" && preview.CompareVersions(kv, plat.KernelMin) < 0 {
 		ineligible("platform.kernel", "kernel "+h.Kernel+" is older than "+plat.KernelMin, "Use a kernel at or above "+plat.KernelMin)

@@ -1,7 +1,7 @@
 {
   "format": "drost.sentry.preview-contract.v1",
-  "contract_version": "2026-10-28.1",
-  "frozen_on": "2026-10-28",
+  "contract_version": "2026-11-16.1",
+  "frozen_on": "2026-11-16",
   "baseline": {
     "commit": "1f91e6166af95fedfd864953a66345fa769a7a16",
     "e03_status": "E03 local engineering scope accepted at code 4598492; real AWS provider qualification (SC-17) has not run and remains a separate gate"
@@ -57,7 +57,7 @@
       "compose": {"min": "2.24.2", "below": "3.0.0"},
       "docker_mode": "rootful",
       "cgroup": "v2",
-      "storage_drivers": ["overlay2"],
+      "storage_drivers": ["overlay2", "overlayfs"],
       "address_family": "ipv4",
       "eligible_host_classes": ["linux_host", "linux_vm"],
       "distributions": "a distribution is claimed only after a recorded run on it; other distributions meeting these requirements are eligible but unqualified"
@@ -72,7 +72,7 @@
       "compose": {"min": "2.24.2", "below": "3.0.0"},
       "docker_mode": "rootful",
       "cgroup": "v2",
-      "storage_drivers": ["overlay2"],
+      "storage_drivers": ["overlay2", "overlayfs"],
       "address_family": "ipv4",
       "eligible_host_classes": ["linux_host", "linux_vm"],
       "distributions": "a distribution is claimed only after a recorded run on it; other distributions meeting these requirements are eligible but unqualified"

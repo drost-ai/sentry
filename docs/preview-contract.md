@@ -213,18 +213,31 @@ evidence and never count as independent installations.
   current incarnation or receive an upgrade-required result), retention
   and cost reservation.
 
+## Revisions
+
+- **2026-11-16.1.** The eligible storage drivers are `overlay2` and
+  `overlayfs`. `overlayfs` is the snapshotter of Docker's containerd image
+  store, which Docker Engine 29 uses by default and which this contract's
+  Docker range already includes. Before this revision, a default Docker 29
+  host was refused at installation. `drostctl release load` verifies the
+  loaded image identities with either store. The first host with it, the
+  deployed-topology host (Ubuntu 26.04, Docker 29.1.3, containerd 2.2.2),
+  is eligible and unqualified until its recorded runs pass. Nothing else
+  in the contract changed: its other claims remain those frozen on
+  2026-10-28 against the baseline commit below.
+
 ## Frozen matrix
 
 <!-- BEGIN GENERATED: internal/preview/contract.json -->
 
-Contract `drost.sentry.preview-contract.v1`, version `2026-10-28.1`, frozen 2026-10-28 against published commit `1f91e6166af95fedfd864953a66345fa769a7a16`.
+Contract `drost.sentry.preview-contract.v1`, version `2026-11-16.1`, frozen 2026-11-16 against published commit `1f91e6166af95fedfd864953a66345fa769a7a16`.
 
 ### Platforms
 
 | Platform | Role | Docker Engine | Compose | Kernel | Docker mode | cgroup | Storage driver | Addresses | Eligible host classes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `linux-amd64` | primary | >= 27.3.1, < 30.0.0 | >= 2.24.2, < 3.0.0 | >= 5.15 | rootful | v2 | overlay2 | ipv4 | linux_host, linux_vm |
-| `linux-arm64` | secondary | >= 27.3.1, < 30.0.0 | >= 2.24.2, < 3.0.0 | >= 5.15 | rootful | v2 | overlay2 | ipv4 | linux_host, linux_vm |
+| `linux-amd64` | primary | >= 27.3.1, < 30.0.0 | >= 2.24.2, < 3.0.0 | >= 5.15 | rootful | v2 | overlay2, overlayfs | ipv4 | linux_host, linux_vm |
+| `linux-arm64` | secondary | >= 27.3.1, < 30.0.0 | >= 2.24.2, < 3.0.0 | >= 5.15 | rootful | v2 | overlay2, overlayfs | ipv4 | linux_host, linux_vm |
 
 Distributions: a distribution is claimed only after a recorded run on it; other distributions meeting these requirements are eligible but unqualified.
 

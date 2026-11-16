@@ -24,7 +24,7 @@ anything was actually run on, and at what level. `drostctl discover` and
 
 <!-- BEGIN GENERATED: internal/preview/support.json -->
 
-Support matrix `drost.sentry.support-matrix.v1` for preview contract `2026-10-28.1`.
+Support matrix `drost.sentry.support-matrix.v1` for preview contract `2026-11-16.1`.
 
 ### Levels
 

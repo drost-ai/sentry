@@ -1,6 +1,6 @@
 {
   "format": "drost.sentry.support-matrix.v1",
-  "contract_version": "2026-10-28.1",
+  "contract_version": "2026-11-16.1",
   "levels": {
     "built": "Release artifacts are built and verified for the platform. Not evidence that anything runs on it.",
     "eligible": "The host meets the contract's platform and capacity requirements. A combination nobody ran is eligible but unqualified.",
