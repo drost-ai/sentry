@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/drost-ai/sentry/internal/auth"
+	"github.com/drost-ai/sentry/internal/catalog"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/sensors"
 	"github.com/drost-ai/sentry/internal/store"
@@ -147,7 +148,7 @@ func (s *Server) accessSensor(c *Call) (any, error) {
 	var source string
 	var denial error
 	finishAudit := s.rawReadStage(c, "authorization_and_audit")
-	err := s.opts.Store.Update(func(tx *store.Tx) error {
+	err := s.opts.Store.UpdateLane(catalog.LaneInteractive, func(tx *store.Tx) error {
 		denial, auditSeq, source = nil, 0, ""
 		scope, err := auth.LoadScope(tx, c.Principal, s.opts.Store.Now())
 		if err != nil {
@@ -172,7 +173,7 @@ func (s *Server) accessSensor(c *Call) (any, error) {
 		return nil, err
 	}
 	if denial != nil {
-		s.opts.Store.Update(func(tx *store.Tx) error {
+		s.opts.Store.UpdateLane(catalog.LaneInteractive, func(tx *store.Tx) error {
 			return tx.Audit(contract.AuditEntry{Principal: c.Principal.PrincipalID, Operation: "evidence.raw_read", Target: obs.Target, Subject: evidenceID, Outcome: "denied", Code: string(contract.ErrRawReadNotGranted), Reason: req.Reason})
 		})
 		return nil, denial

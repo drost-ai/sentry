@@ -14,6 +14,7 @@ import (
 
 	"github.com/drost-ai/sentry/internal/assessments"
 	"github.com/drost-ai/sentry/internal/auth"
+	"github.com/drost-ai/sentry/internal/catalog"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/detect"
 	"github.com/drost-ai/sentry/internal/features"
@@ -163,7 +164,7 @@ func (s *Server) rawGrant(c *Call, evidenceID, reason string) (contract.Observat
 	var source string
 	var denial error
 	finishStage := s.rawReadStage(c, "authorization_and_audit")
-	err := s.opts.Store.Update(func(tx *store.Tx) error {
+	err := s.opts.Store.UpdateLane(catalog.LaneInteractive, func(tx *store.Tx) error {
 		denial, auditSeq, source = nil, 0, ""
 		scope, err := auth.LoadScope(tx, c.Principal, s.opts.Store.Now())
 		if err != nil {
@@ -188,7 +189,7 @@ func (s *Server) rawGrant(c *Call, evidenceID, reason string) (contract.Observat
 		return obs, 0, "", err
 	}
 	if denial != nil {
-		s.opts.Store.Update(func(tx *store.Tx) error {
+		s.opts.Store.UpdateLane(catalog.LaneInteractive, func(tx *store.Tx) error {
 			return tx.Audit(contract.AuditEntry{Principal: c.Principal.PrincipalID, Operation: "evidence.raw_read", Target: obs.Target, Subject: evidenceID, Outcome: "denied", Code: string(contract.ErrRawReadNotGranted), Reason: reason})
 		})
 		return obs, 0, "", denial
@@ -493,7 +494,7 @@ func (s *Server) closeIncident(c *Call) (any, error) {
 	}
 	id := c.Param("incident_id")
 	var out contract.IncidentLifecycle
-	err := s.opts.Store.Update(func(tx *store.Tx) error {
+	err := s.opts.Store.UpdateLane(catalog.LaneInteractive, func(tx *store.Tx) error {
 		scope, err := auth.LoadScope(tx, c.Principal, s.opts.Store.Now())
 		if err != nil {
 			return err
@@ -574,7 +575,7 @@ func (s *Server) submitAssessment(c *Call) (any, error) {
 	canonical, _ := json.Marshal(req)
 	digest := s.opts.Store.MAC([]byte("assessment"), canonical)
 	var out contract.Assessment
-	err := s.opts.Store.Update(func(tx *store.Tx) error {
+	err := s.opts.Store.UpdateLane(catalog.LaneInteractive, func(tx *store.Tx) error {
 		scope, err := auth.LoadScope(tx, c.Principal, s.opts.Store.Now())
 		if err != nil {
 			return err

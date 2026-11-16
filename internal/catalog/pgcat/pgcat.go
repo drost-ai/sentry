@@ -503,16 +503,26 @@ func (b *Backend) Update(ctx context.Context, fn func(catalog.Tx) error) (result
 		return errors.New("postgresql catalog: invalid writer lane")
 	}
 	requestedLane := lane
-	if b.writerLanes == 1 {
+	if b.writerLanes == 1 || lane == catalog.LaneInteractive {
+		// Interactive work shares the control writer; only admission
+		// order distinguishes it.
 		lane = catalog.LaneControl
-	} else {
+	}
+	if b.writerLanes != 1 {
 		// Bound queueing, retries and database waits in this experimental mode.
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, time.Minute)
 		defer cancel()
 	}
 	if b.ingestPriority {
-		release, err := b.admission.acquire(ctx, requestedLane == catalog.LaneIngest)
+		class := admitOrdinary
+		switch requestedLane {
+		case catalog.LaneIngest:
+			class = admitIngest
+		case catalog.LaneInteractive:
+			class = admitInteractive
+		}
+		release, err := b.admission.acquireClass(ctx, class)
 		if err != nil {
 			return err
 		}

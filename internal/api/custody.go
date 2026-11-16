@@ -5,6 +5,7 @@ import (
 	"strconv"
 
 	"github.com/drost-ai/sentry/internal/auth"
+	"github.com/drost-ai/sentry/internal/catalog"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/store"
 )
@@ -191,7 +192,7 @@ func (s *Server) auditFailure(c *Call, target, evidenceID, source string, err er
 	if errors.As(retrievalError(err), &apiErr) {
 		code = apiErr.Code
 	}
-	s.opts.Store.Update(func(tx *store.Tx) error {
+	s.opts.Store.UpdateLane(catalog.LaneInteractive, func(tx *store.Tx) error {
 		return tx.Audit(contract.AuditEntry{Principal: c.Principal.PrincipalID, Operation: "evidence.raw_read", Target: target, Subject: evidenceID, Outcome: "failed", Code: string(code), Source: source, Reason: reason})
 	})
 }

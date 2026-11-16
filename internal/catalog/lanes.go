@@ -10,6 +10,10 @@ const (
 	LaneControl WriteLane = iota
 	LaneIngest
 	LaneRetention
+	// LaneInteractive is a small write a principal's request is waiting
+	// on, such as the audit of a raw read. With ingest-priority admission it
+	// goes ahead of queued ingest and maintenance work, boundedly.
+	LaneInteractive
 	LaneCount
 )
 
@@ -22,6 +26,8 @@ func (l WriteLane) String() string {
 		return "ingest"
 	case LaneRetention:
 		return "retention"
+	case LaneInteractive:
+		return "interactive"
 	}
 	return "invalid"
 }

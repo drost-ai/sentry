@@ -164,3 +164,107 @@ func TestPriorityBackendKeepsOneRealWriterAndCurrentOrdering(t *testing.T) {
 		t.Fatal("priority combined with concurrent writers")
 	}
 }
+
+func awaitClassQueue(t *testing.T, q *singleAdmission, interactive, high, ordinary int) {
+	t.Helper()
+	end := time.Now().Add(3 * time.Second)
+	for time.Now().Before(end) {
+		q.mu.Lock()
+		ready := len(q.interactive) == interactive && len(q.high) == high && len(q.ordinary) == ordinary
+		q.mu.Unlock()
+		if ready {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("admission requests did not queue")
+}
+
+// A write a principal's request is waiting on (the audit of a raw read)
+// goes ahead of queued ingest and maintenance work, at most four in a row
+// while they wait; the 2:1 ingest preference among the rest is unchanged.
+func TestSingleAdmissionServesInteractiveWorkFirstBoundedly(t *testing.T) {
+	var q singleAdmission
+	first, err := q.acquire(context.Background(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sequence []string
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	start := func(label string, class admissionClass) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			release, err := q.acquireClass(context.Background(), class)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			mu.Lock()
+			sequence = append(sequence, label)
+			mu.Unlock()
+			release()
+		}()
+	}
+	start("n1", admitOrdinary)
+	awaitClassQueue(t, &q, 0, 0, 1)
+	start("h1", admitIngest)
+	awaitClassQueue(t, &q, 0, 1, 1)
+	start("h2", admitIngest)
+	awaitClassQueue(t, &q, 0, 2, 1)
+	for i, label := range []string{"i1", "i2", "i3", "i4", "i5", "i6"} {
+		start(label, admitInteractive)
+		awaitClassQueue(t, &q, i+1, 2, 1)
+	}
+	first()
+	wg.Wait()
+	want := []string{"i1", "i2", "i3", "i4", "h1", "i5", "i6", "h2", "n1"}
+	if !reflect.DeepEqual(sequence, want) {
+		t.Fatal(sequence, want)
+	}
+}
+
+// With nothing else waiting, interactive work is never held back, and a
+// cancelled interactive waiter leaves its queue.
+func TestSingleAdmissionInteractiveAloneAndCancelled(t *testing.T) {
+	var q singleAdmission
+	first, err := q.acquireClass(context.Background(), admitInteractive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := q.acquireClass(ctx, admitInteractive)
+		done <- err
+	}()
+	awaitClassQueue(t, &q, 1, 0, 0)
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	awaitClassQueue(t, &q, 0, 0, 0)
+	first()
+	for i := 0; i < 10; i++ {
+		release, err := q.acquireClass(context.Background(), admitInteractive)
+		if err != nil {
+			t.Fatal(err)
+		}
+		release()
+	}
+	q.mu.Lock()
+	busy := q.busy
+	q.mu.Unlock()
+	if busy {
+		t.Fatal("admission left busy")
+	}
+}
+
+// The catalog routes the interactive lane to the interactive class and the
+// control writer.
+func TestInteractiveLaneIsValidAndNamed(t *testing.T) {
+	if !catalog.LaneInteractive.Valid() || catalog.LaneInteractive.String() != "interactive" {
+		t.Fatal("interactive lane")
+	}
+}

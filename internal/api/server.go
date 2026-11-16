@@ -19,6 +19,7 @@ import (
 
 	"github.com/drost-ai/sentry/internal/action"
 	"github.com/drost-ai/sentry/internal/auth"
+	"github.com/drost-ai/sentry/internal/catalog"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/detect"
 	"github.com/drost-ai/sentry/internal/store"
@@ -247,7 +248,7 @@ func (s *Server) authenticate(r *http.Request) (contract.Principal, error) {
 }
 
 func (s *Server) audit(p contract.Principal, op, target, outcome string, code contract.ErrorCode) {
-	_ = s.opts.Store.Update(func(tx *store.Tx) error {
+	_ = s.opts.Store.UpdateLane(catalog.LaneInteractive, func(tx *store.Tx) error {
 		return tx.Audit(contract.AuditEntry{Principal: p.PrincipalID, Operation: op, Target: target, Outcome: outcome, Code: string(code)})
 	})
 }
