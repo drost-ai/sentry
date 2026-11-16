@@ -114,3 +114,19 @@ func TestCatalogCrashUnderLoadLosesNothing(t *testing.T) {
 	t.Logf("catalog down %s; new commits seen %s after it accepted again; %d observer errors tolerated",
 		s.Crash.AcceptingAt.Sub(*s.Crash.KilledAt), s.Crash.JournalAdvancedAt.Sub(*s.Crash.AcceptingAt), s.Crash.ObserverErrors)
 }
+
+// Only the catalog crash lets offers lag behind their schedule, and only up
+// to the outage tolerance; the generator's default stays one second.
+func TestOnlyTheCatalogCrashRelaxesOfferPacing(t *testing.T) {
+	if got := crashOfferLag(config{FaultProfile: catalogCrashProfile}); got != catalogCrashTolerance {
+		t.Fatalf("catalog crash offer lag %s", got)
+	}
+	for _, fault := range []string{"", "producer-stall-v1", "finite-overload-v1"} {
+		if got := crashOfferLag(config{FaultProfile: fault}); got != 0 {
+			t.Fatalf("%q relaxed offer pacing to %s", fault, got)
+		}
+	}
+	if offerLagAllowance != maxOfferScheduleLag {
+		t.Fatalf("offer pacing left at %s by an earlier test", offerLagAllowance)
+	}
+}

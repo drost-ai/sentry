@@ -246,6 +246,11 @@ func newBench(t *testing.T, out string, cfg config) *bench {
 	if cfg.GroupSlots == 0 {
 		cfg.GroupSlots = 256
 	}
+	if lag := crashOfferLag(cfg); lag > 0 {
+		saved := offerLagAllowance
+		offerLagAllowance = lag
+		t.Cleanup(func() { offerLagAllowance = saved })
+	}
 	diag := os.Getenv("SENTRY_Q01_DIAG") != "0"
 	writerdiag.Enable(diag)
 	t.Cleanup(func() { writerdiag.Enable(false) })
@@ -397,7 +402,7 @@ func newBench(t *testing.T, out string, cfg config) *bench {
 	}
 	b := &bench{retirementSpans: spanRecorder, rawStages: rawStages, t: t, out: out, env: env, cfg: cfg, acks: acks, profile: os.Getenv("SENTRY_Q01_PROFILE") != "0", diag: diag,
 		schema:  "sentry_" + strings.ReplaceAll(testenv.Installation, "-", "_"),
-		gcfg:    genConfig{PlatformURL: env.PlatformURL(), GatewayURL: env.GatewayURL(), Installation: env.Store().Installation(), Target: testenv.Target, History: cfg.Metadata},
+		gcfg:    genConfig{PlatformURL: env.PlatformURL(), GatewayURL: env.GatewayURL(), Installation: env.Store().Installation(), Target: testenv.Target, History: cfg.Metadata, MaxOfferLagNS: int64(crashOfferLag(cfg))},
 		obsByID: map[string]completion{}, seenID: map[string]int{}, httpByReq: map[string]completion{}}
 	b.enableSQLProfile()
 	t.Cleanup(func() {

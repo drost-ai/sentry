@@ -43,7 +43,9 @@ type genConfig struct {
 	// item to; Burst, when positive, makes it send that many concurrent
 	// requests once instead of a steady load.
 	Ledger string `json:"ledger"`
-	Burst  int    `json:"burst,omitempty"`
+	// MaxOfferLagNS, when set, is offerLagAllowance in the generator process.
+	MaxOfferLagNS int64 `json:"max_offer_lag_ns,omitempty"`
+	Burst         int   `json:"burst,omitempty"`
 	// Start is each producer's last sequence from an earlier generator.
 	Start         []uint64 `json:"start,omitempty"`
 	TerminalStart []uint64 `json:"terminal_start,omitempty"`
@@ -206,6 +208,9 @@ func TestQ01Generator(t *testing.T) {
 	var cfg genConfig
 	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
 		t.Fatal(err)
+	}
+	if cfg.MaxOfferLagNS > 0 {
+		offerLagAllowance = time.Duration(cfg.MaxOfferLagNS)
 	}
 	led, err := openLedger(cfg.Ledger)
 	if err != nil {

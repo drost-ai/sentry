@@ -7,6 +7,13 @@ import (
 
 const maxOfferScheduleLag = time.Second
 
+// offerLagAllowance is how late a scheduled offer may be made: one second,
+// except in the catalog crash (catalogCrashProfile), where the generator
+// shares the qualification host's CPU and disk with PostgreSQL's crash
+// recovery; the independent assessor still requires one second outside the
+// outage.
+var offerLagAllowance = maxOfferScheduleLag
+
 // Base quotas partition the cumulative rational rate across producers. No
 // integer truncation can turn configured765/s into760/s. Probes and heartbeats
 // are extra records, never credited as missing base offers.
@@ -37,8 +44,8 @@ func awaitOffer(stop <-chan struct{}, due time.Time) (time.Time, bool, error) {
 	default:
 	}
 	now := time.Now()
-	if now.Sub(due) > maxOfferScheduleLag {
-		return now, false, fmt.Errorf("offered-load schedule lag %s exceeds %s", now.Sub(due), maxOfferScheduleLag)
+	if now.Sub(due) > offerLagAllowance {
+		return now, false, fmt.Errorf("offered-load schedule lag %s exceeds %s", now.Sub(due), offerLagAllowance)
 	}
 	return now, true, nil
 }

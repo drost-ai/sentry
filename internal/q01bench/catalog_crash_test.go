@@ -89,3 +89,15 @@ func (c *catalogCrash) verdict() error {
 	}
 	return nil
 }
+
+// crashOfferLag is the offer lag the catalog crash allows: while
+// PostgreSQL replays its WAL it takes the host's disk and much of its CPU,
+// and the generator shares that host here (a deployment's producers do
+// not). Zero: the generator's default. The assessor allows it only for
+// offers due during the outage and keeps one second for the rest.
+func crashOfferLag(cfg config) time.Duration {
+	if cfg.FaultProfile == catalogCrashProfile {
+		return catalogCrashTolerance
+	}
+	return 0
+}

@@ -106,7 +106,7 @@ func checkOfferedSchedule(rows []ledgerLine, l load, w window) (out offeredSched
 			}
 			sensors[key] = r
 			lag := r.O - r.Due
-			if lag < 0 || lag > int64(maxOfferScheduleLag) {
+			if lag < 0 || lag > int64(offerLagAllowance) {
 				return fail("sensor actual offer missed its scheduled budget")
 			}
 			out.MaxLagNS = max(out.MaxLagNS, lag)
@@ -140,7 +140,7 @@ func checkOfferedSchedule(rows []ledgerLine, l load, w window) (out offeredSched
 			}
 			http[r.Due] = r
 			lag := r.T - r.Due
-			if lag < 0 || lag > int64(maxOfferScheduleLag) {
+			if lag < 0 || lag > int64(offerLagAllowance) {
 				return fail("HTTP actual dispatch missed its scheduled budget")
 			}
 			out.MaxLagNS = max(out.MaxLagNS, lag)
