@@ -195,7 +195,16 @@ func TestVerificationIsFencedToTheRolloutItObserved(t *testing.T) {
 	got = waitAction(t, e, a.ActionID, "release verified under generation 4", func(a contract.Action) bool {
 		return a.ReleaseVerification != nil && a.ReleaseVerification.State == "verified" && a.ReleaseVerification.Scope.MembershipGeneration == 4
 	})
-	if sup := got.SupersededVerification; sup.Scope.MembershipGeneration != 3 || !strings.Contains(sup.Note, "membership generation 3 is now 4") || len(got.ReleaseVerification.Scope.Executors) != 2 {
+	// The last superseded verification is the generation-3 one retired by the
+	// membership change, unless the platform's verifier verified generation 4
+	// before gw-2 applied the new membership's policy set: that verification
+	// is then retired in turn (the scope it observed changed) and is the last
+	// one superseded. Both are correct fencing; on a fast host the second
+	// happens nearly every time.
+	sup := got.SupersededVerification
+	byMembership := sup.Scope.MembershipGeneration == 3 && strings.Contains(sup.Note, "membership generation 3 is now 4")
+	byConvergence := sup.Scope.MembershipGeneration == 4 && strings.Contains(sup.Note, "now enforces a different effective policy set") && sup.VerifiedAt != nil && sup.VerifiedAt.Before(*got.ReleaseVerification.VerifiedAt)
+	if !byMembership && !byConvergence || len(got.ReleaseVerification.Scope.Executors) != 2 {
 		t.Fatalf("release verification after a membership change: %+v superseded %+v", got.ReleaseVerification, sup)
 	}
 }

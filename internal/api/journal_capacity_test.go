@@ -42,6 +42,15 @@ func TestJournalCapacityKeepsGatewayOutboxAndRecovers(t *testing.T) {
 		}
 	}
 	defer release()
+	// A fresh platform admits nothing until its journal accounting is ready
+	// (a few metadata passes, about 100 ms apart). Wait for it, so that the
+	// producer's retries below come from the journal's cap and not from that
+	// start-up pause; on a fast host the 40 requests are sent, refused and
+	// retried before accounting completes.
+	env.WaitFor("journal accounting ready", 15*time.Second, func() bool {
+		js, err := env.Store().JournalState()
+		return err == nil && js.AccountingComplete
+	})
 	const n = 40
 	for i := 0; i < n; i++ {
 		traffic(t, env, fmt.Sprintf("/api/benign/journal-%d", i))
