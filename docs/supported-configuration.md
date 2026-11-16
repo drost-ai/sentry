@@ -1,15 +1,18 @@
 # Supported configuration
 
-Status, 2026-11-16: **qualification runs complete; independent acceptance
-pending.** `capacity-4c8g-r1` is the one configuration this release is
-qualified on. Product candidate `1f831ec` has a passing run of every part of
-the official qualification package: fresh and aged with their repeats,
-protection ordering, the standalone burst, producer stall, finite overload
-and a catalog crash. The package for the reviewer is
-`qualification/capacity-4c8g-r1/ACCEPTANCE.md`. Until a reviewer other than
-the implementer accepts it (release gate G-11), nothing here is a capacity
-claim. The diagnostic runs that led
-to it are in `docs/e11-http-evidence-groups.md`.
+Status, 2026-11-16: **G-11 independently accepted for product candidate
+`1f831ec` (Go 1.27.4).** Codex verified the original seals, independently
+rebuilt all three run binaries byte-for-byte, recomputed the complete
+eight-run matrix with assessor version `0616909`, and checked the crash
+offer ledger. The [acceptance decision and evidence](qualification/capacity-4c8g-r1/independent-review-20261116/README.md)
+states the exact scope and limitations.
+
+`capacity-4c8g-r1` is the configuration accepted for this reference capacity
+matrix. This is not whole-product release acceptance or deployed-topology,
+S3-at-load, disk-sizing or G-10 acceptance. The known deployment differences
+below remain open. The original implementation-owner packet is
+`qualification/capacity-4c8g-r1/ACCEPTANCE.md`; diagnostic history remains in
+`docs/e11-http-evidence-groups.md`.
 
 ## What is fixed, and where
 
