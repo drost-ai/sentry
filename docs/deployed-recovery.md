@@ -38,6 +38,18 @@ Faults, one per run, each run a fresh installation:
    at the kill may fail; each must be recorded as answered and captured,
    or as a declared capture gap, never silently lost.
 
+## Workload
+
+The runs carry the full qualified reference load (owner decision,
+2026-11-16): 100 HTTP exchanges/s of 4 KiB each way through the front door
+and gateway, and 765 sensor records/s. The customer Compose product has no
+node sensors yet; that is a later epic. The sensor records are delivered
+straight to the installation's platform API by external producers enrolled
+there, as a future Kubernetes sensor would deliver them. This proves
+recovery at the capacity G-11 accepted rather than at a lighter
+HTTP-only load. The enrollment steps a Compose installation needs for this
+are documented with the runs.
+
 ## Topology and budget
 
 | Part | Where | Budget |
