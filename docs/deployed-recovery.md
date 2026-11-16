@@ -1,0 +1,86 @@
+# Recovery under load in the deployed topology (milestone 4): design
+
+Status, 2026-11-16: **design; not built.** G-11 accepted the capacity of
+`capacity-4c8g-r1` as qualified by the harness, which runs the platform and
+the gateway in one process with PostgreSQL and the load generator in one
+4 CPU / 8 GiB cgroup. A deployment runs them as separate containers behind
+the front door. The G-11 acceptance
+(`qualification/capacity-4c8g-r1/independent-review-20261116/README.md`)
+excludes that topology, a platform-process crash and a host crash. This
+note turns the open difference 2 of `supported-configuration.md` into a
+qualification run (planning item #778).
+
+## What is proved
+
+On one host, a customer installation of `capacity-4c8g-r1` runs under the
+reference load. It is installed by `drostctl install` from a reviewed plan,
+with the `deploy/reference` settings and the Compose-managed PostgreSQL
+`capacity-4c8g-v2`. During the run, containers are killed with SIGKILL and
+Compose's restart policy (`unless-stopped`) brings them back. The run
+proves:
+
+- every offered sensor record and every HTTP exchange that received a final
+  response is committed exactly once;
+- every delivery settles, and no producer history breaks;
+- commits resume within a declared bound after each kill;
+- receipt and escalation latency, judged from scheduled times as in the
+  catalog crash, return to the reference SLOs (receipt p95 at most 500 ms;
+  every escalation within 2 s) over a steady tail;
+- protection and retention keep working: no refusal, and the retirement
+  reserve holds over the window.
+
+Faults, one per run, each run a fresh installation:
+
+1. `platform-kill-v1`: SIGKILL the platform container.
+2. `catalog-kill-v1`: SIGKILL the PostgreSQL container. This is the
+   deployed counterpart of `catalog-crash-v1`.
+3. `gateway-kill-v1`: SIGKILL the gateway container. Exchanges in flight
+   at the kill may fail; each must be recorded as answered and captured,
+   or as a declared capture gap, never silently lost.
+
+## Topology and budget
+
+| Part | Where | Budget |
+| --- | --- | --- |
+| Front door, gateway, platform, PostgreSQL | Containers of the customer installation, under one systemd slice with `CPUQuota=400%` and `MemoryMax=8G` (Docker `cgroup-parent`) | The qualified 4 CPU / 8 GiB |
+| Upstream application (fixture) | Container outside the slice | Outside, as a customer's own application is |
+| Load generator (`TestQ01Generator` from the qualification binary) | Container outside the slice, pinned to other CPUs | Outside, as real producers are |
+| Observer and assessor | Host process outside the slice; reads only through the platform's public API and its own ledgers | Outside |
+
+Placing the generator outside the budget removes the shared-CPU limitation
+disclosed for the harness's crash runs.
+
+## Evidence and its assessor
+
+- **The generator's offer ledger** is unchanged from qualification: due
+  and actual times, request IDs, sensor sequences.
+- **An observer** reads the platform's journal through the API
+  (`GET /v1/events` with its cursor) as a reader principal. It records each committed record's sequence and
+  observed time, and the time of the first commit after each kill. It
+  reconnects through the outage and keeps reading.
+- **A new assessor**, `tests/e05/e12_deployed_assess.py`, recomputes from
+  the ledger and the observer's export, applying the crash assessor's
+  rules: scheduled-time accounting, outage-only lateness and
+  steady-tail SLOs. It adds the kind of kill and the restart counts and
+  times that Docker reports.
+
+## Slices
+
+1. **Images.** Build the release images on linux/amd64 (aurora), with
+   `-trimpath`, from the accepted candidate. Record their digests, ship
+   them to the dedicated host and load them there.
+2. **Installation.** A scripted `drostctl install` of the reference
+   profile on the dedicated host under the slice, with the fixture as the
+   upstream application. Check that the rendered configuration is the
+   reference one.
+3. **Generator and observer.** Package them outside the budget. Do a
+   steady run with no fault first: the deployed topology must meet the
+   reference SLOs before any fault is judged.
+4. **Faults.** `platform-kill-v1`, `catalog-kill-v1`, `gateway-kill-v1`.
+5. **Assessor and records.** The assessor and the per-run records, then an
+   independent review, as for G-11.
+
+## Not in scope here
+
+Host crash or power loss (needs a VM or a second host), storage loss,
+S3/KMS (planning item #565), and other hardware tiers.
