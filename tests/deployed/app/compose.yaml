@@ -1,0 +1,12 @@
+# The customer's application for the deployed-topology runs: one plaintext
+# HTTP service on its own Compose network, published on a loopback port
+# that the Sentry cutover removes. It runs outside the installation's
+# resource slice, as a customer's application does. APP_IMAGE is the image
+# built from tests/deployed/app/Dockerfile.
+name: drost-m4-app
+services:
+  app:
+    image: ${APP_IMAGE:?set APP_IMAGE to the built test application image}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:18180:8080"
