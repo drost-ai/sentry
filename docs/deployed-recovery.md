@@ -76,6 +76,34 @@ disclosed for the harness's crash runs.
   steady-tail SLOs. It adds the kind of kill and the restart counts and
   times that Docker reports.
 
+## The driver
+
+The qualification harness starts its platform in-process. A deployed run
+instead needs a driver that works against an existing installation. It is
+a new mode of `internal/q01bench`, so that it reuses the generator, its
+ledgers and their assessor rules.
+
+- **Sensor producers.** The driver provisions them exactly as the harness
+  does, through the public admin API, with the installation's admin
+  credential from its state directory:
+  - `POST /v1/admin/sensor-sources` for each source;
+  - `POST /v1/admin/principals` with the sensor role for each producer;
+  - then each producer's `POST /v1/sensor-producer/epochs`.
+
+  No product change is needed.
+- **HTTP.** The generator gains two optional settings, a CA file and a
+  server name, so it can reach the installation through the front door
+  with TLS from the installation's CA. Today it speaks plain HTTP to an
+  in-process gateway.
+- **Upstream application.** A test application built from
+  `internal/fixture` answers `POST /api/exchange` with a body of the size
+  it received, as the harness's upstream does. It runs as the customer's
+  Compose project. It is not part of the release.
+- **Observer.** It follows `GET /v1/events` and writes the acknowledgment
+  population and commit times in the harness's formats.
+- **Faults.** It runs `docker kill -s KILL` on the named container at the
+  scheduled time, and records Docker's restart count and times.
+
 ## Slices
 
 1. **Images.** Build the release images on linux/amd64 (aurora), with
