@@ -191,6 +191,9 @@ func (p *Profile) customerPlan() (*CustomerPlan, error) {
 		"every Sentry container runs as the installing user's uid:gid, read-only, with no capabilities and no privilege escalation",
 		"host ports: " + p.Platform.Listen + " (platform API, loopback), " + cp.FrontDoor.ControlListen + " (front door control, loopback), " + cp.FrontDoor.StagingListen + " (staging, loopback), and at cutover " + cp.FrontDoor.Listen + " (clients)",
 	}
+	if slice := cp.cgroupParent(); slice != "" {
+		out.Privileges = append(out.Privileges, "resources: every Sentry container of both projects runs in the systemd slice "+slice+" (cgroup_parent); its CPU, memory and swap limits are the slice's, which the operator created and manages outside Sentry")
+	}
 	out.Prepare = []string{
 		"load the verified runtime and edge images (drostctl release load semantics) if the engine does not hold them",
 		"acquire and verify the pinned third-party components listed under dependencies (by digest; never a tag or a later version)",

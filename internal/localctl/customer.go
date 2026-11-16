@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -60,6 +61,30 @@ type CustomerProfile struct {
 	// Dependencies says how third-party components the installation runs
 	// (the PostgreSQL image of a Compose-managed catalog) are acquired.
 	Dependencies *CustomerDependencies `json:"dependencies,omitempty"`
+	// Resources places the installation's containers in host resources the
+	// operator manages.
+	Resources *CustomerResources `json:"resources,omitempty"`
+}
+
+// CustomerResources names host resources the installation runs in.
+// CgroupParent is a systemd slice the operator created (for example with
+// CPUQuota, MemoryMax and MemorySwapMax): every Sentry container of the
+// installation, in both Compose projects, is started in it, so they share
+// its limits. drostctl does not create, change or remove the slice.
+type CustomerResources struct {
+	CgroupParent string `json:"cgroup_parent,omitempty"`
+}
+
+// systemdSliceName is a systemd slice unit name, as Docker's systemd
+// cgroup driver accepts for cgroup_parent.
+var systemdSliceName = regexp.MustCompile(`^[A-Za-z0-9:_.][A-Za-z0-9:_.-]*\.slice$`)
+
+// cgroupParent is the slice every Sentry container runs in, or empty.
+func (cp *CustomerProfile) cgroupParent() string {
+	if cp == nil || cp.Resources == nil {
+		return ""
+	}
+	return cp.Resources.CgroupParent
 }
 
 // CustomerDependencies selects the acquisition of pinned third-party
@@ -277,6 +302,9 @@ func (p *Profile) validateCustomer() []error {
 	}
 	if cp.StateDir == "" {
 		add("state_dir is required")
+	}
+	if r := cp.Resources; r != nil && (len(r.CgroupParent) > 255 || !systemdSliceName.MatchString(r.CgroupParent) || r.CgroupParent == "-.slice") {
+		add("resources.cgroup_parent must name a systemd slice the operator created (for example drost-sentry.slice), not a path or another unit")
 	}
 	if cp.Release.Dir == "" || cp.Release.TrustPolicy == "" {
 		add("release.dir and release.trust_policy are required: a customer installation runs only verified release images")

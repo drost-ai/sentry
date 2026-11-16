@@ -106,6 +106,14 @@ Omit for bbolt. For PostgreSQL:
 
 See [dependencies](dependencies.md#runtime-components-of-customer-installations-e04-cp-03).
 
+## `resources`
+
+Optional.
+
+| Field | Meaning |
+| --- | --- |
+| `cgroup_parent` | A systemd slice you created, for example `drost-sentry.slice`. Every Sentry container of the installation, in both Compose projects, is started in it (Compose `cgroup_parent`), so they share its limits. Set the limits in the slice yourself: `CPUQuota`, `MemoryMax`, and `MemorySwapMax=0` for no swap. drostctl does not create, change or remove the slice, and the reviewed plan names it. Your application's containers are not placed in it. A path, another unit type or a malformed name is refused. Name an existing slice: with Docker's systemd cgroup driver, a name that does not exist is created by systemd without limits. |
+
 ## `target`
 
 | Field | Meaning |

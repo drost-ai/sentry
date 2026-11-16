@@ -58,6 +58,9 @@ type composeService struct {
 	Labels      map[string]string   `json:"labels,omitempty"`
 	Restart     string              `json:"restart,omitempty"`
 	Healthcheck *composeHealthcheck `json:"healthcheck,omitempty"`
+	// CgroupParent is the operator's systemd slice a customer installation
+	// runs in (CustomerResources).
+	CgroupParent string `json:"cgroup_parent,omitempty"`
 }
 
 type composeHealthcheck struct {

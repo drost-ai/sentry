@@ -180,6 +180,8 @@ func hardened(p *Profile, image, component string) composeService {
 		SecurityOpt: []string{"no-new-privileges:true"},
 		Labels:      customerLabels(p, component),
 		Restart:     "unless-stopped",
+		// Every Sentry container shares the operator's slice, if named.
+		CgroupParent: p.Customer.cgroupParent(),
 	}
 }
 
@@ -241,6 +243,9 @@ func renderCustomerRuntime(p *Profile) ([]byte, error) {
 		for name, svc := range pgServices {
 			svc.Labels = customerLabels(p, name)
 			svc.Networks = []string{"runtime"}
+			// The database is built from the pinned image, not from the
+			// hardened base: put it in the operator's slice explicitly.
+			svc.CgroupParent = p.Customer.cgroupParent()
 			if name == "postgres" {
 				svc.Restart = "unless-stopped"
 				// The verified local tag of the pinned image: Compose
