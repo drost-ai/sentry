@@ -35,7 +35,8 @@ func TestThreeWriterLanesOverlapAndRetryTheWholeConflict(t *testing.T) {
 	release := make(chan struct{})
 	results := make(chan error, 3)
 	var invocations atomic.Int32
-	for lane := catalog.LaneControl; lane < catalog.LaneCount; lane++ {
+	// The three lanes with a writer each; interactive work shares the control writer.
+	for _, lane := range []catalog.WriteLane{catalog.LaneControl, catalog.LaneIngest, catalog.LaneRetention} {
 		go func(lane catalog.WriteLane) {
 			first := true
 			results <- b.Update(catalog.WithWriteLane(ctx, lane), func(tx catalog.Tx) error {

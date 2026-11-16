@@ -39,7 +39,8 @@ func TestGroupedWriterLanesOverlapAndPublishOneOrderedHistory(t *testing.T) {
 	unblock := func() { releaseOnce.Do(func() { close(release) }) }
 	defer unblock()
 	var receipts [3]contract.Event
-	for lane := catalog.LaneControl; lane < catalog.LaneCount; lane++ {
+	// The three lanes with a writer each; interactive work shares the control writer.
+	for _, lane := range []catalog.WriteLane{catalog.LaneControl, catalog.LaneIngest, catalog.LaneRetention} {
 		go func(lane catalog.WriteLane) {
 			first := true
 			finished <- st.UpdateGroupedLane(lane, func(tx *Tx) error {
