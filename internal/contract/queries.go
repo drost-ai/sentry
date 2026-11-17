@@ -273,10 +273,22 @@ type Health struct {
 	Components []ComponentHealth `json:"components" schema:"maxItems=32"`
 }
 
+// ProtectionBudget shows the current admission limits and reservation.
+// ReservedBytes includes GrownBytes, which can exceed the original
+// reservation when already protected custody history grows.
+type ProtectionBudget struct {
+	Records       int   `json:"records" schema:"min=0"`
+	MaxRecords    int   `json:"max_records" schema:"min=0"`
+	ReservedBytes int64 `json:"reserved_bytes" schema:"min=0"`
+	MaxBytes      int64 `json:"max_bytes" schema:"min=0"`
+	GrownBytes    int64 `json:"grown_bytes" schema:"min=0"`
+}
+
 // ComponentHealth is one component's observed state.
 type ComponentHealth struct {
-	Component string     `json:"component" schema:"maxLength=64"`
-	Status    string     `json:"status" schema:"enum=ok|degraded|unknown|unavailable"`
-	LastSeen  *time.Time `json:"last_seen,omitempty"`
-	Detail    string     `json:"detail,omitempty" schema:"maxLength=256"`
+	Component        string            `json:"component" schema:"maxLength=64"`
+	Status           string            `json:"status" schema:"enum=ok|degraded|unknown|unavailable"`
+	LastSeen         *time.Time        `json:"last_seen,omitempty"`
+	Detail           string            `json:"detail,omitempty" schema:"maxLength=256"`
+	ProtectionBudget *ProtectionBudget `json:"protection_budget,omitempty"`
 }

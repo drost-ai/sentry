@@ -3,9 +3,10 @@ package store
 import (
 	"encoding/json"
 	"errors"
-	"github.com/drost-ai/sentry/internal/contract"
 	"strings"
 	"time"
+
+	"github.com/drost-ai/sentry/internal/contract"
 )
 
 const groupExceptions = "evidence_group_exceptions"
@@ -35,16 +36,7 @@ func IsProtectionCapacity(err error) bool {
 }
 
 // GroupProtectionStatus is the protected-evidence budget and its use.
-type GroupProtectionStatus struct {
-	Records       int   `json:"records"`
-	MaxRecords    int   `json:"max_records"`
-	ReservedBytes int64 `json:"reserved_bytes"`
-	MaxBytes      int64 `json:"max_bytes"`
-	// GrownBytes is reserved beyond what protection admitted, because
-	// protected copies outgrew their reservations; ReservedBytes includes it
-	// and may then exceed MaxBytes.
-	GrownBytes int64 `json:"grown_bytes,omitempty"`
-}
+type GroupProtectionStatus = contract.ProtectionBudget
 
 // GroupProtectionUsage reads the budget; ok is false without group retention.
 func (t *Tx) GroupProtectionUsage() (GroupProtectionStatus, bool, error) {

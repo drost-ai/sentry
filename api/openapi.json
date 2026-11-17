@@ -2578,6 +2578,9 @@
             "format": "date-time",
             "type": "string"
           },
+          "protection_budget": {
+            "$ref": "#/components/schemas/ProtectionBudget"
+          },
           "status": {
             "enum": [
               "ok",
@@ -7886,6 +7889,39 @@
         "required": [
           "id",
           "kind"
+        ],
+        "type": "object"
+      },
+      "ProtectionBudget": {
+        "additionalProperties": false,
+        "properties": {
+          "grown_bytes": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max_bytes": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max_records": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "records": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reserved_bytes": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "grown_bytes",
+          "max_bytes",
+          "max_records",
+          "records",
+          "reserved_bytes"
         ],
         "type": "object"
       },

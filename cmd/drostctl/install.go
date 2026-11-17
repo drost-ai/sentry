@@ -11,6 +11,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/drost-ai/sentry/internal/cli"
 	"github.com/drost-ai/sentry/internal/localctl"
@@ -37,6 +38,8 @@ commands:
                   application, TLS, Host and scheme, evidence and client identity, closed origin,
                   and a harmless scoped deny that is verified, observed and released
                   [-client-network NET -client-ips A,B: two client containers on a declared network]
+  storage         inventory backing filesystems for sizing (JSON)
+                  [-containerd-root DIR] [-backup-dir DIR] [-required-bytes sizing-by-role.json]
   status          application path, capture, custody, authority, actions and restoration (-json)
   doctor          readiness diagnostics with repairs; exits non-zero on an error (-json)
   support-bundle  -out bundle.tar.gz [-log-lines 400]: summaries and redacted logs for support,
@@ -73,6 +76,9 @@ func installCmd(args []string, stdout, stderr io.Writer) error {
 	confirm := flags.String("confirm", "", "purge: the installation name")
 	reason := flags.String("reason", "", "backup, recover: audited reason")
 	op := flags.String("op", "", "recover: operation")
+	containerdRoot := flags.String("containerd-root", "", "storage: verified effective root of the running containerd daemon")
+	backupDir := flags.String("backup-dir", "", "storage: operator's backup filesystem path")
+	requiredBytes := flags.String("required-bytes", "", "storage: JSON map of incremental required bytes by storage role")
 	setRev := flags.Uint64("set-revision", 0, "recover restore-policy-set: revision")
 	if err := flags.Parse(args[1:]); err != nil {
 		return fmt.Errorf("%w: %v", cli.ErrUsage, err)
@@ -196,6 +202,26 @@ func installCmd(args []string, stdout, stderr io.Writer) error {
 			return errors.New("verification failed")
 		}
 		return nil
+	case "storage":
+		opts := localctl.StorageInventoryOptions{ContainerdRoot: *containerdRoot, BackupDir: *backupDir}
+		if *requiredBytes != "" {
+			data, err := os.ReadFile(*requiredBytes)
+			if err != nil {
+				return err
+			}
+			if err := json.Unmarshal(data, &opts.RequiredBytes); err != nil {
+				return fmt.Errorf("storage requirements: %w", err)
+			}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		report, err := localctl.CustomerStorageInventory(ctx, p, opts)
+		if err != nil {
+			return err
+		}
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(report)
 	case "status":
 		st, err := localctl.CustomerStatus(p)
 		if err != nil {

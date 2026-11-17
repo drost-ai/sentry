@@ -19,8 +19,9 @@ anything was actually run on, and at what level. `drostctl discover` and
   it; see the [final acceptance record](customer-evidence.md#compose-preview).
 - **Capacity** is not part of this matrix. The one configuration with a
   stated load envelope is [`capacity-4c8g-r1`](supported-configuration.md),
-  whose qualification is in progress (release gate G-11); no host tuple
-  here implies a capacity claim.
+  independently accepted for G-11 at runtime `1f831ec` with ordinary HTTP
+  and PostgreSQL profile `capacity-4c8g-v2`. Each deployment topology,
+  storage provider, hardware tier and retention profile has its own scope.
 
 <!-- BEGIN GENERATED: internal/preview/support.json -->
 

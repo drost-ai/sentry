@@ -80,7 +80,13 @@ is what the qualification runs. At the reference load segments close on the
 **Protection envelope.** The one-hour horizon with this budget covers about
 one new citation every three seconds (about 1,200 protected records at
 steady state, against 2,048). A deployment that cites faster needs a larger
-budget or a shorter horizon, and that is a different configuration.
+budget or a shorter horizon, and that is a different configuration. The byte
+budget limits new admissions. Already protected custody history continues
+to accrue and can push reservations above 128 MiB during repeated archive
+faults. Health exposes the limit, total reservation, and its
+post-admission growth in the detector component's `protection_budget`.
+The profile has no independent physical byte ceiling for that growth.
+Plan disk headroom around failure duration, existing claims and recovery.
 
 **Not part of it.** Grouped HTTP layout, the scoped native reads experiment,
 more than one writer lane, shared payload files, and any other linker switch

@@ -1,8 +1,8 @@
 # Observation-only sizing (release gate G-10): design
 
-Status, 2026-11-15: **design; not implemented.** This note turns the owner's
-requirement (release gate G-10, recorded 2026-11-13) into a buildable design
-and its acceptance tests. Nothing here is product behaviour yet.
+Status, 2026-11-17: **G-10 workflow is in design.** The
+[storage inventory](#storage-inventory) is available as a separate sizing
+input.
 
 ## Purpose
 
@@ -125,3 +125,29 @@ sustained excursion beyond the fitted envelope is a health finding.
    low-traffic week, bursty and large-body workloads, an insufficient host,
    a configuration or retention change mid-observation, an unsupported
    load, and drift after activation.
+
+## Storage inventory
+
+On the Linux host of a prepared customer installation, run:
+
+```sh
+drostctl install storage -profile customer-profile.json \
+  -containerd-root /path/to/the/running/containerd/root > storage.json
+```
+
+Supply the containerd root from the running daemon's configuration. The
+inventory marks it unknown when the effective root is unavailable. It
+reads Docker's data root, resolves PostgreSQL data and WAL through the
+running container's mount map, and inventories the mounted gateway spool,
+local archive, and platform backup destination. Use `-backup-dir` for the
+backup destination you provision separately. Create and mount intended
+storage before measurement. An unavailable path yields an unknown entry.
+
+The JSON reports each backing device once and lists its storage roles,
+total bytes, and bytes available to the invoking user. A future sizing
+report can pass its incremental requirements as a JSON object with
+`-required-bytes`. Valid keys are `docker`, `containerd`,
+`postgresql_data`, `postgresql_wal`, `spool`, `archive`, and `backup`.
+The inventory sums the required increments on shared devices, reports
+insufficient capacity when an observed filesystem falls short, and
+preserves unknowns for unavailable measurements and external providers.
