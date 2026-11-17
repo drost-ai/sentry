@@ -1,6 +1,6 @@
 # Recovery under load in the deployed topology (milestone 4): design
 
-Status, 2026-11-16: **design; not built.** G-11 accepted the capacity of
+Status, 2026-11-17: **installation rehearsal and resource verifier complete; load and recovery qualification pending.** G-11 accepted the capacity of
 `capacity-4c8g-r1` as qualified by the harness, which runs the platform and
 the gateway in one process with PostgreSQL and the load generator in one
 4 CPU / 8 GiB cgroup. A deployment runs them as separate containers behind
@@ -112,6 +112,27 @@ ledgers and their assessor rules.
   `cgroup_parent`, set by the customer profile and shown in the reviewed
   plan. Docker's global default is not changed. The slice gives no swap;
   see the canary.
+
+## Resource verification
+
+The scripted installation writes `resources.post-install.json` alongside its
+reviewed plan. On the Docker host, run the same verifier again after each
+automatic restart once the five roles are running. Pass the original run ID,
+a unique event name for that recovery sample, and the live fixture-driver and
+observer process IDs for their exclusion checks.
+
+```sh
+python3 -I tests/deployed/verify_resources.py "$work/install/plan.json" \
+  "$release/release-manifest.json" --run-id "$run_id" --event post-restart \
+  --generator-pid "$generator_pid" --observer-pid "$observer_pid"
+```
+
+Retain the JSON and exit status with the run record. The report records the
+reviewed plan and release digests, verifier hash, daemon and boot IDs, container
+and process identities, and the slice and ancestor limits. Check the report
+for each restart before accepting recovery. The post-install check requires
+one live application fixture. A check can fail while a process is changing,
+so retain failed samples and take a new sample once the topology is stable.
 
 ## Slices
 

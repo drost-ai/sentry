@@ -15,6 +15,7 @@
 # (deploy/reference/capacity-4c8g-r1.json) deep-merged, a local archive and
 # the resource slice. Nothing here is specific to a test except the inputs.
 set -eu
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 release=${1:?release directory}
 policy=${2:?trust policy}
 drostctl=${3:?drostctl binary}
@@ -59,12 +60,7 @@ EOF
 "$drostctl" install cutover -profile customer-profile.json -plan plan.json -app-change change.json > cutover.log 2>&1
 "$drostctl" install verify -profile customer-profile.json > verify.json
 
-# Every Sentry container runs in the slice; the application does not.
-for c in $(docker ps --filter label=ai.drost.sentry.installation=m4 --format '{{.Names}}'); do
-	pid=$(docker inspect -f '{{.State.Pid}}' "$c")
-	case "$(cut -d: -f3 "/proc/$pid/cgroup")" in
-	*/"$slice"/*) echo "$c in $slice" ;;
-	*) echo "$c is NOT in $slice" >&2; exit 1 ;;
-	esac
-done
+# Retain the machine-readable resource observation alongside the reviewed plan.
+python3 -I "$script_dir/verify_resources.py" plan.json "$release/release-manifest.json" \
+	--run-id "${SENTRY_DEPLOYED_RUN_ID:-$work}" --event post-install > resources.post-install.json
 echo "installed and verified: $(python3 -I -c 'import json;print(json.load(open("verify.json"))["passed"])')"
