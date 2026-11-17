@@ -143,18 +143,31 @@ func TestEligibilityAcceptsTheContainerdImageStore(t *testing.T) {
 	}
 }
 
-// The qualified tuple's exact host (Ubuntu 22.04.3, Docker 27.3.1, Compose
-// 2.24.2) is customer-qualified on overlay2, the backend its runs used; the
-// same host on Docker's containerd image store is only eligible and
-// unqualified (independent review of contract 2026-11-16.1).
-func TestSupportLevelDependsOnTheStorageBackend(t *testing.T) {
-	for driver, want := range map[string]string{"overlay2": preview.LevelCustomerQualified, "overlayfs": preview.LevelEligible} {
-		t.Run(driver, func(t *testing.T) {
+func TestDiscoverySupportRequiresCurrentEligibility(t *testing.T) {
+	const qualified = "linux-amd64/ubuntu-22.04.3/docker-27.3.1/compose-2.24.2"
+	const development = "linux-arm64/docker-desktop/docker-20.10.14/compose-2.5.0"
+	desktop := strings.NewReplacer("Ubuntu 22.04.3 LTS", "Docker Desktop",
+		"27.3.1", "20.10.14", "x86_64", "aarch64").Replace(linuxInfo)
+	for _, tc := range []struct {
+		name, info, compose, status, support, tuple, diagnostic string
+	}{
+		{"qualified", linuxInfo, "2.24.2", StatusEligibleUnqualified, preview.LevelCustomerQualified, qualified, "platform.eligible"},
+		{"same tuple with low memory", strings.Replace(linuxInfo, "17179869184", "1073741824", 1), "2.24.2",
+			StatusIneligible, preview.LevelBuilt, "", "capacity.memory"},
+		{"same tuple with low CPU", strings.Replace(linuxInfo, `"NCPU":8`, `"NCPU":1`, 1), "2.24.2",
+			StatusIneligible, preview.LevelBuilt, "", "capacity.cpus"},
+		{"same tuple with rootless engine", strings.Replace(linuxInfo, "name=cgroupns", "name=rootless", 1), "2.24.2",
+			StatusIneligible, preview.LevelBuilt, "", "platform.rootless"},
+		{"containerd storage", strings.Replace(linuxInfo, "overlay2", "overlayfs", 1), "2.24.2",
+			StatusEligibleUnqualified, preview.LevelEligible, "", "platform.eligible"},
+		{"development host", desktop, "2.5.0", StatusDevelopmentOnly, preview.LevelDevelopmentTested, development, "platform.docker_version"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			var calls []string
-			base := fakeRunner(t, &calls, strings.Replace(linuxInfo, `"Driver":"overlay2"`, `"Driver":"`+driver+`"`, 1))
+			base := fakeRunner(t, &calls, tc.info)
 			runner := func(ctx context.Context, args ...string) ([]byte, error) {
 				if len(args) > 1 && args[0] == "compose" && args[1] == "version" {
-					return []byte("v2.24.2\n"), nil
+					return []byte(tc.compose), nil
 				}
 				return base(ctx, args...)
 			}
@@ -162,9 +175,17 @@ func TestSupportLevelDependsOnTheStorageBackend(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			s := rep.Eligibility.Support
-			if rep.Eligibility.Status != StatusEligibleUnqualified || s == nil || s.Level != want || (want == preview.LevelEligible) != (s.MatchingTuple == "") {
-				t.Fatalf("%s: %+v support %+v", driver, rep.Eligibility, s)
+			support := rep.Eligibility.Support
+			if rep.Eligibility.Status != tc.status || support == nil || support.Level != tc.support || support.MatchingTuple != tc.tuple {
+				t.Fatalf("eligibility: %+v support: %+v", rep.Eligibility, support)
+			}
+			var explained, displayed bool
+			for _, diagnostic := range rep.Diagnostics {
+				explained = explained || diagnostic.Code == tc.diagnostic
+				displayed = displayed || diagnostic.Code == "platform.support" && strings.Contains(diagnostic.Message, support.Statement)
+			}
+			if !explained || !displayed {
+				t.Fatalf("missing status or support diagnostic: %+v", rep.Diagnostics)
 			}
 		})
 	}

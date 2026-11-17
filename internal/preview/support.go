@@ -67,8 +67,9 @@ type TestedTuple struct {
 type HostSupport struct {
 	Platform string `json:"platform"`
 	// Level is the strongest level shown for this host: a tested tuple's
-	// level when the host matches it exactly, otherwise eligible (or
-	// built, for a host outside the contract).
+	// level when the host matches it exactly and is eligible, otherwise eligible (or
+	// built, for a host outside the contract). Development-tested tuples
+	// record historical evidence independently of current eligibility.
 	Level         string `json:"level"`
 	MatchingTuple string `json:"matching_tuple,omitempty"`
 	Statement     string `json:"statement"`
@@ -109,6 +110,9 @@ func (m *SupportMatrix) ForHost(platform, operatingSystem, docker, compose, stor
 	}
 	for _, t := range m.Tested {
 		if t.Platform != platform || t.OperatingSystem != operatingSystem || t.DockerEngine != docker || t.Compose != compose || t.StorageDriver == "" || t.StorageDriver != storageDriver || !contains(t.HostClasses, hostClass) {
+			continue
+		}
+		if !eligible && (t.Level == LevelBuilderQualified || t.Level == LevelCustomerQualified) {
 			continue
 		}
 		h.Level, h.MatchingTuple = t.Level, t.ID
