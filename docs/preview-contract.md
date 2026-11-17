@@ -220,7 +220,14 @@ evidence and never count as independent installations.
   store, which Docker Engine 29 uses by default and which this contract's
   Docker range already includes. Before this revision, a default Docker 29
   host was refused at installation. `drostctl release load` verifies the
-  loaded image identities with either store. The first host with it, the
+  loaded image identities with either store.
+
+  Pinned dependency acquisition (`install prepare`, `drostctl deps`)
+  verifies a pulled image with either store. The image's ID must be the
+  pinned configuration digest on the classic store, or the pinned platform
+  manifest digest on the containerd store. An offline cache made with the
+  other store can load into the containerd store under a new manifest
+  digest; that image is refused, not trusted. The first host with it, the
   deployed-topology host (Ubuntu 26.04, Docker 29.1.3, containerd 2.2.2),
   is eligible and unqualified until its recorded runs pass. Nothing else
   in the contract changed: its other claims remain those frozen on

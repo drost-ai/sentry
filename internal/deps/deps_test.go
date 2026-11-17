@@ -173,10 +173,16 @@ func TestVerifyArchive(t *testing.T) {
 
 // fakeEngine stands in for the docker CLI.
 type fakeEngine struct {
-	images  map[string]string // reference -> configuration digest
+	images  map[string]string // reference -> image ID
 	archive map[string][]byte // configuration digest -> docker save bytes
 	calls   []string
 	pullErr error
+	// containerd models Docker's containerd image store: a pulled image's
+	// ID is the manifest digest it was pulled by, and a configuration
+	// digest is not a reference the engine resolves.
+	containerd bool
+	// pulledID, when set, is the ID a pull produces (a wrong image).
+	pulledID string
 }
 
 func (f *fakeEngine) run(_ context.Context, _ io.Writer, args ...string) ([]byte, error) {
@@ -192,8 +198,15 @@ func (f *fakeEngine) run(_ context.Context, _ io.Writer, args ...string) ([]byte
 			return nil, f.pullErr
 		}
 		ref := args[len(args)-1]
-		for cfg := range f.archive {
-			f.images[ref], f.images[cfg] = cfg, cfg
+		switch {
+		case f.pulledID != "":
+			f.images[ref] = f.pulledID
+		case f.containerd:
+			f.images[ref] = ref[strings.Index(ref, "@")+1:]
+		default:
+			for cfg := range f.archive {
+				f.images[ref], f.images[cfg] = cfg, cfg
+			}
 		}
 		return nil, nil
 	case "tag":
@@ -225,6 +238,58 @@ func fakeSetup(t *testing.T) (*fakeEngine, *Manifest, Component, Platform) {
 	c.Platforms = []Platform{p}
 	m.Components[0] = c
 	return f, m, c, p
+}
+
+// Docker's containerd image store gives a pulled image the ID of the
+// manifest it was pulled by; the pinned image is accepted under that ID,
+// tagged through its pull reference, and found present afterwards. A
+// pulled image that is neither the pinned configuration nor the pinned
+// manifest is refused (found on Docker 29.1.3, contract 2026-11-16.1).
+func TestEnsureOnTheContainerdImageStore(t *testing.T) {
+	ctx := context.Background()
+	f, _, c, p := fakeSetup(t)
+	f.containerd = true
+	got, err := Ensure(ctx, c, p, ModeUpstream, "", nil)
+	if err != nil || !strings.Contains(got, "pulled") {
+		t.Fatalf("containerd store pull: %q %v", got, err)
+	}
+	if id := ImageID(ctx, c.LocalReference(p)); id != p.ManifestDigest {
+		t.Fatalf("local reference is %s, not the pinned manifest %s", id, p.ManifestDigest)
+	}
+	tagged := false
+	for _, call := range f.calls {
+		tagged = tagged || call == "tag "+c.PullReference(p)+" "+c.LocalReference(p)
+	}
+	if !tagged {
+		t.Fatalf("not tagged through the pull reference: %v", f.calls)
+	}
+	f.calls = nil
+	if got, err := Ensure(ctx, c, p, ModeUpstream, "", nil); err != nil || !strings.Contains(got, "present") || len(f.calls) != 1 {
+		t.Fatalf("present: %q %v %v", got, err, f.calls)
+	}
+	// Held only under the pull reference: tagged, not pulled again.
+	delete(f.images, c.LocalReference(p))
+	f.calls = nil
+	if got, err := Ensure(ctx, c, p, ModeUpstream, "", nil); err != nil || !strings.Contains(got, "tagged") {
+		t.Fatalf("held by digest: %q %v %v", got, err, f.calls)
+	}
+	for _, call := range f.calls {
+		if strings.HasPrefix(call, "pull") {
+			t.Fatalf("pulled again: %v", f.calls)
+		}
+	}
+	// A pull that yields another image is refused and never tagged.
+	f.images = map[string]string{}
+	f.pulledID = sum([]byte("another image"))
+	f.calls = nil
+	if _, err := Ensure(ctx, c, p, ModeUpstream, "", nil); err == nil || !strings.Contains(err.Error(), "refusing it") {
+		t.Fatalf("wrong pulled image accepted: %v", err)
+	}
+	for _, call := range f.calls {
+		if strings.HasPrefix(call, "tag") {
+			t.Fatalf("a refused image was tagged: %v", f.calls)
+		}
+	}
 }
 
 func TestEnsureFetchVerifyAndLoad(t *testing.T) {

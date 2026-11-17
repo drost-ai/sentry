@@ -45,6 +45,15 @@ func ImageID(ctx context.Context, ref string) string {
 	return strings.TrimSpace(string(out))
 }
 
+// pinned reports whether an engine image ID is the pinned platform image:
+// its configuration digest, which the classic image store uses as the image
+// ID, or its platform manifest digest, which Docker's containerd image store
+// uses (preview contract 2026-11-16.1); release.CheckImage accepts the same
+// two for released images.
+func pinned(id string, p Platform) bool {
+	return id != "" && (id == p.ConfigDigest || id == p.ManifestDigest)
+}
+
 // Ensure makes the pinned image of a component available to the engine
 // under its local reference and returns what it did. An image the engine
 // already holds is used only when its configuration digest is the pinned
@@ -52,14 +61,18 @@ func ImageID(ctx context.Context, ref string) string {
 // cache (offline); anything else stops with what to do.
 func Ensure(ctx context.Context, c Component, p Platform, mode, cacheDir string, out io.Writer) (string, error) {
 	local := c.LocalReference(p)
-	if ImageID(ctx, local) == p.ConfigDigest {
+	if pinned(ImageID(ctx, local), p) {
 		return local + " present (configuration " + short(p.ConfigDigest) + ")", nil
 	}
-	if ImageID(ctx, p.ConfigDigest) == p.ConfigDigest {
-		if _, err := Docker(ctx, out, "tag", p.ConfigDigest, local); err != nil {
-			return "", fmt.Errorf("tag %s: %w", local, err)
+	// Held untagged: by its configuration digest (classic store) or by the
+	// pull reference's manifest digest (containerd store).
+	for _, ref := range []string{p.ConfigDigest, c.PullReference(p)} {
+		if pinned(ImageID(ctx, ref), p) {
+			if _, err := Docker(ctx, out, "tag", ref, local); err != nil {
+				return "", fmt.Errorf("tag %s: %w", local, err)
+			}
+			return local + " present in the engine (configuration " + short(p.ConfigDigest) + "), tagged", nil
 		}
-		return local + " present in the engine (configuration " + short(p.ConfigDigest) + "), tagged", nil
 	}
 	switch mode {
 	case ModeOffline:
@@ -87,10 +100,10 @@ func Pull(ctx context.Context, c Component, p Platform, out io.Writer) error {
 	if _, err := Docker(ctx, out, "pull", "--platform", p.OS+"/"+p.Arch, ref); err != nil {
 		return fmt.Errorf("pinned dependency %s (%s) could not be pulled: %w; no other tag or version is substituted", c.Name, ref, err)
 	}
-	if got := ImageID(ctx, ref); got != p.ConfigDigest {
-		return fmt.Errorf("pulled %s has configuration %s, not the pinned %s; refusing it", ref, got, p.ConfigDigest)
+	if got := ImageID(ctx, ref); !pinned(got, p) {
+		return fmt.Errorf("pulled %s is image %s, neither the pinned configuration %s nor the pinned manifest %s; refusing it", ref, got, p.ConfigDigest, p.ManifestDigest)
 	}
-	if _, err := Docker(ctx, out, "tag", p.ConfigDigest, c.LocalReference(p)); err != nil {
+	if _, err := Docker(ctx, out, "tag", ref, c.LocalReference(p)); err != nil {
 		return fmt.Errorf("tag %s: %w", c.LocalReference(p), err)
 	}
 	return nil
@@ -280,11 +293,24 @@ func LoadCached(ctx context.Context, c Component, p Platform, dir string, out io
 		if _, err := Docker(ctx, out, "load", "-i", filepath.Join(dir, e.File)); err != nil {
 			return fmt.Errorf("load %s: %w", e.File, err)
 		}
-		if got := ImageID(ctx, p.ConfigDigest); got != p.ConfigDigest {
-			return fmt.Errorf("after loading %s the engine holds no image %s", e.File, p.ConfigDigest)
+		// The archive carries the local tag it was saved under. Either store
+		// must then hold the pinned image; an archive made with the other
+		// store can load into Docker's containerd image store under a new
+		// manifest digest, which is refused rather than trusted.
+		found := ""
+		for _, ref := range []string{c.LocalReference(p), p.ConfigDigest} {
+			if pinned(ImageID(ctx, ref), p) {
+				found = ref
+				break
+			}
 		}
-		if _, err := Docker(ctx, out, "tag", p.ConfigDigest, c.LocalReference(p)); err != nil {
-			return fmt.Errorf("tag %s: %w", c.LocalReference(p), err)
+		if found == "" {
+			return fmt.Errorf("after loading %s the engine holds no image with the pinned configuration %s or manifest %s (a cache made with another image store can load into Docker's containerd image store under a new manifest digest; use upstream acquisition there or a cache made with that store)", e.File, p.ConfigDigest, p.ManifestDigest)
+		}
+		if found != c.LocalReference(p) {
+			if _, err := Docker(ctx, out, "tag", found, c.LocalReference(p)); err != nil {
+				return fmt.Errorf("tag %s: %w", c.LocalReference(p), err)
+			}
 		}
 		return nil
 	}

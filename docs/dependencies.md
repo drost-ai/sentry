@@ -128,10 +128,13 @@ tag (`drost-sentry-dep-postgresql:17.11-bookworm-<arch>-<config>`) that
 the Compose project runs with `pull_policy: never`, so Compose itself
 fetches nothing:
 
-- an image the engine already holds is used only when its configuration
-  digest is the pinned one;
+- an image the engine already holds is used only when it is the pinned
+  image. Its ID must be the pinned configuration digest on the classic
+  image store, or the pinned platform manifest digest on Docker's
+  containerd image store (preview contract 2026-11-16.1);
 - `dependencies.acquisition: upstream` (default) pulls the platform
-  manifest digest from the origin and checks the configuration digest;
+  manifest digest from the origin and checks the pulled image's ID the
+  same way;
 - `dependencies.acquisition: offline` never contacts a registry: a missing
   component is loaded from `dependencies.cache_dir`, or the step stops
   with the commands to run. An unavailable or unverifiable pin always
