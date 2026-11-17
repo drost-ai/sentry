@@ -102,46 +102,49 @@ func TestDocumentationLinksResolve(t *testing.T) {
 // publicDocPaths) and LICENSING.md. Their links must resolve inside the
 // bundle, except references to source trees, which only a repository
 // clone has and which an installation never needs.
-var bundledDocPaths = []string{"docs", "api", "schemas", "examples/customer-apps", "deploy/sensor", "deploy/reference", "deploy/dependencies/collector-tetragon-v1.7.1.json", "clients/python"}
-
 func TestBundledDocumentationIsSelfContained(t *testing.T) {
 	root := repoRoot(t)
-	out, err := exec.Command("git", append([]string{"-C", root, "ls-files", "--"}, bundledDocPaths...)...).Output()
+	policy, err := os.ReadFile(filepath.Join(root, "scripts", "release", "customer-content.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	bundle := map[string]bool{"LICENSING.md": true}
-	files := strings.Fields(string(out))
-	for _, f := range files {
+	bundle := map[string]bool{}
+	var files []string
+	for _, f := range strings.Split(string(policy), "\n") {
+		if f == "" || strings.HasPrefix(f, "#") {
+			continue
+		}
+		files = append(files, f)
 		bundle[f] = true
 		for d := filepath.Dir(f); d != "."; d = filepath.Dir(d) {
 			bundle[d] = true
 		}
 	}
-	source := regexp.MustCompile(`^(internal|cmd|scripts|deploy|clients|tests|experimental|\.github)/|^(go\.mod|experimental)$`)
 	for _, f := range files {
 		if !strings.HasSuffix(f, ".md") {
 			continue
 		}
-		data, _ := os.ReadFile(filepath.Join(root, f))
+		data, err := os.ReadFile(filepath.Join(root, f))
+		if err != nil {
+			t.Fatal(err)
+		}
 		for _, m := range mdLink.FindAllStringSubmatch(string(data), -1) {
-			link, _, _ := strings.Cut(m[1], "#")
-			if link == "" || strings.Contains(link, "://") || strings.HasPrefix(link, "mailto:") {
+			link, fragment, _ := strings.Cut(m[1], "#")
+			if strings.Contains(link, "://") || strings.HasPrefix(link, "mailto:") {
 				continue
 			}
-			target := filepath.Clean(filepath.Join(filepath.Dir(f), link))
-			if !bundle[target] && !source.MatchString(target) {
+			target := f
+			if link != "" {
+				target = filepath.Clean(filepath.Join(filepath.Dir(f), link))
+			}
+			if !bundle[target] {
 				t.Errorf("%s links %s, which the CLI archive does not carry", f, m[1])
+				continue
+			}
+			if fragment != "" && strings.HasSuffix(target, ".md") &&
+				!anchors(t, filepath.Join(root, target))[fragment] {
+				t.Errorf("%s links to a missing heading in %s", f, m[1])
 			}
 		}
-	}
-	if len(files) < 100 {
-		t.Fatalf("only %d bundled files", len(files))
-	}
-	// scripts/release ships exactly these trees.
-	src, _ := os.ReadFile(filepath.Join(root, "scripts", "release", "main.go"))
-	want := `var publicDocPaths = []string{"` + strings.Join(bundledDocPaths, `", "`) + `"}`
-	if !strings.Contains(string(src), want) {
-		t.Fatalf("scripts/release/main.go must declare %s", want)
 	}
 }
