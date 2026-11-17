@@ -158,7 +158,9 @@ The inventory resolves the most specific running Compose mount for each
 path and sums the required increments on shared devices. A separate
 platform state or blob filesystem can fall short even when the Docker
 or backup device has space. Evidence staging and final blob shards must
-share a filesystem for atomic rename. The report marks a split between
-those two roles as `unsupported_layout`. The inventory observes mounted
-paths and preserves unknowns for unavailable measurements and external
-providers. Qualification applies to the layout in the supported profile.
+share a filesystem and the same container mount for atomic rename. The
+report marks a device split or a separate Docker staging mount as
+`unsupported_layout`, including a separate bind on the same device.
+Mount storage before starting the containers. The inventory uses the
+running Compose mount map and host path measurements. It preserves
+unknowns for unavailable measurements and external providers. Qualification applies to the layout in the supported profile.

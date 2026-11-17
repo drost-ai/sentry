@@ -27,12 +27,13 @@ type StorageInventory struct {
 }
 
 type StoragePath struct {
-	Role          string `json:"role"`
-	Path          string `json:"path,omitempty"`
-	Device        string `json:"device,omitempty"`
-	Status        string `json:"status"`
-	Detail        string `json:"detail,omitempty"`
-	RequiredBytes uint64 `json:"required_bytes,omitempty"`
+	Role           string `json:"role"`
+	Path           string `json:"path,omitempty"`
+	Device         string `json:"device,omitempty"`
+	ContainerMount string `json:"container_mount,omitempty"`
+	Status         string `json:"status"`
+	Detail         string `json:"detail,omitempty"`
+	RequiredBytes  uint64 `json:"required_bytes,omitempty"`
 }
 
 type StorageFilesystem struct {
@@ -57,10 +58,10 @@ type storageMount struct {
 // storageHostPath translates a resolved container path through its most
 // specific Docker mount. A path on the container overlay has no measured
 // host location here.
-func storageHostPath(containerPath string, mounts []storageMount) string {
+func storageHostPath(containerPath string, mounts []storageMount) (string, string) {
 	p := path.Clean(containerPath)
 	if !path.IsAbs(p) {
-		return ""
+		return "", ""
 	}
 	var match storageMount
 	for _, mount := range mounts {
@@ -71,9 +72,9 @@ func storageHostPath(containerPath string, mounts []storageMount) string {
 		}
 	}
 	if match.Destination == "" {
-		return ""
+		return "", ""
 	}
-	return filepath.Join(match.Source, strings.TrimPrefix(p, match.Destination))
+	return filepath.Join(match.Source, strings.TrimPrefix(p, match.Destination)), match.Destination
 }
 
 type storageCommand func(context.Context, ...string) ([]byte, error)
@@ -217,11 +218,13 @@ func customerStorageInventory(ctx context.Context, p *Profile, o StorageInventor
 	if unknown && report.Status != "insufficient" {
 		report.Status = "unknown"
 	}
-	if blobs.Device != "" && staging.Device != "" && blobs.Device != staging.Device {
+	if blobs.Device != "" && staging.Device != "" &&
+		(blobs.Device != staging.Device || blobs.ContainerMount != staging.ContainerMount) {
 		// The evidence store atomically renames staging files into the blob
-		// shards. Distinct filesystems cannot provide that operation.
+		// shards. Linux rejects a rename between distinct mounts even
+		// when they are on the same underlying device.
 		staging.Status = "unsupported_layout"
-		staging.Detail = "blob staging and final blob storage must share a filesystem"
+		staging.Detail = "blob staging and final blob storage need the same filesystem and container mount"
 		report.Status = staging.Status
 	}
 	for _, storage := range paths {
@@ -239,7 +242,7 @@ func assignMountedStorage(storage *StoragePath, containerPath string, mounts []s
 		storage.Detail = err.Error()
 		return
 	}
-	storage.Path = storageHostPath(containerPath, mounts)
+	storage.Path, storage.ContainerMount = storageHostPath(containerPath, mounts)
 	if storage.Path == "" {
 		storage.Detail = "could not confirm the live mount for " + containerPath
 	}
@@ -272,7 +275,8 @@ func livePostgresStorage(ctx context.Context, p *Profile, run storageCommand) (d
 	if err != nil || len(location) != 2 {
 		return "", "", "PostgreSQL data and WAL paths could not be resolved"
 	}
-	data, wal = storageHostPath(location[0], mounts), storageHostPath(location[1], mounts)
+	data, _ = storageHostPath(location[0], mounts)
+	wal, _ = storageHostPath(location[1], mounts)
 	if data == "" || wal == "" {
 		detail = "PostgreSQL data or WAL is outside the inspected mounts"
 	}

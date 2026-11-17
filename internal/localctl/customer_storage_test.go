@@ -56,6 +56,7 @@ func TestCustomerStorageInventoryMeasuresFilesystems(t *testing.T) {
 		splitState   bool
 		blobMounts   bool
 		splitStage   bool
+		stageMount   bool
 		free         uint64
 		filesystems  int
 	}{
@@ -66,14 +67,18 @@ func TestCustomerStorageInventoryMeasuresFilesystems(t *testing.T) {
 		{name: "separate platform state alone insufficient", status: "insufficient", splitState: true, free: 300, filesystems: 3},
 		{name: "nested blob mount", status: "measured", blobMounts: true, free: 300, filesystems: 2},
 		{name: "cross-device blob staging", status: "unsupported_layout", blobMounts: true, splitStage: true, free: 300, filesystems: 3},
+		{name: "separate staging bind on same device", status: "unsupported_layout", blobMounts: true, stageMount: true, free: 300, filesystems: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			inspect := func(ctx context.Context, args ...string) ([]byte, error) {
 				if tc.blobMounts && args[0] == "inspect" && args[len(args)-1] == platform {
-					return []byte(`[{"Source":"/data/archive","Destination":"/state/platform-archive"},
+					mounts := `[{"Source":"/data/archive","Destination":"/state/platform-archive"},
 						{"Source":"/data/platform","Destination":"/state/platform-state"},
-						{"Source":"/data/blobs","Destination":"/state/platform-state/blobs"},
-						{"Source":"/data/blob-stage","Destination":"/state/platform-state/blobs/staging"}]`), nil
+						{"Source":"/data/blobs","Destination":"/state/platform-state/blobs"}`
+					if tc.stageMount {
+						mounts += `,{"Source":"/data/blob-stage","Destination":"/state/platform-state/blobs/staging"}`
+					}
+					return []byte(mounts + "]"), nil
 				}
 				return run(ctx, args...)
 			}
@@ -89,7 +94,7 @@ func TestCustomerStorageInventoryMeasuresFilesystems(t *testing.T) {
 					device = "8:4"
 				case "/data/blobs":
 					device = "8:5"
-				case "/data/blob-stage":
+				case "/data/blob-stage", "/data/blobs/staging":
 					device = "8:5"
 					if tc.splitStage {
 						device = "8:6"
@@ -134,9 +139,13 @@ func TestCustomerStorageInventoryMeasuresFilesystems(t *testing.T) {
 				for _, role := range report.Paths {
 					paths[role.Role] = role
 				}
+				wantStage := "/data/blobs/staging"
+				if tc.stageMount {
+					wantStage = "/data/blob-stage"
+				}
 				if paths["platform_state"].Path != "/data/platform" ||
 					paths["evidence_blobs"].Path != "/data/blobs" ||
-					paths["evidence_staging"].Path != "/data/blob-stage" {
+					paths["evidence_staging"].Path != wantStage {
 					t.Fatalf("nested mounts were not resolved: %+v", paths)
 				}
 			}
