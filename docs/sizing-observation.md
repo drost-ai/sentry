@@ -139,7 +139,8 @@ Supply the containerd root from the running daemon's configuration. The
 inventory marks it unknown when the effective root is unavailable. It
 reads Docker's data root, resolves PostgreSQL data and WAL through the
 running container's mount map, and inventories the mounted gateway spool,
-local archive, and platform backup destination. Use `-backup-dir` for the
+platform state, evidence blobs and their staging directory, archive and
+preservation staging when enabled, local archive, and backup destination. Use `-backup-dir` for the
 backup destination you provision separately. Create and mount intended
 storage before measurement. An unavailable path yields an unknown entry.
 
@@ -147,7 +148,17 @@ The JSON reports each backing device once and lists its storage roles,
 total bytes, and bytes available to the invoking user. A future sizing
 report can pass its incremental requirements as a JSON object with
 `-required-bytes`. Valid keys are `docker`, `containerd`,
-`postgresql_data`, `postgresql_wal`, `spool`, `archive`, and `backup`.
-The inventory sums the required increments on shared devices, reports
-insufficient capacity when an observed filesystem falls short, and
-preserves unknowns for unavailable measurements and external providers.
+`postgresql_data`, `postgresql_wal`, `spool`, `platform_state`,
+`evidence_blobs`, `evidence_staging`, `archive_staging`,
+`preservation_staging`, `archive`, and `backup`. Estimate each role's
+increment separately. The platform state estimate excludes bytes assigned
+to a named blob, staging, or backup role.
+
+The inventory resolves the most specific running Compose mount for each
+path and sums the required increments on shared devices. A separate
+platform state or blob filesystem can fall short even when the Docker
+or backup device has space. Evidence staging and final blob shards must
+share a filesystem for atomic rename. The report marks a split between
+those two roles as `unsupported_layout`. The inventory observes mounted
+paths and preserves unknowns for unavailable measurements and external
+providers. Qualification applies to the layout in the supported profile.

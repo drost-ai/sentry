@@ -51,45 +51,94 @@ func TestCustomerStorageInventoryMeasuresFilesystems(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, status string
-		split        bool
+		splitWAL     bool
 		noWAL        bool
+		splitState   bool
+		blobMounts   bool
+		splitStage   bool
 		free         uint64
 		filesystems  int
 	}{
-		{"shared device", "measured", false, false, 150, 1},
-		{"split device", "measured", true, false, 150, 2},
-		{"unavailable WAL mount", "unknown", false, true, 150, 1},
-		{"insufficient aggregate", "insufficient", false, false, 100, 1},
+		{name: "shared device", status: "measured", free: 300, filesystems: 1},
+		{name: "split WAL", status: "measured", splitWAL: true, free: 300, filesystems: 2},
+		{name: "unavailable WAL mount", status: "unknown", noWAL: true, free: 300, filesystems: 1},
+		{name: "insufficient aggregate", status: "insufficient", free: 200, filesystems: 1},
+		{name: "separate platform state alone insufficient", status: "insufficient", splitState: true, free: 300, filesystems: 3},
+		{name: "nested blob mount", status: "measured", blobMounts: true, free: 300, filesystems: 2},
+		{name: "cross-device blob staging", status: "unsupported_layout", blobMounts: true, splitStage: true, free: 300, filesystems: 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			inspect := func(ctx context.Context, args ...string) ([]byte, error) {
+				if tc.blobMounts && args[0] == "inspect" && args[len(args)-1] == platform {
+					return []byte(`[{"Source":"/data/archive","Destination":"/state/platform-archive"},
+						{"Source":"/data/platform","Destination":"/state/platform-state"},
+						{"Source":"/data/blobs","Destination":"/state/platform-state/blobs"},
+						{"Source":"/data/blob-stage","Destination":"/state/platform-state/blobs/staging"}]`), nil
+				}
+				return run(ctx, args...)
+			}
 			probe := func(path string) (string, StorageFilesystem, error) {
-				device := "8:1"
+				device, available := "8:1", tc.free
 				switch path {
 				case "/data/db/pg17", "/data/archive", "/data/platform/backups", "/data/spool", "/data/docker", "/data/containerd":
+				case "/data/platform", "/data/platform/blobs", "/data/platform/blobs/staging", "/data/platform/archive-staging":
+					if tc.splitState {
+						device, available = "8:3", 75
+					}
+				case "/data/offsite-backup":
+					device = "8:4"
+				case "/data/blobs":
+					device = "8:5"
+				case "/data/blob-stage":
+					device = "8:5"
+					if tc.splitStage {
+						device = "8:6"
+					}
 				case "/data/wal/live":
 					if tc.noWAL {
 						return "", StorageFilesystem{}, errors.New("missing WAL path")
 					}
-					if tc.split {
+					if tc.splitWAL {
 						device = "8:2"
 					}
 				default:
 					t.Fatalf("incorrect storage path %s", path)
 				}
-				return path, StorageFilesystem{Device: device, TotalBytes: 200, AvailableBytes: tc.free}, nil
+				return path, StorageFilesystem{Device: device, TotalBytes: 400, AvailableBytes: available}, nil
 			}
-			report, err := customerStorageInventory(t.Context(), p, StorageInventoryOptions{
-				ContainerdRoot: "/data/containerd",
-				RequiredBytes:  map[string]uint64{"postgresql_data": 80, "postgresql_wal": 60},
-			}, run, probe)
+			opts := StorageInventoryOptions{ContainerdRoot: "/data/containerd",
+				RequiredBytes: map[string]uint64{"postgresql_data": 80, "postgresql_wal": 60,
+					"platform_state": 60, "evidence_blobs": 30, "evidence_staging": 20}}
+			if tc.splitState {
+				opts.BackupDir = "/data/offsite-backup"
+			}
+			report, err := customerStorageInventory(t.Context(), p, opts, inspect, probe)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if report.Status != tc.status || len(report.Filesystems) != tc.filesystems || len(report.Paths) != 7 {
+			if report.Status != tc.status || len(report.Filesystems) != tc.filesystems || len(report.Paths) != 12 {
 				t.Fatalf("unexpected report: %+v", report)
 			}
-			if !tc.split && !tc.noWAL && (report.Filesystems[0].RequiredBytes != 140 || len(report.Filesystems[0].Roles) != 7) {
+			if tc.name == "shared device" && (report.Filesystems[0].RequiredBytes != 250 || len(report.Filesystems[0].Roles) != 11) {
 				t.Fatalf("shared device counted incorrectly: %+v", report.Filesystems[0])
+			}
+			if tc.splitState {
+				for _, fs := range report.Filesystems {
+					if (fs.RequiredBytes > fs.AvailableBytes) != (fs.Device == "8:3") {
+						t.Fatalf("incorrect insufficient device: %+v", fs)
+					}
+				}
+			}
+			if tc.blobMounts {
+				paths := map[string]StoragePath{}
+				for _, role := range report.Paths {
+					paths[role.Role] = role
+				}
+				if paths["platform_state"].Path != "/data/platform" ||
+					paths["evidence_blobs"].Path != "/data/blobs" ||
+					paths["evidence_staging"].Path != "/data/blob-stage" {
+					t.Fatalf("nested mounts were not resolved: %+v", paths)
+				}
 			}
 		})
 	}

@@ -97,17 +97,25 @@ func customerStorageInventory(ctx context.Context, p *Profile, o StorageInventor
 	}
 	report := &StorageInventory{Format: "drost.sentry.storage-inventory.v1", At: time.Now().UTC(), Installation: p.Installation,
 		Paths: []StoragePath{}, Filesystems: []StorageFilesystem{}}
-	paths := []StoragePath{
-		{Role: "docker"},
-		{Role: "containerd", Path: o.ContainerdRoot, Detail: "provide the running containerd daemon's effective root"},
-		{Role: "postgresql_data"},
-		{Role: "postgresql_wal"},
-		{Role: "spool"},
-		{Role: "archive", Status: "not_applicable"},
-		{Role: "backup", Path: o.BackupDir},
-	}
-	docker, containerd, data, wal, spool, archive, backup := &paths[0], &paths[1], &paths[2], &paths[3], &paths[4], &paths[5], &paths[6]
+	docker := StoragePath{Role: "docker"}
+	containerd := StoragePath{Role: "containerd", Path: o.ContainerdRoot, Detail: "provide the running containerd daemon's effective root"}
+	data := StoragePath{Role: "postgresql_data"}
+	wal := StoragePath{Role: "postgresql_wal"}
+	spool := StoragePath{Role: "spool"}
+	platformState := StoragePath{Role: "platform_state"}
+	blobs := StoragePath{Role: "evidence_blobs"}
+	staging := StoragePath{Role: "evidence_staging"}
+	archive := StoragePath{Role: "archive", Status: "not_applicable"}
+	archiveStaging := StoragePath{Role: "archive_staging", Status: "not_applicable"}
+	preservationStaging := StoragePath{Role: "preservation_staging", Status: "not_applicable"}
+	backup := StoragePath{Role: "backup", Path: o.BackupDir}
+	paths := []*StoragePath{&docker, &containerd, &data, &wal, &spool, &platformState, &blobs, &staging,
+		&archive, &archiveStaging, &preservationStaging, &backup}
 	if p.Archive != nil {
+		archiveStaging.Status = ""
+		if p.Archive.PreservationKeys != nil {
+			preservationStaging.Status = ""
+		}
 		if p.Archive.Adapter == "local" {
 			archive.Status = ""
 		} else {
@@ -148,29 +156,16 @@ func customerStorageInventory(ctx context.Context, p *Profile, o StorageInventor
 			data.Status, wal.Status = "not_applicable", "not_applicable"
 		}
 		_, gatewayMounts, gatewayErr := liveStorageMounts(ctx, p, run, "gateway")
-		spool.Path = storageHostPath("/state/gateway-state", gatewayMounts)
-		if spool.Path == "" {
-			spool.Detail = "could not confirm the live gateway spool mount"
-		}
+		assignMountedStorage(&spool, "/state/gateway-state", gatewayMounts, gatewayErr)
 		_, platformMounts, platformErr := liveStorageMounts(ctx, p, run, "platform")
-		if archive.Status == "" {
-			archive.Path = storageHostPath("/state/platform-archive", platformMounts)
-			if archive.Path == "" {
-				archive.Detail = "could not confirm the live local archive mount"
-			}
-		}
-		if backup.Path == "" {
-			backup.Path = storageHostPath("/state/platform-state/backups", platformMounts)
-			if backup.Path == "" {
-				backup.Detail = "could not confirm the live platform backup mount"
-			}
-		}
-		if gatewayErr != nil {
-			spool.Detail = gatewayErr.Error()
-		}
-		if platformErr != nil && archive.Status == "" {
-			archive.Detail = platformErr.Error()
-		}
+		const state = "/state/platform-state"
+		assignMountedStorage(&platformState, state, platformMounts, platformErr)
+		assignMountedStorage(&blobs, state+"/blobs", platformMounts, platformErr)
+		assignMountedStorage(&staging, state+"/blobs/staging", platformMounts, platformErr)
+		assignMountedStorage(&archive, "/state/platform-archive", platformMounts, platformErr)
+		assignMountedStorage(&archiveStaging, state+"/archive-staging", platformMounts, platformErr)
+		assignMountedStorage(&preservationStaging, state+"/preservation-staging", platformMounts, platformErr)
+		assignMountedStorage(&backup, state+"/backups", platformMounts, platformErr)
 	}
 
 	remaining := make(map[string]bool, len(o.RequiredBytes))
@@ -208,7 +203,6 @@ func customerStorageInventory(ctx context.Context, p *Profile, o StorageInventor
 			}
 		}
 		unknown = unknown || storage.Status == "unknown" || storage.RequiredBytes > 0 && storage.Status != "measured"
-		report.Paths = append(report.Paths, storage)
 	}
 	if len(remaining) > 0 {
 		return nil, fmt.Errorf("unrecognized storage requirement roles: %v", remaining)
@@ -223,8 +217,32 @@ func customerStorageInventory(ctx context.Context, p *Profile, o StorageInventor
 	if unknown && report.Status != "insufficient" {
 		report.Status = "unknown"
 	}
+	if blobs.Device != "" && staging.Device != "" && blobs.Device != staging.Device {
+		// The evidence store atomically renames staging files into the blob
+		// shards. Distinct filesystems cannot provide that operation.
+		staging.Status = "unsupported_layout"
+		staging.Detail = "blob staging and final blob storage must share a filesystem"
+		report.Status = staging.Status
+	}
+	for _, storage := range paths {
+		report.Paths = append(report.Paths, *storage)
+	}
 	sort.Slice(report.Filesystems, func(i, j int) bool { return report.Filesystems[i].Device < report.Filesystems[j].Device })
 	return report, nil
+}
+
+func assignMountedStorage(storage *StoragePath, containerPath string, mounts []storageMount, err error) {
+	if storage.Path != "" || storage.Status != "" {
+		return
+	}
+	if err != nil {
+		storage.Detail = err.Error()
+		return
+	}
+	storage.Path = storageHostPath(containerPath, mounts)
+	if storage.Path == "" {
+		storage.Detail = "could not confirm the live mount for " + containerPath
+	}
 }
 
 func liveStorageMounts(ctx context.Context, p *Profile, run storageCommand, service string) (string, []storageMount, error) {
