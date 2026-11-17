@@ -869,7 +869,7 @@ same transaction. This changes the number of database reads, not the checks or
 the snapshot. Savepoint rollback and a new transaction attempt cannot reuse a
 repacked or stale frame. The formal cohort and phase models, negative controls,
 real predecessor refusal, backup/restore and both-backend implementation tests
-are recorded in the [capacity qualification report](qualification/catalog-concurrency-2026-11-04.md).
+are recorded in the [capacity qualification report](customer-evidence.md#engineering-measurements).
 Those proofs cover stated model assumptions, not arbitrary Go executions.
 
 The integrated representation has not passed capacity qualification. The first
@@ -892,7 +892,7 @@ Y's final snapshot contains 814 archive-segment rows (30,948,113 logical value
 bytes), 90,008 match handles (27,052,451 bytes), and 2,716 audit rows (806,246
 bytes). These are one snapshot's logical values, excluding keys, indexes, WAL,
 vacuum and physical high water; they are not steady-state sizes or forecasts.
-The [sealed Y record](qualification/concurrency-runs/deferred-completion-screen.json)
+The [sealed Y record](customer-evidence.md#engineering-measurements)
 retains the source measurements.
 
 Next implementation order: explicit resource-history contract and bounded
@@ -909,9 +909,9 @@ The serialized inventory includes all 265 contract/hot-path declarations and
 enumerates every field in the reviewed evidence/projection/custody/lifecycle
 types with its consumer, lifetime constraint and decision. Other declarations
 remain explicitly unreviewed. No raw capture or information deletion is approved.
-[Field inventory](qualification/concurrency-runs/storage-field-inventory.json),
-[consumer decisions](qualification/concurrency-runs/storage-consumer-review.json),
-[fixture sizes](qualification/concurrency-runs/storage-fixture-field-sizes.json).
+[Field inventory](customer-evidence.md#engineering-measurements),
+[consumer decisions](customer-evidence.md#engineering-measurements),
+[fixture sizes](customer-evidence.md#engineering-measurements).
 
 The actual Q01 generator (1,000 synthetic records, no live platform/network)
 produces mean raw/projected JSON sizes of 2,642/1,559 bytes for log fragments,
@@ -936,7 +936,7 @@ open audit work.
 
 ### HTTP and journal consumer review
 
-The [HTTP and event review](qualification/concurrency-runs/storage-http-event-review.json)
+The [HTTP and event review](customer-evidence.md#engineering-measurements)
 traces six HTTP storage groups and every public journal type, including both
 coverage payloads and the custody-only incident variant. This closes the first
 source-consumer pass for those groups; their per-field workload costs and the
@@ -965,7 +965,7 @@ fixed while redundant copies, rewrites and completed bookkeeping are reduced.
 
 ### Populated namespace review
 
-The [sealed baseline namespace review](qualification/concurrency-runs/storage-bucket-consumer-review.json)
+The [sealed baseline namespace review](customer-evidence.md#engineering-measurements)
 assigns every one of its 46 populated catalog namespaces to a purpose, consumer
 and lifecycle decision. This is complete for that snapshot's namespace coverage,
 not for field-level necessity or product workflows absent from the fixture.
@@ -988,7 +988,7 @@ with active/protected growth measured separately from ordinary retained history.
 
 ## 21. First audited reduction: matched screening result
 
-The [sealed comparison](qualification/concurrency-runs/custody-normalization-screen.json)
+The [sealed comparison](customer-evidence.md#engineering-measurements)
 compares `48765d5` (schema 12) with `8ca394c` (schema 13): one writer, individual
 outcomes, identical full HTTP/sensor workload, local archive, history settings,
 4 CPU/8 GiB and strict guards. Both fresh runs completed and every remote seal
@@ -1062,7 +1062,7 @@ settlement namespace names. These small local runs validate measurement, not
 capacity or native sensor behavior.
 
 
-[Diagnostic qualification](qualification/concurrency-runs/bucket-write-audit-checks.json)
+[Diagnostic qualification](customer-evidence.md#engineering-measurements)
 retains both incomplete runs, the complete smoke, actual check exit codes and
 negative controls. The normal suite passed with 69 test packages; the final
 store, diagnostic and benchmark packages pass with PostgreSQL required under
@@ -1073,7 +1073,7 @@ from the earlier frozen normal run. No performance gain is claimed here.
 
 ## 23. Full-workload namespace audit and selected structural reduction
 
-The [sealed full-rate audit](qualification/concurrency-runs/namespace-cost-screen.json)
+The [sealed full-rate audit](customer-evidence.md#engineering-measurements)
 completed on the dedicated host at `cb07b56`: all 22 seal entries verified,
 namespace coverage complete, all 30,000 HTTP and 228,158 sensor items accounted.
 HTTP actual durable p95 was 492.3 ms; complete raw/derived expiry was 519.3/s
@@ -1120,7 +1120,7 @@ rollback on change; it adds no new stored field. Shared immutable-byte storage
 and finite resource/history lifetimes remain separate unfinished obligations.
 
 
-[Work snapshot qualification](qualification/concurrency-runs/work-snapshot-checks.json)
+[Work snapshot qualification](customer-evidence.md#engineering-measurements)
 records the original assertion failures on both catalogs, the full normal suite,
 seven affected PostgreSQL/three-writer race packages and five deliberately unsafe
 variants. A real concurrent PostgreSQL update forces serialization retry before
@@ -1136,7 +1136,7 @@ selected design, not an implemented or accepted scheduler.
 
 ## 24. Feature, shared-handle and work-field review
 
-The [expanded review](qualification/concurrency-runs/storage-feature-work-review.json)
+The [expanded review](customer-evidence.md#engineering-measurements)
 adds 88 explicit field decisions: all 66 fields in seven nested request-feature types,
 15 durable work/lease fields,6 indexed cursor/legacy payload fields, and the new
 custody dispatch field. The refreshed declaration inventory contains 270 types and
@@ -1187,9 +1187,9 @@ change or capacity result.
 
 ## 25. Archive and preservation field review; corrected inventory
 
-The [resource field review](qualification/concurrency-runs/storage-archive-preservation-review.json) follows every direct field in routine archive segments, nested part/skipped data, manifests, wrapped keys/bindings, preservation segments, preserved-copy references and public preservation outcomes. It distinguishes active protocol facts, immutable public evidence, deliberately protected data, completed scratch and declarations with no named consumer. No raw information is removed.
+The [resource field review](customer-evidence.md#engineering-measurements) follows every direct field in routine archive segments, nested part/skipped data, manifests, wrapped keys/bindings, preservation segments, preserved-copy references and public preservation outcomes. It distinguishes active protocol facts, immutable public evidence, deliberately protected data, completed scratch and declarations with no named consumer. No raw information is removed.
 
-The [expanded inventory](qualification/concurrency-runs/storage-field-inventory-resources.json) corrects a real coverage bug: the earlier tool skipped exported fields without JSON tags, although encoding/json stores them. In particular, archive.Segment.Key is persisted as `Key`. The new tool checks actual archive serialization, includes default names and marks embedded declarations explicitly. Its 301 types and 2,006 declaration entries are not flattened JSON fields or proof of necessity; historical smaller inventory counts remain historical evidence.
+The [expanded inventory](customer-evidence.md#engineering-measurements) corrects a real coverage bug: the earlier tool skipped exported fields without JSON tags, although encoding/json stores them. In particular, archive.Segment.Key is persisted as `Key`. The new tool checks actual archive serialization, includes default names and marks embedded declarations explicitly. Its 301 types and 2,006 declaration entries are not flattened JSON fields or proof of necessity; historical smaller inventory counts remain historical evidence.
 
 Completed routine deletion still leaves full segment membership and resource history. Routine cold reads require the live segment's exact version and size; preservation keeps separate resources and keys. The first finite resource boundary must therefore combine exact successful deletion, current reference absence and an explicit history horizon. A timestamp or zero routine body references alone is insufficient. Unresolved/conflicting uploads and blocked deletions remain visible work. Deliberately preserved resources require separate storage budgets and explicit release semantics.
 
@@ -1197,7 +1197,7 @@ Source review also identifies completed multipart scratch and duplicated wrapped
 
 ## 26. Incident, authority, matching and audit history
 
-The [direct-field review](qualification/concurrency-runs/storage-authority-history-review.json) traces current incident/signal state and immutable revisions, original encrypted action/assessment requests, idempotency bindings, policy-set restore history, principals, grants, matching handles and audit entries. The [authority inventory](qualification/concurrency-runs/storage-field-inventory-authority.json) also names the actual sealed assessment wrappers. Embedded and nested coverage is stated explicitly; this does not finish the whole product data audit.
+The [direct-field review](customer-evidence.md#engineering-measurements) traces current incident/signal state and immutable revisions, original encrypted action/assessment requests, idempotency bindings, policy-set restore history, principals, grants, matching handles and audit entries. The [authority inventory](customer-evidence.md#engineering-measurements) also names the actual sealed assessment wrappers. Embedded and nested coverage is stated explicitly; this does not finish the whole product data audit.
 
 Per-object bounds are insufficient: dormant detector source rows accumulate across distinct sources; grant revisions and policy-set snapshots retain history; retained actions and assessments keep evidence metadata and matching-handle dependencies. Finite deletion therefore needs a supported query/retry/restore horizon plus current references, rather than raw-evidence age. Audit retention also needs an explicit ordered floor and export semantics. Current authority, evidence limits and historical coverage/uncertainty cannot be inferred from later mutable settings.
 
@@ -1205,7 +1205,7 @@ The executor instance fence retains only eight replaced lineages. That bound nee
 
 ## 27. Shared-file capacity screen
 
-The [same-source full-load pair](qualification/concurrency-runs/shared-payloads-comparison.json) at982e2d6 completed and verified22 sealed entries per mode. Both accounted for30,000 HTTP and228,158 sensor items, with no incomplete final HTTP evidence or unexplained capture. Actual durable HTTP p95 was412ms off/352ms on; escalation p95 was582ms/441ms. Complete raw and derived expiry was672/s off and69/s on, both below about1,033/s required with20% reserve. Shared metadata retirement was73/s and eligible debt grew423,562→660,984 during measurement. The integration fails capacity.
+The [same-source full-load pair](customer-evidence.md#engineering-measurements) at982e2d6 completed and verified22 sealed entries per mode. Both accounted for30,000 HTTP and228,158 sensor items, with no incomplete final HTTP evidence or unexplained capture. Actual durable HTTP p95 was412ms off/352ms on; escalation p95 was582ms/441ms. Complete raw and derived expiry was672/s off and69/s on, both below about1,033/s required with20% reserve. Shared metadata retirement was73/s and eligible debt grew423,562→660,984 during measurement. The integration fails capacity.
 
 Post-run database sizes6.24GB and6.11GB are not a steady-state saving: the runs reached different expiry states, and the shared mode also holds external ciphertext files. Its committed counters reported65,856 files published,43,329 collected, about3.04GB published ciphertext and0.86GB unlinked. Orphan preparations, backups, WAL and independent physical scan coverage remain outside those counters.
 

@@ -764,7 +764,7 @@ SLAs.
 
 `TestE03DeliveryEnvelope` on the two-gateway native foundation at the
 published E02 merge with delivery tracing only. The results are in
-[`baseline/delivery-e02-serial.json`](qualification/e03-runs/baseline/delivery-e02-serial.json)
+[`baseline/delivery-e02-serial.json`](customer-evidence.md#early-compose-foundation)
 (three runs per workload, development Mac).
 
 | Workload | observed → `local_durable` p50 / p95 | Explanation from the stage trace |

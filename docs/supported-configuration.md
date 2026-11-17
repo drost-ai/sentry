@@ -4,7 +4,7 @@ Status, 2026-11-16: **G-11 independently accepted for product candidate
 `1f831ec` (Go 1.27.4).** Codex verified the original seals, independently
 rebuilt all three run binaries byte-for-byte, recomputed the complete
 eight-run matrix with assessor version `0616909`, and checked the crash
-offer ledger. The [acceptance decision and evidence](qualification/capacity-4c8g-r1/independent-review-20261116/README.md)
+offer ledger. The [acceptance decision and evidence](customer-evidence.md#reference-capacity)
 states the exact scope and limitations.
 
 `capacity-4c8g-r1` is the configuration accepted for this reference capacity

@@ -58,7 +58,7 @@ applications and installation budgets were frozen before measurement.
 - [Customer edge and restoration](docs/e04-edge-and-restoration.md), [agents and MCP](docs/agents-and-mcp.md).
 
 - [Custody operations](docs/custody-operations.md): configuration, storage and recovery.
-- [E03 qualification](docs/qualification/e03-evidence-custody.md): checked heads, independent review and outstanding gates.
+- [E03 qualification](docs/customer-evidence.md#early-compose-foundation): checked heads, independent review and outstanding gates.
 
 - [Development](docs/development.md): build and test commands.
 - [Local deployment](docs/local-deployment.md): `drostctl local` lifecycle, native demo (`scripts/demo-native.sh`) and Linux Compose.
@@ -67,6 +67,6 @@ applications and installation budgets were frozen before measurement.
 - [Dependencies](docs/dependencies.md) and [provenance](docs/provenance.md).
 - [Decisions](docs/decisions.md): implementation choices and items for lead review.
 - [Edge deployment](docs/edge-deployment.md): local TLS, PROXY v2 and authenticated L7 profiles.
-- [E02 qualification](docs/qualification/e02-edge-platform.md): accepted edge scope, review corrections and retained limitations.
-- [E01 qualification](docs/qualification/e01-platform-foundation.md): integrated scenario, acceptance mapping, measured limits.
+- [E02 qualification](docs/customer-evidence.md#early-compose-foundation): accepted edge scope, review corrections and retained limitations.
+- [E01 qualification](docs/customer-evidence.md#early-compose-foundation): integrated scenario, acceptance mapping, measured limits.
 - [Licensing status](LICENSING.md).

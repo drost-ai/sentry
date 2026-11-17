@@ -17,7 +17,7 @@ same facts at `GET /v1/capabilities` once PF-02/PF-07 land.
 | Identity | OIDC console login | unavailable | Later |
 | Capture | Semantic HTTP/1.1 capture through a real gateway, streams, upgrades, local TLS, capture-failure policies | implemented | PF-05 ([gateway-capture](gateway-capture.md)) |
 | Capture | HTTP/2 over TLS, restricted PROXY protocol v2, one trusted L7 proxy | implemented (E02) | See the E02 table below; HTTP/3 and h2c stay unavailable |
-| Capture | Decrypted protocol stream / transport capture | unavailable | Not shipped in E02 ([feasibility](qualification/e02-capture-feasibility.md)) |
+| Capture | Decrypted protocol stream / transport capture | unavailable | Not shipped in E02 ([feasibility](customer-evidence.md#early-compose-foundation)) |
 | Detection | Generic deterministic HTTP findings, stable incident revisions, durable escalation, safe request features | implemented | PF-06 ([detection](detection.md)) |
 | Telemetry | Kernel/process/flow/audit sensors | unavailable | E05 |
 | API | Observation/evidence/feature/event queries, raw access (audited), incidents, assessments, independent cursors | implemented | PF-07 ([api](api.md)); Python client in `clients/python` |
@@ -98,7 +98,7 @@ the frozen [preview contract](preview-contract.md) (`drostctl preview
 contract`). A preview item is `implemented` in engineering when its ticket's
 tests and development-host runs exercise it; it is a supported claim only
 after the supported-platform runs and the independent installations named
-in the [qualification report](qualification/e04-compose-preview.md).
+in the [qualification report](customer-evidence.md#compose-preview).
 
 | Area | Capability ID | Status | Ticket / note |
 | --- | --- | --- | --- |

@@ -27,7 +27,7 @@ beyond the commands above (no secrets typed, no source edits).
 `scripts/demo-native.sh` runs the same build/validate/plan/apply/start/verify
 sequence; with `--scenario` it then runs the independent deterministic
 contract client (`clients/python/conformance/e01_scenario.py`, see
-[qualification](qualification/e01-platform-foundation.md)).
+[qualification](customer-evidence.md#early-compose-foundation)).
 
 ## Compose quickstart (Linux containers)
 

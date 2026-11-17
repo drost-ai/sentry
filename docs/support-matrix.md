@@ -10,13 +10,13 @@ anything was actually run on, and at what level. `drostctl discover` and
   verified, but nothing has run on a Linux arm64 host.
 - **Development-tested** (Docker Desktop) is never support evidence.
 - **Builder-qualified** means the full qualification suite
-  ([CP-15 record](qualification/e04-runs/cp15/README.md)) passed on that
+  ([CP-15 record](customer-evidence.md#compose-preview)) passed on that
   exact tuple, run by the builder. Other versions inside the contract's
   ranges, and other distributions, are eligible and unqualified until a
   recorded run covers them.
 - **Customer-qualified** needs independently operated installations
   accepted by the lead review. The exact Linux/amd64 tuple below now has
-  it; see the [final acceptance record](qualification/e04-runs/cp17-final/README.md).
+  it; see the [final acceptance record](customer-evidence.md#compose-preview).
 - **Capacity** is not part of this matrix. The one configuration with a
   stated load envelope is [`capacity-4c8g-r1`](supported-configuration.md),
   whose qualification is in progress (release gate G-11); no host tuple
@@ -47,7 +47,7 @@ Support matrix `drost.sentry.support-matrix.v1` for preview contract `2026-11-16
 
 | Tuple | Operating system, kernel | Docker Engine | Compose | Storage | Host classes | Applications | Level | Record |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `linux-amd64/ubuntu-22.04.3/docker-27.3.1/compose-2.24.2` | Ubuntu 22.04.3 LTS, 6.8.0-138-generic | 27.3.1 | 2.24.2 | overlay2 | linux_host, linux_vm | gitea@1: Gitea 28.1.0-rootless, bbolt catalog, client_auth none, availability_preferred; ntfy@1: ntfy v2.30.0, installation-run PostgreSQL 17.11, client_auth require, evidence_required | `customer_qualified` | [docs/qualification/e04-runs/cp15/README.md](qualification/e04-runs/cp15/README.md) |
-| `linux-arm64/docker-desktop/docker-20.10.14/compose-2.5.0` | Docker Desktop, 5.10.104-linuxkit | 20.10.14 | 2.5.0 | overlay2 | docker_desktop_vm | gitea@1: Gitea 28.1.0-rootless; ntfy@1: ntfy v2.30.0, installation-run PostgreSQL 17.11 | `development_tested` | [docs/qualification/e04-runs/cp15/README.md#development-host](qualification/e04-runs/cp15/README.md#development-host) |
+| `linux-amd64/ubuntu-22.04.3/docker-27.3.1/compose-2.24.2` | Ubuntu 22.04.3 LTS, 6.8.0-138-generic | 27.3.1 | 2.24.2 | overlay2 | linux_host, linux_vm | gitea@1: Gitea 28.1.0-rootless, bbolt catalog, client_auth none, availability_preferred; ntfy@1: ntfy v2.30.0, installation-run PostgreSQL 17.11, client_auth require, evidence_required | `customer_qualified` | [docs/customer-evidence.md#compose-preview](customer-evidence.md#compose-preview) |
+| `linux-arm64/docker-desktop/docker-20.10.14/compose-2.5.0` | Docker Desktop, 5.10.104-linuxkit | 20.10.14 | 2.5.0 | overlay2 | docker_desktop_vm | gitea@1: Gitea 28.1.0-rootless; ntfy@1: ntfy v2.30.0, installation-run PostgreSQL 17.11 | `development_tested` | [docs/customer-evidence.md#development-host](customer-evidence.md#development-host) |
 
 <!-- END GENERATED -->

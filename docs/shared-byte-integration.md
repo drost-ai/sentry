@@ -171,7 +171,7 @@ schema 14 writer refusal, public HTTP/sensor preservation on shared storage,
 real hold/physical-compaction and mixed backup/restore tests pass. Three unsafe
 variants fail intended assertions on both catalogs; shared-reference metadata
 fuzzing ran 60 s / about 2 million cases without crashes or content mismatch.
-[Exact qualification and limits](qualification/concurrency-runs/shared-payloads-checks.json).
+[Exact qualification and limits](customer-evidence.md#engineering-measurements).
 
 This does not establish a capacity tier or a whole-catalog history bound. The
 same-source off/on Linux screen is next. Repeated/control, sustained fresh/aged,
@@ -180,11 +180,11 @@ upgrade, whole consumer/lifetime audit and provider qualification remain open.
 
 ## Actual predecessor pending-work upgrade
 
-The [normal and race checks](qualification/concurrency-runs/shared-payloads/actual-pending-upgrade/result.json) create real schema-13 and schema-14 bbolt catalogs using the pinned older source. The schema-14 case publishes new shared data after upgrade, restarts with shared admission disabled, and archives and reads both the old pending record and new shared record with exact bodies. This is local format/recovery evidence; PostgreSQL migration and capacity are separate scopes.
+The [normal and race checks](customer-evidence.md#engineering-measurements) create real schema-13 and schema-14 bbolt catalogs using the pinned older source. The schema-14 case publishes new shared data after upgrade, restarts with shared admission disabled, and archives and reads both the old pending record and new shared record with exact bodies. This is local format/recovery evidence; PostgreSQL migration and capacity are separate scopes.
 
 ## First full-load comparison and scheduler correction
 
-Both [sealed runs](qualification/concurrency-runs/shared-payloads-comparison.json) completed with all 44 hashes verified and every offered HTTP/sensor item accounted for. HTTP durable p95 improved from412ms to352ms, but complete raw/derived expiry fell from672/s to69/s against about1,033/s required with reserve. This is a failed single screening pair, not a capacity qualification or normalized physical-storage saving.
+Both [sealed runs](customer-evidence.md#engineering-measurements) completed with all 44 hashes verified and every offered HTTP/sensor item accounted for. HTTP durable p95 improved from412ms to352ms, but complete raw/derived expiry fell from672/s to69/s against about1,033/s required with reserve. This is a failed single screening pair, not a capacity qualification or normalized physical-storage saving.
 
 The candidate scheduled each freshly published file for a no-garbage inspection and used the same worker queue for target expiry and physical collection. The measured run had75,246 commits versus21,373 in the baseline and far less target-expiry service. The correction removes initial inspections and schedules the first collection atomically with a real member retirement, on a separate leased worker. Legacy file jobs continue to drain. Current member revision, queued-job identity, lease, preservation, old-reader and directory durability checks remain necessary. A blocked collector test must show target expiry continuing before another unchanged-load comparison.
 

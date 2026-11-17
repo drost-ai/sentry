@@ -27,7 +27,7 @@
         "ntfy@1: ntfy v2.30.0, installation-run PostgreSQL 17.11, client_auth require, evidence_required"
       ],
       "level": "customer_qualified",
-      "record": "docs/qualification/e04-runs/cp15/README.md"
+      "record": "docs/customer-evidence.md#compose-preview"
     },
     {
       "id": "linux-arm64/docker-desktop/docker-20.10.14/compose-2.5.0",
@@ -43,7 +43,7 @@
         "ntfy@1: ntfy v2.30.0, installation-run PostgreSQL 17.11"
       ],
       "level": "development_tested",
-      "record": "docs/qualification/e04-runs/cp15/README.md#development-host"
+      "record": "docs/customer-evidence.md#development-host"
     }
   ]
 }

@@ -8,4 +8,4 @@ A queued cancellation removes its request. A cancellation racing an already issu
 
 For an isolated qualification fixture, `SENTRY_TEST_INGEST_PRIORITY=1` enables the one-writer path. Explicit three-lane compatibility cases keep their own selected mode. The workload artifact can bind `benchmarkIngestPriority=0|1` at build time; result metadata records the backend's actual reported isolation/admission mode. Workload, memory, CPU, capture and retention requirements do not change.
 
-The source-tree model (`formal/admission/README.md`) and [Go/model results](qualification/e08-runs/admission/README.md) document safety scope. Only a controlled throughput result can decide whether the scheduling change is useful.
+The source-tree model (`formal/admission/README.md`) and [Go/model results](customer-evidence.md#engineering-measurements) document safety scope. Only a controlled throughput result can decide whether the scheduling change is useful.

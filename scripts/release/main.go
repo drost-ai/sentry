@@ -17,6 +17,7 @@ package main
 import (
 	"bytes"
 	"debug/buildinfo"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -24,6 +25,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -182,6 +184,14 @@ func run() error {
 	artifactMods := map[string][]string{}  // artifact name/arch -> modules
 	var sbomPackages []spdxPackage
 	var sbomRels []spdxRelationship
+	docs, err := publicDocs(root)
+	if err != nil {
+		return err
+	}
+	lic, err := os.ReadFile(filepath.Join(root, "LICENSING.md"))
+	if err != nil {
+		return err
+	}
 	for _, arch := range splitList(*archs) {
 		bins := map[string][]byte{}
 		for _, b := range append(append(append(append([]string{}, cliBinaries...), runtimeBinaries...), edgeBinaries...), sensorBinaries...) {
@@ -240,14 +250,8 @@ func run() error {
 		}
 		// CLI archive.
 		cliFiles, cliContents := contents(cliBinaries, "drost-sentry-"+*version+"/bin/")
-		lic, _ := os.ReadFile(filepath.Join(root, "LICENSING.md"))
-		cliFiles = append(cliFiles, release.File{Path: "drost-sentry-" + *version + "/LICENSING.md", Mode: 0o644, Data: lic})
 		// The public documentation, API description, schemas and example
 		// applications, so an installation needs nothing but the bundle.
-		docs, err := publicDocs(root)
-		if err != nil {
-			return err
-		}
 		for _, d := range docs {
 			cliFiles = append(cliFiles, release.File{Path: "drost-sentry-" + *version + "/" + d.Path, Mode: 0o644, Data: d.Data})
 		}
@@ -380,30 +384,45 @@ func run() error {
 	return nil
 }
 
-// publicDocPaths are the tracked trees shipped with the CLI: the public
-// documentation, API description, schemas and example applications, and
-// the Kubernetes sensor install kit (Tetragon values and the collector
-// inventory, EKS IAM documents, the conformance and journey clients), and
-// the reference configuration's deployment settings (deploy/reference).
-var publicDocPaths = []string{"docs", "api", "schemas", "examples/customer-apps", "deploy/sensor", "deploy/reference", "deploy/dependencies/collector-tetragon-v1.7.1.json", "clients/python"}
+//go:embed customer-content.txt
+var customerContent string
 
-// publicDocs reads the tracked files under publicDocPaths (never an
-// untracked file), in git's order.
+// publicDocs includes only reviewed, tracked regular files. A directory
+// addition or an incomplete checkout cannot silently change the package.
 func publicDocs(root string) ([]release.File, error) {
-	list, err := git(root, append([]string{"ls-files", "--"}, publicDocPaths...)...)
+	cmd := exec.Command("git", "ls-files", "-z")
+	cmd.Dir = root
+	list, err := cmd.Output()
 	if err != nil {
 		return nil, err
 	}
+	tracked := map[string]bool{}
+	for _, name := range strings.Split(string(list), "\x00") {
+		tracked[name] = true
+	}
+	seen := map[string]bool{}
 	var out []release.File
-	for _, f := range strings.Split(list, "\n") {
-		if f = strings.TrimSpace(f); f == "" {
+	for _, name := range strings.Split(customerContent, "\n") {
+		if name == "" || strings.HasPrefix(name, "#") {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(root, f))
+		if !fs.ValidPath(name) || name == "." || path.Clean(name) != name || seen[name] || !tracked[name] {
+			return nil, fmt.Errorf("invalid, duplicate or untracked customer content path %q", name)
+		}
+		nameOnDisk := filepath.Join(root, filepath.FromSlash(name))
+		info, err := os.Lstat(nameOnDisk)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, release.File{Path: f, Data: data})
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("customer content %s must be a regular file", name)
+		}
+		data, err := os.ReadFile(nameOnDisk)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, release.File{Path: name, Data: data})
+		seen[name] = true
 	}
 	return out, nil
 }
