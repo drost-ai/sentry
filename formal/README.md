@@ -34,10 +34,12 @@ theorem statement does not establish that its proof was checked. It rejects
 missing required checks, tool drift, timeout/interrupt, a wrong negative
 control failure and incomplete/zero-obligation proofs. Timeouts terminate
 only the runner's process group. No automatic cleanup or cache upgrade is
-performed. For TLC-only bootstrap use `fetch.py --tlc-only`.
+performed. For TLC-only bootstrap use `fetch.py --tlc-only`. A reviewer with the
+digest-pinned archives can bootstrap offline with `fetch.py --cache DIR`.
+See [November 17 tool requalification](tool-requalification-20261117/README.md).
 
 `tools.lock.json` pins TLC v1.7.4 and the native TLAPS1.6.0-pre artifact
-(version`ff40755`, exact upstream asset`733381380`). TLAPS is explicitly a development pre-release. Its whole
+(version `bf665f4`, exact upstream asset `753937802`). TLAPS is explicitly a development pre-release. Its whole
 extraction is compared with the hashed upstream archive before proof runs.
 The selected backends are bundled Z3 4.8.9 and LS4. Isabelle certificate
 replay is **not** claimed. These tools/backends are part of the trusted

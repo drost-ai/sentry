@@ -1,0 +1,44 @@
+[
+  {
+    "case": "NegativePTL",
+    "exit": 10,
+    "expected_exit": 10,
+    "pass": true,
+    "log_sha256": "d02985d0af8ee5a153f3946d76e3feccbc558bede263f64e7a92b7eb9df1a250"
+  },
+  {
+    "case": "NegativeSMT",
+    "exit": 10,
+    "expected_exit": 10,
+    "pass": true,
+    "log_sha256": "dc599539f61a26c12b45bd49bf405bb4f7c956c74379f7a1d3ac3271ec63dad0"
+  },
+  {
+    "case": "NegativeZenon",
+    "exit": 10,
+    "expected_exit": 10,
+    "pass": true,
+    "log_sha256": "ea204f14603313f8657b6c4cb12c311dab78f176a1cfe35c114b4b48173f6488"
+  },
+  {
+    "case": "PositivePTL",
+    "exit": 0,
+    "expected_exit": 0,
+    "pass": true,
+    "log_sha256": "9ded24d728e2a7ab0c29c341cf1408b6f07bc1e3ce66081cce14eb02476d366c"
+  },
+  {
+    "case": "PositiveSMT",
+    "exit": 0,
+    "expected_exit": 0,
+    "pass": true,
+    "log_sha256": "d3015c9a1cd39795d80f859d3c388a82f3f5e8986617a869644195f55b75304c"
+  },
+  {
+    "case": "PositiveZenon",
+    "exit": 0,
+    "expected_exit": 0,
+    "pass": true,
+    "log_sha256": "9e222ab5622e7aa011add18110c64ec74c4fef90ba9c158ef38bf1d065588843"
+  }
+]

@@ -41,11 +41,12 @@ def verdict(kind, code, text, invariant=None):
 
 
 
-def verify_package(tools, package):
+def verify_package(tools, package, extracted=None):
     archive = tools / package["url"].rsplit("/", 1)[1]
     if not archive.is_file() or sha(archive) != package["sha256"]:
         raise ValueError("pinned proof-tool archive missing or changed")
-    extracted = tools / "tlaps-native"
+    if extracted is None:
+        extracted = tools / "tlaps-native"
     expected = set()
     with tarfile.open(archive) as tf:
         for member in tf.getmembers():
