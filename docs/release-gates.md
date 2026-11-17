@@ -6,7 +6,12 @@ local build satisfies one. The hosted release workflow
 (`.github/workflows/release.yml`) reads this table and refuses to publish
 while any gate is `open` (`go run ./scripts/releasegates docs/release-gates.md`).
 A gate changes to `satisfied` only in a reviewed commit that names its
-evidence.
+evidence. Intentional changes to the required gate IDs or table schema
+need release-owner review and a matching policy version change in
+`scripts/releasegates/policy.go`. Gate evidence and status can change within
+the current policy.
+
+<!-- release-gate-policy: v1 -->
 
 | Gate | Decision or evidence required | Owner | Status | Evidence |
 | --- | --- | --- | --- | --- |

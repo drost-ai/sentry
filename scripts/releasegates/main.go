@@ -10,11 +10,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"regexp"
+	"sort"
 	"strings"
 )
 
-var row = regexp.MustCompile(`^\|\s*(G-[0-9]{2})\s*\|`)
+const (
+	tableHeader = "| Gate | Decision or evidence required | Owner | Status | Evidence |"
+	tableRule   = "| --- | --- | --- | --- | --- |"
+	marker      = "<!-- release-gate-policy:"
+)
 
 type gate struct {
 	ID     string `json:"id"`
@@ -38,7 +42,7 @@ func main() {
 			open = append(open, g.ID)
 		}
 	}
-	out, _ := json.MarshalIndent(map[string]any{"gates": gates, "open": open}, "", "  ")
+	out, _ := json.MarshalIndent(map[string]any{"policy": policyVersion, "gates": gates, "open": open}, "", "  ")
 	fmt.Println(string(out))
 	if len(open) > 0 {
 		fmt.Fprintf(os.Stderr, "releasegates: %d gate(s) open: %s; no publication\n", len(open), strings.Join(open, ", "))
@@ -46,8 +50,8 @@ func main() {
 	}
 }
 
-// read parses the gate rows; a status other than open or satisfied, a
-// repeated gate or a table without gates is an error.
+// read validates the ledger schema and every mandatory gate before its
+// evidence status is used for the publication decision.
 func read(path string) ([]gate, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -57,16 +61,46 @@ func read(path string) ([]gate, error) {
 	var out []gate
 	seen := map[string]bool{}
 	sc := bufio.NewScanner(f)
+	version, header, inTable := false, false, false
 	for sc.Scan() {
-		line := sc.Text()
-		if !row.MatchString(line) {
+		line := strings.TrimSpace(sc.Text())
+		if strings.HasPrefix(line, marker) {
+			if version || line != marker+" "+policyVersion+" -->" {
+				return nil, fmt.Errorf("expected exactly one release gate policy %s marker", policyVersion)
+			}
+			version = true
+		}
+		if line == tableHeader {
+			if !version || header || !sc.Scan() || strings.TrimSpace(sc.Text()) != tableRule {
+				return nil, fmt.Errorf("unexpected release gate table schema")
+			}
+			header, inTable = true, true
 			continue
 		}
-		cells := strings.Split(strings.Trim(line, "| "), "|")
+		if !inTable {
+			continue
+		}
+		if !strings.HasPrefix(line, "|") {
+			inTable = false
+			continue
+		}
+		if !strings.HasSuffix(line, "|") {
+			return nil, fmt.Errorf("gate row lacks closing separator: %s", line)
+		}
+		cells := strings.Split(line[1:len(line)-1], "|")
 		if len(cells) != 5 {
 			return nil, fmt.Errorf("gate row has %d cells, want 5: %s", len(cells), line)
 		}
-		g := gate{ID: strings.TrimSpace(cells[0]), What: strings.TrimSpace(cells[1]), Status: strings.TrimSpace(cells[3])}
+		for i := range cells {
+			cells[i] = strings.TrimSpace(cells[i])
+			if cells[i] == "" {
+				return nil, fmt.Errorf("empty field in gate row: %s", line)
+			}
+		}
+		g := gate{ID: cells[0], What: cells[1], Status: cells[3]}
+		if _, ok := requiredGates[g.ID]; !ok {
+			return nil, fmt.Errorf("unknown release gate %q for policy %s", g.ID, policyVersion)
+		}
 		if g.Status != "open" && g.Status != "satisfied" {
 			return nil, fmt.Errorf("gate %s has status %q (open or satisfied)", g.ID, g.Status)
 		}
@@ -76,8 +110,21 @@ func read(path string) ([]gate, error) {
 		seen[g.ID] = true
 		out = append(out, g)
 	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("%s lists no gates", path)
+	if err := sc.Err(); err != nil {
+		return nil, err
 	}
-	return out, sc.Err()
+	if !version || !header {
+		return nil, fmt.Errorf("missing release gate policy %s marker or table", policyVersion)
+	}
+	var missing []string
+	for id := range requiredGates {
+		if !seen[id] {
+			missing = append(missing, id)
+		}
+	}
+	sort.Strings(missing)
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("missing required gates: %s", strings.Join(missing, ", "))
+	}
+	return out, nil
 }
