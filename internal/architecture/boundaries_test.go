@@ -6,6 +6,9 @@ package architecture
 import (
 	"bufio"
 	"bytes"
+	"crypto/ed25519"
+	"crypto/x509"
+	"encoding/pem"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -351,12 +354,38 @@ func TestNoSecretMaterialIsTracked(t *testing.T) {
 	}
 	for _, name := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 		base := filepath.Base(name)
+		if base == "publisher-key.pem" && isEvaluationPublicKey(root, name) {
+			continue
+		}
 		for _, suffix := range []string{".token", ".key", ".pem", ".db"} {
 			if strings.HasSuffix(base, suffix) {
 				t.Errorf("tracked file %s looks like key, credential or database material", name)
 			}
 		}
 	}
+}
+
+// Only the public Ed25519 key in a sealed evaluation packet is eligible
+// for tracking. The packet verifier also checks it against its trust policy.
+func isEvaluationPublicKey(root, name string) bool {
+	allowed, err := filepath.Match("docs/qualification/m4-deployed/release-*/publisher-key.pem", name)
+	if err != nil || !allowed {
+		return false
+	}
+	data, err := os.ReadFile(filepath.Join(root, name))
+	if err != nil {
+		return false
+	}
+	if !bytes.HasPrefix(data, []byte("-----BEGIN PUBLIC KEY-----\n")) {
+		return false
+	}
+	block, rest := pem.Decode(data)
+	if block == nil || block.Type != "PUBLIC KEY" || len(block.Headers) != 0 || len(bytes.TrimSpace(rest)) != 0 {
+		return false
+	}
+	key, err := x509.ParsePKIXPublicKey(block.Bytes)
+	_, pub := key.(ed25519.PublicKey)
+	return err == nil && pub
 }
 
 // The ownership/publication experiment has its own prototype namespaces and
