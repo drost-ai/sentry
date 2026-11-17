@@ -157,7 +157,7 @@ func TestLocalMutationLockAcrossProcesses(t *testing.T) {
 			_ = cmd.Wait()
 			t.Fatalf("%s process missed contention: %s", role, childOutput.String())
 		}
-		m, err := writer.writeVersion("shared", bytes.NewReader([]byte("parent")), "", false)
+		m, err := writer.writeVersion("shared", localVersionInput{parts: []localBodyPart{{reader: bytes.NewBufferString("parent"), size: int64(len("parent"))}}})
 		unlock()
 		var output []string
 		for lines.Scan() {

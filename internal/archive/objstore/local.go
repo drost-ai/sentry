@@ -238,14 +238,59 @@ func etag(data []byte) string {
 	return `"` + hex.EncodeToString(s[:]) + `"`
 }
 
+type localBodyPart struct {
+	reader   io.Reader
+	size     int64
+	checksum string
+}
+
+type localVersionInput struct {
+	parts        []localBodyPart
+	multipart    bool
+	deleteMarker bool
+}
+
+var (
+	errLocalSize     = errors.New("objstore: body size differs from the declared size")
+	errLocalChecksum = errors.New("objstore: body does not match its checksum")
+)
+
+// stageLocalPart copies and hashes the declared extent in one pass, then
+// checks for EOF. Only the caller can publish the staged bytes.
+func stageLocalPart(dst io.Writer, part localBodyPart, buf []byte) ([]byte, error) {
+	if part.size < 0 {
+		return nil, errLocalSize
+	}
+	hash := sha256.New()
+	n, err := io.CopyBuffer(io.MultiWriter(dst, hash), io.LimitReader(part.reader, part.size), buf)
+	if err != nil {
+		return nil, err
+	}
+	if n != part.size {
+		return nil, errLocalSize
+	}
+	var extra [1]byte
+	if _, err := io.ReadFull(part.reader, extra[:]); err != io.EOF {
+		if err == nil {
+			return nil, errLocalSize
+		}
+		return nil, err
+	}
+	sum := hash.Sum(nil)
+	if part.checksum != "" && part.checksum != base64.StdEncoding.EncodeToString(sum) {
+		return nil, errLocalChecksum
+	}
+	return sum, nil
+}
+
 // writeVersion stores data as the next version of key (caller holds the
 // lock).
-func (l *Local) writeVersion(key string, src io.Reader, checksum string, deleteMarker bool) (result localMeta, returnErr error) {
+func (l *Local) writeVersion(key string, input localVersionInput) (result localMeta, returnErr error) {
 	vs, err := l.versions(key)
 	if err != nil {
 		return localMeta{}, err
 	}
-	m := localMeta{VersionID: randomID(), Seq: len(vs) + 1, Checksum: checksum, DeleteMarker: deleteMarker, CreatedAt: time.Now().UTC()}
+	m := localMeta{VersionID: randomID(), Seq: len(vs) + 1, DeleteMarker: input.deleteMarker, CreatedAt: time.Now().UTC()}
 	if len(vs) > 0 {
 		m.Seq = vs[len(vs)-1].Seq + 1
 	}
@@ -281,28 +326,37 @@ func (l *Local) writeVersion(key string, src io.Reader, checksum string, deleteM
 		cleanup = append(cleanup, l.barriers.syncDirs([]string{dir, filepath.Join(l.root, "tmp")}))
 		returnErr = errors.Join(append([]error{returnErr}, cleanup...)...)
 	}()
-	h, md := sha256.New(), md5.New()
-	// Large writes: a segment is tens of MiB, and each small write(2)
-	// can wait behind a concurrent device flush.
-	n, err := io.CopyBuffer(io.MultiWriter(tmp, h, md), struct{ io.Reader }{src}, make([]byte, 1<<20))
-	if err != nil {
-		tmp.Close()
-		return m, err
-	}
-	m.Size = n
-	if !deleteMarker && m.Checksum == "" {
-		m.Checksum = base64.StdEncoding.EncodeToString(h.Sum(nil))
-	}
-	if !deleteMarker && !strings.Contains(m.Checksum, "-") && m.Checksum != base64.StdEncoding.EncodeToString(h.Sum(nil)) {
-		tmp.Close()
-		return m, errors.New("objstore: body does not match its checksum")
+	md := md5.New()
+	if !input.deleteMarker {
+		// Use large writes to avoid waiting behind concurrent device flushes
+		// for every small write. Multipart verifies each staged extent in the
+		// same pass that assembles it and stores the S3 composite checksum.
+		buf := make([]byte, 1<<20)
+		dst := io.MultiWriter(tmp, md)
+		digests := make([][]byte, 0, len(input.parts))
+		for _, part := range input.parts {
+			sum, err := stageLocalPart(dst, part, buf)
+			if err != nil {
+				tmp.Close()
+				return m, err
+			}
+			m.Size += part.size
+			digests = append(digests, sum)
+		}
+		if input.multipart {
+			m.Checksum = compositeChecksum(digests)
+		} else {
+			m.Checksum = base64.StdEncoding.EncodeToString(digests[0])
+		}
 	}
 	m.ETag = `"` + hex.EncodeToString(md.Sum(nil)) + `"`
 	if err := l.barriers.syncFiles([]*os.File{tmp}); err != nil {
 		tmp.Close()
 		return m, err
 	}
-	tmp.Close()
+	if err := tmp.Close(); err != nil {
+		return m, err
+	}
 	if err := os.Rename(tmp.Name(), dataPath); err != nil {
 		return m, err
 	}
@@ -337,12 +391,11 @@ func (l *Local) PutIfAbsent(_ context.Context, key string, body io.ReadSeeker, s
 	if len(vs) > 0 && !vs[len(vs)-1].DeleteMarker {
 		return Version{}, ErrExists
 	}
-	m, err := l.writeVersion(key, io.LimitReader(body, size+1), checksum, false)
+	m, err := l.writeVersion(key, localVersionInput{
+		parts: []localBodyPart{{reader: body, size: size, checksum: checksum}},
+	})
 	if err != nil {
 		return Version{}, err
-	}
-	if m.Size != size {
-		return Version{}, errors.New("objstore: body size differs from the declared size")
 	}
 	return toVersion(key, m, true), nil
 }
@@ -382,31 +435,33 @@ func (l *Local) UploadPart(_ context.Context, key, uploadID string, number int, 
 		return Part{}, ErrNotFound
 	}
 	path := filepath.Join(l.uploadDir(uploadID), fmt.Sprintf("part-%05d", number))
-	os.Remove(path + ".data")
-	os.Remove(path + ".meta")
-	// Streamed to its file while hashed: a part is up to the part size
-	// (16 MiB and more), never held in memory.
-	tmp := path + ".data.tmp"
-	os.Remove(tmp)
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if checksum == "" {
+		return Part{}, errLocalChecksum
+	}
+	// Keep a previously staged part intact until its replacement has passed
+	// validation. A temporary file is never a candidate for completion.
+	f, err := os.CreateTemp(l.uploadDir(uploadID), "part-stage-*")
 	if err != nil {
 		return Part{}, err
 	}
-	fail := func(err error) (Part, error) { f.Close(); os.Remove(tmp); return Part{}, err }
-	sh, mh := sha256.New(), md5.New()
-	n, err := io.CopyBuffer(io.MultiWriter(f, sh, mh), struct{ io.Reader }{io.LimitReader(body, size+1)}, make([]byte, 1<<20))
-	if err != nil {
-		return fail(err)
-	}
-	if n != size || base64.StdEncoding.EncodeToString(sh.Sum(nil)) != checksum {
-		return fail(errors.New("objstore: part does not match its size or checksum"))
+	defer os.Remove(f.Name())
+	mh := md5.New()
+	part := localBodyPart{reader: body, size: size, checksum: checksum}
+	if _, err := stageLocalPart(io.MultiWriter(f, mh), part, make([]byte, 1<<20)); err != nil {
+		f.Close()
+		return Part{}, err
 	}
 	if err := l.barriers.syncFiles([]*os.File{f}); err != nil {
-		return fail(err)
+		f.Close()
+		return Part{}, err
 	}
-	f.Close()
-	if err := os.Rename(tmp, path+".data"); err != nil {
-		os.Remove(tmp)
+	if err := f.Close(); err != nil {
+		return Part{}, err
+	}
+	if err := os.Remove(path + ".meta"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return Part{}, err
+	}
+	if err := os.Rename(f.Name(), path+".data"); err != nil {
 		return Part{}, err
 	}
 	p := Part{Number: number, ETag: `"` + hex.EncodeToString(mh.Sum(nil)) + `"`, Size: size, Checksum: checksum}
@@ -458,8 +513,10 @@ func (l *Local) CompleteUpload(ctx context.Context, key, uploadID string, parts 
 	for _, p := range stored {
 		byNum[p.Number] = p
 	}
-	var readers []io.Reader
-	var digests [][]byte
+	if len(parts) == 0 {
+		return Version{}, errors.New("objstore: multipart assembly requires at least one part")
+	}
+	input := localVersionInput{parts: make([]localBodyPart, 0, len(parts)), multipart: true}
 	var files []*os.File
 	defer func() {
 		for _, f := range files {
@@ -481,9 +538,10 @@ func (l *Local) CompleteUpload(ctx context.Context, key, uploadID string, parts 
 			return Version{}, err
 		}
 		files = append(files, f)
-		readers = append(readers, f)
-		d, _ := base64.StdEncoding.DecodeString(s.Checksum)
-		digests = append(digests, d)
+		if s.Checksum == "" {
+			return Version{}, errLocalChecksum
+		}
+		input.parts = append(input.parts, localBodyPart{reader: f, size: s.Size, checksum: s.Checksum})
 	}
 	unlock, err := l.lock()
 	if err != nil {
@@ -497,7 +555,7 @@ func (l *Local) CompleteUpload(ctx context.Context, key, uploadID string, parts 
 	if len(vs) > 0 && !vs[len(vs)-1].DeleteMarker {
 		return Version{}, ErrExists
 	}
-	m, err := l.writeVersion(key, io.MultiReader(readers...), compositeChecksum(digests), false)
+	m, err := l.writeVersion(key, input)
 	if err != nil {
 		return Version{}, err
 	}

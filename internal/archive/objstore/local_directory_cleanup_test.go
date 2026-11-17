@@ -54,7 +54,7 @@ func TestLocalKeyDirectoryCleanupPreservesOtherContents(t *testing.T) {
 				if lockErr != nil {
 					t.Fatal(lockErr)
 				}
-				next, err = w.writeVersion(v.Key, bytes.NewReader([]byte("second immutable version")), "", false)
+				next, err = w.writeVersion(v.Key, localVersionInput{parts: []localBodyPart{{reader: bytes.NewBufferString("second immutable version"), size: int64(len("second immutable version"))}}})
 				unlock()
 			} else {
 				err = os.WriteFile(path, []byte("unfinished content"), 0600)
