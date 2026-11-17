@@ -30,11 +30,27 @@ class DeployedResourceTest(unittest.TestCase):
             for name, value in (("cpu.max", cpu), ("memory.max", memory), ("memory.swap.max", swap)):
                 (directory / name).write_text(value)
 
-        self.manifest = json.dumps({"artifacts": [
-            {"name": name, "arch": "amd64", "image": {
-                "config_digest": name + "-config", "manifest_digest": name + "-manifest",
-            }} for name in ("runtime", "edge")
+        self.release_dir = state
+        self.postgres_pins = {
+            "os": "linux", "arch": "amd64",
+            "config_digest": "sha256:" + "a" * 64, "manifest_digest": "sha256:" + "b" * 64,
+        }
+        self.postgres_local_tag = self.postgres_pins["manifest_digest"]
+        dependency = json.dumps({"format": "drost.sentry.dependency-manifest.v1", "components": [
+            {"name": "postgresql", "kind": "oci-image", "platforms": [
+                self.postgres_pins, {"os": "linux", "arch": "arm64",
+                                     "config_digest": "sha256:" + "c" * 64,
+                                     "manifest_digest": "sha256:" + "d" * 64},
+            ]},
         ]}).encode()
+        (self.release_dir / "runtime-dependencies.json").write_bytes(dependency)
+        self.manifest = json.dumps({
+            "documents": [{"name": "runtime-dependencies", "file": "runtime-dependencies.json",
+                           "sha256": verifier.digest(dependency)}],
+            "artifacts": [{"name": name, "arch": "amd64", "image": {
+                "config_digest": name + "-config", "manifest_digest": name + "-manifest",
+            }} for name in ("runtime", "edge")],
+        }).encode()
         self.containers = {}
         projects = {"runtime": "sample-runtime", "edge": "sample-edge", "application": "sample-app"}
         runtime = {"name": projects["runtime"], "services": {}}
@@ -61,7 +77,8 @@ class DeployedResourceTest(unittest.TestCase):
                 "runtime_image_config": "runtime-config", "edge_image_config": "edge-config",
             }},
             "artifacts": {"compose-edge-cutover": verifier.digest(edge_path.read_bytes()),
-                          "release-manifest": verifier.digest(self.manifest)},
+                          "release-manifest": verifier.digest(self.manifest),
+                          "dependency-manifest": verifier.digest(dependency)},
         }
 
     def process(self, pid, group):
@@ -76,7 +93,7 @@ class DeployedResourceTest(unittest.TestCase):
         pid = number + 100
         oneoff = name == "catalog-migrate"
         labels = {}
-        image = group + "-manifest"
+        image = self.postgres_pins["manifest_digest"] if name == "postgres" else group + "-manifest"
         if group != "application":
             labels.update({verifier.INSTALLATION: "sample", verifier.COMPONENT: name,
                            verifier.RELEASE: "evaluation"})
@@ -110,12 +127,12 @@ class DeployedResourceTest(unittest.TestCase):
         if operation == "top":
             return f"PID\n{self.containers[args[4]]['State']['Pid']}"
         if operation == "image":
-            return "runtime-manifest"
+            return self.postgres_local_tag
         self.fail(f"unexpected command {args}")
 
     def verify(self, **excluded):
         report = {}
-        verifier.verify(report, self.plan, self.manifest, excluded, self.run_command, self.proc, self.root)
+        verifier.verify(report, self.plan, self.manifest, self.release_dir, excluded, self.run_command, self.proc, self.root)
         return report
 
     def test_reference_installation_and_external_processes(self):
@@ -125,6 +142,34 @@ class DeployedResourceTest(unittest.TestCase):
         self.assertEqual(len(report["services"]), 5)
         self.assertEqual(set(report["excluded"]), {"fixture", "generator", "observer"})
         self.assertEqual(len(report["one_shot_jobs"]), 1)
+
+    def test_postgres_accepts_both_signed_image_ids(self):
+        postgres = next(c for c in self.containers.values() if c["Name"] == "/postgres")
+        self.postgres_local_tag = "sha256:" + "0" * 64
+        for store, field in (("classic", "config_digest"), ("containerd", "manifest_digest")):
+            with self.subTest(store=store):
+                postgres["Image"] = self.postgres_pins[field]
+                self.assertEqual(self.verify()["services"]["sample-runtime/postgres"]["image"],
+                                 self.postgres_pins[field])
+
+    def test_postgres_rejects_unexpected_image_even_when_tag_agrees(self):
+        postgres = next(c for c in self.containers.values() if c["Name"] == "/postgres")
+        postgres["Image"] = self.postgres_local_tag = "sha256:" + "0" * 64
+        with self.assertRaisesRegex(ValueError, "unexpected image ID.*postgres"):
+            self.verify()
+
+    def test_postgres_from_other_architecture_is_rejected(self):
+        postgres = next(c for c in self.containers.values() if c["Name"] == "/postgres")
+        postgres["Image"] = self.postgres_local_tag = "sha256:" + "d" * 64
+        with self.assertRaisesRegex(ValueError, "unexpected image ID.*postgres"):
+            self.verify()
+
+    def test_postgres_dependency_must_match_signed_release_and_plan(self):
+        path = self.release_dir / "runtime-dependencies.json"
+        path.write_bytes(path.read_bytes() + b" ")
+        self.plan["artifacts"]["dependency-manifest"] = verifier.digest(path.read_bytes())
+        with self.assertRaisesRegex(ValueError, "differs from the signed release or reviewed plan"):
+            self.verify()
 
     def test_empty_enumeration(self):
         self.containers.clear()

@@ -36,7 +36,33 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def reviewed_services(plan, release_bytes):
+def reviewed_postgres(plan, manifest, release_dir):
+    documents = [d for d in manifest["documents"] if d["name"] == "runtime-dependencies"]
+    require(len(documents) == 1, "expected one signed runtime-dependencies document")
+    doc = documents[0]
+    filename = doc["file"]
+    require(filename not in {"", ".", ".."} and Path(filename).name == filename,
+            "invalid runtime dependency document filename")
+    data = (release_dir / filename).read_bytes()
+    require(digest(data) == doc["sha256"] == plan["artifacts"]["dependency-manifest"],
+            "runtime dependency document differs from the signed release or reviewed plan")
+    dependencies = json.loads(data)
+    require(dependencies["format"] == "drost.sentry.dependency-manifest.v1",
+            "unexpected runtime dependency document format")
+    components = [c for c in dependencies["components"] if c["name"] == "postgresql"]
+    require(len(components) == 1 and components[0]["kind"] == "oci-image",
+            "expected one pinned PostgreSQL OCI dependency")
+    arch = plan["customer"]["release"]["arch"]
+    platforms = [p for p in components[0]["platforms"] if p["os"] == "linux" and p["arch"] == arch]
+    require(len(platforms) == 1, f"expected one PostgreSQL image pin for linux/{arch}")
+    pins = platforms[0]
+    require(all(re.fullmatch(r"sha256:[0-9a-f]{64}", pins[field])
+                for field in ("config_digest", "manifest_digest")),
+            f"invalid PostgreSQL image digests for linux/{arch}")
+    return pins
+
+
+def reviewed_services(plan, release_bytes, release_dir):
     require(plan["format"] == "drost.sentry.local-plan.v1"
             and plan["mode"] == "compose"
             and plan["reference_profile"] == "capacity-4c8g-r1"
@@ -58,13 +84,15 @@ def reviewed_services(plan, release_bytes):
     release = customer["release"]
     require(digest(release_bytes) == release["manifest_sha256"] == plan["artifacts"]["release-manifest"],
             "release manifest differs from the reviewed plan")
-    images = {artifact["name"]: artifact["image"] for artifact in json.loads(release_bytes)["artifacts"]
+    manifest = json.loads(release_bytes)
+    images = {artifact["name"]: artifact["image"] for artifact in manifest["artifacts"]
               if artifact["arch"] == release["arch"] and artifact["name"] in {"runtime", "edge"}}
     for role, image in images.items():
         require(image["config_digest"] == release[role + "_image_config"], f"wrong reviewed {role} image")
-    for group, manifest in (("runtime", plan["compose_manifest"]), ("edge", json.loads(edge_bytes))):
-        require(manifest["name"] == projects[group], f"wrong {group} project in manifest")
-        for name, spec in manifest["services"].items():
+    postgres = reviewed_postgres(plan, manifest, release_dir)
+    for group, compose in (("runtime", plan["compose_manifest"]), ("edge", json.loads(edge_bytes))):
+        require(compose["name"] == projects[group], f"wrong {group} project in manifest")
+        for name, spec in compose["services"].items():
             labels = spec["labels"]
             require(labels.get(INSTALLATION) == plan["installation"]
                     and labels.get(COMPONENT) == name
@@ -77,8 +105,8 @@ def reviewed_services(plan, release_bytes):
             else:
                 require(not spec.get("profiles") and spec.get("restart") == "unless-stopped",
                         f"unexpected service lifecycle for {group}/{name}")
-                image = images[group] if name != "postgres" else None
-                running[key] = (spec, {image["config_digest"], image["manifest_digest"]} if image else None)
+                image = postgres if name == "postgres" else images[group]
+                running[key] = (spec, {image["config_digest"], image["manifest_digest"]})
     required = {(projects["runtime"], role) for role in ("platform", "gateway", "postgres")}
     required.update((projects["edge"], role) for role in ("frontdoor", "restoration"))
     require(set(running) == required, "reviewed plan lacks the required reference topology")
@@ -155,8 +183,8 @@ def observe_container(container, slice_path, inside, run, proc):
             "restart_count": container["RestartCount"], "processes": processes}
 
 
-def verify(report, plan, release_bytes, excluded, run=command, proc=Path("/proc"), root=Path("/sys/fs/cgroup")):
-    running, jobs, fixture, slice_name = reviewed_services(plan, release_bytes)
+def verify(report, plan, release_bytes, release_dir, excluded, run=command, proc=Path("/proc"), root=Path("/sys/fs/cgroup")):
+    running, jobs, fixture, slice_name = reviewed_services(plan, release_bytes, release_dir)
     info = json.loads(run(*DOCKER, "info", "--format", "{{json .}}"))
     require(info["ID"] and info["CgroupVersion"] == "2" and info["CgroupDriver"] == "systemd"
             and (root / "cgroup.controllers").is_file(),
@@ -207,11 +235,7 @@ def verify(report, plan, release_bytes, excluded, run=command, proc=Path("/proc"
             continue
         require(key not in seen, f"duplicate running role {name}")
         require(labels.get(ONEOFF, "").lower() == "false", f"unexpected one-off container for {name}")
-        if image_ids:
-            require(container["Image"] in image_ids, f"unexpected image ID for {name}")
-        else:
-            db_image = run(*DOCKER, "image", "inspect", "--format", "{{.Id}}", spec["image"])
-            require(container["Image"] == db_image, f"unexpected PostgreSQL image for {name}")
+        require(container["Image"] in image_ids, f"unexpected image ID for {name}")
         report["services"][name] = observe_container(container, slice_path, True, run, proc)
         seen.add(key)
 
@@ -250,10 +274,11 @@ def main():
         data = args.plan.read_bytes()
         plan = json.loads(data)
         report.update({"plan_sha256": digest(data), "plan_digest": plan["digest"],
-                       "installation": plan["installation"], "release": plan["customer"]["release"]})
+                       "installation": plan["installation"], "release": plan["customer"]["release"],
+                       "dependency_manifest_sha256": plan["artifacts"]["dependency-manifest"]})
         excluded = {role: pid for role, pid in (("generator", args.generator_pid),
                                               ("observer", args.observer_pid)) if pid is not None}
-        verify(report, plan, args.release_manifest.read_bytes(), excluded)
+        verify(report, plan, args.release_manifest.read_bytes(), args.release_manifest.parent, excluded)
         report["passed"] = True
     except subprocess.CalledProcessError as error:
         report["error"] = f"{error}: {error.stderr.strip()}"
