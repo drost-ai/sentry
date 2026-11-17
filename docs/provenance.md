@@ -2,7 +2,7 @@
 
 ## Baseline
 
-- Repository: `github.com/drost-ai/sentry` (local checkout `/workspace/drost/sentry`).
+- Repository: `github.com/drost-ai/sentry`.
 - Baseline commit: `f0a5e76` ("docs: clarify Sentry delivery milestones and
   agent interoperability"), containing only `README.md` and `.gitignore`.
 - Implementation branch: `claude/e01-platform-foundation`, created from that
