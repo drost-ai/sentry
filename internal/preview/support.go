@@ -47,16 +47,20 @@ type PlatformSupport struct {
 
 // TestedTuple is an exact host combination a recorded run used.
 type TestedTuple struct {
-	ID              string   `json:"id"`
-	Platform        string   `json:"platform"`
-	OperatingSystem string   `json:"operating_system"`
-	Kernel          string   `json:"kernel"`
-	DockerEngine    string   `json:"docker_engine"`
-	Compose         string   `json:"compose"`
-	HostClasses     []string `json:"host_classes"`
-	Applications    []string `json:"applications"`
-	Level           string   `json:"level"`
-	Record          string   `json:"record"`
+	ID              string `json:"id"`
+	Platform        string `json:"platform"`
+	OperatingSystem string `json:"operating_system"`
+	Kernel          string `json:"kernel"`
+	DockerEngine    string `json:"docker_engine"`
+	Compose         string `json:"compose"`
+	// StorageDriver is the engine's storage backend the run used
+	// (overlay2, or overlayfs for Docker's containerd image store): a
+	// qualification on one backend says nothing about the other.
+	StorageDriver string   `json:"storage_driver"`
+	HostClasses   []string `json:"host_classes"`
+	Applications  []string `json:"applications"`
+	Level         string   `json:"level"`
+	Record        string   `json:"record"`
 }
 
 // HostSupport is a host's standing in the matrix.
@@ -96,15 +100,15 @@ func (m *SupportMatrix) Platform(id string) (PlatformSupport, bool) {
 
 // ForHost places a host in the matrix. eligible is the contract's verdict
 // on the host; a host matches a tested tuple only with the same platform,
-// operating system, Docker Engine and Compose versions and a host class
-// the tuple lists.
-func (m *SupportMatrix) ForHost(platform, operatingSystem, docker, compose, hostClass string, eligible bool) HostSupport {
+// operating system, Docker Engine and Compose versions, storage driver and
+// a host class the tuple lists.
+func (m *SupportMatrix) ForHost(platform, operatingSystem, docker, compose, storageDriver, hostClass string, eligible bool) HostSupport {
 	h := HostSupport{Platform: platform, Level: LevelBuilt}
 	if eligible {
 		h.Level = LevelEligible
 	}
 	for _, t := range m.Tested {
-		if t.Platform != platform || t.OperatingSystem != operatingSystem || t.DockerEngine != docker || t.Compose != compose || !contains(t.HostClasses, hostClass) {
+		if t.Platform != platform || t.OperatingSystem != operatingSystem || t.DockerEngine != docker || t.Compose != compose || t.StorageDriver == "" || t.StorageDriver != storageDriver || !contains(t.HostClasses, hostClass) {
 			continue
 		}
 		h.Level, h.MatchingTuple = t.Level, t.ID
@@ -160,9 +164,9 @@ func (m *SupportMatrix) RenderMarkdown() string {
 		}
 		p("| `%s` | %s | %s | %s |\n", pl.Platform, yes[pl.Built], yes[pl.DevelopmentTested], q)
 	}
-	p("\n### Tested host tuples\n\n| Tuple | Operating system, kernel | Docker Engine | Compose | Host classes | Applications | Level | Record |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n")
+	p("\n### Tested host tuples\n\n| Tuple | Operating system, kernel | Docker Engine | Compose | Storage | Host classes | Applications | Level | Record |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
 	for _, t := range m.Tested {
-		p("| `%s` | %s, %s | %s | %s | %s | %s | `%s` | [%s](%s) |\n", t.ID, t.OperatingSystem, t.Kernel, t.DockerEngine, t.Compose,
+		p("| `%s` | %s, %s | %s | %s | %s | %s | %s | `%s` | [%s](%s) |\n", t.ID, t.OperatingSystem, t.Kernel, t.DockerEngine, t.Compose, t.StorageDriver,
 			strings.Join(t.HostClasses, ", "), strings.Join(t.Applications, "; "), t.Level, t.Record, strings.TrimPrefix(t.Record, "docs/"))
 	}
 	return b.String()

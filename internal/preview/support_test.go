@@ -36,22 +36,41 @@ func TestSupportMatrix(t *testing.T) {
 		if ps, _ := m.Platform(tu.Platform); (tu.Level == LevelBuilderQualified || tu.Level == LevelCustomerQualified) && ps.Qualification == "none" {
 			t.Errorf("%s qualified on a platform the matrix lists as unqualified", tu.ID)
 		}
+		// Every tuple names the storage backend its run used, one the
+		// contract allows on its platform.
+		allowed := false
+		for _, p := range c.Platforms {
+			if p.ID == tu.Platform {
+				for _, d := range p.StorageDrivers {
+					allowed = allowed || d == tu.StorageDriver
+				}
+			}
+		}
+		if !allowed {
+			t.Errorf("%s: storage driver %q is not one the contract allows on %s", tu.ID, tu.StorageDriver, tu.Platform)
+		}
 	}
 	for _, tc := range []struct {
-		name                             string
-		platform, os, docker, compose, c string
-		eligible                         bool
-		level, says                      string
+		name                                      string
+		platform, os, docker, compose, storage, c string
+		eligible                                  bool
+		level, says                               string
 	}{
-		{"the qualified VM", "linux-amd64", "Ubuntu 22.04.3 LTS", "27.3.1", "2.24.2", "linux_host", true, LevelCustomerQualified, "linux-amd64/ubuntu-22.04.3/docker-27.3.1/compose-2.24.2"},
-		{"a newer Docker", "linux-amd64", "Ubuntu 22.04.3 LTS", "28.0.1", "2.24.2", "linux_host", true, LevelEligible, "eligible and unqualified"},
-		{"another distribution", "linux-amd64", "Debian GNU/Linux 12 (bookworm)", "27.3.1", "2.24.2", "linux_vm", true, LevelEligible, "eligible and unqualified"},
-		{"an arm64 Linux host", "linux-arm64", "Ubuntu 22.04.3 LTS", "27.3.1", "2.24.2", "linux_host", true, LevelEligible, "not qualified on any Linux host"},
-		{"the development Mac", "linux-arm64", "Docker Desktop", "20.10.14", "2.5.0", "docker_desktop_vm", false, LevelDevelopmentTested, "Development evidence only"},
+		{"the qualified VM", "linux-amd64", "Ubuntu 22.04.3 LTS", "27.3.1", "2.24.2", "overlay2", "linux_host", true, LevelCustomerQualified, "linux-amd64/ubuntu-22.04.3/docker-27.3.1/compose-2.24.2"},
+		// The same host moved to Docker's containerd image store is not the
+		// tuple that was qualified (independent review of 2026-11-16.1).
+		{"the qualified VM on the containerd store", "linux-amd64", "Ubuntu 22.04.3 LTS", "27.3.1", "2.24.2", "overlayfs", "linux_host", true, LevelEligible, "eligible and unqualified"},
+		{"a newer Docker", "linux-amd64", "Ubuntu 22.04.3 LTS", "28.0.1", "2.24.2", "overlay2", "linux_host", true, LevelEligible, "eligible and unqualified"},
+		{"another distribution", "linux-amd64", "Debian GNU/Linux 12 (bookworm)", "27.3.1", "2.24.2", "overlay2", "linux_vm", true, LevelEligible, "eligible and unqualified"},
+		{"an arm64 Linux host", "linux-arm64", "Ubuntu 22.04.3 LTS", "27.3.1", "2.24.2", "overlay2", "linux_host", true, LevelEligible, "not qualified on any Linux host"},
+		{"the development Mac", "linux-arm64", "Docker Desktop", "20.10.14", "2.5.0", "overlay2", "docker_desktop_vm", false, LevelDevelopmentTested, "Development evidence only"},
 	} {
-		h := m.ForHost(tc.platform, tc.os, tc.docker, tc.compose, tc.c, tc.eligible)
+		h := m.ForHost(tc.platform, tc.os, tc.docker, tc.compose, tc.storage, tc.c, tc.eligible)
 		if h.Level != tc.level || !strings.Contains(h.Statement, tc.says) {
 			t.Errorf("%s: %+v", tc.name, h)
+		}
+		if tc.level == LevelEligible && h.MatchingTuple != "" {
+			t.Errorf("%s matched tuple %s", tc.name, h.MatchingTuple)
 		}
 	}
 }

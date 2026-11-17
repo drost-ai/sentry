@@ -456,7 +456,7 @@ func (r *Report) evaluate() {
 		r.add("info", "platform.eligible", "host", fmt.Sprintf("%s, Docker %s, Compose %s on a %s: meets the preview contract", e.Platform, h.DockerVersion, h.ComposeVersion, h.HostClass), "")
 	}
 	if m, err := preview.LoadSupport(); err == nil {
-		s := m.ForHost(e.Platform, h.OperatingSys, h.DockerVersion, h.ComposeVersion, h.HostClass, e.Status == StatusEligibleUnqualified)
+		s := m.ForHost(e.Platform, h.OperatingSys, h.DockerVersion, h.ComposeVersion, h.StorageDriver, h.HostClass, e.Status == StatusEligibleUnqualified)
 		e.Support = &s
 		r.add("info", "platform.support", "host", "support: "+s.Statement+" (docs/support-matrix.md)", "")
 	}

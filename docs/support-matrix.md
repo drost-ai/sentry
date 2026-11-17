@@ -45,9 +45,9 @@ Support matrix `drost.sentry.support-matrix.v1` for preview contract `2026-11-16
 
 ### Tested host tuples
 
-| Tuple | Operating system, kernel | Docker Engine | Compose | Host classes | Applications | Level | Record |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `linux-amd64/ubuntu-22.04.3/docker-27.3.1/compose-2.24.2` | Ubuntu 22.04.3 LTS, 6.8.0-138-generic | 27.3.1 | 2.24.2 | linux_host, linux_vm | gitea@1: Gitea 28.1.0-rootless, bbolt catalog, client_auth none, availability_preferred; ntfy@1: ntfy v2.30.0, installation-run PostgreSQL 17.11, client_auth require, evidence_required | `customer_qualified` | [docs/qualification/e04-runs/cp15/README.md](qualification/e04-runs/cp15/README.md) |
-| `linux-arm64/docker-desktop/docker-20.10.14/compose-2.5.0` | Docker Desktop, 5.10.104-linuxkit | 20.10.14 | 2.5.0 | docker_desktop_vm | gitea@1: Gitea 28.1.0-rootless; ntfy@1: ntfy v2.30.0, installation-run PostgreSQL 17.11 | `development_tested` | [docs/qualification/e04-runs/cp15/README.md#development-host](qualification/e04-runs/cp15/README.md#development-host) |
+| Tuple | Operating system, kernel | Docker Engine | Compose | Storage | Host classes | Applications | Level | Record |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `linux-amd64/ubuntu-22.04.3/docker-27.3.1/compose-2.24.2` | Ubuntu 22.04.3 LTS, 6.8.0-138-generic | 27.3.1 | 2.24.2 | overlay2 | linux_host, linux_vm | gitea@1: Gitea 28.1.0-rootless, bbolt catalog, client_auth none, availability_preferred; ntfy@1: ntfy v2.30.0, installation-run PostgreSQL 17.11, client_auth require, evidence_required | `customer_qualified` | [docs/qualification/e04-runs/cp15/README.md](qualification/e04-runs/cp15/README.md) |
+| `linux-arm64/docker-desktop/docker-20.10.14/compose-2.5.0` | Docker Desktop, 5.10.104-linuxkit | 20.10.14 | 2.5.0 | overlay2 | docker_desktop_vm | gitea@1: Gitea 28.1.0-rootless; ntfy@1: ntfy v2.30.0, installation-run PostgreSQL 17.11 | `development_tested` | [docs/qualification/e04-runs/cp15/README.md#development-host](qualification/e04-runs/cp15/README.md#development-host) |
 
 <!-- END GENERATED -->

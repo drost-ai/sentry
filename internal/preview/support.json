@@ -20,6 +20,7 @@
       "kernel": "6.8.0-138-generic",
       "docker_engine": "27.3.1",
       "compose": "2.24.2",
+      "storage_driver": "overlay2",
       "host_classes": ["linux_host", "linux_vm"],
       "applications": [
         "gitea@1: Gitea 28.1.0-rootless, bbolt catalog, client_auth none, availability_preferred",
@@ -35,6 +36,7 @@
       "kernel": "5.10.104-linuxkit",
       "docker_engine": "20.10.14",
       "compose": "2.5.0",
+      "storage_driver": "overlay2",
       "host_classes": ["docker_desktop_vm"],
       "applications": [
         "gitea@1: Gitea 28.1.0-rootless",

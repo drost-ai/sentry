@@ -6,6 +6,8 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/drost-ai/sentry/internal/preview"
 )
 
 // readOnly are the only docker commands discovery may run.
@@ -138,6 +140,33 @@ func TestEligibilityAcceptsTheContainerdImageStore(t *testing.T) {
 		if d.Code == "platform.storage_driver" {
 			t.Fatalf("storage driver diagnosed: %+v", d)
 		}
+	}
+}
+
+// The qualified tuple's exact host (Ubuntu 22.04.3, Docker 27.3.1, Compose
+// 2.24.2) is customer-qualified on overlay2, the backend its runs used; the
+// same host on Docker's containerd image store is only eligible and
+// unqualified (independent review of contract 2026-11-16.1).
+func TestSupportLevelDependsOnTheStorageBackend(t *testing.T) {
+	for driver, want := range map[string]string{"overlay2": preview.LevelCustomerQualified, "overlayfs": preview.LevelEligible} {
+		t.Run(driver, func(t *testing.T) {
+			var calls []string
+			base := fakeRunner(t, &calls, strings.Replace(linuxInfo, `"Driver":"overlay2"`, `"Driver":"`+driver+`"`, 1))
+			runner := func(ctx context.Context, args ...string) ([]byte, error) {
+				if len(args) > 1 && args[0] == "compose" && args[1] == "version" {
+					return []byte("v2.24.2\n"), nil
+				}
+				return base(ctx, args...)
+			}
+			rep, err := Discover(context.Background(), Options{Runner: runner})
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := rep.Eligibility.Support
+			if rep.Eligibility.Status != StatusEligibleUnqualified || s == nil || s.Level != want || (want == preview.LevelEligible) != (s.MatchingTuple == "") {
+				t.Fatalf("%s: %+v support %+v", driver, rep.Eligibility, s)
+			}
+		})
 	}
 }
 
