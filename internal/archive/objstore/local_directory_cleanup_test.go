@@ -50,7 +50,10 @@ func TestLocalKeyDirectoryCleanupPreservesOtherContents(t *testing.T) {
 			var err error
 			path := filepath.Join(d.keyDir(v.Key), "unfinished.tmp")
 			if other == "version" {
-				unlock := w.lock()
+				unlock, lockErr := w.lock()
+				if lockErr != nil {
+					t.Fatal(lockErr)
+				}
 				next, err = w.writeVersion(v.Key, bytes.NewReader([]byte("second immutable version")), "", false)
 				unlock()
 			} else {

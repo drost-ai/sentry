@@ -56,6 +56,9 @@ const (
 
 var localLocks sync.Map // root -> *sync.Mutex
 
+// ErrLocalLock identifies a local archive lock acquisition failure before mutation.
+var ErrLocalLock = errors.New("objstore: cannot acquire the local archive lock")
+
 type localOwner struct {
 	Format       string `json:"format"`
 	Installation string `json:"installation"`
@@ -147,18 +150,32 @@ func (l *Local) allow(op string, roles ...Role) error {
 }
 
 // lock serializes mutations across goroutines and processes.
-func (l *Local) lock() func() {
+func (l *Local) lock() (func(), error) {
 	l.mu.Lock()
 	f, err := os.OpenFile(filepath.Join(l.root, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
-	if err == nil {
-		syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+	if err != nil {
+		l.mu.Unlock()
+		return nil, fmt.Errorf("%w: %w", ErrLocalLock, err)
+	}
+	if err := lockFile(int(f.Fd()), syscall.Flock); err != nil {
+		closeErr := f.Close()
+		l.mu.Unlock()
+		return nil, fmt.Errorf("%w: %w", ErrLocalLock, errors.Join(err, closeErr))
 	}
 	return func() {
-		if f != nil {
-			syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-			f.Close()
-		}
+		// Closing the only descriptor releases its flock. The mutation may
+		// already be durable, so acquisition errors are reported separately.
+		f.Close()
 		l.mu.Unlock()
+	}, nil
+}
+
+func lockFile(fd int, flock func(int, int) error) error {
+	for {
+		err := flock(fd, syscall.LOCK_EX)
+		if !errors.Is(err, syscall.EINTR) {
+			return err
+		}
 	}
 }
 
@@ -308,7 +325,10 @@ func (l *Local) PutIfAbsent(_ context.Context, key string, body io.ReadSeeker, s
 	if err := l.allow("put", RoleWriter); err != nil {
 		return Version{}, err
 	}
-	unlock := l.lock()
+	unlock, err := l.lock()
+	if err != nil {
+		return Version{}, err
+	}
 	defer unlock()
 	vs, err := l.versions(key)
 	if err != nil {
@@ -465,7 +485,10 @@ func (l *Local) CompleteUpload(ctx context.Context, key, uploadID string, parts 
 		d, _ := base64.StdEncoding.DecodeString(s.Checksum)
 		digests = append(digests, d)
 	}
-	unlock := l.lock()
+	unlock, err := l.lock()
+	if err != nil {
+		return Version{}, err
+	}
 	defer unlock()
 	vs, err := l.versions(key)
 	if err != nil {
@@ -668,7 +691,10 @@ func (l *Local) DeleteVersion(_ context.Context, key, versionID string) error {
 	if versionID == "" {
 		return errors.New("objstore: deletion needs an exact version")
 	}
-	unlock := l.lock()
+	unlock, err := l.lock()
+	if err != nil {
+		return err
+	}
 	defer unlock()
 	dir := l.keyDir(key)
 	m, _, err := l.find(key, versionID)
@@ -725,7 +751,10 @@ func (l *Local) DeleteVersion(_ context.Context, key, versionID string) error {
 
 // Lock sets a retention lock on a version (tests of locked deletion).
 func (l *Local) Lock(key, versionID string, until time.Time) error {
-	unlock := l.lock()
+	unlock, err := l.lock()
+	if err != nil {
+		return err
+	}
 	defer unlock()
 	m, _, err := l.find(key, versionID)
 	if err != nil {
