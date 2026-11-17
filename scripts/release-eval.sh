@@ -44,4 +44,20 @@ cp "$work"/a/* "$out"/
 cp "$work/policy.a.json" "$out.trust-policy.json"
 mkdir -p "$out.reports"
 cp "$work/verify.amd64.json" "$work/verify.arm64.json" "$work/exclusions.json" "$out.reports/"
+cp "$work/a/release-manifest.json" "$work/a/release-manifest.json.sig" \
+	"$work/a/publisher-key.pem" "$work/a/build-provenance.intoto.json" "$out.reports/"
+cp "$work/policy.a.json" "$out.reports/evaluation.trust-policy.json"
+python3 - "$out.reports" <<'PYTHON'
+import hashlib
+from pathlib import Path
+import sys
+
+directory = Path(sys.argv[1])
+with (directory / "SHA256SUMS").open("x") as inventory:
+    for path in sorted(directory.iterdir()):
+        if path.name != "SHA256SUMS":
+            inventory.write(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n")
+PYTHON
+go run ./scripts/releaseevidence "$out.reports" "$out.trust-policy.json"
+
 echo "release-eval: commit $commit, two clean builds byte-identical, verified (amd64, arm64) with provenance required, exclusions clean: $out"

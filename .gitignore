@@ -24,6 +24,8 @@ product-planning
 *.token
 *.key
 *.pem
+# The sealed evaluation packets carry only this approved public key.
+!/docs/qualification/m4-deployed/release-*/publisher-key.pem
 
 # Qualification runs contain synthetic but raw evidence; only the sanitized
 # tracked report under docs/qualification/ is committed.
