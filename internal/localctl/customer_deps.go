@@ -171,7 +171,7 @@ func (p *Profile) DependencyStatus(ctx context.Context) (*DependencyReport, erro
 			return rep, err
 		}
 		st := DependencyState{Component: name, Arch: plat.Arch, LocalReference: c.LocalReference(plat), PullReference: c.PullReference(plat), ConfigDigest: plat.ConfigDigest}
-		st.Present = deps.ImageID(ctx, plat.ConfigDigest) == plat.ConfigDigest
+		st.Present = deps.Held(ctx, c, plat)
 		if !st.Present {
 			st.Next = "drostctl install prepare acquires it (" + mode + ")"
 			if mode == deps.ModeOffline && cacheDir == "" {

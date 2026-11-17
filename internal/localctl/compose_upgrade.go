@@ -183,7 +183,10 @@ func (p *Profile) composeUpgradeDriver(imageID string) (upgradeDriver, error) {
 		if err != nil {
 			return upgradeDriver{}, err
 		}
-		if imageID != r.Runtime.Image.ConfigDigest {
+		// The engine's image ID is the released configuration digest on the
+		// classic image store or its manifest digest on Docker's containerd
+		// image store.
+		if !r.Runtime.Image.Identifies(imageID) {
 			return upgradeDriver{}, errors.New("runtime image differs from the reviewed release digest")
 		}
 	}

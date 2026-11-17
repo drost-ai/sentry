@@ -278,6 +278,9 @@ func TestEnsureOnTheContainerdImageStore(t *testing.T) {
 			t.Fatalf("pulled again: %v", f.calls)
 		}
 	}
+	if !Held(ctx, c, p) {
+		t.Fatal("the pinned image held on the containerd store is reported missing")
+	}
 	// A pull that yields another image is refused and never tagged.
 	f.images = map[string]string{}
 	f.pulledID = sum([]byte("another image"))

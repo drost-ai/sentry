@@ -312,3 +312,18 @@ func TestLoadImagesWithDocker(t *testing.T) {
 		t.Fatalf("an image was loaded from a release that failed verification: %s", out)
 	}
 }
+
+// A Docker engine's image ID identifies a released image by its
+// configuration digest (classic image store) or its manifest digest
+// (containerd image store, contract 2026-11-16.1), and nothing else.
+func TestImageIdentifiesEngineIDsOnEitherStore(t *testing.T) {
+	img := Image{ConfigDigest: "sha256:" + strings.Repeat("c", 64), ManifestDigest: "sha256:" + strings.Repeat("m", 64)}
+	for id, want := range map[string]bool{img.ConfigDigest: true, img.ManifestDigest: true, "sha256:" + strings.Repeat("x", 64): false, "": false} {
+		if got := img.Identifies(id); got != want {
+			t.Errorf("Identifies(%q) = %v", id, got)
+		}
+	}
+	if (Image{}).Identifies("") {
+		t.Fatal("an empty image identifies an empty ID")
+	}
+}

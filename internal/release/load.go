@@ -51,7 +51,7 @@ func CheckImage(ctx context.Context, a Artifact) (*LoadedImage, error) {
 		return nil, err
 	}
 	got.Name = a.Name
-	if got.ImageID != a.Image.ConfigDigest && got.ImageID != a.Image.ManifestDigest {
+	if !a.Image.Identifies(got.ImageID) {
 		return got, fmt.Errorf("image %s is %s, not the released %s", a.Image.Reference, got.ImageID, a.Image.ConfigDigest)
 	}
 	if got.Architecture != a.Arch || strings.Join(got.DiffIDs, ",") != strings.Join(a.Image.DiffIDs, ",") {

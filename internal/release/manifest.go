@@ -143,6 +143,14 @@ type Image struct {
 	DiffIDs        []string `json:"diff_ids"`
 }
 
+// Identifies reports whether a Docker engine's image ID is this image's:
+// the classic image store uses the configuration digest as the image ID,
+// Docker's containerd image store the manifest digest (preview contract
+// 2026-11-16.1).
+func (img Image) Identifies(engineID string) bool {
+	return engineID != "" && (engineID == img.ConfigDigest || engineID == img.ManifestDigest)
+}
+
 // Document is a non-executable release file bound by digest.
 type Document struct {
 	Name   string `json:"name"`

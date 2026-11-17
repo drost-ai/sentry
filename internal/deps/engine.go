@@ -54,6 +54,18 @@ func pinned(id string, p Platform) bool {
 	return id != "" && (id == p.ConfigDigest || id == p.ManifestDigest)
 }
 
+// Held reports whether the engine holds the pinned image of a component
+// for a platform, under its local tag, its configuration digest (classic
+// store) or its pull reference (containerd store).
+func Held(ctx context.Context, c Component, p Platform) bool {
+	for _, ref := range []string{c.LocalReference(p), p.ConfigDigest, c.PullReference(p)} {
+		if pinned(ImageID(ctx, ref), p) {
+			return true
+		}
+	}
+	return false
+}
+
 // Ensure makes the pinned image of a component available to the engine
 // under its local reference and returns what it did. An image the engine
 // already holds is used only when its configuration digest is the pinned
