@@ -86,8 +86,12 @@ zero chunk follows the seal. HTTP/2 keeps the declared length and delays
 END_STREAM. Capture retains the upstream declaration and actual byte write
 counts. Accepted writes do not establish client acknowledgement. A body that
 falls short of the declaration still ends as an incomplete message.
-HTTP/1.0, HEAD, upgrades, range requests, trailers, streamed or large
-bodies, and live-transaction capture retain their existing response paths.
+HTTP/1.0, HEAD, upgrades, range requests, trailers, and streamed or large
+bodies retain their existing response paths. A transaction that has
+already begun live publication when its response headers are selected
+keeps its original framing and completion behavior. If live publication
+starts after the gateway has committed guarded framing, open and segment
+publication continue normally and the ending follows the final seal.
 
 ## Capture failure policy
 

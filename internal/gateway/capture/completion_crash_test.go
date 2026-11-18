@@ -33,7 +33,7 @@ func completionSpool(t *testing.T, root string) *spool.Spool {
 }
 
 func completionMiddleware(sp *spool.Spool, size int) *Middleware {
-	return New(Config{FailurePolicy: contract.CaptureAvailabilityPreferred, DrainTimeout: time.Second,
+	return New(Config{FailurePolicy: contract.CaptureAvailabilityPreferred, DrainTimeout: time.Second, Live: &spool.LiveConfig{},
 		CapturePolicy: contract.CapturePolicyRef{Profile: "semantic_full", FailurePolicy: contract.CaptureAvailabilityPreferred}},
 		sp, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			io.Copy(io.Discard, r.Body)
@@ -173,13 +173,6 @@ func TestFixedResponseCrashBoundary(t *testing.T) {
 			if reply.StatusCode != http.StatusOK || (reply.ProtoMajor == 2) != c.h2 {
 				t.Fatalf("unexpected wire status/protocol: %d %s", reply.StatusCode, reply.Proto)
 			}
-			if c.h2 {
-				if reply.ContentLength != int64(c.size) || len(reply.TransferEncoding) != 0 {
-					t.Fatalf("H2 declaration or framing changed: length=%d transfer=%v", reply.ContentLength, reply.TransferEncoding)
-				}
-			} else if reply.ContentLength != -1 || len(reply.TransferEncoding) != 1 || reply.TransferEncoding[0] != "chunked" {
-				t.Fatalf("eligible H1 reply must be chunked: length=%d transfer=%v", reply.ContentLength, reply.TransferEncoding)
-			}
 			payload := make([]byte, c.size)
 			if _, err := io.ReadFull(reply.Body, payload); err != nil || !bytes.Equal(payload, bytes.Repeat([]byte("a"), c.size)) {
 				t.Fatalf("body before completion: %v", err)
@@ -193,6 +186,13 @@ func TestFixedResponseCrashBoundary(t *testing.T) {
 			case err := <-end:
 				t.Fatalf("wire completed before the boundary: err=%v", err)
 			case <-time.After(150 * time.Millisecond):
+			}
+			if c.h2 {
+				if reply.ContentLength != int64(c.size) || len(reply.TransferEncoding) != 0 {
+					t.Fatalf("H2 declaration or framing changed: length=%d transfer=%v", reply.ContentLength, reply.TransferEncoding)
+				}
+			} else if reply.ContentLength != -1 || len(reply.TransferEncoding) != 1 || reply.TransferEncoding[0] != "chunked" {
+				t.Fatalf("eligible H1 reply must be chunked: length=%d transfer=%v", reply.ContentLength, reply.TransferEncoding)
 			}
 			if err := cmd.Process.Kill(); err != nil {
 				t.Fatal(err)

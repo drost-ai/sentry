@@ -419,6 +419,7 @@ type Capture struct {
 	liveReq     string
 	openBuilder OpenBuilder
 	liveTimer   *time.Timer
+	liveStarted atomic.Bool
 	live        *liveState
 	finished    bool
 	written     int64

@@ -32,6 +32,7 @@ type responseTap struct {
 
 	completionProtocol int
 	completionDeclared int64
+	liveStarted        func() bool
 
 	hijacked   bool
 	upgrade    *upgradeConn
@@ -96,7 +97,7 @@ func (t *responseTap) WriteHeader(code int) {
 	}
 	t.wroteHeader = true
 	t.status = code
-	if t.completionProtocol != 0 && code == http.StatusOK {
+	if t.completionProtocol != 0 && code == http.StatusOK && !t.liveStarted() {
 		t.completionDeclared = completionLength(t.w.Header())
 		if t.completionDeclared != 0 && t.completionProtocol == 1 {
 			// The proxy flushes body chunks while copying. HTTP/1.1's

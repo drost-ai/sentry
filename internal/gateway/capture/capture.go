@@ -486,7 +486,13 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	resp := newResponseTap(w, capture.Writer(contract.PartResponseBody), func(c net.Conn, br *bufio.Reader) *upgradeConn {
 		return &upgradeConn{Conn: c, buffered: br, c2s: capture.Writer(contract.PartUpgradeClient), s2c: capture.Writer(contract.PartUpgradeServer), idle: m.cfg.UpgradeIdle}
 	})
-	if m.cfg.Live != nil && probe == nil && refused == nil && r.Method != http.MethodConnect && decision.Deny == nil {
+	forwarding := probe == nil && refused == nil && r.Method != http.MethodConnect && decision.Deny == nil
+	if forwarding {
+		// Initialize both before live publication can snapshot resp.
+		resp.completionProtocol = completionProtocol(r, headers)
+		resp.liveStarted = capture.LiveStarted
+	}
+	if m.cfg.Live != nil && forwarding {
 		capture.EnableLive(requestID, *m.cfg.Live, func() contract.ProducerRecord {
 			rec := m.buildRecord(r, pr, headers, observed, declared, expectContinue, tap, endInProgress, false, resp, st, decision, nil, pathRes, queryRes, false, contract.DispositionForwarded)
 			openStage(&rec)
@@ -546,9 +552,6 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// Deliver the denial before any bounded drain of the body.
 			rc.Flush()
 		default:
-			if m.cfg.Live == nil {
-				resp.completionProtocol = completionProtocol(r, headers)
-			}
 			m.next.ServeHTTP(resp, r)
 		}
 	}()

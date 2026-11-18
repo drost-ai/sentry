@@ -125,12 +125,20 @@ func (c *Capture) Live() bool {
 	return c.live != nil
 }
 
+// LiveStarted reports that incremental publication has started or is
+// building its first snapshot. A response header decision can use it
+// without taking the capture lock used by that snapshot builder.
+func (c *Capture) LiveStarted() bool {
+	return c.liveStarted.Load()
+}
+
 // goLiveLocked starts publication: the parts written so far become each
 // part's first segment, and the open-stage record is queued first.
 func (c *Capture) goLiveLocked() {
 	if c.openBuilder == nil || c.failed != "" {
 		return
 	}
+	c.liveStarted.Store(true)
 	open := c.openBuilder()
 	tmpl, _ := json.Marshal(open)
 	ls := &liveState{cfg: *c.liveCfg, requestID: c.liveReq, parts: map[string]*livePart{}, jobs: make(chan liveJob, 64),
