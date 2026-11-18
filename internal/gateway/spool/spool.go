@@ -227,66 +227,64 @@ func (s *Spool) initMeta() error {
 }
 
 func (s *Spool) recover() error {
-	openDir := filepath.Join(s.dir, "open")
-	entries, err := os.ReadDir(openDir)
-	if err != nil {
-		return err
-	}
-	captures := map[string]bool{}
-	for _, e := range entries {
-		captures[strings.SplitN(e.Name(), ".", 2)[0]] = true
-		if err := os.Remove(filepath.Join(openDir, e.Name())); err != nil {
-			return err
-		}
-	}
-	s.abandoned = len(captures)
-	if s.abandoned > 0 {
-		now := s.clock()
-		s.gaps[GapAbandoned] = &contract.CaptureGap{Reason: GapAbandoned, FirstAt: now, LastAt: now, Requests: int64(s.abandoned)}
-		s.countGap(GapAbandoned, int64(s.abandoned), 0, 0)
-	}
-	referenced := map[string]bool{}
-	err = s.db.View(func(tx *bbolt.Tx) error {
+	committed := map[string]bool{}
+	err := s.db.View(func(tx *bbolt.Tx) error {
 		return tx.Bucket([]byte(bucketRecords)).ForEach(func(_, v []byte) error {
 			var r record
 			if err := json.Unmarshal(v, &r); err != nil {
 				return err
 			}
-			referenced[r.CaptureID] = true
+			committed[r.CaptureID] = true
 			return nil
 		})
 	})
 	if err != nil {
 		return err
 	}
+
+	// A capture may have its open marker and several renamed sealed parts
+	// when the process stops. Count the capture once, and keep the orphan
+	// file counter separate. A committed capture can still have a marker.
+	abandoned := map[string]bool{}
+	openDir := filepath.Join(s.dir, "open")
+	entries, err := os.ReadDir(openDir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		id := strings.SplitN(e.Name(), ".", 2)[0]
+		if err := os.Remove(filepath.Join(openDir, e.Name())); err != nil {
+			return err
+		}
+		if !committed[id] {
+			abandoned[id] = true
+		}
+	}
+	s.abandoned = len(abandoned)
+
 	sealedDir := filepath.Join(s.dir, "sealed")
 	files, err := os.ReadDir(sealedDir)
 	if err != nil {
 		return err
 	}
-	for _, f := range files {
-		id := strings.SplitN(f.Name(), ".", 2)[0]
-		path := filepath.Join(sealedDir, f.Name())
-		if !referenced[id] {
-			// Renamed into sealed/ but the sealing transaction never
-			// committed: the capture is lost and recorded as a gap.
-			os.Remove(path)
+	for _, file := range files {
+		id := strings.SplitN(file.Name(), ".", 2)[0]
+		if !committed[id] {
+			if err := os.Remove(filepath.Join(sealedDir, file.Name())); err != nil {
+				return err
+			}
 			s.orphans++
+			abandoned[id] = true
 			continue
 		}
-		if info, err := f.Info(); err == nil {
+		if info, err := file.Info(); err == nil {
 			s.used.Add(info.Size())
 		}
 	}
-	if s.orphans > 0 {
+	if n := int64(len(abandoned)); n > 0 {
 		now := s.clock()
-		g := s.gaps[GapAbandoned]
-		if g == nil {
-			g = &contract.CaptureGap{Reason: GapAbandoned, FirstAt: now, LastAt: now}
-			s.gaps[GapAbandoned] = g
-		}
-		g.Requests += int64(s.orphans)
-		s.countGap(GapAbandoned, int64(s.orphans), 0, 0)
+		s.gaps[GapAbandoned] = &contract.CaptureGap{Reason: GapAbandoned, FirstAt: now, LastAt: now, Requests: n}
+		s.countGap(GapAbandoned, n, 0, 0)
 	}
 	return nil
 }
