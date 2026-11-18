@@ -3,6 +3,7 @@ package sizing
 import (
 	"context"
 	"errors"
+	"maps"
 	"math/bits"
 	"slices"
 	"time"
@@ -113,7 +114,7 @@ type minuteTraffic struct {
 
 type representative struct {
 	envelope           Envelope
-	http, sensor, logs []uint64
+	http, sensor, logs rateAccumulator
 	classes            map[string]bool
 }
 
@@ -219,9 +220,9 @@ func (c *calculator) day(ctx context.Context, tx *bbolt.Tx, start int64, now tim
 			}
 		}
 		if day.Representative {
-			c.rep.http = append(c.rep.http, traffic.http[:]...)
-			c.rep.sensor = append(c.rep.sensor, traffic.sensor[:]...)
-			c.rep.logs = append(c.rep.logs, traffic.logBytes[:]...)
+			c.rep.http.addMinute(traffic.http, &c.math)
+			c.rep.sensor.addMinute(traffic.sensor, &c.math)
+			c.rep.logs.addMinute(traffic.logBytes, &c.math)
 			e := &c.rep.envelope
 			e.OpenExchangesUpperBound = max(e.OpenExchangesUpperBound, traffic.exchanges)
 			e.OpenConnectionsUpperBound = max(e.OpenConnectionsUpperBound, traffic.connections)
@@ -328,26 +329,40 @@ func (c *calculator) sensor(s *sensorMinute, conflict bool, rows []SourceCoverag
 	}
 }
 
-func calculateRate(bins []uint64) (Rate, error) {
-	var r Rate
-	if len(bins) == 0 {
-		return r, errors.New("no representative rate bins")
+// rateAccumulator retains exact percentiles by counting how often each
+// aggregate second value appeared. It only grows with distinct rates.
+type rateAccumulator struct {
+	rate        Rate
+	seconds     int
+	frequencies map[uint64]uint64
+}
+
+func (a *rateAccumulator) addMinute(bins [60]uint64, checked *arithmetic) {
+	if a.frequencies == nil {
+		a.frequencies = make(map[uint64]uint64)
 	}
-	var a arithmetic
-	for i := 0; i < len(bins); i += 60 {
-		var total uint64
-		for _, n := range bins[i : i+60] {
-			a.add(&total, n)
-			r.PeakPerSecond = max(r.PeakPerSecond, n)
+	var total uint64
+	for _, n := range bins {
+		checked.add(&total, n)
+		a.rate.PeakPerSecond = max(a.rate.PeakPerSecond, n)
+		a.frequencies[n]++
+	}
+	a.seconds += len(bins)
+	checked.add(&a.rate.Total, total)
+	a.rate.PeakPerMinute = max(a.rate.PeakPerMinute, total)
+}
+
+func (a *rateAccumulator) result() Rate {
+	r := a.rate
+	r.MeanPerSecond = float64(r.Total) / float64(a.seconds)
+	rank := uint64((a.seconds*99 + 99) / 100)
+	for _, value := range slices.Sorted(maps.Keys(a.frequencies)) {
+		n := a.frequencies[value]
+		if rank <= n {
+			r.P99PerSecond = value
+			break
 		}
-		a.add(&r.Total, total)
-		r.PeakPerMinute = max(r.PeakPerMinute, total)
+		rank -= n
 	}
-	if a.overflow {
-		return r, errors.New("representative rate totals exceed the integer range")
-	}
-	r.MeanPerSecond = float64(r.Total) / float64(len(bins))
-	slices.Sort(bins)
-	r.P99PerSecond = bins[(len(bins)*99+99)/100-1]
-	return r, nil
+	return r
 }

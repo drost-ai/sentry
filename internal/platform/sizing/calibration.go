@@ -123,17 +123,13 @@ func (c *calculator) finish() error {
 	}
 
 	e := &c.rep.envelope
-	e.Seconds = len(c.rep.http)
-	var err error
-	if e.HTTPArrivals, err = calculateRate(c.rep.http); err != nil {
-		return err
+	e.Seconds = c.rep.http.seconds
+	if e.Seconds == 0 || c.rep.sensor.seconds != e.Seconds || c.rep.logs.seconds != e.Seconds {
+		return errors.New("no aligned representative rate bins")
 	}
-	if e.SensorEvents, err = calculateRate(c.rep.sensor); err != nil {
-		return err
-	}
-	if e.SensorLogBytes, err = calculateRate(c.rep.logs); err != nil {
-		return err
-	}
+	e.HTTPArrivals = c.rep.http.result()
+	e.SensorEvents = c.rep.sensor.result()
+	e.SensorLogBytes = c.rep.logs.result()
 	targets, nodes := map[string]bool{}, map[[2]string]bool{}
 	for _, src := range c.plan.Sources {
 		if src.Gateway != nil {

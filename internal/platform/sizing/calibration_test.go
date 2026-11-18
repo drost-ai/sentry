@@ -36,7 +36,10 @@ func TestReferenceCalibrationBindsAcceptedReview(t *testing.T) {
 func TestSizingReferenceDoesNotInferUnreviewedWorkloadCost(t *testing.T) {
 	c := calculator{review: Review{RepresentativeDays: []string{"1", "2", "3", "4", "5", "6", "7"}},
 		report: Report{Calibration: referenceCalibration(), CompleteRepresentativeDays: 7},
-		rep:    representative{classes: map[string]bool{}, http: make([]uint64, 60), sensor: make([]uint64, 60), logs: make([]uint64, 60)}}
+		rep:    representative{classes: map[string]bool{}}}
+	c.rep.http.addMinute([60]uint64{}, &c.math)
+	c.rep.sensor.addMinute([60]uint64{}, &c.math)
+	c.rep.logs.addMinute([60]uint64{}, &c.math)
 	c.rep.classifyHTTP(2, 1, gatewayBucket{Exchanges: 1, Streaming: 1, RequestHistogram: make([]uint64, 64), ResponseHistogram: make([]uint64, 64)})
 	c.rep.classifySensor("k8s_audit")
 	if err := c.finish(); err != nil {
@@ -45,5 +48,17 @@ func TestSizingReferenceDoesNotInferUnreviewedWorkloadCost(t *testing.T) {
 	if c.report.Verdict != "unsupported_workload" || c.report.RetentionAssessment != "unknown_assumptions" ||
 		len(c.report.UncalibratedWorkloadClasses) != 4 || c.report.Storage.WALBytes != nil {
 		t.Fatalf("unsupported workloads or assumptions were converted to capacity: %+v", c.report)
+	}
+}
+
+func TestSizingRateFrequenciesPreserveExactNearestRank(t *testing.T) {
+	var accumulator rateAccumulator
+	var checked arithmetic
+	accumulator.addMinute([60]uint64{0: 9, 1: 99}, &checked)
+	accumulator.addMinute([60]uint64{0: 8, 1: 9}, &checked)
+	r := accumulator.result()
+	if checked.overflow || accumulator.seconds != 120 || len(accumulator.frequencies) != 4 ||
+		r.Total != 125 || r.PeakPerSecond != 99 || r.PeakPerMinute != 108 || r.P99PerSecond != 9 || r.MeanPerSecond != 125.0/120 {
+		t.Fatalf("unexpected bounded rate rollup: %+v", r)
 	}
 }
