@@ -646,8 +646,7 @@ func (d *Detector) ProcessAvailable() (n int, err error) {
 	stage = "journal"
 	// Scan only the prefix we can prepare. Custody notices and filtered
 	// rows can still advance the cursor up to the first deferred input.
-	observations := 0
-	events, last, _, floor, err := d.store.ReadEventPrefix(checkpoint, eventBatchSize, 4096, func(e *contract.Event) (bool, bool) {
+	events, last, _, floor, err := d.store.ReadEventPrefix(checkpoint, eventBatchSize, 4096, batchSize, func(e *contract.Event) (bool, bool) {
 		switch e.Type {
 		case contract.EventCustodyChanged, contract.EventSensorCustody, contract.EventSensorCustodyBatch:
 			return true, false
@@ -660,11 +659,7 @@ func (d *Detector) ProcessAvailable() (n int, err error) {
 		default:
 			return false, false
 		}
-		if observations == batchSize {
-			return false, true
-		}
-		observations++
-		return true, false
+		return true, true
 	})
 	if err == store.ErrCursorExpired {
 		// Pruning passed the checkpoint while the detector was not a

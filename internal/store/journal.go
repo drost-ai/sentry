@@ -273,22 +273,22 @@ func (s *Store) ReadEvents(after uint64, limit, scanLimit int, keep func(*contra
 // ReadEvents. Results accompanied by an error must not advance a consumer.
 func (s *Store) ReadEventsContext(ctx context.Context, after uint64, limit, scanLimit int, keep func(*contract.Event) bool) ([]contract.Event, uint64, uint64, uint64, error) {
 	if keep == nil {
-		return s.readEvents(ctx, after, limit, scanLimit, nil)
+		return s.readEvents(ctx, after, limit, scanLimit, 0, nil)
 	}
-	return s.readEvents(ctx, after, limit, scanLimit, func(event *contract.Event) (bool, bool) {
+	return s.readEvents(ctx, after, limit, scanLimit, 0, func(event *contract.Event) (bool, bool) {
 		return keep(event), false
 	})
 }
 
-// ReadEventPrefix has the cursor and scan limits of ReadEvents. A selector
-// can stop before the current event, leaving it for the next scan. Accepted
-// entries before that boundary, including filtered entries in the scan
-// cursor, keep their original journal order.
-func (s *Store) ReadEventPrefix(after uint64, limit, scanLimit int, selectEvent func(*contract.Event) (keep, stopBefore bool)) ([]contract.Event, uint64, uint64, uint64, error) {
-	return s.readEvents(context.Background(), after, limit, scanLimit, selectEvent)
+// ReadEventPrefix has the cursor and scan limits of ReadEvents. It stops
+// before the first selected event beyond the preparation budget. Entries
+// that do not need preparation still count toward the applicable scan and
+// selection limits. The budget starts over on a retried snapshot.
+func (s *Store) ReadEventPrefix(after uint64, limit, scanLimit, preparationLimit int, classify func(*contract.Event) (keep, needsPreparation bool)) ([]contract.Event, uint64, uint64, uint64, error) {
+	return s.readEvents(context.Background(), after, limit, scanLimit, preparationLimit, classify)
 }
 
-func (s *Store) readEvents(ctx context.Context, after uint64, limit, scanLimit int, selectEvent func(*contract.Event) (keep, stopBefore bool)) (events []contract.Event, lastScanned, head, floor uint64, err error) {
+func (s *Store) readEvents(ctx context.Context, after uint64, limit, scanLimit, preparationLimit int, classify func(*contract.Event) (keep, needsPreparation bool)) (events []contract.Event, lastScanned, head, floor uint64, err error) {
 	err = s.viewContext(ctx, func(tx *Tx) error {
 		events = nil
 		head, floor = tx.Head()
@@ -299,7 +299,7 @@ func (s *Store) readEvents(ctx context.Context, after uint64, limit, scanLimit i
 		if after > head {
 			return ErrCursorAhead
 		}
-		scanned := 0
+		scanned, prepared := 0, 0
 		return tx.forEachFrom(bucketJournal, "", seqKey(after+1), func(_ string, v []byte) error {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -308,16 +308,18 @@ func (s *Store) readEvents(ctx context.Context, after uint64, limit, scanLimit i
 			if err := json.Unmarshal(v, &e); err != nil {
 				return err
 			}
-			keep := true
-			if selectEvent != nil {
-				var stopBefore bool
-				keep, stopBefore = selectEvent(&e)
-				if stopBefore {
+			keep, needsPreparation := true, false
+			if classify != nil {
+				keep, needsPreparation = classify(&e)
+			}
+			if keep && needsPreparation {
+				if prepared == preparationLimit {
 					if e.Sequence > lastScanned {
 						lastScanned = e.Sequence - 1
 					}
 					return ErrStop
 				}
+				prepared++
 			}
 			scanned++
 			lastScanned = e.Sequence
