@@ -68,7 +68,9 @@ func (scan *observationScan) bytes(where string, data []byte, needles []observat
 	}
 	// Decoding the whole field preserves alignment when a marker is
 	// prefixed or suffixed by other data. Encoding the seed alone misses
-	// it in two of the three possible base64 byte alignments.
+	// it in two of the three possible base64 byte alignments. Treat '='
+	// as a boundary so key=value fields and trailing padding work with
+	// the unpadded decoders.
 	for start := 0; start < len(data); {
 		if !observationBase64Byte(data[start]) {
 			start++
@@ -78,7 +80,7 @@ func (scan *observationScan) bytes(where string, data []byte, needles []observat
 		for end < len(data) && observationBase64Byte(data[end]) {
 			end++
 		}
-		token := bytes.TrimRight(data[start:end], "=")
+		token := data[start:end]
 		start = end
 		if len(token) < 16 {
 			continue
@@ -100,7 +102,7 @@ func (scan *observationScan) bytes(where string, data []byte, needles []observat
 
 func observationBase64Byte(c byte) bool {
 	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' ||
-		c == '+' || c == '/' || c == '-' || c == '_' || c == '='
+		c == '+' || c == '/' || c == '-' || c == '_'
 }
 
 func scanObservationRoots(t *testing.T, roots []string, needles []observationNeedle) observationScan {
@@ -421,6 +423,41 @@ func TestObservationCanaryScannerCoverage(t *testing.T) {
 		}
 		if _, err := inspectObservationRoots([]string{root}, needles); err == nil {
 			t.Fatal("unreadable file was treated as complete")
+		}
+	})
+}
+
+func TestObservationCanaryLogFieldSeparators(t *testing.T) {
+	seed := observationCanary(t, "log-field-marker")
+	needles := observationNeedles(t, map[string]string{"log-field-marker": seed})
+	for name, encoding := range map[string]*base64.Encoding{
+		"standard-padded": base64.StdEncoding, "standard-unpadded": base64.RawStdEncoding,
+		"url-padded": base64.URLEncoding, "url-unpadded": base64.RawURLEncoding,
+	} {
+		for offset := range 3 {
+			t.Run(fmt.Sprintf("%s-offset-%d", name, offset), func(t *testing.T) {
+				raw := append(bytes.Repeat([]byte{255}, 3+offset), seed...)
+				raw = append(raw, []byte("other-application-data")...)
+				if len(raw)%3 == 0 {
+					raw = append(raw, 255)
+				}
+				line := "level=info payload=" + encoding.EncodeToString(raw) + " status=200"
+				var scan observationScan
+				scan.bytes("text log", []byte(line), needles)
+				if len(scan.matches) == 0 {
+					t.Fatal("embedded marker missed in an unquoted log field")
+				}
+			})
+		}
+	}
+	t.Run("split fields and padding", func(t *testing.T) {
+		left := base64.StdEncoding.EncodeToString([]byte(seed[:len(seed)/2]))
+		right := base64.URLEncoding.EncodeToString([]byte(seed[len(seed)/2:]))
+		line := "first=" + left + " second=" + right + " unrelated=YQ=="
+		var scan observationScan
+		scan.bytes("text log", []byte(line), needles)
+		if len(scan.matches) != 0 {
+			t.Fatal("separate fields were combined into a marker")
 		}
 	})
 }
