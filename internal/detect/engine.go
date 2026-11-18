@@ -644,17 +644,27 @@ func (d *Detector) ProcessAvailable() (n int, err error) {
 	var checkpoint uint64
 	d.store.View(func(tx *store.Tx) error { checkpoint = tx.Checkpoint(checkpointName); return nil })
 	stage = "journal"
-	events, last, _, floor, err := d.store.ReadEvents(checkpoint, eventBatchSize, 4096, func(e *contract.Event) bool {
+	// Scan only the prefix we can prepare. Custody notices and filtered
+	// rows can still advance the cursor up to the first deferred input.
+	observations := 0
+	events, last, _, floor, err := d.store.ReadEventPrefix(checkpoint, eventBatchSize, 4096, func(e *contract.Event) (bool, bool) {
 		switch e.Type {
-		case contract.EventObservationRecorded, contract.EventCustodyChanged, contract.EventSensorCustody, contract.EventSensorCustodyBatch:
-			return true
+		case contract.EventCustodyChanged, contract.EventSensorCustody, contract.EventSensorCustodyBatch:
+			return true, false
+		case contract.EventObservationRecorded:
 		case contract.EventSensorRecorded:
-			// Kinds no rule evaluates (most of a node's records) are not
-			// loaded at all; the event names the kind.
 			var data contract.SensorEventData
-			return json.Unmarshal(e.Data, &data) != nil || sensorKindEvaluated(data.Kind)
+			if json.Unmarshal(e.Data, &data) == nil && !sensorKindEvaluated(data.Kind) {
+				return false, false
+			}
+		default:
+			return false, false
 		}
-		return false
+		if observations == batchSize {
+			return false, true
+		}
+		observations++
+		return true, false
 	})
 	if err == store.ErrCursorExpired {
 		// Pruning passed the checkpoint while the detector was not a
@@ -673,21 +683,6 @@ func (d *Detector) ProcessAvailable() (n int, err error) {
 	}
 	if last == checkpoint {
 		return 0, nil
-	}
-	// Keep payload preparation bounded even when a page holds many custody
-	// notifications. Stop before the first unprepared observation, never
-	// advancing its checkpoint just because the journal scan reached it.
-	observations := 0
-	for i, ev := range events {
-		if ev.Type == contract.EventCustodyChanged || ev.Type == contract.EventSensorCustody || ev.Type == contract.EventSensorCustodyBatch {
-			continue
-		}
-		if observations == batchSize {
-			last = ev.Sequence - 1
-			events = events[:i]
-			break
-		}
-		observations++
 	}
 	// Observations are evaluated by the rules; a custody change only
 	// revises the assurance of incidents citing the record (it is never
