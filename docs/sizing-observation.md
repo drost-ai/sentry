@@ -82,7 +82,9 @@ the support bundle, front door metrics and audit output, private
 observer files, and decoded sizing-store rows. It also checks that
 staged prior catalog, archive, gateway spool and sensor outbox
 directories stay byte-identical. Planted controls exercise the
-encoding, archive and compression checks.
+encoding, archive and compression checks. Isolated tests also plant
+markers inside longer padded and unpadded base64 fields and in
+directory-only paths, including tar directories.
 
 The support bundler runs through its shipped CLI with an isolated
 Docker-log fixture that supplies the captured process logs. The sweep
@@ -380,9 +382,20 @@ sizing review. Set `profile` to `capacity-4c8g-r1`, `archive_adapter` to
 `local`, and `reference_mix_sha256` to the digest of the reviewer’s
 evidence establishing that the workload matches the modeled mix.
 The report also requires complete representative coverage, explicit zero
-growth, and reference-rate and class consistency in the aggregates.
-Those aggregates cannot establish compression or exact encoded record
-sizes. Use `wal_unpinned_single_primary: true` to attest the single-primary
+growth, and consistency with the reference generator's batch shapes.
+Each 95- or 96-record base batch contains ten sockets. Its other kinds
+are drawn from the generator's fixed per-mille cut points. Independent
+sealed ledgers reconcile the 765 base records/s with separately offered
+probes and heartbeats. An aggregate that contradicts the base shapes
+withholds the illustration. Additional process execs cannot be identified
+as probes from aggregate counters and also withhold a reserve.
+
+Count time can cluster arrivals within seconds. The separate rate screen
+continues to compare observed peaks with the accepted reference rates.
+A consistent aggregate can show an illustrative fixed scenario.
+It cannot establish capture identity, batch timing, compressibility or
+eligibility for the modeled workload. Use `wal_unpinned_single_primary: true`
+to attest the single-primary
 WAL assumption. Uncertain or pinned WAL leaves its reserve unknown.
 
 The fitted PostgreSQL data reserve is 52 GiB. The independent 36 GiB WAL
@@ -402,7 +415,9 @@ contradictory expiry and holds can leave archive space unknown.
 
 Pass `-storage-inventory storage.json` to map the named reserve roles onto
 the installation's measured devices. A shared device incurs each modeled
-role once. A split device incurs its own roles. The comparison uses an
+role once. A split device incurs its own roles. The snapshot's path and
+filesystem assignments must agree in both directions and each role can
+appear on only one device. The comparison uses an
 incremental allocation of all listed reserves against the supplied free
 space snapshot. Existing product usage, staging, backup, and other
 unmodeled roles still require assessment. Archive examples based on

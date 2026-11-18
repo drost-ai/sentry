@@ -66,16 +66,63 @@ func (scan *observationScan) bytes(where string, data []byte, needles []observat
 			scan.matches = append(scan.matches, where+": "+needle.label+"/"+needle.encoding)
 		}
 	}
+	// Decoding the whole field preserves alignment when a marker is
+	// prefixed or suffixed by other data. Encoding the seed alone misses
+	// it in two of the three possible base64 byte alignments.
+	for start := 0; start < len(data); {
+		if !observationBase64Byte(data[start]) {
+			start++
+			continue
+		}
+		end := start + 1
+		for end < len(data) && observationBase64Byte(data[end]) {
+			end++
+		}
+		token := bytes.TrimRight(data[start:end], "=")
+		start = end
+		if len(token) < 16 {
+			continue
+		}
+		for _, encoding := range []*base64.Encoding{base64.RawStdEncoding, base64.RawURLEncoding} {
+			decoded, err := encoding.DecodeString(string(token))
+			if err != nil {
+				continue
+			}
+			for _, needle := range needles {
+				if needle.encoding == "raw" && bytes.Contains(decoded, []byte(needle.text)) {
+					scan.matches = append(scan.matches, where+": "+needle.label+"/inside-base64")
+				}
+			}
+			break
+		}
+	}
+}
+
+func observationBase64Byte(c byte) bool {
+	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' ||
+		c == '+' || c == '/' || c == '-' || c == '_' || c == '='
 }
 
 func scanObservationRoots(t *testing.T, roots []string, needles []observationNeedle) observationScan {
 	t.Helper()
+	scan, err := inspectObservationRoots(roots, needles)
+	if err != nil {
+		t.Fatalf("incomplete observation sweep: %v", err)
+	}
+	return scan
+}
+
+func inspectObservationRoots(roots []string, needles []observationNeedle) (observationScan, error) {
 	var scan observationScan
-	for _, root := range roots {
+	for n, root := range roots {
+		entries := 0
 		err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
+			entries++
+			where := fmt.Sprintf("root %d entry %d", n+1, entries)
+			scan.bytes(where+" name", []byte(entry.Name()), needles)
 			if entry.IsDir() {
 				return nil
 			}
@@ -92,8 +139,6 @@ func scanObservationRoots(t *testing.T, roots []string, needles []observationNee
 				return err
 			}
 			scan.files++
-			where := fmt.Sprintf("%s file %d", filepath.Base(root), scan.files)
-			scan.bytes(where+" name", []byte(filepath.Base(path)), needles)
 			scan.bytes(where, data, needles)
 			switch {
 			case strings.HasSuffix(path, ".tar.gz"):
@@ -104,10 +149,10 @@ func scanObservationRoots(t *testing.T, roots []string, needles []observationNee
 			return nil
 		})
 		if err != nil {
-			t.Fatalf("scan %s: %v", filepath.Base(root), err)
+			return scan, fmt.Errorf("root %d: %w", n+1, err)
 		}
 	}
-	return scan
+	return scan, nil
 }
 
 func boundedObservationBytes(r io.Reader) ([]byte, error) {
@@ -129,22 +174,36 @@ func (scan *observationScan) archive(where string, data []byte, needles []observ
 	for {
 		h, err := tr.Next()
 		if err == io.EOF {
+			// Read through the end of gzip to verify the checksum even
+			// when the tar terminator came before the stream footer.
+			remaining, err := boundedObservationBytes(gz)
+			if err != nil {
+				return err
+			}
+			scan.bytes(where+" archive trailer", remaining, needles)
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		if h.Typeflag == tar.TypeReg {
+		scan.archiveEntries++
+		member := fmt.Sprintf("%s member %d", where, scan.archiveEntries)
+		for _, part := range strings.Split(h.Name, "/") {
+			scan.bytes(member+" name", []byte(part), needles)
+		}
+		switch h.Typeflag {
+		case tar.TypeReg:
 			entry, err := boundedObservationBytes(tr)
 			if err != nil {
 				return err
 			}
-			scan.archiveEntries++
-			member := fmt.Sprintf("%s member %d", where, scan.archiveEntries)
-			scan.bytes(member+" name", []byte(h.Name), needles)
 			scan.bytes(member, entry, needles)
+		case tar.TypeDir:
+		default:
+			return fmt.Errorf("unexpected nonregular archive entry")
 		}
 	}
+
 }
 
 func (scan *observationScan) sizingStore(path string, needles []observationNeedle) error {
@@ -260,4 +319,108 @@ func plantObservationControls(t *testing.T, roots []string, inputs string, needl
 		t.Fatal("compressed sizing row positive control was missed")
 	}
 	t.Logf("positive controls detected %d representations in each of %d roots, in support tar and in decoded sizing rows", len(needles), len(roots))
+}
+
+func TestObservationCanaryScannerCoverage(t *testing.T) {
+	seed := observationCanary(t, "encoded-marker")
+	needles := observationNeedles(t, map[string]string{"encoded-marker": seed})
+	for name, encoding := range map[string]*base64.Encoding{
+		"standard-padded": base64.StdEncoding, "standard-unpadded": base64.RawStdEncoding,
+		"url-padded": base64.URLEncoding, "url-unpadded": base64.RawURLEncoding,
+	} {
+		for offset := range 3 {
+			t.Run(fmt.Sprintf("%s-offset-%d", name, offset), func(t *testing.T) {
+				// Nonzero bytes exercise the two different alphabets.
+				raw := bytes.Repeat([]byte{255}, 3+offset)
+				raw = append(raw, []byte(seed)...)
+				raw = append(raw, []byte("trailing-data")...)
+				if len(raw)%3 == 0 {
+					raw = append(raw, 255)
+				}
+				root := t.TempDir()
+				observationWrite(t, root, "escaped.json", map[string]string{"source_payload": encoding.EncodeToString(raw)})
+				check := scanObservationRoots(t, []string{root}, needles)
+				for _, match := range check.matches {
+					if strings.HasSuffix(match, "encoded-marker/inside-base64") {
+						return
+					}
+				}
+				t.Fatal("embedded base64 marker was missed")
+			})
+		}
+	}
+	t.Run("nested directory only", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(root, "hidden", seed, "empty"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		check := scanObservationRoots(t, []string{root}, needles)
+		if check.files != 0 || len(check.matches) == 0 {
+			t.Fatal("directory-only marker was missed")
+		}
+	})
+	t.Run("archive directory only", func(t *testing.T) {
+		root := t.TempDir()
+		var data bytes.Buffer
+		gz := gzip.NewWriter(&data)
+		tarWriter := tar.NewWriter(gz)
+		if err := tarWriter.WriteHeader(&tar.Header{Name: "hidden/" + seed + "/", Typeflag: tar.TypeDir, Mode: 0700}); err != nil {
+			t.Fatal(err)
+		}
+		if err := tarWriter.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := gz.Close(); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(root, "directory.tar.gz")
+		if err := os.WriteFile(path, data.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+		check := scanObservationRoots(t, []string{root}, needles)
+		if check.archiveEntries != 1 || len(check.matches) == 0 {
+			t.Fatal("directory-only tar entry was missed")
+		}
+		data.Bytes()[data.Len()-8] ^= 1
+		if err := os.WriteFile(path, data.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := inspectObservationRoots([]string{root}, needles); err == nil {
+			t.Fatal("corrupt tar stream was treated as complete")
+		}
+	})
+	t.Run("oversized and missing", func(t *testing.T) {
+		root := t.TempDir()
+		path := filepath.Join(root, "oversized")
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := file.Truncate(33 << 20); err != nil {
+			file.Close()
+			t.Fatal(err)
+		}
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := inspectObservationRoots([]string{root}, needles); err == nil {
+			t.Fatal("oversized input was treated as complete")
+		}
+		if _, err := inspectObservationRoots([]string{filepath.Join(root, "absent")}, needles); err == nil {
+			t.Fatal("missing input was treated as complete")
+		}
+	})
+	t.Run("unreadable", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root bypasses file read permissions")
+		}
+		root := t.TempDir()
+		path := observationWrite(t, root, "unreadable", "synthetic")
+		if err := os.Chmod(path, 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := inspectObservationRoots([]string{root}, needles); err == nil {
+			t.Fatal("unreadable file was treated as complete")
+		}
+	})
 }

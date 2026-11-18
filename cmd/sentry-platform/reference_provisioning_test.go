@@ -26,6 +26,7 @@ func TestPlatformSizingReferenceProvisioningShipped(t *testing.T) {
 	})
 	plan := sizing.Plan{Format: sizing.PlanFormat, Installation: "synthetic", StartUnix: start, Days: 7, Sources: []sizing.Input{gw, sensor}}
 	planPath, reviewPath, state, review := sizingTestPlan(t, root, plan)
+	skewedState := filepath.Join(root, "skewed-state")
 	var arrivals [60]uint64
 	for i := range arrivals {
 		arrivals[i] = 100
@@ -34,10 +35,17 @@ func TestPlatformSizingReferenceProvisioningShipped(t *testing.T) {
 		for minute := range 1440 {
 			at := start + int64(day*86400+minute*60)
 			sizingWrite(t, syntheticMinutePath(gw, at), sizingGatewayFixture(gw, at, arrivals))
-			sizingWrite(t, syntheticMinutePath(sensor, at), referenceSensorMinute(sensor, at))
+			sizingWrite(t, syntheticMinutePath(sensor, at), referenceSensorMinute(sensor, at, false))
 		}
 		if got := collectSizingFixture(t, planPath, state); got.Inserted != 2*1440 {
 			t.Fatalf("day %d: %+v", day, got)
+		}
+		for minute := range 1440 {
+			at := start + int64(day*86400+minute*60)
+			sizingWrite(t, syntheticMinutePath(sensor, at), referenceSensorMinute(sensor, at, true))
+		}
+		if got := collectSizingFixture(t, planPath, skewedState); got.Inserted != 2*1440 {
+			t.Fatalf("skewed day %d: %+v", day, got)
 		}
 	}
 
@@ -45,7 +53,7 @@ func TestPlatformSizingReferenceProvisioningShipped(t *testing.T) {
 	const archive = 452984832000
 	ref := readSizingFixture(t, planPath, reviewPath, state)
 	if ref.ReferenceProvisioning.Status != "unassessed" || len(ref.ReferenceProvisioning.RoleReserveBytes) != 0 ||
-		ref.Envelope == nil || ref.Envelope.SensorEvents.PeakPerSecond != 765 {
+		ref.Envelope == nil || ref.Envelope.SensorEvents.PeakPerSecond != 766 {
 		t.Fatalf("missing review assumptions lost observed data or produced reserves: %+v", ref.ReferenceProvisioning)
 	}
 	review.Provisioning = &sizing.ProvisioningReview{
@@ -55,15 +63,25 @@ func TestPlatformSizingReferenceProvisioningShipped(t *testing.T) {
 	sizingWrite(t, reviewPath, review)
 	rep := readSizingFixture(t, planPath, reviewPath, state)
 	p := rep.ReferenceProvisioning
-	if p.Format != "drost.sentry.reference-provisioning.v1" || p.Status != "conditional" ||
+	if p.Format != "drost.sentry.reference-provisioning.v1" || p.Status != "illustrative" || p.ObservedMixAssessment != "base_batch_shapes_consistent_eligibility_unestablished" ||
 		p.CalibrationManifest != "4a183d60faedee29625ec5951c547b350dadf2fed0d7f8d18b8652414dfebe71" ||
+		p.ReferenceMixEvidenceSHA256 != "6d85a61b73677c7809f329398c20e541ca9fefbf9aa397ec7c2337234980a873" ||
 		p.AllowancePercent != 25 || p.DatabaseRoundingBytes != 4*gib || p.ArchiveRateRounding != 1<<20 ||
 		p.Measurements.WALPeakOccupancyBytes != nil || p.Measurements.ArchiveSustainedServiceCapacity != nil ||
 		p.Measurements.ArchiveGrowthBytesPerSecond != 5<<20 || p.Measurements.ArchiveShortBytesPerSecond != 8<<20 ||
 		!reflect.DeepEqual(p.RoleReserveBytes, map[string]uint64{"postgresql_data": 52 * gib, "postgresql_wal": 36 * gib}) ||
 		p.ArchivePolicyAssessment != "assumed_expiry_or_holds" || p.ArchiveExampleBytes == nil ||
-		*p.ArchiveExampleBytes != archive || rep.Verdict != "indeterminate" || rep.Storage.ArchiveBytes != nil {
+		*p.ArchiveExampleBytes != archive || rep.Verdict != "does_not_fit" || rep.Storage.ArchiveBytes != nil {
 		t.Fatalf("reference scenario or its limitations: %+v", p)
+	}
+
+	skewed := readSizingFixture(t, planPath, reviewPath, skewedState)
+	if skewed.Envelope == nil || skewed.Envelope.SensorEvents.PeakPerSecond != 765 ||
+		skewed.ReferenceProvisioning.Status != "outside_scope" ||
+		skewed.ReferenceProvisioning.ObservedMixAssessment != "contradicts_reference_batch_shapes" ||
+		len(skewed.ReferenceProvisioning.RoleReserveBytes) != 0 || skewed.ReferenceProvisioning.ArchiveExampleBytes != nil ||
+		len(skewed.ReferenceRates) != 2 {
+		t.Fatalf("the attestation overrode a measured 762 log / 1 exec / 1 exit / 1 socket mix: %+v", skewed.ReferenceProvisioning)
 	}
 
 	review.Provisioning.ArchiveExpiry = "operator_reported_enforced"
@@ -97,6 +115,21 @@ func TestPlatformSizingReferenceProvisioningShipped(t *testing.T) {
 		}
 	}
 
+	conflict := referenceInventory(false)
+	conflict.Filesystems[2].Roles = append(conflict.Filesystems[2].Roles, "postgresql_wal")
+	sizingWrite(t, inventoryPath, conflict)
+	_, err := sizingCommand(t, "sizing-report", "-plan", planPath, "-review", reviewPath, "-state-dir", state, "-storage-inventory", inventoryPath)
+	if err == nil || !strings.Contains(err.Error(), "storage inventory assigns a role more than once") {
+		t.Fatalf("ambiguous WAL device assignment was accepted: %v", err)
+	}
+	reverse := referenceInventory(false)
+	reverse.Paths = reverse.Paths[:2]
+	sizingWrite(t, inventoryPath, reverse)
+	_, err = sizingCommand(t, "sizing-report", "-plan", planPath, "-review", reviewPath, "-state-dir", state, "-storage-inventory", inventoryPath)
+	if err == nil || !strings.Contains(err.Error(), "without a matching path") {
+		t.Fatalf("filesystem-only archive role was accepted: %v", err)
+	}
+
 	review.Provisioning.ArchiveHolds = "extends_horizon"
 	review.Provisioning.WALUnpinnedSinglePrimary = new(false)
 	sizingWrite(t, reviewPath, review)
@@ -115,12 +148,16 @@ func TestPlatformSizingReferenceProvisioningShipped(t *testing.T) {
 	}
 }
 
-func referenceSensorMinute(input sizing.Input, at int64) map[string]any {
+func referenceSensorMinute(input sizing.Input, at int64, skewed bool) map[string]any {
 	// One-second totals represent the ordinary reference sensor mix. The
 	// same counts are serialized through the current emitter's v2 format.
 	perSecond := map[string]uint64{
-		contract.SensorLogFragment: 547, contract.SensorSocket: 75,
-		contract.SensorProcessExit: 71, contract.SensorProcessExec: 72,
+		contract.SensorLogFragment: 549, contract.SensorSocket: 80,
+		contract.SensorProcessExit: 67, contract.SensorProcessExec: 69,
+	}
+	if skewed {
+		perSecond = map[string]uint64{contract.SensorLogFragment: 762, contract.SensorSocket: 1,
+			contract.SensorProcessExit: 1, contract.SensorProcessExec: 1}
 	}
 	doc := sizingSensorFixture(input, at, [60]uint64{}, "observed", false)
 	var rows []any
@@ -133,11 +170,20 @@ func referenceSensorMinute(input sizing.Input, at int64) map[string]any {
 			var events, lengths [60]uint64
 			for i := range events {
 				events[i] = perSecond[kind]
+				if !skewed && kind == contract.SensorProcessExec {
+					// Counted-time fluctuations leave the base window
+					// composition unchanged. The rate screen is separate.
+					if i%2 == 0 {
+						events[i]++
+					} else {
+						events[i]--
+					}
+				}
 				if kind == contract.SensorLogFragment {
 					lengths[i] = events[i] * 900
 				}
 			}
-			counts = append(counts, map[string]any{"kind": kind, "events": events[0] * 60, "log_bytes": lengths[0] * 60,
+			counts = append(counts, map[string]any{"kind": kind, "events": perSecond[kind] * 60, "log_bytes": lengths[0] * 60,
 				"events_by_second": events, "log_bytes_by_second": lengths})
 		}
 		rows = append(rows, map[string]any{"target": binding.Target, "plane": binding.Plane, "source": binding.Source,
