@@ -212,7 +212,12 @@ func TestKeyFilePermissionsAndIntegrity(t *testing.T) {
 		t.Fatalf("0700 directory rejected: %v", err)
 	}
 	open := filepath.Join(dir, "open")
-	os.Mkdir(open, 0o755)
+	if err := os.Mkdir(open, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(open, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := CheckPrivateDir(open); err == nil {
 		t.Fatal("group/other-accessible directory accepted")
 	}
