@@ -39,21 +39,23 @@ const (
 
 // Profile is the operator's declared local installation.
 type Profile struct {
-	activation       string
-	observationStart int64
-	CustodyRuntime   string                 `json:"custody_runtime,omitempty"`
-	GroupRetention   *groupconfig.Config    `json:"group_retention,omitempty"`
-	Metadata         *metadataconfig.Config `json:"metadata,omitempty"`
-	Format           string                 `json:"format"`
-	Installation     string                 `json:"installation"`
-	Mode             string                 `json:"mode"`
-	StateDir         string                 `json:"state_dir"`
-	BinDirPath       string                 `json:"bin_dir,omitempty"`
-	Platform         PlatformProfile        `json:"platform"`
-	Fixture          FixtureProfile         `json:"fixture"`
-	Gateway          GatewayProfile         `json:"gateway"`
-	Target           TargetProfile          `json:"target"`
-	Clients          []ClientProfile        `json:"clients"`
+	activation               string
+	observationStart         int64
+	observationStore         string
+	previousObservationStore string
+	CustodyRuntime           string                 `json:"custody_runtime,omitempty"`
+	GroupRetention           *groupconfig.Config    `json:"group_retention,omitempty"`
+	Metadata                 *metadataconfig.Config `json:"metadata,omitempty"`
+	Format                   string                 `json:"format"`
+	Installation             string                 `json:"installation"`
+	Mode                     string                 `json:"mode"`
+	StateDir                 string                 `json:"state_dir"`
+	BinDirPath               string                 `json:"bin_dir,omitempty"`
+	Platform                 PlatformProfile        `json:"platform"`
+	Fixture                  FixtureProfile         `json:"fixture"`
+	Gateway                  GatewayProfile         `json:"gateway"`
+	Target                   TargetProfile          `json:"target"`
+	Clients                  []ClientProfile        `json:"clients"`
 	// Edge (v2 profiles) declares the E02 edge profile.
 	Edge *EdgeProfile `json:"edge,omitempty"`
 	// IncidentProtectionSeconds is the platform's incident protection

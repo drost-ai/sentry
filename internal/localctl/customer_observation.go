@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,67 +30,103 @@ const (
 
 func (p *Profile) observing() bool { return p.customer() && p.activation == ActivationObserving }
 
+type observationState struct {
+	mode  string
+	start int64
+	store string
+}
+
+func persistedObservation(mode string, start int64, store string) (observationState, error) {
+	switch mode {
+	case "", ActivationActive:
+		if start != 0 || store != "" {
+			return observationState{}, errors.New("active installation has an observation window")
+		}
+		return observationState{mode: ActivationActive}, nil
+	case ActivationObserving:
+		if start < 0 || start%86400 != 0 || (store != "" && store != strconv.FormatInt(start, 10)) {
+			return observationState{}, errors.New("persisted observation window is invalid")
+		}
+		return observationState{mode, start, store}, nil
+	default:
+		return observationState{}, errors.New("persisted activation is invalid")
+	}
+}
+
 // customerActivation reads only ownership and lifecycle metadata. An applied
 // legacy installation keeps its capture posture. A valid old checkpoint also
 // preserves a preparation interrupted before it could write ownership.
-func (p *Profile) customerActivation(now time.Time) (string, int64, error) {
-	var mode string
-	var start int64
-	bind := func(candidate string, candidateStart int64) error {
-		switch candidate {
-		case "":
-			candidate = ActivationActive // persisted pre-observation state
-		case ActivationObserving:
-			if candidateStart < 0 || candidateStart%86400 != 0 {
-				return errors.New("persisted observation window is invalid")
-			}
-		case ActivationActive:
-		default:
-			return errors.New("persisted activation is invalid")
-		}
-		if mode != "" && (mode != candidate || start != candidateStart) {
-			return errors.New("ownership and checkpoints disagree on activation or observation window")
-		}
-		mode, start = candidate, candidateStart
-		return nil
-	}
+func (p *Profile) customerActivation(now time.Time) (observationState, string, error) {
+	var applied, checkpoint, pending observationState
 	if owned, err := LoadOwned(p); err == nil {
 		if owned.Format != OwnedFormat || owned.Installation != p.Installation || owned.Mode != p.Mode || owned.PlanDigest == "" {
-			return "", 0, errors.New("ownership does not identify a previously applied installation")
+			return observationState{}, "", errors.New("ownership does not identify a previously applied installation")
 		}
-		if err := bind(owned.Activation, owned.ObservationStart); err != nil {
-			return "", 0, err
+		if applied, err = persistedObservation(owned.Activation, owned.ObservationStart, owned.ObservationStore); err != nil {
+			return observationState{}, "", err
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", 0, fmt.Errorf("read installation ownership: %w", err)
+		return observationState{}, "", fmt.Errorf("read installation ownership: %w", err)
 	}
 	cp, err := LoadCheckpoints(p)
 	if err != nil {
-		return "", 0, err
+		return observationState{}, "", err
 	}
 	if cp.Installation != p.Installation {
-		return "", 0, errors.New("checkpoints belong to another installation")
+		return observationState{}, "", errors.New("checkpoints belong to another installation")
 	}
 	if cp.PlanDigest != "" || cp.Activation != "" {
-		if err := bind(cp.Activation, cp.ObservationStart); err != nil {
-			return "", 0, err
+		if checkpoint, err = persistedObservation(cp.Activation, cp.ObservationStart, cp.ObservationStore); err != nil {
+			return observationState{}, "", err
 		}
 	}
-	if mode == "" {
-		mode, start = ActivationObserving, now.UTC().Truncate(24*time.Hour).Unix()
+	if cp.NextObservationStart != 0 {
+		pending, err = persistedObservation(ActivationObserving, cp.NextObservationStart, strconv.FormatInt(cp.NextObservationStart, 10))
+		if err != nil || checkpoint.mode != ActivationObserving || pending.start <= checkpoint.start {
+			return observationState{}, "", errors.New("invalid pending observation renewal")
+		}
 	}
-	if declared := p.Customer.Activation; declared != "" && declared != mode {
-		return "", 0, errors.New("profile activation disagrees with installation state; use the reviewed activation operation")
+	if applied.mode != "" && checkpoint.mode != "" && applied != checkpoint && applied != pending {
+		return observationState{}, "", errors.New("ownership and checkpoints disagree on activation or observation window")
 	}
-	return mode, start, nil
+	current := applied
+	if current.mode == "" {
+		current = checkpoint
+	}
+	today := now.UTC().Truncate(24 * time.Hour).Unix()
+	if current.mode == "" {
+		current = observationState{mode: ActivationObserving, start: today}
+	}
+	if declared := p.Customer.Activation; declared != "" && declared != current.mode {
+		return observationState{}, "", errors.New("profile activation disagrees with installation state; use the reviewed activation operation")
+	}
+	requested := p.Customer.ObservationStart
+	if requested == "" {
+		if pending.mode != "" {
+			return observationState{}, "", errors.New("resume the pending observation renewal with its reviewed profile")
+		}
+		return current, "", nil
+	}
+	date, err := time.Parse(time.DateOnly, requested)
+	if err != nil || current.mode != ActivationObserving || date.Unix() < current.start || date.Unix() > 253400000000 ||
+		(pending.mode != "" && date.Unix() != pending.start) {
+		return observationState{}, "", errors.New("observation_start must select a current or later supported UTC day and agree with any pending renewal")
+	}
+	if pending.mode != "" {
+		return pending, p.Layout().sizingWindow(checkpoint.store), nil
+	}
+	if date.Unix() == current.start {
+		return current, "", nil
+	}
+	return observationState{ActivationObserving, date.Unix(), strconv.FormatInt(date.Unix(), 10)}, p.Layout().sizingWindow(current.store), nil
 }
 
 func (p *Profile) checkActivationBinding() error {
-	mode, start, err := p.customerActivation(time.Now())
+	state, _, err := p.customerActivation(time.Now())
 	if err != nil {
 		return err
 	}
-	if mode != p.activation || start != p.observationStart {
+	if state != (observationState{p.activation, p.observationStart, p.observationStore}) {
 		return errors.New("installation activation or observation window changed; reload and review the plan")
 	}
 	return nil
@@ -97,7 +134,16 @@ func (p *Profile) checkActivationBinding() error {
 
 func (l Layout) observationMinutes() string { return filepath.Join(l.Root, "observation-minutes") }
 func (l Layout) sizingState() string        { return filepath.Join(l.Root, "sizing-state") }
-func (l Layout) observationPlan() string    { return filepath.Join(l.Config, "observation-plan.json") }
+func (l Layout) sizingWindow(key string) string {
+	if key == "" {
+		return l.sizingState()
+	}
+	return filepath.Join(l.Root, "sizing-windows", key)
+}
+
+func (p *Profile) sizingStore() string { return p.Layout().sizingWindow(p.observationStore) }
+
+func (l Layout) observationPlan() string { return filepath.Join(l.Config, "observation-plan.json") }
 func (l Layout) observationEdgeState() string {
 	return filepath.Join(l.edgeRoot(), "observing-frontdoor-state")
 }
@@ -143,7 +189,7 @@ func (p *Profile) startObservingRuntime(cp *Checkpoints, began time.Time, out io
 	if err != nil {
 		return "", err
 	}
-	if err := p.validateObservationPlacement(services); err != nil {
+	if err := p.validateObservationPlacement(services, true); err != nil {
 		return "", err
 	}
 	file := composeFile(p)
@@ -165,7 +211,12 @@ type observationContainer struct {
 	Running, ReadOnly bool
 	Command           []string
 	NetworkMode       string
-	Mounts            map[string]string
+	Mounts            map[string]observationMount
+}
+
+type observationMount struct {
+	Source, Destination, Type string
+	RW                        bool
 }
 
 func (p *Profile) observationContainers(ctx context.Context) ([]observationContainer, error) {
@@ -190,7 +241,7 @@ func (p *Profile) observationContainers(ctx context.Context) ([]observationConta
 			Labels map[string]string
 		}
 		State      struct{ Running bool }
-		Mounts     []struct{ Source, Destination string }
+		Mounts     []observationMount
 		HostConfig struct {
 			ReadonlyRootfs bool
 			NetworkMode    string
@@ -202,9 +253,12 @@ func (p *Profile) observationContainers(ctx context.Context) ([]observationConta
 	result := make([]observationContainer, 0, len(rows))
 	for _, row := range rows {
 		labels := row.Config.Labels
-		mounts := map[string]string{}
+		mounts := map[string]observationMount{}
 		for _, mount := range row.Mounts {
-			mounts[mount.Destination] = mount.Source
+			if _, repeated := mounts[mount.Destination]; repeated {
+				return nil, errors.New("observing container has repeated mount destinations")
+			}
+			mounts[mount.Destination] = mount
 		}
 		result = append(result, observationContainer{
 			Project: labels["com.docker.compose.project"], Service: labels["com.docker.compose.service"],
@@ -215,31 +269,44 @@ func (p *Profile) observationContainers(ctx context.Context) ([]observationConta
 	return result, nil
 }
 
-func (p *Profile) validateObservationPlacement(rows []observationContainer) error {
+func (p *Profile) validateObservationPlacement(rows []observationContainer, renewing bool) error {
 	l := p.Layout()
 	for _, row := range rows {
+		bind := func(dest, source string, writable bool) bool {
+			mount, found := row.Mounts[dest]
+			return found && mount.Type == "bind" && mount.Source == source && mount.RW == writable
+		}
 		switch row.Service {
 		case "gateway":
-			if row.Project == p.composeProject() && row.Mounts[observationDirInContainer] == l.observationMinutes() &&
-				row.Mounts["/state/config/gateway.json"] == filepath.Join(l.Config, "gateway.json") {
+			if row.Project == p.composeProject() && len(row.Mounts) == 3 &&
+				bind(observationDirInContainer, l.observationMinutes(), true) &&
+				bind("/state/config/gateway.json", filepath.Join(l.Config, "gateway.json"), false) &&
+				bind("/state/edge-tls", l.tlsLive(), false) {
 				continue
 			}
 		case "sizing-collector":
-			if row.Project == p.composeProject() && row.Mounts[sizingStateInContainer] == l.sizingState() &&
-				row.Mounts[collectionPlanInContainer] == l.observationPlan() {
+			currentStore := bind(sizingStateInContainer, p.sizingStore(), true)
+			previousStore := renewing && p.previousObservationStore != "" &&
+				bind(sizingStateInContainer, p.previousObservationStore, true)
+			if row.Project == p.composeProject() && len(row.Mounts) == 3 && (currentStore || previousStore) &&
+				bind(collectionPlanInContainer, l.observationPlan(), false) &&
+				bind(observationDirInContainer, l.observationMinutes(), false) {
 				continue
 			}
 		case "frontdoor":
-			if row.Project == p.edgeComposeProject() && row.Mounts["/edge/state"] == l.observationEdgeState() &&
-				row.Mounts["/edge/config"] == l.edgeConfig() {
+			if row.Project == p.edgeComposeProject() && len(row.Mounts) == 3 &&
+				bind("/edge/state", l.observationEdgeState(), true) &&
+				bind("/edge/config", l.edgeConfig(), false) && bind("/edge/keys/frontdoor.key", l.frontDoorKey(), false) {
 				continue
 			}
 		case "restoration":
-			if row.Project == p.edgeComposeProject() && row.Mounts["/edge/config"] == l.edgeConfig() {
+			if row.Project == p.edgeComposeProject() && len(row.Mounts) == 2 &&
+				bind("/edge/config/restoration.json", filepath.Join(l.edgeConfig(), "restoration.json"), false) &&
+				bind("/edge/tls", l.tlsLive(), false) {
 				continue
 			}
 		}
-		return errors.New("existing container placement disagrees with the observing installation; restore the original installation state")
+		return fmt.Errorf("container %s mounts or placement disagree with the observing installation", row.Service)
 	}
 	return nil
 }
@@ -251,7 +318,7 @@ func (p *Profile) preflightObservationPlacement() error {
 	if err != nil {
 		return err
 	}
-	return p.validateObservationPlacement(rows)
+	return p.validateObservationPlacement(rows, true)
 }
 
 func (p *Profile) verifyObservationProcesses(ctx context.Context) error {
@@ -261,7 +328,7 @@ func (p *Profile) verifyObservationProcesses(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := p.validateObservationPlacement(rows); err != nil {
+	if err := p.validateObservationPlacement(rows, false); err != nil {
 		return err
 	}
 	expected := map[string]string{"gateway": p.composeProject(), "sizing-collector": p.composeProject(),

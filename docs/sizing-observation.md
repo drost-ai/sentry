@@ -150,17 +150,26 @@ The installed gateway, front door and restoration path forward traffic.
 A network-isolated collector reads the gateway minute ring every five
 minutes and writes its own private store. The installed Compose preview
 has one gateway source. Legacy installs retain their existing capture
-posture and state when prepared with a newer release.
+posture and state when prepared with a newer release. An observing plan
+records any desired active capture failure policy separately. Observation
+forwards without capture regardless of whether the intended active
+policy requires evidence.
 
 Use `drostctl install sizing-report -profile profile.json -sizing-review review.json -out report.json`
 to read the user's stored sizing inputs. The observation window starts
 at a UTC midnight identified in the installation plan and persists across
-restarts. An operator can review and submit the report with
+restarts. To renew an expired window, set the customer profile's
+`observation_start` to a later UTC date, increment the profile revision,
+and review and prepare the new plan. The collector switches to a distinct
+private state directory and keeps the prior window's store. Resume an
+interrupted renewal with the same reviewed profile and plan. An operator can review and submit the report with
 `drostctl activate -profile profile.json -plan plan.json -sizing-review review.json -report report.json -confirm NAME`.
 Include the same optional `-storage-inventory` if the report used it.
 The command recomputes the report against the bound installation store.
 A report older than 24 hours, a changed report or its inputs, or
-incomplete representative coverage is refused. The current calibration
+incomplete representative coverage is refused. The latest stored minute and
+the last complete reviewed day must also remain recent. Generating a new
+report does not refresh old observations. The current calibration
 only emits descriptive rates, negative screens and illustrative
 provisioning scenarios. It cannot issue the supported fit required
 for activation. A refusal leaves the observing configuration and its

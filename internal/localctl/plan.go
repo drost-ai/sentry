@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/credential"
 	"github.com/drost-ai/sentry/internal/durable"
 	"github.com/drost-ai/sentry/internal/groupconfig"
@@ -175,6 +176,9 @@ func (p *Profile) GatewayConfig() map[string]any {
 	if p.observing() {
 		cfg["activation"] = ActivationObserving
 		cfg["observation"] = map[string]string{"report_dir": observationDirInContainer, "route_id": "upstream"}
+		// The reviewed plan retains the desired active policy. This
+		// process is forward-only and cannot enforce capture requirements.
+		cfg["capture_failure_policy"] = contract.CaptureAvailabilityPreferred
 		for _, key := range []string{"state_dir", "platform_url", "spool_key_file", "producer_token_file", "executor_token_file", "probe_key_file", "ingress_receipts"} {
 			delete(cfg, key)
 		}
@@ -206,19 +210,21 @@ type PlannedProcess struct {
 // target configuration) is reconciled through the admin API at start and is
 // listed for review.
 type Plan struct {
-	Activation          string                 `json:"activation,omitempty"`
-	ObservationStart    int64                  `json:"observation_start_unix,omitempty"`
-	CustodyRuntime      string                 `json:"custody_runtime,omitempty"`
-	GroupRetention      *groupconfig.Config    `json:"group_retention,omitempty"`
-	GroupRetentionClock string                 `json:"group_retention_clock,omitempty"`
-	Metadata            *metadataconfig.Config `json:"metadata,omitempty"`
-	Format              string                 `json:"format"`
-	Installation        string                 `json:"installation"`
-	Mode                string                 `json:"mode"`
-	Profile             string                 `json:"profile"`
-	ProfileDigest       string                 `json:"profile_digest"`
-	Binaries            map[string]string      `json:"binaries"`
-	Artifacts           map[string]string      `json:"artifacts,omitempty"`
+	Activation                  string                 `json:"activation,omitempty"`
+	ObservationStart            int64                  `json:"observation_start_unix,omitempty"`
+	ObservationStore            string                 `json:"observation_store,omitempty"`
+	DesiredCaptureFailurePolicy string                 `json:"desired_capture_failure_policy,omitempty"`
+	CustodyRuntime              string                 `json:"custody_runtime,omitempty"`
+	GroupRetention              *groupconfig.Config    `json:"group_retention,omitempty"`
+	GroupRetentionClock         string                 `json:"group_retention_clock,omitempty"`
+	Metadata                    *metadataconfig.Config `json:"metadata,omitempty"`
+	Format                      string                 `json:"format"`
+	Installation                string                 `json:"installation"`
+	Mode                        string                 `json:"mode"`
+	Profile                     string                 `json:"profile"`
+	ProfileDigest               string                 `json:"profile_digest"`
+	Binaries                    map[string]string      `json:"binaries"`
+	Artifacts                   map[string]string      `json:"artifacts,omitempty"`
 	// ComposeManifest is the generated manifest start runs, verbatim, so
 	// the reviewed plan shows every service, privilege, mount and port.
 	ComposeManifest json.RawMessage `json:"compose_manifest,omitempty"`
@@ -312,7 +318,7 @@ func BuildPlan(p *Profile) (*Plan, error) {
 	plan := &Plan{CustodyRuntime: p.CustodyRuntime, Format: PlanFormat, Installation: p.Installation, Mode: p.Mode, Profile: p.Path(), ProfileDigest: p.Digest(),
 		Binaries: map[string]string{}, StateDir: p.Layout().Root, Catalog: p.catalogPlan(), Archive: p.archivePlan(), Metadata: p.Metadata, GroupRetention: p.GroupRetention, IncidentProtectionSeconds: p.IncidentProtectionSeconds, ReferenceProfile: p.ReferenceProfile}
 	if p.customer() {
-		plan.Activation, plan.ObservationStart = p.activation, p.observationStart
+		plan.Activation, plan.ObservationStart, plan.ObservationStore = p.activation, p.observationStart, p.observationStore
 		if err := p.checkActivationBinding(); err != nil {
 			return nil, err
 		}
@@ -321,6 +327,7 @@ func BuildPlan(p *Profile) (*Plan, error) {
 		}
 	}
 	if p.observing() {
+		plan.DesiredCaptureFailurePolicy = p.Gateway.CaptureFailurePolicy
 		plan.Catalog, plan.Archive = nil, nil
 		if _, err := p.observationCollectionPlan(); err != nil {
 			return nil, err
@@ -457,6 +464,7 @@ func planDigest(p *Plan) string {
 type Owned struct {
 	Activation       string            `json:"activation,omitempty"`
 	ObservationStart int64             `json:"observation_start_unix,omitempty"`
+	ObservationStore string            `json:"observation_store,omitempty"`
 	Format           string            `json:"format"`
 	Installation     string            `json:"installation"`
 	Mode             string            `json:"mode"`
@@ -729,7 +737,7 @@ func applyProfile(p *Profile, reviewed *Plan, out io.Writer) (*Plan, error) {
 			return nil, err
 		}
 	}
-	owned.Activation, owned.ObservationStart = p.activation, p.observationStart
+	owned.Activation, owned.ObservationStart, owned.ObservationStore = p.activation, p.observationStart, p.observationStore
 	owned.ProfileDigest, owned.PlanDigest, owned.AppliedAt, owned.Binaries, owned.Artifacts, owned.Mode = p.Digest(), plan.Digest, time.Now().UTC(), plan.Binaries, plan.Artifacts, p.Mode
 	if err := writeFile(filepath.Join(l.Root, "plan.json"), renderJSON(plan), 0o600, true); err != nil {
 		return nil, err

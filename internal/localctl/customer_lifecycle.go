@@ -52,10 +52,12 @@ const (
 // an interrupted command knows which step's outcome is unknown and checks
 // the actual state before repeating it.
 type Checkpoints struct {
-	Activation       string `json:"activation,omitempty"`
-	ObservationStart int64  `json:"observation_start_unix,omitempty"`
-	Format           string `json:"format"`
-	Installation     string `json:"installation"`
+	Activation           string `json:"activation,omitempty"`
+	ObservationStart     int64  `json:"observation_start_unix,omitempty"`
+	ObservationStore     string `json:"observation_store,omitempty"`
+	NextObservationStart int64  `json:"next_observation_start_unix,omitempty"`
+	Format               string `json:"format"`
+	Installation         string `json:"installation"`
 	// ReviewedDigest is the plan the operator approved; PlanDigest the same
 	// plan once apply bound the files it generated (TLS material, keys).
 	ReviewedDigest string `json:"reviewed_plan_digest"`
@@ -226,7 +228,11 @@ func prepareCustomer(p *Profile, reviewed *Plan, out io.Writer) error {
 		cp.ReviewedDigest = reviewed.Digest
 	}
 	cp.PlanDigest, cp.Phase = plan.Digest, PhasePreparing
-	cp.Activation, cp.ObservationStart = p.activation, p.observationStart
+	if cp.Activation == ActivationObserving && cp.ObservationStart != p.observationStart {
+		cp.NextObservationStart = p.observationStart
+	} else {
+		cp.Activation, cp.ObservationStart, cp.ObservationStore = p.activation, p.observationStart, p.observationStore
+	}
 	if err := cp.save(p); err != nil {
 		return err
 	}
@@ -399,6 +405,7 @@ func prepareCustomer(p *Profile, reviewed *Plan, out io.Writer) error {
 	if cp.Release, err = p.appliedRelease(); err != nil {
 		return err
 	}
+	cp.ObservationStart, cp.ObservationStore, cp.NextObservationStart = p.observationStart, p.observationStore, 0
 	return cp.save(p)
 }
 

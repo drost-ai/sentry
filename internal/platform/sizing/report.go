@@ -20,6 +20,7 @@ const (
 
 type Report struct {
 	GeneratedAt                 time.Time             `json:"generated_at"`
+	LatestSnapshotUnix          int64                 `json:"latest_snapshot_unix,omitempty"`
 	Format                      string                `json:"format"`
 	Installation                string                `json:"installation"`
 	PlanSHA256                  string                `json:"plan_sha256"`
@@ -236,6 +237,8 @@ func (c *calculator) day(ctx context.Context, tx *bbolt.Tx, start int64, now tim
 			if item.header().Minute != minute {
 				return errors.New("stored observation timestamp differs from its storage key")
 			}
+			c.report.LatestSnapshotUnix = max(c.report.LatestSnapshotUnix, minute)
+
 			if source.Gateway != nil {
 				if item.Gateway == nil {
 					return errors.New("stored observation does not match gateway input")

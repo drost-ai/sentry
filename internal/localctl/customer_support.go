@@ -96,6 +96,9 @@ func CustomerDoctor(p *Profile) []DoctorCheck {
 	// Ports and listeners.
 	cp, _ := LoadCheckpoints(p)
 	listens := map[string]string{"platform API": p.Platform.Listen, "front door control": p.Customer.FrontDoor.ControlListen, "front door staging": p.Customer.FrontDoor.StagingListen}
+	if p.observing() {
+		delete(listens, "platform API")
+	}
 	if cp != nil && cp.CutoverDone {
 		listens["front door clients"] = p.Customer.FrontDoor.Listen
 	}

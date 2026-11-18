@@ -238,6 +238,8 @@ func renderCustomerRuntime(p *Profile) ([]byte, error) {
 	}
 	if p.observing() {
 		gateway.DependsOn = nil
+		gateway.Networks = map[string]map[string]any{"edge": {"aliases": []string{aliasGateway}}, "app": {}}
+		delete(networks, "runtime")
 		gateway.Volumes = []string{
 			mountSpec(filepath.Join(l.Config, "gateway.json"), "/state/config/gateway.json", "ro"),
 			mountSpec(l.tlsLive(), "/state/edge-tls", "ro"),
@@ -250,7 +252,7 @@ func renderCustomerRuntime(p *Profile) ([]byte, error) {
 		collector.Volumes = []string{
 			mountSpec(l.observationPlan(), collectionPlanInContainer, "ro"),
 			mountSpec(l.observationMinutes(), observationDirInContainer, "ro"),
-			mountSpec(l.sizingState(), sizingStateInContainer, ""),
+			mountSpec(p.sizingStore(), sizingStateInContainer, ""),
 		}
 		return renderJSON(composeManifest{Name: p.composeProject(), Services: map[string]composeService{
 			"gateway": gateway, "sizing-collector": collector,

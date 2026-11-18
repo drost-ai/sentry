@@ -219,6 +219,26 @@ func (p *Profile) customerPlan() (*CustomerPlan, error) {
 		"not covered: other published ports of the application, non-HTTP protocols, anything reaching the application from inside its network",
 		"single host: host or front door failure is not survived; evidence is local custody" + map[bool]string{true: " with a same-host local archive (not off-host)", false: ""}[p.Archive != nil],
 	}
+	if p.observing() {
+		out.Ownership.Owned = []string{
+			"Compose project " + p.composeProject() + " (gateway, sizing collector)",
+			"Compose project " + p.edgeComposeProject() + " (frontdoor, restoration)",
+			"network " + p.edgeNetworkName() + " (" + cp.FrontDoor.Subnet + ")",
+			"state directory " + l.Root + " (keys, configuration, private aggregate store)",
+		}
+		out.Privileges[2] = "host ports: " + cp.FrontDoor.ControlListen + " (control, loopback), " +
+			cp.FrontDoor.StagingListen + " (staging, loopback), and at cutover " + cp.FrontDoor.Listen + " (clients)"
+		out.Prepare = []string{
+			"load the verified runtime and edge images",
+			"start the front door, restoration path, observing gateway, and private collector",
+			"verify TLS and application forwarding through the staging listener",
+		}
+		out.Coverage = []string{
+			"observed: normal HTTP forwarding and private minute aggregates; capture and authority disabled",
+			"restoration: independent signed lifecycle and summarized restored connections",
+		}
+		return out, nil
+	}
 	for _, c := range p.Clients {
 		item := c.Name + " (" + c.Role + ")"
 		if c.Grant != nil {

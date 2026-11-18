@@ -25,10 +25,11 @@ type installationNetwork struct{ name, key, project, subnet string }
 // before the runtime network takes one from Docker's automatic pools (which
 // could otherwise hand out the edge prefix).
 func (p *Profile) networks() []installationNetwork {
-	return []installationNetwork{
-		{p.edgeNetworkName(), "edge", p.edgeComposeProject(), p.Customer.FrontDoor.Subnet},
-		{p.runtimeNetworkName(), "runtime", p.composeProject(), ""},
+	nets := []installationNetwork{{p.edgeNetworkName(), "edge", p.edgeComposeProject(), p.Customer.FrontDoor.Subnet}}
+	if !p.observing() {
+		nets = append(nets, installationNetwork{p.runtimeNetworkName(), "runtime", p.composeProject(), ""})
 	}
+	return nets
 }
 
 // ownerLabels mark a network as this installation's. Prepare creates the

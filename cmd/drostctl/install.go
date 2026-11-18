@@ -426,6 +426,10 @@ func printCustomerStatus(w io.Writer, st *localctl.InstallStatus) {
 		rel += " (" + i.ReleaseClass + ")"
 	}
 	fmt.Fprintf(w, "installation %s: phase %s, activation %s, release %s, profile revision %d (%s), plan %.16s\n", i.Name, i.Phase, i.Activation, rel, i.ProfileRevision, i.ProfileOwner, i.PlanDigest)
+	if i.Activation == localctl.ActivationObserving {
+		fmt.Fprintf(w, "observation forwards without capture; desired active policy %s\n", st.Capture.DesiredFailurePolicy)
+		fmt.Fprintln(w, "capture activation unavailable with the installed calibration and release")
+	}
 	if i.ProfileRelease != "" {
 		fmt.Fprintf(w, "  the profile names release %s (not prepared)\n", i.ProfileRelease)
 	}

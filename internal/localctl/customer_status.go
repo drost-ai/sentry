@@ -41,12 +41,13 @@ type InstallStatus struct {
 
 // StatusInstall identifies what runs.
 type StatusInstall struct {
-	Activation       string `json:"activation"`
-	ObservationStart int64  `json:"observation_start_unix,omitempty"`
-	Name             string `json:"name"`
-	Phase            string `json:"phase"`
-	ProfileRevision  int    `json:"profile_revision"`
-	ProfileOwner     string `json:"profile_owner"`
+	Activation                    string `json:"activation"`
+	CaptureActivationAvailability string `json:"capture_activation_availability,omitempty"`
+	ObservationStart              int64  `json:"observation_start_unix,omitempty"`
+	Name                          string `json:"name"`
+	Phase                         string `json:"phase"`
+	ProfileRevision               int    `json:"profile_revision"`
+	ProfileOwner                  string `json:"profile_owner"`
 	// Release is the release the installation last prepared successfully
 	// (what runs); ProfileRelease the one the profile names when that
 	// differs (a change not yet prepared, or refused).
@@ -75,11 +76,12 @@ type StatusTraffic struct {
 
 // StatusCapture is what reaches custody.
 type StatusCapture struct {
-	FailurePolicy     string   `json:"capture_failure_policy"`
-	Producers         []string `json:"producers"`
-	CaptureGapsLastHr int      `json:"capture_gaps_last_hour"`
-	SpoolBytes        int64    `json:"gateway_spool_bytes"`
-	Detector          string   `json:"detector"`
+	DesiredFailurePolicy string   `json:"desired_active_capture_failure_policy,omitempty"`
+	FailurePolicy        string   `json:"capture_failure_policy"`
+	Producers            []string `json:"producers"`
+	CaptureGapsLastHr    int      `json:"capture_gaps_last_hour"`
+	SpoolBytes           int64    `json:"gateway_spool_bytes"`
+	Detector             string   `json:"detector"`
 }
 
 // StatusCustody is local and archive custody.
@@ -250,6 +252,9 @@ func CustomerStatus(p *Profile) (*InstallStatus, error) {
 		st.Custody.FreeDiskGiB = -1
 	}
 	if p.observing() {
+		st.Install.CaptureActivationAvailability = "unsupported_fit_and_capture_transition_unavailable"
+		st.Capture.DesiredFailurePolicy = p.Gateway.CaptureFailurePolicy
+		st.Capture.FailurePolicy = "forward_without_capture"
 		st.Capture.Detector = "disabled during observation"
 		st.Custody.Catalog, st.Custody.Archive = "inactive during observation", "inactive during observation"
 		st.Authority.Grants = []string{}

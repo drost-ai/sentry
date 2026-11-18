@@ -30,6 +30,13 @@ func ObservationReport(ctx context.Context, p *Profile, inputs ObservationReport
 	if err := p.checkActivationBinding(); err != nil {
 		return sizing.Report{}, err
 	}
+	cp, err := LoadCheckpoints(p)
+	if err != nil {
+		return sizing.Report{}, err
+	}
+	if cp.NextObservationStart != 0 {
+		return sizing.Report{}, errors.New("complete the reviewed observation renewal before reporting")
+	}
 	owned, err := LoadOwned(p)
 	if err != nil || owned.Activation != ActivationObserving || owned.ProfileDigest != p.Digest() {
 		return sizing.Report{}, errors.New("prepare this observation profile before using its sizing store")
@@ -51,7 +58,7 @@ func ObservationReport(ctx context.Context, p *Profile, inputs ObservationReport
 	if err != nil {
 		return sizing.Report{}, err
 	}
-	return sizing.BuildReport(ctx, p.Layout().sizingState(), plan, review, now, inventory)
+	return sizing.BuildReport(ctx, p.sizingStore(), plan, review, now, inventory)
 }
 
 // AuthorizeActivation checks a reviewed report against the installation's
@@ -100,6 +107,9 @@ func AuthorizeActivation(ctx context.Context, p *Profile, reviewed *Plan, report
 	if checked.Envelope == nil || checked.CompleteRepresentativeDays < 7 {
 		return errors.New("activation requires seven complete reviewed representative UTC days with known timing")
 	}
+	if err := requireFreshObservations(checked, now); err != nil {
+		return err
+	}
 	if checked.Verdict != "fits" {
 		return fmt.Errorf("activation refused: no supported fit from current calibration (%s)", checked.Verdict)
 	}
@@ -107,6 +117,26 @@ func AuthorizeActivation(ctx context.Context, p *Profile, reviewed *Plan, report
 		return err
 	}
 	return errors.New("activation refused: the installed release has no approved capture transition")
+}
+
+func requireFreshObservations(report sizing.Report, now time.Time) error {
+	var lastComplete time.Time
+	for _, day := range report.Days {
+		if day.Representative && day.Complete {
+			at, err := time.Parse(time.DateOnly, day.Date)
+			if err != nil {
+				return errors.New("invalid representative UTC day")
+			}
+			if end := at.Add(24 * time.Hour); end.After(lastComplete) {
+				lastComplete = end
+			}
+		}
+	}
+	if lastComplete.IsZero() || now.Sub(lastComplete) > 48*time.Hour ||
+		report.LatestSnapshotUnix == 0 || now.Sub(time.Unix(report.LatestSnapshotUnix, 0)) > 48*time.Hour {
+		return errors.New("stored observations are stale; review a new observation window and recent representative days")
+	}
+	return nil
 }
 
 func readActivationReport(path string) (sizing.Report, error) {
