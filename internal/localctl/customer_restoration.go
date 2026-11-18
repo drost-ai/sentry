@@ -195,6 +195,7 @@ func (p *Profile) restorationReconciliation(ctx context.Context, st *InstallStat
 // identity the front door asserted, and the platform has reconciled the
 // front door's record of the restoration.
 type ReturnReport struct {
+	Activation         string           `json:"activation,omitempty"`
 	FrontDoorMode      string           `json:"front_door_mode"`
 	ApplicationAnswers string           `json:"application_answers"`
 	EvidenceID         string           `json:"evidence_id,omitempty"`
@@ -222,6 +223,15 @@ func ReturnToSentry(ctx context.Context, p *Profile) (*ReturnReport, error) {
 	rep.FrontDoorMode = st.Mode
 	if st.Active != nil {
 		rep.Problems = append(rep.Problems, "a restoration is still open: "+st.Active.RestorationID)
+		return rep, nil
+	}
+	rep.Activation = p.activation
+	if p.observing() {
+		detail, err := p.customerReady(in.VerifyAddr, 20*time.Second)
+		rep.ApplicationAnswers = detail
+		if err != nil {
+			rep.Problems = append(rep.Problems, "forwarding after observing restoration: "+err.Error())
+		}
 		return rep, nil
 	}
 	token, err := apiclient.ReadTokenFile(filepath.Join(p.Layout().SecretsClients, "install-verifier.token"))

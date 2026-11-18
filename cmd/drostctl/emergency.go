@@ -39,8 +39,8 @@ commands:
             completed by running it again (the signed activation is kept in -pending until confirmed)
   end       retire the open restoration and verify the closure receipt:
             -frontdoor URL -key FILE [-frontdoor-key FILE] [-pending FILE]
-            with -profile, then check the return to Sentry (a request through the client path becomes
-            evidence) and reconcile the front door audit into the platform
+            with -profile, verify forwarding after restoration. In active mode, also verify a
+            captured request and reconcile the front door audit into the platform
   audit     print the front door's coverage-loss audit log after verifying its signatures and chain:
             -frontdoor URL -frontdoor-key FILE [-after N]
   reconcile import the front door's audit log into the platform, which verifies it against the
@@ -184,8 +184,7 @@ func emergencyCmd(args []string, stdout, stderr io.Writer) error {
 		if profile == nil {
 			return enc.Encode(res)
 		}
-		// The deliberate return to Sentry: capture of new traffic, then
-		// the platform's record of the restoration.
+		// Verify forwarding in the installed activation mode.
 		ret, err := localctl.ReturnToSentry(ctx, profile)
 		enc.Encode(map[string]any{"retirement": res, "return_to_sentry": ret})
 		if err != nil {
