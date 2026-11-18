@@ -72,6 +72,25 @@ bundle; then scan every byte under every state, log and bundle directory
 JSON-escaped forms. One hit fails. The test also proves the scan finds a
 canary planted on purpose in each location (no blind spots).
 
+`TestObservationStackNoContent` runs in the Linux test suite. It drives
+shipped front door and observing gateway processes over the normal
+PROXY v2 path with TLS HTTP/1.1 and HTTP/2, supplies synthetic audit
+events to the shipped sensor, and reads their emitted files through
+the shipped sizing collector and report. The four processes receive
+SIGQUIT while an exchange is open. The test scans captured tracebacks,
+the support bundle, front door metrics and audit output, private
+observer files, and decoded sizing-store rows. It also checks that
+staged prior catalog, archive, gateway spool and sensor outbox
+directories stay byte-identical. Planted controls exercise the
+encoding, archive and compression checks.
+
+The support bundler runs through its shipped CLI with an isolated
+Docker-log fixture that supplies the captured process logs. The sweep
+exercises the ordinary front door route. Emergency restoration has its
+own audit behavior and is outside this observation test. Running
+customer installer integration, OS core dump policy, and provider
+qualification require separate verification.
+
 ## The report
 
 A versioned report (`drost.sentry.sizing-report.v1`) states:
