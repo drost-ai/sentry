@@ -156,7 +156,7 @@ The fixed bucket axes are `h1`, `h2`, `upgrade` and `read`, `write`, `other`.
 `read` covers GET, HEAD and OPTIONS. `write` covers POST, PUT, PATCH and
 DELETE. Other methods occupy one shared bucket.
 
-The gateway writes `drost.sentry.gateway-observation-minute.v1` files
+The gateway writes `drost.sentry.gateway-observation-minute.v2` files
 using a bounded ring of 1,440 UTC minute slots. `minute_start_unix` is
 the minute's UTC boundary in Unix seconds. Request starts increment
 the corresponding second. Completed exchanges increment their completion
@@ -173,8 +173,18 @@ Startup and shutdown minutes have partial coverage. A clean same-minute
 restart merges its partial aggregates and increments the session count.
 Previously written files remain readable across a crash. In-memory
 partial counts can be lost to an abrupt process exit. The writer records
-clock regressions, missing minutes and dropped reports. Copy the completed
-minute reports to a later sizing collector before their daily rollover.
+clock regressions, missing minutes and dropped reports. An interval longer
+than two seconds between recorder observations marks every touched minute
+as partial. The recorder observes once per second even during quiet traffic.
+`heartbeat_gap_ns` records the overlap of the gap with each emitted minute.
+`prior_missing_minutes` counts whole skipped minutes. Traffic measured on
+either side of a gap stays in the report. While the wall clock is behind
+its last observed value, real traffic is counted in the last known bucket
+and the report stays partial. Sizing must treat partial and skipped minutes
+as indeterminate coverage. Version 1 files lack the heartbeat check. Their
+counts can be merged into a partial version 2 minute after a restart.
+Copy the completed minute reports to a later sizing collector before their
+daily rollover.
 
 This gateway slice is ready for synthetic verification. A representative
 week, sensor counts, installation activation, supported calibration and

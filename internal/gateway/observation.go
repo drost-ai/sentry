@@ -25,9 +25,12 @@ import (
 const (
 	// ActivationObserving forwards with aggregate sizing observation only.
 	ActivationObserving       = "observing"
-	observationFormat         = "drost.sentry.gateway-observation-minute.v1"
+	observationFormat         = "drost.sentry.gateway-observation-minute.v2"
+	observationLegacyFormat   = "drost.sentry.gateway-observation-minute.v1"
 	observationMinuteSlots    = 24 * 60
 	observationLargeBodyBytes = 1 << 20
+	observationHeartbeat      = time.Second
+	observationMaxGap         = 2 * observationHeartbeat
 )
 
 // ObservationConfig defines the bounded local aggregate output of an
@@ -68,6 +71,7 @@ type observationMinute struct {
 	PeakOpenExchanges       uint64                  `json:"peak_open_exchanges"`
 	PeakOpenHTTPConnections uint64                  `json:"peak_open_http_connections"`
 	Partial                 bool                    `json:"partial"`
+	HeartbeatGapNS          uint64                  `json:"heartbeat_gap_ns"`
 	Sessions                uint64                  `json:"sessions"`
 	PriorMissingMinutes     uint64                  `json:"prior_missing_minutes"`
 	PriorDroppedReports     uint64                  `json:"prior_dropped_reports"`
@@ -87,7 +91,7 @@ type observationRecorder struct {
 	openHTTP      uint64
 	dropped       uint64
 	closed        bool
-	lastWall      int64
+	lastSeen      time.Time
 	reports       chan observationMinute
 	stop          chan struct{}
 	tickDone      chan struct{}
@@ -138,7 +142,7 @@ func openObservation(cfg *Config, logger *slog.Logger, now func() time.Time) (*o
 		reports: make(chan observationMinute, 2), stop: make(chan struct{}), tickDone: make(chan struct{}), writesDone: make(chan struct{})}
 	started := now()
 	r.minute = r.startMinute(started.Unix()/60*60, true)
-	r.lastWall = started.UnixNano()
+	r.lastSeen = started
 	go r.tick()
 	go r.writeReports()
 	return r, nil
@@ -150,32 +154,56 @@ func (r *observationRecorder) startMinute(minute int64, partial bool) observatio
 		PeakOpenHTTPConnections: r.openHTTP}
 }
 
-func (r *observationRecorder) advance(at time.Time) bool {
-	minute := at.Unix() / 60 * 60
-	if at.UnixNano() < r.lastWall {
+// advance returns the time used to bucket traffic. A backwards wall clock
+// cannot reopen a sealed minute, so those events stay in the last known
+// bucket and the report is marked partial.
+func (r *observationRecorder) advance(at time.Time) time.Time {
+	last := r.lastSeen
+	wallGap := at.Round(0).Sub(last.Round(0))
+	if wallGap < 0 {
 		r.minute.ClockRegressions++
 		r.minute.Partial = true
-		return false
+		return last
 	}
-	r.lastWall = at.UnixNano()
+	r.lastSeen = at
+	minute := at.Unix() / 60 * 60
+	// Use both clocks so either a wall-clock jump or a stalled observer
+	// with a corrected wall clock can invalidate coverage.
+	gap := wallGap > observationMaxGap || at.Sub(last) > observationMaxGap
 	if minute == r.minute.Minute {
-		return true
+		if gap {
+			r.minute.markHeartbeatGap(wallGap)
+		}
+		return at
 	}
 	previous := r.minute
+	if gap {
+		previous.markHeartbeatGap(time.Unix(previous.Minute+60, 0).Sub(last))
+	}
 	select {
 	case r.reports <- previous:
 	default:
 		r.dropped++
 	}
 	r.minute = r.startMinute(minute, false)
+	if gap {
+		if withinMinute := at.Sub(time.Unix(minute, 0)); withinMinute > 0 {
+			r.minute.markHeartbeatGap(withinMinute)
+		}
+	}
 	r.minute.PriorMissingMinutes = uint64((minute-previous.Minute)/60 - 1)
 	r.minute.PriorDroppedReports = r.dropped
-	return true
+	return at
+}
+
+func (m *observationMinute) markHeartbeatGap(elapsed time.Duration) {
+	m.Partial = true
+	m.HeartbeatGapNS += uint64(elapsed)
 }
 
 func (r *observationRecorder) tick() {
 	defer close(r.tickDone)
-	ticker := time.NewTicker(time.Second)
+	ticker := time.NewTicker(observationHeartbeat)
 	defer ticker.Stop()
 	for {
 		select {
@@ -242,13 +270,10 @@ func (r *observationRecorder) begin() {
 	if r.closed {
 		return
 	}
-	at := r.now()
-	works := r.advance(at)
+	at := r.advance(r.now())
 	r.openExchanges++
 	r.minute.PeakOpenExchanges = max(r.minute.PeakOpenExchanges, r.openExchanges)
-	if works {
-		r.minute.RequestsBySecond[at.Second()]++
-	}
+	r.minute.RequestsBySecond[at.UTC().Second()]++
 }
 
 func (r *observationRecorder) complete(req *http.Request, observation *observationExchange) {
@@ -257,11 +282,8 @@ func (r *observationRecorder) complete(req *http.Request, observation *observati
 	if r.closed {
 		return
 	}
-	works := r.advance(r.now())
+	r.advance(r.now())
 	r.openExchanges--
-	if !works {
-		return
-	}
 	bucket := &r.minute.Buckets[observationProtocol(req, observation.upgraded)][observationMethod(req.Method)]
 	input, output := observation.request.bytes.Load(), observation.response
 	bucket.Exchanges++
@@ -331,7 +353,7 @@ func writeObservationMinute(dir string, current observationMinute) error {
 		if err != nil {
 			return err
 		}
-		if existing.Format != observationFormat || existing.Activation != ActivationObserving ||
+		if (existing.Format != observationFormat && existing.Format != observationLegacyFormat) || existing.Activation != ActivationObserving ||
 			existing.Scope != current.Scope || existing.Minute > current.Minute {
 			return errors.New("gateway observation minute slot has incompatible scope or clock")
 		}
@@ -345,6 +367,7 @@ func writeObservationMinute(dir string, current observationMinute) error {
 func (m *observationMinute) merge(old observationMinute) {
 	m.Partial = true
 	m.Sessions += old.Sessions
+	m.HeartbeatGapNS += old.HeartbeatGapNS
 	m.PeakOpenExchanges = max(m.PeakOpenExchanges, old.PeakOpenExchanges)
 	m.PeakOpenHTTPConnections = max(m.PeakOpenHTTPConnections, old.PeakOpenHTTPConnections)
 	m.PriorMissingMinutes += old.PriorMissingMinutes

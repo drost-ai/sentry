@@ -2,12 +2,16 @@ package gateway
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"math/bits"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -40,6 +44,22 @@ func savedObservation(t *testing.T, dir string, at time.Time) observationMinute 
 	return report
 }
 
+func waitForSavedObservation(t *testing.T, dir string, at time.Time) {
+	t.Helper()
+	path := filepath.Join(dir, fmt.Sprintf("minute-%04d.json", at.Unix()/60%observationMinuteSlots))
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		_, err := os.Stat(path)
+		if err == nil {
+			return
+		}
+		if !errors.Is(err, os.ErrNotExist) || time.Now().After(deadline) {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func TestObservationMinuteCountsBoundedCardinalityAndQuietMinutes(t *testing.T) {
 	cfg := observationTestConfig(t.TempDir(), "http://127.0.0.1:1")
 	base := time.Unix(1_800_000_000, 0).UTC()
@@ -63,13 +83,9 @@ func TestObservationMinuteCountsBoundedCardinalityAndQuietMinutes(t *testing.T) 
 		req.Header.Set("Cookie", fmt.Sprintf("vary=%d", i))
 		handler.ServeHTTP(httptest.NewRecorder(), req)
 	}
+	observationSeconds(observer, &second, 2, 120)
 	// Two minute boundaries. The middle minute contains explicit zero
 	// arrivals, distinguishing a quiet minute from an absent report.
-	second.Store(60)
-	observer.mu.Lock()
-	observer.advance(now())
-	observer.mu.Unlock()
-	second.Store(120)
 	if err := observer.close(); err != nil {
 		t.Fatal(err)
 	}
@@ -94,10 +110,224 @@ func TestObservationMinuteCountsBoundedCardinalityAndQuietMinutes(t *testing.T) 
 		}
 	}
 	quiet := savedObservation(t, cfg.Observation.ReportDir, base.Add(time.Minute))
-	if quiet.Partial || quiet.RequestsBySecond != [60]uint64{} || quiet.Buckets != [3][3]observationBucket{} {
+	if quiet.Partial || quiet.HeartbeatGapNS != 0 || quiet.RequestsBySecond != [60]uint64{} || quiet.Buckets != [3][3]observationBucket{} {
 		t.Fatal("quiet complete minute was unavailable or incorrectly counted")
 	}
 	t.Log("G10 512 distinct methods, hosts, paths and queries stayed within one fixed bucket; exact bytes, histogram and quiet minute passed")
+}
+
+func TestObservationWallClockRegressionPreservesTrafficInPartialBucket(t *testing.T) {
+	cfg := observationTestConfig(t.TempDir(), "http://127.0.0.1:1")
+	base := time.Unix(1_800_000_000, 0).UTC()
+	var seconds atomic.Int64
+	now := func() time.Time { return base.Add(time.Duration(seconds.Load()) * time.Second) }
+	r, err := openObservation(&cfg, fixedObservationLogger(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observationSeconds(r, &seconds, 1, 61)
+	seconds.Store(59)
+	r.observeHTTP(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, "reply")
+	})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+	observationSeconds(r, &seconds, 62, 120)
+	if err := r.close(); err != nil {
+		t.Fatal(err)
+	}
+	previous := savedObservation(t, cfg.Observation.ReportDir, base)
+	current := savedObservation(t, cfg.Observation.ReportDir, base.Add(time.Minute))
+	if previous.RequestsBySecond[59] != 0 || !current.Partial || current.ClockRegressions == 0 ||
+		current.RequestsBySecond[1] != 1 || current.Buckets[0][0].Exchanges != 1 || current.Buckets[0][0].ResponseBytes != 5 {
+		t.Fatal("clock regression lost traffic or reopened the sealed minute")
+	}
+}
+
+func TestObservationLegacySameMinuteMergeKeepsCountsWithPartialCoverage(t *testing.T) {
+	dir := t.TempDir()
+	at := time.Unix(1_800_000_000, 0)
+	scope := observationScope{Installation: "test", Target: "sizing", Route: "fixed-upstream"}
+	legacy := observationMinute{Format: observationLegacyFormat, Activation: ActivationObserving, Scope: scope, Minute: at.Unix(), Sessions: 1}
+	legacy.RequestsBySecond[0] = 2
+	if err := writeObservationMinute(dir, legacy); err != nil {
+		t.Fatal(err)
+	}
+	newReport := observationMinute{Format: observationFormat, Activation: ActivationObserving, Scope: scope, Minute: at.Unix(), Sessions: 1,
+		HeartbeatGapNS: uint64(3 * time.Second)}
+	newReport.RequestsBySecond[0] = 1
+	if err := writeObservationMinute(dir, newReport); err != nil {
+		t.Fatal(err)
+	}
+	report := savedObservation(t, dir, at)
+	if report.Format != observationFormat || !report.Partial || report.Sessions != 2 || report.RequestsBySecond[0] != 3 ||
+		report.HeartbeatGapNS != newReport.HeartbeatGapNS {
+		t.Fatal("legacy report lost its counts or gained qualified coverage")
+	}
+}
+
+func observationSeconds(r *observationRecorder, clock *atomic.Int64, first, last int64) {
+	for second := first; second <= last; second++ {
+		clock.Store(second)
+		r.mu.Lock()
+		r.advance(r.now())
+		r.mu.Unlock()
+	}
+}
+
+func TestObservationHeartbeatGapInvalidatesBothMinutesWithoutLosingTraffic(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		resume  int64
+		missing uint64
+	}{
+		{"adjacent minutes", 119, 0},
+		{"one skipped minute", 179, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := observationTestConfig(t.TempDir(), "http://127.0.0.1:1")
+			base := time.Unix(1_800_000_000, 0).UTC()
+			var clock atomic.Int64
+			now := func() time.Time { return base.Add(time.Duration(clock.Load()) * time.Second) }
+			r, err := openObservation(&cfg, fixedObservationLogger(), now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			observationSeconds(r, &clock, 1, 60)
+			// Give the writer time to handle the startup minute before
+			// moving the clock again. The test advances minutes instantly.
+			waitForSavedObservation(t, cfg.Observation.ReportDir, base)
+			handler := r.observeHTTP(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				n, err := io.Copy(io.Discard, req.Body)
+				if err != nil || n != 4 {
+					t.Error("request body was not forwarded intact")
+				}
+				io.WriteString(w, "reply")
+			}))
+			ends := []int64{61, 60 + tc.resume}
+			for _, at := range ends {
+				clock.Store(at)
+				handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader("body")))
+			}
+			nextMinute := (ends[1]/60 + 1) * 60
+			observationSeconds(r, &clock, ends[1]+1, nextMinute)
+			if err := r.close(); err != nil {
+				t.Fatal(err)
+			}
+			for i, at := range ends {
+				report := savedObservation(t, cfg.Observation.ReportDir, base.Add(time.Duration(at)*time.Second))
+				if !report.Partial || report.PriorMissingMinutes != uint64(i)*tc.missing || report.HeartbeatGapNS != uint64(59*time.Second) {
+					t.Errorf("at %ds: coverage partial=%t, skipped minutes=%d, gap=%dns", at, report.Partial, report.PriorMissingMinutes, report.HeartbeatGapNS)
+				}
+				bucket := report.Buckets[0][1]
+				if report.RequestsBySecond[at%60] != 1 || bucket.Exchanges != 1 || bucket.RequestBytes != 4 || bucket.ResponseBytes != 5 ||
+					bucket.RequestHistogram[bits.Len(4)] != 1 || bucket.ResponseHistogram[bits.Len(5)] != 1 {
+					t.Errorf("at %ds: traffic changed across a coverage gap", at)
+				}
+			}
+		})
+	}
+}
+
+type observationTestTransport func(*http.Request) (*http.Response, error)
+
+func (f observationTestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestObservationRealUpstreamFailoverAttemptNumberAndWriteSafety(t *testing.T) {
+	for _, afterWrite := range []bool{false, true} {
+		name := "dial refusal"
+		if afterWrite {
+			name = "failure after write"
+		}
+		t.Run(name, func(t *testing.T) {
+			method, requestBody := http.MethodGet, ""
+			if afterWrite {
+				method, requestBody = http.MethodPost, "one synthetic POST"
+			}
+			seen := make(chan string, 2)
+			upstream := func(abort bool) *httptest.Server {
+				return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+					body, err := io.ReadAll(req.Body)
+					if err != nil || string(body) != requestBody {
+						t.Error("upstream received an incomplete request")
+					}
+					seen <- req.Header.Get(capture.AttemptHeader)
+					if abort {
+						panic(http.ErrAbortHandler)
+					}
+					io.WriteString(w, "ok")
+				}))
+			}
+			good := upstream(false)
+			defer good.Close()
+			var badAddress string
+			if afterWrite {
+				bad := upstream(true)
+				defer bad.Close()
+				badAddress = bad.Listener.Addr().String()
+			} else {
+				ln, err := net.Listen("tcp4", "127.0.0.1:0")
+				if err != nil {
+					t.Fatal(err)
+				}
+				badAddress = ln.Addr().String()
+				ln.Close()
+			}
+			dir := t.TempDir()
+			cfg := observationTestConfig(dir, good.URL)
+			cfg.Format, cfg.Listen = ConfigFormatV2, ""
+			cfg.Listeners = []ListenerConfig{{ID: "edge", Kind: contract.ListenerDirect, Listen: "127.0.0.1:18000"}}
+			cfg.EndpointsFile = filepath.Join(dir, "endpoints.json")
+			snapshot := contract.EndpointSnapshot{Format: contract.FormatEndpointSnapshot, Target: cfg.Target,
+				Source: "static", Revision: 1, GeneratedAt: time.Now().UTC(), Endpoints: []contract.Endpoint{
+					{ID: "healthy", Address: good.Listener.Addr().String(), Ready: true},
+					{ID: "first", Address: badAddress, Ready: true},
+				}}
+			data, err := json.Marshal(snapshot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(cfg.EndpointsFile, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			base := &http.Transport{}
+			defer base.CloseIdleConnections()
+			attempts := make(chan string, 2)
+			g, err := Open(&cfg, Options{Logger: fixedObservationLogger(), Transport: observationTestTransport(func(req *http.Request) (*http.Response, error) {
+				attempts <- req.Header.Get(capture.AttemptHeader)
+				return base.RoundTrip(req)
+			})})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer g.Close()
+			server := httptest.NewServer(g.Handler())
+			defer server.Close()
+			req, err := http.NewRequestWithContext(t.Context(), method, server.URL, strings.NewReader(requestBody))
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := server.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			var sent, received []string
+			for len(attempts) > 0 {
+				sent = append(sent, <-attempts)
+			}
+			for len(seen) > 0 {
+				received = append(received, <-seen)
+			}
+			if afterWrite {
+				if resp.StatusCode != 502 || strings.Join(sent, ",") != "1" || strings.Join(received, ",") != "1" {
+					t.Fatalf("written POST retried or returned wrong result: status %d, attempts %v, received %v", resp.StatusCode, sent, received)
+				}
+			} else if resp.StatusCode != 200 || strings.Join(sent, ",") != "1,2" || strings.Join(received, ",") != "2" {
+				t.Fatalf("dial failover: status %d, attempts %v, received %v", resp.StatusCode, sent, received)
+			}
+		})
+	}
 }
 
 func TestObservationSameMinuteRestartMergesPartialAggregates(t *testing.T) {

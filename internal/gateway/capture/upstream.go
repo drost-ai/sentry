@@ -89,10 +89,11 @@ func (t UpstreamTransport) candidates(r *http.Request) []candidate {
 // attemptTrace observes one RoundTrip call, which may contain hidden
 // transport retries (several GetConn/GotConn rounds).
 type attemptTrace struct {
-	mu       sync.Mutex
-	base     contract.AttemptRecord
-	attempts []contract.AttemptRecord
-	next     int
+	mu           sync.Mutex
+	base         contract.AttemptRecord
+	attempts     []contract.AttemptRecord
+	next         int
+	startedWrite bool
 	// wrote is closed the first time the client reports the outcome of
 	// writing a request (successfully or not).
 	wrote     chan struct{}
@@ -186,11 +187,17 @@ func (a *attemptTrace) trace() *httptrace.ClientTrace {
 				cur.RemoteAddress = info.Conn.RemoteAddr().String()
 			}
 		},
+		WroteHeaders: func() {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			a.startedWrite = true
+		},
 		WroteRequest: func(info httptrace.WroteRequestInfo) {
 			a.mu.Lock()
 			defer a.mu.Unlock()
 			cur := a.current()
 			cur.RequestWritten = info.Err == nil || cur.RequestWritten
+			a.startedWrite = a.startedWrite || cur.RequestWritten
 			if a.wrote != nil {
 				a.wroteOnce.Do(func() { close(a.wrote) })
 			}
@@ -198,10 +205,11 @@ func (a *attemptTrace) trace() *httptrace.ClientTrace {
 	}
 }
 
-func (a *attemptTrace) result() []contract.AttemptRecord {
+func (a *attemptTrace) result() ([]contract.AttemptRecord, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return append([]contract.AttemptRecord(nil), a.attempts...)
+	a.current()
+	return append([]contract.AttemptRecord(nil), a.attempts...), a.startedWrite
 }
 
 // RoundTrip performs the attempts.
@@ -213,13 +221,13 @@ func (t UpstreamTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, errors.New("no ready endpoint in the endpoint snapshot")
 	}
 	var lastErr error
+	attemptNo := 1
+	if st != nil {
+		attemptNo = st.nextAttempt()
+	}
 	for i, c := range cands {
 		if i >= t.MaxAttempts {
 			break
-		}
-		attemptNo := 1
-		if st != nil {
-			attemptNo = st.nextAttempt()
 		}
 		at := &attemptTrace{next: attemptNo, base: contract.AttemptRecord{Address: r.URL.Host}, wrote: make(chan struct{})}
 		out := r
@@ -239,11 +247,7 @@ func (t UpstreamTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 			st.mu.Unlock()
 		}
 		resp, err := t.Base.RoundTrip(out)
-		records := at.result()
-		if len(records) == 0 {
-			at.open()
-			records = at.result()
-		}
+		records, startedWrite := at.result()
 		for i := range records {
 			if records[i].Connection == "" {
 				records[i].Connection = contract.AttemptNotConnected
@@ -279,15 +283,17 @@ func (t UpstreamTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 			last.Error = truncate(err.Error(), 200)
 		}
 		lastErr = err
-		retry := !last.RequestWritten && last.Connection == contract.AttemptDialFailed && i+1 < len(cands) && i+1 < t.MaxAttempts && r.Context().Err() == nil
+		// A standard transport can make multiple connection attempts in
+		// one call. Count them even without an evidence transaction, and
+		// never replay a request we saw start writing on any of them.
+		attemptNo = last.Attempt + 1
+		retry := !startedWrite && last.Connection == contract.AttemptDialFailed && last.Attempt < 16 &&
+			i+1 < len(cands) && i+1 < t.MaxAttempts && r.Context().Err() == nil
 		if retry {
 			last.RetryReason = "dial_failed"
 		}
 		if st != nil {
 			st.addAttempts(records)
-			if st.attempts >= 16 {
-				return nil, err
-			}
 		}
 		if !retry {
 			return nil, err

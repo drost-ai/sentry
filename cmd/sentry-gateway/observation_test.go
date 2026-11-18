@@ -178,7 +178,7 @@ func readObservationProcessReports(t *testing.T, dir string) (uint64, [3][3]repo
 		if err := json.Unmarshal(raw, &report); err != nil {
 			t.Fatal(err)
 		}
-		if report.Format != "drost.sentry.gateway-observation-minute.v1" || report.Activation != "observing" ||
+		if report.Format != "drost.sentry.gateway-observation-minute.v2" || report.Activation != "observing" ||
 			report.Minute <= 0 || report.Minute%60 != 0 {
 			t.Fatal("report omitted its explicit gateway observation scope")
 		}
