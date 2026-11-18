@@ -207,6 +207,7 @@ func (p *Profile) startObservingRuntime(cp *Checkpoints, began time.Time, out io
 }
 
 type observationContainer struct {
+	ID                string
 	Project, Service  string
 	Running, ReadOnly bool
 	Command           []string
@@ -236,6 +237,7 @@ func (p *Profile) observationContainers(ctx context.Context) ([]observationConta
 		return nil, errors.New("inspect observing services on the local Docker daemon")
 	}
 	var rows []struct {
+		ID     string
 		Config struct {
 			Cmd    []string
 			Labels map[string]string
@@ -261,7 +263,7 @@ func (p *Profile) observationContainers(ctx context.Context) ([]observationConta
 			mounts[mount.Destination] = mount
 		}
 		result = append(result, observationContainer{
-			Project: labels["com.docker.compose.project"], Service: labels["com.docker.compose.service"],
+			ID: row.ID, Project: labels["com.docker.compose.project"], Service: labels["com.docker.compose.service"],
 			Running: row.State.Running, ReadOnly: row.HostConfig.ReadonlyRootfs,
 			Command: row.Config.Cmd, NetworkMode: row.HostConfig.NetworkMode, Mounts: mounts,
 		})
@@ -322,11 +324,22 @@ func (p *Profile) preflightObservationPlacement() error {
 }
 
 func (p *Profile) verifyObservationProcesses(ctx context.Context) error {
+	return p.verifyObservationProcessesExcept(ctx, "")
+}
+
+func (p *Profile) verifyObservationProcessesExcept(ctx context.Context, stagedPostgresID string) error {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	rows, err := p.observationContainers(ctx)
 	if err != nil {
 		return err
+	}
+	if stagedPostgresID != "" {
+		before := len(rows)
+		rows = slices.DeleteFunc(rows, func(row observationContainer) bool { return row.ID == stagedPostgresID })
+		if len(rows) != before-1 {
+			return errors.New("verified staged postgres changed during observation inventory")
+		}
 	}
 	if err := p.validateObservationPlacement(rows, false); err != nil {
 		return err

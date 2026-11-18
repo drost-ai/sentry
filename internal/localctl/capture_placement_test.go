@@ -103,7 +103,9 @@ func TestCapturePlacementRejectsDriftAndInsufficientSharedHeadroom(t *testing.T)
 	splitArchive := false
 	walPresent := false
 	var wrongWAL, badStaging bool
-	inode := uint64(11)
+	inode, walInode := uint64(11), uint64(23)
+	liveForeignUser, userAppearsDuringProbe := false, false
+	serviceAccessDenied := ""
 	probe := captureProbe{
 		docker: func(_ context.Context, args ...string) ([]byte, error) {
 			switch args[0] {
@@ -116,9 +118,34 @@ func TestCapturePlacementRejectsDriftAndInsufficientSharedHeadroom(t *testing.T)
 						if badImage {
 							id = "other-image"
 						}
-						return json.Marshal(map[string]any{"Id": id, "Architecture": "amd64", "Config": map[string]any{"Env": []string{"PGDATA=/var/lib/postgresql/data"}}})
+						return json.Marshal(map[string]any{"Id": id, "Architecture": "amd64", "Config": map[string]any{"Env": []string{"PGDATA=/var/lib/postgresql/data"}, "Entrypoint": []string{"docker-entrypoint.sh"}}})
 					}
 				}
+			case "ps":
+				if liveForeignUser {
+					return []byte(strings.Repeat("a", 64) + "\n"), nil
+				}
+				return nil, nil
+			case "inspect":
+				name := project + "_pgdata"
+				return json.Marshal([]map[string]any{{
+					"Id": strings.Repeat("a", 64), "State": map[string]any{"Running": true, "Status": "running"},
+					"Mounts": []map[string]any{{"Type": "volume", "Name": name, "Source": "/volumes/" + name,
+						"Destination": "/somewhere", "RW": true}},
+				}})
+			case "run":
+				if strings.Contains(strings.Join(args, " "), "id -u postgres") {
+					return []byte("999 999\n"), nil
+				}
+				for i, arg := range args {
+					if arg == "--user" && args[i+1] == serviceAccessDenied {
+						return nil, fmt.Errorf("synthetic directory access denied for service user")
+					}
+				}
+				if userAppearsDuringProbe {
+					liveForeignUser = true
+				}
+				return nil, nil
 			case "volume":
 				name := args[len(args)-1]
 				labels := map[string]string{"com.docker.compose.project": project, "com.docker.compose.volume": strings.TrimPrefix(name, project+"_")}
@@ -161,7 +188,11 @@ func TestCapturePlacementRejectsDriftAndInsufficientSharedHeadroom(t *testing.T)
 			if badStaging && strings.HasSuffix(path, "/blobs/staging") {
 				mount++
 			}
-			return captureMeasuredTarget{Path: path, Device: device, MountID: mount, Inode: inode + 1},
+			actualInode := inode + 1
+			if strings.HasSuffix(path, "/pg_wal") {
+				actualInode = walInode
+			}
+			return captureMeasuredTarget{Path: path, Device: device, MountID: mount, Inode: actualInode},
 				StorageFilesystem{Device: device, AvailableBytes: free, TotalBytes: 512}, nil
 		},
 	}
@@ -183,12 +214,54 @@ func TestCapturePlacementRejectsDriftAndInsufficientSharedHeadroom(t *testing.T)
 		t.Fatalf("unexpected device aggregation: %+v", first)
 	}
 	walPresent = true
-	if !check(first, "").WALDirectoryPresent {
-		t.Fatal("WAL recheck missed the initialized directory")
+	withWAL := check(first, "")
+	if !withWAL.WALDirectoryPresent || withWAL.Binding.WALDirectory == nil ||
+		withWAL.Binding.WALDirectory.Inode != walInode || withWAL.BindingSHA256 == first.BindingSHA256 {
+		t.Fatal("initialized WAL directory did not become part of the recheck binding")
 	}
 	wrongWAL = true
 	check(first, "outside its reviewed data mount")
 	wrongWAL = false
+
+	t.Run("previously seen WAL cannot disappear", func(t *testing.T) {
+		walPresent = false
+		defer func() { walPresent = true }()
+		if _, err := checkCapturePlacement(t.Context(), project, *plan, withWAL, probe); err == nil {
+			t.Fatal("a recheck accepted removal of a previously observed pg_wal directory")
+		}
+	})
+	t.Run("previously seen WAL cannot be replaced on the same mount", func(t *testing.T) {
+		walInode++
+		defer func() { walInode-- }()
+		if _, err := checkCapturePlacement(t.Context(), project, *plan, withWAL, probe); err == nil {
+			t.Fatal("a recheck accepted a different pg_wal inode on the reviewed data mount")
+		}
+	})
+	t.Run("another live user cannot share PGDATA", func(t *testing.T) {
+		liveForeignUser = true
+		defer func() { liveForeignUser = false }()
+		if _, err := checkCapturePlacement(t.Context(), project, *plan, withWAL, probe); err == nil {
+			t.Fatal("a live container shared the labeled PGDATA volume")
+		}
+	})
+	for _, id := range []string{"999:999", fmt.Sprintf("%d:%d", plan.UID, plan.GID)} {
+		t.Run("installer access does not establish service access "+id, func(t *testing.T) {
+			serviceAccessDenied = id
+			defer func() { serviceAccessDenied = "" }()
+			if _, err := checkCapturePlacement(t.Context(), project, *plan, withWAL, probe); err == nil ||
+				!strings.Contains(err.Error(), "for service identity "+id) {
+				t.Fatalf("a writable host probe overrode denied access as service identity %s: %v", id, err)
+			}
+		})
+	}
+	t.Run("late volume use is caught before returning the recheck", func(t *testing.T) {
+		userAppearsDuringProbe = true
+		defer func() { userAppearsDuringProbe, liveForeignUser = false, false }()
+		if _, err := checkCapturePlacement(t.Context(), project, *plan, withWAL, probe); err == nil ||
+			!strings.Contains(err.Error(), "live container uses") {
+			t.Fatalf("a live container appeared during probes: %v", err)
+		}
+	})
 
 	available = 159
 	check(first, "lacks the reviewed allocation")

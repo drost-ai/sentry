@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"golang.org/x/sys/unix"
 )
 
 const captureTransitionFormat = "drost.sentry.capture-transition.v1"
@@ -22,20 +24,22 @@ const (
 )
 
 type captureTransition struct {
-	Format        string                  `json:"format"`
-	Installation  string                  `json:"installation"`
-	Phase         capturePhase            `json:"phase"`
-	Binding       capturePlacementBinding `json:"placement_binding"`
-	BindingSHA256 string                  `json:"placement_binding_sha256"`
-	ReportSHA256  string                  `json:"fit_report_sha256"`
-	ReviewSHA256  string                  `json:"approved_fit_evidence_sha256"`
+	Format           string                  `json:"format"`
+	Installation     string                  `json:"installation"`
+	Phase            capturePhase            `json:"phase"`
+	Binding          capturePlacementBinding `json:"placement_binding"`
+	BindingSHA256    string                  `json:"placement_binding_sha256"`
+	ReportSHA256     string                  `json:"fit_report_sha256"`
+	ReviewSHA256     string                  `json:"approved_fit_evidence_sha256"`
+	StagedPostgresID string                  `json:"staged_postgres_id,omitempty"`
 }
 
 func (c captureTransition) validate(installation string) error {
 	if c.Format != captureTransitionFormat || c.Installation != installation ||
 		c.BindingSHA256 != sha256Hex(renderJSON(c.Binding)) ||
 		!captureDigest(c.Binding.PlanSHA256) || !captureDigest(c.Binding.ObservingPlanSHA256) ||
-		!captureDigest(c.Binding.ReleaseSHA256) || !captureDigest(c.ReportSHA256) || !captureDigest(c.ReviewSHA256) {
+		!captureDigest(c.Binding.ReleaseSHA256) || !captureDigest(c.ReportSHA256) || !captureDigest(c.ReviewSHA256) ||
+		(c.StagedPostgresID != "" && !captureDigest(c.StagedPostgresID)) {
 		return errors.New("capture checkpoint has an invalid installation or reviewed binding")
 	}
 	switch c.Phase {
@@ -60,17 +64,23 @@ func (l Layout) captureCheckpoint() string {
 
 func loadCaptureTransition(l Layout, installation string) (*captureTransition, error) {
 	path := l.captureCheckpoint()
-	info, err := os.Lstat(path)
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
-		return nil, errors.New("capture checkpoint must be an owner-only regular file")
+	file := os.NewFile(uintptr(fd), path)
+	defer file.Close()
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return nil, err
 	}
-	c, err := readPlacementDocument[captureTransition](path)
+	if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Uid != uint32(os.Getuid()) || st.Mode&0077 != 0 {
+		return nil, errors.New("capture checkpoint must be an installer-owned private regular file")
+	}
+	c, err := decodePlacementDocument[captureTransition](file)
 	if err != nil {
 		return nil, err
 	}

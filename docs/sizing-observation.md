@@ -426,10 +426,29 @@ Supply the independently reviewed containerd root and pre-provisioned
 plain local Compose volumes. The command checks the qualified local
 engine, effective systemd slice, pinned image identities, intended
 writable paths, mount identities and available bytes per backing device.
-Use `-recheck placement.json` to compare identities and verify current
-headroom before startup. The preflight creates no Docker resources.
-Staged service identity checks and the capture transition require their
-own acceptance.
+Regenerate existing v1 plans and receipts. Use `-recheck placement.json`
+with a v2 receipt to compare identities and
+verify current headroom. Starting with an absent `pg_wal` is permitted.
+When it first appears as a directory on the reviewed PGDATA mount, the
+new receipt binds its mount and inode. Later rechecks using that receipt
+reject disappearance or replacement.
+
+Preflight scans for live users of the reviewed PostgreSQL volumes before
+its access tests and immediately before returning a receipt. A staged
+PostgreSQL process must match the exact container ID in the installer-owned
+checkpoint, the prior receipt, the reviewed image and service configuration,
+and PID 1's effective PostgreSQL UID and GID in its own user namespace.
+A disposable container
+with a fixed probe entrypoint uses the daemon's default user namespace
+configuration to check directory access as PostgreSQL and
+as the post-switch Sentry UID and GID. The root filesystem is read-only.
+The target mounts retain their intended writable mode for the permission
+checks, and the probe makes no changes to target data.
+
+A future transition executor must checkpoint the exact staged container
+ID before starting PostgreSQL, retain each latest successful receipt, and
+repeat the placement and volume-user checks immediately before writer
+startup. Capture activation remains unavailable in this release.
 
 ## Conditional reference provisioning
 

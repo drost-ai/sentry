@@ -3,6 +3,7 @@
 package localctl
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,6 +29,16 @@ func TestInactiveCapturePathMeasuresRealLinuxMountAndRejectsAliases(t *testing.T
 	}
 	if _, _, err := inspectInactiveCapturePath(alias, true); err == nil {
 		t.Fatal("accepted a symlink as capture storage")
+	}
+	dangling := filepath.Join(root, "dangling")
+	if err := os.Symlink(filepath.Join(root, "absent"), dangling); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := inspectInactiveCapturePath(dangling, true); err == nil || errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("dangling directory link must be refused, got %v", err)
+	}
+	if _, _, err := inspectInactiveCapturePath(filepath.Join(root, "absent"), true); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a genuinely absent child must be distinguishable, got %v", err)
 	}
 }
 

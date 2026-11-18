@@ -16,7 +16,7 @@ import (
 	"github.com/drost-ai/sentry/internal/refprofile"
 )
 
-const CapturePlanFormat = "drost.sentry.inactive-capture-plan.v1"
+const CapturePlanFormat = "drost.sentry.inactive-capture-plan.v2"
 
 type CapturePlanningOptions struct {
 	ContainerdRoot         string
@@ -26,21 +26,22 @@ type CapturePlanningOptions struct {
 }
 
 type CapturePlan struct {
-	Format                 string            `json:"format"`
-	Installation           string            `json:"installation"`
-	ObservingPlanSHA256    string            `json:"observing_plan_sha256"`
-	ProfileSHA256          string            `json:"profile_sha256"`
-	ReleaseManifestSHA256  string            `json:"release_manifest_sha256"`
-	RuntimeSHA256          string            `json:"runtime_manifest_sha256"`
-	EdgeSHA256             string            `json:"edge_manifest_sha256"`
-	ConfigSHA256           map[string]string `json:"active_config_sha256"`
-	Images                 []captureImage    `json:"images"`
-	Targets                []captureTarget   `json:"targets"`
-	Slice                  string            `json:"slice"`
-	UID                    int               `json:"installer_uid"`
-	GID                    int               `json:"installer_gid"`
-	MinimumDeviceFreeBytes uint64            `json:"minimum_device_free_bytes"`
-	Digest                 string            `json:"digest"`
+	Format                 string              `json:"format"`
+	Installation           string              `json:"installation"`
+	ObservingPlanSHA256    string              `json:"observing_plan_sha256"`
+	ProfileSHA256          string              `json:"profile_sha256"`
+	ReleaseManifestSHA256  string              `json:"release_manifest_sha256"`
+	RuntimeSHA256          string              `json:"runtime_manifest_sha256"`
+	EdgeSHA256             string              `json:"edge_manifest_sha256"`
+	ConfigSHA256           map[string]string   `json:"active_config_sha256"`
+	Images                 []captureImage      `json:"images"`
+	Postgres               capturePostgresPlan `json:"postgres_startup"`
+	Targets                []captureTarget     `json:"targets"`
+	Slice                  string              `json:"slice"`
+	UID                    int                 `json:"installer_uid"`
+	GID                    int                 `json:"installer_gid"`
+	MinimumDeviceFreeBytes uint64              `json:"minimum_device_free_bytes"`
+	Digest                 string              `json:"digest"`
 }
 
 type captureTarget struct {
@@ -58,6 +59,19 @@ type captureImage struct {
 	Reference      string `json:"reference"`
 	ConfigDigest   string `json:"config_digest"`
 	ManifestDigest string `json:"manifest_digest"`
+}
+
+type capturePostgresPlan struct {
+	Command     []string               `json:"command"`
+	Environment map[string]string      `json:"environment"`
+	Mounts      []capturePostgresMount `json:"mounts"`
+}
+
+type capturePostgresMount struct {
+	Type        string `json:"type"`
+	Source      string `json:"source"`
+	Destination string `json:"destination"`
+	RW          bool   `json:"read_write"`
 }
 
 func (c CapturePlan) digest() string {
@@ -152,6 +166,10 @@ func BuildCapturePlan(p *Profile, observing *Plan, opts CapturePlanningOptions) 
 	if err := validateRenderedCaptureTargets(p.composeProject(), runtime, edge, targets); err != nil {
 		return nil, err
 	}
+	postgresPlan, err := plannedCapturePostgres(p.composeProject(), runtime)
+	if err != nil {
+		return nil, err
+	}
 	plan := &CapturePlan{
 		Format: CapturePlanFormat, Installation: p.Installation, ObservingPlanSHA256: applied.Digest,
 		ProfileSHA256: p.Digest(), ReleaseManifestSHA256: release.Verified.Digest,
@@ -167,7 +185,8 @@ func BuildCapturePlan(p *Profile, observing *Plan, opts CapturePlanningOptions) 
 			{"edge", release.Edge.Image.Reference, release.Edge.Image.ConfigDigest, release.Edge.Image.ManifestDigest},
 			{"postgres", pg.LocalReference(pgPlatform), pgPlatform.ConfigDigest, pgPlatform.ManifestDigest},
 		},
-		Targets: targets, Slice: p.Customer.cgroupParent(), UID: os.Getuid(), GID: os.Getgid(),
+		Postgres: postgresPlan,
+		Targets:  targets, Slice: p.Customer.cgroupParent(), UID: os.Getuid(), GID: os.Getgid(),
 		MinimumDeviceFreeBytes: opts.MinimumDeviceFreeBytes,
 	}
 	plan.Digest = plan.digest()
@@ -219,6 +238,31 @@ func validateRenderedCaptureTargets(project string, runtime, edge []byte, target
 	return nil
 }
 
+func plannedCapturePostgres(project string, runtime []byte) (capturePostgresPlan, error) {
+	var doc composeManifest
+	if err := json.Unmarshal(runtime, &doc); err != nil {
+		return capturePostgresPlan{}, errors.New("invalid rendered PostgreSQL manifest")
+	}
+	service, ok := doc.Services["postgres"]
+	if !ok || len(service.Command) == 0 || service.Command[0] != "postgres" || service.User != "" {
+		return capturePostgresPlan{}, errors.New("rendered PostgreSQL entrypoint plan differs")
+	}
+	plan := capturePostgresPlan{Command: service.Command, Environment: service.Environment}
+	for _, spec := range service.Volumes {
+		parts := strings.Split(spec, ":")
+		if len(parts) < 2 || len(parts) > 3 {
+			return capturePostgresPlan{}, errors.New("invalid rendered PostgreSQL mount")
+		}
+		mount := capturePostgresMount{Type: "bind", Source: strings.ReplaceAll(parts[0], "$$", "$"),
+			Destination: parts[1], RW: len(parts) == 2 || parts[2] == "rw"}
+		if !filepath.IsAbs(mount.Source) {
+			mount.Type, mount.Source = "volume", project+"_"+mount.Source
+		}
+		plan.Mounts = append(plan.Mounts, mount)
+	}
+	return plan, nil
+}
+
 func readPlacementDocument[T any](path string) (T, error) {
 	var doc T
 	f, err := os.Open(path)
@@ -226,8 +270,13 @@ func readPlacementDocument[T any](path string) (T, error) {
 		return doc, err
 	}
 	defer f.Close()
+	return decodePlacementDocument[T](f)
+}
+
+func decodePlacementDocument[T any](r io.Reader) (T, error) {
+	var doc T
 	const limit = 1 << 20
-	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
+	raw, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil || len(raw) > limit {
 		return doc, errors.New("unreadable or oversized placement document")
 	}

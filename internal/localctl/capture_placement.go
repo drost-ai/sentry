@@ -17,15 +17,16 @@ import (
 	"github.com/drost-ai/sentry/internal/preview"
 )
 
-const CapturePlacementFormat = "drost.sentry.inactive-capture-placement.v1"
+const CapturePlacementFormat = "drost.sentry.inactive-capture-placement.v2"
 
 type CapturePlacement struct {
-	Format              string                  `json:"format"`
-	Purpose             string                  `json:"purpose"`
-	Binding             capturePlacementBinding `json:"binding"`
-	BindingSHA256       string                  `json:"binding_sha256"`
-	Filesystems         []StorageFilesystem     `json:"filesystems"`
-	WALDirectoryPresent bool                    `json:"wal_directory_present"`
+	Format                   string                  `json:"format"`
+	Purpose                  string                  `json:"purpose"`
+	Binding                  capturePlacementBinding `json:"binding"`
+	BindingSHA256            string                  `json:"binding_sha256"`
+	Filesystems              []StorageFilesystem     `json:"filesystems"`
+	WALDirectoryPresent      bool                    `json:"wal_directory_present"`
+	VerifiedStagedPostgresID string                  `json:"verified_staged_postgres_id,omitempty"`
 }
 
 type capturePlacementBinding struct {
@@ -38,6 +39,9 @@ type capturePlacementBinding struct {
 	Slice               captureSlice            `json:"slice"`
 	Images              []string                `json:"image_ids"`
 	Targets             []captureMeasuredTarget `json:"targets"`
+	WALDirectory        *captureMeasuredTarget  `json:"wal_directory,omitempty"`
+	PostgresIdentity    captureIdentity         `json:"postgres_identity"`
+	SentryIdentity      captureIdentity         `json:"sentry_identity"`
 }
 
 type captureSlice struct {
@@ -71,10 +75,12 @@ type captureVolume struct {
 }
 
 type captureProbe struct {
-	docker storageCommand
-	host   func(context.Context) (*discovery.Eligibility, error)
-	slice  func(context.Context, string) (captureSlice, error)
-	path   capturePathProbe
+	docker               storageCommand
+	host                 func(context.Context) (*discovery.Eligibility, error)
+	slice                func(context.Context, string) (captureSlice, error)
+	path                 capturePathProbe
+	stagedPostgresID     string
+	verifyStagedObserver func(context.Context, string) error
 }
 
 func defaultCaptureProbe() captureProbe {
@@ -84,19 +90,51 @@ func defaultCaptureProbe() captureProbe {
 		}}
 }
 
-// CheckCapturePlacement inspects the inactive target and its actual host
-// placement. A prior receipt requests a fresh identity and space check.
-// This command cannot stage files, create Docker resources, or authorize
-// activation.
+// CheckCapturePlacement verifies the reviewed inactive target. A recheck
+// also establishes continuity with the previous receipt. The access tests
+// use disposable containers with a fixed probe entrypoint.
 func CheckCapturePlacement(ctx context.Context, p *Profile, observing *Plan, reviewed CapturePlan, prior *CapturePlacement) (*CapturePlacement, error) {
+	unlock, err := lockProfileOperation(p)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	plan, err := validateCapturePlan(p, observing, reviewed)
 	if err != nil {
 		return nil, err
 	}
-	if err := p.verifyObservationProcesses(ctx); err != nil {
-		return nil, fmt.Errorf("verify the current observing installation: %w", err)
+	checkpoint, err := loadCaptureTransition(p.Layout(), p.Installation)
+	if err != nil {
+		return nil, err
 	}
-	return checkCapturePlacement(ctx, p.composeProject(), *plan, prior, defaultCaptureProbe())
+	staged, err := stagedPostgresForRecheck(*plan, prior, checkpoint)
+	if err != nil {
+		return nil, err
+	}
+	probe := defaultCaptureProbe()
+	probe.stagedPostgresID = staged
+	if staged == "" {
+		if err := p.verifyObservationProcesses(ctx); err != nil {
+			return nil, fmt.Errorf("verify the current observing installation: %w", err)
+		}
+	} else {
+		probe.verifyStagedObserver = p.verifyObservationProcessesExcept
+	}
+	return checkCapturePlacement(ctx, p.composeProject(), *plan, prior, probe)
+}
+
+func stagedPostgresForRecheck(plan CapturePlan, prior *CapturePlacement, checkpoint *captureTransition) (string, error) {
+	if checkpoint == nil || checkpoint.StagedPostgresID == "" {
+		return "", nil
+	}
+	if (checkpoint.Phase != captureStageIntent && checkpoint.Phase != captureStaged && checkpoint.Phase != captureSwitchIntent) ||
+		prior == nil || prior.BindingSHA256 != checkpoint.BindingSHA256 ||
+		checkpoint.Binding.PlanSHA256 != plan.Digest ||
+		checkpoint.Binding.ObservingPlanSHA256 != plan.ObservingPlanSHA256 ||
+		checkpoint.Binding.ReleaseSHA256 != plan.ReleaseManifestSHA256 {
+		return "", errors.New("staged postgres requires the matching reviewed checkpoint and placement receipt")
+	}
+	return checkpoint.StagedPostgresID, nil
 }
 
 func checkCapturePlacement(ctx context.Context, project string, plan CapturePlan, prior *CapturePlacement, probe captureProbe) (*CapturePlacement, error) {
@@ -120,21 +158,41 @@ func checkCapturePlacement(ctx context.Context, project string, plan CapturePlan
 	bound := capturePlacementBinding{PlanSHA256: plan.Digest, ObservingPlanSHA256: plan.ObservingPlanSHA256,
 		ReleaseSHA256: plan.ReleaseManifestSHA256, DockerDaemon: info.ID, HostTuple: host.Support.MatchingTuple,
 		DockerRoot: info.DockerRootDir, Slice: slice}
+	var pgImage capturePostgresImage
 	for _, im := range plan.Images {
 		data, err := probe.docker(ctx, "image", "inspect", "--format", "{{json .}}", im.Reference)
 		var actual struct {
 			ID, Architecture string
-			Config           struct{ Env []string }
+			Config           struct {
+				Env, Entrypoint []string
+				User            string
+			}
 		}
 		if err != nil || json.Unmarshal(data, &actual) != nil || actual.Architecture != "amd64" ||
 			(actual.ID != im.ConfigDigest && actual.ID != im.ManifestDigest) {
 			return nil, fmt.Errorf("missing or mismatched pinned %s image on the target daemon", im.Service)
 		}
-		if im.Service == "postgres" && !slices.Contains(actual.Config.Env, "PGDATA=/var/lib/postgresql/data") {
-			return nil, errors.New("pinned PostgreSQL image data directory differs from the capture layout")
+		if im.Service == "postgres" {
+			if !slices.Contains(actual.Config.Env, "PGDATA=/var/lib/postgresql/data") ||
+				len(actual.Config.Entrypoint) != 1 || filepath.Base(actual.Config.Entrypoint[0]) != "docker-entrypoint.sh" ||
+				(actual.Config.User != "" && actual.Config.User != "0" && actual.Config.User != "0:0") {
+				return nil, errors.New("pinned PostgreSQL image startup identity differs from the capture layout")
+			}
+			pgImage = capturePostgresImage{id: actual.ID, user: actual.Config.User,
+				entrypoint: actual.Config.Entrypoint, environment: actual.Config.Env}
 		}
 		bound.Images = append(bound.Images, actual.ID)
 	}
+	if pgImage.id == "" || uint64(plan.UID) > math.MaxUint32 || uint64(plan.GID) > math.MaxUint32 {
+		return nil, errors.New("invalid reviewed capture service identity")
+	}
+	pgImage.identity, err = probePostgresIdentity(ctx, probe.docker, pgImage.id)
+	if err != nil {
+		return nil, err
+	}
+	bound.PostgresIdentity = pgImage.identity
+	bound.SentryIdentity = captureIdentity{UID: uint32(plan.UID), GID: uint32(plan.GID)}
+	var pgAccess, sentryAccess []captureAccessTarget
 	volumes := map[string]captureVolume{}
 	devices := map[string]*StorageFilesystem{}
 	proof := &CapturePlacement{Format: CapturePlacementFormat, Purpose: "inactive placement only; no supported fit or capture transition"}
@@ -167,9 +225,19 @@ func checkCapturePlacement(ctx context.Context, project string, plan CapturePlan
 				if wal.Device != measured.Device || wal.MountID != measured.MountID {
 					return nil, errors.New("PostgreSQL WAL is outside its reviewed data mount")
 				}
+				wal.Role, wal.Volume = target.Role, target.Volume
+				bound.WALDirectory = &wal
 				proof.WALDirectoryPresent = true
+				pgAccess = append(pgAccess, captureAccessTarget{source: target.Volume, volume: true, subdir: "/pg_wal"})
 			} else if !errors.Is(err, os.ErrNotExist) {
 				return nil, fmt.Errorf("capture placement PostgreSQL WAL: %w", err)
+			}
+		}
+		if target.Writable && target.Role != "postgresql_wal" {
+			if target.Service == "postgres" {
+				pgAccess = append(pgAccess, captureAccessTarget{source: target.Volume, volume: true})
+			} else {
+				sentryAccess = append(sentryAccess, captureAccessTarget{source: path})
 			}
 		}
 		measured.Role, measured.Volume = target.Role, target.Volume
@@ -209,12 +277,55 @@ func checkCapturePlacement(ctx context.Context, project string, plan CapturePlan
 	}
 	slices.SortFunc(proof.Filesystems, func(a, b StorageFilesystem) int { return strings.Compare(a.Device, b.Device) })
 	proof.Binding, proof.BindingSHA256 = bound, sha256Hex(renderJSON(bound))
-	if prior != nil && (prior.Format != CapturePlacementFormat ||
-		prior.BindingSHA256 != sha256Hex(renderJSON(prior.Binding)) ||
-		!bytes.Equal(renderJSON(prior.Binding), renderJSON(proof.Binding))) {
-		return nil, errors.New("capture placement identity changed since preflight; review the actual target again")
+	if err := verifyCapturePlacementRecheck(prior, proof); err != nil {
+		return nil, err
+	}
+	staged, err := checkCaptureVolumeUsers(ctx, probe, project, plan, pgImage, volumes)
+	if err != nil {
+		return nil, err
+	}
+	if staged != "" && probe.verifyStagedObserver != nil {
+		if err := probe.verifyStagedObserver(ctx, staged); err != nil {
+			return nil, fmt.Errorf("verify the observing installation beside staged postgres: %w", err)
+		}
+	}
+	if err := probeCaptureIdentityAccess(ctx, probe.docker, pgImage.id, bound.PostgresIdentity, pgAccess); err != nil {
+		return nil, err
+	}
+	if err := probeCaptureIdentityAccess(ctx, probe.docker, pgImage.id, bound.SentryIdentity, sentryAccess); err != nil {
+		return nil, err
+	}
+	proof.VerifiedStagedPostgresID, err = checkCaptureVolumeUsers(ctx, probe, project, plan, pgImage, volumes)
+	if err != nil {
+		return nil, err
 	}
 	return proof, nil
+}
+
+func verifyCapturePlacementRecheck(prior, current *CapturePlacement) error {
+	if prior == nil {
+		return nil
+	}
+	if prior.Format != CapturePlacementFormat || prior.BindingSHA256 != sha256Hex(renderJSON(prior.Binding)) ||
+		prior.WALDirectoryPresent != (prior.Binding.WALDirectory != nil) {
+		return errors.New("invalid prior capture placement receipt; repeat preflight")
+	}
+	old, now := prior.Binding, current.Binding
+	if old.WALDirectory != nil {
+		if now.WALDirectory == nil {
+			return errors.New("previously verified PostgreSQL WAL directory disappeared")
+		}
+		if *old.WALDirectory != *now.WALDirectory {
+			return errors.New("previously verified PostgreSQL WAL directory was replaced")
+		}
+	}
+	// The verifier already checked the new WAL child is on the reviewed
+	// data mount. The receipt now binds it for all subsequent rechecks.
+	old.WALDirectory, now.WALDirectory = nil, nil
+	if !bytes.Equal(renderJSON(old), renderJSON(now)) {
+		return errors.New("capture placement identity changed since preflight; review the actual target again")
+	}
+	return nil
 }
 
 func readCaptureVolume(ctx context.Context, docker storageCommand, project, name string) (captureVolume, error) {

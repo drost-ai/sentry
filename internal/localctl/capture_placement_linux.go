@@ -20,14 +20,18 @@ func inspectInactiveCapturePath(path string, writable bool) (captureMeasuredTarg
 	if !filepath.IsAbs(path) {
 		return out, StorageFilesystem{}, errors.New("inactive target must be absolute")
 	}
-	resolved, err := filepath.EvalSymlinks(path)
+	path = filepath.Clean(path)
+	parent := filepath.Dir(path)
+	resolvedParent, err := filepath.EvalSymlinks(parent)
 	if err != nil {
 		return out, StorageFilesystem{}, err
 	}
-	if resolved != filepath.Clean(path) {
+	if resolvedParent != parent {
 		return out, StorageFilesystem{}, errors.New("inactive target uses a symlink")
 	}
-	fd, err := unix.Open(resolved, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	// Open the final component without following symlinks so a dangling
+	// pg_wal link is refused rather than mistaken for an absent directory.
+	fd, err := unix.Open(path, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return out, StorageFilesystem{}, err
 	}
@@ -41,17 +45,15 @@ func inspectInactiveCapturePath(path string, writable bool) (captureMeasuredTarg
 		identity.Mask&unix.STATX_MNT_ID == 0 || identity.Mnt_id == 0 || identity.Ino == 0 {
 		return out, StorageFilesystem{}, errors.New("cannot verify target device and mount identity")
 	}
-	if writable {
-		if disk.Flags&unix.ST_RDONLY != 0 || unix.Access(resolved, unix.W_OK|unix.X_OK) != nil {
-			return out, StorageFilesystem{}, errors.New("inactive target is not writable by the installer")
-		}
+	if writable && disk.Flags&unix.ST_RDONLY != 0 {
+		return out, StorageFilesystem{}, errors.New("inactive target is on a read-only filesystem")
 	}
 	if disk.Bsize <= 0 || disk.Blocks > math.MaxUint64/uint64(disk.Bsize) ||
 		disk.Bavail > disk.Blocks {
 		return out, StorageFilesystem{}, errors.New("invalid filesystem byte counts")
 	}
 	device := fmt.Sprintf("%d:%d", identity.Dev_major, identity.Dev_minor)
-	out = captureMeasuredTarget{Path: resolved, Device: device, Inode: identity.Ino, MountID: identity.Mnt_id}
+	out = captureMeasuredTarget{Path: path, Device: device, Inode: identity.Ino, MountID: identity.Mnt_id}
 	return out, StorageFilesystem{Device: device, TotalBytes: disk.Blocks * uint64(disk.Bsize),
 		AvailableBytes: disk.Bavail * uint64(disk.Bsize)}, nil
 }
