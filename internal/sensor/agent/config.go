@@ -29,6 +29,14 @@ import (
 // ConfigFormat identifies the agent configuration document.
 const ConfigFormat = "drost.sentry.sensor-agent-config.v1"
 
+// ActivationObserving reads configured sources for sizing aggregates only.
+const ActivationObserving = "observing"
+
+// ObservationConfig locates the private aggregate report directory.
+type ObservationConfig struct {
+	ReportDir string `json:"report_dir"`
+}
+
 // EnrollmentConfig makes a node agent exchange its pod's projected
 // service-account token (audience drost-sentry) for the credentials of its
 // own node's sources through an enrollment binding; it keeps them in memory
@@ -189,7 +197,9 @@ type CRIConfig struct {
 
 // Config is the agent configuration.
 type Config struct {
-	Format string `json:"format"`
+	Format      string             `json:"format"`
+	Activation  string             `json:"activation,omitempty"`
+	Observation *ObservationConfig `json:"observation,omitempty"`
 	// Scope is node (the default) or cluster.
 	Scope          string          `json:"scope,omitempty"`
 	Revision       int             `json:"revision"`
@@ -268,12 +278,22 @@ func ParseConfig(data []byte) (*Config, error) {
 
 // Validate checks the configuration.
 func (c *Config) Validate() error {
+	if c.Activation == ActivationObserving {
+		if c.Observation == nil || c.Observation.ReportDir == "" {
+			return errors.New("observation requires a report_dir")
+		}
+		if len(c.Targets) > maxObservationTargets {
+			return fmt.Errorf("observation allows up to %d targets", maxObservationTargets)
+		}
+	} else if (c.Activation != "" && c.Activation != "active") || c.Observation != nil {
+		return errors.New("invalid sensor activation or observation configuration")
+	}
 	switch {
 	case c.Format != ConfigFormat:
 		return fmt.Errorf("sensor agent config format must be %s", ConfigFormat)
 	case !contract.ValidName(c.Installation):
 		return errors.New("installation does not match the name grammar")
-	case c.PlatformURL == "":
+	case c.Activation != ActivationObserving && c.PlatformURL == "":
 		return errors.New("platform_url is required")
 	case c.Scope != "" && c.Scope != ScopeNode && c.Scope != ScopeCluster:
 		return fmt.Errorf("scope %q is neither node nor cluster", c.Scope)
@@ -289,7 +309,7 @@ func (c *Config) Validate() error {
 		return errors.New("tetragon.policy_planes maps policies to process, file or flow")
 	case c.CRI != nil && c.CRI.PodLogRoot == "":
 		return errors.New("cri.pod_log_root is required (normally /var/log/pods)")
-	case c.StateDir == "" || c.SpoolKeyFile == "":
+	case c.Activation != ActivationObserving && (c.StateDir == "" || c.SpoolKeyFile == ""):
 		return errors.New("state_dir and spool_key_file are required")
 	case len(c.Targets) == 0:
 		return errors.New("at least one target is required")
@@ -312,7 +332,7 @@ func (c *Config) Validate() error {
 		if t.Producer == "" || len(t.Namespaces) == 0 || len(t.Planes) == 0 {
 			return fmt.Errorf("target %s needs producer, namespaces and planes", t.Target)
 		}
-		if (t.TokenFile == "") == (c.Enrollment == nil) {
+		if c.Activation != ActivationObserving && (t.TokenFile == "") == (c.Enrollment == nil) {
 			return fmt.Errorf("target %s: a token_file, or enrollment instead of token files, one of them", t.Target)
 		}
 		for _, p := range t.Planes {

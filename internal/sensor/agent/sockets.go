@@ -63,6 +63,9 @@ func (a *Agent) socketOwner(s *contract.SocketEvent, at time.Time) *sockOwner {
 	defer a.mu.Unlock()
 	o := a.sockOwners[s.Cookie]
 	if o == nil {
+		if a.observation != nil {
+			a.observation.gap("", contract.PlaneFlow)
+		}
 		return nil
 	}
 	if !o.closedAt.IsZero() && at.Sub(o.closedAt) > sockOwnerLinger {

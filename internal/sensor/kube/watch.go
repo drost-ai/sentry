@@ -23,8 +23,14 @@ type Watcher struct {
 	OnGap func(reason string, first, last time.Time, detail string)
 	// OnSynced is called after each successful list.
 	OnSynced func()
-	Clock    func() time.Time
-	Backoff  time.Duration
+	// SkipSnapshotRevisions updates attribution on relist without
+	// presenting retained pods as new workload activity.
+	SkipSnapshotRevisions bool
+	// OnWatchState distinguishes an established quiet stream from its
+	// unavailable intervals. Observation bounds the watch's lifetime.
+	OnWatchState func(available bool)
+	Clock        func() time.Time
+	Backoff      time.Duration
 }
 
 func (w *Watcher) now() time.Time {
@@ -59,12 +65,12 @@ func (w *Watcher) Run(ctx context.Context) {
 			for _, p := range pods {
 				present[p.Metadata.UID] = true
 				rev := w.Inv.Apply(PodEvent{Type: "RELIST", Pod: p}, at)
-				if w.OnRevision != nil {
+				if w.OnRevision != nil && !w.SkipSnapshotRevisions {
 					w.OnRevision(rev)
 				}
 			}
 			for _, uid := range w.Inv.MarkGone(present, at) {
-				if pl := w.Inv.Pod(uid); pl != nil && w.OnRevision != nil {
+				if pl := w.Inv.Pod(uid); pl != nil && w.OnRevision != nil && !w.SkipSnapshotRevisions {
 					t := at
 					w.OnRevision(contract.InventoryRevision{Object: contract.InvPod, UID: uid, Name: pl.Name, Namespace: pl.Namespace, ResourceVersion: listRV,
 						Change: contract.ChangeDelete, NodeName: pl.NodeName, Owner: pl.Owner, Deleted: &t})
@@ -75,13 +81,26 @@ func (w *Watcher) Run(ctx context.Context) {
 				w.OnSynced()
 			}
 		}
-		next, err := w.Client.WatchPods(ctx, selector, rv, func(ev PodEvent) error {
+		watchCtx := ctx
+		var cancel context.CancelFunc
+		var opened func()
+		if w.OnWatchState != nil {
+			watchCtx, cancel = context.WithTimeout(ctx, 310*time.Second)
+			opened = func() { w.OnWatchState(true) }
+		}
+		next, err := w.Client.watchPods(watchCtx, selector, rv, func(ev PodEvent) error {
 			rev := w.Inv.Apply(ev, w.now())
 			if w.OnRevision != nil {
 				w.OnRevision(rev)
 			}
 			return nil
-		})
+		}, opened)
+		if cancel != nil {
+			cancel()
+			if ctx.Err() == nil {
+				w.OnWatchState(false)
+			}
+		}
 		rv = next
 		if ctx.Err() != nil {
 			return

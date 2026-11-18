@@ -105,6 +105,9 @@ type Options struct {
 	// byte for a writer that has not reopened yet.
 	Grace time.Duration
 	Clock func() time.Time
+	// LiveOnly requires a regular file and, when starting at its end,
+	// discards the rest of a line already in progress at open.
+	LiveOnly bool
 }
 
 type gen struct {
@@ -123,13 +126,14 @@ type gen struct {
 
 // Follower follows one file. It is not safe for concurrent use.
 type Follower struct {
-	opts    Options
-	cur     *gen
-	queue   []string // slots to read after the current generation
-	anchor  *gen     // the generation the queue follows
-	gaps    []Gap
-	pending []byte // bytes of a line not yet returned
-	chunk   int
+	opts     Options
+	cur      *gen
+	queue    []string // slots to read after the current generation
+	anchor   *gen     // the generation the queue follows
+	gaps     []Gap
+	pending  []byte // bytes of a line not yet returned
+	chunk    int
+	skipTail bool
 }
 
 func fileID(fi os.FileInfo) (uint64, uint64) {
@@ -170,12 +174,24 @@ func Open(opts Options, cp *Checkpoint, fromStart bool) (*Follower, error) {
 	if cp != nil {
 		return f, f.resume(*cp)
 	}
-	g, err := openFile(opts.Path)
+	g, err := openFileMode(opts.Path, opts.LiveOnly)
 	if err != nil {
 		return nil, err
 	}
 	if !fromStart {
+		if opts.LiveOnly && g.compressed {
+			g.fh.Close()
+			return nil, errors.New("cannot start at the live end of a compressed source")
+		}
 		fi, err := g.fh.Stat()
+		if err == nil && opts.LiveOnly && fi.Size() > 0 {
+			var last [1]byte
+			_, err = g.fh.ReadAt(last[:], fi.Size()-1)
+			f.skipTail = err == nil && last[0] != '\n'
+			if f.skipTail {
+				f.gaps = append(f.gaps, Gap{Reason: GapUnreadLost, At: opts.Clock(), Detail: "line already in progress when observation began"})
+			}
+		}
 		if err == nil {
 			err = g.seek(fi.Size())
 		}
@@ -190,7 +206,15 @@ func Open(opts Options, cp *Checkpoint, fromStart bool) (*Follower, error) {
 }
 
 func openFile(path string) (*gen, error) {
-	fh, err := os.Open(path)
+	return openFileMode(path, false)
+}
+
+func openFileMode(path string, liveOnly bool) (*gen, error) {
+	flags := os.O_RDONLY
+	if liveOnly {
+		flags |= syscall.O_NONBLOCK
+	}
+	fh, err := os.OpenFile(path, flags, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -198,6 +222,10 @@ func openFile(path string) (*gen, error) {
 	if err != nil {
 		fh.Close()
 		return nil, err
+	}
+	if liveOnly && !fi.Mode().IsRegular() {
+		fh.Close()
+		return nil, errors.New("observed source is not a regular file")
 	}
 	g := &gen{path: path, slot: strings.TrimSuffix(filepath.Base(path), ".gz"), fh: fh, r: bufio.NewReaderSize(fh, 256<<10)}
 	g.dev, g.inode = fileID(fi)
@@ -340,7 +368,7 @@ func (f *Follower) resume(cp Checkpoint) error {
 
 // open opens path as the current generation at offset.
 func (f *Follower) open(path string, offset int64, finished bool) error {
-	g, err := openFile(path)
+	g, err := openFileMode(path, f.opts.LiveOnly)
 	if err != nil {
 		return err
 	}
@@ -351,14 +379,14 @@ func (f *Follower) open(path string, offset int64, finished bool) error {
 				return err
 			}
 			f.gaps = append(f.gaps, Gap{Reason: GapTruncated, At: f.opts.Clock(), Detail: fmt.Sprintf("%s is shorter than the committed offset %d", filepath.Base(path), offset)})
-			if g, err = openFile(path); err != nil {
+			if g, err = openFileMode(path, f.opts.LiveOnly); err != nil {
 				return err
 			}
 		}
 	}
 	g.finished = finished
 	g.lastByte = f.opts.Clock()
-	f.cur, f.pending, f.chunk = g, nil, 0
+	f.cur, f.pending, f.chunk, f.skipTail = g, nil, 0, false
 	return nil
 }
 
@@ -487,6 +515,22 @@ func (f *Follower) Read(max int) ([]Line, Checkpoint, error) {
 // end (an unterminated tail stays pending).
 func (f *Follower) next() (Line, bool, error) {
 	g := f.cur
+	for f.skipTail {
+		frag, err := g.r.ReadSlice('\n')
+		g.offset += int64(len(frag))
+		if len(frag) > 0 {
+			g.lastByte = f.opts.Clock()
+		}
+		switch err {
+		case nil:
+			f.skipTail = false
+		case bufio.ErrBufferFull:
+		case io.EOF:
+			return Line{}, false, nil
+		default:
+			return Line{}, false, err
+		}
+	}
 	for {
 		if i := bytes.IndexByte(f.pending, '\n'); i >= 0 {
 			if i+1 > f.opts.MaxLine {

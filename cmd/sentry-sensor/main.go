@@ -6,8 +6,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
+	stdlog "log"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -42,6 +45,12 @@ func run(configPath string, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	observing := cfg.Activation == agent.ActivationObserving
+	if observing {
+		// The standard HTTP transport can log bytes from an idle peer.
+		// Observation diagnostics use the separate structured logger.
+		stdlog.SetOutput(io.Discard)
+	}
 	var kc kube.Config
 	if k := cfg.Kubernetes; k != nil {
 		kc = kube.Config{Server: k.Server, TokenFile: k.TokenFile, CAFile: k.CAFile}
@@ -57,6 +66,10 @@ func run(configPath string, log *slog.Logger) error {
 	a, err := agent.New(ctx, cfg, client, log)
 	if err != nil {
 		return err
+	}
+	if observing {
+		log.Info("sentry-sensor started", "activation", agent.ActivationObserving, "version", version.Get("sentry-sensor").String())
+		return errors.Join(a.Run(ctx), a.Close())
 	}
 	defer a.Close()
 	node, cluster, boot := a.Identity()

@@ -36,7 +36,7 @@ func (a *Agent) followAudit(ctx context.Context) {
 	for ctx.Err() == nil {
 		if f == nil {
 			var cp *follow.Checkpoint
-			raw, cursorErr := a.sp.ReadCursor(cursorName)
+			raw, cursorErr := a.readSourceCursor(cursorName)
 			if cursorErr != nil {
 				a.setAuditSource(contract.SourceUnavailable, "audit checkpoint unavailable: "+cursorErr.Error())
 				sleepCtx(ctx, time.Second)
@@ -52,8 +52,11 @@ func (a *Agent) followAudit(ctx context.Context) {
 			// Without a checkpoint the retained log is read from its start,
 			// as for the kernel export: records keep the API server's stage
 			// times, so earlier requests read as historic.
-			f, err = follow.Open(followerOptions(a.cfg.Audit.LogFile), cp, true)
+			f, err = a.openSource(followerOptions(a.cfg.Audit.LogFile), cp)
 			if err != nil {
+				if a.observation != nil {
+					a.observation.coverage(contract.PlaneAudit, fileObservationState(a.cfg.Audit.LogFile, err), fileSourceFreshness)
+				}
 				a.setAuditSource(contract.SourceUnavailable, "audit log unreadable: "+err.Error())
 				sleepCtx(ctx, time.Second)
 				f = nil
@@ -62,6 +65,9 @@ func (a *Agent) followAudit(ctx context.Context) {
 			a.setAuditSource(contract.SourceAvailable, "")
 		}
 		lines, cp, err := f.Read(512)
+		if a.observation != nil {
+			a.observation.coverage(contract.PlaneAudit, fileObservationState(a.cfg.Audit.LogFile, err), fileSourceFreshness)
+		}
 		for _, g := range f.Gaps() {
 			a.noteGap(contract.PlaneAudit, g.Reason, g.At, g.At, 0, false, "audit log: "+g.Detail)
 		}

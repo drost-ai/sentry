@@ -48,7 +48,7 @@ func (a *Agent) followCloudWatch(ctx context.Context) {
 				continue
 			}
 			client = &cloudwatch.Client{Region: cw.Region, Endpoint: cw.Endpoint, Creds: creds, RequestsPerSecond: cw.rate(), HTTP: &http.Client{Timeout: 60 * time.Second}}
-			cursor, cursorErr := a.sp.ReadCursor(cursorName)
+			cursor, cursorErr := a.readSourceCursor(cursorName)
 			if cursorErr != nil {
 				a.setAuditSource(contract.SourceUnavailable, "cloudwatch checkpoint unavailable: "+cursorErr.Error())
 				sleepCtx(ctx, cw.poll())
@@ -77,11 +77,14 @@ func (a *Agent) followCloudWatch(ctx context.Context) {
 			continue
 		}
 		observed := a.clock()
-		in := make([]auditInput, len(res.Events))
-		for i, e := range res.Events {
+		in := make([]auditInput, 0, len(res.Events))
+		for _, e := range res.Events {
+			if a.observation != nil && e.Time.Before(a.observation.started) {
+				continue
+			}
 			available := e.Available.UTC()
-			in[i] = auditInput{data: e.Message, whole: true, available: &available,
-				provider: &contract.ProviderDelivery{Service: "cloudwatch_logs", Region: cw.Region, LogGroup: cw.LogGroup, LogStream: e.Stream, EventID: e.ID}}
+			in = append(in, auditInput{data: e.Message, whole: true, available: &available,
+				provider: &contract.ProviderDelivery{Service: "cloudwatch_logs", Region: cw.Region, LogGroup: cw.LogGroup, LogStream: e.Stream, EventID: e.ID}})
 		}
 		recs, stagesRead := a.mapAuditInputs(in, observed, tracker, "sentry-cloudwatch", cloudWatchHook)
 		if res.BeyondOverlap > 0 {
@@ -118,6 +121,11 @@ func (a *Agent) followCloudWatch(ctx context.Context) {
 			why += fmt.Sprintf("; throttled %d times since start", st.Throttled)
 		}
 		a.setAuditSource(contract.SourceAvailable, why)
+		if a.observation != nil {
+			// The provider does not attest complete delivery; a zero
+			// count from this path cannot establish a quiet minute.
+			a.observation.coverage(contract.PlaneAudit, coverageUnavailable, 0)
+		}
 		if res.Complete {
 			sleepCtx(ctx, cw.poll())
 		}
@@ -135,6 +143,9 @@ func (a *Agent) cloudWatchFailed(err error) {
 		a.setAuditSource(contract.SourceDenied, bound("cloudwatch logs: "+ae.Type+": "+ae.Message, 256))
 	case errors.As(err, &ae) && ae.Type == "ResourceNotFoundException":
 		a.setAuditSource(contract.SourceUnavailable, "cloudwatch logs: the log group does not exist (is the cluster's audit logging enabled?)")
+		if a.observation != nil {
+			a.observation.coverage(contract.PlaneAudit, coverageMissing, 0)
+		}
 	default:
 		a.setAuditSource(contract.SourceDegraded, "cloudwatch logs poll failed, retrying from the committed checkpoint: "+bound(err.Error(), 200))
 	}

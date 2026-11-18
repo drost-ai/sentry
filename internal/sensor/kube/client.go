@@ -321,6 +321,10 @@ func (c *Client) ListPods(ctx context.Context, fieldSelector string) ([]Pod, str
 // WatchPods streams pod events from resourceVersion until ctx ends, the
 // server closes the watch, or an error (a 410 means relist).
 func (c *Client) WatchPods(ctx context.Context, fieldSelector, resourceVersion string, fn func(PodEvent) error) (string, error) {
+	return c.watchPods(ctx, fieldSelector, resourceVersion, fn, nil)
+}
+
+func (c *Client) watchPods(ctx context.Context, fieldSelector, resourceVersion string, fn func(PodEvent) error, opened func()) (string, error) {
 	q := url.Values{"watch": {"1"}, "resourceVersion": {resourceVersion}, "allowWatchBookmarks": {"true"}, "timeoutSeconds": {"300"}}
 	if fieldSelector != "" {
 		q.Set("fieldSelector", fieldSelector)
@@ -330,6 +334,9 @@ func (c *Client) WatchPods(ctx context.Context, fieldSelector, resourceVersion s
 		return resourceVersion, err
 	}
 	defer resp.Body.Close()
+	if opened != nil {
+		opened()
+	}
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 64<<10), 16<<20)
 	rv := resourceVersion

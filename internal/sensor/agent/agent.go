@@ -58,9 +58,10 @@ type Agent struct {
 	enrollMu   sync.Mutex
 	enrolledAt time.Time
 
-	kc  *kube.Client
-	inv *kube.Inventory
-	sp  *spool.Spool
+	kc          *kube.Client
+	inv         *kube.Inventory
+	sp          *spool.Spool
+	observation *sensorObservation
 
 	nodeUID, nodeName, bootID, cluster, policyRev string
 	targets                                       []*target
@@ -113,6 +114,15 @@ type gapNote struct {
 // New prepares an agent: it resolves the node and the cluster
 // incarnation, opens the spool and builds the per-target platform clients.
 func New(ctx context.Context, cfg *Config, kc *kube.Client, log *slog.Logger) (*Agent, error) {
+	observing := cfg.Activation == ActivationObserving
+	statusLog := log
+	if observing {
+		if err := cfg.Validate(); err != nil {
+			return nil, err
+		}
+		// The shared source paths can log source-provided diagnostics.
+		log = slog.New(slog.DiscardHandler)
+	}
 	a := &Agent{cfg: cfg, log: log, clock: time.Now, kc: kc, inv: kube.NewInventory(), stats: map[string]*planeStats{},
 		sourceState: map[string]string{}, sourceWhy: map[string]string{}, counterEpoch: contract.NewEpoch()[:16], probeNonce: contract.NewEpoch()[:12]}
 	for _, p := range contract.SensorPlanes {
@@ -124,9 +134,15 @@ func New(ctx context.Context, cfg *Config, kc *kube.Client, log *slog.Logger) (*
 		}
 		var node kube.Node
 		if err := kc.Get(ctx, "/api/v1/nodes/"+cfg.NodeName, &node); err != nil {
+			if observing {
+				return nil, errors.New("observing sensor could not read node identity")
+			}
 			return nil, fmt.Errorf("node %s: %w", cfg.NodeName, err)
 		}
 		if !contract.ValidKubeUID(node.Metadata.UID) {
+			if observing {
+				return nil, errors.New("observing sensor received an invalid node identity")
+			}
 			return nil, fmt.Errorf("node UID %q is not a UID", node.Metadata.UID)
 		}
 		a.nodeUID, a.nodeName, a.bootID = node.Metadata.UID, node.Metadata.Name, strings.ToLower(node.Status.NodeInfo.BootID)
@@ -136,29 +152,35 @@ func New(ctx context.Context, cfg *Config, kc *kube.Client, log *slog.Logger) (*
 	}
 	cluster, _, err := kc.ClusterIncarnation(ctx)
 	if err != nil {
+		if observing {
+			return nil, errors.New("observing sensor could not verify cluster identity")
+		}
 		return nil, fmt.Errorf("cluster incarnation: %w", err)
 	}
 	a.cluster = cluster
 	if a.policyRev, err = cfg.PolicyRevision(); err != nil {
+		if observing {
+			return nil, errors.New("observing sensor could not read configured observation policies")
+		}
 		return nil, err
 	}
 	producers := map[string]string{}
-	transport, err := platformTransport(cfg.PlatformCAFile)
-	if err != nil {
-		return nil, err
+	if !observing {
+		if a.transport, err = platformTransport(cfg.PlatformCAFile); err != nil {
+			return nil, err
+		}
 	}
-	a.transport = transport
 	for _, tc := range cfg.Targets {
 		t := &target{cfg: tc, producer: expand(tc.Producer, a.nodeUID, a.cluster), ns: map[string]bool{}, planes: map[string]bool{}, wake: make(chan struct{}, 1)}
 		if !contract.ValidName(t.producer) {
 			return nil, fmt.Errorf("target %s: producer %q is not a name", tc.Target, t.producer)
 		}
-		if cfg.Enrollment == nil {
+		if !observing && cfg.Enrollment == nil {
 			tok, err := os.ReadFile(expand(tc.TokenFile, a.nodeUID, a.cluster))
 			if err != nil {
 				return nil, fmt.Errorf("target %s sensor credential: %w", tc.Target, err)
 			}
-			t.client.Store(apiclient.New(strings.TrimSuffix(cfg.PlatformURL, "/"), strings.TrimSpace(string(tok)), transport))
+			t.client.Store(apiclient.New(strings.TrimSuffix(cfg.PlatformURL, "/"), strings.TrimSpace(string(tok)), a.transport))
 		}
 		for _, ns := range tc.Namespaces {
 			t.ns[ns] = true
@@ -168,6 +190,13 @@ func New(ctx context.Context, cfg *Config, kc *kube.Client, log *slog.Logger) (*
 		}
 		producers[tc.Target] = t.producer
 		a.targets = append(a.targets, t)
+	}
+	if observing {
+		a.observation, err = openSensorObservation(a, statusLog)
+		if err != nil {
+			return nil, err
+		}
+		return a, nil
 	}
 	maxBytes := cfg.SpoolMaxBytes
 	if maxBytes <= 0 {
@@ -274,13 +303,21 @@ func platformTransport(caFile string) (http.RoundTripper, error) {
 }
 
 // Close releases the spool.
-func (a *Agent) Close() error { return a.sp.Close() }
+func (a *Agent) Close() error {
+	if a.observation != nil {
+		return a.observation.close()
+	}
+	return a.sp.Close()
+}
 
 // Identity describes the node the agent runs on (none in cluster scope).
 func (a *Agent) Identity() (nodeUID, cluster, bootID string) { return a.nodeUID, a.cluster, a.bootID }
 
 // Run runs the agent until ctx ends.
 func (a *Agent) Run(ctx context.Context) error {
+	if a.observation != nil {
+		return a.runObserving(ctx)
+	}
 	if a.cfg.Enrollment != nil {
 		if err := a.enroll(ctx); err != nil {
 			return err
@@ -297,9 +334,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		go func() { defer wg.Done(); fn(ctx) }()
 	}
 	if a.cfg.Scope != ScopeCluster {
-		watcher := &kube.Watcher{Client: a.kc, Node: a.nodeName, Inv: a.inv, Clock: a.clock,
-			OnRevision: a.onInventory, OnGap: a.onInventoryGap, OnSynced: func() { a.mu.Lock(); a.synced, a.inventoryState = true, contract.SourceAvailable; a.mu.Unlock() }}
-		run(watcher.Run)
+		run(a.inventoryWatcher().Run)
 	}
 	run(a.fanOut)
 	for _, t := range a.targets {
@@ -337,6 +372,40 @@ func (a *Agent) Run(ctx context.Context) error {
 			run(a.followAudit)
 		}
 		run(a.auditProbes)
+	}
+	wg.Wait()
+	return nil
+}
+
+func (a *Agent) inventoryWatcher() *kube.Watcher {
+	return &kube.Watcher{Client: a.kc, Node: a.nodeName, Inv: a.inv, Clock: a.clock,
+		OnRevision: a.onInventory, OnGap: a.onInventoryGap, OnSynced: func() { a.mu.Lock(); a.synced, a.inventoryState = true, contract.SourceAvailable; a.mu.Unlock() }}
+}
+
+func (a *Agent) runObserving(ctx context.Context) error {
+	var wg sync.WaitGroup
+	run := func(fn func(context.Context)) { wg.Go(func() { fn(ctx) }) }
+	run(a.observation.heartbeat)
+	if a.cfg.Scope != ScopeCluster {
+		watcher := a.inventoryWatcher()
+		watcher.SkipSnapshotRevisions = true
+		watcher.OnSynced = nil
+		watcher.OnWatchState = a.observeInventoryState
+		run(watcher.Run)
+	}
+	if a.cfg.Tetragon != nil {
+		run(a.followTetragon)
+		run(a.scrapeCollector)
+	}
+	if a.cfg.CRI != nil {
+		run(a.followCRI)
+	}
+	if a.cfg.Audit != nil {
+		if a.cfg.Audit.CloudWatch != nil {
+			run(a.followCloudWatch)
+		} else {
+			run(a.followAudit)
+		}
 	}
 	wg.Wait()
 	return nil
@@ -442,6 +511,10 @@ func (a *Agent) noteGap(plane, reason string, first, last time.Time, count int64
 // noteTargetGap records a loss of one target's records (target empty:
 // every target with the plane).
 func (a *Agent) noteTargetGap(target, plane, reason string, first, last time.Time, count int64, known bool, detail string) {
+	if a.observation != nil {
+		a.observation.gap(target, plane)
+		return
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if last.Before(first) {
@@ -524,6 +597,13 @@ func (a *Agent) endDegradation(why string) {
 // full (the caller's source stays unread meanwhile). Without a derivation
 // (whose indices name the records) invalid records are dropped first.
 func (a *Agent) commit(ctx context.Context, recs []*contract.SensorRecord, ch spool.Changes) error {
+	if a.observation != nil {
+		if ch.Derive != nil {
+			return errors.New("observation cannot derive evidence records")
+		}
+		a.observation.count(a.keepValid(recs), nil)
+		return nil
+	}
 	if ch.Derive == nil {
 		recs = a.keepValid(recs)
 	}
@@ -919,7 +999,7 @@ func (a *Agent) followTetragon(ctx context.Context) {
 	for ctx.Err() == nil {
 		if f == nil {
 			var cp *follow.Checkpoint
-			raw, cursorErr := a.sp.ReadCursor(cursorName)
+			raw, cursorErr := a.readSourceCursor(cursorName)
 			if cursorErr != nil {
 				a.setSource(contract.SourceUnavailable, "collector checkpoint unavailable: "+cursorErr.Error())
 				sleepCtx(ctx, time.Second)
@@ -936,8 +1016,11 @@ func (a *Agent) followTetragon(ctx context.Context) {
 			// from its start: starting at its end would lose whatever the
 			// collector wrote before the follower opened. Records keep the
 			// source's own times, so earlier events read as historic.
-			f, err = follow.Open(followerOptions(a.cfg.Tetragon.ExportFile), cp, true)
+			f, err = a.openSource(followerOptions(a.cfg.Tetragon.ExportFile), cp)
 			if err != nil {
+				if a.observation != nil {
+					a.observeKernelFile(err)
+				}
 				a.setSource(contract.SourceUnavailable, "collector export unreadable: "+err.Error())
 				sleepCtx(ctx, time.Second)
 				f = nil
@@ -946,6 +1029,9 @@ func (a *Agent) followTetragon(ctx context.Context) {
 			a.setSource(contract.SourceAvailable, "")
 		}
 		lines, cp, err := f.Read(512)
+		if a.observation != nil {
+			a.observeKernelFile(err)
+		}
 		for _, g := range f.Gaps() {
 			for _, p := range []string{contract.PlaneProcess, contract.PlaneFile, contract.PlaneFlow} {
 				a.noteGap(p, g.Reason, g.At, g.At, 0, false, "collector export: "+g.Detail)
@@ -1083,6 +1169,10 @@ func (a *Agent) mapLines(lines []follow.Line, observed time.Time) ([]*contract.S
 		case resolved:
 			recs = append(recs, out...)
 		case inScope:
+			if a.observation != nil {
+				a.observation.gap("", planeOf(ev.Kind))
+				continue
+			}
 			key := fmt.Sprintf("%016x-%s", observed.UnixNano(), shortHash(l.Data))
 			data, _ := json.Marshal(pendingEvent{Line: l.Data, Observed: observed})
 			pending[key] = data
@@ -1219,6 +1309,15 @@ func (a *Agent) scrapeCollector(ctx context.Context) {
 	defer tick.Stop()
 	for {
 		s := readLoss(ctx, a.cfg.Tetragon.MetricsURL, a.cfg.Tetragon.PolicyPlanes)
+		if a.observation != nil {
+			a.mu.Lock()
+			for _, plane := range []string{contract.PlaneProcess, contract.PlaneFile, contract.PlaneFlow} {
+				if !s.OK || a.collector.OK && (s.ByPlane[""] > a.collector.ByPlane[""] || s.ByPlane[plane] > a.collector.ByPlane[plane]) {
+					a.observation.gap("", plane)
+				}
+			}
+			a.mu.Unlock()
+		}
 		for _, g := range a.observeCollector(s, a.clock()) {
 			a.noteGap(g.plane, g.reason, g.first, g.last, g.count, g.known, g.detail)
 		}

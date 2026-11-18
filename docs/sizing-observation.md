@@ -1,7 +1,9 @@
 # Observation-only sizing (release gate G-10): design
 
-**The complete G-10 onboarding workflow is in design.** The gateway has
-an independently testable [observation mode](#gateway-observation-mode).
+**The complete G-10 onboarding workflow is in design.** The gateway and
+sensor have independently testable observation modes.
+See [gateway observation](#gateway-observation-mode) and
+[sensor count-only observation](#sensor-count-only-observation).
 The [storage inventory](#storage-inventory) is a separate sizing input.
 
 ## Purpose
@@ -190,6 +192,59 @@ This gateway slice is ready for synthetic verification. A representative
 week, sensor counts, installation activation, supported calibration and
 the full persistence-path privacy sweep remain part of the complete
 onboarding work.
+
+## Sensor count-only observation
+
+To exercise the shipped sensor with synthetic sources, add the observing
+mode to a sensor agent configuration with the existing target bindings,
+Kubernetes access, and configured collectors.
+
+```json
+{
+  "activation": "observing",
+  "observation": {
+    "report_dir": "/private/sentry-sensor-observation"
+  }
+}
+```
+
+The observer reads the normal Tetragon, CRI, audit and inventory inputs.
+It uses the existing source and record-kind mappings in memory. The
+platform URL, producer token, enrollment and spool key are unnecessary.
+Omitting `activation` selects ordinary evidence delivery. The report
+directory is private and bound to this configured installation and
+node or cluster. A report directory inside the existing outbox is
+rejected, including through a symlink. Observation leaves pending
+evidence and its cursors available for ordinary delivery when restored.
+
+The sensor writes `drost.sentry.sensor-observation-minute.v1` reports.
+The 1,440 UTC minute slots rotate daily. For each of up to 32 configured
+targets, a fixed set of source, plane and kind buckets records event
+counts. Log-byte totals count CRI fragment content once, without the
+runtime prefix or a second byte charge for joined `log_record` events.
+Audit stage counts use the ordinary deduplication rules. Inventory watch
+revisions contribute counts, and list snapshots maintain attribution.
+Reports use the minute in which an event was counted.
+
+Each source states `observed`, `missing` or `unavailable`. A source
+can be quiet when its coverage is observed and its event count is zero.
+`indeterminate` preserves any uncertainty within the minute, including
+source failure, parser loss, or missing attribution. A successful file
+read establishes reader coverage. Kernel collector health and losses
+are checked when its metrics endpoint is configured. CRI checks the
+readable logs of known, bound containers and marks incomplete coverage
+when the 256-file observation bound is reached. CloudWatch audit counts
+represent observed stages, with indeterminate coverage because the
+provider does not attest complete delivery.
+
+Sessions start local file readers at the live end, skipping retained
+history and any old line already in progress. No cursor or raw event is
+written to disk. Newly discovered container logs can miss writes before
+discovery, and unattributed inputs are reported as a coverage gap. A
+clean restart can merge partial aggregate counts for the same minute.
+Downtime and an abrupt crash can leave unobserved data, including the
+active in-memory minute. Neither partial nor indeterminate coverage is
+evidence of a representative quiet sizing period.
 
 ## Storage inventory
 

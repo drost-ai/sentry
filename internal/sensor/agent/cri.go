@@ -27,13 +27,14 @@ type criCursor struct {
 
 // criFile is one followed container log file (one container instance).
 type criFile struct {
-	path, cursor string
-	life         kube.ContainerLife
-	self         bool // the agent's own log, followed only for its probe
-	f            *follow.Follower
-	line         cri.LineState
-	chains       cri.Chains
-	idleSince    time.Time
+	path, cursor   string
+	life           kube.ContainerLife
+	self           bool // the agent's own log, followed only for its probe
+	f              *follow.Follower
+	line           cri.LineState
+	chains         cri.Chains
+	idleSince      time.Time
+	observedChains map[string]map[string]int
 }
 
 // criIdleClose is how long a followed file may be missing (its pod gone)
@@ -44,6 +45,8 @@ const criIdleClose = 2 * time.Minute
 // its end is kept open (for the runtime's last writes) before its follower
 // is released.
 const criFinishedClose = 30 * time.Second
+
+const maxObservedCRIFiles = 256
 
 // followCRI follows the container logs of the node's containers in bound
 // namespaces: their paths come from the inventory (pod, UID, container
@@ -61,8 +64,16 @@ func (a *Agent) followCRI(ctx context.Context) {
 	}()
 	root := a.cfg.CRI.PodLogRoot
 	for ctx.Err() == nil {
-		if _, err := os.Stat(root); err != nil {
-			a.setLogSource(contract.SourceUnavailable, "container log root unreadable: "+err.Error())
+		if info, err := os.Stat(root); err != nil || a.observation != nil && !info.IsDir() {
+			if a.observation != nil {
+				coverage := coverageUnavailable
+				if os.IsNotExist(err) {
+					coverage = coverageMissing
+				}
+				a.observation.coverage(contract.PlaneLog, coverage, fileSourceFreshness)
+			} else {
+				a.setLogSource(contract.SourceUnavailable, "container log root unreadable: "+err.Error())
+			}
 			sleepCtx(ctx, time.Second)
 			continue
 		}
@@ -82,11 +93,12 @@ func (a *Agent) followCRI(ctx context.Context) {
 // the rest silently), or when its file has been gone for criIdleClose. A released log stays released for the agent's lifetime; a
 // restarted agent reads it from its cursor once more and releases it.
 func (a *Agent) criPass(ctx context.Context, files map[string]*criFile, released map[string]bool) bool {
-	a.discoverCRI(files, released)
+	coverage := a.discoverCRI(files, released)
 	progress := false
 	for key, cf := range files {
 		n, err := a.readCRI(ctx, cf)
 		if err != nil {
+			coverage = coverageUnavailable
 			// Reopen from the committed cursor on the next pass.
 			a.log.Error("container log read failed", "path", cf.path, "error", err.Error())
 			if cf.f != nil {
@@ -101,11 +113,19 @@ func (a *Agent) criPass(ctx context.Context, files map[string]*criFile, released
 		case n == 0 && !cf.self && cf.life.FinishedAt != nil && now.Sub(*cf.life.FinishedAt) > criFinishedClose && cf.f.Drained():
 			cf.f.Close()
 			delete(files, key)
-			released[key] = true
+			if a.observation == nil {
+				released[key] = true
+			}
 		case n == 0 && cf.idle(now):
 			cf.f.Close()
 			delete(files, key)
 		}
+	}
+	if a.observation != nil {
+		if !a.inventoryAvailable() {
+			coverage = coverageUnavailable
+		}
+		a.observation.coverage(contract.PlaneLog, coverage, fileSourceFreshness)
 	}
 	return progress
 }
@@ -131,7 +151,8 @@ func (cf *criFile) idle(now time.Time) bool {
 // discoverCRI opens followers for container instances of bound namespaces
 // (and the agent's own container, for its probe) whose log file exists and
 // was not released, and refreshes the lifetimes of those already open.
-func (a *Agent) discoverCRI(files map[string]*criFile, released map[string]bool) {
+func (a *Agent) discoverCRI(files map[string]*criFile, released map[string]bool) string {
+	coverage := coverageObserved
 	for _, cl := range a.inv.Containers() {
 		self := cl.PodUID == a.selfPodUID && a.selfPodUID != ""
 		if !self && len(a.targetsFor(cl.Namespace, contract.PlaneLog)) == 0 {
@@ -139,9 +160,20 @@ func (a *Agent) discoverCRI(files map[string]*criFile, released map[string]bool)
 		}
 		path, err := cri.LogPath(a.cfg.CRI.PodLogRoot, cl.Namespace, cl.PodName, cl.PodUID, cl.ContainerName, cl.RestartCount)
 		if err != nil {
+			coverage = coverageUnavailable
 			continue
 		}
-		if cf, ok := files[path]; ok {
+		cf, open := files[path]
+		if a.observation != nil && !open && cl.FinishedAt != nil && a.clock().Sub(*cl.FinishedAt) > criFinishedClose {
+			continue
+		}
+		if a.observation != nil {
+			state := fileObservationState(path, nil)
+			if state == coverageUnavailable || coverage == coverageObserved && state == coverageMissing {
+				coverage = state
+			}
+		}
+		if open {
 			cf.life = cl
 			continue
 		}
@@ -151,9 +183,13 @@ func (a *Agent) discoverCRI(files map[string]*criFile, released map[string]bool)
 		if _, err := os.Stat(path); err != nil {
 			continue
 		}
-		cf := &criFile{path: path, cursor: "cri:" + cl.PodUID + "/" + cl.ContainerName + "/" + fmt.Sprint(cl.RestartCount), life: cl, self: self, chains: cri.Chains{}}
+		if a.observation != nil && len(files) >= maxObservedCRIFiles {
+			coverage = coverageUnavailable
+			continue
+		}
+		cf = &criFile{path: path, cursor: "cri:" + cl.PodUID + "/" + cl.ContainerName + "/" + fmt.Sprint(cl.RestartCount), life: cl, self: self, chains: cri.Chains{}}
 		var cp *follow.Checkpoint
-		raw, cursorErr := a.sp.ReadCursor(cf.cursor)
+		raw, cursorErr := a.readSourceCursor(cf.cursor)
 		if cursorErr != nil {
 			now := a.clock()
 			a.noteGap(contract.PlaneLog, contract.GapSourceUnavailable, now, now, 0, false, "container log checkpoint unavailable: "+cursorErr.Error())
@@ -168,15 +204,22 @@ func (a *Agent) discoverCRI(files map[string]*criFile, released map[string]bool)
 				}
 			}
 		}
-		f, err := follow.Open(follow.Options{Path: path, Siblings: cri.Siblings, MaxLine: contract.MaxLogChunk, Grace: 2 * time.Second}, cp, true)
+		f, err := a.openSource(follow.Options{Path: path, Siblings: cri.Siblings, MaxLine: contract.MaxLogChunk, Grace: 2 * time.Second}, cp)
 		if err != nil {
+			coverage = coverageUnavailable
 			now := a.clock()
 			a.noteGap(contract.PlaneLog, contract.GapSourceUnavailable, now, now, 0, false, "container log unreadable: "+err.Error())
 			continue
 		}
+		if a.observation != nil {
+			// Starting at the current end avoids replaying historical
+			// bytes, while the time before discovery remains unknown.
+			a.observation.gap("", contract.PlaneLog)
+		}
 		cf.f = f
 		files[path] = cf
 	}
+	return coverage
 }
 
 // readCRI reads and commits one batch of a file; it returns the lines read.
@@ -234,6 +277,11 @@ func (a *Agent) readCRI(ctx context.Context, cf *criFile) (int, error) {
 		}
 	}
 	recs, targets = valid, validTargets
+	if a.observation != nil {
+		cf.line = line
+		a.countObservedCRI(cf, recs)
+		return len(lines), nil
+	}
 	// Derive may run more than once (a full spool is retried): each run
 	// starts from the committed chains; the last run's result is the one
 	// committed.
@@ -274,4 +322,36 @@ func (a *Agent) readCRI(ctx context.Context, cf *criFile) (int, error) {
 		a.mu.Unlock()
 	}
 	return len(lines), nil
+}
+
+// countObservedCRI uses the same derived-record boundaries without
+// creating citations or retaining the joined content. Byte totals come
+// from the underlying fragments only.
+func (a *Agent) countObservedCRI(cf *criFile, records []*contract.SensorRecord) {
+	if cf.observedChains == nil {
+		cf.observedChains = map[string]map[string]int{}
+	}
+	derived := map[string]uint64{}
+	for _, r := range records {
+		f := r.LogFrag
+		if f.Malformed {
+			continue
+		}
+		streams := cf.observedChains[r.Identity.Target]
+		if streams == nil {
+			streams = map[string]int{}
+			cf.observedChains[r.Identity.Target] = streams
+		}
+		count := streams[f.Stream]
+		if count == 0 && f.Tag == "F" {
+			continue
+		}
+		count++
+		if ends, _ := cri.PartialChainEnd(f, count); ends {
+			derived[r.Identity.Target]++
+			count = 0
+		}
+		streams[f.Stream] = count
+	}
+	a.observation.count(records, derived)
 }

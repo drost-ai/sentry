@@ -140,6 +140,12 @@ func (s *LineState) Fragment(l follow.Line) (contract.LogFragment, error) {
 // sequence is split into records marked incomplete.
 const MaxChainFragments = 256
 
+// PartialChainEnd classifies a partial sequence's last fragment.
+func PartialChainEnd(f *contract.LogFragment, count int) (ends, complete bool) {
+	complete = f.Tag == "F" && f.LastChunk
+	return complete || count >= MaxChainFragments, complete
+}
+
 // Chain is an open partial sequence of one stream.
 type Chain struct {
 	Fragments []string  `json:"fragments"`
@@ -200,8 +206,8 @@ func (c Chains) Add(target string, f *contract.LogFragment, evidenceID string) (
 	ch.Length += int64(len(f.Content))
 	ch.LastAt = *f.Timestamp
 	ch.Hash = marshalHash(h)
-	closes := f.Tag == "F" && f.LastChunk
-	if !closes && len(ch.Fragments) < MaxChainFragments {
+	ends, closes := PartialChainEnd(f, len(ch.Fragments))
+	if !ends {
 		return nil, nil
 	}
 	delete(streams, f.Stream)
