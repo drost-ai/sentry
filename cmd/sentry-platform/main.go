@@ -25,6 +25,8 @@ func main() {
 	cli.Main("sentry-platform", []cli.Command{
 		{Name: "serve", Summary: "run the platform API and background services", Run: serve},
 		{Name: "check-config", Summary: "validate a platform configuration file", Run: checkConfig},
+		{Name: "sizing-collect", Summary: "collect private observation minute reports into a separate sizing store", Run: sizingCollect},
+		{Name: "sizing-report", Summary: "report representative coverage and the reviewed reference sizing comparison", Run: sizingReport},
 		{Name: "recover-admin", Summary: "replace the admin credential (platform must be stopped)", Run: recoverAdmin},
 		{Name: "inspect-catalog", Summary: "inspect PostgreSQL migration and ownership state without acquiring ownership or changing data", Run: inspectCatalog},
 		{Name: "migrate-catalog", Summary: "create or upgrade the PostgreSQL catalog schema as the schema owner", Run: migrateCatalog},

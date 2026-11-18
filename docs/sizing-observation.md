@@ -1,9 +1,11 @@
 # Observation-only sizing (release gate G-10): design
 
 **The complete G-10 onboarding workflow is in design.** The gateway and
-sensor have independently testable observation modes.
+sensor have independently testable observation modes and the platform
+can collect and report their aggregate data.
 See [gateway observation](#gateway-observation-mode) and
-[sensor count-only observation](#sensor-count-only-observation).
+[sensor count-only observation](#sensor-count-only-observation), then use
+the [platform sizing commands](#platform-sizing-collector-and-report).
 The [storage inventory](#storage-inventory) is a separate sizing input.
 
 ## Purpose
@@ -255,6 +257,72 @@ Per-second peaks of those reports remain indeterminate after restart.
 Downtime and an abrupt crash can leave unobserved data, including the
 active in-memory minute. Neither partial nor indeterminate coverage is
 evidence of a representative quiet sizing period.
+
+## Platform sizing collector and report
+
+Run collection on a trusted host with access to the private gateway and
+sensor aggregate directories. Use a dedicated owner-only state directory
+for the sizing store. Start collection while the observers are running
+and repeat it before the 24-hour producer rings overwrite their slots.
+
+```sh
+sentry-platform sizing-collect -plan collection.json -state-dir sizing-state -interval 5m
+sentry-platform sizing-report -plan collection.json -state-dir sizing-state -review sizing-review.json
+```
+
+Omit `-interval` to collect once. A directory that cannot supply a
+minute before rollover leaves a coverage gap unless a private copy of
+that minute is available for import. Neither command opens the evidence
+catalog. The collector accepts bounded owner-only files whose names,
+formats, installation, logical scope and configuration digests match
+the plan. Keep filesystem permissions and the reviewed scope bindings
+under operator control.
+
+The `drost.sentry.sizing-collection-plan.v1` document names the
+installation, `start_unix` at midnight UTC, `days` from 7 through 14,
+and up to 32 `sources`. Give each input a unique `id`, its local
+`directory`, and the observer's `config_sha256` from `scope.json`. A
+`gateway` binding names `target` and `route_id`. A `sensor` binding
+names `cluster`, `node_uid` for a node agent, and its expected `sources`
+as `target`, `plane`, and `source` rows. Include every gateway and sensor
+scope required for the coverage claim. Use each logical binding once.
+The plan identity binds the observation window and source scopes.
+Input directories can move between collections while those scopes
+stay the same.
+
+The sizing store keys an accepted snapshot by input and UTC minute.
+An exact replay is idempotent. A later producer session for the same
+minute supplies a cumulative snapshot, so the collector replaces the
+old value when its counters advance consistently. An older consistent
+snapshot is stale. Conflicting values preserve the last coherent counts
+and leave that minute unqualified. The store retains the plan's minutes
+after producer rollover.
+
+The `drost.sentry.sizing-review.v1` document lists the selected
+`representative_days` as UTC dates, `growth_percent`, `unmeasured_peaks`,
+and `retention` with `raw_seconds`, `derived_seconds`, `archive_seconds`,
+and `incident_protection_seconds`. Use `null` for an unknown retention
+input. Select days that represent the workload, including its peaks.
+The report emits a representative envelope only when at least seven
+selected days have complete coverage and known timing, and the review
+declares no unmeasured peak. It reports quiet, missing, unavailable,
+provider-uncertain, legacy, partial, and conflicting coverage separately.
+The observed-window totals remain visible for incomplete windows.
+
+The report sums corresponding UTC seconds across gateway streams and
+across sensor streams. HTTP arrivals use the gateway's request-start
+clock. Body histograms use completion minutes. Sensor rates and log-byte
+sums use the sensor's counted-batch clock. Reported concurrency is an
+upper bound from per-minute source maxima. The reference screen uses
+the G-11 acceptance for `capacity-4c8g-r1` and compares growth-adjusted
+observed second peaks against its reviewed sustained rates. It binds
+the profile, candidate, review digest and retention assumptions. An
+excess fails that conservative screen. Rate results within the reference
+limits still need deployment and workload-cost review. Disk, WAL and
+archive sizing and observer cost stay unknown where the evidence lacks
+coefficients. Unreviewed protocol, body and sensor workload classes are
+reported explicitly. The sizing report supplies evidence for review
+and installer integration, which remains a later slice.
 
 ## Storage inventory
 
