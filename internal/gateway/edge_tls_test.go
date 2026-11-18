@@ -227,8 +227,11 @@ func TestTLSSemanticParity(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				body, _ := io.ReadAll(resp.Body)
+				body, err := io.ReadAll(resp.Body)
 				resp.Body.Close()
+				if err != nil {
+					t.Fatalf("%s: incomplete response: %v", path, err)
+				}
 				if resp.Proto != proto {
 					t.Fatalf("%s: proto %s", path, resp.Proto)
 				}
@@ -252,9 +255,16 @@ func TestTLSSemanticParity(t *testing.T) {
 				t.Fatal("retained gzip bytes differ from the relayed bytes")
 			}
 			// An upstream Alt-Svc is removed and the removal recorded.
-			get("/altsvc", name+"-altsvc")
+			resp, _ = get("/altsvc", name+"-altsvc")
 			rec = recordByMarker(t, e.env, name+"-altsvc")
-			if strings.Join(rec.HTTP.Response.Modifications, ",") != "removed_alt_svc" || rec.HTTP.Response.Headers["Alt-Svc"] != nil {
+			wantModifications := "removed_alt_svc"
+			if !h2 {
+				wantModifications += ",removed_content_length_for_durable_completion"
+				if resp.ContentLength != -1 || strings.Join(resp.TransferEncoding, ",") != "chunked" {
+					t.Fatalf("HTTP/1.1 did not use guarded chunked framing: length %d, transfer encoding %v", resp.ContentLength, resp.TransferEncoding)
+				}
+			}
+			if strings.Join(rec.HTTP.Response.Modifications, ",") != wantModifications || rec.HTTP.Response.Headers["Alt-Svc"] != nil {
 				t.Fatalf("alt-svc modifications %v headers %v", rec.HTTP.Response.Modifications, rec.HTTP.Response.Headers)
 			}
 			// SSE: the first event arrives before the stream ends.

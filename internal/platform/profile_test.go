@@ -16,6 +16,15 @@ import (
 	"github.com/drost-ai/sentry/internal/testenv"
 )
 
+func groupReadableProfileDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 // TestProfileCaptureSettings (KS-19 Q-01 P1): the capture is off unless
 // SENTRY_PROFILE_DIR is set; its bounds and an owner-only directory are
 // required before anything starts.
@@ -46,8 +55,7 @@ func TestProfileCaptureSettings(t *testing.T) {
 			t.Errorf("%s accepted", name)
 		}
 	}
-	open := filepath.Join(t.TempDir(), "open")
-	os.Mkdir(open, 0o750)
+	open := groupReadableProfileDir(t)
 	if _, err := platform.ProfileCaptureFromEnv(env(map[string]string{"SENTRY_PROFILE_DIR": open})); err == nil || !strings.Contains(err.Error(), "owner-only") {
 		t.Fatalf("a group-readable directory: %v", err)
 	}
@@ -113,7 +121,7 @@ func TestProfileCaptureValidatesDirectConfigurations(t *testing.T) {
 		"window too long":     {Dir: dir, Window: time.Hour, Interval: time.Second},
 		"no interval":         {Dir: dir, Window: time.Second},
 		"negative delay":      {Dir: dir, Window: time.Second, Interval: time.Second, Delay: -time.Second},
-		"open directory":      {Dir: t.TempDir(), Window: time.Second, Interval: time.Second},
+		"open directory":      {Dir: groupReadableProfileDir(t), Window: time.Second, Interval: time.Second},
 	} {
 		if err := env.Platform.RunProfileCapture(context.Background(), c); err == nil {
 			t.Errorf("%s: accepted", name)

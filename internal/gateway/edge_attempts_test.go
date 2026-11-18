@@ -288,9 +288,13 @@ func TestIngressReceipts(t *testing.T) {
 		if resp.Header.Get("Sentry-Ingress-Receipt") != "" {
 			t.Fatal("receipt header reached the client")
 		}
+		if resp.ContentLength != -1 || strings.Join(resp.TransferEncoding, ",") != "chunked" {
+			t.Fatalf("HTTP/1.1 did not use guarded chunked framing: length %d, transfer encoding %v", resp.ContentLength, resp.TransferEncoding)
+		}
 		rec := recordByMarker(t, env, fmt.Sprintf("ing-%d", i))
 		r := rec.HTTP.Upstream.Attempts[0].IngressReceipt
-		if r == nil || r.State != contract.ReceiptVerified || r.Assertions["pod_uid"] == "" || strings.Join(rec.HTTP.Response.Modifications, ",") != "removed_ingress_receipt" {
+		if r == nil || r.State != contract.ReceiptVerified || r.Assertions["pod_uid"] == "" ||
+			strings.Join(rec.HTTP.Response.Modifications, ",") != "removed_ingress_receipt,removed_content_length_for_durable_completion" {
 			t.Fatalf("receipt %+v modifications %v", r, rec.HTTP.Response.Modifications)
 		}
 		backends[r.Backend] = true
