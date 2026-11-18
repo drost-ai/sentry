@@ -609,7 +609,9 @@ func (s *Server) handleRestoration(client net.Conn, a *emergency.Activation) {
 	s.mu.Lock()
 	delete(s.conns, client)
 	s.mu.Unlock()
-	if s.auditBudget.Add(-1) >= 0 {
+	// Observation keeps the signed restoration lifecycle and connection
+	// counts without writing a per-client record.
+	if s.cfg.Activation != ActivationObserving && s.auditBudget.Add(-1) >= 0 {
 		src, _ := netip.ParseAddrPort(client.RemoteAddr().String())
 		s.audit.append(emergency.AuditConnection, a.RestorationID, a.Generation, map[string]any{
 			"client_ip": src.Addr().Unmap().String(), "client_port": src.Port(), "started_at": started, "ended_at": time.Now().UTC(),

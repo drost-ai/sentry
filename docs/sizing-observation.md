@@ -87,11 +87,15 @@ markers inside longer padded and unpadded base64 fields and in
 directory-only paths, including tar directories.
 
 The support bundler runs through its shipped CLI with an isolated
-Docker-log fixture that supplies the captured process logs. The sweep
-exercises the ordinary front door route. Emergency restoration has its
-own audit behavior and is outside this observation test. Running
-customer installer integration, OS core dump policy, and provider
-qualification require separate verification.
+Docker-log fixture that supplies the captured process logs. An observing
+front door also exercises signed restoration and retirement. Restored
+traffic uses the real TLS path and contributes only connection counts to
+the signed audit, together with the restoration lifecycle. Active mode
+continues to audit sampled client endpoints. The observing front door
+requires `activation: observing` and a fresh observation state directory
+in the future installer flow. Actual Docker log acquisition, effective
+OS core dump policy, and provider qualification require separate
+verification before installation-wide acceptance.
 
 ## The report
 

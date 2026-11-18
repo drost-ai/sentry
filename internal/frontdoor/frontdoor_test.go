@@ -516,7 +516,7 @@ func TestAuditLogIsSignedAndChained(t *testing.T) {
 	}
 	var conn map[string]any
 	json.Unmarshal(entries[2].Detail, &conn)
-	if conn["captured_by_sentry"] != false || conn["client_ip"] != "127.0.0.1" {
+	if conn["captured_by_sentry"] != false || conn["client_ip"] != "127.0.0.1" || conn["client_port"] == nil {
 		t.Fatalf("connection entry %v", conn)
 	}
 	// Tampering breaks the chain.

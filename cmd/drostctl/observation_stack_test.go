@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -242,10 +243,21 @@ func TestObservationStackNoContent(t *testing.T) {
 	if _, err := emergency.GenerateKey(emergency.RoleFrontDoor, receipt); err != nil {
 		t.Fatal(err)
 	}
+	restored := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, err := io.ReadAll(r.Body)
+		if err != nil || string(data) != seeds["request-body"] || r.Header.Get("Authorization") != "Bearer "+seeds["bearer"] {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("X-Fixture-Path", "restoration")
+		_, _ = io.WriteString(w, seeds["response-body"])
+	}))
+	t.Cleanup(restored.Close)
 	fd := frontdoor.Config{Format: frontdoor.ConfigFormat, Installation: installation, Target: target,
+		Activation:     frontdoor.ActivationObserving,
 		Listeners:      []frontdoor.ListenerConfig{{ID: "client", Listen: frontdoorAddr}},
 		Gateways:       []frontdoor.Backend{{Name: "gw", Addr: gatewayAddr, Weight: 1}},
-		Destination:    frontdoor.Destination{ID: "restoration", Addr: addr(), ClientAuth: "none"},
+		Destination:    frontdoor.Destination{ID: "restoration", Addr: restored.Listener.Addr().String(), ClientAuth: "none"},
 		ReceiptKeyFile: receipt, OperatorKeyFiles: []string{operatorPub}, StateDir: filepath.Join(root, "frontdoor-state"),
 		ControlListen: controlAddr,
 	}
@@ -334,6 +346,49 @@ func TestObservationStackNoContent(t *testing.T) {
 			t.Fatal("canary HTTP exchange did not reach both ends")
 		}
 	}
+	restorationID := emergency.NewRestorationID()
+	now := time.Now().UTC()
+	activation := emergency.Activation{
+		Installation: installation, Target: target, RestorationID: restorationID, Generation: 1,
+		Destination: fd.Destination.ID, ClientAuth: fd.Destination.ClientAuth,
+		CertSHA256: fmt.Sprintf("%x", sha256.Sum256(restored.Certificate().Raw)),
+		Reason:     "synthetic observing restoration control", IssuedAt: now, ExpiresAt: now.Add(time.Minute),
+		KeyID: operator.KeyID,
+	}
+	postControl := func(endpoint, field, prefix string, claims any) {
+		token, err := operator.Sign(prefix, claims)
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload, err := json.Marshal(map[string]string{field: token})
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := &http.Client{Timeout: 4 * time.Second}
+		resp, err := client.Post("http://"+controlAddr+endpoint, "application/json", bytes.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("restoration control %s returned %d", endpoint, resp.StatusCode)
+		}
+	}
+	postControl("/v1/activations", "activation", emergency.ActivationPrefix, activation)
+	restoration, err := send(false, false)
+	if err != nil {
+		t.Fatal("restored client did not receive a response")
+	}
+	restoredBody, err := io.ReadAll(restoration.Body)
+	restoration.Body.Close()
+	if err != nil || restoration.StatusCode != http.StatusOK || restoration.Header.Get("X-Fixture-Path") != "restoration" ||
+		string(restoredBody) != seeds["response-body"] {
+		t.Fatal("the signed restoration did not route the synthetic request")
+	}
+	postControl("/v1/retirements", "retirement", emergency.RetirementPrefix, emergency.Retirement{
+		Installation: installation, Target: target, RestorationID: restorationID, Generation: 1,
+		RetiredAt: time.Now().UTC(), KeyID: operator.KeyID,
+	})
 	addAudit("8279c846-7976-49c0-8c3c-3c8b775e61f2")
 	time.Sleep(650 * time.Millisecond)
 	stopObservationChild(t, sensorFirst, false)
@@ -380,6 +435,12 @@ func TestObservationStackNoContent(t *testing.T) {
 		res.Body.Close()
 		if err != nil || res.StatusCode != 200 || len(body) == 0 {
 			t.Fatal("frontdoor diagnostic endpoint missing")
+		}
+		if endpoint == "/v1/audit" &&
+			(!bytes.Contains(body, []byte(emergency.AuditConnectionsSummary)) ||
+				!bytes.Contains(body, []byte(emergency.AuditClosure)) ||
+				bytes.Contains(body, []byte("client_port")) || bytes.Contains(body, []byte("client_ip"))) {
+			t.Fatal("observing restoration audit must retain counts and closure without client endpoints")
 		}
 		if err := os.WriteFile(filepath.Join(root, "frontdoor-"+filepath.Base(endpoint)+".txt"), body, 0600); err != nil {
 			t.Fatal(err)
