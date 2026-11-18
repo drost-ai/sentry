@@ -42,6 +42,10 @@ commands:
                   read the installed observation store
   activate        -plan plan.json -sizing-review review.json -report report.json -confirm NAME
                   assess activation against current stored observations and the reviewed plan
+  capture-plan    review inactive capture targets from -plan observing.json
+                  -required-bytes roles.json -containerd-root DIR -minimum-device-free BYTES
+  capture-preflight -plan observing.json -capture-plan capture.json [-recheck placement.json]
+                  inspect real inactive placement and space without starting capture
   storage         inventory backing filesystems for sizing (JSON)
                   [-containerd-root DIR] [-backup-dir DIR] [-required-bytes sizing-by-role.json]
   status          application path, capture, custody, authority, actions and restoration (-json)
@@ -87,6 +91,9 @@ func installCmd(args []string, stdout, stderr io.Writer) error {
 	sizingReport := flags.String("report", "", "reviewed installed sizing report")
 	storageInventory := flags.String("storage-inventory", "", "storage snapshot used in the sizing report")
 
+	capturePath := flags.String("capture-plan", "", "reviewed inactive capture plan")
+	recheckPath := flags.String("recheck", "", "prior capture placement receipt to recheck")
+	minimumFree := flags.Uint64("minimum-device-free", 0, "reviewed minimum free bytes remaining per device")
 	setRev := flags.Uint64("set-revision", 0, "recover restore-policy-set: revision")
 	if err := flags.Parse(args[1:]); err != nil {
 		return fmt.Errorf("%w: %v", cli.ErrUsage, err)
@@ -237,6 +244,52 @@ func installCmd(args []string, stdout, stderr io.Writer) error {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
 		return enc.Encode(report)
+	case "capture-plan", "capture-preflight":
+		observing, err := readPlan()
+		if err != nil {
+			return err
+		}
+		var result any
+		if sub == "capture-plan" {
+			data, err := os.ReadFile(*requiredBytes)
+			if err != nil {
+				return err
+			}
+			opts := localctl.CapturePlanningOptions{ContainerdRoot: *containerdRoot, BackupDir: *backupDir,
+				MinimumDeviceFreeBytes: *minimumFree}
+			if err := json.Unmarshal(data, &opts.RequiredBytes); err != nil {
+				return fmt.Errorf("capture planning amounts: %w", err)
+			}
+			result, err = localctl.BuildCapturePlan(p, observing, opts)
+			if err != nil {
+				return err
+			}
+		} else {
+			plan, err := localctl.ReadCapturePlan(*capturePath)
+			if err != nil {
+				return err
+			}
+			var prior *localctl.CapturePlacement
+			if *recheckPath != "" {
+				receipt, err := localctl.ReadCapturePlacement(*recheckPath)
+				if err != nil {
+					return err
+				}
+				prior = &receipt
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			result, err = localctl.CheckCapturePlacement(ctx, p, observing, plan, prior)
+			if err != nil {
+				return err
+			}
+		}
+		if *out != "" {
+			return localctl.SavePlanFile(*out, result)
+		}
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(result)
 	case "storage":
 		opts := localctl.StorageInventoryOptions{ContainerdRoot: *containerdRoot, BackupDir: *backupDir}
 		if *requiredBytes != "" {

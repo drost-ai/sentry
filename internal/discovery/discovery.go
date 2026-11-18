@@ -213,8 +213,13 @@ func DockerRunner(ctx context.Context, args ...string) ([]byte, error) {
 // HostEligibility inspects the engine and places the host against the
 // contract and the support matrix, without looking at projects.
 func HostEligibility(ctx context.Context) (*Eligibility, error) {
+	return HostEligibilityWithRunner(ctx, DockerRunner)
+}
+
+// HostEligibilityWithRunner keeps the host and storage checks on the same engine.
+func HostEligibilityWithRunner(ctx context.Context, run Runner) (*Eligibility, error) {
 	r := &Report{Format: Format, At: time.Now().UTC(), Diagnostics: []Diagnostic{}}
-	if err := r.inspectHost(ctx, DockerRunner); err != nil {
+	if err := r.inspectHost(ctx, run); err != nil {
 		return nil, err
 	}
 	r.evaluate()

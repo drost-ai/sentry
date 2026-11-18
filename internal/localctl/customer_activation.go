@@ -74,6 +74,9 @@ func AuthorizeActivation(ctx context.Context, p *Profile, reviewed *Plan, report
 		return err
 	}
 	defer unlock()
+	if err := p.refuseUnresolvedCaptureCheckpoint(); err != nil {
+		return err
+	}
 	if !p.observing() {
 		return errors.New("this installation is not observing")
 	}

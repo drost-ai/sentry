@@ -1,0 +1,243 @@
+package localctl
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/drost-ai/sentry/internal/discovery"
+	"github.com/drost-ai/sentry/internal/preview"
+)
+
+const CapturePlacementFormat = "drost.sentry.inactive-capture-placement.v1"
+
+type CapturePlacement struct {
+	Format              string                  `json:"format"`
+	Purpose             string                  `json:"purpose"`
+	Binding             capturePlacementBinding `json:"binding"`
+	BindingSHA256       string                  `json:"binding_sha256"`
+	Filesystems         []StorageFilesystem     `json:"filesystems"`
+	WALDirectoryPresent bool                    `json:"wal_directory_present"`
+}
+
+type capturePlacementBinding struct {
+	PlanSHA256          string                  `json:"capture_plan_sha256"`
+	ObservingPlanSHA256 string                  `json:"observing_plan_sha256"`
+	ReleaseSHA256       string                  `json:"release_manifest_sha256"`
+	DockerDaemon        string                  `json:"docker_daemon"`
+	HostTuple           string                  `json:"host_tuple"`
+	DockerRoot          string                  `json:"docker_root"`
+	Slice               captureSlice            `json:"slice"`
+	Images              []string                `json:"image_ids"`
+	Targets             []captureMeasuredTarget `json:"targets"`
+}
+
+type captureSlice struct {
+	Path          string `json:"cgroup_path"`
+	Inode         uint64 `json:"inode"`
+	CPUQuota      uint64 `json:"cpu_quota"`
+	CPUPeriod     uint64 `json:"cpu_period"`
+	EffectiveCPUs string `json:"effective_cpuset"`
+	MemoryMax     uint64 `json:"memory_max"`
+	SwapMax       uint64 `json:"swap_max"`
+}
+
+type captureMeasuredTarget struct {
+	Role    string `json:"role"`
+	Path    string `json:"host_path"`
+	Volume  string `json:"volume,omitempty"`
+	Device  string `json:"device"`
+	MountID uint64 `json:"mount_id"`
+	Inode   uint64 `json:"source_inode"`
+}
+
+type capturePathProbe func(string, bool) (captureMeasuredTarget, StorageFilesystem, error)
+
+type captureVolume struct {
+	Name       string
+	Driver     string
+	Scope      string
+	Mountpoint string
+	Labels     map[string]string
+	Options    map[string]string
+}
+
+type captureProbe struct {
+	docker storageCommand
+	host   func(context.Context) (*discovery.Eligibility, error)
+	slice  func(context.Context, string) (captureSlice, error)
+	path   capturePathProbe
+}
+
+func defaultCaptureProbe() captureProbe {
+	return captureProbe{docker: localStorageDocker, path: inspectInactiveCapturePath, slice: inspectCaptureSlice,
+		host: func(ctx context.Context) (*discovery.Eligibility, error) {
+			return discovery.HostEligibilityWithRunner(ctx, localStorageDocker)
+		}}
+}
+
+// CheckCapturePlacement inspects the inactive target and its actual host
+// placement. A prior receipt requests a fresh identity and space check.
+// This command cannot stage files, create Docker resources, or authorize
+// activation.
+func CheckCapturePlacement(ctx context.Context, p *Profile, observing *Plan, reviewed CapturePlan, prior *CapturePlacement) (*CapturePlacement, error) {
+	plan, err := validateCapturePlan(p, observing, reviewed)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.verifyObservationProcesses(ctx); err != nil {
+		return nil, fmt.Errorf("verify the current observing installation: %w", err)
+	}
+	return checkCapturePlacement(ctx, p.composeProject(), *plan, prior, defaultCaptureProbe())
+}
+
+func checkCapturePlacement(ctx context.Context, project string, plan CapturePlan, prior *CapturePlacement, probe captureProbe) (*CapturePlacement, error) {
+	raw, err := probe.docker(ctx, "info", "--format", "{{json .}}")
+	var info struct {
+		ID, DockerRootDir, CgroupDriver, CgroupVersion, Driver string
+	}
+	if err != nil || json.Unmarshal(raw, &info) != nil || info.ID == "" || !filepath.IsAbs(info.DockerRootDir) ||
+		info.CgroupDriver != "systemd" || info.CgroupVersion != "2" || info.Driver != "overlay2" {
+		return nil, errors.New("capture target requires the local overlay2 Docker daemon with a systemd cgroup v2 driver")
+	}
+	host, err := probe.host(ctx)
+	if err != nil || host.Status != discovery.StatusEligibleUnqualified || host.Support == nil ||
+		host.Support.Level != preview.LevelCustomerQualified || host.Support.MatchingTuple == "" {
+		return nil, errors.New("capture target lacks an exact customer-qualified host tuple")
+	}
+	slice, err := probe.slice(ctx, plan.Slice)
+	if err != nil {
+		return nil, err
+	}
+	bound := capturePlacementBinding{PlanSHA256: plan.Digest, ObservingPlanSHA256: plan.ObservingPlanSHA256,
+		ReleaseSHA256: plan.ReleaseManifestSHA256, DockerDaemon: info.ID, HostTuple: host.Support.MatchingTuple,
+		DockerRoot: info.DockerRootDir, Slice: slice}
+	for _, im := range plan.Images {
+		data, err := probe.docker(ctx, "image", "inspect", "--format", "{{json .}}", im.Reference)
+		var actual struct {
+			ID, Architecture string
+			Config           struct{ Env []string }
+		}
+		if err != nil || json.Unmarshal(data, &actual) != nil || actual.Architecture != "amd64" ||
+			(actual.ID != im.ConfigDigest && actual.ID != im.ManifestDigest) {
+			return nil, fmt.Errorf("missing or mismatched pinned %s image on the target daemon", im.Service)
+		}
+		if im.Service == "postgres" && !slices.Contains(actual.Config.Env, "PGDATA=/var/lib/postgresql/data") {
+			return nil, errors.New("pinned PostgreSQL image data directory differs from the capture layout")
+		}
+		bound.Images = append(bound.Images, actual.ID)
+	}
+	volumes := map[string]captureVolume{}
+	devices := map[string]*StorageFilesystem{}
+	proof := &CapturePlacement{Format: CapturePlacementFormat, Purpose: "inactive placement only; no supported fit or capture transition"}
+	for _, target := range plan.Targets {
+		path := target.Path
+		if target.Role == "docker" {
+			path = info.DockerRootDir
+		}
+		if target.Volume != "" {
+			volume, ok := volumes[target.Volume]
+			if !ok {
+				volume, err = readCaptureVolume(ctx, probe.docker, project, target.Volume)
+				if err != nil {
+					return nil, err
+				}
+				volumes[target.Volume] = volume
+			}
+			path = volume.Mountpoint
+		}
+		measured, fs, err := probe.path(path, target.Writable)
+		if err != nil {
+			return nil, fmt.Errorf("capture placement %s: %w", target.Role, err)
+		}
+		// The reviewed first case has WAL under the same PostgreSQL
+		// mount. An empty pre-provisioned volume may not have pg_wal yet.
+		// Bind the parent either way and check the child if it exists.
+		if target.Role == "postgresql_wal" {
+			wal, _, err := probe.path(filepath.Join(path, "pg_wal"), true)
+			if err == nil {
+				if wal.Device != measured.Device || wal.MountID != measured.MountID {
+					return nil, errors.New("PostgreSQL WAL is outside its reviewed data mount")
+				}
+				proof.WALDirectoryPresent = true
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return nil, fmt.Errorf("capture placement PostgreSQL WAL: %w", err)
+			}
+		}
+		measured.Role, measured.Volume = target.Role, target.Volume
+		bound.Targets = append(bound.Targets, measured)
+		row := devices[fs.Device]
+		if row == nil {
+			row = &fs
+			devices[fs.Device] = row
+		}
+		row.AvailableBytes = min(row.AvailableBytes, fs.AvailableBytes)
+		row.TotalBytes = min(row.TotalBytes, fs.TotalBytes)
+		row.Roles = append(row.Roles, target.Role)
+		if target.RequiredBytes > math.MaxUint64-row.RequiredBytes {
+			return nil, errors.New("capture placement bytes overflow on a shared device")
+		}
+		row.RequiredBytes += target.RequiredBytes
+	}
+	var blobs, staging captureMeasuredTarget
+	for _, target := range bound.Targets {
+		switch target.Role {
+		case "evidence_blobs":
+			blobs = target
+		case "evidence_staging":
+			staging = target
+		}
+	}
+	if blobs.MountID == 0 || blobs.MountID != staging.MountID || blobs.Device != staging.Device {
+		return nil, errors.New("capture blob and staging paths need the same backing mount")
+	}
+	for _, device := range devices {
+		if device.AvailableBytes < device.RequiredBytes ||
+			device.AvailableBytes-device.RequiredBytes < plan.MinimumDeviceFreeBytes {
+			return nil, fmt.Errorf("capture device %s lacks the reviewed allocation and remaining headroom", device.Device)
+		}
+		slices.Sort(device.Roles)
+		proof.Filesystems = append(proof.Filesystems, *device)
+	}
+	slices.SortFunc(proof.Filesystems, func(a, b StorageFilesystem) int { return strings.Compare(a.Device, b.Device) })
+	proof.Binding, proof.BindingSHA256 = bound, sha256Hex(renderJSON(bound))
+	if prior != nil && (prior.Format != CapturePlacementFormat ||
+		prior.BindingSHA256 != sha256Hex(renderJSON(prior.Binding)) ||
+		!bytes.Equal(renderJSON(prior.Binding), renderJSON(proof.Binding))) {
+		return nil, errors.New("capture placement identity changed since preflight; review the actual target again")
+	}
+	return proof, nil
+}
+
+func readCaptureVolume(ctx context.Context, docker storageCommand, project, name string) (captureVolume, error) {
+	var volume captureVolume
+	raw, err := docker(ctx, "volume", "inspect", "--format", "{{json .}}", name)
+	if err != nil || json.Unmarshal(raw, &volume) != nil || volume.Name != name ||
+		volume.Driver != "local" || volume.Scope != "local" || len(volume.Options) != 0 || !filepath.IsAbs(volume.Mountpoint) ||
+		volume.Labels["com.docker.compose.project"] != project ||
+		volume.Labels["com.docker.compose.volume"] != strings.TrimPrefix(name, project+"_") {
+		return volume, fmt.Errorf("provide the owned plain-local Compose volume %s", name)
+	}
+	return volume, nil
+}
+
+func captureControlGroup(ctx context.Context, unit string) (string, error) {
+	out, err := exec.CommandContext(ctx, "systemctl", "show", unit, "--property=ControlGroup", "--value").Output()
+	if err != nil {
+		return "", errors.New("read actual systemd resource slice")
+	}
+	path := strings.TrimSpace(string(out))
+	return path, nil
+}
+
+func ReadCapturePlacement(path string) (CapturePlacement, error) {
+	return readPlacementDocument[CapturePlacement](path)
+}

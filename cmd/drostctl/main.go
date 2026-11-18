@@ -24,7 +24,7 @@ func main() {
 		{Name: "deps", Summary: "pinned third-party components: list, fetch to a cache, verify and load offline, status (list|fetch|verify|load|status)", Run: depsCmd},
 		{Name: "release", Summary: "verify a release against your trust policy and load its images (verify|load)", Run: releaseCmd},
 		{Name: "profile", Summary: "draft, validate and explain customer profiles; list adapters (draft|validate|adapters)", Run: profileCmd},
-		{Name: "install", Summary: "customer Compose installation from a reviewed plan (plan|prepare|app-change|cutover|revert-cutover|verify|sizing-report|activate|status|doctor|support-bundle|backup|recover|remove|purge|checkpoints|stop)", Run: installCmd},
+		{Name: "install", Summary: "customer Compose installation from a reviewed plan (plan|prepare|app-change|cutover|revert-cutover|verify|sizing-report|capture-plan|capture-preflight|activate|status|doctor|support-bundle|backup|recover|remove|purge|checkpoints|stop)", Run: installCmd},
 		{Name: "activate", Summary: "review activation of an observing installation", Run: func(args []string, stdout, stderr io.Writer) error {
 			return installCmd(append([]string{"activate"}, args...), stdout, stderr)
 		}},

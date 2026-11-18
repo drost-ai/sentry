@@ -409,6 +409,28 @@ coefficients. Unreviewed protocol, body and sensor workload classes are
 reported explicitly. The sizing report supplies evidence for review
 and installer integration, which remains a later slice.
 
+## Inactive capture placement review
+
+The experimental gateway-only placement tools bind the current reviewed
+observing plan to proposed capture manifests and physical target roles.
+They require the exact local-archive PostgreSQL reference settings and
+an operator-reviewed allocation for each role. The outputs are planning
+evidence. Capture activation remains unavailable.
+
+```sh
+drostctl install capture-plan -profile profile.json -plan observing.json   -required-bytes roles.json -containerd-root /verified/containerd/root   -minimum-device-free 53687091200 -out capture.json
+drostctl install capture-preflight -profile profile.json -plan observing.json   -capture-plan capture.json -out placement.json
+```
+
+Supply the independently reviewed containerd root and pre-provisioned
+plain local Compose volumes. The command checks the qualified local
+engine, effective systemd slice, pinned image identities, intended
+writable paths, mount identities and available bytes per backing device.
+Use `-recheck placement.json` to compare identities and verify current
+headroom before startup. The preflight creates no Docker resources.
+Staged service identity checks and the capture transition require their
+own acceptance.
+
 ## Conditional reference provisioning
 
 The report includes `drost.sentry.reference-provisioning.v1` with the
