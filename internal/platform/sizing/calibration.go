@@ -93,7 +93,21 @@ func (r *representative) classifySensor(kind string) {
 
 func (c *calculator) finish() error {
 	report := &c.report
-	report.Reasons = []string{"disk_wal_archive_calibration_unavailable", "observer_cost_unavailable"}
+	report.Reasons = []string{"disk_wal_archive_calibration_unavailable", "observer_cost_unavailable",
+		"http_body_bytes_measured_at_completion_only"}
+	if !c.hasSensor {
+		report.Reasons = append(report.Reasons, "sensor_not_deployed_full_stack_fit_unassessed")
+	}
+	for _, day := range report.Days {
+		if slices.ContainsFunc(day.Sources, func(row SourceCoverage) bool { return row.HTTPBodyUnresolvedMinutes != 0 }) {
+			report.Reasons = append(report.Reasons, "http_body_coverage_unresolved")
+			break
+		}
+	}
+	growth := c.review.GrowthPercent
+	if growth == nil {
+		report.Reasons = append(report.Reasons, "growth_assumption_missing")
+	}
 	ref := report.Calibration.ReferenceSettings
 	ret := c.review.Retention
 	switch {
@@ -107,7 +121,8 @@ func (c *calculator) finish() error {
 		report.RetentionAssessment = "outside_reviewed_local_horizons"
 		report.Reasons = append(report.Reasons, "retention_horizons_outside_reference")
 	}
-	if len(c.review.RepresentativeDays) < minimumDays || c.review.UnmeasuredPeaks ||
+	unmeasured := c.review.UnmeasuredPeaks
+	if len(c.review.RepresentativeDays) < minimumDays || unmeasured == nil || *unmeasured ||
 		report.CompleteRepresentativeDays != len(c.review.RepresentativeDays) {
 		report.Verdict = "insufficient_coverage"
 		if len(c.review.RepresentativeDays) < minimumDays {
@@ -116,7 +131,9 @@ func (c *calculator) finish() error {
 		if report.CompleteRepresentativeDays != len(c.review.RepresentativeDays) {
 			report.Reasons = append(report.Reasons, "representative_days_lack_complete_known_timing_coverage")
 		}
-		if c.review.UnmeasuredPeaks {
+		if unmeasured == nil {
+			report.Reasons = append(report.Reasons, "unmeasured_peaks_assumption_missing")
+		} else if *unmeasured {
 			report.Reasons = append(report.Reasons, "declared_unmeasured_peaks")
 		}
 		return nil
@@ -124,12 +141,14 @@ func (c *calculator) finish() error {
 
 	e := &c.rep.envelope
 	e.Seconds = c.rep.http.seconds
-	if e.Seconds == 0 || c.rep.sensor.seconds != e.Seconds || c.rep.logs.seconds != e.Seconds {
+	if e.Seconds == 0 || c.hasSensor && (c.rep.sensor.seconds != e.Seconds || c.rep.logs.seconds != e.Seconds) {
 		return errors.New("no aligned representative rate bins")
 	}
 	e.HTTPArrivals = c.rep.http.result()
-	e.SensorEvents = c.rep.sensor.result()
-	e.SensorLogBytes = c.rep.logs.result()
+	if c.hasSensor {
+		sensorEvents, sensorLogBytes := c.rep.sensor.result(), c.rep.logs.result()
+		e.SensorEvents, e.SensorLogBytes = &sensorEvents, &sensorLogBytes
+	}
 	targets, nodes := map[string]bool{}, map[[2]string]bool{}
 	for _, src := range c.plan.Sources {
 		if src.Gateway != nil {
@@ -153,15 +172,20 @@ func (c *calculator) finish() error {
 		report.Verdict = "unsupported_workload"
 		report.Reasons = append(report.Reasons, "workload_classes_lack_reviewed_calibration")
 	}
-	for _, check := range []struct {
+	if growth == nil {
+		return nil
+	}
+	type rateBound struct {
 		metric    string
 		peak      uint64
 		reference uint64
-	}{
-		{"http_arrivals", e.HTTPArrivals.PeakPerSecond, refprofile.HTTPExchangesPerSecond},
-		{"sensor_events", e.SensorEvents.PeakPerSecond, refprofile.SensorRecordsPerSecond},
-	} {
-		projected, err := growthAdjusted(check.peak, c.review.GrowthPercent)
+	}
+	checks := []rateBound{{"http_arrivals", e.HTTPArrivals.PeakPerSecond, refprofile.HTTPExchangesPerSecond}}
+	if c.hasSensor {
+		checks = append(checks, rateBound{"sensor_events", e.SensorEvents.PeakPerSecond, refprofile.SensorRecordsPerSecond})
+	}
+	for _, check := range checks {
+		projected, err := growthAdjusted(check.peak, *growth)
 		if err != nil {
 			return err
 		}

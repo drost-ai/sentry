@@ -123,9 +123,10 @@ func TestPlatformSizingConsumesCurrentEmitterFiles(t *testing.T) {
 		return out
 	}
 	g, s := scope(gatewayDir), scope(sensorDir)
+	a := sizing.Input{ID: "gateway", Directory: gatewayDir, ConfigSHA256: g["config_sha256"], Gateway: &sizing.GatewayScope{Target: g["target"], Route: g["route_id"]}}
 	p, review, state, _ := sizingTestPlan(t, root, sizing.Plan{Format: sizing.PlanFormat, Installation: "synthetic", StartUnix: start, Days: 7,
 		Sources: []sizing.Input{
-			{ID: "gateway", Directory: gatewayDir, ConfigSHA256: g["config_sha256"], Gateway: &sizing.GatewayScope{Target: g["target"], Route: g["route_id"]}},
+			a,
 			{ID: "sensor", Directory: sensorDir, ConfigSHA256: s["config_sha256"], Sensor: &sizing.SensorScope{Cluster: s["cluster"], NodeUID: s["node_uid"],
 				Sources: []sizing.SensorBinding{{Target: "web", Plane: "audit", Source: "sentry-audit"}}}},
 		}})
@@ -134,8 +135,22 @@ func TestPlatformSizingConsumesCurrentEmitterFiles(t *testing.T) {
 	}
 	result := readSizingFixture(t, p, review, state)
 	if result.Observed.HTTPArrivals != 1 || result.Observed.HTTPCompleted != 1 ||
-		result.Observed.SensorEvents != 1 || result.Envelope != nil || result.Verdict != "insufficient_coverage" {
+		result.Observed.SensorTotals == nil || result.Observed.SensorEvents != 1 || result.Envelope != nil || result.Verdict != "insufficient_coverage" {
 		t.Fatalf("real emitter files did not preserve activity in the incomplete window: %+v", result.Observed)
+	}
+
+	gatewayRoot := t.TempDir()
+	p, review, state, _ = sizingTestPlan(t, gatewayRoot, sizing.Plan{
+		Format: sizing.PlanFormat, Installation: "synthetic", StartUnix: start, Days: 7, Sources: []sizing.Input{a},
+	})
+	if got := collectSizingFixture(t, p, state); got.Inserted == 0 {
+		t.Fatalf("single-gateway plan did not collect real emitter data: %+v", got)
+	}
+	gatewayOnly := readSizingFixture(t, p, review, state)
+	if gatewayOnly.Observed.HTTPArrivals != 1 || gatewayOnly.Observed.HTTPCompleted != 1 ||
+		gatewayOnly.SensorDeployment != "not_deployed" || gatewayOnly.Observed.SensorTotals != nil ||
+		gatewayOnly.Envelope != nil || gatewayOnly.Verdict != "insufficient_coverage" {
+		t.Fatalf("single-gateway report failed to preserve actual scope and counts: %+v", gatewayOnly)
 	}
 }
 

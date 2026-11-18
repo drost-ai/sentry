@@ -382,7 +382,14 @@ func TestObservationStreamsCountInTheirCompletionMinute(t *testing.T) {
 		if n, err := io.Copy(io.Discard, req.Body); err != nil || n != size {
 			t.Error("request measurements lost streaming body bytes")
 		}
-		seconds.Store(60)
+		// Keep the request open through a complete minute with no new
+		// arrivals or completions, while sampling the recorder normally.
+		for second := int64(60); second <= 120; second++ {
+			r.mu.Lock()
+			seconds.Store(second)
+			r.advance(now())
+			r.mu.Unlock()
+		}
 		observeProxyResponse(&http.Response{Request: req, StatusCode: http.StatusOK,
 			Header: http.Header{"Content-Type": {"text/event-stream"}}, ContentLength: -1})
 		io.WriteString(w, "event")
@@ -391,7 +398,12 @@ func TestObservationStreamsCountInTheirCompletionMinute(t *testing.T) {
 		t.Fatal(err)
 	}
 	started := savedObservation(t, cfg.Observation.ReportDir, base)
-	completed := savedObservation(t, cfg.Observation.ReportDir, base.Add(time.Minute))
+	inFlight := savedObservation(t, cfg.Observation.ReportDir, base.Add(time.Minute))
+	if inFlight.Partial || inFlight.PeakOpenExchanges != 1 || inFlight.RequestsBySecond != [60]uint64{} ||
+		inFlight.Buckets != [3][3]observationBucket{} {
+		t.Fatalf("complete in-flight minute should expose one open exchange with no starts, completions or byte totals")
+	}
+	completed := savedObservation(t, cfg.Observation.ReportDir, base.Add(2*time.Minute))
 	bucket := completed.Buckets[1][1]
 	if started.RequestsBySecond[59] != 1 || started.Buckets[1][1].Exchanges != 0 ||
 		bucket.Exchanges != 1 || bucket.RequestBytes != size || bucket.ResponseBytes != 5 ||

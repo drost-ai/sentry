@@ -34,9 +34,13 @@ func TestReferenceCalibrationBindsAcceptedReview(t *testing.T) {
 }
 
 func TestSizingReferenceDoesNotInferUnreviewedWorkloadCost(t *testing.T) {
-	c := calculator{review: Review{RepresentativeDays: []string{"1", "2", "3", "4", "5", "6", "7"}},
-		report: Report{Calibration: referenceCalibration(), CompleteRepresentativeDays: 7},
-		rep:    representative{classes: map[string]bool{}}}
+	c := calculator{
+		review: Review{RepresentativeDays: []string{"1", "2", "3", "4", "5", "6", "7"},
+			GrowthPercent: new(uint64(0)), UnmeasuredPeaks: new(false)},
+		report:    Report{Calibration: referenceCalibration(), CompleteRepresentativeDays: 7, SensorDeployment: sensorExpected},
+		rep:       representative{classes: map[string]bool{}},
+		hasSensor: true,
+	}
 	c.rep.http.addMinute([60]uint64{}, &c.math)
 	c.rep.sensor.addMinute([60]uint64{}, &c.math)
 	c.rep.logs.addMinute([60]uint64{}, &c.math)

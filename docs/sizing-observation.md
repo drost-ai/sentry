@@ -171,7 +171,9 @@ open exchanges and peak HTTP connections before hijack, incomplete
 request measurements, failed responses, streaming indications, and
 exchanges with more than 1 MiB in either semantic body. This size is a
 reporting boundary. Upgraded connections contribute an exchange, and
-their subsequent wire bytes require separate calibration.
+their subsequent wire bytes require separate calibration. An open
+exchange can carry bytes before it completes. Those bytes appear in
+the completion minute, which can fall outside the observation window.
 
 Startup and shutdown minutes have partial coverage. A clean same-minute
 restart merges its partial aggregates and increments the session count.
@@ -280,12 +282,18 @@ under operator control.
 
 The `drost.sentry.sizing-collection-plan.v1` document names the
 installation, `start_unix` at midnight UTC, `days` from 7 through 14,
-and up to 32 `sources`. Give each input a unique `id`, its local
+and 1–32 `sources`, including at least one gateway. Give each input a
+unique `id`, its local
 `directory`, and the observer's `config_sha256` from `scope.json`. A
 `gateway` binding names `target` and `route_id`. A `sensor` binding
 names `cluster`, `node_uid` for a node agent, and its expected `sources`
-as `target`, `plane`, and `source` rows. Include every gateway and sensor
-scope required for the coverage claim. Use each logical binding once.
+as `target`, `plane`, and `source` rows. Include every deployed gateway
+and every expected sensor scope. A gateway-only deployment can list
+just its gateways. The report records `sensor_deployment: not_deployed`
+for this plan and omits observed sensor totals. Representative sensor
+rates are null. A listed sensor with no reports remains `expected` and its
+minutes count as missing. Observed quiet sensor minutes count as covered
+and supply observed zero totals. Use each logical binding once.
 The plan identity binds the observation window and source scopes.
 Input directories can move between collections while those scopes
 stay the same.
@@ -303,9 +311,12 @@ The `drost.sentry.sizing-review.v1` document lists the selected
 and `retention` with `raw_seconds`, `derived_seconds`, `archive_seconds`,
 and `incident_protection_seconds`. Use `null` for an unknown retention
 input. Select days that represent the workload, including its peaks.
-The report emits a representative envelope only when at least seven
-selected days have complete coverage and known timing, and the review
-declares no unmeasured peak. It reports quiet, missing, unavailable,
+Set `unmeasured_peaks` explicitly to `false` to attest that no peak is
+unmeasured. Omission or `null` leaves the attestation unknown. The report
+emits a representative envelope only when at least seven selected days
+have complete coverage and known timing and the attestation supports that
+claim. An explicit `growth_percent` enables projected rate checks. Zero
+declares no growth. Omission or `null` leaves observed rates descriptive. It reports quiet, missing, unavailable,
 provider-uncertain, legacy, partial, and conflicting coverage separately.
 The observed-window totals remain visible for incomplete windows.
 
@@ -313,12 +324,21 @@ The report sums corresponding UTC seconds across gateway streams and
 across sensor streams. HTTP arrivals use the gateway's request-start
 clock. Body histograms use completion minutes. Sensor rates and log-byte
 sums use the sensor's counted-batch clock. Reported concurrency is an
-upper bound from per-minute source maxima. The reference screen uses
+upper bound from per-minute source maxima and remains available in
+observed-window totals when coverage is incomplete. A minute with an open exchange
+and no starts or completions is reported as in-flight activity. An idle
+keep-alive connection can still count as quiet. The report flags minutes
+where starts, completions, concurrency or exchange outcomes show unresolved
+HTTP body coverage. The histograms describe bytes measured at completion.
+They cannot establish byte rates or account for exchanges that stay open
+past the window, and aggregate counts can hide boundary crossings.
+The reference screen uses
 the G-11 acceptance for `capacity-4c8g-r1` and compares growth-adjusted
 observed second peaks against its reviewed sustained rates. It binds
 the profile, candidate, review digest and retention assumptions. An
 excess fails that conservative screen. Rate results within the reference
-limits still need deployment and workload-cost review. Disk, WAL and
+limits still need deployment and workload-cost review. A gateway-only
+report screens HTTP rates and leaves full-stack fit unassessed. Disk, WAL and
 archive sizing and observer cost stay unknown where the evidence lacks
 coefficients. Unreviewed protocol, body and sensor workload classes are
 reported explicitly. The sizing report supplies evidence for review

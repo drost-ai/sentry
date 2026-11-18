@@ -64,8 +64,8 @@ type SensorBinding struct {
 type Review struct {
 	Format             string    `json:"format"`
 	RepresentativeDays []string  `json:"representative_days"`
-	GrowthPercent      uint64    `json:"growth_percent"`
-	UnmeasuredPeaks    bool      `json:"unmeasured_peaks"`
+	GrowthPercent      *uint64   `json:"growth_percent"`
+	UnmeasuredPeaks    *bool     `json:"unmeasured_peaks"`
 	Retention          Retention `json:"retention"`
 }
 
@@ -102,7 +102,7 @@ func LoadReview(path string, p Plan) (Review, error) {
 	if err != nil {
 		return r, fmt.Errorf("read sizing review: %w", err)
 	}
-	if r.Format != ReviewFormat || r.GrowthPercent > 1000 || len(r.RepresentativeDays) > p.Days {
+	if r.Format != ReviewFormat || (r.GrowthPercent != nil && *r.GrowthPercent > 1000) || len(r.RepresentativeDays) > p.Days {
 		return r, errors.New("invalid sizing review format, growth or day count")
 	}
 	seen := make(map[string]bool, len(r.RepresentativeDays))
@@ -146,8 +146,8 @@ func (p Plan) identity() string {
 func (p Plan) validate() error {
 	if p.Format != PlanFormat || !contract.ValidName(p.Installation) ||
 		p.StartUnix < 0 || p.StartUnix%daySeconds != 0 || p.StartUnix > 253400000000 ||
-		p.Days < minimumDays || p.Days > maximumDays || len(p.Sources) < 2 || len(p.Sources) > maxInputs {
-		return errors.New("invalid collection plan: UTC window of 7–14 days, installation and 2–32 inputs required")
+		p.Days < minimumDays || p.Days > maximumDays || len(p.Sources) == 0 || len(p.Sources) > maxInputs {
+		return errors.New("invalid collection plan: UTC window of 7–14 days, installation and 1–32 inputs required")
 	}
 	ids, gateways, sensors := map[string]bool{}, map[GatewayScope]bool{}, map[[4]string]bool{}
 	for _, src := range p.Sources {
@@ -181,8 +181,8 @@ func (p Plan) validate() error {
 			return errors.New("sensor binding exceeds its target bound")
 		}
 	}
-	if len(gateways) == 0 || len(sensors) == 0 {
-		return errors.New("collection requires both gateway and sensor inputs")
+	if len(gateways) == 0 {
+		return errors.New("collection requires at least one gateway input")
 	}
 	return nil
 }

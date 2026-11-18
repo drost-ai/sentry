@@ -11,6 +11,11 @@ import (
 	"go.etcd.io/bbolt"
 )
 
+const (
+	sensorNotDeployed = "not_deployed"
+	sensorExpected    = "expected"
+)
+
 type Report struct {
 	Format                      string          `json:"format"`
 	Installation                string          `json:"installation"`
@@ -20,6 +25,7 @@ type Report struct {
 	EndUnix                     int64           `json:"end_unix"`
 	Review                      Review          `json:"review"`
 	Calibration                 Calibration     `json:"calibration"`
+	SensorDeployment            string          `json:"sensor_deployment"`
 	TimeBasis                   TimeBasis       `json:"time_basis"`
 	Days                        []DayCoverage   `json:"days"`
 	CompleteRepresentativeDays  int             `json:"complete_representative_days"`
@@ -38,7 +44,7 @@ type TimeBasis struct {
 	Alignment    string `json:"alignment"`
 	HTTPArrivals string `json:"http_arrivals"`
 	HTTPBodies   string `json:"http_bodies"`
-	Sensor       string `json:"sensor"`
+	Sensor       string `json:"sensor,omitempty"`
 }
 
 type DayCoverage struct {
@@ -49,38 +55,46 @@ type DayCoverage struct {
 }
 
 type SourceCoverage struct {
-	InputID                  string `json:"input_id"`
-	Target                   string `json:"target"`
-	Route                    string `json:"route_id,omitempty"`
-	Plane                    string `json:"plane,omitempty"`
-	Source                   string `json:"source"`
-	ExpectedMinutes          int    `json:"expected_minutes"`
-	CompleteMinutes          int    `json:"complete_minutes"`
-	QuietMinutes             int    `json:"quiet_minutes"`
-	MissingMinutes           int    `json:"missing_minutes"`
-	UnavailableMinutes       int    `json:"unavailable_minutes"`
-	ProviderUncertainMinutes int    `json:"provider_uncertain_minutes"`
-	LegacyMinutes            int    `json:"legacy_minutes"`
-	PartialMinutes           int    `json:"partial_minutes"`
-	IndeterminateMinutes     int    `json:"indeterminate_minutes"`
-	ConflictMinutes          int    `json:"conflict_minutes"`
+	InputID                   string `json:"input_id"`
+	Target                    string `json:"target"`
+	Route                     string `json:"route_id,omitempty"`
+	Plane                     string `json:"plane,omitempty"`
+	Source                    string `json:"source"`
+	ExpectedMinutes           int    `json:"expected_minutes"`
+	CompleteMinutes           int    `json:"complete_minutes"`
+	QuietMinutes              int    `json:"quiet_minutes"`
+	InFlightOnlyMinutes       int    `json:"in_flight_only_minutes"`
+	HTTPBodyUnresolvedMinutes int    `json:"http_body_unresolved_minutes"`
+	MissingMinutes            int    `json:"missing_minutes"`
+	UnavailableMinutes        int    `json:"unavailable_minutes"`
+	ProviderUncertainMinutes  int    `json:"provider_uncertain_minutes"`
+	LegacyMinutes             int    `json:"legacy_minutes"`
+	PartialMinutes            int    `json:"partial_minutes"`
+	IndeterminateMinutes      int    `json:"indeterminate_minutes"`
+	ConflictMinutes           int    `json:"conflict_minutes"`
 }
 
 type Totals struct {
-	HTTPArrivals      uint64            `json:"http_arrivals"`
-	HTTPCompleted     uint64            `json:"http_completed"`
-	HTTPRequestBytes  uint64            `json:"http_request_bytes"`
-	HTTPResponseBytes uint64            `json:"http_response_bytes"`
-	SensorEvents      uint64            `json:"sensor_events"`
-	SensorLogBytes    uint64            `json:"sensor_log_bytes"`
-	SensorKinds       map[string]uint64 `json:"sensor_kinds"`
+	HTTPArrivals              uint64 `json:"http_arrivals"`
+	HTTPCompleted             uint64 `json:"http_completed"`
+	HTTPRequestBytes          uint64 `json:"http_request_bytes"`
+	HTTPResponseBytes         uint64 `json:"http_response_bytes"`
+	OpenExchangesUpperBound   uint64 `json:"open_exchanges_upper_bound"`
+	OpenConnectionsUpperBound uint64 `json:"open_http_connections_upper_bound"`
+	*SensorTotals
+}
+
+type SensorTotals struct {
+	SensorEvents   uint64            `json:"sensor_events"`
+	SensorLogBytes uint64            `json:"sensor_log_bytes"`
+	SensorKinds    map[string]uint64 `json:"sensor_kinds"`
 }
 
 type Envelope struct {
 	Seconds                   int        `json:"seconds"`
 	HTTPArrivals              Rate       `json:"http_arrivals"`
-	SensorEvents              Rate       `json:"sensor_events"`
-	SensorLogBytes            Rate       `json:"sensor_log_bytes"`
+	SensorEvents              *Rate      `json:"sensor_events"`
+	SensorLogBytes            *Rate      `json:"sensor_log_bytes"`
 	HTTPCompleted             uint64     `json:"http_completed"`
 	RequestBodyHistogram      [64]uint64 `json:"request_body_histogram"`
 	ResponseBodyHistogram     [64]uint64 `json:"response_body_histogram"`
@@ -119,11 +133,13 @@ type representative struct {
 }
 
 type calculator struct {
-	plan   Plan
-	review Review
-	math   arithmetic
-	report Report
-	rep    representative
+	plan         Plan
+	review       Review
+	math         arithmetic
+	report       Report
+	rep          representative
+	sensorTotals SensorTotals
+	hasSensor    bool
 }
 
 func BuildReport(ctx context.Context, dir string, p Plan, review Review, now time.Time) (Report, error) {
@@ -136,8 +152,14 @@ func BuildReport(ctx context.Context, dir string, p Plan, review Review, now tim
 		report: Report{Format: ReportFormat, Installation: p.Installation, PlanSHA256: p.identity(), ReviewSHA256: jsonDigest(review),
 			StartUnix: p.StartUnix, EndUnix: p.end(), Review: review, Calibration: referenceCalibration(),
 			TimeBasis: TimeBasis{Alignment: "minute_start_unix + zero-based UTC second",
-				HTTPArrivals: "request_start_utc", HTTPBodies: "exchange_completion_minute_utc", Sensor: sensorTimeBasis},
-			Observed: Totals{SensorKinds: map[string]uint64{}}, Storage: StorageEstimate{Reason: "reviewed_reference_has_no_disk_wal_or_archive_sizing_coefficients"}}}
+				HTTPArrivals: "request_start_utc", HTTPBodies: "exchange_completion_minute_utc"},
+			SensorDeployment: sensorNotDeployed, Storage: StorageEstimate{Reason: "reviewed_reference_has_no_disk_wal_or_archive_sizing_coefficients"}}}
+	c.hasSensor = slices.ContainsFunc(p.Sources, func(src Input) bool { return src.Sensor != nil })
+	if c.hasSensor {
+		c.report.SensorDeployment = sensorExpected
+		c.report.TimeBasis.Sensor = sensorTimeBasis
+		c.sensorTotals.SensorKinds = map[string]uint64{}
+	}
 	if err := store.db.View(func(tx *bbolt.Tx) error {
 		for start := p.StartUnix; start < p.end(); start += daySeconds {
 			if err := c.day(ctx, tx, start, now); err != nil {
@@ -219,10 +241,15 @@ func (c *calculator) day(ctx context.Context, tx *bbolt.Tx, start int64, now tim
 				c.sensor(item.Sensor, item.Conflict, rows, &traffic, day.Representative)
 			}
 		}
+		observed := &c.report.Observed
+		observed.OpenExchangesUpperBound = max(observed.OpenExchangesUpperBound, traffic.exchanges)
+		observed.OpenConnectionsUpperBound = max(observed.OpenConnectionsUpperBound, traffic.connections)
 		if day.Representative {
 			c.rep.http.addMinute(traffic.http, &c.math)
-			c.rep.sensor.addMinute(traffic.sensor, &c.math)
-			c.rep.logs.addMinute(traffic.logBytes, &c.math)
+			if c.hasSensor {
+				c.rep.sensor.addMinute(traffic.sensor, &c.math)
+				c.rep.logs.addMinute(traffic.logBytes, &c.math)
+			}
 			e := &c.rep.envelope
 			e.OpenExchangesUpperBound = max(e.OpenExchangesUpperBound, traffic.exchanges)
 			e.OpenConnectionsUpperBound = max(e.OpenConnectionsUpperBound, traffic.connections)
@@ -275,18 +302,20 @@ func (r *SourceCoverage) observe(c coverage) {
 }
 
 func (c *calculator) gateway(g *gatewayMinute, conflict bool, row *SourceCoverage, t *minuteTraffic, representative bool) {
-	quiet := true
+	var started, completed uint64
 	for second, n := range g.RequestsBySecond {
-		c.math.add(&c.report.Observed.HTTPArrivals, n)
+		c.math.add(&started, n)
 		c.math.add(&t.http[second], n)
-		quiet = quiet && n == 0
 	}
+	c.math.add(&c.report.Observed.HTTPArrivals, started)
 	c.math.add(&t.exchanges, g.PeakOpenExchanges)
 	c.math.add(&t.connections, g.PeakOpenHTTPConnections)
+	bodyUnresolved := false
 	for protocol, methods := range g.Buckets {
 		for method, b := range methods {
-			quiet = quiet && b.Exchanges == 0
-			c.math.add(&c.report.Observed.HTTPCompleted, b.Exchanges)
+			c.math.add(&completed, b.Exchanges)
+			bodyUnresolved = bodyUnresolved || b.IncompleteRequests != 0 || b.FailedResponses != 0 ||
+				b.Streaming != 0 || protocol == 2 && b.Exchanges != 0
 			c.math.add(&c.report.Observed.HTTPRequestBytes, b.RequestBytes)
 			c.math.add(&c.report.Observed.HTTPResponseBytes, b.ResponseBytes)
 			if !representative {
@@ -301,20 +330,28 @@ func (c *calculator) gateway(g *gatewayMinute, conflict bool, row *SourceCoverag
 			c.rep.classifyHTTP(protocol, method, b)
 		}
 	}
+	c.math.add(&c.report.Observed.HTTPCompleted, completed)
+	noStartsOrCompletions := started == 0 && completed == 0
+	if noStartsOrCompletions && g.PeakOpenExchanges != 0 {
+		row.InFlightOnlyMinutes++
+	}
+	if bodyUnresolved || started != completed || g.PeakOpenExchanges > started {
+		row.HTTPBodyUnresolvedMinutes++
+	}
 	row.observe(coverage{legacy: g.Format == gatewayV1, partial: g.partial() || g.HeartbeatGapNS != 0 || g.ClockRegressions != 0,
-		conflict: conflict, quiet: quiet})
+		conflict: conflict, quiet: noStartsOrCompletions && g.PeakOpenExchanges == 0})
 }
 
 func (c *calculator) sensor(s *sensorMinute, conflict bool, rows []SourceCoverage, t *minuteTraffic, representative bool) {
 	for i, source := range s.Sources {
 		quiet := true
 		for _, count := range source.Counts {
-			quiet = quiet && count.Events == 0
-			c.math.add(&c.report.Observed.SensorEvents, count.Events)
-			c.math.add(&c.report.Observed.SensorLogBytes, count.LogBytes)
-			kindTotal := c.report.Observed.SensorKinds[count.Kind]
+			quiet = quiet && count.Events == 0 && count.LogBytes == 0
+			c.math.add(&c.sensorTotals.SensorEvents, count.Events)
+			c.math.add(&c.sensorTotals.SensorLogBytes, count.LogBytes)
+			kindTotal := c.sensorTotals.SensorKinds[count.Kind]
 			c.math.add(&kindTotal, count.Events)
-			c.report.Observed.SensorKinds[count.Kind] = kindTotal
+			c.sensorTotals.SensorKinds[count.Kind] = kindTotal
 			for second, n := range count.EventsBySecond {
 				c.math.add(&t.sensor[second], n)
 				c.math.add(&t.logBytes[second], count.LogBytesBySecond[second])
@@ -322,6 +359,9 @@ func (c *calculator) sensor(s *sensorMinute, conflict bool, rows []SourceCoverag
 			if representative && count.Events != 0 {
 				c.rep.classifySensor(count.Kind)
 			}
+		}
+		if source.Coverage == "observed" || !quiet {
+			c.report.Observed.SensorTotals = &c.sensorTotals
 		}
 		rows[i].observe(coverage{missing: source.Coverage == "missing", unavailable: source.Coverage == "unavailable",
 			provider: source.Source == "sentry-cloudwatch", legacy: s.unknownTiming(),
