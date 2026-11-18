@@ -62,11 +62,12 @@ type SensorBinding struct {
 }
 
 type Review struct {
-	Format             string    `json:"format"`
-	RepresentativeDays []string  `json:"representative_days"`
-	GrowthPercent      *uint64   `json:"growth_percent"`
-	UnmeasuredPeaks    *bool     `json:"unmeasured_peaks"`
-	Retention          Retention `json:"retention"`
+	Format             string              `json:"format"`
+	RepresentativeDays []string            `json:"representative_days"`
+	GrowthPercent      *uint64             `json:"growth_percent"`
+	UnmeasuredPeaks    *bool               `json:"unmeasured_peaks"`
+	Retention          Retention           `json:"retention"`
+	Provisioning       *ProvisioningReview `json:"reference_provisioning,omitempty"`
 }
 
 type Retention struct {
@@ -114,7 +115,7 @@ func LoadReview(path string, p Plan) (Review, error) {
 		seen[day] = true
 	}
 	slices.Sort(r.RepresentativeDays)
-	return r, nil
+	return r, r.Provisioning.validate()
 }
 
 func loadDocument[T any](path string) (T, error) {

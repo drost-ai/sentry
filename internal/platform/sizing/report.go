@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"go.etcd.io/bbolt"
+
+	"github.com/drost-ai/sentry/internal/contract"
 )
 
 const (
@@ -17,27 +19,28 @@ const (
 )
 
 type Report struct {
-	Format                      string          `json:"format"`
-	Installation                string          `json:"installation"`
-	PlanSHA256                  string          `json:"plan_sha256"`
-	ReviewSHA256                string          `json:"review_sha256"`
-	StartUnix                   int64           `json:"start_unix"`
-	EndUnix                     int64           `json:"end_unix"`
-	Review                      Review          `json:"review"`
-	Calibration                 Calibration     `json:"calibration"`
-	SensorDeployment            string          `json:"sensor_deployment"`
-	TimeBasis                   TimeBasis       `json:"time_basis"`
-	Days                        []DayCoverage   `json:"days"`
-	CompleteRepresentativeDays  int             `json:"complete_representative_days"`
-	Observed                    Totals          `json:"observed_window_totals"`
-	Envelope                    *Envelope       `json:"representative_envelope"`
-	ReferenceRates              []RateCheck     `json:"reference_rate_checks,omitempty"`
-	RetentionAssessment         string          `json:"retention_assessment"`
-	Storage                     StorageEstimate `json:"storage"`
-	ObserverCost                *uint64         `json:"observer_cost_ns_per_exchange"`
-	UncalibratedWorkloadClasses []string        `json:"uncalibrated_workload_classes,omitempty"`
-	Verdict                     string          `json:"verdict"`
-	Reasons                     []string        `json:"reasons"`
+	Format                      string                `json:"format"`
+	Installation                string                `json:"installation"`
+	PlanSHA256                  string                `json:"plan_sha256"`
+	ReviewSHA256                string                `json:"review_sha256"`
+	StartUnix                   int64                 `json:"start_unix"`
+	EndUnix                     int64                 `json:"end_unix"`
+	Review                      Review                `json:"review"`
+	Calibration                 Calibration           `json:"calibration"`
+	SensorDeployment            string                `json:"sensor_deployment"`
+	TimeBasis                   TimeBasis             `json:"time_basis"`
+	Days                        []DayCoverage         `json:"days"`
+	CompleteRepresentativeDays  int                   `json:"complete_representative_days"`
+	Observed                    Totals                `json:"observed_window_totals"`
+	Envelope                    *Envelope             `json:"representative_envelope"`
+	ReferenceRates              []RateCheck           `json:"reference_rate_checks,omitempty"`
+	RetentionAssessment         string                `json:"retention_assessment"`
+	Storage                     StorageEstimate       `json:"storage"`
+	ReferenceProvisioning       ReferenceProvisioning `json:"reference_provisioning"`
+	ObserverCost                *uint64               `json:"observer_cost_ns_per_exchange"`
+	UncalibratedWorkloadClasses []string              `json:"uncalibrated_workload_classes,omitempty"`
+	Verdict                     string                `json:"verdict"`
+	Reasons                     []string              `json:"reasons"`
 }
 
 type TimeBasis struct {
@@ -91,18 +94,19 @@ type SensorTotals struct {
 }
 
 type Envelope struct {
-	Seconds                   int        `json:"seconds"`
-	HTTPArrivals              Rate       `json:"http_arrivals"`
-	SensorEvents              *Rate      `json:"sensor_events"`
-	SensorLogBytes            *Rate      `json:"sensor_log_bytes"`
-	HTTPCompleted             uint64     `json:"http_completed"`
-	RequestBodyHistogram      [64]uint64 `json:"request_body_histogram"`
-	ResponseBodyHistogram     [64]uint64 `json:"response_body_histogram"`
-	OpenExchangesUpperBound   uint64     `json:"open_exchanges_upper_bound"`
-	OpenConnectionsUpperBound uint64     `json:"open_http_connections_upper_bound"`
-	Targets                   int        `json:"targets"`
-	Nodes                     int        `json:"sensor_nodes"`
-	SensorSourceBindings      int        `json:"sensor_source_bindings"`
+	Seconds                   int               `json:"seconds"`
+	HTTPArrivals              Rate              `json:"http_arrivals"`
+	SensorEvents              *Rate             `json:"sensor_events"`
+	SensorLogBytes            *Rate             `json:"sensor_log_bytes"`
+	HTTPCompleted             uint64            `json:"http_completed"`
+	RequestBodyHistogram      [64]uint64        `json:"request_body_histogram"`
+	ResponseBodyHistogram     [64]uint64        `json:"response_body_histogram"`
+	OpenExchangesUpperBound   uint64            `json:"open_exchanges_upper_bound"`
+	OpenConnectionsUpperBound uint64            `json:"open_http_connections_upper_bound"`
+	Targets                   int               `json:"targets"`
+	Nodes                     int               `json:"sensor_nodes"`
+	SensorSourceBindings      int               `json:"sensor_source_bindings"`
+	SensorKinds               map[string]uint64 `json:"sensor_kinds,omitempty"`
 }
 
 type Rate struct {
@@ -142,7 +146,7 @@ type calculator struct {
 	hasSensor    bool
 }
 
-func BuildReport(ctx context.Context, dir string, p Plan, review Review, now time.Time) (Report, error) {
+func BuildReport(ctx context.Context, dir string, p Plan, review Review, now time.Time, inventory *contract.StorageInventory) (Report, error) {
 	store, err := openStore(dir, p, true)
 	if err != nil {
 		return Report{}, err
@@ -153,12 +157,13 @@ func BuildReport(ctx context.Context, dir string, p Plan, review Review, now tim
 			StartUnix: p.StartUnix, EndUnix: p.end(), Review: review, Calibration: referenceCalibration(),
 			TimeBasis: TimeBasis{Alignment: "minute_start_unix + zero-based UTC second",
 				HTTPArrivals: "request_start_utc", HTTPBodies: "exchange_completion_minute_utc"},
-			SensorDeployment: sensorNotDeployed, Storage: StorageEstimate{Reason: "reviewed_reference_has_no_disk_wal_or_archive_sizing_coefficients"}}}
+			SensorDeployment: sensorNotDeployed, Storage: StorageEstimate{Reason: "deployment_estimates_unavailable_see_conditional_reference_provisioning"}}}
 	c.hasSensor = slices.ContainsFunc(p.Sources, func(src Input) bool { return src.Sensor != nil })
 	if c.hasSensor {
 		c.report.SensorDeployment = sensorExpected
 		c.report.TimeBasis.Sensor = sensorTimeBasis
 		c.sensorTotals.SensorKinds = map[string]uint64{}
+		c.rep.envelope.SensorKinds = map[string]uint64{}
 	}
 	if err := store.db.View(func(tx *bbolt.Tx) error {
 		for start := p.StartUnix; start < p.end(); start += daySeconds {
@@ -176,6 +181,7 @@ func BuildReport(ctx context.Context, dir string, p Plan, review Review, now tim
 	if err := c.finish(); err != nil {
 		return Report{}, err
 	}
+	c.report.ReferenceProvisioning = planReferenceProvisioning(&c.report, inventory)
 	return c.report, nil
 }
 
@@ -358,6 +364,9 @@ func (c *calculator) sensor(s *sensorMinute, conflict bool, rows []SourceCoverag
 			}
 			if representative && count.Events != 0 {
 				c.rep.classifySensor(count.Kind)
+				total := c.rep.envelope.SensorKinds[count.Kind]
+				c.math.add(&total, count.Events)
+				c.rep.envelope.SensorKinds[count.Kind] = total
 			}
 		}
 		if source.Coverage == "observed" || !quiet {

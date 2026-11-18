@@ -344,6 +344,52 @@ coefficients. Unreviewed protocol, body and sensor workload classes are
 reported explicitly. The sizing report supplies evidence for review
 and installer integration, which remains a later slice.
 
+## Conditional reference provisioning
+
+The report includes `drost.sentry.reference-provisioning.v1` with the
+accepted calibration manifest digest, measured reference inputs, a 25%
+engineering allowance, and rounding to 4 GiB for PostgreSQL reserves and
+1 MiB/s for modeled archive rates. Its figures describe the reference
+planning scenario for `capacity-4c8g-r1`, with ordinary 4 KiB HTTP in
+each direction at 100 exchanges/s, 765 base sensor records/s in the
+reference mix, local archive, and one-hour raw, derived and protection
+retention. The scenario uses fixed amounts. It supplies no coefficients
+for other mixes, hardware tiers or retention periods.
+
+To assess that scenario, add a `reference_provisioning` object to the
+sizing review. Set `profile` to `capacity-4c8g-r1`, `archive_adapter` to
+`local`, and `reference_mix_sha256` to the digest of the reviewer’s
+evidence establishing that the workload matches the modeled mix.
+The report also requires complete representative coverage, explicit zero
+growth, and reference-rate and class consistency in the aggregates.
+Those aggregates cannot establish compression or exact encoded record
+sizes. Use `wal_unpinned_single_primary: true` to attest the single-primary
+WAL assumption. Uncertain or pinned WAL leaves its reserve unknown.
+
+The fitted PostgreSQL data reserve is 52 GiB. The independent 36 GiB WAL
+scenario models one extra 900-second interval of generated WAL. Generated
+bytes, stopped crash occupancy, and unknown peak occupied bytes appear
+as separate measurements. The archive scenario uses 5 MiB/s to model
+retained allocation and 8 MiB/s to screen short allocation rates.
+Sustainable archive service throughput remains unknown.
+
+At `retention.archive_seconds: 86400`, use `archive_expiry: assumed` and
+`archive_holds: assumed_within_horizon` for a conditional 421.875 GiB
+example. For a role reserve, attest `archive_expiry: operator_reported_enforced`
+and `archive_holds: operator_reported_within_horizon` and include the
+`archive_policy_sha256` for that evidence. The calibration itself does
+not establish expiry or bound held objects. Unknown, disabled, or
+contradictory expiry and holds can leave archive space unknown.
+
+Pass `-storage-inventory storage.json` to map the named reserve roles onto
+the installation's measured devices. A shared device incurs each modeled
+role once. A split device incurs its own roles. The comparison uses an
+incremental allocation of all listed reserves against the supplied free
+space snapshot. Existing product usage, staging, backup, and other
+unmodeled roles still require assessment. Archive examples based on
+assumptions stay outside the mapped role reserves. The report provides a
+planning scenario and leaves full-stack fit and activation unassessed.
+
 ## Storage inventory
 
 On the Linux host of a prepared customer installation, run:

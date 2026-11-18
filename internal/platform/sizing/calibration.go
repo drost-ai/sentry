@@ -93,7 +93,7 @@ func (r *representative) classifySensor(kind string) {
 
 func (c *calculator) finish() error {
 	report := &c.report
-	report.Reasons = []string{"disk_wal_archive_calibration_unavailable", "observer_cost_unavailable",
+	report.Reasons = []string{"deployment_storage_cost_unresolved", "observer_cost_unavailable",
 		"http_body_bytes_measured_at_completion_only"}
 	if !c.hasSensor {
 		report.Reasons = append(report.Reasons, "sensor_not_deployed_full_stack_fit_unassessed")

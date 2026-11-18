@@ -159,9 +159,10 @@ func collectSizingFixture(t *testing.T, plan, state string) sizing.Collection {
 	return result
 }
 
-func readSizingFixture(t *testing.T, plan, review, state string) sizing.Report {
+func readSizingFixture(t *testing.T, plan, review, state string, extra ...string) sizing.Report {
 	t.Helper()
-	data, err := sizingCommand(t, "sizing-report", "-plan", plan, "-review", review, "-state-dir", state)
+	args := []string{"-plan", plan, "-review", review, "-state-dir", state}
+	data, err := sizingCommand(t, "sizing-report", append(args, extra...)...)
 	if err != nil {
 		t.Fatal(err)
 	}

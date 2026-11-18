@@ -62,6 +62,7 @@ func sizingReport(args []string, stdout, stderr io.Writer) error {
 	flags.SetOutput(stderr)
 	planPath := flags.String("plan", "", "collection plan JSON")
 	reviewPath := flags.String("review", "", "representative days and sizing assumptions JSON")
+	inventoryPath := flags.String("storage-inventory", "", "storage inventory JSON for the reference device calculation")
 	dir := flags.String("state-dir", "", "private aggregate store directory")
 	if err := flags.Parse(args); err != nil {
 		return fmt.Errorf("%w: %v", cli.ErrUsage, err)
@@ -79,7 +80,11 @@ func sizingReport(args []string, stdout, stderr io.Writer) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	result, err := sizing.BuildReport(ctx, *dir, p, r, time.Now())
+	inventory, err := sizing.LoadStorageInventory(*inventoryPath, p)
+	if err != nil {
+		return err
+	}
+	result, err := sizing.BuildReport(ctx, *dir, p, r, time.Now(), inventory)
 	if err != nil {
 		return err
 	}
