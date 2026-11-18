@@ -250,11 +250,15 @@ func certNames(path string) ([]string, error) {
 // customerProcesses are the commands prepare runs.
 func (p *Profile) customerProcesses() []PlannedProcess {
 	l := p.Layout()
+	platformListen := []string{p.Platform.Listen}
+	if p.observing() {
+		platformListen = nil
+	}
 	return []PlannedProcess{
 		{Name: "edge", Binary: "docker", Args: []string{"compose", "--project-name", p.edgeComposeProject(), "-f", edgeComposeFile(l, false), "--env-file", os.DevNull, "up", "-d"},
 			Listen: []string{p.Customer.FrontDoor.StagingListen, p.Customer.FrontDoor.ControlListen}},
 		{Name: "runtime", Binary: "docker", Args: []string{"compose", "--project-name", p.composeProject(), "-f", composeFile(p), "--env-file", os.DevNull, "up", "-d"},
-			Listen: []string{p.Platform.Listen}},
+			Listen: platformListen},
 	}
 }
 

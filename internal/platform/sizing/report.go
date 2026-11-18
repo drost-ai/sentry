@@ -19,6 +19,7 @@ const (
 )
 
 type Report struct {
+	GeneratedAt                 time.Time             `json:"generated_at"`
 	Format                      string                `json:"format"`
 	Installation                string                `json:"installation"`
 	PlanSHA256                  string                `json:"plan_sha256"`
@@ -153,7 +154,7 @@ func BuildReport(ctx context.Context, dir string, p Plan, review Review, now tim
 	}
 	defer store.db.Close()
 	c := calculator{plan: p, review: review, rep: representative{classes: map[string]bool{}},
-		report: Report{Format: ReportFormat, Installation: p.Installation, PlanSHA256: p.identity(), ReviewSHA256: jsonDigest(review),
+		report: Report{GeneratedAt: now.UTC(), Format: ReportFormat, Installation: p.Installation, PlanSHA256: p.identity(), ReviewSHA256: jsonDigest(review),
 			StartUnix: p.StartUnix, EndUnix: p.end(), Review: review, Calibration: referenceCalibration(),
 			TimeBasis: TimeBasis{Alignment: "minute_start_unix + zero-based UTC second",
 				HTTPArrivals: "request_start_utc", HTTPBodies: "exchange_completion_minute_utc"},

@@ -16,6 +16,7 @@ import (
 
 	"github.com/drost-ai/sentry/internal/cli"
 	"github.com/drost-ai/sentry/internal/gateway"
+	"github.com/drost-ai/sentry/internal/observeprivacy"
 )
 
 func main() {
@@ -25,7 +26,7 @@ func main() {
 	})
 }
 
-func serve(args []string, _, _ io.Writer) error {
+func serve(args []string, _, stderr io.Writer) error {
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
 	path := flags.String("config", "", "gateway configuration file")
 	if err := flags.Parse(args); err != nil {
@@ -36,6 +37,10 @@ func serve(args []string, _, _ io.Writer) error {
 		return err
 	}
 	if cfg.Activation == gateway.ActivationObserving {
+		if err := observeprivacy.DisableCoreDump(); err != nil {
+			return err
+		}
+		fmt.Fprintln(stderr, "observing: core dumps disabled")
 		// The standard upstream transport can log unsolicited response
 		// bytes to the process-wide logger while a pooled socket is idle.
 		// The gateway owns this process; its structured startup and report

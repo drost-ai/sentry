@@ -229,6 +229,33 @@ func renderCustomerRuntime(p *Profile) ([]byte, error) {
 	gateway.Networks = map[string]map[string]any{"runtime": {"aliases": []string{aliasGateway}}, "edge": {"aliases": []string{aliasGateway}}, "app": {}}
 	gateway.DependsOn = []string{"platform"}
 
+	networks := map[string]any{
+		// Created by prepare (step edge-network) and external, like the
+		// edge network, so no Compose version recreates it.
+		"runtime": composeNetworkDef{Name: p.runtimeNetworkName(), External: true},
+		"edge":    composeNetworkDef{Name: p.edgeNetworkName(), External: true},
+		"app":     composeNetworkDef{Name: cp.Application.Network, External: true},
+	}
+	if p.observing() {
+		gateway.DependsOn = nil
+		gateway.Volumes = []string{
+			mountSpec(filepath.Join(l.Config, "gateway.json"), "/state/config/gateway.json", "ro"),
+			mountSpec(l.tlsLive(), "/state/edge-tls", "ro"),
+			mountSpec(l.observationMinutes(), observationDirInContainer, ""),
+		}
+		collector := hardened(p, r.Runtime.Image.Reference, "sizing-collector")
+		collector.Command = []string{"/sentry/sentry-platform", "sizing-collect", "-plan", collectionPlanInContainer,
+			"-state-dir", sizingStateInContainer, "-interval", "5m"}
+		collector.NetworkMode = "none"
+		collector.Volumes = []string{
+			mountSpec(l.observationPlan(), collectionPlanInContainer, "ro"),
+			mountSpec(l.observationMinutes(), observationDirInContainer, "ro"),
+			mountSpec(l.sizingState(), sizingStateInContainer, ""),
+		}
+		return renderJSON(composeManifest{Name: p.composeProject(), Services: map[string]composeService{
+			"gateway": gateway, "sizing-collector": collector,
+		}, Networks: networks}), nil
+	}
 	services := map[string]composeService{"platform": platform, "gateway": gateway}
 	var volumes map[string]any
 	if p.composePostgres() {
@@ -260,13 +287,7 @@ func renderCustomerRuntime(p *Profile) ([]byte, error) {
 		platform.DependsOn = []string{"postgres"}
 		services["platform"] = platform
 	}
-	networks := map[string]any{
-		// Created by prepare (step edge-network) and external, like the
-		// edge network, so no Compose version recreates it.
-		"runtime": composeNetworkDef{Name: p.runtimeNetworkName(), External: true},
-		"edge":    composeNetworkDef{Name: p.edgeNetworkName(), External: true},
-		"app":     composeNetworkDef{Name: cp.Application.Network, External: true},
-	}
+
 	return renderJSON(composeManifest{Name: p.composeProject(), Services: services, Networks: networks, Volumes: volumes}), nil
 }
 
@@ -289,7 +310,7 @@ func renderCustomerEdge(p *Profile, cutover bool) ([]byte, error) {
 	fd.Volumes = []string{
 		mountSpec(l.edgeConfig(), "/edge/config", "ro"),
 		mountSpec(l.frontDoorKey(), "/edge/keys/frontdoor.key", "ro"),
-		mountSpec(l.edgeState(), "/edge/state", ""),
+		mountSpec(p.customerFrontDoorState(), "/edge/state", ""),
 	}
 	fd.Ports = []string{cp.FrontDoor.StagingListen + ":" + customerFrontDoorPort, cp.FrontDoor.ControlListen + ":" + customerControlPort}
 	if cutover {
@@ -329,6 +350,7 @@ func renderCustomerEdge(p *Profile, cutover bool) ([]byte, error) {
 // code); a test decodes this rendering with the front door's own strict
 // loader.
 type frontDoorConfigDoc struct {
+	Activation   string `json:"activation,omitempty"`
 	Format       string `json:"format"`
 	Installation string `json:"installation"`
 	Target       string `json:"target"`
@@ -357,6 +379,9 @@ func (p *Profile) frontDoorConfig() frontDoorConfigDoc {
 	cp := p.Customer
 	c := frontDoorConfigDoc{Format: "drost.sentry.frontdoor-config.v1", Installation: p.Installation, Target: p.Target.ID,
 		ReceiptKeyFile: "/edge/keys/frontdoor.key", StateDir: "/edge/state", ControlListen: "0.0.0.0:" + customerControlPort}
+	if p.observing() {
+		c.Activation = ActivationObserving
+	}
 	for i := range cp.FrontDoor.OperatorKeys {
 		c.OperatorKeyFiles = append(c.OperatorKeyFiles, operatorKeyName(i))
 	}
@@ -381,7 +406,11 @@ func (p *Profile) restorationConfig() restorepath.Config {
 	if _, _, _, clientCA := p.customerTLSPaths(); clientCA != "" {
 		t.ClientCAFile = "/edge/tls/client-ca.pem"
 	}
-	return restorepath.Config{Format: restorepath.ConfigFormat, Installation: p.Installation, Target: p.Target.ID,
+	var activation string
+	if p.observing() {
+		activation = ActivationObserving
+	}
+	return restorepath.Config{Format: restorepath.ConfigFormat, Activation: activation, Installation: p.Installation, Target: p.Target.ID,
 		Listen: "0.0.0.0:" + customerRestorePort, HealthListen: "127.0.0.1:" + customerRestoreHealth, AllowedPeers: []string{fd.String() + "/32"},
 		TLS: t, Upstream: fmt.Sprintf("http://%s:%d", cp.Application.Service, cp.Application.Port)}
 }

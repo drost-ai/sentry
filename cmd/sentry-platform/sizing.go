@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/drost-ai/sentry/internal/cli"
+	"github.com/drost-ai/sentry/internal/observeprivacy"
 	"github.com/drost-ai/sentry/internal/platform/sizing"
 )
 
@@ -30,6 +31,10 @@ func sizingCollect(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if err := observeprivacy.DisableCoreDump(); err != nil {
+		return err
+	}
+	fmt.Fprintln(stderr, "observing: core dumps disabled")
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	encoder := json.NewEncoder(stdout)
@@ -78,6 +83,10 @@ func sizingReport(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if err := observeprivacy.DisableCoreDump(); err != nil {
+		return err
+	}
+	fmt.Fprintln(stderr, "observing: core dumps disabled")
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	inventory, err := sizing.LoadStorageInventory(*inventoryPath, p)

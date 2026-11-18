@@ -172,6 +172,13 @@ func (p *Profile) GatewayConfig() map[string]any {
 			p.customerGatewayTLS(cfg)
 		}
 	}
+	if p.observing() {
+		cfg["activation"] = ActivationObserving
+		cfg["observation"] = map[string]string{"report_dir": observationDirInContainer, "route_id": "upstream"}
+		for _, key := range []string{"state_dir", "platform_url", "spool_key_file", "producer_token_file", "executor_token_file", "probe_key_file", "ingress_receipts"} {
+			delete(cfg, key)
+		}
+	}
 	return cfg
 }
 
@@ -199,6 +206,8 @@ type PlannedProcess struct {
 // target configuration) is reconciled through the admin API at start and is
 // listed for review.
 type Plan struct {
+	Activation          string                 `json:"activation,omitempty"`
+	ObservationStart    int64                  `json:"observation_start_unix,omitempty"`
 	CustodyRuntime      string                 `json:"custody_runtime,omitempty"`
 	GroupRetention      *groupconfig.Config    `json:"group_retention,omitempty"`
 	GroupRetentionClock string                 `json:"group_retention_clock,omitempty"`
@@ -265,6 +274,19 @@ func (p *Profile) files() map[string][]byte {
 		filepath.Join(l.Config, "platform.json"):               renderJSON(p.PlatformConfig()),
 		filepath.Join(l.Config, "gateway.json"):                renderJSON(p.GatewayConfig()),
 	}
+	if p.observing() {
+		for _, path := range []string{
+			filepath.Join(l.SecretsPlatform, "platform.key"), filepath.Join(l.SecretsPlatform, "probe.key"),
+			filepath.Join(l.SecretsPlatform, "admin.token.sha256"), filepath.Join(l.SecretsGateway, "spool.key"),
+			filepath.Join(l.SecretsGateway, "probe.key"), filepath.Join(l.SecretsClients, "admin.token"),
+			filepath.Join(l.Config, "platform.json"),
+		} {
+			delete(files, path)
+		}
+		if collection, err := p.observationCollectionPlan(); err == nil {
+			files[l.observationPlan()] = renderJSON(collection)
+		}
+	}
 	if p.customer() {
 		p.customerFiles(files)
 	} else if p.Mode == ModeCompose {
@@ -289,7 +311,21 @@ func BuildPlan(p *Profile) (*Plan, error) {
 	}
 	plan := &Plan{CustodyRuntime: p.CustodyRuntime, Format: PlanFormat, Installation: p.Installation, Mode: p.Mode, Profile: p.Path(), ProfileDigest: p.Digest(),
 		Binaries: map[string]string{}, StateDir: p.Layout().Root, Catalog: p.catalogPlan(), Archive: p.archivePlan(), Metadata: p.Metadata, GroupRetention: p.GroupRetention, IncidentProtectionSeconds: p.IncidentProtectionSeconds, ReferenceProfile: p.ReferenceProfile}
-	if p.GroupRetention != nil {
+	if p.customer() {
+		plan.Activation, plan.ObservationStart = p.activation, p.observationStart
+		if err := p.checkActivationBinding(); err != nil {
+			return nil, err
+		}
+		if err := p.verifyObservingRelease(); err != nil {
+			return nil, err
+		}
+	}
+	if p.observing() {
+		plan.Catalog, plan.Archive = nil, nil
+		if _, err := p.observationCollectionPlan(); err != nil {
+			return nil, err
+		}
+	} else if p.GroupRetention != nil {
 		plan.GroupRetentionClock = "sealed_after_durable_publication"
 	}
 	if p.Mode == ModeNative {
@@ -393,6 +429,9 @@ func BuildPlan(p *Profile) (*Plan, error) {
 		}
 		plan.Reconcile = append(plan.Reconcile, item)
 	}
+	if p.observing() {
+		plan.Reconcile = []string{"private observation minute collection; capture and agent authority disabled"}
+	}
 	plan.Unsupported = []string{"no host firewall, systemd, DNS, certificate or cloud changes", "no changes to other Docker networks or containers", "no Kubernetes resources"}
 	if p.customer() {
 		plan.Unsupported = append(plan.Unsupported, "no ACME or certificate issuance (tls.source files is the operator's certificate; local_ca is a labeled local test CA)",
@@ -416,17 +455,19 @@ func planDigest(p *Plan) string {
 
 // Owned is the ownership manifest: what drostctl created and may manage.
 type Owned struct {
-	Format        string            `json:"format"`
-	Installation  string            `json:"installation"`
-	Mode          string            `json:"mode"`
-	ProfileDigest string            `json:"profile_digest"`
-	PlanDigest    string            `json:"plan_digest"`
-	AppliedAt     time.Time         `json:"applied_at"`
-	Binaries      map[string]string `json:"binaries"`
-	Artifacts     map[string]string `json:"artifacts,omitempty"`
-	Created       []PlannedResource `json:"created"`
-	Principals    map[string]string `json:"principals,omitempty"`
-	Grants        map[string]string `json:"grants,omitempty"`
+	Activation       string            `json:"activation,omitempty"`
+	ObservationStart int64             `json:"observation_start_unix,omitempty"`
+	Format           string            `json:"format"`
+	Installation     string            `json:"installation"`
+	Mode             string            `json:"mode"`
+	ProfileDigest    string            `json:"profile_digest"`
+	PlanDigest       string            `json:"plan_digest"`
+	AppliedAt        time.Time         `json:"applied_at"`
+	Binaries         map[string]string `json:"binaries"`
+	Artifacts        map[string]string `json:"artifacts,omitempty"`
+	Created          []PlannedResource `json:"created"`
+	Principals       map[string]string `json:"principals,omitempty"`
+	Grants           map[string]string `json:"grants,omitempty"`
 }
 
 func ownedPath(l Layout) string { return filepath.Join(l.Root, "owned.json") }
@@ -505,8 +546,10 @@ func applyProfile(p *Profile, reviewed *Plan, out io.Writer) (*Plan, error) {
 			return nil, ErrPlanDrift
 		}
 	}
-	if err := errors.Join(p.catalogPreflight(), p.archivePreflight()); err != nil {
-		return nil, fmt.Errorf("%w (nothing was changed)", err)
+	if !p.observing() {
+		if err := errors.Join(p.catalogPreflight(), p.archivePreflight()); err != nil {
+			return nil, fmt.Errorf("%w (nothing was changed)", err)
+		}
 	}
 	candidate := ""
 	if p.Mode == ModeNative {
@@ -566,57 +609,59 @@ func applyProfile(p *Profile, reviewed *Plan, out io.Writer) (*Plan, error) {
 			return nil, err
 		}
 	}
-	if err := p.preparePostgres(created); err != nil {
-		return nil, err
-	}
-	keys := []struct{ path, purpose string }{
-		{filepath.Join(l.SecretsPlatform, "platform.key"), "platform-evidence"},
-		{filepath.Join(l.SecretsGateway, "spool.key"), "gateway-spool"},
-		{filepath.Join(l.SecretsPlatform, "probe.key"), "verification-probe"},
-	}
-	if e := p.edge(); e != nil && e.Recovery.EmergencyKey {
-		keys = append(keys, struct{ path, purpose string }{filepath.Join(l.SecretsPlatform, "emergency.key"), "emergency-activation"})
-	}
-	for _, g := range p.extraGateways() {
-		keys = append(keys, struct{ path, purpose string }{filepath.Join(l.gatewaySecrets(g.Producer), "spool.key"), "gateway-spool"})
-	}
-	// Local archive and preservation key rings: the first key of a ring
-	// that has none (rotation adds the next one; none is ever replaced).
-	for _, ring := range p.localRings() {
-		if entries, _ := filepath.Glob(filepath.Join(ring, "archive-*.key")); len(entries) == 0 {
-			if err := os.MkdirAll(ring, 0o700); err != nil {
-				return nil, err
-			}
-			keys = append(keys, struct{ path, purpose string }{filepath.Join(ring, "archive-1.key"), "archive-key-ring"})
+	if !p.observing() {
+		if err := p.preparePostgres(created); err != nil {
+			return nil, err
 		}
-	}
-	for _, k := range keys {
-		if _, err := os.Stat(k.path); errors.Is(err, os.ErrNotExist) {
-			if _, err := seal.GenerateKeyFile(k.path, k.purpose); err != nil {
-				return nil, err
-			}
-			created("key", k.path)
+		keys := []struct{ path, purpose string }{
+			{filepath.Join(l.SecretsPlatform, "platform.key"), "platform-evidence"},
+			{filepath.Join(l.SecretsGateway, "spool.key"), "gateway-spool"},
+			{filepath.Join(l.SecretsPlatform, "probe.key"), "verification-probe"},
 		}
-	}
-	probeSrc := filepath.Join(l.SecretsPlatform, "probe.key")
-	srcData, err := os.ReadFile(probeSrc)
-	if err != nil {
-		return nil, err
-	}
-	probeDsts := []string{filepath.Join(l.SecretsGateway, "probe.key")}
-	for _, g := range p.extraGateways() {
-		probeDsts = append(probeDsts, filepath.Join(l.gatewaySecrets(g.Producer), "probe.key"))
-	}
-	for _, probeDst := range probeDsts {
-		if dstData, err := os.ReadFile(probeDst); err == nil {
-			if !bytes.Equal(srcData, dstData) {
-				return nil, errors.New("platform and gateway probe keys differ; refusing to overwrite either")
+		if e := p.edge(); e != nil && e.Recovery.EmergencyKey {
+			keys = append(keys, struct{ path, purpose string }{filepath.Join(l.SecretsPlatform, "emergency.key"), "emergency-activation"})
+		}
+		for _, g := range p.extraGateways() {
+			keys = append(keys, struct{ path, purpose string }{filepath.Join(l.gatewaySecrets(g.Producer), "spool.key"), "gateway-spool"})
+		}
+		// Local archive and preservation key rings: the first key of a ring
+		// that has none (rotation adds the next one; none is ever replaced).
+		for _, ring := range p.localRings() {
+			if entries, _ := filepath.Glob(filepath.Join(ring, "archive-*.key")); len(entries) == 0 {
+				if err := os.MkdirAll(ring, 0o700); err != nil {
+					return nil, err
+				}
+				keys = append(keys, struct{ path, purpose string }{filepath.Join(ring, "archive-1.key"), "archive-key-ring"})
 			}
-		} else {
-			if err := writeFile(probeDst, srcData, 0o600, false); err != nil {
-				return nil, err
+		}
+		for _, k := range keys {
+			if _, err := os.Stat(k.path); errors.Is(err, os.ErrNotExist) {
+				if _, err := seal.GenerateKeyFile(k.path, k.purpose); err != nil {
+					return nil, err
+				}
+				created("key", k.path)
 			}
-			created("key", probeDst)
+		}
+		probeSrc := filepath.Join(l.SecretsPlatform, "probe.key")
+		srcData, err := os.ReadFile(probeSrc)
+		if err != nil {
+			return nil, err
+		}
+		probeDsts := []string{filepath.Join(l.SecretsGateway, "probe.key")}
+		for _, g := range p.extraGateways() {
+			probeDsts = append(probeDsts, filepath.Join(l.gatewaySecrets(g.Producer), "probe.key"))
+		}
+		for _, probeDst := range probeDsts {
+			if dstData, err := os.ReadFile(probeDst); err == nil {
+				if !bytes.Equal(srcData, dstData) {
+					return nil, errors.New("platform and gateway probe keys differ; refusing to overwrite either")
+				}
+			} else {
+				if err := writeFile(probeDst, srcData, 0o600, false); err != nil {
+					return nil, err
+				}
+				created("key", probeDst)
+			}
 		}
 	}
 	if p.customer() {
@@ -626,24 +671,26 @@ func applyProfile(p *Profile, reviewed *Plan, out io.Writer) (*Plan, error) {
 	} else if err := p.applyEdge(created); err != nil {
 		return nil, err
 	}
-	adminToken := filepath.Join(l.SecretsClients, "admin.token")
-	adminDigest := filepath.Join(l.SecretsPlatform, "admin.token.sha256")
-	if _, err := os.Stat(adminToken); errors.Is(err, os.ErrNotExist) {
-		token, digest := credential.NewToken("admin")
-		if err := writeFile(adminToken, []byte(token+"\n"), 0o600, false); err != nil {
-			return nil, err
+	if !p.observing() {
+		adminToken := filepath.Join(l.SecretsClients, "admin.token")
+		adminDigest := filepath.Join(l.SecretsPlatform, "admin.token.sha256")
+		if _, err := os.Stat(adminToken); errors.Is(err, os.ErrNotExist) {
+			token, digest := credential.NewToken("admin")
+			if err := writeFile(adminToken, []byte(token+"\n"), 0o600, false); err != nil {
+				return nil, err
+			}
+			created("credential", adminToken)
+			if err := writeFile(adminDigest, []byte(digest+"\n"), 0o600, true); err != nil {
+				return nil, err
+			}
+			created("credential-digest", adminDigest)
+		} else if _, err := os.Stat(adminDigest); errors.Is(err, os.ErrNotExist) {
+			data, _ := os.ReadFile(adminToken)
+			if err := writeFile(adminDigest, []byte(credential.Digest(strings.TrimSpace(string(data)))+"\n"), 0o600, false); err != nil {
+				return nil, err
+			}
+			created("credential-digest", adminDigest)
 		}
-		created("credential", adminToken)
-		if err := writeFile(adminDigest, []byte(digest+"\n"), 0o600, true); err != nil {
-			return nil, err
-		}
-		created("credential-digest", adminDigest)
-	} else if _, err := os.Stat(adminDigest); errors.Is(err, os.ErrNotExist) {
-		data, _ := os.ReadFile(adminToken)
-		if err := writeFile(adminDigest, []byte(credential.Digest(strings.TrimSpace(string(data)))+"\n"), 0o600, false); err != nil {
-			return nil, err
-		}
-		created("credential-digest", adminDigest)
 	}
 	for path, want := range p.files() {
 		if want == nil {
@@ -662,16 +709,18 @@ func applyProfile(p *Profile, reviewed *Plan, out io.Writer) (*Plan, error) {
 			fmt.Fprintf(out, "  updated config %s\n", path)
 		}
 	}
-	if err := p.prepareArchive(out, candidate); err != nil {
-		return nil, err
-	}
-	if err := p.migrateCatalog(out, candidate, func() string {
-		if reviewed != nil {
-			return reviewed.Digest
+	if !p.observing() {
+		if err := p.prepareArchive(out, candidate); err != nil {
+			return nil, err
 		}
-		return plan.Digest
-	}()); err != nil {
-		return nil, err
+		if err := p.migrateCatalog(out, candidate, func() string {
+			if reviewed != nil {
+				return reviewed.Digest
+			}
+			return plan.Digest
+		}()); err != nil {
+			return nil, err
+		}
 	}
 	if p.edge() != nil || p.customer() {
 		// Generated TLS material now exists: record its digests, so a later
@@ -680,6 +729,7 @@ func applyProfile(p *Profile, reviewed *Plan, out io.Writer) (*Plan, error) {
 			return nil, err
 		}
 	}
+	owned.Activation, owned.ObservationStart = p.activation, p.observationStart
 	owned.ProfileDigest, owned.PlanDigest, owned.AppliedAt, owned.Binaries, owned.Artifacts, owned.Mode = p.Digest(), plan.Digest, time.Now().UTC(), plan.Binaries, plan.Artifacts, p.Mode
 	if err := writeFile(filepath.Join(l.Root, "plan.json"), renderJSON(plan), 0o600, true); err != nil {
 		return nil, err

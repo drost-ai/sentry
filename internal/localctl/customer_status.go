@@ -41,10 +41,12 @@ type InstallStatus struct {
 
 // StatusInstall identifies what runs.
 type StatusInstall struct {
-	Name            string `json:"name"`
-	Phase           string `json:"phase"`
-	ProfileRevision int    `json:"profile_revision"`
-	ProfileOwner    string `json:"profile_owner"`
+	Activation       string `json:"activation"`
+	ObservationStart int64  `json:"observation_start_unix,omitempty"`
+	Name             string `json:"name"`
+	Phase            string `json:"phase"`
+	ProfileRevision  int    `json:"profile_revision"`
+	ProfileOwner     string `json:"profile_owner"`
 	// Release is the release the installation last prepared successfully
 	// (what runs); ProfileRelease the one the profile names when that
 	// differs (a change not yet prepared, or refused).
@@ -145,7 +147,7 @@ func CustomerStatus(p *Profile) (*InstallStatus, error) {
 	if err != nil {
 		return nil, err
 	}
-	st.Install = StatusInstall{Name: p.Installation, Phase: cp.Phase, ProfileRevision: p.Customer.Revision, ProfileOwner: p.Customer.Owner, PlanDigest: cp.PlanDigest, ArtifactDrift: []string{}}
+	st.Install = StatusInstall{Activation: p.activation, ObservationStart: p.observationStart, Name: p.Installation, Phase: cp.Phase, ProfileRevision: p.Customer.Revision, ProfileOwner: p.Customer.Owner, PlanDigest: cp.PlanDigest, ArtifactDrift: []string{}}
 	if e, err := discovery.HostEligibility(context.Background()); err == nil {
 		st.Install.HostSupport = e.Support
 	}
@@ -246,6 +248,15 @@ func CustomerStatus(p *Profile) (*InstallStatus, error) {
 		}
 	} else {
 		st.Custody.FreeDiskGiB = -1
+	}
+	if p.observing() {
+		st.Capture.Detector = "disabled during observation"
+		st.Custody.Catalog, st.Custody.Archive = "inactive during observation", "inactive during observation"
+		st.Authority.Grants = []string{}
+		if err := p.verifyObservationProcesses(context.Background()); err != nil {
+			st.Problems = append(st.Problems, "observation runtime: "+err.Error())
+		}
+		return st, nil
 	}
 	admin, err := p.adminClient()
 	if err != nil {

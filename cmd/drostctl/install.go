@@ -38,6 +38,10 @@ commands:
                   application, TLS, Host and scheme, evidence and client identity, closed origin,
                   and a harmless scoped deny that is verified, observed and released
                   [-client-network NET -client-ips A,B: two client containers on a declared network]
+  sizing-report   -sizing-review review.json [-storage-inventory storage.json] [-out report.json]
+                  read the installed observation store
+  activate        -plan plan.json -sizing-review review.json -report report.json -confirm NAME
+                  assess activation against current stored observations and the reviewed plan
   storage         inventory backing filesystems for sizing (JSON)
                   [-containerd-root DIR] [-backup-dir DIR] [-required-bytes sizing-by-role.json]
   status          application path, capture, custody, authority, actions and restoration (-json)
@@ -79,6 +83,10 @@ func installCmd(args []string, stdout, stderr io.Writer) error {
 	containerdRoot := flags.String("containerd-root", "", "storage: verified effective root of the running containerd daemon")
 	backupDir := flags.String("backup-dir", "", "storage: operator's backup filesystem path")
 	requiredBytes := flags.String("required-bytes", "", "storage: JSON map of incremental required bytes by storage role")
+	sizingReview := flags.String("sizing-review", "", "operator-reviewed sizing assumptions")
+	sizingReport := flags.String("report", "", "reviewed installed sizing report")
+	storageInventory := flags.String("storage-inventory", "", "storage snapshot used in the sizing report")
+
 	setRev := flags.Uint64("set-revision", 0, "recover restore-policy-set: revision")
 	if err := flags.Parse(args[1:]); err != nil {
 		return fmt.Errorf("%w: %v", cli.ErrUsage, err)
@@ -202,6 +210,33 @@ func installCmd(args []string, stdout, stderr io.Writer) error {
 			return errors.New("verification failed")
 		}
 		return nil
+	case "sizing-report", "activate":
+		if *sizingReview == "" {
+			return fmt.Errorf("%w: -sizing-review is required", cli.ErrUsage)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		inputs := localctl.ObservationReportInputs{ReviewPath: *sizingReview, InventoryPath: *storageInventory}
+		if sub == "activate" {
+			if *sizingReport == "" || *confirm == "" {
+				return fmt.Errorf("%w: activation needs -report and -confirm", cli.ErrUsage)
+			}
+			reviewed, err := readPlan()
+			if err != nil {
+				return err
+			}
+			return localctl.AuthorizeActivation(ctx, p, reviewed, *sizingReport, inputs, *confirm)
+		}
+		report, err := localctl.ObservationReport(ctx, p, inputs, time.Now())
+		if err != nil {
+			return err
+		}
+		if *out != "" {
+			return localctl.SavePlanFile(*out, report)
+		}
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(report)
 	case "storage":
 		opts := localctl.StorageInventoryOptions{ContainerdRoot: *containerdRoot, BackupDir: *backupDir}
 		if *requiredBytes != "" {
@@ -311,7 +346,7 @@ func installCmd(args []string, stdout, stderr io.Writer) error {
 
 func printCustomerPlan(w io.Writer, plan *localctl.Plan) {
 	c := plan.Customer
-	fmt.Fprintf(w, "plan %s for installation %s (profile revision %d, owner %s)\n", plan.Digest[:16], plan.Installation, c.Revision, c.Owner)
+	fmt.Fprintf(w, "plan %s for installation %s, activation %s (profile revision %d, owner %s)\n", plan.Digest[:16], plan.Installation, plan.Activation, c.Revision, c.Owner)
 	r := c.Release
 	fmt.Fprintf(w, "release %s (%s: %s), source %s, linux/%s\n  runtime image %s (%s)\n  edge image %s (%s)\n", r.Version, r.Class, r.ClassNote, r.SourceCommit[:12], r.Arch, r.RuntimeImage, r.RuntimeID[:19], r.EdgeImage, r.EdgeID[:19])
 	if e, err := discovery.HostEligibility(context.Background()); err == nil {
@@ -390,7 +425,7 @@ func printCustomerStatus(w io.Writer, st *localctl.InstallStatus) {
 	if i.ReleaseClass != "" {
 		rel += " (" + i.ReleaseClass + ")"
 	}
-	fmt.Fprintf(w, "installation %s: phase %s, release %s, profile revision %d (%s), plan %.16s\n", i.Name, i.Phase, rel, i.ProfileRevision, i.ProfileOwner, i.PlanDigest)
+	fmt.Fprintf(w, "installation %s: phase %s, activation %s, release %s, profile revision %d (%s), plan %.16s\n", i.Name, i.Phase, i.Activation, rel, i.ProfileRevision, i.ProfileOwner, i.PlanDigest)
 	if i.ProfileRelease != "" {
 		fmt.Fprintf(w, "  the profile names release %s (not prepared)\n", i.ProfileRelease)
 	}

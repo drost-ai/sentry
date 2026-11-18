@@ -46,7 +46,8 @@ type composeService struct {
 	ReadOnly    bool              `json:"read_only"`
 	CapDrop     []string          `json:"cap_drop,omitempty"`
 	SecurityOpt []string          `json:"security_opt"`
-	Networks    any               `json:"networks"`
+	Networks    any               `json:"networks,omitempty"`
+	NetworkMode string            `json:"network_mode,omitempty"`
 	Profiles    []string          `json:"profiles,omitempty"`
 	Environment map[string]string `json:"environment,omitempty"`
 	Command     []string          `json:"command,omitempty"`

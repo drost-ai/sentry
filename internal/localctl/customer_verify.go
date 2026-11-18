@@ -40,6 +40,7 @@ type CustomerVerifyOptions struct {
 
 // CustomerVerifyReport is the verification result.
 type CustomerVerifyReport struct {
+	Activation   string            `json:"activation"`
 	Installation string            `json:"installation"`
 	Phase        string            `json:"phase"`
 	ClientPath   string            `json:"client_path"`
@@ -77,7 +78,20 @@ func VerifyCustomer(p *Profile, o CustomerVerifyOptions) (*CustomerVerifyReport,
 	if cp.CutoverDone {
 		addr = p.Customer.FrontDoor.Listen
 	}
-	rep := &CustomerVerifyReport{Installation: p.Installation, Phase: cp.Phase, ClientPath: addr, Checks: map[string]bool{}, Details: map[string]string{}, Timings: map[string]string{}, At: time.Now().UTC()}
+	rep := &CustomerVerifyReport{Activation: p.activation, Installation: p.Installation, Phase: cp.Phase, ClientPath: addr, Checks: map[string]bool{}, Details: map[string]string{}, Timings: map[string]string{}, At: time.Now().UTC()}
+	if p.observing() {
+		rep.Partial = "observing runtime and forwarding only"
+		if err := p.verifyObservationProcesses(context.Background()); err != nil {
+			rep.Details["observing_services"] = err.Error()
+			return rep, err
+		}
+		rep.Checks["observing_services"] = true
+		detail, err := p.customerReady(addr, 60*time.Second)
+		rep.Checks["forwarding"] = err == nil
+		rep.Details["forwarding"] = detail
+		rep.Passed = err == nil
+		return rep, err
+	}
 	client, err := p.customerClient(addr, 15*time.Second)
 	if err != nil {
 		return rep, err

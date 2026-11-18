@@ -99,12 +99,21 @@ type observationRecorder struct {
 	writeFailures atomic.Uint64
 }
 
-func openObservation(cfg *Config, logger *slog.Logger, now func() time.Time) (*observationRecorder, error) {
+// ObservationConfigDigest is the binding used by the gateway minute scope.
+func ObservationConfigDigest(cfg *Config) (string, error) {
 	config, err := json.Marshal(cfg)
+	if err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256(config)
+	return hex.EncodeToString(digest[:]), nil
+}
+
+func openObservation(cfg *Config, logger *slog.Logger, now func() time.Time) (*observationRecorder, error) {
+	digest, err := ObservationConfigDigest(cfg)
 	if err != nil {
 		return nil, err
 	}
-	digest := sha256.Sum256(config)
 	dir := cfg.Path(cfg.Observation.ReportDir)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
@@ -127,7 +136,7 @@ func openObservation(cfg *Config, logger *slog.Logger, now func() time.Time) (*o
 		return nil, fmt.Errorf("lock gateway observation directory: %w", err)
 	}
 	scope := observationScope{Installation: cfg.Installation, Target: cfg.Target, Route: cfg.Observation.RouteID,
-		ConfigSHA256: hex.EncodeToString(digest[:])}
+		ConfigSHA256: digest}
 	if scope.Route == "" {
 		scope.Route = "upstream"
 	}

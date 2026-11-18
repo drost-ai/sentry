@@ -2,7 +2,9 @@
 
 **The complete G-10 onboarding workflow is in design.** The gateway and
 sensor have independently testable observation modes and the platform
-can collect and report their aggregate data.
+can collect and report their aggregate data. New customer Compose plans
+start observing through the normal installer. The current calibration
+supplies no supported fit for activation.
 See [gateway observation](#gateway-observation-mode) and
 [sensor count-only observation](#sensor-count-only-observation), then use
 the [platform sizing commands](#platform-sizing-collector-and-report).
@@ -92,8 +94,8 @@ front door also exercises signed restoration and retirement. Restored
 traffic uses the real TLS path and contributes only connection counts to
 the signed audit, together with the restoration lifecycle. Active mode
 continues to audit sampled client endpoints. The observing front door
-requires `activation: observing` and a fresh observation state directory
-in the future installer flow. Actual Docker log acquisition, effective
+uses `activation: observing` and its own observation state directory
+in the installer flow. Actual Docker log acquisition, effective
 OS core dump policy, and provider qualification require separate
 verification before installation-wide acceptance.
 
@@ -139,6 +141,35 @@ reported as unsupported.
 
 After activation the same aggregates keep running and report drift: a
 sustained excursion beyond the fitted envelope is a health finding.
+
+## Customer Compose installation
+
+Use the ordinary `drostctl install plan`, `prepare`, `verify`, and
+`cutover` commands. The reviewed plan and status show `observing`.
+The installed gateway, front door and restoration path forward traffic.
+A network-isolated collector reads the gateway minute ring every five
+minutes and writes its own private store. The installed Compose preview
+has one gateway source. Legacy installs retain their existing capture
+posture and state when prepared with a newer release.
+
+Use `drostctl install sizing-report -profile profile.json -sizing-review review.json -out report.json`
+to read the user's stored sizing inputs. The observation window starts
+at a UTC midnight identified in the installation plan and persists across
+restarts. An operator can review and submit the report with
+`drostctl activate -profile profile.json -plan plan.json -sizing-review review.json -report report.json -confirm NAME`.
+Include the same optional `-storage-inventory` if the report used it.
+The command recomputes the report against the bound installation store.
+A report older than 24 hours, a changed report or its inputs, or
+incomplete representative coverage is refused. The current calibration
+only emits descriptive rates, negative screens and illustrative
+provisioning scenarios. It cannot issue the supported fit required
+for activation. A refusal leaves the observing configuration and its
+checkpoint available for restart.
+
+On Linux each shipped observing process turns off and verifies kernel
+dumpability before accepting traffic or collecting aggregates. This is
+a per-process setting. Operator tracebacks stay available through
+the container logs. [Linux dumpability documentation](https://man7.org/linux/man-pages/man2/PR_SET_DUMPABLE.2const.html)
 
 ## Slices
 

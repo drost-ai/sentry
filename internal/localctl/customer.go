@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/drost-ai/sentry/internal/adapters"
 	"github.com/drost-ai/sentry/internal/contract"
@@ -34,6 +35,7 @@ const CustomerProfileFormat = "drost.sentry.customer-profile.v1"
 // customer's versioned customization: drostctl reads it and never rewrites
 // it; Revision and Owner record who changed it and when it changed.
 type CustomerProfile struct {
+	Activation     string                         `json:"activation,omitempty"`
 	CustodyRuntime string                         `json:"custody_runtime,omitempty"`
 	GroupRetention *groupconfig.Config            `json:"group_retention,omitempty"`
 	Metadata       *metadataconfig.Config         `json:"metadata,omitempty"`
@@ -225,6 +227,13 @@ func loadCustomerProfile(data []byte, abs string) (*Profile, error) {
 	}
 	p.Edge.TLS = &EdgeTLS{Source: cp.TLS.Source, CertFile: cp.TLS.CertFile, KeyFile: cp.TLS.KeyFile, ClientAuth: cp.TLS.ClientAuth,
 		ClientCAFile: cp.TLS.ClientCAFile, MinVersion: cp.TLS.MinVersion}
+	if cp.StateDir != "" {
+		var err error
+		p.activation, p.observationStart, err = p.customerActivation(time.Now())
+		if err != nil {
+			return nil, err
+		}
+	}
 	return p, nil
 }
 
@@ -302,6 +311,9 @@ func (p *Profile) validateCustomer() []error {
 	}
 	if cp.StateDir == "" {
 		add("state_dir is required")
+	}
+	if p.observing() && p.Gateway.CaptureFailurePolicy != contract.CaptureAvailabilityPreferred {
+		add("observing requires capture_failure_policy availability_preferred")
 	}
 	if r := cp.Resources; r != nil && (len(r.CgroupParent) > 255 || !systemdSliceName.MatchString(r.CgroupParent) || r.CgroupParent == "-.slice") {
 		add("resources.cgroup_parent must name a systemd slice the operator created (for example drost-sentry.slice), not a path or another unit")
@@ -497,7 +509,12 @@ func (p *Profile) customerDirList() []string {
 	if !p.customer() {
 		return nil
 	}
-	return p.Layout().customerDirs()
+	l := p.Layout()
+	dirs := l.customerDirs()
+	if p.observing() {
+		dirs = append(dirs, l.observationMinutes(), l.sizingState(), l.observationEdgeState())
+	}
+	return dirs
 }
 
 func (l Layout) customerDirs() []string {

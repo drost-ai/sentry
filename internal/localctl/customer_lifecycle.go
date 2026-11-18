@@ -52,8 +52,10 @@ const (
 // an interrupted command knows which step's outcome is unknown and checks
 // the actual state before repeating it.
 type Checkpoints struct {
-	Format       string `json:"format"`
-	Installation string `json:"installation"`
+	Activation       string `json:"activation,omitempty"`
+	ObservationStart int64  `json:"observation_start_unix,omitempty"`
+	Format           string `json:"format"`
+	Installation     string `json:"installation"`
 	// ReviewedDigest is the plan the operator approved; PlanDigest the same
 	// plan once apply bound the files it generated (TLS material, keys).
 	ReviewedDigest string `json:"reviewed_plan_digest"`
@@ -211,6 +213,11 @@ func prepareCustomer(p *Profile, reviewed *Plan, out io.Writer) error {
 	if err := p.hostPreflight(cp, out); err != nil {
 		return err
 	}
+	if p.observing() {
+		if err := p.preflightObservationPlacement(); err != nil {
+			return err
+		}
+	}
 	if s := cp.unknownOutcome(); s != nil {
 		fmt.Fprintf(out, "  resuming: step %s/%s started at %s without a recorded outcome; its state is checked before it runs again\n", s.Operation, s.Name, s.At.Format(time.RFC3339))
 		cp.Steps = append(cp.Steps, Step{Operation: s.Operation, Name: s.Name, State: "reconciled", At: time.Now().UTC(), Detail: "outcome unknown after an interruption; re-checked by running the idempotent step"})
@@ -219,6 +226,7 @@ func prepareCustomer(p *Profile, reviewed *Plan, out io.Writer) error {
 		cp.ReviewedDigest = reviewed.Digest
 	}
 	cp.PlanDigest, cp.Phase = plan.Digest, PhasePreparing
+	cp.Activation, cp.ObservationStart = p.activation, p.observationStart
 	if err := cp.save(p); err != nil {
 		return err
 	}
@@ -262,6 +270,9 @@ func prepareCustomer(p *Profile, reviewed *Plan, out io.Writer) error {
 			return strings.Join(ids, ", "), nil
 		}},
 		{"canary", func() (string, error) {
+			if p.observing() {
+				return "observing runtime verified through its own staging path", nil
+			}
 			if change == nil {
 				return "no release change", nil
 			}
@@ -302,6 +313,9 @@ func prepareCustomer(p *Profile, reviewed *Plan, out io.Writer) error {
 		}},
 		{"runtime-up", func() (string, error) {
 			began := time.Now()
+			if p.observing() {
+				return p.startObservingRuntime(cp, began, out)
+			}
 			pinned, err := composePostgresPrepare(p, out)
 			if err != nil {
 				return "", err
@@ -359,7 +373,14 @@ func prepareCustomer(p *Profile, reviewed *Plan, out io.Writer) error {
 			return detail, nil
 		}},
 		{"tls-current", func() (string, error) { return p.ensureCurrentCertificate(out) }},
-		{"ready", func() (string, error) { return p.customerReady(p.Customer.FrontDoor.StagingListen, 60*time.Second) }},
+		{"ready", func() (string, error) {
+			if p.observing() {
+				if err := p.verifyObservationProcesses(context.Background()); err != nil {
+					return "", err
+				}
+			}
+			return p.customerReady(p.Customer.FrontDoor.StagingListen, 60*time.Second)
+		}},
 	}
 	for _, s := range steps {
 		if err := cp.step(p, out, "prepare", s.name, s.fn); err != nil {
@@ -1042,6 +1063,8 @@ func (p *Profile) serviceInputFiles(svc string) []string {
 	case "gateway":
 		files = append(files, filepath.Join(l.Config, "gateway.json"))
 		topLevel(l.SecretsGateway, func(string) bool { return true })
+	case "sizing-collector":
+		files = append(files, l.observationPlan())
 	case "frontdoor":
 		files = append(files, filepath.Join(l.edgeConfig(), "frontdoor.json"), l.frontDoorKey())
 		topLevel(l.edgeConfig(), func(n string) bool { return strings.HasPrefix(n, "operator-") })

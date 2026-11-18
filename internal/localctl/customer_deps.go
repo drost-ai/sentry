@@ -44,7 +44,7 @@ func (p *Profile) dependencyManifest() (*deps.Manifest, []byte, string, error) {
 // requiredDependencies are the third-party components this installation
 // runs and owns.
 func (p *Profile) requiredDependencies() []string {
-	if p.composePostgres() {
+	if !p.observing() && p.composePostgres() {
 		return []string{"postgresql"}
 	}
 	return nil

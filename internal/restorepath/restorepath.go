@@ -41,6 +41,7 @@ type Config struct {
 	Format       string `json:"format"`
 	Installation string `json:"installation"`
 	Target       string `json:"target"`
+	Activation   string `json:"activation,omitempty"`
 	Listen       string `json:"listen"`
 	// AllowedPeers are the only addresses (the front door) that may
 	// connect.
@@ -53,6 +54,8 @@ type Config struct {
 
 	dir string
 }
+
+const ActivationObserving = "observing"
 
 var namePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
@@ -82,6 +85,10 @@ func (c *Config) Path(p string) string {
 
 // Validate checks the configuration.
 func (c *Config) Validate() error {
+	if c.Activation != "" && c.Activation != "active" && c.Activation != ActivationObserving {
+		return errors.New("activation must be active or observing")
+	}
+
 	if c.Format != ConfigFormat {
 		return fmt.Errorf("format must be %s", ConfigFormat)
 	}

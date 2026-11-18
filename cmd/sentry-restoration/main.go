@@ -11,11 +11,13 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"log/slog"
 	"os/signal"
 	"syscall"
 
 	"github.com/drost-ai/sentry/internal/cli"
+	"github.com/drost-ai/sentry/internal/observeprivacy"
 	"github.com/drost-ai/sentry/internal/restorepath"
 )
 
@@ -41,15 +43,24 @@ func serve(args []string, _, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	log := slog.New(slog.NewJSONHandler(stderr, nil))
-	s, err := restorepath.New(cfg, log)
+	logger := slog.New(slog.NewJSONHandler(stderr, nil))
+	if cfg.Activation == restorepath.ActivationObserving {
+		if err := observeprivacy.DisableCoreDump(); err != nil {
+			return err
+		}
+		logger.Info("observing: core dumps disabled")
+		// The transport logger may include peer data outside the
+		// structured restoration lifecycle diagnostics.
+		log.SetOutput(io.Discard)
+	}
+	s, err := restorepath.New(cfg, logger)
 	if err != nil {
 		return err
 	}
 	if err := s.Start(); err != nil {
 		return err
 	}
-	log.Info("restoration path ready; it carries traffic only when the front door is activated", "installation", cfg.Installation, "target", cfg.Target)
+	logger.Info("restoration path ready; it carries traffic only when the front door is activated", "installation", cfg.Installation, "target", cfg.Target)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	<-ctx.Done()

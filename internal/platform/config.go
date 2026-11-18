@@ -45,7 +45,10 @@ const ConfigFeatureScopedNativeReads = "scoped_native_readers"
 // ConfigFeatureIncidentProtection is incident_protection_seconds.
 const ConfigFeatureIncidentProtection = "incident_protection_horizon"
 
-var ConfigFeatures = []string{ConfigFeatureCatalogBootstrap, ConfigFeatureSealedCustodyV1, ConfigFeatureCustodyRuntimeV3, ConfigFeatureCustodyRuntimeV2, ConfigFeatureCustodyRuntime, ConfigFeatureScopedNativeReads, ConfigFeatureGroupRetention, ConfigFeatureSharedPayloads, ConfigFeatureFrontDoors, ConfigFeatureProbeClient, ConfigFeatureSensorCatalogLimit, ConfigFeatureMetadata, ConfigFeatureWriterLanes, ConfigFeatureIncidentProtection}
+// ConfigFeatureObservationSizing is the installed observation-only runtime.
+const ConfigFeatureObservationSizing = "observation_sizing_v1"
+
+var ConfigFeatures = []string{ConfigFeatureObservationSizing, ConfigFeatureCatalogBootstrap, ConfigFeatureSealedCustodyV1, ConfigFeatureCustodyRuntimeV3, ConfigFeatureCustodyRuntimeV2, ConfigFeatureCustodyRuntime, ConfigFeatureScopedNativeReads, ConfigFeatureGroupRetention, ConfigFeatureSharedPayloads, ConfigFeatureFrontDoors, ConfigFeatureProbeClient, ConfigFeatureSensorCatalogLimit, ConfigFeatureMetadata, ConfigFeatureWriterLanes, ConfigFeatureIncidentProtection}
 
 // Config is the platform process configuration. Relative paths resolve
 // against the configuration file's directory.

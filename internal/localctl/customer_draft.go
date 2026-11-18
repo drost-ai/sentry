@@ -118,7 +118,7 @@ func DraftCustomerProfile(rep *discovery.Report, o DraftOptions) (*Draft, error)
 		}
 		refuse("project %s has several services (%s); choose one with -service", proj.Name, strings.Join(names, ", "))
 	}
-	cp := CustomerProfile{Format: CustomerProfileFormat, Revision: 1, Owner: o.Owner, Installation: o.Installation, StateDir: "state",
+	cp := CustomerProfile{Format: CustomerProfileFormat, Activation: ActivationObserving, Revision: 1, Owner: o.Owner, Installation: o.Installation, StateDir: "state",
 		Release: CustomerRelease{Dir: o.ReleaseDir, TrustPolicy: o.TrustPolicy}, Platform: PlatformProfile{Listen: o.PlatformListen},
 		Gateway: CustomerGateway{Producer: "gw-1", CaptureFailurePolicy: o.CapturePolicy}}
 	explain("revision", "1", "default", "the first revision of this customization; increase it with every change you make to the profile")

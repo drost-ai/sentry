@@ -71,6 +71,11 @@ func testCustomerRelease(t *testing.T, dir string) string {
 // a temporary directory and returns its path.
 func writeCustomerProfile(t *testing.T, mutate func(map[string]any)) string {
 	t.Helper()
+	return writeCustomerProfileFixture(t, true, mutate)
+}
+
+func writeCustomerProfileFixture(t *testing.T, legacy bool, mutate func(map[string]any)) string {
+	t.Helper()
 	EngineArch = func() (string, error) { return "arm64", nil }
 	t.Cleanup(func() { EngineArch = nil })
 	dir := t.TempDir()
@@ -106,6 +111,15 @@ func writeCustomerProfile(t *testing.T, mutate func(map[string]any)) string {
 	data, _ := json.MarshalIndent(m, "", "  ")
 	path := filepath.Join(dir, "customer-profile.json")
 	os.WriteFile(path, data, 0o600)
+	if legacy {
+		// Fixtures for prior active lifecycle behavior use the format
+		// written before observation mode existed.
+		checkpoints := dir + "/state.checkpoints.json"
+		if err := os.WriteFile(checkpoints, renderJSON(Checkpoints{Format: CheckpointsFormat, Installation: "gitea-demo",
+			Phase: PhasePlanned, PlanDigest: strings.Repeat("1", 64)}), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	return path
 }
 
