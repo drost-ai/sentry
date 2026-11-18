@@ -217,14 +217,20 @@ node or cluster. A report directory inside the existing outbox is
 rejected, including through a symlink. Observation leaves pending
 evidence and its cursors available for ordinary delivery when restored.
 
-The sensor writes `drost.sentry.sensor-observation-minute.v1` reports.
+The sensor writes `drost.sentry.sensor-observation-minute.v2` reports.
 The 1,440 UTC minute slots rotate daily. For each of up to 32 configured
 targets, a fixed set of source, plane and kind buckets records event
-counts. Log-byte totals count CRI fragment content once, without the
+and log-byte totals plus 60 `events_by_second` and `log_bytes_by_second`
+bins. Index zero is `minute_start_unix`, the UTC minute boundary in Unix
+seconds. Add corresponding seconds across concurrent sources before
+computing a combined peak. `time_basis` is `counted_at_utc`. Each batch
+uses the local recorder clock when counted. Polling and delayed delivery
+can batch activity, so these peaks describe observed ingestion. The
+reader and writer use the same 1 MiB file bound. Log-byte totals count
+CRI fragment content once, without the
 runtime prefix or a second byte charge for joined `log_record` events.
 Audit stage counts use the ordinary deduplication rules. Inventory watch
 revisions contribute counts, and list snapshots maintain attribution.
-Reports use the minute in which an event was counted.
 
 Each source states `observed`, `missing` or `unavailable`. A source
 can be quiet when its coverage is observed and its event count is zero.
@@ -242,6 +248,10 @@ history and any old line already in progress. No cursor or raw event is
 written to disk. Newly discovered container logs can miss writes before
 discovery, and unattributed inputs are reported as a coverage gap. A
 clean restart can merge partial aggregate counts for the same minute.
+Minute-only version 1 files retain their exact totals and have unknown
+per-second peaks. When they merge into a version 2 report, their totals
+stay outside the second bins and `timing_unknown` marks the merged report.
+Per-second peaks of those reports remain indeterminate after restart.
 Downtime and an abrupt crash can leave unobserved data, including the
 active in-memory minute. Neither partial nor indeterminate coverage is
 evidence of a representative quiet sizing period.

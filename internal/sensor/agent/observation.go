@@ -25,13 +25,16 @@ import (
 )
 
 const (
-	maxObservationTargets = 32
-	observationSlots      = 24 * 60
-	observationFormat     = "drost.sentry.sensor-observation-minute.v1"
-	coverageObserved      = "observed"
-	coverageMissing       = "missing"
-	coverageUnavailable   = "unavailable"
-	fileSourceFreshness   = 2 * time.Second
+	maxObservationTargets   = 32
+	observationSlots        = 24 * 60
+	observationFormat       = "drost.sentry.sensor-observation-minute.v2"
+	observationLegacyFormat = "drost.sentry.sensor-observation-minute.v1"
+	observationTimeBasis    = "counted_at_utc"
+	maxObservationFile      = 1 << 20
+	coverageObserved        = "observed"
+	coverageMissing         = "missing"
+	coverageUnavailable     = "unavailable"
+	fileSourceFreshness     = 2 * time.Second
 )
 
 type sensorObservationScope struct {
@@ -42,9 +45,18 @@ type sensorObservationScope struct {
 }
 
 type sensorObservationCount struct {
-	Kind     string `json:"kind"`
-	Events   uint64 `json:"events"`
-	LogBytes uint64 `json:"log_bytes"`
+	Kind             string     `json:"kind"`
+	Events           uint64     `json:"events"`
+	LogBytes         uint64     `json:"log_bytes"`
+	EventsBySecond   [60]uint64 `json:"events_by_second"`
+	LogBytesBySecond [60]uint64 `json:"log_bytes_by_second"`
+}
+
+func (c *sensorObservationCount) add(second int, events, logBytes uint64) {
+	c.Events += events
+	c.LogBytes += logBytes
+	c.EventsBySecond[second] += events
+	c.LogBytesBySecond[second] += logBytes
 }
 
 type sensorObservationSource struct {
@@ -61,6 +73,8 @@ type sensorObservationMinute struct {
 	Activation          string                    `json:"activation"`
 	Scope               sensorObservationScope    `json:"scope"`
 	Minute              int64                     `json:"minute_start_unix"`
+	TimeBasis           string                    `json:"time_basis"`
+	TimingUnknown       bool                      `json:"timing_unknown"`
 	Sessions            uint64                    `json:"sessions"`
 	Partial             bool                      `json:"partial"`
 	PriorMissingMinutes uint64                    `json:"prior_missing_minutes"`
@@ -248,7 +262,8 @@ func physicalObservationPath(path string) (string, error) {
 
 func (o *sensorObservation) startMinute(at time.Time, partial bool) sensorObservationMinute {
 	report := sensorObservationMinute{Format: observationFormat, Activation: ActivationObserving, Scope: o.scope,
-		Minute: at.Unix() / 60 * 60, Sessions: 1, Partial: partial, PriorDroppedReports: o.dropped,
+		Minute: at.Unix() / 60 * 60, TimeBasis: observationTimeBasis,
+		Sessions: 1, Partial: partial, PriorDroppedReports: o.dropped,
 		Sources: make([]sensorObservationSource, len(o.sources))}
 	for i, source := range o.sources {
 		source.Counts = slices.Clone(source.Counts)
@@ -362,7 +377,7 @@ func (o *sensorObservation) count(recs []*contract.SensorRecord, derivedLogs map
 	if o.closed {
 		return
 	}
-	o.advance(o.clock())
+	second := o.advance(o.clock()).UTC().Second()
 	for _, r := range recs {
 		plane, ok := o.buckets[r.Identity.Target][r.Plane()]
 		if !ok {
@@ -371,10 +386,11 @@ func (o *sensorObservation) count(recs []*contract.SensorRecord, derivedLogs map
 		for i := range o.minute.Sources[plane].Counts {
 			count := &o.minute.Sources[plane].Counts[i]
 			if count.Kind == r.Kind {
-				count.Events++
+				var logBytes uint64
 				if r.LogFrag != nil {
-					count.LogBytes += uint64(len(r.LogFrag.Content))
+					logBytes = uint64(len(r.LogFrag.Content))
 				}
+				count.add(second, 1, logBytes)
 				break
 			}
 		}
@@ -387,7 +403,7 @@ func (o *sensorObservation) count(recs []*contract.SensorRecord, derivedLogs map
 		for i := range o.minute.Sources[plane].Counts {
 			count := &o.minute.Sources[plane].Counts[i]
 			if count.Kind == contract.SensorLogRecord {
-				count.Events += n
+				count.add(second, n, 0)
 				break
 			}
 		}
@@ -434,8 +450,9 @@ func (o *sensorObservation) writeMinute(report sensorObservationMinute) error {
 	case errors.Is(err, os.ErrNotExist):
 	case err != nil:
 		return err
-	case previous.Format != observationFormat || previous.Scope != report.Scope || previous.Activation != ActivationObserving ||
-		previous.Minute > report.Minute:
+	case (previous.Format != observationLegacyFormat && previous.Format != observationFormat) ||
+		previous.Scope != report.Scope || previous.Activation != ActivationObserving || previous.Minute > report.Minute ||
+		(previous.Format == observationFormat && previous.TimeBasis != observationTimeBasis):
 		return errors.New("sensor observation minute slot has an incompatible scope or clock")
 	case previous.Minute == report.Minute:
 		if err := report.merge(previous); err != nil {
@@ -447,6 +464,8 @@ func (o *sensorObservation) writeMinute(report sensorObservationMinute) error {
 
 func (m *sensorObservationMinute) merge(old sensorObservationMinute) error {
 	m.Partial = true
+	legacy := old.Format == observationLegacyFormat
+	m.TimingUnknown = m.TimingUnknown || legacy || old.TimingUnknown
 	m.Sessions += old.Sessions
 	m.PriorMissingMinutes += old.PriorMissingMinutes
 	m.PriorDroppedReports += old.PriorDroppedReports
@@ -460,11 +479,20 @@ func (m *sensorObservationMinute) merge(old sensorObservationMinute) error {
 		}
 		cur.Indeterminate = true
 		for j := range cur.Counts {
-			if cur.Counts[j].Kind != prev.Counts[j].Kind {
+			next, prior := &cur.Counts[j], &prev.Counts[j]
+			if next.Kind != prior.Kind {
 				return errors.New("incompatible sensor observation kinds")
 			}
-			cur.Counts[j].Events += prev.Counts[j].Events
-			cur.Counts[j].LogBytes += prev.Counts[j].LogBytes
+			next.Events += prior.Events
+			next.LogBytes += prior.LogBytes
+			// A v1 minute contributes totals without evidence of their
+			// timing. Keep those totals outside the UTC second bins.
+			if !legacy {
+				for second := range next.EventsBySecond {
+					next.EventsBySecond[second] += prior.EventsBySecond[second]
+					next.LogBytesBySecond[second] += prior.LogBytesBySecond[second]
+				}
+			}
 		}
 	}
 	return nil
@@ -490,15 +518,14 @@ func readSensorObservation(path string, dst any) error {
 		return err
 	}
 	defer f.Close()
-	const maxReport = 256 << 10
 	info, err := f.Stat()
 	if err != nil {
 		return err
 	}
-	if info.Size() > maxReport {
+	if info.Size() > maxObservationFile {
 		return errors.New("sensor observation report exceeds its bound")
 	}
-	dec := json.NewDecoder(io.LimitReader(f, maxReport+1))
+	dec := json.NewDecoder(io.LimitReader(f, maxObservationFile+1))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
 		return err
@@ -522,6 +549,13 @@ func writeSensorObservation(dir, name string, value any) error {
 	}
 	if err := json.NewEncoder(f).Encode(value); err != nil {
 		return err
+	}
+	size, err := f.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return err
+	}
+	if size > maxObservationFile {
+		return errors.New("sensor observation report exceeds its bound")
 	}
 	if err := durable.Push([]*os.File{f}); err != nil {
 		return err

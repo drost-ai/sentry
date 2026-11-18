@@ -222,9 +222,11 @@ func stopObservingSensor(t *testing.T, cmd *exec.Cmd, abrupt bool) {
 }
 
 type sensorTestCount struct {
-	Kind     string `json:"kind"`
-	Events   uint64 `json:"events"`
-	LogBytes uint64 `json:"log_bytes"`
+	Kind             string   `json:"kind"`
+	Events           uint64   `json:"events"`
+	LogBytes         uint64   `json:"log_bytes"`
+	EventsBySecond   []uint64 `json:"events_by_second"`
+	LogBytesBySecond []uint64 `json:"log_bytes_by_second"`
 }
 
 type sensorTestSource struct {
@@ -249,15 +251,18 @@ func sumObservationReports(t *testing.T, path string) (map[string]sensorTestCoun
 			t.Fatal(err)
 		}
 		var report struct {
-			Format     string             `json:"format"`
-			Activation string             `json:"activation"`
-			Minute     int64              `json:"minute_start_unix"`
-			Sources    []sensorTestSource `json:"sources"`
+			Format        string             `json:"format"`
+			Activation    string             `json:"activation"`
+			Minute        int64              `json:"minute_start_unix"`
+			TimeBasis     string             `json:"time_basis"`
+			TimingUnknown bool               `json:"timing_unknown"`
+			Sources       []sensorTestSource `json:"sources"`
 		}
 		if err := json.Unmarshal(data, &report); err != nil {
 			t.Fatal(err)
 		}
-		if report.Activation != "observing" || report.Format != "drost.sentry.sensor-observation-minute.v1" || report.Minute%60 != 0 {
+		if report.Activation != "observing" || report.Format != "drost.sentry.sensor-observation-minute.v2" || report.Minute%60 != 0 ||
+			report.TimeBasis != "counted_at_utc" || report.TimingUnknown {
 			t.Fatal("unexpected aggregate record")
 		}
 		for _, source := range report.Sources {
@@ -265,6 +270,17 @@ func sumObservationReports(t *testing.T, path string) (map[string]sensorTestCoun
 				sources[source.Plane], order[source.Plane] = source, report.Minute
 			}
 			for _, count := range source.Counts {
+				if len(count.EventsBySecond) != 60 || len(count.LogBytesBySecond) != 60 {
+					t.Fatal("sensor report did not provide 60 aligned second bins")
+				}
+				var events, logBytes uint64
+				for second, n := range count.EventsBySecond {
+					events += n
+					logBytes += count.LogBytesBySecond[second]
+				}
+				if events != count.Events || logBytes != count.LogBytes {
+					t.Fatalf("second-bin totals differ from minute totals for %s", count.Kind)
+				}
 				cur := out[count.Kind]
 				cur.Kind = count.Kind
 				cur.Events += count.Events
