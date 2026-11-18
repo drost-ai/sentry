@@ -101,7 +101,12 @@ type observationRecorder struct {
 
 // ObservationConfigDigest is the binding used by the gateway minute scope.
 func ObservationConfigDigest(cfg *Config) (string, error) {
-	config, err := json.Marshal(cfg)
+	// Open applies transport and measurement defaults before it starts
+	// the recorder. A plan computed from the rendered file binds the
+	// same effective values.
+	effective := *cfg
+	effective.Limits.defaults()
+	config, err := json.Marshal(&effective)
 	if err != nil {
 		return "", err
 	}

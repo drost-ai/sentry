@@ -522,3 +522,30 @@ func BenchmarkObservationForwarding(b *testing.B) {
 		}
 	}
 }
+
+func TestObservationConfigDigestMatchesTheInstalledEffectiveScope(t *testing.T) {
+	cfg := observationTestConfig(t.TempDir(), "http://127.0.0.1:1")
+	cfg.Limits = Limits{}
+	bound, err := ObservationConfigDigest(&cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := Open(&cfg, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var scope observationScope
+	data, err := os.ReadFile(filepath.Join(cfg.Observation.ReportDir, "scope.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &scope); err != nil {
+		t.Fatal(err)
+	}
+	if bound != scope.ConfigSHA256 {
+		t.Fatal("plan digest differs from the emitter's effective defaulted scope")
+	}
+}
