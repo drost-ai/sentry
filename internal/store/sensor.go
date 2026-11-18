@@ -570,6 +570,34 @@ func (t *Tx) PrefetchDetection(sensorIDs, recordIDs []string) {
 	ids = append(ids, recordIDs...)
 	t.Prefetch(bucketRecords, ids)
 	t.PrefetchSensorObservations(sensorIDs)
+	if _, supported := t.btx.(catalog.BatchReader); !supported {
+		return
+	}
+
+	// The detector supplies at most one bounded preparation batch. Batch
+	// the ordinary split envelopes and small HTTP parts in this snapshot.
+	// RawRecord and RecordBodyPrefix still authenticate every read and
+	// retain their existing staged, archived and file-backed fallbacks.
+	var envelopes, staged, bodies []string
+	for _, id := range recordIDs {
+		var entry recordEntry
+		found, err := t.readRecordEntry(id, &entry)
+		if err != nil || !found || entry.Kind != contract.KindHTTPTransaction ||
+			entry.Format != "" || entry.Group != "" || entry.Layout != layoutSplit ||
+			entry.ExpiredAt != nil || entry.EvictedAt != nil {
+			continue
+		}
+		envelopes = append(envelopes, id)
+		for _, part := range entry.Blobs {
+			if part.Size <= CatalogBodyMax && (part.Part == contract.PartRequestBody || part.Part == contract.PartResponseBody) {
+				staged = append(staged, stagedKey(id, part.Part))
+				bodies = append(bodies, part.BlobID)
+			}
+		}
+	}
+	t.Prefetch(bucketEnvelopes, envelopes)
+	t.Prefetch(bucketStaged, staged)
+	t.Prefetch(bucketBodies, bodies)
 }
 
 // SensorObservation is the non-transactional form of Tx.SensorObservation.
