@@ -5,6 +5,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -28,9 +30,51 @@ type responseTap struct {
 	writeErr      error
 	informational []int
 
+	completionProtocol int
+	completionDeclared int64
+
 	hijacked   bool
 	upgrade    *upgradeConn
 	newUpgrade func(net.Conn, *bufio.Reader) *upgradeConn
+}
+
+// Only ordinary bounded messages use the durable completion path. Streaming
+// protocols and ambiguous framing keep their existing response lifecycle.
+const completionBodyLimit = 16 << 10
+
+func completionProtocol(r *http.Request, original http.Header) int {
+	if (r.ProtoMajor != 2 && (r.ProtoMajor != 1 || r.ProtoMinor < 1)) ||
+		r.Method == http.MethodHead || r.Method == http.MethodConnect ||
+		r.ContentLength < 0 || r.ContentLength > completionBodyLimit ||
+		len(r.Trailer) != 0 || len(r.TransferEncoding) != 0 ||
+		original.Get("Upgrade") != "" || original.Get("Range") != "" ||
+		original.Get("Expect") != "" || original.Get("Trailer") != "" {
+		return 0
+	}
+	return r.ProtoMajor
+}
+
+func completionLength(header http.Header) int64 {
+	lengths := header.Values("Content-Length")
+	if len(lengths) != 1 || header.Get("Trailer") != "" ||
+		header.Get("Content-Range") != "" || header.Get("Transfer-Encoding") != "" ||
+		header.Get("Upgrade") != "" {
+		return 0
+	}
+	for name := range header {
+		if strings.HasPrefix(name, http.TrailerPrefix) {
+			return 0
+		}
+	}
+	media, _, _ := strings.Cut(header.Get("Content-Type"), ";")
+	if strings.EqualFold(strings.TrimSpace(media), "text/event-stream") {
+		return 0
+	}
+	n, err := strconv.ParseUint(lengths[0], 10, 32)
+	if err != nil || n == 0 || n > completionBodyLimit {
+		return 0
+	}
+	return int64(n)
 }
 
 func newResponseTap(w http.ResponseWriter, tee io.Writer, newUpgrade func(net.Conn, *bufio.Reader) *upgradeConn) *responseTap {
@@ -52,6 +96,16 @@ func (t *responseTap) WriteHeader(code int) {
 	}
 	t.wroteHeader = true
 	t.status = code
+	if t.completionProtocol != 0 && code == http.StatusOK {
+		t.completionDeclared = completionLength(t.w.Header())
+		if t.completionDeclared != 0 && t.completionProtocol == 1 {
+			// The proxy flushes body chunks while copying. HTTP/1.1's
+			// terminating chunk is generated only after the handler
+			// has sealed the response and returned.
+			t.w.Header().Del("Content-Length")
+			t.w.Header().Set("Transfer-Encoding", "chunked")
+		}
+	}
 	t.header = t.w.Header().Clone()
 	t.w.WriteHeader(code)
 }
@@ -67,9 +121,17 @@ func (t *responseTap) Write(p []byte) (int, error) {
 		t.firstByteAt = time.Now().UTC()
 	}
 	t.received += int64(len(p))
+	exceedsDeclaration := t.completionDeclared != 0 && t.received > t.completionDeclared
 	t.mu.Unlock()
 	t.tee.Write(p)
-	n, err := t.w.Write(p)
+	var n int
+	var err error
+	if exceedsDeclaration {
+		// Preserve the original length enforcement after H1 reframing.
+		err = http.ErrContentLength
+	} else {
+		n, err = t.w.Write(p)
+	}
 	t.mu.Lock()
 	t.forwarded += int64(n)
 	if err != nil && t.writeErr == nil {
@@ -77,6 +139,16 @@ func (t *responseTap) Write(p []byte) (int, error) {
 	}
 	t.mu.Unlock()
 	return n, err
+}
+
+// completionState is checked after the upstream handler has returned. The
+// downstream writer must have accepted the whole declared payload before
+// the HTTP message can finish successfully.
+func (t *responseTap) completionState() (gated, complete bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.completionDeclared != 0, t.received == t.completionDeclared &&
+		t.forwarded == t.completionDeclared && t.writeErr == nil
 }
 
 // Flush forwards to the client connection.

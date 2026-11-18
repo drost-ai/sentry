@@ -546,10 +546,19 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// Deliver the denial before any bounded drain of the body.
 			rc.Flush()
 		default:
+			if m.cfg.Live == nil {
+				resp.completionProtocol = completionProtocol(r, headers)
+			}
 			m.next.ServeHTTP(resp, r)
 		}
 	}()
 
+	gated, complete := resp.completionState()
+	if gated && !complete {
+		// With the H1 declared length removed on the wire, a short
+		// upstream response cannot be allowed to look successful.
+		aborted = true
+	}
 	var end string
 	if earlyBlock {
 		end = tap.finish(rc, m.cfg.DenyDrainTimeout, m.cfg.DenyDrainBytes, expectContinue || m.cfg.DenyDrainBytes == 0)
@@ -566,6 +575,15 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		rec.HTTP.Response.Trailers = trailersAfter
 	}
 	m.sealing.Add(1)
+	if gated && !aborted {
+		defer m.sealing.Done()
+		// A successful return sends H1's zero chunk or H2's END_STREAM.
+		// The payload can already have been written or flushed.
+		if !m.seal(capture, rec) && m.cfg.FailurePolicy == contract.CaptureEvidenceRequired {
+			panic(http.ErrAbortHandler)
+		}
+		return
+	}
 	go func() {
 		defer m.sealing.Done()
 		m.seal(capture, rec)
@@ -575,7 +593,7 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (m *Middleware) seal(capture *spool.Capture, rec contract.ProducerRecord) {
+func (m *Middleware) seal(capture *spool.Capture, rec contract.ProducerRecord) bool {
 	parts := capture.Finish()
 	if failed := capture.Failed(); failed != "" {
 		rec.Completeness.Status = contract.CompletenessIncomplete
@@ -618,12 +636,13 @@ func (m *Middleware) seal(capture *spool.Capture, rec contract.ProducerRecord) {
 	if err != nil {
 		m.Stats.SealFailures.Add(1)
 		m.log.Error("seal failed", "error_class", fmt.Sprintf("%T", err))
-		return
+		return false
 	}
 	if m.OnSealed != nil {
 		rec.Identity.Sequence = seq
 		m.OnSealed(seq, &rec)
 	}
+	return rec.Completeness.Status == contract.CompletenessComplete
 }
 
 // selfCheck validates a record against its own schema and semantic rules
@@ -851,6 +870,7 @@ func (m *Middleware) buildRecord(r *http.Request, pr peer, headers http.Header, 
 	firstByte := resp.firstByteAt
 	respBody := contract.BodyAccounting{Declared: -1, Received: resp.received, Forwarded: resp.forwarded, Complete: true, Termination: contract.TermEOF}
 	writeErr := resp.writeErr
+	completionDeclared, completionProtocol := resp.completionDeclared, resp.completionProtocol
 	headerSent := resp.wroteHeader || resp.hijacked
 	hijacked := resp.hijacked
 	upgrade := resp.upgrade
@@ -858,7 +878,9 @@ func (m *Middleware) buildRecord(r *http.Request, pr peer, headers http.Header, 
 	if respHeaders == nil {
 		respHeaders = http.Header{}
 	}
-	if cl := respHeaders.Get("Content-Length"); cl != "" {
+	if completionDeclared != 0 {
+		respBody.Declared = completionDeclared
+	} else if cl := respHeaders.Get("Content-Length"); cl != "" {
 		fmt.Sscan(cl, &respBody.Declared)
 	}
 	if respBody.Received == 0 {
@@ -870,6 +892,9 @@ func (m *Middleware) buildRecord(r *http.Request, pr peer, headers http.Header, 
 	upstream.Attempts = append([]contract.AttemptRecord(nil), st.attemptLog...)
 	respMods := append([]string(nil), st.respMods...)
 	st.mu.Unlock()
+	if completionDeclared != 0 && completionProtocol == 1 {
+		respMods = append(respMods, "removed_content_length_for_durable_completion")
+	}
 	switch {
 	case aborted && writeErr != nil:
 		respBody.Complete, respBody.Termination = false, contract.TermClientWriteError

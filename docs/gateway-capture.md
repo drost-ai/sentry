@@ -77,16 +77,32 @@ response modification `connection_close_after_canceled_arrival`;
 buffers up to 4 KiB of request body before writing, so a trickling client is
 forwarded in bursts; the idle limit bounds the case where it stalls entirely.
 
+For ordinary captured 200 responses with a known positive length at most
+16 KiB, and a bounded non-streaming request, successful message completion
+follows the local spool seal. The gateway can flush the body while copying
+it. HTTP/1.1 uses chunked framing on this path, so the client sees
+Transfer-Encoding in place of the upstream Content-Length and the final
+zero chunk follows the seal. HTTP/2 keeps the declared length and delays
+END_STREAM. Capture retains the upstream declaration and actual byte write
+counts. Accepted writes do not establish client acknowledgement. A body that
+falls short of the declaration still ends as an incomplete message.
+HTTP/1.0, HEAD, upgrades, range requests, trailers, streamed or large
+bodies, and live-transaction capture retain their existing response paths.
+
 ## Capture failure policy
 
 `capture_failure_policy` is required configuration:
 
 - `availability_preferred`: when the spool is full or failing, traffic is
   forwarded uncaptured and counted into a `capture_gap` record
-  (`forwarded_requests`). `TestCaptureFailureAvailabilityPreferredForwardsAndRecordsGap`,
+  (`forwarded_requests`). A late seal failure on the bounded response path
+  can still finish the response, with the incomplete capture or producer gap
+  recorded. `TestCaptureFailureAvailabilityPreferredForwardsAndRecordsGap`,
   `TestSpoolCapacityLimitIsAGapNotSilentLoss`.
 - `evidence_required`: new requests are rejected with a Sentry-originated 503
   before reaching the upstream and counted as `rejected_requests`.
+  If the bounded response already started when its seal fails, the gateway
+  aborts its framing instead of sending a successful ending.
   `TestCaptureFailureEvidenceRequiredRejectsBeforeUpstream`.
 
 Neither policy disables enforcement: installed deny policies still apply to
