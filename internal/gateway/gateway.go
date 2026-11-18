@@ -11,6 +11,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log"
 	"log/slog"
 	"net"
 	"net/http"
@@ -94,7 +96,35 @@ type Config struct {
 	// fields take the defaults (docs/e03-custody-contract.md section 4.3).
 	Delivery *DeliverySettings `json:"delivery,omitempty"`
 
+	Activation  string             `json:"activation,omitempty"`
+	Observation *ObservationConfig `json:"observation,omitempty"`
+
 	dir string
+}
+
+func (c *Config) validateObservation() error {
+	switch c.Activation {
+	case "", "active":
+		if c.Observation != nil {
+			return errors.New("observation settings require activation observing")
+		}
+	case ActivationObserving:
+		if c.Observation == nil || c.Observation.ReportDir == "" {
+			return errors.New("activation observing requires observation.report_dir")
+		}
+		if c.Observation.RouteID != "" && !contract.ValidName(c.Observation.RouteID) {
+			return errors.New("observation.route_id must match the name grammar")
+		}
+		if c.CaptureFailurePolicy != contract.CaptureAvailabilityPreferred {
+			return errors.New("activation observing requires availability_preferred")
+		}
+		if c.Diagnostics != nil && c.Diagnostics.DeliveryTrace {
+			return errors.New("activation observing cannot enable delivery tracing")
+		}
+	default:
+		return errors.New("activation must be active or observing")
+	}
+	return nil
 }
 
 // DeliverySettings bound the producer's batched delivery. serial forces one
@@ -283,6 +313,9 @@ func (c *Config) Validate() error {
 	default:
 		return errors.New("capture_failure_policy must be availability_preferred or evidence_required")
 	}
+	if err := c.validateObservation(); err != nil {
+		return err
+	}
 	up, err := url.Parse(c.Upstream)
 	if err != nil || (up.Scheme != "http" && up.Scheme != "https") || up.Host == "" || up.Path != "" && up.Path != "/" || up.User != nil {
 		return errors.New("upstream must be an http(s)://host:port URL without path or credentials")
@@ -290,12 +323,14 @@ func (c *Config) Validate() error {
 	if !c.AllowNonLoopbackUp && !isLoopbackHost(up.Hostname()) {
 		return errors.New("upstream must be a loopback address in the native profile (allow_non_loopback_upstream is for isolated container networks)")
 	}
-	pu, err := url.Parse(c.PlatformURL)
-	if err != nil || (pu.Scheme != "http" && pu.Scheme != "https") || pu.Host == "" {
-		return errors.New("platform_url must be an http(s) URL")
-	}
-	if c.StateDir == "" || c.SpoolKeyFile == "" || c.ProducerTokenFile == "" {
-		return errors.New("state_dir, spool_key_file and producer_token_file are required")
+	if c.Activation != ActivationObserving {
+		pu, err := url.Parse(c.PlatformURL)
+		if err != nil || (pu.Scheme != "http" && pu.Scheme != "https") || pu.Host == "" {
+			return errors.New("platform_url must be an http(s) URL")
+		}
+		if c.StateDir == "" || c.SpoolKeyFile == "" || c.ProducerTokenFile == "" {
+			return errors.New("state_dir, spool_key_file and producer_token_file are required")
+		}
 	}
 	if c.Limits.MaxSpoolBytes < 0 || c.Limits.DrainMaxBytes < 0 || c.Limits.DenyDrainBytes < 0 || c.Limits.H2MaxConcurrentStreams < 0 {
 		return errors.New("limits must not be negative")
@@ -439,6 +474,8 @@ type Gateway struct {
 	closeOnce  sync.Once
 	traceFile  *os.File
 
+	observation *observationRecorder
+
 	// Connection layer (E02): one spec per configured listener, and the
 	// registry that links accepted connections to their metadata.
 	specs    []listener.Spec
@@ -474,6 +511,12 @@ func Open(cfg *Config, opts Options) (*Gateway, error) {
 	if logger == nil {
 		logger = slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	}
+	if err := cfg.validateObservation(); err != nil {
+		return nil, err
+	}
+	if cfg.Activation == ActivationObserving {
+		return openObservingGateway(cfg, opts, logger)
+	}
 	ccfg := capture.Config{
 		Upstream:         cfg.Upstream,
 		FailurePolicy:    cfg.CaptureFailurePolicy,
@@ -504,70 +547,10 @@ func Open(cfg *Config, opts Options) (*Gateway, error) {
 		sp.Close()
 		return nil, err
 	}
-	upstream, _ := url.Parse(cfg.Upstream)
-	upTLS, err := upstreamTLS(cfg)
+	proxy, endpointStats, err := forwardingProxy(cfg, opts.Transport, logger)
 	if err != nil {
 		sp.Close()
 		return nil, err
-	}
-	base := opts.Transport
-	if base == nil {
-		base = &http.Transport{
-			TLSClientConfig:        upTLS,
-			Proxy:                  nil, // never route upstream traffic through environment proxies
-			DisableCompression:     true,
-			ForceAttemptHTTP2:      false,
-			MaxIdleConnsPerHost:    64,
-			IdleConnTimeout:        90 * time.Second,
-			MaxResponseHeaderBytes: 256 << 10,
-			DialContext:            (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
-		}
-	}
-	var eps capture.EndpointSource
-	maxAttempts := cfg.MaxAttempts
-	endpointStats := &EndpointStats{}
-	if cfg.EndpointsFile != "" {
-		ef, err := loadEndpointFile(cfg.Path(cfg.EndpointsFile), cfg.Target, cfg.AllowNonLoopbackUp, logger, endpointStats)
-		if err != nil {
-			sp.Close()
-			return nil, err
-		}
-		eps = ef
-		if maxAttempts == 0 {
-			maxAttempts = 2
-		}
-	}
-	var receipts *capture.ReceiptVerifier
-	if cfg.IngressReceipts != nil {
-		secret, err := readSecret(cfg.Path(cfg.IngressReceipts.SecretFile))
-		if err != nil {
-			sp.Close()
-			return nil, fmt.Errorf("ingress receipt secret: %w", err)
-		}
-		receipts = capture.NewReceiptVerifier(secret, cfg.IngressReceipts.Required)
-	}
-	proxy := &httputil.ReverseProxy{
-		Rewrite: func(pr *httputil.ProxyRequest) {
-			pr.SetURL(upstream)
-			// ReverseProxy re-encodes queries containing ';' or invalid
-			// escapes before Rewrite runs. The gateway forwards exactly what
-			// the client sent; policy matching treats such queries as
-			// indeterminate instead (docs/decisions.md IMP-007).
-			pr.Out.URL.RawQuery = pr.In.URL.RawQuery
-			pr.Out.Host = pr.In.Host
-			// Inbound forwarding headers were removed by Rewrite; assert only
-			// what this gateway observed.
-			pr.SetXForwarded()
-			// Request trailer values arrive after the body; the outgoing
-			// request was cloned before that, so share the incoming map so
-			// the values present at body EOF are forwarded.
-			pr.Out.Trailer = pr.In.Trailer
-		},
-		Transport:      capture.NewUpstreamTransport(base, eps, maxAttempts, receipts, cfg.Target),
-		ModifyResponse: capture.ModifyResponse(cfg.UpstreamAltSvc == "pass"),
-		ErrorHandler:   capture.ErrorHandler(logger),
-		FlushInterval:  -1,
-		ErrorLog:       slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
 	}
 	mw := capture.New(ccfg, sp, proxy, logger)
 	g := &Gateway{Config: cfg, Spool: sp, Capture: mw, Log: logger, handler: mw, stopSealer: make(chan struct{}), sealerDone: make(chan struct{})}
@@ -636,6 +619,110 @@ func Open(cfg *Config, opts Options) (*Gateway, error) {
 	return g, nil
 }
 
+// forwardingProxy is shared by ordinary capture and observation.
+func forwardingProxy(cfg *Config, base http.RoundTripper, logger *slog.Logger) (*httputil.ReverseProxy, *EndpointStats, error) {
+	upstream, _ := url.Parse(cfg.Upstream)
+	upTLS, err := upstreamTLS(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	if base == nil {
+		base = &http.Transport{
+			TLSClientConfig:        upTLS,
+			Proxy:                  nil, // never route upstream traffic through environment proxies
+			DisableCompression:     true,
+			ForceAttemptHTTP2:      false,
+			MaxIdleConnsPerHost:    64,
+			IdleConnTimeout:        90 * time.Second,
+			MaxResponseHeaderBytes: 256 << 10,
+			DialContext:            (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
+		}
+	}
+	var eps capture.EndpointSource
+	maxAttempts := cfg.MaxAttempts
+	endpointStats := &EndpointStats{}
+	if cfg.EndpointsFile != "" {
+		ef, err := loadEndpointFile(cfg.Path(cfg.EndpointsFile), cfg.Target, cfg.AllowNonLoopbackUp, logger, endpointStats)
+		if err != nil {
+			return nil, nil, err
+		}
+		eps = ef
+		if maxAttempts == 0 {
+			maxAttempts = 2
+		}
+	}
+	var receipts *capture.ReceiptVerifier
+	if cfg.IngressReceipts != nil {
+		secret, err := readSecret(cfg.Path(cfg.IngressReceipts.SecretFile))
+		if err != nil {
+			return nil, nil, fmt.Errorf("ingress receipt secret: %w", err)
+		}
+		receipts = capture.NewReceiptVerifier(secret, cfg.IngressReceipts.Required)
+	}
+	proxy := &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(upstream)
+			// ReverseProxy re-encodes queries containing ';' or invalid
+			// escapes before Rewrite runs. The gateway forwards exactly what
+			// the client sent; policy matching treats such queries as
+			// indeterminate instead (docs/decisions.md IMP-007).
+			pr.Out.URL.RawQuery = pr.In.URL.RawQuery
+			pr.Out.Host = pr.In.Host
+			// Inbound forwarding headers were removed by Rewrite; assert only
+			// what this gateway observed.
+			pr.SetXForwarded()
+			// Request trailer values arrive after the body; the outgoing
+			// request was cloned before that, so share the incoming map so
+			// the values present at body EOF are forwarded.
+			pr.Out.Trailer = pr.In.Trailer
+		},
+		Transport:      capture.NewUpstreamTransport(base, eps, maxAttempts, receipts, cfg.Target),
+		ModifyResponse: capture.ModifyResponse(cfg.UpstreamAltSvc == "pass"),
+		ErrorHandler:   capture.ErrorHandler(logger),
+		FlushInterval:  -1,
+		ErrorLog:       slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
+	}
+	return proxy, endpointStats, nil
+}
+
+func openObservingGateway(cfg *Config, opts Options, logger *slog.Logger) (*Gateway, error) {
+	// HTTP/2 debug logging bypasses the server's ErrorLog and can log
+	// frames and headers directly. An observing gateway refuses that mode.
+	for _, option := range strings.Split(os.Getenv("GODEBUG"), ",") {
+		key, value, _ := strings.Cut(option, "=")
+		if key == "http2debug" && value != "" && value != "0" {
+			return nil, errors.New("activation observing cannot enable HTTP/2 debug logging")
+		}
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	discardLog := slog.New(slog.NewTextHandler(io.Discard, nil))
+	proxy, endpoints, err := forwardingProxy(cfg, opts.Transport, discardLog)
+	if err != nil {
+		return nil, err
+	}
+	proxy.ErrorLog = log.New(io.Discard, "", 0)
+	modify := proxy.ModifyResponse
+	proxy.ModifyResponse = func(resp *http.Response) error {
+		observeProxyResponse(resp)
+		return modify(resp)
+	}
+
+	g := &Gateway{Config: cfg, Log: logger, EndpointStats: endpoints}
+	g.specs, err = buildSpecs(cfg, discardLog, &g.CertStats)
+	if err != nil {
+		return nil, err
+	}
+	g.observation, err = openObservation(cfg, logger, nil)
+	if err != nil {
+		return nil, err
+	}
+	g.registry = listener.NewRegistry(nil)
+	g.handler = g.observation.observeHTTP(capture.ObserveForward(proxy))
+	return g, nil
+}
+
 // buildSpecs turns configured listeners into connection-layer specs: CIDR
 // rules, the origin token digest and the TLS configuration.
 func buildSpecs(cfg *Config, log *slog.Logger, stats *CertStats) ([]listener.Spec, error) {
@@ -693,16 +780,25 @@ func (g *Gateway) Server() *http.Server {
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)
 	protocols.SetHTTP2(true)
+	connState := g.registry.ConnState
+	errorLog := slog.NewLogLogger(g.Log.Handler(), slog.LevelWarn)
+	if g.observation != nil {
+		connState = func(conn net.Conn, state http.ConnState) {
+			g.registry.ConnState(conn, state)
+			g.observation.connection(state)
+		}
+		errorLog = log.New(io.Discard, "", 0)
+	}
 	return &http.Server{
 		Handler:           g.handler,
 		ReadHeaderTimeout: time.Duration(g.Config.Limits.ReadHeaderTimeoutMS) * time.Millisecond,
 		IdleTimeout:       time.Duration(g.Config.Limits.IdleTimeoutSeconds) * time.Second,
 		MaxHeaderBytes:    g.Config.Limits.MaxHeaderBytes,
 		ConnContext:       g.registry.ConnContext,
-		ConnState:         g.registry.ConnState,
+		ConnState:         connState,
 		Protocols:         protocols,
 		HTTP2:             &http.HTTP2Config{MaxConcurrentStreams: g.Config.Limits.H2MaxConcurrentStreams},
-		ErrorLog:          slog.NewLogLogger(g.Log.Handler(), slog.LevelWarn),
+		ErrorLog:          errorLog,
 	}
 }
 
@@ -733,8 +829,10 @@ func (g *Gateway) Serve(ctx context.Context, raws ...net.Listener) error {
 	srv := g.Server()
 	bg, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() { defer wg.Done(); g.Producer.Run(bg) }()
+	if g.Producer != nil {
+		wg.Add(1)
+		go func() { defer wg.Done(); g.Producer.Run(bg) }()
+	}
 	for _, fn := range g.background {
 		fn := fn
 		wg.Add(1)
@@ -742,8 +840,15 @@ func (g *Gateway) Serve(ctx context.Context, raws ...net.Listener) error {
 	}
 	errCh := make(chan error, len(raws))
 	g.Listeners = nil
+	var record listener.Recorder
+	if g.Spool != nil {
+		record = g.Spool.RecordConnection
+	}
+	if g.observation != nil {
+		g.Log.Info("gateway activation observing", "target", g.Config.Target)
+	}
 	for i, raw := range raws {
-		ln := listener.New(raw, g.specs[i], g.registry, g.Spool.RecordConnection)
+		ln := listener.New(raw, g.specs[i], g.registry, record)
 		g.Listeners = append(g.Listeners, ln)
 		go func() { errCh <- srv.Serve(ln) }()
 		g.Log.Info("gateway listening", "listener", g.specs[i].ID, "kind", g.specs[i].Kind, "addr", ln.Addr().String(), "target", g.Config.Target, "tls", g.specs[i].TLS != nil)
@@ -759,11 +864,13 @@ func (g *Gateway) Serve(ctx context.Context, raws ...net.Listener) error {
 	shutdown, done := context.WithTimeout(context.Background(), 10*time.Second)
 	srv.Shutdown(shutdown)
 	done()
-	g.Capture.Wait()
-	// Give the producer a moment to deliver what was just sealed.
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) && g.Spool.Stats().PendingRecords > 0 && g.Producer.Stats.Connected.Load() {
-		time.Sleep(50 * time.Millisecond)
+	if g.Capture != nil {
+		g.Capture.Wait()
+		// Give the producer a moment to deliver what was just sealed.
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) && g.Spool.Stats().PendingRecords > 0 && g.Producer.Stats.Connected.Load() {
+			time.Sleep(50 * time.Millisecond)
+		}
 	}
 	cancel()
 	wg.Wait()
@@ -774,6 +881,10 @@ func (g *Gateway) Serve(ctx context.Context, raws ...net.Listener) error {
 func (g *Gateway) Close() error {
 	var err error
 	g.closeOnce.Do(func() {
+		if g.observation != nil {
+			err = g.observation.close()
+			return
+		}
 		g.Capture.Wait()
 		close(g.stopSealer)
 		<-g.sealerDone

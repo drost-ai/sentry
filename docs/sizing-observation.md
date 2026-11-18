@@ -1,8 +1,8 @@
 # Observation-only sizing (release gate G-10): design
 
-Status, 2026-11-17: **G-10 workflow is in design.** The
-[storage inventory](#storage-inventory) is available as a separate sizing
-input.
+**The complete G-10 onboarding workflow is in design.** The gateway has
+an independently testable [observation mode](#gateway-observation-mode).
+The [storage inventory](#storage-inventory) is a separate sizing input.
 
 ## Purpose
 
@@ -125,6 +125,61 @@ sustained excursion beyond the fitted envelope is a health finding.
    low-traffic week, bursty and large-body workloads, an insufficient host,
    a configuration or retention change mid-observation, an unsupported
    load, and drift after activation.
+
+## Gateway observation mode
+
+For a synthetic gateway exercise, add these fields to a gateway configuration
+with its normal installation, target, listener, TLS and upstream settings.
+
+```json
+{
+  "activation": "observing",
+  "capture_failure_policy": "availability_preferred",
+  "observation": {
+    "report_dir": "observation-minutes",
+    "route_id": "application"
+  }
+}
+```
+
+The gateway opens the ordinary forwarding path and the local observer. Its
+startup log and reports identify the `observing` mode. Producer, executor,
+probe and spool credentials are unnecessary in this mode. HTTP/2 debug
+logging and producer delivery tracing are incompatible with observation.
+The original capture configuration remains the default when `activation`
+is omitted.
+
+The report directory is private and exclusive to one configured scope.
+The configured route ID defaults to `upstream`. Reports carry the
+installation, target, route and a digest of the gateway configuration.
+The fixed bucket axes are `h1`, `h2`, `upgrade` and `read`, `write`, `other`.
+`read` covers GET, HEAD and OPTIONS. `write` covers POST, PUT, PATCH and
+DELETE. Other methods occupy one shared bucket.
+
+The gateway writes `drost.sentry.gateway-observation-minute.v1` files
+using a bounded ring of 1,440 UTC minute slots. `minute_start_unix` is
+the minute's UTC boundary in Unix seconds. Request starts increment
+the corresponding second. Completed exchanges increment their completion
+minute's totals and semantic byte histograms. Bucket 0 represents
+zero bytes. Bucket \(n\) for 1–62 covers \(2^{n-1}\) through \(2^n-1\)
+bytes. Bucket 63 includes all larger sizes. The gateway reports peak
+open exchanges and peak HTTP connections before hijack, incomplete
+request measurements, failed responses, streaming indications, and
+exchanges with more than 1 MiB in either semantic body. This size is a
+reporting boundary. Upgraded connections contribute an exchange, and
+their subsequent wire bytes require separate calibration.
+
+Startup and shutdown minutes have partial coverage. A clean same-minute
+restart merges its partial aggregates and increments the session count.
+Previously written files remain readable across a crash. In-memory
+partial counts can be lost to an abrupt process exit. The writer records
+clock regressions, missing minutes and dropped reports. Copy the completed
+minute reports to a later sizing collector before their daily rollover.
+
+This gateway slice is ready for synthetic verification. A representative
+week, sensor counts, installation activation, supported calibration and
+the full persistence-path privacy sweep remain part of the complete
+onboarding work.
 
 ## Storage inventory
 

@@ -6,9 +6,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"os/signal"
 	"syscall"
 
@@ -33,6 +35,13 @@ func serve(args []string, _, _ io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if cfg.Activation == gateway.ActivationObserving {
+		// The standard upstream transport can log unsolicited response
+		// bytes to the process-wide logger while a pooled socket is idle.
+		// The gateway owns this process; its structured startup and report
+		// diagnostics use a separate logger.
+		log.SetOutput(io.Discard)
+	}
 	g, err := gateway.Open(cfg, gateway.Options{})
 	if err != nil {
 		return err
@@ -44,7 +53,11 @@ func serve(args []string, _, _ io.Writer) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	return g.Serve(ctx, listeners...)
+	serveErr := g.Serve(ctx, listeners...)
+	if cfg.Activation == gateway.ActivationObserving {
+		return errors.Join(serveErr, g.Close())
+	}
+	return serveErr
 }
 
 func checkConfig(args []string, stdout, _ io.Writer) error {
