@@ -426,9 +426,11 @@ Supply the independently reviewed containerd root and pre-provisioned
 plain local Compose volumes. The command checks the qualified local
 engine, effective systemd slice, pinned image identities, intended
 writable paths, mount identities and available bytes per backing device.
-Regenerate existing v1 plans and receipts. Use `-recheck placement.json`
-with a v2 receipt to compare identities and
-verify current headroom. Starting with an absent `pg_wal` is permitted.
+The receipt binds the Docker daemon, storage driver and image store.
+The containerd `overlayfs` backend requires Docker's snapshotter marker
+and exact customer-qualified host support. Supply the effective root
+of the containerd service used by that Docker daemon. Regenerate earlier
+plans and receipts before using `-recheck placement.json` with v3. Starting with an absent `pg_wal` is permitted.
 When it first appears as a directory on the reviewed PGDATA mount, the
 new receipt binds its mount and inode. Later rechecks using that receipt
 reject disappearance or replacement.

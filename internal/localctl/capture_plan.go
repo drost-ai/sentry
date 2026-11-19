@@ -16,7 +16,7 @@ import (
 	"github.com/drost-ai/sentry/internal/refprofile"
 )
 
-const CapturePlanFormat = "drost.sentry.inactive-capture-plan.v2"
+const CapturePlanFormat = "drost.sentry.inactive-capture-plan.v3"
 
 type CapturePlanningOptions struct {
 	ContainerdRoot         string
@@ -55,10 +55,11 @@ type captureTarget struct {
 }
 
 type captureImage struct {
-	Service        string `json:"service"`
-	Reference      string `json:"reference"`
-	ConfigDigest   string `json:"config_digest"`
-	ManifestDigest string `json:"manifest_digest"`
+	Service        string   `json:"service"`
+	Reference      string   `json:"reference"`
+	ConfigDigest   string   `json:"config_digest"`
+	ManifestDigest string   `json:"manifest_digest"`
+	DiffIDs        []string `json:"diff_ids,omitempty"`
 }
 
 type capturePostgresPlan struct {
@@ -181,9 +182,9 @@ func BuildCapturePlan(p *Profile, observing *Plan, opts CapturePlanningOptions) 
 			"restoration": sha256Hex(renderJSON(active.restorationConfig())),
 		},
 		Images: []captureImage{
-			{"runtime", release.Runtime.Image.Reference, release.Runtime.Image.ConfigDigest, release.Runtime.Image.ManifestDigest},
-			{"edge", release.Edge.Image.Reference, release.Edge.Image.ConfigDigest, release.Edge.Image.ManifestDigest},
-			{"postgres", pg.LocalReference(pgPlatform), pgPlatform.ConfigDigest, pgPlatform.ManifestDigest},
+			{"runtime", release.Runtime.Image.Reference, release.Runtime.Image.ConfigDigest, release.Runtime.Image.ManifestDigest, release.Runtime.Image.DiffIDs},
+			{"edge", release.Edge.Image.Reference, release.Edge.Image.ConfigDigest, release.Edge.Image.ManifestDigest, release.Edge.Image.DiffIDs},
+			{"postgres", pg.LocalReference(pgPlatform), pgPlatform.ConfigDigest, pgPlatform.ManifestDigest, nil},
 		},
 		Postgres: postgresPlan,
 		Targets:  targets, Slice: p.Customer.cgroupParent(), UID: os.Getuid(), GID: os.Getgid(),

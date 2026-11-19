@@ -15,9 +15,10 @@ import (
 
 	"github.com/drost-ai/sentry/internal/discovery"
 	"github.com/drost-ai/sentry/internal/preview"
+	"github.com/drost-ai/sentry/internal/release"
 )
 
-const CapturePlacementFormat = "drost.sentry.inactive-capture-placement.v2"
+const CapturePlacementFormat = "drost.sentry.inactive-capture-placement.v3"
 
 type CapturePlacement struct {
 	Format                   string                  `json:"format"`
@@ -36,6 +37,8 @@ type capturePlacementBinding struct {
 	DockerDaemon        string                  `json:"docker_daemon"`
 	HostTuple           string                  `json:"host_tuple"`
 	DockerRoot          string                  `json:"docker_root"`
+	StorageDriver       string                  `json:"storage_driver"`
+	ImageStore          string                  `json:"image_store"`
 	Slice               captureSlice            `json:"slice"`
 	Images              []string                `json:"image_ids"`
 	Targets             []captureMeasuredTarget `json:"targets"`
@@ -76,7 +79,7 @@ type captureVolume struct {
 
 type captureProbe struct {
 	docker               storageCommand
-	host                 func(context.Context) (*discovery.Eligibility, error)
+	host                 func(context.Context, []byte) (*discovery.Eligibility, error)
 	slice                func(context.Context, string) (captureSlice, error)
 	path                 capturePathProbe
 	stagedPostgresID     string
@@ -85,8 +88,13 @@ type captureProbe struct {
 
 func defaultCaptureProbe() captureProbe {
 	return captureProbe{docker: localStorageDocker, path: inspectInactiveCapturePath, slice: inspectCaptureSlice,
-		host: func(ctx context.Context) (*discovery.Eligibility, error) {
-			return discovery.HostEligibilityWithRunner(ctx, localStorageDocker)
+		host: func(ctx context.Context, engineInfo []byte) (*discovery.Eligibility, error) {
+			return discovery.HostEligibilityWithRunner(ctx, func(ctx context.Context, args ...string) ([]byte, error) {
+				if len(args) > 0 && args[0] == "info" {
+					return engineInfo, nil
+				}
+				return localStorageDocker(ctx, args...)
+			})
 		}}
 }
 
@@ -137,39 +145,99 @@ func stagedPostgresForRecheck(plan CapturePlan, prior *CapturePlacement, checkpo
 	return checkpoint.StagedPostgresID, nil
 }
 
-func checkCapturePlacement(ctx context.Context, project string, plan CapturePlan, prior *CapturePlacement, probe captureProbe) (*CapturePlacement, error) {
-	raw, err := probe.docker(ctx, "info", "--format", "{{json .}}")
-	var info struct {
-		ID, DockerRootDir, CgroupDriver, CgroupVersion, Driver string
-	}
+const captureContainerdStore = "io.containerd.snapshotter.v1"
+
+type captureEngine struct {
+	ID, DockerRootDir, CgroupDriver, CgroupVersion, Driver, Architecture string
+	DriverStatus                                                         [][]string
+	SecurityOptions                                                      []string
+	imageStore                                                           string
+}
+
+func readCaptureEngine(ctx context.Context, docker storageCommand) (captureEngine, []byte, error) {
+	raw, err := docker(ctx, "info", "--format", "{{json .}}")
+	var info captureEngine
 	if err != nil || json.Unmarshal(raw, &info) != nil || info.ID == "" || !filepath.IsAbs(info.DockerRootDir) ||
-		info.CgroupDriver != "systemd" || info.CgroupVersion != "2" || info.Driver != "overlay2" {
-		return nil, errors.New("capture target requires the local overlay2 Docker daemon with a systemd cgroup v2 driver")
+		info.CgroupDriver != "systemd" || info.CgroupVersion != "2" ||
+		(info.Architecture != "x86_64" && info.Architecture != "amd64") {
+		return info, nil, errors.New("capture target requires a local Linux amd64 Docker daemon with a systemd cgroup v2 driver")
 	}
-	host, err := probe.host(ctx)
-	if err != nil || host.Status != discovery.StatusEligibleUnqualified || host.Support == nil ||
+	for _, option := range info.SecurityOptions {
+		if strings.Contains(option, "rootless") {
+			return info, nil, errors.New("capture target requires rootful Docker")
+		}
+	}
+	contract, err := preview.Load()
+	if err != nil {
+		return info, nil, err
+	}
+	platform, ok := contract.Platform("amd64")
+	if !ok || !slices.Contains(platform.StorageDrivers, info.Driver) {
+		return info, nil, errors.New("capture target has an unsupported Docker storage driver")
+	}
+	marker := false
+	for _, row := range info.DriverStatus {
+		if len(row) == 0 || row[0] != "driver-type" {
+			continue
+		}
+		if marker || len(row) != 2 || row[1] != captureContainerdStore {
+			return info, nil, errors.New("capture target has an ambiguous Docker image store marker")
+		}
+		marker = true
+	}
+	switch {
+	case info.Driver == "overlay2" && !marker:
+		info.imageStore = "classic"
+	case info.Driver == "overlayfs" && marker:
+		info.imageStore = captureContainerdStore
+	default:
+		return info, nil, errors.New("capture target Docker storage driver and image store marker disagree")
+	}
+	return info, raw, nil
+}
+
+func checkCapturePlacement(ctx context.Context, project string, plan CapturePlan, prior *CapturePlacement, probe captureProbe) (*CapturePlacement, error) {
+	info, raw, err := readCaptureEngine(ctx, probe.docker)
+	if err != nil {
+		return nil, err
+	}
+	host, err := probe.host(ctx, raw)
+	if err != nil || host == nil || host.Status != discovery.StatusEligibleUnqualified || host.Support == nil ||
 		host.Support.Level != preview.LevelCustomerQualified || host.Support.MatchingTuple == "" {
 		return nil, errors.New("capture target lacks an exact customer-qualified host tuple")
 	}
+	proof := &CapturePlacement{Format: CapturePlacementFormat, Purpose: "inactive placement only; no supported fit or capture transition"}
+	proof.Binding.HostTuple = host.Support.MatchingTuple
+	return measureCapturePlacement(ctx, project, plan, prior, probe, info, proof)
+}
+
+// measureCapturePlacement measures storage and actual service access. The
+// installer only calls it after qualification. The synthetic test harness
+// uses its own evidence format and has no installer entry point.
+func measureCapturePlacement(ctx context.Context, project string, plan CapturePlan, prior *CapturePlacement,
+	probe captureProbe, info captureEngine, proof *CapturePlacement) (*CapturePlacement, error) {
 	slice, err := probe.slice(ctx, plan.Slice)
 	if err != nil {
 		return nil, err
 	}
 	bound := capturePlacementBinding{PlanSHA256: plan.Digest, ObservingPlanSHA256: plan.ObservingPlanSHA256,
-		ReleaseSHA256: plan.ReleaseManifestSHA256, DockerDaemon: info.ID, HostTuple: host.Support.MatchingTuple,
-		DockerRoot: info.DockerRootDir, Slice: slice}
+		ReleaseSHA256: plan.ReleaseManifestSHA256, DockerDaemon: info.ID, HostTuple: proof.Binding.HostTuple,
+		DockerRoot: info.DockerRootDir, StorageDriver: info.Driver, ImageStore: info.imageStore, Slice: slice}
 	var pgImage capturePostgresImage
 	for _, im := range plan.Images {
 		data, err := probe.docker(ctx, "image", "inspect", "--format", "{{json .}}", im.Reference)
 		var actual struct {
-			ID, Architecture string
-			Config           struct {
+			ID, Os, Architecture string
+			RootFS               struct{ Layers []string }
+			Config               struct {
 				Env, Entrypoint []string
 				User            string
 			}
 		}
-		if err != nil || json.Unmarshal(data, &actual) != nil || actual.Architecture != "amd64" ||
-			(actual.ID != im.ConfigDigest && actual.ID != im.ManifestDigest) {
+		pin := release.Image{ConfigDigest: im.ConfigDigest, ManifestDigest: im.ManifestDigest}
+		if err != nil || json.Unmarshal(data, &actual) != nil || actual.Os != "linux" || actual.Architecture != "amd64" ||
+			!pin.Identifies(actual.ID) ||
+			(im.Service != "postgres" && (len(im.DiffIDs) == 0 || !slices.Equal(actual.RootFS.Layers, im.DiffIDs))) {
 			return nil, fmt.Errorf("missing or mismatched pinned %s image on the target daemon", im.Service)
 		}
 		if im.Service == "postgres" {
@@ -186,16 +254,9 @@ func checkCapturePlacement(ctx context.Context, project string, plan CapturePlan
 	if pgImage.id == "" || uint64(plan.UID) > math.MaxUint32 || uint64(plan.GID) > math.MaxUint32 {
 		return nil, errors.New("invalid reviewed capture service identity")
 	}
-	pgImage.identity, err = probePostgresIdentity(ctx, probe.docker, pgImage.id)
-	if err != nil {
-		return nil, err
-	}
-	bound.PostgresIdentity = pgImage.identity
-	bound.SentryIdentity = captureIdentity{UID: uint32(plan.UID), GID: uint32(plan.GID)}
 	var pgAccess, sentryAccess []captureAccessTarget
 	volumes := map[string]captureVolume{}
 	devices := map[string]*StorageFilesystem{}
-	proof := &CapturePlacement{Format: CapturePlacementFormat, Purpose: "inactive placement only; no supported fit or capture transition"}
 	for _, target := range plan.Targets {
 		path := target.Path
 		if target.Role == "docker" {
@@ -276,6 +337,12 @@ func checkCapturePlacement(ctx context.Context, project string, plan CapturePlan
 		proof.Filesystems = append(proof.Filesystems, *device)
 	}
 	slices.SortFunc(proof.Filesystems, func(a, b StorageFilesystem) int { return strings.Compare(a.Device, b.Device) })
+	pgImage.identity, err = probePostgresIdentity(ctx, probe.docker, pgImage.id)
+	if err != nil {
+		return nil, err
+	}
+	bound.PostgresIdentity = pgImage.identity
+	bound.SentryIdentity = captureIdentity{UID: uint32(plan.UID), GID: uint32(plan.GID)}
 	proof.Binding, proof.BindingSHA256 = bound, sha256Hex(renderJSON(bound))
 	if err := verifyCapturePlacementRecheck(prior, proof); err != nil {
 		return nil, err
@@ -306,7 +373,7 @@ func verifyCapturePlacementRecheck(prior, current *CapturePlacement) error {
 	if prior == nil {
 		return nil
 	}
-	if prior.Format != CapturePlacementFormat || prior.BindingSHA256 != sha256Hex(renderJSON(prior.Binding)) ||
+	if prior.Format != current.Format || prior.BindingSHA256 != sha256Hex(renderJSON(prior.Binding)) ||
 		prior.WALDirectoryPresent != (prior.Binding.WALDirectory != nil) {
 		return errors.New("invalid prior capture placement receipt; repeat preflight")
 	}

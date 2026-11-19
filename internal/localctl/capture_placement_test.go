@@ -96,9 +96,15 @@ func TestCapturePlacementRejectsDriftAndInsufficientSharedHeadroom(t *testing.T)
 		t.Fatal(err)
 	}
 	project := p.composeProject()
-	var badVolume, badImage bool
+	release, err := p.release()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinnedRuntimeLayer, pinnedEdgeLayer := release.Runtime.Image.DiffIDs[0], release.Edge.Image.DiffIDs[0]
+	var badVolume, badImage, badLayers bool
 	readOnlyPath := ""
 	driver, dockerID, tuple := "overlay2", "local-daemon", "qualified-first-tuple"
+	var driverStatus [][]string
 	available, archiveAvailable := uint64(160), uint64(40)
 	splitArchive := false
 	walPresent := false
@@ -110,7 +116,7 @@ func TestCapturePlacementRejectsDriftAndInsufficientSharedHeadroom(t *testing.T)
 		docker: func(_ context.Context, args ...string) ([]byte, error) {
 			switch args[0] {
 			case "info":
-				return json.Marshal(map[string]string{"ID": dockerID, "DockerRootDir": "/docker", "CgroupDriver": "systemd", "CgroupVersion": "2", "Driver": driver})
+				return json.Marshal(map[string]any{"ID": dockerID, "DockerRootDir": "/docker", "CgroupDriver": "systemd", "CgroupVersion": "2", "Driver": driver, "DriverStatus": driverStatus, "Architecture": "x86_64"})
 			case "image":
 				for _, im := range plan.Images {
 					if args[len(args)-1] == im.Reference {
@@ -118,7 +124,17 @@ func TestCapturePlacementRejectsDriftAndInsufficientSharedHeadroom(t *testing.T)
 						if badImage {
 							id = "other-image"
 						}
-						return json.Marshal(map[string]any{"Id": id, "Architecture": "amd64", "Config": map[string]any{"Env": []string{"PGDATA=/var/lib/postgresql/data"}, "Entrypoint": []string{"docker-entrypoint.sh"}}})
+						layers := []string(nil)
+						if im.Service != "postgres" {
+							layers = []string{pinnedRuntimeLayer}
+							if im.Service == "edge" {
+								layers[0] = pinnedEdgeLayer
+							}
+						}
+						if badLayers && im.Service == "runtime" {
+							layers = []string{"sha256:" + strings.Repeat("f", 64)}
+						}
+						return json.Marshal(map[string]any{"Id": id, "Os": "linux", "Architecture": "amd64", "RootFS": map[string]any{"Layers": layers}, "Config": map[string]any{"Env": []string{"PGDATA=/var/lib/postgresql/data"}, "Entrypoint": []string{"docker-entrypoint.sh"}}})
 					}
 				}
 			case "ps":
@@ -156,7 +172,7 @@ func TestCapturePlacementRejectsDriftAndInsufficientSharedHeadroom(t *testing.T)
 			}
 			return nil, fmt.Errorf("unexpected local engine command: %v", args)
 		},
-		host: func(context.Context) (*discovery.Eligibility, error) {
+		host: func(context.Context, []byte) (*discovery.Eligibility, error) {
 			level := preview.LevelCustomerQualified
 			if tuple == "" {
 				level = preview.LevelEligible
@@ -209,6 +225,9 @@ func TestCapturePlacementRejectsDriftAndInsufficientSharedHeadroom(t *testing.T)
 		return out
 	}
 	first := check(nil, "")
+	synthetic := *first
+	synthetic.Format = "drost.sentry.synthetic-placement-assessment.v1"
+	check(&synthetic, "invalid prior capture placement receipt")
 	if len(first.Filesystems) != 1 || first.Filesystems[0].RequiredBytes != 130 || len(first.Filesystems[0].Roles) != 13 ||
 		first.WALDirectoryPresent || first.Purpose != "inactive placement only; no supported fit or capture transition" {
 		t.Fatalf("unexpected device aggregation: %+v", first)
@@ -289,9 +308,32 @@ func TestCapturePlacementRejectsDriftAndInsufficientSharedHeadroom(t *testing.T)
 	tuple = ""
 	check(nil, "customer-qualified host tuple")
 	tuple = "qualified-first-tuple"
-	driver = "overlayfs"
-	check(nil, "overlay2 Docker daemon")
-	driver = "overlay2"
+	t.Run("checked containerd overlayfs reaches placement when qualified", func(t *testing.T) {
+		driver, driverStatus = "overlayfs", [][]string{{"driver-type", captureContainerdStore}}
+		defer func() { driver, driverStatus, tuple = "overlay2", nil, "qualified-first-tuple" }()
+		out, err := checkCapturePlacement(t.Context(), project, *plan, nil, probe)
+		if err != nil || out.Binding.StorageDriver != "overlayfs" || out.Binding.ImageStore != captureContainerdStore {
+			t.Fatalf("checked backend missing from receipt: %+v %v", out, err)
+		}
+		if _, err := checkCapturePlacement(t.Context(), project, *plan, first, probe); err == nil || !strings.Contains(err.Error(), "identity changed") {
+			t.Fatalf("receipt admitted a backend change: %v", err)
+		}
+		tuple = ""
+		if _, err := checkCapturePlacement(t.Context(), project, *plan, nil, probe); err == nil || !strings.Contains(err.Error(), "customer-qualified") {
+			t.Fatalf("unqualified overlayfs must still be rejected: %v", err)
+		}
+		driverStatus = nil
+		if _, err := checkCapturePlacement(t.Context(), project, *plan, nil, probe); err == nil || !strings.Contains(err.Error(), "marker disagree") {
+			t.Fatalf("overlayfs without containerd marker must be rejected: %v", err)
+		}
+	})
+	t.Run("runtime image with different layer bytes is refused", func(t *testing.T) {
+		badLayers = true
+		defer func() { badLayers = false }()
+		if _, err := checkCapturePlacement(t.Context(), project, *plan, nil, probe); err == nil {
+			t.Fatal("accepted released image ID with different layer identity")
+		}
+	})
 	dockerID = "different-engine"
 	check(first, "identity changed")
 	dockerID = "local-daemon"
