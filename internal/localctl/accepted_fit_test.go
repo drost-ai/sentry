@@ -48,6 +48,7 @@ func TestSignedSizingFitBindsTwoAcceptedArmsAndTheReleaseTrustClass(t *testing.T
 		{"reused fit", func(v *sizingFitCalibration) { v.Holdout = v.Fit }},
 		{"incomplete holdout", func(v *sizingFitCalibration) { v.Holdout.Disposition = "incomplete" }},
 		{"short holdout", func(v *sizingFitCalibration) { v.Holdout.WindowSeconds = 7799 }},
+		{"TLS 1.2 fallback with fitted binding", func(v *sizingFitCalibration) { v.TLSChannelBinding = new(true); v.TLSMinVersion = "1.2" }},
 		{"peak taken from active permit cap", func(v *sizingFitCalibration) { v.OpenExchanges = 1101 }},
 		{"less capacity on holdout", func(v *sizingFitCalibration) { v.Holdout.PeakOpenConnections = 99 }},
 		{"different freeze", func(v *sizingFitCalibration) { v.Holdout.EnvelopeSHA256 = strings.Repeat("0", 64) }},
@@ -170,7 +171,7 @@ func testSizingFit(t *testing.T) (sizingFitCalibration, CapturePlan, CapturePlac
 	roles := []string{"docker", "containerd", "postgresql_data", "postgresql_wal", "postgresql_socket",
 		"spool", "platform_state", "evidence_blobs", "evidence_staging", "frontdoor_state", "archive", "archive_staging", "backup"}
 	fit := sizingFitCalibration{
-		Format: acceptedFitFormat, Scope: "development", ReferenceProfile: refprofile.Name, HostTuple: "qualified-host", TLSChannelBinding: new(false),
+		Format: acceptedFitFormat, Scope: "development", ReferenceProfile: refprofile.Name, HostTuple: "qualified-host", TLSChannelBinding: new(false), TLSMinVersion: "1.3", TLSClientAuth: "none",
 		QualificationRelease: pin("a"), RuntimeImage: "sha256:" + pin("b"), EdgeImage: "sha256:" + pin("c"),
 		PostgresImage: "sha256:" + pin("d"), FrozenEnvelopeSHA256: pin("e"), WorkloadSHA256: pin("f"),
 		Fit: sizingFitArm{Attempt: "fit-fixture", ReceiptSHA256: pin("1"), SealSHA256: pin("2"),

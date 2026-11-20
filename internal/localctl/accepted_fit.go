@@ -47,6 +47,8 @@ type sizingFitCalibration struct {
 	Domains                []sizingFitDomain `json:"allocation_domains"`
 	StorageDevices         []sizingFitDevice `json:"storage_devices"`
 	TLSChannelBinding      *bool             `json:"tls_channel_binding"`
+	TLSMinVersion          string            `json:"tls_min_version"`
+	TLSClientAuth          string            `json:"tls_client_auth"`
 }
 
 type sizingFitArm struct {
@@ -101,6 +103,11 @@ func verifySignedSizingFit(doc signedSizingFit, installed *release.Verified) (si
 		calibration.OpenExchanges == 0 || calibration.OpenConnections == 0 || calibration.MinimumDeviceFreeBytes == 0 {
 		return calibration, "", errors.New("sizing fit does not bind independent calibration and holdout evidence and measured limits")
 	}
+	if calibration.TLSMinVersion != "1.2" && calibration.TLSMinVersion != "1.3" ||
+		*calibration.TLSChannelBinding && calibration.TLSMinVersion != "1.3" ||
+		!slices.Contains([]string{"none", "request", "require"}, calibration.TLSClientAuth) {
+		return calibration, "", errors.New("calibration does not bind the measured TLS capture posture")
+	}
 	for _, arm := range []sizingFitArm{fit, holdout} {
 		if !captureDigest(arm.PeaksSHA256) || arm.ObservedHTTPPerSecond < calibration.HTTPPerSecond ||
 			arm.PeakOpenExchanges < calibration.OpenExchanges || arm.PeakOpenConnections < calibration.OpenConnections ||
@@ -127,8 +134,10 @@ func applyAcceptedSizingFit(ctx context.Context, p *Profile, inputs ObservationR
 	if err != nil {
 		return result, err
 	}
-	if *calibration.TLSChannelBinding != p.Customer.Gateway.TLSChannelBinding {
-		return result, errors.New("installed gateway TLS channel binding differs from the qualified capture configuration")
+	if *calibration.TLSChannelBinding != p.Customer.Gateway.TLSChannelBinding ||
+		calibration.TLSMinVersion != p.Customer.TLS.MinVersion || calibration.TLSClientAuth != p.Customer.TLS.ClientAuth {
+		result.Reasons = append(result.Reasons, "tls_capture_posture_unmeasured")
+		return result, nil
 	}
 	if inputs.ObservingPlan == nil || inputs.CapturePlanPath == "" || inputs.CapturePlacementPath == "" {
 		return result, errors.New("accepted sizing fit requires the reviewed observing plan, capture plan and placement receipt")

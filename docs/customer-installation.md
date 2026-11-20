@@ -224,6 +224,13 @@ records the calibration and workload digests plus the digest of the local
 workload evidence. Those files stay on the customer host. Without an accepted
 calibration, the sizing report contains the observation and reference screen.
 
+The opt-in TLS channel commitment binds a supported capture profile to
+its TLS settings. An observing installation keeps the commitment disabled.
+Capturing a TLS 1.3 channel commitment adds metadata to the canonical
+evidence record. Access uses the audited raw evidence path and requires a
+reader that supports that record. A differently configured TLS profile
+requires its own matching calibration.
+
 Generate the reviewed report with the same observing plan, capture plan,
 placement, calibration and local workload evidence you intend to use for
 activation.
