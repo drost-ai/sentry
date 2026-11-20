@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/drost-ai/sentry/internal/discovery"
 	"github.com/drost-ai/sentry/internal/preview"
@@ -36,6 +37,7 @@ type capturePlacementBinding struct {
 	ReleaseSHA256       string                  `json:"release_manifest_sha256"`
 	DockerDaemon        string                  `json:"docker_daemon"`
 	HostTuple           string                  `json:"host_tuple"`
+	HostSupportSHA256   string                  `json:"host_support_decision_sha256,omitempty"`
 	DockerRoot          string                  `json:"docker_root"`
 	StorageDriver       string                  `json:"storage_driver"`
 	ImageStore          string                  `json:"image_store"`
@@ -80,6 +82,8 @@ type captureVolume struct {
 type captureProbe struct {
 	docker               storageCommand
 	host                 func(context.Context, []byte) (*discovery.Eligibility, error)
+	hostReport           func(context.Context, []byte) (*discovery.Report, error)
+	hostSupport          *verifiedCaptureHostSupport
 	slice                func(context.Context, string) (captureSlice, error)
 	path                 capturePathProbe
 	stagedPostgresID     string
@@ -90,15 +94,22 @@ type captureProbe struct {
 }
 
 func defaultCaptureProbe() captureProbe {
+	report := func(ctx context.Context, engineInfo []byte) (*discovery.Report, error) {
+		return discovery.HostReportWithRunner(ctx, func(ctx context.Context, args ...string) ([]byte, error) {
+			if len(args) > 0 && args[0] == "info" {
+				return engineInfo, nil
+			}
+			return localStorageDocker(ctx, args...)
+		})
+	}
 	return captureProbe{docker: localStorageDocker, path: inspectInactiveCapturePath, slice: inspectCaptureSlice,
-		processInSlice: verifyCaptureProcessSlice,
+		processInSlice: verifyCaptureProcessSlice, hostReport: report,
 		host: func(ctx context.Context, engineInfo []byte) (*discovery.Eligibility, error) {
-			return discovery.HostEligibilityWithRunner(ctx, func(ctx context.Context, args ...string) ([]byte, error) {
-				if len(args) > 0 && args[0] == "info" {
-					return engineInfo, nil
-				}
-				return localStorageDocker(ctx, args...)
-			})
+			r, err := report(ctx, engineInfo)
+			if err != nil {
+				return nil, err
+			}
+			return &r.Eligibility, nil
 		}}
 }
 
@@ -106,6 +117,12 @@ func defaultCaptureProbe() captureProbe {
 // also establishes continuity with the previous receipt. The access tests
 // use disposable containers with a fixed probe entrypoint.
 func CheckCapturePlacement(ctx context.Context, p *Profile, observing *Plan, reviewed CapturePlan, prior *CapturePlacement) (*CapturePlacement, error) {
+	return CheckCapturePlacementWithHostSupport(ctx, p, observing, reviewed, prior, "")
+}
+
+// CheckCapturePlacementWithHostSupport optionally admits a scoped signed
+// host decision while retaining the embedded support gate by default.
+func CheckCapturePlacementWithHostSupport(ctx context.Context, p *Profile, observing *Plan, reviewed CapturePlan, prior *CapturePlacement, supportPath string) (*CapturePlacement, error) {
 	unlock, err := lockProfileOperation(p)
 	if err != nil {
 		return nil, err
@@ -123,7 +140,12 @@ func CheckCapturePlacement(ctx context.Context, p *Profile, observing *Plan, rev
 	if err != nil {
 		return nil, err
 	}
+	approval, err := readCaptureHostSupport(p, supportPath)
+	if err != nil {
+		return nil, err
+	}
 	probe := defaultCaptureProbe()
+	probe.hostSupport = approval
 	probe.stagedPostgresID = staged
 	if staged == "" {
 		if err := p.verifyObservationProcesses(ctx); err != nil {
@@ -205,14 +227,27 @@ func checkCapturePlacement(ctx context.Context, project string, plan CapturePlan
 	if err != nil {
 		return nil, err
 	}
-	host, err := probe.host(ctx, raw)
-	if err != nil || host == nil || host.Status != discovery.StatusEligibleUnqualified || host.Support == nil ||
-		host.Support.Level != preview.LevelCustomerQualified || host.Support.MatchingTuple == "" {
-		return nil, errors.New("capture target lacks an exact customer-qualified host tuple")
-	}
 	proof := &CapturePlacement{Format: CapturePlacementFormat, Purpose: "inactive placement only; no supported fit or capture transition"}
-	proof.Binding.HostTuple = host.Support.MatchingTuple
+	proof.Binding.HostTuple, proof.Binding.HostSupportSHA256, err = assessCaptureHost(ctx, raw, info, probe)
+	if err != nil {
+		return nil, err
+	}
 	return measureCapturePlacement(ctx, project, plan, prior, probe, info, proof)
+}
+
+func assessCaptureHost(ctx context.Context, raw []byte, info captureEngine, probe captureProbe) (string, string, error) {
+	if probe.hostSupport != nil {
+		report, err := probe.hostReport(ctx, raw)
+		if err != nil {
+			return "", "", err
+		}
+		return checkCaptureHostDecision(probe.hostSupport, report, info, time.Now().UTC())
+	}
+	host, err := probe.host(ctx, raw)
+	if err != nil || host == nil {
+		return "", "", errors.New("capture target lacks an exact customer-qualified host tuple")
+	}
+	return checkCaptureHostDecision(nil, &discovery.Report{Eligibility: *host}, info, time.Now().UTC())
 }
 
 // measureCapturePlacement measures storage and actual service access. The
@@ -227,7 +262,8 @@ func measureCapturePlacement(ctx context.Context, project string, plan CapturePl
 	probe.stagedSlicePath = slice.Path
 	bound := capturePlacementBinding{PlanSHA256: plan.Digest, ObservingPlanSHA256: plan.ObservingPlanSHA256,
 		ReleaseSHA256: plan.ReleaseManifestSHA256, DockerDaemon: info.ID, HostTuple: proof.Binding.HostTuple,
-		DockerRoot: info.DockerRootDir, StorageDriver: info.Driver, ImageStore: info.imageStore, Slice: slice}
+		HostSupportSHA256: proof.Binding.HostSupportSHA256,
+		DockerRoot:        info.DockerRootDir, StorageDriver: info.Driver, ImageStore: info.imageStore, Slice: slice}
 	var pgImage capturePostgresImage
 	for _, im := range plan.Images {
 		data, err := probe.docker(ctx, "image", "inspect", "--format", "{{json .}}", im.Reference)

@@ -231,6 +231,16 @@ evidence record. Access uses the audited raw evidence path and requires a
 reader that supports that record. A differently configured TLS profile
 requires its own matching calibration.
 
+The embedded support matrix applies by default. For an eligible host
+outside that matrix, an independently accepted host-support package may
+qualify the exact measured host and capture profile. Its separate lead
+acceptance and installation, operation and recovery receipts bind the
+release, image manifests, OS, kernel, engine, Compose package, storage
+backend and cgroup settings. Use the same package with `-host-support`
+during capture preflight, sizing-report and activation. A support decision
+does not supply workload capacity. Development signatures authorize only a
+development rehearsal under a trusted evaluation release.
+
 Generate the reviewed report with the same observing plan, capture plan,
 placement, calibration and local workload evidence you intend to use for
 activation.

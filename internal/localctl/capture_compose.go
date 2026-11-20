@@ -21,8 +21,9 @@ import (
 )
 
 type captureReviewFiles struct {
-	Plan      CapturePlan      `json:"plan"`
-	Placement CapturePlacement `json:"placement"`
+	HostSupport *signedCaptureHostSupport `json:"host_support,omitempty"`
+	Plan        CapturePlan               `json:"plan"`
+	Placement   CapturePlacement          `json:"placement"`
 }
 
 type captureComposeEffects struct {
@@ -62,6 +63,17 @@ func newCaptureComposeEffects(p *Profile, c captureTransition, review captureRev
 	active.previousObservationStore = ""
 	f := &captureComposeEffects{observer: &old, active: &active, review: review, cutover: cp.CutoverDone,
 		out: out, probe: defaultCaptureProbe()}
+	if review.HostSupport != nil {
+		authority, err := verifyCaptureHostSupport(p, *review.HostSupport)
+		if err != nil || authority.Digest != c.Binding.HostSupportSHA256 || authority.HostID != c.Binding.HostTuple {
+			return nil, errors.Join(errors.New("reviewed host-support binding changed"), err)
+		}
+		// Freshness is checked during live placement. Rollback retains its
+		// recovery path after the support decision expires.
+		f.probe.hostSupport = authority
+	} else if c.Binding.HostSupportSHA256 != "" {
+		return nil, errors.New("capture requires the retained signed host-support decision")
+	}
 	f.observerFiles = captureRouteFiles(&old)
 	f.activeFiles = captureRouteFiles(&active)
 	l := p.Layout()

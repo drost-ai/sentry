@@ -168,7 +168,13 @@ func applyAcceptedSizingFit(ctx context.Context, p *Profile, inputs ObservationR
 	if err := p.verifyObservationProcesses(ctx); err != nil {
 		return result, fmt.Errorf("verify observing installation for the accepted sizing fit: %w", err)
 	}
-	live, err := checkCapturePlacement(ctx, p.composeProject(), *plan, &placement, defaultCaptureProbe())
+	authority, err := readCaptureHostSupport(p, inputs.HostSupportPath)
+	if err != nil {
+		return result, err
+	}
+	probe := defaultCaptureProbe()
+	probe.hostSupport = authority
+	live, err := checkCapturePlacement(ctx, p.composeProject(), *plan, &placement, probe)
 	if err != nil {
 		return result, fmt.Errorf("recheck installed sizing placement: %w", err)
 	}

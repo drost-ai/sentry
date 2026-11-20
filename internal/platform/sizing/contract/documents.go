@@ -199,6 +199,7 @@ type AcceptedFitReport struct {
 	LocalWorkloadEvidenceSHA256 string `json:"local_workload_evidence_sha256"`
 	CapturePlanSHA256           string `json:"capture_plan_sha256"`
 	PlacementSHA256             string `json:"placement_sha256"`
+	HostSupportDecisionSHA256   string `json:"host_support_decision_sha256,omitempty"`
 }
 
 type TimeBasis struct {

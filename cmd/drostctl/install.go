@@ -41,7 +41,7 @@ commands:
                   and a harmless scoped deny that is verified, observed and released
                   [-client-network NET -client-ips A,B: two client containers on a declared network]
   sizing-report   -sizing-review review.json [-storage-inventory storage.json] [-out report.json]
-                  [-accepted-fit fit.json -workload-evidence review-evidence -plan observing.json -capture-plan capture.json -recheck placement.json]
+                  [-accepted-fit fit.json -workload-evidence review-evidence -plan observing.json -capture-plan capture.json -recheck placement.json] [-host-support host.json]
                   read the installed observation store
   activate        -plan plan.json -sizing-review review.json -report report.json -confirm NAME
                   -capture-plan capture.json -recheck placement.json
@@ -95,6 +95,7 @@ func installCmd(args []string, stdout, stderr io.Writer) error {
 	requiredBytes := flags.String("required-bytes", "", "storage: JSON map of incremental required bytes by storage role")
 	sizingReview := flags.String("sizing-review", "", "operator-reviewed sizing assumptions")
 	workloadEvidence := flags.String("workload-evidence", "", "local evidence for the reviewed sizing workload")
+	hostSupport := flags.String("host-support", "", "independently reviewed signed host-support package")
 	acceptedFit := flags.String("accepted-fit", "", "trusted signed sizing calibration and holdout evidence")
 	sizingReport := flags.String("report", "", "reviewed installed sizing report")
 	storageInventory := flags.String("storage-inventory", "", "storage snapshot used in the sizing report")
@@ -239,8 +240,8 @@ func installCmd(args []string, stdout, stderr io.Writer) error {
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		defer cancel()
 		inputs := localctl.ObservationReportInputs{ReviewPath: *sizingReview, InventoryPath: *storageInventory, AcceptedFitPath: *acceptedFit,
-			WorkloadEvidencePath: *workloadEvidence,
-			CapturePlanPath:      *capturePath, CapturePlacementPath: *recheckPath, Progress: stdout}
+			WorkloadEvidencePath: *workloadEvidence, HostSupportPath: *hostSupport,
+			CapturePlanPath: *capturePath, CapturePlacementPath: *recheckPath, Progress: stdout}
 		if sub == "activate" {
 			if *sizingReport == "" || *confirm == "" {
 				return fmt.Errorf("%w: activation needs -report and -confirm", cli.ErrUsage)
@@ -310,7 +311,7 @@ func installCmd(args []string, stdout, stderr io.Writer) error {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			result, err = localctl.CheckCapturePlacement(ctx, p, observing, plan, prior)
+			result, err = localctl.CheckCapturePlacementWithHostSupport(ctx, p, observing, plan, prior, *hostSupport)
 			if err != nil {
 				return err
 			}

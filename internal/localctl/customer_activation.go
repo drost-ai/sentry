@@ -14,14 +14,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/drost-ai/sentry/internal/discovery"
 	sizing "github.com/drost-ai/sentry/internal/platform/sizing/contract"
-	"github.com/drost-ai/sentry/internal/preview"
 )
 
 type ObservationReportInputs struct {
 	ReviewPath           string
 	AcceptedFitPath      string
+	HostSupportPath      string
 	WorkloadEvidencePath string
 	ObservingPlan        *Plan
 	InventoryPath        string
@@ -141,6 +140,12 @@ func AuthorizeActivation(ctx context.Context, p *Profile, reviewed *Plan, report
 		if err != nil {
 			return err
 		}
+		if inputs.HostSupportPath != "" {
+			decision, err := readCaptureHostSupport(p, inputs.HostSupportPath)
+			if err != nil || decision.Digest != current.Binding.HostSupportSHA256 {
+				return errors.Join(errors.New("resume requires the retained host-support decision"), err)
+			}
+		}
 		intent := *current
 		intent.Phase = captureStageIntent
 		if err := executeCaptureTransition(ctx, p.Layout(), intent, false, retained); err != nil {
@@ -203,7 +208,11 @@ func AuthorizeActivation(ctx context.Context, p *Profile, reviewed *Plan, report
 	if err != nil {
 		return err
 	}
-	if err := p.verifyActivationHost(ctx, checked); err != nil {
+	hostSupport, err := readCaptureHostSupport(p, inputs.HostSupportPath)
+	if err != nil {
+		return err
+	}
+	if err := p.verifyActivationHost(ctx, checked, placement, hostSupport); err != nil {
 		return err
 	}
 	if err := verifyFittedCaptureBytes(target, checked); err != nil {
@@ -218,6 +227,9 @@ func AuthorizeActivation(ctx context.Context, p *Profile, reviewed *Plan, report
 		return err
 	}
 	files := captureReviewFiles{Plan: target, Placement: placement}
+	if hostSupport != nil {
+		files.HostSupport = &hostSupport.Document
+	}
 	f, err := newCaptureComposeEffects(p, c, files, out)
 	if err != nil {
 		return err
@@ -401,21 +413,22 @@ func decodeActivationReport(r io.Reader) (sizing.Report, error) {
 	return out, nil
 }
 
-func (p *Profile) verifyActivationHost(ctx context.Context, report sizing.Report) error {
+func (p *Profile) verifyActivationHost(ctx context.Context, report sizing.Report, placement CapturePlacement, approval *verifiedCaptureHostSupport) error {
 	if err := p.verifyObservationProcesses(ctx); err != nil {
 		return fmt.Errorf("verify the live observing installation before activation: %w", err)
 	}
-	eligibility, err := discovery.HostEligibility(ctx)
-	if err != nil || eligibility.Status != discovery.StatusEligibleUnqualified || eligibility.Support == nil ||
-		eligibility.Support.Level != preview.LevelCustomerQualified {
-		return errors.New("activation requires a verified host with customer-qualified support")
+	probe := defaultCaptureProbe()
+	probe.hostSupport = approval
+	info, raw, err := readCaptureEngine(ctx, probe.docker)
+	if err != nil {
+		return err
+	}
+	tuple, digest, err := assessCaptureHost(ctx, raw, info, probe)
+	if err != nil || tuple != placement.Binding.HostTuple || digest != placement.Binding.HostSupportSHA256 {
+		return errors.Join(errors.New("activation requires the same verified host support as placement"), err)
 	}
 	if p.ReferenceProfile == "" || p.ReferenceProfile != report.Calibration.ReferenceProfile {
 		return errors.New("activation requires the accepted fit for this reference profile")
 	}
-	// The runtime does not exist yet. The Compose adapter rechecks the
-	// reviewed inactive placement and fitted byte requirements before
-	// starting writers, then rechecks the live placement before switching.
-
 	return nil
 }

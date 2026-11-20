@@ -218,12 +218,22 @@ func HostEligibility(ctx context.Context) (*Eligibility, error) {
 
 // HostEligibilityWithRunner keeps the host and storage checks on the same engine.
 func HostEligibilityWithRunner(ctx context.Context, run Runner) (*Eligibility, error) {
+	r, err := HostReportWithRunner(ctx, run)
+	if err != nil {
+		return nil, err
+	}
+	return &r.Eligibility, nil
+}
+
+// HostReportWithRunner returns the measured host and contract eligibility
+// from the same engine without inspecting applications or their services.
+func HostReportWithRunner(ctx context.Context, run Runner) (*Report, error) {
 	r := &Report{Format: Format, At: time.Now().UTC(), Diagnostics: []Diagnostic{}}
 	if err := r.inspectHost(ctx, run); err != nil {
 		return nil, err
 	}
 	r.evaluate()
-	return &r.Eligibility, nil
+	return r, nil
 }
 
 // Discover inspects the host. It returns an error only when the Docker
