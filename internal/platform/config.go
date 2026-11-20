@@ -48,7 +48,7 @@ const ConfigFeatureIncidentProtection = "incident_protection_horizon"
 // ConfigFeatureObservationSizing is the installed observation-only runtime.
 const ConfigFeatureObservationSizing = contract.PlatformFeatureObservationSizing
 
-var ConfigFeatures = []string{contract.PlatformFeatureGatewayQualificationPeaks, contract.PlatformFeatureIsolatedSizingReport, ConfigFeatureObservationSizing, ConfigFeatureCatalogBootstrap, ConfigFeatureSealedCustodyV1, ConfigFeatureCustodyRuntimeV3, ConfigFeatureCustodyRuntimeV2, ConfigFeatureCustodyRuntime, ConfigFeatureScopedNativeReads, ConfigFeatureGroupRetention, ConfigFeatureSharedPayloads, ConfigFeatureFrontDoors, ConfigFeatureProbeClient, ConfigFeatureSensorCatalogLimit, ConfigFeatureMetadata, ConfigFeatureWriterLanes, ConfigFeatureIncidentProtection}
+var ConfigFeatures = []string{contract.PlatformFeatureGatewayQualificationPeaks, contract.PlatformFeatureIsolatedSizingReport, contract.PlatformFeatureTLSChannelBinding, ConfigFeatureObservationSizing, ConfigFeatureCatalogBootstrap, ConfigFeatureSealedCustodyV1, ConfigFeatureCustodyRuntimeV3, ConfigFeatureCustodyRuntimeV2, ConfigFeatureCustodyRuntime, ConfigFeatureScopedNativeReads, ConfigFeatureGroupRetention, ConfigFeatureSharedPayloads, ConfigFeatureFrontDoors, ConfigFeatureProbeClient, ConfigFeatureSensorCatalogLimit, ConfigFeatureMetadata, ConfigFeatureWriterLanes, ConfigFeatureIncidentProtection}
 
 // Config is the platform process configuration. Relative paths resolve
 // against the configuration file's directory.

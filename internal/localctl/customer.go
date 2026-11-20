@@ -165,6 +165,7 @@ type CustomerTLS struct {
 type CustomerGateway struct {
 	Producer             string          `json:"producer"`
 	CaptureFailurePolicy string          `json:"capture_failure_policy"`
+	TLSChannelBinding    bool            `json:"tls_channel_binding,omitempty"`
 	Limits               json.RawMessage `json:"limits,omitempty"`
 }
 

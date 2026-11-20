@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -49,6 +50,9 @@ type Producer struct {
 	// Serial forces one-record-at-a-time delivery even when the platform
 	// accepts batches (tests and comparisons).
 	Serial bool
+	// RequireTLSChannelBinding keeps enhanced captures in the spool
+	// until a compatible platform is reachable.
+	RequireTLSChannelBinding bool
 
 	picked map[uint64]pickState
 }
@@ -100,6 +104,7 @@ func (p *Producer) Run(ctx context.Context) {
 
 	backoff := 100 * time.Millisecond
 	registered := false
+	tlsChannelBinding := false
 	var after uint64
 	for ctx.Err() == nil {
 		if !registered {
@@ -118,6 +123,15 @@ func (p *Producer) Run(ctx context.Context) {
 				sleep(ctx, &backoff)
 				continue
 			}
+			tlsChannelBinding = slices.ContainsFunc(caps.Capabilities, func(entry contract.CapabilityEntry) bool {
+				return entry.ID == contract.CapTLSChannelBinding && entry.Status == contract.StatusImplemented
+			})
+			if p.RequireTLSChannelBinding && !tlsChannelBinding {
+				p.Stats.Connected.Store(false)
+				p.log.Warn("platform does not accept TLS channel binding; keeping records in the spool")
+				sleep(ctx, &backoff)
+				continue
+			}
 			if _, err := p.client.RegisterEpoch(ctx, p.spool.Epoch()); err != nil {
 				p.Stats.Connected.Store(false)
 				p.log.Warn("producer epoch registration failed; retrying", "error", errClass(err))
@@ -129,7 +143,7 @@ func (p *Producer) Run(ctx context.Context) {
 				// The platform accepts record batches (E03). A platform
 				// that stops accepting them sends delivery back here.
 				p.Stats.Batched.Store(true)
-				if p.runBatched(ctx) {
+				if p.runBatched(ctx, tlsChannelBinding) {
 					return
 				}
 				p.Stats.Batched.Store(false)
@@ -155,6 +169,13 @@ func (p *Producer) Run(ctx context.Context) {
 			}
 			continue
 		}
+		if !tlsChannelBinding && recordHasTLSChannelBinding(&pending.Record) {
+			p.Stats.Connected.Store(false)
+			p.log.Warn("pending record requires TLS channel binding support; keeping it in the spool")
+			registered = false
+			sleep(ctx, &backoff)
+			continue
+		}
 		err = p.deliver(ctx, pending)
 		switch {
 		case err == nil:
@@ -175,6 +196,10 @@ func (p *Producer) Run(ctx context.Context) {
 			after = pending.Seq
 		}
 	}
+}
+
+func recordHasTLSChannelBinding(record *contract.ProducerRecord) bool {
+	return record.HTTP != nil && record.HTTP.Connection.TLS != nil && record.HTTP.Connection.TLS.ChannelBinding != ""
 }
 
 func (p *Producer) deliver(ctx context.Context, pending *spool.Pending) error {

@@ -185,7 +185,7 @@
     {
       "file": "internal/api/evidence.go",
       "function": "*Server.closeIncident",
-      "line": 497,
+      "line": 504,
       "receiver": "s.opts.Store",
       "method": "UpdateLane",
       "domain": "authority_audit_and_coordination",
@@ -194,7 +194,7 @@
     {
       "file": "internal/api/evidence.go",
       "function": "*Server.submitAssessment",
-      "line": 578,
+      "line": 585,
       "receiver": "s.opts.Store",
       "method": "UpdateLane",
       "domain": "authority_audit_and_coordination",

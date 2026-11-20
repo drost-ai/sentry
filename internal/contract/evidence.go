@@ -165,6 +165,9 @@ type TLSInfo struct {
 	ClientCertVerified bool   `json:"client_certificate_verified,omitempty"`
 	ClientCertSHA256   string `json:"client_certificate_sha256,omitempty" schema:"pattern=^[0-9a-f]{64}$"`
 	Observed           string `json:"observed" schema:"enum=local"`
+	// ChannelBinding is an opt-in TLS exporter commitment, independently
+	// derivable by that TLS peer. It carries no authority.
+	ChannelBinding string `json:"channel_binding,omitempty" schema:"pattern=^[a-z2-7]{26}$"`
 }
 
 // Listener kinds (v2).
@@ -537,6 +540,13 @@ func (r *ProducerRecord) Validate() error {
 		seen[b.Part] = true
 	}
 	if r.HTTP != nil {
+		c := r.HTTP.Connection
+		if c.TLS != nil && c.TLS.ChannelBinding != "" &&
+			(!r.V2() || c.TLS.Version != "TLS 1.3" || c.TLS.Observed != "local" ||
+				c.Listener == nil || c.Listener.Kind != ListenerProxyV2 || c.Proxy == nil ||
+				c.Proxy.Outcome != ProxyAccepted || !r.HTTP.ClientIdentity.Resolved()) {
+			return errors.New("TLS channel binding requires resolved PROXY v2 TLS 1.3 HTTP evidence")
+		}
 		if err := r.validateHTTP(seen); err != nil {
 			return err
 		}

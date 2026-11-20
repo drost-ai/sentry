@@ -454,6 +454,11 @@ func TestObservationModeRejectsConflictingConfigAndHTTP2FrameLogging(t *testing.
 	if err := wrong.Validate(); err == nil {
 		t.Fatal("observation accepted per-record delivery diagnostics")
 	}
+	wrong = cfg
+	wrong.TLSChannelBinding = true
+	if err := wrong.Validate(); err == nil {
+		t.Fatal("observation accepted TLS channel commitment capture")
+	}
 	t.Setenv("GODEBUG", "http2debug=2")
 	if g, err := Open(&cfg, Options{Logger: fixedObservationLogger()}); err == nil {
 		g.Close()

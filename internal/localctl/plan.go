@@ -171,6 +171,9 @@ func (p *Profile) GatewayConfig() map[string]any {
 		cfg = p.gatewayConfigV2(cfg, a)
 		if p.customer() {
 			p.customerGatewayTLS(cfg)
+			if p.Customer.Gateway.TLSChannelBinding && !p.observing() {
+				cfg["tls_channel_binding"] = true
+			}
 		}
 	}
 	if p.Gateway.QualificationPeaks && !p.observing() && (!p.customer() || p.releaseReads(contract.PlatformFeatureGatewayQualificationPeaks)) {

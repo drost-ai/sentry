@@ -38,6 +38,9 @@ type Spec struct {
 	Kind string // contract.ListenerDirect, ListenerProxyV2, ListenerL7Trusted
 	// TLS, when set, makes the gateway terminate TLS on this listener.
 	TLS *tls.Config
+	// TLSChannelScope enables a channel commitment for audited HTTP capture
+	// on this resolved PROXY v2 TLS listener.
+	TLSChannelScope string
 	// AllowedSenders (proxy_v2) are the only peers that may connect; each
 	// must send a PROXY v2 header.
 	AllowedSenders []netip.Prefix
@@ -86,12 +89,13 @@ type Meta struct {
 	// identity is the connection-level identity (direct or PROXY v2). For
 	// an l7_trusted listener it is the direct peer, refined per request by
 	// Resolve.
-	identity contract.ClientIdentity
-	TLS      *contract.TLSHandshake
-	spec     *Spec
-	raw      *countingConn
-	requests atomic.Int64
-	streams  atomic.Int64
+	identity          contract.ClientIdentity
+	TLS               *contract.TLSHandshake
+	tlsChannelBinding string
+	spec              *Spec
+	raw               *countingConn
+	requests          atomic.Int64
+	streams           atomic.Int64
 	// active is set when net/http reads request bytes (StateActive).
 	active atomic.Bool
 }
@@ -101,6 +105,9 @@ func (m *Meta) Identity() contract.ClientIdentity { return m.identity }
 
 // Spec returns the listener rule that accepted the connection.
 func (m *Meta) Spec() *Spec { return m.spec }
+
+// TLSChannelBinding is recorded only in opt-in HTTP capture evidence.
+func (m *Meta) TLSChannelBinding() string { return m.tlsChannelBinding }
 
 // NextStream returns the next logical stream sequence on the connection
 // (1, 2, ...) and counts the request. It is not an HTTP/2 wire stream ID.
@@ -321,6 +328,10 @@ func (l *Listener) prepare(c net.Conn) {
 			l.emit(m, outcome, nil)
 			return
 		}
+		if l.spec.TLSChannelScope != "" && m.Proxy != nil && m.Proxy.Outcome == contract.ProxyAccepted &&
+			m.identity.Resolved() && st.Version == tls.VersionTLS13 {
+			m.tlsChannelBinding = tlsChannelBinding(&st, l.spec.TLSChannelScope)
+		}
 		conn = tc
 	}
 	l.reg.put(conn, m)
@@ -331,6 +342,19 @@ func (l *Listener) prepare(c net.Conn) {
 		l.reg.take(conn)
 		conn.Close()
 	}
+}
+
+// A fresh or resumed TLS 1.3 handshake has its own exporter. Keep only a
+// hash prefix under a dedicated label and scope. The peer can derive the
+// commitment, so it cannot serve as a secret or authorization.
+func tlsChannelBinding(state *tls.ConnectionState, scope string) string {
+	material, err := state.ExportKeyingMaterial("EXPORTER-Drost-Sentry-Evidence-Channel-v1", []byte(scope), 32)
+	if err != nil {
+		return ""
+	}
+	digest := sha256.Sum256(material)
+	clear(material)
+	return lowerB32(digest[:16])
 }
 
 func unresolved(s *Spec, reason string) contract.ClientIdentity {

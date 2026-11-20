@@ -57,6 +57,9 @@ type Config struct {
 	// v2 only.
 	Listeners []ListenerConfig `json:"listeners,omitempty"`
 	Trust     *TrustConfig     `json:"trust,omitempty"`
+	// TLSChannelBinding includes a scoped TLS 1.3 channel commitment in v2
+	// HTTP capture evidence. Enable only with a platform that supports it.
+	TLSChannelBinding bool `json:"tls_channel_binding,omitempty"`
 	// UpstreamTLS verifies an https upstream (never disabled).
 	UpstreamTLS *UpstreamTLS `json:"upstream_tls,omitempty"`
 	// UpstreamAltSvc is strip (default: an upstream Alt-Svc header is
@@ -97,6 +100,9 @@ func (c *Config) ValidateObservation() error {
 			return errors.New("observation settings require activation observing")
 		}
 	case ActivationObserving:
+		if c.TLSChannelBinding {
+			return errors.New("activation observing cannot enable TLS channel binding capture")
+		}
 		if c.Observation == nil || c.Observation.ReportDir == "" {
 			return errors.New("activation observing requires observation.report_dir")
 		}
@@ -291,6 +297,15 @@ func (c *Config) Validate() error {
 	}
 	if err := c.ValidateObservation(); err != nil {
 		return err
+	}
+	if c.TLSChannelBinding {
+		eligible := false
+		for _, listener := range c.Listeners {
+			eligible = eligible || listener.Kind == contract.ListenerProxyV2 && listener.TLS != nil
+		}
+		if c.Format != ConfigFormatV2 || !eligible {
+			return errors.New("tls_channel_binding requires v2 capture and a PROXY v2 TLS listener")
+		}
 	}
 	up, err := url.Parse(c.Upstream)
 	if err != nil || (up.Scheme != "http" && up.Scheme != "https") || up.Host == "" || up.Path != "" && up.Path != "/" || up.User != nil {

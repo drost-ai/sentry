@@ -46,6 +46,7 @@ type sizingFitCalibration struct {
 	DeviceGroups           [][]string        `json:"device_groups"`
 	Domains                []sizingFitDomain `json:"allocation_domains"`
 	StorageDevices         []sizingFitDevice `json:"storage_devices"`
+	TLSChannelBinding      *bool             `json:"tls_channel_binding"`
 }
 
 type sizingFitArm struct {
@@ -95,7 +96,7 @@ func verifySignedSizingFit(doc signedSizingFit, installed *release.Verified) (si
 		!captureDigest(calibration.FrozenEnvelopeSHA256) || fit.EnvelopeSHA256 != calibration.FrozenEnvelopeSHA256 ||
 		holdout.EnvelopeSHA256 != calibration.FrozenEnvelopeSHA256 || !captureDigest(calibration.QualificationRelease) ||
 		!captureDigest(calibration.WorkloadSHA256) || calibration.HostTuple == "" ||
-		calibration.ReferenceProfile != refprofile.Name || calibration.HTTPPerSecond == 0 ||
+		calibration.ReferenceProfile != refprofile.Name || calibration.TLSChannelBinding == nil || calibration.HTTPPerSecond == 0 ||
 		calibration.HTTPPerSecond > refprofile.HTTPExchangesPerSecond ||
 		calibration.OpenExchanges == 0 || calibration.OpenConnections == 0 || calibration.MinimumDeviceFreeBytes == 0 {
 		return calibration, "", errors.New("sizing fit does not bind independent calibration and holdout evidence and measured limits")
@@ -125,6 +126,9 @@ func applyAcceptedSizingFit(ctx context.Context, p *Profile, inputs ObservationR
 	calibration, digest, err := verifySignedSizingFit(document, installed.Verified)
 	if err != nil {
 		return result, err
+	}
+	if *calibration.TLSChannelBinding != p.Customer.Gateway.TLSChannelBinding {
+		return result, errors.New("installed gateway TLS channel binding differs from the qualified capture configuration")
 	}
 	if inputs.ObservingPlan == nil || inputs.CapturePlanPath == "" || inputs.CapturePlacementPath == "" {
 		return result, errors.New("accepted sizing fit requires the reviewed observing plan, capture plan and placement receipt")

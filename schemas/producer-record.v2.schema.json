@@ -1444,6 +1444,10 @@
     "TLSInfo": {
       "additionalProperties": false,
       "properties": {
+        "channel_binding": {
+          "pattern": "^[a-z2-7]{26}$",
+          "type": "string"
+        },
         "cipher_suite": {
           "maxLength": 64,
           "type": "string"

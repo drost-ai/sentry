@@ -228,6 +228,35 @@ func TestCustomerProfilePlanAndRendering(t *testing.T) {
 	}
 }
 
+func TestCustomerGatewayTLSChannelBindingRequiresAdvertisedRelease(t *testing.T) {
+	enable := func(profile map[string]any) {
+		profile["gateway"].(map[string]any)["tls_channel_binding"] = true
+	}
+	p, err := LoadProfile(writeCustomerProfile(t, enable))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if p.GatewayConfig()["tls_channel_binding"] != true {
+		t.Fatal("reviewed capture config omitted the opted-in TLS commitment")
+	}
+	p.activation = ActivationObserving
+	if _, exists := p.GatewayConfig()["tls_channel_binding"]; exists {
+		t.Fatal("observing must omit the TLS commitment")
+	}
+	testPlatformFeatures = nil
+	t.Cleanup(func() { testPlatformFeatures = platform.ConfigFeatures })
+	old, err := LoadProfile(writeCustomerProfile(t, enable))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := BuildPlan(old); err == nil || !strings.Contains(err.Error(), "does not advertise support for gateway.tls_channel_binding") {
+		t.Fatalf("profile opted in against an incompatible signed release: %v", err)
+	}
+}
+
 // A release whose platform does not read the frontdoors field (before
 // CP-11) gets a configuration without it, so a rollback to it starts.
 func TestPlatformConfigFollowsTheReleaseFeatures(t *testing.T) {

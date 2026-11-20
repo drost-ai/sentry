@@ -212,6 +212,13 @@ func (s *Server) accessRaw(c *Call) (any, error) {
 		s.auditFailure(c, obs.Target, evidenceID, source, err, req.Reason)
 		return nil, retrievalError(err)
 	}
+	if !req.IncludeTLSChannelBinding && rec.HTTP != nil && rec.HTTP.Connection.TLS != nil &&
+		rec.HTTP.Connection.TLS.ChannelBinding != "" {
+		err := contract.Errorf(contract.ErrCapabilityUnavailable,
+			"this full raw record contains a TLS channel binding; request include_tls_channel_binding with a compatible reader")
+		s.auditFailure(c, obs.Target, evidenceID, source, err, req.Reason)
+		return nil, err
+	}
 	out := contract.RawEvidence{Format: contract.FormatRawEvidence, EvidenceID: evidenceID, Record: *rec, Durability: obs.Durability, Verified: true, AccessAudit: "audit_" + strconv.FormatUint(auditSeq, 10), BodyURLs: []contract.BodyURL{}}
 	for _, b := range rec.Blobs {
 		out.BodyURLs = append(out.BodyURLs, contract.BodyURL{Part: b.Part, Path: "/v1/evidence/" + evidenceID + "/body/" + b.Part, Size: b.Size})

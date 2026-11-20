@@ -116,7 +116,7 @@ func retryableRejection(e *contract.RecordError) (reregister, restage bool) {
 // runBatched delivers until ctx ends or the platform stops supporting
 // batches (it returns false then, and the caller falls back to serial
 // delivery).
-func (p *Producer) runBatched(ctx context.Context) bool {
+func (p *Producer) runBatched(ctx context.Context, tlsChannelBinding bool) bool {
 	cfg := p.Config.withDefaults()
 	batchLimit := cfg.MaxBatchRecords
 	// Retiring delivered records (a spool transaction and the removal of
@@ -158,6 +158,7 @@ func (p *Producer) runBatched(ctx context.Context) bool {
 		}
 		window = kept
 	}
+	incompatible := errors.New("pending record requires TLS channel binding support")
 	refill := func() error {
 		if len(window) >= cfg.MaxWindowRecords {
 			return nil
@@ -168,6 +169,9 @@ func (p *Producer) runBatched(ctx context.Context) bool {
 		}
 		now := time.Now().UTC()
 		for _, pd := range pending {
+			if !tlsChannelBinding && recordHasTLSChannelBinding(&pd.Record) {
+				return incompatible
+			}
 			lastSeq = pd.Seq
 			if bySeq[pd.Seq] != nil {
 				continue
@@ -291,6 +295,19 @@ func (p *Producer) runBatched(ctx context.Context) bool {
 	for {
 		changed := p.spool.Changed()
 		if err := refill(); err != nil {
+			if errors.Is(err, incompatible) {
+				for inflight > 0 {
+					<-uploads
+					inflight--
+				}
+				if committing {
+					<-commits
+				}
+				// Return to capability discovery before attempting to
+				// deliver the enhanced record. Pending commits are
+				// safe to redeliver using their original bytes.
+				return false
+			}
 			p.log.Error("spool read failed", "error", err.Error())
 		}
 		startUploads()

@@ -147,6 +147,7 @@ func Open(cfg *Config, opts Options) (*Gateway, error) {
 	}
 	g.registry = listener.NewRegistry(sp.RecordConnection)
 	g.Producer = producer.New(sp, apiclient.New(cfg.PlatformURL, producerToken, opts.PlatformTransport), logger)
+	g.Producer.RequireTLSChannelBinding = cfg.TLSChannelBinding
 	if d := cfg.Delivery; d != nil {
 		g.Producer.Config = producer.Config{MaxInFlightUploads: d.MaxInFlightUploads, MaxInFlightBytes: d.MaxInFlightBytes, MaxBatchRecords: d.MaxBatchRecords, MaxWindowRecords: d.MaxWindowRecords}
 		g.Producer.Serial = d.Serial
@@ -318,6 +319,9 @@ func buildSpecs(cfg *Config, log *slog.Logger, stats *CertStats) ([]listener.Spe
 		s := listener.Spec{ID: lc.ID, Kind: lc.Kind, TrustRule: rule, TrustRevision: rev,
 			ProxyHeaderTimeout: time.Duration(lc.ProxyHeaderTimeoutMS) * time.Millisecond, MaxProxyHeaderBytes: lc.MaxProxyHeaderBytes,
 			HandshakeTimeout: time.Duration(lc.HandshakeTimeoutMS) * time.Millisecond}
+		if cfg.TLSChannelBinding && cfg.Activation != ActivationObserving && lc.Kind == contract.ListenerProxyV2 {
+			s.TLSChannelScope = strings.Join([]string{cfg.Installation, cfg.Target, cfg.Producer, lc.ID}, "\x00")
+		}
 		for _, c := range lc.AllowedSenders {
 			s.AllowedSenders = append(s.AllowedSenders, netip.MustParsePrefix(c).Masked())
 		}

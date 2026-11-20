@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/emergency"
 	"github.com/drost-ai/sentry/internal/release"
 	"github.com/drost-ai/sentry/internal/restorepath"
@@ -104,6 +105,9 @@ func (p *Profile) loadRelease() (*customerRelease, error) {
 	v, err := release.VerifyManifest(mb, sig, policy)
 	if err != nil {
 		return nil, err
+	}
+	if cp.Gateway.TLSChannelBinding && !slices.Contains(v.Manifest.Compatibility.PlatformConfigFeatures, contract.PlatformFeatureTLSChannelBinding) {
+		return nil, fmt.Errorf("release %s does not advertise support for gateway.tls_channel_binding", v.Manifest.Version)
 	}
 	arch, err := engineArch()
 	if err != nil {

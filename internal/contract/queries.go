@@ -99,7 +99,8 @@ type PrincipalList struct {
 
 // RawAccessRequest records why a raw read is needed; the reason is audited.
 type RawAccessRequest struct {
-	Reason string `json:"reason" schema:"minLength=1;maxLength=256"`
+	Reason                   string `json:"reason" schema:"minLength=1;maxLength=256"`
+	IncludeTLSChannelBinding bool   `json:"include_tls_channel_binding,omitempty"`
 }
 
 // AuditEntry is one audited privileged operation or denial.

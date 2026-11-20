@@ -170,7 +170,7 @@ func testSizingFit(t *testing.T) (sizingFitCalibration, CapturePlan, CapturePlac
 	roles := []string{"docker", "containerd", "postgresql_data", "postgresql_wal", "postgresql_socket",
 		"spool", "platform_state", "evidence_blobs", "evidence_staging", "frontdoor_state", "archive", "archive_staging", "backup"}
 	fit := sizingFitCalibration{
-		Format: acceptedFitFormat, Scope: "development", ReferenceProfile: refprofile.Name, HostTuple: "qualified-host",
+		Format: acceptedFitFormat, Scope: "development", ReferenceProfile: refprofile.Name, HostTuple: "qualified-host", TLSChannelBinding: new(false),
 		QualificationRelease: pin("a"), RuntimeImage: "sha256:" + pin("b"), EdgeImage: "sha256:" + pin("c"),
 		PostgresImage: "sha256:" + pin("d"), FrozenEnvelopeSHA256: pin("e"), WorkloadSHA256: pin("f"),
 		Fit: sizingFitArm{Attempt: "fit-fixture", ReceiptSHA256: pin("1"), SealSHA256: pin("2"),
