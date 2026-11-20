@@ -65,6 +65,7 @@ TLS 1.2, failed handshakes and unresolved PROXY identities keep their
 previous evidence. Connection-only records, logs, HTTP responses, public
 projections and the journal do not include the commitment.
 
+The profile requires a signed release listing `tls_channel_binding_v1`.
 Enable the feature with a matched platform that advertises
 `capture.tls_channel_binding`; an incompatible platform keeps enhanced
 records pending on the gateway. Drain enhanced records before a planned
