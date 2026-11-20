@@ -155,6 +155,9 @@ func CustomerStatus(p *Profile) (*InstallStatus, error) {
 		st.Problems = append(st.Problems, "capture checkpoint: "+err.Error())
 	} else if c != nil {
 		st.Install.CaptureTransitionPhase = string(c.Phase)
+		if c.Phase == captureConfirmed && p.observing() {
+			st.Problems = append(st.Problems, "confirmed capture has pending metadata publication")
+		}
 	}
 	if e, err := discovery.HostEligibility(context.Background()); err == nil {
 		st.Install.HostSupport = e.Support

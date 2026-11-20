@@ -3,6 +3,7 @@ package localctl
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/drost-ai/sentry/internal/discovery"
+	"github.com/drost-ai/sentry/internal/platform/sizing"
 )
 
 func TestConfirmedCaptureUsesNormalCustomerLifecycle(t *testing.T) {
@@ -48,12 +50,20 @@ func TestConfirmedCaptureUsesNormalCustomerLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Kill boundary: both ordinary metadata files still record observing.
-	active, err := LoadProfile(p.Path())
-	if err != nil || active.observing() || active.activation != ActivationActive {
-		t.Fatalf("confirmed installation did not reload in active mode: %v", err)
+	pending, err := LoadProfile(p.Path())
+	if err != nil || !pending.observing() {
+		t.Fatalf("confirmed installation published active mode before repairing ordinary metadata: %v", err)
 	}
-	if err := f.publishPosture(active); err != nil {
+	if err := pending.refuseUnresolvedCaptureCheckpoint(); err == nil {
+		t.Fatal("ordinary prepare can bypass confirmed publication recovery")
+	}
+	proven := &captureRetryFixture{state: captureObservedState{StagedReady: true, CaptureRoute: true, CaptureReceiptVerified: true}}
+	if err := finishCapturePublication(t.Context(), p, c, proven, func() error { return f.publishPosture(f.active) }); err != nil {
 		t.Fatal(err)
+	}
+	active, err := LoadProfile(p.Path())
+	if err != nil || active.activation != ActivationActive {
+		t.Fatalf("published installation did not reload in active mode: %v", err)
 	}
 	cp, err := LoadCheckpoints(active)
 	if err != nil || cp.Activation != ActivationActive || cp.Phase != PhasePrepared {
@@ -73,6 +83,11 @@ func TestConfirmedCaptureUsesNormalCustomerLifecycle(t *testing.T) {
 	if err := StopCustomer(active, false, io.Discard); err != nil || !stopped {
 		t.Fatalf("normal stop failed to preserve volumes: %v", err)
 	}
+	// A completed installation can remain stopped and reuse the ordinary
+	// lifecycle. Its retired probe receipt is irrelevant to publication.
+	if err := finishCapturePublication(t.Context(), active, c, nil, nil); err != nil {
+		t.Fatalf("already published stopped installation unexpectedly required live capture: %v", err)
+	}
 	hostChecked := false
 	hostEligibilityFunc = func(context.Context) (*discovery.Eligibility, error) {
 		hostChecked = true
@@ -87,5 +102,81 @@ func TestConfirmedCaptureUsesNormalCustomerLifecycle(t *testing.T) {
 	}
 	if data, err := os.ReadFile(collector); err != nil || string(data) != "observing totals" {
 		t.Fatal("capture finalization or normal stop lost the observing store")
+	}
+}
+
+func TestConfirmedCaptureRepairsPartialMetadataOnlyAfterLiveVerification(t *testing.T) {
+	for _, tc := range []struct {
+		name, phase string
+		state       captureObservedState
+	}{
+		{"missing receipt", "receipt", captureObservedState{CaptureRoute: true, StagedReady: true}},
+		{"wrong route", "route", captureObservedState{ObservingRoute: true, StagedReady: true, CaptureReceiptVerified: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, _, _ := preparedCaptureFixture(t)
+			c := fixtureCaptureReview()
+			c.Installation, c.ProfileSHA256 = p.Installation, p.Digest()
+			c.Phase = captureConfirmed
+			if err := saveCaptureTransition(p.Layout(), c); err != nil {
+				t.Fatal(err)
+			}
+			owned, err := LoadOwned(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Crash after the first stock metadata write. The second still
+			// says observing and cannot be advanced from the checkpoint alone.
+			owned.Activation, owned.ObservationStart, owned.ObservationStore = ActivationActive, 0, ""
+			if err := saveOwned(p, owned); err != nil {
+				t.Fatal(err)
+			}
+			f := &captureRetryFixture{state: tc.state}
+			called := false
+			err = finishCapturePublication(t.Context(), p, c, f, func() error {
+				called = true
+				return nil
+			})
+			if called || !errors.Is(err, errCaptureRolledBack) || !f.state.CaptureEvidenceRetained {
+				t.Fatalf("unsafe partial metadata publication for %s: publication=%t, error=%v", tc.phase, called, err)
+			}
+			cp, loadErr := LoadCheckpoints(p)
+			if loadErr != nil || cp.Activation != ActivationObserving {
+				t.Fatalf("wrong route changed the ordinary activation checkpoint: %+v %v", cp, loadErr)
+			}
+		})
+	}
+}
+
+func TestCaptureFitRequiresEveryPhysicalRoleAndPerDeviceHeadroom(t *testing.T) {
+	p, observing, opts := preparedCaptureFixture(t)
+	plan, err := BuildCapturePlan(p, observing, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fitted := uint64(9)
+	report := sizing.Report{Storage: sizing.StorageEstimate{CatalogBytes: &fitted, WALBytes: &fitted, ArchiveBytes: &fitted}}
+	report.ReferenceProvisioning.RoleReserveBytes = map[string]uint64{}
+	for _, role := range plan.Targets {
+		report.ReferenceProvisioning.RoleReserveBytes[role.Role] = 9
+	}
+	if err := verifyFittedCaptureBytes(*plan, report); err != nil {
+		t.Fatalf("complete fitted disk plan refused: %v", err)
+	}
+	for _, role := range []string{"docker", "containerd", "spool", "archive_staging", "evidence_staging", "platform_state"} {
+		report.ReferenceProvisioning.RoleReserveBytes[role] = 11
+		if err := verifyFittedCaptureBytes(*plan, report); err == nil || !strings.Contains(err.Error(), role) {
+			t.Fatalf("another reserve's slack covered an invalid allocation for %s: %v", role, err)
+		}
+		report.ReferenceProvisioning.RoleReserveBytes[role] = 9
+	}
+	delete(report.ReferenceProvisioning.RoleReserveBytes, "spool")
+	if err := verifyFittedCaptureBytes(*plan, report); err == nil {
+		t.Fatal("an absent fitted spool role passed")
+	}
+	report.ReferenceProvisioning.RoleReserveBytes["spool"] = 9
+	plan.MinimumDeviceFreeBytes = 0
+	if err := verifyFittedCaptureBytes(*plan, report); err == nil {
+		t.Fatal("missing per-device headroom passed")
 	}
 }

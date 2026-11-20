@@ -86,15 +86,17 @@ func AuthorizeActivation(ctx context.Context, p *Profile, reviewed *Plan, report
 		out = io.Discard
 	}
 	if current != nil && current.Phase == captureConfirmed {
-		if p.Digest() != current.ProfileSHA256 {
-			return errors.New("capture is already active; use the normal installation lifecycle")
+		published, err := capturePosturePublished(p)
+		if err != nil || published {
+			return err
 		}
 		f, err := loadCaptureComposeEffects(p, *current, out)
 		if err != nil {
 			return err
 		}
-		return f.publishPosture(f.active)
+		return finishCapturePublication(ctx, p, *current, f, func() error { return f.publishPosture(f.active) })
 	}
+
 	if current != nil && current.Phase == captureRollback {
 		return errors.New("capture rollback is pending; repeat capture-rollback with the reviewed profile")
 	}
@@ -127,7 +129,7 @@ func AuthorizeActivation(ctx context.Context, p *Profile, reviewed *Plan, report
 		if err := executeCaptureTransition(ctx, p.Layout(), intent, false, retained); err != nil {
 			return err
 		}
-		return retained.publishPosture(retained.active)
+		return confirmAndPublishCapture(ctx, p, retained)
 	}
 	if !p.observing() {
 		return errors.New("this installation is not observing")
@@ -218,24 +220,57 @@ func AuthorizeActivation(ctx context.Context, p *Profile, reviewed *Plan, report
 	if err := executeCaptureTransition(ctx, p.Layout(), c, false, f); err != nil {
 		return err
 	}
-	return f.publishPosture(f.active)
+	return confirmAndPublishCapture(ctx, p, f)
+}
+
+func confirmAndPublishCapture(ctx context.Context, p *Profile, effects *captureComposeEffects) error {
+	c, err := loadCaptureTransition(p.Layout(), p.Installation)
+	if err != nil {
+		return err
+	}
+	if c == nil || c.Phase != captureConfirmed {
+		return errors.New("active metadata publication requires a confirmed capture checkpoint")
+	}
+	return finishCapturePublication(ctx, p, *c, effects, func() error { return effects.publishPosture(effects.active) })
+}
+
+func finishCapturePublication(ctx context.Context, p *Profile, c captureTransition, effects captureTransitionEffects, publish func() error) error {
+	published, err := capturePosturePublished(p)
+	if err != nil || published {
+		return err
+	}
+	if c.Phase != captureConfirmed {
+		return errors.New("active metadata publication requires a confirmed capture checkpoint")
+	}
+	c.Phase = captureStageIntent
+	if err := executeCaptureTransition(ctx, p.Layout(), c, false, effects); err != nil {
+		return err
+	}
+	return publish()
 }
 
 func verifyFittedCaptureBytes(plan CapturePlan, report sizing.Report) error {
 	required := map[string]*uint64{"postgresql_data": report.Storage.CatalogBytes, "postgresql_wal": report.Storage.WALBytes, "archive": report.Storage.ArchiveBytes}
+	reserves := report.ReferenceProvisioning.RoleReserveBytes
+	if plan.MinimumDeviceFreeBytes == 0 || len(reserves) != len(plan.Targets) {
+		return errors.New("accepted fit requires a complete physical role budget and reviewed per-device headroom")
+	}
 	for _, target := range plan.Targets {
-		bytes, fittedRole := required[target.Role]
-		if !fittedRole {
-			continue
+		if size, fittedRole := required[target.Role]; fittedRole {
+			if size == nil || target.RequiredBytes < *size {
+				return fmt.Errorf("reviewed %s allocation is below the accepted fit", target.Role)
+			}
+			delete(required, target.Role)
 		}
-		if bytes == nil || target.RequiredBytes < *bytes {
-			return fmt.Errorf("reviewed %s allocation is below the accepted fit", target.Role)
+		reserved := reserves[target.Role]
+		if reserved == 0 || target.RequiredBytes < reserved {
+			return fmt.Errorf("reviewed %s allocation does not cover its accepted physical reserve", target.Role)
 		}
-		delete(required, target.Role)
 	}
 	if len(required) != 0 {
 		return errors.New("capture plan is missing fitted storage roles")
 	}
+
 	return nil
 }
 

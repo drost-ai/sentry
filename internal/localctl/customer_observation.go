@@ -93,7 +93,14 @@ func (p *Profile) customerActivation(now time.Time) (observationState, string, e
 	if transition != nil && transition.ProfileSHA256 == p.Digest() {
 		switch transition.Phase {
 		case captureConfirmed:
-			return observationState{mode: ActivationActive}, "", nil
+			published, err := capturePosturePublished(p)
+			if err != nil {
+				return observationState{}, "", err
+			}
+			if published {
+				return observationState{mode: ActivationActive}, "", nil
+			}
+			return observationState{mode: ActivationObserving, start: transition.ObservationStart, store: transition.ObservationStore}, "", nil
 		case captureRollback:
 			return observationState{mode: ActivationObserving, start: transition.ObservationStart, store: transition.ObservationStore}, "", nil
 		}

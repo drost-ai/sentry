@@ -312,6 +312,12 @@ func (p *Profile) files() map[string][]byte {
 // BuildPlan validates the profile and computes the plan against the current
 // state, without changing anything.
 func BuildPlan(p *Profile) (*Plan, error) {
+	return buildPlan(p, true)
+}
+
+// Only capture publication after independent route verification can build
+// the new posture while the old installation metadata still exists.
+func buildPlan(p *Profile, checkActivation bool) (*Plan, error) {
 	if err := p.Validate(); err != nil {
 		return nil, err
 	}
@@ -319,8 +325,10 @@ func BuildPlan(p *Profile) (*Plan, error) {
 		Binaries: map[string]string{}, StateDir: p.Layout().Root, Catalog: p.catalogPlan(), Archive: p.archivePlan(), Metadata: p.Metadata, GroupRetention: p.GroupRetention, IncidentProtectionSeconds: p.IncidentProtectionSeconds, ReferenceProfile: p.ReferenceProfile}
 	if p.customer() {
 		plan.Activation, plan.ObservationStart, plan.ObservationStore = p.activation, p.observationStart, p.observationStore
-		if err := p.checkActivationBinding(); err != nil {
-			return nil, err
+		if checkActivation {
+			if err := p.checkActivationBinding(); err != nil {
+				return nil, err
+			}
 		}
 		if err := p.verifyObservingRelease(); err != nil {
 			return nil, err

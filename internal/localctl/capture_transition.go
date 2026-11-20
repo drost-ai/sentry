@@ -130,16 +130,40 @@ func archiveCaptureRollback(l Layout, c captureTransition) error {
 	return syncDir(l.Root)
 }
 
+func capturePosturePublished(p *Profile) (bool, error) {
+	owned, err := LoadOwned(p)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	cp, err := LoadCheckpoints(p)
+	if err != nil {
+		return false, err
+	}
+	return owned.Installation == p.Installation && cp.Installation == p.Installation &&
+		owned.Format == OwnedFormat && owned.Mode == p.Mode && captureDigest(owned.PlanDigest) && captureDigest(cp.PlanDigest) &&
+		owned.Activation == ActivationActive && cp.Activation == ActivationActive &&
+		owned.ObservationStart == 0 && owned.ObservationStore == "" && cp.ObservationStart == 0 &&
+		cp.ObservationStore == "" && cp.NextObservationStart == 0, nil
+}
+
 func (p *Profile) refuseUnresolvedCaptureCheckpoint() error {
 	checkpoint, err := loadCaptureTransition(p.Layout(), p.Installation)
 	if err != nil {
 		return fmt.Errorf("verify capture checkpoint before continuing: %w", err)
 	}
-	if checkpoint != nil && checkpoint.Phase != captureRolledBack &&
-		!(checkpoint.Phase == captureConfirmed && p.activation == ActivationActive) {
-		return errors.New("capture checkpoint requires recovery through the reviewed activation or rollback operation")
+	if checkpoint == nil || checkpoint.Phase == captureRolledBack {
+		return nil
 	}
-	return nil
+	if checkpoint.Phase == captureConfirmed && p.activation == ActivationActive {
+		published, err := capturePosturePublished(p)
+		if err != nil || published {
+			return err
+		}
+	}
+	return errors.New("capture checkpoint requires recovery through the reviewed activation or rollback operation")
 }
 
 // The caller holds the installation operation lock for the entire transition.

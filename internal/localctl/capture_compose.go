@@ -287,6 +287,11 @@ func (f *captureComposeEffects) observe(ctx context.Context, c captureTransition
 		receipt, err := readPlacementDocument[contract.TransactionView](filepath.Join(l.captureAttempt(c), "receipt.json"))
 		if err == nil {
 			state.CaptureReceiptVerified = f.checkReceipt(ctx, receipt.RequestID, receipt.FinalEvidenceID) == nil
+			if state.CaptureReceiptVerified && c.Phase == captureConfirmed {
+				if err := f.recheck(ctx, c, rows); err != nil {
+					state.PlacementSHA256 = ""
+				}
+			}
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return state, err
 		}
@@ -633,7 +638,7 @@ func (f *captureComposeEffects) verifyPreservedEvidence(ctx context.Context, c c
 // Once the confirmed checkpoint is durable, write the stock metadata used
 // by normal apply, prepare and status. Re-execution can repair either write.
 func (f *captureComposeEffects) publishPosture(p *Profile) error {
-	plan, err := BuildPlan(p)
+	plan, err := buildPlan(p, p.observing())
 	if err != nil {
 		return err
 	}
