@@ -107,6 +107,17 @@ func Reconcile(p *Profile, out io.Writer) error {
 	return reconcileProfile(p, out)
 }
 func reconcileProfile(p *Profile, out io.Writer) error {
+	if !p.customer() {
+		return reconcileProfileClients(p, out, true)
+	}
+	capture, err := loadCaptureTransition(p.Layout(), p.Installation)
+	if err != nil {
+		return err
+	}
+	return reconcileProfileClients(p, out, capture == nil)
+}
+
+func reconcileProfileClients(p *Profile, out io.Writer, grantClients bool) error {
 	ctx := context.Background()
 	admin, err := p.adminClient()
 	if err != nil {
@@ -168,6 +179,9 @@ func reconcileProfile(p *Profile, out io.Writer) error {
 		if err := p.reconcileMembership(ctx, admin, owned, out); err != nil {
 			return err
 		}
+	}
+	if !grantClients {
+		return saveOwned(p, owned)
 	}
 	var grants contract.GrantList
 	if err := admin.Do(ctx, "GET", "/v1/admin/grants", nil, &grants); err != nil {

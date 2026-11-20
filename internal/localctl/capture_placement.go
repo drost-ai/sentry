@@ -83,6 +83,7 @@ type captureProbe struct {
 	slice                func(context.Context, string) (captureSlice, error)
 	path                 capturePathProbe
 	stagedPostgresID     string
+	stagedPlatformID     string
 	stagedSlicePath      string
 	processInSlice       func(int, string) error
 	verifyStagedObserver func(context.Context, string) error
@@ -135,7 +136,7 @@ func CheckCapturePlacement(ctx context.Context, p *Profile, observing *Plan, rev
 }
 
 func stagedPostgresForRecheck(plan CapturePlan, prior *CapturePlacement, checkpoint *captureTransition) (string, error) {
-	if checkpoint == nil || checkpoint.StagedPostgresID == "" {
+	if checkpoint == nil || checkpoint.Phase == captureRolledBack || checkpoint.StagedPostgresID == "" {
 		return "", nil
 	}
 	if (checkpoint.Phase != captureStageIntent && checkpoint.Phase != captureStaged && checkpoint.Phase != captureSwitchIntent) ||

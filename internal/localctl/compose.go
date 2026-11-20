@@ -219,5 +219,8 @@ func (p *Profile) composeImage() string {
 
 // composeFile is where apply writes the generated manifest.
 func composeFile(p *Profile) string {
+	if p.captureCompose != "" {
+		return p.captureCompose
+	}
 	return filepath.Join(p.Layout().Root, composeManifestFile)
 }

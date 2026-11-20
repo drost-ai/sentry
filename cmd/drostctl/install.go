@@ -41,7 +41,9 @@ commands:
   sizing-report   -sizing-review review.json [-storage-inventory storage.json] [-out report.json]
                   read the installed observation store
   activate        -plan plan.json -sizing-review review.json -report report.json -confirm NAME
-                  assess activation against current stored observations and the reviewed plan
+                  -capture-plan capture.json -recheck placement.json
+                  activate capture after a supported fit and reviewed placement
+  capture-rollback -confirm NAME: restore observing with the retained capture review
   capture-plan    review inactive capture targets from -plan observing.json
                   -required-bytes roles.json -containerd-root DIR -minimum-device-free BYTES
   capture-preflight -plan observing.json -capture-plan capture.json [-recheck placement.json]
@@ -81,7 +83,7 @@ func installCmd(args []string, stdout, stderr io.Writer) error {
 	skipAction := flags.Bool("skip-action", false, "verify: leave out the scoped deny")
 	logLines := flags.Int("log-lines", 400, "support-bundle: log lines per container")
 	restoreApp := flags.Bool("restore-application", false, "remove: revert a cutover first")
-	confirm := flags.String("confirm", "", "purge: the installation name")
+	confirm := flags.String("confirm", "", "installation name for activation, capture rollback or purge")
 	reason := flags.String("reason", "", "backup, recover: audited reason")
 	op := flags.String("op", "", "recover: operation")
 	containerdRoot := flags.String("containerd-root", "", "storage: verified effective root of the running containerd daemon")
@@ -217,13 +219,18 @@ func installCmd(args []string, stdout, stderr io.Writer) error {
 			return errors.New("verification failed")
 		}
 		return nil
+	case "capture-rollback":
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		return localctl.RollbackCapture(ctx, p, *confirm, stdout)
 	case "sizing-report", "activate":
 		if *sizingReview == "" {
 			return fmt.Errorf("%w: -sizing-review is required", cli.ErrUsage)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
-		inputs := localctl.ObservationReportInputs{ReviewPath: *sizingReview, InventoryPath: *storageInventory}
+		inputs := localctl.ObservationReportInputs{ReviewPath: *sizingReview, InventoryPath: *storageInventory,
+			CapturePlanPath: *capturePath, CapturePlacementPath: *recheckPath, Progress: stdout}
 		if sub == "activate" {
 			if *sizingReport == "" || *confirm == "" {
 				return fmt.Errorf("%w: activation needs -report and -confirm", cli.ErrUsage)
@@ -479,6 +486,9 @@ func printCustomerStatus(w io.Writer, st *localctl.InstallStatus) {
 		rel += " (" + i.ReleaseClass + ")"
 	}
 	fmt.Fprintf(w, "installation %s: phase %s, activation %s, release %s, profile revision %d (%s), plan %.16s\n", i.Name, i.Phase, i.Activation, rel, i.ProfileRevision, i.ProfileOwner, i.PlanDigest)
+	if i.CaptureTransitionPhase != "" {
+		fmt.Fprintf(w, "capture transition %s\n", i.CaptureTransitionPhase)
+	}
 	if i.Activation == localctl.ActivationObserving {
 		fmt.Fprintf(w, "observation forwards without capture; desired active policy %s\n", st.Capture.DesiredFailurePolicy)
 		fmt.Fprintln(w, "capture activation unavailable with the installed calibration and release")

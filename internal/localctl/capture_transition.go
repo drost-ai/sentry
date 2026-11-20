@@ -13,6 +13,8 @@ import (
 
 const captureTransitionFormat = "drost.sentry.capture-transition.v1"
 
+var errCaptureRolledBack = errors.New("capture activation rolled back to the reviewed observing route")
+
 type capturePhase string
 
 const (
@@ -32,6 +34,9 @@ type captureTransition struct {
 	BindingSHA256    string                  `json:"placement_binding_sha256"`
 	ReportSHA256     string                  `json:"fit_report_sha256"`
 	ReviewSHA256     string                  `json:"approved_fit_evidence_sha256"`
+	ProfileSHA256    string                  `json:"profile_sha256,omitempty"`
+	ObservationStart int64                   `json:"observation_start_unix,omitempty"`
+	ObservationStore string                  `json:"observation_store,omitempty"`
 	StagedPostgresID string                  `json:"staged_postgres_id,omitempty"`
 }
 
@@ -42,6 +47,14 @@ func (c captureTransition) validate(installation string) error {
 		!captureDigest(c.Binding.ReleaseSHA256) || !captureDigest(c.ReportSHA256) || !captureDigest(c.ReviewSHA256) ||
 		(c.StagedPostgresID != "" && !captureDigest(c.StagedPostgresID)) {
 		return errors.New("capture checkpoint has an invalid installation or reviewed binding")
+	}
+	if c.ProfileSHA256 != "" {
+		if !captureDigest(c.ProfileSHA256) {
+			return errors.New("capture checkpoint has an invalid reviewed profile")
+		}
+		if _, err := persistedObservation(ActivationObserving, c.ObservationStart, c.ObservationStore); err != nil {
+			return err
+		}
 	}
 	switch c.Phase {
 	case captureStageIntent, captureStaged, captureSwitchIntent, captureConfirmed, captureRollback, captureRolledBack:
@@ -64,7 +77,10 @@ func (l Layout) captureCheckpoint() string {
 }
 
 func loadCaptureTransition(l Layout, installation string) (*captureTransition, error) {
-	path := l.captureCheckpoint()
+	return readCaptureTransition(l.captureCheckpoint(), installation)
+}
+
+func readCaptureTransition(path, installation string) (*captureTransition, error) {
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -88,13 +104,40 @@ func loadCaptureTransition(l Layout, installation string) (*captureTransition, e
 	return &c, c.validate(installation)
 }
 
+// The history name is independent of the phase and staged process identity.
+func (c captureTransition) reviewID() string {
+	return sha256Hex(renderJSON([3]string{c.BindingSHA256, c.ReportSHA256, c.ReviewSHA256}))
+}
+
+func (l Layout) captureHistory(c captureTransition) string {
+	return filepath.Join(l.Root, "capture-transition."+c.reviewID()+".json")
+}
+
+func archiveCaptureRollback(l Layout, c captureTransition) error {
+	path := l.captureHistory(c)
+	if err := os.Link(l.captureCheckpoint(), path); err != nil {
+		if !errors.Is(err, os.ErrExist) {
+			return err
+		}
+		archived, err := readCaptureTransition(path, c.Installation)
+		if err != nil {
+			return err
+		}
+		if archived == nil || sha256Hex(renderJSON(*archived)) != sha256Hex(renderJSON(c)) {
+			return errors.New("existing capture history differs from the verified rollback")
+		}
+	}
+	return syncDir(l.Root)
+}
+
 func (p *Profile) refuseUnresolvedCaptureCheckpoint() error {
 	checkpoint, err := loadCaptureTransition(p.Layout(), p.Installation)
 	if err != nil {
 		return fmt.Errorf("verify capture checkpoint before continuing: %w", err)
 	}
-	if checkpoint != nil && checkpoint.Phase != captureRolledBack {
-		return errors.New("capture checkpoint requires independent recovery; this release has no capture transition executor")
+	if checkpoint != nil && checkpoint.Phase != captureRolledBack &&
+		!(checkpoint.Phase == captureConfirmed && p.activation == ActivationActive) {
+		return errors.New("capture checkpoint requires recovery through the reviewed activation or rollback operation")
 	}
 	return nil
 }
@@ -215,9 +258,19 @@ func executeCaptureTransition(ctx context.Context, l Layout, reviewed captureTra
 	if err != nil {
 		return err
 	}
-	if current == nil {
+	if current == nil || current.reviewID() != reviewed.reviewID() {
 		if rollback {
-			return errors.New("there is no capture transition to roll back")
+			return errors.New("rollback requires the exact review of the current capture transition")
+		}
+		if current != nil {
+			if current.Phase != captureRolledBack {
+				return errors.New("the durable capture transition belongs to a different reviewed fit or placement")
+			}
+		}
+		if archived, err := readCaptureTransition(l.captureHistory(reviewed), reviewed.Installation); err != nil {
+			return err
+		} else if archived != nil {
+			return errors.New("the reviewed capture attempt has already been rolled back")
 		}
 		state, err := effects.observe(ctx, reviewed)
 		if err != nil {
@@ -227,18 +280,27 @@ func executeCaptureTransition(ctx context.Context, l Layout, reviewed captureTra
 			state.PlacementSHA256 != reviewed.BindingSHA256 || state.AgentAuthority || state.CaptureRoute || state.StagedReady {
 			return errors.New("initial capture transition requires the reviewed observing route and no staged or active capture")
 		}
+		if current != nil {
+			if err := archiveCaptureRollback(l, *current); err != nil {
+				return fmt.Errorf("retain the previous capture rollback: %w", err)
+			}
+		}
 		if err := saveCaptureTransition(l, reviewed); err != nil {
 			return err
 		}
 		current = &reviewed
-	} else if current.BindingSHA256 != reviewed.BindingSHA256 || current.ReportSHA256 != reviewed.ReportSHA256 ||
-		current.ReviewSHA256 != reviewed.ReviewSHA256 {
-		return errors.New("the durable capture transition belongs to a different reviewed fit or placement")
 	}
 
 	savePhase := func(phase capturePhase, postgresID string) error {
 		next := *current
 		next.Phase = phase
+		// An effect may record the PostgreSQL identity before starting
+		// the writer. Carry it forward even when the next phase is rollback.
+		if saved, err := loadCaptureTransition(l, current.Installation); err != nil {
+			return err
+		} else if saved != nil && saved.reviewID() == current.reviewID() {
+			next.StagedPostgresID = saved.StagedPostgresID
+		}
 		if postgresID != "" {
 			next.StagedPostgresID = postgresID
 		}
@@ -255,10 +317,20 @@ func executeCaptureTransition(ctx context.Context, l Layout, reviewed captureTra
 	}
 
 	attempted := make(map[captureRecoveryDecision]bool)
+	var switchErr error
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		saved, err := loadCaptureTransition(l, current.Installation)
+		if err != nil {
+			return err
+		}
+		if saved == nil || saved.Phase != current.Phase || saved.reviewID() != current.reviewID() {
+			return errors.New("capture checkpoint changed during its locked operation")
+		}
+		current = saved
+
 		state, err := effects.observe(ctx, *current)
 		if err != nil {
 			return fmt.Errorf("observe capture transition at %s: %w", current.Phase, err)
@@ -277,6 +349,10 @@ func executeCaptureTransition(ctx context.Context, l Layout, reviewed captureTra
 			err = savePhase(captureSwitchIntent, "")
 		case captureSwitch:
 			err = effects.switchRoute(ctx, *current)
+			if err != nil && ctx.Err() == nil {
+				switchErr = fmt.Errorf("capture switch failed: %w", err)
+				err = savePhase(captureRollback, "")
+			}
 		case captureMarkVerified:
 			err = savePhase(captureConfirmed, "")
 		case captureRecordRollback:
@@ -293,12 +369,12 @@ func executeCaptureTransition(ctx context.Context, l Layout, reviewed captureTra
 			if rollback {
 				return nil
 			}
-			return errors.New("capture activation rolled back to the reviewed observing route")
+			return errors.Join(errCaptureRolledBack, switchErr)
 		default:
 			return errors.New("capture transition could not verify the live route and preserved evidence")
 		}
 		if err != nil {
-			return fmt.Errorf("capture transition at %s: %w", current.Phase, err)
+			return errors.Join(switchErr, fmt.Errorf("capture transition at %s: %w", current.Phase, err))
 		}
 	}
 }

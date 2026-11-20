@@ -43,6 +43,7 @@ type Profile struct {
 	observationStart         int64
 	observationStore         string
 	previousObservationStore string
+	captureCompose           string
 	CustodyRuntime           string                 `json:"custody_runtime,omitempty"`
 	GroupRetention           *groupconfig.Config    `json:"group_retention,omitempty"`
 	Metadata                 *metadataconfig.Config `json:"metadata,omitempty"`

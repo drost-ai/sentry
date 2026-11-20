@@ -86,6 +86,18 @@ func (p *Profile) customerActivation(now time.Time) (observationState, string, e
 			return observationState{}, "", errors.New("invalid pending observation renewal")
 		}
 	}
+	transition, err := loadCaptureTransition(p.Layout(), p.Installation)
+	if err != nil {
+		return observationState{}, "", err
+	}
+	if transition != nil && transition.ProfileSHA256 == p.Digest() {
+		switch transition.Phase {
+		case captureConfirmed:
+			return observationState{mode: ActivationActive}, "", nil
+		case captureRollback:
+			return observationState{mode: ActivationObserving, start: transition.ObservationStart, store: transition.ObservationStore}, "", nil
+		}
+	}
 	if applied.mode != "" && checkpoint.mode != "" && applied != checkpoint && applied != pending {
 		return observationState{}, "", errors.New("ownership and checkpoints disagree on activation or observation window")
 	}

@@ -213,6 +213,37 @@ bridge, with identical authority.
 
 ## Operations
 
+### Transition from observation to capture
+
+Activation requires a supported fit recomputed from the installation's
+observations and a reviewed capture plan and placement receipt. Prepare the
+observer first. Use the reviewed files and confirm the installation name.
+
+```sh
+drostctl install activate -profile customer-profile.json -plan observing.json \
+  -sizing-review review.json -report report.json -capture-plan capture.json \
+  -recheck placement.json -confirm INSTALLATION
+```
+
+PostgreSQL and the platform are staged before the recorded route switch.
+The switch may briefly interrupt connections while Compose recreates the
+serving containers. Capture is confirmed after a TLS request has a
+correlated final platform receipt. Agent grants require separate review.
+After confirmation, use the ordinary status, stop and prepare commands
+with the active plan.
+
+Repeat activation with the same reviewed inputs to resume an interruption.
+To restore observation, run the following command with the exact profile
+bound to the capture attempt.
+
+```sh
+drostctl install capture-rollback -profile customer-profile.json -confirm INSTALLATION
+```
+
+Rollback retains the capture volumes, observation store, review and receipt
+files. A verified rollback permits a fresh reviewed attempt. Sentry retains
+the previous checkpoint and refuses replay of an archived review.
+
 ### Status
 
 ```sh

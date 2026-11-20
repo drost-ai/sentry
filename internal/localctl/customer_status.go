@@ -42,6 +42,7 @@ type InstallStatus struct {
 // StatusInstall identifies what runs.
 type StatusInstall struct {
 	Activation                    string `json:"activation"`
+	CaptureTransitionPhase        string `json:"capture_transition_phase,omitempty"`
 	CaptureActivationAvailability string `json:"capture_activation_availability,omitempty"`
 	ObservationStart              int64  `json:"observation_start_unix,omitempty"`
 	Name                          string `json:"name"`
@@ -150,6 +151,11 @@ func CustomerStatus(p *Profile) (*InstallStatus, error) {
 		return nil, err
 	}
 	st.Install = StatusInstall{Activation: p.activation, ObservationStart: p.observationStart, Name: p.Installation, Phase: cp.Phase, ProfileRevision: p.Customer.Revision, ProfileOwner: p.Customer.Owner, PlanDigest: cp.PlanDigest, ArtifactDrift: []string{}}
+	if c, err := loadCaptureTransition(l, p.Installation); err != nil {
+		st.Problems = append(st.Problems, "capture checkpoint: "+err.Error())
+	} else if c != nil {
+		st.Install.CaptureTransitionPhase = string(c.Phase)
+	}
 	if e, err := discovery.HostEligibility(context.Background()); err == nil {
 		st.Install.HostSupport = e.Support
 	}

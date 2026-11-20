@@ -1,6 +1,9 @@
 package localctl
 
 import (
+	"context"
+	"errors"
+
 	"bytes"
 	"io"
 	"os"
@@ -88,7 +91,7 @@ func TestCaptureCheckpointDistinguishesCrashBoundariesAndKeepsEvidence(t *testin
 		t.Fatal(err)
 	}
 	if err := AuthorizeActivation(t.Context(), p, nil, "", ObservationReportInputs{}, p.Installation); err == nil ||
-		!strings.Contains(err.Error(), "no capture transition executor") {
+		!strings.Contains(err.Error(), "capture checkpoint requires") {
 		t.Fatalf("an unfinished checkpoint was not refused by the installed command: %v", err)
 	}
 	for name, op := range map[string]func() error{
@@ -106,5 +109,100 @@ func TestCaptureCheckpointDistinguishesCrashBoundariesAndKeepsEvidence(t *testin
 	}
 	if _, err := loadCaptureTransition(layout, p.Installation); err == nil {
 		t.Fatal("an altered checkpoint binding was accepted")
+	}
+}
+
+type captureRetryFixture struct {
+	state     captureObservedState
+	switchErr error
+}
+
+func (f *captureRetryFixture) observe(_ context.Context, c captureTransition) (captureObservedState, error) {
+	state := f.state
+	state.PlacementSHA256, state.ObservingPlanSHA256 = c.BindingSHA256, c.Binding.ObservingPlanSHA256
+	return state, nil
+}
+
+func (f *captureRetryFixture) stage(context.Context, captureTransition) error {
+	f.state.StagedReady = true
+	return nil
+}
+
+func (f *captureRetryFixture) switchRoute(context.Context, captureTransition) error {
+	f.state.ObservingRoute = false
+	f.state.CaptureRoute = true
+	f.state.CaptureReceiptVerified = f.switchErr == nil
+	return f.switchErr
+}
+
+func (f *captureRetryFixture) restoreObserver(context.Context, captureTransition) error {
+	f.state.ObservingRoute = true
+	f.state.CaptureRoute, f.state.StagedReady, f.state.CaptureReceiptVerified = false, false, false
+	return nil
+}
+
+func (f *captureRetryFixture) verifyPreservedEvidence(context.Context, captureTransition) error {
+	f.state.CaptureEvidenceRetained = true
+	return nil
+}
+
+func TestCaptureExecutorNewReviewAfterVerifiedRollback(t *testing.T) {
+	layout := Layout{Root: t.TempDir()}
+	first := fixtureCaptureReview()
+	next := first
+	next.ReportSHA256 = strings.Repeat("6", 64)
+	f := &captureRetryFixture{state: captureObservedState{ObservingRoute: true}}
+	if err := executeCaptureTransition(t.Context(), layout, first, false, f); err != nil {
+		t.Fatal(err)
+	}
+	if err := executeCaptureTransition(t.Context(), layout, next, false, f); err == nil {
+		t.Fatal("replaced the unresolved first review")
+	}
+	if err := executeCaptureTransition(t.Context(), layout, first, true, f); err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.ReadFile(layout.captureCheckpoint())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := executeCaptureTransition(t.Context(), layout, first, false, f); !errors.Is(err, errCaptureRolledBack) {
+		t.Fatalf("first review replay: %v", err)
+	}
+	// Simulate an interruption immediately after persisting the old record
+	// and before replacing the current checkpoint.
+	rolledBack, err := loadCaptureTransition(layout, first.Installation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := archiveCaptureRollback(layout, *rolledBack); err != nil {
+		t.Fatal(err)
+	}
+	if err := executeCaptureTransition(t.Context(), layout, next, false, f); err != nil {
+		t.Fatal(err)
+	}
+	if old, err := os.ReadFile(layout.captureHistory(first)); err != nil || !bytes.Equal(old, original) {
+		t.Fatalf("prior rollback changed: %s, %v", old, err)
+	}
+	if err := executeCaptureTransition(t.Context(), layout, next, true, f); err != nil {
+		t.Fatal(err)
+	}
+	if err := executeCaptureTransition(t.Context(), layout, first, false, f); err == nil ||
+		!strings.Contains(err.Error(), "already been rolled back") {
+		t.Fatalf("archived review replay: %v", err)
+	}
+}
+
+func TestCaptureExecutorRestoresObserverWhenSwitchReturnsError(t *testing.T) {
+	layout, review := Layout{Root: t.TempDir()}, fixtureCaptureReview()
+	failure := errors.New("fixture capture probe lost its receipt")
+	f := &captureRetryFixture{state: captureObservedState{ObservingRoute: true}, switchErr: failure}
+	err := executeCaptureTransition(t.Context(), layout, review, false, f)
+	if !errors.Is(err, failure) || !errors.Is(err, errCaptureRolledBack) {
+		t.Fatalf("switch failure was not retained with verified rollback: %v", err)
+	}
+	current, err := loadCaptureTransition(layout, review.Installation)
+	if err != nil || current == nil || current.Phase != captureRolledBack || !f.state.ObservingRoute ||
+		f.state.CaptureRoute || !f.state.CaptureEvidenceRetained {
+		t.Fatalf("old route or retained evidence is unresolved: %+v, %v", current, err)
 	}
 }

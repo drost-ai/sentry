@@ -26,14 +26,14 @@ type captureVolumeUser struct {
 		Labels               map[string]string
 	}
 	HostConfig struct {
-		CgroupParent, PidMode, UsernsMode string
-		CapAdd, GroupAdd                  []string
-		Privileged                        bool
+		CgroupParent, PidMode, UsernsMode, NetworkMode string
+		CapAdd, GroupAdd                               []string
+		Privileged, ReadonlyRootfs                     bool
 	}
 	State struct {
 		Running, Paused, Restarting bool
 		Status                      string
-		Pid                         int
+		Pid, ExitCode               int
 	}
 	Mounts []struct {
 		Type, Name, Source, Destination string
@@ -86,6 +86,9 @@ func checkCaptureVolumeUsers(ctx context.Context, probe captureProbe, project st
 		if !using {
 			continue
 		}
+		if row.ID == probe.stagedPlatformID && verifiedCapturePlatformSocket(row, volumes) {
+			continue
+		}
 		if row.ID != probe.stagedPostgresID ||
 			!verifiedStagedPostgres(ctx, probe, project, plan, image, volumes, row) {
 			return "", errors.New("a live container uses a reviewed PostgreSQL volume without a verified staged identity")
@@ -96,6 +99,25 @@ func checkCaptureVolumeUsers(ctx context.Context, probe captureProbe, project st
 		return "", errors.New("checkpointed staged postgres does not hold the reviewed volumes")
 	}
 	return verified, nil
+}
+
+// The caller has already verified the platform against the pinned runtime
+// manifest. Its only access to the PostgreSQL volumes is the private socket.
+func verifiedCapturePlatformSocket(row captureVolumeUser, volumes map[string]captureVolume) bool {
+	count := 0
+	for _, mount := range row.Mounts {
+		for _, volume := range volumes {
+			if mount.Name != volume.Name && !capturePathsOverlap(mount.Source, volume.Mountpoint) {
+				continue
+			}
+			if !strings.HasSuffix(volume.Name, "_"+composePGSocket) || mount.Type != "volume" ||
+				mount.Name != volume.Name || mount.Source != volume.Mountpoint || mount.Destination != "/run/postgresql" || !mount.RW {
+				return false
+			}
+			count++
+		}
+	}
+	return count == 1
 }
 
 func capturePathsOverlap(path, other string) bool {
@@ -109,9 +131,19 @@ func capturePathsOverlap(path, other string) bool {
 
 func verifiedStagedPostgres(ctx context.Context, probe captureProbe, project string, plan CapturePlan, image capturePostgresImage,
 	volumes map[string]captureVolume, row captureVolumeUser) bool {
-	labels := row.Config.Labels
 	if !row.State.Running || row.State.Paused || row.State.Restarting || row.State.Status != "running" ||
-		row.Image != image.id || row.Config.User != image.user ||
+		!matchesCapturePostgresSpec(project, plan, image, volumes, row) ||
+		probe.processInSlice == nil || probe.processInSlice(row.State.Pid, probe.stagedSlicePath) != nil {
+		return false
+	}
+	id, err := probeStagedPostgresIdentity(ctx, probe.docker, row.ID, image.identity)
+	return err == nil && id == image.identity && probeStagedPostgresPaths(ctx, probe.docker, row.ID) == nil
+}
+
+func matchesCapturePostgresSpec(project string, plan CapturePlan, image capturePostgresImage,
+	volumes map[string]captureVolume, row captureVolumeUser) bool {
+	labels := row.Config.Labels
+	if row.Image != image.id || row.Config.User != image.user ||
 		!slices.Equal(row.Config.Cmd, plan.Postgres.Command) ||
 		!slices.Equal(row.Config.Entrypoint, image.entrypoint) ||
 		row.HostConfig.CgroupParent != plan.Slice || row.HostConfig.Privileged || row.HostConfig.UsernsMode != "" ||
@@ -145,11 +177,7 @@ func verifiedStagedPostgres(ctx context.Context, probe captureProbe, project str
 		}
 		delete(mounts, actual.Destination)
 	}
-	if probe.processInSlice == nil || probe.processInSlice(row.State.Pid, probe.stagedSlicePath) != nil {
-		return false
-	}
-	id, err := probeStagedPostgresIdentity(ctx, probe.docker, row.ID, image.identity)
-	return err == nil && id == image.identity && probeStagedPostgresPaths(ctx, probe.docker, row.ID) == nil
+	return len(mounts) == 0
 }
 
 func matchesCapturePostgresEnv(image []string, planned map[string]string, actual []string) bool {

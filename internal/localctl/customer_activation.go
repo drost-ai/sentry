@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/drost-ai/sentry/internal/discovery"
@@ -16,8 +17,11 @@ import (
 )
 
 type ObservationReportInputs struct {
-	ReviewPath    string
-	InventoryPath string
+	ReviewPath           string
+	InventoryPath        string
+	CapturePlanPath      string
+	CapturePlacementPath string
+	Progress             io.Writer
 }
 
 // ObservationReport reads the actual installation's private collector store.
@@ -62,8 +66,7 @@ func ObservationReport(ctx context.Context, p *Profile, inputs ObservationReport
 }
 
 // AuthorizeActivation checks a reviewed report against the installation's
-// current observations. The installed G-10 calibration produces planning
-// scenarios and negative rate screens. It supplies no supported fits.
+// current observations before starting or reopening the reviewed operation.
 func AuthorizeActivation(ctx context.Context, p *Profile, reviewed *Plan, reportPath string,
 	inputs ObservationReportInputs, confirm string) error {
 	if confirm != p.Installation {
@@ -74,12 +77,62 @@ func AuthorizeActivation(ctx context.Context, p *Profile, reviewed *Plan, report
 		return err
 	}
 	defer unlock()
-	if err := p.refuseUnresolvedCaptureCheckpoint(); err != nil {
+	current, err := loadCaptureTransition(p.Layout(), p.Installation)
+	if err != nil {
 		return err
+	}
+	out := inputs.Progress
+	if out == nil {
+		out = io.Discard
+	}
+	if current != nil && current.Phase == captureConfirmed {
+		if p.Digest() != current.ProfileSHA256 {
+			return errors.New("capture is already active; use the normal installation lifecycle")
+		}
+		f, err := loadCaptureComposeEffects(p, *current, out)
+		if err != nil {
+			return err
+		}
+		return f.publishPosture(f.active)
+	}
+	if current != nil && current.Phase == captureRollback {
+		return errors.New("capture rollback is pending; repeat capture-rollback with the reviewed profile")
+	}
+	if current != nil && current.Phase != captureRolledBack {
+		if inputs.CapturePlanPath == "" || inputs.CapturePlacementPath == "" {
+			return errors.New("capture checkpoint requires its exact reviewed report, capture plan, and placement receipt")
+		}
+		report, err := readActivationReport(reportPath)
+		if err != nil {
+			return err
+		}
+		target, err := ReadCapturePlan(inputs.CapturePlanPath)
+		if err != nil {
+			return err
+		}
+		placement, err := ReadCapturePlacement(inputs.CapturePlacementPath)
+		if err != nil {
+			return err
+		}
+		if report.Verdict != "fits" || sha256Hex(renderJSON(report)) != current.ReportSHA256 ||
+			target.Digest != current.Binding.PlanSHA256 || placement.BindingSHA256 != current.BindingSHA256 {
+			return errors.New("an unfinished capture attempt requires its exact approved review")
+		}
+		retained, err := loadCaptureComposeEffects(p, *current, out)
+		if err != nil {
+			return err
+		}
+		intent := *current
+		intent.Phase = captureStageIntent
+		if err := executeCaptureTransition(ctx, p.Layout(), intent, false, retained); err != nil {
+			return err
+		}
+		return retained.publishPosture(retained.active)
 	}
 	if !p.observing() {
 		return errors.New("this installation is not observing")
 	}
+
 	cp, err := LoadCheckpoints(p)
 	if err != nil {
 		return err
@@ -116,10 +169,108 @@ func AuthorizeActivation(ctx context.Context, p *Profile, reviewed *Plan, report
 	if checked.Verdict != "fits" {
 		return fmt.Errorf("activation refused: no supported fit from current calibration (%s)", checked.Verdict)
 	}
+	if inputs.CapturePlanPath == "" || inputs.CapturePlacementPath == "" {
+		return errors.New("activation requires the reviewed -capture-plan and -recheck placement receipt")
+	}
+	target, err := ReadCapturePlan(inputs.CapturePlanPath)
+	if err != nil {
+		return err
+	}
+	if _, err := validateCapturePlan(p, reviewed, target); err != nil {
+		return err
+	}
+	placement, err := ReadCapturePlacement(inputs.CapturePlacementPath)
+	if err != nil {
+		return err
+	}
 	if err := p.verifyActivationHost(ctx, checked); err != nil {
 		return err
 	}
-	return errors.New("activation refused: the installed release has no approved capture transition")
+	if err := verifyFittedCaptureBytes(target, checked); err != nil {
+		return err
+	}
+	evidenceSHA := checked.Calibration.EvidenceSHA256
+	c := captureTransition{Format: captureTransitionFormat, Installation: p.Installation, Phase: captureStageIntent,
+		Binding: placement.Binding, BindingSHA256: placement.BindingSHA256, ReportSHA256: sha256Hex(renderJSON(checked)),
+		ReviewSHA256: evidenceSHA, ProfileSHA256: p.Digest(), ObservationStart: p.observationStart,
+		ObservationStore: p.observationStore}
+	if err := c.validate(p.Installation); err != nil {
+		return err
+	}
+	files := captureReviewFiles{Plan: target, Placement: placement}
+	f, err := newCaptureComposeEffects(p, c, files, out)
+	if err != nil {
+		return err
+	}
+	dir, err := captureAttemptDir(p.Layout(), c)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(dir, "review.json")
+	if err := writeFile(path, renderJSON(files), 0600, false); errors.Is(err, os.ErrExist) {
+		prior, readErr := readPlacementDocument[captureReviewFiles](path)
+		if readErr != nil || !bytes.Equal(renderJSON(prior), renderJSON(files)) {
+			return errors.New("retained capture approval changed")
+		}
+	} else if err != nil {
+		return err
+	}
+	if err := executeCaptureTransition(ctx, p.Layout(), c, false, f); err != nil {
+		return err
+	}
+	return f.publishPosture(f.active)
+}
+
+func verifyFittedCaptureBytes(plan CapturePlan, report sizing.Report) error {
+	required := map[string]*uint64{"postgresql_data": report.Storage.CatalogBytes, "postgresql_wal": report.Storage.WALBytes, "archive": report.Storage.ArchiveBytes}
+	for _, target := range plan.Targets {
+		bytes, fittedRole := required[target.Role]
+		if !fittedRole {
+			continue
+		}
+		if bytes == nil || target.RequiredBytes < *bytes {
+			return fmt.Errorf("reviewed %s allocation is below the accepted fit", target.Role)
+		}
+		delete(required, target.Role)
+	}
+	if len(required) != 0 {
+		return errors.New("capture plan is missing fitted storage roles")
+	}
+	return nil
+}
+
+func loadCaptureComposeEffects(p *Profile, c captureTransition, out io.Writer) (*captureComposeEffects, error) {
+	files, err := readPlacementDocument[captureReviewFiles](filepath.Join(p.Layout().captureAttempt(c), "review.json"))
+	if err != nil {
+		return nil, err
+	}
+	return newCaptureComposeEffects(p, c, files, out)
+}
+
+// RollbackCapture restores the reviewing installation's observing route.
+// It can resume after report expiry using the exact retained capture review.
+func RollbackCapture(ctx context.Context, p *Profile, confirm string, out io.Writer) error {
+	if confirm != p.Installation {
+		return errors.New("capture rollback requires explicit confirmation of the installation name")
+	}
+	unlock, err := lockProfileOperation(p)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	c, err := loadCaptureTransition(p.Layout(), p.Installation)
+	if err != nil {
+		return err
+	}
+	if c == nil {
+		return errors.New("there is no capture transition to roll back")
+	}
+	f, err := loadCaptureComposeEffects(p, *c, out)
+	if err != nil {
+		return err
+	}
+	c.Phase = captureStageIntent
+	return executeCaptureTransition(ctx, p.Layout(), *c, true, f)
 }
 
 func requireFreshObservations(report sizing.Report, now time.Time) error {
@@ -175,11 +326,9 @@ func (p *Profile) verifyActivationHost(ctx context.Context, report sizing.Report
 		report.Storage.CatalogBytes == nil || report.Storage.WALBytes == nil || report.Storage.ArchiveBytes == nil {
 		return errors.New("activation requires the reviewed profile and complete fitted storage amounts")
 	}
-	inventory, err := CustomerStorageInventory(ctx, p, StorageInventoryOptions{RequiredBytes: map[string]uint64{
-		"postgresql_data": *report.Storage.CatalogBytes, "postgresql_wal": *report.Storage.WALBytes, "archive": *report.Storage.ArchiveBytes,
-	}})
-	if err != nil || inventory.Status != "measured" {
-		return errors.New("activation requires measured live storage for the fitted configuration")
-	}
+	// The runtime does not exist yet. The Compose adapter rechecks the
+	// reviewed inactive placement and fitted byte requirements before
+	// starting writers, then rechecks the live placement before switching.
+
 	return nil
 }

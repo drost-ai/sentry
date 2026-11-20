@@ -618,58 +618,8 @@ func applyProfile(p *Profile, reviewed *Plan, out io.Writer) (*Plan, error) {
 		}
 	}
 	if !p.observing() {
-		if err := p.preparePostgres(created); err != nil {
+		if err := p.prepareActiveKeys(created); err != nil {
 			return nil, err
-		}
-		keys := []struct{ path, purpose string }{
-			{filepath.Join(l.SecretsPlatform, "platform.key"), "platform-evidence"},
-			{filepath.Join(l.SecretsGateway, "spool.key"), "gateway-spool"},
-			{filepath.Join(l.SecretsPlatform, "probe.key"), "verification-probe"},
-		}
-		if e := p.edge(); e != nil && e.Recovery.EmergencyKey {
-			keys = append(keys, struct{ path, purpose string }{filepath.Join(l.SecretsPlatform, "emergency.key"), "emergency-activation"})
-		}
-		for _, g := range p.extraGateways() {
-			keys = append(keys, struct{ path, purpose string }{filepath.Join(l.gatewaySecrets(g.Producer), "spool.key"), "gateway-spool"})
-		}
-		// Local archive and preservation key rings: the first key of a ring
-		// that has none (rotation adds the next one; none is ever replaced).
-		for _, ring := range p.localRings() {
-			if entries, _ := filepath.Glob(filepath.Join(ring, "archive-*.key")); len(entries) == 0 {
-				if err := os.MkdirAll(ring, 0o700); err != nil {
-					return nil, err
-				}
-				keys = append(keys, struct{ path, purpose string }{filepath.Join(ring, "archive-1.key"), "archive-key-ring"})
-			}
-		}
-		for _, k := range keys {
-			if _, err := os.Stat(k.path); errors.Is(err, os.ErrNotExist) {
-				if _, err := seal.GenerateKeyFile(k.path, k.purpose); err != nil {
-					return nil, err
-				}
-				created("key", k.path)
-			}
-		}
-		probeSrc := filepath.Join(l.SecretsPlatform, "probe.key")
-		srcData, err := os.ReadFile(probeSrc)
-		if err != nil {
-			return nil, err
-		}
-		probeDsts := []string{filepath.Join(l.SecretsGateway, "probe.key")}
-		for _, g := range p.extraGateways() {
-			probeDsts = append(probeDsts, filepath.Join(l.gatewaySecrets(g.Producer), "probe.key"))
-		}
-		for _, probeDst := range probeDsts {
-			if dstData, err := os.ReadFile(probeDst); err == nil {
-				if !bytes.Equal(srcData, dstData) {
-					return nil, errors.New("platform and gateway probe keys differ; refusing to overwrite either")
-				}
-			} else {
-				if err := writeFile(probeDst, srcData, 0o600, false); err != nil {
-					return nil, err
-				}
-				created("key", probeDst)
-			}
 		}
 	}
 	if p.customer() {
@@ -680,24 +630,8 @@ func applyProfile(p *Profile, reviewed *Plan, out io.Writer) (*Plan, error) {
 		return nil, err
 	}
 	if !p.observing() {
-		adminToken := filepath.Join(l.SecretsClients, "admin.token")
-		adminDigest := filepath.Join(l.SecretsPlatform, "admin.token.sha256")
-		if _, err := os.Stat(adminToken); errors.Is(err, os.ErrNotExist) {
-			token, digest := credential.NewToken("admin")
-			if err := writeFile(adminToken, []byte(token+"\n"), 0o600, false); err != nil {
-				return nil, err
-			}
-			created("credential", adminToken)
-			if err := writeFile(adminDigest, []byte(digest+"\n"), 0o600, true); err != nil {
-				return nil, err
-			}
-			created("credential-digest", adminDigest)
-		} else if _, err := os.Stat(adminDigest); errors.Is(err, os.ErrNotExist) {
-			data, _ := os.ReadFile(adminToken)
-			if err := writeFile(adminDigest, []byte(credential.Digest(strings.TrimSpace(string(data)))+"\n"), 0o600, false); err != nil {
-				return nil, err
-			}
-			created("credential-digest", adminDigest)
+		if err := p.prepareAdminCredential(created); err != nil {
+			return nil, err
 		}
 	}
 	for path, want := range p.files() {
@@ -751,6 +685,88 @@ func applyProfile(p *Profile, reviewed *Plan, out io.Writer) (*Plan, error) {
 		}
 	}
 	return plan, nil
+}
+
+func (p *Profile) prepareActiveKeys(created func(kind, path string)) error {
+	l := p.Layout()
+	if err := p.preparePostgres(created); err != nil {
+		return err
+	}
+	keys := []struct{ path, purpose string }{
+		{filepath.Join(l.SecretsPlatform, "platform.key"), "platform-evidence"},
+		{filepath.Join(l.SecretsGateway, "spool.key"), "gateway-spool"},
+		{filepath.Join(l.SecretsPlatform, "probe.key"), "verification-probe"},
+	}
+	if e := p.edge(); e != nil && e.Recovery.EmergencyKey {
+		keys = append(keys, struct{ path, purpose string }{filepath.Join(l.SecretsPlatform, "emergency.key"), "emergency-activation"})
+	}
+	for _, g := range p.extraGateways() {
+		keys = append(keys, struct{ path, purpose string }{filepath.Join(l.gatewaySecrets(g.Producer), "spool.key"), "gateway-spool"})
+	}
+	// Local archive and preservation key rings: the first key of a ring
+	// that has none (rotation adds the next one; none is ever replaced).
+	for _, ring := range p.localRings() {
+		if entries, _ := filepath.Glob(filepath.Join(ring, "archive-*.key")); len(entries) == 0 {
+			if err := os.MkdirAll(ring, 0o700); err != nil {
+				return err
+			}
+			keys = append(keys, struct{ path, purpose string }{filepath.Join(ring, "archive-1.key"), "archive-key-ring"})
+		}
+	}
+	for _, k := range keys {
+		if _, err := os.Stat(k.path); errors.Is(err, os.ErrNotExist) {
+			if _, err := seal.GenerateKeyFile(k.path, k.purpose); err != nil {
+				return err
+			}
+			created("key", k.path)
+		}
+	}
+	probeSrc := filepath.Join(l.SecretsPlatform, "probe.key")
+	srcData, err := os.ReadFile(probeSrc)
+	if err != nil {
+		return err
+	}
+	probeDsts := []string{filepath.Join(l.SecretsGateway, "probe.key")}
+	for _, g := range p.extraGateways() {
+		probeDsts = append(probeDsts, filepath.Join(l.gatewaySecrets(g.Producer), "probe.key"))
+	}
+	for _, probeDst := range probeDsts {
+		if dstData, err := os.ReadFile(probeDst); err == nil {
+			if !bytes.Equal(srcData, dstData) {
+				return errors.New("platform and gateway probe keys differ; refusing to overwrite either")
+			}
+		} else {
+			if err := writeFile(probeDst, srcData, 0o600, false); err != nil {
+				return err
+			}
+			created("key", probeDst)
+		}
+	}
+	return nil
+}
+
+func (p *Profile) prepareAdminCredential(created func(kind, path string)) error {
+	l := p.Layout()
+	adminToken := filepath.Join(l.SecretsClients, "admin.token")
+	adminDigest := filepath.Join(l.SecretsPlatform, "admin.token.sha256")
+	if _, err := os.Stat(adminToken); errors.Is(err, os.ErrNotExist) {
+		token, digest := credential.NewToken("admin")
+		if err := writeFile(adminToken, []byte(token+"\n"), 0o600, false); err != nil {
+			return err
+		}
+		created("credential", adminToken)
+		if err := writeFile(adminDigest, []byte(digest+"\n"), 0o600, true); err != nil {
+			return err
+		}
+		created("credential-digest", adminDigest)
+	} else if _, err := os.Stat(adminDigest); errors.Is(err, os.ErrNotExist) {
+		data, _ := os.ReadFile(adminToken)
+		if err := writeFile(adminDigest, []byte(credential.Digest(strings.TrimSpace(string(data)))+"\n"), 0o600, false); err != nil {
+			return err
+		}
+		created("credential-digest", adminDigest)
+	}
+	return nil
 }
 
 func port(addr string) string {
