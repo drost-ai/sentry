@@ -69,12 +69,13 @@ The profile requires a signed release listing `tls_channel_binding_v1`.
 Enable the feature with a matched platform that advertises
 `capture.tls_channel_binding`; an incompatible platform keeps enhanced
 records pending on the gateway. Drain enhanced records before a planned
-platform downgrade. Producer-record v1 remains unchanged. Existing raw
-readers receive the original field set. A reader with the target's
-`evidence.raw_read` grant can request `include_tls_channel_binding: true`
-when opening a raw envelope. This access follows the same raw evidence audit
-and verification as a regular read. Enabled v2 producer records require a
-schema that declares the optional field.
+platform downgrade. Producer-record v1 and evidence captured with the flag
+off retain their original field sets. For an enhanced record, an authorized
+raw reader must request `include_tls_channel_binding: true` and use a
+schema that declares the optional field. An enhanced record requested by
+an incompatible reader returns `capability_unavailable` and records the
+failed read in the audit. Every successful raw read returns the full
+verified record, including the commitment when present.
 
 Three planes stay distinct; none is presented as another.
 

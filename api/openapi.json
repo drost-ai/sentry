@@ -17256,6 +17256,19 @@
               "internal_error"
             ]
           },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Implemented",
+            "x-error-codes": [
+              "capability_unavailable"
+            ]
+          },
           "503": {
             "content": {
               "application/json": {
@@ -17276,7 +17289,7 @@
             "bearerToken": []
           }
         ],
-        "summary": "Audited raw evidence envelope from local custody or the exact archived version (requires evidence.raw_read)",
+        "summary": "Audited full raw evidence envelope from local custody or the exact archived version (requires evidence.raw_read; enhanced TLS records require include_tls_channel_binding)",
         "tags": [
           "public"
         ],

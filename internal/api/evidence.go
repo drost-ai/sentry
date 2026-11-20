@@ -214,15 +214,10 @@ func (s *Server) accessRaw(c *Call) (any, error) {
 	}
 	if !req.IncludeTLSChannelBinding && rec.HTTP != nil && rec.HTTP.Connection.TLS != nil &&
 		rec.HTTP.Connection.TLS.ChannelBinding != "" {
-		// Preserve the original raw response shape for existing readers.
-		// Never mutate the verified stored record.
-		copyRecord := *rec
-		httpRecord := *rec.HTTP
-		tlsInfo := *httpRecord.Connection.TLS
-		tlsInfo.ChannelBinding = ""
-		httpRecord.Connection.TLS = &tlsInfo
-		copyRecord.HTTP = &httpRecord
-		rec = &copyRecord
+		err := contract.Errorf(contract.ErrCapabilityUnavailable,
+			"this full raw record contains a TLS channel binding; request include_tls_channel_binding with a compatible reader")
+		s.auditFailure(c, obs.Target, evidenceID, source, err, req.Reason)
+		return nil, err
 	}
 	out := contract.RawEvidence{Format: contract.FormatRawEvidence, EvidenceID: evidenceID, Record: *rec, Durability: obs.Durability, Verified: true, AccessAudit: "audit_" + strconv.FormatUint(auditSeq, 10), BodyURLs: []contract.BodyURL{}}
 	for _, b := range rec.Blobs {
