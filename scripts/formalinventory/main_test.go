@@ -2,7 +2,7 @@ package main
 
 import "testing"
 
-func TestCustodyPublicationClassificationsKeepTheirExactBoundaries(t *testing.T) {
+func TestUpdateClassificationsKeepTheirExactBoundaries(t *testing.T) {
 	cases := []struct {
 		path, function, domain, lane string
 	}{
@@ -11,6 +11,8 @@ func TestCustodyPublicationClassificationsKeepTheirExactBoundaries(t *testing.T)
 		{"internal/store/group_custody_seal_batch.go", "*Store.SealGroupsCustody", "native_custody_seal_publication", "retention"},
 		{"internal/store/group_key_filter.go", "*Store.PublishGroupKeyFilter", "native_identity_filter_publication", "retention"},
 		{"internal/store/journal_range.go", "*Store.PublishJournalRange", "journal_range_index_publication", "retention"},
+		{"internal/platform/sizing/store.go", "openStore", "separate_observation_store", "outside_platform_catalog"},
+		{"internal/platform/sizing/store.go", "*store.collectSource", "separate_observation_store", "outside_platform_catalog"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.function, func(t *testing.T) {

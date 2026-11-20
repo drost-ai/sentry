@@ -788,7 +788,7 @@
     {
       "file": "internal/detect/engine.go",
       "function": "*Detector.ProcessAvailable",
-      "line": 664,
+      "line": 669,
       "receiver": "d.store",
       "method": "Update",
       "domain": "detection_and_checkpoints",
@@ -797,7 +797,7 @@
     {
       "file": "internal/detect/engine.go",
       "function": "*Detector.ProcessAvailable",
-      "line": 812,
+      "line": 802,
       "receiver": "d.store",
       "method": "UpdateGrouped",
       "domain": "detection_and_checkpoints",
@@ -824,7 +824,7 @@
     {
       "file": "internal/gateway/spool/live.go",
       "function": "*Spool.deleteLive",
-      "line": 408,
+      "line": 416,
       "receiver": "s.db",
       "method": "Update",
       "domain": "separate_component_spool",
@@ -833,7 +833,7 @@
     {
       "file": "internal/gateway/spool/live.go",
       "function": "*Spool.recoverLive",
-      "line": 463,
+      "line": 471,
       "receiver": "s.db",
       "method": "Update",
       "domain": "separate_component_spool",
@@ -860,7 +860,7 @@
     {
       "file": "internal/gateway/spool/spool.go",
       "function": "*Spool.sealBatch",
-      "line": 715,
+      "line": 714,
       "receiver": "s.db",
       "method": "Update",
       "domain": "separate_component_spool",
@@ -869,7 +869,7 @@
     {
       "file": "internal/gateway/spool/spool.go",
       "function": "*Spool.MarkDeliveredMany",
-      "line": 906,
+      "line": 905,
       "receiver": "s.db",
       "method": "Update",
       "domain": "separate_component_spool",
@@ -878,7 +878,7 @@
     {
       "file": "internal/gateway/spool/spool.go",
       "function": "*Spool.MarkDelivered",
-      "line": 940,
+      "line": 939,
       "receiver": "s.db",
       "method": "Update",
       "domain": "separate_component_spool",
@@ -887,7 +887,7 @@
     {
       "file": "internal/gateway/spool/spool.go",
       "function": "*Spool.MarkRejected",
-      "line": 964,
+      "line": 963,
       "receiver": "s.db",
       "method": "Update",
       "domain": "separate_component_spool",
@@ -982,6 +982,24 @@
       "method": "Update",
       "domain": "exclusive_lifecycle",
       "candidate_lane": "exclusive_startup_or_offline"
+    },
+    {
+      "file": "internal/platform/sizing/store.go",
+      "function": "openStore",
+      "line": 69,
+      "receiver": "db",
+      "method": "Update",
+      "domain": "separate_observation_store",
+      "candidate_lane": "outside_platform_catalog"
+    },
+    {
+      "file": "internal/platform/sizing/store.go",
+      "function": "*store.collectSource",
+      "line": 195,
+      "receiver": "s.db",
+      "method": "Update",
+      "domain": "separate_observation_store",
+      "candidate_lane": "outside_platform_catalog"
     },
     {
       "file": "internal/preparedpublication/gc.go",

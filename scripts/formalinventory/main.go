@@ -53,6 +53,9 @@ func classify(path, method, function string) (string, string) {
 		return "isolated_publication_prototype", "prototype_only"
 	case strings.HasPrefix(path, "internal/lifecyclecohort/"):
 		return "isolated_lifecycle_prototype", "prototype_only"
+	case method == "Update" && path == "internal/platform/sizing/store.go" &&
+		(function == "openStore" || function == "*store.collectSource"):
+		return "separate_observation_store", "outside_platform_catalog"
 	case strings.Contains(path, "/gateway/spool/") || strings.Contains(path, "/sensor/spool/"):
 		return "separate_component_spool", "outside_platform_catalog"
 	case strings.Contains(path, "/catalog/catalogtest/"):
