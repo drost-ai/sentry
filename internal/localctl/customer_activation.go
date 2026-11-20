@@ -21,6 +21,9 @@ import (
 
 type ObservationReportInputs struct {
 	ReviewPath           string
+	AcceptedFitPath      string
+	WorkloadEvidencePath string
+	ObservingPlan        *Plan
 	InventoryPath        string
 	CapturePlanPath      string
 	CapturePlacementPath string
@@ -72,7 +75,11 @@ func ObservationReport(ctx context.Context, p *Profile, inputs ObservationReport
 	if run == nil {
 		run = runObservationReport
 	}
-	return run(ctx, p, request)
+	report, err := run(ctx, p, request)
+	if err != nil || inputs.AcceptedFitPath == "" {
+		return report, err
+	}
+	return applyAcceptedSizingFit(ctx, p, inputs, report, now)
 }
 
 // AuthorizeActivation checks a reviewed report against the installation's
@@ -165,6 +172,7 @@ func AuthorizeActivation(ctx context.Context, p *Profile, reviewed *Plan, report
 	if report.GeneratedAt.IsZero() || report.GeneratedAt.After(now) || now.Sub(report.GeneratedAt) > 24*time.Hour {
 		return errors.New("activation sizing report is stale or has an invalid generation time")
 	}
+	inputs.ObservingPlan = plan
 	checked, err := ObservationReport(ctx, p, inputs, report.GeneratedAt)
 	if err != nil {
 		return fmt.Errorf("recompute the submitted sizing report: %w", err)
@@ -178,7 +186,7 @@ func AuthorizeActivation(ctx context.Context, p *Profile, reviewed *Plan, report
 	if err := requireFreshObservations(checked, now); err != nil {
 		return err
 	}
-	if checked.Verdict != "fits" {
+	if checked.Verdict != "fits" || checked.AcceptedFit == nil {
 		return fmt.Errorf("activation refused: no supported fit from current calibration (%s)", checked.Verdict)
 	}
 	if inputs.CapturePlanPath == "" || inputs.CapturePlacementPath == "" {

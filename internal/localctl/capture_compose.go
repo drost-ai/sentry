@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/drost-ai/sentry/internal/apiclient"
 	"github.com/drost-ai/sentry/internal/contract"
 )
 
@@ -277,7 +278,9 @@ func (f *captureComposeEffects) observe(ctx context.Context, c captureTransition
 		if err := admin.Do(ctx, http.MethodGet, "/v1/admin/grants", nil, &grants); err != nil {
 			return state, err
 		}
-		state.AgentAuthority = slices.ContainsFunc(grants.Grants, func(g contract.Grant) bool { return g.Status == "active" })
+		state.AgentAuthority = slices.ContainsFunc(grants.Grants, func(g contract.Grant) bool {
+			return g.Status == "active" && g.EffectiveAt(time.Now()) == nil && !captureVerificationGrant(g, c, f.active.Target.ID)
+		})
 	}
 	state.CaptureRoute = f.verifyRuntime(c, "gateway", rows["gateway"], f.runtime.Services["gateway"]) == nil &&
 		f.verifyRuntime(c, "frontdoor", rows["frontdoor"], f.edge.Services["frontdoor"]) == nil &&
@@ -286,7 +289,9 @@ func (f *captureComposeEffects) observe(ctx context.Context, c captureTransition
 	if state.CaptureRoute && state.StagedReady {
 		receipt, err := readPlacementDocument[contract.TransactionView](filepath.Join(l.captureAttempt(c), "receipt.json"))
 		if err == nil {
-			state.CaptureReceiptVerified = f.checkReceipt(ctx, receipt.RequestID, receipt.FinalEvidenceID) == nil
+			_, retentionErr := f.captureRetention(ctx, c, false)
+			state.CaptureReceiptVerified = retentionErr == nil &&
+				f.checkReceipt(ctx, c, receipt.RequestID, receipt.FinalEvidenceID) == nil
 			if state.CaptureReceiptVerified && c.Phase == captureConfirmed {
 				if err := f.recheck(ctx, c, rows); err != nil {
 					state.PlacementSHA256 = ""
@@ -438,6 +443,13 @@ func (f *captureComposeEffects) stage(ctx context.Context, c captureTransition) 
 	if err := p.finishComposeUpgrade(); err != nil {
 		return err
 	}
+	policy, err := f.captureRetention(ctx, c, true)
+	if err != nil {
+		return err
+	}
+	if err := writeFile(filepath.Join(dir, "retention-policy.json"), renderJSON(policy), 0600, true); err != nil {
+		return err
+	}
 	return writeFile(filepath.Join(dir, "staged-postgres"), []byte(pg.ID), 0600, true)
 }
 
@@ -447,6 +459,9 @@ func (f *captureComposeEffects) switchRoute(ctx context.Context, c captureTransi
 		return errors.Join(errors.New("switch requires the reviewed observing route"), err)
 	}
 	if err := f.recheck(ctx, c, rows); err != nil {
+		return err
+	}
+	if _, err := f.captureRetention(ctx, c, false); err != nil {
 		return err
 	}
 	if err := captureWriteFiles(f.activeFiles); err != nil {
@@ -469,7 +484,7 @@ func (f *captureComposeEffects) switchRoute(ctx context.Context, c captureTransi
 	if err != nil {
 		return err
 	}
-	receipt, err := f.awaitReceipt(ctx, reqID)
+	receipt, err := f.awaitReceipt(ctx, c, reqID)
 	if err != nil {
 		return err
 	}
@@ -505,14 +520,10 @@ func (f *captureComposeEffects) requestID(ctx context.Context) (string, error) {
 	return id, nil
 }
 
-func (f *captureComposeEffects) readReceipt(ctx context.Context, id string) (contract.TransactionView, error) {
+func (f *captureComposeEffects) readReceipt(ctx context.Context, client *apiclient.Client, id string) (contract.TransactionView, error) {
 	var receipt contract.TransactionView
 	if !contract.ValidID("rq", id) {
 		return receipt, errors.New("invalid capture probe request identity")
-	}
-	client, err := f.active.adminClient()
-	if err != nil {
-		return receipt, err
 	}
 	path := "/v1/transactions/" + id + "?target=" + url.QueryEscape(f.active.Target.ID)
 	if err := client.Do(ctx, "GET", path, nil, &receipt); err != nil {
@@ -525,22 +536,26 @@ func (f *captureComposeEffects) readReceipt(ctx context.Context, id string) (con
 	return receipt, nil
 }
 
-func (f *captureComposeEffects) awaitReceipt(ctx context.Context, id string) (contract.TransactionView, error) {
+func (f *captureComposeEffects) awaitReceipt(ctx context.Context, c captureTransition, id string) (contract.TransactionView, error) {
 	var witness contract.TransactionView
-	err := waitCaptureCheck(ctx, 20*time.Second, func() error {
-		var err error
-		witness, err = f.readReceipt(ctx, id)
-		return err
+	err := f.withCaptureCredential(ctx, c, contract.RoleReader, func(client *apiclient.Client) error {
+		return waitCaptureCheck(ctx, 20*time.Second, func() error {
+			var err error
+			witness, err = f.readReceipt(ctx, client, id)
+			return err
+		})
 	})
 	return witness, err
 }
 
-func (f *captureComposeEffects) checkReceipt(ctx context.Context, request, evidence string) error {
-	receipt, err := f.readReceipt(ctx, request)
-	if err != nil || receipt.FinalEvidenceID != evidence {
-		return errors.Join(errors.New("capture probe evidence identity changed"), err)
-	}
-	return nil
+func (f *captureComposeEffects) checkReceipt(ctx context.Context, c captureTransition, request, evidence string) error {
+	return f.withCaptureCredential(ctx, c, contract.RoleReader, func(client *apiclient.Client) error {
+		receipt, err := f.readReceipt(ctx, client, request)
+		if err != nil || receipt.FinalEvidenceID != evidence {
+			return errors.Join(errors.New("capture probe evidence identity changed"), err)
+		}
+		return nil
+	})
 }
 
 func waitCaptureCheck(ctx context.Context, timeout time.Duration, check func() error) error {

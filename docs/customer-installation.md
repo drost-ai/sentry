@@ -217,7 +217,16 @@ bridge, with identical authority.
 
 Activation requires a supported fit recomputed from the installation's
 observations and a reviewed capture plan and placement receipt. Prepare the
-observer first. Use the reviewed files and confirm the installation name.
+observer first. A publisher-signed calibration applies only to its measured
+capture images, host tuple, workload and storage layout. The installation
+binds that calibration to a local sizing review and placement. The review
+records the calibration and workload digests plus the digest of the local
+workload evidence. Those files stay on the customer host. Without an accepted
+calibration, the sizing report contains the observation and reference screen.
+
+Generate the reviewed report with the same observing plan, capture plan,
+placement, calibration and local workload evidence you intend to use for
+activation.
 
 The capture plan carries independently priced paths in `-required-bytes`.
 Use `-physical-allocation` to supply the fit's complete `device_groups`
@@ -229,12 +238,20 @@ space after reservations to the reviewed per-device floor. If the accepted
 calibration declares a customer free-space floor, the plan must meet it.
 
 ```sh
+drostctl install sizing-report -profile customer-profile.json -plan observing.json \
+  -sizing-review review.json -accepted-fit fit.json -workload-evidence workload.txt \
+  -capture-plan capture.json -recheck placement.json -out report.json
+
 drostctl install activate -profile customer-profile.json -plan observing.json \
-  -sizing-review review.json -report report.json -capture-plan capture.json \
-  -recheck placement.json -confirm INSTALLATION
+  -sizing-review review.json -accepted-fit fit.json -workload-evidence workload.txt \
+  -report report.json -capture-plan capture.json -recheck placement.json -confirm INSTALLATION
 ```
 
 PostgreSQL and the platform are staged before the recorded route switch.
+The installer verifies the local archive and the reviewed one-hour retention
+policy before switching. A new empty capture catalog receives the policy
+only after a scoped dry run. The installer revokes its temporary retention
+and receipt verification credentials after use.
 The switch may briefly interrupt connections while Compose recreates the
 serving containers. Capture is confirmed after a TLS request has a
 correlated final platform receipt. Agent grants require separate review.
