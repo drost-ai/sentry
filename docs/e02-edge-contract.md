@@ -50,6 +50,31 @@ HTTP/1.1 connection for upgrades, which the gateway relays and records.
 
 ## 3. Evidence planes and records
 
+An active customer Compose gateway can opt in to
+`gateway.tls_channel_binding`. For resolved PROXY v2 TLS 1.3 connections
+it records an optional `http.connection.tls.channel_binding` in v2 HTTP
+evidence. It preserves the random pre-handshake `connection_id` on every
+connection. The new value is the base32-encoded first 128 bits of SHA-256
+of a dedicated TLS exporter, scoped to installation, target, producer and
+listener. TLS resumption yields a fresh value. Neither endpoint retains the
+exporter material. The commitment has no credential or authorization role.
+
+The flag defaults off. Observation-only gateway configurations omit it,
+and the gateway rejects an attempt to enable it while observing. Plaintext,
+TLS 1.2, failed handshakes and unresolved PROXY identities keep their
+previous evidence. Connection-only records, logs, HTTP responses, public
+projections and the journal do not include the commitment.
+
+Enable the feature with a matched platform that advertises
+`capture.tls_channel_binding`; an incompatible platform keeps enhanced
+records pending on the gateway. Drain enhanced records before a planned
+platform downgrade. Producer-record v1 remains unchanged. Existing raw
+readers receive the original field set. A reader with the target's
+`evidence.raw_read` grant can request `include_tls_channel_binding: true`
+when opening a raw envelope. This access follows the same raw evidence audit
+and verification as a regular read. Enabled v2 producer records require a
+schema that declares the optional field.
+
 Three planes stay distinct; none is presented as another.
 
 - **Semantic HTTP** (`http_transaction`, `stream_segment`): the request and

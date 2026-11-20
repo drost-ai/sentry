@@ -194,9 +194,10 @@ const txKey ctxKey = iota
 // connection layer when the gateway's listeners accepted it, otherwise (a
 // handler used directly) the socket peer as a direct identity.
 type peer struct {
-	conn      contract.Connection
-	identity  contract.ClientIdentity
-	streamSeq int
+	conn              contract.Connection
+	identity          contract.ClientIdentity
+	streamSeq         int
+	tlsChannelBinding string
 	// notAdmitted is why the listener does not admit the request (an
 	// l7_trusted listener without an authenticated trusted proxy); empty
 	// when admitted.
@@ -210,7 +211,7 @@ func peerOf(r *http.Request) peer {
 		identity, originAuth, admitted := listener.Resolve(m, r.Header)
 		conn := m.Connection()
 		conn.OriginAuth = originAuth
-		p := peer{conn: conn, identity: identity, streamSeq: m.NextStream()}
+		p := peer{conn: conn, identity: identity, streamSeq: m.NextStream(), tlsChannelBinding: m.TLSChannelBinding()}
 		if !admitted {
 			p.notAdmitted = "origin_untrusted_peer"
 			if originAuth != "" {
@@ -815,7 +816,8 @@ func (m *Middleware) buildRecord(r *http.Request, pr peer, headers http.Header, 
 	if r.TLS != nil {
 		scheme = "https"
 		conn.TLS = &contract.TLSInfo{Version: tls.VersionName(r.TLS.Version), CipherSuite: tls.CipherSuiteName(r.TLS.CipherSuite), ServerName: r.TLS.ServerName,
-			NegotiatedALPN: r.TLS.NegotiatedProtocol, ClientCertPresent: len(r.TLS.PeerCertificates) > 0, ClientCertVerified: len(r.TLS.VerifiedChains) > 0, Observed: "local"}
+			NegotiatedALPN: r.TLS.NegotiatedProtocol, ClientCertPresent: len(r.TLS.PeerCertificates) > 0, ClientCertVerified: len(r.TLS.VerifiedChains) > 0,
+			Observed: "local", ChannelBinding: pr.tlsChannelBinding}
 		if len(r.TLS.PeerCertificates) > 0 {
 			sum := sha256.Sum256(r.TLS.PeerCertificates[0].Raw)
 			conn.TLS.ClientCertSHA256 = hex.EncodeToString(sum[:])

@@ -8047,6 +8047,9 @@
       "RawAccessRequest": {
         "additionalProperties": false,
         "properties": {
+          "include_tls_channel_binding": {
+            "type": "boolean"
+          },
           "reason": {
             "maxLength": 256,
             "minLength": 1,
@@ -10533,6 +10536,10 @@
       "TLSInfo": {
         "additionalProperties": false,
         "properties": {
+          "channel_binding": {
+            "pattern": "^[a-z2-7]{26}$",
+            "type": "string"
+          },
           "cipher_suite": {
             "maxLength": 64,
             "type": "string"

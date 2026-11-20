@@ -212,6 +212,18 @@ func (s *Server) accessRaw(c *Call) (any, error) {
 		s.auditFailure(c, obs.Target, evidenceID, source, err, req.Reason)
 		return nil, retrievalError(err)
 	}
+	if !req.IncludeTLSChannelBinding && rec.HTTP != nil && rec.HTTP.Connection.TLS != nil &&
+		rec.HTTP.Connection.TLS.ChannelBinding != "" {
+		// Preserve the original raw response shape for existing readers.
+		// Never mutate the verified stored record.
+		copyRecord := *rec
+		httpRecord := *rec.HTTP
+		tlsInfo := *httpRecord.Connection.TLS
+		tlsInfo.ChannelBinding = ""
+		httpRecord.Connection.TLS = &tlsInfo
+		copyRecord.HTTP = &httpRecord
+		rec = &copyRecord
+	}
 	out := contract.RawEvidence{Format: contract.FormatRawEvidence, EvidenceID: evidenceID, Record: *rec, Durability: obs.Durability, Verified: true, AccessAudit: "audit_" + strconv.FormatUint(auditSeq, 10), BodyURLs: []contract.BodyURL{}}
 	for _, b := range rec.Blobs {
 		out.BodyURLs = append(out.BodyURLs, contract.BodyURL{Part: b.Part, Path: "/v1/evidence/" + evidenceID + "/body/" + b.Part, Size: b.Size})

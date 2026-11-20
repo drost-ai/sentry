@@ -12,9 +12,10 @@ const APIVersion = "v1"
 // "unavailable" means absent: requests for it fail with
 // capability_unavailable rather than fabricated success.
 const (
-	StatusImplemented = "implemented"
-	StatusUnqualified = "unqualified"
-	StatusUnavailable = "unavailable"
+	StatusImplemented    = "implemented"
+	StatusUnqualified    = "unqualified"
+	StatusUnavailable    = "unavailable"
+	CapTLSChannelBinding = "capture.tls_channel_binding"
 )
 
 // CapabilityEntry describes one capability.
@@ -131,6 +132,7 @@ var LocalFoundationCapabilities = []CapabilityEntry{
 	// implemented only when its ticket's tests exercise it.
 	{ID: "capture.tls_direct_edge", Area: "capture", Status: StatusImplemented, Note: "Direct TLS edge: operator-supplied certificate reloaded on change (a broken replacement is refused), client certificates none/request/require with a CA file (fingerprint recorded), TLS 1.2+ (or 1.3 only), verified upstream TLS and mTLS (verification cannot be disabled). No ACME or certificate management."},
 	{ID: "capture.proxy_protocol_v2", Area: "capture", Status: StatusImplemented, Note: "Restricted PROXY protocol v2 listener: only allow-listed senders, bounded header size and time, actual peer kept, asserted source resolves the client; LOCAL/UNSPEC/UNIX are unresolved. Exercised with a local sender fixture (simulation); no provider NLB is qualified."},
+	{ID: CapTLSChannelBinding, Area: "capture", Status: StatusImplemented, Note: "Optional TLS 1.3 channel commitments on resolved PROXY v2 HTTP evidence. Returned only to an audited raw reader that requests the field."},
 	{ID: "capture.trusted_l7_header", Area: "capture", Status: StatusImplemented, Note: "One trusted L7 proxy, authenticated by an origin token as well as its address; only its authenticated requests are admitted (any other request on the listener is refused by Sentry and never forwarded); the rightmost element of a single X-Forwarded-For line resolves the client; missing, invalid or contradictory assertions are unresolved. Exercised with a local L7 proxy fixture (simulation); no ALB/CDN is qualified."},
 	{ID: "capture.h2c", Area: "capture", Status: StatusUnavailable, Note: "Cleartext HTTP/2 is not offered by any listener; an h2c upgrade offer is removed before forwarding (recorded as a request modification) so an upstream cannot switch a relayed connection to unobserved HTTP/2."},
 	{ID: "capture.websocket_over_http2", Area: "capture", Status: StatusUnavailable, Note: "RFC 8441 extended CONNECT is not advertised; WebSocket upgrades use HTTP/1.1."},
