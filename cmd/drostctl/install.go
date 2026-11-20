@@ -6,14 +6,16 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/drost-ai/sentry/internal/discovery"
 	"io"
 	"os"
+	"os/signal"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/drost-ai/sentry/internal/cli"
+	"github.com/drost-ai/sentry/internal/discovery"
 	"github.com/drost-ai/sentry/internal/localctl"
 )
 
@@ -232,7 +234,9 @@ func installCmd(args []string, stdout, stderr io.Writer) error {
 		if *sizingReview == "" {
 			return fmt.Errorf("%w: -sizing-review is required", cli.ErrUsage)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		defer cancel()
 		inputs := localctl.ObservationReportInputs{ReviewPath: *sizingReview, InventoryPath: *storageInventory, AcceptedFitPath: *acceptedFit,
 			WorkloadEvidencePath: *workloadEvidence,

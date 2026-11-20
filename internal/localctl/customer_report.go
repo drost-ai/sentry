@@ -59,7 +59,7 @@ func runObservationReport(ctx context.Context, p *Profile, request sizingcontrac
 	}
 	fields.Flush()
 	args := []string{"run", "--rm", "--interactive", "--pull=never", "--network=none", "--read-only",
-		"--cap-drop=ALL", "--security-opt=no-new-privileges", "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
+		"--cap-drop=ALL", "--security-opt=no-new-privileges", "--label", "drost.sentry.sizing.report=" + p.Installation, "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
 		"--mount", strings.TrimSuffix(mount.String(), "\n"), "--entrypoint", "/sentry/sentry-platform"}
 	if group := p.Customer.cgroupParent(); group != "" {
 		args = append(args, "--cgroup-parent", group)
