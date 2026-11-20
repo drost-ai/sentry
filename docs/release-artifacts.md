@@ -45,6 +45,13 @@ sign. Accepting an evaluation class is an explicit choice in your policy;
 `drostctl release verify` reports the class and what it does and does not
 prove.
 
+The signed release manifest determines the publisher and release class.
+OCI images carry product, source, version and license metadata. An image
+digest identifies its bytes. Official status requires verification of the
+signed release and its hosted provenance. Evaluation tooling compares the
+same source and version across two permitted local publisher classes so
+that moving signing authority does not change the published payload.
+
 ## Trust policy
 
 ```json

@@ -290,7 +290,6 @@ func run() error {
 				"org.opencontainers.image.revision": commit,
 				"org.opencontainers.image.source":   "github.com/drost-ai/sentry",
 				"org.opencontainers.image.licenses": "NOASSERTION (no license granted; see /licenses/LICENSING.md)",
-				"ai.drost.sentry.release-class":     *class,
 			}
 			var ib bytes.Buffer
 			image, err := release.WriteImageArchive(&ib, ref, arch, commitTime, files, labels)
