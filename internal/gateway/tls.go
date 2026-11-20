@@ -10,23 +10,8 @@ import (
 	"github.com/drost-ai/sentry/internal/tlsfiles"
 )
 
-// TLSConfig enables a TLS listener with an operator-supplied certificate;
-// see tlsfiles.Config. http2 is offered on v2 configurations only.
-type TLSConfig = tlsfiles.Config
-
 // CertStats count certificate reloads (health and tests).
 type CertStats = tlsfiles.Stats
-
-// UpstreamTLS verifies an https upstream. Verification is never disabled:
-// ca_file replaces the system roots, server_name sets the name checked and
-// sent as SNI, and client_cert_file/client_key_file present a client
-// certificate (mTLS).
-type UpstreamTLS struct {
-	CAFile         string `json:"ca_file,omitempty"`
-	ServerName     string `json:"server_name,omitempty"`
-	ClientCertFile string `json:"client_cert_file,omitempty"`
-	ClientKeyFile  string `json:"client_key_file,omitempty"`
-}
 
 // listenerTLS builds the TLS configuration of a listener. v1
 // configurations keep E01's HTTP/1.1-only ALPN.

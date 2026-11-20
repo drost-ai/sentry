@@ -19,7 +19,6 @@ import (
 	"github.com/drost-ai/sentry/internal/cli"
 	"github.com/drost-ai/sentry/internal/emergency"
 	"github.com/drost-ai/sentry/internal/frontdoor"
-	"github.com/drost-ai/sentry/internal/observeprivacy"
 )
 
 func main() {
@@ -47,7 +46,7 @@ func serve(args []string, _, stderr io.Writer) error {
 	}
 	log := slog.New(slog.NewJSONHandler(stderr, nil))
 	if cfg.Activation == frontdoor.ActivationObserving {
-		if err := observeprivacy.DisableCoreDump(); err != nil {
+		if err := cli.DisableCoreDump(); err != nil {
 			return err
 		}
 		log.Info("observing: core dumps disabled")

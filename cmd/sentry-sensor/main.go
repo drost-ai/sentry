@@ -16,7 +16,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/drost-ai/sentry/internal/observeprivacy"
+	"github.com/drost-ai/sentry/internal/cli"
 	"github.com/drost-ai/sentry/internal/sensor/agent"
 	"github.com/drost-ai/sentry/internal/sensor/kube"
 	"github.com/drost-ai/sentry/internal/version"
@@ -48,7 +48,7 @@ func run(configPath string, log *slog.Logger) error {
 	}
 	observing := cfg.Activation == agent.ActivationObserving
 	if observing {
-		if err := observeprivacy.DisableCoreDump(); err != nil {
+		if err := cli.DisableCoreDump(); err != nil {
 			return err
 		}
 		log.Info("observing: core dumps disabled")

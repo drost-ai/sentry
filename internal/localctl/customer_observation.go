@@ -14,9 +14,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/drost-ai/sentry/internal/gateway"
-	"github.com/drost-ai/sentry/internal/platform"
-	"github.com/drost-ai/sentry/internal/platform/sizing"
+	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/gatewayconfig"
+	sizing "github.com/drost-ai/sentry/internal/platform/sizing/contract"
 )
 
 const (
@@ -174,7 +174,7 @@ func (p *Profile) customerFrontDoorState() string {
 }
 
 func (p *Profile) observationCollectionPlan() (sizing.Plan, error) {
-	var cfg gateway.Config
+	var cfg gatewayconfig.Config
 	dec := json.NewDecoder(bytes.NewReader(renderJSON(p.GatewayConfig())))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&cfg); err != nil {
@@ -183,7 +183,7 @@ func (p *Profile) observationCollectionPlan() (sizing.Plan, error) {
 	if err := cfg.Validate(); err != nil {
 		return sizing.Plan{}, fmt.Errorf("validate rendered observing gateway: %w", err)
 	}
-	digest, err := gateway.ObservationConfigDigest(&cfg)
+	digest, err := gatewayconfig.ObservationConfigDigest(&cfg)
 	if err != nil {
 		return sizing.Plan{}, err
 	}
@@ -195,7 +195,7 @@ func (p *Profile) observationCollectionPlan() (sizing.Plan, error) {
 }
 
 func (p *Profile) verifyObservingRelease() error {
-	if p.observing() && !p.releaseReads(platform.ConfigFeatureObservationSizing) {
+	if p.observing() && !p.releaseReads(contract.PlatformFeatureObservationSizing) {
 		return errors.New("the selected release does not support installed observation sizing")
 	}
 	return nil

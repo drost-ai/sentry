@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/drost-ai/sentry/internal/platform/sizing/contract"
 	"go.etcd.io/bbolt"
 
 	"github.com/drost-ai/sentry/internal/contract"
@@ -18,106 +19,14 @@ const (
 	sensorExpected    = "expected"
 )
 
-type Report struct {
-	GeneratedAt                 time.Time             `json:"generated_at"`
-	LatestSnapshotUnix          int64                 `json:"latest_snapshot_unix,omitempty"`
-	Format                      string                `json:"format"`
-	Installation                string                `json:"installation"`
-	PlanSHA256                  string                `json:"plan_sha256"`
-	ReviewSHA256                string                `json:"review_sha256"`
-	StartUnix                   int64                 `json:"start_unix"`
-	EndUnix                     int64                 `json:"end_unix"`
-	Review                      Review                `json:"review"`
-	Calibration                 Calibration           `json:"calibration"`
-	SensorDeployment            string                `json:"sensor_deployment"`
-	TimeBasis                   TimeBasis             `json:"time_basis"`
-	Days                        []DayCoverage         `json:"days"`
-	CompleteRepresentativeDays  int                   `json:"complete_representative_days"`
-	Observed                    Totals                `json:"observed_window_totals"`
-	Envelope                    *Envelope             `json:"representative_envelope"`
-	ReferenceRates              []RateCheck           `json:"reference_rate_checks,omitempty"`
-	RetentionAssessment         string                `json:"retention_assessment"`
-	Storage                     StorageEstimate       `json:"storage"`
-	ReferenceProvisioning       ReferenceProvisioning `json:"reference_provisioning"`
-	ObserverCost                *uint64               `json:"observer_cost_ns_per_exchange"`
-	UncalibratedWorkloadClasses []string              `json:"uncalibrated_workload_classes,omitempty"`
-	Verdict                     string                `json:"verdict"`
-	Reasons                     []string              `json:"reasons"`
-}
-
-type TimeBasis struct {
-	Alignment    string `json:"alignment"`
-	HTTPArrivals string `json:"http_arrivals"`
-	HTTPBodies   string `json:"http_bodies"`
-	Sensor       string `json:"sensor,omitempty"`
-}
-
-type DayCoverage struct {
-	Date           string           `json:"date"`
-	Representative bool             `json:"representative"`
-	Complete       bool             `json:"complete"`
-	Sources        []SourceCoverage `json:"sources"`
-}
-
-type SourceCoverage struct {
-	InputID                   string `json:"input_id"`
-	Target                    string `json:"target"`
-	Route                     string `json:"route_id,omitempty"`
-	Plane                     string `json:"plane,omitempty"`
-	Source                    string `json:"source"`
-	ExpectedMinutes           int    `json:"expected_minutes"`
-	CompleteMinutes           int    `json:"complete_minutes"`
-	QuietMinutes              int    `json:"quiet_minutes"`
-	InFlightOnlyMinutes       int    `json:"in_flight_only_minutes"`
-	HTTPBodyUnresolvedMinutes int    `json:"http_body_unresolved_minutes"`
-	MissingMinutes            int    `json:"missing_minutes"`
-	UnavailableMinutes        int    `json:"unavailable_minutes"`
-	ProviderUncertainMinutes  int    `json:"provider_uncertain_minutes"`
-	LegacyMinutes             int    `json:"legacy_minutes"`
-	PartialMinutes            int    `json:"partial_minutes"`
-	IndeterminateMinutes      int    `json:"indeterminate_minutes"`
-	ConflictMinutes           int    `json:"conflict_minutes"`
-}
-
-type Totals struct {
-	HTTPArrivals              uint64 `json:"http_arrivals"`
-	HTTPCompleted             uint64 `json:"http_completed"`
-	HTTPRequestBytes          uint64 `json:"http_request_bytes"`
-	HTTPResponseBytes         uint64 `json:"http_response_bytes"`
-	OpenExchangesUpperBound   uint64 `json:"open_exchanges_upper_bound"`
-	OpenConnectionsUpperBound uint64 `json:"open_http_connections_upper_bound"`
-	*SensorTotals
-}
-
-type SensorTotals struct {
-	SensorEvents   uint64            `json:"sensor_events"`
-	SensorLogBytes uint64            `json:"sensor_log_bytes"`
-	SensorKinds    map[string]uint64 `json:"sensor_kinds"`
-}
-
-type Envelope struct {
-	Seconds                   int               `json:"seconds"`
-	HTTPArrivals              Rate              `json:"http_arrivals"`
-	SensorEvents              *Rate             `json:"sensor_events"`
-	SensorLogBytes            *Rate             `json:"sensor_log_bytes"`
-	HTTPCompleted             uint64            `json:"http_completed"`
-	RequestBodyHistogram      [64]uint64        `json:"request_body_histogram"`
-	ResponseBodyHistogram     [64]uint64        `json:"response_body_histogram"`
-	OpenExchangesUpperBound   uint64            `json:"open_exchanges_upper_bound"`
-	OpenConnectionsUpperBound uint64            `json:"open_http_connections_upper_bound"`
-	Targets                   int               `json:"targets"`
-	Nodes                     int               `json:"sensor_nodes"`
-	SensorSourceBindings      int               `json:"sensor_source_bindings"`
-	SensorKinds               map[string]uint64 `json:"sensor_kinds,omitempty"`
-}
-
-type Rate struct {
-	Total         uint64  `json:"total"`
-	MeanPerSecond float64 `json:"mean_per_second"`
-	PeakPerSecond uint64  `json:"peak_per_second"`
-	PeakPerMinute uint64  `json:"peak_per_minute"`
-	P99PerSecond  uint64  `json:"p99_per_second"`
-}
+type Report = sizingcontract.Report
+type TimeBasis = sizingcontract.TimeBasis
+type DayCoverage = sizingcontract.DayCoverage
+type SourceCoverage = sizingcontract.SourceCoverage
+type Totals = sizingcontract.Totals
+type SensorTotals = sizingcontract.SensorTotals
+type Envelope = sizingcontract.Envelope
+type Rate = sizingcontract.Rate
 
 type arithmetic struct{ overflow bool }
 
@@ -155,8 +64,8 @@ func BuildReport(ctx context.Context, dir string, p Plan, review Review, now tim
 	}
 	defer store.db.Close()
 	c := calculator{plan: p, review: review, rep: representative{classes: map[string]bool{}},
-		report: Report{GeneratedAt: now.UTC(), Format: ReportFormat, Installation: p.Installation, PlanSHA256: p.identity(), ReviewSHA256: jsonDigest(review),
-			StartUnix: p.StartUnix, EndUnix: p.end(), Review: review, Calibration: referenceCalibration(),
+		report: Report{GeneratedAt: now.UTC(), Format: ReportFormat, Installation: p.Installation, PlanSHA256: planIdentity(p), ReviewSHA256: jsonDigest(review),
+			StartUnix: p.StartUnix, EndUnix: planEnd(p), Review: review, Calibration: referenceCalibration(),
 			TimeBasis: TimeBasis{Alignment: "minute_start_unix + zero-based UTC second",
 				HTTPArrivals: "request_start_utc", HTTPBodies: "exchange_completion_minute_utc"},
 			SensorDeployment: sensorNotDeployed, Storage: StorageEstimate{Reason: "deployment_estimates_unavailable_see_conditional_reference_provisioning"}}}
@@ -168,7 +77,7 @@ func BuildReport(ctx context.Context, dir string, p Plan, review Review, now tim
 		c.rep.envelope.SensorKinds = map[string]uint64{}
 	}
 	if err := store.db.View(func(tx *bbolt.Tx) error {
-		for start := p.StartUnix; start < p.end(); start += daySeconds {
+		for start := p.StartUnix; start < planEnd(p); start += daySeconds {
 			if err := c.day(ctx, tx, start, now); err != nil {
 				return err
 			}
@@ -281,7 +190,7 @@ type coverage struct {
 	missing, unavailable, provider, legacy, partial, indeterminate, conflict, quiet bool
 }
 
-func (r *SourceCoverage) observe(c coverage) {
+func observeCoverage(r *SourceCoverage, c coverage) {
 	if c.missing {
 		r.MissingMinutes++
 	}
@@ -348,7 +257,7 @@ func (c *calculator) gateway(g *gatewayMinute, conflict bool, row *SourceCoverag
 	if bodyUnresolved || started != completed || g.PeakOpenExchanges > started {
 		row.HTTPBodyUnresolvedMinutes++
 	}
-	row.observe(coverage{legacy: g.Format == gatewayV1, partial: g.partial() || g.HeartbeatGapNS != 0 || g.ClockRegressions != 0,
+	observeCoverage(row, coverage{legacy: g.Format == gatewayV1, partial: g.partial() || g.HeartbeatGapNS != 0 || g.ClockRegressions != 0,
 		conflict: conflict, quiet: noStartsOrCompletions && g.PeakOpenExchanges == 0})
 }
 
@@ -376,7 +285,7 @@ func (c *calculator) sensor(s *sensorMinute, conflict bool, rows []SourceCoverag
 		if source.Coverage == "observed" || !quiet {
 			c.report.Observed.SensorTotals = &c.sensorTotals
 		}
-		rows[i].observe(coverage{missing: source.Coverage == "missing", unavailable: source.Coverage == "unavailable",
+		observeCoverage(&rows[i], coverage{missing: source.Coverage == "missing", unavailable: source.Coverage == "unavailable",
 			provider: source.Source == "sentry-cloudwatch", legacy: s.unknownTiming(),
 			partial: s.partial(), indeterminate: source.Indeterminate == nil || *source.Indeterminate, conflict: conflict, quiet: quiet})
 	}

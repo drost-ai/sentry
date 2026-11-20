@@ -5,9 +5,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/platform/sizing/contract"
 	"github.com/drost-ai/sentry/internal/refprofile"
 )
 
@@ -23,17 +23,15 @@ const (
 // ProvisioningReview records operator attestations. The report can check
 // the observations for contradictions and bind evidence digests supplied
 // by the reviewer. It cannot verify policy enforcement on the host.
-type ProvisioningReview struct {
-	Profile                  string `json:"profile"`
-	ReferenceMixSHA256       string `json:"reference_mix_sha256,omitempty"`
-	WALUnpinnedSinglePrimary *bool  `json:"wal_unpinned_single_primary"`
-	ArchiveAdapter           string `json:"archive_adapter,omitempty"`
-	ArchiveExpiry            string `json:"archive_expiry,omitempty"`
-	ArchiveHolds             string `json:"archive_holds,omitempty"`
-	ArchivePolicySHA256      string `json:"archive_policy_sha256,omitempty"`
-}
+type ProvisioningReview = sizingcontract.ProvisioningReview
+type PhysicalAllocation = sizingcontract.PhysicalAllocation
+type PhysicalAllocationGroup = sizingcontract.PhysicalAllocationGroup
+type ReferenceProvisioning = sizingcontract.ReferenceProvisioning
+type ReferenceStorageFacts = sizingcontract.ReferenceStorageFacts
+type ProvisioningDevices = sizingcontract.ProvisioningDevices
+type DeviceReserve = sizingcontract.DeviceReserve
 
-func (p *ProvisioningReview) validate() error {
+func validateProvisioningReview(p *ProvisioningReview) error {
 	if p == nil {
 		return nil
 	}
@@ -49,71 +47,6 @@ func (p *ProvisioningReview) validate() error {
 		return errors.New("invalid provisioning review assumption")
 	}
 	return nil
-}
-
-// PhysicalAllocation names the role amounts and device layout evidenced by
-// an accepted calibration. A shared reserve is charged once. DeviceGroups
-// is the complete role partition, with distinct groups on distinct devices.
-type PhysicalAllocation struct {
-	Groups       []PhysicalAllocationGroup `json:"groups,omitempty"`
-	DeviceGroups [][]string                `json:"device_groups"`
-}
-
-type PhysicalAllocationGroup struct {
-	Roles        []string `json:"roles"`
-	ReserveBytes uint64   `json:"reserve_bytes"`
-}
-
-type ReferenceProvisioning struct {
-	Format                     string              `json:"format"`
-	Status                     string              `json:"status"`
-	Scope                      string              `json:"scope"`
-	CalibrationManifest        string              `json:"calibration_manifest_sha256"`
-	ReferenceMixEvidenceSHA256 string              `json:"reference_mix_evidence_sha256"`
-	AllowancePercent           int                 `json:"allowance_percent"`
-	DatabaseRoundingBytes      uint64              `json:"database_rounding_bytes"`
-	ArchiveRateRounding        uint64              `json:"archive_rate_rounding_bytes_per_second"`
-	RoleReserveBytes           map[string]uint64   `json:"role_reserve_bytes,omitempty"`
-	PhysicalAllocation         *PhysicalAllocation `json:"physical_allocation,omitempty"`
-	// This optional calibrated customer floor is distinct from a campaign
-	// host's emergency storage reserve.
-	MinimumDeviceFreeBytes  *uint64               `json:"minimum_device_free_bytes,omitempty"`
-	ArchiveExampleBytes     *uint64               `json:"archive_retention_example_bytes"`
-	ArchivePolicyAssessment string                `json:"archive_policy_assessment"`
-	Measurements            ReferenceStorageFacts `json:"reference_measurements"`
-	Devices                 *ProvisioningDevices  `json:"devices,omitempty"`
-	Reasons                 []string              `json:"reasons"`
-	ObservedMixAssessment   string                `json:"observed_mix_assessment"`
-}
-
-type ReferenceStorageFacts struct {
-	CatalogPeakBytes                uint64  `json:"fitted_peak_database_bytes_excluding_wal"`
-	WALObservedStoppedBytes         uint64  `json:"observed_stopped_crash_wal_allocated_bytes"`
-	WALPeakOccupancyBytes           *uint64 `json:"aged_or_crash_peak_wal_allocated_bytes"`
-	WALGenerationMeanBytesPerSecond uint64  `json:"fitted_highest_mean_wal_generated_bytes_per_second_rounded_up"`
-	WALSoftTargetBytes              uint64  `json:"wal_soft_checkpoint_target_bytes"`
-	WALExtraIntervalSeconds         uint64  `json:"wal_modeled_extra_checkpoint_interval_seconds"`
-	ArchiveGrowthBytesPerSecond     uint64  `json:"archive_modeled_retained_growth_bytes_per_second"`
-	ArchiveShortBytesPerSecond      uint64  `json:"archive_modeled_short_allocation_bytes_per_second"`
-	ArchiveSustainedServiceCapacity *uint64 `json:"archive_maximum_sustained_service_bytes_per_second"`
-	ArchiveHorizonSeconds           uint64  `json:"archive_example_retention_seconds"`
-}
-
-type ProvisioningDevices struct {
-	InventoryAt          time.Time       `json:"inventory_at"`
-	InventorySHA256      string          `json:"inventory_sha256"`
-	InventoryStatus      string          `json:"inventory_status"`
-	Scope                string          `json:"scope"`
-	Filesystems          []DeviceReserve `json:"filesystems"`
-	UnmappedReserveRoles []string        `json:"unmapped_reserve_roles"`
-}
-
-type DeviceReserve struct {
-	Device                string   `json:"device"`
-	Roles                 []string `json:"roles"`
-	ReserveBytes          uint64   `json:"conditional_reserve_bytes"`
-	AvailableBytes        uint64   `json:"inventory_available_bytes"`
-	AdditionalBytesNeeded uint64   `json:"additional_bytes_if_allocated_in_full"`
 }
 
 func planReferenceProvisioning(report *Report, inventory *contract.StorageInventory) ReferenceProvisioning {
@@ -170,7 +103,7 @@ func planReferenceProvisioning(report *Report, inventory *contract.StorageInvent
 		extra := ceilDiv(facts.WALGenerationMeanBytesPerSecond*facts.WALExtraIntervalSeconds*125, 100)
 		p.RoleReserveBytes["postgresql_wal"] = roundUp(base+extra, p.DatabaseRoundingBytes)
 	}
-	p.applyArchivePolicy(report.Review)
+	applyArchivePolicy(&p, report.Review)
 	if inventory != nil && inventory.Status != "unsupported_layout" {
 		devices := referenceDeviceReserves(p.RoleReserveBytes, inventory)
 		p.Devices = &devices
@@ -227,7 +160,7 @@ func matchesReferenceLocalRetention(r Retention) bool {
 		r.IncidentProtectionSeconds != nil && *r.IncidentProtectionSeconds == uint64(ref.IncidentProtectionSeconds)
 }
 
-func (p *ReferenceProvisioning) applyArchivePolicy(review Review) {
+func applyArchivePolicy(p *ReferenceProvisioning, review Review) {
 	a := review.Provisioning
 	horizon := review.Retention.ArchiveSeconds
 	enforcedExpiry := a.ArchiveExpiry == "operator_reported_enforced"
@@ -264,6 +197,10 @@ func LoadStorageInventory(path string, plan Plan) (*contract.StorageInventory, e
 	if err != nil {
 		return nil, errors.New("read storage inventory")
 	}
+	return validateStorageInventory(inventory, plan)
+}
+
+func validateStorageInventory(inventory contract.StorageInventory, plan Plan) (*contract.StorageInventory, error) {
 	if inventory.Format != contract.StorageInventoryFormat || inventory.Installation != plan.Installation ||
 		inventory.At.IsZero() || !slices.Contains([]string{"measured", "insufficient", "unknown", "unsupported_layout"}, inventory.Status) {
 		return nil, errors.New("storage inventory does not identify the plan installation and a supported snapshot")

@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/drost-ai/sentry/internal/store"
 	"net"
 	"os"
 	"path/filepath"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/retention"
+	"github.com/drost-ai/sentry/internal/store"
 )
 
 // ConfigFormat identifies a platform configuration file.
@@ -46,9 +46,9 @@ const ConfigFeatureScopedNativeReads = "scoped_native_readers"
 const ConfigFeatureIncidentProtection = "incident_protection_horizon"
 
 // ConfigFeatureObservationSizing is the installed observation-only runtime.
-const ConfigFeatureObservationSizing = "observation_sizing_v1"
+const ConfigFeatureObservationSizing = contract.PlatformFeatureObservationSizing
 
-var ConfigFeatures = []string{ConfigFeatureObservationSizing, ConfigFeatureCatalogBootstrap, ConfigFeatureSealedCustodyV1, ConfigFeatureCustodyRuntimeV3, ConfigFeatureCustodyRuntimeV2, ConfigFeatureCustodyRuntime, ConfigFeatureScopedNativeReads, ConfigFeatureGroupRetention, ConfigFeatureSharedPayloads, ConfigFeatureFrontDoors, ConfigFeatureProbeClient, ConfigFeatureSensorCatalogLimit, ConfigFeatureMetadata, ConfigFeatureWriterLanes, ConfigFeatureIncidentProtection}
+var ConfigFeatures = []string{contract.PlatformFeatureIsolatedSizingReport, ConfigFeatureObservationSizing, ConfigFeatureCatalogBootstrap, ConfigFeatureSealedCustodyV1, ConfigFeatureCustodyRuntimeV3, ConfigFeatureCustodyRuntimeV2, ConfigFeatureCustodyRuntime, ConfigFeatureScopedNativeReads, ConfigFeatureGroupRetention, ConfigFeatureSharedPayloads, ConfigFeatureFrontDoors, ConfigFeatureProbeClient, ConfigFeatureSensorCatalogLimit, ConfigFeatureMetadata, ConfigFeatureWriterLanes, ConfigFeatureIncidentProtection}
 
 // Config is the platform process configuration. Relative paths resolve
 // against the configuration file's directory.

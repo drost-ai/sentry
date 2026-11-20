@@ -13,7 +13,7 @@ import (
 
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/pgprofile"
-	"github.com/drost-ai/sentry/internal/platform/sizing"
+	sizing "github.com/drost-ai/sentry/internal/platform/sizing/contract"
 	"github.com/drost-ai/sentry/internal/refprofile"
 )
 

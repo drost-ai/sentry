@@ -1,6 +1,6 @@
 //go:build linux
 
-package observeprivacy
+package cli
 
 import (
 	"os"

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/platform/sizing"
+	"github.com/drost-ai/sentry/internal/platform/sizing/contract"
 )
 
 const (
@@ -491,5 +493,55 @@ func TestPlatformSizingGatewayOnlyWithExchangeAcrossWindowStart(t *testing.T) {
 		quiet.Observed.SensorTotals == nil || quiet.Observed.SensorEvents != 0 || quiet.Observed.SensorLogBytes != 0 ||
 		quiet.Envelope != nil {
 		t.Fatalf("observed zeros were lost or missing sensor promoted: %+v", row)
+	}
+}
+
+func TestSizingReportInstallerRequestReopensExistingStoreAtOriginalClock(t *testing.T) {
+	root := t.TempDir()
+	start := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	source := fixtureInput(t, root, "gateway", &sizing.GatewayScope{Target: "web", Route: "route"}, nil)
+	plan := sizing.Plan{Format: sizing.PlanFormat, Installation: "synthetic", StartUnix: start.Unix(), Days: 7,
+		Sources: []sizing.Input{source}}
+	planPath, _, state, review := sizingTestPlan(t, root, plan)
+	sizingWrite(t, syntheticMinutePath(source, start.Unix()), sizingGatewayFixture(source, start.Unix(), [60]uint64{3}))
+	if collectSizingFixture(t, planPath, state).Inserted != 1 {
+		t.Fatal("fixture aggregate did not arrive in the existing sizing store")
+	}
+	at := start.Add(12 * time.Hour)
+	want, err := sizing.BuildReport(t.Context(), state, plan, review, at, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawReview, err := json.Marshal(review)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.Sources[0].Directory = "/state/observation-minutes"
+	request := sizingcontract.ReportRequest{Plan: plan, Review: rawReview, GeneratedAt: at}
+	run := func(request sizingcontract.ReportRequest) ([]byte, error) {
+		t.Helper()
+		raw, err := json.Marshal(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stdout, stderr bytes.Buffer
+		err = sizingReportWithInput([]string{"-state-dir", state, "-request-stdin"}, bytes.NewReader(raw), &stdout, &stderr)
+		return stdout.Bytes(), err
+	}
+	raw, err := run(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got sizing.Report
+	if err := json.Unmarshal(raw, &got); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("isolated report changed the existing report or its generation time: %v", err)
+	}
+	request.Plan.Sources[0].Gateway.Route = "foreign"
+	if _, err := run(request); err == nil || !strings.Contains(err.Error(), "another collection plan") {
+		t.Fatalf("expected foreign sizing store refusal, got %v", err)
+	}
+	request.Review = json.RawMessage("{\"format\":\"drost.sentry.sizing-review.v1\",\"extra\":true}")
+	if _, err := run(request); err == nil || !strings.Contains(err.Error(), "read sizing review") {
+		t.Fatalf("expected strict review refusal, got %v", err)
 	}
 }

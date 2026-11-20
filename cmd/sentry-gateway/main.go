@@ -16,7 +16,6 @@ import (
 
 	"github.com/drost-ai/sentry/internal/cli"
 	"github.com/drost-ai/sentry/internal/gateway"
-	"github.com/drost-ai/sentry/internal/observeprivacy"
 )
 
 func main() {
@@ -37,7 +36,7 @@ func serve(args []string, _, stderr io.Writer) error {
 		return err
 	}
 	if cfg.Activation == gateway.ActivationObserving {
-		if err := observeprivacy.DisableCoreDump(); err != nil {
+		if err := cli.DisableCoreDump(); err != nil {
 			return err
 		}
 		fmt.Fprintln(stderr, "observing: core dumps disabled")

@@ -6,12 +6,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
 	"github.com/drost-ai/sentry/internal/cli"
-	"github.com/drost-ai/sentry/internal/observeprivacy"
 	"github.com/drost-ai/sentry/internal/platform/sizing"
 )
 
@@ -31,7 +31,7 @@ func sizingCollect(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if err := observeprivacy.DisableCoreDump(); err != nil {
+	if err := cli.DisableCoreDump(); err != nil {
 		return err
 	}
 	fmt.Fprintln(stderr, "observing: core dumps disabled")
@@ -63,17 +63,40 @@ func sizingCollect(args []string, stdout, stderr io.Writer) error {
 }
 
 func sizingReport(args []string, stdout, stderr io.Writer) error {
+	return sizingReportWithInput(args, os.Stdin, stdout, stderr)
+}
+
+func sizingReportWithInput(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("sizing-report", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	planPath := flags.String("plan", "", "collection plan JSON")
 	reviewPath := flags.String("review", "", "representative days and sizing assumptions JSON")
 	inventoryPath := flags.String("storage-inventory", "", "storage inventory JSON for the reference device calculation")
 	dir := flags.String("state-dir", "", "private aggregate store directory")
+	requestStdin := flags.Bool("request-stdin", false, "read one installer sizing report request from standard input")
 	if err := flags.Parse(args); err != nil {
 		return fmt.Errorf("%w: %v", cli.ErrUsage, err)
 	}
-	if *planPath == "" || *reviewPath == "" || *dir == "" || flags.NArg() != 0 {
-		return fmt.Errorf("%w: sizing-report requires -plan, -review and -state-dir", cli.ErrUsage)
+	if *dir == "" || flags.NArg() != 0 {
+		return fmt.Errorf("%w: sizing-report requires -state-dir", cli.ErrUsage)
+	}
+	if *requestStdin {
+		if *planPath != "" || *reviewPath != "" || *inventoryPath != "" {
+			return fmt.Errorf("%w: -request-stdin takes all sizing documents from standard input", cli.ErrUsage)
+		}
+		if err := cli.DisableCoreDump(); err != nil {
+			return err
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+		result, err := sizing.BuildReportRequest(ctx, *dir, stdin)
+		if err != nil {
+			return err
+		}
+		return writeJSON(stdout, result)
+	}
+	if *planPath == "" || *reviewPath == "" {
+		return fmt.Errorf("%w: sizing-report requires -plan and -review", cli.ErrUsage)
 	}
 	p, err := sizing.LoadPlan(*planPath)
 	if err != nil {
@@ -83,7 +106,7 @@ func sizingReport(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if err := observeprivacy.DisableCoreDump(); err != nil {
+	if err := cli.DisableCoreDump(); err != nil {
 		return err
 	}
 	fmt.Fprintln(stderr, "observing: core dumps disabled")

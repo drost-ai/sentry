@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/drost-ai/sentry/internal/platform/sizing"
+	"github.com/drost-ai/sentry/internal/platform/sizing/contract"
 )
 
 func TestNewCustomerPlanObservesAndLegacyStatePreservesCapture(t *testing.T) {
@@ -128,7 +129,9 @@ func TestActivationRecomputesReportRefusesAndPreservesObserverAcrossReload(t *te
 	if _, err := sizing.Collect(ctx, l.sizingState(), gotPlan, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	inputs := ObservationReportInputs{ReviewPath: reviewPath}
+	inputs := ObservationReportInputs{ReviewPath: reviewPath, reportRunner: func(ctx context.Context, profile *Profile, request sizingcontract.ReportRequest) (sizing.Report, error) {
+		return sizing.BuildReportRequest(ctx, profile.sizingStore(), bytes.NewReader(renderJSON(request)))
+	}}
 	deny := func(report sizing.Report, want string) {
 		t.Helper()
 		put(reportPath, report)

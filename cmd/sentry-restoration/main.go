@@ -17,7 +17,6 @@ import (
 	"syscall"
 
 	"github.com/drost-ai/sentry/internal/cli"
-	"github.com/drost-ai/sentry/internal/observeprivacy"
 	"github.com/drost-ai/sentry/internal/restorepath"
 )
 
@@ -45,7 +44,7 @@ func serve(args []string, _, stderr io.Writer) error {
 	}
 	logger := slog.New(slog.NewJSONHandler(stderr, nil))
 	if cfg.Activation == restorepath.ActivationObserving {
-		if err := observeprivacy.DisableCoreDump(); err != nil {
+		if err := cli.DisableCoreDump(); err != nil {
 			return err
 		}
 		logger.Info("observing: core dumps disabled")

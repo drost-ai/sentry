@@ -70,7 +70,7 @@ func openStore(dir string, p Plan, readOnly bool) (*store, error) {
 	if readOnly {
 		open = db.View
 	}
-	identity := p.identity()
+	identity := planIdentity(p)
 	if err := open(func(tx *bbolt.Tx) error {
 		b := tx.Bucket(planBucket)
 		if b == nil {
@@ -179,7 +179,7 @@ func (s *store) collectSource(ctx context.Context, src Input, now time.Time, cou
 			if h.Minute/60%dayMinutes != int64(slot) {
 				return errors.New("minute timestamp differs from its ring slot")
 			}
-			if h.Minute < s.plan.StartUnix || h.Minute >= s.plan.end() {
+			if h.Minute < s.plan.StartUnix || h.Minute >= planEnd(s.plan) {
 				counts.OutsideWindow++
 				continue
 			}

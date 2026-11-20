@@ -1,21 +1,28 @@
 //go:build linux
 
-package observeprivacy
+package cli
 
 import (
 	"fmt"
 
-	"golang.org/x/sys/unix"
+	"syscall"
+)
+
+// Linux prctl options from linux/prctl.h. The edge commands link only
+// the standard library and their own narrow packages.
+const (
+	prGetDumpable = 3
+	prSetDumpable = 4
 )
 
 // DisableCoreDump turns off dumpability on the current observing process.
 // A kernel core pipe can ignore RLIMIT_CORE, so read back the per-process flag.
 func DisableCoreDump() error {
-	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
+	if _, _, err := syscall.Syscall6(syscall.SYS_PRCTL, prSetDumpable, 0, 0, 0, 0, 0); err != 0 {
 		return fmt.Errorf("disable observing process core dumps: %w", err)
 	}
-	value, err := unix.PrctlRetInt(unix.PR_GET_DUMPABLE, 0, 0, 0, 0)
-	if err != nil {
+	value, _, err := syscall.Syscall6(syscall.SYS_PRCTL, prGetDumpable, 0, 0, 0, 0, 0)
+	if err != 0 {
 		return fmt.Errorf("verify observing process core dump protection: %w", err)
 	}
 	if value != 0 {

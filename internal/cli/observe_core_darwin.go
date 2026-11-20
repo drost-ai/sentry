@@ -1,16 +1,16 @@
 //go:build darwin
 
-package observeprivacy
+package cli
 
 import (
 	"fmt"
 
-	"golang.org/x/sys/unix"
+	"syscall"
 )
 
 // DisableCoreDump stops core files for the native development process.
 func DisableCoreDump() error {
-	if err := unix.Setrlimit(unix.RLIMIT_CORE, &unix.Rlimit{}); err != nil {
+	if err := syscall.Setrlimit(syscall.RLIMIT_CORE, &syscall.Rlimit{}); err != nil {
 		return fmt.Errorf("disable observing process core dumps: %w", err)
 	}
 	return nil

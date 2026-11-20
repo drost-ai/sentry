@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/platform/sizing/contract"
 	"github.com/drost-ai/sentry/internal/refprofile"
 )
 
@@ -17,32 +18,9 @@ const (
 	referenceCandidate   = "1f831ec5fc82ba23bb98d5e1c8da4abcf65bc8dd"
 )
 
-type Calibration struct {
-	Version           string              `json:"version"`
-	ReferenceProfile  string              `json:"reference_profile"`
-	ReviewedCandidate string              `json:"reviewed_candidate"`
-	Evidence          string              `json:"evidence"`
-	EvidenceSHA256    string              `json:"evidence_sha256"`
-	Scope             string              `json:"scope"`
-	ReferenceCPUs     int                 `json:"reference_cpus"`
-	ReferenceMemory   uint64              `json:"reference_memory_bytes"`
-	ReferenceSettings refprofile.Settings `json:"reference_settings"`
-}
-
-type StorageEstimate struct {
-	CatalogBytes          *uint64 `json:"catalog_bytes"`
-	WALBytes              *uint64 `json:"wal_bytes"`
-	ArchiveBytes          *uint64 `json:"archive_bytes"`
-	ArchiveBytesPerSecond *uint64 `json:"archive_bytes_per_second"`
-	Reason                string  `json:"reason"`
-}
-
-type RateCheck struct {
-	Metric             string `json:"metric"`
-	ProjectedPeak      uint64 `json:"projected_peak_per_second"`
-	ReferenceSustained uint64 `json:"reference_sustained_per_second"`
-	Excess             uint64 `json:"excess_per_second"`
-}
+type Calibration = sizingcontract.Calibration
+type StorageEstimate = sizingcontract.StorageEstimate
+type RateCheck = sizingcontract.RateCheck
 
 func referenceCalibration() Calibration {
 	return Calibration{Version: "g11-reference-rate-screen.v1", ReferenceProfile: refprofile.Name,

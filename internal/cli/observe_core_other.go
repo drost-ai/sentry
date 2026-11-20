@@ -1,6 +1,6 @@
 //go:build !linux && !darwin
 
-package observeprivacy
+package cli
 
 import "errors"
 

@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/drost-ai/sentry/internal/discovery"
-	"github.com/drost-ai/sentry/internal/platform/sizing"
+	sizing "github.com/drost-ai/sentry/internal/platform/sizing/contract"
 	"github.com/drost-ai/sentry/internal/preview"
 )
 
@@ -25,6 +25,7 @@ type ObservationReportInputs struct {
 	CapturePlanPath      string
 	CapturePlacementPath string
 	Progress             io.Writer
+	reportRunner         func(context.Context, *Profile, sizing.ReportRequest) (sizing.Report, error)
 }
 
 // ObservationReport reads the actual installation's private collector store.
@@ -56,16 +57,22 @@ func ObservationReport(ctx context.Context, p *Profile, inputs ObservationReport
 	if err != nil || !bytes.Equal(installed, renderJSON(plan)) {
 		return sizing.Report{}, errors.New("installed observation plan differs from the profile")
 	}
-	plan.Sources[0].Directory = p.Layout().observationMinutes()
-	review, err := sizing.LoadReview(inputs.ReviewPath, plan)
+	review, err := readSizingInput(inputs.ReviewPath)
 	if err != nil {
-		return sizing.Report{}, err
+		return sizing.Report{}, fmt.Errorf("read sizing review: %w", err)
 	}
-	inventory, err := sizing.LoadStorageInventory(inputs.InventoryPath, plan)
-	if err != nil {
-		return sizing.Report{}, err
+	request := sizing.ReportRequest{Plan: plan, Review: review, GeneratedAt: now.UTC()}
+	if inputs.InventoryPath != "" {
+		request.Inventory, err = readSizingInput(inputs.InventoryPath)
+		if err != nil {
+			return sizing.Report{}, errors.New("read storage inventory")
+		}
 	}
-	return sizing.BuildReport(ctx, p.sizingStore(), plan, review, now, inventory)
+	run := inputs.reportRunner
+	if run == nil {
+		run = runObservationReport
+	}
+	return run(ctx, p, request)
 }
 
 // AuthorizeActivation checks a reviewed report against the installation's
@@ -363,14 +370,18 @@ func requireFreshObservations(report sizing.Report, now time.Time) error {
 }
 
 func readActivationReport(path string) (sizing.Report, error) {
-	const limit = 1 << 20 // customer Compose installs have one gateway scope
-	var out sizing.Report
 	f, err := os.Open(path)
 	if err != nil {
-		return out, errors.New("read the reviewed sizing report")
+		return sizing.Report{}, errors.New("read the reviewed sizing report")
 	}
 	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
+	return decodeActivationReport(f)
+}
+
+func decodeActivationReport(r io.Reader) (sizing.Report, error) {
+	const limit = sizing.DocumentMaxBytes // customer Compose installs have one gateway scope
+	var out sizing.Report
+	raw, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil || len(raw) > limit {
 		return out, errors.New("sizing report is unreadable or exceeds the installed report bound")
 	}

@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/drost-ai/sentry/internal/platform/sizing"
+	sizing "github.com/drost-ai/sentry/internal/platform/sizing/contract"
 )
 
 // ReadCapturePhysicalAllocation reads shared reserves and the reviewed

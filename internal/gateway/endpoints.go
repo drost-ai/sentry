@@ -12,15 +12,8 @@ import (
 	"time"
 
 	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/gatewayconfig"
 )
-
-// IngressReceiptConfig authenticates attempt receipts from a retained
-// ingress. secret_file holds the shared secret (owner-only, at least 32
-// characters); required records a missing receipt as missing.
-type IngressReceiptConfig struct {
-	SecretFile string `json:"secret_file"`
-	Required   bool   `json:"required"`
-}
 
 // EndpointStats count snapshot reloads.
 type EndpointStats struct {
@@ -71,7 +64,7 @@ func (f *endpointFile) load() (*contract.EndpointSnapshot, time.Time, error) {
 	}
 	for _, e := range snap.Endpoints {
 		host, _, _ := net.SplitHostPort(e.Address)
-		if !f.allowNonLocal && !isLoopbackHost(host) {
+		if !f.allowNonLocal && !gatewayconfig.IsLoopbackHost(host) {
 			return nil, time.Time{}, fmt.Errorf("endpoint %s is not a loopback address (allow_non_loopback_upstream is for isolated container networks)", e.ID)
 		}
 	}

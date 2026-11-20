@@ -14,12 +14,13 @@ import (
 	"time"
 
 	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/platform/sizing/contract"
 )
 
 const (
-	PlanFormat   = "drost.sentry.sizing-collection-plan.v1"
-	ReviewFormat = "drost.sentry.sizing-review.v1"
-	ReportFormat = "drost.sentry.sizing-report.v1"
+	PlanFormat   = sizingcontract.PlanFormat
+	ReviewFormat = sizingcontract.ReviewFormat
+	ReportFormat = sizingcontract.ReportFormat
 
 	daySeconds  = 86400
 	dayMinutes  = daySeconds / 60
@@ -28,61 +29,20 @@ const (
 	maxInputs   = 32
 )
 
-type Plan struct {
-	Format       string  `json:"format"`
-	Installation string  `json:"installation"`
-	StartUnix    int64   `json:"start_unix"`
-	Days         int     `json:"days"`
-	Sources      []Input `json:"sources"`
-}
-
-type Input struct {
-	ID           string        `json:"id"`
-	Directory    string        `json:"directory,omitempty"`
-	ConfigSHA256 string        `json:"config_sha256"`
-	Gateway      *GatewayScope `json:"gateway,omitempty"`
-	Sensor       *SensorScope  `json:"sensor,omitempty"`
-}
-
-type GatewayScope struct {
-	Target string `json:"target"`
-	Route  string `json:"route_id"`
-}
-
-type SensorScope struct {
-	Cluster string          `json:"cluster"`
-	NodeUID string          `json:"node_uid,omitempty"`
-	Sources []SensorBinding `json:"sources"`
-}
-
-type SensorBinding struct {
-	Target string `json:"target"`
-	Plane  string `json:"plane"`
-	Source string `json:"source"`
-}
-
-type Review struct {
-	Format             string              `json:"format"`
-	RepresentativeDays []string            `json:"representative_days"`
-	GrowthPercent      *uint64             `json:"growth_percent"`
-	UnmeasuredPeaks    *bool               `json:"unmeasured_peaks"`
-	Retention          Retention           `json:"retention"`
-	Provisioning       *ProvisioningReview `json:"reference_provisioning,omitempty"`
-}
-
-type Retention struct {
-	RawSeconds                *uint64 `json:"raw_seconds"`
-	DerivedSeconds            *uint64 `json:"derived_seconds"`
-	ArchiveSeconds            *uint64 `json:"archive_seconds"`
-	IncidentProtectionSeconds *uint64 `json:"incident_protection_seconds"`
-}
+type Plan = sizingcontract.Plan
+type Input = sizingcontract.Input
+type GatewayScope = sizingcontract.GatewayScope
+type SensorScope = sizingcontract.SensorScope
+type SensorBinding = sizingcontract.SensorBinding
+type Review = sizingcontract.Review
+type Retention = sizingcontract.Retention
 
 func LoadPlan(path string) (Plan, error) {
 	p, err := loadDocument[Plan](path)
 	if err != nil {
 		return p, fmt.Errorf("read sizing collection plan: %w", err)
 	}
-	if err := p.validate(); err != nil {
+	if err := validatePlan(p); err != nil {
 		return p, err
 	}
 	for i := range p.Sources {
@@ -103,19 +63,23 @@ func LoadReview(path string, p Plan) (Review, error) {
 	if err != nil {
 		return r, fmt.Errorf("read sizing review: %w", err)
 	}
+	return validateReview(r, p)
+}
+
+func validateReview(r Review, p Plan) (Review, error) {
 	if r.Format != ReviewFormat || (r.GrowthPercent != nil && *r.GrowthPercent > 1000) || len(r.RepresentativeDays) > p.Days {
 		return r, errors.New("invalid sizing review format, growth or day count")
 	}
 	seen := make(map[string]bool, len(r.RepresentativeDays))
 	for _, day := range r.RepresentativeDays {
 		at, err := time.Parse(time.DateOnly, day)
-		if err != nil || at.Unix() < p.StartUnix || at.Unix() >= p.end() || seen[day] {
+		if err != nil || at.Unix() < p.StartUnix || at.Unix() >= planEnd(p) || seen[day] {
 			return r, errors.New("representative days must be distinct UTC dates in the observation window")
 		}
 		seen[day] = true
 	}
 	slices.Sort(r.RepresentativeDays)
-	return r, r.Provisioning.validate()
+	return r, validateProvisioningReview(r.Provisioning)
 }
 
 func loadDocument[T any](path string) (T, error) {
@@ -131,9 +95,9 @@ func loadDocument[T any](path string) (T, error) {
 	return out, nil
 }
 
-func (p Plan) end() int64 { return p.StartUnix + int64(p.Days)*daySeconds }
+func planEnd(p Plan) int64 { return p.StartUnix + int64(p.Days)*daySeconds }
 
-func (p Plan) identity() string {
+func planIdentity(p Plan) string {
 	// The mount or staging location can change without changing which
 	// observations the store represents.
 	stable := p
@@ -144,7 +108,7 @@ func (p Plan) identity() string {
 	return jsonDigest(stable)
 }
 
-func (p Plan) validate() error {
+func validatePlan(p Plan) error {
 	if p.Format != PlanFormat || !contract.ValidName(p.Installation) ||
 		p.StartUnix < 0 || p.StartUnix%daySeconds != 0 || p.StartUnix > 253400000000 ||
 		p.Days < minimumDays || p.Days > maximumDays || len(p.Sources) == 0 || len(p.Sources) > maxInputs {

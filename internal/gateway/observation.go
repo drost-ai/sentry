@@ -1,8 +1,6 @@
 package gateway
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,8 +21,6 @@ import (
 )
 
 const (
-	// ActivationObserving forwards with aggregate sizing observation only.
-	ActivationObserving       = "observing"
 	observationFormat         = "drost.sentry.gateway-observation-minute.v2"
 	observationLegacyFormat   = "drost.sentry.gateway-observation-minute.v1"
 	observationMinuteSlots    = 24 * 60
@@ -32,14 +28,6 @@ const (
 	observationHeartbeat      = time.Second
 	observationMaxGap         = 2 * observationHeartbeat
 )
-
-// ObservationConfig defines the bounded local aggregate output of an
-// observing gateway. The route is a configured label for the application,
-// never assembled from request paths, hosts or headers.
-type ObservationConfig struct {
-	ReportDir string `json:"report_dir"`
-	RouteID   string `json:"route_id,omitempty"`
-}
 
 type observationScope struct {
 	Installation string `json:"installation"`
@@ -97,21 +85,6 @@ type observationRecorder struct {
 	tickDone      chan struct{}
 	writesDone    chan struct{}
 	writeFailures atomic.Uint64
-}
-
-// ObservationConfigDigest is the binding used by the gateway minute scope.
-func ObservationConfigDigest(cfg *Config) (string, error) {
-	// Open applies transport and measurement defaults before it starts
-	// the recorder. A plan computed from the rendered file binds the
-	// same effective values.
-	effective := *cfg
-	effective.Limits.defaults()
-	config, err := json.Marshal(&effective)
-	if err != nil {
-		return "", err
-	}
-	digest := sha256.Sum256(config)
-	return hex.EncodeToString(digest[:]), nil
 }
 
 func openObservation(cfg *Config, logger *slog.Logger, now func() time.Time) (*observationRecorder, error) {
