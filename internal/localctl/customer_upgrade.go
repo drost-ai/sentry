@@ -141,6 +141,21 @@ func (p *Profile) canaryProject() string { return "drost-sentry-" + p.Installati
 
 const canaryPort = "18444"
 
+func (p *Profile) gatewayCanaryConfig(producer string) map[string]any {
+	cfg := p.GatewayConfig()
+	cfg["producer"], cfg["state_dir"] = producer, "/canary/state"
+	cfg["spool_key_file"], cfg["producer_token_file"], cfg["probe_key_file"] = "/canary/secrets/spool.key", "/canary/secrets/producer.token", "/canary/secrets/probe.key"
+	delete(cfg, "executor_token_file")
+	// This sandbox uses a direct TLS listener. Exercise ordinary capture
+	// here; the production PROXY-v2 configuration retains its commitment.
+	delete(cfg, "tls_channel_binding")
+	listener := cfg["listeners"].([]any)[0].(map[string]any)
+	canaryListener := map[string]any{"id": "canary", "kind": contract.ListenerDirect, "listen": "0.0.0.0:" + canaryPort, "tls": listener["tls"]}
+	cfg["listeners"] = []any{canaryListener}
+	cfg["trust"] = map[string]any{"rule_id": p.Installation + "-canary", "revision": 1}
+	return cfg
+}
+
 // runCanary starts the new release's gateway as a canary: its own
 // project, its own producer principal and spool, no executor credential
 // (it enforces nothing), a direct TLS listener published on host loopback
@@ -186,14 +201,7 @@ func (p *Profile) runCanary(out io.Writer) (string, error) {
 	if err := writeFile(filepath.Join(l.canarySecrets(), "probe.key"), probe, 0o600, true); err != nil {
 		return "", err
 	}
-	cfg := p.GatewayConfig()
-	cfg["producer"], cfg["state_dir"] = producer, "/canary/state"
-	cfg["spool_key_file"], cfg["producer_token_file"], cfg["probe_key_file"] = "/canary/secrets/spool.key", "/canary/secrets/producer.token", "/canary/secrets/probe.key"
-	delete(cfg, "executor_token_file")
-	listener := cfg["listeners"].([]any)[0].(map[string]any)
-	canaryListener := map[string]any{"id": "canary", "kind": contract.ListenerDirect, "listen": "0.0.0.0:" + canaryPort, "tls": listener["tls"]}
-	cfg["listeners"] = []any{canaryListener}
-	cfg["trust"] = map[string]any{"rule_id": p.Installation + "-canary", "revision": 1}
+	cfg := p.gatewayCanaryConfig(producer)
 	if err := writeFile(filepath.Join(l.canaryRoot(), "gateway.json"), renderJSON(cfg), 0o600, true); err != nil {
 		return "", err
 	}
