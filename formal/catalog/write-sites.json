@@ -995,7 +995,7 @@
     {
       "file": "internal/platform/sizing/store.go",
       "function": "*store.collectSource",
-      "line": 195,
+      "line": 218,
       "receiver": "s.db",
       "method": "Update",
       "domain": "separate_observation_store",

@@ -98,6 +98,7 @@ type FixtureProfile struct {
 
 // GatewayProfile configures the capture gateway.
 type GatewayProfile struct {
+	QualificationPeaks   bool            `json:"qualification_peaks,omitempty"`
 	Producer             string          `json:"producer"`
 	Listen               string          `json:"listen"`
 	CaptureFailurePolicy string          `json:"capture_failure_policy"`

@@ -5,3 +5,6 @@ const PlatformFeatureObservationSizing = "observation_sizing_v1"
 
 // PlatformFeatureIsolatedSizingReport identifies the private report runner.
 const PlatformFeatureIsolatedSizingReport = "isolated_sizing_report_v1"
+
+// PlatformFeatureGatewayQualificationPeaks declares the opt-in capture meter.
+const PlatformFeatureGatewayQualificationPeaks = "gateway_qualification_peaks_v1"

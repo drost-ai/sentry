@@ -58,7 +58,7 @@ type calculator struct {
 }
 
 func BuildReport(ctx context.Context, dir string, p Plan, review Review, now time.Time, inventory *contract.StorageInventory) (Report, error) {
-	store, err := openStore(dir, p, true)
+	store, err := openStore(ctx, dir, p, true)
 	if err != nil {
 		return Report{}, err
 	}

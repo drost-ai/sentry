@@ -106,8 +106,8 @@ func (c *Config) ValidateObservation() error {
 		if c.CaptureFailurePolicy != contract.CaptureAvailabilityPreferred {
 			return errors.New("activation observing requires availability_preferred")
 		}
-		if c.Diagnostics != nil && c.Diagnostics.DeliveryTrace {
-			return errors.New("activation observing cannot enable delivery tracing")
+		if c.Diagnostics != nil && (c.Diagnostics.DeliveryTrace || c.Diagnostics.QualificationPeaks) {
+			return errors.New("activation observing cannot enable capture diagnostics")
 		}
 	default:
 		return errors.New("activation must be active or observing")
@@ -129,7 +129,8 @@ type DeliverySettings struct {
 // delivery-trace.jsonl in the state directory (owner-only): its sequence,
 // evidence ID, kind, sizes and stage timestamps, never evidence content.
 type Diagnostics struct {
-	DeliveryTrace bool `json:"delivery_trace,omitempty"`
+	QualificationPeaks bool `json:"qualification_peaks,omitempty"`
+	DeliveryTrace      bool `json:"delivery_trace,omitempty"`
 }
 
 // ListenerConfig is one v2 listener. allowed_senders (proxy_v2) and

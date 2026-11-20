@@ -48,6 +48,8 @@ func TestSignedSizingFitBindsTwoAcceptedArmsAndTheReleaseTrustClass(t *testing.T
 		{"reused fit", func(v *sizingFitCalibration) { v.Holdout = v.Fit }},
 		{"incomplete holdout", func(v *sizingFitCalibration) { v.Holdout.Disposition = "incomplete" }},
 		{"short holdout", func(v *sizingFitCalibration) { v.Holdout.WindowSeconds = 7799 }},
+		{"peak taken from active permit cap", func(v *sizingFitCalibration) { v.OpenExchanges = 1101 }},
+		{"less capacity on holdout", func(v *sizingFitCalibration) { v.Holdout.PeakOpenConnections = 99 }},
 		{"different freeze", func(v *sizingFitCalibration) { v.Holdout.EnvelopeSHA256 = strings.Repeat("0", 64) }},
 	}
 	for _, test := range mutations {
@@ -172,11 +174,18 @@ func testSizingFit(t *testing.T) (sizingFitCalibration, CapturePlan, CapturePlac
 		QualificationRelease: pin("a"), RuntimeImage: "sha256:" + pin("b"), EdgeImage: "sha256:" + pin("c"),
 		PostgresImage: "sha256:" + pin("d"), FrozenEnvelopeSHA256: pin("e"), WorkloadSHA256: pin("f"),
 		Fit: sizingFitArm{Attempt: "fit-fixture", ReceiptSHA256: pin("1"), SealSHA256: pin("2"),
-			Disposition: "accepted", WindowSeconds: 7800, EnvelopeSHA256: pin("e")},
+			Disposition: "accepted", WindowSeconds: 7800, EnvelopeSHA256: pin("e"),
+			PeaksSHA256: pin("c"), ObservedHTTPPerSecond: 100, PeakOpenExchanges: 100, PeakOpenConnections: 100, PeakActiveClientTransports: 300},
 		Holdout: sizingFitArm{Attempt: "holdout-fixture", ReceiptSHA256: pin("3"), SealSHA256: pin("4"),
-			Disposition: "accepted", WindowSeconds: 7800, EnvelopeSHA256: pin("e")},
+			Disposition: "accepted", WindowSeconds: 7800, EnvelopeSHA256: pin("e"),
+			PeaksSHA256: pin("d"), ObservedHTTPPerSecond: 100, PeakOpenExchanges: 100, PeakOpenConnections: 100, PeakActiveClientTransports: 300},
 		HTTPPerSecond: 100, OpenExchanges: 100, OpenConnections: 100, MinimumDeviceFreeBytes: 1000,
 		DeviceGroups: [][]string{roles},
+		StorageDevices: []sizingFitDevice{{
+			Roles: roles, FitSampleSHA256: pin("1"), HoldoutSampleSHA256: pin("2"),
+			Fit:     fitStorageSample{Protocol: fitStorageProtocol, BackingSHA256: pin("d"), SyncedBytesPerSec: 1024, SmallSyncP95NS: 300},
+			Holdout: fitStorageSample{Protocol: fitStorageProtocol, BackingSHA256: pin("d"), SyncedBytesPerSec: 1024, SmallSyncP95NS: 310},
+		}},
 	}
 	for _, domain := range []string{"engine", "catalog", "wal", "product", "archive", "harness"} {
 		fit.Domains = append(fit.Domains, sizingFitDomain{Name: domain, FitPeakBytes: 20, HoldoutPeakBytes: 21, ReserveBytes: 25})

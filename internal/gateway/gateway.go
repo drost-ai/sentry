@@ -52,7 +52,8 @@ type Gateway struct {
 	closeOnce  sync.Once
 	traceFile  *os.File
 
-	observation *observationRecorder
+	observation   *observationRecorder
+	qualification *qualificationPeaks
 
 	// Connection layer (E02): one spec per configured listener, and the
 	// registry that links accepted connections to their metadata.
@@ -133,6 +134,13 @@ func Open(cfg *Config, opts Options) (*Gateway, error) {
 	mw := capture.New(ccfg, sp, proxy, logger)
 	g := &Gateway{Config: cfg, Spool: sp, Capture: mw, Log: logger, handler: mw, stopSealer: make(chan struct{}), sealerDone: make(chan struct{})}
 	g.EndpointStats = endpointStats
+	if cfg.Diagnostics != nil && cfg.Diagnostics.QualificationPeaks {
+		g.qualification = &qualificationPeaks{report: qualificationPeakReport{
+			Format: "drost.sentry.gateway-qualification-peaks.v1", Installation: cfg.Installation,
+			Target: cfg.Target, StartedUTCNS: time.Now().UnixNano(),
+		}}
+		g.handler = g.qualification.wrap(g.handler)
+	}
 	if g.specs, err = buildSpecs(cfg, logger, &g.CertStats); err != nil {
 		sp.Close()
 		return nil, err
@@ -367,6 +375,12 @@ func (g *Gateway) Server() *http.Server {
 		}
 		errorLog = log.New(io.Discard, "", 0)
 	}
+	if g.qualification != nil {
+		connState = func(conn net.Conn, state http.ConnState) {
+			g.registry.ConnState(conn, state)
+			g.qualification.connection(state)
+		}
+	}
 	return &http.Server{
 		Handler:           g.handler,
 		ReadHeaderTimeout: time.Duration(g.Config.Limits.ReadHeaderTimeoutMS) * time.Millisecond,
@@ -467,6 +481,9 @@ func (g *Gateway) Close() error {
 		close(g.stopSealer)
 		<-g.sealerDone
 		err = g.Spool.Close()
+		if g.qualification != nil {
+			err = errors.Join(err, g.qualification.close(g.Config.Path(g.Config.StateDir)))
+		}
 		if g.traceFile != nil {
 			g.traceFile.Close()
 		}

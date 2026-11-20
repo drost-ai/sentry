@@ -173,6 +173,14 @@ func (p *Profile) GatewayConfig() map[string]any {
 			p.customerGatewayTLS(cfg)
 		}
 	}
+	if p.Gateway.QualificationPeaks && !p.observing() && (!p.customer() || p.releaseReads(contract.PlatformFeatureGatewayQualificationPeaks)) {
+		diagnostics, ok := cfg["diagnostics"].(map[string]any)
+		if !ok {
+			diagnostics = map[string]any{}
+			cfg["diagnostics"] = diagnostics
+		}
+		diagnostics["qualification_peaks"] = true
+	}
 	if p.observing() {
 		cfg["activation"] = ActivationObserving
 		cfg["observation"] = map[string]string{"report_dir": observationDirInContainer, "route_id": "upstream"}

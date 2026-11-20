@@ -45,7 +45,7 @@ type store struct {
 	plan Plan
 }
 
-func openStore(dir string, p Plan, readOnly bool) (*store, error) {
+func openStore(ctx context.Context, dir string, p Plan, readOnly bool) (*store, error) {
 	if !readOnly {
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			return nil, err
@@ -62,7 +62,7 @@ func openStore(dir string, p Plan, readOnly bool) (*store, error) {
 	} else if !errors.Is(err, os.ErrNotExist) || readOnly {
 		return nil, err
 	}
-	db, err := bbolt.Open(path, 0600, &bbolt.Options{Timeout: 2 * time.Second, ReadOnly: readOnly})
+	db, err := openSizingDB(ctx, path, readOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -103,6 +103,29 @@ func openStore(dir string, p Plan, readOnly bool) (*store, error) {
 	return &store{db: db, plan: p}, nil
 }
 
+// Keep the existing two-second lock budget while making a waiting read
+// interruptible. A collector uses its original exclusive open behavior.
+func openSizingDB(ctx context.Context, path string, readOnly bool) (*bbolt.DB, error) {
+	const lockBudget = 2 * time.Second
+	if !readOnly {
+		return bbolt.Open(path, 0600, &bbolt.Options{Timeout: lockBudget})
+	}
+	deadline := time.Now().Add(lockBudget)
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		remain := time.Until(deadline)
+		if remain <= 0 {
+			return nil, bbolt.ErrTimeout
+		}
+		db, err := bbolt.Open(path, 0600, &bbolt.Options{Timeout: min(remain, 125*time.Millisecond), ReadOnly: true})
+		if !errors.Is(err, bbolt.ErrTimeout) {
+			return db, err
+		}
+	}
+}
+
 func sourceBucket(id string) []byte { return []byte("source:" + id) }
 
 func minuteKey(minute int64) [8]byte {
@@ -116,7 +139,7 @@ func minuteKey(minute int64) [8]byte {
 // from any successful batch.
 func Collect(ctx context.Context, dir string, p Plan, now time.Time) (Collection, error) {
 	var counts Collection
-	s, err := openStore(dir, p, false)
+	s, err := openStore(ctx, dir, p, false)
 	if err != nil {
 		return counts, err
 	}

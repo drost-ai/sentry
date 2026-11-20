@@ -45,15 +45,21 @@ type sizingFitCalibration struct {
 	MinimumDeviceFreeBytes uint64            `json:"minimum_device_free_bytes"`
 	DeviceGroups           [][]string        `json:"device_groups"`
 	Domains                []sizingFitDomain `json:"allocation_domains"`
+	StorageDevices         []sizingFitDevice `json:"storage_devices"`
 }
 
 type sizingFitArm struct {
-	Attempt        string `json:"attempt"`
-	ReceiptSHA256  string `json:"receipt_sha256"`
-	SealSHA256     string `json:"seal_sha256"`
-	Disposition    string `json:"disposition"`
-	WindowSeconds  uint64 `json:"window_seconds"`
-	EnvelopeSHA256 string `json:"envelope_sha256"`
+	Attempt                    string `json:"attempt"`
+	ReceiptSHA256              string `json:"receipt_sha256"`
+	SealSHA256                 string `json:"seal_sha256"`
+	Disposition                string `json:"disposition"`
+	WindowSeconds              uint64 `json:"window_seconds"`
+	EnvelopeSHA256             string `json:"envelope_sha256"`
+	PeaksSHA256                string `json:"gateway_peaks_sha256"`
+	ObservedHTTPPerSecond      uint64 `json:"observed_http_per_second"`
+	PeakOpenExchanges          uint64 `json:"peak_open_exchanges"`
+	PeakOpenConnections        uint64 `json:"peak_open_connections"`
+	PeakActiveClientTransports uint64 `json:"peak_active_client_transports"`
 }
 
 type sizingFitDomain struct {
@@ -94,6 +100,16 @@ func verifySignedSizingFit(doc signedSizingFit, installed *release.Verified) (si
 		calibration.OpenExchanges == 0 || calibration.OpenConnections == 0 || calibration.MinimumDeviceFreeBytes == 0 {
 		return calibration, "", errors.New("sizing fit does not bind independent calibration and holdout evidence and measured limits")
 	}
+	for _, arm := range []sizingFitArm{fit, holdout} {
+		if !captureDigest(arm.PeaksSHA256) || arm.ObservedHTTPPerSecond < calibration.HTTPPerSecond ||
+			arm.PeakOpenExchanges < calibration.OpenExchanges || arm.PeakOpenConnections < calibration.OpenConnections ||
+			arm.PeakActiveClientTransports == 0 || arm.PeakActiveClientTransports > 1101 {
+			return calibration, "", errors.New("calibration limits exceed measured gateway peak evidence")
+		}
+	}
+	if fit.PeaksSHA256 == holdout.PeaksSHA256 {
+		return calibration, "", errors.New("fit and holdout must have independent gateway peak evidence")
+	}
 	return calibration, sha256Hex(doc.Calibration), nil
 }
 
@@ -126,6 +142,10 @@ func applyAcceptedSizingFit(ctx context.Context, p *Profile, inputs ObservationR
 		return result, err
 	}
 	candidate, err := evaluateAcceptedSizingFit(result, *plan, placement, calibration, digest, now)
+	if errors.Is(err, errUnmeasuredFitStorage) {
+		result.Reasons = append(result.Reasons, "storage_backing_or_performance_unmeasured")
+		return result, nil
+	}
 	if err != nil {
 		return result, err
 	}
@@ -135,8 +155,16 @@ func applyAcceptedSizingFit(ctx context.Context, p *Profile, inputs ObservationR
 	if err := p.verifyObservationProcesses(ctx); err != nil {
 		return result, fmt.Errorf("verify observing installation for the accepted sizing fit: %w", err)
 	}
-	if _, err := checkCapturePlacement(ctx, p.composeProject(), *plan, &placement, defaultCaptureProbe()); err != nil {
+	live, err := checkCapturePlacement(ctx, p.composeProject(), *plan, &placement, defaultCaptureProbe())
+	if err != nil {
 		return result, fmt.Errorf("recheck installed sizing placement: %w", err)
+	}
+	if err := measureAcceptedStorage(ctx, *plan, *live, calibration); err != nil {
+		if errors.Is(err, errUnmeasuredFitStorage) {
+			result.Reasons = append(result.Reasons, "storage_backing_or_performance_unmeasured")
+			return result, nil
+		}
+		return result, fmt.Errorf("verify measured storage performance: %w", err)
 	}
 	return candidate, nil
 }
@@ -175,6 +203,9 @@ func evaluateAcceptedSizingFit(report sizing.Report, plan CapturePlan, placement
 		return report, errors.New("accepted sizing fit differs from the exact measured capture images")
 	}
 	if err := verifyFittedPlacement(plan, placement, fit.HostTuple); err != nil {
+		return report, err
+	}
+	if _, err := checkedFitStorage(fit); err != nil {
 		return report, err
 	}
 	direct, allocation, err := measuredFitAllocation(plan.Targets, fit)
