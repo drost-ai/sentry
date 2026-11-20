@@ -51,22 +51,39 @@ func (p *ProvisioningReview) validate() error {
 	return nil
 }
 
+// PhysicalAllocation names the role amounts and device layout evidenced by
+// an accepted calibration. A shared reserve is charged once. DeviceGroups
+// is the complete role partition, with distinct groups on distinct devices.
+type PhysicalAllocation struct {
+	Groups       []PhysicalAllocationGroup `json:"groups,omitempty"`
+	DeviceGroups [][]string                `json:"device_groups"`
+}
+
+type PhysicalAllocationGroup struct {
+	Roles        []string `json:"roles"`
+	ReserveBytes uint64   `json:"reserve_bytes"`
+}
+
 type ReferenceProvisioning struct {
-	Format                     string                `json:"format"`
-	Status                     string                `json:"status"`
-	Scope                      string                `json:"scope"`
-	CalibrationManifest        string                `json:"calibration_manifest_sha256"`
-	ReferenceMixEvidenceSHA256 string                `json:"reference_mix_evidence_sha256"`
-	AllowancePercent           int                   `json:"allowance_percent"`
-	DatabaseRoundingBytes      uint64                `json:"database_rounding_bytes"`
-	ArchiveRateRounding        uint64                `json:"archive_rate_rounding_bytes_per_second"`
-	RoleReserveBytes           map[string]uint64     `json:"role_reserve_bytes,omitempty"`
-	ArchiveExampleBytes        *uint64               `json:"archive_retention_example_bytes"`
-	ArchivePolicyAssessment    string                `json:"archive_policy_assessment"`
-	Measurements               ReferenceStorageFacts `json:"reference_measurements"`
-	Devices                    *ProvisioningDevices  `json:"devices,omitempty"`
-	Reasons                    []string              `json:"reasons"`
-	ObservedMixAssessment      string                `json:"observed_mix_assessment"`
+	Format                     string              `json:"format"`
+	Status                     string              `json:"status"`
+	Scope                      string              `json:"scope"`
+	CalibrationManifest        string              `json:"calibration_manifest_sha256"`
+	ReferenceMixEvidenceSHA256 string              `json:"reference_mix_evidence_sha256"`
+	AllowancePercent           int                 `json:"allowance_percent"`
+	DatabaseRoundingBytes      uint64              `json:"database_rounding_bytes"`
+	ArchiveRateRounding        uint64              `json:"archive_rate_rounding_bytes_per_second"`
+	RoleReserveBytes           map[string]uint64   `json:"role_reserve_bytes,omitempty"`
+	PhysicalAllocation         *PhysicalAllocation `json:"physical_allocation,omitempty"`
+	// This optional calibrated customer floor is distinct from a campaign
+	// host's emergency storage reserve.
+	MinimumDeviceFreeBytes  *uint64               `json:"minimum_device_free_bytes,omitempty"`
+	ArchiveExampleBytes     *uint64               `json:"archive_retention_example_bytes"`
+	ArchivePolicyAssessment string                `json:"archive_policy_assessment"`
+	Measurements            ReferenceStorageFacts `json:"reference_measurements"`
+	Devices                 *ProvisioningDevices  `json:"devices,omitempty"`
+	Reasons                 []string              `json:"reasons"`
+	ObservedMixAssessment   string                `json:"observed_mix_assessment"`
 }
 
 type ReferenceStorageFacts struct {

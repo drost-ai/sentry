@@ -7,8 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/drost-ai/sentry/internal/discovery"
@@ -250,27 +253,58 @@ func finishCapturePublication(ctx context.Context, p *Profile, c captureTransiti
 }
 
 func verifyFittedCaptureBytes(plan CapturePlan, report sizing.Report) error {
-	required := map[string]*uint64{"postgresql_data": report.Storage.CatalogBytes, "postgresql_wal": report.Storage.WALBytes, "archive": report.Storage.ArchiveBytes}
-	reserves := report.ReferenceProvisioning.RoleReserveBytes
-	if plan.MinimumDeviceFreeBytes == 0 || len(reserves) != len(plan.Targets) {
-		return errors.New("accepted fit requires a complete physical role budget and reviewed per-device headroom")
+	provisioning := report.ReferenceProvisioning
+	if plan.MinimumDeviceFreeBytes == 0 ||
+		provisioning.MinimumDeviceFreeBytes != nil && plan.MinimumDeviceFreeBytes < *provisioning.MinimumDeviceFreeBytes {
+		return errors.New("reviewed per-device headroom is below the accepted customer floor")
+	}
+	if plan.PhysicalAllocation == nil || provisioning.PhysicalAllocation == nil {
+		return errors.New("accepted fit requires the measured physical device layout in the capture plan")
+	}
+	reviewed, err := validateCaptureAllocations(plan.Targets, captureDirectReserves(plan.Targets), plan.PhysicalAllocation)
+	if err != nil {
+		return err
+	}
+	fitted, err := validateCaptureAllocations(plan.Targets, provisioning.RoleReserveBytes, provisioning.PhysicalAllocation)
+	if err != nil {
+		return fmt.Errorf("accepted fit physical role budget: %w", err)
+	}
+	if !bytes.Equal(renderJSON(reviewed.DeviceGroups), renderJSON(fitted.DeviceGroups)) ||
+		len(reviewed.Groups) != len(fitted.Groups) {
+		return errors.New("capture layout or shared allocation groups differ from the accepted fit")
+	}
+	fittedBytes := map[string]*uint64{
+		"postgresql_data": report.Storage.CatalogBytes, "postgresql_wal": report.Storage.WALBytes,
+		"archive": report.Storage.ArchiveBytes,
+	}
+	for i, required := range fitted.Groups {
+		group := reviewed.Groups[i]
+		if !slices.Equal(group.Roles, required.Roles) || group.ReserveBytes < required.ReserveBytes {
+			return fmt.Errorf("reviewed shared reserve for %s differs from the accepted fit", strings.Join(required.Roles, ", "))
+		}
+		var known uint64
+		for _, role := range group.Roles {
+			if size := fittedBytes[role]; size != nil {
+				if *size > math.MaxUint64-known {
+					return errors.New("fitted storage estimates overflow the shared reserve")
+				}
+				known += *size
+			}
+			delete(fittedBytes, role)
+		}
+		if group.ReserveBytes < known {
+			return fmt.Errorf("reviewed shared reserve for %s is below its known storage estimates", strings.Join(group.Roles, ", "))
+		}
 	}
 	for _, target := range plan.Targets {
-		if size, fittedRole := required[target.Role]; fittedRole {
-			if size == nil || target.RequiredBytes < *size {
-				return fmt.Errorf("reviewed %s allocation is below the accepted fit", target.Role)
-			}
-			delete(required, target.Role)
+		minimum := provisioning.RoleReserveBytes[target.Role]
+		if size := fittedBytes[target.Role]; size != nil {
+			minimum = max(minimum, *size)
 		}
-		reserved := reserves[target.Role]
-		if reserved == 0 || target.RequiredBytes < reserved {
+		if target.RequiredBytes < minimum {
 			return fmt.Errorf("reviewed %s allocation does not cover its accepted physical reserve", target.Role)
 		}
 	}
-	if len(required) != 0 {
-		return errors.New("capture plan is missing fitted storage roles")
-	}
-
 	return nil
 }
 
@@ -357,9 +391,8 @@ func (p *Profile) verifyActivationHost(ctx context.Context, report sizing.Report
 		eligibility.Support.Level != preview.LevelCustomerQualified {
 		return errors.New("activation requires a verified host with customer-qualified support")
 	}
-	if p.ReferenceProfile == "" || p.ReferenceProfile != report.Calibration.ReferenceProfile ||
-		report.Storage.CatalogBytes == nil || report.Storage.WALBytes == nil || report.Storage.ArchiveBytes == nil {
-		return errors.New("activation requires the reviewed profile and complete fitted storage amounts")
+	if p.ReferenceProfile == "" || p.ReferenceProfile != report.Calibration.ReferenceProfile {
+		return errors.New("activation requires the accepted fit for this reference profile")
 	}
 	// The runtime does not exist yet. The Compose adapter rechecks the
 	// reviewed inactive placement and fitted byte requirements before

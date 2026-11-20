@@ -219,6 +219,15 @@ Activation requires a supported fit recomputed from the installation's
 observations and a reviewed capture plan and placement receipt. Prepare the
 observer first. Use the reviewed files and confirm the installation name.
 
+The capture plan carries independently priced paths in `-required-bytes`.
+Use `-physical-allocation` to supply the fit's complete `device_groups`
+partition and any shared reserves. A shared reserve names its paths in
+`roles` and carries one `reserve_bytes` amount. Leave those roles out of
+the per-path amounts. The verifier charges each reserve once, checks the
+reviewed device grouping against live placement, and compares available
+space after reservations to the reviewed per-device floor. If the accepted
+calibration declares a customer free-space floor, the plan must meet it.
+
 ```sh
 drostctl install activate -profile customer-profile.json -plan observing.json \
   -sizing-review review.json -report report.json -capture-plan capture.json \

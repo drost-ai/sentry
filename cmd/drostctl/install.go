@@ -45,7 +45,8 @@ commands:
                   activate capture after a supported fit and reviewed placement
   capture-rollback -confirm NAME: restore observing with the retained capture review
   capture-plan    review inactive capture targets from -plan observing.json
-                  -required-bytes roles.json -containerd-root DIR -minimum-device-free BYTES
+                  -required-bytes roles.json [-physical-allocation allocation.json]
+                  -containerd-root DIR -minimum-device-free BYTES
   capture-preflight -plan observing.json -capture-plan capture.json [-recheck placement.json]
                   inspect real inactive placement and space without starting capture
   storage         inventory backing filesystems for sizing (JSON)
@@ -95,6 +96,7 @@ func installCmd(args []string, stdout, stderr io.Writer) error {
 
 	capturePath := flags.String("capture-plan", "", "reviewed inactive capture plan")
 	recheckPath := flags.String("recheck", "", "prior capture placement receipt to recheck")
+	physicalAllocation := flags.String("physical-allocation", "", "capture-plan: reviewed device groups and shared reserves")
 	minimumFree := flags.Uint64("minimum-device-free", 0, "reviewed minimum free bytes remaining per device")
 	setRev := flags.Uint64("set-revision", 0, "recover restore-policy-set: revision")
 	if err := flags.Parse(args[1:]); err != nil {
@@ -266,6 +268,13 @@ func installCmd(args []string, stdout, stderr io.Writer) error {
 				MinimumDeviceFreeBytes: *minimumFree}
 			if err := json.Unmarshal(data, &opts.RequiredBytes); err != nil {
 				return fmt.Errorf("capture planning amounts: %w", err)
+			}
+			if *physicalAllocation != "" {
+				allocation, err := localctl.ReadCapturePhysicalAllocation(*physicalAllocation)
+				if err != nil {
+					return err
+				}
+				opts.PhysicalAllocation = &allocation
 			}
 			result, err = localctl.BuildCapturePlan(p, observing, opts)
 			if err != nil {

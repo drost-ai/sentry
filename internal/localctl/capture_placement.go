@@ -316,10 +316,12 @@ func measureCapturePlacement(ctx context.Context, project string, plan CapturePl
 		row.AvailableBytes = min(row.AvailableBytes, fs.AvailableBytes)
 		row.TotalBytes = min(row.TotalBytes, fs.TotalBytes)
 		row.Roles = append(row.Roles, target.Role)
-		if target.RequiredBytes > math.MaxUint64-row.RequiredBytes {
-			return nil, errors.New("capture placement bytes overflow on a shared device")
+		if err := addCaptureReserve(row, target.RequiredBytes); err != nil {
+			return nil, err
 		}
-		row.RequiredBytes += target.RequiredBytes
+	}
+	if err := applyCaptureSharedReserves(plan, bound.Targets, devices); err != nil {
+		return nil, err
 	}
 	var blobs, staging captureMeasuredTarget
 	for _, target := range bound.Targets {

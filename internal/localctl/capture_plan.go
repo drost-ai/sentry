@@ -13,6 +13,7 @@ import (
 
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/pgprofile"
+	"github.com/drost-ai/sentry/internal/platform/sizing"
 	"github.com/drost-ai/sentry/internal/refprofile"
 )
 
@@ -22,26 +23,28 @@ type CapturePlanningOptions struct {
 	ContainerdRoot         string
 	BackupDir              string
 	RequiredBytes          map[string]uint64
+	PhysicalAllocation     *sizing.PhysicalAllocation
 	MinimumDeviceFreeBytes uint64
 }
 
 type CapturePlan struct {
-	Format                 string              `json:"format"`
-	Installation           string              `json:"installation"`
-	ObservingPlanSHA256    string              `json:"observing_plan_sha256"`
-	ProfileSHA256          string              `json:"profile_sha256"`
-	ReleaseManifestSHA256  string              `json:"release_manifest_sha256"`
-	RuntimeSHA256          string              `json:"runtime_manifest_sha256"`
-	EdgeSHA256             string              `json:"edge_manifest_sha256"`
-	ConfigSHA256           map[string]string   `json:"active_config_sha256"`
-	Images                 []captureImage      `json:"images"`
-	Postgres               capturePostgresPlan `json:"postgres_startup"`
-	Targets                []captureTarget     `json:"targets"`
-	Slice                  string              `json:"slice"`
-	UID                    int                 `json:"installer_uid"`
-	GID                    int                 `json:"installer_gid"`
-	MinimumDeviceFreeBytes uint64              `json:"minimum_device_free_bytes"`
-	Digest                 string              `json:"digest"`
+	Format                 string                     `json:"format"`
+	Installation           string                     `json:"installation"`
+	ObservingPlanSHA256    string                     `json:"observing_plan_sha256"`
+	ProfileSHA256          string                     `json:"profile_sha256"`
+	ReleaseManifestSHA256  string                     `json:"release_manifest_sha256"`
+	RuntimeSHA256          string                     `json:"runtime_manifest_sha256"`
+	EdgeSHA256             string                     `json:"edge_manifest_sha256"`
+	ConfigSHA256           map[string]string          `json:"active_config_sha256"`
+	Images                 []captureImage             `json:"images"`
+	Postgres               capturePostgresPlan        `json:"postgres_startup"`
+	Targets                []captureTarget            `json:"targets"`
+	PhysicalAllocation     *sizing.PhysicalAllocation `json:"physical_allocation,omitempty"`
+	Slice                  string                     `json:"slice"`
+	UID                    int                        `json:"installer_uid"`
+	GID                    int                        `json:"installer_gid"`
+	MinimumDeviceFreeBytes uint64                     `json:"minimum_device_free_bytes"`
+	Digest                 string                     `json:"digest"`
 }
 
 type captureTarget struct {
@@ -154,15 +157,12 @@ func BuildCapturePlan(p *Profile, observing *Plan, opts CapturePlanningOptions) 
 	if p.Archive.PreservationKeys != nil {
 		targets = append(targets, captureTarget{Role: "preservation_staging", Service: "platform", Path: filepath.Join(l.PlatformState, "preservation-staging"), ContainerPath: "/state/platform-state/preservation-staging", Writable: true})
 	}
-	for i := range targets {
-		n, found := opts.RequiredBytes[targets[i].Role]
-		if !found || n == 0 {
-			return nil, fmt.Errorf("review a positive planning amount for %s", targets[i].Role)
-		}
-		targets[i].RequiredBytes = n
+	allocation, err := validateCaptureAllocations(targets, opts.RequiredBytes, opts.PhysicalAllocation)
+	if err != nil {
+		return nil, err
 	}
-	if len(opts.RequiredBytes) != len(targets) {
-		return nil, errors.New("unknown capture placement requirement role")
+	for i := range targets {
+		targets[i].RequiredBytes = opts.RequiredBytes[targets[i].Role]
 	}
 	if err := validateRenderedCaptureTargets(p.composeProject(), runtime, edge, targets); err != nil {
 		return nil, err
@@ -186,8 +186,9 @@ func BuildCapturePlan(p *Profile, observing *Plan, opts CapturePlanningOptions) 
 			{"edge", release.Edge.Image.Reference, release.Edge.Image.ConfigDigest, release.Edge.Image.ManifestDigest, release.Edge.Image.DiffIDs},
 			{"postgres", pg.LocalReference(pgPlatform), pgPlatform.ConfigDigest, pgPlatform.ManifestDigest, nil},
 		},
-		Postgres: postgresPlan,
-		Targets:  targets, Slice: p.Customer.cgroupParent(), UID: os.Getuid(), GID: os.Getgid(),
+		Postgres:           postgresPlan,
+		PhysicalAllocation: allocation,
+		Targets:            targets, Slice: p.Customer.cgroupParent(), UID: os.Getuid(), GID: os.Getgid(),
 		MinimumDeviceFreeBytes: opts.MinimumDeviceFreeBytes,
 	}
 	plan.Digest = plan.digest()
@@ -302,9 +303,9 @@ func ReadCapturePlan(path string) (CapturePlan, error) {
 }
 
 func validateCapturePlan(p *Profile, observing *Plan, reviewed CapturePlan) (*CapturePlan, error) {
-	opts := CapturePlanningOptions{RequiredBytes: map[string]uint64{}, MinimumDeviceFreeBytes: reviewed.MinimumDeviceFreeBytes}
+	opts := CapturePlanningOptions{RequiredBytes: captureDirectReserves(reviewed.Targets),
+		MinimumDeviceFreeBytes: reviewed.MinimumDeviceFreeBytes, PhysicalAllocation: reviewed.PhysicalAllocation}
 	for _, target := range reviewed.Targets {
-		opts.RequiredBytes[target.Role] = target.RequiredBytes
 		switch target.Role {
 		case "containerd":
 			opts.ContainerdRoot = target.Path

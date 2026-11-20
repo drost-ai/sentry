@@ -160,6 +160,12 @@ func TestCaptureFitRequiresEveryPhysicalRoleAndPerDeviceHeadroom(t *testing.T) {
 	for _, role := range plan.Targets {
 		report.ReferenceProvisioning.RoleReserveBytes[role.Role] = 9
 	}
+	var sameDevice []string
+	for _, target := range plan.Targets {
+		sameDevice = append(sameDevice, target.Role)
+	}
+	plan.PhysicalAllocation = &sizing.PhysicalAllocation{DeviceGroups: [][]string{sameDevice}}
+	report.ReferenceProvisioning.PhysicalAllocation = plan.PhysicalAllocation
 	if err := verifyFittedCaptureBytes(*plan, report); err != nil {
 		t.Fatalf("complete fitted disk plan refused: %v", err)
 	}
@@ -175,8 +181,13 @@ func TestCaptureFitRequiresEveryPhysicalRoleAndPerDeviceHeadroom(t *testing.T) {
 		t.Fatal("an absent fitted spool role passed")
 	}
 	report.ReferenceProvisioning.RoleReserveBytes["spool"] = 9
-	plan.MinimumDeviceFreeBytes = 0
+	plan.MinimumDeviceFreeBytes = 1
+	report.ReferenceProvisioning.MinimumDeviceFreeBytes = &fitted
 	if err := verifyFittedCaptureBytes(*plan, report); err == nil {
-		t.Fatal("missing per-device headroom passed")
+		t.Fatal("one-byte headroom passed a calibrated customer floor")
+	}
+	plan.MinimumDeviceFreeBytes = fitted
+	if err := verifyFittedCaptureBytes(*plan, report); err != nil {
+		t.Fatalf("headroom at the calibrated customer floor refused: %v", err)
 	}
 }
