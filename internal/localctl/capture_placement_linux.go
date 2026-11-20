@@ -158,3 +158,18 @@ func captureCPUCount(value string) uint64 {
 	}
 	return count
 }
+
+func verifyCaptureProcessSlice(pid int, slice string) error {
+	if pid <= 1 || !filepath.IsAbs(slice) || slice != filepath.Clean(slice) || slice == "/" {
+		return errors.New("staged process placement has no exact slice or PID")
+	}
+	raw, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "cgroup"))
+	if err != nil {
+		return err
+	}
+	group, ok := strings.CutPrefix(strings.TrimSpace(string(raw)), "0::")
+	if !ok || group != filepath.Clean(group) || !strings.HasPrefix(group, slice+"/") {
+		return errors.New("staged process is outside the reviewed effective cgroup")
+	}
+	return nil
+}

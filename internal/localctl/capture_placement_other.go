@@ -14,3 +14,7 @@ func inspectInactiveCapturePath(string, bool) (captureMeasuredTarget, StorageFil
 func inspectCaptureSlice(context.Context, string) (captureSlice, error) {
 	return captureSlice{}, errors.New("effective capture slice verification requires native Linux")
 }
+
+func verifyCaptureProcessSlice(int, string) error {
+	return errors.New("staged process placement requires native Linux")
+}

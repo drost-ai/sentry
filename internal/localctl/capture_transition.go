@@ -1,6 +1,7 @@
 package localctl
 
 import (
+	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -96,4 +97,208 @@ func (p *Profile) refuseUnresolvedCaptureCheckpoint() error {
 		return errors.New("capture checkpoint requires independent recovery; this release has no capture transition executor")
 	}
 	return nil
+}
+
+// The caller holds the installation operation lock for the entire transition.
+func saveCaptureTransition(l Layout, c captureTransition) error {
+	if err := c.validate(c.Installation); err != nil {
+		return err
+	}
+	return writeFile(l.captureCheckpoint(), renderJSON(c), 0600, true)
+}
+
+type captureObservedState struct {
+	PlacementSHA256         string
+	ObservingPlanSHA256     string
+	ObservingRoute          bool
+	StagedReady             bool
+	StagedPostgresID        string
+	CaptureRoute            bool
+	CaptureReceiptVerified  bool
+	AgentAuthority          bool
+	CaptureEvidenceRetained bool
+}
+
+type captureRecoveryDecision string
+
+const (
+	captureInspectAgain    captureRecoveryDecision = "inspect_again"
+	captureStage           captureRecoveryDecision = "stage_without_capture_or_authority"
+	captureMarkStaged      captureRecoveryDecision = "record_staged"
+	captureRecordSwitch    captureRecoveryDecision = "record_switch_intent"
+	captureSwitch          captureRecoveryDecision = "switch_routing_without_authority"
+	captureMarkVerified    captureRecoveryDecision = "record_capture_confirmed"
+	captureAwaitAuthority  captureRecoveryDecision = "require_separate_authority_review"
+	captureRecordRollback  captureRecoveryDecision = "record_rollback_intent"
+	captureRestoreObserver captureRecoveryDecision = "restore_reviewed_observer_and_preserve_capture_state"
+	captureCheckEvidence   captureRecoveryDecision = "verify_queued_and_committed_evidence_retained"
+	captureMarkRollback    captureRecoveryDecision = "record_verified_rollback"
+	captureDone            captureRecoveryDecision = "observing_rollback_complete"
+)
+
+// recoveryDecision verifies each observed effect before permitting the next one.
+func (c captureTransition) recoveryDecision(s captureObservedState) captureRecoveryDecision {
+	observerReady := s.ObservingRoute && s.ObservingPlanSHA256 == c.Binding.ObservingPlanSHA256
+	placementMatches := s.PlacementSHA256 == c.BindingSHA256 &&
+		(c.StagedPostgresID == "" || s.StagedPostgresID == c.StagedPostgresID)
+	if c.Phase == captureRollback {
+		if !observerReady || s.CaptureRoute || s.AgentAuthority {
+			return captureRestoreObserver
+		}
+		if !s.CaptureEvidenceRetained {
+			return captureCheckEvidence
+		}
+		return captureMarkRollback
+	}
+	if c.Phase == captureRolledBack {
+		if observerReady && !s.CaptureRoute && !s.AgentAuthority && s.CaptureEvidenceRetained {
+			return captureDone
+		}
+		return captureInspectAgain
+	}
+	if !placementMatches || s.AgentAuthority {
+		return captureRecordRollback
+	}
+	if c.Phase == captureStageIntent || c.Phase == captureStaged {
+		if s.CaptureRoute || !observerReady {
+			return captureRecordRollback
+		}
+		if !s.StagedReady {
+			if c.Phase == captureStaged {
+				return captureRecordRollback
+			}
+			return captureStage
+		}
+		if c.Phase == captureStageIntent {
+			return captureMarkStaged
+		}
+		return captureRecordSwitch
+	}
+	if c.Phase == captureSwitchIntent {
+		if s.StagedReady && s.CaptureRoute && !s.ObservingRoute && s.CaptureReceiptVerified {
+			return captureMarkVerified
+		}
+		if s.StagedReady && !s.CaptureRoute && observerReady {
+			return captureSwitch
+		}
+		return captureRecordRollback
+	}
+	if c.Phase == captureConfirmed && s.StagedReady && s.CaptureRoute && !s.ObservingRoute && s.CaptureReceiptVerified {
+		return captureAwaitAuthority
+	}
+	return captureRecordRollback
+}
+
+// captureTransitionEffects observes the installation afresh after every
+// effect. Its implementation owns the concrete service and route changes
+// and verifies any evidence of a completed switch or rollback independently.
+type captureTransitionEffects interface {
+	observe(context.Context, captureTransition) (captureObservedState, error)
+	stage(context.Context, captureTransition) error
+	switchRoute(context.Context, captureTransition) error
+	restoreObserver(context.Context, captureTransition) error
+	verifyPreservedEvidence(context.Context, captureTransition) error
+}
+
+// executeCaptureTransition starts only after the caller has verified the
+// fit, the owner review, and the current placement and acquired the operation
+// lock. Reopening the same reviewed transaction never trusts the last phase
+// as proof that a service change took effect.
+func executeCaptureTransition(ctx context.Context, l Layout, reviewed captureTransition, rollback bool, effects captureTransitionEffects) error {
+	if reviewed.Phase != captureStageIntent {
+		return errors.New("capture review must bind a new stage intent")
+	}
+	if err := reviewed.validate(reviewed.Installation); err != nil {
+		return err
+	}
+	current, err := loadCaptureTransition(l, reviewed.Installation)
+	if err != nil {
+		return err
+	}
+	if current == nil {
+		if rollback {
+			return errors.New("there is no capture transition to roll back")
+		}
+		state, err := effects.observe(ctx, reviewed)
+		if err != nil {
+			return err
+		}
+		if !state.ObservingRoute || state.ObservingPlanSHA256 != reviewed.Binding.ObservingPlanSHA256 ||
+			state.PlacementSHA256 != reviewed.BindingSHA256 || state.AgentAuthority || state.CaptureRoute || state.StagedReady {
+			return errors.New("initial capture transition requires the reviewed observing route and no staged or active capture")
+		}
+		if err := saveCaptureTransition(l, reviewed); err != nil {
+			return err
+		}
+		current = &reviewed
+	} else if current.BindingSHA256 != reviewed.BindingSHA256 || current.ReportSHA256 != reviewed.ReportSHA256 ||
+		current.ReviewSHA256 != reviewed.ReviewSHA256 {
+		return errors.New("the durable capture transition belongs to a different reviewed fit or placement")
+	}
+
+	savePhase := func(phase capturePhase, postgresID string) error {
+		next := *current
+		next.Phase = phase
+		if postgresID != "" {
+			next.StagedPostgresID = postgresID
+		}
+		if err := saveCaptureTransition(l, next); err != nil {
+			return err
+		}
+		current = &next
+		return nil
+	}
+	if rollback && current.Phase != captureRollback && current.Phase != captureRolledBack {
+		if err := savePhase(captureRollback, ""); err != nil {
+			return err
+		}
+	}
+
+	attempted := make(map[captureRecoveryDecision]bool)
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		state, err := effects.observe(ctx, *current)
+		if err != nil {
+			return fmt.Errorf("observe capture transition at %s: %w", current.Phase, err)
+		}
+		action := current.recoveryDecision(state)
+		if attempted[action] {
+			return fmt.Errorf("capture transition effect %s did not verify after execution", action)
+		}
+		attempted[action] = true
+		switch action {
+		case captureStage:
+			err = effects.stage(ctx, *current)
+		case captureMarkStaged:
+			err = savePhase(captureStaged, state.StagedPostgresID)
+		case captureRecordSwitch:
+			err = savePhase(captureSwitchIntent, "")
+		case captureSwitch:
+			err = effects.switchRoute(ctx, *current)
+		case captureMarkVerified:
+			err = savePhase(captureConfirmed, "")
+		case captureRecordRollback:
+			err = savePhase(captureRollback, "")
+		case captureRestoreObserver:
+			err = effects.restoreObserver(ctx, *current)
+		case captureCheckEvidence:
+			err = effects.verifyPreservedEvidence(ctx, *current)
+		case captureMarkRollback:
+			err = savePhase(captureRolledBack, "")
+		case captureAwaitAuthority:
+			return nil
+		case captureDone:
+			if rollback {
+				return nil
+			}
+			return errors.New("capture activation rolled back to the reviewed observing route")
+		default:
+			return errors.New("capture transition could not verify the live route and preserved evidence")
+		}
+		if err != nil {
+			return fmt.Errorf("capture transition at %s: %w", current.Phase, err)
+		}
+	}
 }

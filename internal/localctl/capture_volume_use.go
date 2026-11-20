@@ -87,7 +87,7 @@ func checkCaptureVolumeUsers(ctx context.Context, probe captureProbe, project st
 			continue
 		}
 		if row.ID != probe.stagedPostgresID ||
-			!verifiedStagedPostgres(ctx, probe.docker, project, plan, image, volumes, row) {
+			!verifiedStagedPostgres(ctx, probe, project, plan, image, volumes, row) {
 			return "", errors.New("a live container uses a reviewed PostgreSQL volume without a verified staged identity")
 		}
 		verified = row.ID
@@ -107,7 +107,7 @@ func capturePathsOverlap(path, other string) bool {
 		strings.HasPrefix(other, strings.TrimSuffix(path, "/")+"/")
 }
 
-func verifiedStagedPostgres(ctx context.Context, docker storageCommand, project string, plan CapturePlan, image capturePostgresImage,
+func verifiedStagedPostgres(ctx context.Context, probe captureProbe, project string, plan CapturePlan, image capturePostgresImage,
 	volumes map[string]captureVolume, row captureVolumeUser) bool {
 	labels := row.Config.Labels
 	if !row.State.Running || row.State.Paused || row.State.Restarting || row.State.Status != "running" ||
@@ -145,8 +145,11 @@ func verifiedStagedPostgres(ctx context.Context, docker storageCommand, project 
 		}
 		delete(mounts, actual.Destination)
 	}
-	id, err := probeStagedPostgresIdentity(ctx, docker, row.ID, image.identity)
-	return err == nil && id == image.identity
+	if probe.processInSlice == nil || probe.processInSlice(row.State.Pid, probe.stagedSlicePath) != nil {
+		return false
+	}
+	id, err := probeStagedPostgresIdentity(ctx, probe.docker, row.ID, image.identity)
+	return err == nil && id == image.identity && probeStagedPostgresPaths(ctx, probe.docker, row.ID) == nil
 }
 
 func matchesCapturePostgresEnv(image []string, planned map[string]string, actual []string) bool {

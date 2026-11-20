@@ -198,6 +198,9 @@ func Prepare(p *Profile, reviewed *Plan, out io.Writer) error {
 		return err
 	}
 	defer unlock()
+	if err := p.refuseUnresolvedCaptureCheckpoint(); err != nil {
+		return err
+	}
 	return prepareCustomer(p, reviewed, out)
 }
 func prepareCustomer(p *Profile, reviewed *Plan, out io.Writer) error {
@@ -826,6 +829,14 @@ type CutoverOptions struct {
 // failure the application's files and exposure are restored and the client
 // listener closed; evidence and data are kept.
 func Cutover(p *Profile, reviewed *Plan, o CutoverOptions, out io.Writer) error {
+	unlock, err := lockProfileOperation(p)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := p.refuseUnresolvedCaptureCheckpoint(); err != nil {
+		return err
+	}
 	cp, err := LoadCheckpoints(p)
 	if err != nil {
 		return err
@@ -987,6 +998,9 @@ func RevertCutover(p *Profile, out io.Writer) error {
 		return err
 	}
 	defer unlock()
+	if err := p.refuseUnresolvedCaptureCheckpoint(); err != nil {
+		return err
+	}
 	return revertCutoverProfile(p, out)
 }
 func revertCutoverProfile(p *Profile, out io.Writer) error {

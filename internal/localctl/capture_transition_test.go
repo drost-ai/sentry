@@ -2,103 +2,12 @@ package localctl
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
-
-// The current release has no writer/executor for starting a capture
-// transaction. This durable write is used by local recovery controls.
-// A caller must own the existing installation operation lock.
-func saveCaptureTransition(l Layout, c captureTransition) error {
-	if err := c.validate(c.Installation); err != nil {
-		return err
-	}
-	return writeFile(l.captureCheckpoint(), renderJSON(c), 0600, true)
-}
-
-type captureObservedState struct {
-	PlacementSHA256         string
-	ObservingPlanSHA256     string
-	ObservingRoute          bool
-	StagedReady             bool
-	CaptureRoute            bool
-	CaptureReceiptVerified  bool
-	AgentAuthority          bool
-	CaptureEvidenceRetained bool
-}
-
-type captureRecoveryDecision string
-
-const (
-	captureInspectAgain    captureRecoveryDecision = "inspect_again"
-	captureStage           captureRecoveryDecision = "stage_without_capture_or_authority"
-	captureMarkStaged      captureRecoveryDecision = "record_staged"
-	captureRecordSwitch    captureRecoveryDecision = "record_switch_intent"
-	captureSwitch          captureRecoveryDecision = "switch_routing_without_authority"
-	captureMarkVerified    captureRecoveryDecision = "record_capture_confirmed"
-	captureAwaitAuthority  captureRecoveryDecision = "require_separate_authority_review"
-	captureRecordRollback  captureRecoveryDecision = "record_rollback_intent"
-	captureRestoreObserver captureRecoveryDecision = "restore_reviewed_observer_and_preserve_capture_state"
-	captureCheckEvidence   captureRecoveryDecision = "verify_queued_and_committed_evidence_retained"
-	captureMarkRollback    captureRecoveryDecision = "record_verified_rollback"
-	captureDone            captureRecoveryDecision = "observing_rollback_complete"
-)
-
-// recoveryDecision models the next action based on observed effects. It
-// never executes it. Unknown capture state cannot confirm capture, and
-// the observer is restored before a rollback can be confirmed.
-func (c captureTransition) recoveryDecision(s captureObservedState) captureRecoveryDecision {
-	observerReady := s.ObservingRoute && s.ObservingPlanSHA256 == c.Binding.ObservingPlanSHA256
-	placementMatches := s.PlacementSHA256 == c.BindingSHA256
-	if c.Phase == captureRollback {
-		if !observerReady || s.CaptureRoute || s.AgentAuthority {
-			return captureRestoreObserver
-		}
-		if !s.CaptureEvidenceRetained {
-			return captureCheckEvidence
-		}
-		return captureMarkRollback
-	}
-	if c.Phase == captureRolledBack {
-		if observerReady && !s.CaptureRoute && !s.AgentAuthority && s.CaptureEvidenceRetained {
-			return captureDone
-		}
-		return captureInspectAgain
-	}
-	if !placementMatches || s.AgentAuthority {
-		return captureRecordRollback
-	}
-	if c.Phase == captureStageIntent || c.Phase == captureStaged {
-		if s.CaptureRoute || !observerReady {
-			return captureRecordRollback
-		}
-		if !s.StagedReady {
-			if c.Phase == captureStaged {
-				return captureRecordRollback
-			}
-			return captureStage
-		}
-		if c.Phase == captureStageIntent {
-			return captureMarkStaged
-		}
-		return captureRecordSwitch
-	}
-	if c.Phase == captureSwitchIntent {
-		if s.StagedReady && s.CaptureRoute && !s.ObservingRoute && s.CaptureReceiptVerified {
-			return captureMarkVerified
-		}
-		if s.StagedReady && !s.CaptureRoute && observerReady {
-			return captureSwitch
-		}
-		return captureRecordRollback
-	}
-	if c.Phase == captureConfirmed && s.StagedReady && s.CaptureRoute && !s.ObservingRoute && s.CaptureReceiptVerified {
-		return captureAwaitAuthority
-	}
-	return captureRecordRollback
-}
 
 func TestCaptureCheckpointDistinguishesCrashBoundariesAndKeepsEvidence(t *testing.T) {
 	p, _, _ := preparedCaptureFixture(t)
@@ -181,6 +90,15 @@ func TestCaptureCheckpointDistinguishesCrashBoundariesAndKeepsEvidence(t *testin
 	if err := AuthorizeActivation(t.Context(), p, nil, "", ObservationReportInputs{}, p.Installation); err == nil ||
 		!strings.Contains(err.Error(), "no capture transition executor") {
 		t.Fatalf("an unfinished checkpoint was not refused by the installed command: %v", err)
+	}
+	for name, op := range map[string]func() error{
+		"prepare": func() error { return Prepare(p, nil, io.Discard) },
+		"cutover": func() error { return Cutover(p, nil, CutoverOptions{}, io.Discard) },
+		"revert":  func() error { return RevertCutover(p, io.Discard) },
+	} {
+		if err := op(); err == nil || !strings.Contains(err.Error(), "capture checkpoint requires") {
+			t.Fatalf("%s did not hold the unresolved capture transaction: %v", name, err)
+		}
 	}
 	record.Binding.DockerDaemon = "edited"
 	if err := os.WriteFile(layout.captureCheckpoint(), renderJSON(record), 0600); err != nil {

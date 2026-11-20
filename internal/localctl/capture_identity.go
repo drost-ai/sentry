@@ -122,3 +122,25 @@ func probeStagedPostgresIdentity(ctx context.Context, docker storageCommand, con
 	}
 	return parseCaptureIdentity(uid, gid)
 }
+
+// probeStagedPostgresPaths asks the live postmaster for its data directory
+// over its reviewed private socket. The password is read inside the
+// container and neither the argument list nor the probe output contains it.
+func probeStagedPostgresPaths(ctx context.Context, docker storageCommand, containerID string) error {
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	const script = `set -eu
+export PGPASSWORD="$(cat /run/sentry-postgres/owner.pw)"
+data="$(psql -Xw -h /var/run/postgresql -U sentry_owner -d sentry -qAt -v ON_ERROR_STOP=1 -c 'SHOW data_directory')"
+test "$data" = /var/lib/postgresql/data
+wal="$data/pg_wal"
+test -d "$wal" && test ! -L "$wal"
+test "$(readlink -f "$wal")" = "$wal"
+test "$(stat -c %d "$wal")" = "$(stat -c %d "$data")"
+printf '%s\n%s\n' "$data" "$wal"`
+	raw, err := docker(ctx, "exec", containerID, "/usr/bin/timeout", "12s", "/bin/sh", "-ec", script)
+	if err != nil || string(raw) != "/var/lib/postgresql/data\n/var/lib/postgresql/data/pg_wal\n" {
+		return errors.New("live PostgreSQL data and WAL paths differ from the reviewed layout")
+	}
+	return nil
+}

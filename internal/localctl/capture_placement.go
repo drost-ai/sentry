@@ -83,11 +83,14 @@ type captureProbe struct {
 	slice                func(context.Context, string) (captureSlice, error)
 	path                 capturePathProbe
 	stagedPostgresID     string
+	stagedSlicePath      string
+	processInSlice       func(int, string) error
 	verifyStagedObserver func(context.Context, string) error
 }
 
 func defaultCaptureProbe() captureProbe {
 	return captureProbe{docker: localStorageDocker, path: inspectInactiveCapturePath, slice: inspectCaptureSlice,
+		processInSlice: verifyCaptureProcessSlice,
 		host: func(ctx context.Context, engineInfo []byte) (*discovery.Eligibility, error) {
 			return discovery.HostEligibilityWithRunner(ctx, func(ctx context.Context, args ...string) ([]byte, error) {
 				if len(args) > 0 && args[0] == "info" {
@@ -220,6 +223,7 @@ func measureCapturePlacement(ctx context.Context, project string, plan CapturePl
 	if err != nil {
 		return nil, err
 	}
+	probe.stagedSlicePath = slice.Path
 	bound := capturePlacementBinding{PlanSHA256: plan.Digest, ObservingPlanSHA256: plan.ObservingPlanSHA256,
 		ReleaseSHA256: plan.ReleaseManifestSHA256, DockerDaemon: info.ID, HostTuple: proof.Binding.HostTuple,
 		DockerRoot: info.DockerRootDir, StorageDriver: info.Driver, ImageStore: info.imageStore, Slice: slice}

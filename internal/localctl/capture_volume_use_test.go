@@ -23,7 +23,7 @@ func TestOnlyCheckpointedVerifiedStagedPostgresMayUseDataVolume(t *testing.T) {
 	volumes := map[string]captureVolume{volumeName: {Name: volumeName, Mountpoint: source}}
 
 	for _, scenario := range []string{"verified staged", "no checkpoint ID", "label-only lookalike", "wrong image",
-		"wrong mounted access", "wrong slice", "wrong effective identity", "same volume via bind", "paused", "extra environment", "user namespace override", "PID namespace override"} {
+		"wrong mounted access", "wrong slice", "wrong live cgroup", "wrong live WAL", "wrong effective identity", "same volume via bind", "paused", "extra environment", "user namespace override", "PID namespace override"} {
 		t.Run(scenario, func(t *testing.T) {
 			row := map[string]any{
 				"Id": id, "Image": image.id,
@@ -66,21 +66,33 @@ func TestOnlyCheckpointedVerifiedStagedPostgresMayUseDataVolume(t *testing.T) {
 				row["Config"].(map[string]any)["Env"] = []string{"POSTGRES_DB=sentry",
 					"PGDATA=/var/lib/postgresql/data", "POSTGRES_HOST_AUTH_METHOD=trust"}
 			}
-			probe := captureProbe{stagedPostgresID: expect, docker: func(_ context.Context, args ...string) ([]byte, error) {
-				switch args[0] {
-				case "ps":
-					return []byte(actualID + "\n"), nil
-				case "inspect":
-					return json.Marshal([]map[string]any{row})
-				case "exec":
-					if args[3] != expect || args[len(args)-1] != "/proc/1/status" {
-						return nil, fmt.Errorf("unexpected staged identity probe: %v", args)
+			probe := captureProbe{stagedPostgresID: expect, stagedSlicePath: "/drost.slice/drost-stage.slice",
+				processInSlice: func(pid int, slice string) error {
+					if pid != 1234 || slice != "/drost.slice/drost-stage.slice" || scenario == "wrong live cgroup" {
+						return fmt.Errorf("postgres is outside the reviewed live slice")
 					}
-					return []byte(fmt.Sprintf("Uid: 0 %d 0 0\nGid: 0 %d 0 0\n", liveIdentity.UID, liveIdentity.GID)), nil
-				default:
-					return nil, fmt.Errorf("unexpected Docker action: %v", args)
-				}
-			}}
+					return nil
+				}, docker: func(_ context.Context, args ...string) ([]byte, error) {
+					switch args[0] {
+					case "ps":
+						return []byte(actualID + "\n"), nil
+					case "inspect":
+						return json.Marshal([]map[string]any{row})
+					case "exec":
+						if args[1] == expect && args[2] == "/usr/bin/timeout" {
+							if scenario == "wrong live WAL" {
+								return []byte("/var/lib/postgresql/data\n/var/lib/postgresql/external-wal\n"), nil
+							}
+							return []byte("/var/lib/postgresql/data\n/var/lib/postgresql/data/pg_wal\n"), nil
+						}
+						if args[3] != expect || args[len(args)-1] != "/proc/1/status" {
+							return nil, fmt.Errorf("unexpected staged identity probe: %v", args)
+						}
+						return []byte(fmt.Sprintf("Uid: 0 %d 0 0\nGid: 0 %d 0 0\n", liveIdentity.UID, liveIdentity.GID)), nil
+					default:
+						return nil, fmt.Errorf("unexpected Docker action: %v", args)
+					}
+				}}
 			got, err := checkCaptureVolumeUsers(t.Context(), probe, project, plan, image, volumes)
 			if scenario == "verified staged" {
 				if err != nil || got != id {
