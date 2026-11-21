@@ -40,7 +40,8 @@ func (a *Agent) followCloudWatch(ctx context.Context) {
 	var reader *cloudwatch.Reader
 	var client *cloudwatch.Client
 	for ctx.Err() == nil {
-		if reader == nil {
+		// Checkpoint reloads must share the same provider request budget.
+		if client == nil {
 			creds, err := cloudwatch.NewProvider(cw.Credentials, cw.Region, &http.Client{Timeout: 30 * time.Second})
 			if err != nil {
 				a.setAuditSource(contract.SourceUnavailable, "cloudwatch credentials: "+err.Error())
@@ -48,6 +49,8 @@ func (a *Agent) followCloudWatch(ctx context.Context) {
 				continue
 			}
 			client = &cloudwatch.Client{Region: cw.Region, Endpoint: cw.Endpoint, Creds: creds, RequestsPerSecond: cw.rate(), HTTP: &http.Client{Timeout: 60 * time.Second}}
+		}
+		if reader == nil {
 			cursor, cursorErr := a.readSourceCursor(cursorName)
 			if cursorErr != nil {
 				a.setAuditSource(contract.SourceUnavailable, "cloudwatch checkpoint unavailable: "+cursorErr.Error())
