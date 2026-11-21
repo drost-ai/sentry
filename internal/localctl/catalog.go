@@ -43,6 +43,8 @@ type PostgreSQLProfile struct {
 	// example capacity-4c8g-v2. Empty keeps the server's own settings. An
 	// external database is sized by its operator.
 	ResourceProfile string `json:"resource_profile,omitempty"`
+	// BackupSourceScan opts the managed database into a versioned backup policy.
+	BackupSourceScan string `json:"backup_source_scan,omitempty"`
 }
 
 var pgName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
@@ -74,6 +76,9 @@ func (p *Profile) validateCatalog() []error {
 		return []error{errors.New("catalog.postgresql is required with backend postgresql")}
 	}
 	var errs []error
+	if pg.BackupSourceScan != "" && (!pg.Compose || pg.BackupSourceScan != pgprofile.MaterializedBackupV1) {
+		errs = append(errs, errors.New("catalog.postgresql.backup_source_scan must be materialized-flat-v1 on a compose-managed catalog"))
+	}
 	if !pgName.MatchString(pg.Schema) || !pgName.MatchString(pg.RuntimeRole) {
 		errs = append(errs, errors.New("catalog.postgresql.schema and runtime_role must match [a-z][a-z0-9_]{0,62}"))
 	}
@@ -139,6 +144,9 @@ func (p *Profile) platformCatalogConfig() map[string]any {
 	if pg.Compose {
 		// The project's private socket: a local connection.
 		c = map[string]any{"dsn_file": "../secrets/platform/pg-runtime.dsn", "schema": pg.Schema, "allow_insecure_local": true}
+	}
+	if pg.BackupSourceScan != "" {
+		c["backup_source_scan"] = pg.BackupSourceScan
 	}
 	return map[string]any{"backend": "postgresql", "postgresql": c}
 }

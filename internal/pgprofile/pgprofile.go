@@ -28,6 +28,13 @@ const (
 	CapacityV2 = "capacity-4c8g-v2"
 )
 
+// MaterializedBackupV1 is an optional backup-source policy for a
+// dedicated Compose PostgreSQL role. It does not change a resource profile.
+const (
+	MaterializedBackupV1         = "materialized-flat-v1"
+	MaterializedBackupMaxTempKiB = 3 << 20
+)
+
 // Names lists the profiles, in order of introduction.
 var Names = []string{Default, CapacityV1, CapacityV2}
 

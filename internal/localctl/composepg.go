@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -145,12 +146,31 @@ func (p *Profile) composePostgresServices(base composeService, mount func(host, 
 // mounted files and never pass through drostctl's arguments or output.
 const ensureRuntimeRole = `set -eu
 export PGPASSWORD="$(cat /run/sentry-postgres/owner.pw)"
-q() { psql -h /var/run/postgresql -U sentry_owner -d sentry -v ON_ERROR_STOP=1 "$@"; }
+q() { psql -X -h /var/run/postgresql -U sentry_owner -d sentry -v ON_ERROR_STOP=1 "$@"; }
 if [ -z "$(q -tAc "SELECT 1 FROM pg_roles WHERE rolname = '$1'")" ]; then
   q -v pw="$(cat /run/sentry-postgres/runtime.pw)" -v role="$1" <<'EOSQL'
 CREATE ROLE :"role" LOGIN PASSWORD :'pw';
 EOSQL
   echo "created role $1"
+fi
+
+if [ -n "${2:-}" ]; then
+  limit="$2"
+  current_limit() {
+    PGPASSWORD="$(cat /run/sentry-postgres/runtime.pw)" psql -X -h /var/run/postgresql -U "$1" -d sentry -v ON_ERROR_STOP=1 -Atc \
+      "SELECT CASE WHEN bytes < 0 THEN -1 ELSE bytes / 1024 END FROM pg_catalog.pg_size_bytes(current_setting('temp_file_limit')) AS limit_value(bytes)"
+  }
+  current="$(current_limit "$1")"
+  if [ "$current" -lt 0 ] || [ "$current" -gt "$limit" ]; then
+    q -v role="$1" -v cap="$limit" <<'EOSQL'
+ALTER ROLE :"role" IN DATABASE sentry SET temp_file_limit TO :'cap';
+EOSQL
+  fi
+  verified="$(current_limit "$1")"
+  if ! [ "$verified" -ge 0 ] || ! [ "$verified" -le "$limit" ]; then
+    echo "managed PostgreSQL runtime backup scratch limit could not be verified" >&2
+    exit 1
+  fi
 fi`
 
 // The pinned image first runs a temporary socket-only server while PID 1
@@ -178,24 +198,8 @@ func composePostgresPrepare(p *Profile, out io.Writer) (string, error) {
 	if !p.composePostgres() {
 		return composeFile(p), nil
 	}
-	if err := composeRun(p, out, "up", "-d", "--no-recreate", "postgres"); err != nil {
+	if err := prepareComposeDatabase(p, out); err != nil {
 		return "", err
-	}
-	deadline := time.Now().Add(2 * time.Minute)
-	for {
-		cmd := exec.Command("docker", "compose", "--project-name", p.composeProject(), "-f", composeFile(p), "--env-file", os.DevNull,
-			"exec", "-T", "postgres", "sh", "-c", composePostgresReady)
-		cmd.Env = composeEnviron(os.Environ())
-		if cmd.Run() == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			return "", errors.New("the compose PostgreSQL service did not become ready")
-		}
-		time.Sleep(500 * time.Millisecond)
-	}
-	if err := composeRun(p, out, "exec", "-T", "postgres", "sh", "-c", ensureRuntimeRole, "ensure-runtime-role", p.postgres().RuntimeRole); err != nil {
-		return "", fmt.Errorf("ensuring the runtime role: %w", err)
 	}
 	// The migration runs from the project's own image: build it first
 	// (a customer installation runs the verified release image instead).
@@ -215,4 +219,33 @@ func composePostgresPrepare(p *Profile, out io.Writer) (string, error) {
 		return p.pinComposeRuntimeInputs(pinned)
 	}
 	return pinned, nil
+}
+
+// prepareComposeDatabase brings up the existing or fresh owned database and
+// establishes its dedicated runtime login before the application uses it.
+func prepareComposeDatabase(p *Profile, out io.Writer) error {
+	if err := composeRun(p, out, "up", "-d", "--no-recreate", "postgres"); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(2 * time.Minute)
+	for {
+		cmd := exec.Command("docker", "compose", "--project-name", p.composeProject(), "-f", composeFile(p), "--env-file", os.DevNull,
+			"exec", "-T", "postgres", "sh", "-c", composePostgresReady)
+		cmd.Env = composeEnviron(os.Environ())
+		if cmd.Run() == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			return errors.New("the compose PostgreSQL service did not become ready")
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	roleArgs := []string{"exec", "-T", "postgres", "sh", "-c", ensureRuntimeRole, "ensure-runtime-role", p.postgres().RuntimeRole}
+	if p.postgres().BackupSourceScan == pgprofile.MaterializedBackupV1 {
+		roleArgs = append(roleArgs, strconv.Itoa(pgprofile.MaterializedBackupMaxTempKiB))
+	}
+	if err := composeRun(p, out, roleArgs...); err != nil {
+		return fmt.Errorf("ensuring the runtime role: %w", err)
+	}
+	return nil
 }

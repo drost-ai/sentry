@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/drost-ai/sentry/internal/catalog"
 	"github.com/drost-ai/sentry/internal/catalog/boltcat"
 	"github.com/drost-ai/sentry/internal/catalog/pgcat"
@@ -62,18 +64,34 @@ func (tx *observedBackupTx) SetCounter(bucket string, value uint64) error {
 }
 
 func TestBackupCopyTxPreservesOneSnapshotAndBoundsWrites(t *testing.T) {
-	for _, kind := range []string{"bbolt", "postgresql"} {
+	for _, kind := range []string{"bbolt", "postgresql", "postgresql-materialized"} {
 		t.Run(kind, func(t *testing.T) {
 			ctx := context.Background()
 			root := t.TempDir()
 			var src catalog.Backend
 			var err error
-			if kind == "postgresql" {
-				db := pgtest.Shared(t).NewDatabase(t)
+			materialized := kind == "postgresql-materialized"
+			postgres := kind != "bbolt"
+			rows := backupCopyBatchRows + 100
+			if postgres {
+				srv := pgtest.Shared(t)
+				db := srv.NewDatabase(t)
+				if materialized {
+					rows = 17 << 10
+					bootstrap, err := pgx.Connect(ctx, srv.SuperDSN(db.Name))
+					if err != nil {
+						t.Fatal(err)
+					}
+					_, err = bootstrap.Exec(ctx, "ALTER DATABASE "+pgx.Identifier{db.Name}.Sanitize()+" SET temp_file_limit='3GB'")
+					bootstrap.Close(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
 				_, err = pgcat.Migrate(ctx, pgcat.MigrateOptions{OwnerDSN: db.OwnerDSN, Schema: "backup_copy",
 					RuntimeRole: "sentry_runtime", AllowInsecureLocal: true})
 				if err == nil {
-					src, err = pgcat.Open(ctx, pgcat.Options{DSN: db.RuntimeDSN, Schema: "backup_copy", AllowInsecureLocal: true})
+					src, err = pgcat.Open(ctx, pgcat.Options{DSN: db.RuntimeDSN, Schema: "backup_copy", AllowInsecureLocal: true, MaterializedBackupScan: materialized})
 				}
 			} else {
 				src, err = boltcat.Open(filepath.Join(root, "source.db"))
@@ -99,7 +117,7 @@ func TestBackupCopyTxPreservesOneSnapshotAndBoundsWrites(t *testing.T) {
 				if err := groups.RetireGroup("retired"); err != nil {
 					return err
 				}
-				for row := 0; row < backupCopyBatchRows+100; row++ {
+				for row := 0; row < rows; row++ {
 					key := fmt.Appendf(nil, "note-%06d", row)
 					if err := tx.Put("notes", key, key); err != nil {
 						return err
@@ -130,7 +148,7 @@ func TestBackupCopyTxPreservesOneSnapshotAndBoundsWrites(t *testing.T) {
 				t.Fatal(err)
 			}
 			observed := observedBackupDestination{Backend: dst}
-			if kind == "postgresql" {
+			if postgres {
 				// Commit a real source change after the first destination
 				// batch. The open repeatable-read view must never see it.
 				observed.afterCommit = func() error {

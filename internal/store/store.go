@@ -1082,19 +1082,19 @@ func (s *Store) viewContext(ctx context.Context, fn func(*Tx) error) error {
 // outside its transaction (a backup copying into its destination). Such a
 // reader must hold the global native snapshot pin, which keeps every slot
 // from being collected while it runs.
-func (s *Store) viewOnce(fn func(*Tx) error) error {
+func (s *Store) viewOnce(ctx context.Context, fn func(*Tx) error) error {
 	done, err := s.operation()
 	if err != nil {
 		return err
 	}
 	defer done()
 	defer s.enterTx()()
-	release, err := s.payloads.shared(context.Background(), false)
+	release, err := s.payloads.shared(ctx, false)
 	if err != nil {
 		return err
 	}
 	defer release()
-	return s.viewSnapshot(context.Background(), fn)
+	return s.viewSnapshot(ctx, fn)
 }
 
 // ReadRestarts is how many reads were started over on a fresh snapshot

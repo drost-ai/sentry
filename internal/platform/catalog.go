@@ -13,6 +13,7 @@ import (
 	"github.com/drost-ai/sentry/internal/catalog/pgcat"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/detect"
+	"github.com/drost-ai/sentry/internal/pgprofile"
 	"github.com/drost-ai/sentry/internal/store"
 )
 
@@ -33,10 +34,11 @@ type PostgreSQLConfig struct {
 	Schema  string `json:"schema"`
 	// AllowInsecureLocal permits an unverified connection to a Unix socket
 	// or loopback server (local and test profiles only).
-	AllowInsecureLocal         bool `json:"allow_insecure_local,omitempty"`
-	MaxConns                   int  `json:"max_conns,omitempty"`
-	ExperimentalWriterLanes    int  `json:"experimental_writer_lanes,omitempty"`
-	ExperimentalIngestPriority bool `json:"experimental_ingest_priority,omitempty"`
+	AllowInsecureLocal         bool   `json:"allow_insecure_local,omitempty"`
+	BackupSourceScan           string `json:"backup_source_scan,omitempty"`
+	MaxConns                   int    `json:"max_conns,omitempty"`
+	ExperimentalWriterLanes    int    `json:"experimental_writer_lanes,omitempty"`
+	ExperimentalIngestPriority bool   `json:"experimental_ingest_priority,omitempty"`
 }
 
 func (c *CatalogConfig) validate() error {
@@ -49,6 +51,9 @@ func (c *CatalogConfig) validate() error {
 		p := c.PostgreSQL
 		if p == nil || p.DSNFile == "" || !pgcat.ValidSchema(p.Schema) {
 			return errors.New("catalog.postgresql needs dsn_file and a schema name ([a-z][a-z0-9_]{0,62})")
+		}
+		if p.BackupSourceScan != "" && p.BackupSourceScan != pgprofile.MaterializedBackupV1 {
+			return errors.New("invalid catalog.postgresql.backup_source_scan policy")
 		}
 		if p.ExperimentalWriterLanes != 0 && p.ExperimentalWriterLanes != 1 && p.ExperimentalWriterLanes != 3 {
 			return errors.New("catalog.postgresql.experimental_writer_lanes must be 0, 1 or 3")
@@ -100,7 +105,7 @@ func openCatalog(cfg *Config, logger *slog.Logger) (catalog.Backend, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	return pgcat.Open(ctx, pgcat.Options{DSN: dsn, Schema: p.Schema, AllowInsecureLocal: p.AllowInsecureLocal, MaxConns: int32(p.MaxConns), ExperimentalWriterLanes: p.ExperimentalWriterLanes, ExperimentalIngestPriority: p.ExperimentalIngestPriority || cfg.groupedCustodyRuntime(), Owner: "sentry-platform/" + cfg.Installation, Log: logger})
+	return pgcat.Open(ctx, pgcat.Options{DSN: dsn, Schema: p.Schema, AllowInsecureLocal: p.AllowInsecureLocal, MaxConns: int32(p.MaxConns), ExperimentalWriterLanes: p.ExperimentalWriterLanes, ExperimentalIngestPriority: p.ExperimentalIngestPriority || cfg.groupedCustodyRuntime(), MaterializedBackupScan: p.BackupSourceScan == pgprofile.MaterializedBackupV1, Owner: "sentry-platform/" + cfg.Installation, Log: logger})
 }
 
 // protectedConsumers are the platform's journal consumers whose

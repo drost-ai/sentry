@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -92,6 +93,27 @@ func TestSnapshotPostponesBlobRemoval(t *testing.T) {
 	}
 	if rep, err := s.CollectOrphans(time.Minute); err != nil || rep.RemovedOrphans != 1 || exists(s.blobPath(evictedBlob)) {
 		t.Fatalf("collection of the evicted record's file: %+v %v", rep, err)
+	}
+}
+
+func TestBackupSnapshotUsesCallerContext(t *testing.T) {
+	e := newEnv(t)
+	s := e.open(t, nil)
+	defer s.Close()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	calls := 0
+	err := s.Snapshot(ctx, func(*Tx, catalog.Tx, []string) error {
+		calls++
+		cancel()
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) || calls != 1 {
+		t.Fatal("snapshot ignored cancellation or retried its callback", calls, err)
+	}
+	if err := s.Snapshot(t.Context(), func(*Tx, catalog.Tx, []string) error { return nil }); err != nil {
+		t.Fatal("canceled snapshot did not release its collection protections", err)
 	}
 }
 

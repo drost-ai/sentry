@@ -96,6 +96,31 @@ Omit for bbolt. For PostgreSQL:
 | `postgresql.runtime_dsn_file`, `postgresql.owner_dsn_file` | Adopted PostgreSQL only: owner-only files with the runtime and owner connection strings (`sslmode=verify-full` unless local) |
 | `postgresql.allow_insecure_local` | Adopted PostgreSQL only: allow an unverified Unix socket or loopback connection |
 | `postgresql.resource_profile` | Compose-managed PostgreSQL only: run the server with one of the declared resource profiles Sentry is qualified on (`capacity-4c8g-v1`, `capacity-4c8g-v2`; `internal/pgprofile`). Omitted, the image's own settings apply. Durability settings are never changed by a profile. An adopted database is sized by its operator; the field is refused there |
+| `postgresql.backup_source_scan` | Optional managed Compose PostgreSQL policy `materialized-flat-v1`. Omitted, backup uses ordinary keyset reads. Enable the policy through a reviewed plan and budget PostgreSQL temporary storage before using it. |
+
+The optional backup policy reads large flat namespaces from the same PostgreSQL
+snapshot as the rest of the backup. Smaller namespaces, groups and their
+registry retain ordinary paged reads. PostgreSQL chooses the access plan
+without changes to planner flags. The normal installer provisions and verifies
+an effective temporary-file ceiling of 3 GiB or less on the dedicated runtime
+role in its database. It keeps a tighter effective ceiling and grants the
+runtime no authority to change it. This database-local role default persists
+across service restarts. An operator who changes it must reevaluate the backup
+policy. Existing PostgreSQL resource profile parameters are unchanged.
+
+Allow up to 9 GiB of additional temporary space on PostgreSQL's actual temp
+backing for one materialized sort using its leader and at most two workers.
+This is separate from the portable backup destination, PostgreSQL catalog and
+WAL space, and the space used by any unrelated transactions or concurrent
+backups. The default managed PostgreSQL tablespace uses the PGDATA filesystem.
+Verify the actual database tablespace, temporary tablespaces, physical
+headroom and applicable quota before counting that reserve. The scan also caps
+the per-sort `work_mem` setting at 64 MiB while preserving a lower setting.
+Large individual values and executor overhead can require additional memory.
+The per-scan settings are restored before the next catalog operation. An
+enabled large scan refuses a missing or over-limit scratch setting. If the
+effective limit is hit or the read fails, backup fails without publishing a
+manifest.
 
 ## `dependencies`
 

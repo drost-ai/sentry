@@ -53,7 +53,7 @@ func (s *Store) Snapshot(ctx context.Context, fn func(tx *Tx, raw catalog.Tx, bu
 	defer release()
 	// fn copies into a destination outside the transaction, so it is never
 	// started over; the global pin above keeps every slot in place.
-	return s.viewOnce(func(tx *Tx) error {
+	return s.viewOnce(ctx, func(tx *Tx) error {
 		buckets, err := catalog.ListBuckets(tx.btx)
 		if err != nil {
 			return err

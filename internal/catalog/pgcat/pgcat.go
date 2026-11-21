@@ -72,23 +72,27 @@ type Options struct {
 	// ExperimentalIngestPriority keeps one writer, preferring ingest at a
 	// bounded 2:1 grant ratio while ordinary work is queued. Default is FIFO.
 	ExperimentalIngestPriority bool
-	Log                        *slog.Logger
+	// MaterializedBackupScan enables the full flat-namespace backup reader
+	// on a connection with an independently bounded PostgreSQL scratch cap.
+	MaterializedBackupScan bool
+	Log                    *slog.Logger
 }
 
 // Backend is an open PostgreSQL catalog.
 type Backend struct {
-	readScopes     catalog.GroupReadScopes
-	pool           *pgxpool.Pool
-	lockConn       *pgx.Conn
-	schema         string
-	quoted         string
-	generation     int64
-	version        string
-	location       string
-	writerLanes    int
-	writerSlots    [catalog.LaneCount]chan struct{}
-	ingestPriority bool
-	admission      singleAdmission
+	readScopes             catalog.GroupReadScopes
+	pool                   *pgxpool.Pool
+	lockConn               *pgx.Conn
+	schema                 string
+	quoted                 string
+	generation             int64
+	version                string
+	location               string
+	writerLanes            int
+	writerSlots            [catalog.LaneCount]chan struct{}
+	ingestPriority         bool
+	materializedBackupScan bool
+	admission              singleAdmission
 	// A failed concurrent attempt retries exclusively. A waiting exclusive
 	// writer prevents newer concurrent attempts from starving the retry.
 	retryGate                sync.RWMutex
@@ -286,6 +290,7 @@ func Open(ctx context.Context, o Options) (*Backend, error) {
 	b := &Backend{schema: o.Schema, quoted: quoteIdent(o.Schema), location: location + "/" + o.Schema, stop: make(chan struct{}), stopped: make(chan struct{}), log: o.Log}
 	b.writerLanes = 1
 	b.ingestPriority = o.ExperimentalIngestPriority
+	b.materializedBackupScan = o.MaterializedBackupScan
 	if o.ExperimentalWriterLanes == 3 {
 		b.writerLanes = 3
 	}

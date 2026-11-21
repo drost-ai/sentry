@@ -155,6 +155,13 @@ const (
 	backupCopyBatchBytes = 8 << 20
 )
 
+// backupScanner is an optional source-side copy path. The callback copies
+// to the destination only, leaving the source transaction available for
+// further queries only after the complete bucket has been consumed.
+type backupScanner interface {
+	ScanBackup(bucket string, fn func(key, value []byte) error) error
+}
+
 // copyTx copies one already-open source snapshot into the private backup
 // catalog. The manifest is published only after the complete copy is
 // verified. A value larger than the budget is copied in a transaction of
@@ -162,6 +169,12 @@ const (
 func copyTx(ctx context.Context, stx catalog.Tx, buckets []string, dst catalog.Backend) error {
 	// The exported group registry sorts before the group buckets it creates.
 	sort.Strings(buckets)
+	scan := func(bucket string, fn func(key, value []byte) error) error {
+		return stx.Scan(bucket, catalog.ScanOptions{}, fn)
+	}
+	if source, ok := stx.(backupScanner); ok {
+		scan = source.ScanBackup
+	}
 	var batch catalog.Batch
 	var items int
 	var payloadBytes int64
@@ -191,7 +204,7 @@ func copyTx(ctx context.Context, stx catalog.Tx, buckets []string, dst catalog.B
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := stx.Scan(bucket, catalog.ScanOptions{}, func(key, value []byte) error {
+		if err := scan(bucket, func(key, value []byte) error {
 			if err := reserve(int64(len(bucket)) + int64(len(key)) + int64(len(value))); err != nil {
 				return err
 			}
