@@ -57,8 +57,9 @@ var (
 )
 
 type inventory struct {
-	Format    string `json:"format"`
-	Toolchain struct {
+	Format      string               `json:"format"`
+	PublicRoots publicRootsInventory `json:"public_ca_roots"`
+	Toolchain   struct {
 		Version string `json:"version"`
 		License string `json:"license"`
 	} `json:"toolchain"`
@@ -138,11 +139,15 @@ func run() error {
 	secs, _ := strconv.ParseInt(ct, 10, 64)
 	commitTime := time.Unix(secs, 0).UTC()
 	var inv inventory
-	data, err := os.ReadFile(filepath.Join(root, "deploy", "dependencies", "inventory.json"))
+	inventoryBytes, err := os.ReadFile(filepath.Join(root, "deploy", "dependencies", "inventory.json"))
 	if err != nil {
 		return err
 	}
-	if err := json.Unmarshal(data, &inv); err != nil {
+	if err := json.Unmarshal(inventoryBytes, &inv); err != nil {
+		return err
+	}
+	imageTrustFiles, err := loadPublicRoots(root, inv.PublicRoots)
+	if err != nil {
 		return err
 	}
 	if err := os.MkdirAll(*out, 0o755); err != nil {
@@ -283,6 +288,10 @@ func run() error {
 			}
 			artifactMods[img.name+"/"+arch] = imgMods
 			files = append(append(files, release.File{Path: "licenses/LICENSING.md", Mode: 0o644, Data: lic}), imgNotices...)
+			for _, f := range imageTrustFiles {
+				files = append(files, f)
+				cs = append(cs, release.Content{Path: f.Path, SHA256: sha(f.Data)})
+			}
 			ref := fmt.Sprintf("drost-sentry-%s:%s-%s", img.name, *version, arch)
 			labels := map[string]string{
 				"org.opencontainers.image.title":    "drost-sentry-" + img.name,
@@ -302,7 +311,8 @@ func run() error {
 			}
 		}
 	}
-	// SBOM over every artifact and module.
+	// SBOM over every artifact, linked module and shipped trust bundle.
+	sbomPackages = append(sbomPackages, publicRootsPackage(inv.PublicRoots))
 	for _, a := range m.Artifacts {
 		id := "SPDXRef-Artifact-" + a.Name + "-" + a.Arch
 		sbomPackages = append(sbomPackages, spdxPackage{SPDXID: id, Name: a.File, VersionInfo: *version, Supplier: "Organization: Drost", DownloadLocation: "NOASSERTION",
@@ -312,6 +322,9 @@ func run() error {
 			sbomRels = append(sbomRels, spdxRelationship{Element: id, Type: "CONTAINS", Related: modID(key)})
 		}
 		sbomRels = append(sbomRels, spdxRelationship{Element: id, Type: "CONTAINS", Related: "SPDXRef-Go-stdlib"})
+		if a.Kind == release.KindOCIImage {
+			sbomRels = append(sbomRels, spdxRelationship{Element: id, Type: "CONTAINS", Related: publicRootsSPDX})
+		}
 	}
 	keys := make([]string, 0, len(used))
 	for k := range used {
@@ -336,7 +349,6 @@ func run() error {
 	if err := addDoc(m, *out, "sbom", "sbom.spdx.json", append(sbomBytes, '\n')); err != nil {
 		return err
 	}
-	inventoryBytes, _ := os.ReadFile(filepath.Join(root, "deploy", "dependencies", "inventory.json"))
 	if err := addDoc(m, *out, "dependency-inventory", "dependency-inventory.json", inventoryBytes); err != nil {
 		return err
 	}

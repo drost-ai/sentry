@@ -189,8 +189,7 @@ func (p *Producer) runBatched(ctx context.Context, tlsChannelBinding bool) bool 
 		}
 		return nil
 	}
-	startUploads := func() {
-		now := time.Now()
+	startUploads := func(now time.Time) {
 		for _, e := range window {
 			if inflight >= cfg.MaxInFlightUploads {
 				return
@@ -211,11 +210,10 @@ func (p *Producer) runBatched(ctx context.Context, tlsChannelBinding bool) bool 
 			}(e)
 		}
 	}
-	startCommit := func() {
-		if committing || time.Now().Before(pauseUntil) {
+	startCommit := func(now time.Time) {
+		if committing || now.Before(pauseUntil) {
 			return
 		}
-		now := time.Now()
 		blocked := map[string]bool{}
 		var batch []*entry
 		size := 0
@@ -280,14 +278,14 @@ func (p *Producer) runBatched(ctx context.Context, tlsChannelBinding bool) bool 
 			commits <- commitResult{batch: batch, receipt: rec, err: err, ms: msSince(start)}
 		}()
 	}
-	wait := func() <-chan time.Time {
+	wait := func(now time.Time) <-chan time.Time {
 		next := time.Now().Add(2 * time.Second)
 		for _, e := range window {
-			if !e.notBefore.IsZero() && e.notBefore.Before(next) {
+			if e.notBefore.After(now) && e.notBefore.Before(next) {
 				next = e.notBefore
 			}
 		}
-		if pauseUntil.After(time.Now()) && pauseUntil.Before(next) {
+		if pauseUntil.After(now) && pauseUntil.Before(next) {
 			next = pauseUntil
 		}
 		return time.After(time.Until(next))
@@ -310,8 +308,12 @@ func (p *Producer) runBatched(ctx context.Context, tlsChannelBinding bool) bool 
 			}
 			p.log.Error("spool read failed", "error", err.Error())
 		}
-		startUploads()
-		startCommit()
+		// Use the eligibility timestamp for the next wake too. Past retry
+		// deadlines cannot wake this loop repeatedly, and ones that expire
+		// during scheduling still get a wake.
+		now := time.Now()
+		startUploads(now)
+		startCommit(now)
 		p.Stats.InFlightUploads.Store(int64(inflight))
 		p.Stats.WindowRecords.Store(int64(len(window)))
 		select {
@@ -438,7 +440,7 @@ func (p *Producer) runBatched(ctx context.Context, tlsChannelBinding bool) bool 
 			}
 			remove(done)
 		case <-changed:
-		case <-wait():
+		case <-wait(now):
 		}
 	}
 }

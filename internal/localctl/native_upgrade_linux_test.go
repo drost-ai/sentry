@@ -3,8 +3,13 @@
 package localctl
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
+	"io/fs"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -12,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/drost-ai/sentry/internal/pgtest"
+	"github.com/jackc/pgx/v5"
 )
 
 // Explicit real-binary integration: no stand-in process, catalog or migration.
@@ -102,14 +108,36 @@ func TestNativePostgresUpgradeRealBinaryBootstrapAndResume(t *testing.T) {
 	if err != nil || initialized.CatalogID != before.BootstrapCatalogID {
 		t.Fatal("atomic expected identity not initialized", initialized, err)
 	}
-	if _, err := Apply(p, plan, io.Discard); err != nil {
-		t.Fatal("resume after initialized candidate exit", err)
+	filesBefore := nativeBootstrapFiles(t, root)
+	rowsBefore := nativeBootstrapRows(t, db, initialized.Schema)
+	if _, err := Apply(p, plan, io.Discard); !errors.Is(err, ErrPlanDrift) {
+		t.Fatalf("expected the completed plan to be stale, got %v", err)
+	}
+	if !maps.Equal(filesBefore, nativeBootstrapFiles(t, root)) {
+		t.Fatal("refused reviewed plan changed owned filesystem state")
+	}
+	if !maps.Equal(rowsBefore, nativeBootstrapRows(t, db, initialized.Schema)) {
+		t.Fatal("refused reviewed plan changed PostgreSQL catalog rows")
+	}
+	if after, err := p.inspectNativeCatalog(); err != nil || after != initialized {
+		t.Fatal("refused reviewed plan changed catalog identity or schema status", after, err)
+	}
+
+	resume, err := BuildPlan(p)
+	if err != nil {
+		t.Fatal("plan for initialized catalog", err)
+	}
+	if resume.Digest == plan.Digest {
+		t.Fatal("fresh plan did not reflect the state created by initial Apply")
+	}
+	if _, err := Apply(p, resume, io.Discard); err != nil {
+		t.Fatal("resume with the fresh reviewed plan", err)
 	}
 	if err := Start(p, io.Discard); err != nil {
 		t.Fatal("first Start", err)
 	}
 	bound, err := loadCatalogUpgrade(p)
-	if err != nil || bound.CatalogID == "" {
+	if err != nil || bound == nil || bound.CatalogID != initialized.CatalogID {
 		t.Fatal("bootstrap not bound", bound, err)
 	}
 	rec, err := readPid(p.Layout(), "platform")
@@ -150,8 +178,74 @@ func TestNativePostgresUpgradeRealBinaryBootstrapAndResume(t *testing.T) {
 		t.Fatal("restart", err)
 	}
 	latest, err := loadCatalogUpgrade(p)
-	if err != nil || latest.CatalogID == "" {
+	if err != nil || latest == nil || latest.CatalogID != initialized.CatalogID {
 		t.Fatal(latest, err)
 	}
 	t.Log("actual native Apply, first bootstrap, repeated Start, interrupted binding recovery, same-schema Apply and restart passed")
+}
+
+func nativeBootstrapFiles(t *testing.T, root string) map[string]string {
+	t.Helper()
+	files := make(map[string]string)
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		mode := info.Mode().String()
+		if entry.IsDir() {
+			files[path] = mode
+			return nil
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("unexpected file type in bootstrap state: %s", entry.Name())
+		}
+		digest, err := fileDigest(path)
+		if err != nil {
+			return err
+		}
+		files[path] = mode + ":" + digest
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+func nativeBootstrapRows(t *testing.T, db *pgtest.Database, schema string) map[string][sha256.Size]byte {
+	t.Helper()
+	ctx := t.Context()
+	conn, err := pgx.Connect(ctx, db.OwnerDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	rows, err := tx.Query(ctx, "SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = $1 ORDER BY tablename", schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(tables) == 0 {
+		t.Fatal("read initialized catalog tables", err)
+	}
+	digests := make(map[string][sha256.Size]byte, len(tables))
+	for _, table := range tables {
+		name := pgx.Identifier{schema, table}.Sanitize()
+		var contents string
+		query := "SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text), '[]'::jsonb)::text FROM " + name + " AS r"
+		if err := tx.QueryRow(ctx, query).Scan(&contents); err != nil {
+			t.Fatalf("snapshot %s: %v", table, err)
+		}
+		digests[table] = sha256.Sum256([]byte(contents))
+	}
+	return digests
 }

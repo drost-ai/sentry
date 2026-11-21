@@ -107,6 +107,33 @@ PostgreSQL itself is a separately running server, never linked:
 | `postgres:17.11-bookworm` (Docker official image) | index digest `sha256:858bb5e98eed02eb8cafbcdc007f9a65d1b613972028944a8ec2133ccaf80d27` (published 2026-10-21) | PostgreSQL License for the server; the Debian base image's packages under their own licenses | Engineering Compose profile (`deploy/compose/engineering-profile.json`: the `postgres` service of a compose-managed catalog, rendered with this exact digest) and Linux qualification runs. Pulled by digest at `drostctl local start`; not redistributed by this repository, and no Sentry binary links it. |
 | PostgreSQL on the developer host | Homebrew `postgresql@17` 17.4 here (17.11 is current) | PostgreSQL License | Native test harness only; each run records the server version it used. |
 
+## Public TLS trust data in OCI images
+
+The runtime, edge, and sensor scratch images carry the unmodified
+[versioned curl extract of Mozilla's public server-auth roots](https://curl.se/docs/caextract.html)
+at `/etc/ssl/certs/ca-certificates.crt`. Go uses that standard Linux path
+for system trust. The release build reads only the vendored bytes and
+verifies the checksum, root count, and license file in the reviewed
+`public_ca_roots` dependency inventory. Go modules, local build-machine
+trust, the CLI's use of its host trust, and service-specific private CA
+settings are separate.
+
+This specific certificate data is identified as MPL-2.0 in the signed
+dependency inventory and SPDX SBOM. Its exact corresponding NSS source
+form and digest are included in the image's `/licenses/mozilla-ca-roots/SOURCE.txt`
+alongside the MPL text. The parent image's product terms are recorded
+separately in `/licenses/LICENSING.md`.
+
+To rotate the bundle, select a dated curl archive and verify its
+published SHA-256. Match the decoded certificate set to the pinned
+Mozilla NSS source using curl's offline extractor in a separate review.
+Review removals as well as additions and update the vendored bundle,
+version, source form, SHA-256s and root count in the same commit.
+Rebuild and verify both architecture artifacts and their inventory and
+notices. The ordinary build has no network fetch or build-machine trust
+import. The PEM extract has Go/Linux certificate-pool semantics; it
+does not reproduce all of Firefox's browser-specific trust constraints.
+
 ## Runtime components of customer installations (E04 CP-03)
 
 A customer installation can run third-party software Drost does not

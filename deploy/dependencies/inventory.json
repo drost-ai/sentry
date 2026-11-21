@@ -9,6 +9,16 @@
     "notice": "GOROOT/LICENSE",
     "linked": "standard library in every binary"
   },
+  "public_ca_roots": {
+    "published_on": "2026-11-05",
+    "download": "https://curl.se/ca/cacert-2026-11-05.pem",
+    "sha256": "427c064216761a1e72a8b30f0d954d08cb6e4435a82091fb865afd20c8497285",
+    "certificates": 118,
+    "source_form": "https://raw.githubusercontent.com/mozilla-firefox/firefox/7ff62457dcf126523608e2f4b90d232d49d58185/security/nss/lib/ckfw/builtins/certdata.txt",
+    "source_form_sha256": "3ec2b4d240dc12c747eaf450061db84af757c483bbda302f9e29ceb5d70be510",
+    "license": "MPL-2.0",
+    "license_sha256": "fab3dd6bdab226f1c08630b1dd917e11fcb4ec5e1e020e2c16f83a0a13863e85"
+  },
   "modules": [
     {
       "path": "github.com/aws/aws-sdk-go-v2",
