@@ -46,7 +46,7 @@ go run ./scripts/release -version "$version" -out "$work/customer" -key "$work/c
 	-publisher local-customer-comparison -class customer-built -policy-out "$work/policy.customer.json" \
 	-upgrade-from "$upgrade_from" >"$work/customer.log"
 python3 - "$work" <<'PYTHON'
-import hashlib, json, sys
+import hashlib, json, sys, tarfile
 from pathlib import Path
 
 work = Path(sys.argv[1])
@@ -65,6 +65,33 @@ for artifact in a["artifacts"]:
     left, right = (path.joinpath(f).read_bytes() for path in (evaluation, customer))
     if left != right or hashlib.sha256(left).hexdigest() != artifact["sha256"]:
         sys.exit("release-eval: published artifact bytes do not match across signing classes: " + f)
+roots = json.loads((evaluation / "dependency-inventory.json").read_bytes())["public_ca_roots"]
+root_path = "etc/ssl/certs/ca-certificates.crt"
+license_path = "licenses/mozilla-ca-roots/MPL-2.0.txt"
+notice_path = "licenses/mozilla-ca-roots/SOURCE.txt"
+reviewed_images = []
+for artifact in a["artifacts"]:
+    expected = {item["path"]: item["sha256"] for item in artifact["contents"]}
+    if artifact["kind"] != "oci-image":
+        if set(expected) & {root_path, license_path, notice_path}:
+            sys.exit("release-eval: public roots unexpectedly signed as CLI content")
+        continue
+    if expected.get(root_path) != roots["sha256"] or expected.get(license_path) != roots["license_sha256"]:
+        sys.exit("release-eval: missing reviewed public-roots inventory in " + artifact["file"])
+    with tarfile.open(evaluation / artifact["file"], mode="r:") as outer:
+        image = json.load(outer.extractfile("blobs/sha256/" + artifact["image"]["manifest_digest"].removeprefix("sha256:")))
+        layer, = image["layers"]
+        with tarfile.open(fileobj=outer.extractfile("blobs/sha256/" + layer["digest"].removeprefix("sha256:")), mode="r:") as inner:
+            for name in (root_path, license_path, notice_path):
+                matches = [member for member in inner.getmembers() if member.name == name]
+                if len(matches) != 1 or not matches[0].isfile() or matches[0].mode != 0o644 or matches[0].uid != 0 or matches[0].gid != 0:
+                    sys.exit("release-eval: missing, duplicate or non-regular image trust data in " + artifact["file"])
+                actual = hashlib.sha256(inner.extractfile(matches[0]).read()).hexdigest()
+                if actual != expected.get(name):
+                    sys.exit("release-eval: signed image trust data differs in " + artifact["file"])
+    reviewed_images.append(artifact["file"])
+if len(reviewed_images) != 6:
+    sys.exit("release-eval: both targets must contain all three reviewed trust stores")
 p = json.loads((work / "policy.customer.json").read_bytes())
 p["require_clean_tree"] = p["require_provenance"] = True
 (work / "policy.customer.json").write_text(json.dumps(p))
