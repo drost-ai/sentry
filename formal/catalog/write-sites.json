@@ -1452,6 +1452,15 @@
       "candidate_lane": "outside_platform_catalog"
     },
     {
+      "file": "internal/store/archive_census.go",
+      "function": "*Store.AdvanceArchiveSegmentCensus",
+      "line": 202,
+      "receiver": "s",
+      "method": "updateLaneContext",
+      "domain": "archive_segment_health_census",
+      "candidate_lane": "retention"
+    },
+    {
       "file": "internal/store/cold.go",
       "function": "*Store.EvictLocal",
       "line": 197,
@@ -1661,7 +1670,7 @@
     {
       "file": "internal/store/store.go",
       "function": "*Store.initMeta",
-      "line": 448,
+      "line": 449,
       "receiver": "s",
       "method": "update",
       "domain": "transaction_dispatch",
@@ -1670,7 +1679,7 @@
     {
       "file": "internal/store/store.go",
       "function": "*Store.claimBlobDir",
-      "line": 775,
+      "line": 776,
       "receiver": "s",
       "method": "update",
       "domain": "transaction_dispatch",
@@ -1679,7 +1688,7 @@
     {
       "file": "internal/store/store.go",
       "function": "*Store.Update",
-      "line": 858,
+      "line": 859,
       "receiver": "s",
       "method": "UpdateLane",
       "domain": "transaction_dispatch",
@@ -1688,7 +1697,7 @@
     {
       "file": "internal/store/store.go",
       "function": "*Store.UpdateLane",
-      "line": 876,
+      "line": 877,
       "receiver": "s",
       "method": "updateLane",
       "domain": "transaction_dispatch",
@@ -1697,7 +1706,7 @@
     {
       "file": "internal/store/store.go",
       "function": "*Store.UpdateCost",
-      "line": 893,
+      "line": 894,
       "receiver": "s",
       "method": "UpdateCostLane",
       "domain": "transaction_dispatch",
@@ -1706,7 +1715,7 @@
     {
       "file": "internal/store/store.go",
       "function": "*Store.UpdateCostLane",
-      "line": 909,
+      "line": 910,
       "receiver": "s",
       "method": "updateLane",
       "domain": "transaction_dispatch",
@@ -1715,7 +1724,7 @@
     {
       "file": "internal/store/store.go",
       "function": "*Store.update",
-      "line": 913,
+      "line": 914,
       "receiver": "s",
       "method": "updateCost",
       "domain": "transaction_dispatch",
@@ -1724,7 +1733,7 @@
     {
       "file": "internal/store/store.go",
       "function": "*Store.updateCost",
-      "line": 922,
+      "line": 923,
       "receiver": "s",
       "method": "updateAs",
       "domain": "transaction_dispatch",
@@ -1733,7 +1742,7 @@
     {
       "file": "internal/store/store.go",
       "function": "*Store.updateClass",
-      "line": 928,
+      "line": 929,
       "receiver": "s",
       "method": "updateAs",
       "domain": "transaction_dispatch",
@@ -1742,7 +1751,7 @@
     {
       "file": "internal/store/store.go",
       "function": "*Store.updateAs",
-      "line": 936,
+      "line": 937,
       "receiver": "s",
       "method": "updateLane",
       "domain": "transaction_dispatch",
@@ -1751,7 +1760,16 @@
     {
       "file": "internal/store/store.go",
       "function": "*Store.updateLane",
-      "line": 975,
+      "line": 940,
+      "receiver": "s",
+      "method": "updateLaneContext",
+      "domain": "transaction_dispatch",
+      "candidate_lane": "dispatch"
+    },
+    {
+      "file": "internal/store/store.go",
+      "function": "*Store.updateLaneContext",
+      "line": 980,
       "receiver": "s.db",
       "method": "Update",
       "domain": "transaction_dispatch",
@@ -1759,8 +1777,8 @@
     },
     {
       "file": "internal/store/store.go",
-      "function": "*Store.updateLane",
-      "line": 977,
+      "function": "*Store.updateLaneContext",
+      "line": 982,
       "receiver": "s.db",
       "method": "Update",
       "domain": "transaction_dispatch",

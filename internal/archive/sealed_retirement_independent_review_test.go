@@ -92,6 +92,9 @@ func TestReviewNativeRetirementMetadataOwnerDoesNotRetainRaw(t *testing.T) {
 
 func TestReviewNativeSegmentProofSurvivesRawUntilDerivedDependencyEnds(t *testing.T) {
 	e, ids, group := nativeRetirementReviewEnv(t)
+	archive.RegisterHealthCensus(e.st)
+	finishHealthCensus(t, e)
+	before := exactHealthCensus(t, e, 100000)
 	seg := e.segment(e.custody(ids[0]).SegmentID)
 	e.advance(70 * time.Second)
 	if err := e.st.Update(func(tx *store.Tx) error {
@@ -144,8 +147,14 @@ func TestReviewNativeSegmentProofSurvivesRawUntilDerivedDependencyEnds(t *testin
 	if current == nil || current.MetadataRetiredAt == nil {
 		t.Fatal("proof never released after all derived dependencies ended", current)
 	}
+	if after := exactHealthCensus(t, e, 100000); after.Committed != before.Committed {
+		t.Fatalf("compaction changed committed totals: before=%+v after=%+v", before, after)
+	}
 	if err := e.st.Update(func(tx *store.Tx) error { return archive.DropDeletedSegmentMetadata(tx, seg.ID) }); err != nil {
 		t.Fatal(err)
+	}
+	if after := exactHealthCensus(t, e, 100000); after.Committed != before.Committed-1 {
+		t.Fatalf("dropping terminal metadata did not decrement totals: before=%+v after=%+v", before, after)
 	}
 }
 

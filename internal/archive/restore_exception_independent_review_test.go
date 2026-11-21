@@ -18,7 +18,12 @@ func TestIndependentRestoreRequeuesMaterializedPendingException(t *testing.T) {
 	var traces []archive.SegmentTrace
 	e := mixedCostEnv(t, &traces)
 	nativeReviewEnable(t, e, e.ar.Config().Class)
+	archive.RegisterHealthCensus(e.st)
+	finishHealthCensus(t, e)
 	ids := nativeReviewAdmit(t, e, "demo-web", 0, 1, 3)
+	if st := exactHealthCensus(t, e, 100000); st.Pending != len(ids) {
+		t.Fatalf("native pending archive census %+v", st)
+	}
 	e.advance(31 * 1000000000)
 	lease := e.lease("independent-restore-exception")
 	stop := errors.New("leave exact uploaded version pending")
@@ -66,6 +71,9 @@ func TestIndependentRestoreRequeuesMaterializedPendingException(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if st := exactHealthCensus(t, e, 100000); st.Pending != len(ids) || st.Active != 1 {
+		t.Fatalf("native-to-ordinary pending census %+v", st)
+	}
 	if err := e.st.Update(func(tx *store.Tx) error {
 		if _, err := tx.BeginRestoreGeneration(store.RestorePoint{RestoreID: "rs_independent_exception_restore"}); err != nil {
 			return err
@@ -80,6 +88,11 @@ func TestIndependentRestoreRequeuesMaterializedPendingException(t *testing.T) {
 		return archive.FenceRestoredNativeSegments(tx, segments)
 	}); err != nil {
 		t.Fatal(err)
+	}
+	requireUnavailableHealthCensus(t, e)
+	finishHealthCensus(t, e)
+	if st := exactHealthCensus(t, e, 100000); st.Conflicts != 1 || st.Active != 0 {
+		t.Fatalf("restored archive census %+v", st)
 	}
 	if err := e.st.View(func(tx *store.Tx) error {
 		seg, err := archive.GetSegment(tx, oldSegment)

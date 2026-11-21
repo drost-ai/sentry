@@ -307,10 +307,15 @@ func forBoth(t *testing.T, f func(t *testing.T, kind string)) {
 func TestArchiveCommitsVerifiedSegments(t *testing.T) {
 	forBoth(t, func(t *testing.T, kind string) {
 		e := newEnv(t, kind, archive.Config{SegmentMaxAge: time.Minute})
+		archive.RegisterHealthCensus(e.st)
+		finishHealthCensus(t, e)
 		bodies := map[string][]byte{}
 		for i := 0; i < 5; i++ {
 			b := []byte(fmt.Sprintf("archived body %d %s", i, strings.Repeat("x", i*1000)))
 			bodies[e.commit(fmt.Sprintf("/archive/%d", i), b)] = b
+		}
+		if st := exactHealthCensus(t, e, 100000); st.Pending != 5 || st.Active != 0 || st.Committed != 0 {
+			t.Fatalf("pending archive census %+v", st)
 		}
 		l := e.lease("a")
 		if err := e.step(l); err != nil {
@@ -368,7 +373,7 @@ func TestArchiveCommitsVerifiedSegments(t *testing.T) {
 				t.Fatal("manifest carries a plaintext digest")
 			}
 		}
-		if st, _ := overview(e); st.Committed != 1 || st.Pending != 0 || st.Active != 0 {
+		if st := exactHealthCensus(t, e, 100000); st.Committed != 1 || st.Pending != 0 || st.Active != 0 {
 			t.Fatalf("overview %+v", st)
 		}
 	})

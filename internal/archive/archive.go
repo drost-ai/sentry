@@ -1747,10 +1747,9 @@ type Stats struct {
 	Conflicts     int           `json:"conflict_segments"`
 }
 
-// Overview computes archive statistics from the pending index (its
-// first entry is the oldest; at most limit entries are counted, so Pending
-// is a lower bound once it reaches limit) and the segment rows.
-func Overview(tx *store.Tx, now time.Time, limit int) (Stats, error) {
+// pendingOverview computes pending statistics from the pending index and
+// native sealed groups. The ordinary count is a lower bound at its limit.
+func pendingOverview(tx *store.Tx, now time.Time, limit int) (Stats, error) {
 	var st Stats
 	err := tx.ForEach(bucketPending, "", "", func(key string, _ []byte) error {
 		if st.Pending == 0 {
@@ -1775,6 +1774,15 @@ func Overview(tx *store.Tx, now time.Time, limit int) (Stats, error) {
 		}
 		st.Pending += int(pending)
 		st.OldestPending = max(st.OldestPending, oldest)
+	}
+	return st, nil
+}
+
+// Overview computes archive statistics by visiting the actual segment rows.
+func Overview(tx *store.Tx, now time.Time, limit int) (Stats, error) {
+	st, err := pendingOverview(tx, now, limit)
+	if err != nil {
+		return st, err
 	}
 	err = tx.ForEach(bucketSegments, "", "", func(_ string, raw []byte) error {
 		var s Segment

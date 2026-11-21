@@ -143,6 +143,11 @@ func Open(cfg *Config, logger *slog.Logger) (*Platform, error) {
 	}
 	if p.Archive != nil {
 		ar := p.Archive.Archiver
+		archive.RegisterHealthCensus(st)
+		if _, err := archive.PrepareHealthCensus(context.Background(), st); err != nil {
+			logger.Warn("archive segment health counts could not initialize", "error", err)
+		}
+		p.AddBackground(func(ctx context.Context) { archive.RunHealthCensus(ctx, st, logger) })
 		p.Ingest.AddExtender(ar.Extend)
 		if n, err := archive.IndexPending(st); err != nil {
 			st.Close()
@@ -490,8 +495,15 @@ func (p *Platform) health(targets []string, all bool) []contract.ComponentHealth
 		out = append(out, contract.ComponentHealth{Component: "archive", Status: "unavailable", Detail: "no archive in this profile; evidence is local_only"})
 	} else {
 		var as archive.Stats
-		archiveErr := p.Store.View(func(tx *store.Tx) error { var err error; as, err = archive.Overview(tx, now, 100000); return err })
+		archiveErr := p.Store.View(func(tx *store.Tx) error {
+			var err error
+			as, err = archive.HealthOverview(tx, now, 100000)
+			return err
+		})
 		c := contract.ComponentHealth{Component: "archive", Status: "degraded", Detail: "archive state could not be read"}
+		if errors.Is(archiveErr, store.ErrArchiveSegmentCensusUnavailable) {
+			c.Detail = "archive segment counts unavailable"
+		}
 		if archiveErr == nil {
 			c.Status, c.LastSeen = "ok", &now
 			c.Detail = truncate(fmt.Sprintf("%s adapter: %d records pending (oldest %s), %d active, %d committed, %d conflict segments", p.Archive.Kind, as.Pending, as.OldestPending.Round(time.Second), as.Active, as.Committed, as.Conflicts), 256)

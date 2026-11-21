@@ -174,6 +174,7 @@ type RecoveryReport struct {
 
 // Store is the open catalog.
 type Store struct {
+	archiveSegmentClassifier                          atomic.Pointer[archiveSegmentClassifier]
 	structuralCustody                                 atomic.Bool
 	groupSummaryEncodes                               atomic.Uint64
 	keyFilters                                        atomic.Pointer[keyFilterRuntime]
@@ -936,7 +937,11 @@ func (s *Store) updateAs(class string, fn func(*Tx) error) (Cost, error) {
 	return s.updateLane(catalog.LaneControl, class, fn)
 }
 func (s *Store) updateLane(lane catalog.WriteLane, class string, fn func(*Tx) error) (Cost, error) {
-	leavePayloads, scopeErr := s.payloads.shared(context.Background(), false)
+	return s.updateLaneContext(context.Background(), lane, class, fn)
+}
+
+func (s *Store) updateLaneContext(ctx context.Context, lane catalog.WriteLane, class string, fn func(*Tx) error) (Cost, error) {
+	leavePayloads, scopeErr := s.payloads.shared(ctx, false)
 	if scopeErr != nil {
 		return Cost{}, scopeErr
 	}
@@ -944,7 +949,7 @@ func (s *Store) updateLane(lane catalog.WriteLane, class string, fn func(*Tx) er
 	var last *Tx
 	var start time.Time
 	writes := 0
-	ctx := catalog.WithWriteLane(context.Background(), lane)
+	ctx = catalog.WithWriteLane(ctx, lane)
 	if class != "" {
 		ctx = writerdiag.WithClass(ctx, class)
 	}

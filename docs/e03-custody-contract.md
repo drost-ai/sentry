@@ -487,6 +487,36 @@ every failure. `GET /v1/evidence/{evidence_id}/custody`
 (`drost.sentry.custody-status.v1`) reports the four facts and the custody
 history to any principal that can read the observation.
 
+### 8.6 Archive health
+
+The archive component of platform health reads exact segment counts and
+current pending statistics in one catalog snapshot. Pending age and the
+ordinary pending count limit retain their existing meanings. For segments,
+the platform counts committed, conflict and other readable states from the
+same typed segment documents used for custody. A malformed segment row
+makes the counts unavailable.
+
+New and existing catalogs build the segment counts in the retention writer
+lane. Each advancement seeks from the last completed key, handles at most
+16 rows, and stops decoding after passing 1 MiB of segment values. The
+checkpoint and counted changes commit with the affected segment rows.
+Inserts, state changes, and removal after resource history expires affect
+the counts. Rewriting a segment in the same state and admitting an offer
+without a segment mutation leave the counts alone.
+
+The checkpoint has a MAC over its format, catalog identity, owner
+generations, cursor, readiness and counts. A restart resumes a checkpoint
+only across adjacent Store opens, and PostgreSQL also checks its independent
+catalog owner generation. Restore and untracked segment changes through the
+Store invalidate the checkpoint. Absent, unverified and incomplete counts
+degrade the archive component with no current totals while the background
+worker rebuilds. A corrupt authoritative segment keeps the component
+degraded until that row is repaired or removed. The MAC validates the
+checkpoint bytes. Segment row validation occurs during backfill and
+transactional mutations, with custody and payload verification still
+performed by their existing readers. Direct catalog edits outside the Store
+and supported restore procedures are outside this accounting contract.
+
 ## 9. Standing grants under changing custody
 
 Grant constraints keep their E01/E02 meaning, and E03 adds optional

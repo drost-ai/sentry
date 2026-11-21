@@ -37,6 +37,8 @@ func classify(path, method, function string) (string, string) {
 		return "native_identity_filter_publication", "retention"
 	case method == "Update" && path == "internal/store/journal_range.go" && function == "*Store.PublishJournalRange":
 		return "journal_range_index_publication", "retention"
+	case method == "updateLaneContext" && path == "internal/store/archive_census.go" && function == "*Store.AdvanceArchiveSegmentCensus":
+		return "archive_segment_health_census", "retention"
 	case path == "internal/archive/copy_recovery.go" && function == "RetryProtectedCopy":
 		return "exclusive_protected_copy_budget_recovery", "exclusive_startup_or_offline"
 	case path == "internal/features/lifecycle.go" && function == "InitializeHandleActions":
@@ -116,7 +118,7 @@ func main() {
 					}
 					method := sel.Sel.Name
 					switch method {
-					case "Update", "UpdateGrouped", "UpdateCost", "update", "updateCost", "updateClass", "updateAs", "updateLane", "updateSelection", "updateMode", "UpdateLane", "UpdateGroupedLane", "UpdateCostLane":
+					case "Update", "UpdateGrouped", "UpdateCost", "update", "updateCost", "updateClass", "updateAs", "updateLane", "updateLaneContext", "updateSelection", "updateMode", "UpdateLane", "UpdateGroupedLane", "UpdateCostLane":
 					default:
 						return true
 					}

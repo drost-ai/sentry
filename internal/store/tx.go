@@ -165,6 +165,11 @@ func (t *Tx) write(bucket, key string, e *entry) error {
 	if !t.btx.Writable() {
 		return catalog.ErrReadOnly
 	}
+	if bucket == archiveSegmentBucket {
+		if err := t.trackArchiveSegment(key, e); err != nil {
+			return err
+		}
+	}
 	if t.ov.writes == nil {
 		t.ov.writes = map[string]map[string]*entry{}
 	}

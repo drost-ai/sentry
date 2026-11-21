@@ -417,6 +417,9 @@ func (t *Tx) BeginRestoreGeneration(p RestorePoint) (int, error) {
 		return 0, err
 	}
 	t.OnCommit(func() { t.s.setLineage(points) })
+	if err := t.invalidateArchiveSegmentCensus(); err != nil {
+		return 0, err
+	}
 	return p.Generation, t.PutRaw(bucketMeta, metaRestorePoints, data)
 }
 
