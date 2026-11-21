@@ -101,9 +101,11 @@ func (p *Profile) composePostgresServices(base composeService, mount func(host, 
 	// Validated with the profile; an unknown name never reaches here.
 	resourceArgs, _ := pgprofile.Args(pg.ResourceProfile)
 	db := composeService{
-		Image:       composePostgresImage,
-		SecurityOpt: []string{"no-new-privileges:true"},
-		Networks:    []string{composeNetwork},
+		Image:           composePostgresImage,
+		StopGracePeriod: managedPostgresStopGrace.String(),
+		StopSignal:      "SIGINT",
+		SecurityOpt:     []string{"no-new-privileges:true"},
+		Networks:        []string{composeNetwork},
 		Environment: map[string]string{
 			"POSTGRES_USER": composePGOwner, "POSTGRES_DB": composePGDatabase, "POSTGRES_PASSWORD_FILE": "/run/sentry-postgres/owner.pw",
 			// Every connection, also over the socket, needs a password.

@@ -61,7 +61,9 @@ type composeService struct {
 	Healthcheck *composeHealthcheck `json:"healthcheck,omitempty"`
 	// CgroupParent is the operator's systemd slice a customer installation
 	// runs in (CustomerResources).
-	CgroupParent string `json:"cgroup_parent,omitempty"`
+	CgroupParent    string `json:"cgroup_parent,omitempty"`
+	StopGracePeriod string `json:"stop_grace_period,omitempty"`
+	StopSignal      string `json:"stop_signal,omitempty"`
 }
 
 type composeHealthcheck struct {

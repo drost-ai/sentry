@@ -1030,7 +1030,7 @@ func StopCustomer(p *Profile, edge bool, out io.Writer) error {
 	return stopCustomerProfile(p, edge, out)
 }
 func stopCustomerProfile(p *Profile, edge bool, out io.Writer) error {
-	if err := composeProjectRun(p.composeProject(), composeFile(p), out, "down"); err != nil {
+	if err := p.stopCustomerRuntime(out); err != nil {
 		return err
 	}
 	if edge {

@@ -18,7 +18,11 @@ import (
 // All Docker observations are bounded and side effect free. Tests replace this
 // boundary; process-global Docker environment is filtered just as for Compose.
 var upgradeDocker = func(args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	return boundedDocker(90*time.Second, args...)
+}
+
+func boundedDocker(timeout time.Duration, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "docker", args...)
 	cmd.Env = composeEnviron(os.Environ())

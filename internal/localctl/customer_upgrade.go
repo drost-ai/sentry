@@ -314,7 +314,7 @@ func removeCustomerProfile(p *Profile, restoreApp bool, out io.Writer) error {
 		}
 	}
 	l := p.Layout()
-	if err := composeProjectRun(p.composeProject(), composeFile(p), out, "down"); err != nil {
+	if err := p.stopCustomerRuntime(out); err != nil {
 		return err
 	}
 	if err := composeProjectRun(p.edgeComposeProject(), edgeComposeFile(l, false), out, "down"); err != nil {
