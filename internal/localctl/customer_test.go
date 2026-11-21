@@ -736,3 +736,41 @@ func TestMetadataHorizonsAreReviewedAndRequireReleaseSupport(t *testing.T) {
 		t.Fatal("metadata release feature names differ")
 	}
 }
+
+func TestCustomerGatewayQualificationPeaksRequiresAdvertisedRelease(t *testing.T) {
+	enable := func(profile map[string]any) {
+		profile["gateway"].(map[string]any)["qualification_peaks"] = true
+	}
+	capture, err := LoadProfile(writeCustomerProfile(t, enable))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := capture.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	diagnostics, ok := capture.GatewayConfig()["diagnostics"].(map[string]any)
+	if !ok || diagnostics["qualification_peaks"] != true {
+		t.Fatal("customer capture config omitted explicitly opted-in qualification peaks")
+	}
+	capture.activation = ActivationObserving
+	if diagnostics, ok := capture.GatewayConfig()["diagnostics"].(map[string]any); ok && diagnostics["qualification_peaks"] != nil {
+		t.Fatal("observing rendered capture-only qualification peaks")
+	}
+	defaultProfile, err := LoadProfile(writeCustomerProfile(t, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diagnostics, ok := defaultProfile.GatewayConfig()["diagnostics"].(map[string]any); ok && diagnostics["qualification_peaks"] != nil {
+		t.Fatal("default customer capture config enabled qualification peaks")
+	}
+
+	testPlatformFeatures = nil
+	t.Cleanup(func() { testPlatformFeatures = platform.ConfigFeatures })
+	old, err := LoadProfile(writeCustomerProfile(t, enable))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := BuildPlan(old); err == nil || !strings.Contains(err.Error(), "does not advertise support for gateway.qualification_peaks") {
+		t.Fatalf("profile opted in against an incompatible release: %v", err)
+	}
+}

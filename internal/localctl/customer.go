@@ -163,6 +163,7 @@ type CustomerTLS struct {
 
 // CustomerGateway configures the gateway.
 type CustomerGateway struct {
+	QualificationPeaks   bool            `json:"qualification_peaks,omitempty"`
 	Producer             string          `json:"producer"`
 	CaptureFailurePolicy string          `json:"capture_failure_policy"`
 	TLSChannelBinding    bool            `json:"tls_channel_binding,omitempty"`
@@ -211,7 +212,7 @@ func loadCustomerProfile(data []byte, abs string) (*Profile, error) {
 		return nil, fmt.Errorf("customer profile: %w", err)
 	}
 	p := &Profile{Format: CustomerProfileFormat, Installation: cp.Installation, Mode: ModeCompose, StateDir: cp.StateDir,
-		Platform: cp.Platform, Gateway: GatewayProfile{Producer: cp.Gateway.Producer, CaptureFailurePolicy: cp.Gateway.CaptureFailurePolicy, Limits: cp.Gateway.Limits},
+		Platform: cp.Platform, Gateway: GatewayProfile{Producer: cp.Gateway.Producer, CaptureFailurePolicy: cp.Gateway.CaptureFailurePolicy, Limits: cp.Gateway.Limits, QualificationPeaks: cp.Gateway.QualificationPeaks},
 		CustodyRuntime: cp.CustodyRuntime, Clients: cp.Clients, Catalog: cp.Catalog, Archive: cp.Archive, Metadata: cp.Metadata, GroupRetention: cp.GroupRetention, IncidentProtectionSeconds: cp.IncidentProtectionSeconds, ReferenceProfile: cp.ReferenceProfile, path: abs, Customer: &cp}
 	sum := sha256.Sum256(data)
 	p.customerDigest = hex.EncodeToString(sum[:])

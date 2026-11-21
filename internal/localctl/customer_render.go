@@ -109,6 +109,9 @@ func (p *Profile) loadRelease() (*customerRelease, error) {
 	if cp.Gateway.TLSChannelBinding && !slices.Contains(v.Manifest.Compatibility.PlatformConfigFeatures, contract.PlatformFeatureTLSChannelBinding) {
 		return nil, fmt.Errorf("release %s does not advertise support for gateway.tls_channel_binding", v.Manifest.Version)
 	}
+	if cp.Gateway.QualificationPeaks && !slices.Contains(v.Manifest.Compatibility.PlatformConfigFeatures, contract.PlatformFeatureGatewayQualificationPeaks) {
+		return nil, fmt.Errorf("release %s does not advertise support for gateway.qualification_peaks", v.Manifest.Version)
+	}
 	arch, err := engineArch()
 	if err != nil {
 		return nil, err
