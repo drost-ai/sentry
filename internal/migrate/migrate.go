@@ -176,22 +176,7 @@ func copyCatalog(ctx context.Context, src, dst catalog.Backend) error {
 			}
 			cur := b
 			b = catalog.Batch{}
-			return dst.Update(ctx, func(dtx catalog.Tx) error {
-				if w, ok := dtx.(catalog.BatchWriter); ok {
-					return w.WriteBatch(cur)
-				}
-				for i := range cur.PutKeys {
-					if err := dtx.Put(cur.PutBuckets[i], cur.PutKeys[i], cur.PutValues[i]); err != nil {
-						return err
-					}
-				}
-				for i := range cur.CounterBuckets {
-					if err := dtx.SetCounter(cur.CounterBuckets[i], cur.CounterValues[i]); err != nil {
-						return err
-					}
-				}
-				return nil
-			})
+			return writeCopyBatch(ctx, dst, cur)
 		}
 		for _, bucket := range buckets {
 			if err := stx.Scan(bucket, catalog.ScanOptions{}, func(k, v []byte) error {
@@ -215,6 +200,27 @@ func copyCatalog(ctx context.Context, src, dst catalog.Backend) error {
 			}
 		}
 		return flush()
+	})
+}
+
+// writeCopyBatch applies a prepared batch to a destination transaction. The
+// batch is immutable if the destination retries the transaction callback.
+func writeCopyBatch(ctx context.Context, dst catalog.Backend, batch catalog.Batch) error {
+	return dst.Update(ctx, func(dtx catalog.Tx) error {
+		if w, ok := dtx.(catalog.BatchWriter); ok {
+			return w.WriteBatch(batch)
+		}
+		for i, key := range batch.PutKeys {
+			if err := dtx.Put(batch.PutBuckets[i], key, batch.PutValues[i]); err != nil {
+				return err
+			}
+		}
+		for i, bucket := range batch.CounterBuckets {
+			if err := dtx.SetCounter(bucket, batch.CounterValues[i]); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 

@@ -96,7 +96,9 @@ func Backup(ctx context.Context, src SnapshotSource, dir string) (m BackupManife
 		return copyTx(ctx, raw, buckets, dst)
 	})
 	defer release()
-	dst.Close()
+	if closeErr := dst.Close(); closeErr != nil {
+		err = errors.Join(err, fmt.Errorf("closing backup catalog: %w", closeErr))
+	}
 	if err != nil {
 		return m, err
 	}
@@ -124,6 +126,9 @@ func Backup(ctx context.Context, src SnapshotSource, dir string) (m BackupManife
 	if err := check.Err(); err != nil {
 		return m, fmt.Errorf("backup is incomplete: %w", err)
 	}
+	if err := ctx.Err(); err != nil {
+		return m, err
+	}
 	m.SchemaVersion = m.Inventory.SchemaVersion
 	sort.Strings(m.PendingArchive)
 	m.DurationMS = time.Since(start).Milliseconds()
@@ -142,28 +147,74 @@ func Backup(ctx context.Context, src SnapshotSource, dir string) (m BackupManife
 	return m, err
 }
 
-// copyTx copies the buckets of one open source transaction into dst.
+// Bound the writes retained by each destination transaction. The byte
+// budget covers each bucket name plus its key and value or 8-byte counter.
+// bbolt's internal bookkeeping and page allocations are separate.
+const (
+	backupCopyBatchRows  = 2000
+	backupCopyBatchBytes = 8 << 20
+)
+
+// copyTx copies one already-open source snapshot into the private backup
+// catalog. The manifest is published only after the complete copy is
+// verified. A value larger than the budget is copied in a transaction of
+// its own, up to the backend's existing value limit.
 func copyTx(ctx context.Context, stx catalog.Tx, buckets []string, dst catalog.Backend) error {
+	// The exported group registry sorts before the group buckets it creates.
 	sort.Strings(buckets)
-	return dst.Update(ctx, func(dtx catalog.Tx) error {
-		for _, bucket := range buckets {
-			if err := stx.Scan(bucket, catalog.ScanOptions{}, func(k, v []byte) error {
-				return dtx.Put(bucket, append([]byte(nil), k...), append([]byte{}, v...))
-			}); err != nil {
+	var batch catalog.Batch
+	var items int
+	var payloadBytes int64
+	flush := func() error {
+		if err := ctx.Err(); err != nil || items == 0 {
+			return err
+		}
+		err := writeCopyBatch(ctx, dst, batch)
+		batch = catalog.Batch{}
+		items, payloadBytes = 0, 0
+		return err
+	}
+	reserve := func(size int64) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if items != 0 && (items >= backupCopyBatchRows || size > backupCopyBatchBytes-payloadBytes) {
+			if err := flush(); err != nil {
 				return err
-			}
-			c, err := stx.Counter(bucket)
-			if err != nil {
-				return err
-			}
-			if c != 0 {
-				if err := dtx.SetCounter(bucket, c); err != nil {
-					return err
-				}
 			}
 		}
+		items++
+		payloadBytes += size
 		return nil
-	})
+	}
+	for _, bucket := range buckets {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := stx.Scan(bucket, catalog.ScanOptions{}, func(key, value []byte) error {
+			if err := reserve(int64(len(bucket)) + int64(len(key)) + int64(len(value))); err != nil {
+				return err
+			}
+			batch.PutBuckets = append(batch.PutBuckets, bucket)
+			batch.PutKeys = append(batch.PutKeys, append([]byte(nil), key...))
+			batch.PutValues = append(batch.PutValues, append([]byte{}, value...))
+			return nil
+		}); err != nil {
+			return err
+		}
+		counter, err := stx.Counter(bucket)
+		if err != nil {
+			return err
+		}
+		if counter != 0 {
+			if err := reserve(int64(len(bucket)) + 8); err != nil {
+				return err
+			}
+			batch.CounterBuckets = append(batch.CounterBuckets, bucket)
+			batch.CounterValues = append(batch.CounterValues, counter)
+		}
+	}
+	return flush()
 }
 
 // ReadManifest reads and checks a backup's manifest.
