@@ -1,10 +1,11 @@
 # Observation-only sizing (release gate G-10): design
 
-**The complete G-10 onboarding workflow is in design.** The gateway and
+**G-10 qualification is open.** The gateway and
 sensor have independently testable observation modes and the platform
 can collect and report their aggregate data. New customer Compose plans
-start observing through the normal installer. The current calibration
-supplies no supported fit for activation.
+start observing through the normal installer. The installer implements
+an explicit transition into capture. It requires a signed calibration
+for the exact release and a matching installation report. Fresh-customer calibration remains open for this release.
 See [gateway observation](#gateway-observation-mode) and
 [sensor count-only observation](#sensor-count-only-observation), then use
 the [platform sizing commands](#platform-sizing-collector-and-report).
@@ -134,8 +135,8 @@ reported as unsupported.
    declared atypical event is not complete; planned growth and known
    seasonal peaks are declared and applied to the envelope);
 2. the report's verdict for the chosen configuration is *fits*;
-3. the chosen configuration is provisioned and `drostctl verify` confirms
-   it (CPU, memory, PostgreSQL resource profile, disk);
+3. the placement, available storage and measured device performance
+   meet the accepted configuration;
 4. the operator confirms the transition into full capture and agent
    authority, which the plan and the journal record.
 
@@ -162,18 +163,37 @@ restarts. To renew an expired window, set the customer profile's
 `observation_start` to a later UTC date, increment the profile revision,
 and review and prepare the new plan. The collector switches to a distinct
 private state directory and keeps the prior window's store. Resume an
-interrupted renewal with the same reviewed profile and plan. An operator can review and submit the report with
-`drostctl activate -profile profile.json -plan plan.json -sizing-review review.json -report report.json -confirm NAME`.
-Include the same optional `-storage-inventory` if the report used it.
+interrupted renewal with the same reviewed profile and plan.
+
+When a signed calibration is available for this release, generate the
+activation report with the reviewed observing plan, workload evidence,
+signed host decision, capture plan and placement receipt. In the
+following Bash example, supply your installation's actual files and
+replace `NAME` with its exact name. If your report uses a separate
+storage inventory, include `-storage-inventory inventory.json` among the
+shared arguments.
+
+```bash
+fit_args=(
+  -profile profile.json -plan observing.json -sizing-review review.json
+  -accepted-fit accepted-fit.json -workload-evidence workload-evidence.json
+  -host-support host-support.json -capture-plan capture.json -recheck placement.json
+)
+drostctl install sizing-report "${fit_args[@]}" -out report.json
+```
+
+Review the report's verdict, release identity and storage requirements.
+To confirm a report with verdict `fits` in the same shell, run
+`drostctl install activate "${fit_args[@]}" -report report.json -confirm NAME`.
 The command recomputes the report against the bound installation store.
 A report older than 24 hours, a changed report or its inputs, or
 incomplete representative coverage is refused. The latest stored minute and
 the last complete reviewed day must also remain recent. Generating a new
-report does not refresh old observations. The current calibration
-only emits descriptive rates, negative screens and illustrative
-provisioning scenarios. It cannot issue the supported fit required
-for activation. A refusal leaves the observing configuration and its
-checkpoint available for restart.
+report does not refresh old observations. A report produced without the
+signed calibration can describe traffic, flag an exceeded limit and
+illustrate reference provisioning. It cannot authorize capture. To
+return a confirmed installation to observation, run
+`drostctl install capture-rollback -profile profile.json -confirm NAME`.
 
 On Linux each shipped observing process turns off and verifies kernel
 dumpability before accepting traffic or collecting aggregates. This is
@@ -406,8 +426,8 @@ limits still need deployment and workload-cost review. A gateway-only
 report screens HTTP rates and leaves full-stack fit unassessed. Disk, WAL and
 archive sizing and observer cost stay unknown where the evidence lacks
 coefficients. Unreviewed protocol, body and sensor workload classes are
-reported explicitly. The sizing report supplies evidence for review
-and installer integration, which remains a later slice.
+reported explicitly. The installer evaluates a signed accepted fit
+separately from this reference screen.
 
 ## Inactive capture placement review
 
@@ -415,11 +435,16 @@ The experimental gateway-only placement tools bind the current reviewed
 observing plan to proposed capture manifests and physical target roles.
 They require the exact local-archive PostgreSQL reference settings and
 an operator-reviewed allocation for each role. The outputs are planning
-evidence. Capture activation remains unavailable.
+evidence. Activation also requires the accepted fit and a current
+report for the actual installation. Set `MINIMUM_DEVICE_FREE_BYTES` to
+the per-device free-space floor from the reviewed calibration.
 
 ```sh
-drostctl install capture-plan -profile profile.json -plan observing.json   -required-bytes roles.json -containerd-root /verified/containerd/root   -minimum-device-free 53687091200 -out capture.json
-drostctl install capture-preflight -profile profile.json -plan observing.json   -capture-plan capture.json -out placement.json
+drostctl install capture-plan -profile profile.json -plan observing.json \
+  -required-bytes roles.json -containerd-root /verified/containerd/root \
+  -minimum-device-free "${MINIMUM_DEVICE_FREE_BYTES:?}" -out capture.json
+drostctl install capture-preflight -profile profile.json -plan observing.json \
+  -capture-plan capture.json -host-support host-support.json -out placement.json
 ```
 
 Supply the independently reviewed containerd root and pre-provisioned
@@ -447,10 +472,10 @@ as the post-switch Sentry UID and GID. The root filesystem is read-only.
 The target mounts retain their intended writable mode for the permission
 checks, and the probe makes no changes to target data.
 
-A future transition executor must checkpoint the exact staged container
-ID before starting PostgreSQL, retain each latest successful receipt, and
-repeat the placement and volume-user checks immediately before writer
-startup. Capture activation remains unavailable in this release.
+The capture transition checkpoints the staged database container ID and
+rechecks its placement before starting PostgreSQL. The capture plan
+and preflight can be reviewed independently while the installation
+continues observing.
 
 ## Conditional reference provisioning
 

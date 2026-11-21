@@ -761,7 +761,7 @@
     {
       "file": "internal/catalog/pgcat/pgcat.go",
       "function": "*Backend.Truncate",
-      "line": 757,
+      "line": 762,
       "receiver": "b",
       "method": "Update",
       "domain": "catalog_adapter",
@@ -939,18 +939,9 @@
       "candidate_lane": "prototype_only"
     },
     {
-      "file": "internal/migrate/backup.go",
-      "function": "copyTx",
-      "line": 148,
-      "receiver": "dst",
-      "method": "Update",
-      "domain": "exclusive_lifecycle",
-      "candidate_lane": "exclusive_startup_or_offline"
-    },
-    {
       "file": "internal/migrate/migrate.go",
-      "function": "copyCatalog",
-      "line": 179,
+      "function": "writeCopyBatch",
+      "line": 209,
       "receiver": "dst",
       "method": "Update",
       "domain": "exclusive_lifecycle",
