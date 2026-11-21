@@ -64,6 +64,24 @@ func TestManagedBackupSourcePolicyIsReviewedAndRendered(t *testing.T) {
 	}
 }
 
+func TestManagedBackupSourcePolicyRequiresSignedCapability(t *testing.T) {
+	previousFeatures := testPlatformFeatures
+	testPlatformFeatures = nil
+	t.Cleanup(func() { testPlatformFeatures = previousFeatures })
+	p, err := LoadProfile(writeCustomerProfile(t, func(m map[string]any) {
+		m["catalog"] = map[string]any{"backend": "postgresql", "postgresql": map[string]any{
+			"compose": true, "schema": "sentry", "runtime_role": "sentry_runtime",
+			"backup_source_scan": pgprofile.MaterializedBackupV1,
+		}}
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := BuildPlan(p); err == nil || !strings.Contains(err.Error(), "does not advertise support for catalog.postgresql.backup_source_scan") {
+		t.Fatalf("old signed release accepted the new backup policy: %v", err)
+	}
+}
+
 // Run the real install/upgrade PostgreSQL preparation on a local cached
 // stock image when explicitly requested. Networking and pulling are
 // disabled in this disposable Compose project.
