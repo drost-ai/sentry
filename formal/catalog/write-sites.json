@@ -860,7 +860,7 @@
     {
       "file": "internal/gateway/spool/spool.go",
       "function": "*Spool.sealBatch",
-      "line": 714,
+      "line": 707,
       "receiver": "s.db",
       "method": "Update",
       "domain": "separate_component_spool",
@@ -869,7 +869,7 @@
     {
       "file": "internal/gateway/spool/spool.go",
       "function": "*Spool.MarkDeliveredMany",
-      "line": 905,
+      "line": 898,
       "receiver": "s.db",
       "method": "Update",
       "domain": "separate_component_spool",
@@ -878,7 +878,7 @@
     {
       "file": "internal/gateway/spool/spool.go",
       "function": "*Spool.MarkDelivered",
-      "line": 939,
+      "line": 932,
       "receiver": "s.db",
       "method": "Update",
       "domain": "separate_component_spool",
@@ -887,7 +887,7 @@
     {
       "file": "internal/gateway/spool/spool.go",
       "function": "*Spool.MarkRejected",
-      "line": 963,
+      "line": 956,
       "receiver": "s.db",
       "method": "Update",
       "domain": "separate_component_spool",
