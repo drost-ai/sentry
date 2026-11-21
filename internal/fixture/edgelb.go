@@ -1,6 +1,8 @@
 package fixture
 
 import (
+	"bufio"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/tls"
@@ -10,6 +12,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -347,6 +350,8 @@ func (lb *EdgeLB) EmergencyActive() bool {
 
 // Serve accepts connections until ln closes.
 func (lb *EdgeLB) Serve(ln net.Listener) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	for {
 		c, err := ln.Accept()
 		if err != nil {
@@ -355,7 +360,7 @@ func (lb *EdgeLB) Serve(ln net.Listener) error {
 			}
 			return err
 		}
-		go lb.handle(c)
+		go lb.handle(ctx, c)
 	}
 }
 
@@ -389,7 +394,7 @@ func (lb *EdgeLB) markDown(b *lbBackend) {
 	lb.mu.Unlock()
 }
 
-func (lb *EdgeLB) handle(client net.Conn) {
+func (lb *EdgeLB) handle(ctx context.Context, client net.Conn) {
 	defer client.Close()
 	tried := map[*lbBackend]bool{}
 	for {
@@ -429,8 +434,35 @@ func (lb *EdgeLB) handle(client net.Conn) {
 			up.Close()
 		}
 	}
-	lb.Stats.Unavailable.Add(1)
-	io.WriteString(client, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+	lb.rejectUnavailable(ctx, client)
+}
+
+func (lb *EdgeLB) rejectUnavailable(ctx context.Context, client net.Conn) {
+	const timeout = time.Second
+	// Listener shutdown interrupts pending refusal reads without affecting
+	// established passthrough or emergency connections.
+	stop := context.AfterFunc(ctx, func() { client.Close() })
+	defer stop()
+	if err := client.SetReadDeadline(time.Now().Add(timeout)); err != nil {
+		return
+	}
+	input := bufio.NewReader(io.LimitReader(client, http.DefaultMaxHeaderBytes))
+	first, err := input.Peek(1)
+	if err != nil || first[0] < '!' || first[0] > '~' {
+		return // No plaintext response to a TLS record or other binary stream.
+	}
+	// Wait for the HTTP/1.x headers before responding. Connection close
+	// ends the exchange without draining the request body.
+	req, err := http.ReadRequest(input)
+	if err != nil || req.ProtoMajor != 1 || req.ProtoMinor > 1 {
+		return
+	}
+	if err := client.SetWriteDeadline(time.Now().Add(timeout)); err != nil {
+		return
+	}
+	if _, err := io.WriteString(client, req.Proto+" 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"); err == nil {
+		lb.Stats.Unavailable.Add(1)
+	}
 }
 
 // splice copies both directions until both end.
