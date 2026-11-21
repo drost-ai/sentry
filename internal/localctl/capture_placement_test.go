@@ -12,15 +12,24 @@ import (
 	"testing"
 
 	"github.com/drost-ai/sentry/internal/discovery"
+	"github.com/drost-ai/sentry/internal/pgprofile"
 	"github.com/drost-ai/sentry/internal/preview"
 )
 
 func preparedCaptureFixture(t *testing.T) (*Profile, *Plan, CapturePlanningOptions) {
 	t.Helper()
+	return preparedCaptureBackupFixture(t, "")
+}
+
+func preparedCaptureBackupFixture(t *testing.T, backupSourceScan string) (*Profile, *Plan, CapturePlanningOptions) {
+	t.Helper()
 	path := writeCustomerProfileFixture(t, false, func(m map[string]any) {
 		m["catalog"] = map[string]any{"backend": "postgresql", "postgresql": map[string]any{"schema": "sentry", "runtime_role": "sentry_runtime"}}
 		m["archive"] = map[string]any{"adapter": "local", "keys": map[string]any{"provider": "local"}}
 		merge(m, referenceFragment(t))
+		if backupSourceScan != "" {
+			m["catalog"].(map[string]any)["postgresql"].(map[string]any)["backup_source_scan"] = backupSourceScan
+		}
 		m["tls"].(map[string]any)["http2"] = false
 		m["resources"] = map[string]any{"cgroup_parent": "sentry-first.slice"}
 	})
@@ -86,6 +95,27 @@ func TestInactiveCapturePlanBindsReviewedObservationAndDoesNotStage(t *testing.T
 	stale.Digest = strings.Repeat("6", 64)
 	if _, err := BuildCapturePlan(p, &stale, opts); err == nil {
 		t.Fatal("stale observing review accepted")
+	}
+}
+
+func TestInactiveCapturePlanBindsRenderOfBackupSourceScan(t *testing.T) {
+	p, observing, opts := preparedCaptureBackupFixture(t, pgprofile.MaterializedBackupV1)
+	plan, err := BuildCapturePlan(p, observing, opts)
+	if err != nil || plan.BackupSourceScan != pgprofile.MaterializedBackupV1 {
+		t.Fatal("inactive render omitted configured backup scan policy", err)
+	}
+	active := *p
+	active.activation = ActivationActive
+	catalogConfig := active.PlatformConfig()["catalog"].(map[string]any)
+	runtime := catalogConfig["postgresql"].(map[string]any)
+	if runtime["backup_source_scan"] != plan.BackupSourceScan || plan.ConfigSHA256["platform"] != sha256Hex(renderJSON(active.PlatformConfig())) {
+		t.Fatal("capture plan policy and active runtime do not match")
+	}
+	wrong := *plan
+	wrong.BackupSourceScan = ""
+	wrong.Digest = wrong.digest()
+	if _, err := validateCapturePlan(p, observing, wrong); err == nil {
+		t.Fatal("rehashed plan erased the selected backup mode")
 	}
 }
 

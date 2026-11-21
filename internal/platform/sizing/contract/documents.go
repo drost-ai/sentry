@@ -189,17 +189,19 @@ type Report struct {
 
 // AcceptedFitReport binds the reusable calibration to local reviewed inputs.
 type AcceptedFitReport struct {
-	CalibrationSHA256           string `json:"calibration_sha256"`
-	Scope                       string `json:"scope"`
-	HostTuple                   string `json:"host_tuple"`
-	QualificationReleaseSHA256  string `json:"qualification_release_sha256"`
-	FitReceiptSHA256            string `json:"fit_receipt_sha256"`
-	HoldoutReceiptSHA256        string `json:"holdout_receipt_sha256"`
-	WorkloadSHA256              string `json:"workload_sha256"`
-	LocalWorkloadEvidenceSHA256 string `json:"local_workload_evidence_sha256"`
-	CapturePlanSHA256           string `json:"capture_plan_sha256"`
-	PlacementSHA256             string `json:"placement_sha256"`
-	HostSupportDecisionSHA256   string `json:"host_support_decision_sha256,omitempty"`
+	CalibrationSHA256              string `json:"calibration_sha256"`
+	Scope                          string `json:"scope"`
+	HostTuple                      string `json:"host_tuple"`
+	QualificationReleaseSHA256     string `json:"qualification_release_sha256"`
+	FitReceiptSHA256               string `json:"fit_receipt_sha256"`
+	HoldoutReceiptSHA256           string `json:"holdout_receipt_sha256"`
+	WorkloadSHA256                 string `json:"workload_sha256"`
+	LocalWorkloadEvidenceSHA256    string `json:"local_workload_evidence_sha256"`
+	CapturePlanSHA256              string `json:"capture_plan_sha256"`
+	PlacementSHA256                string `json:"placement_sha256"`
+	HostSupportDecisionSHA256      string `json:"host_support_decision_sha256,omitempty"`
+	BackupSourceScan               string `json:"backup_source_scan,omitempty"`
+	PostgresBackupTempReserveBytes uint64 `json:"postgresql_backup_temp_reserve_bytes,omitempty"`
 }
 
 type TimeBasis struct {

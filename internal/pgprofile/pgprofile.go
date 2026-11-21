@@ -31,8 +31,11 @@ const (
 // MaterializedBackupV1 is an optional backup-source policy for a
 // dedicated Compose PostgreSQL role. It does not change a resource profile.
 const (
-	MaterializedBackupV1         = "materialized-flat-v1"
-	MaterializedBackupMaxTempKiB = 3 << 20
+	MaterializedBackupV1                 = "materialized-flat-v1"
+	MaterializedBackupMaxTempKiB         = 3 << 20
+	MaterializedBackupMaxTempBytes       = MaterializedBackupMaxTempKiB << 10
+	MaterializedBackupMaxParallelWorkers = 2
+	MaterializedBackupTempReserveBytes   = (1 + MaterializedBackupMaxParallelWorkers) * MaterializedBackupMaxTempBytes
 )
 
 // Names lists the profiles, in order of introduction.

@@ -27,6 +27,7 @@ func TestSignedSizingFitBindsTwoAcceptedArmsAndTheReleaseTrustClass(t *testing.T
 		Publisher: release.TrustedPublisher{PublicKey: base64.StdEncoding.EncodeToString(pub)},
 	}
 	fit, _, _, _ := testSizingFit(t)
+	installed.Digest = fit.QualificationRelease
 	sign := func(v sizingFitCalibration) signedSizingFit {
 		t.Helper()
 		p, err := json.Marshal(v)
@@ -80,23 +81,7 @@ func TestSignedSizingFitBindsTwoAcceptedArmsAndTheReleaseTrustClass(t *testing.T
 func TestAcceptedSizingFitBindsMeasuredDomainsAndCurrentObservation(t *testing.T) {
 	fit, plan, placement, now := testSizingFit(t)
 	sum := strings.Repeat("1", 64)
-	var days []sizing.DayCoverage
-	var reviewed []string
-	for i := 7; i >= 1; i-- {
-		day := now.AddDate(0, 0, -i).Format(time.DateOnly)
-		days = append(days, sizing.DayCoverage{Date: day, Representative: true, Complete: true})
-		reviewed = append(reviewed, day)
-	}
-	seconds := uint64(3600)
-	report := sizing.Report{Verdict: "indeterminate", GeneratedAt: now, LatestSnapshotUnix: now.Add(-time.Minute).Unix(),
-		Days: days, CompleteRepresentativeDays: 7, SensorDeployment: "not_deployed",
-		Review: sizing.Review{RepresentativeDays: reviewed, GrowthPercent: new(uint64(0)), UnmeasuredPeaks: new(false),
-			AcceptedFit: &sizing.AcceptedFitWorkloadReview{CalibrationSHA256: sum, WorkloadSHA256: fit.WorkloadSHA256, LocalEvidenceSHA256: strings.Repeat("5", 64)},
-			Retention:   sizing.Retention{RawSeconds: &seconds, DerivedSeconds: &seconds, ArchiveSeconds: &seconds, IncidentProtectionSeconds: &seconds}},
-		Envelope: &sizing.Envelope{Targets: 1, HTTPArrivals: sizing.Rate{Total: 700, PeakPerSecond: 90},
-			HTTPCompleted: 700, OpenExchangesUpperBound: 35, OpenConnectionsUpperBound: 48},
-		ReferenceRates: []sizing.RateCheck{{Metric: "http_arrivals", ProjectedPeak: 90}},
-	}
+	report := testSizingFitReport(fit, sum, now)
 	accepted, err := evaluateAcceptedSizingFit(report, plan, placement, fit, sum, now)
 	if err != nil || accepted.Verdict != "fits" || accepted.AcceptedFit == nil {
 		t.Fatalf("matching development evidence did not fit: %s, %v", accepted.Verdict, err)
@@ -217,4 +202,24 @@ func testSizingFit(t *testing.T) (sizingFitCalibration, CapturePlan, CapturePlac
 	placement := CapturePlacement{Format: CapturePlacementFormat, Binding: binding, BindingSHA256: sha256Hex(renderJSON(binding)),
 		Filesystems: []StorageFilesystem{{Device: "8:1", Roles: sorted, AvailableBytes: 2000, RequiredBytes: 150, TotalBytes: 3000}}}
 	return fit, plan, placement, time.Date(2026, 11, 20, 21, 0, 0, 0, time.UTC)
+}
+
+func testSizingFitReport(fit sizingFitCalibration, sum string, now time.Time) sizing.Report {
+	var days []sizing.DayCoverage
+	var reviewed []string
+	for i := 7; i >= 1; i-- {
+		day := now.AddDate(0, 0, -i).Format(time.DateOnly)
+		days = append(days, sizing.DayCoverage{Date: day, Representative: true, Complete: true})
+		reviewed = append(reviewed, day)
+	}
+	seconds := uint64(3600)
+	return sizing.Report{Verdict: "indeterminate", GeneratedAt: now, LatestSnapshotUnix: now.Add(-time.Minute).Unix(),
+		Days: days, CompleteRepresentativeDays: 7, SensorDeployment: "not_deployed",
+		Review: sizing.Review{RepresentativeDays: reviewed, GrowthPercent: new(uint64(0)), UnmeasuredPeaks: new(false),
+			AcceptedFit: &sizing.AcceptedFitWorkloadReview{CalibrationSHA256: sum, WorkloadSHA256: fit.WorkloadSHA256, LocalEvidenceSHA256: strings.Repeat("5", 64)},
+			Retention:   sizing.Retention{RawSeconds: &seconds, DerivedSeconds: &seconds, ArchiveSeconds: &seconds, IncidentProtectionSeconds: &seconds}},
+		Envelope: &sizing.Envelope{Targets: 1, HTTPArrivals: sizing.Rate{Total: 700, PeakPerSecond: 90},
+			HTTPCompleted: 700, OpenExchangesUpperBound: 35, OpenConnectionsUpperBound: 48},
+		ReferenceRates: []sizing.RateCheck{{Metric: "http_arrivals", ProjectedPeak: 90}},
+	}
 }

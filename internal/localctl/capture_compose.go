@@ -53,6 +53,9 @@ func newCaptureComposeEffects(p *Profile, c captureTransition, review captureRev
 	if err != nil || r.Verified.Digest != c.Binding.ReleaseSHA256 || review.Plan.ReleaseManifestSHA256 != c.Binding.ReleaseSHA256 {
 		return nil, errors.New("capture transition requires its exact verified release")
 	}
+	if pg := p.postgres(); pg == nil || review.Plan.BackupSourceScan != pg.BackupSourceScan {
+		return nil, errors.New("rendered backup source scan differs from the reviewed capture plan")
+	}
 	cp, err := LoadCheckpoints(p)
 	if err != nil {
 		return nil, err
@@ -294,6 +297,11 @@ func (f *captureComposeEffects) observe(ctx context.Context, c captureTransition
 			return g.Status == "active" && g.EffectiveAt(time.Now()) == nil && !captureVerificationGrant(g, c, f.active.Target.ID)
 		})
 	}
+	if state.StagedReady && c.Phase != captureRollback && c.Phase != captureRolledBack {
+		if err := f.verifyFittedBackupSource(ctx, pg.ID); err != nil {
+			state.PlacementSHA256 = ""
+		}
+	}
 	state.CaptureRoute = f.verifyRuntime(c, "gateway", rows["gateway"], f.runtime.Services["gateway"]) == nil &&
 		f.verifyRuntime(c, "frontdoor", rows["frontdoor"], f.edge.Services["frontdoor"]) == nil &&
 		f.verifyRuntime(c, "restoration", rows["restoration"], f.edge.Services["restoration"]) == nil &&
@@ -443,6 +451,9 @@ func (f *captureComposeEffects) stage(ctx context.Context, c captureTransition) 
 	if err != nil {
 		return err
 	}
+	if err := f.verifyFittedBackupSource(ctx, pg.ID); err != nil {
+		return err
+	}
 	if err := p.allowComposePlatformStart(pinned); err != nil {
 		return err
 	}
@@ -471,6 +482,9 @@ func (f *captureComposeEffects) switchRoute(ctx context.Context, c captureTransi
 		return errors.Join(errors.New("switch requires the reviewed observing route"), err)
 	}
 	if err := f.recheck(ctx, c, rows); err != nil {
+		return err
+	}
+	if err := f.verifyFittedBackupSource(ctx, rows["postgres"].ID); err != nil {
 		return err
 	}
 	if _, err := f.captureRetention(ctx, c, false); err != nil {

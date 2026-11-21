@@ -2,10 +2,12 @@ package localctl
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -174,9 +176,26 @@ func TestManagedBackupScratchOnFreshAndExistingDatabase(t *testing.T) {
 				}
 			}
 			verify("3GB")
+			var container bytes.Buffer
+			if err := composeRun(p, &container, "ps", "--quiet", "postgres"); err != nil {
+				t.Fatal(err)
+			}
+			pgID := strings.TrimSpace(container.String())
+			effects := captureComposeEffects{active: p,
+				review: captureReviewFiles{Plan: CapturePlan{BackupSourceScan: pgprofile.MaterializedBackupV1}},
+				probe: captureProbe{docker: func(ctx context.Context, args ...string) ([]byte, error) {
+					return exec.CommandContext(ctx, "docker", args...).CombinedOutput()
+				}},
+			}
+			if err := effects.verifyFittedBackupSource(t.Context(), pgID); err != nil {
+				t.Fatal("qualified runtime PostgreSQL backing or cap refused", err)
+			}
 			execPG("sentry_owner", "owner", "ALTER ROLE sentry_runtime IN DATABASE sentry SET temp_file_limit='512MB'")
 			prepare()
 			verify("512MB")
+			if err := effects.verifyFittedBackupSource(t.Context(), pgID); err == nil {
+				t.Fatal("tighter runtime cap received the unmatched materialized fit")
+			}
 		})
 	}
 }

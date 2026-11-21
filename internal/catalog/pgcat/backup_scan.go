@@ -15,7 +15,7 @@ const (
 	backupScanMinRows      = 16 << 10
 	backupScanResourceCaps = `SELECT
 		pg_catalog.set_config('work_mem', LEAST(pg_catalog.pg_size_bytes(current_setting('work_mem'))/1024, 65536)::text, true),
-		pg_catalog.set_config('max_parallel_workers_per_gather', LEAST(current_setting('max_parallel_workers_per_gather')::integer, 2)::text, true)`
+		pg_catalog.set_config('max_parallel_workers_per_gather', LEAST(current_setting('max_parallel_workers_per_gather')::integer, $1::integer)::text, true)`
 )
 
 // ScanBackup copies a whole bucket in the pinned, read-only source view.
@@ -42,7 +42,7 @@ func (t *ptx) ScanBackup(bucket string, fn func(key, value []byte) error) error 
 	if err := t.tx.QueryRow(t.ctx, `SELECT pg_catalog.pg_size_bytes(current_setting('temp_file_limit'))`).Scan(&capBytes); err != nil {
 		return t.failed("backup scratch limit", err)
 	}
-	if capBytes < 0 || capBytes > pgprofile.MaterializedBackupMaxTempKiB<<10 {
+	if capBytes < 0 || capBytes > pgprofile.MaterializedBackupMaxTempBytes {
 		return errors.New("postgresql catalog: materialized backup requires an effective temp_file_limit of at most 3072MB")
 	}
 	return t.scanMaterializedBackup(table, bucket, fn)
@@ -69,7 +69,7 @@ func (t *ptx) scanMaterializedBackup(table, bucket string, fn func(key, value []
 			err = t.failed("restore backup scan settings", restoreErr)
 		}
 	}()
-	if _, err := t.tx.Exec(t.ctx, backupScanResourceCaps); err != nil {
+	if _, err := t.tx.Exec(t.ctx, backupScanResourceCaps, pgprofile.MaterializedBackupMaxParallelWorkers); err != nil {
 		return t.failed("backup scan resource limits", err)
 	}
 	queryCtx, cancel := context.WithCancel(t.ctx)

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"slices"
 	"time"
@@ -27,28 +28,30 @@ type signedSizingFit struct {
 }
 
 type sizingFitCalibration struct {
-	Format                 string            `json:"format"`
-	Scope                  string            `json:"scope"`
-	ReferenceProfile       string            `json:"reference_profile"`
-	HostTuple              string            `json:"host_tuple"`
-	QualificationRelease   string            `json:"qualification_release_sha256"`
-	RuntimeImage           string            `json:"runtime_image_manifest"`
-	EdgeImage              string            `json:"edge_image_manifest"`
-	PostgresImage          string            `json:"postgres_image_manifest"`
-	Fit                    sizingFitArm      `json:"fit"`
-	Holdout                sizingFitArm      `json:"holdout"`
-	FrozenEnvelopeSHA256   string            `json:"frozen_envelope_sha256"`
-	WorkloadSHA256         string            `json:"workload_sha256"`
-	HTTPPerSecond          uint64            `json:"http_per_second"`
-	OpenExchanges          uint64            `json:"open_exchanges"`
-	OpenConnections        uint64            `json:"open_connections"`
-	MinimumDeviceFreeBytes uint64            `json:"minimum_device_free_bytes"`
-	DeviceGroups           [][]string        `json:"device_groups"`
-	Domains                []sizingFitDomain `json:"allocation_domains"`
-	StorageDevices         []sizingFitDevice `json:"storage_devices"`
-	TLSChannelBinding      *bool             `json:"tls_channel_binding"`
-	TLSMinVersion          string            `json:"tls_min_version"`
-	TLSClientAuth          string            `json:"tls_client_auth"`
+	Format                           string              `json:"format"`
+	Scope                            string              `json:"scope"`
+	ReferenceProfile                 string              `json:"reference_profile"`
+	HostTuple                        string              `json:"host_tuple"`
+	QualificationRelease             string              `json:"qualification_release_sha256"`
+	RuntimeImage                     string              `json:"runtime_image_manifest"`
+	EdgeImage                        string              `json:"edge_image_manifest"`
+	PostgresImage                    string              `json:"postgres_image_manifest"`
+	Fit                              sizingFitArm        `json:"fit"`
+	Holdout                          sizingFitArm        `json:"holdout"`
+	FrozenEnvelopeSHA256             string              `json:"frozen_envelope_sha256"`
+	WorkloadSHA256                   string              `json:"workload_sha256"`
+	HTTPPerSecond                    uint64              `json:"http_per_second"`
+	OpenExchanges                    uint64              `json:"open_exchanges"`
+	OpenConnections                  uint64              `json:"open_connections"`
+	MinimumDeviceFreeBytes           uint64              `json:"minimum_device_free_bytes"`
+	DeviceGroups                     [][]string          `json:"device_groups"`
+	Domains                          []sizingFitDomain   `json:"allocation_domains"`
+	StorageDevices                   []sizingFitDevice   `json:"storage_devices"`
+	BackupSourceScan                 sizingFitBackupMode `json:"backup_source_scan,omitempty"`
+	PostgresBackupTempFileLimitBytes uint64              `json:"postgresql_backup_temp_file_limit_bytes,omitempty"`
+	TLSChannelBinding                *bool               `json:"tls_channel_binding"`
+	TLSMinVersion                    string              `json:"tls_min_version"`
+	TLSClientAuth                    string              `json:"tls_client_auth"`
 }
 
 type sizingFitArm struct {
@@ -59,6 +62,7 @@ type sizingFitArm struct {
 	WindowSeconds              uint64 `json:"window_seconds"`
 	EnvelopeSHA256             string `json:"envelope_sha256"`
 	PeaksSHA256                string `json:"gateway_peaks_sha256"`
+	BackupSourceEvidenceSHA256 string `json:"backup_source_evidence_sha256,omitempty"`
 	ObservedHTTPPerSecond      uint64 `json:"observed_http_per_second"`
 	PeakOpenExchanges          uint64 `json:"peak_open_exchanges"`
 	PeakOpenConnections        uint64 `json:"peak_open_connections"`
@@ -89,6 +93,12 @@ func verifySignedSizingFit(doc signedSizingFit, installed *release.Verified) (si
 			calibration.Scope == "development" && class == release.ClassLocalTest) {
 		return calibration, "", errors.New("sizing fit scope does not match the installed release class")
 	}
+	if !captureDigest(calibration.QualificationRelease) || calibration.QualificationRelease != installed.Digest {
+		return calibration, "", errors.New("accepted sizing fit requires the exact qualified release manifest")
+	}
+	if _, err := calibration.backupTempReserve(); err != nil {
+		return calibration, "", err
+	}
 	fit, holdout := calibration.Fit, calibration.Holdout
 	if !contract.ValidName(fit.Attempt) || !contract.ValidName(holdout.Attempt) || fit.Attempt == holdout.Attempt ||
 		!captureDigest(fit.ReceiptSHA256) || !captureDigest(holdout.ReceiptSHA256) || fit.ReceiptSHA256 == holdout.ReceiptSHA256 ||
@@ -96,7 +106,7 @@ func verifySignedSizingFit(doc signedSizingFit, installed *release.Verified) (si
 		fit.Disposition != "accepted" || holdout.Disposition != "accepted" ||
 		fit.WindowSeconds != 7800 || holdout.WindowSeconds != 7800 ||
 		!captureDigest(calibration.FrozenEnvelopeSHA256) || fit.EnvelopeSHA256 != calibration.FrozenEnvelopeSHA256 ||
-		holdout.EnvelopeSHA256 != calibration.FrozenEnvelopeSHA256 || !captureDigest(calibration.QualificationRelease) ||
+		holdout.EnvelopeSHA256 != calibration.FrozenEnvelopeSHA256 ||
 		!captureDigest(calibration.WorkloadSHA256) || calibration.HostTuple == "" ||
 		calibration.ReferenceProfile != refprofile.Name || calibration.TLSChannelBinding == nil || calibration.HTTPPerSecond == 0 ||
 		calibration.HTTPPerSecond > refprofile.HTTPExchangesPerSecond ||
@@ -155,6 +165,10 @@ func applyAcceptedSizingFit(ctx context.Context, p *Profile, inputs ObservationR
 		return result, err
 	}
 	candidate, err := evaluateAcceptedSizingFit(result, *plan, placement, calibration, digest, now)
+	if errors.Is(err, errUnmeasuredFitBackup) {
+		result.Reasons = append(result.Reasons, "backup_source_posture_unmeasured")
+		return result, nil
+	}
 	if errors.Is(err, errUnmeasuredFitStorage) {
 		result.Reasons = append(result.Reasons, "storage_backing_or_performance_unmeasured")
 		return result, nil
@@ -211,6 +225,16 @@ func evaluateAcceptedSizingFit(report sizing.Report, plan CapturePlan, placement
 	if err := checkAcceptedWorkload(report, fit, digest, now); err != nil {
 		return report, err
 	}
+	if !captureDigest(fit.QualificationRelease) || fit.QualificationRelease != plan.ReleaseManifestSHA256 {
+		return report, errors.New("accepted sizing fit requires the exact qualified capture release manifest")
+	}
+	if !fit.BackupSourceScan.matches(plan.BackupSourceScan) {
+		return report, errUnmeasuredFitBackup
+	}
+	tempReserve, err := fit.backupTempReserve()
+	if err != nil {
+		return report, err
+	}
 	images := make(map[string]string, len(plan.Images))
 	for _, image := range plan.Images {
 		images[image.Service] = image.ManifestDigest
@@ -242,7 +266,8 @@ func evaluateAcceptedSizingFit(report sizing.Report, plan CapturePlan, placement
 		}
 		return nil
 	}
-	storage := sizing.StorageEstimate{CatalogBytes: amount("postgresql_data"), WALBytes: amount("postgresql_wal"),
+	catalogReserve := direct["postgresql_data"] - tempReserve
+	storage := sizing.StorageEstimate{CatalogBytes: &catalogReserve, WALBytes: amount("postgresql_wal"),
 		ArchiveBytes: amount("archive"), Reason: "independently_reviewed_fit_and_holdout_allocation_domains"}
 	candidate := report
 	candidate.ReferenceProvisioning = provisioning
@@ -259,6 +284,7 @@ func evaluateAcceptedSizingFit(report sizing.Report, plan CapturePlan, placement
 		HoldoutReceiptSHA256: fit.Holdout.ReceiptSHA256, WorkloadSHA256: fit.WorkloadSHA256,
 		LocalWorkloadEvidenceSHA256: report.Review.AcceptedFit.LocalEvidenceSHA256,
 		CapturePlanSHA256:           plan.Digest, PlacementSHA256: sha256Hex(renderJSON(placement)),
+		BackupSourceScan: plan.BackupSourceScan, PostgresBackupTempReserveBytes: tempReserve,
 	}
 	return candidate, nil
 }
@@ -328,6 +354,14 @@ func measuredFitAllocation(targets []captureTarget, fit sizingFitCalibration) (m
 	if len(roles) != 0 {
 		return nil, nil, errors.New("accepted sizing fit is missing a measured allocation domain")
 	}
+	tempReserve, err := fit.backupTempReserve()
+	if err != nil {
+		return nil, nil, err
+	}
+	if tempReserve > math.MaxUint64-direct["postgresql_data"] {
+		return nil, nil, errors.New("PostgreSQL data and backup scratch reserves overflow")
+	}
+	direct["postgresql_data"] += tempReserve
 	normalized, err := validateCaptureAllocations(targets, direct, allocation)
 	return direct, normalized, err
 }

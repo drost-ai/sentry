@@ -429,6 +429,54 @@ coefficients. Unreviewed protocol, body and sensor workload classes are
 reported explicitly. The installer evaluates a signed accepted fit
 separately from this reference screen.
 
+### Exact release and backup source evidence
+
+The signed accepted fit names the exact manifest used by both measured arms
+in `qualification_release_sha256`. This digest must also identify the
+installed release and the reviewed capture plan. Identical capture image
+manifests are required as well. An idempotent reissue that preserves the
+entire manifest has the same digest. A changed manifest needs its own
+accepted evidence before a calibration can authorize capture.
+
+An absent `backup_source_scan` in a v1 fit denotes ordinary keyset backup.
+The producer can also encode that posture as `ordinary-keyset`. A fit with
+`materialized-flat-v1` must bind the same selected runtime configuration
+on both arms. Record the following in each independently reviewed arm
+receipt, preserving the exact post-arm backup and restore proof:
+
+- The exact release, rendered active platform config digest and selected
+  `catalog.postgresql.backup_source_scan`. Confirm the setup and the actual
+  backup reader used the same posture on both the sealed arm and its
+  custody-verified backup source.
+- The effective `temp_file_limit` in bytes from a fresh ordinary runtime
+  login in the owned PostgreSQL database, the absence of authority to set
+  it, the actual default and temporary tablespaces and their storage
+  backing, and the server and operation worker settings.
+- The retained backup operation and restore verification, including the
+  actual source reader for the relevant large namespace, temporary file
+  allocation and device, portable backup destination allocation, and
+  their separate high-water measurements. Preserve the timed capture
+  catalog allocation independently of the backup copy.
+
+Export the two distinct backup source evidence digests as
+`fit.backup_source_evidence_sha256` and
+`holdout.backup_source_evidence_sha256`. Refuse to export if either arm is
+missing the signed posture, both arms did not exercise it, the effective
+cap or backing differs, or the holdout exceeded its frozen scope.
+The first materialized fit requires
+`postgresql_backup_temp_file_limit_bytes: 3221225472` (3 GiB per process)
+on the default PGDATA temp backing. Add a 9 GiB temporary reserve
+for the leader and at most two workers to the catalog-side
+`postgresql_data` role once. Keep the measured portable backup output in
+the separate `backup` role and keep the per-device free-space floor.
+The catalog allocation domain and storage estimate still describe the
+timed catalog. The exported `required-bytes.json` and accepted role reserve
+include the extra PGDATA space. An existing stricter role cap is preserved
+by installer preparation. It cannot satisfy this fit, which saw a
+different cap. Activation checks the effective role cap and backing on
+the staged PostgreSQL before it starts the capture platform and rechecks
+them before verifying the switch.
+
 ## Inactive capture placement review
 
 The experimental gateway-only placement tools bind the current reviewed

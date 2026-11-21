@@ -38,6 +38,7 @@ type CapturePlan struct {
 	ConfigSHA256           map[string]string          `json:"active_config_sha256"`
 	Images                 []captureImage             `json:"images"`
 	Postgres               capturePostgresPlan        `json:"postgres_startup"`
+	BackupSourceScan       string                     `json:"backup_source_scan,omitempty"`
 	Targets                []captureTarget            `json:"targets"`
 	PhysicalAllocation     *sizing.PhysicalAllocation `json:"physical_allocation,omitempty"`
 	Slice                  string                     `json:"slice"`
@@ -186,7 +187,7 @@ func BuildCapturePlan(p *Profile, observing *Plan, opts CapturePlanningOptions) 
 			{"edge", release.Edge.Image.Reference, release.Edge.Image.ConfigDigest, release.Edge.Image.ManifestDigest, release.Edge.Image.DiffIDs},
 			{"postgres", pg.LocalReference(pgPlatform), pgPlatform.ConfigDigest, pgPlatform.ManifestDigest, nil},
 		},
-		Postgres:           postgresPlan,
+		Postgres: postgresPlan, BackupSourceScan: p.postgres().BackupSourceScan,
 		PhysicalAllocation: allocation,
 		Targets:            targets, Slice: p.Customer.cgroupParent(), UID: os.Getuid(), GID: os.Getgid(),
 		MinimumDeviceFreeBytes: opts.MinimumDeviceFreeBytes,
