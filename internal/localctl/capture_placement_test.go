@@ -142,6 +142,7 @@ func TestCapturePlacementRejectsDriftAndInsufficientSharedHeadroom(t *testing.T)
 	inode, walInode := uint64(11), uint64(23)
 	liveForeignUser, userAppearsDuringProbe := false, false
 	serviceAccessDenied := ""
+	var projectDomain string
 	probe := captureProbe{
 		docker: func(_ context.Context, args ...string) ([]byte, error) {
 			switch args[0] {
@@ -180,6 +181,15 @@ func TestCapturePlacementRejectsDriftAndInsufficientSharedHeadroom(t *testing.T)
 						"Destination": "/somewhere", "RW": true}},
 				}})
 			case "run":
+				if strings.Contains(strings.Join(args, " "), "verify-backup-project") {
+					if projectDomain == "" {
+						return nil, fmt.Errorf("nested PostgreSQL project")
+					}
+					if !strings.Contains(strings.Join(args, " "), ",readonly,volume-nocopy") {
+						t.Fatal("prospective probe could write PGDATA")
+					}
+					return []byte(projectDomain + "\n"), nil
+				}
 				if strings.Contains(strings.Join(args, " "), "id -u postgres") {
 					return []byte("999 999\n"), nil
 				}
@@ -262,6 +272,22 @@ func TestCapturePlacementRejectsDriftAndInsufficientSharedHeadroom(t *testing.T)
 		first.WALDirectoryPresent || first.Purpose != "inactive placement only; no supported fit or capture transition" {
 		t.Fatalf("unexpected device aggregation: %+v", first)
 	}
+	t.Run("materialized fit binds and rechecks the PostgreSQL project", func(t *testing.T) {
+		ordinary := *plan
+		defer func() { *plan = ordinary }()
+		plan.BackupSourceScan = pgprofile.MaterializedBackupV1
+		plan.Digest = plan.digest()
+		check(nil, "scratch must share PGDATA's quota domain")
+		projectDomain = "960006:1"
+		current := check(nil, "")
+		if current.Binding.PostgresBackupProject != projectDomain {
+			t.Fatal("accepted placement omitted its verified quota domain")
+		}
+		projectDomain = "960009:1"
+		check(current, "identity changed")
+		projectDomain = ""
+	})
+
 	walPresent = true
 	withWAL := check(first, "")
 	if !withWAL.WALDirectoryPresent || withWAL.Binding.WALDirectory == nil ||

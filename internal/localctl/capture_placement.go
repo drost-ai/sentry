@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/drost-ai/sentry/internal/discovery"
+	"github.com/drost-ai/sentry/internal/pgprofile"
 	"github.com/drost-ai/sentry/internal/preview"
 	"github.com/drost-ai/sentry/internal/release"
 )
@@ -32,21 +33,22 @@ type CapturePlacement struct {
 }
 
 type capturePlacementBinding struct {
-	PlanSHA256          string                  `json:"capture_plan_sha256"`
-	ObservingPlanSHA256 string                  `json:"observing_plan_sha256"`
-	ReleaseSHA256       string                  `json:"release_manifest_sha256"`
-	DockerDaemon        string                  `json:"docker_daemon"`
-	HostTuple           string                  `json:"host_tuple"`
-	HostSupportSHA256   string                  `json:"host_support_decision_sha256,omitempty"`
-	DockerRoot          string                  `json:"docker_root"`
-	StorageDriver       string                  `json:"storage_driver"`
-	ImageStore          string                  `json:"image_store"`
-	Slice               captureSlice            `json:"slice"`
-	Images              []string                `json:"image_ids"`
-	Targets             []captureMeasuredTarget `json:"targets"`
-	WALDirectory        *captureMeasuredTarget  `json:"wal_directory,omitempty"`
-	PostgresIdentity    captureIdentity         `json:"postgres_identity"`
-	SentryIdentity      captureIdentity         `json:"sentry_identity"`
+	PlanSHA256            string                  `json:"capture_plan_sha256"`
+	ObservingPlanSHA256   string                  `json:"observing_plan_sha256"`
+	ReleaseSHA256         string                  `json:"release_manifest_sha256"`
+	DockerDaemon          string                  `json:"docker_daemon"`
+	HostTuple             string                  `json:"host_tuple"`
+	HostSupportSHA256     string                  `json:"host_support_decision_sha256,omitempty"`
+	DockerRoot            string                  `json:"docker_root"`
+	StorageDriver         string                  `json:"storage_driver"`
+	ImageStore            string                  `json:"image_store"`
+	Slice                 captureSlice            `json:"slice"`
+	Images                []string                `json:"image_ids"`
+	Targets               []captureMeasuredTarget `json:"targets"`
+	WALDirectory          *captureMeasuredTarget  `json:"wal_directory,omitempty"`
+	PostgresIdentity      captureIdentity         `json:"postgres_identity"`
+	PostgresBackupProject string                  `json:"postgres_backup_project,omitempty"`
+	SentryIdentity        captureIdentity         `json:"sentry_identity"`
 }
 
 type captureSlice struct {
@@ -296,6 +298,7 @@ func measureCapturePlacement(ctx context.Context, project string, plan CapturePl
 		return nil, errors.New("invalid reviewed capture service identity")
 	}
 	var pgAccess, sentryAccess []captureAccessTarget
+	var pgdataVolume string
 	volumes := map[string]captureVolume{}
 	devices := map[string]*StorageFilesystem{}
 	for _, target := range plan.Targets {
@@ -342,6 +345,9 @@ func measureCapturePlacement(ctx context.Context, project string, plan CapturePl
 				sentryAccess = append(sentryAccess, captureAccessTarget{source: path})
 			}
 		}
+		if target.Role == "postgresql_data" {
+			pgdataVolume = target.Volume
+		}
 		measured.Role, measured.Volume = target.Role, target.Volume
 		bound.Targets = append(bound.Targets, measured)
 		row := devices[fs.Device]
@@ -386,12 +392,21 @@ func measureCapturePlacement(ctx context.Context, project string, plan CapturePl
 	}
 	bound.PostgresIdentity = pgImage.identity
 	bound.SentryIdentity = captureIdentity{UID: uint32(plan.UID), GID: uint32(plan.GID)}
-	proof.Binding, proof.BindingSHA256 = bound, sha256Hex(renderJSON(bound))
-	if err := verifyCapturePlacementRecheck(prior, proof); err != nil {
-		return nil, err
-	}
 	staged, err := checkCaptureVolumeUsers(ctx, probe, project, plan, pgImage, volumes)
 	if err != nil {
+		return nil, err
+	}
+	if plan.BackupSourceScan == pgprofile.MaterializedBackupV1 {
+		if pgdataVolume == "" {
+			return nil, errors.New("materialized backup requires the reviewed PostgreSQL data volume")
+		}
+		bound.PostgresBackupProject, err = probeCaptureBackupProject(ctx, probe.docker, pgImage, pgdataVolume)
+		if err != nil {
+			return nil, err
+		}
+	}
+	proof.Binding, proof.BindingSHA256 = bound, sha256Hex(renderJSON(bound))
+	if err := verifyCapturePlacementRecheck(prior, proof); err != nil {
 		return nil, err
 	}
 	if staged != "" && probe.verifyStagedObserver != nil {

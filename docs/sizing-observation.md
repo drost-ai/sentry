@@ -475,7 +475,12 @@ include the extra PGDATA space. An existing stricter role cap is preserved
 by installer preparation. It cannot satisfy this fit, which saw a
 different cap. Activation checks the effective role cap and backing on
 the staged PostgreSQL before it starts the capture platform and rechecks
-them before verifying the switch.
+them before verifying the switch. Placement and activation also verify that
+`base` and an existing `base/pgsql_tmp` share the PostgreSQL data mount and
+project quota domain, and that any later creation inherits that domain.
+Separate nested project limits cannot use the PGDATA reserve. On a
+project-quota mount PGDATA and its scratch ancestry must expose the
+project limit and its inheritance.
 
 ## Inactive capture placement review
 

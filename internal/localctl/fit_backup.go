@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -61,22 +62,51 @@ func (fit sizingFitCalibration) backupTempReserve() (uint64, error) {
 	}
 }
 
-// The scoped release qualifies the default PGDATA temp backing. Probe
-// only the already witnessed owned database container, from a fresh login
-// as the ordinary runtime role, without changing role defaults.
-const captureBackupSourceCheck = `set -eu
-base=/var/lib/postgresql/data/base
-tmp="$base/pgsql_tmp"
-on_data_device() {
-  [ -d "$1" ] && [ ! -L "$1" ] &&
-    [ "$(stat -c '%d:%m' "$1")" = "$(stat -c '%d:%m' /var/lib/postgresql/data)" ]
+// Check the same filesystem and project quota domain that placement
+// reserves for PGDATA. A quota-enabled mount must expose the project
+// limit through statfs on PGDATA. An absent child can only inherit the
+// reviewed domain from the already checked parent.
+const captureBackupProjectProbe = `set -efu
+data="$1"
+require_base="$2"
+backing="$(stat -c '%d:%m' "$data")"
+mountpoint="$(stat -c %m "$data")"
+mount_options="$(awk -v m="$mountpoint" '$5 == m { print $NF; matches++ } END { if (matches != 1) exit 1 }' /proc/self/mountinfo)"
+project() {
+  [ -d "$1" ] && [ ! -L "$1" ] && [ "$(stat -c '%d:%m' "$1")" = "$backing" ] || return 1
+  attributes="$(lsattr -pd -- "$1")" || return 1
+  read -r id flags pathname <<VALUES
+$attributes
+VALUES
+  [ "$pathname" = "$1" ] || return 1
+  case "$id" in ''|*[!0-9]*) return 1 ;; esac
+  case "$flags" in *P*) inherit=1 ;; *) inherit=0 ;; esac
+  printf '%s:%s\n' "$id" "$inherit"
 }
-on_data_device "$base"
-if [ -e "$tmp" ] || [ -L "$tmp" ]; then
-  on_data_device "$tmp"
+expected="$(project "$data")"
+case "$expected" in
+  *:1) ;;
+  0:0) case ",$mount_options," in *,prjquota,*|*,pquota,*) exit 1 ;; esac ;;
+  *) exit 1 ;;
+esac
+base="$data/base"
+temp="$base/pgsql_tmp"
+if [ -e "$base" ] || [ -L "$base" ]; then
+  [ "$(project "$base")" = "$expected" ]
+  if [ -e "$temp" ] || [ -L "$temp" ]; then
+    [ "$(project "$temp")" = "$expected" ]
+  fi
+else
+  [ "$require_base" = 0 ]
 fi
+printf '%s\n' "$expected"
+`
+
+// The role recheck has no effect on role defaults. It uses a fresh ordinary
+// role login in the already witnessed owned database.
+const captureBackupSourceCheck = captureBackupProjectProbe + `
 PGPASSWORD="$(cat /run/sentry-postgres/runtime.pw)" exec psql -X -A -t -v ON_ERROR_STOP=1 \
-  -h /var/run/postgresql -U "$1" -d sentry -c "
+  -h /var/run/postgresql -U "$3" -d sentry -c "
 SELECT pg_catalog.pg_size_bytes(current_setting('temp_file_limit')),
        current_setting('temp_tablespaces') = '',
        t.spcname = 'pg_default',
@@ -84,6 +114,28 @@ SELECT pg_catalog.pg_size_bytes(current_setting('temp_file_limit')),
   FROM pg_catalog.pg_database d
   JOIN pg_catalog.pg_tablespace t ON t.oid = d.dattablespace
  WHERE d.datname = current_database()"`
+
+const capturePGData = "/var/lib/postgresql/data"
+
+func validCaptureBackupProject(v string) bool {
+	id, inherited, ok := strings.Cut(v, ":")
+	number, err := strconv.ParseUint(id, 10, 32)
+	return ok && err == nil && strconv.FormatUint(number, 10) == id &&
+		(inherited == "1" || number == 0 && inherited == "0")
+}
+
+func probeCaptureBackupProject(ctx context.Context, docker storageCommand, image capturePostgresImage, volume string) (string, error) {
+	raw, err := docker(ctx, "run", "--rm", "--network", "none", "--pull", "never", "--read-only",
+		"--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+		"--user", fmt.Sprintf("%d:%d", image.identity.UID, image.identity.GID),
+		"--mount", "type=volume,source="+volume+",target="+capturePGData+",readonly,volume-nocopy",
+		"--entrypoint", "/bin/sh", image.id, "-ec", captureBackupProjectProbe, "verify-backup-project", capturePGData, "0")
+	project := strings.TrimSpace(string(raw))
+	if err != nil || !validCaptureBackupProject(project) {
+		return "", errors.New("PostgreSQL backup scratch must share PGDATA's quota domain and inheritance")
+	}
+	return project, nil
+}
 
 func (f *captureComposeEffects) verifyFittedBackupSource(ctx context.Context, postgresID string) error {
 	switch f.review.Plan.BackupSourceScan {
@@ -96,11 +148,15 @@ func (f *captureComposeEffects) verifyFittedBackupSource(ctx context.Context, po
 	default:
 		return errUnmeasuredFitBackup
 	}
+	project := f.review.Placement.Binding.PostgresBackupProject
+	if !validCaptureBackupProject(project) {
+		return errors.New("materialized backup requires reviewed PostgreSQL quota-domain evidence")
+	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	raw, err := f.probe.docker(ctx, "exec", postgresID, "sh", "-ec", captureBackupSourceCheck,
-		"verify-fitted-backup-source", f.active.postgres().RuntimeRole)
-	want := fmt.Sprintf("%d|t|t|t", uint64(pgprofile.MaterializedBackupMaxTempBytes))
+		"verify-fitted-backup-source", capturePGData, "1", f.active.postgres().RuntimeRole)
+	want := fmt.Sprintf("%s\n%d|t|t|t", project, uint64(pgprofile.MaterializedBackupMaxTempBytes))
 	if err != nil || strings.TrimSpace(string(raw)) != want {
 		return errors.New("effective runtime PostgreSQL scratch cap, authority or backing differs from the materialized backup fit")
 	}

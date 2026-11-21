@@ -148,6 +148,8 @@ func TestAcceptedFitBackupModeAndPGDATAScratchAreBound(t *testing.T) {
 	if _, err := evaluateAcceptedSizingFit(report, materialized, placement, legacy, sum, now); !errors.Is(err, errUnmeasuredFitBackup) {
 		t.Fatal("ordinary fit escaped into materialized plan", err)
 	}
+	placement.Binding.PostgresBackupProject = "960006:1"
+	placement.BindingSHA256 = sha256Hex(renderJSON(placement.Binding))
 	if _, err := evaluateAcceptedSizingFit(report, materialized, placement, fit, sum, now); err == nil || !strings.Contains(err.Error(), "postgresql_data allocation") {
 		t.Fatal("materialized fit did not require its PGDATA temporary reserve", err)
 	}
@@ -196,21 +198,23 @@ func TestAcceptedFitBackupModeAndPGDATAScratchAreBound(t *testing.T) {
 func TestFittedBackupSourceRechecksEffectiveRuntimeRole(t *testing.T) {
 	p := &Profile{Catalog: &CatalogProfile{Backend: "postgresql", PostgreSQL: &PostgreSQLProfile{RuntimeRole: "sentry_runtime"}}}
 	pg := strings.Repeat("d", 64)
-	want := fmt.Sprintf("%d|t|t|t", pgprofile.MaterializedBackupMaxTempBytes)
+	want := fmt.Sprintf("0:0\n%d|t|t|t", uint64(pgprofile.MaterializedBackupMaxTempBytes))
 	for _, tc := range []struct {
 		name, output string
 		ok           bool
 	}{
 		{name: "qualified", output: want, ok: true},
-		{name: "tighter cap", output: "536870912|t|t|t"},
-		{name: "unlimited cap", output: "-1|t|t|t"},
-		{name: "unmeasured temp tablespace", output: "3221225472|f|t|t"},
-		{name: "unmeasured database tablespace", output: "3221225472|t|f|t"},
-		{name: "elevated runtime", output: "3221225472|t|t|f"},
+		{name: "project replaced", output: "14:1\n3221225472|t|t|t"},
+		{name: "tighter cap", output: "0:0\n536870912|t|t|t"},
+		{name: "unlimited cap", output: "0:0\n-1|t|t|t"},
+		{name: "unmeasured temp tablespace", output: "0:0\n3221225472|f|t|t"},
+		{name: "unmeasured database tablespace", output: "0:0\n3221225472|t|f|t"},
+		{name: "elevated runtime", output: "0:0\n3221225472|t|t|f"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
-			f := captureComposeEffects{active: p, review: captureReviewFiles{Plan: CapturePlan{BackupSourceScan: pgprofile.MaterializedBackupV1}},
+			f := captureComposeEffects{active: p, review: captureReviewFiles{Plan: CapturePlan{BackupSourceScan: pgprofile.MaterializedBackupV1},
+				Placement: CapturePlacement{Binding: capturePlacementBinding{PostgresBackupProject: "0:0"}}},
 				probe: captureProbe{docker: func(_ context.Context, args ...string) ([]byte, error) {
 					calls++
 					if args[0] != "exec" || args[1] != pg || args[len(args)-1] != "sentry_runtime" {

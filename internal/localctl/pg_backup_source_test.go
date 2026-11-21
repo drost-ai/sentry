@@ -181,11 +181,22 @@ func TestManagedBackupScratchOnFreshAndExistingDatabase(t *testing.T) {
 				t.Fatal(err)
 			}
 			pgID := strings.TrimSpace(container.String())
+			docker := func(ctx context.Context, args ...string) ([]byte, error) {
+				return exec.CommandContext(ctx, "docker", args...).CombinedOutput()
+			}
+			identity, err := probePostgresIdentity(t.Context(), docker, image)
+			if err != nil {
+				t.Fatal(err)
+			}
+			project, err := probeCaptureBackupProject(t.Context(), docker, capturePostgresImage{id: image, identity: identity},
+				p.composeProject()+"_"+composePGData)
+			if err != nil || project != "0:0" {
+				t.Fatal("stock PostgreSQL project-domain probe refused", project, err)
+			}
 			effects := captureComposeEffects{active: p,
-				review: captureReviewFiles{Plan: CapturePlan{BackupSourceScan: pgprofile.MaterializedBackupV1}},
-				probe: captureProbe{docker: func(ctx context.Context, args ...string) ([]byte, error) {
-					return exec.CommandContext(ctx, "docker", args...).CombinedOutput()
-				}},
+				review: captureReviewFiles{Plan: CapturePlan{BackupSourceScan: pgprofile.MaterializedBackupV1},
+					Placement: CapturePlacement{Binding: capturePlacementBinding{PostgresBackupProject: project}}},
+				probe: captureProbe{docker: docker},
 			}
 			if err := effects.verifyFittedBackupSource(t.Context(), pgID); err != nil {
 				t.Fatal("qualified runtime PostgreSQL backing or cap refused", err)

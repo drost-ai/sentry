@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/pgprofile"
 	sizing "github.com/drost-ai/sentry/internal/platform/sizing/contract"
 	"github.com/drost-ai/sentry/internal/refprofile"
 	"github.com/drost-ai/sentry/internal/release"
@@ -376,6 +377,9 @@ func verifyFittedPlacement(plan CapturePlan, placement CapturePlacement, tuple s
 		binding.Slice.MemoryMax != refprofile.MemoryBytes || binding.Slice.SwapMax != 0 ||
 		len(binding.Targets) != len(plan.Targets) {
 		return errors.New("capture placement differs from the accepted sizing host, resource slice or reviewed plans")
+	}
+	if plan.BackupSourceScan == pgprofile.MaterializedBackupV1 && !validCaptureBackupProject(binding.PostgresBackupProject) {
+		return errors.New("materialized backup placement lacks reviewed PostgreSQL quota-domain evidence")
 	}
 	targets := make(map[string]captureTarget, len(plan.Targets))
 	for _, target := range plan.Targets {
