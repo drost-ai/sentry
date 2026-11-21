@@ -655,7 +655,13 @@ func TestSingleOwnerAndPrivateDirectory(t *testing.T) {
 		t.Fatalf("second owner allowed: %v", err)
 	}
 	open := filepath.Join(t.TempDir(), "open")
-	os.Mkdir(open, 0o755)
+	if err := os.Mkdir(open, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Establish the insecure mode explicitly even when the test runner uses a private umask.
+	if err := os.Chmod(open, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := Open(Options{Dir: open, KeyFile: e.keyFile, Installation: testInstallation}); err == nil {
 		t.Fatal("group/other-accessible state directory accepted")
 	}
