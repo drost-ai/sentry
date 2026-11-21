@@ -669,47 +669,40 @@ func (s *Spool) sealBatch(batch []*sealJob) {
 		parts map[string]int64
 		err   error
 	}
-	// Make every part file of the batch durable together (internal/durable:
-	// one device flush for the batch and its directory entries where the
-	// system allows it, concurrent per-file syncs otherwise), instead of one
-	// capture's flush queueing behind another's (E03 SC-05: serial syncs
-	// made a 500-request burst wait seconds to seal).
 	var files []*os.File
-	jobFiles := make([]int, len(batch))
-	for i, job := range batch {
-		job.capture.mu.Lock()
-		for _, pw := range job.capture.parts {
-			files = append(files, pw.f)
-			jobFiles[i]++
-		}
-		job.capture.mu.Unlock()
-	}
-	// The part files' data is pushed to the drive now; the directory sync
-	// after the renames below ends with the one device flush that makes
-	// both durable before any record of the batch commits (a renamed file
-	// without a committed record is an orphan, removed and counted as a gap
-	// at open).
-	syncErr0 := durable.Push(files)
 	var ready []prepared
-	for i, job := range batch {
+	for _, job := range batch {
 		p := prepared{job: job, parts: map[string]int64{}}
-		if jobFiles[i] > 0 {
-			p.err = syncErr0
-		}
 		job.capture.mu.Lock()
 		for part, pw := range job.capture.parts {
-			pw.f.Close()
 			final := filepath.Join(sealedDir, job.capture.id+"."+part+".ssb")
 			if p.err == nil {
 				p.err = os.Rename(pw.path, final)
+				if p.err == nil {
+					pw.path = final
+					files = append(files, pw.f)
+				}
 			}
-			pw.path = final
 			p.parts[part] = pw.w.Size()
 		}
 		job.capture.mu.Unlock()
 		ready = append(ready, p)
 	}
-	syncErr := durable.SyncDirs([]string{sealedDir})
+	// Readers discover records through bbolt. Before that commit we can
+	// synchronize renamed files and their directory together. Recovery
+	// already discards renamed files with no committed record.
+	var syncErr error
+	if len(files) > 0 {
+		syncErr = durable.SyncFilesAndDirs(files, []string{sealedDir})
+	}
+	for i := range ready {
+		p := &ready[i]
+		p.job.capture.mu.Lock()
+		for _, pw := range p.job.capture.parts {
+			p.err = errors.Join(p.err, pw.f.Close())
+		}
+		p.job.capture.mu.Unlock()
+	}
 	results := make([]sealResult, len(ready))
 	err := s.db.Update(func(tx *bbolt.Tx) error {
 		b := tx.Bucket([]byte(bucketRecords))

@@ -53,3 +53,34 @@ func TestRecoverCountsUncommittedTwoBodyCaptureOnceAndIgnoresCommittedMarker(t *
 		t.Fatalf("recovery must preserve one committed record and count one abandoned capture: %+v", stats)
 	}
 }
+
+func TestSealRenameFailureRemovesStagingAndPublishesNoRecord(t *testing.T) {
+	dir, key := paths(t)
+	s := newSpool(t, dir, key)
+	defer s.Close()
+	capture := s.TrackedCapture()
+	for _, part := range []string{contract.PartRequestBody, contract.PartResponseBody} {
+		io.WriteString(capture.Writer(part), "synthetic body")
+	}
+	capture.Finish()
+	blocker := filepath.Join(dir, "sealed", capture.id+"."+contract.PartResponseBody+".ssb")
+	if err := os.Mkdir(blocker, 0700); err != nil {
+		t.Fatal(err)
+	}
+	job := &sealJob{capture: capture, rec: httpRecord(), done: make(chan sealResult, 1)}
+	s.sealBatch([]*sealJob{job})
+	if result := <-job.done; result.err == nil || result.seq != 0 {
+		t.Fatalf("partial rename published a sequence: %+v", result)
+	}
+	if got := s.Stats(); got.PendingRecords != 0 || got.UsedBytes != 0 || got.GapTotals[GapWriteErr].Requests != 1 {
+		t.Fatalf("failed seal changed custody accounting: %+v", got)
+	}
+	open, err := os.ReadDir(filepath.Join(dir, "open"))
+	if err != nil || len(open) != 0 {
+		t.Fatalf("open staging was not cleaned: %v %v", open, err)
+	}
+	sealed, err := os.ReadDir(filepath.Join(dir, "sealed"))
+	if err != nil || len(sealed) != 1 || sealed[0].Name() != filepath.Base(blocker) {
+		t.Fatalf("owned files must be removed without modifying the blocker: %v %v", sealed, err)
+	}
+}

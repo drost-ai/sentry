@@ -56,8 +56,15 @@ func Push(files []*os.File) error {
 
 // SyncDirs makes directory entries (creations, renames) durable.
 func SyncDirs(dirs []string) error {
+	return SyncFilesAndDirs(nil, dirs)
+}
+
+// SyncFilesAndDirs makes file contents and already-published directory
+// entries durable before returning. The caller retains its file handles.
+// Files and directories participate in the same synchronization phase.
+func SyncFilesAndDirs(files []*os.File, dirs []string) error {
 	seen := map[string]bool{}
-	var files []*os.File
+	var opened []*os.File
 	var errs []error
 	for _, d := range dirs {
 		if seen[d] {
@@ -69,10 +76,10 @@ func SyncDirs(dirs []string) error {
 			errs = append(errs, err)
 			continue
 		}
-		files = append(files, f)
+		opened = append(opened, f)
 	}
-	errs = append(errs, SyncFiles(files))
-	for _, f := range files {
+	errs = append(errs, SyncFiles(append(files, opened...)))
+	for _, f := range opened {
 		f.Close()
 	}
 	return errors.Join(errs...)
