@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -19,8 +20,101 @@ import (
 	"github.com/drost-ai/sentry/internal/seal"
 	"github.com/drost-ai/sentry/internal/sensor/cloudwatch/cwtest"
 	"github.com/drost-ai/sentry/internal/sensor/kube"
+	"github.com/drost-ai/sentry/internal/sensor/spool"
 	"github.com/drost-ai/sentry/internal/testenv"
 )
+
+// Report only completed spool refusals. Both provider polls must reach the
+// real write path for the pacing assertion to be meaningful.
+type spoolRefusalTimes chan time.Time
+
+func (events spoolRefusalTimes) Write(data []byte) (int, error) {
+	if strings.Contains(string(data), "sensor spool commit failed") && strings.Contains(string(data), "not configured") {
+		select {
+		case events <- time.Now():
+		default:
+		}
+	}
+	return len(data), nil
+}
+
+func TestCloudWatchCheckpointRetryKeepsRequestPacing(t *testing.T) {
+	const group = "/aws/eks/pacing/cluster"
+	cw := cwtest.New(group, time.Now)
+	defer cw.Close()
+	t.Setenv("AWS_ACCESS_KEY_ID", cwtest.Creds.AccessKeyID)
+	t.Setenv("AWS_SECRET_ACCESS_KEY", cwtest.Creds.SecretAccessKey)
+	t.Setenv("AWS_SESSION_TOKEN", cwtest.Creds.SessionToken)
+	dir := t.TempDir()
+	key := filepath.Join(dir, "key")
+	if _, err := seal.GenerateKeyFile(key, "sensor-spool"); err != nil {
+		t.Fatal(err)
+	}
+	// The checkpoint remains readable. The spool refuses this target, so
+	// each poll must retry the same event from the last committed checkpoint.
+	sp, err := spool.Open(spool.Options{
+		Dir: filepath.Join(dir, "spool"), KeyFile: key,
+		Installation: "inst", Producers: map[string]string{"other": "sn-other"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sp.Close()
+	now := time.Now().UTC()
+	audit := map[string]any{"kind": "Event", "apiVersion": "audit.k8s.io/v1", "level": "Metadata",
+		"auditID": "00000000-0000-4000-8000-000000000001", "stage": "ResponseComplete", "verb": "get",
+		"requestURI": "/api/v1/namespaces/shop/pods/sample", "user": map[string]any{"username": "fixture"},
+		"objectRef":                map[string]any{"resource": "pods", "name": "sample", "namespace": "shop", "apiVersion": "v1"},
+		"requestReceivedTimestamp": now, "stageTimestamp": now, "responseStatus": map[string]any{"code": 200}}
+	message, err := json.Marshal(audit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cw.Put("kube-apiserver-audit-1", "fixture-event", now, now, string(message))
+	errorsAt := make(spoolRefusalTimes, 3)
+	cwConfig := &CloudWatchConfig{
+		Region: cwtest.Region, LogGroup: group, Endpoint: cw.URL + "/", Credentials: "environment",
+		PollSeconds: 1, OverlapSeconds: 60, MaxRequestsPerSecond: 1,
+	}
+	a := &Agent{
+		cfg:   &Config{Installation: "inst", Audit: &AuditConfig{APIServerVersion: "v1.33", CloudWatch: cwConfig}},
+		clock: time.Now, sp: sp, log: slog.New(slog.NewTextHandler(io.MultiWriter(errorsAt, testWriter{t}), nil)),
+		cluster: contract.ClusterIncarnation("c", kubeSystem), policyRev: strings.Repeat("0", 64),
+		stats: map[string]*planeStats{contract.PlaneAudit: {}}, sourceState: map[string]string{}, sourceWhy: map[string]string{},
+		targets: []*target{{
+			cfg: TargetConfig{Target: "shop"}, ns: map[string]bool{"shop": true}, planes: map[string]bool{contract.PlaneAudit: true},
+		}},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	done := make(chan struct{})
+	started := time.Now()
+	go func() {
+		defer close(done)
+		a.followCloudWatch(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	next := func() time.Time {
+		t.Helper()
+		select {
+		case tm := <-errorsAt:
+			return tm
+		case <-ctx.Done():
+			t.Fatalf("expected a refused write after a provider poll, requests=%d", len(cw.Requests()))
+			return time.Time{}
+		}
+	}
+	next()
+	second := next()
+	if elapsed := second.Sub(started); elapsed < time.Second {
+		t.Fatalf("two provider calls reached a refused spool commit in %v at a one-request/second limit", elapsed)
+	}
+	if cursor, err := sp.ReadCursor("cloudwatch-audit"); err != nil || len(cursor) != 0 {
+		t.Fatalf("checkpoint after refused writes = %q, err = %v", cursor, err)
+	}
+}
 
 // fakeCWAuditAPI is an EKS API server whose audit entries reach CloudWatch
 // Logs: the agent's probe request is delivered to the fixture's log group
