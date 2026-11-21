@@ -73,11 +73,24 @@ func TestConfirmedCaptureUsesNormalCustomerLifecycle(t *testing.T) {
 	if err != nil || review.Digest != cp.PlanDigest {
 		t.Fatalf("normal active plan mismatches its applied checkpoint: %v", err)
 	}
-	stop, eligibility := composeProjectRun, hostEligibilityFunc
-	t.Cleanup(func() { composeProjectRun, hostEligibilityFunc = stop, eligibility })
+	stop, eligibility, docker := composeProjectRun, hostEligibilityFunc, upgradeDocker
+	t.Cleanup(func() { composeProjectRun, hostEligibilityFunc, upgradeDocker = stop, eligibility, docker })
+	// The fixture prepares an owned manifest but never creates a PostgreSQL
+	// container. Exercise the scoped empty lookup before Compose down.
+	lookups := 0
+	upgradeDocker = func(args ...string) ([]byte, error) {
+		want := []string{"ps", "-a", "--no-trunc", "--filter", "label=com.docker.compose.project=" + active.composeProject(),
+			"--filter", "label=com.docker.compose.service=postgres", "--format", "{{.ID}}"}
+		if !slices.Equal(args, want) {
+			t.Fatalf("unexpected Docker lookup before normal stop: %q", args)
+		}
+		lookups++
+		return nil, nil
+	}
 	stopped := false
 	composeProjectRun = func(project, manifest string, _ io.Writer, args ...string) error {
-		stopped = project == active.composeProject() && manifest == composeFile(active) && slices.Equal(args, []string{"down"})
+		stopped = lookups == 1 && project == active.composeProject() && manifest == composeFile(active) &&
+			slices.Equal(args, []string{"down"})
 		return nil
 	}
 	if err := StopCustomer(active, false, io.Discard); err != nil || !stopped {
