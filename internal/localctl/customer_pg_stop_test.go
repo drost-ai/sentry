@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/drost-ai/sentry/internal/deps"
 )
 
 func managedStopProfile(t *testing.T) *Profile {
@@ -48,14 +50,18 @@ func TestCustomerStopRetainsNativeCleanManagedPostgresProof(t *testing.T) {
 		wantErr         bool
 		remove          bool
 		changedProfile  bool
+		manifestID      bool
+		foreignImage    bool
+		releaseAbsent   bool
 	}{
-		{name: "existing manifest without a grace", stopState: "shut down", initialRunning: true},
-		{name: "retry after verified stopped", stopState: "shut down"},
+		{name: "existing manifest without a grace or release archive", stopState: "shut down", initialRunning: true, releaseAbsent: true},
+		{name: "retry after verified stopped on containerd", stopState: "shut down", manifestID: true},
 		{name: "installed scope still owns postgres after profile edit", stopState: "shut down", initialRunning: true, changedProfile: true},
 		{name: "forced exit keeps evidence", stopState: "shut down", initialRunning: true, forced: true, wantErr: true},
 		{name: "remove retains original after forced exit", stopState: "shut down", initialRunning: true, forced: true, wantErr: true, remove: true},
 		{name: "native control is still dirty", stopState: "in production", initialRunning: true, wantErr: true},
 		{name: "foreign volume is untouched", stopState: "shut down", initialRunning: true, foreign: true, wantErr: true},
+		{name: "consistent but foreign image is refused", stopState: "shut down", initialRunning: true, foreignImage: true, wantErr: true},
 		{name: "wrong native signal is refused", stopState: "shut down", initialRunning: true, wrongSignal: true, wantErr: true},
 		{name: "stop command error is not credited", stopState: "shut down", initialRunning: true, transportError: true, wantErr: true},
 	} {
@@ -64,7 +70,24 @@ func TestCustomerStopRetainsNativeCleanManagedPostgresProof(t *testing.T) {
 			if test.changedProfile {
 				p.Catalog = nil
 			}
-			const image = "fixture/postgres:17"
+			if test.releaseAbsent {
+				p.Customer.Release.Dir = filepath.Join(t.TempDir(), "absent-release")
+			}
+			locks, err := deps.Decode(deps.Builtin())
+			if err != nil {
+				t.Fatal(err)
+			}
+			component, stock, err := locks.Find("postgresql", "arm64")
+			if err != nil {
+				t.Fatal(err)
+			}
+			image, idOfImage := component.LocalReference(stock), stock.ConfigDigest
+			if test.manifestID {
+				idOfImage = stock.ManifestDigest
+			}
+			if test.foreignImage {
+				image, idOfImage = "fixture/not-stock-postgres:17", "sha256:"+strings.Repeat("b", 64)
+			}
 			file := composeFile(p)
 			if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
 				t.Fatal(err)
@@ -76,7 +99,7 @@ func TestCustomerStopRetainsNativeCleanManagedPostgresProof(t *testing.T) {
 			}
 			id := strings.Repeat("a", 64)
 			volume := p.composeProject() + "_pgdata"
-			c := managedPostgresState{ID: id, Image: "sha256:" + strings.Repeat("b", 64), Created: "created"}
+			c := managedPostgresState{ID: id, Image: idOfImage, Created: "created"}
 			c.State.Running, c.State.StartedAt = test.initialRunning, "started"
 			if test.initialRunning {
 				c.State.Status = "running"
@@ -110,7 +133,7 @@ func TestCustomerStopRetainsNativeCleanManagedPostgresProof(t *testing.T) {
 				case "run":
 					operations = append(operations, "native-control")
 					if !slices.Contains(args, "type=volume,source="+volume+",target="+managedPostgresDataDir+",readonly,volume-nocopy") ||
-						!slices.Contains(args, c.Image) || !slices.Contains(args, managedPostgresControl) {
+						!slices.Contains(args, c.Image) || !slices.Contains(args, managedPostgresControl) || !slices.Contains(args, "LC_ALL=C") {
 						t.Fatalf("wrong read-only native PG scope: %v", args)
 					}
 					return []byte("Database cluster state:  " + test.stopState + "\n"), nil
@@ -140,7 +163,6 @@ func TestCustomerStopRetainsNativeCleanManagedPostgresProof(t *testing.T) {
 				}
 				return nil
 			}
-			var err error
 			if test.remove {
 				err = RemoveCustomer(p, false, io.Discard)
 			} else {
@@ -148,9 +170,12 @@ func TestCustomerStopRetainsNativeCleanManagedPostgresProof(t *testing.T) {
 			}
 			proofFile := filepath.Join(p.Layout().Root, "postgresql-last-shutdown.json")
 			if test.wantErr {
-				if err == nil || slices.Contains(operations, "down") || ((test.foreign || test.wrongSignal) && len(operations) != 0) ||
+				if err == nil || slices.Contains(operations, "down") || ((test.foreign || test.wrongSignal || test.foreignImage) && len(operations) != 0) ||
 					(test.remove && !slices.Contains(operations, "postgres-sigint")) {
 					t.Fatalf("failure removed or mutated an unverified scope: %v %v", err, operations)
+				}
+				if test.foreignImage && !strings.Contains(err.Error(), "not a pinned dependency image") {
+					t.Fatalf("foreign image was refused for the wrong reason: %v", err)
 				}
 				if _, err := os.Stat(proofFile); !os.IsNotExist(err) {
 					t.Fatalf("recorded clean proof after failure: %v", err)

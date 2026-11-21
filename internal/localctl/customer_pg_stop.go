@@ -10,6 +10,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/drost-ai/sentry/internal/deps"
+	"github.com/drost-ai/sentry/internal/release"
 )
 
 const (
@@ -99,6 +102,34 @@ type managedPostgresShutdownProof struct {
 	ControlSHA256 string `json:"control_stdout_sha256"`
 }
 
+func postgresDependencyIdentifies(platform deps.Platform, image string) bool {
+	pinned := release.Image{ConfigDigest: platform.ConfigDigest, ManifestDigest: platform.ManifestDigest}
+	return pinned.Identifies(image)
+}
+
+func (p *Profile) requireManagedPostgresDependency(image string) error {
+	// The built-in lock covers the supported older installations as well.
+	// Stopping one of those must not depend on keeping its release archive
+	// available. Release-specific locks still use their normal verification.
+	builtIn, err := deps.Decode(deps.Builtin())
+	if err != nil {
+		return err
+	}
+	for _, arch := range []string{"amd64", "arm64"} {
+		if _, platform, err := builtIn.Find("postgresql", arch); err == nil && postgresDependencyIdentifies(platform, image) {
+			return nil
+		}
+	}
+	_, platform, err := p.dependencyImage("postgresql")
+	if err != nil {
+		return fmt.Errorf("verify the managed PostgreSQL dependency before stopping: %w", err)
+	}
+	if !postgresDependencyIdentifies(platform, image) {
+		return errors.New("managed PostgreSQL is not a pinned dependency image")
+	}
+	return nil
+}
+
 func cleanPostgresControl(raw []byte) bool {
 	matches := 0
 	for _, line := range strings.Split(string(raw), "\n") {
@@ -158,6 +189,9 @@ func (p *Profile) closeManagedPostgres(file, image string, out io.Writer) error 
 	if err != nil {
 		return err
 	}
+	if err := p.requireManagedPostgresDependency(before.Image); err != nil {
+		return err
+	}
 	if before.State.Status == "created" && !before.State.Running {
 		// No PostgreSQL process has owned this new container yet.
 		return nil
@@ -189,7 +223,7 @@ func (p *Profile) closeManagedPostgres(file, image string, out io.Writer) error 
 	}
 	volume := p.composeProject() + "_" + composePGData
 	control, err := upgradeDocker("run", "--rm", "--pull", "never", "--network", "none", "--read-only", "--cap-drop", "ALL",
-		"--security-opt", "no-new-privileges", "--user", "999:999",
+		"--security-opt", "no-new-privileges", "--user", "999:999", "--env", "LC_ALL=C",
 		"--mount", "type=volume,source="+volume+",target="+managedPostgresDataDir+",readonly,volume-nocopy",
 		"--entrypoint", managedPostgresControl, after.Image, managedPostgresDataDir)
 	if err != nil {
