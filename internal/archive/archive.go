@@ -1767,6 +1767,10 @@ func pendingOverview(tx *store.Tx, now time.Time, limit int) (Stats, error) {
 	if err != nil && err != store.ErrStop {
 		return st, err
 	}
+	return addNativePendingOverview(tx, now, st)
+}
+
+func addNativePendingOverview(tx *store.Tx, now time.Time, st Stats) (Stats, error) {
 	if tx.Store().UsesSealedCustody() {
 		pending, oldest, err := tx.NativeCustodyOverview(now)
 		if err != nil {

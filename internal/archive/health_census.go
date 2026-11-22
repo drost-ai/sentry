@@ -35,9 +35,30 @@ func HealthOverview(tx *store.Tx, now time.Time, limit int) (Stats, error) {
 	if err != nil {
 		return Stats{}, err
 	}
-	st, err := pendingOverview(tx, now, limit)
+	st, err := healthPendingOverview(tx, now, limit)
 	st.Active, st.Committed, st.Conflicts = counts.Active, counts.Committed, counts.Conflicts
 	return st, err
+}
+
+func healthPendingOverview(tx *store.Tx, now time.Time, limit int) (Stats, error) {
+	count, first, handled, err := tx.OrdinaryCustodyPendingHead(limit)
+	if err != nil {
+		return Stats{}, err
+	}
+	if !handled {
+		return pendingOverview(tx, now, limit)
+	}
+	var st Stats
+	if count != 0 {
+		queued, err := pendingTime(first)
+		if err != nil {
+			// Preserve the ordinary scan's sticky integrity error, including
+			// for an enclosing transaction callback that ignores our result.
+			return pendingOverview(tx, now, limit)
+		}
+		st.Pending, st.OldestPending = count, max(0, now.Sub(queued))
+	}
+	return addNativePendingOverview(tx, now, st)
 }
 
 // PrepareHealthCensus initializes empty archives without a readiness gap.
