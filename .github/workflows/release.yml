@@ -1,27 +1,25 @@
-# Gated publication (E04 CP-12). Never runs on push or pull requests: a
-# maintainer starts it by hand on main. Building needs the protected
-# environment release-build (required reviewers; it alone holds the
-# official signing key), publication the protected environment
-# release-publication and the explicit publish input, and the gates job
-# refuses while any gate in docs/release-gates.md is open. Inputs reach
-# shell steps only through environment variables. This workflow has not
-# been executed; until it runs, official releases and hosted attestations
-# do not exist (gates G-04 and G-05).
+# Gated publication. A protected build freezes the selected main commit and
+# retains its exact unpublished signed bundle in private repository custody.
+# A later reviewed decision on main reopens that bundle without rebuilding it.
 name: release
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: Release version (semver, without a leading v)
+        description: Reviewed release version (semver, without a leading v)
         required: true
         type: string
       upgrade_from:
-        description: Comma-separated versions this release upgrades from
+        description: Reviewed comma-separated upgrade predecessors
         required: false
         type: string
         default: ""
+      candidate_commit:
+        description: Full immutable payload commit on main
+        required: true
+        type: string
       publish:
-        description: Create the draft GitHub release after every gate passes
+        description: Create a draft from a previously qualified protected bundle and reviewed decision
         required: true
         type: boolean
         default: false
@@ -31,25 +29,30 @@ concurrency:
   cancel-in-progress: false
 jobs:
   qualify:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && !inputs.publish
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
       contents: read
     outputs:
+      authority_sha256: ${{ steps.authority.outputs.authority_sha256 }}
       payload_sha256: ${{ steps.proof.outputs.payload_sha256 }}
+    env:
+      CANDIDATE: ${{ inputs.candidate_commit }}
+      VERSION: ${{ inputs.version }}
+      UPGRADE_FROM: ${{ inputs.upgrade_from }}
     steps:
-      - name: Check the inputs
-        env:
-          VERSION: ${{ inputs.version }}
-          UPGRADE_FROM: ${{ inputs.upgrade_from }}
-        run: |
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
-          [[ "$UPGRADE_FROM" =~ ^[0-9A-Za-z.,-]*$ ]]
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
+      - name: Verify independently selected candidate before qualification
+        id: authority
+        env:
+          RELEASE_CANDIDATE_AUTHORITY: ${{ vars.RELEASE_CANDIDATE_AUTHORITY }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          approved=$(python3 -I -B .github/scripts/release-decision.py authorize)
+          printf 'authority_sha256=%s\n' "$approved" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
@@ -58,16 +61,13 @@ jobs:
       - run: make race
       - run: make exclusions
       - run: make vuln
-      - name: Reproduce the requested release payload
+      - name: Reproduce the exact named candidate payload
         id: proof
-        env:
-          VERSION: ${{ inputs.version }}
-          UPGRADE_FROM: ${{ inputs.upgrade_from }}
         run: |
           dir="$RUNNER_TEMP/qualified-release"
           scripts/release-eval.sh "$dir" "$VERSION" "$UPGRADE_FROM"
           go run ./scripts/releaseproof -dir "$dir" -policy "$dir.trust-policy.json" -class local-test \
-            -version "$VERSION" -upgrade-from "$UPGRADE_FROM" -commit "$GITHUB_SHA" > "$RUNNER_TEMP/qualified-proof.json"
+            -version "$VERSION" -upgrade-from "$UPGRADE_FROM" -commit "$CANDIDATE" > "$RUNNER_TEMP/qualified-proof.json"
           payload=$(jq -er .payload_sha256 "$RUNNER_TEMP/qualified-proof.json")
           printf 'payload_sha256=%s\n' "$payload" >> "$GITHUB_OUTPUT"
           cat "$RUNNER_TEMP/qualified-proof.json"
@@ -80,9 +80,10 @@ jobs:
       contents: read
       id-token: write
       attestations: write
-    outputs:
-      bundle_sha256: ${{ steps.proof.outputs.bundle_sha256 }}
-      builder: ${{ steps.proof.outputs.builder }}
+    env:
+      CANDIDATE: ${{ inputs.candidate_commit }}
+      VERSION: ${{ inputs.version }}
+      UPGRADE_FROM: ${{ inputs.upgrade_from }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -91,26 +92,27 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Build and sign the official release
+      - name: Reopen the independently authorized immutable build request
+        env:
+          RELEASE_CANDIDATE_AUTHORITY: ${{ vars.RELEASE_CANDIDATE_AUTHORITY }}
+          QUALIFIED_AUTHORITY: ${{ needs.qualify.outputs.authority_sha256 }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          python3 -I -B .github/scripts/release-decision.py authorize --expect-authority "$QUALIFIED_AUTHORITY"
+      - name: Build and sign the exact unpublished official candidate
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
-          VERSION: ${{ inputs.version }}
-          UPGRADE_FROM: ${{ inputs.upgrade_from }}
         run: |
           umask 077
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test -n "$RELEASE_SIGNING_KEY"
           key=$(mktemp "$RUNNER_TEMP/release-key.XXXXXX")
           trap 'rm -f -- "$key"' EXIT
           trap 'exit 1' HUP INT TERM
           printf '%s' "$RELEASE_SIGNING_KEY" > "$key"
           unset RELEASE_SIGNING_KEY
-          go run ./scripts/release -version "$VERSION" -out "dist/$VERSION" -key "$key" -publisher drost -class official -upgrade-from "$UPGRADE_FROM"
-      - name: Reopen official package and compare reproduced payload
-        id: proof
+          go run ./scripts/release -version "$VERSION" -out "$RUNNER_TEMP/official-release" -key "$key" -publisher drost -class official -upgrade-from "$UPGRADE_FROM"
+      - name: Compare every named official payload and record its exact bundle
         env:
-          VERSION: ${{ inputs.version }}
-          UPGRADE_FROM: ${{ inputs.upgrade_from }}
           QUALIFIED_PAYLOAD: ${{ needs.qualify.outputs.payload_sha256 }}
           RELEASE_TRUST_POLICY: ${{ vars.RELEASE_TRUST_POLICY }}
         run: |
@@ -118,62 +120,89 @@ jobs:
           policy="$RUNNER_TEMP/official-trust-policy.json"
           printf '%s' "$RELEASE_TRUST_POLICY" > "$policy"
           builder="hosted-ci:https://github.com/$GITHUB_WORKFLOW_REF#$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT"
-          go run ./scripts/releaseproof -dir "dist/$VERSION" -policy "$policy" -class official \
-            -version "$VERSION" -upgrade-from "$UPGRADE_FROM" -commit "$GITHUB_SHA" -builder "$builder" \
+          go run ./scripts/releaseproof -dir "$RUNNER_TEMP/official-release" -policy "$policy" -class official \
+            -version "$VERSION" -upgrade-from "$UPGRADE_FROM" -commit "$CANDIDATE" -builder "$builder" \
             -expect-payload "$QUALIFIED_PAYLOAD" > "$RUNNER_TEMP/official-proof.json"
-          bundle=$(jq -er .bundle_sha256 "$RUNNER_TEMP/official-proof.json")
-          printf 'bundle_sha256=%s\nbuilder=%s\n' "$bundle" "$builder" >> "$GITHUB_OUTPUT"
           cat "$RUNNER_TEMP/official-proof.json"
       - name: Scan the artifacts
-        env:
-          VERSION: ${{ inputs.version }}
-        run: go run ./scripts/exclusions -release "dist/$VERSION"
+        run: go run ./scripts/exclusions -release "$RUNNER_TEMP/official-release"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: dist/${{ inputs.version }}/*.tar*
-      - name: Verify each hosted attestation
+          subject-path: ${{ runner.temp }}/official-release/*.tar*
+      - name: Verify each protected candidate attestation before transfer
         env:
-          VERSION: ${{ inputs.version }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          for artifact in "dist/$VERSION"/*.tar*; do
+          for artifact in "$RUNNER_TEMP/official-release"/*.tar*; do
             gh attestation verify "$artifact" --repo "$GITHUB_REPOSITORY" \
               --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
-              --source-ref refs/heads/main --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
+              --source-ref refs/heads/main --source-digest "$CANDIDATE" --deny-self-hosted-runners
           done
-      - name: Check already-reviewed gates before exposing downloadable payloads
-        if: inputs.publish && github.event.repository.visibility != 'private'
-        run: make release-gates
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: inputs.publish || github.event.repository.visibility == 'private'
+        if: github.event.repository.visibility == 'private'
         with:
           name: release-${{ inputs.version }}
-          path: dist/${{ inputs.version }}
+          path: ${{ runner.temp }}/official-release
           retention-days: 30
   gates:
-    needs: build
-    if: inputs.publish
+    if: inputs.publish && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 30
     permissions:
       contents: read
+      actions: read
+      attestations: read
+    outputs:
+      qualification_run: ${{ steps.decision.outputs.qualification_run }}
+    env:
+      CANDIDATE: ${{ inputs.candidate_commit }}
+      VERSION: ${{ inputs.version }}
+      UPGRADE_FROM: ${{ inputs.upgrade_from }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
           cache: false
       - run: make release-gates
+      - name: Select only the exact protected run named by the reviewed decision
+        id: decision
+        run: |
+          python3 -I -B .github/scripts/release-decision.py select > "$RUNNER_TEMP/publication-decision.json"
+          run=$(jq -er .qualification_run "$RUNNER_TEMP/publication-decision.json")
+          printf 'qualification_run=%s\n' "$run" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-${{ inputs.version }}
+          path: ${{ runner.temp }}/previous-release
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.decision.outputs.qualification_run }}
+      - name: Reopen the exact protected bundle and verify original attestations
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TRUST_POLICY: ${{ vars.RELEASE_TRUST_POLICY }}
+        run: |
+          test -n "$RELEASE_TRUST_POLICY"
+          policy="$RUNNER_TEMP/official-trust-policy.json"
+          printf '%s' "$RELEASE_TRUST_POLICY" > "$policy"
+          python3 -I -B .github/scripts/release-decision.py reopen --dir "$RUNNER_TEMP/previous-release" --policy "$policy"
   publish:
-    needs: [qualify, build, gates]
-    if: inputs.publish
+    needs: gates
+    if: inputs.publish && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     environment: release-publication
     permissions:
       contents: write
+      actions: read
+      attestations: read
+    env:
+      CANDIDATE: ${{ inputs.candidate_commit }}
+      VERSION: ${{ inputs.version }}
+      UPGRADE_FROM: ${{ inputs.upgrade_from }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -186,33 +215,27 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-${{ inputs.version }}
-          path: release
-      - name: Reopen the exact protected bundle after artifact transfer
+          path: ${{ runner.temp }}/previous-release
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.gates.outputs.qualification_run }}
+      - name: Reopen the exact original transferred bundle after approval
         env:
-          VERSION: ${{ inputs.version }}
-          UPGRADE_FROM: ${{ inputs.upgrade_from }}
-          QUALIFIED_PAYLOAD: ${{ needs.qualify.outputs.payload_sha256 }}
-          VERIFIED_BUNDLE: ${{ needs.build.outputs.bundle_sha256 }}
-          VERIFIED_BUILDER: ${{ needs.build.outputs.builder }}
+          GH_TOKEN: ${{ github.token }}
           RELEASE_TRUST_POLICY: ${{ vars.RELEASE_TRUST_POLICY }}
         run: |
           test -n "$RELEASE_TRUST_POLICY"
-          test -n "$VERIFIED_BUNDLE"
           policy="$RUNNER_TEMP/official-trust-policy.json"
           printf '%s' "$RELEASE_TRUST_POLICY" > "$policy"
-          builder_prefix="hosted-ci:https://github.com/$GITHUB_WORKFLOW_REF#$GITHUB_RUN_ID/"
-          [[ "$VERIFIED_BUILDER" == "$builder_prefix"* ]]
-          [[ "${VERIFIED_BUILDER#"$builder_prefix"}" =~ ^[0-9]+$ ]]
-          go run ./scripts/releaseproof -dir release -policy "$policy" -class official \
-            -version "$VERSION" -upgrade-from "$UPGRADE_FROM" -commit "$GITHUB_SHA" -builder "$VERIFIED_BUILDER" \
-            -expect-payload "$QUALIFIED_PAYLOAD" -expect-bundle "$VERIFIED_BUNDLE"
-      - name: Create the draft release
+          python3 -I -B .github/scripts/release-decision.py reopen --dir "$RUNNER_TEMP/previous-release" --policy "$policy"
+      - name: Create the draft release at the original immutable payload commit
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.version }}
         run: |
           tag="refs/tags/v$VERSION"
           if git show-ref --verify --quiet "$tag"; then
-            test "$(git rev-parse "$tag^{commit}")" = "$GITHUB_SHA"
+            test "$(git rev-parse "$tag^{commit}")" = "$CANDIDATE"
           fi
-          gh release create "v$VERSION" release/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "Drost Sentry $VERSION" --notes "Official release $VERSION. Verify with drostctl release verify and gh attestation verify before installing."
+          notes="$RUNNER_TEMP/release-notes.md"
+          printf 'Official release %s. Verify with drostctl release verify and gh attestation verify before installing.\n\n' "$VERSION" > "$notes"
+          printf 'The packaged gate table records the frozen payload-source snapshot. [Reviewed release gates](https://github.com/%s/blob/%s/docs/release-gates.md) and [publication decision](https://github.com/%s/blob/%s/docs/release-decisions/v%s.json) apply to these unchanged bytes.\n' "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$VERSION" >> "$notes"
+          gh release create "v$VERSION" "$RUNNER_TEMP/previous-release"/* --repo "$GITHUB_REPOSITORY" --target "$CANDIDATE" --draft --title "Drost Sentry $VERSION" --notes-file "$notes"
