@@ -246,7 +246,7 @@ func RestoreCopy(ctx context.Context, dir string, dst Destination) (BackupManife
 		return m, nil, rep, err
 	}
 	rep.BackupID = m.BackupID
-	snap, err := boltcat.OpenReadOnly(filepath.Join(dir, snapshotFile))
+	snap, err := boltcat.OpenBackupReadOnly(filepath.Join(dir, snapshotFile))
 	if err != nil {
 		return m, nil, rep, err
 	}
