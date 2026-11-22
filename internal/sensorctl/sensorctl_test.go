@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -824,10 +825,43 @@ func TestRenderedCloudWatchAuditAgent(t *testing.T) {
 			t.Fatalf("the CloudWatch audit Deployment has %s: %s", banned, raw)
 		}
 	}
-	for _, want := range []string{`"claimName":"sentry-audit-state"`, `"runAsNonRoot":true`, `"fsGroup":65532`} {
+	for _, want := range []string{`"claimName":"sentry-audit-state"`, `"runAsNonRoot":true`, `"fsGroup":65532`, `"fsGroupChangePolicy":"OnRootMismatch"`} {
 		if !strings.Contains(string(raw), want) {
 			t.Fatalf("the CloudWatch audit Deployment lacks %s: %s", want, raw)
 		}
+	}
+	pod := dep["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
+	init := pod["initContainers"].([]map[string]any)[0]
+	main := pod["containers"].([]map[string]any)[0]
+	if init["image"] != main["image"] || !reflect.DeepEqual(init["args"], []string{"prepare-audit-spool-key"}) {
+		t.Fatal("stock renderer did not select the same shipped init image")
+	}
+	for _, tc := range []struct {
+		container map[string]any
+		mounts    []map[string]any
+	}{
+		{init, []map[string]any{
+			{"name": "projected-spool-key", "mountPath": "/etc/drost-sentry/sensor-projected-key", "readOnly": true},
+			{"name": "spool-key", "mountPath": keyDir},
+			{"name": "state", "mountPath": stateDir},
+		}},
+		{main, []map[string]any{
+			{"name": "state", "mountPath": stateDir},
+			{"name": "config", "mountPath": confDir, "readOnly": true},
+			{"name": "tokens", "mountPath": tokenDir, "readOnly": true},
+			{"name": "spool-key", "mountPath": keyDir, "readOnly": true},
+		}},
+	} {
+		if !reflect.DeepEqual(tc.container["volumeMounts"], tc.mounts) {
+			t.Fatalf("unexpected private mount layout: %v", tc.container["volumeMounts"])
+		}
+	}
+	volumes := pod["volumes"].([]map[string]any)
+	if !reflect.DeepEqual(volumes[3], map[string]any{"name": "projected-spool-key", "secret": map[string]any{
+		"secretName": secretAuditKey, "defaultMode": 0o440}}) ||
+		!reflect.DeepEqual(volumes[4], map[string]any{"name": "spool-key", "emptyDir": map[string]any{
+			"medium": "Memory", "sizeLimit": "1Mi"}}) {
+		t.Fatalf("audit key did not stay in its existing Secret and private memory volume: %v", volumes)
 	}
 	path := filepath.Join(dir, "audit.json")
 	writeFile(t, path, strings.ReplaceAll(cm["data"].(map[string]any)["agent.json"].(string), confDir, dir), 0o600)

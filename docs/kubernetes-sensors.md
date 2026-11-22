@@ -96,6 +96,23 @@ capabilities and the plan binds. Token files must be owner-only. `file_probe_dir
 file policy watches (the agent writes its file probe there); without it
 the file plane is reported available, never verified end to end.
 
+## CloudWatch audit spool upgrades
+
+Use the CLI and sensor image from the same verified release. For an
+existing installation, update the profile to the new signed sensor image
+digest and review a fresh `sensor plan`. Apply that plan with the existing
+installation state, audit key Secret and spool volume. The audit Deployment
+replaces its single Pod. It uses the same Secret key and reopens the same
+encrypted spool and checkpoint.
+
+The non-root audit Pod stages its projected spool key in a private
+memory-backed volume before the agent starts. The key file has mode
+`0600` and the agent mounts it read-only. A restored volume must retain
+ownership by the audit user. The startup check restores owner-only modes
+on the existing spool directory and database if the volume's group
+setup changed them. Kubernetes and AWS identity projections keep their
+ordinary lifecycle.
+
 ## Lifecycle
 
 ```sh

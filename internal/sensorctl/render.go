@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/sensor/keyinit"
 )
 
 // The agent configuration drostctl writes (the sentry-sensor
@@ -104,8 +105,8 @@ const (
 	// nodeServiceAccount is the node agents' service account (the
 	// enrollment binding names it).
 	nodeServiceAccount = "sentry-sensor"
-	keyDir             = "/etc/drost-sentry/sensor-key"
-	stateDir           = "/var/lib/drost-sentry/sensor"
+	keyDir             = keyinit.PrivateDir
+	stateDir           = keyinit.StateDir
 	nodeHostDir        = "/var/lib/drost-sentry/sensor-%s" // per installation on the node
 )
 
@@ -377,7 +378,7 @@ func render(p *Profile, in renderInput) []Object {
 				// Non-root, no host path for the log; the spool on the claim
 				// (or, pinned by node_selector, on its node).
 				auditSpec["securityContext"] = map[string]any{"seccompProfile": map[string]any{"type": "RuntimeDefault"}, "runAsNonRoot": true,
-					"runAsUser": 65532, "runAsGroup": 65532, "fsGroup": 65532}
+					"runAsUser": 65532, "runAsGroup": 65532, "fsGroup": 65532, "fsGroupChangePolicy": "OnRootMismatch"}
 				delete(auditSpec, "tolerations")
 				if len(a.NodeSelector) == 0 {
 					delete(auditSpec, "nodeSelector")
@@ -392,7 +393,26 @@ func render(p *Profile, in renderInput) []Object {
 				readable := func(name, secret string) map[string]any {
 					return map[string]any{"name": name, "secret": map[string]any{"secretName": secret, "defaultMode": 0o440}}
 				}
-				auditVols = []map[string]any{state, auditVols[2], readable("tokens", secretAuditTokens), readable("spool-key", secretAuditKey)}
+				// The kubelet makes the source Secret group-readable for this
+				// Pod's fsGroup. Only the non-root init sees that mount. It
+				// validates and stages the same key on tmpfs with mode 0600.
+				const projectedKey = "projected-spool-key"
+				auditVols = []map[string]any{state, auditVols[2], readable("tokens", secretAuditTokens),
+					readable(projectedKey, secretAuditKey),
+					{"name": "spool-key", "emptyDir": map[string]any{"medium": "Memory", "sizeLimit": "1Mi"}}}
+				auditSpec["initContainers"] = []map[string]any{{
+					"name": "prepare-spool-key", "image": p.Image.Reference, "imagePullPolicy": p.Image.PullPolicy,
+					"command": []string{sensorCommand}, "args": []string{keyinit.Argument},
+					"securityContext": auditCtr["securityContext"],
+					"resources": map[string]any{
+						"requests": map[string]any{"cpu": "5m", "memory": "8Mi"},
+						"limits":   map[string]any{"cpu": "30m", "memory": "32Mi"}},
+					"volumeMounts": []map[string]any{
+						{"name": projectedKey, "mountPath": keyinit.ProjectionDir, "readOnly": true},
+						{"name": "spool-key", "mountPath": keyDir},
+						{"name": "state", "mountPath": stateDir},
+					},
+				}}
 			}
 			auditSpec["containers"] = []map[string]any{auditCtr}
 			auditSpec["volumes"] = auditVols

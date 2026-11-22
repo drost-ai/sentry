@@ -18,11 +18,19 @@ import (
 
 	"github.com/drost-ai/sentry/internal/cli"
 	"github.com/drost-ai/sentry/internal/sensor/agent"
+	"github.com/drost-ai/sentry/internal/sensor/keyinit"
 	"github.com/drost-ai/sentry/internal/sensor/kube"
 	"github.com/drost-ai/sentry/internal/version"
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == keyinit.Argument {
+		if err := prepareAuditSpoolKey(os.Args[2:]); err != nil {
+			slog.Error("audit spool key preparation failed", "error", err.Error())
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == agent.ProbeArg {
 		// The process probe: exists only to be observed.
 		return
@@ -39,6 +47,16 @@ func main() {
 		log.Error("sentry-sensor stopped", "error", err.Error())
 		os.Exit(1)
 	}
+}
+
+func prepareAuditSpoolKey(args []string) error {
+	if len(args) != 0 {
+		return errors.New("audit spool key preparation takes no arguments")
+	}
+	if err := cli.DisableCoreDump(); err != nil {
+		return err
+	}
+	return keyinit.Prepare()
 }
 
 func run(configPath string, log *slog.Logger) error {
