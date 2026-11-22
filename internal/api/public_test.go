@@ -630,6 +630,8 @@ func TestPublicRoutesExercisedUnderContract(t *testing.T) {
 	env.StopGateway()
 	env.GatewayCfg.Delivery = &gateway.DeliverySettings{Serial: true}
 	env.StartGateway()
+	// The gateway keeps its address across a restart. Start the coverage request on a fresh connection.
+	httpClient.CloseIdleConnections()
 	traffic(t, env, "POST /upload")
 	// The record is visible once committed, a moment before the checker
 	// records the route's response.

@@ -613,6 +613,8 @@ func TestIdempotencyAndIntentSurviveRestart(t *testing.T) {
 	before := w.set(t)
 	w.env.StopPlatform()
 	w.env.StartPlatform()
+	// The platform keeps its address across a restart. Retire idle connections to the old instance.
+	httpClient.CloseIdleConnections()
 	after := call(t, w.env, w.tok("defender"), "POST", "/v1/actions", a1.Request)
 	var a3 contract.Action
 	json.Unmarshal(after.body, &a3)
