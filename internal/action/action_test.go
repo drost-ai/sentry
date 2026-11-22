@@ -658,33 +658,107 @@ func TestRenewalSupersedesWithinBudgets(t *testing.T) {
 }
 
 func TestGrantRevocationAndRevalidationReleaseControls(t *testing.T) {
+	t.Run("observe intermediate state before executor acknowledgment", func(t *testing.T) {
+		checkGrantRevocationAndRevalidationRelease(t, true)
+	})
+	t.Run("gateway stays online", func(t *testing.T) {
+		checkGrantRevocationAndRevalidationRelease(t, false)
+	})
+}
+
+func checkGrantRevocationAndRevalidationRelease(t *testing.T, pauseGateway bool) {
 	w := newWorld(t, nil, nil)
+	const authorityChange = "authority changed: current grant revision no longer authorizes this control"
 	_, a1 := w.attempt(t, attempt{token: w.tok("defender"), grant: w.g1, deny: denyPredicate()})
 	_, a2 := w.attempt(t, attempt{token: w.tok("defender-2"), grant: w.g2, deny: &contract.RequestPredicate{Route: &contract.RouteSelector{RouteID: "search"}, Headers: []contract.FieldCondition{{Name: "x-two", Op: "present"}}}})
-	// Revoking defender's grant releases its control in the same transaction.
-	if err := w.env.AdminClient().Do(context.Background(), "POST", "/v1/admin/grants/"+w.g1.GrantID+"/revoke", contract.RevokeRequest{Reason: "test"}, nil); err != nil {
+	w.env.WaitFor("both controls applied by the gateway", 10*time.Second, func() bool {
+		return w.action(t, a1.ActionID).Applied != nil && w.action(t, a2.ActionID).Applied != nil
+	})
+	checkTraffic := func(want int) {
+		t.Helper()
+		for _, name := range []string{"x-synthetic-scanner", "x-two"} {
+			req, err := http.NewRequest(http.MethodGet, w.env.GatewayURL()+"/api/search?q=fixture", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Close = true
+			req.Header.Set(name, "test")
+			resp, err := httpClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, readErr := io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != want || readErr != nil {
+				t.Fatalf("matching traffic (%s): status=%d want=%d, body error=%v", name, resp.StatusCode, want, readErr)
+			}
+		}
+	}
+	checkTraffic(http.StatusForbidden)
+	if pauseGateway {
+		// Inspect the intermediate states before the fixture can acknowledge removal.
+		w.env.StopGateway()
+	}
+	ctx := context.Background()
+	admin := w.env.AdminClient()
+	// Revoking the first grant releases its control in the same transaction.
+	if err := admin.Do(ctx, "POST", "/v1/admin/grants/"+w.g1.GrantID+"/revoke", contract.RevokeRequest{Reason: "test"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	a1now, _ := w.env.Platform.Actions.Get(w.env.Principals["defender-2"], a1.ActionID)
-	if a1now.State != contract.StateRevoking {
-		t.Fatalf("control under revoked grant is %s", a1now.State)
+	if now := w.action(t, a1.ActionID); pauseGateway && now.State != contract.StateRevoking {
+		t.Fatalf("revoked grant control before executor acknowledgment: %s", now.State)
 	}
-	// Revising defender-2's grant to drop request_deny is caught when the
-	// set is next built (delayed revalidation).
+	firstRemoval := w.set(t)
+	if inSet(firstRemoval, a1.ActionID) || !inSet(firstRemoval, a2.ActionID) {
+		t.Fatal("grant revocation did not remove exactly the first control")
+	}
+	// Changing the second grant removes the remaining control on revalidation.
 	spec := w.g2.GrantSpec
 	spec.Capabilities = []string{contract.CapActionPreview}
 	spec.Modes = nil
 	var revised contract.Grant
-	if err := w.env.AdminClient().Do(context.Background(), "POST", "/v1/admin/grants/"+w.g2.GrantID+"/revisions", spec, &revised); err != nil {
+	if err := admin.Do(ctx, "POST", "/v1/admin/grants/"+w.g2.GrantID+"/revisions", spec, &revised); err != nil {
 		t.Fatal(err)
 	}
 	set := w.set(t)
-	if len(set.Policies) != 0 {
-		t.Fatalf("set still distributes %d policies", len(set.Policies))
+	if len(set.Policies) != 0 || set.SetRevision <= firstRemoval.SetRevision {
+		t.Fatalf("expected a new empty removal set, got revision %d with %d policies", set.SetRevision, len(set.Policies))
 	}
-	a2now, _ := w.env.Platform.Actions.Get(w.env.Principals["defender-2"], a2.ActionID)
-	if a2now.State != contract.StateRevoking || !strings.Contains(a2now.EndReason, "no longer authorizes") {
-		t.Fatalf("revalidation: %s %q", a2now.State, a2now.EndReason)
+	if now := w.action(t, a2.ActionID); pauseGateway && now.State != contract.StateRevoking {
+		t.Fatalf("revalidated control before executor acknowledgment: %s", now.State)
+	}
+	if pauseGateway {
+		w.env.StartGateway()
+	}
+	w.env.WaitFor("gateway acknowledged both releases", 10*time.Second, func() bool {
+		return w.action(t, a1.ActionID).State == contract.StateReverted && w.action(t, a2.ActionID).State == contract.StateReverted
+	})
+	checkTraffic(http.StatusOK)
+	executor := w.env.Principals["gw-1-executor"].PrincipalID
+	observer := w.env.Client("defender-2")
+	for _, removal := range []struct {
+		actionID, reason string
+		revision         uint64
+	}{
+		{a1.ActionID, "grant revoked", firstRemoval.SetRevision},
+		{a2.ActionID, authorityChange, set.SetRevision},
+	} {
+		var history contract.ActionEventList
+		if err := observer.Do(ctx, "GET", "/v1/actions/"+removal.actionID+"/events", nil, &history); err != nil || len(history.Events) < 2 {
+			t.Fatalf("release history for %s: %v", removal.actionID, err)
+		}
+		events := history.Events
+		revoking, ack := events[len(events)-2], events[len(events)-1]
+		if revoking.To != contract.StateRevoking || revoking.Actor != "platform" || revoking.Reason != removal.reason {
+			t.Fatalf("unexpected authority transition: %+v", revoking)
+		}
+		message := "executor installed set revision %d, which excludes this policy from revision %d on"
+		wantLast := fmt.Sprintf(message, set.SetRevision, removal.revision)
+		wantFirst := fmt.Sprintf(message, removal.revision, removal.revision)
+		if ack.From != contract.StateRevoking || ack.To != contract.StateReverted || ack.Actor != executor ||
+			(ack.Reason != wantLast && (pauseGateway || ack.Reason != wantFirst)) {
+			t.Fatalf("unexpected release acknowledgment: %+v", ack)
+		}
 	}
 }
 
