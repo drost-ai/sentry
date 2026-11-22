@@ -134,7 +134,7 @@ func releaseChecks(lines []string) []string {
 		errorf("release.yml must default to no permissions")
 	}
 	js := jobs(lines)
-	for _, name := range []string{"qualify", "build", "gates", "publish"} {
+	for _, name := range []string{"qualify", "build", "gates", "publish", "publish-public"} {
 		if js[name] == nil {
 			errorf("release.yml has no %s job", name)
 			return errs
@@ -142,8 +142,14 @@ func releaseChecks(lines []string) []string {
 	}
 	for job, body := range js {
 		b := strings.Join(body, "\n")
-		if strings.Contains(b, "secrets.") && !strings.Contains(b, "environment: release-build") {
-			errorf("release.yml job %s uses secrets outside the protected release-build environment", job)
+		if strings.Contains(b, "secrets.") {
+			buildSecret := job == "build" && strings.Contains(b, "environment: release-build") &&
+				strings.Contains(b, "RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}")
+			destinationSecret := job == "publish-public" && strings.Contains(b, "environment: release-publication") &&
+				strings.Contains(b, "RELEASE_DESTINATION_TOKEN: ${{ secrets.RELEASE_DESTINATION_TOKEN }}")
+			if strings.Count(b, "secrets.") != 1 || !(buildSecret || destinationSecret) {
+				errorf("release.yml job %s uses unexpected secrets outside its protected scope", job)
+			}
 		}
 		if (strings.Contains(b, "contents: write") || strings.Contains(b, "gh release")) && (!strings.Contains(b, "environment: release-publication") || !strings.Contains(b, "if: inputs.publish")) {
 			errorf("release.yml job %s can publish without the release-publication environment and the publish input", job)
@@ -152,7 +158,9 @@ func releaseChecks(lines []string) []string {
 			errorf("release.yml job %s mints identity tokens outside release-build", job)
 		}
 	}
-	qualify, build, gates, publish := strings.Join(js["qualify"], "\n"), strings.Join(js["build"], "\n"), strings.Join(js["gates"], "\n"), strings.Join(js["publish"], "\n")
+	qualify, build, gates := strings.Join(js["qualify"], "\n"), strings.Join(js["build"], "\n"), strings.Join(js["gates"], "\n")
+	private, public := strings.Join(js["publish"], "\n"), strings.Join(js["publish-public"], "\n")
+	const gateIf = "if: inputs.publish && github.ref == 'refs/heads/main' && github.event.repository.visibility == 'private'"
 	if !strings.Contains(qualify, "if: github.ref == 'refs/heads/main' && !inputs.publish && github.event.repository.visibility == 'private'") ||
 		!strings.Contains(build, "needs: qualify") ||
 		!strings.Contains(qualify, "RELEASE_CANDIDATE_AUTHORITY_SIG: ${{ vars.RELEASE_CANDIDATE_AUTHORITY_SIG }}") ||
@@ -162,9 +170,10 @@ func releaseChecks(lines []string) []string {
 		strings.Index(build, "release-decision.py authorize") > strings.Index(build, "secrets.RELEASE_SIGNING_KEY") {
 		errorf("build and qualification must bind the same independently selected main commit before checking or signing")
 	}
-	if !strings.Contains(gates, "if: inputs.publish && github.ref == 'refs/heads/main' && github.event.repository.visibility == 'private'") ||
-		!strings.Contains(gates, "make release-gates") || strings.Index(gates, "make release-gates") > strings.Index(gates, "actions/download-artifact@") ||
-		!strings.Contains(publish, "    needs: gates\n    if: inputs.publish && github.ref == 'refs/heads/main' && github.event.repository.visibility == 'private'") {
+	if !strings.Contains(gates, gateIf+"\n") || !strings.Contains(gates, "make release-gates") ||
+		strings.Index(gates, "make release-gates") > strings.Index(gates, "actions/download-artifact@") ||
+		!strings.Contains(gates, `visibility=$(jq -er .destination.visibility "$RUNNER_TEMP/publication-decision.json")`) ||
+		!strings.Contains(gates, "destination_visibility: ${{ steps.decision.outputs.destination_visibility }}") {
 		errorf("publication must wait for every gate on the separately reviewed main decision")
 	}
 	if !strings.Contains(qualify, `scripts/release-eval.sh "$dir" "$VERSION" "$UPGRADE_FROM"`) ||
@@ -176,22 +185,42 @@ func releaseChecks(lines []string) []string {
 	if !strings.Contains(build, `unset RELEASE_SIGNING_KEY`) || !strings.Contains(build, `trap 'rm -f -- "$key"' EXIT`) {
 		errorf("build must limit the signing secret and remove its file on exit")
 	}
-	if !strings.Contains(build, "gh attestation verify") || strings.Index(build, "gh attestation verify") > strings.Index(build, "actions/upload-artifact@") ||
-		!strings.Contains(build, `--source-digest "$CANDIDATE" --deny-self-hosted-runners`) {
+	if !strings.Contains(build, "release-decision.py capture-provenance") ||
+		strings.Index(build, "release-decision.py capture-provenance") > strings.Index(build, "actions/upload-artifact@") ||
+		!strings.Contains(build, "qualified-authority/authorization.json") {
 		errorf("build must verify original hosted attestations before artifact transfer")
 	}
-	if !strings.Contains(build, "if: github.event.repository.visibility == 'private'\n        with:") {
+	if strings.Count(build, "if: github.event.repository.visibility == 'private'\n        with:") != 2 ||
+		strings.Count(build, "actions/upload-artifact@") != 2 || !strings.Contains(build, "name: release-authority-${{ inputs.version }}") {
 		errorf("unpublished protected build artifacts may be transferred only in private repository custody")
 	}
 	if !strings.Contains(gates, "release-decision.py select") ||
-		!strings.Contains(gates, "run-id: ${{ steps.decision.outputs.qualification_run }}") ||
-		!strings.Contains(publish, "run-id: ${{ needs.gates.outputs.qualification_run }}") ||
-		!strings.Contains(gates, "release-decision.py reopen") || !strings.Contains(publish, "release-decision.py reopen") ||
-		strings.Index(publish, "release-decision.py reopen") > strings.Index(publish, "gh release create") ||
-		!strings.Contains(publish, `--target "$CANDIDATE" --draft`) {
-		errorf("publication must reopen the exact original protected bundle at its payload commit")
+		strings.Count(gates, "run-id: ${{ steps.decision.outputs.qualification_run }}") != 2 ||
+		!strings.Contains(gates, "release-decision.py reopen") || !strings.Contains(gates, `--authority-dir "$RUNNER_TEMP/qualified-authority"`) {
+		errorf("gates must reopen the exact protected bundle and its original signed request")
 	}
-	for _, phase := range []string{gates, publish} {
+	for route, body := range map[string]string{"private": private, "public": public} {
+		draft := "release-decision.py draft --visibility " + route
+		if !strings.Contains(body, "    needs: gates\n    "+gateIf+" && needs.gates.outputs.destination_visibility == '"+route+"'\n") ||
+			!strings.Contains(body, "environment: release-publication") ||
+			strings.Count(body, "run-id: ${{ needs.gates.outputs.qualification_run }}") != 2 ||
+			!strings.Contains(body, "release-decision.py reopen") || !strings.Contains(body, draft) ||
+			strings.Index(body, "release-decision.py reopen") > strings.Index(body, draft) ||
+			!strings.Contains(body, `--authority-dir "$RUNNER_TEMP/qualified-authority" --ready "$RUNNER_TEMP/promotion-ready.json"`) ||
+			!strings.Contains(body, `--ready-sha256 "$READY_SHA256"`) {
+			errorf("%s publication must reopen the exact original protected bundle in its gated destination", route)
+		}
+	}
+	const crossSecret = "RELEASE_DESTINATION_TOKEN: ${{ secrets.RELEASE_DESTINATION_TOKEN }}"
+	preparation, finalDraft, foundFinalDraft := strings.Cut(public, "      - name: Create the reviewed public-destination draft\n")
+	if !foundFinalDraft || strings.Contains(preparation, "RELEASE_DESTINATION_TOKEN") || strings.Contains(finalDraft, "GH_TOKEN:") ||
+		!strings.Contains(finalDraft, crossSecret) || strings.Count(text, "secrets.RELEASE_DESTINATION_TOKEN") != 1 ||
+		strings.Count(finalDraft, "\n      - ") != 0 || !strings.Contains(finalDraft, "release-decision.py draft --visibility public") ||
+		!strings.Contains(public, "contents: read") || strings.Contains(public, "contents: write") ||
+		strings.Contains(public, "id-token:") || !strings.Contains(private, "contents: write") {
+		errorf("only the final protected public-destination draft may receive its dedicated token, without origin write access")
+	}
+	for _, phase := range []string{gates, private, public} {
 		if strings.Contains(phase, "scripts/release-eval.sh") || strings.Contains(phase, "go run ./scripts/release -") ||
 			strings.Contains(phase, "actions/upload-artifact@") {
 			errorf("decision jobs may not rebuild, sign or restage a product payload")
@@ -227,22 +256,25 @@ func TestWorkflowsKeepTheirTrustStructure(t *testing.T) {
 		}
 	}
 	for name, lines := range map[string][]string{
-		"push trigger":             mutate(rel, "  workflow_dispatch:", "  push:\n  workflow_dispatch:"),
-		"input in shell":           mutate(rel, `test -n "$RELEASE_SIGNING_KEY"`, `test -n "${{ inputs.version }}"`),
-		"publish without input":    mutate(rel, "    needs: gates\n    if: inputs.publish && github.ref == 'refs/heads/main' && github.event.repository.visibility == 'private'\n", "    needs: gates\n"),
-		"secrets outside env":      mutate(rel, "    environment: release-build\n", ""),
-		"public destination":       mutate(rel, "if: inputs.publish && github.ref == 'refs/heads/main' && github.event.repository.visibility == 'private'", "if: inputs.publish"),
-		"publish without gates":    mutate(rel, "needs: gates", "needs: build"),
-		"missing gate check":       mutate(rel, "run: make release-gates", "run: 'true'"),
-		"wrong version proof":      mutate(rel, `scripts/release-eval.sh "$dir" "$VERSION" "$UPGRADE_FROM"`, `scripts/release-eval.sh "$dir" 0.0.0-qualify`),
-		"wrong build authority":    mutate(rel, `--expect-authority "$QUALIFIED_AUTHORITY"`, ""),
-		"wrong build commit":       mutate(rel, `-commit "$CANDIDATE"`, `-commit "$GITHUB_SHA"`),
-		"no payload parity":        mutate(rel, `-expect-payload "$QUALIFIED_PAYLOAD"`, ""),
-		"no attest verify":         mutate(rel, "gh attestation verify", "gh attestation list"),
-		"public no-publish upload": mutate(rel, "if: github.event.repository.visibility == 'private'", "if: always()"),
-		"no transfer integrity":    mutate(rel, "release-decision.py reopen", "release-decision.py select"),
-		"wrong publication target": mutate(rel, `--target "$CANDIDATE" --draft`, `--target "$GITHUB_SHA" --draft`),
-		"rebuild from decision":    mutate(rel, "      - run: make release-gates", "      - run: make release-gates\n      - run: go run ./scripts/release -out dist"),
+		"push trigger":                 mutate(rel, "  workflow_dispatch:", "  push:\n  workflow_dispatch:"),
+		"input in shell":               mutate(rel, `test -n "$RELEASE_SIGNING_KEY"`, `test -n "${{ inputs.version }}"`),
+		"publish without input":        mutate(rel, "    needs: gates\n    if: inputs.publish", "    needs: gates\n    if: true"),
+		"secrets outside env":          mutate(rel, "    environment: release-build\n", ""),
+		"public destination":           mutate(rel, "if: inputs.publish && github.ref == 'refs/heads/main' && github.event.repository.visibility == 'private'", "if: inputs.publish"),
+		"publish without gates":        mutate(rel, "needs: gates", "needs: build"),
+		"missing gate check":           mutate(rel, "run: make release-gates", "run: 'true'"),
+		"wrong version proof":          mutate(rel, `scripts/release-eval.sh "$dir" "$VERSION" "$UPGRADE_FROM"`, `scripts/release-eval.sh "$dir" 0.0.0-qualify`),
+		"wrong build authority":        mutate(rel, `--expect-authority "$QUALIFIED_AUTHORITY"`, ""),
+		"wrong build commit":           mutate(rel, `-commit "$CANDIDATE"`, `-commit "$GITHUB_SHA"`),
+		"no payload parity":            mutate(rel, `-expect-payload "$QUALIFIED_PAYLOAD"`, ""),
+		"no attest verify":             mutate(rel, "release-decision.py capture-provenance", "release-decision.py select"),
+		"public no-publish upload":     mutate(rel, "if: github.event.repository.visibility == 'private'", "if: always()"),
+		"no transfer integrity":        mutate(rel, "release-decision.py reopen", "release-decision.py select"),
+		"wrong publication route":      mutate(rel, "release-decision.py draft --visibility public", "release-decision.py draft --visibility private"),
+		"shared destination secret":    mutate(rel, "      - name: Select only the exact protected run", "      - run: echo bad\n        env:\n          TOKEN: ${{ secrets.RELEASE_DESTINATION_TOKEN }}\n      - name: Select only the exact protected run"),
+		"premature destination secret": mutate(rel, "      - name: Create the reviewed public-destination draft\n        env:\n          RELEASE_DESTINATION_TOKEN", "      - name: Create second early public step\n        env:\n          RELEASE_DESTINATION_TOKEN"),
+		"cross-route origin token":     mutate(rel, "          RELEASE_DESTINATION_TOKEN:", "          GH_TOKEN: ${{ github.token }}\n          RELEASE_DESTINATION_TOKEN:"),
+		"rebuild from decision":        mutate(rel, "      - run: make release-gates", "      - run: make release-gates\n      - run: go run ./scripts/release -out dist"),
 	} {
 		if len(releaseChecks(lines)) == 0 {
 			t.Errorf("release.yml with %s passed", name)

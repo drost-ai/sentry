@@ -102,7 +102,8 @@ jobs:
           QUALIFIED_AUTHORITY: ${{ needs.qualify.outputs.authority_sha256 }}
         run: |
           test "$(git rev-parse HEAD)" = "$CANDIDATE"
-          python3 -I -B .github/scripts/release-decision.py authorize --expect-authority "$QUALIFIED_AUTHORITY"
+          python3 -I -B .github/scripts/release-decision.py authorize --expect-authority "$QUALIFIED_AUTHORITY" \
+            --capture-authority "$RUNNER_TEMP/qualified-authority"
       - name: Build and sign the exact unpublished official candidate
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
@@ -133,20 +134,27 @@ jobs:
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: ${{ runner.temp }}/official-release/*.tar*
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/qualified-authority/authorization.json
       - name: Verify each protected candidate attestation before transfer
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_DECISION_TRUST: ${{ vars.RELEASE_DECISION_TRUST }}
         run: |
-          for artifact in "$RUNNER_TEMP/official-release"/*.tar*; do
-            gh attestation verify "$artifact" --repo "$GITHUB_REPOSITORY" \
-              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
-              --source-ref refs/heads/main --source-digest "$CANDIDATE" --deny-self-hosted-runners
-          done
+          python3 -I -B .github/scripts/release-decision.py capture-provenance \
+            --dir "$RUNNER_TEMP/official-release" --authority-dir "$RUNNER_TEMP/qualified-authority"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event.repository.visibility == 'private'
         with:
           name: release-${{ inputs.version }}
           path: ${{ runner.temp }}/official-release
+          retention-days: 30
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event.repository.visibility == 'private'
+        with:
+          name: release-authority-${{ inputs.version }}
+          path: ${{ runner.temp }}/qualified-authority
           retention-days: 30
   gates:
     if: inputs.publish && github.ref == 'refs/heads/main' && github.event.repository.visibility == 'private'
@@ -158,6 +166,7 @@ jobs:
       attestations: read
     outputs:
       qualification_run: ${{ steps.decision.outputs.qualification_run }}
+      destination_visibility: ${{ steps.decision.outputs.destination_visibility }}
     env:
       CANDIDATE: ${{ inputs.candidate_commit }}
       VERSION: ${{ inputs.version }}
@@ -178,12 +187,19 @@ jobs:
         run: |
           python3 -I -B .github/scripts/release-decision.py select > "$RUNNER_TEMP/publication-decision.json"
           run=$(jq -er .qualification_run "$RUNNER_TEMP/publication-decision.json")
-          printf 'qualification_run=%s\n' "$run" >> "$GITHUB_OUTPUT"
+          visibility=$(jq -er .destination.visibility "$RUNNER_TEMP/publication-decision.json")
+          printf 'qualification_run=%s\ndestination_visibility=%s\n' "$run" "$visibility" >> "$GITHUB_OUTPUT"
       - run: make release-gates
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-${{ inputs.version }}
           path: ${{ runner.temp }}/previous-release
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.decision.outputs.qualification_run }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-authority-${{ inputs.version }}
+          path: ${{ runner.temp }}/qualified-authority
           github-token: ${{ github.token }}
           run-id: ${{ steps.decision.outputs.qualification_run }}
       - name: Reopen the exact protected bundle and verify original attestations
@@ -195,10 +211,11 @@ jobs:
           test -n "$RELEASE_TRUST_POLICY"
           policy="$RUNNER_TEMP/official-trust-policy.json"
           printf '%s' "$RELEASE_TRUST_POLICY" > "$policy"
-          python3 -I -B .github/scripts/release-decision.py reopen --dir "$RUNNER_TEMP/previous-release" --policy "$policy"
+          python3 -I -B .github/scripts/release-decision.py reopen --dir "$RUNNER_TEMP/previous-release" --policy "$policy" \
+            --authority-dir "$RUNNER_TEMP/qualified-authority"
   publish:
     needs: gates
-    if: inputs.publish && github.ref == 'refs/heads/main' && github.event.repository.visibility == 'private'
+    if: inputs.publish && github.ref == 'refs/heads/main' && github.event.repository.visibility == 'private' && needs.gates.outputs.destination_visibility == 'private'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     environment: release-publication
@@ -225,7 +242,14 @@ jobs:
           path: ${{ runner.temp }}/previous-release
           github-token: ${{ github.token }}
           run-id: ${{ needs.gates.outputs.qualification_run }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-authority-${{ inputs.version }}
+          path: ${{ runner.temp }}/qualified-authority
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.gates.outputs.qualification_run }}
       - name: Reopen the exact original transferred bundle after approval
+        id: reopen
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TRUST_POLICY: ${{ vars.RELEASE_TRUST_POLICY }}
@@ -234,16 +258,73 @@ jobs:
           test -n "$RELEASE_TRUST_POLICY"
           policy="$RUNNER_TEMP/official-trust-policy.json"
           printf '%s' "$RELEASE_TRUST_POLICY" > "$policy"
-          python3 -I -B .github/scripts/release-decision.py reopen --dir "$RUNNER_TEMP/previous-release" --policy "$policy"
-      - name: Create the draft release at the original immutable payload commit
+          python3 -I -B .github/scripts/release-decision.py reopen --dir "$RUNNER_TEMP/previous-release" --policy "$policy" \
+            --authority-dir "$RUNNER_TEMP/qualified-authority" --ready "$RUNNER_TEMP/promotion-ready.json"
+          sha=$(sha256sum "$RUNNER_TEMP/promotion-ready.json" | cut -d ' ' -f 1)
+          printf 'ready_sha256=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+      - name: Create the exact private draft
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_DECISION_TRUST: ${{ vars.RELEASE_DECISION_TRUST }}
+          READY_SHA256: ${{ steps.reopen.outputs.ready_sha256 }}
         run: |
-          tag="refs/tags/v$VERSION"
-          if git show-ref --verify --quiet "$tag"; then
-            test "$(git rev-parse "$tag^{commit}")" = "$CANDIDATE"
-          fi
-          notes="$RUNNER_TEMP/release-notes.md"
-          printf 'Official release %s. Verify with drostctl release verify and gh attestation verify before installing.\n\n' "$VERSION" > "$notes"
-          printf 'The packaged gate table records the frozen payload-source snapshot. [Reviewed release gates](https://github.com/%s/blob/%s/docs/release-gates.md) and [publication decision](https://github.com/%s/blob/%s/docs/release-decisions/v%s.json) apply to these unchanged bytes.\n' "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$VERSION" >> "$notes"
-          gh release create "v$VERSION" "$RUNNER_TEMP/previous-release"/* --repo "$GITHUB_REPOSITORY" --target "$CANDIDATE" --draft --title "Drost Sentry $VERSION" --notes-file "$notes"
+          python3 -I -B .github/scripts/release-decision.py draft --visibility private \
+            --dir "$RUNNER_TEMP/previous-release" --ready "$RUNNER_TEMP/promotion-ready.json" --ready-sha256 "$READY_SHA256"
+  publish-public:
+    needs: gates
+    if: inputs.publish && github.ref == 'refs/heads/main' && github.event.repository.visibility == 'private' && needs.gates.outputs.destination_visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: release-publication
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
+    env:
+      CANDIDATE: ${{ inputs.candidate_commit }}
+      VERSION: ${{ inputs.version }}
+      UPGRADE_FROM: ${{ inputs.upgrade_from }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-${{ inputs.version }}
+          path: ${{ runner.temp }}/previous-release
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.gates.outputs.qualification_run }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-authority-${{ inputs.version }}
+          path: ${{ runner.temp }}/qualified-authority
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.gates.outputs.qualification_run }}
+      - name: Reopen the exact original transferred bundle after approval
+        id: reopen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TRUST_POLICY: ${{ vars.RELEASE_TRUST_POLICY }}
+          RELEASE_DECISION_TRUST: ${{ vars.RELEASE_DECISION_TRUST }}
+        run: |
+          test -n "$RELEASE_TRUST_POLICY"
+          policy="$RUNNER_TEMP/official-trust-policy.json"
+          printf '%s' "$RELEASE_TRUST_POLICY" > "$policy"
+          python3 -I -B .github/scripts/release-decision.py reopen --dir "$RUNNER_TEMP/previous-release" --policy "$policy" \
+            --authority-dir "$RUNNER_TEMP/qualified-authority" --ready "$RUNNER_TEMP/promotion-ready.json"
+          sha=$(sha256sum "$RUNNER_TEMP/promotion-ready.json" | cut -d ' ' -f 1)
+          printf 'ready_sha256=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+      - name: Create the reviewed public-destination draft
+        env:
+          RELEASE_DESTINATION_TOKEN: ${{ secrets.RELEASE_DESTINATION_TOKEN }}
+          RELEASE_DECISION_TRUST: ${{ vars.RELEASE_DECISION_TRUST }}
+          READY_SHA256: ${{ steps.reopen.outputs.ready_sha256 }}
+        run: |
+          python3 -I -B .github/scripts/release-decision.py draft --visibility public \
+            --dir "$RUNNER_TEMP/previous-release" --ready "$RUNNER_TEMP/promotion-ready.json" --ready-sha256 "$READY_SHA256" \
+            --authority-dir "$RUNNER_TEMP/qualified-authority"

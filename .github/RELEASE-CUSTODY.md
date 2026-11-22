@@ -1,34 +1,51 @@
-# Protected candidate build and publication custody
+# Protected candidate build and draft promotion
 
-The release workflow has two manual dispatches on protected `main`. Select one immutable payload source commit C, actual release version and declared predecessor list before product qualification. A subsequent new reviewed decision commit D names the already-qualified complete build. The workflow never rebuilds a product from D.
+Run both manual dispatches on protected `main` in the private custody repository. Choose the immutable product source commit C, release version, predecessor list and final draft destination before qualification. A reviewed descendant D authenticates the completed gate evidence and exact signed artifacts for C. The promotion jobs reuse those artifacts directly.
 
-## Owner inputs before qualification
+## Authority for C and its destination
 
-Configure repository-level `RELEASE_CANDIDATE_AUTHORITY` independently of the person dispatching the workflow. It is a JSON object with `format` equal to `drost.sentry.protected-release-request.v1`, the full `candidate_commit`, `version` and ordered comma-separated `upgrade_from` as strings. Use an empty string for no declared predecessor. Configure `RELEASE_DECISION_TRUST` with the independently verified PEM public key of the actual approved release decision authority. Supply the exact request’s base64 detached Ed25519 signature in `RELEASE_CANDIDATE_AUTHORITY_SIG`. The independent authority reviews the exact payload selection and signs the raw request bytes outside the workflow. The required reviewers in `release-build` independently decide whether to approve it. Protect `main` and repository configuration, and retain the environments’ required reviewers and self-review restrictions. The workflow verifies both authorization and its signature before qualification, and verifies the same request again in the protected environment before accessing the signing secret. This work supplies no key, trust root, owner approval or real release version.
+Set repository variable `RELEASE_CANDIDATE_AUTHORITY` to the exact JSON authorized by the release owner. It has these fields.
 
-Supply the approved official signing key only in `release-build` and the independent strict `RELEASE_TRUST_POLICY` for the actual public key. Final licensed content, release notices, supported upgrade paths and any software changes must already be present in C because they affect the distributed bytes. Confidential unpublished bundle custody is the existing private repository. Both dispatch phases refuse a public destination. Keep the repository private through protected build, independent qualification and draft creation. A public distribution or change of repository visibility needs its own existing release authority. A public-only repository without approved private custody cannot use this workflow. No new custody service is provisioned here.
-
-From `main` at C, dispatch `release.yml` with exact `candidate_commit=C`, the selected `version` and `upgrade_from`, and `publish=false`. The original check, race, exclusion and vulnerability jobs and twice-built local-test payload remain before signing. The protected job signs the officially identified C build, reopens it with independent trust, compares the exact named installable payload with the reproduced one, and verifies all original hosted attestations against C. It records the official manifest, payload, complete bundle, run and attempt. Keep that exact unpublished official bundle in the private artifact store. Artifact retention is 30 days. Plan for actual qualification, independent gate review and publication within that retained artifact custody.
-
-Use the protected official bundle for any evidence that the stock installer binds to the actual installed manifest and publisher class. A verified local-test payload can match component bytes and still cannot supply the official manifest-dependent sizing fit or host-support decision. For those claims the intended release class, support key/trust and actual host/environment authorization must already be available. Issuing an official build does not close a product gate or grant production-use permission.
-
-## Reviewed decision and publication
-
-After genuine qualification and independent evidence review, create a new `docs/release-decisions/vVERSION.json` and its raw adjacent `.sig` on `main` in a reviewed descendant D of C. The authorized independent reviewer signs exact decision bytes after actually reopening the candidate evidence for the original gates. The decision has exactly the following fields.
-
-| Field | Exact input |
+| Field | Value |
 | --- | --- |
-| `format` | `drost.sentry.public-release-decision.v1` |
-| `candidate_commit` | Full immutable C commit |
-| `version` | The version already selected for C |
-| `upgrade_from` | The originally selected ordered predecessor list |
-| `qualification_run` | The earlier successful original `release.yml` GitHub run ID as a decimal string |
-| `qualification_attempt` | That run’s successful exact attempt as a decimal string |
-| `payload_sha256` | The prior protected proof’s reproduced named payload digest |
-| `bundle_sha256` | The prior protected proof’s exact complete bundle digest |
-| `manifest_sha256` | The prior protected proof’s exact official signed manifest digest |
+| `format` | `drost.sentry.protected-release-request.v2` |
+| `candidate_commit` | The full immutable source commit C |
+| `version` | The selected release version without `v` |
+| `upgrade_from` | Ordered comma-separated predecessor versions, or the empty string |
+| `origin` | `repository` as the exact GitHub `owner/name`, decimal-string `repository_id`, and `workflow` equal to `.github/workflows/release.yml` |
+| `destination` | Exact GitHub `repository`, decimal-string `repository_id`, `visibility` of `private` or `public`, and `tag` equal to `v` followed by the selected version |
+
+For the same-repository draft, use the custody repository name and ID and `private`. A public draft names a distinct owner-approved GitHub repository and ID and `public`. Keep the origin private through both dispatches and ongoing unpublished custody. For the public route, the destination owner independently makes the specifically approved exact C available in the destination and provisions the exact tag at C under tag update and deletion protection. Review the disclosure of the source and its history in that repository. The workflow has no source-mirroring or tag-push operation. It checks the destination's stable GitHub identity, visibility, commit object and tag resolution before uploading any bytes. A public draft is still unpublished.
+
+Set `RELEASE_DECISION_TRUST` to the independently verified PEM public key of the owner-approved release authority and `RELEASE_CANDIDATE_AUTHORITY_SIG` to the base64 detached Ed25519 signature of the exact request bytes. Protect `main`, workflow configuration, and environment settings. Retain independent required reviewers and self-review restrictions in `release-build` and `release-publication`. Store the approved official signing key only in `release-build` and provide `RELEASE_TRUST_POLICY` for the actual official publisher. Final licensed content, release notices and upgrade support must be in C before build.
+
+For the public route, configure `RELEASE_DESTINATION_TOKEN` only in protected `release-publication`. It is a short-lived fine-grained credential with Contents write access to the one reviewed destination repository and access to the metadata used for preflight. The last public draft step receives that credential. The same-repository path uses its protected origin job token and needs no destination credential. Other phases and the origin-readback portion of the public job use origin permissions. The destination comes from the signed documents, with no destination name or credentials accepted as dispatch inputs.
+
+## Build and qualify C
+
+From `main` at C, dispatch `release.yml` with the exact `candidate_commit`, `version`, `upgrade_from`, and `publish=false`. The private qualification job verifies the independent request, runs check, race, exclusions and vulnerability gates, and reproduces the named payload. Protected `release-build` rechecks the exact request and C before signing. It verifies official publisher trust, exact installable payload parity, and the original hosted attestations. It retains two separate private Actions artifacts for 30 days.
+
+- `release-VERSION` contains the complete exact signed product distribution and notices.
+- `release-authority-VERSION` contains the exact signed build request and signature. On the public route it includes `github-origin-attestations.jsonl`, assembled from the verified hosted attestations for the eight product archives. The separate request attestation stays in private custody.
+
+Use the retained official build for qualification where evidence binds the installed manifest or publisher class. Match actual key/trust, host policy, and source scope. Plan for qualification, independent review and promotion within the private artifact retention window. Qualification and an official signature each leave all product and publication gate decisions open until reviewed evidence closes them.
+
+## Authenticate D and create the draft
+
+Put the new files `docs/release-decisions/vVERSION.json` and `docs/release-decisions/vVERSION.sig` in reviewed descendant D. The independently approved reviewer reopens the actual qualification evidence, validates the required gates, and signs the exact decision bytes. In addition to the C request's candidate, version, predecessors, origin and destination, D contains these fields.
+
+| Field | Value |
+| --- | --- |
+| `format` | `drost.sentry.public-release-decision.v2` |
+| `authority_sha256` | SHA-256 of the exact original protected request bytes |
+| `qualification_run` | Earlier successful protected `release.yml` run ID as a decimal string |
+| `qualification_attempt` | That run's successful exact attempt as a decimal string |
+| `payload_sha256` | The protected proof's reproduced named payload digest |
+| `bundle_sha256` | The protected proof's complete exact bundle digest |
+| `manifest_sha256` | The exact official signed manifest digest |
 | `gate_table_sha256` | SHA-256 of the exact reviewed `docs/release-gates.md` on D |
+| `public_provenance_sha256` | Public route only. SHA-256 of the exact retained `github-origin-attestations.jsonl` reviewed for public disclosure |
 
-The only paths D may change since C are the reviewed `docs/release-gates.md` and this new per-version decision plus its detached signature. Cite actual independent evidence in the gate table and retain all original required gates. Protected `release-publication`, independent review and explicit `publish=true` still apply. C’s archive contains the gate table frozen at build time. The draft release notes link to D’s immutable current reviewed gate table and exact public decision. No packaged file is rewritten to embed them.
+Only `docs/release-gates.md` and the two new decision files may differ from C. Keep actual independent evidence references and all original gates. Dispatch with the original C, version, and predecessors, with `publish=true`. The gate job verifies D, runs `make release-gates`, and reopens both retained artifacts from the exact earlier origin run and attempt. Both protected draft routes repeat these checks after approval. They confirm the original signed request and reviewed destination match, and verify that the bytes selected for transfer still match the reviewed artifacts. The public route also checks the preexisting tag, passes `--verify-tag`, and sends just the original signed product files and the authorized provenance companion. The private route can create a draft before its tag exists and records the exact C plus immutable private decision and gate links.
 
-Dispatch `publish=true` from D using the same C, version and predecessors. The gate job runs `make release-gates`, verifies the reviewed paths and exact previous run and attempt, downloads the original named bundle and reopens all signed bytes and eight original C attestations. The protected publication job reopens the transferred bundle and all original attestations again before creating the draft release at C. The signing key is absent from these jobs. There is no fallback to a later attempt, different product build, dirty D checkout, locally signed release, changed bundle, or non-main source. If the real artifact is unavailable or the recorded run attempt has changed, preserve that fact for independent review before selecting any genuinely requalified replacement.
+All drafts stay in their reviewed destination. Final customer distribution remains subject to owner release approval and applicable licensing. A public customer can use `drostctl release verify` with the authentic official trust policy and check each original archive's origin attestation using the companion and independently obtained GitHub attestation trust. The draft notes record the exact attesting workflow, source commit and command. An unavailable retained artifact, a changed run attempt or a destination tag at a different commit requires resolution before draft promotion.
