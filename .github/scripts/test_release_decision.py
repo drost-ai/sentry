@@ -1,4 +1,6 @@
+import base64
 import copy
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -39,13 +41,15 @@ def commit(repo, message):
 def valid(c):
     return {"format": R.DECISION, "candidate_commit": c, "version": VERSION, "upgrade_from": UPGRADES,
             "qualification_run": "3404", "qualification_attempt": "2", "payload_sha256": "1" * 64,
-            "bundle_sha256": "2" * 64, "manifest_sha256": "3" * 64}
+            "bundle_sha256": "2" * 64, "manifest_sha256": "3" * 64,
+            "gate_table_sha256": hashlib.sha256(b"separately reviewed evidence table\n").hexdigest()}
 
 
 def decision(repo, data):
     target = R.decision_path(repo, VERSION)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(data))
+    target.with_suffix(".sig").write_bytes(bytes(64))
     (repo / R.GATES).write_text("separately reviewed evidence table\n")
     return commit(repo, "publication decision D")
 
@@ -69,6 +73,21 @@ class BeforeBuild(unittest.TestCase):
             R.authorize(duplicate, *opts)
 
 
+class ExactSignature(unittest.TestCase):
+    def test_existing_public_rfc8032_verification_vector(self):
+        # Published nonsecret verification vector, with no private key or signing.
+        key = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
+        der = bytes.fromhex("302a300506032b6570032100" + key)
+        public = "-----BEGIN PUBLIC KEY-----\n" + base64.b64encode(der).decode() + "\n-----END PUBLIC KEY-----\n"
+        signature = bytes.fromhex("92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da"
+                                  "085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00")
+        R.verify_signature(b"\x72", signature, public)
+        with self.assertRaises(subprocess.CalledProcessError):
+            R.verify_signature(b"\x70", signature, public)
+        with self.assertRaisesRegex(ValueError, "detached Ed25519"):
+            R.verify_signature(b"\x72", b"", public)
+
+
 class AfterBuild(unittest.TestCase):
     def setUp(self):
         path = self.enterContext(tempfile.TemporaryDirectory())
@@ -78,7 +97,8 @@ class AfterBuild(unittest.TestCase):
         self.d = decision(self.repo, self.doc)
 
     def select(self, d=None, c=None, upgrades=UPGRADES):
-        return R.publication(self.repo, "refs/heads/main", d or self.d, c or self.c, VERSION, upgrades)
+        with patch.object(R, "verify_signature"):
+            return R.publication(self.repo, "refs/heads/main", d or self.d, c or self.c, VERSION, upgrades, "fixture")
 
     def test_d_can_review_only_evidence_while_c_remains_exact(self):
         self.assertEqual(self.select(), self.doc)
@@ -87,6 +107,12 @@ class AfterBuild(unittest.TestCase):
             self.select(upgrades="")
         with self.assertRaisesRegex(ValueError, "separate reviewed decision"):
             self.select(c=self.d)
+
+    def test_changed_gate_evidence_rejected_even_for_same_candidate(self):
+        (self.repo / R.GATES).write_text("different gate evidence under the same claimed decision\n")
+        d = commit(self.repo, "changed evidence")
+        with self.assertRaisesRegex(ValueError, "authenticate the exact reviewed gate table"):
+            self.select(d=d)
 
     def test_changed_payload_or_untracked_work_rejected(self):
         (self.repo / "junk.txt").write_text("untracked")
@@ -110,14 +136,14 @@ class AfterBuild(unittest.TestCase):
 
     def run_record(self):
         return {"id": 3404, "run_attempt": 2, "head_sha": self.c, "head_branch": "main", "event": "workflow_dispatch",
-                "path": R.WORKFLOW, "repository": {"full_name": REPO}, "head_repository": {"full_name": REPO},
+                "path": R.WORKFLOW, "repository": {"full_name": REPO, "private": True}, "head_repository": {"full_name": REPO, "private": True},
                 "status": "completed", "conclusion": "success"}
 
     def test_failed_run_wrong_attempt_other_repo_and_same_run_rejected(self):
         record = self.run_record()
         R.original_run(self.doc, record, REPO, "3420")
         for changes in ({"conclusion": "failure"}, {"run_attempt": 1}, {"head_sha": self.d},
-                        {"head_repository": {"full_name": "fixture/other"}}, {"path": ".github/workflows/other.yml"}):
+                        {"head_repository": {"full_name": "fixture/other"}}, {"repository": {"full_name": REPO, "private": False}}, {"path": ".github/workflows/other.yml"}):
             with self.assertRaisesRegex(ValueError, "original protected candidate run"):
                 R.original_run(self.doc, record | changes, REPO, "3420")
         with self.assertRaisesRegex(ValueError, "original protected candidate run"):

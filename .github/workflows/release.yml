@@ -29,7 +29,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   qualify:
-    if: github.ref == 'refs/heads/main' && !inputs.publish
+    if: github.ref == 'refs/heads/main' && !inputs.publish && github.event.repository.visibility == 'private'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
@@ -49,6 +49,8 @@ jobs:
         id: authority
         env:
           RELEASE_CANDIDATE_AUTHORITY: ${{ vars.RELEASE_CANDIDATE_AUTHORITY }}
+          RELEASE_CANDIDATE_AUTHORITY_SIG: ${{ vars.RELEASE_CANDIDATE_AUTHORITY_SIG }}
+          RELEASE_DECISION_TRUST: ${{ vars.RELEASE_DECISION_TRUST }}
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           approved=$(python3 -I -B .github/scripts/release-decision.py authorize)
@@ -95,6 +97,8 @@ jobs:
       - name: Reopen the independently authorized immutable build request
         env:
           RELEASE_CANDIDATE_AUTHORITY: ${{ vars.RELEASE_CANDIDATE_AUTHORITY }}
+          RELEASE_CANDIDATE_AUTHORITY_SIG: ${{ vars.RELEASE_CANDIDATE_AUTHORITY_SIG }}
+          RELEASE_DECISION_TRUST: ${{ vars.RELEASE_DECISION_TRUST }}
           QUALIFIED_AUTHORITY: ${{ needs.qualify.outputs.authority_sha256 }}
         run: |
           test "$(git rev-parse HEAD)" = "$CANDIDATE"
@@ -145,7 +149,7 @@ jobs:
           path: ${{ runner.temp }}/official-release
           retention-days: 30
   gates:
-    if: inputs.publish && github.ref == 'refs/heads/main'
+    if: inputs.publish && github.ref == 'refs/heads/main' && github.event.repository.visibility == 'private'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -167,13 +171,15 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - run: make release-gates
       - name: Select only the exact protected run named by the reviewed decision
         id: decision
+        env:
+          RELEASE_DECISION_TRUST: ${{ vars.RELEASE_DECISION_TRUST }}
         run: |
           python3 -I -B .github/scripts/release-decision.py select > "$RUNNER_TEMP/publication-decision.json"
           run=$(jq -er .qualification_run "$RUNNER_TEMP/publication-decision.json")
           printf 'qualification_run=%s\n' "$run" >> "$GITHUB_OUTPUT"
+      - run: make release-gates
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-${{ inputs.version }}
@@ -184,6 +190,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TRUST_POLICY: ${{ vars.RELEASE_TRUST_POLICY }}
+          RELEASE_DECISION_TRUST: ${{ vars.RELEASE_DECISION_TRUST }}
         run: |
           test -n "$RELEASE_TRUST_POLICY"
           policy="$RUNNER_TEMP/official-trust-policy.json"
@@ -191,7 +198,7 @@ jobs:
           python3 -I -B .github/scripts/release-decision.py reopen --dir "$RUNNER_TEMP/previous-release" --policy "$policy"
   publish:
     needs: gates
-    if: inputs.publish && github.ref == 'refs/heads/main'
+    if: inputs.publish && github.ref == 'refs/heads/main' && github.event.repository.visibility == 'private'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     environment: release-publication
@@ -222,6 +229,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TRUST_POLICY: ${{ vars.RELEASE_TRUST_POLICY }}
+          RELEASE_DECISION_TRUST: ${{ vars.RELEASE_DECISION_TRUST }}
         run: |
           test -n "$RELEASE_TRUST_POLICY"
           policy="$RUNNER_TEMP/official-trust-policy.json"

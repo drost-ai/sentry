@@ -1,5 +1,6 @@
 """Verify an immutable protected build request or a separate publication decision."""
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -8,6 +9,7 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?\Z", re.ASCII)
 COMMIT = re.compile(r"[a-f0-9]{40}\Z")
@@ -42,10 +44,28 @@ def parse(data):
     return doc
 
 
-def read_file(path):
-    require(path.resolve(strict=True) == path and stat.S_ISREG(path.lstat().st_mode),
-            "release metadata must be an exact regular file")
-    return parse(path.read_bytes())
+def read_regular(path, limit=1 << 20):
+    require(path.resolve(strict=True) == path and stat.S_ISREG(path.lstat().st_mode) and
+            0 < path.stat().st_size < limit, "release evidence must be an exact bounded regular file")
+    return path.read_bytes()
+
+
+def verify_signature(body, signature, public):
+    require(isinstance(public, str) and 0 < len(public) < 256 and len(signature) == 64,
+            "provide an independently configured reviewer public key and detached Ed25519 signature")
+    rows = public.strip().splitlines()
+    require(len(rows) >= 3 and rows[0] == "-----BEGIN PUBLIC KEY-----" and rows[-1] == "-----END PUBLIC KEY-----",
+            "release reviewer public key is malformed")
+    der = base64.b64decode("".join(rows[1:-1]), validate=True)
+    require(len(der) == 44 and der.startswith(bytes.fromhex("302a300506032b6570032100")),
+            "release reviewer trust must be an Ed25519 public key")
+    with tempfile.TemporaryDirectory(prefix="reviewed-release-") as work:
+        base = Path(work)
+        key, data, proof = (base / name for name in ("review.pem", "review.json", "review.sig"))
+        key.write_text(public.strip() + "\n")
+        data.write_bytes(body)
+        proof.write_bytes(signature)
+        run("openssl", "pkeyutl", "-verify", "-pubin", "-rawin", "-inkey", key, "-in", data, "-sigfile", proof)
 
 
 def identity(candidate, version, upgrade_from):
@@ -79,7 +99,7 @@ def decision_path(repo, version):
     return repo / "docs" / "release-decisions" / f"v{version}.json"
 
 
-def publication(repo, reference, decision_commit, candidate, version, upgrades):
+def publication(repo, reference, decision_commit, candidate, version, upgrades, reviewer):
     request = identity(candidate, version, upgrades)
     require(reference == "refs/heads/main" and matches(COMMIT, decision_commit) and candidate != decision_commit,
             "publication requires a separate reviewed decision on main")
@@ -88,21 +108,28 @@ def publication(repo, reference, decision_commit, candidate, version, upgrades):
             "publication decision checkout is not clean or is outside the reviewed commit")
     run("git", "merge-base", "--is-ancestor", candidate, decision_commit, cwd=repo)
     path = decision_path(repo, version)
-    relative = str(path.relative_to(repo))
+    signature = path.with_suffix(".sig")
+    decision_files = {str(p.relative_to(repo)) for p in (path, signature)}
     changed = run("git", "diff", "--no-renames", "--name-only", "-z", candidate, decision_commit, cwd=repo)
     edited = {item.decode() for item in changed.split(b"\0") if item}
-    require(relative in edited and edited <= {relative, GATES},
+    require(decision_files <= edited <= decision_files | {GATES},
             "publication may change only the reviewed gate table and new decision, since the payload was frozen")
-    history = run("git", "diff", "--no-renames", "--diff-filter=A", "--name-only", "-z", candidate, decision_commit, "--", relative, cwd=repo)
-    require(history == relative.encode() + b"\0", "the exact release decision must be new after the protected build")
-    doc = read_file(path)
+    history = run("git", "diff", "--no-renames", "--diff-filter=A", "--name-only", "-z", candidate, decision_commit,
+                  "--", *sorted(decision_files), cwd=repo)
+    created = {item.decode() for item in history.split(b"\0") if item}
+    require(created == decision_files, "the exact release decision and its signature must be new after the protected build")
+    data = read_regular(path)
+    verify_signature(data, read_regular(signature, 65), reviewer)
+    doc = parse(data)
     fixed = {"format": DECISION, **request}
-    names = {"qualification_run", "qualification_attempt", "payload_sha256", "bundle_sha256", "manifest_sha256"}
+    names = {"qualification_run", "qualification_attempt", "payload_sha256", "bundle_sha256", "manifest_sha256", "gate_table_sha256"}
     require(doc.keys() == fixed.keys() | names and all(doc[key] == value for key, value in fixed.items()),
             "reviewed decision selects another candidate, version or upgrade list")
     require(all(matches(NUMBER, doc[key]) for key in ("qualification_run", "qualification_attempt")) and
-            all(matches(DIGEST, doc[key]) for key in ("payload_sha256", "bundle_sha256", "manifest_sha256")),
+            all(matches(DIGEST, doc[key]) for key in ("payload_sha256", "bundle_sha256", "manifest_sha256", "gate_table_sha256")),
             "invalid exact protected run, attempt or artifact digest")
+    require(hashlib.sha256(read_regular(repo / GATES)).hexdigest() == doc["gate_table_sha256"],
+            "the separately signed decision does not authenticate the exact reviewed gate table")
     # Gating deliberately reads D's reviewed evidence table. Neither it nor
     # the release decision is written back into C's authenticated files.
     return doc
@@ -114,6 +141,7 @@ def original_run(doc, record, repo, decision_run):
             record["head_sha"] == doc["candidate_commit"] and record["head_branch"] == "main" and
             record["event"] == "workflow_dispatch" and record["path"] in (WORKFLOW, WORKFLOW + "@main", WORKFLOW + "@refs/heads/main") and
             record["repository"]["full_name"] == repo and record["head_repository"]["full_name"] == repo and
+            record["repository"]["private"] is True and record["head_repository"]["private"] is True and
             record["status"] == "completed" and record["conclusion"] == "success",
             "artifact must come from the exact successful original protected candidate run and attempt")
 
@@ -160,11 +188,15 @@ def main():
     args = p.parse_args()
     candidate, version, upgrades = (os.environ[key] for key in ("CANDIDATE", "VERSION", "UPGRADE_FROM"))
     reference, head = os.environ["GITHUB_REF"], os.environ["GITHUB_SHA"]
+    reviewer = os.environ.get("RELEASE_DECISION_TRUST", "")
     if args.mode == "authorize":
-        print(authorize(os.environ.get("RELEASE_CANDIDATE_AUTHORITY", ""), reference, head,
-                        candidate, version, upgrades, args.expect_authority))
+        body = os.environ.get("RELEASE_CANDIDATE_AUTHORITY", "")
+        approved = authorize(body, reference, head, candidate, version, upgrades, args.expect_authority)
+        signature = base64.b64decode(os.environ.get("RELEASE_CANDIDATE_AUTHORITY_SIG", ""), validate=True)
+        verify_signature(body.encode(), signature, reviewer)
+        print(approved)
         return
-    doc = publication(Path.cwd().resolve(), reference, head, candidate, version, upgrades)
+    doc = publication(Path.cwd().resolve(), reference, head, candidate, version, upgrades, reviewer)
     if args.mode == "select":
         print(json.dumps(doc, sort_keys=True))
     else:

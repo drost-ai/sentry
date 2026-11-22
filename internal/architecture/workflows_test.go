@@ -153,16 +153,18 @@ func releaseChecks(lines []string) []string {
 		}
 	}
 	qualify, build, gates, publish := strings.Join(js["qualify"], "\n"), strings.Join(js["build"], "\n"), strings.Join(js["gates"], "\n"), strings.Join(js["publish"], "\n")
-	if !strings.Contains(qualify, "if: github.ref == 'refs/heads/main' && !inputs.publish") ||
+	if !strings.Contains(qualify, "if: github.ref == 'refs/heads/main' && !inputs.publish && github.event.repository.visibility == 'private'") ||
 		!strings.Contains(build, "needs: qualify") ||
+		!strings.Contains(qualify, "RELEASE_CANDIDATE_AUTHORITY_SIG: ${{ vars.RELEASE_CANDIDATE_AUTHORITY_SIG }}") ||
+		!strings.Contains(build, "RELEASE_CANDIDATE_AUTHORITY_SIG: ${{ vars.RELEASE_CANDIDATE_AUTHORITY_SIG }}") ||
 		!strings.Contains(qualify, "release-decision.py authorize") || strings.Index(qualify, "release-decision.py authorize") > strings.Index(qualify, "make check") ||
 		!strings.Contains(build, `release-decision.py authorize --expect-authority "$QUALIFIED_AUTHORITY"`) ||
 		strings.Index(build, "release-decision.py authorize") > strings.Index(build, "secrets.RELEASE_SIGNING_KEY") {
 		errorf("build and qualification must bind the same independently selected main commit before checking or signing")
 	}
-	if !strings.Contains(gates, "if: inputs.publish && github.ref == 'refs/heads/main'") ||
+	if !strings.Contains(gates, "if: inputs.publish && github.ref == 'refs/heads/main' && github.event.repository.visibility == 'private'") ||
 		!strings.Contains(gates, "make release-gates") || strings.Index(gates, "make release-gates") > strings.Index(gates, "actions/download-artifact@") ||
-		!strings.Contains(publish, "    needs: gates\n    if: inputs.publish && github.ref == 'refs/heads/main'") {
+		!strings.Contains(publish, "    needs: gates\n    if: inputs.publish && github.ref == 'refs/heads/main' && github.event.repository.visibility == 'private'") {
 		errorf("publication must wait for every gate on the separately reviewed main decision")
 	}
 	if !strings.Contains(qualify, `scripts/release-eval.sh "$dir" "$VERSION" "$UPGRADE_FROM"`) ||
@@ -227,8 +229,9 @@ func TestWorkflowsKeepTheirTrustStructure(t *testing.T) {
 	for name, lines := range map[string][]string{
 		"push trigger":             mutate(rel, "  workflow_dispatch:", "  push:\n  workflow_dispatch:"),
 		"input in shell":           mutate(rel, `test -n "$RELEASE_SIGNING_KEY"`, `test -n "${{ inputs.version }}"`),
-		"publish without input":    mutate(rel, "    needs: gates\n    if: inputs.publish && github.ref == 'refs/heads/main'\n", "    needs: gates\n"),
+		"publish without input":    mutate(rel, "    needs: gates\n    if: inputs.publish && github.ref == 'refs/heads/main' && github.event.repository.visibility == 'private'\n", "    needs: gates\n"),
 		"secrets outside env":      mutate(rel, "    environment: release-build\n", ""),
+		"public destination":       mutate(rel, "if: inputs.publish && github.ref == 'refs/heads/main' && github.event.repository.visibility == 'private'", "if: inputs.publish"),
 		"publish without gates":    mutate(rel, "needs: gates", "needs: build"),
 		"missing gate check":       mutate(rel, "run: make release-gates", "run: 'true'"),
 		"wrong version proof":      mutate(rel, `scripts/release-eval.sh "$dir" "$VERSION" "$UPGRADE_FROM"`, `scripts/release-eval.sh "$dir" 0.0.0-qualify`),
