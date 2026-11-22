@@ -43,7 +43,7 @@ func TestPublicPreservationOutlivesRoutineRetention(t *testing.T) {
 		Capabilities: []string{contract.CapEvidenceHold}, Constraints: constraints()}, nil); err != nil {
 		t.Fatal(err)
 	}
-	custodian := caller{t, env.PlatformURL(), issued.Token}
+	custodian := newCaller(t, env, issued.Token)
 	traffic(t, env, "POST /upload?marker=cited", "/api/diag?host=1.1.1.1;id", "POST /upload?marker=other")
 	ids := env.WaitTransactions(3, 10*time.Second)
 	cited, other := byRequestURI(t, env, ids, "/upload?marker=cited"), byRequestURI(t, env, ids, "/upload?marker=other")

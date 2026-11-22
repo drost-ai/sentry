@@ -178,6 +178,8 @@ type Env struct {
 	PlatformAddr string
 	PlatformLogs *SyncBuffer
 	stopPlatform func()
+	// Separate from clients and transports created to test wire recovery.
+	platformFixtureTransport http.Transport
 
 	Fixture           *fixture.App
 	FixtureAddr       string
@@ -306,6 +308,15 @@ func listenStable(t testing.TB, addr string) net.Listener {
 	return nil
 }
 
+// FixturePlatformHTTPClient returns a client for ordinary test assertions
+// against this environment's platform. The client keeps its credentials and
+// address across a fixture restart. The fixture retires its own idle sockets
+// after stopping the listener, without affecting independently owned clients.
+// Tests of transport failure or replay should use their own client.
+func (e *Env) FixturePlatformHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout, Transport: &e.platformFixtureTransport}
+}
+
 // StartPlatform (re)starts the platform on its previous address.
 func (e *Env) StartPlatform() {
 	e.T.Helper()
@@ -350,6 +361,7 @@ func (e *Env) StopPlatform() {
 	if e.stopPlatform != nil {
 		e.watchStop("platform", e.stopPlatform)
 		e.stopPlatform = nil
+		e.platformFixtureTransport.CloseIdleConnections()
 	}
 }
 

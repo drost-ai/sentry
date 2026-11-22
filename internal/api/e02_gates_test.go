@@ -34,7 +34,7 @@ func TestEdgeFeatureGates(t *testing.T) {
 
 	// Executor-ack v2 (EC-11) on a target without gateway membership may
 	// not name a membership generation.
-	executor := caller{t, env.PlatformURL(), env.Tokens["gw-1-executor"]}
+	executor := newCaller(t, env, env.Tokens["gw-1-executor"])
 	ack := contract.ExecutorAck{Format: contract.FormatExecutorAckV2, Target: "demo-web", SetRevision: 0, AppliedAt: time.Now().UTC(), GatewayClock: time.Now().UTC(), Results: []contract.PolicyApplyResult{},
 		Instance: &contract.ExecutorInstance{Lineage: "aaaaaaaaaaaaaaaaaaaaaaaaaa", Counter: 1}, TrustRule: contract.DirectTrustRule, TrustRevision: 1, MembershipGeneration: 3}
 	if r := executor.do("POST", "/v1/executor/acks", ack); r.code() != contract.ErrStaleRevision {
@@ -71,7 +71,7 @@ func TestEdgeFeatureGates(t *testing.T) {
 		t.Fatalf("a refused body action installed %d policies", len(set.Policies))
 	}
 
-	admin := caller{t, env.PlatformURL(), env.AdminToken}
+	admin := newCaller(t, env, env.AdminToken)
 	spec := contract.GrantSpec{Principal: env.Principals["defender-2"].PrincipalID, Targets: []string{"demo-web"},
 		Capabilities: []string{contract.CapRequestDeny, contract.CapBodyPredicate}, Modes: []string{contract.ModeEnforce}, Constraints: constraints()}
 	if r := admin.do("POST", "/v1/admin/grants", spec); r.code() != contract.ErrSchemaViolation && r.code() != contract.ErrInvalidRequest {

@@ -38,7 +38,7 @@ func TestPublicRetentionAndHolds(t *testing.T) {
 	if err := env.AdminClient().Do(context.Background(), "POST", "/v1/admin/grants", holder, nil); err != nil {
 		t.Fatal(err)
 	}
-	custodian := caller{t, env.PlatformURL(), issued.Token}
+	custodian := newCaller(t, env, issued.Token)
 	traffic(t, env, "POST /upload", "POST /upload", "POST /upload")
 	ids := env.WaitTransactions(3, 10*time.Second)
 	keep, gone, late := ids[0], ids[1], ids[2]

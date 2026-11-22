@@ -83,7 +83,7 @@ func TestIndependentPythonClientBodyControl(t *testing.T) {
 		t.Skip("python3 not available")
 	}
 	env := testenv.Start(t, testenv.Options{})
-	admin := caller{t, env.PlatformURL(), env.AdminToken}
+	admin := newCaller(t, env, env.AdminToken)
 	cfg := contract.TargetConfig{Format: contract.FormatTargetConfigV2, Target: "demo-web",
 		Routes: []contract.RouteDef{{ID: "upload", Op: "exact", Path: "/upload"}}, ProtectedRoutes: []contract.RouteDef{},
 		Limits:  contract.TargetLimits{MaxActiveControls: 8, MaxActionsPerHour: 60, MaxTotalImpactFraction: 0.9, MinBaselineSamples: 3, MaxBaselineAgeSeconds: 3600, BaselineWindowSeconds: 3600, MaxBaselineSamples: 5000},

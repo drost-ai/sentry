@@ -32,6 +32,11 @@ type caller struct {
 	t     *testing.T
 	base  string
 	token string
+	http  *http.Client
+}
+
+func newCaller(t *testing.T, env *testenv.Env, token string) caller {
+	return caller{t: t, base: env.PlatformURL(), token: token, http: env.FixturePlatformHTTPClient(60 * time.Second)}
 }
 
 type reply struct {
@@ -67,7 +72,7 @@ func (c caller) do(method, path string, body any) reply {
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := httpClient.Do(req)
+	resp, err := c.http.Do(req)
 	if err != nil {
 		c.t.Fatal(err)
 	}
@@ -139,7 +144,7 @@ func setup(t *testing.T, opts testenv.Options) (*testenv.Env, caller, caller) {
 	}, nil)
 	grant(t, env, "reader", []string{"demo-web"}, contract.CapRawRead)
 	grant(t, env, "defender", []string{"demo-web"}, contract.CapAssessmentSubmit, contract.CapActionPreview, contract.CapRequestDeny)
-	return env, caller{t, env.PlatformURL(), env.Tokens["reader"]}, caller{t, env.PlatformURL(), env.Tokens["defender"]}
+	return env, newCaller(t, env, env.Tokens["reader"]), newCaller(t, env, env.Tokens["defender"])
 }
 
 func TestPublicReadPathEndToEnd(t *testing.T) {
@@ -332,7 +337,7 @@ func TestEventCursorsAreIndependentResumableAndBounded(t *testing.T) {
 		}
 	}
 	// A principal with no grant cannot read the journal at all.
-	nobody := caller{t, env.PlatformURL(), env.Tokens["defender-2"]}
+	nobody := newCaller(t, env, env.Tokens["defender-2"])
 	if _, r := readEvents(nobody, "", ""); r.code() != contract.ErrNoGrant {
 		t.Fatalf("ungranted reader: %d %s", r.Status, r.Body)
 	}

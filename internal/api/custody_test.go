@@ -136,7 +136,7 @@ func TestPublicRetrievalAcrossCustody(t *testing.T) {
 		t.Fatalf("cross-target raw read: %d", r.Status)
 	}
 	for _, name := range []string{"gw-1-producer", "gw-1-executor"} {
-		c := caller{t, env.PlatformURL(), env.Tokens[name]}
+		c := newCaller(t, env, env.Tokens[name])
 		if r := c.do("GET", "/v1/evidence/"+id+"/custody", nil); r.Status != 403 {
 			t.Fatalf("%s custody read: %d", name, r.Status)
 		}

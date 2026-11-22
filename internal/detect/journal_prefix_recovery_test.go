@@ -15,8 +15,9 @@ import (
 )
 
 // The server's readiness check uses a fresh connection. The application pool
-// can still hand out a connection from before the restart. Retry only failures
-// that occurred before the database received BEGIN. The first successful read
+// can still hand out a connection from before the restart. A stale session
+// can fail before BEGIN is sent, or return PostgreSQL admin_shutdown (57P01)
+// instead of starting this read-only transaction. The first successful read
 // is returned to the caller for the original, exact durability assertions.
 func readAfterPostgresRestart[T any](t *testing.T, deadline time.Time, read func() (T, error)) T {
 	t.Helper()
@@ -25,12 +26,55 @@ func readAfterPostgresRestart[T any](t *testing.T, deadline time.Time, read func
 		if err == nil {
 			return value
 		}
-		var catalogErr *pgcat.Error
-		if !errors.As(err, &catalogErr) || catalogErr.Op != "begin" ||
-			catalogErr.Code != "" || !pgconn.SafeToRetry(catalogErr) || !time.Now().Before(deadline) {
+		if !isRestartReadBeginFailure(err) || !time.Now().Before(deadline) {
 			t.Fatal(err)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func isRestartReadBeginFailure(err error) bool {
+	var catalogErr *pgcat.Error
+	return errors.As(err, &catalogErr) && catalogErr.Op == "begin" &&
+		(catalogErr.Code == "57P01" || catalogErr.Code == "" && pgconn.SafeToRetry(catalogErr))
+}
+
+func TestRestartReadBeginFailureClassification(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"stale session on begin", &pgcat.Error{Op: "begin", Code: "57P01"}, true},
+		{"shutdown during a read", &pgcat.Error{Op: "reader owner check", Code: "57P01"}, false},
+		{"unrelated server error", &pgcat.Error{Op: "begin", Code: "28P01"}, false},
+		{"unclassified transport error", &pgcat.Error{Op: "begin"}, false},
+		{"noncatalog error", errors.New("reported error mentions 57P01"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isRestartReadBeginFailure(tc.err); got != tc.want {
+				t.Fatalf("retry=%t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRestartReadReturnsFirstSuccessfulCheckpoint(t *testing.T) {
+	const want uint64 = 16
+	calls := 0
+	got := readAfterPostgresRestart(t, time.Now().Add(time.Second), func() (uint64, error) {
+		calls++
+		switch calls {
+		case 1:
+			return 0, &pgcat.Error{Op: "begin", Code: "57P01"}
+		case 2:
+			return want - 1, nil
+		default:
+			return want, nil
+		}
+	})
+	if calls != 2 || got != want-1 {
+		t.Fatalf("read=%d after %d calls; the first observed checkpoint must remain available for the durability assertion", got, calls)
 	}
 }
 
