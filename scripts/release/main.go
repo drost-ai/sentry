@@ -470,7 +470,10 @@ var noticeName = regexp.MustCompile(`(?i)^(licen[cs]e|notice|copying|copyright|p
 // distribution into licenses/.
 func collectNotices(root, arch string, used map[string]bool, modules map[string]reviewedModule, inv inventory) ([]release.File, error) {
 	var files []release.File
-	goroot, err := exec.Command("go", "env", "GOROOT").Output()
+	goRoot := exec.Command("go", "env", "GOROOT")
+	goRoot.Dir = root
+	goRoot.Env = append(filtered(os.Environ()), "GOTOOLCHAIN="+toolchain)
+	goroot, err := goRoot.Output()
 	if err != nil {
 		return nil, err
 	}
@@ -502,6 +505,7 @@ func collectNotices(root, arch string, used map[string]bool, modules map[string]
 	for _, key := range keys {
 		cmd := exec.Command("go", "mod", "download", "-json", key)
 		cmd.Dir = root
+		cmd.Env = goRoot.Env
 		out, err := cmd.Output()
 		if err != nil {
 			return nil, fmt.Errorf("module %s: %w", key, err)
