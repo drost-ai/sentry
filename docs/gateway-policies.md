@@ -141,6 +141,16 @@ Revocation, `restore-policy-set` and `revoke-controls` change the desired set
 revision; the executor's long-poll picks the change up immediately, with no
 gateway restart (`TestRevokeRestoreAndOperatorRevokeWithoutGatewayRestart`).
 
+For an operator-restored deny, the verifier uses the original compiled
+predicate copied into the restored revision. It does not revive the agent
+request or matching-literal ownership. Independent verification requires a
+matching probe denied by the exact reinstated revision and a genuinely
+nonmatching control at each eligible gateway. A restored predicate that
+cannot supply both probes stays pending. This includes equality conditions
+that retain only digests and exemptions whose original deny context the
+verifier cannot reconstruct. A release probe, when supported, uses the same
+original matching shape and checks that it passes after removal.
+
 ## Exemptions
 
 An exemption removes only its own deny policy's effect for the matching

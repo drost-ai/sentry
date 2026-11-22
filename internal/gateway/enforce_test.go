@@ -351,6 +351,10 @@ func TestRevokeRestoreAndOperatorRevokeWithoutGatewayRestart(t *testing.T) {
 	e.env.WaitFor("restored policy enforced", 10*time.Second, func() bool {
 		return send(t, e.env, "GET", "/api/search?q=x", "", "X-Synthetic-Scanner", "1").StatusCode == 403
 	})
+	if len(res.ActionsChanged) != 1 {
+		t.Fatalf("expected one restored control: %+v", res)
+	}
+	restored := e.waitState(t, res.ActionsChanged[0], contract.StateVerified)
 	// Operator revoke of every control, again without restarting anything.
 	if err := e.env.AdminClient().Do(context.Background(), "POST", "/v1/admin/recovery/revoke-controls", contract.RecoveryRequest{Target: "demo-web", Reason: "drill"}, &res); err != nil {
 		t.Fatal(err)
@@ -358,6 +362,47 @@ func TestRevokeRestoreAndOperatorRevokeWithoutGatewayRestart(t *testing.T) {
 	e.env.WaitFor("operator revoke enforced", 10*time.Second, func() bool {
 		return send(t, e.env, "GET", "/api/search?q=x", "", "X-Synthetic-Scanner", "1").StatusCode == 200
 	})
+	e.env.WaitFor("restored control release verified", 10*time.Second, func() bool {
+		got := e.action(t, restored.ActionID)
+		return got.State == contract.StateReverted && got.ReleaseVerification != nil && got.ReleaseVerification.State == "verified" &&
+			len(got.ReleaseVerification.Probes) == 1 && got.ReleaseVerification.Probes[0].Passed
+	})
+}
+
+func TestRestoredEqualityDenyReportsPendingVerification(t *testing.T) {
+	e := enforcementEnv(t, testenv.Options{})
+	predicate := &contract.RequestPredicate{Route: &contract.RouteSelector{RouteID: "search"},
+		Headers: []contract.FieldCondition{{Name: "x-synthetic-scanner", Op: "equals", Value: "fixture-match"}}}
+	a := e.act(t, contract.ActionRequestDeny, contract.ModeEnforce, 600, predicate, nil)
+	e.waitState(t, a.ActionID, contract.StateVerified)
+	revision := e.env.Platform.Actions.SetRevision("demo-web")
+	if code := e.defender(t, "POST", "/v1/actions/"+a.ActionID+"/revoke", contract.RevokeRequest{Reason: "fixture"}, nil); code != 200 {
+		t.Fatalf("revoke %d", code)
+	}
+	e.waitState(t, a.ActionID, contract.StateReverted)
+	var restored contract.RecoveryResult
+	if err := e.env.AdminClient().Do(context.Background(), "POST", "/v1/admin/recovery/restore-policy-set",
+		contract.RecoveryRequest{Target: "demo-web", Reason: "fixture", SetRevision: revision}, &restored); err != nil {
+		t.Fatal(err)
+	}
+	if len(restored.ActionsChanged) != 1 {
+		t.Fatalf("expected one restored equality control: %+v", restored)
+	}
+	var got contract.Action
+	e.env.WaitFor("restore probe disposition recorded", 10*time.Second, func() bool {
+		got = e.action(t, restored.ActionsChanged[0])
+		return got.Verification != nil
+	})
+	if got.State != contract.StateApplied || got.Request != nil || got.Verification.State != "pending" ||
+		len(got.Verification.Probes) != 0 || !strings.Contains(got.Verification.Note, "only an equality digest") {
+		t.Fatalf("unprobeable restore incorrectly verifies or fails: state=%s verification=%+v", got.State, got.Verification)
+	}
+	if match := send(t, e.env, "GET", "/api/search?q=x", "", "X-Synthetic-Scanner", "fixture-match"); match.StatusCode != 403 {
+		t.Fatalf("restored equality was not enforced: %d", match.StatusCode)
+	}
+	if control := send(t, e.env, "GET", "/api/search?q=x", "", "X-Synthetic-Scanner", "other"); control.StatusCode != 200 {
+		t.Fatalf("nonmatching traffic did not pass: %d", control.StatusCode)
+	}
 }
 
 func TestExemptionAndProtectedCarveOut(t *testing.T) {

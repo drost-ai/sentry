@@ -216,9 +216,29 @@ func TestTwoGatewayRollout(t *testing.T) {
 			return sendTo(t, base, "/api/search?q=x", "", "X-Synthetic-Scanner", "1") == 403
 		})
 	}
+	if len(res.ActionsChanged) != 2 {
+		t.Fatalf("expected two restored controls: %+v", res)
+	}
 	for _, id := range res.ActionsChanged {
-		if got := e.waitState(t, id, contract.StateApplied, contract.StateVerified); got.Rollout.Applied != 2 {
-			t.Fatalf("restored control %s: %+v", id, got.Rollout)
+		got := e.waitState(t, id, contract.StateVerified)
+		original := e.action(t, got.RestoredFrom)
+		if got.Rollout == nil || got.Rollout.Applied != 2 || got.Rollout.Generation != 3 ||
+			got.Origin != "operator_restore" || got.Request != nil || got.GrantID != "" ||
+			got.PolicyID != original.PolicyID || got.PolicyRevision <= original.PolicyRevision ||
+			got.ExpiresAt == nil || original.ExpiresAt == nil || !got.ExpiresAt.Equal(*original.ExpiresAt) ||
+			got.Verification == nil || got.Verification.Scope == nil || got.Verification.Scope.PolicyRevision != got.PolicyRevision {
+			t.Fatalf("restored control %s failed exact rollout and verification", id)
+		}
+		probes := map[string]bool{}
+		for _, p := range got.Verification.Probes {
+			key := p.Gateway + "/" + p.Kind
+			if !p.Passed || probes[key] || (p.Kind == "match" && p.PolicyID != got.PolicyID) {
+				t.Fatalf("restored probe failed or named another policy: %+v", p)
+			}
+			probes[key] = true
+		}
+		if len(probes) != 4 || !probes["gw-1/match"] || !probes["gw-2/match"] || !probes["gw-1/control"] || !probes["gw-2/control"] {
+			t.Fatalf("missing restored gateway controls: %v", probes)
 		}
 	}
 }

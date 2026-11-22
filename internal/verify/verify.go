@@ -249,12 +249,12 @@ func (v *Verifier) Verify(ctx context.Context, actionID string, release bool) (c
 
 // plan builds matching and control probes from the action's own predicate.
 func (v *Verifier) plan(tx *store.Tx, cfg contract.TargetConfig, a contract.Action, release bool) ([]probeRequest, error) {
-	if a.Request == nil {
-		return nil, fmt.Errorf("operator-restored controls are verified through their original predicate only")
-	}
 	pol, found, err := action.PolicyOfTx(tx, a)
 	if err != nil || !found {
 		return nil, fmt.Errorf("policy revision missing")
+	}
+	if a.Request == nil {
+		return planRestoredControl(tx, cfg, a, pol, release)
 	}
 	switch a.Type {
 	case contract.ActionRequestDeny:
@@ -548,10 +548,7 @@ func contains(list []string, v string) bool {
 func (v *Verifier) send(ctx context.Context, base string, cfg contract.TargetConfig, p probeRequest) contract.ProbeObservation {
 	id := contract.NewID("pb")
 	obs := contract.ProbeObservation{ProbeID: id, Kind: p.kind, Expected: p.expected}
-	uri := p.path
-	if len(p.query) > 0 {
-		uri += "?" + p.query.Encode()
-	}
+	uri := p.uri()
 	var body io.Reader
 	if p.body != nil {
 		body = bytes.NewReader(p.body)
@@ -581,11 +578,18 @@ func (v *Verifier) send(ctx context.Context, base string, cfg contract.TargetCon
 	}
 	switch p.expected {
 	case "deny":
-		obs.Passed = resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.Header.Get("Sentry-Origin") == "sentry" && strings.Contains(obs.SentryDecision, p.expect)
+		obs.Passed = resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.Header.Get("Sentry-Origin") == "sentry" && obs.SentryDecision == "deny; "+p.expect
 	default:
 		obs.Passed = resp.StatusCode == http.StatusNoContent && obs.SentryDecision == "probe_pass_not_forwarded"
 	}
 	return obs
+}
+
+func (p probeRequest) uri() string {
+	if len(p.query) > 0 {
+		return p.path + "?" + p.query.Encode()
+	}
+	return p.path
 }
 
 // probeError describes a transport failure without the request URL, which
