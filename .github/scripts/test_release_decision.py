@@ -2,13 +2,14 @@ import base64
 import copy
 import hashlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import os
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 SPEC = importlib.util.spec_from_file_location("release_decision", Path(__file__).with_name("release-decision.py"))
 R = importlib.util.module_from_spec(SPEC)
@@ -289,9 +290,17 @@ class GatedDestination(unittest.TestCase):
         self.tag = target["tag"]
         self.repo = target["repository"]
         self.public = target == PUBLIC
-        self.answer = {"isDraft": True, "tagName": self.tag, "targetCommitish": self.c,
-                       "url": f"https://github.com/{self.repo}/releases/tag/{self.tag}"}
+        self.answer = {"draft": True, "published_at": None, "tag_name": self.tag, "target_commitish": self.c, "id": 1395,
+                       "html_url": f"https://github.com/{self.repo}/releases/untagged-verified",
+                       "upload_url": f"https://uploads.github.com/repos/{self.repo}/releases/1395/assets{{?name,label}}"}
         self.annotated_tag = "e" * 40
+        self.releases, self.uploads = [], []
+        self.remote = {}
+        self.marker = "<!-- drost-sentry-promotion/v1 sha256:" + R.digest(R.canonical({"decision_commit": self.d, "decision": self.doc})) + " -->"
+        self.credential = "RELEASE_DESTINATION_TOKEN" if self.public else "GH_TOKEN"
+        self.expected_files = set(self.files.iterdir())
+        if self.public:
+            self.expected_files.add(self.proof / R.PUBLIC_PROOF)
 
     def api(self, path, credential):
         self.assertEqual(credential, "RELEASE_DESTINATION_TOKEN" if self.public else "GH_TOKEN")
@@ -306,7 +315,39 @@ class GatedDestination(unittest.TestCase):
             return [{"ref": f"refs/tags/{self.tag}", "object": {"type": "tag", "sha": self.annotated_tag}}]
         if path == f"{prefix}/git/tags/{self.annotated_tag}":
             return {"sha": self.annotated_tag, "object": {"type": "commit", "sha": self.c}}
+        if path == f"{prefix}/releases/1395":
+            self.assertEqual(len(self.releases), 1)
+            return self.releases[0]
         self.fail(f"unexpected GitHub read {path}")
+
+    def collection(self, path, credential):
+        self.assertEqual(credential, self.credential)
+        if path == f"repos/{self.repo}/releases":
+            return self.releases
+        if path == f"repos/{self.repo}/releases/1395/assets":
+            return list(self.remote.values())
+        self.fail(f"unexpected GitHub listing {path}")
+
+    def patch_backend(self):
+        self.get = self.enterContext(patch.object(R, "api", side_effect=self.api))
+        self.list = self.enterContext(patch.object(R, "api_collection", side_effect=self.collection))
+        self.gh = self.enterContext(patch.object(R, "github", side_effect=self.process))
+        self.upload = self.enterContext(patch.object(R, "upload_missing_asset", side_effect=self.store_upload))
+
+    def store_asset(self, path, **changed):
+        current = {"name": path.name, "id": 3000 + len(self.remote), "state": "uploaded", "size": path.stat().st_size,
+                   "digest": f"sha256:{R.artifact_hash(path)}"}
+        self.remote[path.name] = current | changed
+
+    def store_upload(self, repo, release_id, name, asset, credential):
+        path, size, digest = asset
+        self.assertEqual((repo, release_id, credential), (self.repo, "1395", self.credential))
+        self.assertIn(path, self.expected_files)
+        self.assertEqual((name, size, digest), (path.name, path.stat().st_size, R.artifact_hash(path)))
+        self.assertNotIn(name, self.remote)
+        self.assertTrue(self.releases[0]["draft"])
+        self.uploads.append(name)
+        self.store_asset(path)
 
     def draft(self, **changes):
         opts = dict(doc=self.doc, decision_commit=self.d, folder=self.files, prepared=self.ready,
@@ -314,31 +355,150 @@ class GatedDestination(unittest.TestCase):
         return R.draft(**(opts | changes))
 
     def process(self, *args, credential):
-        self.assertEqual(credential, "RELEASE_DESTINATION_TOKEN" if self.public else "GH_TOKEN")
-        if args[0:2] == ("release", "view"):
-            return R.canonical(self.answer)
+        self.assertEqual(credential, self.credential)
         self.assertEqual(args[0:3], ("release", "create", self.tag))
+        self.assertEqual(args[3:5], ("--repo", self.repo))
         self.assertIn("--draft", args)
-        self.assertEqual(args[args.index("--repo") + 1], self.repo)
         self.assertEqual(args[args.index("--target") + 1], self.c)
         self.assertEqual("--verify-tag" in args, self.public)
-        expected_files = set(self.files.iterdir())
-        if self.public:
-            expected_files.add(self.proof / R.PUBLIC_PROOF)
-        self.assertEqual(set(args[3:args.index("--repo")]), expected_files)
+        body = args[args.index("--notes-file") + 1].read_text()
+        self.assertEqual(body.splitlines().count(self.marker), 1)
+        self.assertEqual(self.releases, [])
+        self.releases.append(self.answer | {"body": body})
         return b"created fixture draft"
 
     def test_existing_private_route_to_original_exact_c_with_missing_tag(self):
         self.setup_assets(PRIVATE)
-        with patch.object(R, "api", side_effect=self.api), patch.object(R, "github", side_effect=self.process) as gh:
-            self.assertEqual(self.draft()["source"], self.c)
-            self.assertEqual(gh.call_count, 2)
+        self.patch_backend()
+        result = self.draft()
+        self.assertEqual(result["source"], self.c)
+        self.assertEqual(set(result["verified_assets"]), {p.name for p in self.expected_files})
+        self.assertEqual(self.gh.call_count, 1)
 
     def test_explicit_public_route_uses_approved_destination_proof_and_annotated_tag(self):
         self.setup_assets(PUBLIC)
-        with patch.object(R, "api", side_effect=self.api), patch.object(R, "github", side_effect=self.process) as gh:
-            self.assertEqual(self.draft()["repository"], PUBLIC["repository"])
-            self.assertEqual(gh.call_count, 2)
+        self.patch_backend()
+        result = self.draft()
+        self.assertEqual(result["repository"], PUBLIC["repository"])
+        self.assertIn(R.PUBLIC_PROOF, self.uploads)
+        self.assertEqual(result["verified_assets"][R.PUBLIC_PROOF]["sha256"], self.doc["public_provenance_sha256"])
+        self.assertEqual(self.gh.call_count, 1)
+
+    def test_interrupted_upload_resumes_only_missing_and_complete_repeat_writes_nothing(self):
+        self.setup_assets(PUBLIC)
+        self.patch_backend()
+        self.ordered = sorted(p.name for p in self.expected_files)
+
+        def partial(*args):
+            if args[2] == self.ordered[3]:
+                raise ConnectionError("fixture upload dropped mid-attempt")
+            self.store_upload(*args)
+
+        self.upload.side_effect = partial
+        with self.assertRaisesRegex(ConnectionError, "fixture upload dropped"):
+            self.draft()
+        prior = copy.deepcopy(self.remote)
+        self.assertEqual(sorted(prior), self.ordered[:3])
+        self.upload.side_effect = self.store_upload
+        self.upload.reset_mock()
+        self.assertEqual(list(self.draft()["verified_assets"]), self.ordered)
+        self.assertEqual([call.args[2] for call in self.upload.call_args_list], self.ordered[3:])
+        self.assertEqual({key: self.remote[key] for key in prior}, prior)
+        self.upload.reset_mock()
+        self.assertEqual(list(self.draft()["verified_assets"]), self.ordered)
+        self.upload.assert_not_called()
+        self.assertEqual(self.gh.call_count, 1)
+
+    def test_mismatched_remote_assets_prohibit_all_uploads(self):
+        self.setup_assets(PUBLIC)
+        self.patch_backend()
+        self.releases[:] = [self.answer | {"body": self.marker}]
+        sample = sorted(self.expected_files)[0]
+        cases = (({"digest": "sha256:" + "9" * 64}, "wrong SHA-256"),
+                 ({"size": 0}, "wrong size"), ({"state": "starter"}, "incomplete"),
+                 ({"name": "extra-unknown.dat"}, "unexpected or duplicate"))
+        for change, refusal in cases:
+            self.remote.clear()
+            self.store_asset(sample, **change)
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, refusal):
+                self.draft()
+        self.gh.assert_not_called()
+        self.upload.assert_not_called()
+
+    def test_wrong_promotion_draft_or_published_collision_never_uploads(self):
+        self.setup_assets(PRIVATE)
+        self.patch_backend()
+        self.gh.reset_mock()
+        for change, refusal in (({"body": "other decision"}, "exact signed promotion identity"),
+                                ({"target_commitish": self.d}, "another immutable candidate"),
+                                ({"upload_url": "https://uploads.github.com/repos/other/repo/releases/1395/assets{?name,label}"}, "asset-upload endpoint"),
+                                ({"html_url": "https://github.com/other/repo/releases/untagged-test"}, "authorized draft destination"),
+                                ({"draft": False}, "published"), ({"published_at": "2026-01-01"}, "published")):
+            self.releases[:] = [self.answer | {"body": self.marker} | change]
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, refusal):
+                self.draft()
+        self.releases[:] = [self.answer | {"body": self.marker}] * 2
+        with self.assertRaisesRegex(ValueError, "multiple releases"):
+            self.draft()
+        self.gh.assert_not_called()
+        self.upload.assert_not_called()
+
+    def test_published_after_discovery_and_wrong_tag_refuse_before_upload(self):
+        self.setup_assets(PUBLIC)
+        self.patch_backend()
+        self.releases[:] = [self.answer | {"body": self.marker}]
+        for change in ({"draft": False}, {"tag_name": "v0.0.0-other"}, {"id": 1396}):
+            def current(path, credential):
+                if path == f"repos/{self.repo}/releases/1395":
+                    return self.releases[0] | change
+                return self.api(path, credential)
+            with (self.subTest(change=change), patch.object(R, "api", side_effect=current), self.assertRaises(ValueError)):
+                self.draft()
+        self.gh.assert_not_called()
+        self.upload.assert_not_called()
+
+    def test_no_success_if_upload_is_omitted_on_remote_or_readback_is_corrupted(self):
+        self.setup_assets(PRIVATE)
+        self.patch_backend()
+        self.upload.side_effect = None
+        with self.assertRaisesRegex(ValueError, "missing authorized assets"):
+            self.draft()
+        self.upload.side_effect = self.store_upload
+
+        def corrupt_after_upload(*args):
+            self.store_upload(*args)
+            self.remote[args[2]]["digest"] = "sha256:" + "8" * 64
+
+        self.upload.side_effect = corrupt_after_upload
+        with self.assertRaisesRegex(ValueError, "wrong SHA-256"):
+            self.draft()
+        self.gh.assert_called_once()
+
+    def test_empty_authorized_inventory_refuses_before_any_api(self):
+        self.setup_assets(PUBLIC)
+        self.patch_backend()
+        with patch.object(R, "checked_assets", return_value={}):
+            with self.assertRaisesRegex(ValueError, "empty authorized asset inventory"):
+                self.draft()
+        self.get.assert_not_called()
+        self.list.assert_not_called()
+        self.gh.assert_not_called()
+        self.upload.assert_not_called()
+
+    def test_missing_server_digest_streams_bounded_content_then_rechecks_all(self):
+        self.setup_assets(PRIVATE)
+        self.patch_backend()
+        self.releases[:] = [self.answer | {"body": self.marker}]
+        sample = sorted(self.expected_files)[0]
+        self.store_asset(sample, digest=None)
+        with patch.object(R, "stream_download_hash", return_value=R.artifact_hash(sample)) as read:
+            self.draft()
+            self.assertEqual(read.call_count, 2)
+            read.assert_called_with(self.repo, "3000", sample.stat().st_size, self.credential)
+        self.assertNotIn(sample.name, self.uploads)
+        with patch.object(R, "stream_download_hash", return_value="2" * 64):
+            with self.assertRaisesRegex(ValueError, "wrong SHA-256"):
+                self.draft()
 
     def test_wrong_remote_identity_visibility_c_or_tag_prevents_any_draft_write(self):
         self.setup_assets(PUBLIC)
@@ -388,6 +548,74 @@ class GatedDestination(unittest.TestCase):
         with patch.dict(os.environ, {"GH_TOKEN": "fixture"}, clear=True):
             with self.assertRaisesRegex(ValueError, "missing scoped GitHub credential"):
                 R.github("release", "view", "fixture", credential="RELEASE_DESTINATION_TOKEN")
+
+
+class AssetTransport(unittest.TestCase):
+    def test_stream_download_pins_hosts_and_does_not_forward_destination_token(self):
+        token = "offline-fixture-token"
+        payload = bytes(range(251)) * 10020
+        redirect = self.connection(302, headers={"Location": "https://release-assets.githubusercontent.com/signed?presigned=fixture"})
+        download = self.connection(200, payload, {"Content-Length": str(len(payload))})
+        with (patch.dict(os.environ, {"RELEASE_DESTINATION_TOKEN": token}),
+              patch.object(R, "https_connection", side_effect=(redirect, download)) as connect):
+            self.assertEqual(R.stream_download_hash(REPO, "34", len(payload), "RELEASE_DESTINATION_TOKEN"), R.digest(payload))
+        self.assertEqual([call.args[0] for call in connect.call_args_list], ["api.github.com", "release-assets.githubusercontent.com"])
+        self.assertEqual(redirect.request.call_args.args, ("GET", f"/repos/{REPO}/releases/assets/34"))
+        self.assertEqual(redirect.request.call_args.kwargs["headers"]["Authorization"], f"Bearer {token}")
+        self.assertEqual(download.request.call_args.args, ("GET", "/signed?presigned=fixture"))
+        self.assertNotIn("Authorization", download.request.call_args.kwargs["headers"])
+        self.assertGreater(download.getresponse.return_value.read.call_count, 2)
+
+    def test_stream_refuses_foreign_redirect_and_wrong_content_length(self):
+        for conn, error in ((self.connection(302, headers={"Location": "https://other.invalid/asset"}), "download redirect"),
+                            (self.connection(200, b"ab"), "asset size differs"),
+                            (self.connection(200, b"abcd"), "asset size differs"),
+                            (self.connection(200, b"abc", {"Content-Length": "-1"}), "asset size differs")):
+            with (patch.dict(os.environ, {"GH_TOKEN": "fixture"}),
+                  patch.object(R, "https_connection", return_value=conn) as connect, self.assertRaisesRegex(ValueError, error)):
+                R.stream_download_hash(REPO, "34", 3, "GH_TOKEN")
+            connect.assert_called_once_with("api.github.com")
+
+    def test_binary_upload_uses_exact_id_and_fails_without_redirect_or_clobber(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "sample.tar"
+        path.write_bytes(b"fixture asset")
+        for status in (201, 302, 422, 502):
+            conn = self.connection(status)
+
+            def request(method, target, body, headers):
+                self.assertEqual((method, target), ("POST", f"/repos/{REPO}/releases/89/assets?name=sample.tar"))
+                self.assertEqual(headers["Authorization"], "Bearer scoped-example")
+                self.assertEqual(headers["Content-Length"], str(path.stat().st_size))
+                self.assertEqual(body.read(), path.read_bytes())
+
+            conn.request.side_effect = request
+            with (self.subTest(status=status), patch.dict(os.environ, {"GH_TOKEN": "other", "RELEASE_DESTINATION_TOKEN": "scoped-example"}),
+                  patch.object(R, "https_connection", return_value=conn) as connect):
+                args = (REPO, "89", path.name, (path, path.stat().st_size, R.digest(path.read_bytes())), "RELEASE_DESTINATION_TOKEN")
+                if status == 201:
+                    R.upload_missing_asset(*args)
+                else:
+                    with self.assertRaisesRegex(ValueError, f"HTTP {status}"):
+                        R.upload_missing_asset(*args)
+            connect.assert_called_once_with("uploads.github.com")
+            conn.request.assert_called_once()
+
+    def test_collection_keeps_all_paginated_results_including_empty_list(self):
+        for rows in ([[]], [[{"id": 1}], [{"id": 2}]]):
+            with patch.object(R, "github", return_value=R.canonical(rows)) as gh:
+                self.assertEqual(R.api_collection(f"repos/{REPO}/releases", "GH_TOKEN"), sum(rows, []))
+                self.assertIn("--paginate", gh.call_args.args)
+                self.assertIn("--slurp", gh.call_args.args)
+
+    def connection(self, status, data=b"", headers=None):
+        conn = MagicMock()
+        conn.__enter__.return_value = conn
+        response = conn.getresponse.return_value
+        response.__enter__.return_value = response
+        response.status = status
+        response.getheader.side_effect = (headers or {}).get
+        response.read.side_effect = io.BytesIO(data).read
+        return conn
 
 
 if __name__ == "__main__":

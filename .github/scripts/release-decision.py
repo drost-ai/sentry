@@ -1,8 +1,10 @@
 """Verify a protected build request, independently reviewed promotion, or gated draft."""
 import argparse
 import binascii
+import contextlib
 import base64
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -11,6 +13,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from urllib.parse import urlencode, urlsplit
 
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?\Z", re.ASCII)
 COMMIT = re.compile(r"[a-f0-9]{40}\Z")
@@ -87,15 +90,28 @@ def run(*args, **kwargs):
     return subprocess.run(args, check=True, capture_output=True, **kwargs).stdout
 
 
-def github(*args, credential="GH_TOKEN"):
+def github_token(credential):
     token = os.environ.get(credential)
     require(token, "missing scoped GitHub credential for the selected route")
+    return token
+
+
+def github(*args, credential="GH_TOKEN"):
+    token = github_token(credential)
     env = sterile_environment() | {"GH_TOKEN": token, "GH_HOST": "github.com", "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"}
     return run("gh", *args, env=env)
 
 
 def api(path, credential="GH_TOKEN"):
     return decode(github("api", "--hostname", "github.com", "--method", "GET", path, credential=credential))
+
+
+def api_collection(path, credential):
+    pages = decode(github("api", "--hostname", "github.com", "--method", "GET", "--paginate", "--slurp",
+                          f"{path}?per_page=100", credential=credential))
+    require(isinstance(pages, list) and pages and all(isinstance(page, list) for page in pages),
+            "unreadable paginated GitHub release inventory")
+    return [row for page in pages for row in page]
 
 
 def verify_signature(body, signature, public):
@@ -363,11 +379,112 @@ def checked_assets(doc, report, folder, authority_dir):
             all(matches(LEAF, leaf) and matches(DIGEST, expected) and artifact_hash(folder / leaf) == expected
                 for leaf, expected in files.items()),
             "previously verified product asset inventory or bytes changed before draft creation")
-    output = [folder / name for name in sorted(files)]
+    output = {name: (folder / name, expected) for name, expected in sorted(files.items())}
     if doc["destination"]["visibility"] == "public":
         require(authority_dir is not None, "public draft must carry the read-only verified origin attestation companion")
-        output.append(public_provenance(doc, authority_dir))
+        require(PUBLIC_PROOF not in output, "product asset shadows the public provenance companion")
+        output[PUBLIC_PROOF] = (public_provenance(doc, authority_dir), doc["public_provenance_sha256"])
     return output
+
+
+def find_tag_release(repo, tag, credential):
+    found = [row for row in api_collection(f"repos/{repo}/releases", credential) if row["tag_name"] == tag]
+    require(len(found) <= 1, "multiple releases have the exact authorized tag")
+    return found[0] if found else None
+
+
+def release_asset_endpoint(repo, release_id):
+    return f"/repos/{repo}/releases/{release_id}/assets"
+
+
+def checked_remote_draft(doc, record, marker, credential, *, require_tag):
+    target = doc["destination"]
+    repo, tag = target["repository"], target["tag"]
+    require(record is not None and record.get("draft") is True and "published_at" in record and record["published_at"] is None and
+            record.get("tag_name") == tag and isinstance(record.get("html_url"), str) and
+            record["html_url"].startswith(f"https://github.com/{repo}/releases/"),
+            "existing release is published or does not identify the authorized draft destination and tag")
+    body = record.get("body")
+    require(isinstance(body, str) and body.splitlines().count(marker) == 1,
+            "existing draft does not carry the exact signed promotion identity")
+    release_id = str(record.get("id"))
+    require(matches(NUMBER, release_id) and
+            record.get("upload_url") == f"https://uploads.github.com{release_asset_endpoint(repo, release_id)}{{?name,label}}",
+            "unexpected release identity or asset-upload endpoint")
+    bound = checked_tag(doc, credential, may_be_missing=not require_tag)
+    require(bound or record.get("target_commitish") == doc["candidate_commit"],
+            "existing draft targets another immutable candidate")
+    return release_id
+
+
+def stream_download_hash(repo, asset_id, size, credential):
+    host, path = "api.github.com", f"/repos/{repo}/releases/assets/{asset_id}"
+    headers = {"Accept": "application/octet-stream", "Authorization": f"Bearer {github_token(credential)}",
+               "User-Agent": "drost-sentry-release", "X-GitHub-Api-Version": "2022-11-28"}
+    # GitHub can stream directly or hand out a signed HTTPS URL. The download
+    # host receives only that URL, never the destination credential.
+    for redirects in range(2):
+        with https_connection(host) as connection:
+            connection.request("GET", path, headers=headers)
+            with connection.getresponse() as response:
+                if response.status in (302, 307) and redirects == 0:
+                    location = urlsplit(response.getheader("Location", ""))
+                    require(location.scheme == "https" and location.netloc in
+                            {"release-assets.githubusercontent.com", "objects.githubusercontent.com"} and
+                            location.path.startswith("/") and not location.fragment,
+                            "unexpected GitHub release asset download redirect")
+                    host = location.netloc
+                    path = location.path + (f"?{location.query}" if location.query else "")
+                    headers = {"User-Agent": headers["User-Agent"]}
+                    continue
+                require(response.status == 200, f"GitHub release asset download failed with HTTP {response.status}")
+                declared = response.getheader("Content-Length")
+                require(declared is None or declared == str(size), "downloaded release asset size differs")
+                total, observed = 0, hashlib.sha256()
+                while block := response.read(min(1 << 20, size - total + 1)):
+                    total += len(block)
+                    require(total <= size, "downloaded release asset size differs")
+                    observed.update(block)
+                require(total == size, "downloaded release asset size differs")
+                return observed.hexdigest()
+    raise ValueError("GitHub release asset download exceeded its redirect allowance")
+
+
+def https_connection(host):
+    # contextlib closes the socket on HTTP errors as well as success.
+    return contextlib.closing(http.client.HTTPSConnection(host, timeout=60))
+
+
+def remote_assets(repo, release_id, expected, credential):
+    observed, ids = {}, set()
+    for row in api_collection(release_asset_endpoint(repo, release_id).lstrip("/"), credential):
+        name, asset_id = row["name"], str(row["id"])
+        require(name in expected and name not in observed and matches(NUMBER, asset_id) and asset_id not in ids,
+                "unexpected or duplicate asset in the reviewed draft")
+        _, size, want = expected[name]
+        require(row.get("state") == "uploaded" and type(row.get("size")) is int and row["size"] == size,
+                f"remote draft asset {name} is incomplete or has the wrong size")
+        reported = row.get("digest")
+        if reported in (None, ""):
+            reported = "sha256:" + stream_download_hash(repo, asset_id, size, credential)
+        require(reported == "sha256:" + want, f"remote draft asset {name} has the wrong SHA-256")
+        observed[name] = {"id": asset_id, "size": size, "sha256": want}
+        ids.add(asset_id)
+    return observed
+
+
+def upload_missing_asset(repo, release_id, name, asset, credential):
+    path, size, _ = asset
+    uri = f"{release_asset_endpoint(repo, release_id)}?{urlencode({'name': name})}"
+    headers = {"Content-Type": "application/octet-stream", "Content-Length": str(size),
+               "Accept": "application/vnd.github+json", "Authorization": f"Bearer {github_token(credential)}",
+               "User-Agent": "drost-sentry-release", "X-GitHub-Api-Version": "2022-11-28"}
+    # The exact verified numeric draft ID is the upload target. GitHub rejects
+    # duplicate asset names, and this endpoint never clobbers an existing file.
+    with https_connection("uploads.github.com") as connection, path.open("rb") as handle:
+        connection.request("POST", uri, body=handle, headers=headers)
+        with connection.getresponse() as response:
+            require(response.status == 201, f"GitHub release asset upload failed with HTTP {response.status}")
 
 
 def draft(doc, decision_commit, folder, prepared, expected_sha, authority_dir, visibility):
@@ -380,6 +497,8 @@ def draft(doc, decision_commit, folder, prepared, expected_sha, authority_dir, v
     require(ready["decision"] == doc and ready["decision_commit"] == decision_commit,
             "the exact prior read-only verification names another reviewed decision")
     files = checked_assets(doc, ready["bundle"], folder, authority_dir)
+    require(files, "refusing a draft with an empty authorized asset inventory")
+    expected = {name: (path, path.stat().st_size, sha) for name, (path, sha) in files.items()}
     public = visibility == "public"
     credential = "RELEASE_DESTINATION_TOKEN" if public else "GH_TOKEN"
     existing = destination_preflight(doc, credential)
@@ -397,23 +516,35 @@ def draft(doc, decision_commit, folder, prepared, expected_sha, authority_dir, v
         notes += (f"[Reviewed release gates](https://github.com/{origin}/blob/{decision_commit}/{GATES}) and "
                   f"[publication decision](https://github.com/{origin}/blob/{decision_commit}/docs/release-decisions/{tag}.json) "
                   "apply to the frozen bytes in this release.\n")
-    with tempfile.TemporaryDirectory(prefix="reviewed-draft-") as work:
-        note_path = Path(work) / "notes.md"
-        stamp(note_path, notes.encode())
-        args = ["release", "create", tag, *files, "--repo", name, "--target", source, "--draft",
-                "--title", f"Drost Sentry {doc['version']}", "--notes-file", note_path]
-        if public or existing:
-            args.append("--verify-tag")
-        github(*args, credential=credential)
-    # A new private draft may defer actual tag creation. The public path must
-    # retain the already prepared tag at C. Never move or publish any ref.
-    final = decode(github("release", "view", tag, "--repo", name, "--json", "isDraft,tagName,targetCommitish,url",
-                          credential=credential))
-    require(final["isDraft"] is True and final["tagName"] == tag and final["url"].startswith(f"https://github.com/{name}/releases/"),
-            "the resulting draft does not identify the reviewed repository and tag")
-    bound = checked_tag(doc, credential, may_be_missing=not (public or existing))
-    require(bound or final["targetCommitish"] == source, "the resulting draft no longer targets the immutable candidate")
-    return {"repository": name, "tag": tag, "source": source, "draft": final["url"]}
+    marker_sha = digest(canonical({"decision_commit": decision_commit, "decision": doc}))
+    marker = f"<!-- drost-sentry-promotion/v1 sha256:{marker_sha} -->"
+    require_tag = public or existing
+    record = find_tag_release(name, tag, credential)
+    if record is None:
+        with tempfile.TemporaryDirectory(prefix="reviewed-draft-") as work:
+            note_path = Path(work) / "notes.md"
+            stamp(note_path, (notes + "\n" + marker + "\n").encode())
+            args = ["release", "create", tag, "--repo", name, "--target", source, "--draft",
+                    "--title", f"Drost Sentry {doc['version']}", "--notes-file", note_path]
+            if require_tag:
+                args.append("--verify-tag")
+            github(*args, credential=credential)
+        record = find_tag_release(name, tag, credential)
+    release_id = checked_remote_draft(doc, record, marker, credential, require_tag=require_tag)
+    seen = remote_assets(name, release_id, expected, credential)
+    for asset in sorted(expected.keys() - seen.keys()):
+        current = api(f"repos/{name}/releases/{release_id}", credential)
+        require(checked_remote_draft(doc, current, marker, credential, require_tag=require_tag) == release_id,
+                "authorized draft release ID changed before upload")
+        upload_missing_asset(name, release_id, asset, expected[asset], credential)
+    require(destination_preflight(doc, credential) or not require_tag, "required destination tag disappeared")
+    assets = remote_assets(name, release_id, expected, credential)
+    require(assets.keys() == expected.keys(), "verified draft has missing authorized assets")
+    final = find_tag_release(name, tag, credential)
+    require(checked_remote_draft(doc, final, marker, credential, require_tag=require_tag) == release_id,
+            "authorized draft release ID changed before verification")
+    return {"repository": name, "tag": tag, "source": source, "draft": final["html_url"],
+            "release_id": release_id, "verified_assets": assets}
 
 
 def main():
@@ -468,6 +599,9 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except http.client.HTTPException:
+        print("release decision refused: GitHub asset HTTP transfer failed", file=sys.stderr)
+        sys.exit(1)
     except (ValueError, OSError, KeyError, TypeError, binascii.Error, subprocess.SubprocessError) as error:
         print(f"release decision refused: {error}", file=sys.stderr)
         sys.exit(1)
