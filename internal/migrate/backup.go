@@ -110,7 +110,7 @@ func Backup(ctx context.Context, src SnapshotSource, dir string) (m BackupManife
 		return m, err
 	}
 	release()
-	snap, err := boltcat.OpenReadOnly(filepath.Join(dir, snapshotFile))
+	snap, err := boltcat.OpenBackupReadOnly(filepath.Join(dir, snapshotFile))
 	if err != nil {
 		return m, err
 	}

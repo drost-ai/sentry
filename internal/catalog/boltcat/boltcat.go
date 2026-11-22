@@ -61,6 +61,16 @@ func OpenReadOnly(path string) (*Backend, error) {
 	return &Backend{db: db, path: path}, nil
 }
 
+// OpenBackupReadOnly opens a portable backup for a full content verification.
+// A platform that cannot provide read-ahead still uses the ordinary reader.
+func OpenBackupReadOnly(path string) (*Backend, error) {
+	b, err := OpenReadOnly(path)
+	if err == nil {
+		b.AdviseBackupReadAhead()
+	}
+	return b, err
+}
+
 // DB exposes the underlying database for consistent file snapshots
 // (backup) and tests.
 func (b *Backend) DB() *bbolt.DB { return b.db }
