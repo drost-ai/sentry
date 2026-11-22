@@ -60,15 +60,20 @@ type reviewedModule struct {
 	Path              string            `json:"path"`
 	Version           string            `json:"version"`
 	License           string            `json:"license"`
+	LicenseConcluded  string            `json:"license_concluded"`
 	AdditionalNotices []release.Content `json:"additional_notices"`
+	SourceNotices     []sourceNotice    `json:"source_notices"`
 }
 
 type inventory struct {
 	Format      string               `json:"format"`
 	PublicRoots publicRootsInventory `json:"public_ca_roots"`
 	Toolchain   struct {
-		Version string `json:"version"`
-		License string `json:"license"`
+		Version          string         `json:"version"`
+		License          string         `json:"license"`
+		LicenseConcluded string         `json:"license_concluded"`
+		PatentsSHA256    string         `json:"patents_sha256"`
+		SourceNotices    []sourceNotice `json:"source_notices"`
 	} `json:"toolchain"`
 	Modules []reviewedModule `json:"modules"`
 }
@@ -239,7 +244,7 @@ func run() error {
 					set[k] = true
 				}
 			}
-			files, err := collectNotices(root, set, modules)
+			files, err := collectNotices(root, arch, set, modules, inv)
 			mods := make([]string, 0, len(set))
 			for k := range set {
 				mods = append(mods, k)
@@ -337,11 +342,11 @@ func run() error {
 	for _, key := range keys {
 		path, ver, _ := strings.Cut(key, "@")
 		sbomPackages = append(sbomPackages, spdxPackage{SPDXID: modID(key), Name: path, VersionInfo: ver, Supplier: "NOASSERTION",
-			DownloadLocation: "https://proxy.golang.org/" + path + "/@v/" + ver + ".zip", LicenseConcluded: modules[key].License, LicenseDeclared: modules[key].License, CopyrightText: "NOASSERTION",
+			DownloadLocation: "https://proxy.golang.org/" + path + "/@v/" + ver + ".zip", LicenseConcluded: concluded(modules[key].License, modules[key].LicenseConcluded), LicenseDeclared: modules[key].License, CopyrightText: "NOASSERTION",
 			ExternalRefs: []spdxRef{{Category: "PACKAGE-MANAGER", Type: "purl", Locator: "pkg:golang/" + path + "@" + ver}}})
 	}
 	sbomPackages = append(sbomPackages, spdxPackage{SPDXID: "SPDXRef-Go-stdlib", Name: "go standard library", VersionInfo: toolchain, Supplier: "Organization: The Go Authors",
-		DownloadLocation: "https://go.dev/dl/", LicenseConcluded: "BSD-3-Clause", LicenseDeclared: "BSD-3-Clause", CopyrightText: "Copyright 2009 The Go Authors"})
+		DownloadLocation: "https://go.dev/dl/", LicenseConcluded: concluded(inv.Toolchain.License, inv.Toolchain.LicenseConcluded), LicenseDeclared: inv.Toolchain.License, CopyrightText: "Copyright 2009 The Go Authors"})
 	sort.SliceStable(sbomRels, func(i, j int) bool {
 		return sbomRels[i].Element+sbomRels[i].Related < sbomRels[j].Element+sbomRels[j].Related
 	})
@@ -463,17 +468,32 @@ var noticeName = regexp.MustCompile(`(?i)^(licen[cs]e|notice|copying|copyright|p
 // collectNotices copies the license and notice files of every linked
 // module (from the module cache, at the exact version) and of the Go
 // distribution into licenses/.
-func collectNotices(root string, used map[string]bool, modules map[string]reviewedModule) ([]release.File, error) {
+func collectNotices(root, arch string, used map[string]bool, modules map[string]reviewedModule, inv inventory) ([]release.File, error) {
 	var files []release.File
 	goroot, err := exec.Command("go", "env", "GOROOT").Output()
 	if err != nil {
 		return nil, err
 	}
-	goLicense, err := os.ReadFile(filepath.Join(strings.TrimSpace(string(goroot)), "LICENSE"))
+	goDir := strings.TrimSpace(string(goroot))
+	goLicense, err := os.ReadFile(filepath.Join(goDir, "LICENSE"))
 	if err != nil {
 		return nil, fmt.Errorf("Go distribution LICENSE: %w", err)
 	}
 	files = append(files, release.File{Path: "licenses/go/LICENSE", Mode: 0o644, Data: goLicense})
+	if inv.Toolchain.PatentsSHA256 != "" {
+		patents, err := os.ReadFile(filepath.Join(goDir, "PATENTS"))
+		if err != nil {
+			return nil, err
+		}
+		if sha(patents) != inv.Toolchain.PatentsSHA256 {
+			return nil, fmt.Errorf("Go distribution PATENTS differs from the reviewed digest")
+		}
+		files = append(files, release.File{Path: "licenses/go/PATENTS", Mode: 0o644, Data: patents})
+	}
+	files, err = appendSourceNotices(files, goDir, "licenses/go", arch, inv.Toolchain.SourceNotices)
+	if err != nil {
+		return nil, err
+	}
 	keys := make([]string, 0, len(used))
 	for k := range used {
 		keys = append(keys, k)
@@ -495,6 +515,10 @@ func collectNotices(root string, used map[string]bool, modules map[string]review
 			return nil, err
 		}
 		files = append(files, notices...)
+		files, err = appendSourceNotices(files, info.Dir, "licenses/"+strings.ReplaceAll(key, "/", "_"), arch, modules[key].SourceNotices)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return files, nil
 }
@@ -533,6 +557,13 @@ func moduleNotices(dir, key string, additional []release.Content) ([]release.Fil
 			return nil, fmt.Errorf("duplicate notice %s in %s", member.Path, key)
 		}
 		seen[member.Path] = true
+		st, err := root.Lstat(filepath.FromSlash(member.Path))
+		if err != nil {
+			return nil, err
+		}
+		if !st.Mode().IsRegular() {
+			return nil, fmt.Errorf("%s notice %s is not a regular file", key, member.Path)
+		}
 		data, err := root.ReadFile(filepath.FromSlash(member.Path))
 		if err != nil {
 			return nil, fmt.Errorf("read %s notice %s: %w", key, member.Path, err)

@@ -42,6 +42,18 @@ binaries" below. Regenerate the linked list with `make deps`.
 | SDK-internal modules | `aws/protocol/eventstream` v1.7.22, `feature/ec2/imds` v1.20.3, `internal/configsources` v1.5.6, `internal/endpoints/v2` v2.8.6, `internal/v4a` v1.5.6, `service/internal/accept-encoding` v1.13.21, `service/internal/checksum` v1.11.7, `service/internal/presigned-url` v1.14.6, `service/internal/s3shared` v1.20.6, `service/signin` v1.10.4, `service/sso` v1.38.4, `service/ssooidc` v1.43.4, `service/sts` v1.51.4 | Apache-2.0 | Required by the clients above | Each module's LICENSE.txt verified (Apache License 2.0). |
 | `github.com/aws/smithy-go` | v1.28.5 | Apache-2.0 | `smithy-go` and its `encoding`, `middleware`, `transport/http`, `ptr`, `waiter`, … packages | Apache-2.0 LICENSE and NOTICE (Copyright Amazon.com, Inc.) verified; `internal/sync/singleflight` and `transport/http/protocol/internal/json/internal/stdlib` carry the Go project's BSD-3-Clause text. |
 
+The release inventory records the upstream module license separately from the
+SPDX conclusion for incorporated code. The AWS SDK core and Smithy packages
+contain Go-derived BSD-3-Clause code. The Segment JSON codec also contains
+Go-derived BSD-3-Clause code. Their applicable archives carry the reviewed
+nested license files and source notices under `licenses/`.
+
+The Go distribution includes the Go license, a patent grant and attribution
+within individual source files. The release builder checks source and excerpt
+digests before including these notices, including the amd64 memory-copy
+attribution on amd64. The Go standard library's SPDX conclusion is
+`NOASSERTION` pending review of its incorporated terms.
+
 `sentry-frontdoor` and `sentry-restoration` (E04) link no third-party
 module at all (`internal/architecture.TestEdgeBinariesStayIndependent`).
 Release builds (`scripts/release`, [release artifacts](release-artifacts.md))

@@ -6,6 +6,33 @@
     "name": "go",
     "version": "go1.27.4",
     "license": "BSD-3-Clause",
+    "license_concluded": "NOASSERTION",
+    "patents_sha256": "96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc",
+    "source_notices": [
+      {"id": "go-amd64-runtime-memmove", "path": "src/runtime/memmove_amd64.s", "source_bytes": 13183, "source_sha256": "1d239c1a965baf43cbdfb82a5144d33aadd95d20ff95becf8347a93ddf08985d", "first_line": 1, "last_line": 24, "sha256": "115b35d4c33d49499560fed05811e006e92db5c1416c6ac0f417753b416d5449", "architecture": "amd64"},
+      {"id": "go-sun-fdlibm-acosh", "path": "src/math/acosh.go", "source_bytes": 1749, "source_sha256": "e1b20885bef3ccb7763ae868d23120194cf38faef70f1af45d2870ccb1a00140", "first_line": 13, "last_line": 18, "sha256": "dbd7c05dff1546ded4c36c34669bfe70b4ed3a6a1d3bf03b131893d7af8cb116"},
+      {"id": "go-sun-fdlibm-asinh", "path": "src/math/asinh.go", "source_bytes": 1967, "source_sha256": "7bd3753d8bb94eb86682c9215c6266efccd75a66701aad16fc94d9fbfb89ccb1", "first_line": 13, "last_line": 18, "sha256": "dbd7c05dff1546ded4c36c34669bfe70b4ed3a6a1d3bf03b131893d7af8cb116"},
+      {"id": "go-sun-fdlibm-atanh", "path": "src/math/atanh.go", "source_bytes": 2042, "source_sha256": "2afbcd791957596e7af481c3d23640f15e2d1149d8ed70fc108ddd1d5ab79430", "first_line": 13, "last_line": 18, "sha256": "dbd7c05dff1546ded4c36c34669bfe70b4ed3a6a1d3bf03b131893d7af8cb116"},
+      {"id": "go-sun-fdlibm-cbrt", "path": "src/math/cbrt.go", "source_bytes": 2366, "source_sha256": "de08f8225477bd143bd5318c5f46b7e26bdb008db8e4d174c6130e751e66e335", "first_line": 11, "last_line": 16, "sha256": "047f5095e373ab723b2831df8189d335f21aa09b78e6c1bbeb22cdd4ffd3f770"},
+      {"id": "go-sun-fdlibm-erf", "path": "src/math/erf.go", "source_bytes": 11785, "source_sha256": "31cba8a8f66d6081eb393b85e6a0d2a3737ebb3fc3fb192867e393a2907c0c8c", "first_line": 17, "last_line": 22, "sha256": "dbd7c05dff1546ded4c36c34669bfe70b4ed3a6a1d3bf03b131893d7af8cb116"},
+      {"id": "go-sun-fdlibm-expm1", "path": "src/math/expm1.go", "source_bytes": 8099, "source_sha256": "b05c184f92e2e4bdfb09eb34e6d2474fe4570a4eaf5eb1e128d2b6904908d63c", "first_line": 13, "last_line": 18, "sha256": "dbd7c05dff1546ded4c36c34669bfe70b4ed3a6a1d3bf03b131893d7af8cb116"},
+      {"id": "go-sun-fdlibm-j0", "path": "src/math/j0.go", "source_bytes": 13931, "source_sha256": "8d226442c38eeb79e5273980fc5d94f0ba9d4c4407d0e9a7e8db45838fc128f8", "first_line": 17, "last_line": 22, "sha256": "dbd7c05dff1546ded4c36c34669bfe70b4ed3a6a1d3bf03b131893d7af8cb116"},
+      {"id": "go-sun-fdlibm-j1", "path": "src/math/j1.go", "source_bytes": 13623, "source_sha256": "599ddf54522dd0cf19e3cdcee1298a5ca98eaa529e6e647fb8311373f5bef1fa", "first_line": 17, "last_line": 22, "sha256": "dbd7c05dff1546ded4c36c34669bfe70b4ed3a6a1d3bf03b131893d7af8cb116"},
+      {"id": "go-sun-fdlibm-jn", "path": "src/math/jn.go", "source_bytes": 7351, "source_sha256": "b588c5389aa3ac04eeb72b29a610bef4af02b8ee7faf3d50717d2da2219bc144", "first_line": 17, "last_line": 22, "sha256": "dbd7c05dff1546ded4c36c34669bfe70b4ed3a6a1d3bf03b131893d7af8cb116"},
+      {"id": "go-sun-fdlibm-lgamma", "path": "src/math/lgamma.go", "source_bytes": 11290, "source_sha256": "c07c6b7b6d57e97f47531abca86accbd23e0a0d49d8d5cb60c226e87df9c6804", "first_line": 17, "last_line": 22, "sha256": "dbd7c05dff1546ded4c36c34669bfe70b4ed3a6a1d3bf03b131893d7af8cb116"},
+      {"id": "go-sun-fdlibm-log", "path": "src/math/log.go", "source_bytes": 3953, "source_sha256": "d8675d3d9c665ec0db5cc15478c03efb244301bfa1268d02ae1861bf6f2812ab", "first_line": 17, "last_line": 22, "sha256": "dbd7c05dff1546ded4c36c34669bfe70b4ed3a6a1d3bf03b131893d7af8cb116"},
+      {"id": "go-sun-fdlibm-log1p", "path": "src/math/log1p.go", "source_bytes": 6497, "source_sha256": "10cb153951ada1c8c5ed3897caded00d90a7314c0640812847c3064a0c5f4b06", "first_line": 13, "last_line": 18, "sha256": "dbd7c05dff1546ded4c36c34669bfe70b4ed3a6a1d3bf03b131893d7af8cb116"},
+      {"id": "go-sun-fdlibm-remainder", "path": "src/math/remainder.go", "source_bytes": 2092, "source_sha256": "b86740c9a71e4144feec5e728c13f18b157744151d55eeaada90c9c9f26cefef", "first_line": 13, "last_line": 18, "sha256": "dbd7c05dff1546ded4c36c34669bfe70b4ed3a6a1d3bf03b131893d7af8cb116"},
+      {"id": "go-sun-fdlibm-sqrt", "path": "src/math/sqrt.go", "source_bytes": 4865, "source_sha256": "c7e036d1511bea94992014f9b8c9259e5737c385cdd5135db9092369250d4a94", "first_line": 13, "last_line": 18, "sha256": "dbd7c05dff1546ded4c36c34669bfe70b4ed3a6a1d3bf03b131893d7af8cb116"},
+      {"id": "go-sun-fdlibm-exp", "path": "src/math/exp.go", "source_bytes": 5541, "source_sha256": "75d415ac8eca1afc796cd621b393153ff82d342c24f5b391dfdd6a6e70303f2b", "first_line": 29, "last_line": 33, "sha256": "79f96044c02970668da9736a4337ef0b49941ac1884737cd3e071d1c2f874eef"},
+      {"id": "go-cephes-atan", "path": "src/math/atan.go", "source_bytes": 3099, "source_sha256": "777b61ebf72d42b754004fe6a5e9a4ac7fb85fb95cd5e6fef396540ce6c42ee1", "first_line": 36, "last_line": 45, "sha256": "85273c53e1204e557a9e50092a66d18bc4b038cc99784caf2aa2e3c7996060b4"},
+      {"id": "go-cephes-gamma", "path": "src/math/gamma.go", "source_bytes": 5658, "source_sha256": "627e52bb7a984ab2da61da481729f317eae7a320a2980c72aa6077ca9e6bd03b", "first_line": 48, "last_line": 57, "sha256": "85273c53e1204e557a9e50092a66d18bc4b038cc99784caf2aa2e3c7996060b4"},
+      {"id": "go-cephes-sin", "path": "src/math/sin.go", "source_bytes": 6505, "source_sha256": "913640c10f5093e8cdaafa1ebebbf5175b5a156bdc0fa89d77350dd4dad3be9b", "first_line": 74, "last_line": 83, "sha256": "85273c53e1204e557a9e50092a66d18bc4b038cc99784caf2aa2e3c7996060b4"},
+      {"id": "go-cephes-tan", "path": "src/math/tan.go", "source_bytes": 3768, "source_sha256": "b1a549f6d267acf37399b29827ecc4cc152cfb655d8a2ed6dfe56a67e58f8e60", "first_line": 44, "last_line": 53, "sha256": "85273c53e1204e557a9e50092a66d18bc4b038cc99784caf2aa2e3c7996060b4"},
+      {"id": "go-cephes-tanh", "path": "src/math/tanh.go", "source_bytes": 2721, "source_sha256": "a80f128fa85ddc9e94983b53f4a928f6811b96174e7920032e3e1a4367b96591", "first_line": 38, "last_line": 47, "sha256": "85273c53e1204e557a9e50092a66d18bc4b038cc99784caf2aa2e3c7996060b4"},
+      {"id": "go-fiat-edwards25519", "path": "src/crypto/internal/fips140/edwards25519/scalar.go", "source_bytes": 11561, "source_sha256": "b9bc9ba5a2160dccee62ccbb4371c90c5d1c654d55b8ae08f33fa29c58876050", "first_line": 33, "last_line": 54, "sha256": "1b84082cc30c337639f259e0675414b36fd6b01502c45e22bd3dbd782e4c9ab0"},
+      {"id": "go-fiat-nistec", "path": "src/crypto/internal/fips140/nistec/p256_ordinv.go", "source_bytes": 22179, "source_sha256": "175611bd57870e7aa046836a21c223696c3f14f3ceefc3ec1b5db04604b5e5d6", "first_line": 84, "last_line": 106, "sha256": "c219a67306f141e8dcb6d35c7e7965615945510e7fbfbe130174a0467775ead5"}
+    ],
     "notice": "GOROOT/LICENSE",
     "linked": "standard library in every binary"
   },
@@ -24,6 +51,10 @@
       "path": "github.com/aws/aws-sdk-go-v2",
       "version": "v1.47.3",
       "license": "Apache-2.0",
+      "license_concluded": "Apache-2.0 AND BSD-3-Clause",
+      "source_notices": [
+        {"id": "aws-singleflight-header", "path": "internal/sync/singleflight/singleflight.go", "source_bytes": 5420, "source_sha256": "ba65e20b11e7bdb5d325a9066e28ad78146b8c7a2e254a80aaa65fd05125ce75", "first_line": 1, "last_line": 3, "sha256": "15cc66b91ac93a198569e45f1eaf637b0bed4f9af4072cdd41a62a3b846221ba"}
+      ],
       "additional_notices": [
         {"path": "internal/sync/singleflight/LICENSE", "sha256": "f5122de47ce62d57dcd3e57cdf778ceacc3a847645de3332fea58903def93ecb"}
       ],
@@ -135,6 +166,15 @@
       "path": "github.com/aws/smithy-go",
       "version": "v1.28.5",
       "license": "Apache-2.0",
+      "license_concluded": "Apache-2.0 AND BSD-3-Clause",
+      "source_notices": [
+        {"id": "smithy-singleflight-header", "path": "internal/sync/singleflight/singleflight.go", "source_bytes": 5420, "source_sha256": "ba65e20b11e7bdb5d325a9066e28ad78146b8c7a2e254a80aaa65fd05125ce75", "first_line": 1, "last_line": 3, "sha256": "15cc66b91ac93a198569e45f1eaf637b0bed4f9af4072cdd41a62a3b846221ba"},
+        {"id": "smithy-json-stdlib-header", "path": "transport/http/protocol/internal/json/internal/stdlib/stdlib.go", "source_bytes": 2608, "source_sha256": "6bb818eb6465223b420c919dfd06a6d31e3ea08593aefefff1b54b48fbb76942", "first_line": 1, "last_line": 3, "sha256": "bf9da72829bc62c971ebb437bde45b8915bcc6ebbec9a8e800e2f69f01f4cda1"},
+        {"id": "smithy-json-escape", "path": "encoding/json/escape.go", "source_bytes": 4218, "source_sha256": "13fe5a7ad540726f762a0505cf6e3a2660a81342805f3c1a5830c8d76c28e785", "first_line": 1, "last_line": 5, "sha256": "d10ce6067df2cdf9c8c72487885953e501b8582fb8546d1802ccc2e7f49d6eff"},
+        {"id": "smithy-xml-element", "path": "encoding/xml/element.go", "source_bytes": 2174, "source_sha256": "7cc05bc0219eed47bb912f6c28e38310e81275270b1bcb6b8fc9c2dbb97b8939", "first_line": 1, "last_line": 3, "sha256": "9f113c9b4b389fd5ec548f30b493185656ceab1565a72bf4c563014c5553397f"},
+        {"id": "smithy-xml-escape", "path": "encoding/xml/escape.go", "source_bytes": 3060, "source_sha256": "a4962a83d34bbb2b2056d1c1192e5af82020fbbc31b07da8fafaa9c70c709e39", "first_line": 1, "last_line": 3, "sha256": "9f113c9b4b389fd5ec548f30b493185656ceab1565a72bf4c563014c5553397f"},
+        {"id": "smithy-document-json-encoder", "path": "document/json/encoder.go", "source_bytes": 8563, "source_sha256": "a76faed0e96a820ab211bcce2f220b89e5c416a051845c980b6b5d3f02705877", "first_line": 282, "last_line": 283, "sha256": "293923e3eccac6c02b213debeb340283a73ebdb10923d572ab73881d644baad7"}
+      ],
       "additional_notices": [
         {"path": "internal/sync/singleflight/LICENSE", "sha256": "f5122de47ce62d57dcd3e57cdf778ceacc3a847645de3332fea58903def93ecb"},
         {"path": "transport/http/protocol/internal/json/internal/stdlib/LICENSE", "sha256": "2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067"}
@@ -187,6 +227,11 @@
       "path": "github.com/segmentio/encoding",
       "version": "v0.5.4",
       "license": "MIT",
+      "license_concluded": "MIT AND BSD-3-Clause",
+      "source_notices": [
+        {"id": "segment-go-runtime-provenance", "path": "json/codec.go", "source_bytes": 33477, "source_sha256": "17f3d90c2b6205ca394350ba116c8b45a69eeb75deace88e550a33b76ff492de", "first_line": 840, "last_line": 845, "sha256": "9c9ee1268ccd3bb835a4227a6374db7b7391a0ab0454cbd726138ead6c87785e"},
+        {"id": "segment-go-duration-notice", "path": "json/codec.go", "source_bytes": 33477, "source_sha256": "17f3d90c2b6205ca394350ba116c8b45a69eeb75deace88e550a33b76ff492de", "first_line": 1118, "last_line": 1120, "sha256": "9f113c9b4b389fd5ec548f30b493185656ceab1565a72bf4c563014c5553397f"}
+      ],
       "review": "MIT text verified (Copyright 2019 Segment.io, Inc.); JSON codec of the MCP SDK; sentry-mcp only"
     },
     {
