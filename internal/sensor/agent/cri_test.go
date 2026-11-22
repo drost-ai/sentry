@@ -344,4 +344,48 @@ func TestRotatedFinishedLogIsReadBeforeRelease(t *testing.T) {
 	if len(files) != 0 || len(released) != 1 || read == 0 {
 		t.Fatalf("rotated finished log: %d followers, %d released, %d passes read lines", len(files), len(released), read)
 	}
+
+	// Restart discovery after the next rename but before the runtime has
+	// finished writing to its old inode. The pod is already reported as
+	// finished. The renewed follower must not let the empty replacement
+	// cause early release, and must seal the old tail through the outbox.
+	writer, err := os.OpenFile(logFile, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	rotated := filepath.Join(logDir, "0.log.20261029-184607")
+	if err := os.Rename(logFile, rotated); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(logFile, nil, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	files, released = map[string]*criFile{}, map[string]bool{}
+	if a.criPass(ctx, files, released) || len(files) != 1 || len(released) != 0 {
+		t.Fatal("finished container released during the old inode's temporary EOF")
+	}
+	const suffix = "e05c-last"
+	if _, err := writer.WriteString("2026-10-29T18:46:10.000000000Z stdout F " + suffix + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for range 30 {
+		a.criPass(ctx, files, released)
+		if len(released) == 1 {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	pending, err := a.sp.PendingWindow("demo", 20, 1<<20)
+	if err != nil || len(pending) != 3 || len(files) != 0 || len(released) != 1 {
+		t.Fatalf("expected three sealed fragments and one drained follower; pending=%d followers=%d released=%d: %v", len(pending), len(files), len(released), err)
+	}
+	var sealed contract.SensorRecord
+	if err := json.Unmarshal(pending[2].Record, &sealed); err != nil || sealed.LogFrag == nil ||
+		string(sealed.LogFrag.Content) != suffix || sealed.LogFrag.File.Path != rotated {
+		t.Fatalf("finished follower did not seal the final bytes from their original rotated generation: %v", err)
+	}
 }

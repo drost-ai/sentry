@@ -105,6 +105,10 @@ type Options struct {
 	// byte for a writer that has not reopened yet.
 	Grace time.Duration
 	Clock func() time.Time
+	// WaitForRotatedWriter extends the rename grace to plain generations
+	// first opened after rotation. Kubelet renames before asking the runtime
+	// to reopen stdout, so an already-rotated file may still gain bytes.
+	WaitForRotatedWriter bool
 	// LiveOnly requires a regular file and, when starting at its end,
 	// discards the rest of a line already in progress at open.
 	LiveOnly bool
@@ -612,9 +616,9 @@ func (f *Follower) done() bool {
 			}
 			return false
 		}
-		if f.opts.Clock().Sub(g.lastByte) < f.opts.Grace {
-			return false
-		}
+	}
+	if (!g.finished || f.opts.WaitForRotatedWriter && !g.compressed) && f.opts.Clock().Sub(g.lastByte) < f.opts.Grace {
+		return false
 	}
 	f.anchor = g
 	f.queue = append(f.successors(g, true), f.opts.Path)

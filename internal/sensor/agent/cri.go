@@ -204,7 +204,10 @@ func (a *Agent) discoverCRI(files map[string]*criFile, released map[string]bool)
 				}
 			}
 		}
-		f, err := a.openSource(follow.Options{Path: path, Siblings: cri.Siblings, MaxLine: contract.MaxLogChunk, Grace: 2 * time.Second}, cp)
+		f, err := a.openSource(follow.Options{
+			Path: path, Siblings: cri.Siblings, MaxLine: contract.MaxLogChunk,
+			Grace: 2 * time.Second, WaitForRotatedWriter: true,
+		}, cp)
 		if err != nil {
 			coverage = coverageUnavailable
 			now := a.clock()
