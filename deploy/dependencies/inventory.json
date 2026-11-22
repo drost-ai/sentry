@@ -24,6 +24,9 @@
       "path": "github.com/aws/aws-sdk-go-v2",
       "version": "v1.47.3",
       "license": "Apache-2.0",
+      "additional_notices": [
+        {"path": "internal/sync/singleflight/LICENSE", "sha256": "f5122de47ce62d57dcd3e57cdf778ceacc3a847645de3332fea58903def93ecb"}
+      ],
       "review": "Apache-2.0 LICENSE.txt (and NOTICE.txt where present) verified in the module archive; see docs/dependencies.md"
     },
     {
@@ -132,6 +135,10 @@
       "path": "github.com/aws/smithy-go",
       "version": "v1.28.5",
       "license": "Apache-2.0",
+      "additional_notices": [
+        {"path": "internal/sync/singleflight/LICENSE", "sha256": "f5122de47ce62d57dcd3e57cdf778ceacc3a847645de3332fea58903def93ecb"},
+        {"path": "transport/http/protocol/internal/json/internal/stdlib/LICENSE", "sha256": "2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067"}
+      ],
       "review": "Apache-2.0 LICENSE.txt (and NOTICE.txt where present) verified in the module archive; see docs/dependencies.md"
     },
     {

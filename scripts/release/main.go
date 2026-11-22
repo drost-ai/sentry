@@ -56,6 +56,13 @@ var (
 	sensorBinaries = []string{"sentry-sensor"}
 )
 
+type reviewedModule struct {
+	Path              string            `json:"path"`
+	Version           string            `json:"version"`
+	License           string            `json:"license"`
+	AdditionalNotices []release.Content `json:"additional_notices"`
+}
+
 type inventory struct {
 	Format      string               `json:"format"`
 	PublicRoots publicRootsInventory `json:"public_ca_roots"`
@@ -63,11 +70,7 @@ type inventory struct {
 		Version string `json:"version"`
 		License string `json:"license"`
 	} `json:"toolchain"`
-	Modules []struct {
-		Path    string `json:"path"`
-		Version string `json:"version"`
-		License string `json:"license"`
-	} `json:"modules"`
+	Modules []reviewedModule `json:"modules"`
 }
 
 func main() {
@@ -180,9 +183,9 @@ func run() error {
 		},
 		Publisher: release.Publisher{ID: *publisher, Class: *class, KeyID: signer.KeyID},
 	}
-	modules := map[string]string{} // path@version -> license
+	modules := map[string]reviewedModule{}
 	for _, mod := range inv.Modules {
-		modules[mod.Path+"@"+mod.Version] = mod.License
+		modules[mod.Path+"@"+mod.Version] = mod
 	}
 	used := map[string]bool{}              // every linked module
 	usedBy := map[string]map[string]bool{} // binary -> modules it links
@@ -236,7 +239,7 @@ func run() error {
 					set[k] = true
 				}
 			}
-			files, err := collectNotices(root, set)
+			files, err := collectNotices(root, set, modules)
 			mods := make([]string, 0, len(set))
 			for k := range set {
 				mods = append(mods, k)
@@ -334,7 +337,7 @@ func run() error {
 	for _, key := range keys {
 		path, ver, _ := strings.Cut(key, "@")
 		sbomPackages = append(sbomPackages, spdxPackage{SPDXID: modID(key), Name: path, VersionInfo: ver, Supplier: "NOASSERTION",
-			DownloadLocation: "https://proxy.golang.org/" + path + "/@v/" + ver + ".zip", LicenseConcluded: modules[key], LicenseDeclared: modules[key], CopyrightText: "NOASSERTION",
+			DownloadLocation: "https://proxy.golang.org/" + path + "/@v/" + ver + ".zip", LicenseConcluded: modules[key].License, LicenseDeclared: modules[key].License, CopyrightText: "NOASSERTION",
 			ExternalRefs: []spdxRef{{Category: "PACKAGE-MANAGER", Type: "purl", Locator: "pkg:golang/" + path + "@" + ver}}})
 	}
 	sbomPackages = append(sbomPackages, spdxPackage{SPDXID: "SPDXRef-Go-stdlib", Name: "go standard library", VersionInfo: toolchain, Supplier: "Organization: The Go Authors",
@@ -460,7 +463,7 @@ var noticeName = regexp.MustCompile(`(?i)^(licen[cs]e|notice|copying|copyright|p
 // collectNotices copies the license and notice files of every linked
 // module (from the module cache, at the exact version) and of the Go
 // distribution into licenses/.
-func collectNotices(root string, used map[string]bool) ([]release.File, error) {
+func collectNotices(root string, used map[string]bool, modules map[string]reviewedModule) ([]release.File, error) {
 	var files []release.File
 	goroot, err := exec.Command("go", "env", "GOROOT").Output()
 	if err != nil {
@@ -487,25 +490,57 @@ func collectNotices(root string, used map[string]bool) ([]release.File, error) {
 		if err := json.Unmarshal(out, &info); err != nil || info.Dir == "" {
 			return nil, fmt.Errorf("module %s has no directory", key)
 		}
-		entries, err := os.ReadDir(info.Dir)
+		notices, err := moduleNotices(info.Dir, key, modules[key].AdditionalNotices)
 		if err != nil {
 			return nil, err
 		}
-		found := false
-		for _, e := range entries {
-			if e.IsDir() || !noticeName.MatchString(e.Name()) {
-				continue
-			}
-			data, err := os.ReadFile(filepath.Join(info.Dir, e.Name()))
-			if err != nil {
-				return nil, err
-			}
-			files = append(files, release.File{Path: "licenses/" + strings.ReplaceAll(key, "/", "_") + "/" + e.Name(), Mode: 0o644, Data: data})
-			found = true
+		files = append(files, notices...)
+	}
+	return files, nil
+}
+
+// moduleNotices includes the module's own notices and the reviewed notices
+// for code it incorporates from other projects. Keep their upstream paths.
+func moduleNotices(dir, key string, additional []release.Content) ([]release.File, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	entries, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return nil, err
+	}
+	var members []release.Content
+	for _, entry := range entries {
+		if !entry.IsDir() && noticeName.MatchString(entry.Name()) {
+			members = append(members, release.Content{Path: entry.Name()})
 		}
-		if !found {
-			return nil, fmt.Errorf("module %s ships no license file at its root", key)
+	}
+	if len(members) == 0 {
+		return nil, fmt.Errorf("module %s ships no license file at its root", key)
+	}
+	for _, notice := range additional {
+		if !fs.ValidPath(notice.Path) || !strings.Contains(notice.Path, "/") || !noticeName.MatchString(path.Base(notice.Path)) || notice.SHA256 == "" {
+			return nil, fmt.Errorf("invalid additional notice %q for %s", notice.Path, key)
 		}
+	}
+	prefix := "licenses/" + strings.ReplaceAll(key, "/", "_") + "/"
+	var files []release.File
+	seen := make(map[string]bool, len(members)+len(additional))
+	for _, member := range append(members, additional...) {
+		if seen[member.Path] {
+			return nil, fmt.Errorf("duplicate notice %s in %s", member.Path, key)
+		}
+		seen[member.Path] = true
+		data, err := root.ReadFile(filepath.FromSlash(member.Path))
+		if err != nil {
+			return nil, fmt.Errorf("read %s notice %s: %w", key, member.Path, err)
+		}
+		if member.SHA256 != "" && sha(data) != member.SHA256 {
+			return nil, fmt.Errorf("%s notice %s differs from its reviewed digest", key, member.Path)
+		}
+		files = append(files, release.File{Path: prefix + member.Path, Mode: 0o644, Data: data})
 	}
 	return files, nil
 }
