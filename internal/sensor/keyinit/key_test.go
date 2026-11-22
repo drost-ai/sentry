@@ -22,6 +22,9 @@ func secret(t *testing.T, data []byte, mode os.FileMode) (root, file string) {
 	if err := os.WriteFile(file, data, mode); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Chmod(file, mode); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Symlink(filepath.Base(generation), filepath.Join(root, "..data")); err != nil {
 		t.Fatal(err)
 	}
@@ -194,6 +197,9 @@ func TestRestoreRefusesForeignSpoolPath(t *testing.T) {
 	state := t.TempDir()
 	foreign := filepath.Join(t.TempDir(), "outside")
 	if err := os.Mkdir(foreign, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(foreign, 0o770); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(foreign, filepath.Join(state, "spool")); err != nil {
