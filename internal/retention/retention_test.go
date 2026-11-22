@@ -694,6 +694,28 @@ func TestConcurrentHoldsNeverClaimAbsentBytes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Exercise a hold after planning and before dispatch on one record;
+	// the other hold requests still race ongoing retention passes.
+	var boundary []contract.HoldOutcome
+	var boundaryErr error
+	var boundaryReached bool
+	e.ret.Faults = &retention.Faults{BeforeDispatch: func() error {
+		if boundaryReached {
+			return nil
+		}
+		boundaryReached = true
+		intent, err := e.ret.GetIntent(retention.KindRaw, ids[0])
+		if err != nil || intent == nil || intent.State != contract.IntentPlanned {
+			boundaryErr = fmt.Errorf("held-record deletion did not reach its planned state: %+v %v", intent, err)
+			return boundaryErr
+		}
+		hold, err := e.ret.PlaceHold(e.custody, contract.HoldRequest{Target: "demo-web", EvidenceIDs: []string{ids[0]}, Reason: "race", IdempotencyKey: "race-hold-0000"})
+		boundaryErr = err
+		if err == nil {
+			boundary = hold.Records
+		}
+		return err
+	}}
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
 	wg.Add(1)
@@ -724,7 +746,7 @@ func TestConcurrentHoldsNeverClaimAbsentBytes(t *testing.T) {
 		go func(g int) {
 			defer wg.Done()
 			for i := g; i < len(ids); i += 8 {
-				if i%4 == 3 {
+				if i == 0 || i%4 == 3 {
 					continue
 				}
 				h, err := e.ret.PlaceHold(e.custody, contract.HoldRequest{Target: "demo-web", EvidenceIDs: []string{ids[i]}, Reason: "race", IdempotencyKey: fmt.Sprintf("race-hold-%04d", i)})
@@ -740,6 +762,11 @@ func TestConcurrentHoldsNeverClaimAbsentBytes(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	close(stop)
 	wg.Wait()
+	e.ret.Faults = nil
+	if !boundaryReached || boundaryErr != nil || len(boundary) != 1 || boundary[0].EvidenceID != ids[0] || boundary[0].Outcome != "held" {
+		t.Fatalf("planned deletion was not exercised against a hold: %+v %v", boundary, boundaryErr)
+	}
+	outcomes[0] = append(outcomes[0], boundary...)
 	e.st.Update(func(tx *store.Tx) error {
 		return work.Enqueue(tx, retention.Queue, work.LaneBulk, "t:demo-web", e.now(), nil)
 	})
