@@ -482,7 +482,7 @@
     {
       "file": "internal/catalog/boltcat/boltcat.go",
       "function": "*Backend.Update",
-      "line": 100,
+      "line": 110,
       "receiver": "b.db",
       "method": "Update",
       "domain": "catalog_adapter",
@@ -491,7 +491,7 @@
     {
       "file": "internal/catalog/boltcat/boltcat.go",
       "function": "*Backend.Update",
-      "line": 115,
+      "line": 125,
       "receiver": "b.db",
       "method": "Update",
       "domain": "catalog_adapter",
