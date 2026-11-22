@@ -29,7 +29,8 @@ commands:
   apply      carry out a reviewed plan (-plan plan.json); refuses drift and objects it does not own
   verify     wait until every planned source states its planes covered and holds that, with no
              loss, degradation or restart, for 60 s (5 min for CloudWatch audit) with evidence
-             produced inside the window (-timeout 3m) (JSON: status healthy, partial or unverified)
+             produced inside the window (-timeout defaults to 3m, or 8m with CloudWatch audit)
+             (JSON: status healthy, partial or unverified)
   status     owned objects, their UIDs and rollout, and current coverage (JSON)
   rotate     issue new sensor credentials into the Secrets and roll the agents
   remove     delete the recorded objects (UID-checked) and confirm they are gone, then retire
@@ -44,6 +45,25 @@ and record each step there first: an interrupted apply resumes with plan and app
 undone with remove.
 `
 
+const defaultSensorVerifyTimeout = 3 * time.Minute
+const cloudWatchSensorVerifyTimeout = 8 * time.Minute
+
+func sensorVerifyTimeout(flags *flag.FlagSet, p *sensorctl.Profile, timeout time.Duration) time.Duration {
+	if p.Audit == nil || p.Audit.CloudWatch == nil {
+		return timeout
+	}
+	explicit := false
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "timeout" {
+			explicit = true
+		}
+	})
+	if explicit {
+		return timeout
+	}
+	return cloudWatchSensorVerifyTimeout
+}
+
 func sensorCmd(args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "help" {
 		fmt.Fprint(stdout, sensorUsage)
@@ -55,7 +75,7 @@ func sensorCmd(args []string, stdout, stderr io.Writer) error {
 	profilePath := flags.String("profile", "", "sensor profile")
 	out := flags.String("out", "", "plan: write the plan here")
 	planPath := flags.String("plan", "", "apply: the reviewed plan")
-	timeout := flags.Duration("timeout", 3*time.Minute, "verify: how long to wait")
+	timeout := flags.Duration("timeout", defaultSensorVerifyTimeout, "verify: how long to wait (CloudWatch default 8m)")
 	confirm := flags.Bool("confirm", false, "remove, purge-keys: confirm the deletions")
 	wait := flags.Duration("wait", 2*time.Minute, "remove: how long to keep confirming deletions still in progress")
 	if err := flags.Parse(args[1:]); err != nil {
@@ -120,7 +140,7 @@ func sensorCmd(args []string, stdout, stderr io.Writer) error {
 		}
 		return err
 	case "verify":
-		res, err := sensorctl.Verify(ctx, p, k, *timeout)
+		res, err := sensorctl.Verify(ctx, p, k, sensorVerifyTimeout(flags, p, *timeout))
 		if err != nil {
 			return err
 		}

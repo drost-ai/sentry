@@ -120,12 +120,16 @@ drostctl sensor validate -profile sensor.json
 drostctl sensor discover -profile sensor.json            # read-only facts
 drostctl sensor plan     -profile sensor.json -out plan.json   # review it
 drostctl sensor apply    -profile sensor.json -plan plan.json
-drostctl sensor verify   -profile sensor.json -timeout 3m
+drostctl sensor verify   -profile sensor.json
 drostctl sensor status   -profile sensor.json
 drostctl sensor rotate   -profile sensor.json
 drostctl sensor remove   -profile sensor.json -confirm
 drostctl sensor purge-keys -profile sensor.json -confirm   # after remove, when the node spools are not needed
 ```
+
+Verification defaults to three minutes for ordinary profiles and eight
+minutes for CloudWatch audit profiles, which require five stable minutes
+of audit evidence. An explicit `-timeout` takes precedence.
 
 - **discover** reads the cluster incarnation (API server CA fingerprint and
   `kube-system` UID), the API server version, the nodes the node selector
