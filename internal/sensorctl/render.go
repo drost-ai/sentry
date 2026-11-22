@@ -361,6 +361,8 @@ func render(p *Profile, in renderInput) []Object {
 				map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": meta(p, "sentry-sensor-audit-config", ns, "drost-sentry-sensor-audit"), "data": data})
 			auditSpec := map[string]any{"serviceAccountName": "sentry-sensor-audit", "automountServiceAccountToken": true, "hostNetwork": false, "hostPID": false,
 				"nodeSelector": a.NodeSelector, "tolerations": controlPlane, "securityContext": podSec}
+			const projectedKey = "spool-key"
+			auditKeyMount := map[string]any{"name": projectedKey, "mountPath": keyDir, "readOnly": true}
 			auditCtr := map[string]any{"name": "audit", "image": p.Image.Reference, "imagePullPolicy": p.Image.PullPolicy,
 				"command": []string{sensorCommand}, "args": []string{"-config", confDir + "/agent.json"}, "env": []map[string]any{memLimit}, "securityContext": ctrSec, "resources": resources,
 				"volumeMounts": []map[string]any{
@@ -368,12 +370,12 @@ func render(p *Profile, in renderInput) []Object {
 					{"name": "state", "mountPath": stateDir},
 					{"name": "config", "mountPath": confDir, "readOnly": true},
 					{"name": "tokens", "mountPath": tokenDir, "readOnly": true},
-					{"name": "spool-key", "mountPath": keyDir, "readOnly": true}}}
+					auditKeyMount}}
 			auditVols := []map[string]any{
 				{"name": "audit-log", "hostPath": map[string]any{"path": a.LogDir, "type": "Directory"}},
 				{"name": "state", "hostPath": map[string]any{"path": hostState + "-audit", "type": "DirectoryOrCreate"}},
 				{"name": "config", "configMap": map[string]any{"name": "sentry-sensor-audit-config", "defaultMode": 0o444}},
-				secretVol("tokens", secretAuditTokens), secretVol("spool-key", secretAuditKey)}
+				secretVol("tokens", secretAuditTokens), secretVol(projectedKey, secretAuditKey)}
 			if cw != nil {
 				// Non-root, no host path for the log; the spool on the claim
 				// (or, pinned by node_selector, on its node).
@@ -396,10 +398,14 @@ func render(p *Profile, in renderInput) []Object {
 				// The kubelet makes the source Secret group-readable for this
 				// Pod's fsGroup. Only the non-root init sees that mount. It
 				// validates and stages the same key on tmpfs with mode 0600.
-				const projectedKey = "projected-spool-key"
+				// Keep the Secret's old volume name for upgrades: server-side
+				// apply merges volumes by name and may keep the create
+				// manager's existing Secret field.
+				const privateKey = "private-spool-key"
+				auditKeyMount["name"] = privateKey
 				auditVols = []map[string]any{state, auditVols[2], readable("tokens", secretAuditTokens),
 					readable(projectedKey, secretAuditKey),
-					{"name": "spool-key", "emptyDir": map[string]any{"medium": "Memory", "sizeLimit": "1Mi"}}}
+					{"name": privateKey, "emptyDir": map[string]any{"medium": "Memory", "sizeLimit": "1Mi"}}}
 				auditSpec["initContainers"] = []map[string]any{{
 					"name": "prepare-spool-key", "image": p.Image.Reference, "imagePullPolicy": p.Image.PullPolicy,
 					"command": []string{sensorCommand}, "args": []string{keyinit.Argument},
@@ -409,7 +415,7 @@ func render(p *Profile, in renderInput) []Object {
 						"limits":   map[string]any{"cpu": "30m", "memory": "32Mi"}},
 					"volumeMounts": []map[string]any{
 						{"name": projectedKey, "mountPath": keyinit.ProjectionDir, "readOnly": true},
-						{"name": "spool-key", "mountPath": keyDir},
+						{"name": privateKey, "mountPath": keyDir},
 						{"name": "state", "mountPath": stateDir},
 					},
 				}}

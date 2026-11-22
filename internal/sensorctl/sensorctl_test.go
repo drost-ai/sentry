@@ -841,15 +841,15 @@ func TestRenderedCloudWatchAuditAgent(t *testing.T) {
 		mounts    []map[string]any
 	}{
 		{init, []map[string]any{
-			{"name": "projected-spool-key", "mountPath": "/etc/drost-sentry/sensor-projected-key", "readOnly": true},
-			{"name": "spool-key", "mountPath": keyDir},
+			{"name": "spool-key", "mountPath": "/etc/drost-sentry/sensor-projected-key", "readOnly": true},
+			{"name": "private-spool-key", "mountPath": keyDir},
 			{"name": "state", "mountPath": stateDir},
 		}},
 		{main, []map[string]any{
 			{"name": "state", "mountPath": stateDir},
 			{"name": "config", "mountPath": confDir, "readOnly": true},
 			{"name": "tokens", "mountPath": tokenDir, "readOnly": true},
-			{"name": "spool-key", "mountPath": keyDir, "readOnly": true},
+			{"name": "private-spool-key", "mountPath": keyDir, "readOnly": true},
 		}},
 	} {
 		if !reflect.DeepEqual(tc.container["volumeMounts"], tc.mounts) {
@@ -857,11 +857,32 @@ func TestRenderedCloudWatchAuditAgent(t *testing.T) {
 		}
 	}
 	volumes := pod["volumes"].([]map[string]any)
-	if !reflect.DeepEqual(volumes[3], map[string]any{"name": "projected-spool-key", "secret": map[string]any{
+	if !reflect.DeepEqual(volumes[3], map[string]any{"name": "spool-key", "secret": map[string]any{
 		"secretName": secretAuditKey, "defaultMode": 0o440}}) ||
-		!reflect.DeepEqual(volumes[4], map[string]any{"name": "spool-key", "emptyDir": map[string]any{
+		!reflect.DeepEqual(volumes[4], map[string]any{"name": "private-spool-key", "emptyDir": map[string]any{
 			"medium": "Memory", "sizeLimit": "1Mi"}}) {
 		t.Fatalf("audit key did not stay in its existing Secret and private memory volume: %v", volumes)
+	}
+	// The native API merges Volume entries by name. If POST's create
+	// manager still owns secret, SSA from drostctl can retain it when
+	// another VolumeSource field is added to the same entry.
+	legacyKey := map[string]any{"name": "spool-key", "secret": map[string]any{
+		"secretName": secretAuditKey, "defaultMode": 0o440}}
+	mergeOtherManager := func(desired map[string]any) map[string]any {
+		merged := map[string]any{}
+		for k, v := range legacyKey {
+			merged[k] = v
+		}
+		for k, v := range desired {
+			merged[k] = v
+		}
+		return merged
+	}
+	if oldMerged := mergeOtherManager(map[string]any{"name": "spool-key", "emptyDir": map[string]any{"medium": "Memory"}}); oldMerged["secret"] == nil || oldMerged["emptyDir"] == nil {
+		t.Fatal("the modeled legacy create-manager collision was not reproduced")
+	}
+	if merged := mergeOtherManager(volumes[3]); !reflect.DeepEqual(merged, legacyKey) {
+		t.Fatalf("update changed the legacy Secret volume source: %v", merged)
 	}
 	path := filepath.Join(dir, "audit.json")
 	writeFile(t, path, strings.ReplaceAll(cm["data"].(map[string]any)["agent.json"].(string), confDir, dir), 0o600)
