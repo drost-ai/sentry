@@ -36,14 +36,16 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: read
+    outputs:
+      payload_sha256: ${{ steps.proof.outputs.payload_sha256 }}
     steps:
       - name: Check the inputs
         env:
           VERSION: ${{ inputs.version }}
           UPGRADE_FROM: ${{ inputs.upgrade_from }}
         run: |
-          printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
-          printf '%s' "$UPGRADE_FROM" | grep -Eq '^([0-9A-Za-z.,-]*)$'
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+          [[ "$UPGRADE_FROM" =~ ^[0-9A-Za-z.,-]*$ ]]
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -56,7 +58,19 @@ jobs:
       - run: make race
       - run: make exclusions
       - run: make vuln
-      - run: make release-eval OUT=dist/eval VERSION=0.0.0-qualify
+      - name: Reproduce the requested release payload
+        id: proof
+        env:
+          VERSION: ${{ inputs.version }}
+          UPGRADE_FROM: ${{ inputs.upgrade_from }}
+        run: |
+          dir="$RUNNER_TEMP/qualified-release"
+          scripts/release-eval.sh "$dir" "$VERSION" "$UPGRADE_FROM"
+          go run ./scripts/releaseproof -dir "$dir" -policy "$dir.trust-policy.json" -class local-test \
+            -version "$VERSION" -upgrade-from "$UPGRADE_FROM" -commit "$GITHUB_SHA" > "$RUNNER_TEMP/qualified-proof.json"
+          payload=$(jq -er .payload_sha256 "$RUNNER_TEMP/qualified-proof.json")
+          printf 'payload_sha256=%s\n' "$payload" >> "$GITHUB_OUTPUT"
+          cat "$RUNNER_TEMP/qualified-proof.json"
   build:
     needs: qualify
     runs-on: ubuntu-24.04
@@ -66,6 +80,9 @@ jobs:
       contents: read
       id-token: write
       attestations: write
+    outputs:
+      bundle_sha256: ${{ steps.proof.outputs.bundle_sha256 }}
+      builder: ${{ steps.proof.outputs.builder }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -81,9 +98,32 @@ jobs:
           UPGRADE_FROM: ${{ inputs.upgrade_from }}
         run: |
           umask 077
-          printf '%s' "$RELEASE_SIGNING_KEY" > "$RUNNER_TEMP/release.key"
-          go run ./scripts/release -version "$VERSION" -out "dist/$VERSION" -key "$RUNNER_TEMP/release.key" -publisher drost -class official -upgrade-from "$UPGRADE_FROM"
-          rm -f "$RUNNER_TEMP/release.key"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -n "$RELEASE_SIGNING_KEY"
+          key=$(mktemp "$RUNNER_TEMP/release-key.XXXXXX")
+          trap 'rm -f -- "$key"' EXIT
+          trap 'exit 1' HUP INT TERM
+          printf '%s' "$RELEASE_SIGNING_KEY" > "$key"
+          unset RELEASE_SIGNING_KEY
+          go run ./scripts/release -version "$VERSION" -out "dist/$VERSION" -key "$key" -publisher drost -class official -upgrade-from "$UPGRADE_FROM"
+      - name: Reopen official package and compare reproduced payload
+        id: proof
+        env:
+          VERSION: ${{ inputs.version }}
+          UPGRADE_FROM: ${{ inputs.upgrade_from }}
+          QUALIFIED_PAYLOAD: ${{ needs.qualify.outputs.payload_sha256 }}
+          RELEASE_TRUST_POLICY: ${{ vars.RELEASE_TRUST_POLICY }}
+        run: |
+          test -n "$RELEASE_TRUST_POLICY"
+          policy="$RUNNER_TEMP/official-trust-policy.json"
+          printf '%s' "$RELEASE_TRUST_POLICY" > "$policy"
+          builder="hosted-ci:https://github.com/$GITHUB_WORKFLOW_REF#$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT"
+          go run ./scripts/releaseproof -dir "dist/$VERSION" -policy "$policy" -class official \
+            -version "$VERSION" -upgrade-from "$UPGRADE_FROM" -commit "$GITHUB_SHA" -builder "$builder" \
+            -expect-payload "$QUALIFIED_PAYLOAD" > "$RUNNER_TEMP/official-proof.json"
+          bundle=$(jq -er .bundle_sha256 "$RUNNER_TEMP/official-proof.json")
+          printf 'bundle_sha256=%s\nbuilder=%s\n' "$bundle" "$builder" >> "$GITHUB_OUTPUT"
+          cat "$RUNNER_TEMP/official-proof.json"
       - name: Scan the artifacts
         env:
           VERSION: ${{ inputs.version }}
@@ -91,13 +131,28 @@ jobs:
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/${{ inputs.version }}/*.tar*
+      - name: Verify each hosted attestation
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for artifact in "dist/$VERSION"/*.tar*; do
+            gh attestation verify "$artifact" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --source-ref refs/heads/main --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
+          done
+      - name: Check already-reviewed gates before exposing downloadable payloads
+        if: inputs.publish && github.event.repository.visibility != 'private'
+        run: make release-gates
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.publish || github.event.repository.visibility == 'private'
         with:
           name: release-${{ inputs.version }}
           path: dist/${{ inputs.version }}
           retention-days: 30
   gates:
     needs: build
+    if: inputs.publish
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -112,7 +167,7 @@ jobs:
           cache: false
       - run: make release-gates
   publish:
-    needs: [build, gates]
+    needs: [qualify, build, gates]
     if: inputs.publish
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -120,12 +175,44 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-${{ inputs.version }}
           path: release
+      - name: Reopen the exact protected bundle after artifact transfer
+        env:
+          VERSION: ${{ inputs.version }}
+          UPGRADE_FROM: ${{ inputs.upgrade_from }}
+          QUALIFIED_PAYLOAD: ${{ needs.qualify.outputs.payload_sha256 }}
+          VERIFIED_BUNDLE: ${{ needs.build.outputs.bundle_sha256 }}
+          VERIFIED_BUILDER: ${{ needs.build.outputs.builder }}
+          RELEASE_TRUST_POLICY: ${{ vars.RELEASE_TRUST_POLICY }}
+        run: |
+          test -n "$RELEASE_TRUST_POLICY"
+          test -n "$VERIFIED_BUNDLE"
+          policy="$RUNNER_TEMP/official-trust-policy.json"
+          printf '%s' "$RELEASE_TRUST_POLICY" > "$policy"
+          builder_prefix="hosted-ci:https://github.com/$GITHUB_WORKFLOW_REF#$GITHUB_RUN_ID/"
+          [[ "$VERIFIED_BUILDER" == "$builder_prefix"* ]]
+          [[ "${VERIFIED_BUILDER#"$builder_prefix"}" =~ ^[0-9]+$ ]]
+          go run ./scripts/releaseproof -dir release -policy "$policy" -class official \
+            -version "$VERSION" -upgrade-from "$UPGRADE_FROM" -commit "$GITHUB_SHA" -builder "$VERIFIED_BUILDER" \
+            -expect-payload "$QUALIFIED_PAYLOAD" -expect-bundle "$VERIFIED_BUNDLE"
       - name: Create the draft release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
-        run: gh release create "v$VERSION" release/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "Drost Sentry $VERSION" --notes "Official release $VERSION. Verify with drostctl release verify and gh attestation verify before installing."
+        run: |
+          tag="refs/tags/v$VERSION"
+          if git show-ref --verify --quiet "$tag"; then
+            test "$(git rev-parse "$tag^{commit}")" = "$GITHUB_SHA"
+          fi
+          gh release create "v$VERSION" release/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "Drost Sentry $VERSION" --notes "Official release $VERSION. Verify with drostctl release verify and gh attestation verify before installing."

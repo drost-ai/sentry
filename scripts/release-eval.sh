@@ -12,6 +12,12 @@ set -eu
 out=${1:?usage: release-eval.sh OUTDIR [VERSION] [UPGRADE_FROM]}
 version=${2:-0.0.0-eval}
 upgrade_from=${3:-}
+# The build runs inside a temporary checkout. Resolve the caller's output
+# first so relative paths are not written into the checkout we remove.
+case "$out" in
+	/*) ;;
+	*) out="$PWD/$out" ;;
+esac
 root=$(git rev-parse --show-toplevel)
 commit=$(git -C "$root" rev-parse HEAD)
 if [ -e "$out" ]; then
@@ -28,10 +34,12 @@ for build in a b; do
 		-publisher local-evaluation -class local-test -policy-out "$work/policy.$build.json" \
 		-upgrade-from "$upgrade_from" >"$work/$build.log"
 done
-# Same commit, same key: every file, the manifest and its signature equal.
-for f in "$work"/a/*; do
-	cmp -s "$f" "$work/b/$(basename "$f")" || { echo "release-eval: $(basename "$f") differs between two clean builds" >&2; exit 1; }
-done
+# Compare the complete directory in both directions, including the signed
+# manifest, rather than accepting additional files in the second build.
+if ! diff -qr "$work/a" "$work/b"; then
+	echo "release-eval: output differs between two clean builds" >&2
+	exit 1
+fi
 python3 - "$work/policy.a.json" <<'PY'
 import json, sys
 p = json.load(open(sys.argv[1])); p["require_provenance"] = True; p["require_clean_tree"] = True

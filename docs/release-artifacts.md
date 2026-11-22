@@ -120,7 +120,22 @@ No hosted attestation exists yet: the workflow has never run (gate G-05).
 | Workflow | Runs on | Privileges | Does |
 | --- | --- | --- | --- |
 | `.github/workflows/ci.yml` | pull requests and pushes to `main` | read-only token, no secrets, no environment | `make check`, `make race`, `make exclusions` (source and history), `make vuln` (pinned govulncheck), `make release-eval` (two clean builds compared, verified with provenance required, artifacts scanned) and keeps the `local-test` evaluation bundle as a 7-day workflow artifact |
-| `.github/workflows/release.yml` | started by hand on `main` only (`workflow_dispatch`) | `qualify`: read-only; `build`: protected environment `release-build` (the only holder of the official signing key), `id-token`/`attestations` write for the provenance attestation; `publish`: protected environment `release-publication`, `contents: write` | qualification (same make targets), the official build and signature, artifact scan, provenance attestation, then `make release-gates` (refuses while any gate is open) and, only with the `publish` input, a draft GitHub release |
+| `.github/workflows/release.yml` | started by hand on `main` only (`workflow_dispatch`) | `qualify`: read-only; `build`: protected environment `release-build` (the only holder of the official signing key), `id-token`/`attestations` write for the provenance attestation; `publish`: protected environment `release-publication`, `contents: write` | qualification at the requested version and upgrade list, protected signing, exact payload comparison, artifact scan and hosted attestation verification. Explicit `publish` plus closed gates allows a draft GitHub release after the exact transferred bundle is reverified |
+
+The release owner supplies the independently distributed official trust policy
+as the repository variable `RELEASE_TRUST_POLICY`. The hosted checks require
+its clean-tree and provenance options. The trust policy originates outside the
+release download and is not inferred from its bundled public key.
+
+A protected run with `publish: false` can record reproducibility and hosted
+attestation evidence while the gate table is open. Its proof logs identify the
+exact source, signed manifest, installable byte hashes and transferred-bundle
+digest. The signed attestation subjects can be verified against bytes rebuilt
+from the same requested version and predecessors. A private repository retains
+the verified bundle for authorized reviewers. In a nonprivate repository the
+workflow only uploads the binary bundle after explicit publication is requested
+and the gate table passes. Every draft needs the separate release-publication
+environment and a fresh recheck of the exact bundle after download.
 
 Every action is pinned by commit (`internal/architecture` checks the
 pins, the absence of `pull_request_target` and other privileged triggers,

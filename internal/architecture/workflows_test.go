@@ -155,8 +155,31 @@ func releaseChecks(lines []string) []string {
 	if !strings.Contains(strings.Join(js["qualify"], "\n"), "if: github.ref == 'refs/heads/main'") {
 		errorf("release.yml qualify must run only on main")
 	}
-	if !strings.Contains(strings.Join(js["gates"], "\n"), "make release-gates") || !strings.Contains(strings.Join(js["publish"], "\n"), "needs: [build, gates]") {
+	qualify, build, gates, publish := strings.Join(js["qualify"], "\n"), strings.Join(js["build"], "\n"), strings.Join(js["gates"], "\n"), strings.Join(js["publish"], "\n")
+	if !strings.Contains(gates, "make release-gates") ||
+		!strings.Contains(publish, "    needs: [qualify, build, gates]\n    if: inputs.publish\n") {
 		errorf("publication must wait for the release gates")
+	}
+	if !strings.Contains(qualify, `scripts/release-eval.sh "$dir" "$VERSION" "$UPGRADE_FROM"`) ||
+		!strings.Contains(build, `-expect-payload "$QUALIFIED_PAYLOAD"`) ||
+		!strings.Contains(build, "QUALIFIED_PAYLOAD: ${{ needs.qualify.outputs.payload_sha256 }}") {
+		errorf("protected release must match the reproduced requested inputs and installable payload")
+	}
+	if !strings.Contains(build, `unset RELEASE_SIGNING_KEY`) || !strings.Contains(build, `trap 'rm -f -- "$key"' EXIT`) {
+		errorf("build must limit the signing secret and remove its file on exit")
+	}
+	if !strings.Contains(build, "gh attestation verify") || strings.Index(build, "gh attestation verify") > strings.Index(build, "actions/upload-artifact@") {
+		errorf("build must verify hosted attestations before artifact transfer")
+	}
+	if !strings.Contains(build, "if: inputs.publish || github.event.repository.visibility == 'private'") ||
+		!strings.Contains(build, "if: inputs.publish && github.event.repository.visibility != 'private'\n        run: make release-gates") ||
+		strings.Index(build, "run: make release-gates") > strings.Index(build, "actions/upload-artifact@") {
+		errorf("release download must stay private unless the explicit publication gate passed")
+	}
+	if !strings.Contains(publish, "VERIFIED_BUNDLE: ${{ needs.build.outputs.bundle_sha256 }}") ||
+		!strings.Contains(publish, `-expect-bundle "$VERIFIED_BUNDLE"`) ||
+		strings.Index(publish, "-expect-bundle") > strings.Index(publish, "gh release create") {
+		errorf("publication must reopen the exact transferred bundle")
 	}
 	return errs
 }
@@ -188,11 +211,16 @@ func TestWorkflowsKeepTheirTrustStructure(t *testing.T) {
 		}
 	}
 	for name, lines := range map[string][]string{
-		"push trigger":          mutate(rel, "  workflow_dispatch:", "  push:\n  workflow_dispatch:"),
-		"input in shell":        mutate(rel, `printf '%s' "$VERSION" | grep`, `printf '%s' "${{ inputs.version }}" | grep`),
-		"publish without input": mutate(rel, "    if: inputs.publish\n", ""),
-		"secrets outside env":   mutate(rel, "    environment: release-build\n", ""),
-		"publish without gates": mutate(rel, "needs: [build, gates]", "needs: [build]"),
+		"push trigger":             mutate(rel, "  workflow_dispatch:", "  push:\n  workflow_dispatch:"),
+		"input in shell":           mutate(rel, `[[ "$VERSION" =~`, `[[ "${{ inputs.version }}" =~`),
+		"publish without input":    mutate(rel, "    needs: [qualify, build, gates]\n    if: inputs.publish\n", "    needs: [qualify, build, gates]\n"),
+		"secrets outside env":      mutate(rel, "    environment: release-build\n", ""),
+		"publish without gates":    mutate(rel, "needs: [qualify, build, gates]", "needs: [build]"),
+		"wrong version proof":      mutate(rel, `scripts/release-eval.sh "$dir" "$VERSION" "$UPGRADE_FROM"`, `scripts/release-eval.sh "$dir" 0.0.0-qualify`),
+		"no payload parity":        mutate(rel, `-expect-payload "$QUALIFIED_PAYLOAD"`, ""),
+		"no attest verify":         mutate(rel, "gh attestation verify", "gh attestation list"),
+		"public no-publish upload": mutate(rel, "if: inputs.publish || github.event.repository.visibility == 'private'", "if: always()"),
+		"no transfer integrity":    mutate(rel, `-expect-bundle "$VERIFIED_BUNDLE"`, ""),
 	} {
 		if len(releaseChecks(lines)) == 0 {
 			t.Errorf("release.yml with %s passed", name)

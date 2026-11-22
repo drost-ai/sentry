@@ -107,7 +107,9 @@ func run() error {
 		// the official signing key exists only in its protected
 		// environment, which is what makes the class true.
 		ref := os.Getenv("GITHUB_WORKFLOW_REF")
-		if os.Getenv("GITHUB_ACTIONS") != "true" || !strings.Contains(ref, "/.github/workflows/release.yml@") {
+		repo := os.Getenv("GITHUB_REPOSITORY")
+		if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("GITHUB_EVENT_NAME") != "workflow_dispatch" ||
+			os.Getenv("GITHUB_REF") != "refs/heads/main" || repo == "" || ref != repo+"/.github/workflows/release.yml@refs/heads/main" {
 			return errors.New("-class official is built only by the hosted release workflow (.github/workflows/release.yml)")
 		}
 		builder = release.Builder{Kind: "hosted-ci", ID: "https://github.com/" + ref + "#" + os.Getenv("GITHUB_RUN_ID") + "/" + os.Getenv("GITHUB_RUN_ATTEMPT")}
