@@ -30,7 +30,7 @@ func TestSensorEvidencePreservedThroughRetention(t *testing.T) {
 		Capabilities: []string{contract.CapRetentionAdminister, contract.CapEvidenceHold}, Constraints: constraints()}, nil); err != nil {
 		t.Fatal(err)
 	}
-	custodian := caller{t, env.PlatformURL(), cust.Token}
+	custodian := newCaller(t, env, cust.Token)
 	if err := admin.Do(ctx, "POST", "/v1/admin/sensor-sources", contract.SensorSourceRequest{Target: "demo-web", Producer: "sn-custody", Cluster: sensorCluster, NodeUID: sensorNode,
 		Kinds: []string{contract.SensorProcessExec, contract.SensorHeartbeat, contract.SensorGap}}, nil); err != nil {
 		t.Fatal(err)

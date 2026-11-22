@@ -63,7 +63,7 @@ func layoutExpiryScenario(t *testing.T, grouped bool) *layoutTranscript {
 			t.Fatal(err)
 		}
 	}
-	custodian := caller{t, env.PlatformURL(), issued.Token}
+	custodian := newCaller(t, env, issued.Token)
 	var policyRevision uint64
 	env.WaitFor("the gateway to apply the published policy set", 15*time.Second, func() bool {
 		policyRevision, _ = env.Gateway.Executor.Installed()
