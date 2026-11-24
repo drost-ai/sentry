@@ -255,19 +255,30 @@ type SensorTotals struct {
 }
 
 type Envelope struct {
-	Seconds                   int               `json:"seconds"`
-	HTTPArrivals              Rate              `json:"http_arrivals"`
-	SensorEvents              *Rate             `json:"sensor_events"`
-	SensorLogBytes            *Rate             `json:"sensor_log_bytes"`
-	HTTPCompleted             uint64            `json:"http_completed"`
-	RequestBodyHistogram      [64]uint64        `json:"request_body_histogram"`
-	ResponseBodyHistogram     [64]uint64        `json:"response_body_histogram"`
-	OpenExchangesUpperBound   uint64            `json:"open_exchanges_upper_bound"`
-	OpenConnectionsUpperBound uint64            `json:"open_http_connections_upper_bound"`
-	Targets                   int               `json:"targets"`
-	Nodes                     int               `json:"sensor_nodes"`
-	SensorSourceBindings      int               `json:"sensor_source_bindings"`
-	SensorKinds               map[string]uint64 `json:"sensor_kinds,omitempty"`
+	Seconds                        int               `json:"seconds"`
+	HTTPArrivals                   Rate              `json:"http_arrivals"`
+	SensorEvents                   *Rate             `json:"sensor_events"`
+	SensorLogBytes                 *Rate             `json:"sensor_log_bytes"`
+	HTTPCompleted                  uint64            `json:"http_completed"`
+	HTTPRequestBytes               uint64            `json:"http_request_bytes,omitempty"`
+	HTTPResponseBytes              uint64            `json:"http_response_bytes,omitempty"`
+	PeakHTTPRequestBytesPerMinute  uint64            `json:"peak_http_request_bytes_per_minute,omitempty"`
+	PeakHTTPResponseBytesPerMinute uint64            `json:"peak_http_response_bytes_per_minute,omitempty"`
+	PeakHTTPBodyBytesPerMinute     uint64            `json:"peak_http_body_bytes_per_minute,omitempty"`
+	HTTPProtocols                  map[string]uint64 `json:"http_protocols,omitempty"`
+	HTTPMethods                    map[string]uint64 `json:"http_methods,omitempty"`
+	HTTPIncompleteRequests         uint64            `json:"http_incomplete_requests,omitempty"`
+	HTTPFailedResponses            uint64            `json:"http_failed_responses,omitempty"`
+	HTTPStreamingExchanges         uint64            `json:"http_streaming_exchanges,omitempty"`
+	HTTPLargeExchanges             uint64            `json:"http_large_exchanges,omitempty"`
+	RequestBodyHistogram           [64]uint64        `json:"request_body_histogram"`
+	ResponseBodyHistogram          [64]uint64        `json:"response_body_histogram"`
+	OpenExchangesUpperBound        uint64            `json:"open_exchanges_upper_bound"`
+	OpenConnectionsUpperBound      uint64            `json:"open_http_connections_upper_bound"`
+	Targets                        int               `json:"targets"`
+	Nodes                          int               `json:"sensor_nodes"`
+	SensorSourceBindings           int               `json:"sensor_source_bindings"`
+	SensorKinds                    map[string]uint64 `json:"sensor_kinds,omitempty"`
 }
 
 type Rate struct {

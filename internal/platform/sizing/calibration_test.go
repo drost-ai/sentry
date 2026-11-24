@@ -66,3 +66,67 @@ func TestSizingRateFrequenciesPreserveExactNearestRank(t *testing.T) {
 		t.Fatalf("unexpected bounded rate rollup: %+v", r)
 	}
 }
+
+func TestGatewayRepresentativeEnvelopeRollsUpWebProtocolsMethodsAndMinuteBytePeaks(t *testing.T) {
+	c := calculator{
+		plan:   Plan{Sources: []Input{{ID: "gw", Gateway: &GatewayScope{Target: "web", Route: "homepage"}}}},
+		review: Review{RepresentativeDays: []string{"1", "2", "3", "4", "5", "6", "7"}, GrowthPercent: new(uint64(0)), UnmeasuredPeaks: new(false)},
+		report: Report{Calibration: referenceCalibration(), CompleteRepresentativeDays: 7, SensorDeployment: sensorNotDeployed},
+		rep:    representative{classes: map[string]bool{}},
+	}
+	makeBucket := func(exchanges, reqBytes, respBytes uint64, reqBucket, respBucket int, failed, streaming uint64) gatewayBucket {
+		b := gatewayBucket{
+			Exchanges: exchanges, RequestBytes: reqBytes, ResponseBytes: respBytes,
+			FailedResponses: failed, Streaming: streaming,
+			RequestHistogram: make([]uint64, 64), ResponseHistogram: make([]uint64, 64),
+		}
+		b.RequestHistogram[reqBucket] = exchanges
+		b.ResponseHistogram[respBucket] = exchanges
+		return b
+	}
+	// Minute 1: 2 HTTP/2 homepage GETs (0 B req, 37,898 B resp -> bucket 16) + 1 HTTP/1.1 CSS GET (85,885 B -> bucket 17).
+	m1 := &gatewayMinute{
+		RequestsBySecond: make([]uint64, 60),
+		Buckets: [][]gatewayBucket{
+			{makeBucket(1, 0, 85885, 0, 17, 0, 0), {RequestHistogram: make([]uint64, 64), ResponseHistogram: make([]uint64, 64)}, {RequestHistogram: make([]uint64, 64), ResponseHistogram: make([]uint64, 64)}},
+			{makeBucket(2, 0, 2*37898, 0, 16, 1, 1), {RequestHistogram: make([]uint64, 64), ResponseHistogram: make([]uint64, 64)}, {RequestHistogram: make([]uint64, 64), ResponseHistogram: make([]uint64, 64)}},
+			{{RequestHistogram: make([]uint64, 64), ResponseHistogram: make([]uint64, 64)}, {RequestHistogram: make([]uint64, 64), ResponseHistogram: make([]uint64, 64)}, {RequestHistogram: make([]uint64, 64), ResponseHistogram: make([]uint64, 64)}},
+		},
+	}
+	m1.RequestsBySecond[0] = 3
+	// Minute 2: 1 HTTP/2 API POST (1,024 B req -> bucket 11, 512 B resp -> bucket 10).
+	m2 := &gatewayMinute{
+		RequestsBySecond: make([]uint64, 60),
+		Buckets: [][]gatewayBucket{
+			{{RequestHistogram: make([]uint64, 64), ResponseHistogram: make([]uint64, 64)}, {RequestHistogram: make([]uint64, 64), ResponseHistogram: make([]uint64, 64)}, {RequestHistogram: make([]uint64, 64), ResponseHistogram: make([]uint64, 64)}},
+			{{RequestHistogram: make([]uint64, 64), ResponseHistogram: make([]uint64, 64)}, makeBucket(1, 1024, 512, 11, 10, 0, 0), {RequestHistogram: make([]uint64, 64), ResponseHistogram: make([]uint64, 64)}},
+			{{RequestHistogram: make([]uint64, 64), ResponseHistogram: make([]uint64, 64)}, {RequestHistogram: make([]uint64, 64), ResponseHistogram: make([]uint64, 64)}, {RequestHistogram: make([]uint64, 64), ResponseHistogram: make([]uint64, 64)}},
+		},
+	}
+	m2.RequestsBySecond[5] = 1
+	var row SourceCoverage
+	for _, g := range []*gatewayMinute{m1, m2} {
+		var t minuteTraffic
+		c.gateway(g, false, &row, &t, true)
+		c.rep.http.addMinute(t.http, &c.math)
+		c.rep.envelope.PeakHTTPRequestBytesPerMinute = max(c.rep.envelope.PeakHTTPRequestBytesPerMinute, t.requestBytes)
+		c.rep.envelope.PeakHTTPResponseBytesPerMinute = max(c.rep.envelope.PeakHTTPResponseBytesPerMinute, t.responseBytes)
+		c.rep.envelope.PeakHTTPBodyBytesPerMinute = max(c.rep.envelope.PeakHTTPBodyBytesPerMinute, t.bodyBytesSum)
+	}
+	if err := c.finish(); err != nil {
+		t.Fatal(err)
+	}
+	e := c.report.Envelope
+	wantPeakResp := uint64(85885 + 2*37898)
+	if e == nil || e.HTTPCompleted != 4 || e.HTTPRequestBytes != 1024 || e.HTTPResponseBytes != wantPeakResp+512 ||
+		e.PeakHTTPRequestBytesPerMinute != 1024 || e.PeakHTTPResponseBytesPerMinute != wantPeakResp ||
+		e.PeakHTTPBodyBytesPerMinute != wantPeakResp ||
+		e.HTTPProtocols["h1"] != 1 || e.HTTPProtocols["h2"] != 3 ||
+		e.HTTPMethods["read"] != 3 || e.HTTPMethods["write"] != 1 ||
+		e.HTTPFailedResponses != 1 || e.HTTPStreamingExchanges != 1 || e.HTTPLargeExchanges != 0 {
+		t.Fatalf("unexpected web envelope rollup: %+v", e)
+	}
+	if c.report.Verdict != "unsupported_workload" {
+		t.Fatalf("static G-11 screen must still report unsupported_workload without an accepted fit: %s", c.report.Verdict)
+	}
+}

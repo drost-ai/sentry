@@ -438,6 +438,21 @@ manifests are required as well. An idempotent reissue that preserves the
 entire manifest has the same digest. A changed manifest needs its own
 accepted evidence before a calibration can authorize capture.
 
+In addition to the legacy synthetic HTTP/1.1 fixed-body calibration, an
+accepted fit may declare `tls_http2` and a `workload_envelope` covering
+ordinary browsing and mixed HTTP traffic (`protocols` from `h1`/`h2`,
+`methods` from `read`/`write`/`other`, `max_request_body_bucket` and
+`max_response_body_bucket` below the 1 MiB large-body boundary,
+`max_body_bytes_per_minute` plus optional request/response minute byte
+caps, `allow_incomplete_or_failed`, `allow_chunked_or_streaming`,
+`max_boundary_unresolved_delta`, and optional multi-hour
+`max_archive_retention_seconds` paired with `archive_bytes_per_second`).
+Both fit and holdout arms must witness at least the declared body-size
+buckets and minute body-byte rate (`observed_peak_body_bytes_per_minute`,
+`observed_max_request_body_bucket`, `observed_max_response_body_bucket`),
+and multi-hour local archive horizons proportionally scale the required
+`archive` physical reserve.
+
 An absent `backup_source_scan` in a v1 fit denotes ordinary keyset backup.
 The producer can also encode that posture as `ordinary-keyset`. A fit with
 `materialized-flat-v1` must bind the same selected runtime configuration

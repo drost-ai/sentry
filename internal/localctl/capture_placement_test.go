@@ -98,6 +98,47 @@ func TestInactiveCapturePlanBindsReviewedObservationAndDoesNotStage(t *testing.T
 	}
 }
 
+func TestInactiveCapturePlanSupportsHTTP2AndBindsEdgeTLSRender(t *testing.T) {
+	path := writeCustomerProfileFixture(t, false, func(m map[string]any) {
+		m["catalog"] = map[string]any{"backend": "postgresql", "postgresql": map[string]any{"schema": "sentry", "runtime_role": "sentry_runtime"}}
+		m["archive"] = map[string]any{"adapter": "local", "keys": map[string]any{"provider": "local"}}
+		merge(m, referenceFragment(t))
+		m["tls"].(map[string]any)["http2"] = true
+		m["resources"] = map[string]any{"cgroup_parent": "sentry-first.slice"}
+	})
+	EngineArch = func() (string, error) { return "amd64", nil }
+	p, err := LoadProfile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observing, err := BuildPlan(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active, err := applyProfile(p, observing, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp := Checkpoints{Format: CheckpointsFormat, Installation: p.Installation, Activation: ActivationObserving,
+		ObservationStart: p.observationStart, Phase: PhasePrepared, PlanDigest: active.Digest, ReviewedDigest: observing.Digest}
+	if err := cp.save(p); err != nil {
+		t.Fatal(err)
+	}
+	opts := CapturePlanningOptions{ContainerdRoot: "/containerd", BackupDir: "/backup",
+		RequiredBytes: map[string]uint64{}, MinimumDeviceFreeBytes: 30}
+	for _, role := range []string{"docker", "containerd", "postgresql_data", "postgresql_wal", "postgresql_socket", "spool", "platform_state",
+		"evidence_blobs", "evidence_staging", "archive", "archive_staging", "backup", "frontdoor_state"} {
+		opts.RequiredBytes[role] = 10
+	}
+	plan, err := BuildCapturePlan(p, observing, opts)
+	if err != nil {
+		t.Fatalf("HTTP/2 observing installation rejected by BuildCapturePlan: %v", err)
+	}
+	if _, err := validateCapturePlan(p, observing, *plan); err != nil {
+		t.Fatalf("HTTP/2 capture plan failed validation: %v", err)
+	}
+}
+
 func TestInactiveCapturePlanBindsRenderOfBackupSourceScan(t *testing.T) {
 	p, observing, opts := preparedCaptureBackupFixture(t, pgprofile.MaterializedBackupV1)
 	plan, err := BuildCapturePlan(p, observing, opts)

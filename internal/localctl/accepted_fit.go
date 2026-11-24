@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/bits"
 	"os"
 	"slices"
 	"time"
@@ -20,8 +21,12 @@ import (
 	"github.com/drost-ai/sentry/internal/release"
 )
 
-const acceptedFitFormat = "drost.sentry.accepted-sizing-fit.v1"
-const acceptedFitSignatureDomain = acceptedFitFormat + "\x00"
+const (
+	acceptedFitFormat          = "drost.sentry.accepted-sizing-fit.v1"
+	acceptedFitSignatureDomain = acceptedFitFormat + "\x00"
+	maxCalibratedBodyBucket    = 20 // < 1 MiB (observationLargeBodyBytes)
+	maxArchiveHorizonSeconds   = 365 * 86400
+)
 
 type signedSizingFit struct {
 	Calibration []byte `json:"calibration"`
@@ -53,21 +58,41 @@ type sizingFitCalibration struct {
 	TLSChannelBinding                *bool               `json:"tls_channel_binding"`
 	TLSMinVersion                    string              `json:"tls_min_version"`
 	TLSClientAuth                    string              `json:"tls_client_auth"`
+	TLSHTTP2                         *bool               `json:"tls_http2,omitempty"`
+	Workload                         *sizingFitWorkload  `json:"workload_envelope,omitempty"`
+}
+
+type sizingFitWorkload struct {
+	Protocols                  []string `json:"protocols"`
+	Methods                    []string `json:"methods"`
+	MaxRequestBodyBucket       int      `json:"max_request_body_bucket"`
+	MaxResponseBodyBucket      int      `json:"max_response_body_bucket"`
+	MaxBodyBytesPerMinute      uint64   `json:"max_body_bytes_per_minute"`
+	MaxRequestBytesPerMinute   uint64   `json:"max_request_bytes_per_minute,omitempty"`
+	MaxResponseBytesPerMinute  uint64   `json:"max_response_bytes_per_minute,omitempty"`
+	AllowIncompleteOrFailed    bool     `json:"allow_incomplete_or_failed,omitempty"`
+	AllowChunkedOrStreaming    bool     `json:"allow_chunked_or_streaming,omitempty"`
+	MaxBoundaryUnresolvedDelta uint64   `json:"max_boundary_unresolved_delta,omitempty"`
+	MaxArchiveRetentionSeconds uint64   `json:"max_archive_retention_seconds,omitempty"`
+	ArchiveBytesPerSecond      uint64   `json:"archive_bytes_per_second,omitempty"`
 }
 
 type sizingFitArm struct {
-	Attempt                    string `json:"attempt"`
-	ReceiptSHA256              string `json:"receipt_sha256"`
-	SealSHA256                 string `json:"seal_sha256"`
-	Disposition                string `json:"disposition"`
-	WindowSeconds              uint64 `json:"window_seconds"`
-	EnvelopeSHA256             string `json:"envelope_sha256"`
-	PeaksSHA256                string `json:"gateway_peaks_sha256"`
-	BackupSourceEvidenceSHA256 string `json:"backup_source_evidence_sha256,omitempty"`
-	ObservedHTTPPerSecond      uint64 `json:"observed_http_per_second"`
-	PeakOpenExchanges          uint64 `json:"peak_open_exchanges"`
-	PeakOpenConnections        uint64 `json:"peak_open_connections"`
-	PeakActiveClientTransports uint64 `json:"peak_active_client_transports"`
+	Attempt                        string `json:"attempt"`
+	ReceiptSHA256                  string `json:"receipt_sha256"`
+	SealSHA256                     string `json:"seal_sha256"`
+	Disposition                    string `json:"disposition"`
+	WindowSeconds                  uint64 `json:"window_seconds"`
+	EnvelopeSHA256                 string `json:"envelope_sha256"`
+	PeaksSHA256                    string `json:"gateway_peaks_sha256"`
+	BackupSourceEvidenceSHA256     string `json:"backup_source_evidence_sha256,omitempty"`
+	ObservedHTTPPerSecond          uint64 `json:"observed_http_per_second"`
+	PeakOpenExchanges              uint64 `json:"peak_open_exchanges"`
+	PeakOpenConnections            uint64 `json:"peak_open_connections"`
+	PeakActiveClientTransports     uint64 `json:"peak_active_client_transports"`
+	ObservedPeakBodyBytesPerMinute uint64 `json:"observed_peak_body_bytes_per_minute,omitempty"`
+	ObservedMaxRequestBodyBucket   int    `json:"observed_max_request_body_bucket,omitempty"`
+	ObservedMaxResponseBodyBucket  int    `json:"observed_max_response_body_bucket,omitempty"`
 }
 
 type sizingFitDomain struct {
@@ -129,7 +154,77 @@ func verifySignedSizingFit(doc signedSizingFit, installed *release.Verified) (si
 	if fit.PeaksSHA256 == holdout.PeaksSHA256 {
 		return calibration, "", errors.New("fit and holdout must have independent gateway peak evidence")
 	}
+	if err := verifyFitWorkload(calibration); err != nil {
+		return calibration, "", err
+	}
 	return calibration, sha256Hex(doc.Calibration), nil
+}
+
+func validUniqueSubset(values []string, allowed []string) bool {
+	if len(values) == 0 {
+		return false
+	}
+	seen := make(map[string]bool, len(values))
+	for _, v := range values {
+		if seen[v] || !slices.Contains(allowed, v) {
+			return false
+		}
+		seen[v] = true
+	}
+	return true
+}
+
+func verifyFitWorkload(calibration sizingFitCalibration) error {
+	wantHTTP2 := calibration.TLSHTTP2 != nil && *calibration.TLSHTTP2
+	w := calibration.Workload
+	if w == nil {
+		if wantHTTP2 {
+			return errors.New("HTTP/2 sizing fit requires an explicit calibrated workload envelope")
+		}
+		return nil
+	}
+	if !validUniqueSubset(w.Protocols, []string{"h1", "h2"}) ||
+		!validUniqueSubset(w.Methods, []string{"read", "write", "other"}) {
+		return errors.New("sizing workload envelope must declare supported HTTP protocols and method classes")
+	}
+	if slices.Contains(w.Protocols, "h2") != wantHTTP2 {
+		return errors.New("sizing workload envelope HTTP/2 protocols disagree with TLS HTTP/2 posture")
+	}
+	if w.MaxRequestBodyBucket < 0 || w.MaxRequestBodyBucket > maxCalibratedBodyBucket ||
+		w.MaxResponseBodyBucket < 0 || w.MaxResponseBodyBucket > maxCalibratedBodyBucket ||
+		w.MaxBodyBytesPerMinute == 0 ||
+		w.MaxRequestBytesPerMinute > w.MaxBodyBytesPerMinute ||
+		w.MaxResponseBytesPerMinute > w.MaxBodyBytesPerMinute {
+		return errors.New("sizing workload envelope has invalid body size buckets or byte-rate bounds")
+	}
+	maxBoundary := uint64(14) * calibration.OpenExchanges
+	if w.MaxBoundaryUnresolvedDelta > maxBoundary {
+		return errors.New("sizing workload boundary delta exceeds the open-exchange bound")
+	}
+	if w.MaxArchiveRetentionSeconds != 0 {
+		if w.MaxArchiveRetentionSeconds < 3600 || w.MaxArchiveRetentionSeconds > maxArchiveHorizonSeconds {
+			return errors.New("sizing workload archive retention bound is outside supported horizons")
+		}
+		if w.MaxArchiveRetentionSeconds > 3600 {
+			carry, total := bits.Mul64(w.ArchiveBytesPerSecond, w.MaxArchiveRetentionSeconds)
+			rateCarry, perMin := bits.Mul64(w.ArchiveBytesPerSecond, 60)
+			if w.ArchiveBytesPerSecond == 0 || carry != 0 || total == 0 || rateCarry != 0 || perMin < w.MaxBodyBytesPerMinute {
+				return errors.New("multi-hour archive sizing fit requires a non-overflowing archive byte rate covering the body envelope")
+			}
+		} else if w.ArchiveBytesPerSecond != 0 {
+			return errors.New("one-hour archive sizing fit cannot declare an unused archive growth rate")
+		}
+	} else if w.ArchiveBytesPerSecond != 0 {
+		return errors.New("sizing fit archive growth rate requires an explicit archive retention bound")
+	}
+	for _, arm := range []sizingFitArm{calibration.Fit, calibration.Holdout} {
+		if arm.ObservedPeakBodyBytesPerMinute < w.MaxBodyBytesPerMinute ||
+			arm.ObservedMaxRequestBodyBucket < w.MaxRequestBodyBucket ||
+			arm.ObservedMaxResponseBodyBucket < w.MaxResponseBodyBucket {
+			return errors.New("sizing workload envelope exceeds measured fit or holdout body evidence")
+		}
+	}
+	return nil
 }
 
 func applyAcceptedSizingFit(ctx context.Context, p *Profile, inputs ObservationReportInputs, result sizing.Report, now time.Time) (sizing.Report, error) {
@@ -145,8 +240,10 @@ func applyAcceptedSizingFit(ctx context.Context, p *Profile, inputs ObservationR
 	if err != nil {
 		return result, err
 	}
+	wantHTTP2 := calibration.TLSHTTP2 != nil && *calibration.TLSHTTP2
 	if *calibration.TLSChannelBinding != p.Customer.Gateway.TLSChannelBinding ||
-		calibration.TLSMinVersion != p.Customer.TLS.MinVersion || calibration.TLSClientAuth != p.Customer.TLS.ClientAuth {
+		calibration.TLSMinVersion != p.Customer.TLS.MinVersion || calibration.TLSClientAuth != p.Customer.TLS.ClientAuth ||
+		wantHTTP2 != p.Customer.TLS.HTTP2 {
 		result.Reasons = append(result.Reasons, "tls_capture_posture_unmeasured")
 		return result, nil
 	}
@@ -256,11 +353,6 @@ func evaluateAcceptedSizingFit(report sizing.Report, plan CapturePlan, placement
 	if err != nil {
 		return report, err
 	}
-	provisioning := sizing.ReferenceProvisioning{
-		Format: report.ReferenceProvisioning.Format, Status: "accepted_measured_fit", Scope: fit.Scope,
-		CalibrationManifest: digest, RoleReserveBytes: direct, PhysicalAllocation: allocation,
-		MinimumDeviceFreeBytes: &fit.MinimumDeviceFreeBytes,
-	}
 	amount := func(role string) *uint64 {
 		if bytes := direct[role]; bytes > 0 {
 			return &bytes
@@ -270,13 +362,39 @@ func evaluateAcceptedSizingFit(report sizing.Report, plan CapturePlan, placement
 	catalogReserve := direct["postgresql_data"] - tempReserve
 	storage := sizing.StorageEstimate{CatalogBytes: &catalogReserve, WALBytes: amount("postgresql_wal"),
 		ArchiveBytes: amount("archive"), Reason: "independently_reviewed_fit_and_holdout_allocation_domains"}
+	if fit.Workload != nil && report.Review.Retention.ArchiveSeconds != nil && *report.Review.Retention.ArchiveSeconds > 3600 {
+		carry, archiveBytes := bits.Mul64(fit.Workload.ArchiveBytesPerSecond, *report.Review.Retention.ArchiveSeconds)
+		if carry != 0 || archiveBytes == 0 {
+			return report, errors.New("fitted archive horizon overflows storage bounds")
+		}
+		rate := fit.Workload.ArchiveBytesPerSecond
+		storage.ArchiveBytes = &archiveBytes
+		storage.ArchiveBytesPerSecond = &rate
+		for i := range allocation.Groups {
+			if slices.Contains(allocation.Groups[i].Roles, "archive") {
+				allocation.Groups[i].ReserveBytes = max(allocation.Groups[i].ReserveBytes, archiveBytes)
+			}
+		}
+		if direct["archive"] > 0 {
+			direct["archive"] = max(direct["archive"], archiveBytes)
+		}
+	}
+	provisioning := sizing.ReferenceProvisioning{
+		Format: report.ReferenceProvisioning.Format, Status: "accepted_measured_fit", Scope: fit.Scope,
+		CalibrationManifest: digest, RoleReserveBytes: direct, PhysicalAllocation: allocation,
+		MinimumDeviceFreeBytes: &fit.MinimumDeviceFreeBytes,
+	}
 	candidate := report
 	candidate.ReferenceProvisioning = provisioning
 	candidate.Storage = storage
+	if storage.ArchiveBytes != nil {
+		candidate.RetentionAssessment = "accepted_fit_local_and_archive_horizons"
+	}
 	if err := verifyFittedCaptureBytes(plan, candidate); err != nil {
 		return report, err
 	}
 	candidate.Verdict = "fits"
+	candidate.UncalibratedWorkloadClasses = nil
 	candidate.Reasons = []string{"accepted_gateway_only_fit", "sensor_not_deployed_full_stack_fit_unassessed"}
 	candidate.Calibration.EvidenceSHA256 = digest
 	candidate.AcceptedFit = &sizing.AcceptedFitReport{
@@ -295,6 +413,9 @@ func checkAcceptedWorkload(report sizing.Report, fit sizingFitCalibration, diges
 	if scope == nil || scope.CalibrationSHA256 != digest || scope.WorkloadSHA256 != fit.WorkloadSHA256 ||
 		!captureDigest(scope.LocalEvidenceSHA256) {
 		return errors.New("sizing review does not bind the calibration and locally reviewed workload evidence")
+	}
+	if fit.Workload != nil {
+		return checkAcceptedWebWorkload(report, fit, *fit.Workload, now)
 	}
 	envelope := report.Envelope
 	if report.Verdict != "indeterminate" || envelope == nil ||
@@ -317,6 +438,138 @@ func checkAcceptedWorkload(report sizing.Report, fit sizingFitCalibration, diges
 		}
 	}
 	return requireFreshObservations(report, now)
+}
+
+func checkAcceptedWebWorkload(report sizing.Report, fit sizingFitCalibration, w sizingFitWorkload, now time.Time) error {
+	envelope := report.Envelope
+	if (report.Verdict != "indeterminate" && report.Verdict != "unsupported_workload") || envelope == nil ||
+		report.CompleteRepresentativeDays < 7 || report.CompleteRepresentativeDays != len(report.Review.RepresentativeDays) ||
+		report.Review.GrowthPercent == nil || report.Review.UnmeasuredPeaks == nil || *report.Review.UnmeasuredPeaks ||
+		report.SensorDeployment != "not_deployed" || envelope.SensorEvents != nil || envelope.SensorLogBytes != nil ||
+		envelope.Targets != 1 || envelope.Nodes != 0 || envelope.SensorSourceBindings != 0 ||
+		envelope.HTTPArrivals.Total == 0 || envelope.HTTPCompleted == 0 ||
+		envelope.OpenExchangesUpperBound > fit.OpenExchanges || envelope.OpenConnectionsUpperBound > fit.OpenConnections ||
+		len(report.ReferenceRates) != 1 || report.ReferenceRates[0].Metric != "http_arrivals" ||
+		report.ReferenceRates[0].ProjectedPeak < envelope.HTTPArrivals.PeakPerSecond ||
+		report.ReferenceRates[0].ProjectedPeak > fit.HTTPPerSecond {
+		return errors.New("installed observations are outside the measured gateway-only sizing workload")
+	}
+	var delta uint64
+	if envelope.HTTPArrivals.Total >= envelope.HTTPCompleted {
+		delta = envelope.HTTPArrivals.Total - envelope.HTTPCompleted
+	} else {
+		delta = envelope.HTTPCompleted - envelope.HTTPArrivals.Total
+	}
+	dayBoundCarry, dayBound := bits.Mul64(uint64(len(report.Review.RepresentativeDays)), fit.OpenExchanges)
+	maxDelta := w.MaxBoundaryUnresolvedDelta
+	if dayBoundCarry == 0 && dayBound < maxDelta {
+		maxDelta = dayBound
+	}
+	if delta > maxDelta {
+		return errors.New("installed HTTP arrivals and completions differ beyond the calibrated window-boundary bound")
+	}
+	for _, cls := range report.UncalibratedWorkloadClasses {
+		switch cls {
+		case "http2_runtime_cost_unreviewed":
+			if !slices.Contains(w.Protocols, "h2") {
+				return errors.New("installed HTTP/2 traffic is outside the calibrated protocol envelope")
+			}
+		case "http_method_class_outside_reference_mix":
+			if len(envelope.HTTPMethods) == 0 {
+				return errors.New("installed HTTP method classes lack representative method counts")
+			}
+		case "http_body_shape_outside_reference_mix":
+		case "http_incomplete_or_failed_exchange":
+			if !w.AllowIncompleteOrFailed {
+				return errors.New("installed incomplete or failed exchanges are outside the calibrated workload")
+			}
+		case "http_streaming":
+			if !w.AllowChunkedOrStreaming {
+				return errors.New("installed streaming or chunked exchanges are outside the calibrated workload")
+			}
+		default:
+			return fmt.Errorf("installed workload class %q is outside the calibrated workload envelope", cls)
+		}
+	}
+	if envelope.HTTPLargeExchanges != 0 {
+		return errors.New("installed large HTTP bodies exceed the calibrated capture body bound")
+	}
+	if !w.AllowIncompleteOrFailed && (envelope.HTTPIncompleteRequests != 0 || envelope.HTTPFailedResponses != 0) {
+		return errors.New("installed incomplete or failed exchanges are outside the calibrated workload")
+	}
+	if !w.AllowChunkedOrStreaming && envelope.HTTPStreamingExchanges != 0 {
+		return errors.New("installed streaming or chunked exchanges are outside the calibrated workload")
+	}
+	for proto, count := range envelope.HTTPProtocols {
+		if count > 0 && !slices.Contains(w.Protocols, proto) {
+			return fmt.Errorf("installed HTTP protocol %q is outside the calibrated protocol envelope", proto)
+		}
+	}
+	for method, count := range envelope.HTTPMethods {
+		if count > 0 && !slices.Contains(w.Methods, method) {
+			return fmt.Errorf("installed HTTP method class %q is outside the calibrated method envelope", method)
+		}
+	}
+	for b := w.MaxRequestBodyBucket + 1; b < len(envelope.RequestBodyHistogram); b++ {
+		if envelope.RequestBodyHistogram[b] != 0 {
+			return errors.New("installed HTTP request body sizes exceed the calibrated request body bound")
+		}
+	}
+	for b := w.MaxResponseBodyBucket + 1; b < len(envelope.ResponseBodyHistogram); b++ {
+		if envelope.ResponseBodyHistogram[b] != 0 {
+			return errors.New("installed HTTP response body sizes exceed the calibrated response body bound")
+		}
+	}
+	if (envelope.HTTPRequestBytes > 0 || envelope.HTTPResponseBytes > 0) && envelope.PeakHTTPBodyBytesPerMinute == 0 {
+		return errors.New("installed sizing report is missing representative peak body byte rates")
+	}
+	growth := *report.Review.GrowthPercent
+	projectedBodyPerMin, err := growthAdjustedFit(envelope.PeakHTTPBodyBytesPerMinute, growth)
+	if err != nil || projectedBodyPerMin > w.MaxBodyBytesPerMinute {
+		return errors.New("growth-adjusted HTTP body byte rate exceeds the calibrated minute budget")
+	}
+	if w.MaxRequestBytesPerMinute > 0 {
+		projectedReqPerMin, err := growthAdjustedFit(envelope.PeakHTTPRequestBytesPerMinute, growth)
+		if err != nil || projectedReqPerMin > w.MaxRequestBytesPerMinute {
+			return errors.New("growth-adjusted HTTP request body byte rate exceeds the calibrated minute budget")
+		}
+	}
+	if w.MaxResponseBytesPerMinute > 0 {
+		projectedRespPerMin, err := growthAdjustedFit(envelope.PeakHTTPResponseBytesPerMinute, growth)
+		if err != nil || projectedRespPerMin > w.MaxResponseBytesPerMinute {
+			return errors.New("growth-adjusted HTTP response body byte rate exceeds the calibrated minute budget")
+		}
+	}
+	for _, seconds := range []*uint64{report.Review.Retention.RawSeconds, report.Review.Retention.DerivedSeconds,
+		report.Review.Retention.IncidentProtectionSeconds} {
+		if seconds == nil || *seconds != 3600 {
+			return errors.New("accepted sizing fit requires the measured one-hour local retention and protection scope")
+		}
+	}
+	maxArchive := uint64(3600)
+	if w.MaxArchiveRetentionSeconds > 0 {
+		maxArchive = w.MaxArchiveRetentionSeconds
+	}
+	if report.Review.Retention.ArchiveSeconds == nil || *report.Review.Retention.ArchiveSeconds < 3600 ||
+		*report.Review.Retention.ArchiveSeconds > maxArchive {
+		return errors.New("accepted sizing fit archive retention is outside the calibrated horizon")
+	}
+	return requireFreshObservations(report, now)
+}
+
+func growthAdjustedFit(peak, growth uint64) (uint64, error) {
+	hi, lo := bits.Mul64(peak, 100+growth)
+	if hi >= 100 {
+		return 0, errors.New("projected peak exceeds the integer range")
+	}
+	rate, remainder := bits.Div64(hi, lo, 100)
+	if remainder > 0 {
+		if rate == math.MaxUint64 {
+			return 0, errors.New("projected peak exceeds the integer range")
+		}
+		rate++
+	}
+	return rate, nil
 }
 
 func isImageDigest(digest string) bool {

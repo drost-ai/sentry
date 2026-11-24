@@ -37,8 +37,9 @@ func (a *arithmetic) add(dest *uint64, v uint64) {
 }
 
 type minuteTraffic struct {
-	http, sensor, logBytes [60]uint64
-	exchanges, connections uint64
+	http, sensor, logBytes                    [60]uint64
+	exchanges, connections                    uint64
+	requestBytes, responseBytes, bodyBytesSum uint64
 }
 
 type representative struct {
@@ -172,6 +173,9 @@ func (c *calculator) day(ctx context.Context, tx *bbolt.Tx, start int64, now tim
 			e := &c.rep.envelope
 			e.OpenExchangesUpperBound = max(e.OpenExchangesUpperBound, traffic.exchanges)
 			e.OpenConnectionsUpperBound = max(e.OpenConnectionsUpperBound, traffic.connections)
+			e.PeakHTTPRequestBytesPerMinute = max(e.PeakHTTPRequestBytesPerMinute, traffic.requestBytes)
+			e.PeakHTTPResponseBytesPerMinute = max(e.PeakHTTPResponseBytesPerMinute, traffic.responseBytes)
+			e.PeakHTTPBodyBytesPerMinute = max(e.PeakHTTPBodyBytesPerMinute, traffic.bodyBytesSum)
 		}
 	}
 	for _, row := range day.Sources {
@@ -220,6 +224,28 @@ func observeCoverage(r *SourceCoverage, c coverage) {
 	}
 }
 
+func protocolName(protocol int) string {
+	switch protocol {
+	case 0:
+		return "h1"
+	case 1:
+		return "h2"
+	default:
+		return "upgrade"
+	}
+}
+
+func methodName(method int) string {
+	switch method {
+	case 0:
+		return "read"
+	case 1:
+		return "write"
+	default:
+		return "other"
+	}
+}
+
 func (c *calculator) gateway(g *gatewayMinute, conflict bool, row *SourceCoverage, t *minuteTraffic, representative bool) {
 	var started, completed uint64
 	for second, n := range g.RequestsBySecond {
@@ -237,11 +263,38 @@ func (c *calculator) gateway(g *gatewayMinute, conflict bool, row *SourceCoverag
 				b.Streaming != 0 || protocol == 2 && b.Exchanges != 0
 			c.math.add(&c.report.Observed.HTTPRequestBytes, b.RequestBytes)
 			c.math.add(&c.report.Observed.HTTPResponseBytes, b.ResponseBytes)
+			c.math.add(&t.requestBytes, b.RequestBytes)
+			c.math.add(&t.responseBytes, b.ResponseBytes)
+			c.math.add(&t.bodyBytesSum, b.RequestBytes)
+			c.math.add(&t.bodyBytesSum, b.ResponseBytes)
 			if !representative {
 				continue
 			}
 			e := &c.rep.envelope
 			c.math.add(&e.HTTPCompleted, b.Exchanges)
+			c.math.add(&e.HTTPRequestBytes, b.RequestBytes)
+			c.math.add(&e.HTTPResponseBytes, b.ResponseBytes)
+			c.math.add(&e.HTTPIncompleteRequests, b.IncompleteRequests)
+			c.math.add(&e.HTTPFailedResponses, b.FailedResponses)
+			c.math.add(&e.HTTPStreamingExchanges, b.Streaming)
+			c.math.add(&e.HTTPLargeExchanges, b.Large)
+			if b.Exchanges != 0 {
+				if e.HTTPProtocols == nil {
+					e.HTTPProtocols = map[string]uint64{}
+				}
+				protoKey := protocolName(protocol)
+				protoTotal := e.HTTPProtocols[protoKey]
+				c.math.add(&protoTotal, b.Exchanges)
+				e.HTTPProtocols[protoKey] = protoTotal
+
+				if e.HTTPMethods == nil {
+					e.HTTPMethods = map[string]uint64{}
+				}
+				methodKey := methodName(method)
+				methodTotal := e.HTTPMethods[methodKey]
+				c.math.add(&methodTotal, b.Exchanges)
+				e.HTTPMethods[methodKey] = methodTotal
+			}
 			for i := range b.RequestHistogram {
 				c.math.add(&e.RequestBodyHistogram[i], b.RequestHistogram[i])
 				c.math.add(&e.ResponseBodyHistogram[i], b.ResponseHistogram[i])

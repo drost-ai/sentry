@@ -90,8 +90,8 @@ func (c CapturePlan) digest() string {
 func BuildCapturePlan(p *Profile, observing *Plan, opts CapturePlanningOptions) (*CapturePlan, error) {
 	if !p.observing() || p.ReferenceProfile != refprofile.Name || p.Gateway.CaptureFailurePolicy != contract.CaptureAvailabilityPreferred ||
 		!p.composePostgres() || p.postgres().ResourceProfile != pgprofile.CapacityV2 ||
-		p.Archive == nil || p.Archive.Adapter != "local" || p.Customer.TLS.HTTP2 || p.Customer.cgroupParent() == "" {
-		return nil, errors.New("inactive placement requires the observing HTTP/1.1 case with Compose PostgreSQL capacity-4c8g-v2, local archive, and a resource slice")
+		p.Archive == nil || p.Archive.Adapter != "local" || p.Customer.cgroupParent() == "" {
+		return nil, errors.New("inactive placement requires an observing installation with Compose PostgreSQL capacity-4c8g-v2, local archive, and a resource slice")
 	}
 	cp, err := LoadCheckpoints(p)
 	if err != nil {
