@@ -55,7 +55,7 @@ func TestServerServesPageAndSnapshot(t *testing.T) {
 	if page.Header.Get("X-Content-Type-Options") != "nosniff" || page.Header.Get("X-Frame-Options") != "DENY" || page.Header.Get("Cache-Control") != "no-cache" {
 		t.Fatalf("headers: %v", page.Header)
 	}
-	for _, name := range []string{"/app.js", "/app.css", "/icon.svg"} {
+	for _, name := range []string{"/app.js", "/pages.js", "/app.css", "/icon.svg"} {
 		if r := get(t, srv.URL+name, ""); r.StatusCode != 200 {
 			t.Fatalf("%s: %d", name, r.StatusCode)
 		}
@@ -173,13 +173,15 @@ func TestLoopbackAddress(t *testing.T) {
 // the script only ever sets text, and the content policy allows no inline
 // script or style; these checks keep both true.
 func TestPageNeverBuildsMarkupFromData(t *testing.T) {
-	script, err := fs.ReadFile(uiFiles, "ui/app.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, banned := range []string{"innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function", "setAttribute('style'", "setAttribute(\"style\"", ".srcdoc", "javascript:"} {
-		if strings.Contains(string(script), banned) {
-			t.Fatalf("app.js uses %s", banned)
+	for _, name := range []string{"app.js", "pages.js"} {
+		script, err := fs.ReadFile(uiFiles, "ui/"+name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, banned := range []string{"innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function", "setAttribute('style'", "setAttribute(\"style\"", ".srcdoc", "javascript:", "createContextualFragment", "DOMParser"} {
+			if strings.Contains(string(script), banned) {
+				t.Fatalf("%s uses %s", name, banned)
+			}
 		}
 	}
 	page, err := fs.ReadFile(uiFiles, "ui/index.html")
@@ -192,8 +194,8 @@ func TestPageNeverBuildsMarkupFromData(t *testing.T) {
 			t.Fatalf("index.html contains %q, which the content policy forbids or which loads from another site", banned)
 		}
 	}
-	if strings.Count(html, "<script") != 1 || !strings.Contains(html, `<script src="app.js" defer></script>`) {
-		t.Fatal("index.html must load exactly its one script file")
+	if strings.Count(html, "<script") != 2 || !strings.Contains(html, `<script src="app.js" defer></script>`) || !strings.Contains(html, `<script src="pages.js" defer></script>`) {
+		t.Fatal("index.html must load exactly its two script files")
 	}
 	styles, err := fs.ReadFile(uiFiles, "ui/app.css")
 	if err != nil {
@@ -208,7 +210,7 @@ func TestPageNeverBuildsMarkupFromData(t *testing.T) {
 // review and can break the script in the browser, where no Go test runs it.
 func TestPageFilesArePlainASCII(t *testing.T) {
 	entries, err := fs.ReadDir(uiFiles, "ui")
-	if err != nil || len(entries) != 4 {
+	if err != nil || len(entries) != 5 {
 		t.Fatalf("ui files: %v %v", entries, err)
 	}
 	for _, entry := range entries {

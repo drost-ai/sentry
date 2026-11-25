@@ -259,6 +259,8 @@ var uncertaintyText = map[string]string{
 	"source_identity_unresolved_grouped_per_connection":                          "The client address could not be established; requests are grouped by connection.",
 	"no_process_flow_kernel_or_audit_evidence_in_this_profile":                   "This installation has no host sensors, so there is no process, network flow, kernel or audit evidence.",
 	"consequence_inferred_from_response_content_not_proof_of_execution":          "A consequence was inferred from what the application answered. That is not proof that anything executed.",
+	"rules_are_deterministic_signals_not_conclusions":                            "The rules are fixed signals, not conclusions about intent.",
+	"sensor_coverage_is_scoped_per_node_and_plane":                               "Sensor evidence covers only the nodes and planes that report.",
 }
 
 func plainUncertainty(token string) string {

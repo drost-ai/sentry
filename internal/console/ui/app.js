@@ -1,10 +1,10 @@
-// Drost Sentry console: renders the bounded view the console server pushes.
+// Drost Sentry console: shared helpers, the live view and the router.
 // Every value from the server is placed with textContent. Request paths come
 // from attackers, so nothing here ever builds markup from data.
 'use strict';
 
 (function () {
-  var view = { filter: 'all', snap: null, lastAt: 0 };
+  var C = window.DrostConsole = { snap: null, filter: 'all', lastAt: 0, pages: {}, token: 0, timer: 0, hold: false };
 
   function $(id) { return document.getElementById(id); }
 
@@ -15,18 +15,45 @@
     return node;
   }
 
-  function fill(parent, nodes) { parent.replaceChildren.apply(parent, nodes); }
+  function fill(parent, nodes) { parent.replaceChildren.apply(parent, nodes); return parent; }
+
+  function add(parent) {
+    for (var i = 1; i < arguments.length; i++) {
+      if (arguments[i]) { parent.appendChild(arguments[i]); }
+    }
+    return parent;
+  }
+
+  function two(n) { return (n < 10 ? '0' : '') + n; }
 
   function clock(iso) {
     var d = new Date(iso);
-    if (isNaN(d.getTime())) { return ''; }
-    var p = function (n) { return (n < 10 ? '0' : '') + n; };
-    return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+    if (!iso || isNaN(d.getTime())) { return ''; }
+    return two(d.getHours()) + ':' + two(d.getMinutes()) + ':' + two(d.getSeconds());
+  }
+
+  var months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+  function dateTime(iso) {
+    var d = new Date(iso);
+    if (!iso || isNaN(d.getTime())) { return ''; }
+    var today = new Date();
+    var sameDay = d.getFullYear() === today.getFullYear() && d.getMonth() === today.getMonth() && d.getDate() === today.getDate();
+    return (sameDay ? '' : months[d.getMonth()] + ' ' + d.getDate() + ', ') + clock(iso);
+  }
+
+  function span(ms) {
+    var s = Math.round(ms / 1000);
+    if (s < 90) { return s + ' s'; }
+    if (s < 5400) { return Math.round(s / 60) + ' min'; }
+    return (s / 3600).toFixed(1) + ' h';
   }
 
   function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
 
   function sentence(word) { return word ? word.charAt(0).toUpperCase() + word.slice(1) : ''; }
+
+  function words(token) { return String(token || '').replace(/_/g, ' '); }
 
   function shortRule(rule) { return String(rule || '').replace(/^http\./, ''); }
 
@@ -53,13 +80,89 @@
     expired: 'Expired', revoking: 'Releasing', reverted: 'Released', superseded: 'Superseded'
   };
 
+  function severityChip(severity) {
+    var high = severity === 'high' || severity === 'critical';
+    return el('span', 'chip' + (high ? ' high' : ''), sentence(severity) + ' severity');
+  }
+
+  function stateChip(state, verified) {
+    var cls = verified ? ' good' : (state === 'denied' || state === 'verification_failed' || state === 'failed' ? ' high' : '');
+    return el('span', 'chip' + cls, stateNames[state] || sentence(words(state)));
+  }
+
+  function outcomeChip(r) {
+    if (r.outcome === 'blocked') { return el('span', 'chip blocked', 'Blocked'); }
+    if (r.outcome === 'flagged') { return el('span', 'chip flagged', shortRule(r.rule) || 'Flagged'); }
+    if (r.simulated) { return el('span', 'chip platform', 'Would block'); }
+    if (r.outcome === 'other') { return el('span', 'chip', words(r.detail || 'Not forwarded')); }
+    return el('span', 'chip', 'Forwarded');
+  }
+
+  // requestRow is one request as a link to its page.
+  function requestRow(r) {
+    var row = el('a', 'row ' + r.outcome);
+    row.href = '#/evidence/' + r.evidence_id;
+    add(row, el('span', 'c-time', clock(r.time)), el('span', 'c-method', r.method));
+    var path = r.path ? el('span', 'c-path raw', readable(r.path)) : el('span', 'c-path route', r.route ? 'Route ' + r.route : 'No named route');
+    path.title = r.path || path.textContent;
+    var cell = el('span', 'c-outcome');
+    cell.appendChild(outcomeChip(r));
+    return add(row, path, el('span', 'c-status', r.status || ''), el('span', 'c-source', r.source), cell);
+  }
+
+  function requestHead() {
+    var head = el('div', 'row head');
+    return add(head, el('span', 'c-time', 'Time'), el('span', 'c-method', 'Method'), el('span', 'c-path', 'Request'),
+      el('span', 'c-status', 'Status'), el('span', 'c-source', 'Source'), el('span', 'c-outcome', 'Outcome'));
+  }
+
+  function stepRow(s) {
+    var step = el('div', 'step');
+    var body = el('div', 'body');
+    add(body, el('span', 'chip ' + s.actor, s.label), el('span', '', s.text));
+    return add(step, el('time', '', clock(s.at)), body);
+  }
+
+  function remaining(iso) {
+    var left = Math.round((new Date(iso).getTime() - Date.now()) / 1000);
+    if (isNaN(left) || left <= 0) { return 'Due now'; }
+    return two(Math.floor(left / 60)) + ':' + two(left % 60);
+  }
+
+  function fact(label, value, valueClass) {
+    var node = el('div', 'fact');
+    node.appendChild(el('span', 'k', label));
+    if (typeof value === 'string' || typeof value === 'number') { value = el('span', 'v' + (valueClass ? ' ' + valueClass : ''), value); }
+    node.appendChild(value);
+    return node;
+  }
+
+  function api(path, post) {
+    var options = { headers: { 'Accept': 'application/json' }, cache: 'no-store' };
+    if (post) {
+      options.method = 'POST';
+      options.headers['X-Drost-Console'] = '1';
+    }
+    return fetch(path, options).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (body) {
+        if (!res.ok) {
+          var failure = new Error(body.error || 'http_' + res.status);
+          failure.status = res.status;
+          throw failure;
+        }
+        return body;
+      });
+    });
+  }
+
+  // ---- live view ----------------------------------------------------------
+
   function renderLink(snap) {
     var link = snap.link || {};
-    var node = $('link');
-    node.className = 'link ' + (link.state || 'connecting');
+    $('link').className = 'link ' + (link.state || 'connecting');
     var text = 'Connecting to Sentry';
     if (link.state === 'live') { text = 'Live'; }
-    if (link.state === 'retrying') { text = 'Reconnecting' + (link.detail ? ' (' + link.detail + ')' : ''); }
+    if (link.state === 'retrying') { text = 'Reconnecting' + (link.detail ? ' (' + words(link.detail) + ')' : ''); }
     $('link-text').textContent = text;
     $('sampled').hidden = !link.sampled;
     $('paths-hidden').hidden = !!link.raw_reads;
@@ -67,6 +170,12 @@
     target.hidden = !snap.target;
     target.textContent = snap.target || '';
     $('subtitle').textContent = 'Everything reaching ' + (snap.target || 'this target') + ' through Sentry, as it happens.';
+    var k = snap.kpi || {};
+    var incidents = $('nav-incidents'), controls = $('nav-controls');
+    incidents.hidden = !k.open_incidents;
+    incidents.textContent = k.open_incidents || '';
+    controls.hidden = !k.live_controls;
+    controls.textContent = k.live_controls || '';
   }
 
   function renderBanner(snap) {
@@ -76,12 +185,12 @@
     if (!inc) { return; }
     var contained = inc.state === 'contained';
     node.className = 'banner' + (contained ? ' contained' : '');
+    node.href = '#/incidents/' + inc.incident_id;
     $('banner-state').textContent = contained ? 'Contained' : 'Open';
     $('banner-title').textContent = inc.title;
     var detail = sentence(inc.severity) + ' severity, from ' + inc.source + '.';
     if (contained) {
-      var seconds = Math.round((inc.contained_after_ms || 0) / 1000);
-      detail = 'Contained by ' + (inc.contained_by || 'a control') + ' ' + plural(seconds, 'second', 'seconds') + ' after it opened.';
+      detail = 'Contained by ' + (inc.contained_by || 'a control') + ' ' + span(inc.contained_after_ms || 0) + ' after it opened.';
     }
     $('banner-detail').textContent = detail;
   }
@@ -114,39 +223,18 @@
     }));
   }
 
-  function outcomeChip(r) {
-    if (r.outcome === 'blocked') { return el('span', 'chip blocked', 'Blocked'); }
-    if (r.outcome === 'flagged') { return el('span', 'chip flagged', shortRule(r.rule) || 'Flagged'); }
-    if (r.simulated) { return el('span', 'chip platform', 'Would block'); }
-    if (r.outcome === 'other') { return el('span', 'chip', String(r.detail || 'Not forwarded').replace(/_/g, ' ')); }
-    return el('span', 'chip', 'Forwarded');
-  }
-
   function renderRequests(snap) {
     var rows = (snap.requests || []).filter(function (r) {
-      return view.filter === 'all' || r.outcome === view.filter;
+      return C.filter === 'all' || r.outcome === C.filter;
     });
-    var want = Math.max(12, Math.min(26, Math.round((24 + (snap.detections || []).length * 70 + (snap.timeline || []).length * 72) / 36)));
+    var want = Math.max(12, Math.min(26, Math.round((24 + (snap.detections || []).length * 70 + Math.min((snap.timeline || []).length, 12) * 72) / 36)));
     rows = rows.slice(0, want);
     if (!rows.length) {
-      var text = view.filter === 'all' ? 'Waiting for the first request.' : 'No ' + view.filter + ' requests in view.';
+      var text = C.filter === 'all' ? 'Waiting for the first request.' : 'No ' + C.filter + ' requests in view.';
       fill($('requests'), [el('div', 'empty', text)]);
       return;
     }
-    fill($('requests'), rows.map(function (r) {
-      var row = el('div', 'row ' + r.outcome);
-      row.appendChild(el('span', 'c-time', clock(r.time)));
-      row.appendChild(el('span', 'c-method', r.method));
-      var path = r.path ? el('span', 'c-path raw', readable(r.path)) : el('span', 'c-path route', r.route ? 'Route ' + r.route : 'No named route');
-      path.title = r.path || path.textContent;
-      row.appendChild(path);
-      row.appendChild(el('span', 'c-status', r.status || ''));
-      row.appendChild(el('span', 'c-source', r.source));
-      var cell = el('span', 'c-outcome');
-      cell.appendChild(outcomeChip(r));
-      row.appendChild(cell);
-      return row;
-    }));
+    fill($('requests'), rows.map(requestRow));
   }
 
   function renderDetections(snap) {
@@ -156,19 +244,14 @@
       return;
     }
     fill($('detections'), list.map(function (d) {
-      var item = el('div', 'item');
+      var item = el('a', 'item');
+      item.href = '#/incidents/' + d.incident_id;
       var line = el('div', 'line');
-      line.appendChild(el('span', 'rule', d.rule));
-      var high = d.severity === 'high' || d.severity === 'critical';
-      line.appendChild(el('span', 'chip' + (high ? ' high' : ''), sentence(d.severity) + ' severity'));
-      item.appendChild(line);
+      add(line, el('span', 'rule', d.rule), severityChip(d.severity));
       var facts = el('div', 'facts');
-      facts.appendChild(el('span', '', classNames[d.class] || sentence(d.class)));
-      facts.appendChild(el('span', '', d.source));
-      facts.appendChild(el('span', '', plural(d.count, 'request', 'requests')));
-      facts.appendChild(el('span', '', 'first at ' + clock(d.first_seen)));
-      item.appendChild(facts);
-      return item;
+      add(facts, el('span', '', classNames[d.class] || sentence(d.class)), el('span', '', d.source),
+        el('span', '', plural(d.count, 'request', 'requests')), el('span', '', 'first at ' + clock(d.first_seen)));
+      return add(item, line, facts);
     }));
   }
 
@@ -178,30 +261,17 @@
       fill($('timeline'), [el('div', 'empty', 'No agent activity. Agents act when an incident is escalated to them.')]);
       return;
     }
-    fill($('timeline'), list.map(function (s) {
-      var step = el('div', 'step');
-      step.appendChild(el('time', '', clock(s.at)));
-      var body = el('div', 'body');
-      body.appendChild(el('span', 'chip ' + s.actor, s.label));
-      body.appendChild(el('span', '', s.text));
-      step.appendChild(body);
-      return step;
-    }));
+    fill($('timeline'), list.map(stepRow));
   }
 
-  function remaining(iso) {
-    var left = Math.round((new Date(iso).getTime() - Date.now()) / 1000);
-    if (isNaN(left) || left <= 0) { return 'Due now'; }
-    var m = Math.floor(left / 60), s = left % 60;
-    return (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
-  }
-
-  function fact(label, value, valueClass) {
-    var node = el('div', 'fact');
-    node.appendChild(el('span', 'k', label));
-    if (typeof value === 'string') { value = el('span', 'v' + (valueClass ? ' ' + valueClass : ''), value); }
-    node.appendChild(value);
-    return node;
+  function controlRow(c) {
+    var row = el('a', 'control' + (c.live ? '' : ' ended'));
+    row.href = '#/controls/' + c.action_id;
+    var what = el('div', 'what');
+    add(what, el('strong', '', c.title), el('span', '', c.scope + (c.mode === 'simulate' ? '. Simulation: traffic is still forwarded.' : '')));
+    return add(row, what, fact('Requested by', c.by, 'by'), fact('State', stateChip(c.state, c.verified)),
+      fact(c.live ? 'Expires in' : 'Ended', c.live && c.expires_at ? remaining(c.expires_at) : (c.live ? 'No expiry set' : stateNames[c.state] || ''), 'mono'),
+      fact('Requests blocked', String(c.blocked || 0), 'mono'));
   }
 
   function renderControls(snap) {
@@ -210,24 +280,14 @@
       fill($('controls'), [el('div', 'empty', 'No controls in force. Every request is forwarded.')]);
       return;
     }
-    fill($('controls'), list.map(function (c) {
-      var row = el('div', 'control' + (c.live ? '' : ' ended'));
-      var what = el('div', 'what');
-      what.appendChild(el('strong', '', c.title));
-      what.appendChild(el('span', '', c.scope + (c.mode === 'simulate' ? '. Simulation: traffic is still forwarded.' : '')));
-      row.appendChild(what);
-      row.appendChild(fact('Requested by', c.by, 'by'));
-      row.appendChild(fact('State', el('span', 'chip' + (c.verified ? ' good' : ''), stateNames[c.state] || sentence(c.state))));
-      row.appendChild(fact(c.live ? 'Expires in' : 'Ended', c.live && c.expires_at ? remaining(c.expires_at) : (c.live ? 'No expiry set' : stateNames[c.state] || ''), 'mono'));
-      row.appendChild(fact('Requests blocked', String(c.blocked || 0), 'mono'));
-      return row;
-    }));
+    fill($('controls'), list.slice(0, 6).map(controlRow));
   }
 
   function render() {
-    var snap = view.snap;
+    var snap = C.snap;
     if (!snap) { return; }
     renderLink(snap);
+    if ($('page-live').hidden) { return; }
     renderBanner(snap);
     renderKPIs(snap);
     renderChart(snap);
@@ -238,33 +298,95 @@
   }
 
   function offline() {
-    var node = $('link');
-    node.className = 'link retrying';
+    $('link').className = 'link retrying';
     $('link-text').textContent = 'Console server unreachable';
   }
 
   function connect() {
     var source = new EventSource('api/stream');
     source.addEventListener('snapshot', function (event) {
-      try { view.snap = JSON.parse(event.data); } catch (e) { return; }
-      view.lastAt = Date.now();
+      try { C.snap = JSON.parse(event.data); } catch (e) { return; }
+      C.lastAt = Date.now();
       render();
     });
     source.onerror = offline;
     setInterval(function () {
-      if (view.lastAt && Date.now() - view.lastAt > 5000) { offline(); }
+      if (C.lastAt && Date.now() - C.lastAt > 5000) { offline(); }
     }, 2000);
   }
 
   $('filters').addEventListener('click', function (event) {
     var button = event.target.closest('button[data-filter]');
     if (!button) { return; }
-    view.filter = button.getAttribute('data-filter');
+    C.filter = button.getAttribute('data-filter');
     Array.prototype.forEach.call($('filters').querySelectorAll('button'), function (b) {
       b.setAttribute('aria-pressed', String(b === button));
     });
     render();
   });
 
-  connect();
+  // ---- router -------------------------------------------------------------
+
+  function message(title, text) {
+    var card = el('section', 'card');
+    return add(card, add(el('div', 'card-head'), el('h2', '', title)), el('div', 'empty', text));
+  }
+
+  function show(name, id) {
+    var page = C.pages[name];
+    var token = C.token;
+    if (!page) {
+      fill($('page-other'), [message('Not found', 'There is no such page.')]);
+      return;
+    }
+    page(id).then(function (nodes) {
+      if (token !== C.token) { return; }
+      if (!C.hold) { fill($('page-other'), nodes); }
+      C.timer = setTimeout(function () { if (token === C.token) { show(name, id); } }, page.every || 5000);
+    }).catch(function (failure) {
+      if (token !== C.token) { return; }
+      var text = failure.status === 404 ? 'It does not exist, or this console is not allowed to see it.'
+        : 'The console could not load this page (' + words(failure.message) + '). It will try again.';
+      fill($('page-other'), [message(failure.status === 404 ? 'Not found' : 'Unavailable', text)]);
+      if (failure.status !== 404) {
+        C.timer = setTimeout(function () { if (token === C.token) { show(name, id); } }, 5000);
+      }
+    });
+  }
+
+  function route() {
+    var parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
+    var name = parts[0] || 'live';
+    var id = parts[1] ? decodeURIComponent(parts[1]) : '';
+    C.token++;
+    C.hold = false;
+    clearTimeout(C.timer);
+    Array.prototype.forEach.call(document.querySelectorAll('[data-nav]'), function (link) {
+      var current = link.getAttribute('data-nav') === name;
+      link.classList.toggle('current', current);
+      if (current) { link.setAttribute('aria-current', 'page'); } else { link.removeAttribute('aria-current'); }
+    });
+    var live = name === 'live';
+    $('page-live').hidden = !live;
+    $('page-other').hidden = live;
+    if (live) {
+      render();
+      return;
+    }
+    fill($('page-other'), [el('div', 'empty', 'Loading.')]);
+    window.scrollTo(0, 0);
+    show(name, id);
+  }
+
+  C.$ = $; C.el = el; C.fill = fill; C.add = add; C.clock = clock; C.dateTime = dateTime; C.span = span; C.plural = plural;
+  C.sentence = sentence; C.words = words; C.shortRule = shortRule; C.readable = readable; C.classNames = classNames;
+  C.stateNames = stateNames; C.severityChip = severityChip; C.stateChip = stateChip; C.outcomeChip = outcomeChip;
+  C.requestRow = requestRow; C.requestHead = requestHead; C.stepRow = stepRow; C.remaining = remaining; C.fact = fact;
+  C.api = api; C.message = message; C.reload = route;
+
+  C.start = function () {
+    window.addEventListener('hashchange', route);
+    connect();
+    route();
+  };
 })();

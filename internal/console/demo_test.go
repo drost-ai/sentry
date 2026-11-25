@@ -81,7 +81,8 @@ func TestDemoStack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := &http.Server{Handler: (&console.Server{State: state}).Handler(), ReadHeaderTimeout: 10 * time.Second}
+	views := &console.Pages{API: env.Client("reader"), Target: "demo-web", State: state, Admin: env.AdminClient(), Version: "demo"}
+	server := &http.Server{Handler: (&console.Server{State: state, Pages: views}).Handler(), ReadHeaderTimeout: 10 * time.Second}
 	go server.Serve(listener)
 	fmt.Fprintf(os.Stderr, "demo console on http://%s for %d s\n", listener.Addr(), seconds)
 

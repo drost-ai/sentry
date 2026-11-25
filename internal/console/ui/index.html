@@ -8,10 +8,11 @@
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="app.css">
 <script src="app.js" defer></script>
+<script src="pages.js" defer></script>
 </head>
 <body>
 <header class="top">
-<a class="lockup" href="./" aria-label="Drost Sentry">
+<a class="lockup" href="#/" aria-label="Drost Sentry">
 <svg width="28" height="28" viewBox="0 0 22 22" fill="none" aria-hidden="true">
 <path fill="none" d="M11 1.5L19.5 6V16L11 20.5L2.5 16V6L11 1.5Z" stroke="#00cbce" stroke-width="1.5" stroke-linejoin="round"/>
 <path d="M11 6.5L15 8.75V13.25L11 15.5L7 13.25V8.75L11 6.5Z" fill="#00cbce" fill-opacity="0.5" stroke="#00cbce" stroke-width="1.5" stroke-linejoin="round"/>
@@ -28,35 +29,49 @@
 
 <div class="shell">
 <nav class="side" aria-label="Sections">
-<a class="nav current" href="./" aria-current="page">
+<a class="nav" href="#/" data-nav="live">
 <svg width="17" height="17" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 9h3.2l2.1-5.5 3.6 11 2.1-5.5h4"/></svg>
 Live
 </a>
-<span class="nav later">
+<a class="nav" href="#/incidents" data-nav="incidents">
 <svg width="17" height="17" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 2.2 16.3 15H1.7L9 2.2Z"/><path d="M9 7.2v3.6"/><path d="M9 12.9v.1"/></svg>
-Incidents<span class="soon">Soon</span>
-</span>
-<span class="nav later">
+Incidents<span class="count warn" id="nav-incidents" hidden></span>
+</a>
+<a class="nav" href="#/controls" data-nav="controls">
 <svg width="17" height="17" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 1.8 15 4v4.6c0 3.5-2.4 6.2-6 7.6-3.6-1.4-6-4.1-6-7.6V4l6-2.2Z"/><path d="m6.4 9 1.9 1.9 3.3-3.6"/></svg>
-Controls<span class="soon">Soon</span>
-</span>
-<span class="nav later">
+Controls<span class="count good" id="nav-controls" hidden></span>
+</a>
+<a class="nav" href="#/access" data-nav="access">
+<svg width="17" height="17" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5.5" width="12" height="9" rx="2.2"/><path d="M9 5.5V2.6"/><path d="M6.6 9.6v1.2M11.4 9.6v1.2"/></svg>
+Agents
+</a>
+<a class="nav" href="#/evidence" data-nav="evidence">
+<svg width="17" height="17" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="9" cy="4.4" rx="6" ry="2.4"/><path d="M3 4.4v4.6c0 1.3 2.7 2.4 6 2.4s6-1.1 6-2.4V4.4"/><path d="M3 9v4.6C3 14.9 5.7 16 9 16s6-1.1 6-2.4V9"/></svg>
+Evidence
+</a>
+<a class="nav" href="#/sensors" data-nav="sensors">
 <svg width="17" height="17" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="9" r="1.6"/><path d="M5.6 12.4a4.8 4.8 0 0 1 0-6.8M12.4 5.6a4.8 4.8 0 0 1 0 6.8"/><path d="M3.3 14.7a8 8 0 0 1 0-11.4M14.7 3.3a8 8 0 0 1 0 11.4"/></svg>
-Sensors<span class="soon">Soon</span>
-</span>
+Sensors
+</a>
+<a class="nav" href="#/health" data-nav="health">
+<svg width="17" height="17" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="9" r="7"/><path d="m5.8 9.2 2.2 2.2 4.2-4.6"/></svg>
+Health
+</a>
 </nav>
 
 <main>
+<div id="page-live">
 <div class="heading">
 <h1>Live</h1>
 <p id="subtitle">Everything reaching this target through Sentry, as it happens.</p>
 </div>
 
-<div class="banner" id="banner" hidden>
+<a class="banner" id="banner" href="#/incidents" hidden>
 <span class="state" id="banner-state"></span>
 <strong id="banner-title"></strong>
 <span id="banner-detail"></span>
-</div>
+<span class="more">Open incident</span>
+</a>
 
 <section class="kpis" aria-label="Summary">
 <div class="kpi"><div class="label"><span class="swatch blue"></span>Requests per second</div><div class="value" id="kpi-rps">0.0</div><div class="note" id="kpi-total">No requests yet</div></div>
@@ -104,9 +119,12 @@ Sensors<span class="soon">Soon</span>
 </div>
 
 <section class="card" aria-label="Controls">
-<div class="card-head ruled"><span class="swatch teal"></span><h2>Controls</h2></div>
+<div class="card-head ruled"><span class="swatch teal"></span><h2>Controls</h2><a class="head-link" href="#/controls">All controls</a></div>
 <div id="controls"></div>
 </section>
+</div>
+
+<div id="page-other" hidden></div>
 </main>
 </div>
 </body>
