@@ -35,8 +35,14 @@
   // The exact bytes stay in the tooltip. It is only ever set as text.
   function readable(target) {
     var text = String(target);
-    try { text = decodeURIComponent(text.replace(/\+/g, '%20')); } catch (e) { text = String(target); }
-    return text.replace(/[\u0000-\u001f\u007f-\u009f  ]/g, '�');
+    try { text = decodeURIComponent(text.replace(/[+]/g, '%20')); } catch (e) { text = String(target); }
+    var out = '';
+    for (var i = 0; i < text.length; i++) {
+      var code = text.charCodeAt(i);
+      var hidden = code < 32 || (code >= 127 && code < 160) || code === 8232 || code === 8233;
+      out += hidden ? String.fromCharCode(65533) : text.charAt(i);
+    }
+    return out;
   }
 
   var classNames = { attempt: 'Attack attempt', reconnaissance: 'Reconnaissance', consequence: 'Consequence', reflection: 'Reflection' };

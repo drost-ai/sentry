@@ -10,8 +10,6 @@ import (
 	"time"
 
 	"github.com/drost-ai/sentry/internal/console"
-	"github.com/drost-ai/sentry/internal/contract"
-	"github.com/drost-ai/sentry/internal/testenv"
 )
 
 // The console against a real platform, gateway and detector in this process:
@@ -19,26 +17,8 @@ import (
 // console, holding only a reader's token, shows the request, the detection,
 // the incident and the request line it was allowed to read.
 func TestConsoleShowsRealDetectionsFromARunningPlatform(t *testing.T) {
-	env := testenv.Start(t, testenv.Options{})
+	env := startStack(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	admin := env.AdminClient()
-	if err := admin.Do(ctx, "PUT", "/v1/admin/targets/demo-web", contract.TargetConfig{
-		Format: contract.FormatTargetConfig, Target: "demo-web",
-		Routes:           []contract.RouteDef{{ID: "api", Op: "prefix", Path: "/api/"}, {ID: "search", Op: "exact", Path: "/api/search"}},
-		ProtectedRoutes:  []contract.RouteDef{{ID: "health", Op: "exact", Path: "/healthz"}},
-		SafeValueHeaders: []string{"content-type"},
-		Limits:           contract.TargetLimits{MaxActiveControls: 8, MaxActionsPerHour: 60, MaxTotalImpactFraction: 0.5, MinBaselineSamples: 3, MaxBaselineAgeSeconds: 3600, BaselineWindowSeconds: 3600, MaxBaselineSamples: 5000},
-		Samples:          []contract.CanarySample{}, CaptureFailure: contract.CaptureAvailabilityPreferred,
-	}, nil); err != nil {
-		t.Fatalf("configure target: %v", err)
-	}
-	if err := admin.Do(ctx, "POST", "/v1/admin/grants", contract.GrantSpec{
-		Principal: env.Principals["reader"].PrincipalID, Targets: []string{"demo-web"}, Capabilities: []string{contract.CapRawRead},
-		Constraints: contract.GrantConstraints{MaxDurationSeconds: 3600, MaxConcurrentActions: 3, MaxActionsPerHour: 30, MaxImpactFraction: 0.25,
-			OnInsufficientBaseline: "deny", MinEvidenceDurability: contract.DurabilityLocalDurable, MaxEvidenceAgeSeconds: 1800, MaxPredicateConditions: 6},
-	}, nil); err != nil {
-		t.Fatalf("grant the console's reader: %v", err)
-	}
 
 	send := func(pathAndQuery string) {
 		t.Helper()

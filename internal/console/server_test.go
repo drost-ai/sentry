@@ -52,7 +52,7 @@ func TestServerServesPageAndSnapshot(t *testing.T) {
 	if csp := page.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "script-src 'self'") || strings.Contains(csp, "unsafe") {
 		t.Fatalf("content policy: %q", csp)
 	}
-	if page.Header.Get("X-Content-Type-Options") != "nosniff" || page.Header.Get("X-Frame-Options") != "DENY" {
+	if page.Header.Get("X-Content-Type-Options") != "nosniff" || page.Header.Get("X-Frame-Options") != "DENY" || page.Header.Get("Cache-Control") != "no-cache" {
 		t.Fatalf("headers: %v", page.Header)
 	}
 	for _, name := range []string{"/app.js", "/app.css", "/icon.svg"} {
@@ -199,5 +199,25 @@ func TestPageNeverBuildsMarkupFromData(t *testing.T) {
 	}
 	if strings.Contains(string(styles), "url(") || strings.Contains(string(styles), "@import") {
 		t.Fatal("app.css must not load anything")
+	}
+}
+
+// A stray control or separator character in a page file is invisible in
+// review and can break the script in the browser, where no Go test runs it.
+func TestPageFilesArePlainASCII(t *testing.T) {
+	entries, err := fs.ReadDir(uiFiles, "ui")
+	if err != nil || len(entries) != 4 {
+		t.Fatalf("ui files: %v %v", entries, err)
+	}
+	for _, entry := range entries {
+		data, err := fs.ReadFile(uiFiles, "ui/"+entry.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, b := range data {
+			if b != '\n' && (b < 0x20 || b > 0x7e) {
+				t.Fatalf("%s: byte %#x at offset %d (line %d)", entry.Name(), b, i, 1+strings.Count(string(data[:i]), "\n"))
+			}
+		}
 	}
 }
