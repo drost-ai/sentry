@@ -247,6 +247,38 @@ var fixtureAllowed = []string{
 	modulePath + "/internal/version",
 }
 
+// consoleAllowed are the only Sentry packages the operator console links: the
+// public API client and contract. It shows what a reader principal may read,
+// so it never links administration, storage, gateway or deployment code, and
+// it links no third-party module.
+var consoleAllowed = []string{
+	modulePath + "/cmd/sentry-console",
+	modulePath + "/internal/console",
+	modulePath + "/internal/apiclient",
+	modulePath + "/internal/contract",
+	modulePath + "/internal/schema",
+	modulePath + "/internal/cli",
+	modulePath + "/internal/version",
+}
+
+func TestConsoleBoundary(t *testing.T) {
+	for _, dep := range listDeps(t, "./cmd/sentry-console") {
+		if dep.module != modulePath {
+			t.Errorf("sentry-console links non-module dependency %s", dep.importPath)
+			continue
+		}
+		allowed := false
+		for _, prefix := range consoleAllowed {
+			if dep.importPath == prefix || strings.HasPrefix(dep.importPath, prefix+"/") {
+				allowed = true
+			}
+		}
+		if !allowed {
+			t.Errorf("sentry-console links %s, outside its boundary", dep.importPath)
+		}
+	}
+}
+
 // edgeAllowed are the only Sentry packages the front door and the
 // restoration path may link (E04 CP-05). They must keep working while the
 // gateway or the platform is down or broken, so they share no gateway

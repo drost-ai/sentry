@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Drost Sentry</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="app.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header class="top">
+<a class="lockup" href="./" aria-label="Drost Sentry">
+<svg width="28" height="28" viewBox="0 0 22 22" fill="none" aria-hidden="true">
+<path fill="none" d="M11 1.5L19.5 6V16L11 20.5L2.5 16V6L11 1.5Z" stroke="#00cbce" stroke-width="1.5" stroke-linejoin="round"/>
+<path d="M11 6.5L15 8.75V13.25L11 15.5L7 13.25V8.75L11 6.5Z" fill="#00cbce" fill-opacity="0.5" stroke="#00cbce" stroke-width="1.5" stroke-linejoin="round"/>
+</svg>
+<span class="wordmark"><span>Drost</span><span>Sentry</span></span>
+</a>
+<div class="target" id="target" hidden></div>
+<div class="status">
+<span class="link" id="link"><span class="dot" aria-hidden="true"></span><span id="link-text">Connecting</span></span>
+<span class="chip quiet" id="sampled" hidden>Busy: listing a sample, counting everything</span>
+<span class="chip quiet" id="paths-hidden" hidden>Request paths hidden</span>
+</div>
+</header>
+
+<div class="shell">
+<nav class="side" aria-label="Sections">
+<a class="nav current" href="./" aria-current="page">
+<svg width="17" height="17" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 9h3.2l2.1-5.5 3.6 11 2.1-5.5h4"/></svg>
+Live
+</a>
+<span class="nav later">
+<svg width="17" height="17" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 2.2 16.3 15H1.7L9 2.2Z"/><path d="M9 7.2v3.6"/><path d="M9 12.9v.1"/></svg>
+Incidents<span class="soon">Soon</span>
+</span>
+<span class="nav later">
+<svg width="17" height="17" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 1.8 15 4v4.6c0 3.5-2.4 6.2-6 7.6-3.6-1.4-6-4.1-6-7.6V4l6-2.2Z"/><path d="m6.4 9 1.9 1.9 3.3-3.6"/></svg>
+Controls<span class="soon">Soon</span>
+</span>
+<span class="nav later">
+<svg width="17" height="17" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="9" r="1.6"/><path d="M5.6 12.4a4.8 4.8 0 0 1 0-6.8M12.4 5.6a4.8 4.8 0 0 1 0 6.8"/><path d="M3.3 14.7a8 8 0 0 1 0-11.4M14.7 3.3a8 8 0 0 1 0 11.4"/></svg>
+Sensors<span class="soon">Soon</span>
+</span>
+</nav>
+
+<main>
+<div class="heading">
+<h1>Live</h1>
+<p id="subtitle">Everything reaching this target through Sentry, as it happens.</p>
+</div>
+
+<div class="banner" id="banner" hidden>
+<span class="state" id="banner-state"></span>
+<strong id="banner-title"></strong>
+<span id="banner-detail"></span>
+</div>
+
+<section class="kpis" aria-label="Summary">
+<div class="kpi"><div class="label"><span class="swatch blue"></span>Requests per second</div><div class="value" id="kpi-rps">0.0</div><div class="note" id="kpi-total">No requests yet</div></div>
+<div class="kpi"><div class="label"><span class="swatch violet"></span>Request to stored evidence</div><div class="value"><span id="kpi-stored">0</span> <span class="unit">ms</span></div><div class="note">95th percentile, last minute</div></div>
+<div class="kpi"><div class="label"><span class="swatch orange"></span>Flagged requests</div><div class="value" id="kpi-flagged">0</div><div class="note" id="kpi-incidents">No active incidents</div></div>
+<div class="kpi"><div class="label"><span class="swatch teal"></span>Blocked by controls</div><div class="value" id="kpi-blocked">0</div><div class="note" id="kpi-controls">No controls in force</div></div>
+</section>
+
+<section class="card" aria-label="Requests per second">
+<div class="card-head">
+<h2>Traffic, last 60 seconds</h2>
+<div class="legend"><span><span class="swatch blue"></span>Forwarded</span><span><span class="swatch deep-orange"></span>Flagged</span><span><span class="swatch deep-teal"></span>Blocked</span></div>
+</div>
+<div class="chart" id="chart" role="img" aria-label="Forwarded, flagged and blocked requests for each of the last 60 seconds"></div>
+</section>
+
+<div class="columns">
+<section class="card wide" aria-label="Live requests">
+<div class="card-head">
+<h2>Requests</h2>
+<div class="filters" id="filters">
+<button type="button" data-filter="all" aria-pressed="true">All</button>
+<button type="button" data-filter="flagged" aria-pressed="false">Flagged</button>
+<button type="button" data-filter="blocked" aria-pressed="false">Blocked</button>
+</div>
+</div>
+<div class="scroll">
+<div class="table">
+<div class="row head"><span class="c-time">Time</span><span class="c-method">Method</span><span class="c-path">Request</span><span class="c-status">Status</span><span class="c-source">Source</span><span class="c-outcome">Outcome</span></div>
+<div id="requests"></div>
+</div>
+</div>
+</section>
+
+<div class="narrow">
+<section class="card" aria-label="Detections">
+<div class="card-head ruled"><span class="swatch orange"></span><h2>Detections</h2></div>
+<div id="detections"></div>
+</section>
+<section class="card" aria-label="Response">
+<div class="card-head ruled"><span class="swatch violet"></span><h2>Response</h2></div>
+<div id="timeline"></div>
+</section>
+</div>
+</div>
+
+<section class="card" aria-label="Controls">
+<div class="card-head ruled"><span class="swatch teal"></span><h2>Controls</h2></div>
+<div id="controls"></div>
+</section>
+</main>
+</div>
+</body>
+</html>
