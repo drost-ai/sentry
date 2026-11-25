@@ -204,3 +204,37 @@ func TestCaptureFitRequiresEveryPhysicalRoleAndPerDeviceHeadroom(t *testing.T) {
 		t.Fatalf("headroom at the calibrated customer floor refused: %v", err)
 	}
 }
+
+func TestCaptureStagePostgresCreateArgsAreValidForComposeV2(t *testing.T) {
+	p, before, opts := preparedCaptureFixture(t)
+	plan, err := BuildCapturePlan(p, before, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := fixtureCaptureReview()
+	c.Installation = p.Installation
+	c.ProfileSHA256, c.ObservationStart, c.ObservationStore = p.Digest(), p.observationStart, p.observationStore
+	c.Binding.PlanSHA256, c.Binding.ObservingPlanSHA256, c.Binding.ReleaseSHA256 = plan.Digest, plan.ObservingPlanSHA256, plan.ReleaseManifestSHA256
+	c.BindingSHA256 = sha256Hex(renderJSON(c.Binding))
+	placement := CapturePlacement{Format: CapturePlacementFormat, Binding: c.Binding, BindingSHA256: c.BindingSHA256}
+	f, err := newCaptureComposeEffects(p, c, captureReviewFiles{Plan: *plan, Placement: placement}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// docker compose create does not accept --no-deps; postgres must have no
+	// depends_on so creating it cannot touch other services.
+	pg, ok := f.runtime.Services["postgres"]
+	if !ok {
+		t.Fatal("rendered capture runtime manifest is missing postgres service")
+	}
+	if len(pg.DependsOn) != 0 {
+		t.Fatalf("postgres service unexpectedly declares depends_on %v", pg.DependsOn)
+	}
+	args := capturePostgresCreateArgs()
+	if !slices.Equal(args, []string{"create", "--no-recreate", "postgres"}) {
+		t.Fatalf("unexpected capture postgres create args: %q", args)
+	}
+	if slices.Contains(args, "--no-deps") {
+		t.Fatal("docker compose create does not support --no-deps")
+	}
+}

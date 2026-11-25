@@ -378,6 +378,14 @@ func (f *captureComposeEffects) verifyPostgresBeforeStart(ctx context.Context, c
 	return f.rollbackContinuity(c)
 }
 
+// capturePostgresCreateArgs returns the docker compose subcommand used to
+// stage the pinned PostgreSQL container before verifyPostgresBeforeStart.
+// docker compose create does not accept --no-deps; postgres declares no
+// depends_on in the rendered capture manifest.
+func capturePostgresCreateArgs() []string {
+	return []string{"create", "--no-recreate", "postgres"}
+}
+
 func (f *captureComposeEffects) stage(ctx context.Context, c captureTransition) error {
 	rows, err := f.inventory(ctx, c)
 	if err != nil || !f.observerRoute(rows) {
@@ -416,7 +424,7 @@ func (f *captureComposeEffects) stage(ctx context.Context, c captureTransition) 
 	}); err != nil {
 		return err
 	}
-	if err := composeProjectRun(p.composeProject(), p.captureCompose, f.out, "create", "--no-recreate", "--no-deps", "postgres"); err != nil {
+	if err := composeProjectRun(p.composeProject(), p.captureCompose, f.out, capturePostgresCreateArgs()...); err != nil {
 		return err
 	}
 	rows, err = f.inventory(ctx, c)
