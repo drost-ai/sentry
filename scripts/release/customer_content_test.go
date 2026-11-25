@@ -46,7 +46,7 @@ func TestCustomerContentAllowlist(t *testing.T) {
 			t.Errorf("unexpected private marker in %s", file.Path)
 		}
 	}
-	for _, name := range []string{"LICENSING.md", "docs/customer-installation.md", "docs/customer-evidence.md",
+	for _, name := range []string{"LICENSE", "LICENSING.md", "NOTICE", "docs/customer-installation.md", "docs/customer-evidence.md",
 		"api/openapi.json", "schemas/transaction.v1.schema.json", "examples/customer-apps/gitea/compose.yaml",
 		"deploy/reference/capacity-4c8g-r1.json", "deploy/sensor/tetragon-values.yaml"} {
 		if !members[name] {

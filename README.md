@@ -1,17 +1,15 @@
 # Drost Sentry
 
-Drost Sentry is a proposed customer-deployed, near-real-time AI-directed defensive platform for web applications. It observes activity, escalates evidence to AI agents, and lets those agents investigate, decide, enforce and reassess using authority delegated by the customer.
+Drost Sentry is a customer-deployed, near-real-time AI-directed defensive platform for web applications, owned by **Trinity Cloud Inc. dba Drost**. It observes activity, escalates evidence to AI agents, and lets those agents investigate, decide, enforce and reassess using authority delegated by the customer.
 
 The platform is designed to support customer-built and third-party commercial agents through the same evidence and action interfaces as Drost's optional proprietary agent.
 
-Planned delivery stages:
+Delivery scope:
 
-- **Compose preview:** encrypted local evidence, public agent API, and an independently implemented agent exercising expiring gateway controls.
-- **Kubernetes release:** qualified EKS deployments, node/runtime telemetry, customer-owned archive storage, gateway virtual patches and workload containment.
+- **Linux Compose (`0.5.0`):** verified single-host Docker Compose deployment (`linux/amd64`), encrypted local evidence custody with PostgreSQL 17 (`capacity-4c8g-r1`), observation-only customer sizing and capture transition, operator emergency restoration, and public agent HTTP + MCP interfaces.
+- **Kubernetes / Cloud (separate future milestone):** EKS deployment acceptance, node/runtime telemetry acceptance, sustained S3 archival, and workload containment remain outside the `0.5.0` Compose release scope.
 
-These are delivery milestones. The accepted local platform described below implements part of that scope; this repository is not yet a qualified public release or a published license grant.
-
-The intended platform license is Business Source License 1.1, with Apache-2.0 API definitions and SDKs, subject to final terms and rights review. Third-party dependencies may use Apache-2.0, MIT, permissive BSD or PostgreSQL-style terms, provided their actual integration and distribution obligations preserve Drost's chosen licensing and proprietary-code boundary.
+Drost Sentry is licensed under the **Apache License, Version 2.0** ([LICENSE](LICENSE), [NOTICE](NOTICE), [LICENSING.md](LICENSING.md)), `Copyright 2026 Trinity Cloud Inc. dba Drost`. Third-party dependencies keep their own licenses and notices ([docs/dependencies.md](docs/dependencies.md)).
 
 Product planning is maintained locally in the ignored product-planning directory and is not included in this repository. No proprietary agent code, customer evidence, private operational configuration or prior repository history is included.
 

@@ -1,6 +1,8 @@
 # Customer CLI content policy v1. Review every new entry before shipping it.
 # API examples, installation guides, reference settings and sensor integration.
+LICENSE
 LICENSING.md
+NOTICE
 README.md
 api/examples/action-request.deny.json
 api/examples/action-request.exemption.json

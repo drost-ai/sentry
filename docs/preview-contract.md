@@ -433,3 +433,9 @@ prompted it; it never silently changes a frozen budget or claim.
   policy is named `evidence_required`. The value is corrected to the
   existing name and a test now ties the contract's values to the gateway's
   constants. No claim, scope or budget changed.
+
+- **2026-11-25 (licensing enactment).** Trinity Cloud Inc. dba Drost enacted
+  the Apache License, Version 2.0 (`LICENSE`, `NOTICE`, `LICENSING.md`) for
+  Drost Sentry in place of the earlier unpopulated BSL 1.1 placeholder. The
+  frozen E04 baseline table above is retained verbatim as historical record;
+  current release gate status is governed by [release-gates.md](release-gates.md).

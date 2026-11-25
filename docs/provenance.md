@@ -12,7 +12,7 @@
 
 The predecessor `security-gateway` repository (local checkout, commit
 `ca6760fb611a8aed4862388bb9b2b3ae3aa8cccc`, 2026-10-19) was inspected
-read-only. It carries no LICENSE file; it is Drost-owned code. Its Git history
+read-only. It carries no LICENSE file; it is Trinity Cloud Inc. dba Drost-owned code. Its Git history
 was not imported and nothing was modified there.
 
 | Predecessor component | Disposition | Notes |

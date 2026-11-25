@@ -171,8 +171,12 @@ func run() error {
 
 	ldflags := "-s -w -buildid= -X github.com/drost-ai/sentry/internal/version.Version=" + *version
 	flags := []string{"-trimpath", "-buildvcs=true", "-ldflags=" + ldflags}
+	channel := "evaluation"
+	if *class == release.ClassOfficial {
+		channel = "release"
+	}
 	m := &release.Manifest{
-		Format: release.ManifestFormat, Product: "drost-sentry", Version: *version, Channel: "evaluation",
+		Format: release.ManifestFormat, Product: "drost-sentry", Version: *version, Channel: channel,
 		Source: release.Source{Repository: "github.com/drost-ai/sentry", Commit: commit, CommitTime: commitTime, TreeClean: status == ""},
 		Build: release.Build{GoVersion: toolchain, Flags: append([]string{"CGO_ENABLED=0", "GOTOOLCHAIN=" + toolchain}, flags...),
 			Builder: builder, Reproducible: true},
@@ -200,6 +204,14 @@ func run() error {
 	var sbomPackages []spdxPackage
 	var sbomRels []spdxRelationship
 	docs, err := publicDocs(root)
+	if err != nil {
+		return err
+	}
+	licenseText, err := os.ReadFile(filepath.Join(root, "LICENSE"))
+	if err != nil {
+		return err
+	}
+	noticeText, err := os.ReadFile(filepath.Join(root, "NOTICE"))
 	if err != nil {
 		return err
 	}
@@ -297,7 +309,11 @@ func run() error {
 				return err
 			}
 			artifactMods[img.name+"/"+arch] = imgMods
-			files = append(append(files, release.File{Path: "licenses/LICENSING.md", Mode: 0o644, Data: lic}), imgNotices...)
+			files = append(append(files,
+				release.File{Path: "licenses/LICENSE", Mode: 0o644, Data: licenseText},
+				release.File{Path: "licenses/NOTICE", Mode: 0o644, Data: noticeText},
+				release.File{Path: "licenses/LICENSING.md", Mode: 0o644, Data: lic},
+			), imgNotices...)
 			for _, f := range imageTrustFiles {
 				files = append(files, f)
 				cs = append(cs, release.Content{Path: f.Path, SHA256: sha(f.Data)})
@@ -308,7 +324,8 @@ func run() error {
 				"org.opencontainers.image.version":  *version,
 				"org.opencontainers.image.revision": commit,
 				"org.opencontainers.image.source":   "github.com/drost-ai/sentry",
-				"org.opencontainers.image.licenses": "NOASSERTION (no license granted; see /licenses/LICENSING.md)",
+				"org.opencontainers.image.vendor":   "Trinity Cloud Inc. dba Drost",
+				"org.opencontainers.image.licenses": "Apache-2.0",
 			}
 			var ib bytes.Buffer
 			image, err := release.WriteImageArchive(&ib, ref, arch, commitTime, files, labels)
@@ -325,8 +342,8 @@ func run() error {
 	sbomPackages = append(sbomPackages, publicRootsPackage(inv.PublicRoots))
 	for _, a := range m.Artifacts {
 		id := "SPDXRef-Artifact-" + a.Name + "-" + a.Arch
-		sbomPackages = append(sbomPackages, spdxPackage{SPDXID: id, Name: a.File, VersionInfo: *version, Supplier: "Organization: Drost", DownloadLocation: "NOASSERTION",
-			LicenseConcluded: "NOASSERTION", LicenseDeclared: "NOASSERTION", Checksums: []spdxChecksum{{Algorithm: "SHA256", Value: a.SHA256}}, CopyrightText: "NOASSERTION"})
+		sbomPackages = append(sbomPackages, spdxPackage{SPDXID: id, Name: a.File, VersionInfo: *version, Supplier: "Organization: Trinity Cloud Inc. dba Drost", DownloadLocation: "NOASSERTION",
+			LicenseConcluded: "Apache-2.0", LicenseDeclared: "Apache-2.0", Checksums: []spdxChecksum{{Algorithm: "SHA256", Value: a.SHA256}}, CopyrightText: "Copyright 2026 Trinity Cloud Inc. dba Drost"})
 		sbomRels = append(sbomRels, spdxRelationship{Element: "SPDXRef-DOCUMENT", Type: "DESCRIBES", Related: id})
 		for _, key := range artifactMods[a.Name+"/"+a.Arch] {
 			sbomRels = append(sbomRels, spdxRelationship{Element: id, Type: "CONTAINS", Related: modID(key)})

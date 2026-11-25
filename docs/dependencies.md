@@ -26,7 +26,7 @@ binaries" below. Regenerate the linked list with `make deps`.
 
 | Module | Version | SPDX | Linked packages | Review |
 | --- | --- | --- | --- | --- |
-| `github.com/drost-ai/sentry` | this repository | Not yet licensed (see [LICENSING](../LICENSING.md)) | `cmd/...`, `internal/...` | Drost-owned code |
+| `github.com/drost-ai/sentry` | this repository | Apache-2.0 ([LICENSE](../LICENSE), [NOTICE](../NOTICE), [LICENSING](../LICENSING.md)) | `cmd/...`, `internal/...` | Owned by Trinity Cloud Inc. dba Drost |
 | `go.etcd.io/bbolt` | v1.5.0 (2026-06-03) | MIT | `go.etcd.io/bbolt`, `bbolt/errors`, `bbolt/internal/common`, `bbolt/internal/freelist` | MIT text verified in the module archive (Copyright 2013 Ben Johnson). The library package imports only the standard library and `golang.org/x/sys`. Its `go.mod` also lists cobra, testify, gofail, x/perf and x/tools for its own CLI/tests/tools; those are not linked into Sentry binaries. |
 | `golang.org/x/sys` | v0.45.0 (required by bbolt v1.5.0) | BSD-3-Clause | `golang.org/x/sys/unix` (and `windows` on Windows builds) | BSD-3-Clause text verified in the module archive (Copyright 2009 The Go Authors). |
 | `github.com/jackc/pgx/v5` | v5.11.0 (2026-09-07) | MIT | `pgx/v5`, `pgconn` (and its `ctxwatch`, `internal/bgreader`), `pgproto3`, `pgtype`, `pgxpool`, `internal/*` | E03 SC-03 PostgreSQL catalog; `sentry-platform` only. MIT text verified (Copyright 2013-2021 Jack Christensen). Archive `h1:IzBBtyK9AHqf98cctWFifYSci2hgQR/cd56wB4p+ogg=`. |
@@ -134,7 +134,7 @@ This specific certificate data is identified as MPL-2.0 in the signed
 dependency inventory and SPDX SBOM. Its exact corresponding NSS source
 form and digest are included in the image's `/licenses/mozilla-ca-roots/SOURCE.txt`
 alongside the MPL text. The parent image's product terms are recorded
-separately in `/licenses/LICENSING.md`.
+separately in `/licenses/LICENSE`, `/licenses/NOTICE` and `/licenses/LICENSING.md`.
 
 To rotate the bundle, select a dated curl archive and verify its
 published SHA-256. Match the decoded certificate set to the pinned
