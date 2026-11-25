@@ -206,12 +206,11 @@
     $('kpi-controls').textContent = k.live_controls ? plural(k.live_controls, 'control', 'controls') + ' in force' : 'No controls in force';
   }
 
-  function renderChart(snap) {
-    var buckets = snap.buckets || [];
+  function bars(target, buckets) {
     var peak = 0;
     buckets.forEach(function (b) { peak = Math.max(peak, b.forwarded + b.flagged + b.blocked); });
     var unit = peak <= 4 ? 16 : 76 / peak;
-    fill($('chart'), buckets.map(function (b) {
+    fill(target, buckets.map(function (b) {
       var col = el('div', 'col');
       [['blocked', b.blocked], ['flagged', b.flagged], ['forwarded', b.forwarded]].forEach(function (part) {
         if (!part[1]) { return; }
@@ -221,6 +220,48 @@
       });
       return col;
     }));
+  }
+
+  function renderChart(snap) { bars($('chart'), snap.buckets || []); }
+
+  function rank(name, count, extra, mono) {
+    var row = el('div', 'rank');
+    add(row, el('span', 'name' + (mono ? ' mono' : ''), name));
+    (extra || []).forEach(function (node) { row.appendChild(node); });
+    row.firstChild.title = name;
+    return add(row, el('span', 'n', count));
+  }
+
+  function renderStats(snap) {
+    var st = snap.stats;
+    if (!st) { return; }
+    bars($('hour-chart'), st.minutes || []);
+    $('stats-total').textContent = st.total
+      ? plural(st.total, 'request', 'requests') + ', ' + st.flagged + ' flagged and ' + st.blocked + ' blocked. Counting since the console started.'
+      : 'Counting since the console started.';
+    $('stats-sources').textContent = st.distinct_sources ? plural(st.distinct_sources, 'source', 'sources') : '';
+
+    var sources = (st.sources || []).map(function (s) {
+      var extra = [];
+      if (s.flagged) { extra.push(el('span', 'chip flagged', s.flagged + ' flagged')); }
+      if (s.blocked) { extra.push(el('span', 'chip blocked', s.blocked + ' blocked')); }
+      return rank(s.name, s.requests, extra, true);
+    });
+    fill($('top-sources'), sources.length ? sources : [el('div', 'empty', 'No requests yet.')]);
+
+    var seen = 0;
+    (st.status || []).forEach(function (s) { seen += s.requests; });
+    var mix = (st.status || []).map(function (s) {
+      var row = el('div', 'rank');
+      var meter = el('div', 'meter');
+      var bar = el('div', 'fill' + (s.name === '4xx' ? ' warn' : (s.name === '5xx' ? ' bad' : '')));
+      bar.style.width = (seen ? Math.max(2, Math.round(s.requests / seen * 100)) : 0) + '%';
+      meter.appendChild(bar);
+      return add(row, el('span', 'label', s.name === 'none' ? 'none' : s.name), meter, el('span', 'n', s.requests));
+    });
+    fill($('status-mix'), mix.length ? [el('div', 'sub-head', 'Response status')].concat(mix) : [el('div', 'empty', 'No requests yet.')]);
+    var routes = (st.routes || []).map(function (r) { return rank(r.name, r.requests, null, false); });
+    fill($('top-routes'), routes.length ? [el('div', 'sub-head', 'Routes')].concat(routes) : []);
   }
 
   function renderRequests(snap) {
@@ -295,6 +336,7 @@
     renderDetections(snap);
     renderTimeline(snap);
     renderControls(snap);
+    renderStats(snap);
   }
 
   function offline() {

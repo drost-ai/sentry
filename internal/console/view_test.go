@@ -292,3 +292,47 @@ func TestDescribeAndSourceNames(t *testing.T) {
 		t.Fatalf("resolved client address: %q", got)
 	}
 }
+
+func TestStatsRankSourcesRoutesAndStatusOverTheLastHour(t *testing.T) {
+	clock := newClock()
+	s := NewState("demo-web", clock.now)
+	at := clock.t.Add(-90 * time.Second)
+	visitor := "198.51.100.23"
+	for i := 0; i < 5; i++ {
+		s.Observe(observation(fmt.Sprintf("ev-v%d", i), at, contract.DispositionForwarded, 200, visitor))
+	}
+	missing := observation("ev-404", at, contract.DispositionForwarded, 404, attacker)
+	missing.HTTP.RouteIDs = nil
+	s.Observe(missing)
+	s.Observe(observation("ev-sqli", at, contract.DispositionForwarded, 200, attacker))
+	s.Observe(observation("ev-denied", clock.t, contract.DispositionDenied, 403, attacker))
+	s.Count("ev-uncounted", clock.t, clock.t)
+	// Flagged after it was counted: the minute and the source follow.
+	s.Incident(revision("in-1", 1, at, signal("http.sql_injection", "attempt", "high", at, "ev-sqli")))
+
+	st := s.Snapshot().Stats
+	if len(st.Minutes) != statMinutes || st.Total != 9 || st.Forwarded != 7 || st.Flagged != 1 || st.Blocked != 1 || st.Distinct != 2 {
+		t.Fatalf("totals: %+v", st)
+	}
+	if st.Minutes[statMinutes-1].Second != clock.t.Unix()/60*60 || st.Minutes[statMinutes-1].Blocked != 1 {
+		t.Fatalf("current minute: %+v", st.Minutes[statMinutes-1])
+	}
+	if len(st.Sources) != 2 || st.Sources[0] != (TopEntry{Name: visitor, Requests: 5}) || st.Sources[1] != (TopEntry{Name: attacker, Requests: 3, Flagged: 1, Blocked: 1}) {
+		t.Fatalf("sources: %+v", st.Sources)
+	}
+	if len(st.Routes) != 2 || st.Routes[0] != (TopEntry{Name: "search", Requests: 7}) || st.Routes[1].Name != "No named route" {
+		t.Fatalf("routes: %+v", st.Routes)
+	}
+	status := map[string]int{}
+	for _, e := range st.Status {
+		status[e.Name] = e.Requests
+	}
+	if status["2xx"] != 6 || status["4xx"] != 2 || len(status) != 2 {
+		t.Fatalf("status: %v", status)
+	}
+
+	clock.t = clock.t.Add((statMinutes + 2) * time.Minute)
+	if st := s.Snapshot().Stats; st.Total != 0 || len(st.Sources) != 0 || len(st.Minutes) != statMinutes {
+		t.Fatalf("after an hour: %+v", st)
+	}
+}

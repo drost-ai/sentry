@@ -234,3 +234,17 @@ ul.checks { display: flex; flex-direction: column; gap: 7px; margin: 0; padding:
 .button:disabled { color: var(--ink-3); cursor: default; }
 .row-form { flex-direction: row; flex-wrap: wrap; align-items: center; }
 .field { flex: 1 1 320px; min-height: 44px; padding: 0 12px; border: 1px solid #d5d9e0; border-radius: 9px; color: var(--ink); background: var(--ground); }
+
+.heading.second { margin-top: 8px; }
+.heading.second h2 { font: 600 20px/1.2 var(--display); letter-spacing: -0.01em; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 18px; align-items: start; }
+.rank { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 6px 18px; border-bottom: 1px solid var(--hair); }
+.rank .name { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rank .name.mono { font-size: 13px; }
+.rank .n { flex: 0 0 auto; color: var(--ink-2); font: 500 13px var(--mono); }
+.rank .label { flex: 0 0 44px; font: 500 13px var(--mono); }
+.meter { flex: 1 1 0; height: 8px; border-radius: 4px; background: var(--hair); overflow: hidden; }
+.meter .fill { height: 8px; border-radius: 4px; background: var(--blue); }
+.meter .fill.warn { background: var(--orange-deep); }
+.meter .fill.bad { background: var(--rose-ink); }
+.sub-head { padding: 12px 18px 4px; color: var(--ink-3); font-size: 12.5px; font-weight: 600; }

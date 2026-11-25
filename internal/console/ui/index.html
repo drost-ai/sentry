@@ -122,6 +122,29 @@ Health
 <div class="card-head ruled"><span class="swatch teal"></span><h2>Controls</h2><a class="head-link" href="#/controls">All controls</a></div>
 <div id="controls"></div>
 </section>
+
+<div class="heading second">
+<h2>Last hour</h2>
+<p id="stats-total">Counting since the console started.</p>
+</div>
+<div class="stats">
+<section class="card" aria-label="Requests per minute">
+<div class="card-head">
+<h2>Requests per minute</h2>
+<div class="legend"><span><span class="swatch blue"></span>Forwarded</span><span><span class="swatch deep-orange"></span>Flagged</span><span><span class="swatch deep-teal"></span>Blocked</span></div>
+</div>
+<div class="chart" id="hour-chart" role="img" aria-label="Forwarded, flagged and blocked requests for each of the last 60 minutes"></div>
+</section>
+<section class="card" aria-label="Top sources">
+<div class="card-head ruled"><span class="swatch blue"></span><h2>Top sources</h2><span class="head-note" id="stats-sources"></span></div>
+<div id="top-sources"></div>
+</section>
+<section class="card" aria-label="Status and routes">
+<div class="card-head ruled"><span class="swatch violet"></span><h2>Status and routes</h2></div>
+<div id="status-mix"></div>
+<div id="top-routes"></div>
+</section>
+</div>
 </div>
 
 <div id="page-other" hidden></div>

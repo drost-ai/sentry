@@ -29,8 +29,13 @@ const (
 	// The live view shows what is happening: the response of the last hour
 	// and controls that are in force or ended a short while ago. Everything
 	// older is on the incident and control pages.
-	recentSteps    = time.Hour
-	recentControl  = 15 * time.Minute
+	recentSteps   = time.Hour
+	recentControl = 15 * time.Minute
+	// Statistics cover the last hour, or the time since the console
+	// started when that is shorter.
+	statMinutes    = 60
+	maxStatKeys    = 500
+	topEntries     = 6
 	forgetIncident = 24 * time.Hour
 )
 
@@ -71,6 +76,29 @@ type Snapshot struct {
 	Incident    *Incident   `json:"incident,omitempty"`
 	Timeline    []Step      `json:"timeline"`
 	Controls    []Control   `json:"controls"`
+	Stats       Stats       `json:"stats"`
+}
+
+// Stats are aggregates over the last hour of requests the console saw.
+// Status, sources and routes cover the requests it read in detail.
+type Stats struct {
+	Minutes   []Bucket   `json:"minutes"`
+	Total     int        `json:"total"`
+	Forwarded int        `json:"forwarded"`
+	Flagged   int        `json:"flagged"`
+	Blocked   int        `json:"blocked"`
+	Status    []TopEntry `json:"status"`
+	Sources   []TopEntry `json:"sources"`
+	Routes    []TopEntry `json:"routes"`
+	Distinct  int        `json:"distinct_sources"`
+}
+
+// TopEntry is one row of a ranking: a source, a route or a status class.
+type TopEntry struct {
+	Name     string `json:"name"`
+	Requests int    `json:"requests"`
+	Flagged  int    `json:"flagged"`
+	Blocked  int    `json:"blocked"`
 }
 
 // Link describes the console's own connection to the platform.
@@ -173,6 +201,15 @@ type Control struct {
 type tracked struct {
 	second  int64
 	outcome string
+	source  string
+}
+
+// minuteStat is one minute of aggregates.
+type minuteStat struct {
+	bucket  Bucket
+	status  map[string]int
+	sources map[string]*TopEntry
+	routes  map[string]int
 }
 
 type latency struct {
@@ -194,6 +231,7 @@ type State struct {
 	link   Link
 
 	buckets   map[int64]*Bucket
+	minutes   map[int64]*minuteStat
 	seen      map[string]*tracked
 	requests  []Request
 	latencies []latency
@@ -227,6 +265,7 @@ func NewState(target string, now func() time.Time) *State {
 		target: target, now: now,
 		link:        Link{State: LinkConnecting, Since: now().UTC()},
 		buckets:     map[int64]*Bucket{},
+		minutes:     map[int64]*minuteStat{},
 		seen:        map[string]*tracked{},
 		flaggedRule: map[string]string{},
 		rawPaths:    map[string]string{},
@@ -290,14 +329,67 @@ func (s *State) Count(evidenceID string, observedAt, durableAt time.Time) bool {
 		return false
 	}
 	s.link.Sampled = true
-	s.track(evidenceID, observedAt, durableAt, OutcomeForwarded)
+	s.track(evidenceID, observedAt, durableAt, OutcomeForwarded, nil)
 	return true
 }
 
-func (s *State) track(evidenceID string, observedAt, durableAt time.Time, outcome string) {
+func (s *State) minute(second int64) *minuteStat {
+	key := second / 60
+	m := s.minutes[key]
+	if m == nil {
+		m = &minuteStat{bucket: Bucket{Second: key * 60}, status: map[string]int{}, sources: map[string]*TopEntry{}, routes: map[string]int{}}
+		s.minutes[key] = m
+	}
+	return m
+}
+
+// statKey bounds a ranking's keys: beyond the bound everything new is
+// counted together.
+func statKey[V any](m map[string]V, key string) string {
+	if _, known := m[key]; known || len(m) < maxStatKeys {
+		return key
+	}
+	return "others"
+}
+
+func statusClass(status int) string {
+	if status >= 200 && status < 600 {
+		return string(rune('0'+status/100)) + "xx"
+	}
+	return "none"
+}
+
+// track counts one request. row is nil for a request the console did not
+// read in detail.
+func (s *State) track(evidenceID string, observedAt, durableAt time.Time, outcome string, row *Request) {
 	second := observedAt.Unix()
-	s.seen[evidenceID] = &tracked{second: second, outcome: outcome}
+	t := &tracked{second: second, outcome: outcome}
+	s.seen[evidenceID] = t
 	s.bucket(second).add(outcome, 1)
+	m := s.minute(second)
+	m.bucket.add(outcome, 1)
+	if row != nil {
+		t.source = row.Source
+		m.status[statusClass(row.Status)]++
+		route := row.Route
+		if route == "" {
+			route = "No named route"
+		}
+		m.routes[statKey(m.routes, route)]++
+		key := statKey(m.sources, row.Source)
+		src := m.sources[key]
+		if src == nil {
+			src = &TopEntry{Name: key}
+			m.sources[key] = src
+		}
+		src.Requests++
+		switch outcome {
+		case OutcomeFlagged:
+			src.Flagged++
+		case OutcomeBlocked:
+			src.Blocked++
+		}
+	}
 	s.total++
 	switch outcome {
 	case OutcomeFlagged:
@@ -350,7 +442,7 @@ func (s *State) Observe(obs contract.Observation) bool {
 	if obs.Durability.LocalDurable != nil {
 		durable = *obs.Durability.LocalDurable
 	}
-	s.track(obs.EvidenceID, obs.ObservedAt, durable, row.Outcome)
+	s.track(obs.EvidenceID, obs.ObservedAt, durable, row.Outcome, &row)
 	s.insert(row)
 	return true
 }
@@ -449,6 +541,13 @@ func (s *State) reclassify(evidenceID, rule string) {
 	if b := s.buckets[t.second]; b != nil && b.Forwarded > 0 {
 		b.Forwarded--
 		b.Flagged++
+	}
+	if m := s.minutes[t.second/60]; m != nil && m.bucket.Forwarded > 0 {
+		m.bucket.Forwarded--
+		m.bucket.Flagged++
+		if src := m.sources[t.source]; src != nil {
+			src.Flagged++
+		}
 	}
 	t.outcome = OutcomeFlagged
 	s.flagged++
@@ -794,6 +893,8 @@ func (s *State) Snapshot() Snapshot {
 	}
 	out.KPI = KPI{RequestsPerSecond: float64(recent) / 5, Total: s.total, Flagged: s.flagged, Blocked: s.blocked, StoredP95MS: s.p95()}
 
+	out.Stats = s.stats(nowSec)
+
 	// Controls, live first and then most recent.
 	actions := make([]contract.Action, 0, len(s.actions))
 	for _, a := range s.actions {
@@ -893,6 +994,62 @@ func (s *State) Snapshot() Snapshot {
 	return out
 }
 
+// stats aggregates the last hour.
+func (s *State) stats(nowSec int64) Stats {
+	out := Stats{Minutes: make([]Bucket, 0, statMinutes), Status: []TopEntry{}, Sources: []TopEntry{}, Routes: []TopEntry{}}
+	status, routes, sources := map[string]int{}, map[string]int{}, map[string]*TopEntry{}
+	for key := nowSec/60 - statMinutes + 1; key <= nowSec/60; key++ {
+		m := s.minutes[key]
+		if m == nil {
+			out.Minutes = append(out.Minutes, Bucket{Second: key * 60})
+			continue
+		}
+		out.Minutes = append(out.Minutes, m.bucket)
+		out.Forwarded += m.bucket.Forwarded
+		out.Flagged += m.bucket.Flagged
+		out.Blocked += m.bucket.Blocked
+		for class, n := range m.status {
+			status[class] += n
+		}
+		for route, n := range m.routes {
+			routes[route] += n
+		}
+		for name, src := range m.sources {
+			sum := sources[name]
+			if sum == nil {
+				sum = &TopEntry{Name: name}
+				sources[name] = sum
+			}
+			sum.Requests += src.Requests
+			sum.Flagged += src.Flagged
+			sum.Blocked += src.Blocked
+		}
+	}
+	out.Total = out.Forwarded + out.Flagged + out.Blocked
+	out.Distinct = len(sources)
+	for class, n := range status {
+		out.Status = append(out.Status, TopEntry{Name: class, Requests: n})
+	}
+	sort.Slice(out.Status, func(i, j int) bool { return out.Status[i].Name < out.Status[j].Name })
+	for route, n := range routes {
+		out.Routes = append(out.Routes, TopEntry{Name: route, Requests: n})
+	}
+	for _, src := range sources {
+		out.Sources = append(out.Sources, *src)
+	}
+	rank := func(list []TopEntry) []TopEntry {
+		sort.Slice(list, func(i, j int) bool {
+			if list[i].Requests != list[j].Requests {
+				return list[i].Requests > list[j].Requests
+			}
+			return list[i].Name < list[j].Name
+		})
+		return list[:min(len(list), topEntries)]
+	}
+	out.Routes, out.Sources = rank(out.Routes), rank(out.Sources)
+	return out
+}
+
 func (s *State) p95() int64 {
 	if len(s.latencies) == 0 {
 		return 0
@@ -916,6 +1073,11 @@ func (s *State) prune(now time.Time) {
 	for id, t := range s.seen {
 		if t.second < floor {
 			delete(s.seen, id)
+		}
+	}
+	for key := range s.minutes {
+		if key < now.Unix()/60-statMinutes {
+			delete(s.minutes, key)
 		}
 	}
 	cut := now.Add(-windowSeconds * time.Second)
