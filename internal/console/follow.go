@@ -319,6 +319,16 @@ func (f *Follower) incident(ctx context.Context, id string) error {
 	if !f.rawReads || !f.RevealFlagged {
 		return nil
 	}
+	// Every raw read is audited. Only an incident that is still active is
+	// shown, so only its requests are worth reading; a restart must not
+	// re-read the evidence of every incident the target ever had.
+	last := rev.Timing.LastObservedAt
+	if last.IsZero() {
+		last = rev.Timing.RevisedAt
+	}
+	if time.Since(last) > activeIncident {
+		return nil
+	}
 	for _, evidenceID := range fresh {
 		var raw contract.RawEvidence
 		err := f.API.Do(ctx, "POST", "/v1/evidence/"+evidenceID+"/access", contract.RawAccessRequest{Reason: rawReadReason}, &raw)

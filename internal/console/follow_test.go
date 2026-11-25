@@ -433,3 +433,20 @@ func TestFollowerReconnectsAfterThePlatformIsUnavailable(t *testing.T) {
 	api.observe(observation("ev-n1", time.Now(), contract.DispositionForwarded, 200, "198.51.100.87"))
 	eventually(t, "traffic after reconnecting", state, func(s Snapshot) bool { return s.KPI.Total == 1 })
 }
+
+func TestFollowerReadsNoRawEvidenceOfAnInactiveIncident(t *testing.T) {
+	api := newFakeAPI()
+	old := time.Now().Add(-2 * time.Hour)
+	api.rawPaths["ev-old-attack"] = "/api/search?q=' OR 1=1--"
+	api.incidents["in-old"] = revision("in-old", 3, old, signal("http.sql_injection", "attempt", "high", old, "ev-old-attack"))
+	state := startFollower(t, api, true)
+	snap := eventually(t, "the link to be live", state, func(s Snapshot) bool { return s.Link.State == LinkLive })
+	if snap.Incident != nil || snap.KPI.OpenIncidents != 0 || len(snap.Detections) != 0 {
+		t.Fatalf("an incident without activity for two hours is shown: %+v", snap.Incident)
+	}
+	api.mu.Lock()
+	defer api.mu.Unlock()
+	if len(api.rawReads) != 0 {
+		t.Fatalf("raw evidence of an inactive incident was read: %v", api.rawReads)
+	}
+}
