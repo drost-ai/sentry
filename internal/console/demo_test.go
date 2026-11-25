@@ -73,7 +73,7 @@ func TestDemoStack(t *testing.T) {
 	defer cancel()
 
 	state := console.NewState("demo-web", nil)
-	follower := &console.Follower{API: env.Client("reader"), Target: "demo-web", State: state, RevealFlagged: true, Logf: t.Logf}
+	follower := &console.Follower{API: env.Client("reader"), Target: "demo-web", State: state, Reveal: console.RevealIncident, Logf: t.Logf}
 	followed := make(chan struct{})
 	go func() { follower.Run(ctx); close(followed) }()
 

@@ -77,15 +77,17 @@ func TestServerServesPageAndSnapshot(t *testing.T) {
 
 func TestServerRefusesWritesAndForeignHosts(t *testing.T) {
 	_, srv := newTestServer(t, "console.internal.example")
-	for _, method := range []string{"POST", "PUT", "DELETE", "PATCH"} {
-		req, _ := http.NewRequest(method, srv.URL+"/api/snapshot", strings.NewReader("{}"))
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusMethodNotAllowed {
-			t.Fatalf("%s: %d", method, resp.StatusCode)
+	for method, want := range map[string]int{"POST": http.StatusForbidden, "PUT": http.StatusMethodNotAllowed, "DELETE": http.StatusMethodNotAllowed, "PATCH": http.StatusMethodNotAllowed} {
+		for _, path := range []string{"/api/snapshot", "/", "/api/controls/x/release"} {
+			req, _ := http.NewRequest(method, srv.URL+path, strings.NewReader("{}"))
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != want {
+				t.Fatalf("%s %s: %d, want %d", method, path, resp.StatusCode, want)
+			}
 		}
 	}
 	// A page on another site that resolves its own name to loopback must

@@ -34,7 +34,7 @@ func TestConsoleShowsRealDetectionsFromARunningPlatform(t *testing.T) {
 	env.WaitObservations(1, 15*time.Second)
 
 	state := console.NewState("demo-web", nil)
-	follower := &console.Follower{API: env.Client("reader"), Target: "demo-web", State: state, RevealFlagged: true, Wait: 2 * time.Second, Logf: t.Logf}
+	follower := &console.Follower{API: env.Client("reader"), Target: "demo-web", State: state, Reveal: console.RevealFlagged, Wait: 2 * time.Second, Logf: t.Logf}
 	done := make(chan struct{})
 	go func() { follower.Run(ctx); close(done) }()
 	t.Cleanup(func() { cancel(); <-done })

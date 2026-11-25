@@ -18,6 +18,9 @@ const (
 	trackedSeconds = 180
 	maxRequests    = 40
 	maxTimeline    = 12
+	maxSteps       = 400
+	maxRevealed    = 8192
+	maxAssessments = 256
 	maxDetections  = 16
 	maxControls    = 16
 	maxFlagged     = 4096
@@ -137,12 +140,15 @@ type Incident struct {
 	ContainedBy      string    `json:"contained_by,omitempty"`
 }
 
-// Step is one entry of the response timeline.
+// Step is one entry of the response timeline. IncidentID and ActionID say
+// what the step belongs to, when it belongs to one.
 type Step struct {
-	At    time.Time `json:"at"`
-	Actor string    `json:"actor"`
-	Label string    `json:"label"`
-	Text  string    `json:"text"`
+	At         time.Time `json:"at"`
+	Actor      string    `json:"actor"`
+	Label      string    `json:"label"`
+	Text       string    `json:"text"`
+	IncidentID string    `json:"incident_id,omitempty"`
+	ActionID   string    `json:"action_id,omitempty"`
 }
 
 // Control is one action on the target.
@@ -193,6 +199,10 @@ type State struct {
 	flaggedRule  map[string]string
 	flaggedOrder []string
 	rawPaths     map[string]string
+	rawOrder     []string
+
+	assessments     map[string]contract.Assessment
+	assessmentOrder []string
 
 	incidents map[string]*incidentState
 	actions   map[string]contract.Action
@@ -215,6 +225,7 @@ func NewState(target string, now func() time.Time) *State {
 		seen:        map[string]*tracked{},
 		flaggedRule: map[string]string{},
 		rawPaths:    map[string]string{},
+		assessments: map[string]contract.Assessment{},
 		incidents:   map[string]*incidentState{},
 		actions:     map[string]contract.Action{},
 		blockedBy:   map[string]uint64{},
@@ -411,7 +422,6 @@ func (s *State) Incident(rev contract.IncidentRevision) []string {
 		old := s.flaggedOrder[0]
 		s.flaggedOrder = s.flaggedOrder[1:]
 		delete(s.flaggedRule, old)
-		delete(s.rawPaths, old)
 	}
 	return fresh
 }
@@ -439,12 +449,17 @@ func (s *State) reclassify(evidenceID, rule string) {
 	s.flagged++
 }
 
-// RawPath records the request target of a flagged request.
+// RawPath records the request target of a request the console was allowed
+// to read. The store is bounded: the oldest entries are forgotten.
 func (s *State) RawPath(evidenceID, requestURI string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.flaggedRule[evidenceID] == "" {
-		return
+	if _, known := s.rawPaths[evidenceID]; !known {
+		s.rawOrder = append(s.rawOrder, evidenceID)
+		for len(s.rawOrder) > maxRevealed {
+			delete(s.rawPaths, s.rawOrder[0])
+			s.rawOrder = s.rawOrder[1:]
+		}
 	}
 	s.rawPaths[evidenceID] = requestURI
 	for i := range s.requests {
@@ -486,9 +501,147 @@ func (s *State) AddStep(key string, step Step) {
 	s.timeline = append(s.timeline, Step{})
 	copy(s.timeline[i+1:], s.timeline[i:])
 	s.timeline[i] = step
-	if len(s.timeline) > maxTimeline {
-		s.timeline = s.timeline[:maxTimeline]
+	if len(s.timeline) > maxSteps {
+		s.timeline = s.timeline[:maxSteps]
 	}
+}
+
+// RawReads reports whether the console may read raw evidence at all.
+func (s *State) RawReads() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.link.RawReads
+}
+
+// unreadFrom returns the listed requests of a source whose request line has
+// not been read.
+func (s *State) unreadFrom(address string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for _, r := range s.requests {
+		if r.Source == address && r.Path == "" {
+			out = append(out, r.EvidenceID)
+		}
+	}
+	return out
+}
+
+// RawPathOf returns the request target read for a request, if any.
+func (s *State) RawPathOf(evidenceID string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	path, ok := s.rawPaths[evidenceID]
+	return path, ok
+}
+
+// RuleOf returns the rule that flagged a request, if any.
+func (s *State) RuleOf(evidenceID string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.flaggedRule[evidenceID]
+}
+
+// ActiveSource reports whether an incident with recent activity names this
+// source address.
+func (s *State) ActiveSource(address string) bool {
+	if address == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	for _, inc := range s.incidents {
+		if sourceOfKey(inc.rev.SourceKey) == address && now.Sub(lastActivity(inc.rev)) <= activeIncident {
+			return true
+		}
+	}
+	return false
+}
+
+func lastActivity(rev contract.IncidentRevision) time.Time {
+	if !rev.Timing.LastObservedAt.IsZero() {
+		return rev.Timing.LastObservedAt
+	}
+	return rev.Timing.RevisedAt
+}
+
+// Assessment records an agent's assessment once.
+func (s *State) Assessment(a contract.Assessment) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, known := s.assessments[a.AssessmentID]; !known {
+		s.assessmentOrder = append(s.assessmentOrder, a.AssessmentID)
+		for len(s.assessmentOrder) > maxAssessments {
+			delete(s.assessments, s.assessmentOrder[0])
+			s.assessmentOrder = s.assessmentOrder[1:]
+		}
+	}
+	s.assessments[a.AssessmentID] = a
+}
+
+// Assessments returns the assessments recorded for an incident, oldest first.
+func (s *State) Assessments(incidentID string) []contract.Assessment {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := []contract.Assessment{}
+	for _, id := range s.assessmentOrder {
+		if a := s.assessments[id]; a.IncidentID == incidentID {
+			out = append(out, a)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].RecordedAt.Before(out[j].RecordedAt) })
+	return out
+}
+
+// AllAssessments returns every assessment the console knows, oldest first.
+func (s *State) AllAssessments() []contract.Assessment {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]contract.Assessment, 0, len(s.assessmentOrder))
+	for _, id := range s.assessmentOrder {
+		out = append(out, s.assessments[id])
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].RecordedAt.Before(out[j].RecordedAt) })
+	return out
+}
+
+// Actions returns the actions the console knows, most recent first.
+func (s *State) Actions() []contract.Action {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]contract.Action, 0, len(s.actions))
+	for _, a := range s.actions {
+		out = append(out, a)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.After(out[j].CreatedAt)
+		}
+		return out[i].ActionID < out[j].ActionID
+	})
+	return out
+}
+
+// BlockedBy returns how many requests the console saw an action refuse.
+func (s *State) BlockedBy(actionID string) uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.blockedBy[actionID]
+}
+
+// Steps returns the timeline entries of an incident and of the given
+// actions, newest first.
+func (s *State) Steps(incidentID string, actionIDs map[string]bool) []Step {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := []Step{}
+	for _, step := range s.timeline {
+		if step.IncidentID != "" && step.IncidentID == incidentID || step.ActionID != "" && actionIDs[step.ActionID] {
+			out = append(out, step)
+		}
+	}
+	return out
 }
 
 func liveState(state string) bool {
@@ -614,7 +767,7 @@ func (s *State) Snapshot() Snapshot {
 
 	out := Snapshot{Target: s.target, GeneratedAt: now, Link: s.link,
 		Buckets: make([]Bucket, 0, windowSeconds), Requests: append([]Request{}, s.requests...),
-		Detections: []Detection{}, Timeline: append([]Step{}, s.timeline...), Controls: []Control{}}
+		Detections: []Detection{}, Timeline: append([]Step{}, s.timeline[:min(len(s.timeline), maxTimeline)]...), Controls: []Control{}}
 	for sec := nowSec - windowSeconds + 1; sec <= nowSec; sec++ {
 		if b := s.buckets[sec]; b != nil {
 			out.Buckets = append(out.Buckets, *b)
@@ -666,10 +819,7 @@ func (s *State) Snapshot() Snapshot {
 	// Detections and the banner come from incident revisions.
 	var banner *incidentState
 	for id, inc := range s.incidents {
-		last := inc.rev.Timing.LastObservedAt
-		if last.IsZero() {
-			last = inc.rev.Timing.RevisedAt
-		}
+		last := lastActivity(inc.rev)
 		if now.Sub(last) > forgetIncident {
 			delete(s.incidents, id)
 			continue

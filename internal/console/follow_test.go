@@ -19,6 +19,8 @@ import (
 const (
 	fakeInstallation = "inst-console-test"
 	fakeToken        = "sst_reader_test"
+	fakeAdminToken   = "sst_admin_test"
+	fakeDefender     = "sst_defender_test"
 	fakeScanLimit    = 3
 )
 
@@ -39,11 +41,20 @@ type fakeAPI struct {
 	detailReads  []string
 	capsFailures int
 	rawGrant     bool
+
+	ledgers       map[string][]contract.ActionEvent
+	principals    []contract.Principal
+	grants        []contract.Grant
+	revokes       []string
+	coverage      contract.SensorCoverage
+	sensorError   contract.ErrorCode
+	sensorRecords []contract.SensorObservation
 }
 
 func newFakeAPI() *fakeAPI {
 	return &fakeAPI{wake: make(chan struct{}), observations: map[string]contract.Observation{}, incidents: map[string]contract.IncidentRevision{},
-		actions: map[string]contract.Action{}, assessments: map[string]contract.Assessment{}, rawPaths: map[string]string{}, rawGrant: true}
+		actions: map[string]contract.Action{}, assessments: map[string]contract.Assessment{}, rawPaths: map[string]string{}, rawGrant: true,
+		ledgers: map[string][]contract.ActionEvent{}}
 }
 
 func (f *fakeAPI) emit(eventType, kind, id string, data any) {
@@ -242,12 +253,104 @@ func (f *fakeAPI) handler(t *testing.T) http.Handler {
 		defer f.mu.Unlock()
 		id := r.PathValue("id")
 		f.rawReads = append(f.rawReads, id)
-		reply(w, contract.RawEvidence{EvidenceID: id, Record: contract.ProducerRecord{Kind: contract.KindHTTPTransaction,
-			HTTP: &contract.HTTPTransaction{Request: contract.HTTPRequest{Method: "GET", RequestURI: f.rawPaths[id]}}}})
+		reply(w, contract.RawEvidence{EvidenceID: id, AccessAudit: "audit-" + id, Record: contract.ProducerRecord{Kind: contract.KindHTTPTransaction,
+			HTTP: &contract.HTTPTransaction{Request: contract.HTTPRequest{Method: "GET", RequestURI: f.rawPaths[id], Host: "demo.example",
+				Headers: map[string][]string{"user-agent": {"scanner/1.0"}}}}}})
+	})
+	mux.HandleFunc("GET /v1/whoami", func(w http.ResponseWriter, _ *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		grant := contract.Grant{GrantID: "gr-console", Revision: 1, Status: "active", GrantSpec: contract.GrantSpec{Principal: "pr-console", Targets: []string{"demo-web"}}}
+		if f.rawGrant {
+			grant.Capabilities = []string{contract.CapRawRead}
+		}
+		reply(w, contract.Whoami{Principal: contract.Principal{PrincipalID: "pr-console", Name: "console", Role: "reader", Status: "active"}, Grants: []contract.Grant{grant}})
+	})
+	mux.HandleFunc("GET /v1/incidents/{id}/lifecycle", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, contract.IncidentLifecycle{IncidentID: r.PathValue("id"), State: "open", Protection: "active"})
+	})
+	mux.HandleFunc("GET /v1/actions/{id}/events", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		reply(w, contract.ActionEventList{Events: f.ledgers[r.PathValue("id")]})
+	})
+	mux.HandleFunc("POST /v1/actions/{id}/revoke", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		a, ok := f.actions[r.PathValue("id")]
+		if !ok {
+			fail(w, http.StatusNotFound, contract.ErrNotFound, nil)
+			return
+		}
+		f.revokes = append(f.revokes, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")+" "+a.ActionID)
+		a.State = contract.StateRevoking
+		f.actions[a.ActionID] = a
+		reply(w, a)
+	})
+	mux.HandleFunc("GET /v1/evidence/{id}/custody", func(w http.ResponseWriter, r *http.Request) {
+		at := time.Now().UTC()
+		reply(w, contract.CustodyStatus{EvidenceID: r.PathValue("id"), Capture: contract.Completeness{Status: "complete"},
+			Durability:   contract.Durability{State: "local_durable", Archive: "remote_committed", LocalDurable: &at},
+			Archive:      contract.CustodyArchive{State: "remote_committed", CommittedAt: &at},
+			Availability: contract.CustodyAvailability{State: "available", Sources: []string{"local", "archive"}},
+			History:      []contract.CustodyRevision{{Revision: 1, State: "pending", Transition: "queued", At: at}, {Revision: 2, State: "remote_committed", Transition: "committed", At: at}}})
+	})
+	mux.HandleFunc("GET /v1/health", func(w http.ResponseWriter, _ *http.Request) {
+		reply(w, contract.Health{Status: "ok", ServerTime: time.Now().UTC(), Components: []contract.ComponentHealth{{Component: "journal", Status: "ok"}, {Component: "archive", Status: "degraded", Detail: "publication is behind"}}})
+	})
+	mux.HandleFunc("GET /v1/custody", func(w http.ResponseWriter, r *http.Request) {
+		page := contract.CustodyPage{Records: []contract.CustodyStatus{}}
+		if r.URL.Query().Get("state") == "overdue" {
+			page.Records = append(page.Records, contract.CustodyStatus{EvidenceID: "ev-overdue"})
+		}
+		reply(w, page)
+	})
+	mux.HandleFunc("GET /v1/admin/principals", func(w http.ResponseWriter, _ *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		reply(w, contract.PrincipalList{Principals: f.principals})
+	})
+	mux.HandleFunc("GET /v1/admin/grants", func(w http.ResponseWriter, _ *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		reply(w, contract.GrantList{Grants: f.grants})
+	})
+	mux.HandleFunc("GET /v1/sensor/coverage", func(w http.ResponseWriter, _ *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.sensorError != "" {
+			fail(w, http.StatusNotImplemented, f.sensorError, nil)
+			return
+		}
+		reply(w, f.coverage)
+	})
+	mux.HandleFunc("POST /v1/sensor/observations/query", func(w http.ResponseWriter, r *http.Request) {
+		var query contract.SensorQuery
+		if err := json.NewDecoder(r.Body).Decode(&query); err != nil || query.Since == nil {
+			fail(w, http.StatusBadRequest, contract.ErrInvalidRequest, nil)
+			return
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		page := contract.SensorObservationPage{Observations: []contract.SensorObservation{}}
+		for _, obs := range f.sensorRecords {
+			if !obs.Times.ObservedAt.Before(*query.Since) {
+				page.Observations = append(page.Observations, obs)
+			}
+		}
+		reply(w, page)
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+fakeToken {
-			t.Errorf("request without the reader token: %s %s", r.Method, r.URL.Path)
+		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		want := fakeToken
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/v1/admin/"):
+			want = fakeAdminToken
+		case strings.HasSuffix(r.URL.Path, "/revoke"):
+			want = fakeDefender
+		}
+		if token != want {
+			t.Errorf("%s %s was called with the wrong credential", r.Method, r.URL.Path)
 			fail(w, http.StatusUnauthorized, contract.ErrUnauthenticated, nil)
 			return
 		}
@@ -257,14 +360,26 @@ func (f *fakeAPI) handler(t *testing.T) http.Handler {
 
 func startFollower(t *testing.T, api *fakeAPI, reveal bool) *State {
 	t.Helper()
+	mode := RevealNone
+	if reveal {
+		mode = RevealFlagged
+	}
+	state, _ := startConsole(t, api, mode)
+	return state
+}
+
+// startConsole runs a follower in the given reveal mode and returns its
+// state and the base URL of the fake API.
+func startConsole(t *testing.T, api *fakeAPI, mode string) (*State, string) {
+	t.Helper()
 	srv := httptest.NewServer(api.handler(t))
 	state := NewState("demo-web", nil)
-	follower := &Follower{API: apiclient.New(srv.URL, fakeToken, nil), Target: "demo-web", State: state, RevealFlagged: reveal, Wait: time.Second, Logf: t.Logf}
+	follower := &Follower{API: apiclient.New(srv.URL, fakeToken, nil), Target: "demo-web", State: state, Reveal: mode, Wait: time.Second, Logf: t.Logf}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { follower.Run(ctx); close(done) }()
 	t.Cleanup(func() { cancel(); <-done; srv.Close() })
-	return state
+	return state, srv.URL
 }
 
 func eventually(t *testing.T, what string, state *State, cond func(Snapshot) bool) Snapshot {

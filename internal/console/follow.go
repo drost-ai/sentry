@@ -14,22 +14,50 @@ import (
 	"github.com/drost-ai/sentry/internal/contract"
 )
 
-// followedEvents are the journal event types the console reads.
+// followedEvents are the journal event types the console reads live.
 var followedEvents = strings.Join([]string{
 	contract.EventObservationRecorded, contract.EventIncidentRevised, contract.EventEscalationRaised,
 	contract.EventAssessmentRecorded, contract.EventActionTransitioned,
 }, ",")
 
+// historyEvents are replayed on start so that the response timeline and the
+// assessments, which the API cannot list, survive a restart of the console.
+var historyEvents = strings.Join([]string{
+	contract.EventEscalationRaised, contract.EventAssessmentRecorded, contract.EventActionTransitioned,
+}, ",")
+
+// Reveal modes: which requests the console reads the raw request line of.
+// Every such read goes through the audited route.
+const (
+	RevealNone     = "none"     // never
+	RevealFlagged  = "flagged"  // requests an active incident cites
+	RevealIncident = "incident" // also every request from a source with an active incident
+	RevealAll      = "all"      // every request read in detail
+)
+
 const (
 	defaultReadBudget = 200
+	defaultRawBudget  = 50
 	defaultWait       = 25 * time.Second
 	backfillPages     = 5
-	rawReadReason     = "operator console: request line of a flagged request"
+	// historyCalls bounds the replay: each call scans at most 5,000 journal
+	// events on the platform, so a larger journal is replayed only in part.
+	historyCalls  = 200
+	rawReadReason = "operator console: request line shown to the operator"
 )
+
+// ValidReveal reports whether mode is a reveal mode.
+func ValidReveal(mode string) bool {
+	switch mode {
+	case RevealNone, RevealFlagged, RevealIncident, RevealAll:
+		return true
+	}
+	return false
+}
 
 // Follower keeps a State current from the public API. It only reads: every
 // call is one a reader principal may make, and raw evidence is read through
-// the audited route only for requests an incident cites.
+// the audited route only as the reveal mode allows.
 type Follower struct {
 	API    *apiclient.Client
 	Target string
@@ -40,15 +68,17 @@ type Follower struct {
 	// ReadBudget bounds the observations read in detail per second. Requests
 	// beyond it are counted but not listed. Zero means the default.
 	ReadBudget int
-	// RevealFlagged reads the raw request line of flagged requests when the
-	// console's grant has evidence.raw_read.
-	RevealFlagged bool
+	// Reveal is the reveal mode; empty means RevealIncident. It takes effect
+	// only when the console's grant has evidence.raw_read.
+	Reveal string
 	// Wait is the long-poll duration. Zero means the default.
 	Wait time.Duration
 
 	rawReads     bool
 	budgetSecond int64
 	budgetUsed   int
+	rawSecond    int64
+	rawUsed      int
 	live         bool
 }
 
@@ -56,6 +86,13 @@ func (f *Follower) logf(format string, args ...any) {
 	if f.Logf != nil {
 		f.Logf(format, args...)
 	}
+}
+
+func (f *Follower) reveal() string {
+	if f.Reveal == "" {
+		return RevealIncident
+	}
+	return f.Reveal
 }
 
 // Run follows the journal until ctx ends, reconnecting with backoff.
@@ -106,12 +143,16 @@ func (f *Follower) session(ctx context.Context) error {
 			}
 		}
 	}
-	f.State.SetRawReads(f.rawReads && f.RevealFlagged)
+	f.rawReads = f.rawReads && f.reveal() != RevealNone
+	f.State.SetRawReads(f.rawReads)
 
-	// The head is found before the backfill, so nothing between the two is
-	// missed; what both return is ingested once.
-	cursor, err := f.seekHead(ctx, caps.Installation)
+	// History first, then the head, then the backfill: nothing between the
+	// head and the backfill is missed, and what both return is ingested once.
+	cursor, err := f.history(ctx, caps.Installation)
 	if err != nil {
+		return fmt.Errorf("replay history: %w", err)
+	}
+	if cursor, err = f.seekHead(ctx, cursor); err != nil {
 		return fmt.Errorf("seek journal head: %w", err)
 	}
 	if err := f.backfill(ctx); err != nil {
@@ -152,24 +193,57 @@ func (f *Follower) events(ctx context.Context, cursor string, limit int, wait ti
 	return page, err
 }
 
-// seekHead returns a cursor at the end of the journal. The API has no "start
-// from now": the console pages forward with a filter that matches almost
-// nothing, which costs one bounded scan per call. An empty cursor is below
-// the floor of a pruned journal; only then is a cursor built at the floor.
-func (f *Follower) seekHead(ctx context.Context, installation string) (string, error) {
-	cursor := ""
-	for {
-		page, err := f.events(ctx, cursor, 1, 0, contract.EventPlatformRestored)
-		if cursor == "" && apiclient.Code(err) == contract.ErrCursorExpired {
-			var apiErr *apiclient.Error
-			errors.As(err, &apiErr)
-			floor, perr := strconv.ParseUint(apiErr.Body.Details["floor_sequence"], 10, 64)
-			if perr != nil {
+// first reads from the beginning of the retained journal. An empty cursor is
+// below the floor of a pruned journal; only then is a cursor built at the
+// floor, the one position the API reports without issuing a cursor for it.
+func (f *Follower) first(ctx context.Context, installation string, limit int, types string) (contract.EventPage, error) {
+	page, err := f.events(ctx, "", limit, 0, types)
+	if apiclient.Code(err) != contract.ErrCursorExpired {
+		return page, err
+	}
+	var apiErr *apiclient.Error
+	errors.As(err, &apiErr)
+	floor, perr := strconv.ParseUint(apiErr.Body.Details["floor_sequence"], 10, 64)
+	if perr != nil {
+		return page, err
+	}
+	return f.events(ctx, contract.Cursor{Installation: installation, Sequence: floor}.Encode(), limit, 0, types)
+}
+
+// history replays escalations, assessments and action transitions from the
+// retained journal and returns the cursor it reached. It stops early on a
+// very large journal; the console then simply knows less of the past.
+func (f *Follower) history(ctx context.Context, installation string) (string, error) {
+	page, err := f.first(ctx, installation, contract.MaxEventBatch, historyEvents)
+	for calls := 1; ; calls++ {
+		if err != nil {
+			return "", err
+		}
+		for i := range page.Events {
+			if err := f.handle(ctx, &page.Events[i]); err != nil {
 				return "", err
 			}
-			cursor = contract.Cursor{Installation: installation, Sequence: floor}.Encode()
-			continue
 		}
+		if len(page.Events) == 0 && page.NextCursor == "" {
+			return "", nil
+		}
+		if calls >= historyCalls {
+			f.logf("console: journal is large; history replay stopped after %d reads", calls)
+			return page.NextCursor, nil
+		}
+		previous := page.NextCursor
+		if page, err = f.events(ctx, previous, contract.MaxEventBatch, 0, historyEvents); err == nil && len(page.Events) == 0 && page.NextCursor == previous {
+			return previous, nil
+		}
+	}
+}
+
+// seekHead returns a cursor at the end of the journal. The API has no "start
+// from now": the console pages forward with a filter that matches almost
+// nothing, which costs one bounded scan per call.
+func (f *Follower) seekHead(ctx context.Context, cursor string) (string, error) {
+	for {
+		page, err := f.events(ctx, cursor, 1, 0, contract.EventPlatformRestored)
 		if err != nil {
 			return "", err
 		}
@@ -193,7 +267,7 @@ func (f *Follower) backfill(ctx context.Context) error {
 		}
 	}
 	var actions contract.ActionList
-	if err := f.API.Do(ctx, "GET", "/v1/actions?limit=50&target="+url.QueryEscape(f.Target), nil, &actions); err != nil {
+	if err := f.API.Do(ctx, "GET", "/v1/actions?limit=200&target="+url.QueryEscape(f.Target), nil, &actions); err != nil {
 		return err
 	}
 	for _, a := range actions.Actions {
@@ -207,7 +281,11 @@ func (f *Follower) backfill(ctx context.Context) error {
 			return err
 		}
 		for _, obs := range out.Observations {
-			f.State.Observe(obs)
+			if f.State.Observe(obs) {
+				if err := f.revealRequest(ctx, obs); err != nil {
+					return err
+				}
+			}
 		}
 		if out.Next == "" {
 			break
@@ -242,7 +320,9 @@ func (f *Follower) handle(ctx context.Context, ev *contract.Event) error {
 		if obs.Durability.LocalDurable == nil {
 			obs.Durability.LocalDurable = &data.LocalDurableAt
 		}
-		f.State.Observe(obs)
+		if f.State.Observe(obs) {
+			return f.revealRequest(ctx, obs)
+		}
 	case contract.EventIncidentRevised:
 		return f.incident(ctx, ev.Subject.ID)
 	case contract.EventEscalationRaised:
@@ -250,7 +330,7 @@ func (f *Follower) handle(ctx context.Context, ev *contract.Event) error {
 		if err := json.Unmarshal(ev.Data, &data); err != nil {
 			return nil
 		}
-		f.State.AddStep(ev.EventID, Step{At: data.EscalatedAt, Actor: ActorPlatform, Label: "Platform", Text: escalationText(data)})
+		f.State.AddStep(ev.EventID, Step{At: data.EscalatedAt, Actor: ActorPlatform, Label: "Platform", Text: escalationText(data), IncidentID: data.IncidentID})
 	case contract.EventAssessmentRecorded:
 		var a contract.Assessment
 		if err := f.API.Do(ctx, "GET", "/v1/assessments/"+ev.Subject.ID, nil, &a); err != nil {
@@ -259,11 +339,12 @@ func (f *Follower) handle(ctx context.Context, ev *contract.Event) error {
 			}
 			return err
 		}
+		f.State.Assessment(a)
 		label := a.AgentName
 		if label == "" {
 			label = "agent"
 		}
-		f.State.AddStep(ev.EventID, Step{At: a.RecordedAt, Actor: ActorAgent, Label: label,
+		f.State.AddStep(ev.EventID, Step{At: a.RecordedAt, Actor: ActorAgent, Label: label, IncidentID: a.IncidentID,
 			Text: fmt.Sprintf("Recorded an assessment (%s, %s confidence) citing %d evidence records.", a.Verdict, a.Confidence, len(a.Citations))})
 	case contract.EventActionTransitioned:
 		var data contract.ActionEventData
@@ -291,20 +372,76 @@ func gone(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.Status >= 400 && apiErr.Status < 500 && apiErr.Status != 401 && apiErr.Status != 429
 }
 
+func spend(second *int64, used *int, budget int) bool {
+	if now := time.Now().Unix(); now != *second {
+		*second, *used = now, 0
+	}
+	if *used >= budget {
+		return false
+	}
+	*used++
+	return true
+}
+
 // spend takes one detailed read from this second's budget.
 func (f *Follower) spend() bool {
 	budget := f.ReadBudget
 	if budget <= 0 {
 		budget = defaultReadBudget
 	}
-	if now := time.Now().Unix(); now != f.budgetSecond {
-		f.budgetSecond, f.budgetUsed = now, 0
+	return spend(&f.budgetSecond, &f.budgetUsed, budget)
+}
+
+// revealRequest reads the request line of a newly listed request when the
+// reveal mode asks for it: always in RevealAll, and in RevealIncident when
+// its source has an active incident.
+func (f *Follower) revealRequest(ctx context.Context, obs contract.Observation) error {
+	if !f.rawReads || obs.Source == nil {
+		return nil
 	}
-	if f.budgetUsed >= budget {
-		return false
+	switch f.reveal() {
+	case RevealAll:
+	case RevealIncident:
+		if !f.State.ActiveSource(sourceAddress(obs.Source)) {
+			return nil
+		}
+	default:
+		return nil
 	}
-	f.budgetUsed++
-	return true
+	return f.readRaw(ctx, obs.EvidenceID)
+}
+
+// readRaw reads one request line through the audited route, within the raw
+// read budget. A request already read is not read again.
+func (f *Follower) readRaw(ctx context.Context, evidenceID string) error {
+	if _, known := f.State.RawPathOf(evidenceID); known {
+		return nil
+	}
+	if !spend(&f.rawSecond, &f.rawUsed, defaultRawBudget) {
+		return nil
+	}
+	requestURI, err := ReadRequestLine(ctx, f.API, evidenceID, rawReadReason)
+	if err != nil {
+		if gone(err) {
+			return nil
+		}
+		return err
+	}
+	f.State.RawPath(evidenceID, requestURI)
+	return nil
+}
+
+// ReadRequestLine reads a request's target through the audited raw evidence
+// route. The platform records the read under the caller's principal.
+func ReadRequestLine(ctx context.Context, api *apiclient.Client, evidenceID, reason string) (string, error) {
+	var raw contract.RawEvidence
+	if err := api.Do(ctx, "POST", "/v1/evidence/"+evidenceID+"/access", contract.RawAccessRequest{Reason: reason}, &raw); err != nil {
+		return "", err
+	}
+	if raw.Record.HTTP == nil {
+		return "", nil
+	}
+	return raw.Record.HTTP.Request.RequestURI, nil
 }
 
 func (f *Follower) incident(ctx context.Context, id string) error {
@@ -316,30 +453,20 @@ func (f *Follower) incident(ctx context.Context, id string) error {
 		return err
 	}
 	fresh := f.State.Incident(rev)
-	if !f.rawReads || !f.RevealFlagged {
-		return nil
-	}
 	// Every raw read is audited. Only an incident that is still active is
 	// shown, so only its requests are worth reading; a restart must not
 	// re-read the evidence of every incident the target ever had.
-	last := rev.Timing.LastObservedAt
-	if last.IsZero() {
-		last = rev.Timing.RevisedAt
-	}
-	if time.Since(last) > activeIncident {
+	if !f.rawReads || time.Since(lastActivity(rev)) > activeIncident {
 		return nil
 	}
+	if f.reveal() == RevealIncident || f.reveal() == RevealAll {
+		// Requests of this source that were listed before the incident
+		// existed are part of the same story.
+		fresh = append(fresh, f.State.unreadFrom(sourceOfKey(rev.SourceKey))...)
+	}
 	for _, evidenceID := range fresh {
-		var raw contract.RawEvidence
-		err := f.API.Do(ctx, "POST", "/v1/evidence/"+evidenceID+"/access", contract.RawAccessRequest{Reason: rawReadReason}, &raw)
-		if err != nil {
-			if gone(err) {
-				continue
-			}
+		if err := f.readRaw(ctx, evidenceID); err != nil {
 			return err
-		}
-		if raw.Record.HTTP != nil {
-			f.State.RawPath(evidenceID, raw.Record.HTTP.Request.RequestURI)
 		}
 	}
 	return nil
@@ -363,7 +490,10 @@ func escalationText(d contract.EscalationEventData) string {
 func transitionStep(a contract.Action, d contract.ActionEventData, at time.Time) (Step, bool) {
 	title, _ := describe(a, a.Target)
 	agent := AgentLabel(a)
-	step := Step{At: at}
+	step := Step{At: at, ActionID: a.ActionID}
+	if a.Request != nil {
+		step.IncidentID = a.Request.Citations.IncidentID
+	}
 	switch d.To {
 	case contract.StateRequested:
 		step.Actor, step.Label = ActorAgent, agent
