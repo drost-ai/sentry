@@ -46,7 +46,8 @@ sentry-console serve -target demo-web -token-file /etc/drost-sentry/console.toke
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `-target` | required | Target to show |
-| `-token-file` | required | Owner-only file holding the reader's token |
+| `-token-file` | one of the two | Owner-only file holding the reader's token |
+| `-token-credential` | one of the two | Name of a systemd credential holding the token |
 | `-api` | `http://127.0.0.1:18080` | Platform API base URL |
 | `-listen` | `127.0.0.1:18090` | Address the console serves on |
 | `-allowed-hosts` | none | Host names, besides loopback, the console answers to |
@@ -75,8 +76,11 @@ by attackers; the page places every value as text and never as markup.
 
 ## Running as a service
 
-An example systemd unit. systemd reads the token as root and hands the service
-a private copy, so the console itself runs as an unprivileged dynamic user:
+An example systemd unit. systemd reads the token file as root and hands the
+service a private copy as a credential, so the console itself runs as an
+unprivileged dynamic user that cannot read the file. `-token-credential`
+names that copy; `-token-file` would refuse it, because systemd makes a
+credential group-readable inside a directory only the service can open.
 
 ```ini
 [Unit]
@@ -85,7 +89,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/opt/drost-sentry/bin/sentry-console serve -target demo-web -token-file %d/console.token
+ExecStart=/opt/drost-sentry/bin/sentry-console serve -target demo-web -token-credential console.token
 LoadCredential=console.token:/etc/drost-sentry/console.token
 DynamicUser=yes
 Restart=on-failure

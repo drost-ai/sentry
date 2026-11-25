@@ -25,7 +25,7 @@ import (
 
 func main() {
 	cli.Main("sentry-console", []cli.Command{
-		{Name: "serve", Summary: "serve the console (-target name -token-file path [-api url] [-listen addr])", Run: serve},
+		{Name: "serve", Summary: "serve the console (-target name, -token-file path or -token-credential name, [-api url] [-listen addr])", Run: serve},
 	})
 }
 
@@ -33,6 +33,7 @@ func serve(args []string, _, stderr io.Writer) error {
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
 	api := flags.String("api", "http://127.0.0.1:18080", "platform API base URL")
 	tokenFile := flags.String("token-file", "", "owner-only file holding a reader principal's token")
+	tokenCredential := flags.String("token-credential", "", "name of a systemd credential holding the token (LoadCredential= in the unit), instead of -token-file")
 	target := flags.String("target", "", "target to show")
 	listen := flags.String("listen", "127.0.0.1:18090", "address to serve the console on")
 	allowRemote := flags.Bool("allow-non-loopback", false, "serve on a non-loopback address although the console has no login")
@@ -42,13 +43,19 @@ func serve(args []string, _, stderr io.Writer) error {
 	if err := flags.Parse(args); err != nil {
 		return fmt.Errorf("%w: %v", cli.ErrUsage, err)
 	}
-	if *target == "" || *tokenFile == "" {
-		return fmt.Errorf("%w: -target and -token-file are required", cli.ErrUsage)
+	if *target == "" || (*tokenFile == "") == (*tokenCredential == "") {
+		return fmt.Errorf("%w: -target and exactly one of -token-file and -token-credential are required", cli.ErrUsage)
 	}
 	if !console.LoopbackAddress(*listen) && !*allowRemote {
 		return fmt.Errorf("%w: %s is not a loopback address; the console has no login, so serving it elsewhere needs -allow-non-loopback", cli.ErrUsage, *listen)
 	}
-	token, err := apiclient.ReadTokenFile(*tokenFile)
+	var token string
+	var err error
+	if *tokenCredential != "" {
+		token, err = console.ReadCredential(*tokenCredential)
+	} else {
+		token, err = apiclient.ReadTokenFile(*tokenFile)
+	}
 	if err != nil {
 		return err
 	}
