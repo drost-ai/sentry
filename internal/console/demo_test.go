@@ -32,7 +32,8 @@ func startStack(t *testing.T) *testenv.Env {
 		ProtectedRoutes:  []contract.RouteDef{{ID: "health", Op: "exact", Path: "/healthz"}},
 		SafeValueHeaders: []string{"content-type"},
 		Limits:           contract.TargetLimits{MaxActiveControls: 8, MaxActionsPerHour: 60, MaxTotalImpactFraction: 0.5, MinBaselineSamples: 3, MaxBaselineAgeSeconds: 3600, BaselineWindowSeconds: 3600, MaxBaselineSamples: 5000},
-		Samples:          []contract.CanarySample{}, CaptureFailure: contract.CaptureAvailabilityPreferred,
+		// The platform's verification probes go through the gateway.
+		Samples: []contract.CanarySample{}, ProbeBaseURL: env.GatewayURL(), CaptureFailure: contract.CaptureAvailabilityPreferred,
 	}, nil); err != nil {
 		t.Fatalf("configure target: %v", err)
 	}

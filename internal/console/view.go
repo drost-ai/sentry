@@ -26,6 +26,11 @@ const (
 	maxFlagged     = 4096
 	maxStepKeys    = 4096
 	activeIncident = 30 * time.Minute
+	// The live view shows what is happening: the response of the last hour
+	// and controls that are in force or ended a short while ago. Everything
+	// older is on the incident and control pages.
+	recentSteps    = time.Hour
+	recentControl  = 15 * time.Minute
 	forgetIncident = 24 * time.Hour
 )
 
@@ -767,7 +772,13 @@ func (s *State) Snapshot() Snapshot {
 
 	out := Snapshot{Target: s.target, GeneratedAt: now, Link: s.link,
 		Buckets: make([]Bucket, 0, windowSeconds), Requests: append([]Request{}, s.requests...),
-		Detections: []Detection{}, Timeline: append([]Step{}, s.timeline[:min(len(s.timeline), maxTimeline)]...), Controls: []Control{}}
+		Detections: []Detection{}, Timeline: []Step{}, Controls: []Control{}}
+	for _, step := range s.timeline {
+		if len(out.Timeline) == maxTimeline || now.Sub(step.At) > recentSteps {
+			break
+		}
+		out.Timeline = append(out.Timeline, step)
+	}
 	for sec := nowSec - windowSeconds + 1; sec <= nowSec; sec++ {
 		if b := s.buckets[sec]; b != nil {
 			out.Buckets = append(out.Buckets, *b)
@@ -803,7 +814,11 @@ func (s *State) Snapshot() Snapshot {
 		if live {
 			out.KPI.LiveControls++
 		}
-		if len(out.Controls) == maxControls {
+		ended := a.CreatedAt
+		if a.EndedAt != nil {
+			ended = *a.EndedAt
+		}
+		if len(out.Controls) == maxControls || !live && now.Sub(ended) > recentControl {
 			continue
 		}
 		title, scope := describe(a, s.target)
