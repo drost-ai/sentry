@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
@@ -58,7 +59,8 @@ func clientFrom(local string) *http.Client {
 // SENTRY_CONSOLE_DEMO set to a listen address it serves the console there on
 // top of a real in-process stack, sends steady traffic from several sources
 // and a probe-then-injection attack every 40 seconds, and stops after
-// SENTRY_CONSOLE_DEMO_SECONDS (default 120). No agent runs: the attack is
+// SENTRY_CONSOLE_DEMO_SECONDS (default 120). With SENTRY_CONSOLE_DEMO_AGENT
+// set to a directory, an agent can join it. No agent runs here: the attack is
 // detected and escalated but not contained.
 func TestDemoStack(t *testing.T) {
 	listen := os.Getenv("SENTRY_CONSOLE_DEMO")
@@ -70,6 +72,24 @@ func TestDemoStack(t *testing.T) {
 		seconds = 120
 	}
 	env := startStack(t)
+	// With SENTRY_CONSOLE_DEMO_AGENT set to a directory, a real agent can
+	// join: the defender principal is granted simulated blocks by source, and
+	// the platform's address and that principal's token are written there.
+	if dir := os.Getenv("SENTRY_CONSOLE_DEMO_AGENT"); dir != "" {
+		if err := env.AdminClient().Do(context.Background(), "POST", "/v1/admin/grants", contract.GrantSpec{
+			Principal: env.Principals["defender"].PrincipalID, Targets: []string{"demo-web"}, Modes: []string{"simulate"},
+			Capabilities: []string{contract.CapRawRead, contract.CapAssessmentSubmit, contract.CapActionPreview, contract.CapRequestDeny, contract.CapSourcePredicate},
+			Constraints: contract.GrantConstraints{MaxDurationSeconds: 900, MaxConcurrentActions: 3, MaxActionsPerHour: 30, MaxImpactFraction: 0.3,
+				OnInsufficientBaseline: "deny", MinEvidenceDurability: contract.DurabilityLocalDurable, MaxEvidenceAgeSeconds: 1800, MaxPredicateConditions: 6},
+		}, nil); err != nil {
+			t.Fatalf("grant the agent: %v", err)
+		}
+		for name, value := range map[string]string{"platform-url": env.PlatformURL(), "defender-token": env.Tokens["defender"]} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(value+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(seconds)*time.Second)
 	defer cancel()
 

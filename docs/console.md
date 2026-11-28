@@ -170,3 +170,8 @@ traffic and a repeating probe and injection attempt:
 SENTRY_CONSOLE_DEMO=127.0.0.1:18090 SENTRY_CONSOLE_DEMO_SECONDS=600 \
   go test -count=1 -timeout 0 -run TestDemoStack ./internal/console/
 ```
+
+No agent runs in it. To let a real one join, set `SENTRY_CONSOLE_DEMO_AGENT`
+to a directory: the stack grants its `defender` principal simulated blocks by
+source and writes `platform-url` and `defender-token` there for the agent to
+use.
