@@ -47,7 +47,8 @@
             "sensor.coverage_changed",
             "sensor.custody_changed",
             "sensor.custody_batch.v1",
-            "sensor.group.retired.v1"
+            "sensor.group.retired.v1",
+            "investigation.recorded"
           ],
           "type": "string"
         }
@@ -80,7 +81,8 @@
             "grant",
             "coverage",
             "platform",
-            "evidence_group"
+            "evidence_group",
+            "investigation"
           ],
           "type": "string"
         },

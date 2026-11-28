@@ -75,6 +75,8 @@ type Follower struct {
 	Wait time.Duration
 
 	rawReads     bool
+	liveTypes    string // the event types this session follows
+	pastTypes    string // and replays on start
 	budgetSecond int64
 	budgetUsed   int
 	rawSecond    int64
@@ -145,6 +147,14 @@ func (f *Follower) session(ctx context.Context) error {
 	}
 	f.rawReads = f.rawReads && f.reveal() != RevealNone
 	f.State.SetRawReads(f.rawReads)
+	// The investigation event is opt-in, and a platform older than
+	// investigation records refuses a read that names it.
+	f.liveTypes, f.pastTypes = followedEvents, historyEvents
+	f.State.SetInvestigationRecords(keepsInvestigationRecords(caps))
+	if f.State.InvestigationRecords() {
+		f.liveTypes += "," + contract.EventInvestigationRecorded
+		f.pastTypes += "," + contract.EventInvestigationRecorded
+	}
 
 	// History first, then the head, then the backfill: nothing between the
 	// head and the backfill is missed, and what both return is ingested once.
@@ -166,7 +176,7 @@ func (f *Follower) session(ctx context.Context) error {
 		wait = defaultWait
 	}
 	for {
-		page, err := f.events(ctx, cursor, contract.MaxEventBatch, wait, followedEvents)
+		page, err := f.events(ctx, cursor, contract.MaxEventBatch, wait, f.liveTypes)
 		if err != nil {
 			return err
 		}
@@ -214,7 +224,7 @@ func (f *Follower) first(ctx context.Context, installation string, limit int, ty
 // retained journal and returns the cursor it reached. It stops early on a
 // very large journal; the console then simply knows less of the past.
 func (f *Follower) history(ctx context.Context, installation string) (string, error) {
-	page, err := f.first(ctx, installation, contract.MaxEventBatch, historyEvents)
+	page, err := f.first(ctx, installation, contract.MaxEventBatch, f.pastTypes)
 	for calls := 1; ; calls++ {
 		if err != nil {
 			return "", err
@@ -232,7 +242,7 @@ func (f *Follower) history(ctx context.Context, installation string) (string, er
 			return page.NextCursor, nil
 		}
 		previous := page.NextCursor
-		if page, err = f.events(ctx, previous, contract.MaxEventBatch, 0, historyEvents); err == nil && len(page.Events) == 0 && page.NextCursor == previous {
+		if page, err = f.events(ctx, previous, contract.MaxEventBatch, 0, f.pastTypes); err == nil && len(page.Events) == 0 && page.NextCursor == previous {
 			return previous, nil
 		}
 	}
@@ -346,6 +356,21 @@ func (f *Follower) handle(ctx context.Context, ev *contract.Event) error {
 		}
 		f.State.AddStep(ev.EventID, Step{At: a.RecordedAt, Actor: ActorAgent, Label: label, IncidentID: a.IncidentID,
 			Text: fmt.Sprintf("Recorded an assessment (%s, %s confidence) citing %d evidence records.", a.Verdict, a.Confidence, len(a.Citations))})
+	case contract.EventInvestigationRecorded:
+		var v contract.Investigation
+		if err := f.API.Do(ctx, "GET", "/v1/investigations/"+ev.Subject.ID, nil, &v); err != nil {
+			if gone(err) {
+				return nil
+			}
+			return err
+		}
+		label := v.AgentName
+		if label == "" {
+			label = "agent"
+		}
+		ended := map[string]string{contract.InvestigationAssessed: "ended in an assessment", contract.InvestigationNoAssessment: "ended without an assessment", contract.InvestigationFailed: "failed"}[v.Outcome]
+		f.State.AddStep(ev.EventID, Step{At: v.RecordedAt, Actor: ActorAgent, Label: label, IncidentID: v.IncidentID,
+			Text: fmt.Sprintf("Recorded its investigation: %d model calls, %d tool calls, %s.", v.ModelCalls, v.ToolCalls, ended)})
 	case contract.EventActionTransitioned:
 		var data contract.ActionEventData
 		if err := json.Unmarshal(ev.Data, &data); err != nil {

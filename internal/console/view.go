@@ -229,6 +229,8 @@ type State struct {
 	target string
 	now    func() time.Time
 	link   Link
+	// investigationRecords: the platform keeps agents' investigation records.
+	investigationRecords bool
 
 	buckets   map[int64]*Bucket
 	minutes   map[int64]*minuteStat

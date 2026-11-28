@@ -1,0 +1,144 @@
+{
+  "$defs": {
+    "InvestigationRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "agent_name": {
+          "pattern": "^[A-Za-z0-9._ -]{1,64}$",
+          "type": "string"
+        },
+        "agent_version": {
+          "pattern": "^[A-Za-z0-9._+-]{1,32}$",
+          "type": "string"
+        },
+        "assessment_id": {
+          "pattern": "^as_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "finished_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "idempotency_key": {
+          "pattern": "^[A-Za-z0-9._:-]{8,128}$",
+          "type": "string"
+        },
+        "incident_id": {
+          "pattern": "^in_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "incident_revision": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "model": {
+          "maxLength": 128,
+          "type": "string"
+        },
+        "model_calls": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "note": {
+          "maxLength": 512,
+          "type": "string"
+        },
+        "outcome": {
+          "enum": [
+            "assessed",
+            "no_assessment",
+            "failed"
+          ],
+          "type": "string"
+        },
+        "started_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/InvestigationStep"
+          },
+          "maxItems": 512,
+          "minItems": 1,
+          "type": "array"
+        },
+        "steps_omitted": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "target": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        },
+        "tool_calls": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "agent_name",
+        "agent_version",
+        "finished_at",
+        "idempotency_key",
+        "incident_id",
+        "incident_revision",
+        "model_calls",
+        "outcome",
+        "started_at",
+        "steps",
+        "target",
+        "tool_calls"
+      ],
+      "type": "object"
+    },
+    "InvestigationStep": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "cut_characters": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "error": {
+          "type": "boolean"
+        },
+        "kind": {
+          "enum": [
+            "note",
+            "reasoning",
+            "message",
+            "tool_call",
+            "tool_result",
+            "assessment",
+            "action"
+          ],
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "ref": {
+          "maxLength": 128,
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 8192,
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "kind"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:drost:sentry:schema:investigation-request.v1",
+  "$ref": "#/$defs/InvestigationRequest",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

@@ -38,6 +38,7 @@ const (
 	PolicyIDPattern      = `^po_[a-z2-7]{26}$`
 	PreviewIDPattern     = `^ip_[a-z2-7]{26}$`
 	AssessmentIDPattern  = `^as_[a-z2-7]{26}$`
+	InvestigationPattern = `^iv_[a-z2-7]{26}$`
 	IncidentIDPattern    = `^in_[a-z2-7]{26}$`
 	ProbeIDPattern       = `^pb_[a-z2-7]{26}$`
 	BlobIDPattern        = `^bl_[a-z2-7]{26}$`
@@ -71,6 +72,7 @@ var (
 		"po": regexp.MustCompile(PolicyIDPattern),
 		"ip": regexp.MustCompile(PreviewIDPattern),
 		"as": regexp.MustCompile(AssessmentIDPattern),
+		"iv": regexp.MustCompile(InvestigationPattern),
 		"in": regexp.MustCompile(IncidentIDPattern),
 		"pb": regexp.MustCompile(ProbeIDPattern),
 		"bl": regexp.MustCompile(BlobIDPattern),

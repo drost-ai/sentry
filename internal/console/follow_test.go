@@ -42,6 +42,14 @@ type fakeAPI struct {
 	capsFailures int
 	rawGrant     bool
 
+	// investigationRecords: the platform keeps agents' investigation
+	// records. Without it the routes do not exist and an event read that
+	// names the event is refused, as on a platform older than the feature.
+	investigationRecords bool
+	investigations       map[string]contract.Investigation
+	traceReads           []string // reasons of the audited reads
+	strayRequests        []string // requests an older platform would not know
+
 	ledgers       map[string][]contract.ActionEvent
 	principals    []contract.Principal
 	grants        []contract.Grant
@@ -54,7 +62,8 @@ type fakeAPI struct {
 func newFakeAPI() *fakeAPI {
 	return &fakeAPI{wake: make(chan struct{}), observations: map[string]contract.Observation{}, incidents: map[string]contract.IncidentRevision{},
 		actions: map[string]contract.Action{}, assessments: map[string]contract.Assessment{}, rawPaths: map[string]string{}, rawGrant: true,
-		ledgers: map[string][]contract.ActionEvent{}}
+		investigations: map[string]contract.Investigation{},
+		ledgers:        map[string][]contract.ActionEvent{}}
 }
 
 func (f *fakeAPI) emit(eventType, kind, id string, data any) {
@@ -123,7 +132,11 @@ func (f *fakeAPI) handler(t *testing.T) http.Handler {
 		if f.rawGrant {
 			grant.Capabilities = []string{contract.CapRawRead}
 		}
-		reply(w, contract.Capabilities{Installation: fakeInstallation, Caller: &contract.Whoami{Grants: []contract.Grant{grant}}})
+		caps := contract.Capabilities{Installation: fakeInstallation, Caller: &contract.Whoami{Grants: []contract.Grant{grant}}}
+		if f.investigationRecords {
+			caps.Capabilities = []contract.CapabilityEntry{{ID: "agents.investigation_records", Area: "agents", Status: contract.StatusImplemented}}
+		}
+		reply(w, caps)
 	})
 	mux.HandleFunc("GET /v1/events", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
@@ -143,6 +156,12 @@ func (f *fakeAPI) handler(t *testing.T) http.Handler {
 			types[name] = true
 		}
 		f.mu.Lock()
+		if types[contract.EventInvestigationRecorded] && !f.investigationRecords {
+			f.strayRequests = append(f.strayRequests, "events naming "+contract.EventInvestigationRecorded)
+			f.mu.Unlock()
+			fail(w, http.StatusBadRequest, contract.ErrInvalidRequest, nil)
+			return
+		}
 		if cursor.Sequence < f.floor {
 			floor := f.floor
 			f.mu.Unlock()
@@ -175,6 +194,68 @@ func (f *fakeAPI) handler(t *testing.T) http.Handler {
 			list.Incidents = append(list.Incidents, contract.IncidentSummary{IncidentID: id, Target: "demo-web", CurrentRevision: rev.Revision})
 		}
 		reply(w, list)
+	})
+	// known reports whether the platform has investigation records, and
+	// notes the request when it does not.
+	known := func(w http.ResponseWriter, r *http.Request) bool {
+		if !f.investigationRecords {
+			f.strayRequests = append(f.strayRequests, r.Method+" "+r.URL.Path)
+			fail(w, http.StatusNotFound, contract.ErrNotFound, nil)
+		}
+		return f.investigationRecords
+	}
+	mux.HandleFunc("GET /v1/incidents/{id}/investigations", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if !known(w, r) {
+			return
+		}
+		list := contract.InvestigationList{Investigations: []contract.Investigation{}}
+		for _, v := range f.investigations {
+			if v.IncidentID == r.PathValue("id") {
+				v.Steps = nil
+				list.Investigations = append(list.Investigations, v)
+			}
+		}
+		sort.Slice(list.Investigations, func(i, j int) bool {
+			return list.Investigations[i].RecordedAt.Before(list.Investigations[j].RecordedAt)
+		})
+		reply(w, list)
+	})
+	mux.HandleFunc("GET /v1/investigations/{id}", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if !known(w, r) {
+			return
+		}
+		v, ok := f.investigations[r.PathValue("id")]
+		if !ok {
+			fail(w, http.StatusNotFound, contract.ErrNotFound, nil)
+			return
+		}
+		v.Steps = nil
+		reply(w, v)
+	})
+	mux.HandleFunc("POST /v1/investigations/{id}/access", func(w http.ResponseWriter, r *http.Request) {
+		var req contract.InvestigationAccessRequest
+		json.NewDecoder(r.Body).Decode(&req)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if !known(w, r) {
+			return
+		}
+		v, ok := f.investigations[r.PathValue("id")]
+		if !ok {
+			fail(w, http.StatusNotFound, contract.ErrNotFound, nil)
+			return
+		}
+		if !f.rawGrant {
+			fail(w, http.StatusForbidden, contract.ErrRawReadNotGranted, nil)
+			return
+		}
+		f.traceReads = append(f.traceReads, req.Reason)
+		v.AccessAudit = "audit_" + strconv.Itoa(len(f.traceReads))
+		reply(w, v)
 	})
 	mux.HandleFunc("GET /v1/incidents/{id}", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()

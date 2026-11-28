@@ -27,6 +27,10 @@ Generated from `internal/contract`; do not edit by hand. Semantics are described
 | GET | `/v1/incidents/{incident_id}/lifecycle` | reader, defender, custodian | 200 | Whether an incident is closed and what protects its cited evidence now |
 | POST | `/v1/assessments` | defender | 201 | Submit an attributed assessment citing platform evidence |
 | GET | `/v1/assessments/{assessment_id}` | reader, defender | 200 | One recorded assessment |
+| POST | `/v1/investigations` | defender | 201 | Record how an agent investigated an incident revision (requires assessment.submit); the record is the agent's own account and authorises nothing |
+| GET | `/v1/incidents/{incident_id}/investigations` | reader, defender | 200 | Investigation records of an incident, oldest first, without their steps |
+| GET | `/v1/investigations/{investigation_id}` | reader, defender | 200 | One investigation record without its steps |
+| POST | `/v1/investigations/{investigation_id}/access` | reader, defender | 200 | Audited read of an investigation record with its steps, which quote evidence (requires evidence.raw_read) |
 | GET | `/v1/grants` | reader, defender | 200 | The caller's own grants |
 | POST | `/v1/work/claims` | reader, defender | 501 (unavailable) | Leased work claims (unavailable in this build) |
 | POST | `/v1/retention/plans` | custodian | 200 | Dry-run plan of a target's retention policy: impact, scope and bucket checks (nothing is deleted) |
@@ -197,6 +201,7 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `deployment.compose_dev` | deployment | implemented | Linux Compose development packaging (scratch runtime image, per-service secret mounts, loopback-published ports); executed with Docker 20.10.14 / compose v2.5.0 on the development host; not a release or production qualification. |
 | `deployment.kubernetes` | deployment | unavailable | No Kubernetes or cloud deployment in E01. |
 | `agents.ai_reasoning` | agents | unavailable | Sentry contains no model, prompt or reasoning code; agents are external principals. |
+| `agents.investigation_records` | agents | implemented | An agent records how it investigated an incident (needs assessment.submit). The steps are sealed at rest; reading them requires evidence.raw_read and is audited. The platform verifies nothing in them. |
 | `capture.tls_direct_edge` | capture | implemented | Direct TLS edge: operator-supplied certificate reloaded on change (a broken replacement is refused), client certificates none/request/require with a CA file (fingerprint recorded), TLS 1.2+ (or 1.3 only), verified upstream TLS and mTLS (verification cannot be disabled). No ACME or certificate management. |
 | `capture.proxy_protocol_v2` | capture | implemented | Restricted PROXY protocol v2 listener: only allow-listed senders, bounded header size and time, actual peer kept, asserted source resolves the client; LOCAL/UNSPEC/UNIX are unresolved. Exercised with a local sender fixture (simulation); no provider NLB is qualified. |
 | `capture.tls_channel_binding` | capture | implemented | Optional TLS 1.3 channel commitments on resolved PROXY v2 HTTP evidence. Returned only to an audited raw reader that requests the field. |
@@ -248,6 +253,7 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 - `drost.sentry.incident-revision.v1`
 - `drost.sentry.request-features.v1`
 - `drost.sentry.assessment.v1`
+- `drost.sentry.investigation.v1`
 - `drost.sentry.target-config.v1`
 - `drost.sentry.action-request.v1`
 - `drost.sentry.action.v1`

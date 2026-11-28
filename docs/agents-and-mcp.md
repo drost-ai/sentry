@@ -85,6 +85,9 @@ and grants allow:
 | `sentry_read_raw_evidence` | `POST /v1/evidence/{id}/access`, then one body part, at most `max_raw_bytes` (default 256 KiB) base64 encoded | grant has `evidence.raw_read` |
 | `sentry_read_raw_sensor_evidence` | `POST /v1/sensor/evidence/{id}/access`: the sealed sensor record with its source bytes (argv, log content, audit original), refused above `max_raw_bytes` | grant has `evidence.raw_read` |
 | `sentry_submit_assessment` | `POST /v1/assessments` | defender with `assessment.submit` |
+| `sentry_submit_investigation` | `POST /v1/investigations`: the agent's record of how it investigated an incident (steps, outcome, counts) | defender with `assessment.submit` |
+| `sentry_list_investigations`, `sentry_get_investigation` | `GET /v1/incidents/{id}/investigations`, `GET /v1/investigations/{id}`: investigation records without their steps | always |
+| `sentry_read_investigation` | `POST /v1/investigations/{id}/access`: one record with its steps, audited | grant has `evidence.raw_read` |
 | `sentry_preview_action` | `POST /v1/actions/preview` | defender with `action.preview` |
 | `sentry_create_action`, `sentry_verify_action`, `sentry_release_action` | `POST /v1/actions`, `/verify`, `/revoke` | defender with an action capability |
 

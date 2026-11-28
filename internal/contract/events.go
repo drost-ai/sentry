@@ -44,6 +44,10 @@ const (
 	EventSensorGroupRetired  = "sensor.group.retired.v1"
 	FormatSensorCustodyBatch = "drost.sentry.sensor-custody-batch.v1"
 	MaxSensorCustodyChanges  = 16
+	// EventInvestigationRecorded records that an agent stored the record of
+	// an investigation. It is opt-in like the sensor events: only an event
+	// read that names it in its types filter returns it.
+	EventInvestigationRecorded = "investigation.recorded"
 )
 
 // LegacyEventTypes are the E01-E04 types an unfiltered event read returns.
@@ -59,11 +63,12 @@ var EventTypes = []string{
 	EventAssessmentRecorded, EventActionTransitioned, EventPolicySetChanged, EventGrantChanged,
 	EventCoverageChanged, EventCustodyChanged, EventReassessmentRequested, EventPlatformRestored,
 	EventSensorRecorded, EventSensorCoverage, EventSensorCustody, EventSensorCustodyBatch, EventSensorGroupRetired,
+	EventInvestigationRecorded,
 }
 
 // Subject identifies what an event is about.
 type Subject struct {
-	Kind     string `json:"kind" schema:"enum=observation|incident|assessment|action|policy_set|grant|coverage|platform|evidence_group"`
+	Kind     string `json:"kind" schema:"enum=observation|incident|assessment|action|policy_set|grant|coverage|platform|evidence_group|investigation"`
 	ID       string `json:"id" schema:"maxLength=64"`
 	Revision int    `json:"revision,omitempty" schema:"min=0"`
 }
@@ -75,7 +80,7 @@ type Event struct {
 	Format     string          `json:"format" schema:"enum=drost.sentry.event.v1"`
 	EventID    string          `json:"event_id" schema:"pattern=^je_[0-9a-f]{16}$"`
 	Sequence   uint64          `json:"sequence" schema:"min=1"`
-	Type       string          `json:"type" schema:"enum=observation.recorded|capture.gap|incident.revised|escalation.raised|assessment.recorded|action.transitioned|policy_set.changed|grant.changed|coverage.changed|custody.changed|action.reassessment_requested|platform.restored|sensor.recorded|sensor.coverage_changed|sensor.custody_changed|sensor.custody_batch.v1|sensor.group.retired.v1"`
+	Type       string          `json:"type" schema:"enum=observation.recorded|capture.gap|incident.revised|escalation.raised|assessment.recorded|action.transitioned|policy_set.changed|grant.changed|coverage.changed|custody.changed|action.reassessment_requested|platform.restored|sensor.recorded|sensor.coverage_changed|sensor.custody_changed|sensor.custody_batch.v1|sensor.group.retired.v1|investigation.recorded"`
 	Target     string          `json:"target" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
 	RecordedAt time.Time       `json:"recorded_at"`
 	Subject    Subject         `json:"subject"`

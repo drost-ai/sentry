@@ -167,6 +167,20 @@
       if (!d.assessments.length) {
         right.appendChild(add(card('Agent assessment', 'violet'), empty('No agent has assessed this incident.')));
       }
+      d.investigations.forEach(function (v) {
+        var section = card('Agent investigation', 'violet', el('span', 'by', v.agent));
+        var body = el('div', 'card-body');
+        add(body, add(el('div', 'chips'), investigationChip(v.outcome)),
+          el('p', 'dim', C.dateTime(v.started_at) + ', took ' + C.span(v.duration_ms) + ': ' + C.plural(v.model_calls, 'model call', 'model calls') + ', ' +
+            C.plural(v.tool_calls, 'tool call', 'tool calls') + '.'),
+          v.note ? el('p', 'quote', v.note) : null,
+          link('Open the investigation', '#/investigations/' + v.investigation_id, 'more'));
+        section.appendChild(body);
+        right.appendChild(section);
+      });
+      if (!d.investigations.length && d.investigation_records) {
+        right.appendChild(add(card('Agent investigation', 'violet'), empty('No agent has recorded an investigation of this incident.')));
+      }
       d.controls.forEach(function (c) { right.appendChild(controlCard(c)); });
       if (!d.controls.length) {
         right.appendChild(add(card('Controls', 'teal'), empty('No control was requested for this incident. Its requests are forwarded.')));
@@ -181,6 +195,71 @@
   }
 
   C.pages.incidents = function (id) { return id ? incidentDetail(id) : incidentList(); };
+
+  // ---- investigations -----------------------------------------------------
+
+  function investigationChip(outcome) {
+    var names = { assessed: 'Ended in an assessment', no_assessment: 'No assessment', failed: 'Failed' };
+    var cls = { assessed: ' agent', no_assessment: ' flagged', failed: ' high' };
+    return el('span', 'chip' + (cls[outcome] || ''), names[outcome] || C.sentence(C.words(outcome)));
+  }
+
+  var stepNames = { note: 'Note', reasoning: 'Reasoning', message: 'Agent', tool_call: 'Tool call', tool_result: 'Result', assessment: 'Assessment recorded', action: 'Block requested' };
+
+  // A tool's input is JSON the agent wrote. A lone command is shown as the
+  // command; anything else as indented JSON, or as it is when it is not JSON.
+  function toolInput(text) {
+    try {
+      var input = JSON.parse(text);
+      if (input && typeof input === 'object' && typeof input.command === 'string' && Object.keys(input).length <= 2) { return input.command; }
+      return JSON.stringify(input, null, 1);
+    } catch (e) {
+      return text;
+    }
+  }
+
+  function traceStep(s) {
+    var row = el('div', 'trace-step ' + (stepNames[s.kind] ? s.kind : 'note') + (s.error ? ' failed' : ''));
+    var head = el('div', 'trace-head');
+    add(head, el('span', 'trace-at mono', '+' + C.span(s.after_ms)), el('span', 'trace-kind', stepNames[s.kind] || C.sentence(C.words(s.kind))),
+      s.name ? el('span', 'trace-name mono', s.name) : null, s.error ? el('span', 'chip high', 'Error') : null);
+    row.appendChild(head);
+    var text = s.kind === 'tool_call' ? toolInput(s.text) : s.text;
+    if (text) {
+      row.appendChild(el(s.kind === 'tool_call' || s.kind === 'tool_result' ? 'pre' : 'p', 'trace-text', text));
+    }
+    if (s.cut) { row.appendChild(el('p', 'note', C.plural(s.cut, 'more character was', 'more characters were') + ' left out by the agent.')); }
+    if (s.kind === 'action' && /^ac_[a-z2-7]{26}$/.test(s.ref)) { row.appendChild(link('Open the control', '#/controls/' + s.ref, 'more')); }
+    return row;
+  }
+
+  function investigationDetail(id) {
+    return C.api('api/investigations/' + encodeURIComponent(id)).then(function (d) {
+      var v = d.investigation;
+      var head = heading('Investigation by ' + v.agent, '', ['Incident', '#/incidents/' + v.incident_id, shortID(v.investigation_id)], investigationChip(v.outcome));
+      var meta = el('div', 'meta');
+      add(meta, fact('Started', C.dateTime(v.started_at)), fact('Took', C.span(v.duration_ms)), fact('Model', v.model || 'not stated', 'mono'),
+        fact('Model calls', String(v.model_calls), 'mono'), fact('Tool calls', String(v.tool_calls), 'mono'), fact('Incident revision', String(v.revision)));
+      head.appendChild(meta);
+      var nodes = [head];
+      if (v.note) { nodes.push(add(card('How it ended', 'violet'), add(el('div', 'card-body'), el('p', 'quote', v.note)))); }
+      var steps = card('What the agent did', 'violet', C.plural(v.steps, 'step', 'steps') + (v.steps_omitted ? ', ' + v.steps_omitted + ' more left out by the agent' : ''));
+      if (!d.steps_read) {
+        steps.appendChild(empty('The steps quote evidence, and this console is not set to read raw evidence. They are not shown.'));
+      } else {
+        d.steps.forEach(function (s) { steps.appendChild(traceStep(s)); });
+        steps.appendChild(note('Read through the audited route' + (d.audit_id ? ' (' + d.audit_id + ')' : '') + '. ' + d.claim_notice));
+      }
+      nodes.push(steps);
+      return nodes;
+    });
+  }
+
+  C.pages.investigations = function (id) {
+    return id ? investigationDetail(id) : Promise.resolve([C.message('Not found', 'An investigation is opened from its incident.')]);
+  };
+  // Opening the page is an audited read of the record; it is not repeated on a timer.
+  C.pages.investigations.once = true;
 
   // ---- controls -----------------------------------------------------------
 

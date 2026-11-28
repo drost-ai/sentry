@@ -394,6 +394,16 @@ func (b *Bridge) Server() *mcp.Server {
 			var x json.RawMessage
 			return x, b.api.Do(ctx, http.MethodGet, "/v1/assessments/"+url.PathEscape(str(a, "assessment_id")), nil, &x)
 		})
+	b.add(s, "sentry_list_investigations", "Investigation records of an incident, oldest first, without their steps (GET /v1/incidents/{incident_id}/investigations).", map[string]any{"properties": map[string]any{"incident_id": id("in_ incident ID")}, "required": []string{"incident_id"}},
+		func(ctx context.Context, a map[string]any) (any, error) {
+			var x json.RawMessage
+			return x, b.api.Do(ctx, http.MethodGet, "/v1/incidents/"+url.PathEscape(str(a, "incident_id"))+"/investigations", nil, &x)
+		})
+	b.add(s, "sentry_get_investigation", "One investigation record without its steps (GET /v1/investigations/{investigation_id}).", map[string]any{"properties": map[string]any{"investigation_id": id("iv_ investigation ID")}, "required": []string{"investigation_id"}},
+		func(ctx context.Context, a map[string]any) (any, error) {
+			var x json.RawMessage
+			return x, b.api.Do(ctx, http.MethodGet, "/v1/investigations/"+url.PathEscape(str(a, "investigation_id")), nil, &x)
+		})
 	b.add(s, "sentry_list_actions", "Actions on a target (GET /v1/actions).", map[string]any{"properties": map[string]any{"target": prop("string", "target (default: configured)"), "state": prop("string", "state filter"), "limit": prop("integer", "maximum")}},
 		func(ctx context.Context, a map[string]any) (any, error) {
 			q := url.Values{"target": {b.target(a)}}
@@ -470,6 +480,12 @@ func (b *Bridge) Server() *mcp.Server {
 		b.add(s, "sentry_read_raw_evidence", fmt.Sprintf("Audited raw read of one evidence record (POST /v1/evidence/{id}/access, then the body part), at most %d bytes of the part, base64 encoded. Requires evidence.raw_read.", b.cfg.maxRaw()),
 			map[string]any{"properties": map[string]any{"evidence_id": id("ev1_ evidence ID"), "reason": prop("string", "audited reason"), "part": prop("string", "request_body or response_body (omit for the record only)"), "max_bytes": prop("integer", "bytes of the part to return")}, "required": []string{"evidence_id", "reason"}},
 			b.readRaw)
+		b.add(s, "sentry_read_investigation", "Audited read of one investigation record with its steps (POST /v1/investigations/{investigation_id}/access). Requires evidence.raw_read.",
+			map[string]any{"properties": map[string]any{"investigation_id": id("iv_ investigation ID"), "reason": prop("string", "audited reason")}, "required": []string{"investigation_id", "reason"}},
+			func(ctx context.Context, a map[string]any) (any, error) {
+				var x json.RawMessage
+				return x, b.api.Do(ctx, http.MethodPost, "/v1/investigations/"+url.PathEscape(str(a, "investigation_id"))+"/access", map[string]string{"reason": str(a, "reason")}, &x)
+			})
 	}
 	if b.who.Principal.Role != contract.RoleDefender {
 		return s
@@ -479,6 +495,11 @@ func (b *Bridge) Server() *mcp.Server {
 			func(ctx context.Context, a map[string]any) (any, error) {
 				var x json.RawMessage
 				return x, b.api.Do(ctx, http.MethodPost, "/v1/assessments", a["assessment"], &x)
+			})
+		b.add(s, "sentry_submit_investigation", "Record how this agent investigated an incident revision: its steps, outcome and counts (POST /v1/investigations, drost.sentry.investigation-request). The record authorises nothing.", map[string]any{"properties": map[string]any{"investigation": obj("investigation request document")}, "required": []string{"investigation"}},
+			func(ctx context.Context, a map[string]any) (any, error) {
+				var x json.RawMessage
+				return x, b.api.Do(ctx, http.MethodPost, "/v1/investigations", a["investigation"], &x)
 			})
 	}
 	if b.granted["action.preview"] {

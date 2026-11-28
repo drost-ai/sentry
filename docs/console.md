@@ -6,6 +6,7 @@
 | --- | --- |
 | Live | Requests as they arrive, a 60-second traffic chart, the rules that fired, the current incident, the response of the last hour and the controls in force |
 | Incidents | Every incident of the target; one incident with its response stages, rules, cited requests, what the evidence cannot show, assessments and controls |
+| Investigation | One agent's own record of its work on an incident, step by step: what it was asked, what it reasoned and ran, what came back and what it decided. Opened from the incident |
 | Controls | Controls in force and the action history: who asked, under which grant, what the platform refused, the impact preview, the probe results and the ledger |
 | Evidence | One request: its projection, its custody record and, on demand, its request line |
 | Agents | The console's own principal, the agents that have acted and, with an administrator credential, every principal and grant |
@@ -51,6 +52,13 @@ the rest of what that source sent. Opening an incident reads its cited
 requests, and a request's page has a button that reads that one request. An
 incident with no activity for 30 minutes counts as quiet: the live view no
 longer shows it and its evidence is no longer read automatically.
+
+An investigation's steps quote evidence, so the platform serves them only
+through an audited read that needs `evidence.raw_read`. The console makes
+that read each time an operator opens an investigation, and not on a timer.
+With `-reveal none`, or without the capability, the page shows how the
+investigation ended and no steps. A platform that keeps no investigation
+records is never asked for them.
 
 The console reads each finished request in detail up to `-read-budget` per
 second (200 by default). Beyond that every request is still counted, but only

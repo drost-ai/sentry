@@ -3476,7 +3476,8 @@
               "sensor.coverage_changed",
               "sensor.custody_changed",
               "sensor.custody_batch.v1",
-              "sensor.group.retired.v1"
+              "sensor.group.retired.v1",
+              "investigation.recorded"
             ],
             "type": "string"
           }
@@ -5571,6 +5572,305 @@
           "object",
           "resource_version",
           "uid"
+        ],
+        "type": "object"
+      },
+      "Investigation": {
+        "additionalProperties": false,
+        "properties": {
+          "access_audit_id": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "agent_name": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "agent_version": {
+            "maxLength": 32,
+            "type": "string"
+          },
+          "assessment_id": {
+            "pattern": "^as_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "claim_notice": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "finished_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "drost.sentry.investigation.v1"
+            ],
+            "type": "string"
+          },
+          "grant_id": {
+            "pattern": "^gr_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "grant_revision": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "incident_id": {
+            "pattern": "^in_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "incident_revision": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "investigation_id": {
+            "pattern": "^iv_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "model": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "model_calls": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "note": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "assessed",
+              "no_assessment",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "principal": {
+            "pattern": "^pr_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "recorded_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "step_count": {
+            "maximum": 512,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/InvestigationStep"
+            },
+            "maxItems": 512,
+            "type": "array"
+          },
+          "steps_omitted": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "target": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "tool_calls": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "agent_name",
+          "agent_version",
+          "claim_notice",
+          "finished_at",
+          "format",
+          "grant_id",
+          "grant_revision",
+          "incident_id",
+          "incident_revision",
+          "investigation_id",
+          "model_calls",
+          "outcome",
+          "principal",
+          "recorded_at",
+          "started_at",
+          "step_count",
+          "target",
+          "tool_calls"
+        ],
+        "type": "object"
+      },
+      "InvestigationAccessRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "type": "object"
+      },
+      "InvestigationList": {
+        "additionalProperties": false,
+        "properties": {
+          "investigations": {
+            "items": {
+              "$ref": "#/components/schemas/Investigation"
+            },
+            "maxItems": 64,
+            "type": "array"
+          }
+        },
+        "required": [
+          "investigations"
+        ],
+        "type": "object"
+      },
+      "InvestigationRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "agent_name": {
+            "pattern": "^[A-Za-z0-9._ -]{1,64}$",
+            "type": "string"
+          },
+          "agent_version": {
+            "pattern": "^[A-Za-z0-9._+-]{1,32}$",
+            "type": "string"
+          },
+          "assessment_id": {
+            "pattern": "^as_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "finished_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "idempotency_key": {
+            "pattern": "^[A-Za-z0-9._:-]{8,128}$",
+            "type": "string"
+          },
+          "incident_id": {
+            "pattern": "^in_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "incident_revision": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "model": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "model_calls": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "note": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "assessed",
+              "no_assessment",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/InvestigationStep"
+            },
+            "maxItems": 512,
+            "minItems": 1,
+            "type": "array"
+          },
+          "steps_omitted": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "target": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "tool_calls": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "agent_name",
+          "agent_version",
+          "finished_at",
+          "idempotency_key",
+          "incident_id",
+          "incident_revision",
+          "model_calls",
+          "outcome",
+          "started_at",
+          "steps",
+          "target",
+          "tool_calls"
+        ],
+        "type": "object"
+      },
+      "InvestigationStep": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "cut_characters": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "error": {
+            "type": "boolean"
+          },
+          "kind": {
+            "enum": [
+              "note",
+              "reasoning",
+              "message",
+              "tool_call",
+              "tool_result",
+              "assessment",
+              "action"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "ref": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 8192,
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "kind"
         ],
         "type": "object"
       },
@@ -10465,7 +10765,8 @@
               "grant",
               "coverage",
               "platform",
-              "evidence_group"
+              "evidence_group",
+              "investigation"
             ],
             "type": "string"
           },
@@ -18726,6 +19027,112 @@
         ]
       }
     },
+    "/v1/incidents/{incident_id}/investigations": {
+      "get": {
+        "operationId": "listInvestigations",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "incident_id",
+            "required": true,
+            "schema": {
+              "pattern": "^in_[a-z2-7]{26}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvestigationList"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Investigation records of an incident, oldest first, without their steps",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "reader",
+          "defender"
+        ]
+      }
+    },
     "/v1/incidents/{incident_id}/lifecycle": {
       "get": {
         "operationId": "getIncidentLifecycle",
@@ -18939,6 +19346,391 @@
           }
         ],
         "summary": "Exact immutable incident revision",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "reader",
+          "defender"
+        ]
+      }
+    },
+    "/v1/investigations": {
+      "post": {
+        "operationId": "submitInvestigation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvestigationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Investigation"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "citation_invalid",
+              "invalid_request",
+              "schema_violation"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "capability_not_granted",
+              "forbidden_role",
+              "target_out_of_scope"
+            ]
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict",
+            "x-error-codes": [
+              "conflict",
+              "idempotency_conflict"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Record how an agent investigated an incident revision (requires assessment.submit); the record is the agent's own account and authorises nothing",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "defender"
+        ]
+      }
+    },
+    "/v1/investigations/{investigation_id}": {
+      "get": {
+        "operationId": "getInvestigation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "investigation_id",
+            "required": true,
+            "schema": {
+              "pattern": "^iv_[a-z2-7]{26}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Investigation"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "One investigation record without its steps",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "reader",
+          "defender"
+        ]
+      }
+    },
+    "/v1/investigations/{investigation_id}/access": {
+      "post": {
+        "operationId": "accessInvestigation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "investigation_id",
+            "required": true,
+            "schema": {
+              "pattern": "^iv_[a-z2-7]{26}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvestigationAccessRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Investigation"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request",
+              "schema_violation"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role",
+              "raw_read_not_granted"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Audited read of an investigation record with its steps, which quote evidence (requires evidence.raw_read)",
         "tags": [
           "public"
         ],

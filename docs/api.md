@@ -221,6 +221,31 @@ older cursor returns the same `event_id`s, which clients must process
 idempotently. `wait` long-polls up to 30 s. A cursor below the retained floor is
 `cursor_expired` (410).
 
+## Investigation records
+
+An agent can record how it investigated an incident: `POST /v1/investigations`
+with the incident revision, how it ended (`assessed`, `no_assessment` or
+`failed`), its counts of model and tool calls, and up to 512 steps: what it was
+asked, reasoned, said, ran and what came back. Recording needs
+`assessment.submit`. The platform checks the incident, the assessment the
+record names and the limits: a step's text is at most 8,192 characters, a
+request at most 1 MiB, and an incident keeps at most 64 records. It verifies
+nothing in the steps, and a record authorises nothing.
+
+The steps quote evidence, so they are handled as evidence is. They are sealed
+at rest like an assessment's summary, and one route returns them:
+`POST /v1/investigations/{investigation_id}/access` needs `evidence.raw_read`,
+takes a reason, and is audited as `investigation.read` whether it is allowed
+or denied. `GET /v1/incidents/{incident_id}/investigations` and
+`GET /v1/investigations/{investigation_id}` return a record without its steps
+to any reader of the target.
+
+Each record appends an `investigation.recorded` event. Like the sensor events
+it is opt-in: only an event read that names it in `types` returns it. The
+capability is `agents.investigation_records`; a client asks the capability
+table before it names the event, because an older platform refuses a `types`
+value it does not know.
+
 ## Unavailable capabilities
 
 Routes and capabilities that are not implemented are documented as

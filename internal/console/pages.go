@@ -251,6 +251,10 @@ type IncidentDetail struct {
 	Controls          []ControlView    `json:"controls"`
 	Timeline          []Step           `json:"timeline"`
 	RawReads          bool             `json:"raw_reads"`
+	// Investigations are the agents' own records of their work, newest
+	// first. InvestigationRecords is false on a platform that keeps none.
+	Investigations       []InvestigationRow `json:"investigations"`
+	InvestigationRecords bool               `json:"investigation_records"`
 }
 
 var uncertaintyText = map[string]string{
@@ -428,6 +432,11 @@ func (p *Pages) Incident(ctx context.Context, id string) (IncidentDetail, error)
 			Summary: a.Summary, Citations: len(a.Citations), RecordedAt: a.RecordedAt.UTC(), ClaimNotice: a.ClaimNotice})
 		firstAgent = earliest(firstAgent, a.RecordedAt)
 	}
+	out.Investigations, out.InvestigationRecords = p.investigationsOf(ctx, id), p.State.InvestigationRecords()
+	for _, v := range out.Investigations {
+		// An agent that began an investigation had picked the incident up.
+		firstAgent = earliest(firstAgent, v.StartedAt)
+	}
 	out.Timeline = p.State.Steps(id, actionIDs)
 
 	stage := func(label, kind string, at *time.Time, note, pending string) Stage {
@@ -440,7 +449,7 @@ func (p *Pages) Incident(ctx context.Context, id string) (IncidentDetail, error)
 	openedAt := opened.UTC()
 	out.Stages = []Stage{
 		stage("Detected", "detected", &openedAt, "First request of the incident", ""),
-		stage("Agent picked up", "agent", firstAgent, "First assessment or request by an agent", "No agent has acted"),
+		stage("Agent picked up", "agent", firstAgent, "First investigation, assessment or request by an agent", "No agent has acted"),
 		stage("Block in force", "applied", applied, "Acknowledged by the gateway", "No enforcing control applied"),
 		stage("Verified", "verified", verified, "Independent probe through the gateway", "Not verified"),
 	}

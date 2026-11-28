@@ -79,7 +79,7 @@ type Capabilities struct {
 // SchemaFormats lists every format identifier the platform reads or writes.
 var SchemaFormats = []string{
 	FormatSensorCustodyBatch, FormatProducerRecord, FormatProducerRecordV2, FormatObservation, FormatRawEvidence, FormatEvent,
-	FormatIncidentRevision, FormatRequestFeatures, FormatAssessment, FormatTargetConfig,
+	FormatIncidentRevision, FormatRequestFeatures, FormatAssessment, FormatInvestigation, FormatTargetConfig,
 	FormatActionRequest, FormatAction, FormatImpactPreview, FormatGatewayPolicy,
 	FormatPolicySet, FormatExecutorAck, FormatVerification, FormatCapabilities,
 	PolicyLanguageVersion, CanonicalizationVersion,
@@ -127,6 +127,7 @@ var LocalFoundationCapabilities = []CapabilityEntry{
 	{ID: "deployment.compose_dev", Area: "deployment", Status: StatusImplemented, Note: "Linux Compose development packaging (scratch runtime image, per-service secret mounts, loopback-published ports); executed with Docker 20.10.14 / compose v2.5.0 on the development host; not a release or production qualification."},
 	{ID: "deployment.kubernetes", Area: "deployment", Status: StatusUnavailable, Note: "No Kubernetes or cloud deployment in E01."},
 	{ID: "agents.ai_reasoning", Area: "agents", Status: StatusUnavailable, Note: "Sentry contains no model, prompt or reasoning code; agents are external principals."},
+	{ID: "agents.investigation_records", Area: "agents", Status: StatusImplemented, Note: "An agent records how it investigated an incident (needs assessment.submit). The steps are sealed at rest; reading them requires evidence.raw_read and is audited. The platform verifies nothing in them."},
 
 	// E02 edge capabilities (docs/e02-edge-contract.md). Each moves to
 	// implemented only when its ticket's tests exercise it.

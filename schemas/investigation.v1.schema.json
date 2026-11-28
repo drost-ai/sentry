@@ -1,0 +1,184 @@
+{
+  "$defs": {
+    "Investigation": {
+      "additionalProperties": false,
+      "properties": {
+        "access_audit_id": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "agent_name": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "agent_version": {
+          "maxLength": 32,
+          "type": "string"
+        },
+        "assessment_id": {
+          "pattern": "^as_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "claim_notice": {
+          "maxLength": 256,
+          "type": "string"
+        },
+        "finished_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "format": {
+          "enum": [
+            "drost.sentry.investigation.v1"
+          ],
+          "type": "string"
+        },
+        "grant_id": {
+          "pattern": "^gr_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "grant_revision": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "incident_id": {
+          "pattern": "^in_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "incident_revision": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "investigation_id": {
+          "pattern": "^iv_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "model": {
+          "maxLength": 128,
+          "type": "string"
+        },
+        "model_calls": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "note": {
+          "maxLength": 512,
+          "type": "string"
+        },
+        "outcome": {
+          "enum": [
+            "assessed",
+            "no_assessment",
+            "failed"
+          ],
+          "type": "string"
+        },
+        "principal": {
+          "pattern": "^pr_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "recorded_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "started_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "step_count": {
+          "maximum": 512,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/InvestigationStep"
+          },
+          "maxItems": 512,
+          "type": "array"
+        },
+        "steps_omitted": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "target": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        },
+        "tool_calls": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "agent_name",
+        "agent_version",
+        "claim_notice",
+        "finished_at",
+        "format",
+        "grant_id",
+        "grant_revision",
+        "incident_id",
+        "incident_revision",
+        "investigation_id",
+        "model_calls",
+        "outcome",
+        "principal",
+        "recorded_at",
+        "started_at",
+        "step_count",
+        "target",
+        "tool_calls"
+      ],
+      "type": "object"
+    },
+    "InvestigationStep": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "cut_characters": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "error": {
+          "type": "boolean"
+        },
+        "kind": {
+          "enum": [
+            "note",
+            "reasoning",
+            "message",
+            "tool_call",
+            "tool_result",
+            "assessment",
+            "action"
+          ],
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "ref": {
+          "maxLength": 128,
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 8192,
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "kind"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:drost:sentry:schema:investigation.v1",
+  "$ref": "#/$defs/Investigation",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

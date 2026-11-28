@@ -384,6 +384,8 @@
     page(id).then(function (nodes) {
       if (token !== C.token) { return; }
       if (!C.hold) { fill($('page-other'), nodes); }
+      // A page marked once is not reloaded: loading it again would repeat an audited read.
+      if (page.once) { return; }
       C.timer = setTimeout(function () { if (token === C.token) { show(name, id); } }, page.every || 5000);
     }).catch(function (failure) {
       if (token !== C.token) { return; }
@@ -404,7 +406,8 @@
     C.hold = false;
     clearTimeout(C.timer);
     Array.prototype.forEach.call(document.querySelectorAll('[data-nav]'), function (link) {
-      var current = link.getAttribute('data-nav') === name;
+      // An investigation is reached from its incident.
+      var current = link.getAttribute('data-nav') === (name === 'investigations' ? 'incidents' : name);
       link.classList.toggle('current', current);
       if (current) { link.setAttribute('aria-current', 'page'); } else { link.removeAttribute('aria-current'); }
     });

@@ -47,6 +47,7 @@ func (s *Server) RegisterEvidence(det *detect.Detector) {
 	s.Handle("getIncidentLifecycle", s.getIncidentLifecycle)
 	s.Handle("submitAssessment", s.submitAssessment)
 	s.Handle("getAssessment", s.getAssessment)
+	s.registerInvestigations()
 }
 
 func notFound() error { return contract.Errorf(contract.ErrNotFound, "not found") }

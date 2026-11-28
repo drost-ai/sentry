@@ -57,6 +57,9 @@ func (s *Server) Handler() http.Handler {
 	if p := s.Pages; p != nil {
 		mux.HandleFunc("GET /api/incidents", page(func(ctx context.Context, _ *http.Request) (any, error) { return p.Incidents(ctx) }))
 		mux.HandleFunc("GET /api/incidents/{id}", page(func(ctx context.Context, r *http.Request) (any, error) { return p.Incident(ctx, r.PathValue("id")) }))
+		mux.HandleFunc("GET /api/investigations/{id}", page(func(ctx context.Context, r *http.Request) (any, error) {
+			return p.Investigation(ctx, r.PathValue("id"))
+		}))
 		mux.HandleFunc("GET /api/controls", page(func(ctx context.Context, _ *http.Request) (any, error) { return p.Controls(ctx) }))
 		mux.HandleFunc("GET /api/controls/{id}", page(func(ctx context.Context, r *http.Request) (any, error) { return p.Control(ctx, r.PathValue("id")) }))
 		mux.HandleFunc("GET /api/evidence/{id}", page(func(ctx context.Context, r *http.Request) (any, error) { return p.Evidence(ctx, r.PathValue("id")) }))
