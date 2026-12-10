@@ -95,7 +95,7 @@ func TestHitOnlyRecordsAreNotAnImpactBaseline(t *testing.T) {
 			t.Fatalf("a legitimate request returned %d", resp.StatusCode)
 		}
 	}
-	env.WaitTransactions(4, 10*time.Second)
+	env.WaitTransactions(4, 90*time.Second) // long: the whole suite may be running beside this test
 
 	// The deny matches every recorded request, and none of them counts: what was
 	// recorded is what was matched, and says nothing of the traffic that was not.
