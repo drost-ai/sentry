@@ -26,6 +26,10 @@ sentry-match \
   -requests test-suite.jsonl
 ```
 
+   - Each line of the requests file is one sample request: `method`, `path`, `raw_query` (or a `query` map, which is form-encoded), `headers`, `content_type`, and the body as text (`body`) or as exact bytes (`body_base64`, which wins when both are given). Give a binary upload as `body_base64`: a JSON string cannot hold its bytes, and a `body.pattern` that matches the text rendering is indeterminate (`invalid_utf8`) over the real upload. A sample with an unknown field is refused.
+   - Each result gives the matcher's `outcome` (`match`, `no_match`, `indeterminate`), what the gateway does with it (`matched`), and `reasons` when a clause could not be decided (`path:...`, `query:...`, `body:invalid_utf8`, `body:over_budget`). `body_passed` marks a request that an indeterminate body let through under `on_indeterminate: pass`.
+   - The report carries `conditions` (the clause count a grant's `max_predicate_conditions` bounds) and `features`. `sentry-match -features` prints the features alone, so a caller can refuse an older build that would ignore `body_base64`.
+
 4. **Mechanical Rollout Gates (`Preview` -> `Simulate` -> `Enforce`):**
    - Even after `sentry-match` passes offline, Sentry Platform enforces standing-grant authority, protected-route carve-outs, `POST /v1/actions/preview`, bounded lease durations, and instant revocation ([actions](actions.md), [identity and grants](identity-and-grants.md)).
 
