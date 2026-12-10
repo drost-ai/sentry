@@ -73,6 +73,11 @@ const (
 	InspectBodyIncomplete      = "body_incomplete"
 	InspectEncodingUnsupported = "encoding_unsupported"
 	InspectInvalidUTF8         = "invalid_utf8"
+	InspectPartInvalidUTF8     = "part_invalid_utf8"
+	InspectMalformedMultipart  = "malformed_multipart"
+	InspectMalformedJSON       = "malformed_json"
+	InspectDuplicateJSONKey    = "duplicate_json_key"
+	InspectJSONTooDeep         = "json_too_deep"
 	InspectResourcesExhausted  = "inspection_resources_exhausted"
 	InspectNotInspected        = "not_inspected"
 

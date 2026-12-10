@@ -134,13 +134,17 @@ type RouteSelector struct {
 	Path       *PathMatch `json:"path,omitempty"`
 }
 
-// FieldCondition matches a header or query parameter. "present" needs only
-// the name; "equals" needs exactly one of a literal value or an opaque value
-// handle obtained from request features; "contains" and "regex" (v2) take a
-// bounded printable ASCII literal or RE2 pattern.
+// FieldCondition matches a header or query parameter. "present" and "absent"
+// need only the name; "equals" and "not_equals" need exactly one of a literal
+// value or an opaque value handle obtained from request features; "contains",
+// "regex" and "not_regex" (v2) take a bounded printable ASCII literal or RE2
+// pattern. Negated operators ("not_equals", "not_regex") evaluate with
+// all-occurrences allowlist semantics when the field is present: the condition
+// matches (denies) if any occurrence of the named field fails to conform
+// ("not_regex" is always anchored to the entire field value \A(?:...)\z).
 type FieldCondition struct {
 	Name            string `json:"name" schema:"pattern=^[A-Za-z0-9!#$%&'*+.^_|~\\[\\]-]{1,64}$"`
-	Op              string `json:"op" schema:"enum=present|equals|contains|regex"`
+	Op              string `json:"op" schema:"enum=present|absent|equals|not_equals|contains|regex|not_regex"`
 	Value           string `json:"value,omitempty" schema:"maxLength=256"`
 	ValueHandle     string `json:"value_handle,omitempty" schema:"pattern=^mh_[a-z2-7]{26}$"`
 	CaseInsensitive bool   `json:"ascii_case_insensitive,omitempty"`
@@ -176,7 +180,7 @@ func (p *RequestPredicate) Conditions() int {
 		n++
 	}
 	if p.Body != nil {
-		n += len(p.Body.Literals)
+		n += len(p.Body.Literals) + len(p.Body.Multipart) + len(p.Body.JSON)
 		if p.Body.Pattern != "" {
 			n++
 		}
@@ -194,7 +198,7 @@ func (p *RequestPredicate) UsesV2() bool {
 	}
 	for _, list := range [][]FieldCondition{p.Headers, p.Query} {
 		for _, c := range list {
-			if c.Op == "contains" || c.Op == "regex" {
+			if c.Op == "absent" || c.Op == "not_equals" || c.Op == "contains" || c.Op == "regex" || c.Op == "not_regex" {
 				return true
 			}
 		}
@@ -285,16 +289,16 @@ func validateConditions(kind string, conds []FieldCondition, validName func(stri
 		}
 		seen[key] = true
 		switch c.Op {
-		case "present":
+		case "present", "absent":
 			if c.Value != "" || c.ValueHandle != "" || c.CaseInsensitive {
-				return fmt.Errorf("%s present condition on %q takes no value", kind, c.Name)
+				return fmt.Errorf("%s %s condition on %q takes no value", kind, c.Op, c.Name)
 			}
-		case "equals":
+		case "equals", "not_equals":
 			if c.CaseInsensitive {
-				return fmt.Errorf("%s equals condition on %q does not support ascii_case_insensitive", kind, c.Name)
+				return fmt.Errorf("%s %s condition on %q does not support ascii_case_insensitive", kind, c.Op, c.Name)
 			}
 			if (c.Value == "") == (c.ValueHandle == "") {
-				return fmt.Errorf("%s equals condition on %q needs exactly one of value or value_handle", kind, c.Name)
+				return fmt.Errorf("%s %s condition on %q needs exactly one of value or value_handle", kind, c.Op, c.Name)
 			}
 			if len(c.Value) > MaxLiteralLength || !printableASCII.MatchString(c.Value) {
 				return fmt.Errorf("%s literal for %q must be printable ASCII up to %d bytes", kind, c.Name, MaxLiteralLength)
@@ -306,15 +310,15 @@ func validateConditions(kind string, conds []FieldCondition, validName func(stri
 			if len(c.Value) > MaxLiteralLength || !printableASCII.MatchString(c.Value) {
 				return fmt.Errorf("%s contains value for %q must be printable ASCII up to %d bytes", kind, c.Name, MaxLiteralLength)
 			}
-		case "regex":
+		case "regex", "not_regex":
 			if c.ValueHandle != "" || c.Value == "" {
-				return fmt.Errorf("%s regex condition on %q requires value and no value_handle", kind, c.Name)
+				return fmt.Errorf("%s %s condition on %q requires value and no value_handle", kind, c.Op, c.Name)
 			}
 			if !printableASCII.MatchString(c.Value) {
-				return fmt.Errorf("%s regex pattern for %q must be printable ASCII", kind, c.Name)
+				return fmt.Errorf("%s %s pattern for %q must be printable ASCII", kind, c.Op, c.Name)
 			}
 			if err := CheckBodyPattern(c.Value, c.CaseInsensitive, 4096); err != nil {
-				return fmt.Errorf("%s regex for %q: %w", kind, c.Name, err)
+				return fmt.Errorf("%s %s for %q: %w", kind, c.Op, c.Name, err)
 			}
 		default:
 			return fmt.Errorf("unknown %s operator %q", kind, c.Op)
@@ -719,7 +723,7 @@ type ActionEvent struct {
 // values are sealed with policy revisions and gateway caches at rest.
 type CompiledCondition struct {
 	Name            string `json:"name" schema:"maxLength=64"`
-	Op              string `json:"op" schema:"enum=present|equals_digest|contains|regex"`
+	Op              string `json:"op" schema:"enum=present|absent|equals_digest|not_equals_digest|contains|regex|not_regex"`
 	Salt            string `json:"salt,omitempty" schema:"pattern=^[0-9a-f]{32}$"`
 	Digest          string `json:"digest,omitempty" schema:"pattern=^[0-9a-f]{64}$"`
 	Value           string `json:"value,omitempty" schema:"maxLength=256"`
@@ -750,7 +754,7 @@ type CompiledMatch struct {
 func (m *CompiledMatch) hasExtendedFieldOp() bool {
 	for _, list := range [][]CompiledCondition{m.Headers, m.Query} {
 		for _, c := range list {
-			if c.Op == "contains" || c.Op == "regex" {
+			if c.Op == "absent" || c.Op == "not_equals_digest" || c.Op == "contains" || c.Op == "regex" || c.Op == "not_regex" {
 				return true
 			}
 		}
@@ -802,21 +806,21 @@ func (m *CompiledMatch) Validate() error {
 	for _, list := range [][]CompiledCondition{m.Headers, m.Query} {
 		for _, c := range list {
 			switch c.Op {
-			case "present":
+			case "present", "absent":
 				if c.Salt != "" || c.Digest != "" || c.Value != "" || c.CaseInsensitive {
-					return errors.New("present condition has digest or value material")
+					return fmt.Errorf("%s condition has digest or value material", c.Op)
 				}
-			case "equals_digest":
+			case "equals_digest", "not_equals_digest":
 				if len(c.Salt) != 32 || len(c.Digest) != 64 || c.Value != "" || c.CaseInsensitive {
-					return errors.New("equals_digest condition lacks salt or digest")
+					return fmt.Errorf("%s condition lacks salt or digest", c.Op)
 				}
 			case "contains":
 				if c.Salt != "" || c.Digest != "" || c.Value == "" || len(c.Value) > MaxLiteralLength || !printableASCII.MatchString(c.Value) {
 					return errors.New("contains condition has invalid value")
 				}
-			case "regex":
+			case "regex", "not_regex":
 				if c.Salt != "" || c.Digest != "" || c.Value == "" || !printableASCII.MatchString(c.Value) {
-					return errors.New("regex condition has invalid value")
+					return fmt.Errorf("%s condition has invalid value", c.Op)
 				}
 				if err := CheckBodyPattern(c.Value, c.CaseInsensitive, 4096); err != nil {
 					return err

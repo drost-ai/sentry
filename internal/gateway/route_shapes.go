@@ -46,10 +46,15 @@ func AggregateRouteShapes(target string, shapes []capture.RequestShape) contract
 		method string
 		path   string
 	}
+	type fieldKey struct {
+		location string
+		name     string
+	}
 	type agg struct {
 		entry  contract.RouteShapeEntry
 		qkeys  map[string]bool
 		ctypes map[string]bool
+		fields map[fieldKey]*contract.FieldShapeSummary
 	}
 	byRoute := make(map[key]*agg)
 	for _, s := range shapes {
@@ -70,6 +75,7 @@ func AggregateRouteShapes(target string, shapes []capture.RequestShape) contract
 				},
 				qkeys:  make(map[string]bool),
 				ctypes: make(map[string]bool),
+				fields: make(map[fieldKey]*contract.FieldShapeSummary),
 			}
 			byRoute[k] = a
 		}
@@ -93,6 +99,59 @@ func AggregateRouteShapes(target string, shapes []capture.RequestShape) contract
 		if s.ContentType != "" && len(a.ctypes) < 16 {
 			a.ctypes[s.ContentType] = true
 		}
+		for _, fs := range s.Fields {
+			if fs.Location == "" || fs.Name == "" {
+				continue
+			}
+			fk := fieldKey{location: fs.Location, name: fs.Name}
+			sum, exists := a.fields[fk]
+			if !exists {
+				if len(a.fields) >= 64 {
+					continue
+				}
+				sum = &contract.FieldShapeSummary{
+					Location: fs.Location,
+					Name:     fs.Name,
+					MinLen:   fs.Len,
+					MaxLen:   fs.Len,
+				}
+				a.fields[fk] = sum
+			}
+			sum.Seen++
+			if fs.Len < sum.MinLen {
+				sum.MinLen = fs.Len
+			}
+			if fs.Len > sum.MaxLen {
+				sum.MaxLen = fs.Len
+			}
+			if fs.Flags&capture.ShapeFlagEmpty != 0 {
+				sum.Empty++
+			}
+			if fs.Flags&capture.ShapeFlagAlphaNumOnly != 0 {
+				sum.AlphaNumOnly++
+			}
+			if fs.Flags&capture.ShapeFlagIdentifier != 0 {
+				sum.Identifier++
+			}
+			if fs.Flags&capture.ShapeFlagPathLike != 0 {
+				sum.PathLike++
+			}
+			if fs.Flags&capture.ShapeFlagUUIDLike != 0 {
+				sum.UUIDLike++
+			}
+			if fs.Flags&capture.ShapeFlagNumeric != 0 {
+				sum.Numeric++
+			}
+			if fs.Flags&capture.ShapeFlagHasSpace != 0 {
+				sum.HasSpace++
+			}
+			if fs.Flags&capture.ShapeFlagHasQuotesMeta != 0 {
+				sum.HasQuotesMeta++
+			}
+			if fs.Flags&capture.ShapeFlagNonUTF8 != 0 {
+				sum.NonUTF8++
+			}
+		}
 	}
 
 	routes := make([]contract.RouteShapeEntry, 0, len(byRoute))
@@ -105,6 +164,18 @@ func AggregateRouteShapes(target string, shapes []capture.RequestShape) contract
 			a.entry.ContentTypes = append(a.entry.ContentTypes, ct)
 		}
 		sort.Strings(a.entry.ContentTypes)
+		if len(a.fields) > 0 {
+			a.entry.FieldShapes = make([]contract.FieldShapeSummary, 0, len(a.fields))
+			for _, sum := range a.fields {
+				a.entry.FieldShapes = append(a.entry.FieldShapes, *sum)
+			}
+			sort.Slice(a.entry.FieldShapes, func(i, j int) bool {
+				if a.entry.FieldShapes[i].Location != a.entry.FieldShapes[j].Location {
+					return a.entry.FieldShapes[i].Location < a.entry.FieldShapes[j].Location
+				}
+				return a.entry.FieldShapes[i].Name < a.entry.FieldShapes[j].Name
+			})
+		}
 		routes = append(routes, a.entry)
 	}
 	sort.Slice(routes, func(i, j int) bool {

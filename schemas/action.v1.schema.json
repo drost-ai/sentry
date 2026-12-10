@@ -391,6 +391,13 @@
     "BodyClause": {
       "additionalProperties": false,
       "properties": {
+        "json": {
+          "items": {
+            "$ref": "#/$defs/JSONCondition"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
         "literals": {
           "items": {
             "$ref": "#/$defs/BodyLiteral"
@@ -402,6 +409,13 @@
           "maximum": 1048576,
           "minimum": 1,
           "type": "integer"
+        },
+        "multipart": {
+          "items": {
+            "$ref": "#/$defs/MultipartCondition"
+          },
+          "maxItems": 8,
+          "type": "array"
         },
         "on_indeterminate": {
           "enum": [
@@ -601,9 +615,12 @@
         "op": {
           "enum": [
             "present",
+            "absent",
             "equals",
+            "not_equals",
             "contains",
-            "regex"
+            "regex",
+            "not_regex"
           ],
           "type": "string"
         },
@@ -721,6 +738,40 @@
       ],
       "type": "object"
     },
+    "JSONCondition": {
+      "additionalProperties": false,
+      "properties": {
+        "ascii_case_insensitive": {
+          "type": "boolean"
+        },
+        "op": {
+          "enum": [
+            "present",
+            "absent",
+            "equals",
+            "not_equals",
+            "contains",
+            "regex",
+            "not_regex"
+          ],
+          "type": "string"
+        },
+        "path": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "value": {
+          "maxLength": 256,
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "path"
+      ],
+      "type": "object"
+    },
     "LabeledImpact": {
       "additionalProperties": false,
       "properties": {
@@ -754,6 +805,48 @@
         "canary_matched",
         "canary_samples",
         "target_config_revision"
+      ],
+      "type": "object"
+    },
+    "MultipartCondition": {
+      "additionalProperties": false,
+      "properties": {
+        "ascii_case_insensitive": {
+          "type": "boolean"
+        },
+        "field": {
+          "enum": [
+            "value",
+            "filename",
+            "content_type"
+          ],
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "op": {
+          "enum": [
+            "present",
+            "absent",
+            "equals",
+            "not_equals",
+            "contains",
+            "regex",
+            "not_regex"
+          ],
+          "type": "string"
+        },
+        "value": {
+          "maxLength": 256,
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "op"
       ],
       "type": "object"
     },

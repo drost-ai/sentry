@@ -120,7 +120,10 @@ func compileConditions(tx *store.Tx, target string, conds []contract.FieldCondit
 		}
 		cc := contract.CompiledCondition{Name: name, Op: "present"}
 		switch c.Op {
-		case "equals":
+		case "absent":
+			cc.Op = "absent"
+			extended = true
+		case "equals", "not_equals":
 			value := c.Value
 			if c.ValueHandle != "" {
 				r, found, err := features.Resolve(tx, target, c.ValueHandle)
@@ -135,10 +138,15 @@ func compileConditions(tx *store.Tx, target string, conds []contract.FieldCondit
 				}
 				value = r.Value
 			}
-			cc.Op = "equals_digest"
+			if c.Op == "not_equals" {
+				cc.Op = "not_equals_digest"
+				extended = true
+			} else {
+				cc.Op = "equals_digest"
+			}
 			cc.Salt = newSalt()
 			cc.Digest = policy.Digest(cc.Salt, value)
-		case "contains", "regex":
+		case "contains", "regex", "not_regex":
 			cc.Op = c.Op
 			cc.Value = c.Value
 			cc.CaseInsensitive = c.CaseInsensitive
@@ -165,7 +173,10 @@ func compileBody(tx *store.Tx, cfg contract.TargetConfig, b *contract.BodyClause
 		return nil, contract.Errorf(contract.ErrPolicyInvalid, "max_inspect_bytes %d exceeds the target's body_inspection.max_inspect_bytes %d", b.MaxInspectBytes, insp.MaxInspectBytes)
 	}
 	out := &contract.CompiledBody{Representation: b.Representation, Matcher: contract.BodyMatcherVersion, Mode: contract.InspectModePreForward,
-		Pattern: b.Pattern, PatternCaseInsensitive: b.PatternCaseInsensitive, MaxInspectBytes: b.MaxInspectBytes, OnIndeterminate: b.IndeterminateAction()}
+		Pattern: b.Pattern, PatternCaseInsensitive: b.PatternCaseInsensitive,
+		Multipart: append([]contract.MultipartCondition(nil), b.Multipart...),
+		JSON:      append([]contract.JSONCondition(nil), b.JSON...),
+		MaxInspectBytes: b.MaxInspectBytes, OnIndeterminate: b.IndeterminateAction()}
 	if out.OnIndeterminate == contract.BodyIndeterminatePass {
 		if kind == "exemption" {
 			return nil, contract.Errorf(contract.ErrPolicyInvalid, "an exemption never applies on indeterminate body input; on_indeterminate pass is not allowed")

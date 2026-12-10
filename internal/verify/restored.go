@@ -60,7 +60,7 @@ func planRestoredControl(tx *store.Tx, cfg contract.TargetConfig, a contract.Act
 			match.path += marker
 		}
 	}
-	if match.body, err = probeBody(cfg, pol.Match.Body); err != nil {
+	if match.body, err = probeBody(cfg, match.headers, pol.Match.Body); err != nil {
 		return nil, err
 	}
 	if restoredProbeOutcome(cfg, &pol.Match, match) != policy.Match {
@@ -89,7 +89,7 @@ func restoredProbeOutcome(cfg contract.TargetConfig, match *contract.CompiledMat
 		r.Client = policy.Client{Resolved: err == nil, Addr: addr, TrustRule: trust.RuleID, TrustRevision: trust.Revision}
 	}
 	if match.Body != nil {
-		r.Body = &bodymatch.Body{Prefix: candidate.body, Complete: true}
+		r.Body = &bodymatch.Body{Prefix: candidate.body, Complete: true, ContentType: candidate.headers.Get("Content-Type")}
 	}
 	return policy.Evaluate(match, &r)
 }

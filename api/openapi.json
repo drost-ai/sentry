@@ -1547,6 +1547,13 @@
       "BodyClause": {
         "additionalProperties": false,
         "properties": {
+          "json": {
+            "items": {
+              "$ref": "#/components/schemas/JSONCondition"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
           "literals": {
             "items": {
               "$ref": "#/components/schemas/BodyLiteral"
@@ -1558,6 +1565,13 @@
             "maximum": 1048576,
             "minimum": 1,
             "type": "integer"
+          },
+          "multipart": {
+            "items": {
+              "$ref": "#/components/schemas/MultipartCondition"
+            },
+            "maxItems": 8,
+            "type": "array"
           },
           "on_indeterminate": {
             "enum": [
@@ -2409,6 +2423,13 @@
       "CompiledBody": {
         "additionalProperties": false,
         "properties": {
+          "json": {
+            "items": {
+              "$ref": "#/components/schemas/JSONCondition"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
           "literals": {
             "items": {
               "$ref": "#/components/schemas/CompiledLiteral"
@@ -2432,6 +2453,13 @@
               "pre_forward"
             ],
             "type": "string"
+          },
+          "multipart": {
+            "items": {
+              "$ref": "#/components/schemas/MultipartCondition"
+            },
+            "maxItems": 8,
+            "type": "array"
           },
           "on_indeterminate": {
             "enum": [
@@ -2480,9 +2508,12 @@
           "op": {
             "enum": [
               "present",
+              "absent",
               "equals_digest",
+              "not_equals_digest",
               "contains",
-              "regex"
+              "regex",
+              "not_regex"
             ],
             "type": "string"
           },
@@ -4201,9 +4232,12 @@
           "op": {
             "enum": [
               "present",
+              "absent",
               "equals",
+              "not_equals",
               "contains",
-              "regex"
+              "regex",
+              "not_regex"
             ],
             "type": "string"
           },
@@ -4253,6 +4287,82 @@
           "occurrence",
           "shape",
           "value_handle"
+        ],
+        "type": "object"
+      },
+      "FieldShapeSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "alphanum_only": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "empty": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "has_quotes_meta": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "has_space": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "identifier": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "location": {
+            "enum": [
+              "query",
+              "header",
+              "multipart",
+              "json",
+              "form"
+            ],
+            "type": "string"
+          },
+          "max_len": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "min_len": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "non_utf8": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "numeric": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "path_like": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "seen": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "uuid_like": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "location",
+          "max_len",
+          "min_len",
+          "name",
+          "seen"
         ],
         "type": "object"
       },
@@ -6328,6 +6438,40 @@
         ],
         "type": "object"
       },
+      "JSONCondition": {
+        "additionalProperties": false,
+        "properties": {
+          "ascii_case_insensitive": {
+            "type": "boolean"
+          },
+          "op": {
+            "enum": [
+              "present",
+              "absent",
+              "equals",
+              "not_equals",
+              "contains",
+              "regex",
+              "not_regex"
+            ],
+            "type": "string"
+          },
+          "path": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "value": {
+            "maxLength": 256,
+            "type": "string"
+          }
+        },
+        "required": [
+          "op",
+          "path"
+        ],
+        "type": "object"
+      },
       "JWK": {
         "additionalProperties": false,
         "properties": {
@@ -6796,6 +6940,48 @@
           "producer",
           "sequence",
           "target"
+        ],
+        "type": "object"
+      },
+      "MultipartCondition": {
+        "additionalProperties": false,
+        "properties": {
+          "ascii_case_insensitive": {
+            "type": "boolean"
+          },
+          "field": {
+            "enum": [
+              "value",
+              "filename",
+              "content_type"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "op": {
+            "enum": [
+              "present",
+              "absent",
+              "equals",
+              "not_equals",
+              "contains",
+              "regex",
+              "not_regex"
+            ],
+            "type": "string"
+          },
+          "value": {
+            "maxLength": 256,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "op"
         ],
         "type": "object"
       },
@@ -9720,6 +9906,13 @@
               "type": "string"
             },
             "maxItems": 16,
+            "type": "array"
+          },
+          "field_shapes": {
+            "items": {
+              "$ref": "#/components/schemas/FieldShapeSummary"
+            },
+            "maxItems": 64,
             "type": "array"
           },
           "last_seen_at": {

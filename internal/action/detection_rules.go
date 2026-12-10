@@ -102,6 +102,26 @@ func viewDetectionRule(rule contract.DetectionRule, viewer contract.Principal) c
 			p.Query[i].Value = "[redacted]"
 		}
 	}
+	if p.Body != nil {
+		b := *p.Body
+		if len(b.Multipart) > 0 {
+			b.Multipart = append([]contract.MultipartCondition(nil), b.Multipart...)
+			for i := range b.Multipart {
+				if b.Multipart[i].Value != "" {
+					b.Multipart[i].Value = "[redacted]"
+				}
+			}
+		}
+		if len(b.JSON) > 0 {
+			b.JSON = append([]contract.JSONCondition(nil), b.JSON...)
+			for i := range b.JSON {
+				if b.JSON[i].Value != "" {
+					b.JSON[i].Value = "[redacted]"
+				}
+			}
+		}
+		p.Body = &b
+	}
 	rule.Predicate = p
 	return rule
 }

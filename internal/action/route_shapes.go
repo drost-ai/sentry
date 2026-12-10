@@ -27,6 +27,7 @@ func (s *Service) ReportRouteShapes(p contract.Principal, target string, snap co
 	for i, r := range snap.Routes {
 		r.QueryKeys = append([]string(nil), r.QueryKeys...)
 		r.ContentTypes = append([]string(nil), r.ContentTypes...)
+		r.FieldShapes = append([]contract.FieldShapeSummary(nil), r.FieldShapes...)
 		copied.Routes[i] = r
 	}
 	s.shapesMu.Lock()

@@ -15,13 +15,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"regexp/syntax"
 	"strings"
 	"sync"
@@ -32,6 +35,7 @@ import (
 	"github.com/drost-ai/sentry/internal/bodymatch"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/features"
+	"github.com/drost-ai/sentry/internal/policy"
 	"github.com/drost-ai/sentry/internal/probe"
 	"github.com/drost-ai/sentry/internal/seal"
 	"github.com/drost-ai/sentry/internal/store"
@@ -262,8 +266,11 @@ func (v *Verifier) plan(tx *store.Tx, cfg contract.TargetConfig, a contract.Acti
 		if err != nil {
 			return nil, err
 		}
-		if match.body, err = probeBody(cfg, pol.Match.Body); err != nil {
+		if match.body, err = probeBody(cfg, match.headers, pol.Match.Body); err != nil {
 			return nil, err
+		}
+		if restoredProbeOutcome(cfg, &pol.Match, match) != policy.Match {
+			return nil, errNotProbeable{"no generated probe satisfies every clause of this predicate"}
 		}
 		match.kind, match.expected, match.expect = "match", "deny", fmt.Sprintf("policy=%s; revision=%d", pol.PolicyID, pol.Revision)
 		if release {
@@ -271,7 +278,7 @@ func (v *Verifier) plan(tx *store.Tx, cfg contract.TargetConfig, a contract.Acti
 			return []probeRequest{match}, nil
 		}
 		out := []probeRequest{match}
-		if control, ok := breakOne(match, a.Request.Deny, pol.Match.Body); ok {
+		if control, ok := breakOne(match, a.Request.Deny, pol.Match.Body); ok && restoredProbeOutcome(cfg, &pol.Match, control) == policy.NoMatch {
 			out = append(out, control)
 		}
 		return out, nil
@@ -288,7 +295,7 @@ func (v *Verifier) plan(tx *store.Tx, cfg contract.TargetConfig, a contract.Acti
 		if err != nil {
 			return nil, err
 		}
-		if both.body, err = probeBody(cfg, denyPol.Match.Body, pol.Match.Body); err != nil {
+		if both.body, err = probeBody(cfg, both.headers, denyPol.Match.Body, pol.Match.Body); err != nil {
 			return nil, err
 		}
 		both.kind, both.expected = "match", "pass"
@@ -300,7 +307,7 @@ func (v *Verifier) plan(tx *store.Tx, cfg contract.TargetConfig, a contract.Acti
 		if err != nil {
 			return nil, err
 		}
-		if denyOnly.body, err = probeBody(cfg, denyPol.Match.Body); err != nil {
+		if denyOnly.body, err = probeBody(cfg, denyOnly.headers, denyPol.Match.Body); err != nil {
 			return nil, err
 		}
 		denyOnly.kind, denyOnly.expected, denyOnly.expect = "control", "deny", fmt.Sprintf("policy=%s; revision=%d", denyPol.PolicyID, denyPol.Revision)
@@ -351,6 +358,10 @@ func build(tx *store.Tx, cfg contract.TargetConfig, p *contract.RequestPredicate
 			}
 		}
 		for _, c := range pred.Headers {
+			if c.Op == "absent" {
+				r.headers.Del(c.Name)
+				continue
+			}
 			val, err := value(tx, cfg.Target, c)
 			if err != nil {
 				return r, err
@@ -358,6 +369,10 @@ func build(tx *store.Tx, cfg contract.TargetConfig, p *contract.RequestPredicate
 			r.headers.Add(c.Name, val)
 		}
 		for _, c := range pred.Query {
+			if c.Op == "absent" {
+				r.query.Del(c.Name)
+				continue
+			}
 			val, err := value(tx, cfg.Target, c)
 			if err != nil {
 				return r, err
@@ -368,10 +383,49 @@ func build(tx *store.Tx, cfg contract.TargetConfig, p *contract.RequestPredicate
 	return r, nil
 }
 
+func nonMatchingRegexExample(pattern string, ci bool) (string, error) {
+	expr := `\A(?:` + pattern + `)\z`
+	if ci {
+		expr = "(?i)" + expr
+	}
+	re, err := regexp.Compile(expr)
+	if err != nil {
+		return "", err
+	}
+	for _, cand := range []string{
+		marker + " !'<>@#",
+		"___SENTRY_NONCONFORMING___~",
+		"!@#$%^&*()",
+		"0",
+		"a",
+		"",
+	} {
+		if !re.MatchString(cand) {
+			return cand, nil
+		}
+	}
+	return "", errNotProbeable{"no generated probe value violates the not_regex allowlist condition"}
+}
+
 func value(tx *store.Tx, target string, c contract.FieldCondition) (string, error) {
 	switch {
 	case c.Op == "present":
 		return marker, nil
+	case c.Op == "not_equals":
+		targetVal := c.Value
+		if c.ValueHandle != "" {
+			res, found, err := features.Resolve(tx, target, c.ValueHandle)
+			if err != nil || !found {
+				return "", fmt.Errorf("value handle unresolvable")
+			}
+			targetVal = res.Value
+		}
+		if targetVal == marker+"-ne" {
+			return marker + "-ne2", nil
+		}
+		return marker + "-ne", nil
+	case c.Op == "not_regex":
+		return nonMatchingRegexExample(c.Value, c.CaseInsensitive)
 	case c.Op == "regex":
 		flags := syntax.Perl
 		if c.CaseInsensitive {
@@ -410,21 +464,40 @@ func breakOne(match probeRequest, p *contract.RequestPredicate, body *contract.C
 	}
 	switch {
 	case body != nil:
-		// The same request with a body the clause does not match.
-		c.body = []byte(marker + "-control")
 		m, err := bodymatch.For(body)
-		if err != nil || m.Match(&bodymatch.Body{Prefix: c.body, Complete: true}).Outcome != contract.InspectNoMatch {
+		if err != nil {
 			return c, false
 		}
+		boundary := probeBoundaryOf(c.headers.Get("Content-Type"))
+		mpControl := []byte("--" + boundary + "\r\nContent-Disposition: form-data; name=\"_sentry_probe\"\r\n\r\ncontrol\r\n--" + boundary + "--\r\n")
+		for _, cand := range [][]byte{
+			[]byte(marker + "-control"),
+			[]byte(`{"_sentry_probe":"control"}`),
+			mpControl,
+		} {
+			if m.Match(&bodymatch.Body{Prefix: cand, Complete: true, ContentType: c.headers.Get("Content-Type")}).Outcome == contract.InspectNoMatch {
+				c.body = cand
+				return c, true
+			}
+		}
+		return c, false
 	case p.Source != nil:
 		// Same request shape from a source outside every prefix.
 		if c.source = outside(p.Source.CIDRs); c.source == "" {
 			return c, false
 		}
 	case len(p.Headers) > 0:
-		c.headers.Del(p.Headers[0].Name)
+		if p.Headers[0].Op == "absent" {
+			c.headers.Set(p.Headers[0].Name, marker)
+		} else {
+			c.headers.Del(p.Headers[0].Name)
+		}
 	case len(p.Query) > 0:
-		c.query.Del(p.Query[0].Name)
+		if p.Query[0].Op == "absent" {
+			c.query.Set(p.Query[0].Name, marker)
+		} else {
+			c.query.Del(p.Query[0].Name)
+		}
 	case len(p.Methods) > 0:
 		for _, m := range []string{"GET", "POST", "PUT", "PATCH", "DELETE"} {
 			if !contains(p.Methods, m) {
@@ -442,14 +515,138 @@ func breakOne(match probeRequest, p *contract.RequestPredicate, body *contract.C
 	return c, true
 }
 
+func probeBoundaryOf(ct string) string {
+	if _, params, err := mime.ParseMediaType(ct); err == nil && params["boundary"] != "" {
+		return params["boundary"]
+	}
+	return "SentryProbeBoundary77"
+}
+
+func generateBodyOpValue(op, val string, ci bool) (string, bool, error) {
+	switch op {
+	case "absent":
+		return "", false, nil
+	case "present":
+		return marker, true, nil
+	case "equals", "contains":
+		return val, true, nil
+	case "not_equals":
+		if val == marker+"-ne" {
+			return marker + "-ne2", true, nil
+		}
+		return marker + "-ne", true, nil
+	case "regex":
+		flags := syntax.Perl
+		if ci {
+			flags |= syntax.FoldCase
+		}
+		re, err := syntax.Parse(val, flags)
+		if err != nil {
+			return "", false, err
+		}
+		var out []byte
+		example(re.Simplify(), &out)
+		if len(out) == 0 {
+			return "", false, errNotProbeable{"no generated probe value matches the body regex"}
+		}
+		return string(out), true, nil
+	case "not_regex":
+		s, err := nonMatchingRegexExample(val, ci)
+		if err != nil {
+			return "", false, err
+		}
+		return s, true, nil
+	default:
+		return "", false, errNotProbeable{"unsupported body field operator"}
+	}
+}
+
+func buildMultipartProbeBody(conds []contract.MultipartCondition, boundary string) ([]byte, error) {
+	var buf bytes.Buffer
+	wrote := 0
+	for _, c := range conds {
+		val, include, err := generateBodyOpValue(c.Op, c.Value, c.CaseInsensitive)
+		if err != nil {
+			return nil, err
+		}
+		if !include {
+			continue
+		}
+		wrote++
+		field := c.Field
+		if field == "" {
+			field = "value"
+		}
+		filename := ""
+		partCT := ""
+		partVal := marker
+		switch field {
+		case "filename":
+			filename = val
+		case "content_type":
+			partCT = val
+			filename = "probe.bin"
+		default:
+			partVal = val
+		}
+		buf.WriteString("--" + boundary + "\r\n")
+		buf.WriteString(fmt.Sprintf("Content-Disposition: form-data; name=%q", c.Name))
+		if filename != "" {
+			buf.WriteString(fmt.Sprintf("; filename=%q", filename))
+		}
+		buf.WriteString("\r\n")
+		if partCT != "" {
+			buf.WriteString("Content-Type: " + partCT + "\r\n")
+		}
+		buf.WriteString("\r\n" + partVal + "\r\n")
+	}
+	if wrote == 0 {
+		buf.WriteString("--" + boundary + "\r\nContent-Disposition: form-data; name=\"_sentry_probe\"\r\n\r\n" + marker + "\r\n")
+	}
+	buf.WriteString("--" + boundary + "--\r\n")
+	return buf.Bytes(), nil
+}
+
+func buildJSONProbeBody(conds []contract.JSONCondition) ([]byte, error) {
+	root := map[string]any{}
+	for _, c := range conds {
+		val, include, err := generateBodyOpValue(c.Op, c.Value, c.CaseInsensitive)
+		if err != nil {
+			return nil, err
+		}
+		if !include {
+			continue
+		}
+		segs, err := contract.SplitJSONPath(c.Path)
+		if err != nil {
+			return nil, err
+		}
+		cur := root
+		for i := 0; i < len(segs)-1; i++ {
+			next, ok := cur[segs[i]].(map[string]any)
+			if !ok {
+				next = map[string]any{}
+				cur[segs[i]] = next
+			}
+			cur = next
+		}
+		cur[segs[len(segs)-1]] = val
+	}
+	if len(root) == 0 {
+		root["_sentry_probe"] = marker
+	}
+	return json.Marshal(root)
+}
+
 // probeBody returns a body every given clause matches (nil without body
-// clauses): the clause's first literal, or a string generated from its
-// pattern, checked with the gateway's own matcher. Probes are answered by
-// the gateway and never forwarded, so these bytes never reach the
-// application; the target must still allow body probes.
-func probeBody(cfg contract.TargetConfig, clauses ...*contract.CompiledBody) ([]byte, error) {
+// clauses): the clause's first literal, a string generated from its pattern,
+// or a structured multipart/JSON payload, checked with the gateway's own
+// matcher. Probes are answered by the gateway and never forwarded, so these
+// bytes never reach the application; the target must still allow body probes.
+func probeBody(cfg contract.TargetConfig, hdrs http.Header, clauses ...*contract.CompiledBody) ([]byte, error) {
 	var parts [][]byte
 	limit := int64(contract.CeilingMaxInspectBytes)
+	var structured []byte
 	for _, b := range clauses {
 		if b == nil {
 			continue
@@ -458,6 +655,35 @@ func probeBody(cfg contract.TargetConfig, clauses ...*contract.CompiledBody) ([]
 			return nil, errNotProbeable{"the target does not allow body probes (body_inspection.allow_body_probes)"}
 		}
 		limit = min(limit, b.MaxInspectBytes)
+		if len(b.Multipart) > 0 {
+			if structured != nil {
+				return nil, errNotProbeable{"multiple structured body clauses cannot be probed together"}
+			}
+			boundary := probeBoundaryOf(hdrs.Get("Content-Type"))
+			if hdrs.Get("Content-Type") == "" {
+				hdrs.Set("Content-Type", "multipart/form-data; boundary="+boundary)
+			}
+			raw, err := buildMultipartProbeBody(b.Multipart, boundary)
+			if err != nil {
+				return nil, err
+			}
+			structured = raw
+			continue
+		}
+		if len(b.JSON) > 0 {
+			if structured != nil {
+				return nil, errNotProbeable{"multiple structured body clauses cannot be probed together"}
+			}
+			if hdrs.Get("Content-Type") == "" {
+				hdrs.Set("Content-Type", "application/json")
+			}
+			raw, err := buildJSONProbeBody(b.JSON)
+			if err != nil {
+				return nil, err
+			}
+			structured = raw
+			continue
+		}
 		if len(b.Literals) > 0 {
 			raw, err := base64.StdEncoding.DecodeString(b.Literals[0].Base64)
 			if err != nil {
@@ -478,10 +704,17 @@ func probeBody(cfg contract.TargetConfig, clauses ...*contract.CompiledBody) ([]
 		example(re.Simplify(), &out)
 		parts = append(parts, out)
 	}
-	if len(parts) == 0 {
+	var body []byte
+	switch {
+	case structured != nil && len(parts) > 0:
+		return nil, errNotProbeable{"mixed structured and raw body clauses cannot be probed together"}
+	case structured != nil:
+		body = structured
+	case len(parts) > 0:
+		body = bytes.Join(parts, []byte(" "))
+	default:
 		return nil, nil
 	}
-	body := bytes.Join(parts, []byte(" "))
 	for _, b := range clauses {
 		if b == nil {
 			continue
@@ -490,7 +723,7 @@ func probeBody(cfg contract.TargetConfig, clauses ...*contract.CompiledBody) ([]
 		if err != nil {
 			return nil, err
 		}
-		if int64(len(body)) > limit || m.Match(&bodymatch.Body{Prefix: body, Complete: true}).Outcome != contract.InspectMatch {
+		if int64(len(body)) > limit || m.Match(&bodymatch.Body{Prefix: body, Complete: true, ContentType: hdrs.Get("Content-Type")}).Outcome != contract.InspectMatch {
 			return nil, errNotProbeable{"no generated probe body matches the body clause"}
 		}
 	}

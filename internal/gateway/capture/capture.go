@@ -150,12 +150,13 @@ type Stats struct {
 // rolling ring buffer in hit_only capture mode (no query values, headers,
 // cookies or bodies are ever retained).
 type RequestShape struct {
-	ObservedAt    time.Time `json:"observed_at"`
-	Method        string    `json:"method"`
-	CanonicalPath string    `json:"canonical_path"`
-	QueryKeys     []string  `json:"query_keys,omitempty"`
-	ContentType   string    `json:"content_type,omitempty"`
-	Status        int       `json:"status"`
+	ObservedAt    time.Time     `json:"observed_at"`
+	Method        string        `json:"method"`
+	CanonicalPath string        `json:"canonical_path"`
+	QueryKeys     []string      `json:"query_keys,omitempty"`
+	ContentType   string        `json:"content_type,omitempty"`
+	Fields        []FieldSample `json:"fields,omitempty"`
+	Status        int           `json:"status"`
 }
 
 const defaultShapeRingCap = 4096
@@ -540,13 +541,16 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if preDT != nil {
 				preDT.Drop()
 			}
+			if len(bodyPrefix) == 0 && preTap == nil {
+				bodyPrefix = peekBodyForShape(r)
+			}
 			sw := &statusRecorder{ResponseWriter: w}
 			m.next.ServeHTTP(sw, r)
 			if preTap != nil {
 				preTap.finish(http.NewResponseController(w), time.Millisecond, 0, true)
 			}
 			m.Stats.PassedUncaptured.Add(1)
-			m.recordShape(observed, r, pathRes, queryRes, sw.status)
+			m.recordShape(observed, r, pathRes, queryRes, bodyPrefix, sw.status)
 			return
 		}
 	}
@@ -816,7 +820,7 @@ func (m *Middleware) newTap(r *http.Request, tee io.Writer, rc *http.ResponseCon
 func (m *Middleware) inspect(r *http.Request, tap *bodyTap, need int64) (*bodymatch.Body, *contract.BodyInspection, func()) {
 	start := time.Now()
 	m.Stats.Inspections.Add(1)
-	body := &bodymatch.Body{ContentEncoding: r.Header.Values("Content-Encoding")}
+	body := &bodymatch.Body{ContentEncoding: r.Header.Values("Content-Encoding"), ContentType: r.Header.Get("Content-Type")}
 	release := func() {}
 	reserve := need + pumpChunk
 	if tap.declared >= 0 && tap.declared < need {
@@ -1229,24 +1233,37 @@ func (s *statusRecorder) Write(p []byte) (int, error) {
 
 func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 
-func (m *Middleware) recordShape(observed time.Time, r *http.Request, pathRes contract.PathResult, queryRes contract.QueryResult, status int) {
+func (m *Middleware) recordShape(observed time.Time, r *http.Request, pathRes contract.PathResult, queryRes contract.QueryResult, bodyPrefix []byte, status int) {
 	if status == 0 {
 		status = http.StatusOK
 	}
 	var keys []string
+	var fields []FieldSample
 	if queryRes.Determinate && len(queryRes.Params) > 0 {
 		seen := map[string]bool{}
 		for _, p := range queryRes.Params {
-			if p.Name != "" && !seen[p.Name] && len(keys) < 16 {
+			if p.Name == "" {
+				continue
+			}
+			if !seen[p.Name] && len(keys) < 16 {
 				seen[p.Name] = true
 				keys = append(keys, truncate(p.Name, 64))
+			}
+			if len(fields) < 24 {
+				fields = append(fields, ClassifyFieldBytes("query", p.Name, []byte(p.Value)))
 			}
 		}
 		sort.Strings(keys)
 	}
-	ct := r.Header.Get("Content-Type")
+	rawCT := r.Header.Get("Content-Type")
+	ct := rawCT
 	if semi := strings.IndexByte(ct, ';'); semi >= 0 {
 		ct = strings.TrimSpace(ct[:semi])
+	}
+	fields = append(fields, collectHeaderFieldSamples(r.Header)...)
+	fields = append(fields, collectBodyFieldSamples(rawCT, bodyPrefix)...)
+	if len(fields) > 48 {
+		fields = fields[:48]
 	}
 	p := pathRes.Canonical
 	if !pathRes.Determinate {
@@ -1258,6 +1275,7 @@ func (m *Middleware) recordShape(observed time.Time, r *http.Request, pathRes co
 		CanonicalPath: truncate(p, 256),
 		QueryKeys:     keys,
 		ContentType:   truncate(ct, 64),
+		Fields:        fields,
 		Status:        status,
 	})
 }

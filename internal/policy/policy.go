@@ -210,31 +210,57 @@ func Matches(m *contract.CompiledMatch, r *Request) (matched, indeterminate bool
 }
 
 func headerMatches(c *contract.CompiledCondition, h http.Header) bool {
-	values := h.Values(c.Name)
-	if len(values) == 0 {
-		return false
-	}
-	if c.Op == "present" {
-		return true
-	}
-	for _, v := range values {
-		if conditionValueMatches(c, v) {
-			return true
-		}
-	}
-	return false
+	return evalFieldValues(c, h.Values(c.Name))
 }
 
 func queryMatches(c *contract.CompiledCondition, params []contract.QueryParam) bool {
+	var values []string
 	for _, p := range params {
-		if p.Name != c.Name {
-			continue
-		}
-		if c.Op == "present" || conditionValueMatches(c, p.Value) {
-			return true
+		if p.Name == c.Name {
+			values = append(values, p.Value)
 		}
 	}
-	return false
+	return evalFieldValues(c, values)
+}
+
+func evalFieldValues(c *contract.CompiledCondition, values []string) bool {
+	switch c.Op {
+	case "present":
+		return len(values) > 0
+	case "absent":
+		return len(values) == 0
+	case "not_equals_digest":
+		if len(values) == 0 {
+			return false
+		}
+		for _, v := range values {
+			if !digestEquals(c, v) {
+				return true
+			}
+		}
+		return false
+	case "not_regex":
+		if len(values) == 0 {
+			return false
+		}
+		re, err := fullFieldRegexFor(c.Value, c.CaseInsensitive)
+		if err != nil {
+			return false
+		}
+		for _, v := range values {
+			if !re.MatchString(v) {
+				return true
+			}
+		}
+		return false
+	default:
+		for _, v := range values {
+			if conditionValueMatches(c, v) {
+				return true
+			}
+		}
+		return false
+	}
 }
 
 func conditionValueMatches(c *contract.CompiledCondition, value string) bool {
@@ -274,6 +300,10 @@ var fieldRegexCache = struct {
 	sync.Mutex
 	m map[string]*regexp.Regexp
 }{m: map[string]*regexp.Regexp{}}
+
+func fullFieldRegexFor(pattern string, caseInsensitive bool) (*regexp.Regexp, error) {
+	return fieldRegexFor(`\A(?:`+pattern+`)\z`, caseInsensitive)
+}
 
 func fieldRegexFor(pattern string, caseInsensitive bool) (*regexp.Regexp, error) {
 	expr := pattern

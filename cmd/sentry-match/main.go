@@ -30,7 +30,7 @@ import (
 // features names what this build understands, so a caller can refuse a build
 // that would silently ignore part of a sample (an older build drops
 // body_base64 and matches an empty body).
-var features = []string{"body_base64", "conditions", "indeterminate_reason", "query_map_encoding", "strict_samples"}
+var features = []string{"body_base64", "body_json", "body_multipart", "conditions", "field_negation", "indeterminate_reason", "query_map_encoding", "strict_samples"}
 
 type sampleRequest struct {
 	Label       string            `json:"label,omitempty"`
@@ -292,6 +292,7 @@ func evaluateSample(idx int, sr sampleRequest, compiled *contract.CompiledMatch)
 				Prefix:          bodyBytes,
 				Complete:        true,
 				ContentEncoding: hdr.Values("Content-Encoding"),
+				ContentType:     hdr.Get("Content-Type"),
 			}
 		} else {
 			req.Body = &bodymatch.Body{
@@ -299,6 +300,7 @@ func evaluateSample(idx int, sr sampleRequest, compiled *contract.CompiledMatch)
 				Complete:        false,
 				Stop:            contract.InspectStopLimit,
 				ContentEncoding: hdr.Values("Content-Encoding"),
+				ContentType:     hdr.Get("Content-Type"),
 			}
 		}
 	}

@@ -48,12 +48,14 @@ const Version = contract.BodyMatcherVersion
 
 // Matcher is one compiled body clause, ready to evaluate.
 type Matcher struct {
-	literals [][]byte
-	fold     []bool
-	re       *regexp.Regexp
-	insts    int
-	boundary bool
-	max      int64
+	literals  [][]byte
+	fold      []bool
+	re        *regexp.Regexp
+	multipart []multipartCond
+	json      []jsonCond
+	insts     int
+	boundary  bool
+	max       int64
 }
 
 // New validates a compiled body clause and prepares it.
@@ -95,6 +97,18 @@ func New(b *contract.CompiledBody) (*Matcher, error) {
 		}
 		m.re, m.insts, m.boundary = re, len(prog.Inst), assertsNext(parsed)
 	}
+	if mp, mpInsts, err := compileMultipartConds(b.Multipart); err != nil {
+		return nil, err
+	} else {
+		m.multipart = mp
+		m.insts += mpInsts
+	}
+	if js, jsInsts, err := compileJSONConds(b.JSON); err != nil {
+		return nil, err
+	} else {
+		m.json = js
+		m.insts += jsInsts
+	}
 	return m, nil
 }
 
@@ -133,6 +147,9 @@ type Body struct {
 	Stop string
 	// ContentEncoding holds the request's Content-Encoding header values.
 	ContentEncoding []string
+	// ContentType holds the request's Content-Type header (used for
+	// multipart boundary extraction and structured media-type dispatch).
+	ContentType string
 
 	lower []byte
 }
@@ -203,7 +220,31 @@ func (m *Matcher) Match(b *Body) Result {
 	if patternReason != "" {
 		return indeterminate(patternReason)
 	}
+	if len(m.multipart) > 0 {
+		matched, mpReason := m.evalMultipart(b, w, complete)
+		if matched {
+			return Result{Outcome: contract.InspectMatch}
+		}
+		if mpReason != "" {
+			return indeterminate(mpReason)
+		}
+	}
+	if len(m.json) > 0 {
+		matched, jsReason := m.evalJSON(b, w, complete)
+		if matched {
+			return Result{Outcome: contract.InspectMatch}
+		}
+		if jsReason != "" {
+			return indeterminate(jsReason)
+		}
+	}
 	if complete {
+		return Result{Outcome: contract.InspectNoMatch}
+	}
+	// Structured-only clauses that cleanly ruled out a non-matching Content-Type
+	// (e.g. a JSON rule seeing a non-JSON multipart upload) do not need the rest
+	// of an unrelated large upload body.
+	if len(m.literals) == 0 && m.re == nil && (len(m.multipart) > 0 || len(m.json) > 0) {
 		return Result{Outcome: contract.InspectNoMatch}
 	}
 	return indeterminate(incompleteReason(b, int64(len(b.Prefix)) > m.max))

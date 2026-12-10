@@ -1,5 +1,81 @@
 {
   "$defs": {
+    "FieldShapeSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "alphanum_only": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "empty": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "has_quotes_meta": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "has_space": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "identifier": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "location": {
+          "enum": [
+            "query",
+            "header",
+            "multipart",
+            "json",
+            "form"
+          ],
+          "type": "string"
+        },
+        "max_len": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "min_len": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "non_utf8": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "numeric": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path_like": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "seen": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "uuid_like": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "location",
+        "max_len",
+        "min_len",
+        "name",
+        "seen"
+      ],
+      "type": "object"
+    },
     "RouteShapeEntry": {
       "additionalProperties": false,
       "properties": {
@@ -13,6 +89,13 @@
             "type": "string"
           },
           "maxItems": 16,
+          "type": "array"
+        },
+        "field_shapes": {
+          "items": {
+            "$ref": "#/$defs/FieldShapeSummary"
+          },
+          "maxItems": 64,
           "type": "array"
         },
         "last_seen_at": {

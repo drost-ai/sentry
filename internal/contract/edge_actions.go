@@ -70,8 +70,11 @@ func ParseSourcePrefix(s string) (netip.Prefix, error) {
 
 // Body clause bounds.
 const (
-	MaxBodyLiterals      = 8
-	MinBodyLiteralBytes  = 4
+	MaxBodyLiterals       = 8
+	MaxBodyMultipartConds = 8
+	MaxBodyJSONConds      = 8
+	MaxJSONPathSegments   = 8
+	MinBodyLiteralBytes   = 4
 	MaxBodyLiteralBytes  = 256
 	MaxBodyPatternBytes  = 256
 	MaxBodyPatternInsts  = 2000
@@ -114,19 +117,161 @@ func (l BodyLiteral) Bytes() ([]byte, error) {
 	return nil, nil
 }
 
+// MultipartCondition matches a named part inside a multipart/form-data body.
+// Field selects what part datum is tested: "value" (default when empty),
+// "filename", or "content_type". Binary bytes in other multipart parts (such
+// as an uploaded PNG file) do not make text part evaluation indeterminate.
+type MultipartCondition struct {
+	Name            string `json:"name" schema:"minLength=1;maxLength=128"`
+	Field           string `json:"field,omitempty" schema:"enum=value|filename|content_type"`
+	Op              string `json:"op" schema:"enum=present|absent|equals|not_equals|contains|regex|not_regex"`
+	Value           string `json:"value,omitempty" schema:"maxLength=256"`
+	CaseInsensitive bool   `json:"ascii_case_insensitive,omitempty"`
+}
+
+// JSONCondition matches a dot-separated field path (escape literal dots in key
+// names as \.) inside an application/json body. Duplicate object keys anywhere
+// in the payload make JSON evaluation indeterminate (duplicate_json_key).
+type JSONCondition struct {
+	Path            string `json:"path" schema:"minLength=1;maxLength=128"`
+	Op              string `json:"op" schema:"enum=present|absent|equals|not_equals|contains|regex|not_regex"`
+	Value           string `json:"value,omitempty" schema:"maxLength=256"`
+	CaseInsensitive bool   `json:"ascii_case_insensitive,omitempty"`
+}
+
+// SplitJSONPath splits a dot-separated JSON path (with \. escaped literal
+// dots) into 1..MaxJSONPathSegments non-empty segments.
+func SplitJSONPath(raw string) ([]string, error) {
+	if raw == "" || len(raw) > 128 || !printableASCII.MatchString(raw) {
+		return nil, errors.New("json path must be 1 to 128 printable ASCII bytes")
+	}
+	var segs []string
+	var cur []byte
+	for i := 0; i < len(raw); i++ {
+		if raw[i] == '\\' {
+			if i+1 >= len(raw) || (raw[i+1] != '.' && raw[i+1] != '\\') {
+				return nil, fmt.Errorf("json path %q has invalid escape", raw)
+			}
+			cur = append(cur, raw[i+1])
+			i++
+			continue
+		}
+		if raw[i] == '.' {
+			if len(cur) == 0 {
+				return nil, fmt.Errorf("json path %q contains an empty segment", raw)
+			}
+			segs = append(segs, string(cur))
+			cur = cur[:0]
+			continue
+		}
+		cur = append(cur, raw[i])
+	}
+	if len(cur) == 0 {
+		return nil, fmt.Errorf("json path %q contains an empty trailing segment", raw)
+	}
+	segs = append(segs, string(cur))
+	if len(segs) > MaxJSONPathSegments {
+		return nil, fmt.Errorf("json path %q exceeds %d segments", raw, MaxJSONPathSegments)
+	}
+	return segs, nil
+}
+
+func validateBodyValueOp(kind, target, op, value string, ci bool, maxInspect int64) error {
+	switch op {
+	case "present", "absent":
+		if value != "" || ci {
+			return fmt.Errorf("%s %s condition on %q takes no value", kind, op, target)
+		}
+	case "equals", "not_equals", "contains":
+		if value == "" || len(value) > MaxBodyLiteralBytes || !printableASCII.MatchString(value) {
+			return fmt.Errorf("%s %s value for %q must be 1 to %d printable ASCII bytes", kind, op, target, MaxBodyLiteralBytes)
+		}
+	case "regex", "not_regex":
+		if value == "" || !printableASCII.MatchString(value) {
+			return fmt.Errorf("%s %s pattern for %q must be non-empty printable ASCII", kind, op, target)
+		}
+		if err := CheckBodyPattern(value, ci, maxInspect); err != nil {
+			return fmt.Errorf("%s %s for %q: %w", kind, op, target, err)
+		}
+	default:
+		return fmt.Errorf("unknown %s operator %q", kind, op)
+	}
+	return nil
+}
+
+func validateMultipartConditions(conds []MultipartCondition, maxInspect int64) error {
+	if len(conds) > MaxBodyMultipartConds {
+		return fmt.Errorf("body clause allows at most %d multipart conditions", MaxBodyMultipartConds)
+	}
+	seen := map[string]bool{}
+	for _, c := range conds {
+		if c.Name == "" || len(c.Name) > 128 || !printableASCII.MatchString(c.Name) {
+			return fmt.Errorf("multipart part name %q must be 1 to 128 printable ASCII bytes", c.Name)
+		}
+		field := c.Field
+		if field == "" {
+			field = "value"
+		}
+		if field != "value" && field != "filename" && field != "content_type" {
+			return fmt.Errorf("multipart field %q must be value, filename or content_type", c.Field)
+		}
+		if err := validateBodyValueOp("multipart", c.Name, c.Op, c.Value, c.CaseInsensitive, maxInspect); err != nil {
+			return err
+		}
+		ci := "0"
+		if c.CaseInsensitive {
+			ci = "1"
+		}
+		key := c.Name + "\x00" + field + "\x00" + c.Op + "\x00" + c.Value + "\x00" + ci
+		if seen[key] {
+			return fmt.Errorf("duplicate multipart condition on %q", c.Name)
+		}
+		seen[key] = true
+	}
+	return nil
+}
+
+func validateJSONConditions(conds []JSONCondition, maxInspect int64) error {
+	if len(conds) > MaxBodyJSONConds {
+		return fmt.Errorf("body clause allows at most %d json conditions", MaxBodyJSONConds)
+	}
+	seen := map[string]bool{}
+	for _, c := range conds {
+		if _, err := SplitJSONPath(c.Path); err != nil {
+			return err
+		}
+		if err := validateBodyValueOp("json", c.Path, c.Op, c.Value, c.CaseInsensitive, maxInspect); err != nil {
+			return err
+		}
+		ci := "0"
+		if c.CaseInsensitive {
+			ci = "1"
+		}
+		key := c.Path + "\x00" + c.Op + "\x00" + c.Value + "\x00" + ci
+		if seen[key] {
+			return fmt.Errorf("duplicate json condition on %q", c.Path)
+		}
+		seen[key] = true
+	}
+	return nil
+}
+
 // BodyClause inspects the request payload before forwarding
 // (representation payload_bytes.v1: bytes after transfer decoding, before
-// content decoding). It matches if any literal occurs or the pattern matches
-// within the first max_inspect_bytes. Inspection that cannot decide is
-// indeterminate, and on_indeterminate (deny unless the target allows pass)
-// decides; it is never a silent no-match.
+// content decoding). It matches if any literal occurs, the pattern matches,
+// all multipart conditions match, or all json conditions match within the
+// first max_inspect_bytes. Inspection that cannot decide is indeterminate, and
+// on_indeterminate (deny unless the target allows pass) decides; it is never a
+// silent no-match.
 type BodyClause struct {
-	Representation         string        `json:"representation" schema:"enum=payload_bytes.v1"`
-	Literals               []BodyLiteral `json:"literals,omitempty" schema:"maxItems=8"`
-	Pattern                string        `json:"pattern,omitempty" schema:"maxLength=256"`
-	PatternCaseInsensitive bool          `json:"pattern_case_insensitive,omitempty"`
-	MaxInspectBytes        int64         `json:"max_inspect_bytes" schema:"min=1;max=1048576"`
-	OnIndeterminate        string        `json:"on_indeterminate,omitempty" schema:"enum=deny|pass"`
+	Representation         string               `json:"representation" schema:"enum=payload_bytes.v1"`
+	Literals               []BodyLiteral        `json:"literals,omitempty" schema:"maxItems=8"`
+	Pattern                string               `json:"pattern,omitempty" schema:"maxLength=256"`
+	PatternCaseInsensitive bool                 `json:"pattern_case_insensitive,omitempty"`
+	Multipart              []MultipartCondition `json:"multipart,omitempty" schema:"maxItems=8"`
+	JSON                   []JSONCondition      `json:"json,omitempty" schema:"maxItems=8"`
+	MaxInspectBytes        int64                `json:"max_inspect_bytes" schema:"min=1;max=1048576"`
+	OnIndeterminate        string               `json:"on_indeterminate,omitempty" schema:"enum=deny|pass"`
 }
 
 // IndeterminateAction returns the declared indeterminate behavior.
@@ -142,8 +287,8 @@ func (b *BodyClause) Validate() error {
 	if b.Representation != RepresentationPayloadBytes {
 		return fmt.Errorf("body representation %q is not supported", b.Representation)
 	}
-	if len(b.Literals) == 0 && b.Pattern == "" {
-		return errors.New("body clause needs at least one literal or a pattern")
+	if len(b.Literals) == 0 && b.Pattern == "" && len(b.Multipart) == 0 && len(b.JSON) == 0 {
+		return errors.New("body clause needs at least one literal, pattern, multipart condition or json condition")
 	}
 	if len(b.Literals) > MaxBodyLiterals {
 		return fmt.Errorf("body clause allows at most %d literals", MaxBodyLiterals)
@@ -179,6 +324,12 @@ func (b *BodyClause) Validate() error {
 		if err := CheckBodyPattern(b.Pattern, b.PatternCaseInsensitive, b.MaxInspectBytes); err != nil {
 			return err
 		}
+	}
+	if err := validateMultipartConditions(b.Multipart, b.MaxInspectBytes); err != nil {
+		return err
+	}
+	if err := validateJSONConditions(b.JSON, b.MaxInspectBytes); err != nil {
+		return err
 	}
 	switch b.OnIndeterminate {
 	case "", BodyIndeterminateDeny, BodyIndeterminatePass:
@@ -259,14 +410,16 @@ type CompiledLiteral struct {
 
 // CompiledBody is the gateway form of a body clause.
 type CompiledBody struct {
-	Representation         string            `json:"representation" schema:"enum=payload_bytes.v1"`
-	Matcher                string            `json:"matcher" schema:"enum=drost.sentry.body-matcher.v1"`
-	Mode                   string            `json:"mode" schema:"enum=pre_forward"`
-	Literals               []CompiledLiteral `json:"literals,omitempty" schema:"maxItems=8"`
-	Pattern                string            `json:"pattern,omitempty" schema:"maxLength=256"`
-	PatternCaseInsensitive bool              `json:"pattern_case_insensitive,omitempty"`
-	MaxInspectBytes        int64             `json:"max_inspect_bytes" schema:"min=1;max=1048576"`
-	OnIndeterminate        string            `json:"on_indeterminate" schema:"enum=deny|pass"`
+	Representation         string               `json:"representation" schema:"enum=payload_bytes.v1"`
+	Matcher                string               `json:"matcher" schema:"enum=drost.sentry.body-matcher.v1"`
+	Mode                   string               `json:"mode" schema:"enum=pre_forward"`
+	Literals               []CompiledLiteral    `json:"literals,omitempty" schema:"maxItems=8"`
+	Pattern                string               `json:"pattern,omitempty" schema:"maxLength=256"`
+	PatternCaseInsensitive bool                 `json:"pattern_case_insensitive,omitempty"`
+	Multipart              []MultipartCondition `json:"multipart,omitempty" schema:"maxItems=8"`
+	JSON                   []JSONCondition      `json:"json,omitempty" schema:"maxItems=8"`
+	MaxInspectBytes        int64                `json:"max_inspect_bytes" schema:"min=1;max=1048576"`
+	OnIndeterminate        string               `json:"on_indeterminate" schema:"enum=deny|pass"`
 }
 
 // Validate checks the compiled body clause before installation.
@@ -277,8 +430,8 @@ func (b *CompiledBody) Validate() error {
 	if b.Matcher != BodyMatcherVersion {
 		return fmt.Errorf("unsupported body matcher %q", b.Matcher)
 	}
-	if len(b.Literals) == 0 && b.Pattern == "" {
-		return errors.New("compiled body clause has no literal or pattern")
+	if len(b.Literals) == 0 && b.Pattern == "" && len(b.Multipart) == 0 && len(b.JSON) == 0 {
+		return errors.New("compiled body clause has no literal, pattern, multipart or json condition")
 	}
 	for _, l := range b.Literals {
 		raw, err := base64.StdEncoding.DecodeString(l.Base64)
@@ -293,6 +446,12 @@ func (b *CompiledBody) Validate() error {
 		if err := CheckBodyPattern(b.Pattern, b.PatternCaseInsensitive, b.MaxInspectBytes); err != nil {
 			return err
 		}
+	}
+	if err := validateMultipartConditions(b.Multipart, b.MaxInspectBytes); err != nil {
+		return err
+	}
+	if err := validateJSONConditions(b.JSON, b.MaxInspectBytes); err != nil {
+		return err
 	}
 	if b.OnIndeterminate != BodyIndeterminateDeny && b.OnIndeterminate != BodyIndeterminatePass {
 		return errors.New("compiled on_indeterminate must be deny or pass")

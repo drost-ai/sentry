@@ -1,0 +1,571 @@
+package bodymatch
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"mime"
+	"mime/multipart"
+	"regexp"
+	"regexp/syntax"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/drost-ai/sentry/internal/contract"
+)
+
+const (
+	maxMultipartParts = 64
+	maxJSONDepth      = 32
+	maxJSONPathFanout = 64
+)
+
+type compiledValueOp struct {
+	op       string
+	value    string
+	valBytes []byte
+	lowBytes []byte
+	ci       bool
+	re       *regexp.Regexp
+	insts    int
+}
+
+type multipartCond struct {
+	name  string
+	field string
+	compiledValueOp
+}
+
+type jsonCond struct {
+	segments []string
+	compiledValueOp
+}
+
+func compileValueOp(op, value string, ci bool) (compiledValueOp, error) {
+	out := compiledValueOp{
+		op:       op,
+		value:    value,
+		valBytes: []byte(value),
+		ci:       ci,
+	}
+	if ci {
+		out.lowBytes = asciiLower(out.valBytes)
+	}
+	if op == "regex" || op == "not_regex" {
+		expr := value
+		if op == "not_regex" {
+			expr = `\A(?:` + value + `)\z`
+		}
+		if ci {
+			expr = "(?i)" + expr
+		}
+		re, err := regexp.Compile(expr)
+		if err != nil {
+			return out, err
+		}
+		parsed, err := syntax.Parse(expr, syntax.Perl)
+		if err != nil {
+			return out, err
+		}
+		prog, err := syntax.Compile(parsed.Simplify())
+		if err != nil {
+			return out, err
+		}
+		out.re = re
+		out.insts = len(prog.Inst)
+	}
+	return out, nil
+}
+
+func compileMultipartConds(conds []contract.MultipartCondition) ([]multipartCond, int, error) {
+	if len(conds) == 0 {
+		return nil, 0, nil
+	}
+	out := make([]multipartCond, 0, len(conds))
+	totalInsts := 0
+	for _, c := range conds {
+		field := c.Field
+		if field == "" {
+			field = "value"
+		}
+		vop, err := compileValueOp(c.Op, c.Value, c.CaseInsensitive)
+		if err != nil {
+			return nil, 0, err
+		}
+		totalInsts += vop.insts + 1
+		out = append(out, multipartCond{
+			name:            c.Name,
+			field:           field,
+			compiledValueOp: vop,
+		})
+	}
+	return out, totalInsts, nil
+}
+
+func compileJSONConds(conds []contract.JSONCondition) ([]jsonCond, int, error) {
+	if len(conds) == 0 {
+		return nil, 0, nil
+	}
+	out := make([]jsonCond, 0, len(conds))
+	totalInsts := 0
+	for _, c := range conds {
+		segs, err := contract.SplitJSONPath(c.Path)
+		if err != nil {
+			return nil, 0, err
+		}
+		vop, err := compileValueOp(c.Op, c.Value, c.CaseInsensitive)
+		if err != nil {
+			return nil, 0, err
+		}
+		totalInsts += vop.insts + 1
+		out = append(out, jsonCond{
+			segments:        segs,
+			compiledValueOp: vop,
+		})
+	}
+	return out, totalInsts, nil
+}
+
+type parsedPart struct {
+	name        string
+	filename    string
+	contentType string
+	value       []byte
+}
+
+func mediaTypeOf(raw string) (string, map[string]string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil, nil
+	}
+	mt, params, err := mime.ParseMediaType(trimmed)
+	if err != nil {
+		return strings.ToLower(trimmed), nil, err
+	}
+	return strings.ToLower(mt), params, nil
+}
+
+type condOutcome int
+
+const (
+	condNoMatch condOutcome = iota
+	condMatch
+	condIndeterminate
+)
+
+func (c *compiledValueOp) equalBytes(v []byte) bool {
+	if c.ci {
+		return len(v) == len(c.lowBytes) && bytes.Equal(asciiLower(v), c.lowBytes)
+	}
+	return bytes.Equal(v, c.valBytes)
+}
+
+func (c *compiledValueOp) containsBytes(v []byte) bool {
+	if c.ci {
+		return bytes.Contains(asciiLower(v), c.lowBytes)
+	}
+	return bytes.Contains(v, c.valBytes)
+}
+
+func (c *compiledValueOp) evalPartBytes(values [][]byte, streamComplete bool, truncReason string) (condOutcome, string) {
+	switch c.op {
+	case "present":
+		if len(values) > 0 {
+			return condMatch, ""
+		}
+		if !streamComplete {
+			return condIndeterminate, truncReason
+		}
+		return condNoMatch, ""
+	case "absent":
+		if len(values) > 0 {
+			return condNoMatch, ""
+		}
+		if !streamComplete {
+			return condIndeterminate, truncReason
+		}
+		return condMatch, ""
+	case "equals":
+		for _, v := range values {
+			if c.equalBytes(v) {
+				return condMatch, ""
+			}
+		}
+		if !streamComplete {
+			return condIndeterminate, truncReason
+		}
+		return condNoMatch, ""
+	case "not_equals":
+		for _, v := range values {
+			if !c.equalBytes(v) {
+				return condMatch, ""
+			}
+		}
+		if !streamComplete {
+			return condIndeterminate, truncReason
+		}
+		return condNoMatch, ""
+	case "contains":
+		for _, v := range values {
+			if c.containsBytes(v) {
+				return condMatch, ""
+			}
+		}
+		if !streamComplete {
+			return condIndeterminate, truncReason
+		}
+		return condNoMatch, ""
+	case "regex":
+		sawInvalidUTF8 := false
+		for _, v := range values {
+			if !utf8.Valid(v) {
+				sawInvalidUTF8 = true
+				continue
+			}
+			if c.re.Match(v) {
+				return condMatch, ""
+			}
+		}
+		if sawInvalidUTF8 {
+			return condIndeterminate, contract.InspectPartInvalidUTF8
+		}
+		if !streamComplete {
+			return condIndeterminate, truncReason
+		}
+		return condNoMatch, ""
+	case "not_regex":
+		for _, v := range values {
+			// A printable-ASCII allowlist regex accepts only valid UTF-8 strings;
+			// non-UTF-8 bytes in the targeted field determinately fail to conform.
+			if !utf8.Valid(v) || !c.re.Match(v) {
+				return condMatch, ""
+			}
+		}
+		if !streamComplete {
+			return condIndeterminate, truncReason
+		}
+		return condNoMatch, ""
+	default:
+		return condNoMatch, ""
+	}
+}
+
+func (m *Matcher) evalMultipart(b *Body, w []byte, complete bool) (bool, string) {
+	mt, params, err := mediaTypeOf(b.ContentType)
+	isMultipart := strings.HasPrefix(mt, "multipart/")
+	if !isMultipart {
+		if mt == "" && bytes.HasPrefix(bytes.TrimSpace(w), []byte("--")) {
+			return false, contract.InspectMalformedMultipart
+		}
+		return false, ""
+	}
+	if err != nil || params == nil || strings.TrimSpace(params["boundary"]) == "" {
+		return false, contract.InspectMalformedMultipart
+	}
+	boundary := params["boundary"]
+	mr := multipart.NewReader(bytes.NewReader(w), boundary)
+	var parts []parsedPart
+	streamComplete := false
+	truncReason := incompleteReason(b, int64(len(b.Prefix)) > m.max)
+
+	for {
+		part, nextErr := mr.NextPart()
+		if nextErr == io.EOF {
+			streamComplete = complete
+			break
+		}
+		if nextErr != nil {
+			if !complete {
+				streamComplete = false
+				break
+			}
+			return false, contract.InspectMalformedMultipart
+		}
+		if len(parts) >= maxMultipartParts {
+			_ = part.Close()
+			return false, contract.InspectOverBudget
+		}
+		formName := part.FormName()
+		fileName := part.FileName()
+		partCT := part.Header.Get("Content-Type")
+		val, readErr := io.ReadAll(io.LimitReader(part, int64(len(w))+1))
+		_ = part.Close()
+		if readErr != nil {
+			if !complete {
+				streamComplete = false
+				break
+			}
+			return false, contract.InspectMalformedMultipart
+		}
+		parts = append(parts, parsedPart{
+			name:        formName,
+			filename:    fileName,
+			contentType: partCT,
+			value:       val,
+		})
+	}
+
+	firstIndet := ""
+	for i := range m.multipart {
+		c := &m.multipart[i]
+		var values [][]byte
+		for _, p := range parts {
+			if p.name != c.name {
+				continue
+			}
+			switch c.field {
+			case "filename":
+				values = append(values, []byte(p.filename))
+			case "content_type":
+				values = append(values, []byte(p.contentType))
+			default:
+				values = append(values, p.value)
+			}
+		}
+		out, reason := c.evalPartBytes(values, streamComplete, truncReason)
+		switch out {
+		case condNoMatch:
+			return false, ""
+		case condIndeterminate:
+			if firstIndet == "" {
+				firstIndet = reason
+			}
+		}
+	}
+	if firstIndet != "" {
+		return false, firstIndet
+	}
+	return true, ""
+}
+
+type jsonKind int
+
+const (
+	jsonScalar jsonKind = iota
+	jsonNull
+	jsonObject
+	jsonArray
+)
+
+type jsonVal struct {
+	kind   jsonKind
+	scalar string
+	obj    map[string]jsonVal
+	arr    []jsonVal
+}
+
+func (v jsonVal) isScalar() bool {
+	return v.kind == jsonScalar
+}
+
+func parseJSONStrict(w []byte) (jsonVal, string) {
+	dec := json.NewDecoder(bytes.NewReader(w))
+	dec.UseNumber()
+	root, reason := decodeJSONNode(dec, 0)
+	if reason != "" {
+		return jsonVal{}, reason
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return jsonVal{}, contract.InspectMalformedJSON
+	}
+	return root, ""
+}
+
+func decodeJSONNode(dec *json.Decoder, depth int) (jsonVal, string) {
+	if depth > maxJSONDepth {
+		return jsonVal{}, contract.InspectJSONTooDeep
+	}
+	tok, err := dec.Token()
+	if err != nil {
+		return jsonVal{}, contract.InspectMalformedJSON
+	}
+	return decodeJSONToken(dec, tok, depth)
+}
+
+func decodeJSONToken(dec *json.Decoder, tok json.Token, depth int) (jsonVal, string) {
+	switch t := tok.(type) {
+	case json.Delim:
+		switch t {
+		case '{':
+			if depth+1 > maxJSONDepth {
+				return jsonVal{}, contract.InspectJSONTooDeep
+			}
+			obj := make(map[string]jsonVal)
+			for dec.More() {
+				kt, err := dec.Token()
+				if err != nil {
+					return jsonVal{}, contract.InspectMalformedJSON
+				}
+				key, ok := kt.(string)
+				if !ok {
+					return jsonVal{}, contract.InspectMalformedJSON
+				}
+				if _, dup := obj[key]; dup {
+					return jsonVal{}, contract.InspectDuplicateJSONKey
+				}
+				val, reason := decodeJSONNode(dec, depth+1)
+				if reason != "" {
+					return jsonVal{}, reason
+				}
+				obj[key] = val
+			}
+			end, err := dec.Token()
+			if err != nil || end != json.Delim('}') {
+				return jsonVal{}, contract.InspectMalformedJSON
+			}
+			return jsonVal{kind: jsonObject, obj: obj}, ""
+		case '[':
+			if depth+1 > maxJSONDepth {
+				return jsonVal{}, contract.InspectJSONTooDeep
+			}
+			var arr []jsonVal
+			for dec.More() {
+				val, reason := decodeJSONNode(dec, depth+1)
+				if reason != "" {
+					return jsonVal{}, reason
+				}
+				arr = append(arr, val)
+			}
+			end, err := dec.Token()
+			if err != nil || end != json.Delim(']') {
+				return jsonVal{}, contract.InspectMalformedJSON
+			}
+			return jsonVal{kind: jsonArray, arr: arr}, ""
+		default:
+			return jsonVal{}, contract.InspectMalformedJSON
+		}
+	case string:
+		return jsonVal{kind: jsonScalar, scalar: t}, ""
+	case json.Number:
+		return jsonVal{kind: jsonScalar, scalar: t.String()}, ""
+	case bool:
+		if t {
+			return jsonVal{kind: jsonScalar, scalar: "true"}, ""
+		}
+		return jsonVal{kind: jsonScalar, scalar: "false"}, ""
+	case nil:
+		return jsonVal{kind: jsonNull}, ""
+	default:
+		return jsonVal{}, contract.InspectMalformedJSON
+	}
+}
+
+func resolveJSONPath(cur jsonVal, segs []string, out []jsonVal) []jsonVal {
+	if len(out) >= maxJSONPathFanout {
+		return out
+	}
+	if len(segs) == 0 {
+		return append(out, cur)
+	}
+	head, rest := segs[0], segs[1:]
+	switch cur.kind {
+	case jsonObject:
+		if next, ok := cur.obj[head]; ok {
+			out = resolveJSONPath(next, rest, out)
+		}
+	case jsonArray:
+		if idx, err := strconv.Atoi(head); err == nil && idx >= 0 && idx < len(cur.arr) {
+			return resolveJSONPath(cur.arr[idx], rest, out)
+		}
+		for i := range cur.arr {
+			if len(out) >= maxJSONPathFanout {
+				break
+			}
+			out = resolveJSONPath(cur.arr[i], segs, out)
+		}
+	}
+	return out
+}
+
+func (c *compiledValueOp) evalJSONValues(vals []jsonVal) bool {
+	switch c.op {
+	case "present":
+		return len(vals) > 0
+	case "absent":
+		return len(vals) == 0
+	case "equals":
+		for _, v := range vals {
+			if v.isScalar() && c.equalBytes([]byte(v.scalar)) {
+				return true
+			}
+		}
+		return false
+	case "not_equals":
+		if len(vals) == 0 {
+			return false
+		}
+		for _, v := range vals {
+			if !v.isScalar() || !c.equalBytes([]byte(v.scalar)) {
+				return true
+			}
+		}
+		return false
+	case "contains":
+		for _, v := range vals {
+			if v.isScalar() && c.containsBytes([]byte(v.scalar)) {
+				return true
+			}
+		}
+		return false
+	case "regex":
+		for _, v := range vals {
+			if v.isScalar() && c.re.MatchString(v.scalar) {
+				return true
+			}
+		}
+		return false
+	case "not_regex":
+		if len(vals) == 0 {
+			return false
+		}
+		for _, v := range vals {
+			if !v.isScalar() || !c.re.MatchString(v.scalar) {
+				return true
+			}
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+func (m *Matcher) evalJSON(b *Body, w []byte, complete bool) (bool, string) {
+	mt, _, _ := mediaTypeOf(b.ContentType)
+	trimmed := bytes.TrimSpace(w)
+	isJSONCT := mt == "application/json" || strings.HasSuffix(mt, "+json")
+	looksJSON := len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[')
+
+	if !isJSONCT && !looksJSON {
+		if strings.HasPrefix(mt, "multipart/") || mt == "application/x-www-form-urlencoded" || len(trimmed) == 0 {
+			return false, ""
+		}
+		if len(m.multipart) > 0 {
+			return false, ""
+		}
+	}
+	if len(trimmed) == 0 {
+		if isJSONCT {
+			return false, contract.InspectMalformedJSON
+		}
+		return false, ""
+	}
+	if !complete {
+		return false, incompleteReason(b, int64(len(b.Prefix)) > m.max)
+	}
+	if !utf8.Valid(w) {
+		return false, contract.InspectInvalidUTF8
+	}
+	root, reason := parseJSONStrict(w)
+	if reason != "" {
+		return false, reason
+	}
+	for i := range m.json {
+		c := &m.json[i]
+		vals := resolveJSONPath(root, c.segments, nil)
+		if !c.evalJSONValues(vals) {
+			return false, ""
+		}
+	}
+	return true, ""
+}
