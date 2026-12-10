@@ -60,12 +60,26 @@ func computeImpact(tx *store.Tx, cfg contract.TargetConfig, in impactInput, now 
 	}
 	bodyBytes, bodyCost := int64(previewBodyBytes), int64(previewBodyCost)
 	matchers := bodyMatchers(in)
+	selective := 0 // observations recorded in hit_only capture
 	err := tx.RecentObservations(cfg.Target, now.Add(-window), limits.MaxBaselineSamples+1, func(obs contract.Observation) error {
 		if obs.Kind != contract.KindHTTPTransaction {
 			return nil
 		}
 		if obs.Probe {
 			prev.Baseline.ExcludedProbes++
+			return nil
+		}
+		if obs.CapturePolicy.Profile == contract.CaptureProfileHitOnly {
+			// A gateway in hit_only capture records a request only when a
+			// policy or a detector matched it. Those records are not a
+			// sample of the target's traffic. Over them the matched
+			// fraction would say how much of what was already matched the
+			// predicate matches: high for a well-aimed deny of an attack
+			// that was just recorded, and near zero for a broad deny of a
+			// route nothing has matched yet. They are left out, as probes
+			// are, and a baseline without enough other observations is
+			// insufficient: the grant's on_insufficient_baseline decides.
+			selective++
 			return nil
 		}
 		if obs.Stage == contract.StageOpen && obs.HTTP != nil && obs.HTTP.RequestID != "" {
@@ -203,6 +217,9 @@ func computeImpact(tx *store.Tx, cfg contract.TargetConfig, in impactInput, now 
 	case prev.Baseline.NewestSampleAgeS > int64(limits.MaxBaselineAgeSeconds):
 		prev.State = "stale"
 		prev.Reasons = append(prev.Reasons, "newest observation is older than max_baseline_age_seconds")
+	}
+	if selective > 0 {
+		prev.Reasons = append(prev.Reasons, fmt.Sprintf("%d observations recorded in hit_only capture were left out: they are matched requests, not a traffic sample", selective))
 	}
 	if prev.Baseline.Indeterminate > 0 {
 		prev.Reasons = append(prev.Reasons, "some observations were indeterminate and counted per on_indeterminate")

@@ -437,6 +437,13 @@ type CaptureGap struct {
 	RejectedRequests  int64     `json:"rejected_requests" schema:"min=0"`
 }
 
+// Capture profiles. A semantic_full gateway records every transaction; a
+// hit_only gateway records only those a policy or a detector matched.
+const (
+	CaptureProfileSemanticFull = "semantic_full"
+	CaptureProfileHitOnly      = "hit_only"
+)
+
 // CapturePolicyRef identifies the capture configuration in force.
 type CapturePolicyRef struct {
 	Profile       string `json:"profile" schema:"enum=semantic_full|hit_only"`

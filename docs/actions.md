@@ -76,6 +76,15 @@ Computed by the platform from two inputs only:
   counted against the grant's `max_benign_label_matches`, default 0) and
   `canary` (any match is a protected violation).
 
+Observations recorded by a gateway in `hit_only` capture are left out of the
+baseline, as probes are. Such a gateway records a request only when a policy
+or a detector matched it, so its records are not a sample of the target's
+traffic: over them a well-aimed deny of an attack that was just recorded would
+match nearly everything, and a broad deny of a route nothing had matched would
+match nothing. The preview says how many it left out. A target served only by
+`hit_only` gateways therefore has no baseline, and every enforce deny on it has
+unknown impact (below).
+
 States: `sufficient`, `insufficient` (fewer than `min_baseline_samples`),
 `stale` (newest older than `max_baseline_age_seconds`). Recent traffic is not
 assumed benign and the estimate is not a prediction; an attacker flooding

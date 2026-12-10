@@ -43,4 +43,13 @@ Set `capture_mode` to `"hit_only"` in your gateway configuration while keeping `
 }
 ```
 
+### What `hit_only` means for impact previews
+
+A `hit_only` gateway records a request only when a policy or a detector matched it. Those records are not a sample of the target's traffic, so `POST /v1/actions/preview` leaves them out of its baseline and reports the baseline as `insufficient`. Every enforce deny on such a target has unknown impact ([actions](actions.md)), and needs both:
+
+- `on_insufficient_baseline: allow` in the grant, and
+- room in the target's `limits.max_unknown_impact_controls`, which bounds how many such controls are in force at once. Set it to at least the number of virtual patches you expect to keep installed.
+
+What still stands between a deny and legitimate traffic in this mode is the target's protected scope, the operator's labelled `benign` samples, and whatever the client checked before asking. Label samples of legitimate requests for the routes you expect to be patched.
+
 See [local deployment](local-deployment.md), [edge deployment](edge-deployment.md), and [customer installation](customer-installation.md) for deployment topologies and [emergency restoration](e04-edge-and-restoration.md) for out-of-band bypass controls.
