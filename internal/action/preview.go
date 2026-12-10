@@ -255,7 +255,7 @@ func labeledAndProtected(cfg contract.TargetConfig, in impactInput) (labeled con
 		// A labeled sample is the whole request: without body_base64 it has
 		// no body.
 		body, _ := base64.StdEncoding.DecodeString(sample.BodyBase64)
-		req.Body = &bodymatch.Body{Prefix: body, Complete: true, Stop: contract.InspectStopEnd, ContentEncoding: req.Headers.Values("Content-Encoding"), ContentType: req.Headers.Get("Content-Type")}
+		req.Body = &bodymatch.Body{Prefix: body, Complete: true, Stop: contract.InspectStopEnd, ContentEncoding: req.Headers.Values("Content-Encoding"), ContentType: req.Headers.Get("Content-Type"), ContentTypes: req.Headers.Values("Content-Type")}
 		if a, err := netip.ParseAddr(sample.ClientIP); err == nil {
 			// A labeled sample's source is a direct client under the
 			// target's current trust rule.
@@ -355,7 +355,7 @@ func bodyMatchers(in impactInput) []*bodymatch.Matcher {
 func recordedBody(tx *store.Tx, evidenceID string, rec *contract.ProducerRecord, max int) (*bodymatch.Body, error) {
 	acct := rec.HTTP.Request.Body
 	hdrs := http.Header(rec.HTTP.Request.Headers)
-	b := &bodymatch.Body{ContentEncoding: hdrs.Values("Content-Encoding"), ContentType: hdrs.Get("Content-Type"), Stop: contract.InspectStopEnd}
+	b := &bodymatch.Body{ContentEncoding: hdrs.Values("Content-Encoding"), ContentType: hdrs.Get("Content-Type"), ContentTypes: hdrs.Values("Content-Type"), Stop: contract.InspectStopEnd}
 	if acct.Retained > 0 {
 		prefix, err := tx.RecordBodyPrefix(evidenceID, rec, contract.PartRequestBody, max)
 		if err != nil {

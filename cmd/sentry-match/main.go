@@ -293,6 +293,7 @@ func evaluateSample(idx int, sr sampleRequest, compiled *contract.CompiledMatch)
 				Complete:        true,
 				ContentEncoding: hdr.Values("Content-Encoding"),
 				ContentType:     hdr.Get("Content-Type"),
+				ContentTypes:    hdr.Values("Content-Type"),
 			}
 		} else {
 			req.Body = &bodymatch.Body{
@@ -301,6 +302,7 @@ func evaluateSample(idx int, sr sampleRequest, compiled *contract.CompiledMatch)
 				Stop:            contract.InspectStopLimit,
 				ContentEncoding: hdr.Values("Content-Encoding"),
 				ContentType:     hdr.Get("Content-Type"),
+				ContentTypes:    hdr.Values("Content-Type"),
 			}
 		}
 	}

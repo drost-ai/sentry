@@ -6,6 +6,7 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
+	"net/textproto"
 	"regexp"
 	"regexp/syntax"
 	"strconv"
@@ -251,8 +252,63 @@ func (c *compiledValueOp) evalPartBytes(values [][]byte, streamComplete bool, tr
 	}
 }
 
+func (b *Body) effectiveContentType() (string, bool) {
+	if len(b.ContentTypes) > 1 {
+		return b.ContentTypes[0], true
+	}
+	if len(b.ContentTypes) == 1 {
+		return b.ContentTypes[0], false
+	}
+	return b.ContentType, false
+}
+
+func isUTF8Charset(cs string) bool {
+	switch strings.ToLower(strings.TrimSpace(cs)) {
+	case "", "utf-8", "utf8", "us-ascii", "ascii":
+		return true
+	default:
+		return false
+	}
+}
+
+func isIdentityTransferEncoding(te string) bool {
+	switch strings.ToLower(strings.TrimSpace(te)) {
+	case "", "7bit", "8bit", "binary":
+		return true
+	default:
+		return false
+	}
+}
+
+func parseFormDataDisposition(hdr textproto.MIMEHeader) (name string, filename string, ok bool) {
+	cds := hdr[textproto.CanonicalMIMEHeaderKey("Content-Disposition")]
+	if len(cds) != 1 {
+		return "", "", false
+	}
+	rawCD := strings.TrimSpace(cds[0])
+	if rawCD == "" || strings.Contains(strings.ToLower(rawCD), "name*=") || strings.Contains(strings.ToLower(rawCD), "filename*=") {
+		return "", "", false
+	}
+	disp, params, err := mime.ParseMediaType(rawCD)
+	if err != nil || strings.ToLower(disp) != "form-data" || params == nil {
+		return "", "", false
+	}
+	name = params["name"]
+	if name == "" {
+		return "", "", false
+	}
+	return name, params["filename"], true
+}
+
 func (m *Matcher) evalMultipart(b *Body, w []byte, complete bool) (bool, string) {
-	mt, params, err := mediaTypeOf(b.ContentType)
+	rawCT, multiCT := b.effectiveContentType()
+	if multiCT {
+		return false, contract.InspectMalformedMultipart
+	}
+	mt, params, err := mediaTypeOf(rawCT)
+	if strings.TrimSpace(rawCT) != "" && err != nil {
+		return false, contract.InspectMalformedMultipart
+	}
 	isMultipart := strings.HasPrefix(mt, "multipart/")
 	if !isMultipart {
 		if mt == "" && bytes.HasPrefix(bytes.TrimSpace(w), []byte("--")) {
@@ -260,8 +316,19 @@ func (m *Matcher) evalMultipart(b *Body, w []byte, complete bool) (bool, string)
 		}
 		return false, ""
 	}
-	if err != nil || params == nil || strings.TrimSpace(params["boundary"]) == "" {
+	if params == nil || strings.TrimSpace(params["boundary"]) == "" {
 		return false, contract.InspectMalformedMultipart
+	}
+	for k, v := range params {
+		switch strings.ToLower(k) {
+		case "boundary":
+		case "charset":
+			if !isUTF8Charset(v) {
+				return false, contract.InspectMalformedMultipart
+			}
+		default:
+			return false, contract.InspectMalformedMultipart
+		}
 	}
 	boundary := params["boundary"]
 	mr := multipart.NewReader(bytes.NewReader(w), boundary)
@@ -270,7 +337,7 @@ func (m *Matcher) evalMultipart(b *Body, w []byte, complete bool) (bool, string)
 	truncReason := incompleteReason(b, int64(len(b.Prefix)) > m.max)
 
 	for {
-		part, nextErr := mr.NextPart()
+		part, nextErr := mr.NextRawPart()
 		if nextErr == io.EOF {
 			streamComplete = complete
 			break
@@ -286,9 +353,30 @@ func (m *Matcher) evalMultipart(b *Body, w []byte, complete bool) (bool, string)
 			_ = part.Close()
 			return false, contract.InspectOverBudget
 		}
-		formName := part.FormName()
-		fileName := part.FileName()
-		partCT := part.Header.Get("Content-Type")
+		formName, fileName, dispOK := parseFormDataDisposition(part.Header)
+		if !dispOK {
+			_ = part.Close()
+			return false, contract.InspectMalformedMultipart
+		}
+		cts := part.Header[textproto.CanonicalMIMEHeaderKey("Content-Type")]
+		if len(cts) > 1 {
+			_ = part.Close()
+			return false, contract.InspectMalformedMultipart
+		}
+		partCT := ""
+		if len(cts) == 1 && strings.TrimSpace(cts[0]) != "" {
+			partCT = cts[0]
+			_, partParams, ctErr := mediaTypeOf(partCT)
+			if ctErr != nil || (partParams != nil && !isUTF8Charset(partParams["charset"])) {
+				_ = part.Close()
+				return false, contract.InspectMalformedMultipart
+			}
+		}
+		ctes := part.Header[textproto.CanonicalMIMEHeaderKey("Content-Transfer-Encoding")]
+		if len(ctes) > 1 || (len(ctes) == 1 && !isIdentityTransferEncoding(ctes[0])) {
+			_ = part.Close()
+			return false, contract.InspectMalformedMultipart
+		}
 		val, readErr := io.ReadAll(io.LimitReader(part, int64(len(w))+1))
 		_ = part.Close()
 		if readErr != nil {
@@ -296,6 +384,9 @@ func (m *Matcher) evalMultipart(b *Body, w []byte, complete bool) (bool, string)
 				streamComplete = false
 				break
 			}
+			return false, contract.InspectMalformedMultipart
+		}
+		if formName == "_charset_" && !isUTF8Charset(string(val)) {
 			return false, contract.InspectMalformedMultipart
 		}
 		parts = append(parts, parsedPart{
@@ -531,7 +622,14 @@ func (c *compiledValueOp) evalJSONValues(vals []jsonVal) bool {
 }
 
 func (m *Matcher) evalJSON(b *Body, w []byte, complete bool) (bool, string) {
-	mt, _, _ := mediaTypeOf(b.ContentType)
+	rawCT, multiCT := b.effectiveContentType()
+	if multiCT {
+		return false, contract.InspectMalformedJSON
+	}
+	mt, _, ctErr := mediaTypeOf(rawCT)
+	if strings.TrimSpace(rawCT) != "" && ctErr != nil {
+		return false, contract.InspectMalformedJSON
+	}
 	trimmed := bytes.TrimSpace(w)
 	isJSONCT := mt == "application/json" || strings.HasSuffix(mt, "+json")
 	looksJSON := len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[')

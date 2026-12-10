@@ -820,7 +820,7 @@ func (m *Middleware) newTap(r *http.Request, tee io.Writer, rc *http.ResponseCon
 func (m *Middleware) inspect(r *http.Request, tap *bodyTap, need int64) (*bodymatch.Body, *contract.BodyInspection, func()) {
 	start := time.Now()
 	m.Stats.Inspections.Add(1)
-	body := &bodymatch.Body{ContentEncoding: r.Header.Values("Content-Encoding"), ContentType: r.Header.Get("Content-Type")}
+	body := &bodymatch.Body{ContentEncoding: r.Header.Values("Content-Encoding"), ContentType: r.Header.Get("Content-Type"), ContentTypes: r.Header.Values("Content-Type")}
 	release := func() {}
 	reserve := need + pumpChunk
 	if tap.declared >= 0 && tap.declared < need {

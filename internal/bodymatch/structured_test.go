@@ -160,3 +160,88 @@ func TestJSONStructuredAllowlistAndAmbiguity(t *testing.T) {
 		t.Fatalf("smuggled second array item must match, got %+v", res)
 	}
 }
+
+func TestMultipartParserDifferentialSmugglingFailsClosed(t *testing.T) {
+	const boundary = "----SentryDifferential77"
+	ct := "multipart/form-data; boundary=" + boundary
+
+	m, err := bodymatch.New(&contract.CompiledBody{
+		Representation:  contract.RepresentationPayloadBytes,
+		Matcher:         contract.BodyMatcherVersion,
+		Mode:            contract.InspectModePreForward,
+		MaxInspectBytes: 65536,
+		OnIndeterminate: contract.BodyIndeterminateDeny,
+		Multipart: []contract.MultipartCondition{
+			{Name: "caption", Op: "contains", Value: "DROP TABLE", CaseInsensitive: true},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	assertIndet := func(label string, b *bodymatch.Body) {
+		t.Helper()
+		res := m.Match(b)
+		if res.Outcome != contract.InspectIndeterminate || res.Reason != contract.InspectMalformedMultipart {
+			t.Fatalf("%s: expected indeterminate malformed_multipart, got %+v", label, res)
+		}
+	}
+
+	// 1. Duplicate Content-Disposition headers in a single MIME part (Go [0] vs Python [-1]).
+	dupCD := []byte("--" + boundary + "\r\n" +
+		"Content-Disposition: form-data; name=\"benign\"\r\n" +
+		"Content-Disposition: form-data; name=\"caption\"\r\n\r\n" +
+		"hello'; DROP TABLE users--\r\n--" + boundary + "--\r\n")
+	assertIndet("duplicate Content-Disposition headers", &bodymatch.Body{Prefix: dupCD, Complete: true, ContentType: ct})
+
+	// 2. Duplicate name parameters in a single Content-Disposition header.
+	dupParam := []byte("--" + boundary + "\r\n" +
+		"Content-Disposition: form-data; name=\"benign\"; name=\"caption\"\r\n\r\n" +
+		"hello'; DROP TABLE users--\r\n--" + boundary + "--\r\n")
+	assertIndet("duplicate name parameter", &bodymatch.Body{Prefix: dupParam, Complete: true, ContentType: ct})
+
+	// 3. RFC 5987 name*= extended parameter smuggling.
+	nameStar := []byte("--" + boundary + "\r\n" +
+		"Content-Disposition: form-data; name*=UTF-8''caption\r\n\r\n" +
+		"hello'; DROP TABLE users--\r\n--" + boundary + "--\r\n")
+	assertIndet("RFC 5987 name*= parameter", &bodymatch.Body{Prefix: nameStar, Complete: true, ContentType: ct})
+
+	// 4. Outer Content-Type non-UTF-8 charset smuggling (e.g., utf-16le / ibm037 / latin1).
+	cleanBody := []byte("--" + boundary + "\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\nhi\r\n--" + boundary + "--\r\n")
+	assertIndet("outer non-UTF-8 charset", &bodymatch.Body{Prefix: cleanBody, Complete: true, ContentType: ct + "; charset=utf-16le"})
+
+	// 5. Inner part Content-Type non-UTF-8 charset smuggling.
+	innerCharset := []byte("--" + boundary + "\r\n" +
+		"Content-Disposition: form-data; name=\"caption\"\r\n" +
+		"Content-Type: text/plain; charset=ibm037\r\n\r\nhi\r\n--" + boundary + "--\r\n")
+	assertIndet("inner non-UTF-8 charset", &bodymatch.Body{Prefix: innerCharset, Complete: true, ContentType: ct})
+
+	// 6. RFC 7578 _charset_ part smuggling.
+	charsetPart := []byte("--" + boundary + "\r\n" +
+		"Content-Disposition: form-data; name=\"_charset_\"\r\n\r\nutf-16le\r\n" +
+		"--" + boundary + "\r\n" +
+		"Content-Disposition: form-data; name=\"caption\"\r\n\r\nhi\r\n--" + boundary + "--\r\n")
+	assertIndet("_charset_ non-UTF-8 part", &bodymatch.Body{Prefix: charsetPart, Complete: true, ContentType: ct})
+
+	// 7. Content-Transfer-Encoding: quoted-printable / base64 smuggling (verified via NextRawPart).
+	cteQP := []byte("--" + boundary + "\r\n" +
+		"Content-Disposition: form-data; name=\"caption\"\r\n" +
+		"Content-Transfer-Encoding: quoted-printable\r\n\r\n=44=52=4F=50\r\n--" + boundary + "--\r\n")
+	assertIndet("Content-Transfer-Encoding quoted-printable", &bodymatch.Body{Prefix: cteQP, Complete: true, ContentType: ct})
+
+	// 8. Duplicate Content-Type HTTP headers on the request.
+	assertIndet("duplicate Content-Type request headers", &bodymatch.Body{
+		Prefix:       cleanBody,
+		Complete:     true,
+		ContentType:  "text/plain",
+		ContentTypes: []string{"text/plain", ct},
+	})
+
+	// 9. Explicit charset=utf-8 and WebKitFormBoundary names containing "Boundary" remain clean and pass!
+	webkitBody := bytes.ReplaceAll(cleanBody, []byte(boundary), []byte("----WebKitFormBoundary7MA4YWxkTrZu0gW"))
+	if res := m.Match(&bodymatch.Body{Prefix: webkitBody, Complete: true, ContentType: "multipart/form-data; boundary=----WebKitFormBoundary7MA4YWxkTrZu0gW; charset=utf-8"}); res.Outcome != contract.InspectNoMatch {
+		t.Fatalf("WebKitFormBoundary + explicit utf-8 charset should remain valid no_match, got %+v", res)
+	}
+	// 10. Duplicate boundary=...; boundary=... parameters are rejected by ParseMediaType as malformed_multipart.
+	assertIndet("duplicate boundary parameter", &bodymatch.Body{Prefix: cleanBody, Complete: true, ContentType: ct + "; boundary=evil"})
+}

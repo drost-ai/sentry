@@ -147,9 +147,12 @@ type Body struct {
 	Stop string
 	// ContentEncoding holds the request's Content-Encoding header values.
 	ContentEncoding []string
-	// ContentType holds the request's Content-Type header (used for
-	// multipart boundary extraction and structured media-type dispatch).
+	// ContentType holds the primary Content-Type header value (used when
+	// ContentTypes is not populated).
 	ContentType string
+	// ContentTypes holds all Content-Type header values on the request so
+	// structured matchers can detect duplicate Content-Type smuggling.
+	ContentTypes []string
 
 	lower []byte
 }
